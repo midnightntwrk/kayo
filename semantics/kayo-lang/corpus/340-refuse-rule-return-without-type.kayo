@@ -1,0 +1,16 @@
+// 340 (Refusal): A rule returns a value and declares no return type (`rule-return-without-type`).
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    rule go() {
+        n: x => x,
+    } where {
+        x
+    }
+}
+
+test refuse_rule_return_without_type {
+    M::init({ n: 1 }).go().last.tapes.n
+}

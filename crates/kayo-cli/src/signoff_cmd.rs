@@ -449,6 +449,8 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
         comparator: subject.comparator.as_deref(),
         pins: &subject.pin_views(),
         cert_digest: cert_digest.as_deref(),
+        adequacy: &subject.adequacy,
+        law_q1: subject.law_q1.as_ref(),
     });
     write(&args.out_dir, "chain.html", &html, &mut artifacts)?;
     artifacts.sort_by(|a, b| a.file.cmp(&b.file));

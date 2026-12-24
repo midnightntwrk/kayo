@@ -2033,6 +2033,8 @@ mod witness_tests {
             missing: Vec::new(),
             witness_cases: witness_cases.iter().map(|&s| s.to_owned()).collect(),
             pin_all_witnesses: false,
+            found_by: None,
+            rationale: None,
         }
     }
 

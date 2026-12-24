@@ -1,0 +1,17 @@
+// 341 (Refusal): The `where` block of a rule has two return expressions (`parse-error`).
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    rule go() -> U8 {
+        n: x => x,
+    } where {
+        x;
+        x
+    }
+}
+
+test refuse_rule_where_multiple_returns {
+    M::init({ n: 1 }).go().last.tapes.n
+}

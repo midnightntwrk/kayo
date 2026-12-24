@@ -284,8 +284,25 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "where" "{" b:KBlock "}" <-> b;
     }
 
+    KOptRuleWhere -> KBlock {
+        "where" "{" b:KRuleBlock "}" <-> b;
+    }
+
+    // The `where` block of a rule has at most one bare expression, which is its return expression.
+    KRuleBlock -> KBlock {
+        <-> KBlock::Empty;
+        e:KExpr <-> KBlock::Tail(e);
+        e:KExpr ";" rest:KRuleStmts <-> KBlock::ExprSeq(e, rest);
+        s:KStmt rest:KRuleBlock <-> KBlock::StmtSeq(s, rest);
+    }
+
+    KRuleStmts -> KBlock {
+        <-> KBlock::Empty;
+        s:KStmt rest:KRuleStmts <-> KBlock::StmtSeq(s, rest);
+    }
+
     KRuleDecl {
-        "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? body:KRuleBody wh:KOptWhere? <-> KRuleDecl::Rule(n, ps, ret, body, wh);
+        "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? body:KRuleBody wh:KOptRuleWhere? <-> KRuleDecl::Rule(n, ps, ret, body, wh);
     }
 
     KRuleBody {
@@ -855,7 +872,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
 
         block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Abi, KTopItem::LawGroup, KTopItem::Refinement, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
         inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::StructLit, KTurbofishTail::QualStruct, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
-        line KBlock, KArmExpr, KTopItem::Effect.hs, KTopItem::Abi.items, KTopItem::LawGroup.ls, KTopItem::Refinement.fs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
+        line KBlock, KRuleBlock, KRuleStmts, KArmExpr, KTopItem::Effect.hs, KTopItem::Abi.items, KTopItem::LawGroup.ls, KTopItem::Refinement.fs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
         soft_line KAttr;
         blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KMachineDecl::Typed.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds, KGrammarIdentTail::ParamNonTermBlock.ds;
         chain KExpr::Pipe, KExpr::And, KExpr::Or, KExpr::Implies;

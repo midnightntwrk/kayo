@@ -21,7 +21,7 @@ def falsifyLawGuarded {P : Sort _} (name : String) (guards : GuardDict) (cfg : C
 instance : ToString Diagnostic where
   toString d := match d.result with
     | .passed n => s!"PASS {d.name} ({n} tests)"
-    | .gaveUp n => s!"GAVE UP {d.name} ({n} discards)"
+    | .gaveUp n k => s!"GAVE UP {d.name} ({n} passed, {k} discards)"
     | .falsified w k seed => s!"FALSIFIED {d.name} [{w}] ({k} shrinks, seed {seed})"
 
 def jsonHexDigit (n : Nat) : Char :=
@@ -53,8 +53,8 @@ def Diagnostic.toJsonLine (d : Diagnostic) (elapsedNs : Nat) : String :=
   let body := match d.result with
     | .passed n =>
       "\"status\":\"passed\",\"tests\":" ++ toString n
-    | .gaveUp n =>
-      "\"status\":\"gaveUp\",\"discards\":" ++ toString n
+    | .gaveUp n k =>
+      "\"status\":\"gaveUp\",\"passed\":" ++ toString n ++ ",\"discards\":" ++ toString k
     | .falsified w k seed =>
       "\"status\":\"falsified\",\"witness\":" ++ jsonString w ++
       ",\"shrinkSteps\":" ++ toString k ++

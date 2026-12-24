@@ -206,14 +206,23 @@ theorem SimDownCheck.ends_sound [BEq (End E F)] [LawfulBEq (End E F)]
 end Sound
 
 structure ExecCrashModel (St Disk Rec Ev : Type) where
+  enabled : St → Bool
   crash : St → Option Disk
   recoverStart : Disk → Option Rec
   recoverStep : Rec → Option (List Ev × Rec) := fun _ => none
   recoverCrash : Rec → Option Disk
   recoverDone : Rec → Option (List Ev × St)
 
-def ExecCrashModel.atomic {St Disk Ev : Type} (crash : St → Option Disk)
+def ExecSem.enabled {St Ev K : Type} (m : ExecSem St Ev K) (s : St) : Bool :=
+  (m.step s).isSome || (m.term s).isSome
+
+def ExecCrashModel.recEnabled {St Disk Rec Ev : Type} (m : ExecCrashModel St Disk Rec Ev)
+    (r : Rec) : Bool :=
+  (m.recoverStep r).isSome || (m.recoverDone r).isSome
+
+def ExecCrashModel.atomic {St Disk Ev : Type} (enabled : St → Bool) (crash : St → Option Disk)
     (recover : Disk → Option (List Ev × St)) : ExecCrashModel St Disk Disk Ev where
+  enabled := enabled
   crash := crash
   recoverStart := some
   recoverCrash := some
@@ -232,13 +241,13 @@ namespace CrashSimCheck
 variable {Di Ds Ri Rs : Type}
 
 def crash (c : CrashSimCheck I S Di Ds Ri Rs Ev) (s1 : I) (s2 : S) : Option Bool :=
-  if !c.rel s1 s2 then none else
+  if !c.rel s1 s2 || !c.impl.enabled s1 then none else
     match c.impl.crash s1 with
     | none => none
     | some d1 =>
       match c.spec.crash s2 with
       | none => some false
-      | some d2 => some (c.relDisk d1 d2)
+      | some d2 => some (c.spec.enabled s2 && c.relDisk d1 d2)
 
 def run (c : CrashSimCheck I S Di Ds Ri Rs Ev) :
     Nat → List Nat → (Di × Ds) ⊕ (Ri × Rs) → Option Bool
@@ -250,31 +259,37 @@ def run (c : CrashSimCheck I S Di Ds Ri Rs Ev) :
       match c.spec.recoverStart d2 with
       | none => some false
       | some r2 => if c.relRec r1 r2 then c.run fuel crashes (.inr (r1, r2)) else some false
-  | fuel + 1, 0 :: crashes, .inr (r1, r2) =>
-    match c.impl.recoverCrash r1 with
-    | none => none
-    | some d1 =>
-      match c.spec.recoverCrash r2 with
-      | none => some false
-      | some d2 => if c.relDisk d1 d2 then c.run fuel crashes (.inl (d1, d2)) else some false
   | fuel + 1, crashes, .inr (r1, r2) =>
-    match c.impl.recoverDone r1 with
-    | some (es, s1) =>
-      match c.spec.recoverDone r2 with
-      | none => some false
-      | some (es2, s2) => some (es == es2 && c.rel s1 s2)
-    | none =>
-      match c.impl.recoverStep r1 with
-      | none => none
-      | some (es, r1') =>
-        let rest := crashes.modifyHead (· - 1)
-        if es.isEmpty && c.measure r1' < c.measure r1 && c.relRec r1' r2 then
-          c.run fuel rest (.inr (r1', r2))
-        else
-          match c.spec.recoverStep r2 with
+    match crashes with
+    | 0 :: crashes =>
+      if !c.impl.recEnabled r1 then none else
+        match c.impl.recoverCrash r1 with
+        | none => none
+        | some d1 =>
+          match c.spec.recoverCrash r2 with
           | none => some false
-          | some (es2, r2') =>
-            if es == es2 && c.relRec r1' r2' then c.run fuel rest (.inr (r1', r2')) else some false
+          | some d2 =>
+            if c.spec.recEnabled r2 && c.relDisk d1 d2 then c.run fuel crashes (.inl (d1, d2))
+            else some false
+    | crashes =>
+      match c.impl.recoverDone r1 with
+      | some (es, s1) =>
+        match c.spec.recoverDone r2 with
+        | none => some false
+        | some (es2, s2) => some (es == es2 && c.rel s1 s2)
+      | none =>
+        match c.impl.recoverStep r1 with
+        | none => none
+        | some (es, r1') =>
+          if es.isEmpty && c.measure r1' < c.measure r1 && c.relRec r1' r2 then
+            c.run fuel (crashes.modifyHead (· - 1)) (.inr (r1', r2))
+          else
+            match c.spec.recoverStep r2 with
+            | none => some false
+            | some (es2, r2') =>
+              if es == es2 && c.relRec r1' r2' then
+                c.run fuel (crashes.modifyHead (· - 1)) (.inr (r1', r2'))
+              else some false
 
 def recover (c : CrashSimCheck I S Di Ds Ri Rs Ev) (fuel : Nat) (crashes : List Nat)
     (d1 : Di) (d2 : Ds) : Option Bool :=
@@ -282,10 +297,181 @@ def recover (c : CrashSimCheck I S Di Ds Ri Rs Ev) (fuel : Nat) (crashes : List 
 
 end CrashSimCheck
 
-def NotFalsified (r : Option Bool) : Prop := r ≠ some false
+theorem ExecSem.enabled_sound {E F : Iface} {Ev : Type} {S : Sem E F Ev}
+    {m : ExecSem S.St Ev (End E F)} (h : m.Sound S) {s : S.St} (he : m.enabled s = true) :
+    S.Enabled s := by
+  unfold ExecSem.enabled at he
+  cases hs : m.step s with
+  | some p => exact .inl ⟨p.1, p.2, h.step hs⟩
+  | none =>
+    cases ht : m.term s with
+    | some p => exact .inr ⟨p.1, p.2.1, p.2.2, h.term ht⟩
+    | none => simp [hs, ht] at he
 
-instance (r : Option Bool) : Decidable (NotFalsified r) :=
-  inferInstanceAs (Decidable (r ≠ some false))
+structure ExecCrashModel.Sound {E F : Iface} {Ev : Type} (S : Sem E F Ev)
+    (C : CrashModel S.St Ev) (m : ExecCrashModel S.St C.Disk C.Rec Ev) : Prop where
+  enabled : ∀ {s}, m.enabled s = true → S.Enabled s
+  crash : ∀ {s d}, m.crash s = some d → C.crash s d
+  recoverStart : ∀ {d r}, m.recoverStart d = some r → C.recoverStart d r
+  recoverStep : ∀ {r es r'}, m.recoverStep r = some (es, r') → C.recoverStep r es r'
+  recoverCrash : ∀ {r d}, m.recoverCrash r = some d → C.recoverCrash r d
+  recoverDone : ∀ {r es s}, m.recoverDone r = some (es, s) → C.recoverDone r es s
+
+section CrashSound
+
+variable {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
+variable {Ci : CrashModel impl.St Ev} {Cs : CrashModel spec.St Ev}
+
+theorem ExecCrashModel.Sound.recEnabled {S : Sem E F Ev} {C : CrashModel S.St Ev}
+    {m : ExecCrashModel S.St C.Disk C.Rec Ev} (h : m.Sound S C) {r : C.Rec}
+    (he : m.recEnabled r = true) : C.RecEnabled r := by
+  unfold ExecCrashModel.recEnabled at he
+  cases hs : m.recoverStep r with
+  | some p => exact .inl ⟨p.1, p.2, h.recoverStep hs⟩
+  | none =>
+    cases hd : m.recoverDone r with
+    | some p => exact .inr ⟨p.1, p.2, h.recoverDone hd⟩
+    | none => simp [hs, hd] at he
+
+theorem CrashSimCheck.crash_sound
+    {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
+    (h : c.spec.Sound spec Cs) {s1 : impl.St} {s2 : spec.St} {d1 : Ci.Disk}
+    (hd : c.impl.crash s1 = some d1) (hc : c.crash s1 s2 = some true) :
+    ∃ d2, spec.Enabled s2 ∧ Cs.crash s2 d2 ∧ c.relDisk d1 d2 = true := by
+  unfold CrashSimCheck.crash at hc
+  split at hc
+  · cases hc
+  · simp only [hd] at hc
+    split at hc
+    · cases hc
+    · rename_i d2 hd2
+      simp only [Option.some.injEq, Bool.and_eq_true] at hc
+      exact ⟨d2, h.enabled hc.1, h.crash hd2, hc.2⟩
+
+def CrashSimCheck.implAt {I Di Ds Ri Rs : Type} : (Di × Ds) ⊕ (Ri × Rs) → CrashSt I Di Ri
+  | .inl (d1, _) => .down d1
+  | .inr (r1, _) => .recovering r1
+
+def CrashSimCheck.specAt {S Di Ds Ri Rs : Type} : (Di × Ds) ⊕ (Ri × Rs) → CrashSt S Ds Rs
+  | .inl (_, d2) => .down d2
+  | .inr (_, r2) => .recovering r2
+
+theorem CrashSimCheck.run_sound [BEq Ev] [LawfulBEq Ev]
+    {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
+    (hi : c.impl.Sound impl Ci) (hs : c.spec.Sound spec Cs) :
+    ∀ (fuel : Nat) (crashes : List Nat) (p : (Ci.Disk × Cs.Disk) ⊕ (Ci.Rec × Cs.Rec)),
+      c.run fuel crashes p = some true →
+      ∃ es s1 s2,
+        (impl.withCrash Ci).Steps (implAt p) es (.up s1) ∧
+        (spec.withCrash Cs).Steps (specAt p) es (.up s2) ∧
+        c.rel s1 s2 = true
+  | 0, _, _, h => by simp [CrashSimCheck.run] at h
+  | fuel + 1, crashes, .inl (d1, d2), h => by
+    simp only [CrashSimCheck.run] at h
+    split at h
+    · cases h
+    · rename_i r1 h1
+      split at h
+      · cases h
+      · rename_i r2 h2
+        split at h
+        · obtain ⟨es, s1, s2, hI, hS, hr⟩ := run_sound hi hs fuel _ _ h
+          exact ⟨es, s1, s2,
+            .cons (S := impl.withCrash Ci) (Crash.Step.recoverStart (hi.recoverStart h1)) hI rfl,
+            .cons (S := spec.withCrash Cs) (Crash.Step.recoverStart (hs.recoverStart h2)) hS rfl,
+            hr⟩
+        · cases h
+  | fuel + 1, crashes, .inr (r1, r2), h => by
+    simp only [CrashSimCheck.run] at h
+    split at h
+    · split at h
+      · cases h
+      · rename_i hen
+        split at h
+        · cases h
+        · rename_i d1 h1
+          split at h
+          · cases h
+          · rename_i d2 h2
+            split at h
+            · rename_i hok
+              simp only [Bool.and_eq_true] at hok
+              obtain ⟨es, s1, s2, hI, hS, hr⟩ := run_sound hi hs fuel _ _ h
+              exact ⟨es, s1, s2,
+                .cons (S := impl.withCrash Ci)
+                  (Crash.Step.recoverCrash (hi.recEnabled (by simpa using hen))
+                    (hi.recoverCrash h1)) hI rfl,
+                .cons (S := spec.withCrash Cs)
+                  (Crash.Step.recoverCrash (hs.recEnabled hok.1) (hs.recoverCrash h2)) hS rfl,
+                hr⟩
+            · cases h
+    · split at h
+      · rename_i es s1 hd1
+        split at h
+        · cases h
+        · rename_i es2 s2 hd2
+          simp only [Option.some.injEq, Bool.and_eq_true, beq_iff_eq] at h
+          obtain ⟨rfl, hr⟩ := h
+          exact ⟨es, s1, s2,
+            .cons (S := impl.withCrash Ci) (Crash.Step.recoverDone (hi.recoverDone hd1))
+              (.refl _) (List.append_nil _).symm,
+            .cons (S := spec.withCrash Cs) (Crash.Step.recoverDone (hs.recoverDone hd2))
+              (.refl _) (List.append_nil _).symm,
+            hr⟩
+      · split at h
+        · cases h
+        · rename_i es r1' hst
+          split at h
+          · rename_i hok
+            simp only [Bool.and_eq_true, List.isEmpty_iff] at hok
+            obtain ⟨es', s1, s2, hI, hS, hr⟩ := run_sound hi hs fuel _ _ h
+            refine ⟨es', s1, s2, ?_, hS, hr⟩
+            refine .cons (S := impl.withCrash Ci)
+              (Crash.Step.recoverStep (hi.recoverStep hst)) hI ?_
+            rw [hok.1.1]
+            rfl
+          · split at h
+            · cases h
+            · rename_i es2 r2' hst2
+              split at h
+              · rename_i hok
+                simp only [Bool.and_eq_true, beq_iff_eq] at hok
+                obtain ⟨es', s1, s2, hI, hS, hr⟩ := run_sound hi hs fuel _ _ h
+                refine ⟨es ++ es', s1, s2, ?_, ?_, hr⟩
+                · exact .cons (S := impl.withCrash Ci)
+                    (Crash.Step.recoverStep (hi.recoverStep hst)) hI rfl
+                · exact .cons (S := spec.withCrash Cs)
+                    (Crash.Step.recoverStep (hs.recoverStep (hok.1 ▸ hst2))) hS rfl
+              · cases h
+
+theorem CrashSimCheck.recover_sound [BEq Ev] [LawfulBEq Ev]
+    {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
+    (hi : c.impl.Sound impl Ci) (hs : c.spec.Sound spec Cs) {fuel : Nat} {crashes : List Nat}
+    {d1 : Ci.Disk} {d2 : Cs.Disk} (hc : c.recover fuel crashes d1 d2 = some true) :
+    ∃ es s1 s2,
+      (impl.withCrash Ci).Steps (.down d1) es (.up s1) ∧
+      (spec.withCrash Cs).Steps (.down d2) es (.up s2) ∧
+      c.rel s1 s2 = true := by
+  unfold CrashSimCheck.recover at hc
+  split at hc
+  · cases hc
+  · exact CrashSimCheck.run_sound hi hs fuel crashes (.inl (d1, d2)) hc
+
+/-- info: 'KayoPlausible.ExecSem.enabled_sound' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms ExecSem.enabled_sound
+
+/-- info: 'KayoPlausible.CrashSimCheck.crash_sound' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms CrashSimCheck.crash_sound
+
+/-- info: 'KayoPlausible.CrashSimCheck.recover_sound' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in
+#print axioms CrashSimCheck.recover_sound
+
+end CrashSound
+
+def NotFalsified (r : Option Bool) : Prop := r ≠ some false
 
 class Witnessed {P : Sort _} (p : P) where
   property : Property
@@ -299,6 +485,47 @@ instance (priority := low) (p : Prop) [Decidable p] : Witnessed p :=
 instance (pre post : Prop) [Decidable pre] [h : Witnessed post] : Witnessed (pre → post) :=
   if pre then ⟨h.property, h.values⟩ else ⟨.constant none, fun _ => []⟩
 
+def kleeneAnd : Option Bool → Option Bool → Option Bool
+  | some false, _ | _, some false => some false
+  | some true, some true => some true
+  | _, _ => none
+
+def kleeneOr : Option Bool → Option Bool → Option Bool
+  | some true, _ | _, some true => some true
+  | some false, some false => some false
+  | _, _ => none
+
+def Property.both (combine : Option Bool → Option Bool → Option Bool) (p q : Property) :
+    Property where
+  Input := Option p.Input × Option q.Input
+  generate := do
+    let a ← p.generate
+    let b ← q.generate
+    pure (some (a, b))
+  shrink s :=
+    (match s.1 with
+      | some a => (p.shrink a).map fun a' => (some a', s.2)
+      | none => []) ++
+    (match s.2 with
+      | some b => (q.shrink b).map fun b' => (s.1, some b')
+      | none => [])
+  check s := combine (s.1.bind p.check) (s.2.bind q.check)
+  render s :=
+    String.intercalate ", "
+      (((s.1.map p.render).toList ++ (s.2.map q.render).toList).filter (!·.isEmpty))
+
+def Witnessed.bothValues {p q : Property} (vp : p.Input → List String)
+    (vq : q.Input → List String) (s : Option p.Input × Option q.Input) : List String :=
+  (s.1.map vp).getD [] ++ (s.2.map vq).getD []
+
+instance (p q : Prop) [hp : Witnessed p] [hq : Witnessed q] : Witnessed (p ∧ q) where
+  property := .both kleeneAnd hp.property hq.property
+  values := Witnessed.bothValues hp.values hq.values
+
+instance (p q : Prop) [hp : Witnessed p] [hq : Witnessed q] : Witnessed (p ∨ q) where
+  property := .both kleeneOr hp.property hq.property
+  values := Witnessed.bothValues hp.values hq.values
+
 instance {α : Type} [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Prop)
     [h : ∀ x, Witnessed (p x)] : Witnessed (∀ x, p x) where
   property := Property.quantify fun x => (h x).property
@@ -307,7 +534,7 @@ instance {α : Type} [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Prop)
 def Witnessed.report {P : Sort _} (p : P) [h : Witnessed p] (tests : Nat) : Lean.Syntax :=
   let atoms := match h.property.search { tests } with
     | .passed n => ["passed", toString n]
-    | .gaveUp n => ["gaveUp", toString n]
+    | .gaveUp n k => ["gaveUp", toString n, toString k]
     | .falsified x steps trial => "falsified" :: toString trial :: toString steps :: h.values x.val
   .node .none `null (atoms.map (.atom .none)).toArray
 
@@ -320,7 +547,8 @@ namespace KayoPlausible.Tactic
 meta def run (target : Expr) (tests : Nat) : MetaM (List String) := do
   let inst ← try synthInstance (← mkAppM ``Witnessed #[target]) catch _ =>
     throwError "kayo_plausible cannot test the goal: each quantified type needs Arbitrary, \
-      Shrinkable, and Repr instances, and each proposition needs a Decidable instance{indentExpr target}"
+      Shrinkable, and Repr instances, and each proposition needs a Decidable instance; \
+      NotFalsified supports only ∀, →, ∧, and ∨{indentExpr target}"
   let value ← mkAppOptM ``Witnessed.report #[none, target, inst, mkNatLit tests]
   let stx ← withoutModifyingEnv do
     let name ← mkAuxDeclName `_kayo_plausible
@@ -377,9 +605,11 @@ meta def evalKayoPlausible : Tactic := fun stx => withMainContext do
   if target.hasMVar || target.hasLevelParam then
     throwError "kayo_plausible needs a goal without metavariables or universe parameters{indentExpr target}"
   match ← run target tests with
-  | ["passed", _] => pure ()
-  | ["gaveUp", n] =>
-    throwError "kayo_plausible gave up: no trial passed and {n} trials were discarded"
+  | ["passed", n] =>
+    unless n == toString tests do
+      throwError "kayo_plausible gave up: {n} of {tests} trials passed"
+  | ["gaveUp", n, k] =>
+    throwError "kayo_plausible gave up: {n} of {tests} trials passed and {k} trials were discarded"
   | "falsified" :: trial :: steps :: values =>
     throwError "kayo_plausible falsified the goal on trial {trial} after {steps} shrinks\
       {← explain target values}"
@@ -402,13 +632,14 @@ def down (skip : Nat) : SimDownCheck Nat Nat Nat Bool :=
 def replay (clearLog : Bool) :
     CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × Nat) × Bool) Nat Nat where
   impl := {
+    enabled := fun _ => true
     crash := fun s => some (s, 0)
     recoverStart := fun d => some (d, false)
     recoverStep := fun r =>
       if r.2 then none else some ([], ((r.1.1 + r.1.2, if clearLog then 0 else r.1.2), true))
     recoverCrash := fun r => some r.1
     recoverDone := fun r => if r.2 then some ([1], r.1.1) else none }
-  spec := .atomic some fun d => some ([1], d)
+  spec := .atomic (fun _ => true) some fun d => some ([1], d)
   rel := (· == ·)
   relDisk := fun d1 d2 => d1.1 + d1.2 == d2
   relRec := fun r1 r2 => (if r1.2 then r1.1.1 else r1.1.1 + r1.1.2) == r2
@@ -444,12 +675,12 @@ false instance:
 example : ∀ s : Nat, NotFalsified ((down 3).ends 200 s s) := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: no trial passed and 1000 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
 #guard_msgs in
 example : ∀ s : Nat, NotFalsified ((down 0).ends 0 s s) := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: no trial passed and 0 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 0 trials passed and 0 trials were discarded -/
 #guard_msgs in
 example : ∀ x : Nat, x = x := by
   kayo_plausible 0
@@ -486,6 +717,7 @@ example : ∀ s : Nat, NotFalsified ((up 0).step 8 s s) := by
 #within_ms 1000 in
 example : ∀ s : Nat, s < 4 → NotFalsified ((down 0).ends 200 s s) := by
   kayo_plausible
+  unfold NotFalsified
   decide
 
 /--
@@ -505,11 +737,137 @@ example : ∀ (d : Nat × Nat) (crashes : List Nat),
 #within_ms 1000 in
 example : ∀ k : Nat, k < 4 → NotFalsified ((replay true).recover 16 [k, k] (2, 3) 5) := by
   kayo_plausible
+  unfold NotFalsified
   decide
 
 #guard_msgs in
 example : ∀ x y : Nat, x + y = y + x := by
   kayo_plausible 500
   omega
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified none ∧ NotFalsified none := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified none ∨ NotFalsified none := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified (some true) ∧ NotFalsified none := by
+  kayo_plausible
+
+/--
+error: kayo_plausible falsified the goal on trial 1 after 0 shrinks
+  n := 0
+false instance:
+  NotFalsified none ∧ NotFalsified (some false)
+-/
+#guard_msgs in
+example : ∀ n : Nat, NotFalsified none ∧ NotFalsified (some false) := by
+  kayo_plausible
+
+/--
+error: kayo_plausible falsified the goal on trial 1 after 0 shrinks
+  n := 0
+false instance:
+  NotFalsified (some false) ∨ NotFalsified (some false)
+-/
+#guard_msgs in
+example : ∀ n : Nat, NotFalsified (some false) ∨ NotFalsified (some false) := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified (some false) ∨ NotFalsified none := by
+  kayo_plausible
+
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified none ∨ NotFalsified (some true) := by
+  kayo_plausible
+  intro _
+  exact .inr (by unfold NotFalsified; decide)
+
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified (some true) ∧ NotFalsified (some true) := by
+  kayo_plausible
+  intro _
+  unfold NotFalsified
+  decide
+
+/--
+error: kayo_plausible cannot test the goal: each quantified type needs Arbitrary, Shrinkable, and Repr instances, and each proposition needs a Decidable instance; NotFalsified supports only ∀, →, ∧, and ∨
+  ∀ (x : Nat), ¬NotFalsified none
+-/
+#guard_msgs in
+example : ∀ _ : Nat, ¬ NotFalsified none := by
+  kayo_plausible
+
+/--
+error: kayo_plausible cannot test the goal: each quantified type needs Arbitrary, Shrinkable, and Repr instances, and each proposition needs a Decidable instance; NotFalsified supports only ∀, →, ∧, and ∨
+  ∀ (x : Nat), NotFalsified none ↔ True
+-/
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified none ↔ True := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 45 of 100 trials passed and 1000 trials were discarded -/
+#guard_msgs in
+example : ∀ x : Nat, (x == 0) → True := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+#guard_msgs in
+example : ∀ x : Nat, (x == 123456789) → True := by
+  kayo_plausible
+
+def crashOnly (specEnabled : Bool) : CrashSimCheck Nat Nat Nat Nat Nat Nat Nat where
+  impl := .atomic (fun _ => true) some fun d => some ([], d)
+  spec := .atomic (fun _ => specEnabled) some fun d => some ([], d)
+  rel := (· == ·)
+  relDisk := (· == ·)
+  relRec := (· == ·)
+
+def stuckRecovery (specLive : Bool) : CrashSimCheck Nat Nat Nat Nat Nat Nat Nat where
+  impl := .atomic (fun _ => true) some fun d => some ([], d)
+  spec := .atomic (fun _ => true) some fun d => if specLive then some ([], d) else none
+  rel := (· == ·)
+  relDisk := (· == ·)
+  relRec := (· == ·)
+
+/--
+error: kayo_plausible falsified the goal on trial 1 after 0 shrinks
+  s := 0
+false instance:
+  NotFalsified ((crashOnly false).crash 0 0)
+-/
+#guard_msgs in
+example : ∀ s : Nat, NotFalsified ((crashOnly false).crash s s) := by
+  kayo_plausible
+
+#guard_msgs in
+example : ∀ s : Nat, s < 4 → NotFalsified ((crashOnly true).crash s s) := by
+  kayo_plausible
+  unfold NotFalsified
+  decide
+
+/--
+error: kayo_plausible falsified the goal on trial 1 after 0 shrinks
+  d := 0
+false instance:
+  NotFalsified ((stuckRecovery false).recover 8 [0] 0 0)
+-/
+#guard_msgs in
+example : ∀ d : Nat, NotFalsified ((stuckRecovery false).recover 8 [0] d d) := by
+  kayo_plausible
+
+#guard_msgs in
+example : ∀ d : Nat, d < 4 → NotFalsified ((stuckRecovery true).recover 8 [0] d d) := by
+  kayo_plausible
+  unfold NotFalsified
+  decide
 
 end KayoPlausible.TacticTest

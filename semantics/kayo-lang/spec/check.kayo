@@ -5368,12 +5368,14 @@ fn rule_return(b: KBlock) -> Option<KExpr> {
 
 // The return expression has the declared return type. `env` holds the binders of the `where` block.
 fn check_rule_return(wh: Option<KBlock>, ret_ty: Option<KType>, env: CheckEnv) -> Result<Unit, Str> {
-    match (wh, ret_ty) {
-        (Option::Some(b), Option::Some(t)) => match rule_return(b) {
-            Option::Some(e) => check_expected(e, t, env),
-            Option::None => Result::Ok(()),
-        },
-        _ => Result::Ok(()),
+    let ret = match wh {
+        Option::Some(b) => rule_return(b),
+        Option::None => Option::None,
+    };
+    match (ret, ret_ty) {
+        (Option::Some(e), Option::Some(t)) => check_expected(e, t, env),
+        (Option::Some(_), Option::None) => Result::Err("rule-return-without-type"),
+        (Option::None, _) => Result::Ok(()),
     }
 }
 
@@ -7347,6 +7349,43 @@ fn param_names_dup(ps: List<KParam>) -> Bool {
     }), Set::empty())
 }
 
+// The names that `p` binds, in source order.
+partial fn pat_binders(p: KPat) -> List<Str> {
+    match p {
+        KPat::Var(n) => [n],
+        KPat::At(n, sub) => List::concat([n], pat_binders(sub)),
+        KPat::Or(a, b) => List::concat(pat_binders(a), pat_binders(b)),
+        KPat::Tuple(a, rest) => pats_binders(List::concat([a], pat_list_vec(rest))),
+        KPat::CtorTuple(_, _, ps) => pats_binders(pat_list_vec(ps)),
+        KPat::CtorStruct(_, _, fs) | KPat::Struct(_, fs) | KPat::AnonStruct(fs) => pats_binders(List::map(field_pat_list_unpack(fs).0, |f| match f {
+            KFieldPat::Shorthand(n) => KPat::Var(n),
+            KFieldPat::Field(_, sub) => sub,
+        })),
+        KPat::List(es) => pats_binders(List::map(list_pat_elem_list_vec(es), |e| match e {
+            KListPatElem::Elem(sub) => sub,
+            KListPatElem::RestBind(n) => KPat::Var(n),
+            KListPatElem::RestWild => KPat::Wild,
+        })),
+        KPat::Bits(bs) => bit_binders(bs),
+        _ => [],
+    }
+}
+
+partial fn pats_binders(ps: List<KPat>) -> List<Str> {
+    match ps {
+        [] => [],
+        [p, rest @ ..] => List::concat(pat_binders(p), pats_binders(rest)),
+    }
+}
+
+// Two parameters of a lambda bind one name. `seen` holds the names of the earlier parameters.
+partial fn lambda_params_dup(ps: List<KPat>, seen: Set<Str>) -> Bool {
+    match ps {
+        [] => false,
+        [p, rest @ ..] => List::fold(pat_binders(p), false, |dup, n| dup || Set::contains(seen, n)) || lambda_params_dup(rest, bind_pat_names_set(p, seen)),
+    }
+}
+
 // Every parameter list that `item` declares outside a law.
 fn item_param_lists(item: KTopItem) -> List<List<KParam>> {
     match item {
@@ -7372,17 +7411,28 @@ fn item_param_lists(item: KTopItem) -> List<List<KParam>> {
     }
 }
 
-fn law_param_list(l: KLawDecl) -> List<KParam> {
+// The names that the quantifier of `l` binds.
+fn law_binders(l: KLawDecl) -> List<Str> {
     match l {
-        KLawDecl::Law(_, KLawBody::ForallVals(ps, _)) | KLawDecl::LawUsing(_, KLawBody::ForallVals(ps, _), _) | KLawDecl::Premise(_, KLawBody::ForallVals(ps, _), _) => ps,
-        _ => [],
+        KLawDecl::Law(_, body) | KLawDecl::LawUsing(_, body, _) | KLawDecl::Premise(_, body, _) => match body {
+            KLawBody::Expr(_) => [],
+            KLawBody::ForallVals(ps, _) => List::map(ps, |p| match p {
+                KParam::Param(n, _) => n,
+            }),
+            KLawBody::ForallSlice(es, _, _, _) | KLawBody::ForallSliceInst(es, _, _, _, _) => List::filter_map(list_pat_elem_list_vec(es), |e| match e {
+                KListPatElem::Elem(KPat::Var(n)) | KListPatElem::RestBind(n) => Option::Some(n),
+                _ => Option::None,
+            }),
+        },
     }
 }
 
-// The parameters of one declaration have distinct names.
+// The parameters of one declaration or quantifier have distinct names.
 fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
-    let lists = List::concat(List::fold(items, [], |acc, it| List::concat(acc, item_param_lists(it))), List::map(v2_all_laws(items), |l| law_param_list(l)));
-    if List::fold(lists, false, |dup, ps| dup || param_names_dup(ps)) {
+    let lists = List::fold(items, [], |acc, it| List::concat(acc, item_param_lists(it)));
+    let params_dup = List::fold(lists, false, |dup, ps| dup || param_names_dup(ps));
+    let laws_dup = List::fold(v2_all_laws(items), false, |dup, l| dup || has_dup_str(law_binders(l), Set::empty()));
+    if params_dup || laws_dup {
         Result::Err("duplicate-declaration")
     } else {
         Result::Ok(())
@@ -11399,7 +11449,12 @@ partial fn check_expr_parity(e: KExpr) -> Result<Unit, Str> {
             let _ = check_expr_parity(base)?;
             check_expr_list_parity(args)
         },
-        KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Try(a) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) | KExpr::HandleEffect(a, _) | KExpr::Lambda(_, a) | KExpr::Forall(_, _, a) | KExpr::Exists(_, _, a) => check_expr_parity(a),
+        KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Try(a) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) | KExpr::HandleEffect(a, _) | KExpr::Forall(_, _, a) | KExpr::Exists(_, _, a) => check_expr_parity(a),
+        KExpr::Lambda(ps, a) => if lambda_params_dup(pat_list_vec(ps), Set::empty()) {
+            Result::Err("duplicate-declaration")
+        } else {
+            check_expr_parity(a)
+        },
         KExpr::Handle(a, arms) => {
             let _ = check_expr_parity(a)?;
             check_handle_arms_parity(arms)

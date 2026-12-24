@@ -98,6 +98,50 @@ theorem find_variant_tuple_types_request_run (__k : Nat) (vs : (List KVariantDec
   cases __kayo_fn_find_variant_tuple_types_fuel __k vs vn <;> rfl
 
 
+theorem lambda_params_dup_zero (ps : (List KPat)) (seen : (KayoSet String)) :
+    __kayo_fn_lambda_params_dup_fuel 0 ps seen = .timeout := rfl
+
+theorem lambda_params_dup_raw_succ (__k : Nat) (ps : (List KPat)) (seen : (KayoSet String)) :
+    runFuel kayo_lambda_params_dup_step (__k + 1) (.call_lambda_params_dup ps seen) =
+      tagOutcome kayo_lambda_params_dupOut.ret_lambda_params_dup (KayoProg.run (__kayo_body_lambda_params_dup ps seen) (runFuel kayo_lambda_params_dup_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_lambda_params_dup ps seen) (runFuel kayo_lambda_params_dup_step __k) kayo_lambda_params_dupOut.ret_lambda_params_dup
+
+theorem lambda_params_dup_succ (__k : Nat) (ps : (List KPat)) (seen : (KayoSet String)) :
+    __kayo_fn_lambda_params_dup_fuel (__k + 1) ps seen = KayoProg.run (__kayo_body_lambda_params_dup ps seen) (runFuel kayo_lambda_params_dup_step __k) := by
+  unfold __kayo_fn_lambda_params_dup_fuel
+  rw [lambda_params_dup_raw_succ]
+  cases KayoProg.run (__kayo_body_lambda_params_dup ps seen) (runFuel kayo_lambda_params_dup_step __k) <;> rfl
+
+theorem lambda_params_dup_dispatch (__k : Nat) (ps : (List KPat)) (seen : (KayoSet String)) :
+    runFuel kayo_lambda_params_dup_step __k (.call_lambda_params_dup ps seen) = tagOutcome kayo_lambda_params_dupOut.ret_lambda_params_dup (__kayo_fn_lambda_params_dup_fuel __k ps seen) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [lambda_params_dup_raw_succ, lambda_params_dup_succ]
+
+theorem lambda_params_dup_return_tag (__k : Nat) (ps : (List KPat)) (seen : (KayoSet String)) (__out : kayo_lambda_params_dupOut)
+    (__h : runFuel kayo_lambda_params_dup_step __k (.call_lambda_params_dup ps seen) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_lambda_params_dup __v ∧ __kayo_fn_lambda_params_dup_fuel __k ps seen = .ok __v := by
+  rw [lambda_params_dup_dispatch] at __h
+  cases __r : __kayo_fn_lambda_params_dup_fuel __k ps seen <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem lambda_params_dup_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) (seen : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_lambda_params_dup (ε := ε) ps seen) (runFuel kayo_lambda_params_dup_step __k) =
+      match __kayo_fn_lambda_params_dup_fuel __k ps seen with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_lambda_params_dup KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, lambda_params_dup_dispatch]
+  cases __kayo_fn_lambda_params_dup_fuel __k ps seen <;> rfl
+
+theorem lambda_params_dup_request_run (__k : Nat) (ps : (List KPat)) (seen : (KayoSet String)) :
+    KayoProg.run (__kayo_req_lambda_params_dup (ε := Empty) ps seen) (runFuel kayo_lambda_params_dup_step __k) = __kayo_fn_lambda_params_dup_fuel __k ps seen := by
+  unfold KayoProg.run
+  rw [lambda_params_dup_request_eval]
+  cases __kayo_fn_lambda_params_dup_fuel __k ps seen <;> rfl
+
+
 theorem v2_type_names_zero (t : KType) (acc : (KayoSet String)) :
     __kayo_fn_v2_type_names_fuel 0 t acc = .timeout := rfl
 

@@ -15,9 +15,10 @@ use std::fmt::Write as _;
 
 use crate::lang::audit::review::CaseReviewStatus;
 use crate::lang::audit::{
-    AuditReport, AxisScore, AxisStatus, CaseAuditEntry, CaseKind, LegCellStatus, LegRunStatus,
-    PropertyRelation, SubjectRow,
+    AuditReport, AxisScore, AxisStatus, CaseAuditEntry, CaseKind, GapSeverity, LegCellStatus,
+    LegRunStatus, PlanSource, PropertyRelation, SubjectRow,
 };
+use crate::lang::backend::lean::obligations::Check;
 use crate::lang::compare::CompareLeg;
 
 /// Corpora with at most this many cases render every case as a full card.
@@ -104,6 +105,21 @@ pub fn render_audit_html_with_token(
         out.push_str("    </ul>\n  </div>\n</div>\n");
     }
 
+    // Gate failure alert (surfaces gate-only failures that are not soundness failures)
+    let extra_gate_failures: Vec<&String> = report
+        .gate_failures
+        .iter()
+        .filter(|msg| !report.soundness_failures.contains(*msg))
+        .collect();
+    if !report.gate_ok && !extra_gate_failures.is_empty() {
+        out.push_str("<div class=\"gate-bar\">\n  <div class=\"container\">\n");
+        out.push_str("    <strong>Gate failure</strong> — policy requirements not met:\n    <ul>\n");
+        for msg in &extra_gate_failures {
+            let _ = writeln!(out, "      <li>{}</li>", esc(msg));
+        }
+        out.push_str("    </ul>\n  </div>\n</div>\n");
+    }
+
     // Crisp neutral top bar
     out.push_str("<header>\n  <div class=\"container hdr-row\">\n    <div>\n");
     let _ = writeln!(out, "      <h1>{}</h1>", esc(&report.title));
@@ -115,6 +131,16 @@ pub fn render_audit_html_with_token(
         esc(head_badge),
         esc(&report.review_ledger_path)
     );
+    if let Some(t) = &report.phase_timings_ms {
+        let _ = write!(out, " &middot; elapsed <code>{}</code>", format_duration_ms(t.total_ms));
+    }
+    if report.cache_hits > 0 || report.cache_misses > 0 {
+        let _ = write!(
+            out,
+            " &middot; CAS <code>{} hit / {} miss</code>",
+            report.cache_hits, report.cache_misses
+        );
+    }
     let _ = writeln!(
         out,
         " &middot; <span class=\"mode-txt\">{mode_lbl}</span></div>"
@@ -169,47 +195,78 @@ pub fn render_audit_html_with_token(
     // Unified Scorecard Table (first-principles typographic ledger!)
     render_scorecard_table(&mut out, report);
 
-    // Navigation Tabs (default: Needs Review!)
+    // Compact collapsible Execution Plan & Phase Timings strip
+    render_execution_strip(&mut out, report);
+
+    // Pick initial tab from first principles: surface failures/gaps before empty review banners.
+    let initial_panel = if !report.soundness_ok || !report.gate_ok {
+        "gaps"
+    } else if needs_review_count > 0 {
+        "review"
+    } else if !report.gaps.is_empty() {
+        "gaps"
+    } else {
+        "all-cases"
+    };
+
+    // Navigation Tabs
     out.push_str("<nav class=\"tabs\">\n");
+    let tab_cls = |panel: &str| if panel == initial_panel { "tab active" } else { "tab" };
     let _ = writeln!(
         out,
-        "  <button class=\"tab active\" data-panel=\"review\">Needs Review <span class=\"cnt\" id=\"needs-rev-n\">{needs_review_count}</span></button>"
+        "  <button class=\"{}\" data-panel=\"gaps\">Worklist <span class=\"cnt\">{}</span></button>",
+        tab_cls("gaps"),
+        report.gaps.len()
     );
     let _ = writeln!(
         out,
-        "  <button class=\"tab\" data-panel=\"all-cases\">All Cases <span class=\"cnt\">{}</span></button>",
+        "  <button class=\"{}\" data-panel=\"review\">Needs Review <span class=\"cnt\" id=\"needs-rev-n\">{needs_review_count}</span></button>",
+        tab_cls("review")
+    );
+    let _ = writeln!(
+        out,
+        "  <button class=\"{}\" data-panel=\"all-cases\">All Cases <span class=\"cnt\">{}</span></button>",
+        tab_cls("all-cases"),
         report.cases.len()
     );
     let _ = writeln!(
         out,
-        "  <button class=\"tab\" data-panel=\"coverage\">Coverage <span class=\"cnt\">{} rules · {} obligations</span></button>",
+        "  <button class=\"{}\" data-panel=\"coverage\">Coverage <span class=\"cnt\">{}r · {}ob</span></button>",
+        tab_cls("coverage"),
         report.coverage.rules.len(),
         report.coverage.obligations.len()
     );
     let _ = writeln!(
         out,
-        "  <button class=\"tab\" data-panel=\"mutations\">Mutations &amp; Kills <span class=\"cnt\">{}/{} killed</span></button>",
+        "  <button class=\"{}\" data-panel=\"mutations\">Mutations <span class=\"cnt\">{}/{}</span></button>",
+        tab_cls("mutations"),
         report.mutations.killed, report.mutations.total
     );
     let _ = writeln!(
         out,
-        "  <button class=\"tab\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} Z3 laws · Lean {} · {} grammars</span></button>",
+        "  <button class=\"{}\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} Z3 · Lean {} · {}g</span></button>",
+        tab_cls("proofs"),
         report.proofs.laws_total,
         if report.proofs.lean_status == LegRunStatus::Ran {
             "ran"
         } else {
-            "NOT RUN"
+            "off"
         },
         report.proofs.grammars.len()
     );
     let _ = writeln!(
         out,
-        "  <button class=\"tab\" data-panel=\"waivers\">Waivers <span class=\"cnt\">{}</span></button>",
-        waived_count + report.coverage.waivers.len()
+        "  <button class=\"{}\" data-panel=\"waivers\">Waivers <span class=\"cnt\">{}</span></button>",
+        tab_cls("waivers"),
+        waived_count + report.coverage.waivers.len() + report.orphan_review_ids.len()
     );
     out.push_str("</nav>\n");
 
+    // Panel: Worklist (Gaps, Digest/Transform Invariants, Grammar Cross-Leg Parity)
+    render_worklist_panel(&mut out, report);
+
     // Panel: Needs Review / All Cases
+    let status_counts = case_status_counts(&report.cases);
     out.push_str("<section class=\"panel\" id=\"panel-cases\">\n");
     out.push_str("  <div class=\"toolbar\">\n    <div class=\"group-chips\" id=\"case-groups\">\n");
     out.push_str("      <button class=\"chip active\" data-group=\"all\">All groups</button>\n");
@@ -221,7 +278,27 @@ pub fn render_audit_html_with_token(
             esc(glabel)
         );
     }
-    out.push_str("    </div>\n    <div class=\"toolbar-actions\">\n");
+    out.push_str("    </div>\n");
+    let status_buckets = [
+        ("fail", "Failing", status_counts.failed),
+        ("gap", "Declared gaps", status_counts.gaps),
+        ("waived", "Waived", status_counts.waived),
+        ("holds", "Holds", status_counts.holds),
+    ];
+    if status_buckets.iter().filter(|(_, _, c)| *c > 0).count() > 1 {
+        out.push_str("    <div class=\"group-chips\" id=\"case-statuses\">\n");
+        out.push_str("      <button class=\"chip active\" data-status=\"all\">All determinations</button>\n");
+        for (key, label, count) in status_buckets {
+            if count > 0 {
+                let _ = writeln!(
+                    out,
+                    "      <button class=\"chip\" data-status=\"{key}\">{label} <span class=\"muted\">({count})</span></button>"
+                );
+            }
+        }
+        out.push_str("    </div>\n");
+    }
+    out.push_str("    <div class=\"toolbar-actions\">\n");
     out.push_str("      <input class=\"search\" id=\"case-search\" type=\"search\" placeholder=\"Filter id, path, result, hash...\" />\n");
     out.push_str("      <button class=\"btn\" id=\"toggle-all-source\">Expand source</button>\n");
     out.push_str("      <button class=\"btn approve-all\" id=\"approve-visible-btn\">Approve visible</button>\n");
@@ -268,6 +345,11 @@ pub fn render_audit_html_with_token(
         out,
         "const TARGET_MANIFEST = {};",
         script_json_string(&report.target)
+    );
+    let _ = writeln!(
+        out,
+        "const INITIAL_PANEL = {};",
+        script_json_string(initial_panel)
     );
     out.push_str(JS);
     out.push_str("\n</script>\n</body>\n</html>\n");
@@ -354,11 +436,13 @@ fn render_scorecard_table(out: &mut String, report: &AuditReport) {
                     let tip = help_icon(&tip_text);
                     let _ = writeln!(
                         out,
-                        "      <tr class=\"sub-row\" data-jump=\"all-cases\"><td class=\"indent\"><code>{}</code> {tip}</td><td class=\"num mono\">{} cases</td><td class=\"num mono\">{}</td><td></td><td>{deficit}</td></tr>",
+                        "      <tr class=\"sub-row\" data-jump=\"mutations\"><td class=\"indent\"><code>{}</code> {tip}</td><td class=\"num mono\">{} cases</td><td class=\"num mono\">{}</td><td></td><td>{deficit}</td></tr>",
                         esc(&prop.name),
                         prop.cases.len(),
                         if prop.holds {
                             "<span class=\"c-ok\">Holds</span>"
+                        } else if prop.xpass {
+                            "<span class=\"c-fail\">XPass</span>"
                         } else if prop.waived {
                             "<span class=\"c-warn\">Waived</span>"
                         } else {
@@ -413,6 +497,7 @@ fn render_scorecard_table(out: &mut String, report: &AuditReport) {
     out.push_str("    </tbody>\n  </table>\n</section>\n");
 }
 
+#[expect(clippy::too_many_lines, reason = "maps each axis key to its honest nonzero deficit labels")]
 fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
     let cls = match ax.status {
         AxisStatus::Pass => "ok",
@@ -430,6 +515,9 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             "z3-overlaps" => "overlapping",
             "review" => "stale waivers",
             "transforms" => "invariant failures",
+            "mutations" => "inconclusive",
+            "spec-properties" => "violated",
+            "grammar-tooling" | "grammar-gen-parity" | "fmt-metamorphic" | "fmt-2d" => "failed",
             _ => "DoesNotHold",
         };
         parts.push(format!("<span class=\"c-fail\">{} {lbl}</span>", ax.failed));
@@ -465,7 +553,13 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
                 "spec-self-tests" => "not run",
                 "rule-obligations" | "grammar-obligations" => "unreached (0 hits)",
                 "declared-obligations" => "unreached",
-                "z3-laws" | "z3-overlaps" => "inconclusive",
+                "semantic-depth-coverage"
+                | "compiler-diagnostics"
+                | "fmt-completeness"
+                | "fmt-2d"
+                | "fmt-lr" => "uncovered",
+                "grammar-gen-parity" => "skipped / unprobed",
+                "z3-laws" | "z3-overlaps" | "fmt-metamorphic" => "inconclusive",
                 "lean-proof-package" => "advisory / unverified",
                 key if key.starts_with("lean-") => "pending kernel audit",
                 "grammar-unambiguity" => "conflicts / advisory",
@@ -484,9 +578,10 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
     };
 
     let tip = help_icon(axis_help(&ax.key));
+    let anchor = axis_anchor(&ax.key).map_or_else(String::new, |id| format!(" data-anchor=\"{id}\""));
     let _ = writeln!(
         out,
-        "      <tr class=\"axis-row\" data-jump=\"{}\">",
+        "      <tr class=\"axis-row\" data-jump=\"{}\"{anchor}>",
         esc(&ax.drill_tab)
     );
     let _ = writeln!(
@@ -512,6 +607,30 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
     out.push_str("      </tr>\n");
 }
 
+fn axis_anchor(key: &str) -> Option<&'static str> {
+    match key {
+        "transforms" => Some("sec-transforms"),
+        "grammar-gen-parity" | "grammar-tooling" => Some("sec-grammar-fuzz"),
+        "rule-obligations" => Some("sec-rules"),
+        "grammar-obligations" => Some("sec-grammar-prod"),
+        "declared-obligations" => Some("sec-obligations"),
+        "semantic-depth-coverage" => Some("sec-semantic-cov"),
+        "fmt-completeness" | "fmt-2d" | "fmt-lr" | "fmt-metamorphic" => Some("sec-fmt"),
+        "compiler-diagnostics" => Some("sec-compiler-diag"),
+        "properties" => Some("sec-properties"),
+        "curated-mutations" => Some("sec-curated-mut"),
+        "mutations" => Some("sec-auto-mut"),
+        "spec-properties" => Some("sec-spec-props"),
+        "z3-laws" => Some("sec-z3-laws"),
+        "z3-overlaps" => Some("sec-z3-overlaps"),
+        "z3-bounds" => Some("sec-z3-bounds"),
+        "lean-proof-package" => Some("sec-lean-pkg"),
+        k if k.starts_with("lean-") => Some("sec-lean-theorems"),
+        "grammar-unambiguity" => Some("sec-grammars"),
+        _ => None,
+    }
+}
+
 fn help_icon(text: &str) -> String {
     format!(
         "<span class=\"help-wrap\" tabindex=\"0\" role=\"button\" aria-label=\"Explain this check\"><span class=\"help-q\">?</span><span class=\"help-pop\">{}</span></span>",
@@ -527,16 +646,32 @@ fn axis_help(key: &str) -> &'static str {
         "spec-self-tests" => {
             "Runs every test declared by the specification on all five legs independently of the corpus selection."
         }
+        "object-legs" => {
+            "Compares object-language backend subjects (CoreEval, Native, Lean, KORE-Lean) configured with `role = \"object\"`."
+        }
         "checks" => "Runs every corpus case across the reference specification and each implementation subject under the flow's projection (e.g. `result (end)` or `WasmResult`). Every subject in domain must produce the exact same projected result (`Holds`).",
-        "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs` or `distinct_outputs` across a named group of cases under a projection).",
+        "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs`, `distinct_outputs`, or `fixed_point` across a named group of cases under a projection).",
+        "grammar-tooling" => "Validates emitted TextMate and Tree-sitter tooling artifacts against Purdom-generated grammar sentences.",
+        "grammar-gen-parity" => "Fuzzes generated grammar inputs across CoreEval and compiled subjects (Native/Lean) checking parse, unparse, highlight, and driver evaluation parity.",
+        "transforms" => "Checks canonical Core-IR content-addressing digest stability and per-case blast-radius dependency witnesses (`CaseDepSet`).",
+        "fmt-metamorphic" => "Runs universal metamorphic formatter operators (idempotence, trivia/comment attachment, token-preservation) across the formatter corpus.",
         "rule-obligations" => "Counts how many `machine` `rule`s and spec functions actually fired dynamically during `core-eval`. Any 0-hit entry is an unreached obligation (dead or untested spec code).",
         "grammar-obligations" => "Counts how many user-declared `grammar` productions actually reduced dynamically while parsing corpus inputs during `core-eval`. Any 0-hit production is an untested syntax form.",
-        "declared-obligations" => "Checks explicit `[[obligation]]` entries declared in `hillclimb.toml` (required corpus cases, static/runtime refusal codes, or fired rules).",
+        "declared-obligations" => "Checks explicit `[[obligation]]` entries declared in `hillclimb.toml` (required corpus cases, static/runtime refusal codes, fired rules, queries, or `[[fmt_pattern]]` hits).",
+        "compiler-diagnostics" => "Checks that every static refusal code registered in `DIAGNOSTIC_CATALOG` is exercised by at least one holding corpus case.",
+        "semantic-depth-coverage" => "Tracks dense semantic obligations over sealed World-1 IR: function/rule branches, depth-2 rule windows and call/effect/syntax edges, grammar slots/negatives, lexer boundaries, and guard MC/DC.",
+        "fmt-completeness" => "5-axis formatter & lint completeness: constructs, layout slots/directives, token-boundary spacing pairs, positive+negative lint checks, and formatter mutation kills.",
+        "fmt-2d" => "2D formatter completeness over trivia shapes, `(directive, trivia)` cells, and multi-character token merge hazards.",
+        "fmt-lr" => "Coverage of positive precedence/associativity-resolved `LR(1)` conflict cells in the grammar.",
         "curated-mutations" => "Curated spec misunderstandings from sibling `MUTATIONS.toml`, applied in-memory to `[spec]` and checked against the full `hillclimb.toml` corpus (killed = at least one corpus case catches the spec bug).",
-        "mutations" => "Automatically injects small bugs into `[spec]`'s surface `.kayo` AST (`+`→`-`, drop `requires`, swap `if`, flip `Bool`), re-elaborates to Core-IR, and checks whether the corpus catches them. Killed = outcome changed; Survived = corpus blind spot.",
-        "z3-laws" => "Translates every `law name: forall ...` in your `.kayo` files to SMT-LIB2 and asks Z3 for a counterexample across ALL inputs. `proved` = `unsat`; `refuted` = concrete counterexample (hard soundness failure); `inconclusive` = outside QF_LIA/QF_NIA fragment (needs Lean 4).",
+        "mutations" => "Automatically injects small bugs into `[spec]`'s surface `.kayo` AST and Core-IR (`+`→`-`, drop `requires`, swap `if`, flip `Bool`), re-elaborates, and checks whether the corpus catches them. Killed = outcome changed; Survived = corpus blind spot.",
+        "z3-laws" => "Translates every `law name: forall ...` in your `.kayo` files to SMT-LIB2 and asks Z3 for a counterexample across ALL inputs. `proved` = `unsat`; `refuted` = core-eval-confirmed counterexample (hard soundness failure); `inconclusive` = outside SMT fragment (checked by Rust law search / Lean 4).",
         "z3-overlaps" => "Checks pairs of autonomous `machine` rules whose guards aren't syntactically disjoint by asking Z3 whether `guard_A ∧ guard_B` is satisfiable (preventing non-deterministic ambiguity).",
         "lean-roundtrips" => "Generated mapping theorems check decoding after encoding within the stated domain.",
+        "lean-canonical" => "Generated mapping theorems check canonical re-encoding after decoding within the stated domain.",
+        "lean-readonly-input" | "lean-readonly-step" | "lean-readonly-star" => "Generated theorems proving `readonly` tapes remain unchanged across callable rules, single autonomous steps, and multi-step runs.",
+        "lean-step-complete" => "Generated step completeness theorems relate the step relation back to autonomous execution.",
+        "lean-determinism" => "Generated theorems proving autonomous machine execution is deterministic.",
         "spec-properties" => "Only gated specification assertions contribute to this score. The proof panel also lists advisory measurements.",
         "lean-proof-package" => "Named package theorems checked by the Lean kernel. Advisory names have no verification credit.",
         "lean-fuel-mono" => "Increasing the fuel budget preserves a completed evaluation.",
@@ -544,6 +679,7 @@ fn axis_help(key: &str) -> &'static str {
         "grammar-unambiguity" => "Formal grammar class check on every `grammar` block: `LL(1)` and precedence-resolved `LR(1)` mathematically prove unambiguity. When conflicts exist, bounded search looks for a concrete shortest ambiguous token sequence. Advisory by default; set `[hillclimb] grammar_class = \"lr1\"` or `\"ll1\"` in `hillclimb.toml` to enforce.",
         "z3-bounds" => "Advisory check on every checked fixed-width `+`/`-`/`*` inside `machine` rules: `safe` means Z3 proved overflow/underflow unreachable under the rule's guards; warnings show extreme inputs that trigger runtime overflow refusal.",
         "review" => "Reconciles every corpus file's BLAKE3 content identity against `REVIEW.toml`. Unchanged signed-off files stay `approved`; edited files become `changed` with inline diffs vs their signed-off commit; edited waivers become `stale waiver` soundness failures.",
+        k if k.starts_with("fmt:") => "Checks canonical formatting projection parity and fixed-point behavior across corpus cases.",
         _ => "Measured check in this Kayo flow audit report.",
     }
 }
@@ -689,6 +825,405 @@ fn clipped(text: &str) -> String {
     }
 }
 
+fn format_duration_ms(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms} ms")
+    } else if ms < 60_000 {
+        format!("{}.{} s", ms / 1_000, (ms % 1_000) / 100)
+    } else {
+        format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1_000)
+    }
+}
+
+const fn plan_source_label(src: PlanSource) -> &'static str {
+    match src {
+        PlanSource::Cli => "cli",
+        PlanSource::Fast => "fast",
+        PlanSource::Manifest => "manifest",
+        PlanSource::Default => "default",
+    }
+}
+
+fn format_leg_list(legs: &[CompareLeg]) -> String {
+    if legs.is_empty() {
+        "none".to_owned()
+    } else {
+        legs.iter()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "renders compact execution plan and phase timing telemetry strip")]
+fn render_execution_strip(out: &mut String, report: &AuditReport) {
+    if report.plan.is_none()
+        && report.phase_timings_ms.is_none()
+        && report.cache_hits == 0
+        && report.cache_misses == 0
+    {
+        return;
+    }
+    let mut summary_parts = Vec::new();
+    if let Some(plan) = &report.plan {
+        summary_parts.push(format!(
+            "subjects: {} ({})",
+            format_leg_list(&plan.subject_legs.value),
+            plan_source_label(plan.subject_legs.source)
+        ));
+        if !plan.object_legs.value.is_empty() {
+            summary_parts.push(format!("objects: {}", format_leg_list(&plan.object_legs.value)));
+        }
+        let mut flags = Vec::new();
+        flags.push(if plan.z3_proofs.value { "Z3:on" } else { "Z3:off" });
+        flags.push(if plan.law_search.value {
+            "law-search:on"
+        } else {
+            "law-search:off"
+        });
+        flags.push(if plan.mutations.value {
+            "mutations:on"
+        } else {
+            "mutations:off"
+        });
+        flags.push(if plan.lean_live.value {
+            "lean-live:on"
+        } else {
+            "lean-live:off"
+        });
+        summary_parts.push(flags.join(" · "));
+        if !plan.unmet_manifest_requirements.is_empty() {
+            summary_parts.push(format!(
+                "{} unmet manifest req(s)",
+                plan.unmet_manifest_requirements.len()
+            ));
+        }
+    }
+    if let Some(t) = &report.phase_timings_ms {
+        summary_parts.push(format!("elapsed {}", format_duration_ms(t.total_ms)));
+    }
+    if report.cache_hits > 0 || report.cache_misses > 0 {
+        summary_parts.push(format!(
+            "CAS {} hit / {} miss",
+            report.cache_hits, report.cache_misses
+        ));
+    }
+
+    let mut body = String::new();
+    if let Some(plan) = &report.plan {
+        if !plan.unmet_manifest_requirements.is_empty() {
+            body.push_str("<div class=\"fail-box\"><div class=\"fail-hdr\">Unmet manifest requirements (switched off on CLI)</div><ul>");
+            for req in &plan.unmet_manifest_requirements {
+                let _ = writeln!(body, "<li><code>{}</code></li>", esc(req));
+            }
+            body.push_str("</ul></div>");
+        }
+        body.push_str("<table class=\"data-tbl\"><thead><tr><th>Execution Axis</th><th>Effective Value</th><th>Source</th></tr></thead><tbody>");
+        let rows: [(&str, String, PlanSource); 7] = [
+            (
+                "Subject legs",
+                format_leg_list(&plan.subject_legs.value),
+                plan.subject_legs.source,
+            ),
+            (
+                "Object legs",
+                format_leg_list(&plan.object_legs.value),
+                plan.object_legs.source,
+            ),
+            (
+                "Grammar parity legs",
+                format_leg_list(&plan.fuzz_legs.value),
+                plan.fuzz_legs.source,
+            ),
+            (
+                "Live Lean verification",
+                if plan.lean_live.value { "enabled" } else { "disabled" }.to_owned(),
+                plan.lean_live.source,
+            ),
+            (
+                "Z3 proofs (laws, overlaps, bounds)",
+                if plan.z3_proofs.value { "enabled" } else { "disabled" }.to_owned(),
+                plan.z3_proofs.source,
+            ),
+            (
+                "In-process Rust law search",
+                if plan.law_search.value { "enabled" } else { "disabled" }.to_owned(),
+                plan.law_search.source,
+            ),
+            (
+                "Mutation campaigns",
+                if plan.mutations.value { "enabled" } else { "disabled" }.to_owned(),
+                plan.mutations.source,
+            ),
+        ];
+        for (label, val, src) in rows {
+            let _ = writeln!(
+                body,
+                "<tr><td>{label}</td><td><code>{}</code></td><td class=\"mono muted\">{}</td></tr>",
+                esc(&val),
+                plan_source_label(src)
+            );
+        }
+        body.push_str("</tbody></table>");
+    }
+    if let Some(t) = &report.phase_timings_ms {
+        body.push_str("<table class=\"data-tbl\"><thead><tr><th>Audit Phase</th><th class=\"num\">Duration</th><th class=\"num\">Share</th></tr></thead><tbody>");
+        let phases = [
+            ("Flow, subjects &amp; reporting", t.flow_ms),
+            ("Coverage &amp; obligations", t.coverage_ms),
+            ("Curated mutations (MUTATIONS.toml)", t.curated_mutations_ms),
+            ("Auto mutations (AST + Core-IR)", t.auto_mutations_ms),
+            ("Grammar cross-leg parity", t.fuzz_ms),
+            ("Proofs (main-thread + wait)", t.proofs_ms),
+            ("Formatter &amp; lint completeness", t.fmt_ms),
+        ];
+        for (label, ms) in phases {
+            let pct = if t.total_ms > 0 {
+                let tenths = (u128::from(ms) * 1000) / u128::from(t.total_ms);
+                format!("{}.{}%", tenths / 10, tenths % 10)
+            } else {
+                "—".to_owned()
+            };
+            let _ = writeln!(
+                body,
+                "<tr><td>{label}</td><td class=\"num mono\">{}</td><td class=\"num mono muted\">{pct}</td></tr>",
+                format_duration_ms(ms)
+            );
+        }
+        let _ = writeln!(
+            body,
+            "<tr><td><strong>Total wall time</strong></td><td class=\"num mono\"><strong>{}</strong></td><td class=\"num mono\">100%</td></tr>",
+            format_duration_ms(t.total_ms)
+        );
+        if t.proof_worker_ms > 0 {
+            let _ = writeln!(
+                body,
+                "<tr><td class=\"muted\">Concurrent Lean audit worker (overlaps phases)</td><td class=\"num mono muted\">{}</td><td class=\"num muted\">overlap</td></tr>",
+                format_duration_ms(t.proof_worker_ms)
+            );
+        }
+        body.push_str("</tbody></table>");
+    }
+    let tone = if report
+        .plan
+        .as_ref()
+        .is_some_and(|p| !p.unmet_manifest_requirements.is_empty())
+    {
+        FoldTone::Warn
+    } else {
+        FoldTone::Info
+    };
+    let row_cnt = usize::from(report.plan.is_some()) * 7
+        + usize::from(report.phase_timings_ms.is_some()) * 8;
+    render_fold_bar(
+        out,
+        tone,
+        row_cnt,
+        &format!("Execution Plan &amp; Timings · {}", esc(&summary_parts.join(" · "))),
+        &body,
+    );
+}
+
+const fn gap_severity_meta(sev: GapSeverity) -> (&'static str, &'static str, &'static str) {
+    match sev {
+        GapSeverity::Soundness => ("soundness", "SOUNDNESS", "rev-fail"),
+        GapSeverity::Gap => ("gap", "GAP", "rev-warn"),
+        GapSeverity::Proof => ("proof", "PROOF", "rev-warn"),
+        GapSeverity::Mutation => ("mutation", "MUTATION", "rev-warn"),
+        GapSeverity::Coverage => ("coverage", "COVERAGE", "rev-info"),
+        GapSeverity::Hygiene => ("hygiene", "HYGIENE", "muted"),
+        GapSeverity::Review => ("review", "REVIEW", "rev-info"),
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "renders prioritized gap worklist, transform invariants, and grammar parity details")]
+fn render_worklist_panel(out: &mut String, report: &AuditReport) {
+    const MAX_WORKLIST_ROWS: usize = 500;
+    out.push_str("<section class=\"panel hidden\" id=\"panel-gaps\">\n");
+
+    let mut sev_counts: BTreeMap<GapSeverity, usize> = BTreeMap::new();
+    for g in &report.gaps {
+        *sev_counts.entry(g.severity).or_default() += 1;
+    }
+
+    let _ = writeln!(
+        out,
+        "  <h2>Prioritized Actionable Worklist — {} gap{}</h2>",
+        report.gaps.len(),
+        if report.gaps.len() == 1 { "" } else { "s" }
+    );
+    if report.gaps.is_empty() {
+        out.push_str("  <p class=\"empty-note\">No remaining gaps in this audit report.</p>\n");
+    } else {
+        out.push_str("  <div class=\"toolbar\">\n    <div class=\"group-chips\" id=\"gap-severities\">\n");
+        let _ = writeln!(
+            out,
+            "      <button class=\"chip active\" data-sev=\"all\">All <span class=\"muted\">({})</span></button>",
+            report.gaps.len()
+        );
+        for sev in [
+            GapSeverity::Soundness,
+            GapSeverity::Gap,
+            GapSeverity::Proof,
+            GapSeverity::Mutation,
+            GapSeverity::Coverage,
+            GapSeverity::Hygiene,
+            GapSeverity::Review,
+        ] {
+            if let Some(&cnt) = sev_counts.get(&sev) {
+                let (key, lbl, _) = gap_severity_meta(sev);
+                let _ = writeln!(
+                    out,
+                    "      <button class=\"chip\" data-sev=\"{key}\">{lbl} <span class=\"muted\">({cnt})</span></button>"
+                );
+            }
+        }
+        out.push_str("    </div>\n    <div class=\"toolbar-actions\">\n");
+        out.push_str("      <input class=\"search\" id=\"gap-search\" type=\"search\" placeholder=\"Filter axis, id, file, action...\" />\n");
+        out.push_str("    </div>\n  </div>\n");
+
+        if report.gaps.len() > MAX_WORKLIST_ROWS {
+            let _ = writeln!(
+                out,
+                "  <p class=\"muted\">Showing the top {MAX_WORKLIST_ROWS} of {} gaps in severity/dominator order. Run <code>kayo hillclimb {} --next --json</code> for the full machine-readable worklist.</p>",
+                report.gaps.len(),
+                esc(&report.target)
+            );
+        }
+        out.push_str("  <table class=\"data-tbl\" id=\"gap-tbl\"><thead><tr><th class=\"num\">#</th><th>Severity</th><th>Axis</th><th>Target</th><th>Summary &amp; Next Action</th></tr></thead><tbody>\n");
+        for (idx, g) in report.gaps.iter().take(MAX_WORKLIST_ROWS).enumerate() {
+            let (sev_key, sev_lbl, sev_cls) = gap_severity_meta(g.severity);
+            let file_html = g
+                .file
+                .as_deref()
+                .map_or_else(String::new, |f| format!("<div class=\"mono sm muted\">{}</div>", esc(f)));
+            let _ = writeln!(
+                out,
+                "    <tr class=\"gap-row\" data-sev=\"{sev_key}\"><td class=\"num mono muted\">{}</td><td><span class=\"rev-tag {sev_cls}\">{sev_lbl}</span></td><td><code>{}</code></td><td><code>{}</code>{file_html}</td><td><div>{}</div><div class=\"sm muted\">&rarr; {}</div></td></tr>",
+                idx + 1,
+                esc(&g.axis),
+                esc(&g.id),
+                esc(&g.summary),
+                esc(&g.action)
+            );
+        }
+        out.push_str("  </tbody></table>\n");
+    }
+
+    // Digest & Blast-Radius Invariants (`report.transforms`)
+    if let Some(tf) = &report.transforms {
+        let _ = writeln!(
+            out,
+            "  <h2 id=\"sec-transforms\">Digest &amp; Blast-Radius Invariants — {} / {} passed</h2>",
+            tf.checks_passed, tf.checks_total
+        );
+        let _ = writeln!(
+            out,
+            "  <p class=\"muted\">World-1 declarations hashed: <strong>{}</strong> &middot; per-case <code>CaseDepSet</code> witnesses recorded: <strong>{}</strong></p>",
+            tf.world1_decls_hashed, tf.case_depsets_recorded
+        );
+        if !tf.failures.is_empty() {
+            let _ = writeln!(
+                out,
+                "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Invariant Failures ({})</div><ul>",
+                tf.failures.len()
+            );
+            for f in &tf.failures {
+                let _ = writeln!(out, "    <li><code>{}</code></li>", esc(f));
+            }
+            out.push_str("  </ul></div>\n");
+        }
+    }
+
+    // Grammar Cross-Leg Parity (`report.grammar_fuzz`)
+    if let Some(gf) = &report.grammar_fuzz {
+        let rate_str = gf
+            .finished_rate()
+            .map_or_else(|| "—".to_owned(), |r| format!("{:.1}%", r * 100.0));
+        let _ = writeln!(
+            out,
+            "  <h2 id=\"sec-grammar-fuzz\">Grammar Cross-Leg Parity — {} / {} passed ({} skipped · finished rate {rate_str})</h2>",
+            gf.passed,
+            gf.total_probes,
+            gf.skipped_probes
+        );
+        if !gf.grammars_checked.is_empty() {
+            let _ = writeln!(
+                out,
+                "  <p class=\"muted\">Grammars checked: <code>{}</code></p>",
+                esc(&gf.grammars_checked.join(", "))
+            );
+        }
+        if !gf.legs.is_empty() {
+            out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Subject Leg</th><th class=\"num\">Attempted</th><th class=\"num\">Finished</th><th class=\"num\">Refused</th><th class=\"num\">Skipped</th><th class=\"num\">Unfinished</th></tr></thead><tbody>\n");
+            for (leg, cnt) in &gf.legs {
+                let unf_cls = if cnt.unfinished > 0 { "c-warn" } else { "muted" };
+                let _ = writeln!(
+                    out,
+                    "    <tr><td><code>{}</code></td><td class=\"num mono\">{}</td><td class=\"num mono c-ok\">{}</td><td class=\"num mono\">{}</td><td class=\"num mono muted\">{}</td><td class=\"num mono {unf_cls}\">{}</td></tr>",
+                    esc(leg),
+                    cnt.attempted,
+                    cnt.finished,
+                    cnt.refused,
+                    cnt.skipped,
+                    cnt.unfinished
+                );
+            }
+            out.push_str("  </tbody></table>\n");
+        }
+        if !gf.skipped.is_empty() {
+            out.push_str("  <div class=\"warn-box\"><div class=\"warn-hdr\">&#9888; Ungraded Grammar / Leg Combinations</div><ul>\n");
+            for s in &gf.skipped {
+                let _ = writeln!(out, "    <li>{}</li>", esc(s));
+            }
+            out.push_str("  </ul></div>\n");
+        }
+        if !gf.failures.is_empty() {
+            let _ = writeln!(
+                out,
+                "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Grammar Parity Counterexamples ({})</div><ul>",
+                gf.failures.len()
+            );
+            for f in &gf.failures {
+                let _ = writeln!(out, "    <li><code>{}</code></li>", esc(f));
+            }
+            out.push_str("  </ul></div>\n");
+        }
+    }
+
+    out.push_str("</section>\n");
+}
+
+#[derive(Default)]
+struct CaseStatusCounts {
+    failed: usize,
+    gaps: usize,
+    waived: usize,
+    holds: usize,
+}
+
+fn case_status_key(c: &CaseAuditEntry) -> &'static str {
+    match c.determination_kind() {
+        CaseKind::Failed | CaseKind::Incomplete | CaseKind::XPass => "fail",
+        CaseKind::Gap => "gap",
+        CaseKind::Waived => "waived",
+        CaseKind::Holds | CaseKind::Skipped => "holds",
+    }
+}
+
+fn case_status_counts(cases: &[CaseAuditEntry]) -> CaseStatusCounts {
+    let mut out = CaseStatusCounts::default();
+    for c in cases {
+        match case_status_key(c) {
+            "fail" => out.failed += 1,
+            "gap" => out.gaps += 1,
+            "waived" => out.waived += 1,
+            _ => out.holds += 1,
+        }
+    }
+    out
+}
+
 /// Summary row without source; the filter script searches its text.
 fn render_case_row(out: &mut String, c: &CaseAuditEntry) {
     let (_, rev_lbl, rev_cls) = review_labels(c.review.status);
@@ -717,8 +1252,9 @@ fn render_case_row(out: &mut String, c: &CaseAuditEntry) {
     };
     let _ = writeln!(
         out,
-        "<tr class=\"case-row\" data-group=\"{}\"{}><td><code>{}</code> <small>{}</small> {}</td><td{}><code>{}</code></td><td>{}</td><td>{review}</td></tr>",
+        "<tr class=\"case-row\" data-group=\"{}\" data-status=\"{}\"{}><td><code>{}</code> <small>{}</small> {}</td><td{}><code>{}</code></td><td>{}</td><td>{review}</td></tr>",
         esc(&c.group_key),
+        case_status_key(c),
         if needs_review(c) { " data-needs-review=\"1\"" } else { "" },
         esc(&c.id),
         esc(&c.path),
@@ -788,9 +1324,10 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
 
     let _ = writeln!(
         out,
-        "    <article class=\"card\" data-id=\"{}\" data-group=\"{}\" data-review=\"{rev_key}\" data-needs-review=\"{}\" data-search=\"{}\">",
+        "    <article class=\"card\" data-id=\"{}\" data-group=\"{}\" data-status=\"{}\" data-review=\"{rev_key}\" data-needs-review=\"{}\" data-search=\"{}\">",
         esc(&c.id),
         esc(&c.group_key),
+        case_status_key(c),
         u8::from(needs_review(c)),
         esc(&search_blob)
     );
@@ -902,17 +1439,17 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
     let leg_summary: Vec<String> = canonical
         .into_iter()
         .chain(others)
-        .map(|name| {
-            let cell = &c.legs[name];
+        .filter_map(|name| {
+            let cell = c.legs.get(name)?;
             let (class, label) = leg_status_label(cell.status);
             let detail = cell
                 .detail
                 .as_deref()
                 .map_or_else(String::new, |d| format!(" — {}", esc(d)));
-            format!(
+            Some(format!(
                 "<span class=\"tag {class}\">{}: {label}{detail}</span>",
                 esc(name)
-            )
+            ))
         })
         .collect();
 
@@ -928,6 +1465,20 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
         "        <div class=\"foot-right\">{}</div>",
         leg_summary.join(" &middot; ")
     );
+    if !c.rule_hits.is_empty() {
+        let top: Vec<String> = c
+            .rule_hits
+            .iter()
+            .take(12)
+            .map(|(r, h)| format!("{r} ({h})"))
+            .collect();
+        let _ = writeln!(
+            out,
+            "        <div class=\"mono sm muted\" title=\"{}\">{} rule(s) hit</div>",
+            esc(&top.join(", ")),
+            c.rule_hits.len()
+        );
+    }
     if !c.mutants_killed.is_empty() || !c.mutants_survived.is_empty() {
         let mut mparts = Vec::new();
         if !c.mutants_killed.is_empty() {
@@ -1067,6 +1618,289 @@ fn render_corpus_minimization_section(
     );
 }
 
+#[expect(clippy::too_many_lines, reason = "renders uncovered semantic obligations and hit breakdown")]
+fn render_rich_coverage_section(
+    out: &mut String,
+    rich: &crate::lang::coverage::RichCaseCoverage,
+    uncovered: &[String],
+) {
+    let mut fn_branches = 0usize;
+    let mut rule_branches = 0usize;
+    let mut prim_ok = 0usize;
+    let mut prim_trap = 0usize;
+    for k in rich.branch_hits.keys() {
+        if k.starts_with("fn_if::") || k.starts_with("fn_arm::") {
+            fn_branches += 1;
+        } else if k.starts_with("if::rule::") || k.starts_with("arm::rule::") {
+            rule_branches += 1;
+        } else if k.starts_with("prim::") && k.ends_with("::ok") {
+            prim_ok += 1;
+        } else if k.starts_with("prim::") && k.ends_with("::trap") {
+            prim_trap += 1;
+        }
+    }
+    let rows: [(&str, usize, &str); 14] = [
+        ("World-1 functions", rich.fn_hits.len(), "distinct functions executed"),
+        ("Function branches (fn_if / fn_arm)", fn_branches, "intra-function branch sites hit"),
+        ("Rule-body branches (if::rule / arm::rule)", rule_branches, "rule-body branch sites hit"),
+        ("Guarded primitive outcomes (prim::..::ok)", prim_ok, "guarded primitives completing cleanly"),
+        ("Guarded primitive traps (prim::..::trap)", prim_trap, "guarded primitive boundary/trap outcomes hit"),
+        ("Effect operations", rich.effect_op_hits.len(), "distinct effect ops invoked"),
+        ("Pool & bits! patterns", rich.pool_hits.len() + rich.bits_hits.len(), "pool cardinality and bits! arms hit"),
+        ("Depth-2 rule windows", rich.rule_windows_hit.len(), "consecutive Machine::r1->r2 transitions"),
+        ("Depth-2 call edges", rich.call_edges_hit.len(), "World-1 caller->callee edges"),
+        ("Depth-2 effect edges", rich.effect_edges_hit.len(), "rule->effect-op invocation edges"),
+        ("Depth-2 syntax paths", rich.syntax_paths_hit.len(), "grammar parent->child nesting pairs"),
+        ("Slot-aware syntax pairs", rich.syntax_slots_hit.len(), "parent#slot->child Tribble pairs"),
+        ("Grammar & lexer negatives", rich.grammar_negatives_hit.len() + rich.lexer_boundaries_hit.len(), "LR non-assoc/error, lex_prefix, and DFA boundaries"),
+        ("Guard MC/DC vectors", rich.guard_mcdc_vectors.len(), "guards with recorded predicate evaluation vectors"),
+    ];
+    let active_rows: Vec<_> = rows.into_iter().filter(|(_, n, _)| *n > 0).collect();
+    if active_rows.is_empty() && uncovered.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "  <h2 id=\"sec-semantic-cov\">Semantic Depth, Branch &amp; Primitive Coverage{}</h2>",
+        if uncovered.is_empty() {
+            String::new()
+        } else {
+            format!(" · <span class=\"c-warn\">{} uncovered</span>", uncovered.len())
+        }
+    );
+    if !uncovered.is_empty() {
+        let mut by_cat: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for id in uncovered {
+            let cat = id.split("::").next().unwrap_or("other");
+            by_cat.entry(cat).or_default().push(id.as_str());
+        }
+        let mut utbl = String::from(
+            "  <table class=\"data-tbl tbl-warn\"><thead><tr><th>Category</th><th class=\"num\">Uncovered</th><th>Sample Uncovered Obligation IDs</th></tr></thead><tbody>\n",
+        );
+        for (cat, ids) in &by_cat {
+            let sample: Vec<&str> = ids.iter().copied().take(8).collect();
+            let suffix = if ids.len() > 8 {
+                format!(", … (+{} more)", ids.len() - 8)
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                utbl,
+                "    <tr><td><code>{}</code></td><td class=\"num mono c-warn\">{}</td><td><code>{}{}</code></td></tr>",
+                esc(cat),
+                ids.len(),
+                esc(&sample.join(", ")),
+                esc(&suffix)
+            );
+        }
+        utbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Warn,
+            uncovered.len(),
+            &format!(
+                "Uncovered Semantic Obligations ({} across {} categories)",
+                uncovered.len(),
+                by_cat.len()
+            ),
+            &utbl,
+        );
+    }
+    if !active_rows.is_empty() {
+        let mut tbl = String::from(
+            "  <table class=\"data-tbl\"><thead><tr><th>Semantic Dimension</th><th class=\"num\">Distinct Hit</th><th>Notes</th></tr></thead><tbody>\n",
+        );
+        for (label, count, note) in &active_rows {
+            let _ = writeln!(
+                tbl,
+                "    <tr><td>{}</td><td class=\"num mono c-ok\">{}</td><td class=\"muted\">{}</td></tr>",
+                esc(label),
+                count,
+                esc(note)
+            );
+        }
+        tbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Info,
+            active_rows.len(),
+            &format!(
+                "Semantic Coverage Breakdown ({} active dimensions · {} branch/prim sites · {} call edges)",
+                active_rows.len(),
+                rich.branch_hits.len(),
+                rich.call_edges_hit.len()
+            ),
+            &tbl,
+        );
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "renders all 10 formatter axes with failure and inconclusive boxes")]
+fn render_fmt_completeness_section(out: &mut String, fc: &super::FmtCompletenessSummary) {
+    let meta_details: Vec<String> = fc
+        .metamorphic_failures
+        .iter()
+        .chain(&fc.metamorphic_inconclusive)
+        .cloned()
+        .collect();
+    let rows: [(&str, usize, usize, &[String]); 10] = [
+        ("Axis 1 · Constructs / Productions", fc.constructs_hit, fc.constructs_total, &fc.missing_constructs),
+        ("Axis 2 · Layout Slots / Directives", fc.slots_hit, fc.slots_total, &fc.missing_slots),
+        ("Axis 3 · Token-Boundary Spacing Pairs", fc.pairs_hit, fc.pairs_total, &fc.missing_pairs),
+        ("Axis 4 · Two-Sided Lint Checks", fc.lint_checks_passed, fc.lint_checks_total, &fc.missing_lint_checks),
+        ("Axis 5 · Formatter Mutant Kills", fc.mutants_killed, fc.mutants_total, &fc.survived_mutants),
+        ("Axis 6 · Trivia Shapes", fc.trivia_shapes_hit, fc.trivia_shapes_total, &fc.missing_trivia_shapes),
+        ("Axis 7 · Directive × Trivia 2D Cells", fc.directive_trivia_hit, fc.directive_trivia_total, &fc.missing_directive_trivia),
+        ("Axis 8 · Resolved LR(1) Conflicts", fc.lr_conflicts_hit, fc.lr_conflicts_total, &fc.missing_lr_conflicts),
+        ("Axis 9 · Formable Merge Hazards", fc.merge_hazards_hit, fc.merge_hazards_total, &fc.missing_merge_hazards),
+        ("Axis 10 · Universal Metamorphic Operators", fc.metamorphic_passed, fc.metamorphic_total, &meta_details),
+    ];
+    if rows.iter().all(|(_, _, total, _)| *total == 0) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "  <h2 id=\"sec-fmt\">Formatter &amp; Grammar Completeness ({}) — {} dirty-to-clean case{}</h2>",
+        esc(&fc.mode),
+        fc.dirty_transform_cases,
+        if fc.dirty_transform_cases == 1 { "" } else { "s" }
+    );
+    if !fc.metamorphic_failures.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Failing Metamorphic Formatter Operators ({})</div><ul>",
+            fc.metamorphic_failures.len()
+        );
+        for fail in &fc.metamorphic_failures {
+            let _ = writeln!(out, "    <li><code>{}</code></li>", esc(fail));
+        }
+        out.push_str("  </ul></div>\n");
+    }
+    if !fc.metamorphic_inconclusive.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <div class=\"warn-box\"><div class=\"warn-hdr\">&#9888; Inconclusive Metamorphic Formatter Operators — 0 Probes ({})</div><ul>",
+            fc.metamorphic_inconclusive.len()
+        );
+        for inc in &fc.metamorphic_inconclusive {
+            let _ = writeln!(out, "    <li><code>{}</code></li>", esc(inc));
+        }
+        out.push_str("  </ul></div>\n");
+    }
+    out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Dimension</th><th class=\"num\">Hit</th><th class=\"num\">Total</th><th>Status</th><th>Missing / Surviving Items</th></tr></thead><tbody>\n");
+    for (idx, (label, hit, total, missing)) in rows.iter().enumerate() {
+        if *total == 0 {
+            continue;
+        }
+        let is_metamorphic = idx == 9;
+        let has_meta_fail = is_metamorphic && !fc.metamorphic_failures.is_empty();
+        let cls = if *hit >= *total {
+            "c-ok"
+        } else if has_meta_fail {
+            "c-fail"
+        } else {
+            "c-warn"
+        };
+        let status = if *hit >= *total {
+            "complete"
+        } else if has_meta_fail {
+            "failed"
+        } else if is_metamorphic {
+            "inconclusive"
+        } else {
+            "gaps remaining"
+        };
+        let detail = if missing.is_empty() {
+            "<span class=\"muted\">—</span>".to_owned()
+        } else {
+            let shown: Vec<&str> = missing.iter().take(6).map(String::as_str).collect();
+            let suffix = if missing.len() > 6 {
+                format!(", … (+{} more)", missing.len() - 6)
+            } else {
+                String::new()
+            };
+            format!("<code>{}{}</code>", esc(&shown.join(", ")), esc(&suffix))
+        };
+        let _ = writeln!(
+            out,
+            "    <tr><td>{}</td><td class=\"num mono {cls}\">{hit}</td><td class=\"num mono\">{total}</td><td class=\"mono nowrap {cls}\">{status}</td><td>{detail}</td></tr>",
+            esc(label)
+        );
+    }
+    out.push_str("  </tbody></table>\n");
+    if !fc.lr_conflict_skeletons.is_empty() {
+        let mut skel_tbl = String::from(
+            "  <table class=\"data-tbl\"><thead><tr><th>Uncovered LR(1) Conflict</th><th>Minimal BFS Token Skeleton</th></tr></thead><tbody>\n",
+        );
+        for (k, skel) in fc.lr_conflict_skeletons.iter().take(25) {
+            let _ = writeln!(
+                skel_tbl,
+                "    <tr><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                esc(k),
+                esc(skel)
+            );
+        }
+        skel_tbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Warn,
+            fc.lr_conflict_skeletons.len(),
+            &format!(
+                "Synthesized LALR(1) Conflict Token Skeletons ({} shown)",
+                fc.lr_conflict_skeletons.len().min(25)
+            ),
+            &skel_tbl,
+        );
+    }
+}
+
+fn render_prune_section(out: &mut String, prune: &super::CorpusPruneReport) {
+    let _ = writeln!(
+        out,
+        "  <h2>Domain-Scoped Corpus Pruning (domain: <code>{}</code>) — {} zero-marginal candidate{}</h2>",
+        esc(&prune.domain),
+        prune.zero_marginal_cases.len(),
+        if prune.zero_marginal_cases.len() == 1 { "" } else { "s" }
+    );
+    let _ = writeln!(
+        out,
+        "  <p class=\"muted\">Spanning subset: <strong>{}/{}</strong> holding cases covering <strong>{}</strong> obligations ({} outside coverage domain).</p>",
+        prune.minimal_spanning_cases.len(),
+        prune.total_holding_cases,
+        prune.total_covered_obligations,
+        prune.outside_coverage
+    );
+    if !prune.uncollected_evidence.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <div class=\"warn-box\"><div class=\"warn-hdr\">&#9888; Uncollected Evidence Caveat</div><p style=\"padding:8px 12px;margin:0\">Zero-marginal candidates may still witness: <code>{}</code></p></div>",
+            esc(&prune.uncollected_evidence.join(", "))
+        );
+    }
+    if !prune.zero_marginal_cases.is_empty() {
+        let mut tbl = String::from(
+            "  <table class=\"data-tbl\"><thead><tr><th>Candidate Case</th><th>Path</th><th>Corpus</th></tr></thead><tbody>\n",
+        );
+        for cand in prune.zero_marginal_cases.iter().take(100) {
+            let _ = writeln!(
+                tbl,
+                "    <tr><td><code>{}</code></td><td class=\"mono sm muted\">{}</td><td><code>{}</code></td></tr>",
+                esc(&cand.case_id),
+                esc(&cand.path),
+                esc(cand.corpus.as_deref().unwrap_or("explicit"))
+            );
+        }
+        tbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Info,
+            prune.zero_marginal_cases.len(),
+            &format!("Zero-Marginal Pruning Candidates ({})", prune.zero_marginal_cases.len()),
+            &tbl,
+        );
+    }
+}
+
 #[expect(clippy::too_many_lines, reason = "renders coverage panel with uniform deficit-first and collapsible passing tables")]
 fn render_coverage_panel(out: &mut String, report: &AuditReport) {
     out.push_str("<section class=\"panel hidden\" id=\"panel-coverage\">\n");
@@ -1077,7 +1911,7 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
     let hit: Vec<_> = report.coverage.rules.iter().filter(|r| r.hits > 0).collect();
     let _ = writeln!(
         out,
-        "  <h2>Rule &amp; Step Obligations — {} / {} reached{}</h2>",
+        "  <h2 id=\"sec-rules\">Rule &amp; Step Obligations — {} / {} reached{}</h2>",
         hit.len(),
         report.coverage.rules.len(),
         if dead.is_empty() {
@@ -1146,7 +1980,7 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
             .collect();
         let _ = writeln!(
             out,
-            "  <h2>Grammar Productions — {} / {} reached{}</h2>",
+            "  <h2 id=\"sec-grammar-prod\">Grammar Productions — {} / {} reached{}</h2>",
             g_hit.len(),
             report.coverage.grammar_productions.len(),
             if g_dead.is_empty() {
@@ -1218,10 +2052,20 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
         reached.sort_by_key(|o| (o.category.as_str(), o.id.as_str()));
         let _ = writeln!(
             out,
-            "  <h2>Declared Obligations (hillclimb.toml) — {} / {} reached</h2>",
+            "  <h2 id=\"sec-obligations\">Declared Obligations (hillclimb.toml) — {} / {} reached</h2>",
             reached.len(),
             report.coverage.obligations.len()
         );
+        let format_ob_desc = |o: &super::ObligationRow| {
+            let mut s = esc(&o.description);
+            if let Some(fb) = &o.found_by {
+                let _ = write!(s, " <span class=\"tag sm\">found by {}</span>", esc(fb));
+            }
+            if let Some(rat) = &o.rationale {
+                let _ = write!(s, "<div class=\"sm muted\">{}</div>", esc(rat));
+            }
+            s
+        };
         if !unreached.is_empty() {
             let _ = writeln!(
                 out,
@@ -1234,7 +2078,7 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
                     "      <tr><td>{}</td><td><code>{}</code></td><td>{}</td><td class=\"c-fail mono\">unreached</td><td><code>{}</code></td></tr>",
                     esc(&o.category),
                     esc(&o.id),
-                    esc(&o.description),
+                    format_ob_desc(o),
                     esc(&o.missing.join(", "))
                 );
             }
@@ -1250,7 +2094,7 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
                     "    <tr><td>{}</td><td><code>{}</code></td><td>{}</td><td class=\"c-ok mono\">reached</td><td><code>{}</code></td></tr>",
                     esc(&o.category),
                     esc(&o.id),
-                    esc(&o.description),
+                    format_ob_desc(o),
                     esc(&o.matched.join(", "))
                 );
             }
@@ -1265,62 +2109,35 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
         }
     }
 
-    // 2b. Formatter & Grammar 2D Completeness + LALR(1) Conflict Skeletons
+    // 2a. Semantic Depth, Rule-Body & Primitive Branch Coverage (`RichCaseCoverage`)
+    if let Some(rich) = report.coverage.rich.as_deref() {
+        render_rich_coverage_section(out, rich, &report.coverage.uncovered_semantic);
+    }
+
+    // 2b. Complete 10-Axis Formatter & Grammar Completeness + LALR(1) Conflict Skeletons
     if let Some(fc) = &report.fmt_completeness {
-        let total_2d = fc.trivia_shapes_total
-            + fc.directive_trivia_total
-            + fc.lr_conflicts_total
-            + fc.merge_hazards_total;
-        if total_2d > 0 || fc.metamorphic_total > 0 {
+        render_fmt_completeness_section(out, fc);
+    }
+
+    // 2b2. Compiler Diagnostics Catalog (`DIAGNOSTIC_CATALOG` gaps when enabled)
+    if report.axes.iter().any(|a| a.key == "compiler-diagnostics") {
+        let missing_codes: Vec<&'static str> = crate::lang::diagnostics::static_refusal_codes()
+            .filter(|code| {
+                report
+                    .coverage
+                    .static_refusal_codes
+                    .get(*code)
+                    .or_else(|| report.coverage.runtime_refusal_codes.get(*code))
+                    .is_none_or(Vec::is_empty)
+            })
+            .collect();
+        if !missing_codes.is_empty() {
             let _ = writeln!(
                 out,
-                "  <h2>Formatter &amp; Grammar 2D Completeness ({})</h2>",
-                esc(&fc.mode)
+                "  <div id=\"sec-compiler-diag\" class=\"warn-box\">\n    <div class=\"warn-hdr\">&#9888; Unexercised Compiler Diagnostics ({})</div>\n    <p style=\"padding:8px 12px;margin:0\"><code>{}</code></p>\n  </div>",
+                missing_codes.len(),
+                esc(&missing_codes.join(", "))
             );
-            out.push_str("  <table class=\"data-tbl\"><thead><tr><th>2D Dimension</th><th class=\"num\">Hit</th><th class=\"num\">Total</th><th>Status</th></tr></thead><tbody>\n");
-            let rows_2d = [
-                ("Trivia Shapes", fc.trivia_shapes_hit, fc.trivia_shapes_total),
-                ("Directive × Trivia 2D", fc.directive_trivia_hit, fc.directive_trivia_total),
-                ("Positive Resolved LR(1) Conflicts", fc.lr_conflicts_hit, fc.lr_conflicts_total),
-                ("Formable Merge Hazards", fc.merge_hazards_hit, fc.merge_hazards_total),
-                ("Universal Metamorphic Operators", fc.metamorphic_passed, fc.metamorphic_total),
-            ];
-            for (label, hit, total) in rows_2d {
-                if total == 0 {
-                    continue;
-                }
-                let cls = if hit >= total { "c-ok" } else { "c-warn" };
-                let _ = writeln!(
-                    out,
-                    "    <tr><td>{label}</td><td class=\"num mono {cls}\">{hit}</td><td class=\"num mono\">{total}</td><td class=\"mono {cls}\">{}</td></tr>",
-                    if hit >= total { "complete" } else { "gaps remaining" }
-                );
-            }
-            out.push_str("  </tbody></table>\n");
-            if !fc.lr_conflict_skeletons.is_empty() {
-                let mut skel_tbl = String::from(
-                    "  <table class=\"data-tbl\"><thead><tr><th>Uncovered LR(1) Conflict</th><th>Minimal BFS Token Skeleton</th></tr></thead><tbody>\n",
-                );
-                for (k, skel) in fc.lr_conflict_skeletons.iter().take(25) {
-                    let _ = writeln!(
-                        skel_tbl,
-                        "    <tr><td><code>{}</code></td><td><code>{}</code></td></tr>",
-                        esc(k),
-                        esc(skel)
-                    );
-                }
-                skel_tbl.push_str("  </tbody></table>\n");
-                render_fold_bar(
-                    out,
-                    FoldTone::Warn,
-                    fc.lr_conflict_skeletons.len(),
-                    &format!(
-                        "Synthesized LALR(1) Conflict Token Skeletons ({} shown)",
-                        fc.lr_conflict_skeletons.len().min(25)
-                    ),
-                    &skel_tbl,
-                );
-            }
         }
     }
 
@@ -1360,6 +2177,11 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
         && cm.total_covered_obligations > 0
     {
         render_corpus_minimization_section(out, cm);
+    }
+
+    // 2e. Domain-Scoped Corpus Pruning Report (`--prune`)
+    if let Some(prune) = &report.prune {
+        render_prune_section(out, prune);
     }
 
     // 3. Observed Static & Runtime Refusal Codes (informational inventory)
@@ -1414,29 +2236,50 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
     out.push_str("</section>\n");
 }
 
-fn parse_auto_mutant_tag(raw_mutant: &str) -> (String, String, &'static str) {
+fn parse_auto_mutant_tag(raw_mutant: &str) -> (String, String, String) {
     let (target, op) = match raw_mutant.rsplit_once('.') {
         Some((t, o)) => (t.replace('.', "::"), o.to_owned()),
         None => ("spec".to_owned(), raw_mutant.to_owned()),
     };
-    let desc = match op.as_str() {
-        "flip-bool" => "Flip Bool literal (true <-> false)",
-        "swap-if" => "Swap if / else branches",
-        "drop-requires" => "Drop `requires` precondition/guard",
-        "flip-add" | "add-to-sub" => "Replace `+` with `-`",
-        "flip-sub" | "sub-to-add" => "Replace `-` with `+`",
-        "flip-mul" | "mul-to-add" => "Replace `*` with `+`",
-        "flip-eq" | "eq-to-ne" => "Invert `==` to `!=`",
-        "flip-ne" | "ne-to-eq" => "Invert `!=` to `==`",
-        "flip-lt" | "lt-to-le" => "Weaken `<` to `<=`",
-        "flip-le" | "le-to-lt" => "Strengthen `<=` to `<`",
-        "flip-gt" | "gt-to-ge" => "Weaken `>` to `>=`",
-        "flip-ge" | "ge-to-gt" => "Strengthen `>=` to `>`",
-        "flip-and" | "and-to-or" => "Replace `&&` with `||`",
-        "flip-or" | "or-to-and" => "Replace `||` with `&&`",
-        "drop-rule" => "Remove a machine rule",
-        "drop-step" => "Remove a compose step",
-        _ => "Automatic surface-AST / Core-IR mutation",
+    let clean = op
+        .split_once('#')
+        .map_or(op.as_str(), |(base, _)| base)
+        .split_once('[')
+        .map_or(op.as_str(), |(base, _)| base);
+    let clean = clean.split_once('#').map_or(clean, |(base, _)| base);
+    let desc = match clean {
+        "flip-bool" => "Flip Bool literal (true <-> false)".to_owned(),
+        "swap-if" => "Swap if / else branches".to_owned(),
+        "swap-state-if" => "Swap conditional machine state transition".to_owned(),
+        "drop-requires" => "Drop `requires` precondition/guard".to_owned(),
+        "flip-add" | "add-to-sub" | "binop-Add-to-Sub" => "Replace `+` with `-`".to_owned(),
+        "flip-sub" | "sub-to-add" | "binop-Sub-to-Add" => "Replace `-` with `+`".to_owned(),
+        "flip-mul" | "mul-to-add" | "binop-Mul-to-Add" => "Replace `*` with `+`".to_owned(),
+        "flip-eq" | "eq-to-ne" | "binop-Eq-to-Ne" => "Invert `==` to `!=`".to_owned(),
+        "flip-ne" | "ne-to-eq" | "binop-Ne-to-Eq" => "Invert `!=` to `==`".to_owned(),
+        "flip-lt" | "lt-to-le" | "binop-Lt-to-Le" => "Weaken `<` to `<=`".to_owned(),
+        "binop-Lt-to-Gt" => "Flip `<` to `>`".to_owned(),
+        "flip-le" | "le-to-lt" | "binop-Le-to-Lt" => "Strengthen `<=` to `<`".to_owned(),
+        "flip-gt" | "gt-to-ge" | "binop-Gt-to-Ge" => "Weaken `>` to `>=`".to_owned(),
+        "binop-Gt-to-Lt" => "Flip `>` to `<`".to_owned(),
+        "flip-ge" | "ge-to-gt" | "binop-Ge-to-Gt" => "Strengthen `>=` to `>`".to_owned(),
+        "flip-and" | "and-to-or" | "binop-And-to-Or" => "Replace `&&` with `||`".to_owned(),
+        "flip-or" | "or-to-and" | "binop-Or-to-And" => "Replace `||` with `&&`".to_owned(),
+        "drop-rule" => "Remove a machine rule".to_owned(),
+        "drop-step" => "Remove a compose step".to_owned(),
+        s if s.starts_with("drop-requires-") => "Drop `requires` precondition/guard".to_owned(),
+        s if s.starts_with("binop-") => {
+            if let Some((lhs, rhs)) = s.trim_start_matches("binop-").split_once("-to-") {
+                format!("Replace binary operator `{lhs}` with `{rhs}`")
+            } else {
+                "Mutate binary operator".to_owned()
+            }
+        }
+        s if s.starts_with("prec-swap-") => "Swap grammar operator precedence".to_owned(),
+        s if s.starts_with("assoc-flip-") => "Flip grammar operator associativity".to_owned(),
+        s if s.starts_with("drop-rule-") => "Drop grammar production rule".to_owned(),
+        _ if raw_mutant.starts_with("grammar.") => "Mutate grammar rule or token item".to_owned(),
+        _ => "Automatic surface-AST / Core-IR mutation".to_owned(),
     };
     (target, op, desc)
 }
@@ -1447,13 +2290,27 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
 
     // 1. User-Declared Metamorphic Properties (if any)
     if !report.properties.is_empty() {
-        let failing_props: Vec<_> = report.properties.iter().filter(|p| !p.holds && !p.waived).collect();
+        let failing_props: Vec<_> = report
+            .properties
+            .iter()
+            .filter(|p| !p.holds && !p.waived)
+            .collect();
+        let waived_props: Vec<_> = report
+            .properties
+            .iter()
+            .filter(|p| !p.holds && p.waived)
+            .collect();
         let holding_props: Vec<_> = report.properties.iter().filter(|p| p.holds).collect();
         let _ = writeln!(
             out,
-            "  <h2>Declared Metamorphic Properties (hillclimb.toml) — {} / {} holds</h2>",
+            "  <h2 id=\"sec-properties\">Declared Metamorphic Properties (hillclimb.toml) — {} / {} holds{}</h2>",
             holding_props.len(),
-            report.properties.len()
+            report.properties.len(),
+            if waived_props.is_empty() {
+                String::new()
+            } else {
+                format!(" · {} waived", waived_props.len())
+            }
         );
         if !failing_props.is_empty() {
             let _ = writeln!(
@@ -1467,9 +2324,33 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
                     PropertyRelation::DistinctOutputs => "distinct_outputs",
                     PropertyRelation::FixedPoint => "fixed_point",
                 };
+                let det = if p.xpass { "XPass (stale waive)" } else { "DoesNotHold" };
                 let _ = writeln!(
                     out,
-                    "      <tr><td><code>{}</code></td><td>{}</td><td><code>{rel}</code></td><td><code>{}</code></td><td class=\"mono c-fail\">DoesNotHold</td><td>{}</td></tr>",
+                    "      <tr><td><code>{}</code></td><td>{}</td><td><code>{rel}</code></td><td><code>{}</code></td><td class=\"mono c-fail\">{det}</td><td>{}</td></tr>",
+                    esc(&p.name),
+                    esc(&p.description),
+                    esc(&p.cases.join(", ")),
+                    esc(&p.failures.join("; "))
+                );
+            }
+            out.push_str("    </tbody></table>\n  </div>\n");
+        }
+        if !waived_props.is_empty() {
+            let _ = writeln!(
+                out,
+                "  <div class=\"warn-box\">\n    <div class=\"warn-hdr\">&#9888; Waived Metamorphic Properties <span class=\"mono sm\">({})</span></div>\n    <table class=\"data-tbl tbl-warn\"><thead><tr><th>Property</th><th>Description</th><th>Relation</th><th>Cases</th><th>Detail</th></tr></thead><tbody>",
+                waived_props.len()
+            );
+            for p in &waived_props {
+                let rel = match p.relation {
+                    PropertyRelation::EquivalentOutputs => "equivalent_outputs",
+                    PropertyRelation::DistinctOutputs => "distinct_outputs",
+                    PropertyRelation::FixedPoint => "fixed_point",
+                };
+                let _ = writeln!(
+                    out,
+                    "      <tr><td><code>{}</code></td><td>{}</td><td><code>{rel}</code></td><td><code>{}</code></td><td>{}</td></tr>",
                     esc(&p.name),
                     esc(&p.description),
                     esc(&p.cases.join(", ")),
@@ -1515,7 +2396,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
         let holding: Vec<_> = cur.entries.iter().filter(|e| e.holds).collect();
         let _ = writeln!(
             out,
-            "  <h2>Spec Misunderstandings (MUTATIONS.toml) — {} / {} holding ({} killed, {} survived)</h2>",
+            "  <h2 id=\"sec-curated-mut\">Spec Misunderstandings (MUTATIONS.toml) — {} / {} holding ({} killed, {} survived)</h2>",
             holding.len(),
             cur.total,
             cur.killed,
@@ -1580,7 +2461,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
     };
     let _ = writeln!(
         out,
-        "  <h2>Mutant Kills (Surface AST + Core-IR) — {} / {} killed ({} survived{mut_extra})</h2>",
+        "  <h2 id=\"sec-auto-mut\">Mutant Kills (Surface AST + Core-IR) — {} / {} killed ({} survived{mut_extra})</h2>",
         report.mutations.killed,
         report.mutations.total,
         report.mutations.survived.len()
@@ -1639,7 +2520,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
                     i + 1,
                     esc(&target),
                     esc(&op),
-                    esc(desc)
+                    esc(&desc)
                 );
             } else {
                 let _ = writeln!(
@@ -1649,7 +2530,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
                     esc(cid),
                     esc(&target),
                     esc(&op),
-                    esc(desc)
+                    esc(&desc)
                 );
             }
         }
@@ -1681,7 +2562,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
                     i + 1,
                     esc(&target),
                     esc(&op),
-                    esc(desc),
+                    esc(&desc),
                     esc(killer)
                 );
             } else {
@@ -1692,7 +2573,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
                     esc(cid),
                     esc(&target),
                     esc(&op),
-                    esc(desc)
+                    esc(&desc)
                 );
             }
         }
@@ -1709,7 +2590,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
 }
 
 fn render_assertions(out: &mut String, report: &AuditReport) {
-    out.push_str("<h2>Spec Property Assertions</h2>");
+    out.push_str("<h2 id=\"sec-spec-props\">Spec Property Assertions</h2>");
     if report.spec_properties.is_empty() {
         out.push_str("<p class=\"muted\">No policies asserted.</p>");
         return;
@@ -1774,9 +2655,14 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
 
     out.push_str("<div class=\"prover-grid\"><section class=\"prover z3\">\n");
     // 1. Z3 Laws
+    let err_suffix = if report.proofs.laws_tool_error > 0 {
+        format!(" · {} tool-error", report.proofs.laws_tool_error)
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "  <h2>Z3 Formal Laws — {} proved · {} refuted · {} unknown</h2>",
+        "  <h2 id=\"sec-z3-laws\">Z3 Formal Laws — {} proved · {} refuted · {} unknown{err_suffix}</h2>",
         report.proofs.laws_proved, report.proofs.laws_refuted, report.proofs.laws_unknown
     );
     if report.proofs.laws.is_empty() {
@@ -1795,9 +2681,18 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             .filter(|r| r.status == "proved")
             .collect();
         if !bad_laws.is_empty() {
-            let has_refuted = bad_laws.iter().any(|r| r.status == "refuted");
+            let is_search_bad = |r: &&super::ProofLawRow| {
+                let key = format!("{}::{}", r.case_id, r.law_name);
+                matches!(
+                    report.proofs.lean_checks.get(&key),
+                    Some(Check::Falsified { .. } | Check::Error { .. })
+                )
+            };
+            let has_refuted = bad_laws
+                .iter()
+                .any(|r| r.status == "refuted" || is_search_bad(r));
             let (box_cls, hdr_cls, tbl_cls, ico, title) = if has_refuted {
-                ("fail-box", "fail-hdr", "tbl-fail", "&#10007;", "Refuted / Unproved Z3 Laws")
+                ("fail-box", "fail-hdr", "tbl-fail", "&#10007;", "Refuted / Falsified / Unproved Laws")
             } else {
                 ("warn-box", "warn-hdr", "tbl-warn", "&#9888;", "Inconclusive Z3 Laws")
             };
@@ -1807,14 +2702,31 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
                 bad_laws.len()
             );
             for row in &bad_laws {
-                let cls = if row.status == "refuted" { "c-fail" } else { "c-warn" };
+                let key = format!("{}::{}", row.case_id, row.law_name);
+                let search_check = report.proofs.lean_checks.get(&key);
+                let is_fail = row.status == "refuted"
+                    || matches!(search_check, Some(Check::Falsified { .. } | Check::Error { .. }));
+                let cls = if is_fail { "c-fail" } else { "c-warn" };
+                let status_text = match search_check {
+                    Some(Check::Falsified { .. }) => "falsified (search)".to_owned(),
+                    Some(Check::Error { .. }) => "search-error".to_owned(),
+                    _ => row.status.clone(),
+                };
+                let mut detail_text = row
+                    .discharge
+                    .as_deref()
+                    .unwrap_or(&row.detail)
+                    .to_owned();
+                if let Some(chk) = search_check {
+                    let _ = write!(detail_text, " · Rust law search: {chk}");
+                }
                 let cell = optional_code_cell(show_case, &row.case_id);
                 let _ = writeln!(
                     out,
                     "      <tr>{cell}<td><code>{}</code></td><td class=\"mono {cls}\">{}</td><td>{}</td></tr>",
                     esc(&row.law_name),
-                    esc(&row.status),
-                    esc(row.discharge.as_deref().unwrap_or(&row.detail))
+                    esc(&status_text),
+                    esc(&detail_text)
                 );
             }
             out.push_str("    </tbody></table>\n  </div>\n");
@@ -1846,7 +2758,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     // 2. Z3 Rule Disjointness / Overlaps
     let _ = writeln!(
         out,
-        "  <h2>Z3 Rule Disjointness (Overlaps) — {} disjoint · {} overlapping · {} unknown</h2>",
+        "  <h2 id=\"sec-z3-overlaps\">Z3 Rule Disjointness (Overlaps) — {} disjoint · {} overlapping · {} unknown</h2>",
         report.proofs.overlaps_disjoint,
         report.proofs.overlaps_found,
         report.proofs.overlaps_unknown
@@ -1920,7 +2832,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     // 5. Z3 Arithmetic Bounds
     let _ = writeln!(
         out,
-        "  <h2>Arithmetic Bounds [Z3, {}] — {} safe · {} possible overflow</h2>",
+        "  <h2 id=\"sec-z3-bounds\">Arithmetic Bounds [Z3, {}] — {} safe · {} possible overflow</h2>",
         if report.spec_properties.iter().any(|r| r.gated && r.policy == "bounds") {
             "strict"
         } else {
@@ -1975,20 +2887,23 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
         esc(proofs.lean_detected.as_deref().unwrap_or("NOT FOUND"))
     );
     render_lean_proofs_table(out, report);
-    out.push_str("<h2>Pending Lean obligations</h2>");
+    out.push_str("<h2>Pending Lean obligations &amp; Rust law search</h2>");
     if proofs.lean_pending_laws.is_empty() {
         out.push_str("<p class=\"muted\">No unresolved Z3 laws reported.</p>");
     } else {
         out.push_str("<ul>");
         for law in &proofs.lean_pending_laws {
-            let status = proofs
-                .lean_checks
-                .get(law)
-                .map_or_else(|| "unavailable".to_owned(), ToString::to_string);
+            let check = proofs.lean_checks.get(law);
+            let status = check.map_or_else(|| "unavailable".to_owned(), ToString::to_string);
+            let cls = match check {
+                Some(Check::Falsified { .. } | Check::Error { .. }) => "c-fail",
+                Some(Check::Passed { .. }) => "c-ok",
+                _ => "c-warn",
+            };
             let stmt = law.rsplit("::").next().unwrap_or(law);
             let _ = write!(
                 out,
-                "<li><code>{}</code> · <code>Obligations.{}_stmt</code> · Rust law search {}</li>",
+                "<li><code>{}</code> · <code>Obligations.{}_stmt</code> · <span class=\"{cls}\">Rust law search {}</span></li>",
                 esc(law),
                 esc(stmt),
                 esc(&status)
@@ -2008,7 +2923,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             .map_or_else(|| "—".to_owned(), |n| format!("{n} ms"));
         let _ = writeln!(
             out,
-            "<h2>Proof package</h2><p><code>{}</code></p><p class=\"muted\">Live kernel verification via <code>lake check</code> / <code>lake comparator</code> (timings from <code>BENCHMARK.toml</code> are informational only)</p><table class=\"data-tbl\"><tbody>",
+            "<div id=\"sec-lean-pkg\"><h2>Proof package</h2><p><code>{}</code></p><p class=\"muted\">Live kernel verification via <code>lake check</code> / <code>lake comparator</code> (timings from <code>BENCHMARK.toml</code> are informational only)</p><table class=\"data-tbl\"><tbody>",
             esc(&pkg.path)
         );
         let sandbox_str = match pkg.sandboxed {
@@ -2035,6 +2950,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             );
         }
         render_package_theorems(out, pkg);
+        out.push_str("</div>");
     }
     out.push_str("</section></div>\n");
     render_grammar_proofs_table(out, report);
@@ -2108,7 +3024,7 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
     };
     let _ = writeln!(
         out,
-        "  <h2>Lean 4 Theorems (Functions, Mappings &amp; Machines) — {} / {} proved, {audit}</h2>",
+        "  <h2 id=\"sec-lean-theorems\">Lean 4 Theorems (Functions, Mappings &amp; Machines) — {} / {} proved, {audit}</h2>",
         ok.len(),
         report.proofs.lean_theorems.len()
     );
@@ -2192,7 +3108,7 @@ fn render_grammar_proofs_table(out: &mut String, report: &AuditReport) {
         .collect();
     let _ = writeln!(
         out,
-        "  <h2>Grammar Unambiguity &amp; Class — {} / {} proved unambiguous</h2>",
+        "  <h2 id=\"sec-grammars\">Grammar Unambiguity &amp; Class — {} / {} proved unambiguous</h2>",
         ok.len(),
         report.proofs.grammars.len()
     );
@@ -2345,6 +3261,15 @@ fn render_waivers_panel(out: &mut String, report: &AuditReport) {
         }
         out.push_str("  </tbody></table>\n");
     }
+    if !report.orphan_review_ids.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <div class=\"warn-box\">\n    <div class=\"warn-hdr\">&#9888; Orphaned REVIEW.toml Entries ({})</div>\n    <p style=\"padding:8px 12px;margin:0\">Cases present in <code>{}</code> that no longer exist in the manifest: <code>{}</code></p>\n  </div>",
+            report.orphan_review_ids.len(),
+            esc(&report.review_ledger_path),
+            esc(&report.orphan_review_ids.join(", "))
+        );
+    }
     out.push_str("</section>\n");
 }
 
@@ -2369,16 +3294,18 @@ fn render_diff_html(diff: &str) -> String {
 
 fn highlight_kayo(src: &str) -> String {
     const KEYWORDS: &[&str] = &[
-        "import", "const", "struct", "linear", "affine", "enum", "fn", "partial", "tapes",
-        "states", "terminal", "readonly", "machine", "compose", "emits", "rule", "step",
-        "run", "abi", "refinement", "where", "requires", "let", "emit", "discard",
-        "extern", "hook", "law", "forall", "exists", "in", "mapping", "tokens", "token", "grammar",
-        "precedence", "query", "match", "if", "else", "for", "while", "new", "is", "test",
-        "assert", "handle", "with", "true", "false",
+        "import", "pub", "transparent", "opaque", "proof", "exec", "const", "struct", "linear",
+        "affine", "enum", "fn", "partial", "tapes", "states", "terminal", "readonly", "machine",
+        "compose", "emits", "rule", "step", "run", "abi", "refinement", "law_group", "premise",
+        "relation", "observes", "maps", "decreases", "invariant", "where", "requires", "let",
+        "emit", "discard", "extern", "hook", "law", "forall", "exists", "in", "mapping", "tokens",
+        "token", "grammar", "precedence", "format", "query", "match", "if", "else", "for",
+        "while", "new", "is", "test", "assert", "handle", "with", "true", "false",
     ];
     const TYPES: &[&str] = &[
-        "Unit", "Bool", "U8", "U16", "U32", "U64", "I64", "U256", "Int", "Str", "Bytes", "Option",
-        "Result", "List", "Trace", "Map", "Set", "Pool",
+        "Unit", "Bool", "U8", "U16", "U32", "U64", "U128", "U256", "I8", "I16", "I32", "I64",
+        "I128", "F32", "F64", "Int", "Nat", "Char", "BitVec", "Str", "Bytes", "Option", "Result",
+        "List", "Trace", "Map", "Set", "Pool",
     ];
 
     let mut out = String::with_capacity(src.len() * 2);
@@ -2391,6 +3318,14 @@ fn highlight_kayo(src: &str) -> String {
             while i < n && bytes[i] != b'\n' {
                 i += 1;
             }
+            let _ = write!(out, "<span class=\"tok-comment\">{}</span>", esc(&src[start..i]));
+        } else if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(n);
             let _ = write!(out, "<span class=\"tok-comment\">{}</span>", esc(&src[start..i]));
         } else if bytes[i] == b'"' {
             let start = i;
@@ -2497,6 +3432,7 @@ const CSS: &str = r#"
 body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); font-size: 13.5px; line-height: 1.5; }
 .container { max-width: 1260px; margin: 0 auto; padding: 0 24px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.nowrap { white-space: nowrap; }
 .sm { font-size: 11.5px; }
 .muted { color: var(--muted); }
 .c-ok { color: var(--ok); }
@@ -2504,7 +3440,8 @@ body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI
 .c-fail { color: var(--fail); font-weight: 600; }
 .c-info { color: var(--info); }
 .alert-bar { background: #2c1215; border-bottom: 1px solid #6b2328; padding: 10px 0; color: #ffd4d4; font-size: 13px; }
-.alert-bar ul { margin: 4px 0 0 18px; padding: 0; }
+.alert-bar ul, .gate-bar ul { margin: 4px 0 0 18px; padding: 0; }
+.gate-bar { background: #292011; border-bottom: 1px solid #664d1a; padding: 10px 0; color: #ffe7b3; font-size: 13px; }
 header { border-bottom: 1px solid var(--line); padding: 16px 0; background: var(--surface); }
 .hdr-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 h1 { margin: 0 0 4px; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
@@ -2554,7 +3491,7 @@ main { padding-top: 18px; padding-bottom: 64px; }
 
 /* Tabs & Toolbar */
 .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
-.tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 8px 14px; font-size: 13px; cursor: pointer; font-weight: 500; }
+.tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 8px 11px; font-size: 12.5px; cursor: pointer; font-weight: 500; white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .tab .cnt { font-family: ui-monospace, monospace; font-size: 11px; color: var(--muted); margin-left: 4px; }
@@ -2576,7 +3513,7 @@ main { padding-top: 18px; padding-bottom: 64px; }
 .card-title-row h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .card-desc { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
 .waiver-note { margin: 4px 0 0; font-size: 12px; color: var(--warn); }
-.rev-tag { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--line); }
+.rev-tag { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--line); white-space: nowrap; display: inline-block; }
 .rev-ok { color: var(--ok); border-color: rgba(70,195,123,0.35); }
 .rev-warn { color: var(--warn); border-color: rgba(224,168,56,0.45); }
 .rev-info { color: var(--info); border-color: rgba(122,179,255,0.45); }
@@ -2632,13 +3569,16 @@ summary { cursor: pointer; color: var(--muted); padding: 6px 0; font-size: 12.5p
 "#;
 
 const JS: &str = r##"
-let activePanel = "review";
+let activePanel = INITIAL_PANEL;
 let activeGroup = "all";
+let activeStatus = "all";
+let activeGapSev = "all";
 let allFull = false;
 
 const tabs = document.querySelectorAll(".tab");
 const panelCases = document.getElementById("panel-cases");
 const panelMap = {
+  "gaps": document.getElementById("panel-gaps"),
   "review": panelCases,
   "all-cases": panelCases,
   "coverage": document.getElementById("panel-coverage"),
@@ -2647,7 +3587,9 @@ const panelMap = {
   "waivers": document.getElementById("panel-waivers"),
 };
 const cards = Array.from(document.querySelectorAll(".card, .case-row"));
+const gapRows = Array.from(document.querySelectorAll(".gap-row"));
 const searchEl = document.getElementById("case-search");
+const gapSearchEl = document.getElementById("gap-search");
 const emptyBanner = document.getElementById("empty-review-banner");
 
 function showToast(msg) {
@@ -2665,11 +3607,22 @@ function setPanel(name) {
   Object.values(panelMap).forEach(el => el.classList.add("hidden"));
   panelMap[name].classList.remove("hidden");
   if (name === "review" || name === "all-cases") applyFilters();
+  if (name === "gaps") applyGapFilters();
 }
 
 function searchText(c) {
   c.dataset.search ??= c.textContent.toLowerCase();
   return c.dataset.search;
+}
+
+function applyGapFilters() {
+  if (!gapRows.length) return;
+  const q = gapSearchEl ? gapSearchEl.value.trim().toLowerCase() : "";
+  gapRows.forEach(r => {
+    const sevOk = activeGapSev === "all" || r.dataset.sev === activeGapSev;
+    const qOk = !q || searchText(r).includes(q);
+    r.classList.toggle("hidden", !(sevOk && qOk));
+  });
 }
 
 function applyFilters() {
@@ -2681,13 +3634,14 @@ function applyFilters() {
     if (pending) needsRev++;
     const panelOk = activePanel === "all-cases" || pending;
     const grpOk = activeGroup === "all" || c.dataset.group === activeGroup;
+    const stOk = activeStatus === "all" || c.dataset.status === activeStatus;
     const qOk = !q || searchText(c).includes(q);
-    const show = panelOk && grpOk && qOk;
+    const show = panelOk && grpOk && stOk && qOk;
     c.classList.toggle("hidden", !show);
     if (show) visible++;
   });
   document.getElementById("needs-rev-n").textContent = String(needsRev);
-  emptyBanner.classList.toggle("hidden", !(activePanel === "review" && visible === 0 && !q));
+  emptyBanner.classList.toggle("hidden", !(activePanel === "review" && visible === 0 && !q && activeStatus === "all"));
 }
 
 tabs.forEach(b => b.addEventListener("click", () => setPanel(b.dataset.panel)));
@@ -2702,14 +3656,26 @@ document.addEventListener("click", () => {
 });
 document.querySelectorAll("[data-jump]").forEach(el => el.addEventListener("click", () => {
   setPanel(el.dataset.jump);
-  document.querySelector(".tabs").scrollIntoView({ behavior: "smooth", block: "start" });
+  const anchor = el.dataset.anchor && document.getElementById(el.dataset.anchor);
+  (anchor || document.querySelector(".tabs")).scrollIntoView({ behavior: "smooth", block: "start" });
 }));
 document.querySelectorAll("#case-groups .chip").forEach(ch => ch.addEventListener("click", () => {
   activeGroup = ch.dataset.group;
   document.querySelectorAll("#case-groups .chip").forEach(x => x.classList.toggle("active", x === ch));
   applyFilters();
 }));
+document.querySelectorAll("#case-statuses .chip").forEach(ch => ch.addEventListener("click", () => {
+  activeStatus = ch.dataset.status;
+  document.querySelectorAll("#case-statuses .chip").forEach(x => x.classList.toggle("active", x === ch));
+  applyFilters();
+}));
+document.querySelectorAll("#gap-severities .chip").forEach(ch => ch.addEventListener("click", () => {
+  activeGapSev = ch.dataset.sev;
+  document.querySelectorAll("#gap-severities .chip").forEach(x => x.classList.toggle("active", x === ch));
+  applyGapFilters();
+}));
 searchEl.addEventListener("input", applyFilters);
+if (gapSearchEl) gapSearchEl.addEventListener("input", applyGapFilters);
 
 cards.forEach(c => {
   const tbtn = c.querySelector(".toggle-view");
@@ -2804,7 +3770,7 @@ document.getElementById("approve-visible-btn").addEventListener("click", () => {
   submitReview("approve", ids);
 });
 
-setPanel("review");
+setPanel(INITIAL_PANEL);
 "##;
 
 #[cfg(test)]
@@ -2918,5 +3884,190 @@ mod tests {
         assert!(!s.contains('&'));
         let back: String = serde_json::from_str(&s).expect("valid JSON");
         assert_eq!(back, "</script><script>alert(1)</script>&");
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "end-to-end fixture asserting all newly wired HTML report panels")]
+    fn renders_worklist_gate_failures_plan_transforms_grammar_fuzz_fmt_rich_waived_props_and_orphans() {
+        use crate::lang::audit::grammar_fuzz::{GrammarFuzzSummary, LegProbeCounts};
+        use crate::lang::audit::{
+            AuditReport, AxisScore, FmtCompletenessSummary, FlowPropertyResult, GapItem,
+            GapSeverity, ObligationRow, PhaseTimingsMs, ProofAuditSummary, PropertyRelation,
+            SpecCoverageReport, TransformAuditSummary,
+        };
+        use crate::lang::coverage::RichCaseCoverage;
+        use crate::lang::hillclimb::MutationKillReport;
+
+        let mut rich = RichCaseCoverage::default();
+        rich.fn_hits.insert("f".to_owned(), 3);
+        rich.branch_hits.insert("if::rule::M::step#0::then".to_owned(), 2);
+        rich.branch_hits.insert("prim::fn::f#0::div::trap".to_owned(), 1);
+        rich.call_edges_hit.insert("call_edge::a->b".to_owned());
+
+        let mut gf_legs = BTreeMap::new();
+        gf_legs.insert(
+            "native".to_owned(),
+            LegProbeCounts {
+                attempted: 10,
+                finished: 9,
+                refused: 1,
+                skipped: 0,
+                unfinished: 0,
+            },
+        );
+        let mut case = passing_cases(1).pop().expect("case");
+        case.legs.remove("symbolic");
+        case.rule_hits.insert("M::step".to_owned(), 4);
+
+        let report = AuditReport {
+            phase_timings_ms: Some(Box::new(PhaseTimingsMs {
+                flow_ms: 120,
+                auto_mutations_ms: 880,
+                total_ms: 1000,
+                ..PhaseTimingsMs::default()
+            })),
+            plan: None,
+            canonical_legs: Vec::new(),
+            cache_hits: 7,
+            cache_misses: 2,
+            title: "Test Spec".to_owned(),
+            target: "hillclimb.toml".to_owned(),
+            review_ledger_path: "REVIEW.toml".to_owned(),
+            projection_label: "result (end)".to_owned(),
+            mode: "spec-flow".to_owned(),
+            git_head: Some("abc1234".to_owned()),
+            soundness_ok: true,
+            soundness_failures: Vec::new(),
+            gate_ok: false,
+            gate_failures: vec!["require_fmt_completeness unmet".to_owned()],
+            subjects: Vec::new(),
+            axes: vec![
+                AxisScore::build("coverage", "semantic-depth-coverage", "Semantic Coverage", false, 3, 0, 0, 1, "coverage"),
+                AxisScore::build("checks", "transforms", "Digest & Blast-Radius Invariants", false, 5, 0, 0, 0, "gaps"),
+            ],
+            gaps: vec![GapItem {
+                severity: GapSeverity::Coverage,
+                axis: "fmt-completeness".to_owned(),
+                id: "fmt-pair:a->b".to_owned(),
+                file: Some("hillclimb.toml".to_owned()),
+                summary: "Missing spacing pair".to_owned(),
+                action: "Add corpus case".to_owned(),
+            }],
+            coverage: SpecCoverageReport {
+                obligations: vec![ObligationRow {
+                    id: "fuzz-01".to_owned(),
+                    category: "Fuzz".to_owned(),
+                    description: "Found edge case".to_owned(),
+                    reached: true,
+                    matched: vec!["case:c1".to_owned()],
+                    missing: Vec::new(),
+                    witness_cases: vec!["c1".to_owned()],
+                    pin_all_witnesses: false,
+                    found_by: Some("kayo fuzz".to_owned()),
+                    rationale: Some("Adapter dropped field".to_owned()),
+                }],
+                rich: Some(Box::new(rich)),
+                uncovered_semantic: vec!["fn_if::f#0::else".to_owned()],
+                ..SpecCoverageReport::default()
+            },
+            mutations: Box::new(MutationKillReport::default()),
+            curated_mutations: None,
+            properties: vec![
+                FlowPropertyResult {
+                    name: "waived_prop".to_owned(),
+                    description: "known diff".to_owned(),
+                    projection: "result".to_owned(),
+                    relation: PropertyRelation::EquivalentOutputs,
+                    cases: vec!["a".to_owned(), "b".to_owned()],
+                    holds: false,
+                    waived: true,
+                    xpass: false,
+                    failures: vec!["a != b".to_owned()],
+                },
+                FlowPropertyResult {
+                    name: "xpass_prop".to_owned(),
+                    description: "stale waiver".to_owned(),
+                    projection: "result".to_owned(),
+                    relation: PropertyRelation::DistinctOutputs,
+                    cases: vec!["a".to_owned(), "b".to_owned()],
+                    holds: false,
+                    waived: false,
+                    xpass: true,
+                    failures: vec!["now holds".to_owned()],
+                },
+            ],
+            spec_properties: Vec::new(),
+            proofs: ProofAuditSummary::default(),
+            cases: vec![case],
+            orphan_review_ids: vec!["deleted-case".to_owned()],
+            transforms: Some(TransformAuditSummary {
+                world1_decls_hashed: 11,
+                case_depsets_recorded: 4,
+                checks_passed: 5,
+                checks_total: 5,
+                failures: Vec::new(),
+            }),
+            grammar_fuzz: Some(GrammarFuzzSummary {
+                total_probes: 10,
+                passed: 10,
+                failed: 0,
+                finished_probes: 9,
+                legs: gf_legs,
+                grammars_checked: vec!["G".to_owned()],
+                failures: Vec::new(),
+                skipped_probes: 0,
+                skipped: Vec::new(),
+            }),
+            fmt_completeness: Some(Box::new(FmtCompletenessSummary {
+                mode: "grammar:G".to_owned(),
+                dirty_transform_cases: 2,
+                constructs_hit: 4,
+                constructs_total: 5,
+                missing_constructs: vec!["Expr::Call".to_owned()],
+                metamorphic_passed: 7,
+                metamorphic_total: 9,
+                metamorphic_failures: vec!["comment-side failed".to_owned()],
+                metamorphic_inconclusive: vec!["metamorphic::steerable: inconclusive: 0 probes evaluated".to_owned()],
+                ..FmtCompletenessSummary::default()
+            })),
+            prune: None,
+        };
+
+        let html = super::render_audit_html(&report, false);
+        assert!(html.contains("class=\"gate-bar\""));
+        assert!(html.contains("require_fmt_completeness unmet"));
+        assert!(html.contains("const INITIAL_PANEL = \"gaps\";"));
+        assert!(html.contains("id=\"panel-gaps\""));
+        assert!(html.contains("Missing spacing pair"));
+        assert!(html.contains("World-1 declarations hashed: <strong>11</strong>"));
+        assert!(html.contains("Grammar Cross-Leg Parity — 10 / 10 passed"));
+        assert!(html.contains("1 uncovered"));
+        assert!(!html.contains("1 Inconclusive"));
+        assert!(html.contains("found by kayo fuzz"));
+        assert!(html.contains("Adapter dropped field"));
+        assert!(html.contains("Rule-body branches (if::rule / arm::rule)"));
+        assert!(html.contains("Guarded primitive traps (prim::..::trap)"));
+        assert!(html.contains("Expr::Call"));
+        assert!(html.contains("comment-side failed"));
+        assert!(html.contains("Inconclusive Metamorphic Formatter Operators"));
+        assert!(html.contains("Uncovered Semantic Obligations"));
+        assert!(html.contains("fn_if::f#0::else"));
+        assert!(html.contains("data-anchor=\"sec-transforms\""));
+        assert_eq!(
+            super::parse_auto_mutant_tag("fn.re_apply_quant.binop-Add-to-Sub#2").2,
+            "Replace `+` with `-`"
+        );
+        assert!(html.contains("Waived Metamorphic Properties"));
+        assert!(html.contains("XPass (stale waive)"));
+        assert!(html.contains("Orphaned REVIEW.toml Entries"));
+        assert!(html.contains("deleted-case"));
+        assert!(html.contains("1 rule(s) hit"));
+        assert!(html.contains("CAS <code>7 hit / 2 miss</code>"));
+        assert!(!html.contains("data-jump=\"overview\""));
+
+        let hl = highlight_kayo("/* block */ pub transparent fn f(x: F64) -> Nat { x }");
+        assert!(hl.contains("tok-comment"));
+        assert!(hl.contains("<span class=\"tok-kw\">transparent</span>"));
+        assert!(hl.contains("<span class=\"tok-ty\">F64</span>"));
     }
 }

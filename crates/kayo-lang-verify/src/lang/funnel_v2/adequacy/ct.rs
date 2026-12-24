@@ -677,6 +677,11 @@ pub(super) struct Flow<'a> {
     owner: String,
     env: BTreeMap<u32, Shape>,
     stack: Vec<Frame>,
+    /// Join of the values that `?` returns early from the current function.
+    early_return: Shape,
+    /// Secrets that conditions evaluated so far in the current function depend on. Always clean in
+    /// [`FlowMode::ConstantTime`], where such a condition is a violation.
+    control: Shape,
     summaries: BTreeMap<(String, Vec<Shape>), Shape>,
 }
 
@@ -688,6 +693,8 @@ impl<'a> Flow<'a> {
             owner,
             env: BTreeMap::new(),
             stack: Vec::new(),
+            early_return: Shape::Clean,
+            control: Shape::Clean,
             summaries: BTreeMap::new(),
         }
     }
@@ -712,7 +719,14 @@ impl<'a> Flow<'a> {
         ))
     }
 
-    pub(super) fn branch(&self, what: &str, s: &Shape) -> Result<(), GateFailure> {
+    pub(super) fn branch(&mut self, what: &str, s: &Shape) -> Result<(), GateFailure> {
+        self.violation(CtCanary::BranchOnSecret, what, s)?;
+        self.control = std::mem::take(&mut self.control).join(s.flat());
+        Ok(())
+    }
+
+    /// An observer sees the value, so a secret in it is a violation.
+    fn leak(&self, what: &str, s: &Shape) -> Result<(), GateFailure> {
         self.violation(CtCanary::BranchOnSecret, what, s)
     }
 
@@ -942,6 +956,8 @@ impl<'a> Flow<'a> {
         };
         let saved_env = std::mem::take(&mut self.env);
         let saved_owner = std::mem::replace(&mut self.owner, format!("fn::{name}"));
+        let saved_early = std::mem::take(&mut self.early_return);
+        let saved_control = std::mem::take(&mut self.control);
         let depth = self.stack.len();
         self.stack.push(Frame {
             name: name.to_owned(),
@@ -952,6 +968,8 @@ impl<'a> Flow<'a> {
         let result = (|| {
             for _ in 0..RECURSION_FIXPOINT_ROUNDS {
                 self.env.clear();
+                self.early_return = Shape::Clean;
+                self.control = Shape::Clean;
                 for (p, s) in f.params.iter().zip(&key.1) {
                     self.set(p.id, s.clone());
                 }
@@ -962,7 +980,9 @@ impl<'a> Flow<'a> {
                     self.branch("`requires` precondition", &r)?;
                     out = r.flat();
                 }
-                let out = out.join(self.eval(&f.body)?);
+                let out = out
+                    .join(self.eval(&f.body)?)
+                    .join(std::mem::take(&mut self.early_return));
                 let frame = &mut self.stack[depth];
                 if frame.min_dep > depth || out == frame.provisional {
                     return Ok(out);
@@ -980,6 +1000,8 @@ impl<'a> Flow<'a> {
         let frame = self.stack.pop();
         self.env = saved_env;
         self.owner = saved_owner;
+        self.early_return = saved_early;
+        self.control = saved_control;
         let shape = result?;
         let min_dep = frame.map_or(usize::MAX, |f| f.min_dep);
         if min_dep >= depth {
@@ -1170,6 +1192,33 @@ impl<'a> Flow<'a> {
         Ok(out)
     }
 
+    fn eval_quantifier(
+        &mut self,
+        var: &VarId,
+        list_id: &VarId,
+        pred: &Expr,
+    ) -> Result<Shape, GateFailure> {
+        let list = self.lookup(list_id)?;
+        let l = list.tag();
+        self.branch("quantifier over a secret-length list", &l)?;
+        self.set(var.id, list.field(ELEMENT));
+        let p = self.eval(pred)?;
+        self.branch("quantifier predicate", &p)?;
+        Ok(p.flat().join(l))
+    }
+
+    /// Shape of the value that `inner?` continues with; the value that it returns is joined into
+    /// the result of the current function.
+    fn eval_try(&mut self, inner: &Expr) -> Result<Shape, GateFailure> {
+        let s = self.eval(inner)?;
+        self.branch("`?` propagation", &s.tag())?;
+        let returned = Shape::parts([("Err", s.part("Err"))])
+            .join(s.tag())
+            .join(self.control.clone());
+        self.early_return = std::mem::take(&mut self.early_return).join(returned);
+        Ok(s.part("Some").join(s.part("Ok")))
+    }
+
     fn eval_struct_lit(
         &mut self,
         base: Option<&Expr>,
@@ -1308,13 +1357,7 @@ impl<'a> Flow<'a> {
             } => self.eval_fold(list, init, acc_var.id, elem_var.id, body),
             Expr::Quantifier {
                 var, list_id, pred, ..
-            } => {
-                let list = self.lookup(list_id)?;
-                let l = list.tag();
-                self.branch("quantifier over a secret-length list", &l)?;
-                self.set(var.id, list.field(ELEMENT));
-                Ok(self.eval(pred)?.flat().join(l))
-            }
+            } => self.eval_quantifier(var, list_id, pred),
             Expr::Assert { cond, rest, .. } => {
                 let c = self.eval(cond)?;
                 self.branch("`assert`", &c)?;
@@ -1324,11 +1367,7 @@ impl<'a> Flow<'a> {
                 };
                 Ok(r.join(c.flat()))
             }
-            Expr::Try(inner, ..) => {
-                let s = self.eval(inner)?;
-                self.branch("`?` propagation", &s.tag())?;
-                Ok(s.part("Some").join(s.part("Ok")).join(s.part("Err").flat()))
-            }
+            Expr::Try(inner, ..) => self.eval_try(inner),
             Expr::IsPat { expr, pat, .. } => {
                 let s = self.eval(expr)?;
                 self.bind_tested("`is` pattern test", pat, &s)
@@ -1582,7 +1621,8 @@ fn machine_flow(
                         flow.bind_tested("refutable `let` pattern", p, &s)?;
                     }
                     WhereClause::Emit(e) => {
-                        flow.eval(e)?;
+                        let s = flow.eval(e)?;
+                        flow.leak("emitted event", &s)?;
                     }
                 }
             }
@@ -3138,24 +3178,26 @@ mod tests {
     }
 
     #[test]
-    fn q6_is_inconclusive_when_no_pair_of_runs_is_compared() {
+    fn q6_never_passes_when_no_pair_of_runs_is_compared() {
         if !crate::lang::prove::z3_available() {
             return;
         }
-        for (what, tapes, body) in [
+        for (what, tapes, body, kind) in [
             (
                 "no secret input",
                 "guess: U64, ok: Bool",
                 "    rule check() {\n        guess: g,\n        ok: _ => g == 0,\n    }",
+                FailureKind::Violation,
             ),
             (
                 "no enabled rule",
                 TAPES,
                 "    rule check() {\n        key: k,\n        guess: g,\n        ok: _ => k == g,\n    } where {\n        requires false;\n    }",
+                FailureKind::Inconclusive,
             ),
         ] {
             let f = q6_failure(&checker("", tapes, body), &machine_claim());
-            assert_eq!(f.kind, FailureKind::Inconclusive, "{what}: {f}");
+            assert_eq!(f.kind, kind, "{what}: {f}");
         }
     }
 
@@ -3244,6 +3286,14 @@ mod tests {
         assert!(f.detail.contains("BranchOnSecret"), "{what}: {f}");
         let report = two_run_of(core, None);
         assert!(report.leak.is_some(), "{what}: {report:?}");
+    }
+
+    /// Asserts a leak that only the shape analysis is known to find: the sampled secrets of the
+    /// two-run probe need not include the value that shows it.
+    fn assert_static_leak(what: &str, core: &CoreProgram) {
+        let f = ct(core).expect_err(what);
+        assert_eq!(f.blame, BlameTarget::ImplCode, "{what}: {f}");
+        assert!(f.detail.contains("BranchOnSecret"), "{what}: {f}");
     }
 
     const HOLDERS: &str = "pub enum Slot { Empty, Full(Vault), Named { inner: Vault } }\n\
@@ -3432,5 +3482,113 @@ mod tests {
         let f = ct(&shifting_fold(FOLD_FIXPOINT_ROUNDS + 4)).expect_err("round cap");
         assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
         assert!(f.detail.contains("did not reach a fixed point"), "{f}");
+    }
+
+    #[test]
+    fn a_secret_carried_by_a_propagated_error_is_a_leak() {
+        let relay = |body: &str| {
+            checker(
+                &format!(
+                    "fn seal(k: U64) -> Result<U64, U64> {{ Result::Err(U64::wrapping_add(k, 7)) }}\n\
+                     fn relay(k: U64) -> Result<U64, U64> {{ let v = seal(k)?; Result::Ok(v) }}\n\
+                     fn relay_twice(k: U64) -> Result<U64, U64> {{ let v = relay(k)?; Result::Ok(v) }}\n\
+                     fn hit(k: U64) -> Bool {{ {body} }}"
+                ),
+                "key: U64, ok: Bool",
+                "    rule check() {\n        key: k,\n        ok: _ => hit(k),\n    }",
+            )
+        };
+        for f in ["relay", "relay_twice"] {
+            let leaky = relay(&format!(
+                "match {f}(k) {{ Result::Ok(_) => false, Result::Err(e) => if (e == 1000) {{ true }} else {{ false }} }}"
+            ));
+            assert_static_leak(f, &leaky);
+        }
+        let public = relay("match relay(k) { Result::Ok(_) => false, Result::Err(e) => e == 1000 }");
+        assert!(ct(&public).is_ok(), "{:?}", ct(&public));
+    }
+
+    #[test]
+    fn an_early_return_under_a_secret_condition_reaches_the_disclosure() {
+        let core = crate::lang::elaborate_spec(
+            "pub struct Vault { key: U64, nonce: U64 }\n\
+             pub fn stop() -> Result<U64, U64> { Result::Err(1) }\n\
+             pub fn probe(s: Vault) -> Result<U64, U64> { let v = if (s.key == 0) { stop()? } else { 0 }; Result::Ok(s.nonce) }\n\
+             pub transparent fn disclosed(s: Vault) -> U64 { match probe(s) { Result::Ok(n) => n, Result::Err(e) => e } }\n",
+        )
+        .expect("source");
+        let shape = disclosure_flow(&core, &claim(), &mut BTreeSet::new()).expect("flow");
+        assert_eq!(shape.origins(), claim().secrets);
+    }
+
+    #[test]
+    fn a_quantifier_that_a_secret_element_can_stop_is_a_leak() {
+        for quantifier in ["forall d in ds. d != 1000", "exists d in ds. d == 1000"] {
+            let core = checker(
+                "",
+                TAPES,
+                &format!(
+                    "    rule check() {{\n        key: k,\n        guess: g,\n        ok: _ => {{ let ds = [U64::wrapping_add(k, 7), g]; ({quantifier}) }},\n    }}"
+                ),
+            );
+            assert_static_leak(quantifier, &core);
+        }
+        let public = checker(
+            "",
+            TAPES,
+            "    rule check() {\n        key: k,\n        guess: g,\n        ok: _ => { let ds = [g, 3]; (forall d in ds. d != 1000) == (k == g) },\n    }",
+        );
+        assert!(ct(&public).is_ok(), "{:?}", ct(&public));
+    }
+
+    #[test]
+    fn a_secret_that_reaches_an_emitted_event_is_a_leak() {
+        let emitting = |event: &str| {
+            crate::lang::elaborate_spec(&format!(
+                "pub enum Ev {{ Hit(Bool) }}\n\
+                 pub machine Checker emits Ev {{\n    tapes {{ {TAPES} }}\n    rule check() {{\n        key: k,\n        guess: g,\n        ok: _ => k == g,\n    }} where {{\n        emit Ev::Hit({event});\n    }}\n}}\n"
+            ))
+            .expect("source")
+        };
+        let leaky = emitting("U64::wrapping_add(k, 7) == 1000");
+        assert_static_leak("emit", &leaky);
+        let f = ct(&leaky).expect_err("leak");
+        assert!(f.detail.contains("emitted event"), "{f}");
+        let public = emitting("U64::wrapping_add(g, 7) == 1000");
+        assert!(ct(&public).is_ok(), "{:?}", ct(&public));
+    }
+
+    #[test]
+    fn q6_requires_every_secret_in_the_disclosure_and_in_the_machine() {
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        let program = |tape: &str| {
+            crate::lang::elaborate_spec(&format!(
+                "pub struct Creds {{ pin: U64, salt: U64 }}\n\
+                 pub struct Vault {{ creds: Creds, nonce: U64 }}\n\
+                 pub transparent fn disclosed(s: Vault) -> U64 {{ s.nonce }}\n\
+                 pub machine Checker {{\n    tapes {{ {tape}, own: U64, ok: Bool }}\n    rule check() {{\n        own: o,\n        ok: _ => o == 0,\n    }}\n}}\n"
+            ))
+            .expect("source")
+        };
+        let claim = |secret: &str| CtClaim {
+            secrets: BTreeSet::from([secret.to_owned()]),
+            ..machine_claim()
+        };
+        let nested = program("v: Vault");
+        for (secret, side) in [
+            ("creds.pin", "of machine"),
+            ("v.creds.pin", "of disclosure"),
+            ("own", "of disclosure"),
+        ] {
+            let f = q6_failure(&nested, &claim(secret));
+            assert_eq!(f.witness.as_deref(), Some(secret), "{f}");
+            assert!(f.detail.contains(side), "{secret}: {f}");
+        }
+        for (core, secret) in [(nested, "pin"), (program("creds: Creds"), "creds.pin")] {
+            let r = super::super::q6_ct_canaries(&core, Some(&claim(secret)));
+            assert!(r.is_ok(), "{secret}: {r:?}");
+        }
     }
 }

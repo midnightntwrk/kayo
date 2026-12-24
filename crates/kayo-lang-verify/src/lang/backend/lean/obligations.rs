@@ -83,7 +83,12 @@ struct Inputs {
     setup: String,
     guards: Vec<String>,
     needed: BTreeSet<String>,
+    traces: usize,
 }
+
+/// Lean condition on the refusal `code` of a step that no rule of the program raises: an unbound
+/// hook, or a construct that the emitter does not translate.
+const INTERNAL_REFUSAL: &str = r#"code == "hook-unbound" || code == "invalid-dispatch" || code == "unknown-width-op" || code == "neg-non-int" || code.startsWith "unknown-law:" || code.startsWith "unknown-query:" || code.startsWith "unsupported-builtin:" || code.startsWith "unsupported-grammar-op:""#;
 
 impl Inputs {
     fn add(&mut self, ty: &TypeExpr) -> String {
@@ -137,7 +142,8 @@ impl Inputs {
     // Generate traces from actual transitions. Shrinking inputs replays the same
     // program instead of splicing unrelated snapshots into a synthetic trace.
     fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool, any_init_event: bool) -> String {
-        let tr = format!("tr{}", self.args.len());
+        let tr = format!("tr{}", self.traces);
+        self.traces += 1;
         let m = core
             .machines
             .iter()
@@ -213,10 +219,10 @@ impl Inputs {
             )
         };
         // A refused or inapplicable input leaves the configuration unchanged.
-        // A timeout or an unbound hook leaves the next configuration unknown.
+        // A timeout or an internal refusal leaves the next configuration unknown.
         let _ = writeln!(
             self.setup,
-            r#"    let mut {tr} := {init}
+            r"    let mut {tr} := {init}
     for ({pattern}) in {steps} do
       let some last := {tr}.getLast? | return none
       let cur : {machine}Cfg := {{ tapes := last.tapes, state := last.state }}
@@ -226,9 +232,8 @@ impl Inputs {
       | .ok (next, ev) =>
         {tr} := {tr} ++ [{{ tapes := next.tapes, state := next.state, event := ev }}]
       | .propNone => pure ()
-      | .refused "hook-unbound" => return none
-      | .refused _ => pure ()
-      | .timeout => return none"#
+      | .refused code => if {INTERNAL_REFUSAL} then return none
+      | .timeout => return none"
         );
         tr
     }
@@ -936,12 +941,28 @@ law bank_trace: forall t: Trace<Bank>. t == t;";
         for arm in [
             "| .ok (next, ev) =>",
             "| .propNone => pure ()",
-            "| .refused \"hook-unbound\" => return none",
-            "| .refused _ => pure ()",
+            "| .refused code =>",
+            "code == \"hook-unbound\"",
+            "code == \"invalid-dispatch\"",
+            "code.startsWith \"unsupported-builtin:\"",
             "| .timeout => return none",
         ] {
             assert!(sample.contains(arm), "missing `{arm}` in {sample}");
         }
+    }
+
+    #[test]
+    fn trace_parameters_without_inputs_have_distinct_names() {
+        let core = crate::lang::elaborate_spec(
+            "machine Idle { tapes { } }
+machine Rest { tapes { } }
+law pair: forall a: Trace<Idle>, b: Trace<Rest>. a == a && b == b;",
+        )
+        .expect("fixture");
+        let sample = predicate(&core, &core.laws[0], &mut BTreeSet::new());
+        assert!(sample.contains("let tr0 := Idle_init_trace"), "{sample}");
+        assert!(sample.contains("let tr1 := Rest_init_trace"), "{sample}");
+        assert!(sample.contains("__KayoHooks.empty tr0 tr1"), "{sample}");
     }
 
     #[test]
