@@ -369,6 +369,7 @@ mod tests {
                 message: "duplicate binding".to_owned(),
                 hint: Some("rename the binding".to_owned()),
                 fix: None,
+                related: Vec::new(),
             }],
             symbols: vec![IdeSymbol {
                 name: "x".to_owned(),

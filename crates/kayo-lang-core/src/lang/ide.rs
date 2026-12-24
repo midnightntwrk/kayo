@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use kayo_cas_core::ArtifactCache;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,13 @@ use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::cst::{
     GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GRAMMAR_ROOT_KIND, GrammarCstResult,
-    parse_grammar_cst_resilient,
+    expected_terminals_at, extract_resilient_source_view, parse_grammar_cst_resilient,
+};
+pub use crate::lang::cst::CompletionCandidate;
+pub use crate::lang::ide_contract::{
+    CancelToken, IdeCapabilities, IdeCodeLens, IdeInlayHint, IdeProviderError, IdeRef,
+    IdeRelatedInfo, IdeSemanticOutput, IdeSemanticProvider, IdeVerifyOverlayProvider,
+    TryLawRequest, TryLawVerdict,
 };
 use crate::lang::diagnostics::lookup_diagnostic;
 use crate::lang::fmt::{
@@ -259,6 +265,35 @@ impl LineIndex {
                 .map_or(end, |(i, _)| start + i),
         )
     }
+
+    /// Byte offset of 0-based LSP 3.17 `(line, UTF-16 column)`; a column past the end of its
+    /// line clamps to the line end, and `None` is returned only for a line outside the text.
+    #[must_use]
+    pub fn offset_from_utf16(&self, text: &str, line: u32, utf16_col: u32) -> Option<usize> {
+        let line_idx = usize::try_from(line).ok()?;
+        let start = *self.line_starts.get(line_idx)?;
+        let end = self.line_end(line_idx).max(start);
+        let target = usize::try_from(utf16_col).ok()?;
+        if !self.is_wide(line_idx) {
+            return Some(start.saturating_add(target).min(end));
+        }
+        let mut units = 0usize;
+        for (rel, ch) in text.get(start..end)?.char_indices() {
+            if units >= target {
+                return Some(start + rel);
+            }
+            units += ch.len_utf16();
+        }
+        Some(end)
+    }
+
+    /// Converts a 0-based LSP 3.17 `(line, UTF-16 column)` into a 1-based scalar `(line, col)`
+    /// coordinate pair.
+    #[must_use]
+    pub fn utf16_to_line_col(&self, text: &str, line: u32, utf16_col: u32) -> Option<(u32, u32)> {
+        let offset = self.offset_from_utf16(text, line, utf16_col)?;
+        Some(self.line_col(text, offset))
+    }
 }
 
 fn saturating_u32(n: usize) -> u32 {
@@ -330,6 +365,9 @@ pub struct IdeDiagnostic {
     /// Optional structured single-edit quick-fix (e.g., for `smashed-line` lints, `FMT-28b`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<LintTextEdit>,
+    /// Secondary related locations linked from this diagnostic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<IdeRelatedInfo>,
 }
 
 /// Outline / document symbol entry extracted directly from the lossless CST (works even when the
@@ -573,6 +611,7 @@ impl WorkspaceEngine {
                 message: d.message.clone(),
                 hint: Some(format!("CPCT+ repair: {}", d.repair)),
                 fix: None,
+                related: Vec::new(),
             });
         }
 
@@ -675,6 +714,7 @@ impl WorkspaceEngine {
                 message: lint.message,
                 hint: Some("Add a trailing comma to expand cleanly across lines".to_owned()),
                 fix: lint.fix,
+                related: Vec::new(),
             });
         }
 
@@ -1377,6 +1417,7 @@ fn lang_error_to_diagnostic(src: LineText<'_>, err: &LangError) -> IdeDiagnostic
         message: err.to_string(),
         hint: doc.map(|d| format!("{} — run `kayo explain {slug}`", d.summary)),
         fix: None,
+        related: Vec::new(),
     }
 }
 
@@ -1654,102 +1695,115 @@ pub fn line_col_to_offset(src: &str, target_line: u32, target_col: u32) -> Optio
 }
 
 #[derive(Debug, Clone)]
-struct GenericDoc {
-    text: String,
-    index: LineIndex,
-    cst: GrammarCstResult,
-    diagnostics: Vec<IdeDiagnostic>,
+struct CachedCstParse {
+    cst: Arc<GrammarCstResult>,
+    tier0_diagnostics: Vec<IdeDiagnostic>,
+    cst_symbols: Vec<IdeSymbol>,
+    repaired_source: Option<String>,
+    healthy_slices: Vec<(usize, usize, String)>,
+    has_parse_errors: bool,
 }
 
-impl GenericDoc {
-    fn line_text(&self) -> LineText<'_> {
-        LineText::indexed(&self.text, &self.index)
-    }
-}
-
-/// Generic IDE / LSP engine for ANY user-defined [`CoreGrammar`] (`kayo lsp --spec mylang.kayo`).
+/// Immutable per-document snapshot inside a [`GenericWorkspaceSnapshot`].
 #[derive(Debug, Clone)]
-pub struct GenericDslEngine {
-    grammar: CoreGrammar,
-    docs: BTreeMap<String, GenericDoc>,
+pub struct GenericDocSnapshot {
+    /// Deterministic document identifier assigned by [`GenericDslEngine`].
+    pub doc_id: u32,
+    /// Document URI.
+    pub uri: String,
+    /// Exact source text.
+    pub text: String,
+    /// BLAKE3 digest of `text`.
+    pub text_hash: [u8; 32],
+    /// Precomputed line index for `O(log lines)` byte/scalar/UTF-16 conversions.
+    pub line_index: LineIndex,
+    /// Cached lossless resilient CST (`None` in grammarless Archetype 3 mode).
+    pub cst: Option<Arc<GrammarCstResult>>,
+    /// Merged Tier-0 (parse/lint) + Tier-1 (semantic) diagnostics.
+    pub diagnostics: Vec<IdeDiagnostic>,
+    /// Document outline symbols (semantic symbols when provided, else CST nonterminals).
+    pub symbols: Vec<IdeSymbol>,
+    /// Directed use-to-definition reference edges attributed to this document.
+    pub refs: Vec<IdeRef>,
+    /// Declaration interface digests for generic early-cutoff change detection.
+    pub interface_digests: BTreeMap<String, String>,
+    /// Cached verification code lenses for this document.
+    pub code_lenses: Vec<IdeCodeLens>,
+    /// Cached verification or inferred-type inlay hints for this document.
+    pub inlay_hints: Vec<IdeInlayHint>,
+    /// Whether the most recent update of this document hit early cutoff.
+    pub early_cutoff_hit: bool,
+    repaired_source: Option<String>,
+    healthy_slices: Vec<(usize, usize, String)>,
+    tier0_diagnostics: Vec<IdeDiagnostic>,
+    cst_symbols: Vec<IdeSymbol>,
+    has_parse_errors: bool,
 }
 
-impl GenericDslEngine {
-    /// Creates a new generic DSL engine driven by `grammar`.
+impl GenericDocSnapshot {
+    /// Converts a byte range of this document into an [`IdeRange`] in `O(log lines)`.
     #[must_use]
-    pub const fn new(grammar: CoreGrammar) -> Self {
-        Self {
-            grammar,
-            docs: BTreeMap::new(),
-        }
+    pub fn range(&self, start: usize, end: usize) -> IdeRange {
+        IdeRange::from_bytes(self, start, end)
     }
 
-    /// Updates a document using resilient context-aware CPCT+ parsing and returns live diagnostics
-    /// (including generic `smashed-line` lints with structured quick-fixes).
-    pub fn update_document(&mut self, uri: &str, text: String) -> Vec<IdeDiagnostic> {
-        let parsed = parse_grammar_cst_resilient(&self.grammar, &text);
-        let index = LineIndex::new(&text);
-        let src = LineText::indexed(&text, &index);
-        let mut diags: Vec<IdeDiagnostic> = parsed
-            .diagnostics
-            .iter()
-            .map(|d| IdeDiagnostic {
-                range: IdeRange::from_bytes(src, d.span.start, d.span.end),
-                severity: IdeSeverity::Error,
-                code: Some("cpct-recovery".to_owned()),
-                message: d.message.clone(),
-                hint: Some(format!("CPCT+ repair: {}", d.repair)),
-                fix: None,
-            })
-            .collect();
-        if parsed.is_ok() {
-            let rt = self.grammar.runtime_cache.runtime(&self.grammar);
-            let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
-            for lint in
-                crate::lang::fmt::generic::lint_arena_smashed_lines(&rt, &parsed, &policy, &text)
-            {
-                diags.push(IdeDiagnostic {
-                    range: IdeRange::from_bytes(src, lint.start, lint.end),
-                    severity: IdeSeverity::Warning,
-                    code: Some("smashed-line".to_owned()),
-                    message: lint.message,
-                    hint: Some("Add a newline or trailing separator to expand cleanly".to_owned()),
-                    fix: lint.fix,
-                });
-            }
-        }
-        let returned = diags.clone();
-        self.docs.insert(
-            uri.to_owned(),
-            GenericDoc {
-                text,
-                index,
-                cst: parsed,
-                diagnostics: diags,
-            },
-        );
-        returned
-    }
-
-    /// Returns cached diagnostics for `uri`, if open.
+    /// Byte offset of the 1-based `(line, col)` position in this document.
     #[must_use]
-    pub fn diagnostics(&self, uri: &str) -> &[IdeDiagnostic] {
-        self.docs
-            .get(uri)
-            .map_or(&[], |doc| doc.diagnostics.as_slice())
+    pub fn offset(&self, line: u32, col: u32) -> Option<usize> {
+        self.line_index.offset(&self.text, line, col)
     }
 
-    /// Returns CST outline symbols for all user nonterminals in `uri`.
+    fn line_text(&self) -> LineText<'_> {
+        LineText::indexed(&self.text, &self.line_index)
+    }
+
+    fn semantic_source(&self) -> &str {
+        self.repaired_source.as_deref().unwrap_or(self.text.as_str())
+    }
+}
+
+impl<'a> From<&'a GenericDocSnapshot> for LineText<'a> {
+    fn from(doc: &'a GenericDocSnapshot) -> Self {
+        Self::indexed(&doc.text, &doc.line_index)
+    }
+}
+
+/// Immutable lock-free workspace snapshot published on every [`GenericDslEngine`] revision.
+#[derive(Debug, Clone)]
+pub struct GenericWorkspaceSnapshot {
+    /// Monotonic workspace revision counter.
+    pub revision: u64,
+    /// Cooperative cancellation token invalidated when a newer snapshot supersedes this one.
+    pub cancel: CancelToken,
+    /// Declared capabilities for this workspace engine.
+    pub capabilities: IdeCapabilities,
+    /// Open documents keyed by URI.
+    pub docs: BTreeMap<String, GenericDocSnapshot>,
+    /// Deterministic URI → document ID table.
+    pub uri_to_id: BTreeMap<String, u32>,
+    /// Deterministic document ID → URI table.
+    pub id_to_uri: BTreeMap<u32, String>,
+    /// Merged Tier-0 + Tier-1 diagnostics keyed by URI.
+    pub diagnostics: BTreeMap<String, Vec<IdeDiagnostic>>,
+    /// Merged document symbols keyed by URI.
+    pub symbols: BTreeMap<String, Vec<IdeSymbol>>,
+    /// Normalized workspace-wide directed reference edges across all open documents.
+    pub refs: Vec<IdeRef>,
+    /// Cached declaration interface digests across all open documents.
+    pub interface_digests: BTreeMap<String, String>,
+}
+
+impl GenericWorkspaceSnapshot {
+    /// Returns the deterministic document ID assigned to `uri`, if known.
     #[must_use]
-    pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
-        self.docs
-            .get(uri)
-            .map_or_else(Vec::new, |doc| collect_generic_symbols(doc.line_text(), &doc.cst))
+    pub fn doc_id(&self, uri: &str) -> Option<u32> {
+        self.uri_to_id.get(uri).copied()
     }
 
-    /// Removes a closed document from memory.
-    pub fn close_document(&mut self, uri: &str) {
-        self.docs.remove(uri);
+    /// Returns the document URI assigned to `doc_id`, if known.
+    #[must_use]
+    pub fn uri_for_doc_id(&self, doc_id: u32) -> Option<&str> {
+        self.id_to_uri.get(&doc_id).map(String::as_str)
     }
 
     /// Returns the open source text for `uri`, if open.
@@ -1758,19 +1812,762 @@ impl GenericDslEngine {
         self.docs.get(uri).map(|doc| doc.text.as_str())
     }
 
+    /// Returns merged Tier-0 + Tier-1 diagnostics for `uri`, if open.
+    #[must_use]
+    pub fn diagnostics(&self, uri: &str) -> &[IdeDiagnostic] {
+        self.docs
+            .get(uri)
+            .map_or(&[], |doc| doc.diagnostics.as_slice())
+    }
+
+    /// Returns document outline symbols for `uri`.
+    #[must_use]
+    pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
+        self.docs
+            .get(uri)
+            .map_or_else(Vec::new, |doc| doc.symbols.clone())
+    }
+
+    /// Resolves go-to-definition at 1-based `(line, col)` in `uri` from workspace `refs`.
+    #[must_use]
+    pub fn goto_definition(&self, uri: &str, line: u32, col: u32) -> Option<IdeLocation> {
+        let (def_uri, def_range, name, kind) = self.target_def_at(uri, line, col)?;
+        Some(IdeLocation {
+            uri: def_uri,
+            range: def_range,
+            name,
+            kind,
+        })
+    }
+
+    /// Resolves all workspace references to the symbol at 1-based `(line, col)` in `uri`.
+    #[must_use]
+    pub fn references(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        include_declaration: bool,
+    ) -> Vec<IdeLocation> {
+        let Some((def_uri, def_range, name, kind)) = self.target_def_at(uri, line, col) else {
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        if include_declaration
+            && seen.insert((
+                def_uri.clone(),
+                def_range.start_line,
+                def_range.start_col,
+                def_range.end_line,
+                def_range.end_col,
+            ))
+        {
+            out.push(IdeLocation {
+                uri: def_uri.clone(),
+                range: def_range,
+                name: name.clone(),
+                kind: kind.clone(),
+            });
+        }
+        for r in &self.refs {
+            if r.def_uri.as_deref() != Some(def_uri.as_str()) || r.def_range != def_range {
+                continue;
+            }
+            let use_uri = r.use_uri.as_deref().unwrap_or(def_uri.as_str());
+            if !include_declaration && use_uri == def_uri && r.use_range == def_range {
+                continue;
+            }
+            let key = (
+                use_uri.to_owned(),
+                r.use_range.start_line,
+                r.use_range.start_col,
+                r.use_range.end_line,
+                r.use_range.end_col,
+            );
+            if seen.insert(key) {
+                out.push(IdeLocation {
+                    uri: use_uri.to_owned(),
+                    range: r.use_range,
+                    name: r.name.clone().unwrap_or_else(|| name.clone()),
+                    kind: r.kind.clone().unwrap_or_else(|| kind.clone()),
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            (
+                a.uri.as_str(),
+                a.range.start_line,
+                a.range.start_col,
+                a.range.end_line,
+                a.range.end_col,
+            )
+                .cmp(&(
+                    b.uri.as_str(),
+                    b.range.start_line,
+                    b.range.start_col,
+                    b.range.end_line,
+                    b.range.end_col,
+                ))
+        });
+        out
+    }
+
+    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`.
+    #[must_use]
+    pub fn rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> BTreeMap<String, Vec<(IdeRange, String)>> {
+        let mut edits: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
+        for loc in self.references(uri, line, col, true) {
+            edits
+                .entry(loc.uri)
+                .or_default()
+                .push((loc.range, new_name.to_owned()));
+        }
+        edits
+    }
+
+    /// Returns cached verification code lenses for `uri` (empty if cancelled or closed).
+    #[must_use]
+    pub fn code_lenses(&self, uri: &str) -> Vec<IdeCodeLens> {
+        if self.cancel.is_cancelled() {
+            return Vec::new();
+        }
+        self.docs
+            .get(uri)
+            .map_or_else(Vec::new, |doc| doc.code_lenses.clone())
+    }
+
+    /// Returns cached verification or type inlay hints for `uri` (empty if cancelled or closed).
+    #[must_use]
+    pub fn inlay_hints(&self, uri: &str) -> Vec<IdeInlayHint> {
+        if self.cancel.is_cancelled() {
+            return Vec::new();
+        }
+        self.docs
+            .get(uri)
+            .map_or_else(Vec::new, |doc| doc.inlay_hints.clone())
+    }
+
+    fn target_def_at(&self, uri: &str, line: u32, col: u32) -> Option<(String, IdeRange, String, String)> {
+        if !self.docs.contains_key(uri) {
+            return None;
+        }
+        if let Some(r) = self
+            .refs
+            .iter()
+            .filter(|r| r.use_uri.as_deref() == Some(uri) && r.use_range.contains(line, col))
+            .min_by_key(|r| range_rank(r.use_range, line, col))
+        {
+            return Some((
+                r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
+                r.def_range,
+                r.name.clone().unwrap_or_default(),
+                r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
+            ));
+        }
+        if let Some(r) = self
+            .refs
+            .iter()
+            .filter(|r| r.def_uri.as_deref() == Some(uri) && r.def_range.contains(line, col))
+            .min_by_key(|r| range_rank(r.def_range, line, col))
+        {
+            return Some((
+                r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
+                r.def_range,
+                r.name.clone().unwrap_or_default(),
+                r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
+            ));
+        }
+        let doc = self.docs.get(uri)?;
+        let sym = doc
+            .symbols
+            .iter()
+            .filter(|s| s.selection_range.contains(line, col))
+            .min_by_key(|s| range_rank(s.selection_range, line, col))?;
+        Some((
+            uri.to_owned(),
+            sym.selection_range,
+            sym.name.clone(),
+            sym.kind.clone(),
+        ))
+    }
+}
+
+fn range_rank(range: IdeRange, line: u32, col: u32) -> (bool, u32, u32) {
+    let at_end = (range.start_line, range.start_col) < (line, col)
+        && (line, col) == (range.end_line, range.end_col);
+    let line_span = range.end_line.saturating_sub(range.start_line);
+    let col_span = if line_span == 0 {
+        range.end_col.saturating_sub(range.start_col)
+    } else {
+        u32::MAX
+    };
+    (at_end, line_span, col_span)
+}
+
+fn rebase_range(range: IdeRange, base_line: u32, base_col: u32) -> IdeRange {
+    let start_line = base_line.saturating_add(range.start_line.saturating_sub(1));
+    let start_col = if range.start_line == 1 {
+        base_col.saturating_add(range.start_col.saturating_sub(1))
+    } else {
+        range.start_col
+    };
+    let end_line = base_line.saturating_add(range.end_line.saturating_sub(1));
+    let end_col = if range.end_line == 1 {
+        base_col.saturating_add(range.end_col.saturating_sub(1))
+    } else {
+        range.end_col
+    };
+    IdeRange {
+        start_line,
+        start_col,
+        end_line,
+        end_col,
+    }
+}
+
+fn rebase_semantic_output(
+    mut output: IdeSemanticOutput,
+    uri: &str,
+    base_line: u32,
+    base_col: u32,
+) -> IdeSemanticOutput {
+    for diag in &mut output.diagnostics {
+        diag.range = rebase_range(diag.range, base_line, base_col);
+        for rel in &mut diag.related {
+            if rel.uri.is_none() || rel.uri.as_deref() == Some(uri) {
+                rel.range = rebase_range(rel.range, base_line, base_col);
+            }
+        }
+    }
+    for sym in &mut output.symbols {
+        sym.range = rebase_range(sym.range, base_line, base_col);
+        sym.selection_range = rebase_range(sym.selection_range, base_line, base_col);
+    }
+    for r in &mut output.refs {
+        if r.use_uri.is_none() || r.use_uri.as_deref() == Some(uri) {
+            r.use_range = rebase_range(r.use_range, base_line, base_col);
+        }
+        if r.def_uri.is_none() || r.def_uri.as_deref() == Some(uri) {
+            r.def_range = rebase_range(r.def_range, base_line, base_col);
+        }
+    }
+    output
+}
+
+fn resolve_capabilities(
+    grammar: Option<&CoreGrammar>,
+    semantic: Option<&Arc<dyn IdeSemanticProvider>>,
+) -> IdeCapabilities {
+    if let Some(provider) = semantic {
+        let mut caps = provider.capabilities();
+        if let Some(g) = grammar {
+            caps.has_grammar = true;
+            if caps.grammar_name.is_none() {
+                caps.grammar_name = Some(g.name.clone());
+            }
+        }
+        return caps;
+    }
+    IdeCapabilities {
+        spec_name: grammar.map_or_else(String::new, |g| g.name.clone()),
+        world1_digest: String::new(),
+        has_grammar: grammar.is_some(),
+        grammar_name: grammar.map(|g| g.name.clone()),
+        extensions: Vec::new(),
+        has_diag: false,
+        has_symbols: grammar.is_some(),
+        has_refs: false,
+        has_hover: false,
+        law_count: 0,
+        machine_count: 0,
+    }
+}
+
+fn parse_tier0(grammar: &CoreGrammar, text: &str, index: &LineIndex) -> CachedCstParse {
+    let parsed = parse_grammar_cst_resilient(grammar, text);
+    let src = LineText::indexed(text, index);
+    let cst_symbols = collect_generic_symbols(src, &parsed);
+    if parsed.is_ok() {
+        let rt = grammar.runtime_cache.runtime(grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
+        let tier0_diagnostics =
+            crate::lang::fmt::generic::lint_arena_smashed_lines(&rt, &parsed, &policy, text)
+                .into_iter()
+                .map(|lint| IdeDiagnostic {
+                    range: IdeRange::from_bytes(src, lint.start, lint.end),
+                    severity: IdeSeverity::Warning,
+                    code: Some("smashed-line".to_owned()),
+                    message: lint.message,
+                    hint: Some("Add a newline or trailing separator to expand cleanly".to_owned()),
+                    fix: lint.fix,
+                    related: Vec::new(),
+                })
+                .collect();
+        return CachedCstParse {
+            cst: Arc::new(parsed),
+            tier0_diagnostics,
+            cst_symbols,
+            repaired_source: Some(text.to_owned()),
+            healthy_slices: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![(0, text.len(), text.to_owned())]
+            },
+            has_parse_errors: false,
+        };
+    }
+
+    let view = extract_resilient_source_view(grammar, text);
+    let tier0_diagnostics = view
+        .parse_diagnostics
+        .iter()
+        .map(|d| IdeDiagnostic {
+            range: IdeRange::from_bytes(src, d.span.start, d.span.end),
+            severity: IdeSeverity::Error,
+            code: Some("cpct-recovery".to_owned()),
+            message: d.message.clone(),
+            hint: Some(format!("CPCT+ repair: {}", d.repair)),
+            fix: None,
+            related: Vec::new(),
+        })
+        .collect();
+    CachedCstParse {
+        cst: Arc::new(parsed),
+        tier0_diagnostics,
+        cst_symbols,
+        repaired_source: view.repaired_source,
+        healthy_slices: view.healthy_slices,
+        has_parse_errors: true,
+    }
+}
+
+/// Generic incremental IDE / LSP engine for any Kayo specification (`kayo lsp --spec mylang.kayo`),
+/// supporting grammar-backed (Archetypes 1 & 2) and grammarless (Archetype 3) semantic &
+/// verification-overlay providers over immutable lock-free [`GenericWorkspaceSnapshot`] revisions.
+#[derive(Clone)]
+pub struct GenericDslEngine {
+    grammar: Option<CoreGrammar>,
+    semantic: Option<Arc<dyn IdeSemanticProvider>>,
+    verify: Option<Arc<dyn IdeVerifyOverlayProvider>>,
+    uri_to_id: BTreeMap<String, u32>,
+    id_to_uri: BTreeMap<u32, String>,
+    next_doc_id: u32,
+    cst_cache: BTreeMap<(u32, [u8; 32]), CachedCstParse>,
+    cst_parse_count: usize,
+    snapshot: Arc<GenericWorkspaceSnapshot>,
+}
+
+impl std::fmt::Debug for GenericDslEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenericDslEngine")
+            .field("grammar", &self.grammar.as_ref().map(|g| &g.name))
+            .field("has_semantic_provider", &self.semantic.is_some())
+            .field("has_verify_provider", &self.verify.is_some())
+            .field("open_docs", &self.snapshot.docs.len())
+            .field("cst_cache_entries", &self.cst_cache.len())
+            .field("cst_parse_count", &self.cst_parse_count)
+            .field("revision", &self.snapshot.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GenericDslEngine {
+    /// Creates a new generic DSL engine driven by `grammar` (Tier-0 CST, formatting, and
+    /// completion without semantic/verify providers).
+    #[must_use]
+    pub fn new(grammar: CoreGrammar) -> Self {
+        Self::with_providers(Some(grammar), None, None)
+    }
+
+    /// Creates a grammarless (Archetype 3) engine with no target grammar or providers.
+    #[must_use]
+    pub fn new_grammarless() -> Self {
+        Self::with_providers(None, None, None)
+    }
+
+    /// Creates a generic DSL engine with optional target grammar, semantic provider, and
+    /// verification-overlay provider.
+    #[must_use]
+    pub fn with_providers(
+        grammar: Option<CoreGrammar>,
+        semantic: Option<Arc<dyn IdeSemanticProvider>>,
+        verify: Option<Arc<dyn IdeVerifyOverlayProvider>>,
+    ) -> Self {
+        let capabilities = resolve_capabilities(grammar.as_ref(), semantic.as_ref());
+        let snapshot = Arc::new(GenericWorkspaceSnapshot {
+            revision: 0,
+            cancel: CancelToken::new(),
+            capabilities,
+            docs: BTreeMap::new(),
+            uri_to_id: BTreeMap::new(),
+            id_to_uri: BTreeMap::new(),
+            diagnostics: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::new(),
+        });
+        Self {
+            grammar,
+            semantic,
+            verify,
+            uri_to_id: BTreeMap::new(),
+            id_to_uri: BTreeMap::new(),
+            next_doc_id: 0,
+            cst_cache: BTreeMap::new(),
+            cst_parse_count: 0,
+            snapshot,
+        }
+    }
+
+    /// Returns the current immutable lock-free workspace snapshot.
+    #[must_use]
+    pub fn snapshot(&self) -> Arc<GenericWorkspaceSnapshot> {
+        Arc::clone(&self.snapshot)
+    }
+
+    /// Returns the advertised IDE capabilities for this engine.
+    #[must_use]
+    pub fn capabilities(&self) -> IdeCapabilities {
+        self.snapshot.capabilities.clone()
+    }
+
+    /// Returns the active snapshot's cooperative [`CancelToken`].
+    #[must_use]
+    pub fn cancel_token(&self) -> CancelToken {
+        self.snapshot.cancel.clone()
+    }
+
+    /// Returns the deterministic document ID assigned to `uri`, if known.
+    #[must_use]
+    pub fn doc_id(&self, uri: &str) -> Option<u32> {
+        self.uri_to_id.get(uri).copied()
+    }
+
+    /// Returns the document URI assigned to `doc_id`, if known.
+    #[must_use]
+    pub fn uri_for_doc_id(&self, doc_id: u32) -> Option<&str> {
+        self.id_to_uri.get(&doc_id).map(String::as_str)
+    }
+
+    /// Returns the total number of grammar CST parses performed (excluding cache hits).
+    #[must_use]
+    pub const fn cst_parse_count(&self) -> usize {
+        self.cst_parse_count
+    }
+
+    /// Updates a document using resilient CPCT+ parsing (cached by `(doc_id, BLAKE3)`),
+    /// host-side resilient feeding into the semantic provider, `interface_digests` early cutoff
+    /// for dependent overlays, and publishes a new immutable [`GenericWorkspaceSnapshot`].
+    pub fn update_document(&mut self, uri: &str, text: String) -> Vec<IdeDiagnostic> {
+        self.update_document_with_cancel(uri, text, CancelToken::new())
+    }
+
+    /// Like [`Self::update_document`], binding the published snapshot and provider invocations
+    /// to an externally supplied [`CancelToken`].
+    pub fn update_document_with_cancel(
+        &mut self,
+        uri: &str,
+        text: String,
+        cancel: CancelToken,
+    ) -> Vec<IdeDiagnostic> {
+        self.snapshot.cancel.cancel();
+
+        let doc_id = self.intern_doc_id(uri);
+        let text_hash = *blake3::hash(text.as_bytes()).as_bytes();
+        let line_index = LineIndex::new(&text);
+
+        let (cst, tier0_diagnostics, cst_symbols, repaired_source, healthy_slices, has_parse_errors) =
+            if let Some(grammar) = &self.grammar {
+                let cache_key = (doc_id, text_hash);
+                let cached = if let Some(hit) = self.cst_cache.get(&cache_key) {
+                    hit.clone()
+                } else {
+                    self.cst_parse_count += 1;
+                    let parsed = parse_tier0(grammar, &text, &line_index);
+                    self.cst_cache.insert(cache_key, parsed.clone());
+                    parsed
+                };
+                (
+                    Some(cached.cst),
+                    cached.tier0_diagnostics,
+                    cached.cst_symbols,
+                    cached.repaired_source,
+                    cached.healthy_slices,
+                    cached.has_parse_errors,
+                )
+            } else {
+                (
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Some(text.clone()),
+                    Vec::new(),
+                    false,
+                )
+            };
+
+        let prev_doc = self.snapshot.docs.get(uri).cloned();
+        let mut next_docs = self.snapshot.docs.clone();
+        let mut draft = GenericDocSnapshot {
+            doc_id,
+            uri: uri.to_owned(),
+            text,
+            text_hash,
+            line_index,
+            cst,
+            diagnostics: tier0_diagnostics.clone(),
+            symbols: cst_symbols.clone(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::new(),
+            code_lenses: Vec::new(),
+            inlay_hints: Vec::new(),
+            early_cutoff_hit: false,
+            repaired_source,
+            healthy_slices,
+            tier0_diagnostics,
+            cst_symbols,
+            has_parse_errors,
+        };
+
+        let mut docs_for_semantic: BTreeMap<String, String> = next_docs
+            .iter()
+            .filter(|(u, _)| u.as_str() != uri)
+            .map(|(u, d)| (u.clone(), d.semantic_source().to_owned()))
+            .collect();
+        docs_for_semantic.insert(uri.to_owned(), draft.semantic_source().to_owned());
+
+        let caps = self.snapshot.capabilities.clone();
+        self.populate_doc_providers(&mut draft, &docs_for_semantic, &caps, &cancel);
+
+        let early_cutoff_hit = prev_doc.as_ref().is_some_and(|prev| {
+            !prev.interface_digests.is_empty() && prev.interface_digests == draft.interface_digests
+        });
+        draft.early_cutoff_hit = early_cutoff_hit;
+
+        let returned = draft.diagnostics.clone();
+        next_docs.insert(uri.to_owned(), draft);
+
+        if !early_cutoff_hit && !cancel.is_cancelled() {
+            let dependent_uris: Vec<String> = next_docs
+                .keys()
+                .filter(|u| u.as_str() != uri)
+                .cloned()
+                .collect();
+            for dep_uri in dependent_uris {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if let Some(dep_doc) = next_docs.get_mut(&dep_uri) {
+                    self.populate_doc_providers(dep_doc, &docs_for_semantic, &caps, &cancel);
+                    dep_doc.early_cutoff_hit = false;
+                }
+            }
+        }
+
+        self.publish_snapshot(next_docs, cancel);
+        returned
+    }
+
+    /// Returns merged Tier-0 + Tier-1 diagnostics for `uri`, if open.
+    #[must_use]
+    pub fn diagnostics(&self, uri: &str) -> &[IdeDiagnostic] {
+        self.snapshot.diagnostics(uri)
+    }
+
+    /// Returns outline symbols for `uri` (semantic symbols when provided, else CST nonterminals).
+    #[must_use]
+    pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
+        self.snapshot.document_symbols(uri)
+    }
+
+    /// Removes a closed document and refreshes remaining open documents.
+    pub fn close_document(&mut self, uri: &str) {
+        if !self.snapshot.docs.contains_key(uri) {
+            return;
+        }
+        self.snapshot.cancel.cancel();
+        let cancel = CancelToken::new();
+        let mut next_docs = self.snapshot.docs.clone();
+        next_docs.remove(uri);
+
+        let docs_for_semantic: BTreeMap<String, String> = next_docs
+            .iter()
+            .map(|(u, d)| (u.clone(), d.semantic_source().to_owned()))
+            .collect();
+        let caps = self.snapshot.capabilities.clone();
+        let remaining_uris: Vec<String> = next_docs.keys().cloned().collect();
+        for rem_uri in remaining_uris {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if let Some(rem_doc) = next_docs.get_mut(&rem_uri) {
+                self.populate_doc_providers(rem_doc, &docs_for_semantic, &caps, &cancel);
+                rem_doc.early_cutoff_hit = false;
+            }
+        }
+        self.publish_snapshot(next_docs, cancel);
+    }
+
+    /// Returns the open source text for `uri`, if open.
+    #[must_use]
+    pub fn source_text(&self, uri: &str) -> Option<&str> {
+        self.snapshot.source_text(uri)
+    }
+
+    /// Converts a 0-based LSP 3.17 `(line, UTF-16 column)` in `uri` into 1-based scalar
+    /// `(line, col)` using the document's cached [`LineIndex`].
+    #[must_use]
+    pub fn utf16_to_line_col(&self, uri: &str, line: u32, utf16_col: u32) -> Option<(u32, u32)> {
+        let doc = self.snapshot.docs.get(uri)?;
+        doc.line_index.utf16_to_line_col(&doc.text, line, utf16_col)
+    }
+
+    /// Resolves hover markdown at 1-based `(line, col)` in `uri`, normalizing coordinates via
+    /// [`LineIndex`] and delegating to the active [`IdeSemanticProvider`].
+    #[must_use]
+    pub fn hover(&self, uri: &str, line: u32, col: u32) -> Option<IdeHover> {
+        if self.snapshot.cancel.is_cancelled() {
+            return None;
+        }
+        let semantic = self.semantic.as_ref()?;
+        let doc = self.snapshot.docs.get(uri)?;
+        let offset = doc.line_index.offset(&doc.text, line, col)?;
+        let (norm_line, norm_col) = doc.line_index.line_col(&doc.text, offset);
+        let docs_map: BTreeMap<String, String> = self
+            .snapshot
+            .docs
+            .iter()
+            .map(|(u, d)| (u.clone(), d.semantic_source().to_owned()))
+            .collect();
+        semantic
+            .hover(&docs_map, uri, norm_line, norm_col, &self.snapshot.cancel)
+            .ok()
+            .flatten()
+    }
+
+    /// Resolves hover markdown at 0-based LSP 3.17 `(line, UTF-16 column)` in `uri`.
+    #[must_use]
+    pub fn hover_utf16(&self, uri: &str, line: u32, utf16_col: u32) -> Option<IdeHover> {
+        let (line1, col1) = self.utf16_to_line_col(uri, line, utf16_col)?;
+        self.hover(uri, line1, col1)
+    }
+
+    /// Resolves go-to-definition at 1-based `(line, col)` in `uri` from the workspace `refs`.
+    #[must_use]
+    pub fn goto_definition(&self, uri: &str, line: u32, col: u32) -> Option<IdeLocation> {
+        self.snapshot.goto_definition(uri, line, col)
+    }
+
+    /// Resolves all references to the symbol at 1-based `(line, col)` in `uri` across all open
+    /// workspace documents.
+    #[must_use]
+    pub fn references(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        include_declaration: bool,
+    ) -> Vec<IdeLocation> {
+        self.snapshot
+            .references(uri, line, col, include_declaration)
+    }
+
+    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`.
+    #[must_use]
+    pub fn rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> BTreeMap<String, Vec<(IdeRange, String)>> {
+        self.snapshot.rename_edits(uri, line, col, new_name)
+    }
+
+    /// Computes LR-state-valid completion candidates at 1-based `(line, col)` in `uri` via
+    /// [`expected_terminals_at`] when a target grammar is active.
+    #[must_use]
+    pub fn completion(&self, uri: &str, line: u32, col: u32) -> Vec<CompletionCandidate> {
+        let Some(grammar) = &self.grammar else {
+            return Vec::new();
+        };
+        let Some(doc) = self.snapshot.docs.get(uri) else {
+            return Vec::new();
+        };
+        let Some(byte_offset) = doc.line_index.offset(&doc.text, line, col) else {
+            return Vec::new();
+        };
+        expected_terminals_at(grammar, &doc.text, byte_offset)
+    }
+
+    /// Returns verification code lenses for `uri` (cached per snapshot with early cutoff).
+    #[must_use]
+    pub fn code_lenses(&self, uri: &str) -> Vec<IdeCodeLens> {
+        self.snapshot.code_lenses(uri)
+    }
+
+    /// Returns verification or type inlay hints for `uri` (cached per snapshot with early cutoff).
+    #[must_use]
+    pub fn inlay_hints(&self, uri: &str) -> Vec<IdeInlayHint> {
+        self.snapshot.inlay_hints(uri)
+    }
+
+    /// Evaluates a named World-2 query via the configured [`IdeSemanticProvider`].
+    ///
+    /// # Errors
+    /// Returns [`IdeProviderError`] if no semantic provider is attached or evaluation fails.
+    pub fn eval_query(
+        &self,
+        query_name: &str,
+        args: &[serde_json::Value],
+    ) -> Result<serde_json::Value, IdeProviderError> {
+        let Some(semantic) = &self.semantic else {
+            return Err(IdeProviderError::Unsupported(
+                "no semantic provider configured".to_owned(),
+            ));
+        };
+        semantic.eval_query(query_name, args, &self.snapshot.cancel)
+    }
+
+    /// Checks an ad-hoc `law` expression via the configured [`IdeVerifyOverlayProvider`].
+    ///
+    /// # Errors
+    /// Returns [`IdeProviderError`] if no verification overlay provider is attached or checking fails.
+    pub fn try_law(&self, request: &TryLawRequest) -> Result<TryLawVerdict, IdeProviderError> {
+        let Some(verify) = &self.verify else {
+            return Err(IdeProviderError::Unsupported(
+                "no verification overlay provider configured".to_owned(),
+            ));
+        };
+        verify.try_law(request, &self.snapshot.cancel)
+    }
+
     /// Resiliently formats `uri` reusing the cached [`GrammarCstResult`] (zero re-parse on open
     /// documents, preserves CPCT+ error subtrees verbatim — `FMT-28b`).
     ///
     /// # Errors
-    /// Returns an error description if `uri` is not open.
+    /// Returns an error description if `uri` is not open or no target grammar is active.
     pub fn format_document(&self, uri: &str) -> Result<String, String> {
-        let Some(doc) = self.docs.get(uri) else {
+        let Some(grammar) = &self.grammar else {
+            return Err("document formatting requires a target grammar".to_owned());
+        };
+        let Some(doc) = self.snapshot.docs.get(uri) else {
             return Err(format!("document not open: {uri}"));
         };
-        let rt = self.grammar.runtime_cache.runtime(&self.grammar);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
+        let Some(cst) = &doc.cst else {
+            return Err("document formatting requires a parsed CST".to_owned());
+        };
+        let rt = grammar.runtime_cache.runtime(grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
         Ok(
-            crate::lang::fmt::generic::format_resilient_from_parsed(&rt, &policy, &doc.text, &doc.cst)
+            crate::lang::fmt::generic::format_resilient_from_parsed(&rt, &policy, &doc.text, cst)
                 .formatted,
         )
     }
@@ -1778,7 +2575,7 @@ impl GenericDslEngine {
     /// Range-formats `uri` reusing the cached [`GrammarCstResult`] (`FMT-28b`).
     ///
     /// # Errors
-    /// Returns an error description if `uri` is not open.
+    /// Returns an error description if `uri` is not open or no target grammar is active.
     pub fn format_range(
         &self,
         uri: &str,
@@ -1787,22 +2584,225 @@ impl GenericDslEngine {
         end_line: u32,
         end_col: u32,
     ) -> Result<Option<(IdeRange, String)>, String> {
-        let Some(doc) = self.docs.get(uri) else {
+        let Some(grammar) = &self.grammar else {
+            return Err("range formatting requires a target grammar".to_owned());
+        };
+        let Some(doc) = self.snapshot.docs.get(uri) else {
             return Err(format!("document not open: {uri}"));
         };
-        let start_byte = doc.index.offset(&doc.text, start_line, start_col).unwrap_or(0);
+        let Some(cst) = &doc.cst else {
+            return Err("range formatting requires a parsed CST".to_owned());
+        };
+        let start_byte = doc
+            .line_index
+            .offset(&doc.text, start_line, start_col)
+            .unwrap_or(0);
         let end_byte = doc
-            .index
+            .line_index
             .offset(&doc.text, end_line, end_col)
             .unwrap_or(doc.text.len());
-        let rt = self.grammar.runtime_cache.runtime(&self.grammar);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
+        let rt = grammar.runtime_cache.runtime(grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
         let Some((es, ee, new_text)) = crate::lang::fmt::generic::format_range_from_parsed(
-            &rt, &policy, &doc.text, &doc.cst, start_byte, end_byte,
+            &rt, &policy, &doc.text, cst, start_byte, end_byte,
         ) else {
             return Ok(None);
         };
         Ok(Some((IdeRange::from_bytes(doc.line_text(), es, ee), new_text)))
+    }
+
+    fn intern_doc_id(&mut self, uri: &str) -> u32 {
+        if let Some(&id) = self.uri_to_id.get(uri) {
+            return id;
+        }
+        let id = self.next_doc_id;
+        self.next_doc_id = self.next_doc_id.saturating_add(1);
+        self.uri_to_id.insert(uri.to_owned(), id);
+        self.id_to_uri.insert(id, uri.to_owned());
+        id
+    }
+
+    fn populate_doc_providers(
+        &self,
+        doc: &mut GenericDocSnapshot,
+        docs_for_semantic: &BTreeMap<String, String>,
+        caps: &IdeCapabilities,
+        cancel: &CancelToken,
+    ) {
+        let mut merged_diags = doc.tier0_diagnostics.clone();
+        let mut symbols = doc.cst_symbols.clone();
+        let mut refs = Vec::new();
+        let mut interface_digests = BTreeMap::new();
+
+        if let Some(semantic) = &self.semantic
+            && !cancel.is_cancelled()
+        {
+            let sem_result = self.run_semantic_for_doc(semantic.as_ref(), doc, docs_for_semantic, cancel);
+            match sem_result {
+                Ok(output) => {
+                    merged_diags.extend(output.diagnostics);
+                    if !output.symbols.is_empty()
+                        || (caps.has_symbols && !doc.has_parse_errors && self.grammar.is_none())
+                        || (caps.has_symbols && !doc.has_parse_errors && doc.cst_symbols.is_empty())
+                    {
+                        symbols = output.symbols;
+                    }
+                    refs = output.refs;
+                    interface_digests = output.interface_digests;
+                }
+                Err(IdeProviderError::Cancelled | IdeProviderError::Unsupported(_)) => {}
+                Err(IdeProviderError::BudgetExceeded(msg)) => {
+                    merged_diags.push(IdeDiagnostic {
+                        range: IdeRange {
+                            start_line: 1,
+                            start_col: 1,
+                            end_line: 1,
+                            end_col: 1,
+                        },
+                        severity: IdeSeverity::Warning,
+                        code: Some("ide-budget-exceeded".to_owned()),
+                        message: msg,
+                        hint: None,
+                        fix: None,
+                        related: Vec::new(),
+                    });
+                }
+                Err(IdeProviderError::SpecError(msg)) => {
+                    merged_diags.push(IdeDiagnostic {
+                        range: IdeRange {
+                            start_line: 1,
+                            start_col: 1,
+                            end_line: 1,
+                            end_col: 1,
+                        },
+                        severity: IdeSeverity::Error,
+                        code: Some("ide-spec-error".to_owned()),
+                        message: msg,
+                        hint: None,
+                        fix: None,
+                        related: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        let (code_lenses, inlay_hints) = if let Some(verify) = &self.verify
+            && !cancel.is_cancelled()
+        {
+            let lenses = verify
+                .code_lenses(&doc.uri, &doc.text, cancel)
+                .unwrap_or_default();
+            let hints = if cancel.is_cancelled() {
+                Vec::new()
+            } else {
+                verify
+                    .inlay_hints(&doc.uri, &doc.text, cancel)
+                    .unwrap_or_default()
+            };
+            (lenses, hints)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        doc.diagnostics = merged_diags;
+        doc.symbols = symbols;
+        doc.refs = refs;
+        doc.interface_digests = interface_digests;
+        doc.code_lenses = code_lenses;
+        doc.inlay_hints = inlay_hints;
+    }
+
+    fn run_semantic_for_doc(
+        &self,
+        semantic: &dyn IdeSemanticProvider,
+        doc: &GenericDocSnapshot,
+        docs_for_semantic: &BTreeMap<String, String>,
+        cancel: &CancelToken,
+    ) -> Result<IdeSemanticOutput, IdeProviderError> {
+        if !doc.has_parse_errors || doc.repaired_source.is_some() || self.grammar.is_none() {
+            return semantic.analyze(docs_for_semantic, Some(&doc.uri), cancel);
+        }
+        if doc.healthy_slices.is_empty() {
+            return Ok(IdeSemanticOutput::default());
+        }
+        let mut combined = IdeSemanticOutput::default();
+        for (start_byte, _end_byte, slice_text) in &doc.healthy_slices {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let mut slice_docs = docs_for_semantic.clone();
+            slice_docs.insert(doc.uri.clone(), slice_text.clone());
+            match semantic.analyze(&slice_docs, Some(&doc.uri), cancel) {
+                Ok(out) => {
+                    let (base_line, base_col) = doc.line_index.line_col(&doc.text, *start_byte);
+                    let rebased = rebase_semantic_output(out, &doc.uri, base_line, base_col);
+                    combined.diagnostics.extend(rebased.diagnostics);
+                    combined.symbols.extend(rebased.symbols);
+                    combined.refs.extend(rebased.refs);
+                    combined.interface_digests.extend(rebased.interface_digests);
+                }
+                Err(IdeProviderError::Cancelled) => return Err(IdeProviderError::Cancelled),
+                Err(_) => {}
+            }
+        }
+        Ok(combined)
+    }
+
+    fn publish_snapshot(&mut self, docs: BTreeMap<String, GenericDocSnapshot>, cancel: CancelToken) {
+        let mut diagnostics = BTreeMap::new();
+        let mut symbols = BTreeMap::new();
+        let mut refs = Vec::new();
+        let mut seen_refs = BTreeSet::new();
+        let mut interface_digests = BTreeMap::new();
+
+        for (uri, doc) in &docs {
+            diagnostics.insert(uri.clone(), doc.diagnostics.clone());
+            symbols.insert(uri.clone(), doc.symbols.clone());
+            for (decl, digest) in &doc.interface_digests {
+                interface_digests.insert(decl.clone(), digest.clone());
+            }
+            for r in &doc.refs {
+                let use_uri = r.use_uri.clone().unwrap_or_else(|| uri.clone());
+                let def_uri = r.def_uri.clone().unwrap_or_else(|| uri.clone());
+                let key = (
+                    use_uri.clone(),
+                    r.use_range.start_line,
+                    r.use_range.start_col,
+                    r.use_range.end_line,
+                    r.use_range.end_col,
+                    def_uri.clone(),
+                    r.def_range.start_line,
+                    r.def_range.start_col,
+                    r.def_range.end_line,
+                    r.def_range.end_col,
+                );
+                if seen_refs.insert(key) {
+                    refs.push(IdeRef {
+                        use_uri: Some(use_uri),
+                        use_range: r.use_range,
+                        def_uri: Some(def_uri),
+                        def_range: r.def_range,
+                        name: r.name.clone(),
+                        kind: r.kind.clone(),
+                    });
+                }
+            }
+        }
+
+        let next_revision = self.snapshot.revision.saturating_add(1);
+        let capabilities = self.snapshot.capabilities.clone();
+        self.snapshot = Arc::new(GenericWorkspaceSnapshot {
+            revision: next_revision,
+            cancel,
+            capabilities,
+            docs,
+            uri_to_id: self.uri_to_id.clone(),
+            id_to_uri: self.id_to_uri.clone(),
+            diagnostics,
+            symbols,
+            refs,
+            interface_digests,
+        });
     }
 }
 
@@ -2373,5 +3373,735 @@ grammar Arith: Lex <-> Expr {
                 <= (w[1].range.start_line, w[1].range.start_col)),
             "pre-order keeps start positions non-decreasing"
         );
+    }
+
+    #[test]
+    fn line_index_utf16_reverse_round_trips_every_char_boundary() {
+        for text in [
+            "",
+            "abc",
+            "a\nb\n",
+            "let é = \"😀x\";\n  ü\n\n😀😀\nlast",
+        ] {
+            let index = LineIndex::new(text);
+            for (offset, _) in text.char_indices() {
+                let (line0, utf16_col) = index.utf16_line_col(text, offset);
+                assert_eq!(
+                    index.offset_from_utf16(text, line0, utf16_col),
+                    Some(offset),
+                    "UTF-16 round-trip for offset {offset} in {text:?}"
+                );
+                assert_eq!(
+                    index.utf16_to_line_col(text, line0, utf16_col),
+                    Some(index.line_col(text, offset)),
+                    "UTF-16 to 1-based scalar for offset {offset} in {text:?}"
+                );
+            }
+            assert_eq!(index.offset_from_utf16(text, 999, 0), None);
+        }
+    }
+
+    struct MockWorkspaceProviders {
+        analyses: std::sync::Mutex<Vec<(String, String)>>,
+        hovers: std::sync::Mutex<Vec<(String, u32, u32)>>,
+        lenses: std::sync::Mutex<BTreeMap<String, usize>>,
+        hints: std::sync::Mutex<BTreeMap<String, usize>>,
+    }
+
+    impl MockWorkspaceProviders {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                analyses: std::sync::Mutex::new(Vec::new()),
+                hovers: std::sync::Mutex::new(Vec::new()),
+                lenses: std::sync::Mutex::new(BTreeMap::new()),
+                hints: std::sync::Mutex::new(BTreeMap::new()),
+            })
+        }
+
+        fn analyze_count_for(&self, uri: &str) -> usize {
+            self.analyses
+                .lock()
+                .expect("lock analyses")
+                .iter()
+                .filter(|(u, _)| u == uri)
+                .count()
+        }
+
+        fn lens_count_for(&self, uri: &str) -> usize {
+            self.lenses
+                .lock()
+                .expect("lock lenses")
+                .get(uri)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn hint_count_for(&self, uri: &str) -> usize {
+            self.hints
+                .lock()
+                .expect("lock hints")
+                .get(uri)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn bump(map: &std::sync::Mutex<BTreeMap<String, usize>>, uri: &str) -> usize {
+            let mut guard = map.lock().expect("lock counter map");
+            let entry = guard.entry(uri.to_owned()).or_insert(0);
+            *entry += 1;
+            let count = *entry;
+            drop(guard);
+            count
+        }
+    }
+
+    fn range_1(sl: u32, sc: u32, el: u32, ec: u32) -> IdeRange {
+        IdeRange {
+            start_line: sl,
+            start_col: sc,
+            end_line: el,
+            end_col: ec,
+        }
+    }
+
+    /// Parses toy `def <name> : <sig> = <body>` and `use <name>` lines across open docs so mock
+    /// tests exercise realistic cross-file refs, interface digests, hover, and overlays.
+    impl IdeSemanticProvider for MockWorkspaceProviders {
+        fn capabilities(&self) -> IdeCapabilities {
+            IdeCapabilities {
+                spec_name: "mock-archetype3".to_owned(),
+                world1_digest: "cafebabe".to_owned(),
+                has_grammar: false,
+                grammar_name: None,
+                extensions: vec!["dsl".to_owned()],
+                has_diag: true,
+                has_symbols: true,
+                has_refs: true,
+                has_hover: true,
+                law_count: 1,
+                machine_count: 0,
+            }
+        }
+
+        fn analyze(
+            &self,
+            docs: &BTreeMap<String, String>,
+            focus_uri: Option<&str>,
+            cancel: &CancelToken,
+        ) -> Result<IdeSemanticOutput, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let uri = focus_uri.unwrap_or_default();
+            let text = docs.get(uri).map_or("", String::as_str);
+            self.analyses
+                .lock()
+                .expect("lock analyses")
+                .push((uri.to_owned(), text.to_owned()));
+
+            // Collect definitions across all open docs: `def <name> : <sig> = <body>`.
+            let mut defs: BTreeMap<String, (String, IdeRange, String)> = BTreeMap::new();
+            for (doc_uri, doc_text) in docs {
+                for (idx, line) in doc_text.lines().enumerate() {
+                    let line_no = u32::try_from(idx + 1).unwrap_or(1);
+                    if let Some(rest) = line.strip_prefix("def ") {
+                        let name = rest.split_whitespace().next().unwrap_or("");
+                        let sig = rest.split('=').next().unwrap_or(rest).trim().to_owned();
+                        let end_col = u32::try_from(5 + name.len()).unwrap_or(5);
+                        defs.insert(
+                            name.to_owned(),
+                            (doc_uri.clone(), range_1(line_no, 5, line_no, end_col), sig),
+                        );
+                    }
+                }
+            }
+
+            let mut out = IdeSemanticOutput::default();
+            for (idx, line) in text.lines().enumerate() {
+                let line_no = u32::try_from(idx + 1).unwrap_or(1);
+                if let Some(rest) = line.strip_prefix("def ") {
+                    let name = rest.split_whitespace().next().unwrap_or("");
+                    let sig = rest.split('=').next().unwrap_or(rest).trim();
+                    let end_col = u32::try_from(5 + name.len()).unwrap_or(5);
+                    let sel = range_1(line_no, 5, line_no, end_col);
+                    out.symbols.push(IdeSymbol {
+                        name: name.to_owned(),
+                        kind: "fn".to_owned(),
+                        range: range_1(
+                            line_no,
+                            1,
+                            line_no,
+                            u32::try_from(line.len() + 1).unwrap_or(1),
+                        ),
+                        selection_range: sel,
+                    });
+                    out.interface_digests.insert(
+                        format!("{uri}::{name}"),
+                        blake3::hash(sig.as_bytes()).to_hex().to_string(),
+                    );
+                } else if let Some(rest) = line.strip_prefix("use ") {
+                    let name = rest.trim();
+                    let end_col = u32::try_from(5 + name.len()).unwrap_or(5);
+                    let use_range = range_1(line_no, 5, line_no, end_col);
+                    if let Some((def_uri, def_range, _)) = defs.get(name) {
+                        out.refs.push(IdeRef {
+                            use_uri: None,
+                            use_range,
+                            def_uri: Some(def_uri.clone()),
+                            def_range: *def_range,
+                            name: Some(name.to_owned()),
+                            kind: Some("fn".to_owned()),
+                        });
+                    } else {
+                        out.diagnostics.push(IdeDiagnostic {
+                            range: use_range,
+                            severity: IdeSeverity::Error,
+                            code: Some("unknown-symbol".to_owned()),
+                            message: format!("unknown symbol `{name}`"),
+                            hint: Some("declare it with `def`".to_owned()),
+                            fix: None,
+                            related: vec![IdeRelatedInfo {
+                                uri: Some(uri.to_owned()),
+                                range: use_range,
+                                message: "unresolved reference site".to_owned(),
+                            }],
+                        });
+                    }
+                }
+            }
+            Ok(out)
+        }
+
+        fn hover(
+            &self,
+            docs: &BTreeMap<String, String>,
+            uri: &str,
+            line: u32,
+            col: u32,
+            cancel: &CancelToken,
+        ) -> Result<Option<IdeHover>, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            self.hovers
+                .lock()
+                .expect("lock hovers")
+                .push((uri.to_owned(), line, col));
+            let Some(text) = docs.get(uri) else {
+                return Ok(None);
+            };
+            let line_text = text.lines().nth(usize::try_from(line.saturating_sub(1)).unwrap_or(0));
+            Ok(line_text.map(|l| IdeHover {
+                markdown: format!("hover({line}:{col}): `{l}`"),
+                range: range_1(line, col, line, col.saturating_add(1)),
+            }))
+        }
+
+        fn eval_query(
+            &self,
+            query_name: &str,
+            args: &[serde_json::Value],
+            cancel: &CancelToken,
+        ) -> Result<serde_json::Value, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            Ok(serde_json::json!({ "query": query_name, "argc": args.len() }))
+        }
+    }
+
+    impl IdeVerifyOverlayProvider for MockWorkspaceProviders {
+        fn code_lenses(
+            &self,
+            uri: &str,
+            text: &str,
+            cancel: &CancelToken,
+        ) -> Result<Vec<IdeCodeLens>, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let count = Self::bump(&self.lenses, uri);
+            Ok(text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| l.starts_with("def "))
+                .map(|(idx, l)| {
+                    let line_no = u32::try_from(idx + 1).unwrap_or(1);
+                    IdeCodeLens {
+                        range: range_1(line_no, 1, line_no, 4),
+                        title: format!("Proved (#{count}): {l}"),
+                        command: Some("kayo.showProof".to_owned()),
+                        arguments: vec![uri.to_owned()],
+                    }
+                })
+                .collect())
+        }
+
+        fn inlay_hints(
+            &self,
+            uri: &str,
+            text: &str,
+            cancel: &CancelToken,
+        ) -> Result<Vec<IdeInlayHint>, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let count = Self::bump(&self.hints, uri);
+            Ok(text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| l.starts_with("use "))
+                .map(|(idx, _)| IdeInlayHint {
+                    line: u32::try_from(idx + 1).unwrap_or(1),
+                    col: 5,
+                    label: format!(": Fn (#{count})"),
+                    kind: "type".to_owned(),
+                })
+                .collect())
+        }
+
+        fn try_law(
+            &self,
+            request: &TryLawRequest,
+            cancel: &CancelToken,
+        ) -> Result<TryLawVerdict, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            Ok(TryLawVerdict {
+                status: "proved".to_owned(),
+                detail: Some(request.law_expr.clone()),
+                counterexample: None,
+            })
+        }
+    }
+
+    #[test]
+    fn generic_dsl_engine_archetype3_grammarless_providers_and_queries() {
+        let bare = GenericDslEngine::new_grammarless();
+        assert!(!bare.capabilities().has_grammar);
+        assert!(bare.format_document("file:///x.dsl").is_err());
+
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let caps = engine.capabilities();
+        assert!(!caps.has_grammar);
+        assert!(caps.has_diag && caps.has_symbols && caps.has_refs && caps.has_hover);
+        assert_eq!(caps.spec_name, "mock-archetype3");
+
+        let uri = "file:///emoji.dsl";
+        let src = "def alpha : Int = \"😀\"\nuse missing\n";
+        let diags = engine.update_document(uri, src.to_owned());
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code.as_deref(), Some("unknown-symbol"));
+        assert_eq!(diags[0].related.len(), 1);
+        assert_eq!(engine.diagnostics(uri), diags.as_slice());
+
+        let syms = engine.document_symbols(uri);
+        assert_eq!(syms.len(), 1);
+        assert_eq!(syms[0].name, "alpha");
+
+        // Hover at 1-based scalar and 0-based UTF-16 position after surrogate-pair emoji `😀`.
+        let hov = engine.hover(uri, 1, 21).expect("hover scalar");
+        assert!(hov.markdown.contains("hover(1:21)"), "{}", hov.markdown);
+        // Line 0: `def alpha : Int = "😀"` -> 19 ASCII chars + 2 UTF-16 units for 😀 = UTF-16 col 21 is `"` (scalar col 21).
+        let hov_u16 = engine.hover_utf16(uri, 0, 21).expect("hover utf16");
+        assert!(hov_u16.markdown.contains("hover(1:21)"), "{}", hov_u16.markdown);
+
+        assert_eq!(engine.code_lenses(uri).len(), 1);
+        assert_eq!(engine.inlay_hints(uri).len(), 1);
+        assert!(engine.completion(uri, 1, 1).is_empty());
+        assert!(engine.format_document(uri).is_err());
+        assert!(engine.format_range(uri, 1, 1, 1, 5).is_err());
+
+        let q = engine
+            .eval_query("ping", &[serde_json::json!(42)])
+            .expect("eval_query");
+        assert_eq!(q["query"], "ping");
+        assert_eq!(q["argc"], 1);
+        let verdict = engine
+            .try_law(&TryLawRequest {
+                law_expr: "forall x: Int. x == x".to_owned(),
+                rlimit: None,
+            })
+            .expect("try_law");
+        assert_eq!(verdict.status, "proved");
+
+        // Lock-free snapshot remains immutable after subsequent edits.
+        let snap1 = engine.snapshot();
+        engine.update_document(uri, "def beta : Int = 2\n".to_owned());
+        assert_eq!(snap1.symbols[uri][0].name, "alpha");
+        assert_eq!(engine.document_symbols(uri)[0].name, "beta");
+    }
+
+    #[test]
+    fn generic_dsl_engine_cross_file_definition_references_and_rename() {
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let defs_uri = "file:///defs.dsl";
+        let uses_uri = "file:///uses.dsl";
+        engine.update_document(defs_uri, "def foo : Int = 1\nuse foo\n".to_owned());
+        engine.update_document(uses_uri, "use foo\n".to_owned());
+
+        // Go-to-definition from `use foo` in uses.dsl resolves to `def foo` in defs.dsl!
+        let def = engine
+            .goto_definition(uses_uri, 1, 6)
+            .expect("cross-file goto_definition");
+        assert_eq!(def.uri, defs_uri);
+        assert_eq!(def.name, "foo");
+        assert_eq!(def.range, range_1(1, 5, 1, 8));
+
+        // References with include_declaration=false returns only the 2 use sites.
+        let uses_only = engine.references(defs_uri, 1, 6, false);
+        assert_eq!(uses_only.len(), 2, "{uses_only:?}");
+        assert!(uses_only.iter().any(|r| r.uri == defs_uri && r.range == range_1(2, 5, 2, 8)));
+        assert!(uses_only.iter().any(|r| r.uri == uses_uri && r.range == range_1(1, 5, 1, 8)));
+
+        // References with include_declaration=true returns def + both uses.
+        let with_def = engine.references(uses_uri, 1, 6, true);
+        assert_eq!(with_def.len(), 3, "{with_def:?}");
+
+        // Rename edits across both open documents.
+        let edits = engine.rename_edits(uses_uri, 1, 6, "bar");
+        assert_eq!(edits.len(), 2);
+        assert_eq!(
+            edits[defs_uri],
+            vec![
+                (range_1(1, 5, 1, 8), "bar".to_owned()),
+                (range_1(2, 5, 2, 8), "bar".to_owned()),
+            ]
+        );
+        assert_eq!(edits[uses_uri], vec![(range_1(1, 5, 1, 8), "bar".to_owned())]);
+    }
+
+    #[test]
+    fn generic_dsl_engine_early_cutoff_skips_dependent_overlays() {
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let a_uri = "file:///a.dsl";
+        let b_uri = "file:///b.dsl";
+        engine.update_document(a_uri, "def foo : Int = 1\n".to_owned());
+        engine.update_document(b_uri, "def bar : Int = 2\nuse foo\n".to_owned());
+
+        let b_analyze_before = mock.analyze_count_for(b_uri);
+        let b_lens_calls_before = mock.lens_count_for(b_uri);
+        let b_hint_calls_before = mock.hint_count_for(b_uri);
+        let cached_lenses = engine.code_lenses(b_uri);
+        let cached_hints = engine.inlay_hints(b_uri);
+
+        // Body-only edit to `a.dsl` preserves `interface_digests` -> early cutoff hits!
+        engine.update_document(a_uri, "def foo : Int = 999\n".to_owned());
+        let snap_cutoff = engine.snapshot();
+        assert!(snap_cutoff.docs[a_uri].early_cutoff_hit);
+        assert_eq!(mock.analyze_count_for(b_uri), b_analyze_before);
+        assert_eq!(mock.lens_count_for(b_uri), b_lens_calls_before);
+        assert_eq!(mock.hint_count_for(b_uri), b_hint_calls_before);
+        assert_eq!(engine.code_lenses(b_uri), cached_lenses);
+        assert_eq!(engine.inlay_hints(b_uri), cached_hints);
+
+        // Signature edit to `a.dsl` changes `interface_digests` -> dependent `b.dsl` recomputes!
+        engine.update_document(a_uri, "def foo : Str = \"ok\"\n".to_owned());
+        let snap_changed = engine.snapshot();
+        assert!(!snap_changed.docs[a_uri].early_cutoff_hit);
+        assert_eq!(mock.analyze_count_for(b_uri), b_analyze_before + 1);
+        assert_eq!(mock.lens_count_for(b_uri), b_lens_calls_before + 1);
+        assert_eq!(mock.hint_count_for(b_uri), b_hint_calls_before + 1);
+        assert_ne!(engine.code_lenses(b_uri), cached_lenses);
+        assert_ne!(engine.inlay_hints(b_uri), cached_hints);
+    }
+
+    #[test]
+    fn generic_dsl_engine_blake3_cst_cache_doc_ids_and_completion() {
+        let g = arith_grammar();
+        let mut engine = GenericDslEngine::new(g);
+        let a = "mem://a.arith";
+        let b = "mem://b.arith";
+
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.cst_parse_count(), 1);
+        let id_a = engine.doc_id(a).expect("doc_id for a");
+        assert_eq!(engine.uri_for_doc_id(id_a), Some(a));
+
+        // Same text never double-parses!
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.cst_parse_count(), 1);
+
+        // Edit parses once, then undo back to `"1 + 2"` hits BLAKE3 cache!
+        engine.update_document(a, "1 + 3".to_owned());
+        assert_eq!(engine.cst_parse_count(), 2);
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.cst_parse_count(), 2);
+
+        // Close and reopen with cached text keeps deterministic doc_id and hits cache!
+        engine.close_document(a);
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.doc_id(a), Some(id_a));
+        assert_eq!(engine.cst_parse_count(), 2);
+
+        // Completion delegates to `expected_terminals_at`.
+        engine.update_document(b, "(1 + 2 ".to_owned());
+        let id_b = engine.doc_id(b).expect("doc_id for b");
+        assert_ne!(id_a, id_b);
+        let comps = engine.completion(b, 1, 8);
+        assert!(
+            comps.iter().any(|c| c.label == ")"),
+            "expected closing paren completion: {comps:?}"
+        );
+    }
+
+    struct ResilientProbeProvider {
+        seen_inputs: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ResilientProbeProvider {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                seen_inputs: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl IdeSemanticProvider for ResilientProbeProvider {
+        fn capabilities(&self) -> IdeCapabilities {
+            IdeCapabilities {
+                spec_name: "resilient-probe".to_owned(),
+                world1_digest: "1234".to_owned(),
+                has_grammar: true,
+                grammar_name: Some("Arith".to_owned()),
+                extensions: vec!["arith".to_owned()],
+                has_diag: true,
+                has_symbols: true,
+                has_refs: false,
+                has_hover: false,
+                law_count: 0,
+                machine_count: 0,
+            }
+        }
+
+        fn analyze(
+            &self,
+            docs: &BTreeMap<String, String>,
+            focus_uri: Option<&str>,
+            cancel: &CancelToken,
+        ) -> Result<IdeSemanticOutput, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let text = focus_uri
+                .and_then(|u| docs.get(u))
+                .map_or("", String::as_str);
+            self.seen_inputs
+                .lock()
+                .expect("lock seen_inputs")
+                .push(text.to_owned());
+            let mut out = IdeSemanticOutput::default();
+            if text.contains('9') {
+                out.diagnostics.push(IdeDiagnostic {
+                    range: range_1(1, 1, 1, 2),
+                    severity: IdeSeverity::Warning,
+                    code: Some("forbidden-nine".to_owned()),
+                    message: "semantic warning: digit 9".to_owned(),
+                    hint: None,
+                    fix: None,
+                    related: Vec::new(),
+                });
+            }
+            out.symbols.push(IdeSymbol {
+                name: format!("expr:{text}"),
+                kind: "expr".to_owned(),
+                range: range_1(1, 1, 1, u32::try_from(text.len() + 1).unwrap_or(1)),
+                selection_range: range_1(1, 1, 1, 2),
+            });
+            Ok(out)
+        }
+
+        fn hover(
+            &self,
+            _docs: &BTreeMap<String, String>,
+            _uri: &str,
+            _line: u32,
+            _col: u32,
+            _cancel: &CancelToken,
+        ) -> Result<Option<IdeHover>, IdeProviderError> {
+            Ok(None)
+        }
+
+        fn eval_query(
+            &self,
+            _query_name: &str,
+            _args: &[serde_json::Value],
+            _cancel: &CancelToken,
+        ) -> Result<serde_json::Value, IdeProviderError> {
+            Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+        }
+    }
+
+    fn stmt_list_grammar() -> CoreGrammar {
+        let spec = r#"
+enum StmtList { List(List<Stmt>) }
+enum Stmt { Val(Str, Int) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+    Num: Int = "[0-9]+",
+}
+grammar Stmts: Lex <-> StmtList {
+    StmtList {
+        items:Stmt* <-> StmtList::List(items);
+    }
+    Stmt {
+        "val" Ident(name) "=" Num(val) ";" <-> Stmt::Val(name, val);
+    }
+}
+"#;
+        crate::lang::elaborate_spec(spec)
+            .expect("elaborate stmt list grammar")
+            .into_data()
+            .grammars
+            .into_iter()
+            .next()
+            .expect("Stmts grammar")
+    }
+
+    #[test]
+    fn generic_dsl_engine_host_resilient_feeding_repaired_and_healthy_slices() {
+        // Case A: CPCT+ repairs `(9 + 2` -> `(9 + 2)` and feeds repaired source to semantic provider.
+        let probe = ResilientProbeProvider::new();
+        let mut engine = GenericDslEngine::with_providers(
+            Some(arith_grammar()),
+            Some(Arc::clone(&probe) as Arc<dyn IdeSemanticProvider>),
+            None,
+        );
+        let uri = "mem://broken.arith";
+        let diags = engine.update_document(uri, "(9 + 2".to_owned());
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("cpct-recovery")),
+            "Tier-0 CPCT+ diagnostic must be emitted: {diags:?}"
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("forbidden-nine")),
+            "Tier-1 semantic diagnostic must still run on repaired source: {diags:?}"
+        );
+        let seen = probe.seen_inputs.lock().expect("lock seen_inputs");
+        assert!(
+            seen.iter().any(|s| s == "(9 + 2)"),
+            "host must feed CPCT+-repaired source to semantic provider: {seen:?}"
+        );
+        drop(seen);
+        let syms = engine.document_symbols(uri);
+        assert!(
+            syms.iter().any(|s| s.name == "expr:(9 + 2)"),
+            "semantic symbols must be produced from repaired source: {syms:?}"
+        );
+
+        // Case B: Multi-declaration file with broken middle decl -> healthy sibling still yields
+        // Tier-1 semantic diagnostics & symbols alongside Tier-0 CPCT+ diagnostics.
+        let probe2 = ResilientProbeProvider::new();
+        let mut engine2 = GenericDslEngine::with_providers(
+            Some(stmt_list_grammar()),
+            Some(Arc::clone(&probe2) as Arc<dyn IdeSemanticProvider>),
+            None,
+        );
+        let uri2 = "mem://mixed.stmts";
+        let mixed = "val a = 1;\nval b = @ @ @ @;\nval c = 9;\n";
+        let diags2 = engine2.update_document(uri2, mixed.to_owned());
+        assert!(
+            diags2.iter().any(|d| d.code.as_deref() == Some("cpct-recovery")),
+            "broken line 2 emits CPCT+ diagnostic: {diags2:?}"
+        );
+        assert!(
+            diags2.iter().any(|d| d.code.as_deref() == Some("forbidden-nine")),
+            "healthy sibling on line 3 must still yield Tier-1 semantic diagnostic: {diags2:?}"
+        );
+        let syms2 = engine2.document_symbols(uri2);
+        assert!(
+            syms2.iter().any(|s| s.name.contains("val c = 9;")),
+            "healthy sibling must yield semantic symbol: {syms2:?}"
+        );
+
+        // Verify healthy-slice range rebasing preserves exact original 1-based line/col offsets.
+        let rebased = rebase_semantic_output(
+            IdeSemanticOutput {
+                diagnostics: vec![IdeDiagnostic {
+                    range: range_1(1, 5, 1, 9),
+                    severity: IdeSeverity::Warning,
+                    code: Some("slice-diag".to_owned()),
+                    message: "slice".to_owned(),
+                    hint: None,
+                    fix: None,
+                    related: vec![IdeRelatedInfo {
+                        uri: Some("mem://other.stmts".to_owned()),
+                        range: range_1(1, 1, 1, 4),
+                        message: "other file".to_owned(),
+                    }],
+                }],
+                symbols: vec![IdeSymbol {
+                    name: "c".to_owned(),
+                    kind: "val".to_owned(),
+                    range: range_1(1, 1, 2, 3),
+                    selection_range: range_1(1, 5, 1, 6),
+                }],
+                refs: Vec::new(),
+                interface_digests: BTreeMap::new(),
+            },
+            uri2,
+            3,
+            1,
+        );
+        assert_eq!(rebased.diagnostics[0].range, range_1(3, 5, 3, 9));
+        assert_eq!(
+            rebased.diagnostics[0].related[0].range,
+            range_1(1, 1, 1, 4),
+            "related locations in other URIs must not be shifted"
+        );
+        assert_eq!(rebased.symbols[0].range, range_1(3, 1, 4, 3));
+        assert_eq!(rebased.symbols[0].selection_range, range_1(3, 5, 3, 6));
+    }
+
+    #[test]
+    fn generic_dsl_engine_cancel_token_invalidation_and_cancellation() {
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let uri = "file:///cancel.dsl";
+        engine.update_document(uri, "def a : Int = 1\nuse a\n".to_owned());
+        let snap1 = engine.snapshot();
+        assert!(!snap1.cancel.is_cancelled());
+        assert_eq!(snap1.code_lenses(uri).len(), 1);
+
+        // Next update cancels the previous snapshot's CancelToken and mints a fresh one.
+        engine.update_document(uri, "def a : Int = 2\nuse a\n".to_owned());
+        assert!(snap1.cancel.is_cancelled());
+        assert!(snap1.code_lenses(uri).is_empty());
+        let snap2 = engine.snapshot();
+        assert!(!snap2.cancel.is_cancelled());
+
+        // Cancelling the active token aborts hover/lenses/hints.
+        engine.cancel_token().cancel();
+        assert!(engine.hover(uri, 1, 5).is_none());
+        assert!(engine.code_lenses(uri).is_empty());
+        assert!(engine.inlay_hints(uri).is_empty());
+
+        // Pre-cancelled token skips provider work during update_document_with_cancel.
+        let calls_before = mock.analyze_count_for(uri);
+        let pre_cancelled = CancelToken::new();
+        pre_cancelled.cancel();
+        engine.update_document_with_cancel(uri, "def b : Int = 3\n".to_owned(), pre_cancelled);
+        assert_eq!(mock.analyze_count_for(uri), calls_before);
     }
 }
