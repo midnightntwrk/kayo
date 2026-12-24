@@ -5,7 +5,7 @@ use super::TypeCtx;
 use crate::lang::backend::lean::{lean_ident, lean_type};
 use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, StatePat, TypeExpr,
-    UnOp, VariantKind,
+    UnOp, VarId, VariantKind,
 };
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 
@@ -894,40 +894,54 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     /// Whether `p` matches every value of its type without a fallback branch.
+    ///
+    /// A binder that repeats an earlier binder of `p` is an equality test, so it is refutable.
     pub(super) fn is_irrefutable_pat(
         p: &Pat,
         enums: &crate::lang::usefulness::EnumSigs,
     ) -> bool {
-        let field_ok = |f: &FieldPat| match f {
-            FieldPat::Named(_, sub) => Self::is_irrefutable_pat(sub, enums),
-            FieldPat::Shorthand(_) | FieldPat::Rest => true,
+        Self::irrefutable_after(p, enums, &mut BTreeSet::new())
+    }
+
+    fn irrefutable_after(
+        p: &Pat,
+        enums: &crate::lang::usefulness::EnumSigs,
+        seen: &mut BTreeSet<VarId>,
+    ) -> bool {
+        let singleton = |name: &String| enums.get(name).is_some_and(|vs| vs.len() == 1);
+        let fields_ok = |fields: &[FieldPat], seen: &mut BTreeSet<VarId>| {
+            fields.iter().all(|f| match f {
+                FieldPat::Named(_, sub) => Self::irrefutable_after(sub, enums, seen),
+                FieldPat::Shorthand(v) => seen.insert(v.clone()),
+                FieldPat::Rest => true,
+            })
         };
         match p {
-            Pat::Wild | Pat::Bind(..) => true,
-            Pat::At(_, inner) => Self::is_irrefutable_pat(inner, enums),
-            Pat::Tuple(a, b) => {
-                Self::is_irrefutable_pat(a, enums) && Self::is_irrefutable_pat(b, enums)
+            Pat::Wild => true,
+            Pat::Bind(v) => seen.insert(v.clone()),
+            Pat::At(v, inner) => {
+                seen.insert(v.clone()) && Self::irrefutable_after(inner, enums, seen)
             }
-            Pat::Struct { fields, .. } => fields.iter().all(field_ok),
+            Pat::Tuple(a, b) => {
+                Self::irrefutable_after(a, enums, seen) && Self::irrefutable_after(b, enums, seen)
+            }
+            Pat::Struct { fields, .. } => fields_ok(fields, seen),
             Pat::Or(l, r) => {
-                Self::is_irrefutable_pat(l, enums) || Self::is_irrefutable_pat(r, enums)
+                let before = seen.clone();
+                Self::irrefutable_after(l, enums, seen) || {
+                    *seen = before;
+                    Self::irrefutable_after(r, enums, seen)
+                }
             }
             Pat::Ctor {
                 enum_name, args, ..
             } => {
-                enums
-                    .get(enum_name)
-                    .is_some_and(|variants| variants.len() == 1)
-                    && args.iter().all(|f| Self::is_irrefutable_pat(f, enums))
+                singleton(enum_name)
+                    && args.iter().all(|a| Self::irrefutable_after(a, enums, seen))
             }
             Pat::CtorStruct {
                 enum_name, fields, ..
-            } => {
-                enums
-                    .get(enum_name)
-                    .is_some_and(|variants| variants.len() == 1)
-                    && fields.iter().all(field_ok)
-            }
+            } => singleton(enum_name) && fields_ok(fields, seen),
             _ => false,
         }
     }
@@ -3309,6 +3323,40 @@ mod tests {
                     ),
                     "{test}: {legs:?}"
                 );
+                assert_eq!(
+                    legs.get(&CompareLeg::CoreEval),
+                    legs.get(&CompareLeg::Lean),
+                    "{test}: {legs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_at_binders_are_refutable() {
+        let core = crate::lang::elaborate_spec(
+            "struct P { x: Bool, y: Bool }\n\
+             enum One { V(Bool, Bool) }\n\
+             fn f(p: (Bool, Bool)) -> U8 { match p { (x, x @ _) => 1, (true, _) => 2, (false, _) => 3 } }\n\
+             fn fields(p: P) -> U8 { match p { P { x, y: x @ _ } => 1, P { x: true, .. } => 2, P { x: false, .. } => 3 } }\n\
+             fn ctor(p: One) -> U8 { match p { One::V(x, x @ _) => 1, One::V(true, _) => 2, One::V(false, _) => 3 } }\n\
+             fn alts(p: (Bool, Bool)) -> U8 { match p { (x, x @ true) | (x, x @ _) => 1, (true, _) => 2, (false, _) => 3 } }\n\
+             fn bind(p: (Bool, Bool)) -> Bool { let (x, x @ _) = p; x }\n\
+             fn distinct(p: (Bool, Bool)) -> Bool { let (x, y @ _) = p; x && y }\n\
+             test f_eq { (f((true, true)), f((false, false))) }\n\
+             test f_ne { (f((true, false)), f((false, true))) }\n\
+             test fields_all { (fields(new P { x: true, y: true }), (fields(new P { x: true, y: false }), fields(new P { x: false, y: true }))) }\n\
+             test ctor_all { (ctor(One::V(true, true)), (ctor(One::V(true, false)), ctor(One::V(false, true)))) }\n\
+             test alts_all { (alts((false, false)), (alts((true, false)), alts((false, true)))) }\n\
+             test bind_eq { bind((true, true)) }\n\
+             test bind_ne { bind((true, false)) }\n\
+             test distinct_ne { distinct((true, false)) }\n",
+        )
+        .expect("elaborates");
+        if lean_toolchain_available() {
+            let results = compare_core_all_tests(&core, &[CompareLeg::CoreEval, CompareLeg::Lean]);
+            assert_eq!(results.len(), 8);
+            for (test, legs) in results {
                 assert_eq!(
                     legs.get(&CompareLeg::CoreEval),
                     legs.get(&CompareLeg::Lean),

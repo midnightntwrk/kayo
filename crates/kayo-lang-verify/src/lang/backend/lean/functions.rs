@@ -5,7 +5,7 @@ use super::{
     CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, Project, TypeExpr, collect_expr_callees,
     lean_fn_type_params, lean_ident, lean_type, tarjan_scc,
 };
-use crate::lang::core_ir::{BinOp, BuiltinOp as B, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp};
+use crate::lang::core_ir::{BinOp, BuiltinOp as B, DeclNamespace as Ns, Expr, RecursionClass, UnOp};
 use crate::lang::backend::native::types::TypeCtx as Types;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -270,15 +270,6 @@ fn pick_arith_type_core(
     None
 }
 
-fn pat_is_irrefutable(pat: &Pat) -> bool {
-    match pat {
-        Pat::Wild | Pat::Bind(_) => true,
-        Pat::At(_, inner) => pat_is_irrefutable(inner),
-        Pat::Tuple(a, b) => pat_is_irrefutable(a) && pat_is_irrefutable(b),
-        _ => false,
-    }
-}
-
 /// Pure Core-IR refusal and coercion classifier (replaces trial Lean string emission).
 fn analyze_core_purity(
     types: &TypeCtx,
@@ -459,7 +450,7 @@ fn walk_core_purity(
             body,
             ..
         } => {
-            if !pat_is_irrefutable(pat) {
+            if !LeanEmitCtx::is_irrefutable_pat(pat, &types.enums) {
                 *needs_res = true;
             }
             walk_core_purity(types, value, ty.as_deref(), needs_res, needs_coercion);
