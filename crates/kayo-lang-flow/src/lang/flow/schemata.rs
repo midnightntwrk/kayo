@@ -16,9 +16,14 @@ use crate::lang::compare::{
 use crate::lang::depset::{CuratedMutantCacheEntry, CuratedMutantRecord, MutantFingerprint};
 use crate::lang::hillclimb::MutantRecipe;
 use kayo_cas_core::ContentDigest;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 const KILL_MATRIX_BUDGET: usize = 1024;
+
+/// Upper bound on concurrent native probes; the runner keeps one worker process per probe.
+const MAX_PROBES: usize = 8;
 
 /// Upper bound on concurrently elaborated mutants, whatever `[[subject]] jobs` requests.
 const MAX_LIVE_MUTANTS: usize = 8;
@@ -110,7 +115,7 @@ impl<'a> Schemata<'a> {
 }
 
 pub(crate) struct Campaign<'a> {
-    base: &'a CoreProgram,
+    pub(super) base: &'a CoreProgram,
     entries: Option<CuratedEntries<'a>>,
     source_digests: Vec<Option<ContentDigest>>,
     schemata: Schemata<'a>,
@@ -126,6 +131,117 @@ pub(crate) struct Campaign<'a> {
     /// `true` iff every in-cone candidate for mutant `i` was evaluated during `hunt()`, making
     /// `all_killers[i]` the exact complete kill set `K(i)` across the corpus.
     pub(super) matrix_complete: Vec<bool>,
+}
+
+/// Verdict of one native `(mutant, case)` probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Probe {
+    Kills,
+    Agrees,
+    /// The probe did not complete, so it neither kills nor completes a kill matrix.
+    Undecided,
+}
+
+/// Unprobed cases of a campaign, handed out round-robin over the mutants that no case has killed.
+struct ProbeQueue<'a> {
+    cases: &'a [usize],
+    live: VecDeque<usize>,
+    issued: Vec<usize>,
+    killed: Vec<bool>,
+}
+
+impl<'a> ProbeQueue<'a> {
+    fn new(cases: &'a [usize]) -> Self {
+        Self {
+            cases,
+            live: (0..cases.len()).filter(|&slot| cases[slot] > 0).collect(),
+            issued: vec![0; cases.len()],
+            killed: vec![false; cases.len()],
+        }
+    }
+
+    fn take(&mut self) -> Option<(usize, usize)> {
+        while let Some(slot) = self.live.pop_front() {
+            if self.killed[slot] {
+                continue;
+            }
+            let case = self.issued[slot];
+            self.issued[slot] += 1;
+            if self.issued[slot] < self.cases[slot] {
+                self.live.push_back(slot);
+            }
+            return Some((slot, case));
+        }
+        None
+    }
+}
+
+/// Probes the cases of each mutant in order until one kills it; `cases[slot]` counts the cases of
+/// mutant `slot`.
+///
+/// A free worker takes the next probe at once, so a slow case delays no other probe. Each row is
+/// the contiguous prefix of verdicts that ran. It always reaches the first killing case in case
+/// order, and only the length of its tail after that case depends on timing.
+///
+/// # Errors
+/// Returns the first probe error in worker order; the remaining probes are abandoned.
+fn steal_probes(
+    jobs: usize,
+    cases: &[usize],
+    probe: impl Fn(usize, usize) -> Result<Probe, String> + Sync,
+) -> Result<Vec<Vec<Probe>>, String> {
+    let queue = Mutex::new(ProbeQueue::new(cases));
+    let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
+    let jobs = jobs.min(cases.iter().sum());
+    let done = ordered_workers(jobs, jobs, |_| {
+        let mut done = Vec::new();
+        loop {
+            let Some((slot, case)) = lock().take() else {
+                return Ok(done);
+            };
+            match probe(slot, case) {
+                Ok(verdict) => {
+                    if verdict == Probe::Kills {
+                        lock().killed[slot] = true;
+                    }
+                    done.push((slot, case, verdict));
+                }
+                Err(err) => {
+                    lock().live.clear();
+                    return Err(err);
+                }
+            }
+        }
+    });
+    let mut done: Vec<_> = done
+        .into_iter()
+        .collect::<Result<Vec<_>, String>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    done.sort_unstable_by_key(|&(slot, case, _)| (slot, case));
+    let mut rows = vec![Vec::new(); cases.len()];
+    for (slot, _, verdict) in done {
+        rows[slot].push(verdict);
+    }
+    Ok(rows)
+}
+
+/// Native candidates of one mutant, in canonical killer order.
+struct MutantWork {
+    /// Campaign index.
+    index: usize,
+    /// Dispatch ID in the compiled runner.
+    id: usize,
+    /// Whether every in-cone case is a native candidate, so probing them all decides `K(i)`.
+    all_native: bool,
+    cases: Vec<(usize, usize)>,
+}
+
+/// Cases of a killed mutant after its first killer, still to be probed for its kill matrix.
+struct MatrixRow {
+    slot: usize,
+    next: usize,
 }
 
 fn lower(builder: Option<&SchemataBuilder<'_>>, program: &CoreProgram) -> Option<LoweredMutant> {
@@ -327,6 +443,11 @@ impl<'a> Campaign<'a> {
         }
     }
 
+    /// Whether outcomes of earlier runs may stand in for a search; `false` under `--paranoid`.
+    pub(super) fn reuses_entries(&self) -> bool {
+        self.entries.is_none_or(|entries| entries.reuse)
+    }
+
     fn campaign_digest(&self) -> ContentDigest {
         let mut h = blake3::Hasher::new();
         h.update(b"kayo-flow:schemata-campaign:v2\0");
@@ -501,10 +622,6 @@ impl<'a> Campaign<'a> {
         self.hunt(base, loaded, baseline, edits, &guide);
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "runs primary schemata hunting loop followed by round-robin secondary kill-matrix pass"
-    )]
     pub(crate) fn hunt(
         &mut self,
         base: &CoreProgram,
@@ -513,23 +630,50 @@ impl<'a> Campaign<'a> {
         edits: &[KayoFlowMutationInput],
         guide: &CandidateGuide<'_>,
     ) {
-        type MutantWork = (usize, usize, bool, std::vec::IntoIter<(usize, usize)>);
+        let jobs = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(MAX_PROBES);
+        self.hunt_with_jobs(base, loaded, baseline, edits, guide, jobs);
+    }
 
+    /// Finds the first native killer of each mutant in candidate order, then completes the kill
+    /// matrices of the killed mutants within [`KILL_MATRIX_BUDGET`]. The result does not depend on
+    /// `jobs` or on the order in which probes finish.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "first-killer search followed by the kill matrix pass over the same probes"
+    )]
+    fn hunt_with_jobs(
+        &mut self,
+        base: &CoreProgram,
+        loaded: &LoadedFlowSpec,
+        baseline: &KayoFlowReport,
+        edits: &[KayoFlowMutationInput],
+        guide: &CandidateGuide<'_>,
+        jobs: usize,
+    ) {
         self.compile();
         let Schemata::Ready(runner) = &self.schemata else {
             return;
         };
         self.hunted = true;
         let _timer = crate::lang::Profile::start("mutation.native");
-        let mut tests = BTreeMap::new();
         let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+        let mut tests = BTreeMap::new();
+        let mut holds: Vec<(usize, usize)> = Vec::new();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
+            if !entry.grades_mutants() {
+                continue;
+            }
             for (vi, v) in vs.iter().enumerate() {
-                if entry.grades_mutants()
-                    && rows
-                        .get(v.id.as_str())
-                        .is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
-                    && let Ok(test) = resolve_vector_test(loaded, base, v)
+                if !rows
+                    .get(v.id.as_str())
+                    .is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
+                {
+                    continue;
+                }
+                holds.push((si, vi));
+                if let Ok(test) = resolve_vector_test(loaded, base, v)
                     && supports_native_request(base, &test)
                 {
                     tests.insert((si, vi), test);
@@ -540,34 +684,134 @@ impl<'a> Campaign<'a> {
             self.hunt_settled = true;
             return;
         }
-        let targets: Vec<_> = self.hunt_targets().collect();
-        let mut all_holds_keys: Vec<(usize, usize)> = Vec::new();
-        for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
-            if !entry.grades_mutants() {
-                continue;
+        let timer = crate::lang::Profile::start("mutation.candidates");
+        let work = self.hunt_work(runner, loaded, &rows, edits, guide, &holds, &tests);
+        drop(timer);
+        let call = |work: &MutantWork, key: (usize, usize)| {
+            (work.id, &tests[&key], loaded.vectors[key.0].1[key.1].limits)
+        };
+        let judge = |(si, vi): (usize, usize), outcome: CanonicalOutcome| {
+            if !matches!(
+                outcome,
+                CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
+            ) {
+                return Probe::Undecided;
             }
-            for (vi, v) in vs.iter().enumerate() {
-                if rows
-                    .get(v.id.as_str())
-                    .is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
-                {
-                    all_holds_keys.push((si, vi));
-                }
+            let v = &loaded.vectors[si].1[vi];
+            let leg = CompareLeg::CoreEval;
+            let row = grade_vector_leg_outcomes(
+                v,
+                v.pinned_expect.as_deref(),
+                CasePins::default(),
+                &[leg],
+                &BTreeMap::from([(leg, vec![outcome])]),
+                0,
+            );
+            match super::mutation_changed(rows[v.id.as_str()], &row, leg) {
+                Ok(true) => Probe::Kills,
+                Ok(false) => Probe::Agrees,
+                Err(_) => Probe::Undecided,
+            }
+        };
+
+        let counts: Vec<usize> = work.iter().map(|w| w.cases.len()).collect();
+        let probed = steal_probes(jobs, &counts, |slot, case| {
+            let key = work[slot].cases[case];
+            let mut outcomes = runner.batch(base, &[call(&work[slot], key)])?;
+            let outcome = outcomes.pop().ok_or("schemata probe has no outcome")?;
+            Ok(judge(key, outcome))
+        });
+        let probed = match probed {
+            Ok(probed) => probed,
+            Err(err) => {
+                eprintln!("schemata probe failed, falling back to CoreEval: {err}");
+                return;
+            }
+        };
+        let mut matrix = Vec::new();
+        for (slot, (work, verdicts)) in work.iter().zip(&probed).enumerate() {
+            let Some(first) = verdicts.iter().position(|&v| v == Probe::Kills) else {
+                continue;
+            };
+            self.killers[work.index] = Some(work.cases[first]);
+            self.all_killers[work.index] = vec![work.cases[first]];
+            if work.all_native && !verdicts[..first].contains(&Probe::Undecided) {
+                let next = first + 1;
+                matrix.push(MatrixRow { slot, next });
             }
         }
-        let timer = crate::lang::Profile::start("mutation.candidates");
-        let mut work: Vec<MutantWork> = ordered_workers(targets.len(), 8, |slot| {
+
+        // Small cones first, so the budget completes as many kill matrices as possible. Verdicts
+        // that ran ahead of the first killer still count, so the selection ignores timing.
+        matrix.sort_by_key(|row| (work[row.slot].cases.len() - row.next, work[row.slot].index));
+        let mut budget = KILL_MATRIX_BUDGET;
+        let mut selected = Vec::new();
+        for MatrixRow { slot, next } in matrix {
+            let len = work[slot].cases.len();
+            let end = len.min(next + budget);
+            budget -= end - next;
+            selected.push((slot, next..end, end == len));
+        }
+        let pending: Vec<_> = selected
+            .iter()
+            .flat_map(|(slot, range, _)| {
+                let known = probed[*slot].len();
+                (range.start.max(known)..range.end).map(|case| (*slot, case))
+            })
+            .collect();
+        let batch: Vec<_> = pending
+            .iter()
+            .map(|&(slot, case)| call(&work[slot], work[slot].cases[case]))
+            .collect();
+        let outcomes = match runner.batch(base, &batch) {
+            Ok(outcomes) => outcomes,
+            Err(err) => {
+                eprintln!("schemata kill matrix failed, keeping first killers: {err}");
+                return;
+            }
+        };
+        let mut verdicts = probed;
+        for ((slot, case), outcome) in pending.into_iter().zip(outcomes) {
+            verdicts[slot].push(judge(work[slot].cases[case], outcome));
+        }
+        for (slot, range, exhausted) in selected {
+            let work = &work[slot];
+            let verdicts = &verdicts[slot][range.clone()];
+            let killers = range.zip(verdicts).filter(|(_, v)| **v == Probe::Kills);
+            self.all_killers[work.index].extend(killers.map(|(case, _)| work.cases[case]));
+            self.matrix_complete[work.index] = exhausted && !verdicts.contains(&Probe::Undecided);
+        }
+        self.hunt_succeeded = true;
+        self.hunt_settled = true;
+    }
+
+    /// Native candidates of every hunted mutant that has one. `holds` lists all cases that can
+    /// kill, and `tests` those that run natively.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shares the baseline and corpus context of one hunt"
+    )]
+    fn hunt_work(
+        &self,
+        runner: &MutantSchemata,
+        loaded: &LoadedFlowSpec,
+        rows: &BTreeMap<&str, &super::KayoFlowCaseReport>,
+        edits: &[KayoFlowMutationInput],
+        guide: &CandidateGuide<'_>,
+        holds: &[(usize, usize)],
+        tests: &BTreeMap<(usize, usize), crate::lang::core_ir::TestDecl>,
+    ) -> Vec<MutantWork> {
+        let targets: Vec<_> = self.hunt_targets().collect();
+        ordered_workers(targets.len(), 8, |slot| {
             let (index, fingerprint) = targets[slot];
             let id = runner.id(index)?;
-            let candidates: Vec<_> = if let Some(edit) = edits.get(index) {
-                curated_candidates(edit, loaded, &rows, CompareLeg::CoreEval, guide, fingerprint)
+            let mut cases: Vec<_> = if let Some(edit) = edits.get(index) {
+                curated_candidates(edit, loaded, rows, CompareLeg::CoreEval, guide, fingerprint)
                     .into_iter()
                     .map(|(_, vi, si)| (si, vi))
                     .collect()
             } else {
-                // Check ALL `Holds` non-waived vectors so `all_native` is `true` iff every in-cone
-                // candidate can run natively (while still hunting primary killers on native ones!).
-                all_holds_keys
+                holds
                     .iter()
                     .copied()
                     .filter(|&(si, vi)| {
@@ -577,176 +821,314 @@ impl<'a> Campaign<'a> {
                     })
                     .collect()
             };
-            let all_native = candidates.iter().all(|k| tests.contains_key(k));
-            let native_candidates: Vec<_> = candidates
-                .into_iter()
-                .filter(|k| tests.contains_key(k))
-                .collect();
-            (!native_candidates.is_empty()).then_some((index, id, all_native, native_candidates))
+            let in_cone = cases.len();
+            cases.retain(|key| tests.contains_key(key));
+            (!cases.is_empty()).then_some(MutantWork {
+                index,
+                id,
+                all_native: cases.len() == in_cone,
+                cases,
+            })
         })
         .into_iter()
         .flatten()
-        .map(|(idx, id, all_native, cs)| (idx, id, all_native, cs.into_iter()))
-        .collect();
-        let mut remaining_for_matrix: Vec<MutantWork> = Vec::new();
-        let mut had_non_decisive = vec![false; self.killers.len()];
-        drop(timer);
-        while !work.is_empty() {
-            let chunk = 32usize.div_ceil(work.len()).min(16);
-            let active: Vec<_> = work
-                .iter_mut()
-                .flat_map(|(index, id, _, cases)| {
-                    cases.take(chunk).map(move |key| (*index, *id, key))
-                })
-                .collect();
-            if active.is_empty() {
-                break;
-            }
-            let batch: Vec<_> = active
-                .iter()
-                .map(|(_, id, k)| (*id, &tests[k], loaded.vectors[k.0].1[k.1].limits))
-                .collect();
-            let results = match runner.batch(base, &batch) {
-                Ok(results) => results,
-                Err(err) => {
-                    eprintln!("schemata batch failed, falling back to CoreEval: {err}");
-                    return;
-                }
-            };
-            for ((index, _, (si, vi)), outcome) in active.into_iter().zip(results) {
-                if !matches!(
-                    outcome,
-                    CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
-                ) {
-                    had_non_decisive[index] = true;
-                    continue;
-                }
-                let v = &loaded.vectors[si].1[vi];
-                let leg = CompareLeg::CoreEval;
-                let row = grade_vector_leg_outcomes(
-                    v,
-                    v.pinned_expect.as_deref(),
-                    CasePins::default(),
-                    &[leg],
-                    &BTreeMap::from([(leg, vec![outcome])]),
-                    0,
-                );
-                let reference = rows[v.id.as_str()];
-                match super::mutation_changed(reference, &row, leg) {
-                    Ok(true) => {
-                        if self.killers[index].is_none() {
-                            self.killers[index] = Some((si, vi));
-                        }
-                        if !self.all_killers[index].contains(&(si, vi)) {
-                            self.all_killers[index].push((si, vi));
-                        }
-                    }
-                    Ok(false) => {}
-                    Err(_) => {
-                        had_non_decisive[index] = true;
-                    }
-                }
-            }
-            let mut still_alive = Vec::with_capacity(work.len());
-            for (index, id, all_native, cases) in work {
-                if self.killers[index].is_some() {
-                    if cases.len() > 0 {
-                        if all_native && !had_non_decisive[index] {
-                            remaining_for_matrix.push((index, id, all_native, cases));
-                        }
-                    } else if all_native && !had_non_decisive[index] {
-                        self.matrix_complete[index] = true;
-                    }
-                } else if cases.len() > 0 {
-                    still_alive.push((index, id, all_native, cases));
-                }
-            }
-            work = still_alive;
-        }
-
-        // Shortest-cone-first secondary kill-matrix pass over UNCONSUMED in-cone candidates of
-        // killed mutants: prioritizes finishing small-cone mutants to exact `matrix_complete = true`
-        // AFTER `runner.batch` succeeds with zero non-decisive outcomes.
-        remaining_for_matrix.sort_by_key(|(index, _, _, cases)| (cases.len(), *index));
-        let mut matrix_pairs: Vec<(usize, usize, (usize, usize))> = Vec::new();
-        let mut exhausted_after_batch: Vec<usize> = Vec::new();
-        for (index, id, all_native, cases) in &mut remaining_for_matrix {
-            if matrix_pairs.len() >= KILL_MATRIX_BUDGET {
-                break;
-            }
-            while matrix_pairs.len() < KILL_MATRIX_BUDGET {
-                let Some(key) = cases.next() else {
-                    break;
-                };
-                if !self.all_killers[*index].contains(&key) {
-                    matrix_pairs.push((*index, *id, key));
-                }
-            }
-            if *all_native && cases.len() == 0 {
-                exhausted_after_batch.push(*index);
-            }
-        }
-        if matrix_pairs.is_empty() {
-            for index in exhausted_after_batch {
-                if !had_non_decisive[index] {
-                    self.matrix_complete[index] = true;
-                }
-            }
-            self.hunt_succeeded = true;
-            self.hunt_settled = true;
-        } else {
-            let batch: Vec<_> = matrix_pairs
-                .iter()
-                .map(|(_, id, k)| (*id, &tests[k], loaded.vectors[k.0].1[k.1].limits))
-                .collect();
-            if let Ok(results) = runner.batch(base, &batch) {
-                for ((index, _, (si, vi)), outcome) in matrix_pairs.into_iter().zip(results) {
-                    if !matches!(
-                        outcome,
-                        CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
-                    ) {
-                        had_non_decisive[index] = true;
-                        continue;
-                    }
-                    let v = &loaded.vectors[si].1[vi];
-                    let leg = CompareLeg::CoreEval;
-                    let row = grade_vector_leg_outcomes(
-                        v,
-                        v.pinned_expect.as_deref(),
-                        CasePins::default(),
-                        &[leg],
-                        &BTreeMap::from([(leg, vec![outcome])]),
-                        0,
-                    );
-                    let reference = rows[v.id.as_str()];
-                    match super::mutation_changed(reference, &row, leg) {
-                        Ok(true) => {
-                            if !self.all_killers[index].contains(&(si, vi)) {
-                                self.all_killers[index].push((si, vi));
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(_) => {
-                            had_non_decisive[index] = true;
-                        }
-                    }
-                }
-                for index in exhausted_after_batch {
-                    if !had_non_decisive[index] {
-                        self.matrix_complete[index] = true;
-                    }
-                }
-                self.hunt_succeeded = true;
-                self.hunt_settled = true;
-            }
-        }
+        .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoMutant, Campaign};
+    use super::{AutoMutant, Campaign, Probe, steal_probes};
     use crate::lang::flow::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// Verdict prefix of each mutant up to its first killer.
+    fn decided(rows: Vec<Vec<Probe>>) -> Vec<Vec<Probe>> {
+        rows.into_iter()
+            .map(|mut row| {
+                if let Some(first) = row.iter().position(|&v| v == Probe::Kills) {
+                    row.truncate(first + 1);
+                }
+                row
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stolen_probes_select_the_sequential_first_killer() {
+        let mix = |slot: usize, case: usize| (slot * 31 + case * 17) % 23;
+        let verdict = |slot, case| match mix(slot, case) {
+            0 | 1 => Probe::Kills,
+            2 => Probe::Undecided,
+            _ => Probe::Agrees,
+        };
+        let cases: Vec<usize> = (0..40).map(|slot| slot % 13).collect();
+        let sequential =
+            decided(steal_probes(1, &cases, |s, c| Ok(verdict(s, c))).expect("sequential"));
+        for (row, &count) in sequential.iter().zip(&cases) {
+            assert!(row.len() == count || row.last() == Some(&Probe::Kills));
+        }
+        for round in 0..4 {
+            let stolen = steal_probes(8, &cases, |slot, case| {
+                let jitter = (mix(case, slot) + round * 5) % 7;
+                std::thread::sleep(Duration::from_micros(jitter as u64 * 150));
+                Ok(verdict(slot, case))
+            });
+            assert_eq!(decided(stolen.expect("stolen")), sequential);
+        }
+    }
+
+    #[test]
+    fn an_earlier_straggler_beats_a_faster_later_killer() {
+        let killed = AtomicUsize::new(0);
+        let rows = steal_probes(2, &[3], |_, case| {
+            if case == 0 {
+                while killed.load(Ordering::SeqCst) == 0 {
+                    std::thread::yield_now();
+                }
+            } else {
+                killed.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(Probe::Kills)
+        });
+        assert_eq!(rows.expect("probes")[0][0], Probe::Kills);
+        assert_eq!(killed.load(Ordering::SeqCst), 1, "a kill stops further probes");
+    }
+
+    #[test]
+    fn a_straggler_delays_no_other_mutant() {
+        let finished = AtomicUsize::new(0);
+        let rows = steal_probes(2, &[1, 20, 20], |slot, _| {
+            if slot == 0 {
+                let start = Instant::now();
+                while finished.load(Ordering::SeqCst) < 40 {
+                    if start.elapsed() > Duration::from_secs(20) {
+                        return Err("other mutants wait for the straggler".to_owned());
+                    }
+                    std::thread::yield_now();
+                }
+            } else {
+                finished.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(Probe::Agrees)
+        });
+        assert_eq!(rows.expect("no barrier").iter().map(Vec::len).sum::<usize>(), 41);
+        assert!(steal_probes(2, &[4, 4], |_, _| Err("broken".to_owned())).is_err());
+        assert!(steal_probes(2, &[], |_, _| Ok(Probe::Kills)).expect("empty").is_empty());
+    }
+
+    #[test]
+    fn hunt_matrices_do_not_depend_on_the_worker_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = "fn f(x: Int) -> Int { if x > 5 { x + 1 } else { x } }
+            fn g(x: Int) -> Int { f(x) * 2 }
+            test a { f(1) } test b { f(6) } test c { g(7) } test d { g(0) } test e { f(9) }";
+        let names = ["a", "b", "c", "d", "e"];
+        let path = native_coverage_tests::named_flow(dir.path(), src, &names);
+        let (_, loaded, baseline) =
+            run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None).expect("flow");
+        let core = check_and_elaborate(&loaded.base_program).expect("core");
+        let edits: Vec<_> = [("x + 1", "x + 2"), ("* 2", "* 3"), ("x > 5", "x > 8"), ("x > 5", "x >= 6")]
+            .iter()
+            .enumerate()
+            .map(|(i, (find, replace))| KayoFlowMutationInput {
+                id: format!("m{i}"),
+                misunderstanding: String::new(),
+                expect_survive: false,
+                overrides: BTreeMap::from([(
+                    loaded.entry_path.clone(),
+                    src.replace(find, replace),
+                )]),
+            })
+            .collect();
+        let guide = CandidateGuide::new(&loaded, None);
+        let hunt = |jobs| {
+            let mut campaign = Campaign::prepare(&core, &loaded, &edits, 1, None);
+            campaign.add_auto(&loaded, 8);
+            campaign.hunt_with_jobs(&core, &loaded, &baseline, &edits, &guide, jobs);
+            assert!(campaign.hunt_succeeded);
+            (campaign.killers, campaign.all_killers, campaign.matrix_complete)
+        };
+        let sequential = hunt(1);
+        assert_eq!(sequential.0[..4], [Some((1, 0)), Some((2, 0)), Some((1, 0)), None]);
+        assert_eq!(sequential.1[0], [(1, 0), (2, 0), (4, 0)]);
+        assert_eq!(sequential.2[..4], [true, true, true, false]);
+        for _ in 0..3 {
+            assert_eq!(hunt(8), sequential);
+        }
+    }
+
+    /// Named tests graded without native hunting, so only stored kills shorten the search.
+    struct Corpus {
+        loaded: LoadedFlowSpec,
+        manifest: KayoFlowManifest,
+        baseline: KayoFlowReport,
+        core: CoreProgram,
+        src: String,
+        _dir: tempfile::TempDir,
+    }
+
+    const FIXED: &str = "fn f(x: Int) -> Int { x + 1 }";
+
+    impl Corpus {
+        fn new(cases: [&str; 3]) -> Self {
+            let [a, b, c] = cases;
+            let src = format!("{FIXED} test a {{ {a} }} test b {{ {b} }} test c {{ {c} }}");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = native_coverage_tests::named_flow(dir.path(), &src, &["a", "b", "c"]);
+            let (manifest, loaded, baseline) =
+                run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None).expect("flow");
+            let core = check_and_elaborate(&loaded.base_program).expect("core");
+            Self {
+                loaded,
+                manifest,
+                baseline,
+                core,
+                src,
+                _dir: dir,
+            }
+        }
+
+        fn curated(&self, cache: &crate::lang::cache::MemoryCache, to: &str) -> KayoFlowMutationEntry {
+            let edit = KayoFlowMutationInput {
+                id: "m".into(),
+                misunderstanding: String::new(),
+                expect_survive: false,
+                overrides: BTreeMap::from([(
+                    self.loaded.entry_path.clone(),
+                    self.src.replace("x + 1", to),
+                )]),
+            };
+            let campaign =
+                Campaign::prepare(&self.core, &self.loaded, std::slice::from_ref(&edit), 1, None);
+            grade_curated(
+                &self.manifest,
+                &self.loaded,
+                &self.baseline,
+                &[edit],
+                CompareLeg::CoreEval,
+                false,
+                Some(&self.core.digest_table()),
+                &CandidateGuide::new(&self.loaded, None),
+                Some(cache),
+                Some(&ToolchainId::ephemeral()),
+                &campaign,
+            )
+            .entries
+            .remove(0)
+        }
+
+        fn auto(
+            &self,
+            cache: &crate::lang::cache::MemoryCache,
+            to: &str,
+            reuse: bool,
+        ) -> MutationKillReport {
+            let mutant =
+                crate::lang::elaborate_spec(&self.src.replace("x + 1", to)).expect("mutant");
+            let mut campaign = Campaign::prepare(&self.core, &self.loaded, &[], 1, None);
+            campaign.add_sealed(&self.loaded, "m", mutant);
+            grade_auto(
+                &self.loaded,
+                &self.baseline,
+                None,
+                &campaign,
+                Some(&AutoWitnesses {
+                    cache,
+                    toolchain: &ToolchainId::ephemeral(),
+                    base: &self.core.digest_table(),
+                    manifest: None,
+                    reuse,
+                }),
+            )
+        }
+    }
+
+    /// `x * 2` differs from `x + 1` except at 1, so the constant cases below never kill it.
+    const TIMES: &str = "x * 2";
+
+    #[test]
+    fn kill_witness_survives_an_unrelated_case_edit_only() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let detail = |entry: &KayoFlowMutationEntry| {
+            entry.detail.as_deref().is_some_and(|d| d.starts_with("witness-reverified"))
+        };
+        let v1 = Corpus::new(["f(1)", "7", "f(5)"]);
+        let cold = v1.curated(&cache, TIMES);
+        assert_eq!(cold.killer_case.as_deref(), Some("c"));
+        assert!(!detail(&cold));
+
+        let unrelated = Corpus::new(["f(1)", "8", "f(5)"]);
+        let warm = unrelated.curated(&cache, TIMES);
+        assert_eq!((warm.status.as_str(), warm.killer_case.as_deref()), ("killed", Some("c")));
+        assert!(detail(&warm), "reused through the kill index: {:?}", warm.detail);
+        assert!(!warm.kill_matrix_complete, "completeness stays bound to the corpus");
+
+        let moved = Corpus::new(["f(1)", "f(6)", "f(1)"]).curated(&cache, TIMES);
+        assert_eq!(moved.killer_case.as_deref(), Some("b"));
+        assert!(!detail(&moved), "the edited killer is not a witness");
+        let gone = Corpus::new(["f(1)", "7", "f(1)"]).curated(&cache, TIMES);
+        assert_eq!((gone.status.as_str(), gone.killer_case), ("survived", None));
+    }
+
+    #[test]
+    fn auto_kills_use_the_index_and_paranoid_ignores_it() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let killer = |report: &MutationKillReport| report.killed_by.first().cloned().flatten();
+        let v1 = Corpus::new(["f(1)", "7", "f(5)"]);
+        assert_eq!(killer(&v1.auto(&cache, TIMES, true)).as_deref(), Some("c"));
+        // `b` now also kills and comes first, so only the index can still answer `c`.
+        let v2 = Corpus::new(["f(1)", "f(6)", "f(5)"]);
+        assert_eq!(killer(&v2.auto(&cache, TIMES, false)).as_deref(), Some("b"));
+        let fresh = crate::lang::cache::MemoryCache::new();
+        v1.auto(&fresh, TIMES, true);
+        assert_eq!(killer(&v2.auto(&fresh, TIMES, true)).as_deref(), Some("c"));
+        let v3 = Corpus::new(["f(1)", "f(7)", "f(1)"]);
+        assert_eq!(killer(&v3.auto(&fresh, TIMES, true)).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn survivors_are_regraded_after_any_corpus_edit() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let v1 = Corpus::new(["f(1)", "7", "8"]);
+        assert_eq!(v1.auto(&cache, TIMES, true).survived.len(), 1);
+        let blobs = cache.blob_count();
+        assert_eq!(v1.auto(&cache, TIMES, true).survived.len(), 1);
+        assert_eq!(cache.blob_count(), blobs);
+        let digest = |corpus: &Corpus| {
+            let rows: BTreeMap<_, _> =
+                corpus.baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+            baseline_corpus_digest(&corpus.loaded, None, None, &rows, CompareLeg::CoreEval)
+        };
+        let still = Corpus::new(["f(1)", "9", "8"]);
+        assert_ne!(digest(&v1), digest(&still));
+        assert_eq!(still.auto(&cache, TIMES, true).survived.len(), 1);
+        let killed = Corpus::new(["f(1)", "f(4)", "8"]).auto(&cache, TIMES, true);
+        assert_eq!((killed.killed, killed.survived.len()), (1, 0));
+    }
+
+    #[test]
+    fn one_edited_case_is_the_only_one_that_misses_in_a_flow() {
+        let store = crate::lang::cache::MemoryCache::new();
+        let outcomes = artifacts::Outcomes::new(Some(&store));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let run = |b: &str, coverage: &mut NativeBatch| {
+            let src = format!("{FIXED} test a {{ f(1) }} test b {{ {b} }} test c {{ f(3) }}");
+            let path = native_coverage_tests::named_flow(dir.path(), &src, &["a", "b", "c"]);
+            let legs = [CompareLeg::CoreEval, CompareLeg::Native];
+            let (.., report) =
+                run_cached(&path, Some(&legs), None, &outcomes, Some(coverage)).expect("flow");
+            report.cases.iter().map(|c| c.legs["native"].clone()).collect::<Vec<_>>()
+        };
+        let mut native = NativeBatch::default();
+        assert_eq!(run("f(2)", &mut native), ["finished:int(2)", "finished:int(3)", "finished:int(4)"]);
+        assert_eq!(native.coverage.len(), 3);
+        assert_eq!(run("f(8)", &mut native), ["finished:int(2)", "finished:int(9)", "finished:int(4)"]);
+        assert_eq!(native.coverage.keys().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(outcomes.case_hits.load(Ordering::Relaxed), 4, "two cases on two legs");
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,

@@ -22,10 +22,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 
+use kayo_cas_core::update_len_prefixed;
+
 use crate::lang::cache::{
     ArtifactCache, CacheArtifactKind, CacheBlob, CacheError, CacheKey, CaseOutcomeWitnessKey,
-    CaseRichCoverageKey, CuratedMutantCacheKey, Fmt2dCoverageKey, MutantKillWitnessKey,
-    ToolchainId,
+    CaseRichCoverageKey, CuratedMutantCacheKey, Fmt2dCoverageKey, MutantCaseKillKey,
+    MutantKillIndexKey, MutantKillWitnessKey, ToolchainId,
 };
 
 /// Unified CAS read policy: integrity and decode failures are cache misses, so the caller
@@ -428,6 +430,33 @@ pub struct MutantFingerprint {
     defs: BTreeMap<DeclKey, FingerprintDef>,
 }
 
+/// Canonical digests of the named World-2 (`query`/`test`) declarations of a program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct World2Digests {
+    queries: BTreeMap<String, ContentDigest>,
+    tests: BTreeMap<String, ContentDigest>,
+}
+
+impl World2Digests {
+    /// Digests every query and test of `program`; the first declaration of a name wins.
+    #[must_use]
+    pub fn from_program(program: &CoreProgram) -> Self {
+        let mut queries = BTreeMap::new();
+        for q in &program.queries {
+            queries
+                .entry(q.name.clone())
+                .or_insert_with(|| canon_core_query(q));
+        }
+        let mut tests = BTreeMap::new();
+        for t in &program.tests {
+            tests
+                .entry(t.name.clone())
+                .or_insert_with(|| canon_core_test(t));
+        }
+        Self { queries, tests }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FingerprintDef {
     semantic: ContentDigest,
@@ -445,18 +474,10 @@ impl MutantFingerprint {
             computed = program.digest_table();
             &computed
         };
-        let mut query_digests = BTreeMap::new();
-        for q in &program.queries {
-            query_digests
-                .entry(q.name.clone())
-                .or_insert_with(|| canon_core_query(q));
-        }
-        let mut test_digests = BTreeMap::new();
-        for t in &program.tests {
-            test_digests
-                .entry(t.name.clone())
-                .or_insert_with(|| canon_core_test(t));
-        }
+        let World2Digests {
+            queries: query_digests,
+            tests: test_digests,
+        } = World2Digests::from_program(program);
         Self {
             world1_digest: table.world1_digest,
             world2_digest: canon_world2_digest(program),
@@ -475,6 +496,34 @@ impl MutantFingerprint {
                 })
                 .collect(),
         }
+    }
+
+    /// Digest of the World-2 declarations that differ from `base`.
+    ///
+    /// An edit to a declaration that the mutant inherits from `base` leaves the digest unchanged.
+    #[must_use]
+    pub fn world2_delta(&self, base: &World2Digests) -> ContentDigest {
+        let mut h = blake3::Hasher::new();
+        h.update(b"kayo-dsl:v1:mutant-world2-delta\0");
+        for (kind, before, after) in [
+            (b"q", &base.queries, &self.query_digests),
+            (b"t", &base.tests, &self.test_digests),
+        ] {
+            let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+            for name in names {
+                let digest = after.get(name);
+                if before.get(name) == digest {
+                    continue;
+                }
+                h.update(kind);
+                update_len_prefixed(&mut h, name.as_bytes());
+                h.update(&[u8::from(digest.is_some())]);
+                if let Some(digest) = digest {
+                    h.update(digest.as_bytes());
+                }
+            }
+        }
+        ContentDigest::from_bytes(*h.finalize().as_bytes())
     }
 
     /// Local semantic digest of declaration `key`, if the mutant declares it.
@@ -673,6 +722,132 @@ impl MutantKillWitness {
         } else {
             Ok(None)
         }
+    }
+}
+
+/// Upper bound on the cases that one kill index entry names.
+pub const MAX_INDEXED_KILLERS: usize = 8;
+
+/// Corpus case at the content under which it killed a mutant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KillerCase {
+    /// Stable identifier of the case.
+    pub id: String,
+    /// Digest of the case and its baseline outcome.
+    pub digest: ContentDigest,
+}
+
+/// Kill of one mutant by one case, valid for every corpus that contains the case unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MutantCaseKill {
+    /// Killing case.
+    pub killer: KillerCase,
+    /// Canonical baseline outcome of the case.
+    pub baseline_outcome: String,
+    /// Canonical mutant outcome of the case (must differ from the baseline).
+    pub mutant_outcome: String,
+}
+
+fn put_kill_record<T: Serialize>(
+    cache: &dyn ArtifactCache,
+    key: &CacheKey,
+    value: &T,
+) -> Result<(), CacheError> {
+    let payload =
+        serde_json::to_vec(value).map_err(|e| CacheError::Serialization(e.to_string()))?;
+    let digest = cache.put_blob(
+        CacheArtifactKind::MutantKillWitness,
+        key.schema_version,
+        &[],
+        &payload,
+    )?;
+    cache.put_ref(key.domain, key, digest)
+}
+
+fn read_kill_record<T: serde::de::DeserializeOwned>(
+    cache: &dyn ArtifactCache,
+    key: &CacheKey,
+) -> Result<Option<T>, CacheError> {
+    let Some(digest) = read_ref(cache, key.domain, key)? else {
+        return Ok(None);
+    };
+    Ok(read_blob(cache, &digest)?
+        .filter(|blob| {
+            blob.kind == CacheArtifactKind::MutantKillWitness && blob.schema == key.schema_version
+        })
+        .and_then(|blob| serde_json::from_slice(&blob.payload).ok()))
+}
+
+impl MutantCaseKill {
+    fn key<'a>(mutant: &MutantKillIndexKey<'a>, killer: &KillerCase) -> MutantCaseKillKey<'a> {
+        MutantCaseKillKey {
+            mutant: *mutant,
+            case_digest: killer.digest,
+        }
+    }
+
+    /// Persists `kills` of `mutant` and puts their cases first in its killer index, which keeps
+    /// at most [`MAX_INDEXED_KILLERS`] distinct cases.
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] on storage failure, or if a kill has identical outcomes.
+    pub fn record(
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+        mutant: &MutantKillIndexKey<'_>,
+        kills: &[Self],
+    ) -> Result<(), CacheError> {
+        if let Some(kill) = kills
+            .iter()
+            .find(|kill| kill.baseline_outcome == kill.mutant_outcome)
+        {
+            return Err(CacheError::Integrity(format!(
+                "invalid kill by `{}`: baseline and mutant outcomes are identical",
+                kill.killer.id
+            )));
+        }
+        let index_key = mutant.to_cache_key(toolchain.clone());
+        let known: Vec<KillerCase> = read_kill_record(cache, &index_key)?.unwrap_or_default();
+        let mut index: Vec<KillerCase> = Vec::with_capacity(MAX_INDEXED_KILLERS);
+        for killer in kills.iter().map(|kill| &kill.killer).chain(&known) {
+            if index.len() < MAX_INDEXED_KILLERS && !index.contains(killer) {
+                index.push(killer.clone());
+            }
+        }
+        let lease = cache.acquire_lease(MutantKillIndexKey::DOMAIN)?;
+        for kill in kills.iter().filter(|kill| index.contains(&kill.killer)) {
+            let key = Self::key(mutant, &kill.killer).to_cache_key(toolchain.clone());
+            if read_ref(cache, key.domain, &key)?.is_none() || !known.contains(&kill.killer) {
+                put_kill_record(cache, &key, kill)?;
+            }
+        }
+        if index != known {
+            put_kill_record(cache, &index_key, &index)?;
+        }
+        drop(lease);
+        Ok(())
+    }
+
+    /// Loads the indexed kills of `mutant` whose case satisfies `is_current`, in index order.
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] on storage failure.
+    pub fn current(
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+        mutant: &MutantKillIndexKey<'_>,
+        is_current: impl Fn(&KillerCase) -> bool,
+    ) -> Result<Vec<Self>, CacheError> {
+        let index: Vec<KillerCase> =
+            read_kill_record(cache, &mutant.to_cache_key(toolchain.clone()))?.unwrap_or_default();
+        let mut kills = Vec::new();
+        for killer in index.iter().filter(|killer| is_current(killer)) {
+            let key = Self::key(mutant, killer).to_cache_key(toolchain.clone());
+            kills.extend(read_kill_record::<Self>(cache, &key)?.filter(|kill| {
+                kill.killer == *killer && kill.baseline_outcome != kill.mutant_outcome
+            }));
+        }
+        Ok(kills)
     }
 }
 
@@ -2340,5 +2515,81 @@ test t_run { last(Counter::run({ x: 0 })) }
         ] {
             assert_eq!(load_outcome_record::<AutoNonKill>(&cache, &encode(moved)), None);
         }
+    }
+
+    #[test]
+    fn kill_index_survives_unrelated_edits_and_drops_an_edited_killer() {
+        let digest = |byte| ContentDigest::from_bytes([byte; 32]);
+        let (cache, tc) = (MemoryCache::new(), ToolchainId::ephemeral());
+        let mutant = MutantKillIndexKey {
+            baseline_world1: digest(1),
+            mutant_world1: digest(2),
+            world2_delta: digest(3),
+            leg: "core-eval",
+        };
+        let kill = |id: &str, byte| MutantCaseKill {
+            killer: KillerCase {
+                id: id.to_owned(),
+                digest: digest(byte),
+            },
+            baseline_outcome: "finished:int(1)".to_owned(),
+            mutant_outcome: format!("finished:int({byte})"),
+        };
+        let current = |corpus: &[(&str, u8)]| {
+            MutantCaseKill::current(&cache, &tc, &mutant, |killer| {
+                corpus
+                    .iter()
+                    .any(|&(id, byte)| killer.id == id && killer.digest == digest(byte))
+            })
+            .expect("lookup")
+        };
+        let record = |kills: &[MutantCaseKill]| MutantCaseKill::record(&cache, &tc, &mutant, kills);
+        assert!(current(&[("a", 10)]).is_empty());
+        let (a, b) = (kill("a", 10), kill("b", 11));
+        record(&[a.clone(), b.clone()]).expect("record");
+        assert_eq!(current(&[("a", 10), ("b", 11), ("c", 12)]), [a.clone(), b.clone()]);
+        assert_eq!(current(&[("a", 20), ("b", 11)]), [b]);
+        assert!(current(&[("a", 20), ("b", 21)]).is_empty());
+
+        let blobs = cache.blob_count();
+        record(std::slice::from_ref(&a)).expect("repeat");
+        assert_eq!(cache.blob_count(), blobs, "a known kill is not rewritten");
+
+        let many: Vec<_> = (30..50).map(|byte| kill("m", byte)).collect();
+        record(&many).expect("bounded");
+        let all = MutantCaseKill::current(&cache, &tc, &mutant, |_| true).expect("lookup");
+        assert_eq!(all, many[..MAX_INDEXED_KILLERS]);
+        let same = MutantCaseKill {
+            mutant_outcome: a.baseline_outcome.clone(),
+            ..a
+        };
+        assert!(record(&[same]).is_err());
+    }
+
+    #[test]
+    fn world2_delta_ignores_inherited_corpus_edits() {
+        let program = |f: &str, a: &str, b: &str, q: &str| {
+            elaborate_spec(&format!(
+                "fn f(x: Int) -> Int {{ {f} }} query q() -> Bool {{ {q} }}
+                 test a {{ {a} }} test b {{ {b} }}"
+            ))
+            .expect("spec")
+        };
+        let delta = |base: &CoreProgram, mutant: &CoreProgram| {
+            MutantFingerprint::from_program(mutant)
+                .world2_delta(&World2Digests::from_program(base))
+        };
+        let v1 = program("x", "f(1)", "f(2)", "true");
+        let v2 = program("x", "f(1)", "f(3)", "true");
+        let world1_only = delta(&v1, &program("x + 1", "f(1)", "f(2)", "true"));
+        assert_eq!(
+            world1_only,
+            delta(&v2, &program("x + 1", "f(1)", "f(3)", "true")),
+            "both mutants change only `f`"
+        );
+        let test_mutant = delta(&v1, &program("x", "f(9)", "f(2)", "true"));
+        assert_ne!(test_mutant, world1_only);
+        assert_eq!(test_mutant, delta(&v2, &program("x", "f(9)", "f(3)", "true")));
+        assert_ne!(delta(&v1, &program("x", "f(1)", "f(2)", "false")), world1_only);
     }
 }

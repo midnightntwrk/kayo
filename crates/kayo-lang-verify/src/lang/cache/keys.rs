@@ -112,6 +112,7 @@ macro_rules! tool_deps {
 
 tool_deps! {
     SpecOutcomeKey<'_> => |k| ToolDeps::for_leg(k.leg);
+    SpecCaseOutcomeKey<'_> => |k| ToolDeps::for_leg(k.leg);
     ObjectOutcomeKey<'_> => |k| ToolDeps::for_leg(k.leg);
     SelfTestOutcomeKey<'_> => |k| ToolDeps::for_leg(k.leg);
     LeanLiveProbeKey<'_> => |_| ToolDeps::LEAN;
@@ -128,6 +129,8 @@ tool_deps! {
     LeanReplayKey<'_> => |_| ToolDeps::LEAN;
     LeanObligationsKey<'_> => |_| ToolDeps::LEAN.union(ToolDeps::KORE_LEAN);
     MutantKillWitnessKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
+    MutantKillIndexKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
+    MutantCaseKillKey<'_> => |k| k.mutant.tool_deps();
     CuratedMutantCacheKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
     AutoNonKillKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
     SchemataHuntReceiptKey => |_| ToolDeps::RUSTC;
@@ -176,6 +179,7 @@ macro_rules! typed_cache_keys {
 
 typed_cache_keys! {
     SpecOutcomeKey<'_>,
+    SpecCaseOutcomeKey<'_>,
     ObjectOutcomeKey<'_>,
     SelfTestOutcomeKey<'_>,
     LeanLiveProbeKey<'_>,
@@ -189,6 +193,8 @@ typed_cache_keys! {
     LeanReplayKey<'_>,
     LeanObligationsKey<'_>,
     MutantKillWitnessKey<'_>,
+    MutantKillIndexKey<'_>,
+    MutantCaseKillKey<'_>,
     CuratedMutantCacheKey<'_>,
     AutoNonKillKey<'_>,
     SchemataHuntReceiptKey,
@@ -280,6 +286,110 @@ impl SpecOutcomeKey<'_> {
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &parts,
+        )
+    }
+}
+
+impl<'a> SpecOutcomeKey<'a> {
+    /// Keys of the individual vectors of this batch, in execution order.
+    ///
+    /// `case_digests` replaces `resolved_digest`: each entry covers one test and every query.
+    /// Returns `None` unless `case_digests`, `limits` and `sources` have the same length.
+    #[must_use]
+    pub fn cases(&self, case_digests: &[blake3::Hash]) -> Option<Vec<SpecCaseOutcomeKey<'a>>> {
+        let SpecOutcomeKey {
+            leg,
+            base_digest,
+            resolved_digest: _,
+            driver,
+            hooks_digest,
+            oracle_timeout_secs,
+            timeout_secs,
+            budget,
+            limits,
+            sources,
+        } = *self;
+        if case_digests.len() != limits.len() || limits.len() != sources.len() {
+            return None;
+        }
+        let rows = case_digests.iter().zip(limits).zip(sources);
+        Some(
+            rows.map(|((&case_digest, &limits), &source)| SpecCaseOutcomeKey {
+                leg,
+                base_digest,
+                case_digest,
+                driver,
+                hooks_digest,
+                oracle_timeout_secs,
+                timeout_secs,
+                budget,
+                limits,
+                source,
+            })
+            .collect(),
+        )
+    }
+}
+
+/// One vector projected onto one backend, independent of the vectors that share its batch.
+#[derive(Clone, Copy)]
+pub struct SpecCaseOutcomeKey<'a> {
+    /// Selected backend.
+    pub leg: CompareLeg,
+    /// World-1 semantic digest.
+    pub base_digest: &'a str,
+    /// Resolved test and every query of the specification.
+    pub case_digest: blake3::Hash,
+    /// Manifest vector driver.
+    pub driver: &'a str,
+    /// Hook providers and limits.
+    pub hooks_digest: &'a str,
+    /// Legacy oracle configuration tag (zero when absent).
+    pub oracle_timeout_secs: u64,
+    /// Effective vector timeout after environment overrides.
+    pub timeout_secs: u64,
+    /// KORE evaluation budget.
+    pub budget: u64,
+    /// Normative limits of the vector.
+    pub limits: NormativeLimits,
+    /// Vector source.
+    pub source: &'a str,
+}
+
+impl SpecCaseOutcomeKey<'_> {
+    namespace!("hillclimb-spec-case", 1);
+
+    /// Encode every validity input of one vector.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            leg,
+            base_digest,
+            case_digest,
+            driver,
+            hooks_digest,
+            oracle_timeout_secs,
+            timeout_secs,
+            budget,
+            limits,
+            source,
+        } = *self;
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[
+                leg.as_str().as_bytes(),
+                base_digest.as_bytes(),
+                case_digest.as_bytes(),
+                driver.as_bytes(),
+                hooks_digest.as_bytes(),
+                &oracle_timeout_secs.to_le_bytes(),
+                &timeout_secs.to_le_bytes(),
+                &budget.to_le_bytes(),
+                &limits.canonical_bytes(),
+                source.as_bytes(),
+            ],
         )
     }
 }
@@ -1015,6 +1125,89 @@ impl MutantKillWitnessKey<'_> {
                 mutant_world2.as_bytes(),
                 leg.as_bytes(),
                 corpus_digest.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Cases known to kill one mutant, independent of the rest of the corpus.
+#[derive(Clone, Copy)]
+pub struct MutantKillIndexKey<'a> {
+    /// Original World-1 digest.
+    pub baseline_world1: ContentDigest,
+    /// Mutated World-1 digest.
+    pub mutant_world1: ContentDigest,
+    /// Digest of the World-2 declarations that the mutant changes, adds or removes.
+    ///
+    /// The full World-2 digest covers every named test, so it would move with each corpus edit.
+    pub world2_delta: ContentDigest,
+    /// Grading leg identifier.
+    pub leg: &'a str,
+}
+
+impl MutantKillIndexKey<'_> {
+    namespace!("mutant-kill-index", 1);
+
+    /// Encode the ordered baseline, mutant and leg.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            baseline_world1,
+            mutant_world1,
+            world2_delta,
+            leg,
+        } = *self;
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[
+                b"kayo-dsl:v1:mutant-kill-index\0",
+                baseline_world1.as_bytes(),
+                mutant_world1.as_bytes(),
+                world2_delta.as_bytes(),
+                leg.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Kill of one mutant by one corpus case.
+#[derive(Clone, Copy)]
+pub struct MutantCaseKillKey<'a> {
+    /// Killed mutant.
+    pub mutant: MutantKillIndexKey<'a>,
+    /// Digest of the killing case and its baseline outcome.
+    pub case_digest: ContentDigest,
+}
+
+impl MutantCaseKillKey<'_> {
+    namespace!("mutant-case-kill", 1);
+
+    /// Encode the ordered mutant and killing case.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            mutant,
+            case_digest,
+        } = *self;
+        let MutantKillIndexKey {
+            baseline_world1,
+            mutant_world1,
+            world2_delta,
+            leg,
+        } = mutant;
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[
+                b"kayo-dsl:v1:mutant-case-kill\0",
+                baseline_world1.as_bytes(),
+                mutant_world1.as_bytes(),
+                world2_delta.as_bytes(),
+                leg.as_bytes(),
+                case_digest.as_bytes(),
             ],
         )
     }
@@ -1794,3 +1987,99 @@ fn legacy(domain: &'static str, schema: u16, parts: &[&[u8]]) -> CacheKey {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod per_case_tests {
+    use super::*;
+
+    const RAISED: NormativeLimits = NormativeLimits {
+        call_fuel: 500_000,
+        ..NormativeLimits::DEFAULT
+    };
+
+    fn moved<K: TypedCacheKey>(base: &K, variants: &[K]) {
+        let tc = ToolchainId::ephemeral;
+        for (i, variant) in variants.iter().enumerate() {
+            assert_ne!(base.cache_key(tc()), variant.cache_key(tc()), "variant {i}");
+        }
+    }
+
+    #[test]
+    fn spec_case_key_binds_every_input_but_not_its_neighbours() {
+        let batch = SpecOutcomeKey {
+            leg: CompareLeg::Native,
+            base_digest: "base",
+            resolved_digest: blake3::hash(b"batch"),
+            driver: "source",
+            hooks_digest: "hooks",
+            oracle_timeout_secs: 1,
+            timeout_secs: 2,
+            budget: 3,
+            limits: &[NormativeLimits::DEFAULT, RAISED],
+            sources: &["a", "b"],
+        };
+        let digests = [blake3::hash(b"a"), blake3::hash(b"b")];
+        let cases = batch.cases(&digests).expect("aligned");
+        let shrunk = SpecOutcomeKey {
+            resolved_digest: blake3::hash(b"other batch"),
+            limits: &[RAISED],
+            sources: &["b"],
+            ..batch
+        };
+        let tc = ToolchainId::ephemeral;
+        assert_eq!(
+            cases[1].to_cache_key(tc()),
+            shrunk.cases(&digests[1..]).expect("aligned")[0].to_cache_key(tc())
+        );
+        assert!(batch.cases(&digests[1..]).is_none());
+        let base = cases[0];
+        moved(
+            &base,
+            &[
+                SpecCaseOutcomeKey { leg: CompareLeg::Lean, ..base },
+                SpecCaseOutcomeKey { base_digest: "x", ..base },
+                SpecCaseOutcomeKey { case_digest: digests[1], ..base },
+                SpecCaseOutcomeKey { driver: "x", ..base },
+                SpecCaseOutcomeKey { hooks_digest: "x", ..base },
+                SpecCaseOutcomeKey { oracle_timeout_secs: 9, ..base },
+                SpecCaseOutcomeKey { timeout_secs: 9, ..base },
+                SpecCaseOutcomeKey { budget: 9, ..base },
+                SpecCaseOutcomeKey { limits: RAISED, ..base },
+                SpecCaseOutcomeKey { source: "x", ..base },
+            ],
+        );
+        assert_ne!(
+            base.to_cache_key(tc()),
+            base.to_cache_key(tc().with_rustc_version("other"))
+        );
+        assert_eq!(
+            base.to_cache_key(tc()),
+            base.to_cache_key(tc().with_lean_version("other"))
+        );
+    }
+
+    #[test]
+    fn kill_index_and_case_kill_keys_bind_every_input() {
+        let digest = |byte| ContentDigest::from_bytes([byte; 32]);
+        let mutant = MutantKillIndexKey {
+            baseline_world1: digest(1),
+            mutant_world1: digest(2),
+            world2_delta: digest(3),
+            leg: "core-eval",
+        };
+        let variants = [
+            MutantKillIndexKey { baseline_world1: digest(9), ..mutant },
+            MutantKillIndexKey { mutant_world1: digest(9), ..mutant },
+            MutantKillIndexKey { world2_delta: digest(9), ..mutant },
+            MutantKillIndexKey { leg: "native", ..mutant },
+        ];
+        moved(&mutant, &variants);
+        let case_digest = digest(4);
+        let kill = MutantCaseKillKey { mutant, case_digest };
+        moved(
+            &kill,
+            &variants.map(|mutant| MutantCaseKillKey { mutant, case_digest }),
+        );
+        moved(&kill, &[MutantCaseKillKey { mutant, case_digest: digest(9) }]);
+    }
+}
