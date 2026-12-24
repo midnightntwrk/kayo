@@ -420,6 +420,16 @@ def kayo_cn_args_apart_body : kayo_cn_args_apartIn → KayoBody kayo_cn_args_apa
 def kayo_cn_args_apart_step (r : kayo_cn_args_apartIn → Outcome kayo_cn_args_apartOut) (s : kayo_cn_args_apartIn) := (kayo_cn_args_apart_body s).run r
 theorem kayo_cn_args_apart_fuel_mono : FuelMono (runFuel kayo_cn_args_apart_step) :=
   runFuel_mono_of_step_mono _ (KayoBody.mono kayo_cn_args_apart_body)
+theorem kayo_cn_args_apart_step_eq (__r : kayo_cn_args_apartIn → Outcome kayo_cn_args_apartOut) (th : Theory) (tight : Bool) (ls : (List KorePattern)) (ts : (List KorePattern)) :
+    kayo_cn_args_apart_step __r (.call_cn_args_apart th tight ls ts) =
+      KayoProg.run (do let v ← __kayo_body_cn_args_apart th tight ls ts; pure (.ret_cn_args_apart v)) __r := rfl
+abbrev kayo_cn_lhs_apartIn := kayo_cn_args_apartIn
+abbrev kayo_cn_lhs_apartOut := kayo_cn_args_apartOut
+abbrev kayo_cn_lhs_apart_step := kayo_cn_args_apart_step
+theorem kayo_cn_lhs_apart_fuel_mono : FuelMono (runFuel kayo_cn_lhs_apart_step) := kayo_cn_args_apart_fuel_mono
+theorem kayo_cn_lhs_apart_step_eq (__r : kayo_cn_args_apartIn → Outcome kayo_cn_args_apartOut) (th : Theory) (tight : Bool) (l : KorePattern) (t : KorePattern) :
+    kayo_cn_lhs_apart_step __r (.call_cn_lhs_apart th tight l t) =
+      KayoProg.run (do let v ← __kayo_body_cn_lhs_apart th tight l t; pure (.ret_cn_lhs_apart v)) __r := rfl
 def __kayo_fn_cn_args_apart_fuel (fuel : Nat) (th : Theory) (tight : Bool) (ls : (List KorePattern)) (ts : (List KorePattern)) : Outcome (Option Bool) := do
   match ← runFuel kayo_cn_args_apart_step fuel (.call_cn_args_apart th tight ls ts) with
   | .ret_cn_args_apart v => pure v
@@ -434,42 +444,52 @@ abbrev __kayo_worker_cn_lhs_apart := @__kayo_fn_cn_lhs_apart_fuel
 def __kayo_fn_cn_lhs_apart (th : Theory) (tight : Bool) (l : KorePattern) (t : KorePattern) : Outcome (Option Bool) := __kayo_fn_cn_lhs_apart_fuel defaultFuel th tight l t
 end
 @[expose] section
-inductive kayo_cn_bindings_allIn where
-  | call_cn_bindings_all (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern)))
+inductive kayo_cn_bindingsIn where
   | call_cn_bindings (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern)))
-inductive kayo_cn_bindings_allOut where
-  | ret_cn_bindings_all : (List (KoreElemVar × KorePattern)) → kayo_cn_bindings_allOut
-  | ret_cn_bindings : (List (KoreElemVar × KorePattern)) → kayo_cn_bindings_allOut
-abbrev __kayo_req_cn_bindings_all {ε : Type} (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindings_allIn kayo_cn_bindings_allOut ε (List (KoreElemVar × KorePattern)) :=
-  KayoBody.bind (KayoBody.request (.call_cn_bindings_all th ls ts acc)) fun
-    | .ret_cn_bindings_all v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_cn_bindings {ε : Type} (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindings_allIn kayo_cn_bindings_allOut ε (List (KoreElemVar × KorePattern)) :=
+  | call_cn_bindings_all (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern)))
+inductive kayo_cn_bindingsOut where
+  | ret_cn_bindings : (List (KoreElemVar × KorePattern)) → kayo_cn_bindingsOut
+  | ret_cn_bindings_all : (List (KoreElemVar × KorePattern)) → kayo_cn_bindingsOut
+abbrev __kayo_req_cn_bindings {ε : Type} (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindingsIn kayo_cn_bindingsOut ε (List (KoreElemVar × KorePattern)) :=
   KayoBody.bind (KayoBody.request (.call_cn_bindings th l t acc)) fun
     | .ret_cn_bindings v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_cn_bindings_all (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindings_allIn kayo_cn_bindings_allOut Empty (List (KoreElemVar × KorePattern)) :=
-  (let __k_scrut_0 := (ls, ts); (match __k_scrut_0 with | ((x :: xr), (y :: yr)) => (do let __k_arg_1 ← ((__kayo_req_cn_bindings th x y acc)); (__kayo_req_cn_bindings_all th xr yr __k_arg_1)) | _ => (pure acc)))
-def __kayo_body_cn_bindings (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindings_allIn kayo_cn_bindings_allOut Empty (List (KoreElemVar × KorePattern)) :=
+abbrev __kayo_req_cn_bindings_all {ε : Type} (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindingsIn kayo_cn_bindingsOut ε (List (KoreElemVar × KorePattern)) :=
+  KayoBody.bind (KayoBody.request (.call_cn_bindings_all th ls ts acc)) fun
+    | .ret_cn_bindings_all v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_cn_bindings (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindingsIn kayo_cn_bindingsOut Empty (List (KoreElemVar × KorePattern)) :=
   (let __k_scrut_0 := (l, t); (match __k_scrut_0 with | ((KorePattern.ElemVar v), _) => (pure (acc ++ [(v, t)])) | ((KorePattern.App (KoreApp.App f fs ls)), (KorePattern.App (KoreApp.App g gs ts))) => (do let __k_if_3 ← (do let __k_sc_2 ← (do let __k_sc_1 ← (if (f == g) then (pure (fs == gs)) else pure false); if __k_sc_1 then (pure ((UInt64.ofNat (ls).length) == (UInt64.ofNat (ts).length))) else pure false); if __k_sc_2 then (KayoBody.lift (__kayo_fn_injective_head th f fs)) else pure false); if __k_if_3 then ((__kayo_req_cn_bindings_all th ls ts acc)) else (pure acc)) | _ => (pure acc)))
-def kayo_cn_bindings_all_body : kayo_cn_bindings_allIn → KayoBody kayo_cn_bindings_allIn kayo_cn_bindings_allOut Empty kayo_cn_bindings_allOut
-  | .call_cn_bindings_all th ls ts acc => do let v ← __kayo_body_cn_bindings_all th ls ts acc; pure (.ret_cn_bindings_all v)
+def __kayo_body_cn_bindings_all (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : KayoBody kayo_cn_bindingsIn kayo_cn_bindingsOut Empty (List (KoreElemVar × KorePattern)) :=
+  (let __k_scrut_0 := (ls, ts); (match __k_scrut_0 with | ((x :: xr), (y :: yr)) => (do let __k_arg_1 ← ((__kayo_req_cn_bindings th x y acc)); (__kayo_req_cn_bindings_all th xr yr __k_arg_1)) | _ => (pure acc)))
+def kayo_cn_bindings_body : kayo_cn_bindingsIn → KayoBody kayo_cn_bindingsIn kayo_cn_bindingsOut Empty kayo_cn_bindingsOut
   | .call_cn_bindings th l t acc => do let v ← __kayo_body_cn_bindings th l t acc; pure (.ret_cn_bindings v)
-def kayo_cn_bindings_all_step (r : kayo_cn_bindings_allIn → Outcome kayo_cn_bindings_allOut) (s : kayo_cn_bindings_allIn) := (kayo_cn_bindings_all_body s).run r
-theorem kayo_cn_bindings_all_fuel_mono : FuelMono (runFuel kayo_cn_bindings_all_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_cn_bindings_all_body)
-def __kayo_fn_cn_bindings_all_fuel (fuel : Nat) (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : Outcome (List (KoreElemVar × KorePattern)) := do
-  match ← runFuel kayo_cn_bindings_all_step fuel (.call_cn_bindings_all th ls ts acc) with
-  | .ret_cn_bindings_all v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_cn_bindings_all := @__kayo_fn_cn_bindings_all_fuel
-def __kayo_fn_cn_bindings_all (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : Outcome (List (KoreElemVar × KorePattern)) := __kayo_fn_cn_bindings_all_fuel defaultFuel th ls ts acc
+  | .call_cn_bindings_all th ls ts acc => do let v ← __kayo_body_cn_bindings_all th ls ts acc; pure (.ret_cn_bindings_all v)
+def kayo_cn_bindings_step (r : kayo_cn_bindingsIn → Outcome kayo_cn_bindingsOut) (s : kayo_cn_bindingsIn) := (kayo_cn_bindings_body s).run r
+theorem kayo_cn_bindings_fuel_mono : FuelMono (runFuel kayo_cn_bindings_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_cn_bindings_body)
+theorem kayo_cn_bindings_step_eq (__r : kayo_cn_bindingsIn → Outcome kayo_cn_bindingsOut) (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern))) :
+    kayo_cn_bindings_step __r (.call_cn_bindings th l t acc) =
+      KayoProg.run (do let v ← __kayo_body_cn_bindings th l t acc; pure (.ret_cn_bindings v)) __r := rfl
+abbrev kayo_cn_bindings_allIn := kayo_cn_bindingsIn
+abbrev kayo_cn_bindings_allOut := kayo_cn_bindingsOut
+abbrev kayo_cn_bindings_all_step := kayo_cn_bindings_step
+theorem kayo_cn_bindings_all_fuel_mono : FuelMono (runFuel kayo_cn_bindings_all_step) := kayo_cn_bindings_fuel_mono
+theorem kayo_cn_bindings_all_step_eq (__r : kayo_cn_bindingsIn → Outcome kayo_cn_bindingsOut) (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) :
+    kayo_cn_bindings_all_step __r (.call_cn_bindings_all th ls ts acc) =
+      KayoProg.run (do let v ← __kayo_body_cn_bindings_all th ls ts acc; pure (.ret_cn_bindings_all v)) __r := rfl
 def __kayo_fn_cn_bindings_fuel (fuel : Nat) (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern))) : Outcome (List (KoreElemVar × KorePattern)) := do
-  match ← runFuel kayo_cn_bindings_all_step fuel (.call_cn_bindings th l t acc) with
+  match ← runFuel kayo_cn_bindings_step fuel (.call_cn_bindings th l t acc) with
   | .ret_cn_bindings v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_cn_bindings := @__kayo_fn_cn_bindings_fuel
 def __kayo_fn_cn_bindings (th : Theory) (l : KorePattern) (t : KorePattern) (acc : (List (KoreElemVar × KorePattern))) : Outcome (List (KoreElemVar × KorePattern)) := __kayo_fn_cn_bindings_fuel defaultFuel th l t acc
+def __kayo_fn_cn_bindings_all_fuel (fuel : Nat) (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : Outcome (List (KoreElemVar × KorePattern)) := do
+  match ← runFuel kayo_cn_bindings_step fuel (.call_cn_bindings_all th ls ts acc) with
+  | .ret_cn_bindings_all v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_cn_bindings_all := @__kayo_fn_cn_bindings_all_fuel
+def __kayo_fn_cn_bindings_all (th : Theory) (ls : (List KorePattern)) (ts : (List KorePattern)) (acc : (List (KoreElemVar × KorePattern))) : Outcome (List (KoreElemVar × KorePattern)) := __kayo_fn_cn_bindings_all_fuel defaultFuel th ls ts acc
 end
 def __kayo_fn_cn_repeat_apart (th : Theory) (tight : Bool) (l : KorePattern) (t : KorePattern) : Outcome (Option Bool) :=
   ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_cn_bindings th l t ([] : List (KoreElemVar × KorePattern)))); (let bs := __k_lv_0; (do let __k_arg_16 ← (do let __k_fl_1 ← (pure bs); let __k_fi_2 ← (pure ([] : List (Option Bool))); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_3 ← (pure __fold_el_1); (let __k_p1_14 := (__k_lv_3).1; let __k_p2_15 := (__k_lv_3).2; (let v := __k_p1_14; (let x := __k_p2_15; (do let __k_e_13 ← (do let __k_arg_12 ← (do let __k_fl_4 ← (pure bs); let __k_fi_5 ← (pure ([] : List (Option Bool))); __k_fl_4.foldlM (fun __fold_acc_2 __fold_el_3 => (do let __k_lv_6 ← (pure __fold_el_3); (let __k_p1_10 := (__k_lv_6).1; let __k_p2_11 := (__k_lv_6).2; (let w := __k_p1_10; (let y := __k_p2_11; (do let __k_scrut_9 ← (do let __k_if_7 ← (if (w == v) then (pure (x != y)) else pure false); if __k_if_7 then (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_cn_lhs_apart th tight x y)); pure (Option.some __k_arg_8)) else (pure Option.none)); (match __k_scrut_9 with | (Option.some __fm_val_4) => (pure (__fold_acc_2 ++ [__fm_val_4])) | Option.none => (pure __fold_acc_2)))))))) __k_fi_5); pure (__kayo_fn_cn_fold_apart __k_arg_12)); pure (__fold_acc_0 ++ [__k_e_13]))))))) __k_fi_2); pure (__kayo_fn_cn_fold_apart __k_arg_16)))) : KayoBody Unit Unit Empty (Option Bool)).run (fun _ => .timeout)

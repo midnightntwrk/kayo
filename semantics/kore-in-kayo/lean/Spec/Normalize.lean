@@ -92,42 +92,52 @@ end
 @[expose] def __kayo_fn_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : Outcome KorePattern :=
   ((do let __k_lv_0 ← (if conj then (pure (KorePattern.Top s)) else (pure (KorePattern.Bottom s))); (let unit := __k_lv_0; (match ps with | [] => (pure unit) | [p] => (if conj then (pure (KorePattern.And s [p, unit])) else (pure (KorePattern.Or s [p, unit]))) | _ => (KayoBody.lift (__kayo_fn_chain_junction conj s ps))))) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
 @[expose] section
-inductive kayo_norm_patIn where
-  | call_norm_pat (p : KorePattern)
+inductive kayo_norm_appIn where
   | call_norm_app (a : KoreApp)
-inductive kayo_norm_patOut where
-  | ret_norm_pat : KorePattern → kayo_norm_patOut
-  | ret_norm_app : KoreApp → kayo_norm_patOut
-abbrev __kayo_req_norm_pat {ε : Type} (p : KorePattern) : KayoBody kayo_norm_patIn kayo_norm_patOut ε KorePattern :=
-  KayoBody.bind (KayoBody.request (.call_norm_pat p)) fun
-    | .ret_norm_pat v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_norm_app {ε : Type} (a : KoreApp) : KayoBody kayo_norm_patIn kayo_norm_patOut ε KoreApp :=
+  | call_norm_pat (p : KorePattern)
+inductive kayo_norm_appOut where
+  | ret_norm_app : KoreApp → kayo_norm_appOut
+  | ret_norm_pat : KorePattern → kayo_norm_appOut
+abbrev __kayo_req_norm_app {ε : Type} (a : KoreApp) : KayoBody kayo_norm_appIn kayo_norm_appOut ε KoreApp :=
   KayoBody.bind (KayoBody.request (.call_norm_app a)) fun
     | .ret_norm_app v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_norm_pat (p : KorePattern) : KayoBody kayo_norm_patIn kayo_norm_patOut Empty KorePattern :=
-  (match p with | (KorePattern.ElemVar _) => (pure p) | (KorePattern.SetVar _) => (pure p) | (KorePattern.App a) => (do let __k_ca_0 ← ((__kayo_req_norm_app a)); pure (KorePattern.App __k_ca_0)) | (KorePattern.StrLit s) => (do let __k_ca_1 ← (KayoBody.lift (__kayo_fn_print_lit s)); pure (KorePattern.StrLit __k_ca_1)) | (KorePattern.Top _) => (pure p) | (KorePattern.Bottom _) => (pure p) | (KorePattern.Not s x) => (do let __k_ca_2 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Not s __k_ca_2)) | (KorePattern.And s xs) => (do let __k_arg_7 ← (do let __k_fl_3 ← (pure xs); let __k_fi_4 ← (pure ([] : List KorePattern)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_6 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_0 ++ [__k_e_6])))) __k_fi_4); KayoBody.lift (__kayo_fn_junction true s __k_arg_7)) | (KorePattern.Or s xs) => (do let __k_arg_12 ← (do let __k_fl_8 ← (pure xs); let __k_fi_9 ← (pure ([] : List KorePattern)); __k_fl_8.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_11 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_2 ++ [__k_e_11])))) __k_fi_9); KayoBody.lift (__kayo_fn_junction false s __k_arg_12)) | (KorePattern.Implies s x y) => (do let __k_ca_13 ← ((__kayo_req_norm_pat x)); let __k_ca_14 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Implies s __k_ca_13 __k_ca_14)) | (KorePattern.Iff s x y) => (do let __k_ca_15 ← ((__kayo_req_norm_pat x)); let __k_ca_16 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Iff s __k_ca_15 __k_ca_16)) | (KorePattern.Exists s v x) => (do let __k_ca_17 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Exists s v __k_ca_17)) | (KorePattern.Forall s v x) => (do let __k_ca_18 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Forall s v __k_ca_18)) | (KorePattern.Mu v x) => (do let __k_ca_19 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Mu v __k_ca_19)) | (KorePattern.Nu v x) => (do let __k_ca_20 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Nu v __k_ca_20)) | (KorePattern.Ceil a r x) => (do let __k_ca_21 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Ceil a r __k_ca_21)) | (KorePattern.Floor a r x) => (do let __k_ca_22 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Floor a r __k_ca_22)) | (KorePattern.Equals a r x y) => (do let __k_ca_23 ← ((__kayo_req_norm_pat x)); let __k_ca_24 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Equals a r __k_ca_23 __k_ca_24)) | (KorePattern.In a r x y) => (do let __k_ca_25 ← ((__kayo_req_norm_pat x)); let __k_ca_26 ← ((__kayo_req_norm_pat y)); pure (KorePattern.In a r __k_ca_25 __k_ca_26)) | (KorePattern.Next s x) => (do let __k_ca_27 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Next s __k_ca_27)) | (KorePattern.Rewrites s x y) => (do let __k_ca_28 ← ((__kayo_req_norm_pat x)); let __k_ca_29 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Rewrites s __k_ca_28 __k_ca_29)) | (KorePattern.Dv s v) => (do let __k_ca_30 ← (KayoBody.lift (__kayo_fn_print_lit v)); pure (KorePattern.Dv s __k_ca_30)) | (KorePattern.LeftAssoc (KoreApp.App f ss ps)) => (do let __k_arg_35 ← (do let __k_fl_31 ← (pure ps); let __k_fi_32 ← (pure ([] : List KorePattern)); __k_fl_31.foldlM (fun __fold_acc_4 __fold_el_5 => (let x := __fold_el_5; (do let __k_e_34 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_4 ++ [__k_e_34])))) __k_fi_32); KayoBody.lift (__kayo_fn_assoc true f ss __k_arg_35)) | (KorePattern.RightAssoc (KoreApp.App f ss ps)) => (do let __k_arg_40 ← (do let __k_fl_36 ← (pure ps); let __k_fi_37 ← (pure ([] : List KorePattern)); __k_fl_36.foldlM (fun __fold_acc_6 __fold_el_7 => (let x := __fold_el_7; (do let __k_e_39 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_6 ++ [__k_e_39])))) __k_fi_37); KayoBody.lift (__kayo_fn_assoc false f ss __k_arg_40)))
-def __kayo_body_norm_app (a : KoreApp) : KayoBody kayo_norm_patIn kayo_norm_patOut Empty KoreApp :=
+abbrev __kayo_req_norm_pat {ε : Type} (p : KorePattern) : KayoBody kayo_norm_appIn kayo_norm_appOut ε KorePattern :=
+  KayoBody.bind (KayoBody.request (.call_norm_pat p)) fun
+    | .ret_norm_pat v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_norm_app (a : KoreApp) : KayoBody kayo_norm_appIn kayo_norm_appOut Empty KoreApp :=
   (match a with | (KoreApp.App f ss ps) => (do let __k_ca_4 ← (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_3 ← ((__kayo_req_norm_pat p)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); pure (KoreApp.App f ss __k_ca_4)))
-def kayo_norm_pat_body : kayo_norm_patIn → KayoBody kayo_norm_patIn kayo_norm_patOut Empty kayo_norm_patOut
-  | .call_norm_pat p => do let v ← __kayo_body_norm_pat p; pure (.ret_norm_pat v)
+def __kayo_body_norm_pat (p : KorePattern) : KayoBody kayo_norm_appIn kayo_norm_appOut Empty KorePattern :=
+  (match p with | (KorePattern.ElemVar _) => (pure p) | (KorePattern.SetVar _) => (pure p) | (KorePattern.App a) => (do let __k_ca_0 ← ((__kayo_req_norm_app a)); pure (KorePattern.App __k_ca_0)) | (KorePattern.StrLit s) => (do let __k_ca_1 ← (KayoBody.lift (__kayo_fn_print_lit s)); pure (KorePattern.StrLit __k_ca_1)) | (KorePattern.Top _) => (pure p) | (KorePattern.Bottom _) => (pure p) | (KorePattern.Not s x) => (do let __k_ca_2 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Not s __k_ca_2)) | (KorePattern.And s xs) => (do let __k_arg_7 ← (do let __k_fl_3 ← (pure xs); let __k_fi_4 ← (pure ([] : List KorePattern)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_6 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_0 ++ [__k_e_6])))) __k_fi_4); KayoBody.lift (__kayo_fn_junction true s __k_arg_7)) | (KorePattern.Or s xs) => (do let __k_arg_12 ← (do let __k_fl_8 ← (pure xs); let __k_fi_9 ← (pure ([] : List KorePattern)); __k_fl_8.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_11 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_2 ++ [__k_e_11])))) __k_fi_9); KayoBody.lift (__kayo_fn_junction false s __k_arg_12)) | (KorePattern.Implies s x y) => (do let __k_ca_13 ← ((__kayo_req_norm_pat x)); let __k_ca_14 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Implies s __k_ca_13 __k_ca_14)) | (KorePattern.Iff s x y) => (do let __k_ca_15 ← ((__kayo_req_norm_pat x)); let __k_ca_16 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Iff s __k_ca_15 __k_ca_16)) | (KorePattern.Exists s v x) => (do let __k_ca_17 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Exists s v __k_ca_17)) | (KorePattern.Forall s v x) => (do let __k_ca_18 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Forall s v __k_ca_18)) | (KorePattern.Mu v x) => (do let __k_ca_19 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Mu v __k_ca_19)) | (KorePattern.Nu v x) => (do let __k_ca_20 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Nu v __k_ca_20)) | (KorePattern.Ceil a r x) => (do let __k_ca_21 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Ceil a r __k_ca_21)) | (KorePattern.Floor a r x) => (do let __k_ca_22 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Floor a r __k_ca_22)) | (KorePattern.Equals a r x y) => (do let __k_ca_23 ← ((__kayo_req_norm_pat x)); let __k_ca_24 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Equals a r __k_ca_23 __k_ca_24)) | (KorePattern.In a r x y) => (do let __k_ca_25 ← ((__kayo_req_norm_pat x)); let __k_ca_26 ← ((__kayo_req_norm_pat y)); pure (KorePattern.In a r __k_ca_25 __k_ca_26)) | (KorePattern.Next s x) => (do let __k_ca_27 ← ((__kayo_req_norm_pat x)); pure (KorePattern.Next s __k_ca_27)) | (KorePattern.Rewrites s x y) => (do let __k_ca_28 ← ((__kayo_req_norm_pat x)); let __k_ca_29 ← ((__kayo_req_norm_pat y)); pure (KorePattern.Rewrites s __k_ca_28 __k_ca_29)) | (KorePattern.Dv s v) => (do let __k_ca_30 ← (KayoBody.lift (__kayo_fn_print_lit v)); pure (KorePattern.Dv s __k_ca_30)) | (KorePattern.LeftAssoc (KoreApp.App f ss ps)) => (do let __k_arg_35 ← (do let __k_fl_31 ← (pure ps); let __k_fi_32 ← (pure ([] : List KorePattern)); __k_fl_31.foldlM (fun __fold_acc_4 __fold_el_5 => (let x := __fold_el_5; (do let __k_e_34 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_4 ++ [__k_e_34])))) __k_fi_32); KayoBody.lift (__kayo_fn_assoc true f ss __k_arg_35)) | (KorePattern.RightAssoc (KoreApp.App f ss ps)) => (do let __k_arg_40 ← (do let __k_fl_36 ← (pure ps); let __k_fi_37 ← (pure ([] : List KorePattern)); __k_fl_36.foldlM (fun __fold_acc_6 __fold_el_7 => (let x := __fold_el_7; (do let __k_e_39 ← ((__kayo_req_norm_pat x)); pure (__fold_acc_6 ++ [__k_e_39])))) __k_fi_37); KayoBody.lift (__kayo_fn_assoc false f ss __k_arg_40)))
+def kayo_norm_app_body : kayo_norm_appIn → KayoBody kayo_norm_appIn kayo_norm_appOut Empty kayo_norm_appOut
   | .call_norm_app a => do let v ← __kayo_body_norm_app a; pure (.ret_norm_app v)
-def kayo_norm_pat_step (r : kayo_norm_patIn → Outcome kayo_norm_patOut) (s : kayo_norm_patIn) := (kayo_norm_pat_body s).run r
-theorem kayo_norm_pat_fuel_mono : FuelMono (runFuel kayo_norm_pat_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_norm_pat_body)
-def __kayo_fn_norm_pat_fuel (fuel : Nat) (p : KorePattern) : Outcome KorePattern := do
-  match ← runFuel kayo_norm_pat_step fuel (.call_norm_pat p) with
-  | .ret_norm_pat v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_norm_pat := @__kayo_fn_norm_pat_fuel
-def __kayo_fn_norm_pat (p : KorePattern) : Outcome KorePattern := __kayo_fn_norm_pat_fuel defaultFuel p
+  | .call_norm_pat p => do let v ← __kayo_body_norm_pat p; pure (.ret_norm_pat v)
+def kayo_norm_app_step (r : kayo_norm_appIn → Outcome kayo_norm_appOut) (s : kayo_norm_appIn) := (kayo_norm_app_body s).run r
+theorem kayo_norm_app_fuel_mono : FuelMono (runFuel kayo_norm_app_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_norm_app_body)
+theorem kayo_norm_app_step_eq (__r : kayo_norm_appIn → Outcome kayo_norm_appOut) (a : KoreApp) :
+    kayo_norm_app_step __r (.call_norm_app a) =
+      KayoProg.run (do let v ← __kayo_body_norm_app a; pure (.ret_norm_app v)) __r := rfl
+abbrev kayo_norm_patIn := kayo_norm_appIn
+abbrev kayo_norm_patOut := kayo_norm_appOut
+abbrev kayo_norm_pat_step := kayo_norm_app_step
+theorem kayo_norm_pat_fuel_mono : FuelMono (runFuel kayo_norm_pat_step) := kayo_norm_app_fuel_mono
+theorem kayo_norm_pat_step_eq (__r : kayo_norm_appIn → Outcome kayo_norm_appOut) (p : KorePattern) :
+    kayo_norm_pat_step __r (.call_norm_pat p) =
+      KayoProg.run (do let v ← __kayo_body_norm_pat p; pure (.ret_norm_pat v)) __r := rfl
 def __kayo_fn_norm_app_fuel (fuel : Nat) (a : KoreApp) : Outcome KoreApp := do
-  match ← runFuel kayo_norm_pat_step fuel (.call_norm_app a) with
+  match ← runFuel kayo_norm_app_step fuel (.call_norm_app a) with
   | .ret_norm_app v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_norm_app := @__kayo_fn_norm_app_fuel
 def __kayo_fn_norm_app (a : KoreApp) : Outcome KoreApp := __kayo_fn_norm_app_fuel defaultFuel a
+def __kayo_fn_norm_pat_fuel (fuel : Nat) (p : KorePattern) : Outcome KorePattern := do
+  match ← runFuel kayo_norm_app_step fuel (.call_norm_pat p) with
+  | .ret_norm_pat v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_norm_pat := @__kayo_fn_norm_pat_fuel
+def __kayo_fn_norm_pat (p : KorePattern) : Outcome KorePattern := __kayo_fn_norm_pat_fuel defaultFuel p
 end
 @[expose] def __kayo_fn_norm_attrs (attrs : (List KoreApp)) : Outcome (List KoreApp) :=
   ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure ([] : List KoreApp)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let a := __fold_el_1; (do let __k_e_3 ← (KayoBody.lift (__kayo_fn_norm_app a)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1) : KayoBody Unit Unit Empty (List KoreApp)).run (fun _ => .timeout)

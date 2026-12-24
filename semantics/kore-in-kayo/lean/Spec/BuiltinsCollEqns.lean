@@ -21,5 +21,5 @@ public import Spec.BuiltinsCollEqnsf484235a
 public import Spec.BuiltinsCollEqnsb7b35e36
 public import Spec.BuiltinsCollEqns4c12db58
 public import Spec.BuiltinsCollEqns80e8a1aa
-public import Spec.BuiltinsCollEqnsae7f9331
-public import Spec.BuiltinsCollEqns4bda3ec8
+public import Spec.BuiltinsCollEqns7b1b4bf9
+public import Spec.BuiltinsCollEqnsfbb4f44c

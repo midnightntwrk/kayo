@@ -73,42 +73,52 @@ end
 @[expose] def __kayo_fn_head_key (f : String) (ss : (List KoreSort)) : Outcome String :=
   ((if (f == "inj") then (do let __k_a_5 ← (do let __k_b_4 ← (do let __k_fl_0 ← (pure ss); let __k_fi_1 ← (pure ""); __k_fl_0.foldlM (fun acc x => (do let __k_a_3 ← (do let __k_b_2 ← (KayoBody.lift (__kayo_fn_sort_key x)); pure (KayoConcat.kConcat acc __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ","))) __k_fi_1); pure (KayoConcat.kConcat (KayoConcat.kConcat f "{") __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "}")) else (pure f)) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
 @[expose] section
-inductive kayo_bind_sortsIn where
-  | call_bind_sorts (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort))
+inductive kayo_bind_sortIn where
   | call_bind_sort (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort)
-inductive kayo_bind_sortsOut where
-  | ret_bind_sorts : (Option (KayoMap String KoreSort)) → kayo_bind_sortsOut
-  | ret_bind_sort : (Option (KayoMap String KoreSort)) → kayo_bind_sortsOut
-abbrev __kayo_req_bind_sorts {ε : Type} (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : KayoBody kayo_bind_sortsIn kayo_bind_sortsOut ε (Option (KayoMap String KoreSort)) :=
-  KayoBody.bind (KayoBody.request (.call_bind_sorts m ps ts)) fun
-    | .ret_bind_sorts v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_bind_sort {ε : Type} (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort) : KayoBody kayo_bind_sortsIn kayo_bind_sortsOut ε (Option (KayoMap String KoreSort)) :=
+  | call_bind_sorts (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort))
+inductive kayo_bind_sortOut where
+  | ret_bind_sort : (Option (KayoMap String KoreSort)) → kayo_bind_sortOut
+  | ret_bind_sorts : (Option (KayoMap String KoreSort)) → kayo_bind_sortOut
+abbrev __kayo_req_bind_sort {ε : Type} (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort) : KayoBody kayo_bind_sortIn kayo_bind_sortOut ε (Option (KayoMap String KoreSort)) :=
   KayoBody.bind (KayoBody.request (.call_bind_sort m p t)) fun
     | .ret_bind_sort v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_bind_sorts (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : KayoBody kayo_bind_sortsIn kayo_bind_sortsOut Empty (Option (KayoMap String KoreSort)) :=
-  (let __k_scrut_0 := (ps, ts); (match __k_scrut_0 with | ([], []) => (pure (Option.some m)) | ((p :: pr), (t :: tr)) => (do let __k_scrut_1 ← ((__kayo_req_bind_sort m p t)); (match __k_scrut_1 with | (Option.some next) => ((__kayo_req_bind_sorts next pr tr)) | Option.none => (pure Option.none))) | _ => (pure Option.none)))
-def __kayo_body_bind_sort (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort) : KayoBody kayo_bind_sortsIn kayo_bind_sortsOut Empty (Option (KayoMap String KoreSort)) :=
+abbrev __kayo_req_bind_sorts {ε : Type} (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : KayoBody kayo_bind_sortIn kayo_bind_sortOut ε (Option (KayoMap String KoreSort)) :=
+  KayoBody.bind (KayoBody.request (.call_bind_sorts m ps ts)) fun
+    | .ret_bind_sorts v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_bind_sort (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort) : KayoBody kayo_bind_sortIn kayo_bind_sortOut Empty (Option (KayoMap String KoreSort)) :=
   (match p with | (KoreSort.Var n) => (let __k_scrut_0 := (KayoMap.get m n); (match __k_scrut_0 with | (Option.some old) => (if (old == t) then (pure (Option.some m)) else (pure Option.none)) | Option.none => (pure (Option.some (KayoMap.insert m n t))))) | (KoreSort.App n ps) => (match t with | (KoreSort.App k ts) => (if (n == k) then ((__kayo_req_bind_sorts m ps ts)) else (pure Option.none)) | (KoreSort.Var _) => (pure Option.none)))
-def kayo_bind_sorts_body : kayo_bind_sortsIn → KayoBody kayo_bind_sortsIn kayo_bind_sortsOut Empty kayo_bind_sortsOut
-  | .call_bind_sorts m ps ts => do let v ← __kayo_body_bind_sorts m ps ts; pure (.ret_bind_sorts v)
+def __kayo_body_bind_sorts (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : KayoBody kayo_bind_sortIn kayo_bind_sortOut Empty (Option (KayoMap String KoreSort)) :=
+  (let __k_scrut_0 := (ps, ts); (match __k_scrut_0 with | ([], []) => (pure (Option.some m)) | ((p :: pr), (t :: tr)) => (do let __k_scrut_1 ← ((__kayo_req_bind_sort m p t)); (match __k_scrut_1 with | (Option.some next) => ((__kayo_req_bind_sorts next pr tr)) | Option.none => (pure Option.none))) | _ => (pure Option.none)))
+def kayo_bind_sort_body : kayo_bind_sortIn → KayoBody kayo_bind_sortIn kayo_bind_sortOut Empty kayo_bind_sortOut
   | .call_bind_sort m p t => do let v ← __kayo_body_bind_sort m p t; pure (.ret_bind_sort v)
-def kayo_bind_sorts_step (r : kayo_bind_sortsIn → Outcome kayo_bind_sortsOut) (s : kayo_bind_sortsIn) := (kayo_bind_sorts_body s).run r
-theorem kayo_bind_sorts_fuel_mono : FuelMono (runFuel kayo_bind_sorts_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_bind_sorts_body)
-def __kayo_fn_bind_sorts_fuel (fuel : Nat) (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : Outcome (Option (KayoMap String KoreSort)) := do
-  match ← runFuel kayo_bind_sorts_step fuel (.call_bind_sorts m ps ts) with
-  | .ret_bind_sorts v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_bind_sorts := @__kayo_fn_bind_sorts_fuel
-def __kayo_fn_bind_sorts (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : Outcome (Option (KayoMap String KoreSort)) := __kayo_fn_bind_sorts_fuel defaultFuel m ps ts
+  | .call_bind_sorts m ps ts => do let v ← __kayo_body_bind_sorts m ps ts; pure (.ret_bind_sorts v)
+def kayo_bind_sort_step (r : kayo_bind_sortIn → Outcome kayo_bind_sortOut) (s : kayo_bind_sortIn) := (kayo_bind_sort_body s).run r
+theorem kayo_bind_sort_fuel_mono : FuelMono (runFuel kayo_bind_sort_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_bind_sort_body)
+theorem kayo_bind_sort_step_eq (__r : kayo_bind_sortIn → Outcome kayo_bind_sortOut) (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort) :
+    kayo_bind_sort_step __r (.call_bind_sort m p t) =
+      KayoProg.run (do let v ← __kayo_body_bind_sort m p t; pure (.ret_bind_sort v)) __r := rfl
+abbrev kayo_bind_sortsIn := kayo_bind_sortIn
+abbrev kayo_bind_sortsOut := kayo_bind_sortOut
+abbrev kayo_bind_sorts_step := kayo_bind_sort_step
+theorem kayo_bind_sorts_fuel_mono : FuelMono (runFuel kayo_bind_sorts_step) := kayo_bind_sort_fuel_mono
+theorem kayo_bind_sorts_step_eq (__r : kayo_bind_sortIn → Outcome kayo_bind_sortOut) (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) :
+    kayo_bind_sorts_step __r (.call_bind_sorts m ps ts) =
+      KayoProg.run (do let v ← __kayo_body_bind_sorts m ps ts; pure (.ret_bind_sorts v)) __r := rfl
 def __kayo_fn_bind_sort_fuel (fuel : Nat) (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort) : Outcome (Option (KayoMap String KoreSort)) := do
-  match ← runFuel kayo_bind_sorts_step fuel (.call_bind_sort m p t) with
+  match ← runFuel kayo_bind_sort_step fuel (.call_bind_sort m p t) with
   | .ret_bind_sort v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_bind_sort := @__kayo_fn_bind_sort_fuel
 def __kayo_fn_bind_sort (m : (KayoMap String KoreSort)) (p : KoreSort) (t : KoreSort) : Outcome (Option (KayoMap String KoreSort)) := __kayo_fn_bind_sort_fuel defaultFuel m p t
+def __kayo_fn_bind_sorts_fuel (fuel : Nat) (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : Outcome (Option (KayoMap String KoreSort)) := do
+  match ← runFuel kayo_bind_sort_step fuel (.call_bind_sorts m ps ts) with
+  | .ret_bind_sorts v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_bind_sorts := @__kayo_fn_bind_sorts_fuel
+def __kayo_fn_bind_sorts (m : (KayoMap String KoreSort)) (ps : (List KoreSort)) (ts : (List KoreSort)) : Outcome (Option (KayoMap String KoreSort)) := __kayo_fn_bind_sorts_fuel defaultFuel m ps ts
 end
 @[expose] section
 inductive kayo_open_sortIn where
@@ -270,6 +280,16 @@ def kayo_binder_body_body : kayo_binder_bodyIn → KayoBody kayo_binder_bodyIn k
 def kayo_binder_body_step (r : kayo_binder_bodyIn → Outcome kayo_binder_bodyOut) (s : kayo_binder_bodyIn) := (kayo_binder_body_body s).run r
 theorem kayo_binder_body_fuel_mono : FuelMono (runFuel kayo_binder_body_step) :=
   runFuel_mono_of_step_mono _ (KayoBody.mono kayo_binder_body_body)
+theorem kayo_binder_body_step_eq (__r : kayo_binder_bodyIn → Outcome kayo_binder_bodyOut) (env : (KayoMap String KorePattern)) (n : String) (t : KoreSort) (x : KorePattern) :
+    kayo_binder_body_step __r (.call_binder_body env n t x) =
+      KayoProg.run (do let v ← __kayo_body_binder_body env n t x; pure (.ret_binder_body v)) __r := rfl
+abbrev kayo_replace_varsIn := kayo_binder_bodyIn
+abbrev kayo_replace_varsOut := kayo_binder_bodyOut
+abbrev kayo_replace_vars_step := kayo_binder_body_step
+theorem kayo_replace_vars_fuel_mono : FuelMono (runFuel kayo_replace_vars_step) := kayo_binder_body_fuel_mono
+theorem kayo_replace_vars_step_eq (__r : kayo_binder_bodyIn → Outcome kayo_binder_bodyOut) (env : (KayoMap String KorePattern)) (p : KorePattern) :
+    kayo_replace_vars_step __r (.call_replace_vars env p) =
+      KayoProg.run (do let v ← __kayo_body_replace_vars env p; pure (.ret_replace_vars v)) __r := rfl
 def __kayo_fn_binder_body_fuel (fuel : Nat) (env : (KayoMap String KorePattern)) (n : String) (t : KoreSort) (x : KorePattern) : Outcome (String × KorePattern) := do
   match ← runFuel kayo_binder_body_step fuel (.call_binder_body env n t x) with
   | .ret_binder_body v => pure v
@@ -985,42 +1005,52 @@ def __kayo_fn_start_sort (rd : Reader) : Outcome (Option KoreSort) :=
 def __kayo_fn_open_sets (rd : Reader) (p : KorePattern) : Outcome (Option Shape) :=
   ((match p with | (KorePattern.Rewrites s l r) => (do let __k_if_1 ← (if (KayoMap.contains (rd).resolved FREE_SET) then pure true else (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_set_names p ([] : List KoreSetVar))); pure (__k_cmp_0 == ([] : List KoreSetVar)))); if __k_if_1 then (pure Option.none) else (do let __k_if_3 ← (do let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_start_sort rd)); pure (__k_cmp_2 != (Option.some s))); if __k_if_3 then (pure (Option.some (Shape.Known "step-elsewhere"))) else (do let __k_lv_4 ← (KayoBody.lift (__kayo_fn_set_names r ([] : List KoreSetVar))); (let shared := __k_lv_4; (do let __k_arg_9 ← (do let __k_ca_8 ← (do let __k_if_7 ← (do let __k_fl_5 ← (KayoBody.lift (__kayo_fn_set_names l ([] : List KoreSetVar))); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun acc v => (if acc then pure true else (pure (__kayo_fn_has_set shared v)))) __k_fi_6); if __k_if_7 then (pure (KayoConcat.kConcat "reading:" FREE_SET)) else (pure T411)); pure (Shape.Unread __k_ca_8)); pure (Option.some __k_arg_9)))))) | _ => (pure Option.none)) : KayoBody Unit Unit Empty (Option Shape)).run (fun _ => .timeout)
 @[expose] section
-inductive kayo_same_spellingsIn where
-  | call_same_spellings (xs : (List KorePattern)) (ys : (List KorePattern))
+inductive kayo_same_spellingIn where
   | call_same_spelling (a : KorePattern) (b : KorePattern)
-inductive kayo_same_spellingsOut where
-  | ret_same_spellings : Bool → kayo_same_spellingsOut
-  | ret_same_spelling : Bool → kayo_same_spellingsOut
-abbrev __kayo_req_same_spellings {ε : Type} (xs : (List KorePattern)) (ys : (List KorePattern)) : KayoBody kayo_same_spellingsIn kayo_same_spellingsOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_same_spellings xs ys)) fun
-    | .ret_same_spellings v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_same_spelling {ε : Type} (a : KorePattern) (b : KorePattern) : KayoBody kayo_same_spellingsIn kayo_same_spellingsOut ε Bool :=
+  | call_same_spellings (xs : (List KorePattern)) (ys : (List KorePattern))
+inductive kayo_same_spellingOut where
+  | ret_same_spelling : Bool → kayo_same_spellingOut
+  | ret_same_spellings : Bool → kayo_same_spellingOut
+abbrev __kayo_req_same_spelling {ε : Type} (a : KorePattern) (b : KorePattern) : KayoBody kayo_same_spellingIn kayo_same_spellingOut ε Bool :=
   KayoBody.bind (KayoBody.request (.call_same_spelling a b)) fun
     | .ret_same_spelling v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_same_spellings (xs : (List KorePattern)) (ys : (List KorePattern)) : KayoBody kayo_same_spellingsIn kayo_same_spellingsOut Empty Bool :=
-  (let __k_scrut_0 := (xs, ys); (match __k_scrut_0 with | ([], []) => (pure true) | ((x :: xr), (y :: yr)) => (do let __k_sc_1 ← ((__kayo_req_same_spelling x y)); if __k_sc_1 then ((__kayo_req_same_spellings xr yr)) else pure false) | _ => (pure false)))
-def __kayo_body_same_spelling (a : KorePattern) (b : KorePattern) : KayoBody kayo_same_spellingsIn kayo_same_spellingsOut Empty Bool :=
+abbrev __kayo_req_same_spellings {ε : Type} (xs : (List KorePattern)) (ys : (List KorePattern)) : KayoBody kayo_same_spellingIn kayo_same_spellingOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_same_spellings xs ys)) fun
+    | .ret_same_spellings v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_same_spelling (a : KorePattern) (b : KorePattern) : KayoBody kayo_same_spellingIn kayo_same_spellingOut Empty Bool :=
   (let __k_scrut_0 := (a, b); (match __k_scrut_0 with | ((KorePattern.Dv s x), (KorePattern.Dv t y)) => (if (s == t) then (do let __k_cmp_1 ← (KayoBody.lift (__kayo_fn_lit_codes x)); let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_lit_codes y)); pure (__k_cmp_1 == __k_cmp_2)) else pure false) | ((KorePattern.App (KoreApp.App f fs xs)), (KorePattern.App (KoreApp.App g gs ys))) => (do let __k_sc_3 ← (if (f == g) then (pure (fs == gs)) else pure false); if __k_sc_3 then ((__kayo_req_same_spellings xs ys)) else pure false) | _ => (pure (a == b))))
-def kayo_same_spellings_body : kayo_same_spellingsIn → KayoBody kayo_same_spellingsIn kayo_same_spellingsOut Empty kayo_same_spellingsOut
-  | .call_same_spellings xs ys => do let v ← __kayo_body_same_spellings xs ys; pure (.ret_same_spellings v)
+def __kayo_body_same_spellings (xs : (List KorePattern)) (ys : (List KorePattern)) : KayoBody kayo_same_spellingIn kayo_same_spellingOut Empty Bool :=
+  (let __k_scrut_0 := (xs, ys); (match __k_scrut_0 with | ([], []) => (pure true) | ((x :: xr), (y :: yr)) => (do let __k_sc_1 ← ((__kayo_req_same_spelling x y)); if __k_sc_1 then ((__kayo_req_same_spellings xr yr)) else pure false) | _ => (pure false)))
+def kayo_same_spelling_body : kayo_same_spellingIn → KayoBody kayo_same_spellingIn kayo_same_spellingOut Empty kayo_same_spellingOut
   | .call_same_spelling a b => do let v ← __kayo_body_same_spelling a b; pure (.ret_same_spelling v)
-def kayo_same_spellings_step (r : kayo_same_spellingsIn → Outcome kayo_same_spellingsOut) (s : kayo_same_spellingsIn) := (kayo_same_spellings_body s).run r
-theorem kayo_same_spellings_fuel_mono : FuelMono (runFuel kayo_same_spellings_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_same_spellings_body)
-def __kayo_fn_same_spellings_fuel (fuel : Nat) (xs : (List KorePattern)) (ys : (List KorePattern)) : Outcome Bool := do
-  match ← runFuel kayo_same_spellings_step fuel (.call_same_spellings xs ys) with
-  | .ret_same_spellings v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_same_spellings := @__kayo_fn_same_spellings_fuel
-def __kayo_fn_same_spellings (xs : (List KorePattern)) (ys : (List KorePattern)) : Outcome Bool := __kayo_fn_same_spellings_fuel defaultFuel xs ys
+  | .call_same_spellings xs ys => do let v ← __kayo_body_same_spellings xs ys; pure (.ret_same_spellings v)
+def kayo_same_spelling_step (r : kayo_same_spellingIn → Outcome kayo_same_spellingOut) (s : kayo_same_spellingIn) := (kayo_same_spelling_body s).run r
+theorem kayo_same_spelling_fuel_mono : FuelMono (runFuel kayo_same_spelling_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_same_spelling_body)
+theorem kayo_same_spelling_step_eq (__r : kayo_same_spellingIn → Outcome kayo_same_spellingOut) (a : KorePattern) (b : KorePattern) :
+    kayo_same_spelling_step __r (.call_same_spelling a b) =
+      KayoProg.run (do let v ← __kayo_body_same_spelling a b; pure (.ret_same_spelling v)) __r := rfl
+abbrev kayo_same_spellingsIn := kayo_same_spellingIn
+abbrev kayo_same_spellingsOut := kayo_same_spellingOut
+abbrev kayo_same_spellings_step := kayo_same_spelling_step
+theorem kayo_same_spellings_fuel_mono : FuelMono (runFuel kayo_same_spellings_step) := kayo_same_spelling_fuel_mono
+theorem kayo_same_spellings_step_eq (__r : kayo_same_spellingIn → Outcome kayo_same_spellingOut) (xs : (List KorePattern)) (ys : (List KorePattern)) :
+    kayo_same_spellings_step __r (.call_same_spellings xs ys) =
+      KayoProg.run (do let v ← __kayo_body_same_spellings xs ys; pure (.ret_same_spellings v)) __r := rfl
 def __kayo_fn_same_spelling_fuel (fuel : Nat) (a : KorePattern) (b : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_same_spellings_step fuel (.call_same_spelling a b) with
+  match ← runFuel kayo_same_spelling_step fuel (.call_same_spelling a b) with
   | .ret_same_spelling v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_same_spelling := @__kayo_fn_same_spelling_fuel
 def __kayo_fn_same_spelling (a : KorePattern) (b : KorePattern) : Outcome Bool := __kayo_fn_same_spelling_fuel defaultFuel a b
+def __kayo_fn_same_spellings_fuel (fuel : Nat) (xs : (List KorePattern)) (ys : (List KorePattern)) : Outcome Bool := do
+  match ← runFuel kayo_same_spelling_step fuel (.call_same_spellings xs ys) with
+  | .ret_same_spellings v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_same_spellings := @__kayo_fn_same_spellings_fuel
+def __kayo_fn_same_spellings (xs : (List KorePattern)) (ys : (List KorePattern)) : Outcome Bool := __kayo_fn_same_spellings_fuel defaultFuel xs ys
 end
 def __kayo_fn_unused_head (rd : Reader) (p : KorePattern) : Outcome Bool :=
   ((match p with | (KorePattern.App (KoreApp.App f ss _)) => (do let __k_nb_2 ← (do let __k_fl_0 ← (pure (rd).live); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else (KayoBody.lift (__kayo_fn_applies f ss x)))) __k_fi_1); pure (!__k_nb_2)) | _ => (pure false)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)

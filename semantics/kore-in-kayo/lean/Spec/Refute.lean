@@ -229,57 +229,74 @@ def __kayo_fn_rf_cb_odd (edges : (List (KorePattern × KorePattern))) (p : KoreP
 def __kayo_fn_rf_class (kb : RfKb) (a : KorePattern) : (List KorePattern) :=
   Id.run ((do let __k_fl_0 ← (pure (kb).same); let __k_fi_1 ← (pure [a]); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_4 := (__k_lv_3).1; let __k_p2_5 := (__k_lv_3).2; (let t := __k_p1_4; (let ms := __k_p2_5; (if (t == a) then (pure ms) else (pure acc)))))))) __k_fi_1) : Id (List KorePattern))
 @[expose] section
-inductive kayo_rf_sep_argsIn where
-  | call_rf_sep_args (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern))
-  | call_rf_sep_app (kb : RfKb) (a : KorePattern) (b : KorePattern)
+inductive kayo_rf_sepIn where
   | call_rf_sep (kb : RfKb) (a : KorePattern) (b : KorePattern)
-inductive kayo_rf_sep_argsOut where
-  | ret_rf_sep_args : Bool → kayo_rf_sep_argsOut
-  | ret_rf_sep_app : Bool → kayo_rf_sep_argsOut
-  | ret_rf_sep : Bool → kayo_rf_sep_argsOut
-abbrev __kayo_req_rf_sep_args {ε : Type} (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_rf_sep_argsIn kayo_rf_sep_argsOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_rf_sep_args kb ps qs)) fun
-    | .ret_rf_sep_args v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_rf_sep_app {ε : Type} (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sep_argsIn kayo_rf_sep_argsOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_rf_sep_app kb a b)) fun
-    | .ret_rf_sep_app v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_rf_sep {ε : Type} (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sep_argsIn kayo_rf_sep_argsOut ε Bool :=
+  | call_rf_sep_app (kb : RfKb) (a : KorePattern) (b : KorePattern)
+  | call_rf_sep_args (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern))
+inductive kayo_rf_sepOut where
+  | ret_rf_sep : Bool → kayo_rf_sepOut
+  | ret_rf_sep_app : Bool → kayo_rf_sepOut
+  | ret_rf_sep_args : Bool → kayo_rf_sepOut
+abbrev __kayo_req_rf_sep {ε : Type} (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sepIn kayo_rf_sepOut ε Bool :=
   KayoBody.bind (KayoBody.request (.call_rf_sep kb a b)) fun
     | .ret_rf_sep v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_rf_sep_args (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_rf_sep_argsIn kayo_rf_sep_argsOut Empty Bool :=
-  (let __k_scrut_0 := (ps, qs); (match __k_scrut_0 with | ((p :: pr), (q :: qr)) => (do let __k_sc_1 ← ((__kayo_req_rf_sep kb p q)); if __k_sc_1 then pure true else ((__kayo_req_rf_sep_args kb pr qr))) | _ => (pure false)))
-def __kayo_body_rf_sep_app (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sep_argsIn kayo_rf_sep_argsOut Empty Bool :=
-  (let __k_scrut_0 := (a, b); (match __k_scrut_0 with | ((KorePattern.App (KoreApp.App h hs ps)), (KorePattern.App (KoreApp.App g gs qs))) => (do let __k_sc_1 ← (if (__kayo_fn_rf_plain_head kb h) then (pure (__kayo_fn_rf_plain_head kb g)) else pure false); if __k_sc_1 then (do let __k_sc_2 ← (KayoBody.lift (__kayo_fn_rf_separated kb h hs g gs)); if __k_sc_2 then pure true else (do let __k_sc_4 ← (do let __k_sc_3 ← (if (h == g) then (pure (hs == gs)) else pure false); if __k_sc_3 then (KayoBody.lift (__kayo_fn_rf_injective kb h hs)) else pure false); if __k_sc_4 then ((__kayo_req_rf_sep_args kb ps qs)) else pure false)) else pure false) | _ => (pure false)))
-def __kayo_body_rf_sep (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sep_argsIn kayo_rf_sep_argsOut Empty Bool :=
+abbrev __kayo_req_rf_sep_app {ε : Type} (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sepIn kayo_rf_sepOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_rf_sep_app kb a b)) fun
+    | .ret_rf_sep_app v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_rf_sep_args {ε : Type} (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_rf_sepIn kayo_rf_sepOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_rf_sep_args kb ps qs)) fun
+    | .ret_rf_sep_args v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_rf_sep (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sepIn kayo_rf_sepOut Empty Bool :=
   (let __k_scrut_0 := (a, b); (match __k_scrut_0 with | ((KorePattern.Bottom _), _) => (pure true) | (_, (KorePattern.Bottom _)) => (pure true) | ((KorePattern.App _), (KorePattern.App _)) => (if ((kb).same == ([] : List (KorePattern × (List KorePattern)))) then ((__kayo_req_rf_sep_app kb a b)) else (let bs := (__kayo_fn_rf_class kb b); (let flat := ({ kb with same := ([] : List (KorePattern × (List KorePattern))) } : RfKb); (do let __k_fl_3 ← (pure (__kayo_fn_rf_class kb a)); let __k_fi_4 ← (pure false); __k_fl_3.foldlM (fun acc x => (if acc then pure true else (do let __k_fl_5 ← (pure bs); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun c y => (if c then pure true else ((__kayo_req_rf_sep_app flat x y)))) __k_fi_6))) __k_fi_4)))) | ((KorePattern.And _ xs), _) => (do let __k_fl_7 ← (pure xs); let __k_fi_8 ← (pure false); __k_fl_7.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_rf_sep kb x b)))) __k_fi_8) | (_, (KorePattern.And _ ys)) => (do let __k_fl_9 ← (pure ys); let __k_fi_10 ← (pure false); __k_fl_9.foldlM (fun acc y => (if acc then pure true else ((__kayo_req_rf_sep kb a y)))) __k_fi_10) | ((KorePattern.Exists _ _ x), _) => ((__kayo_req_rf_sep kb x b)) | _ => (pure false)))
-def kayo_rf_sep_args_body : kayo_rf_sep_argsIn → KayoBody kayo_rf_sep_argsIn kayo_rf_sep_argsOut Empty kayo_rf_sep_argsOut
-  | .call_rf_sep_args kb ps qs => do let v ← __kayo_body_rf_sep_args kb ps qs; pure (.ret_rf_sep_args v)
-  | .call_rf_sep_app kb a b => do let v ← __kayo_body_rf_sep_app kb a b; pure (.ret_rf_sep_app v)
+def __kayo_body_rf_sep_app (kb : RfKb) (a : KorePattern) (b : KorePattern) : KayoBody kayo_rf_sepIn kayo_rf_sepOut Empty Bool :=
+  (let __k_scrut_0 := (a, b); (match __k_scrut_0 with | ((KorePattern.App (KoreApp.App h hs ps)), (KorePattern.App (KoreApp.App g gs qs))) => (do let __k_sc_1 ← (if (__kayo_fn_rf_plain_head kb h) then (pure (__kayo_fn_rf_plain_head kb g)) else pure false); if __k_sc_1 then (do let __k_sc_2 ← (KayoBody.lift (__kayo_fn_rf_separated kb h hs g gs)); if __k_sc_2 then pure true else (do let __k_sc_4 ← (do let __k_sc_3 ← (if (h == g) then (pure (hs == gs)) else pure false); if __k_sc_3 then (KayoBody.lift (__kayo_fn_rf_injective kb h hs)) else pure false); if __k_sc_4 then ((__kayo_req_rf_sep_args kb ps qs)) else pure false)) else pure false) | _ => (pure false)))
+def __kayo_body_rf_sep_args (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_rf_sepIn kayo_rf_sepOut Empty Bool :=
+  (let __k_scrut_0 := (ps, qs); (match __k_scrut_0 with | ((p :: pr), (q :: qr)) => (do let __k_sc_1 ← ((__kayo_req_rf_sep kb p q)); if __k_sc_1 then pure true else ((__kayo_req_rf_sep_args kb pr qr))) | _ => (pure false)))
+def kayo_rf_sep_body : kayo_rf_sepIn → KayoBody kayo_rf_sepIn kayo_rf_sepOut Empty kayo_rf_sepOut
   | .call_rf_sep kb a b => do let v ← __kayo_body_rf_sep kb a b; pure (.ret_rf_sep v)
-def kayo_rf_sep_args_step (r : kayo_rf_sep_argsIn → Outcome kayo_rf_sep_argsOut) (s : kayo_rf_sep_argsIn) := (kayo_rf_sep_args_body s).run r
-theorem kayo_rf_sep_args_fuel_mono : FuelMono (runFuel kayo_rf_sep_args_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_rf_sep_args_body)
-def __kayo_fn_rf_sep_args_fuel (fuel : Nat) (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome Bool := do
-  match ← runFuel kayo_rf_sep_args_step fuel (.call_rf_sep_args kb ps qs) with
-  | .ret_rf_sep_args v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_rf_sep_args := @__kayo_fn_rf_sep_args_fuel
-def __kayo_fn_rf_sep_args (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome Bool := __kayo_fn_rf_sep_args_fuel defaultFuel kb ps qs
-def __kayo_fn_rf_sep_app_fuel (fuel : Nat) (kb : RfKb) (a : KorePattern) (b : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_rf_sep_args_step fuel (.call_rf_sep_app kb a b) with
-  | .ret_rf_sep_app v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_rf_sep_app := @__kayo_fn_rf_sep_app_fuel
-def __kayo_fn_rf_sep_app (kb : RfKb) (a : KorePattern) (b : KorePattern) : Outcome Bool := __kayo_fn_rf_sep_app_fuel defaultFuel kb a b
+  | .call_rf_sep_app kb a b => do let v ← __kayo_body_rf_sep_app kb a b; pure (.ret_rf_sep_app v)
+  | .call_rf_sep_args kb ps qs => do let v ← __kayo_body_rf_sep_args kb ps qs; pure (.ret_rf_sep_args v)
+def kayo_rf_sep_step (r : kayo_rf_sepIn → Outcome kayo_rf_sepOut) (s : kayo_rf_sepIn) := (kayo_rf_sep_body s).run r
+theorem kayo_rf_sep_fuel_mono : FuelMono (runFuel kayo_rf_sep_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_rf_sep_body)
+theorem kayo_rf_sep_step_eq (__r : kayo_rf_sepIn → Outcome kayo_rf_sepOut) (kb : RfKb) (a : KorePattern) (b : KorePattern) :
+    kayo_rf_sep_step __r (.call_rf_sep kb a b) =
+      KayoProg.run (do let v ← __kayo_body_rf_sep kb a b; pure (.ret_rf_sep v)) __r := rfl
+abbrev kayo_rf_sep_appIn := kayo_rf_sepIn
+abbrev kayo_rf_sep_appOut := kayo_rf_sepOut
+abbrev kayo_rf_sep_app_step := kayo_rf_sep_step
+theorem kayo_rf_sep_app_fuel_mono : FuelMono (runFuel kayo_rf_sep_app_step) := kayo_rf_sep_fuel_mono
+theorem kayo_rf_sep_app_step_eq (__r : kayo_rf_sepIn → Outcome kayo_rf_sepOut) (kb : RfKb) (a : KorePattern) (b : KorePattern) :
+    kayo_rf_sep_app_step __r (.call_rf_sep_app kb a b) =
+      KayoProg.run (do let v ← __kayo_body_rf_sep_app kb a b; pure (.ret_rf_sep_app v)) __r := rfl
+abbrev kayo_rf_sep_argsIn := kayo_rf_sepIn
+abbrev kayo_rf_sep_argsOut := kayo_rf_sepOut
+abbrev kayo_rf_sep_args_step := kayo_rf_sep_step
+theorem kayo_rf_sep_args_fuel_mono : FuelMono (runFuel kayo_rf_sep_args_step) := kayo_rf_sep_fuel_mono
+theorem kayo_rf_sep_args_step_eq (__r : kayo_rf_sepIn → Outcome kayo_rf_sepOut) (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) :
+    kayo_rf_sep_args_step __r (.call_rf_sep_args kb ps qs) =
+      KayoProg.run (do let v ← __kayo_body_rf_sep_args kb ps qs; pure (.ret_rf_sep_args v)) __r := rfl
 def __kayo_fn_rf_sep_fuel (fuel : Nat) (kb : RfKb) (a : KorePattern) (b : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_rf_sep_args_step fuel (.call_rf_sep kb a b) with
+  match ← runFuel kayo_rf_sep_step fuel (.call_rf_sep kb a b) with
   | .ret_rf_sep v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_rf_sep := @__kayo_fn_rf_sep_fuel
 def __kayo_fn_rf_sep (kb : RfKb) (a : KorePattern) (b : KorePattern) : Outcome Bool := __kayo_fn_rf_sep_fuel defaultFuel kb a b
+def __kayo_fn_rf_sep_app_fuel (fuel : Nat) (kb : RfKb) (a : KorePattern) (b : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_rf_sep_step fuel (.call_rf_sep_app kb a b) with
+  | .ret_rf_sep_app v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_rf_sep_app := @__kayo_fn_rf_sep_app_fuel
+def __kayo_fn_rf_sep_app (kb : RfKb) (a : KorePattern) (b : KorePattern) : Outcome Bool := __kayo_fn_rf_sep_app_fuel defaultFuel kb a b
+def __kayo_fn_rf_sep_args_fuel (fuel : Nat) (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome Bool := do
+  match ← runFuel kayo_rf_sep_step fuel (.call_rf_sep_args kb ps qs) with
+  | .ret_rf_sep_args v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_rf_sep_args := @__kayo_fn_rf_sep_args_fuel
+def __kayo_fn_rf_sep_args (kb : RfKb) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome Bool := __kayo_fn_rf_sep_args_fuel defaultFuel kb ps qs
 end
 def __kayo_fn_rf_cb_cycle (kb : RfKb) (ss : (List KoreSentence)) (s : KoreSort) : Outcome Bool :=
   ((let flat := ({ kb with same := ([] : List (KorePattern × (List KorePattern))) } : RfKb); (do let __k_lv_6 ← (do let __k_fl_1 ← (pure ss); let __k_fi_2 ← (pure ([] : List KorePattern)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_scrut_5 ← (match x with | (KoreSentence.SymbolDecl (KoreHead.Head n []) [] r _) => (do let __k_if_4 ← (if (r == s) then (KayoBody.lift (__kayo_fn_rf_cb_const kb ss s (KorePattern.App (KoreApp.App n ([] : List KoreSort) ([] : List KorePattern))))) else pure false); if __k_if_4 then (pure (Option.some (KorePattern.App (KoreApp.App n ([] : List KoreSort) ([] : List KorePattern))))) else (pure Option.none)) | _ => (pure Option.none)); (match __k_scrut_5 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_2); (let pool := __k_lv_6; (if (decide ((UInt64.ofNat (pool).length) > (16 : UInt64))) then (pure false) else (do let __k_lv_13 ← (do let __k_fl_7 ← (pure pool); let __k_fi_8 ← (pure ([] : List (KorePattern × KorePattern))); __k_fl_7.foldlM (fun es a => (do let __k_fl_9 ← (pure pool); let __k_fi_10 ← (pure es); __k_fl_9.foldlM (fun e2 b => (do let __k_if_12 ← (do let __k_sc_11 ← (KayoBody.lift (__kayo_fn_rf_sep flat a b)); if __k_sc_11 then pure true else (KayoBody.lift (__kayo_fn_rf_sep flat b a))); if __k_if_12 then (pure (e2 ++ [(a, b)])) else (pure e2))) __k_fi_10)) __k_fi_8); (let edges := __k_lv_13; (do let __k_fl_14 ← (pure pool); let __k_fi_15 ← (pure false); __k_fl_14.foldlM (fun acc p => (if acc then pure true else (pure (__kayo_fn_rf_cb_odd edges p)))) __k_fi_15))))))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)

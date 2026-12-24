@@ -172,6 +172,16 @@ def kayo_print_app_body : kayo_print_appIn → KayoBody kayo_print_appIn kayo_pr
 def kayo_print_app_step (r : kayo_print_appIn → Outcome kayo_print_appOut) (s : kayo_print_appIn) := (kayo_print_app_body s).run r
 theorem kayo_print_app_fuel_mono : FuelMono (runFuel kayo_print_app_step) :=
   runFuel_mono_of_step_mono _ (KayoBody.mono kayo_print_app_body)
+theorem kayo_print_app_step_eq (__r : kayo_print_appIn → Outcome kayo_print_appOut) (a : KoreApp) :
+    kayo_print_app_step __r (.call_print_app a) =
+      KayoProg.run (do let v ← __kayo_body_print_app a; pure (.ret_print_app v)) __r := rfl
+abbrev kayo_print_patIn := kayo_print_appIn
+abbrev kayo_print_patOut := kayo_print_appOut
+abbrev kayo_print_pat_step := kayo_print_app_step
+theorem kayo_print_pat_fuel_mono : FuelMono (runFuel kayo_print_pat_step) := kayo_print_app_fuel_mono
+theorem kayo_print_pat_step_eq (__r : kayo_print_appIn → Outcome kayo_print_appOut) (p : KorePattern) :
+    kayo_print_pat_step __r (.call_print_pat p) =
+      KayoProg.run (do let v ← __kayo_body_print_pat p; pure (.ret_print_pat v)) __r := rfl
 def __kayo_fn_print_app_fuel (fuel : Nat) (a : KoreApp) : Outcome String := do
   match ← runFuel kayo_print_app_step fuel (.call_print_app a) with
   | .ret_print_app v => pure v

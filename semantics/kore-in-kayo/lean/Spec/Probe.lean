@@ -56,42 +56,52 @@ abbrev __kayo_worker_inner := @__kayo_fn_inner_fuel
 def __kayo_fn_inner (p : KorePattern) : Outcome KorePattern := __kayo_fn_inner_fuel defaultFuel p
 end
 @[expose] section
-inductive kayo_meet_allIn where
-  | call_meet_all (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern))
+inductive kayo_may_meetIn where
   | call_may_meet (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern)
-inductive kayo_meet_allOut where
-  | ret_meet_all : (Option (KayoMap String KorePattern)) → kayo_meet_allOut
-  | ret_may_meet : (Option (KayoMap String KorePattern)) → kayo_meet_allOut
-abbrev __kayo_req_meet_all {ε : Type} (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_meet_allIn kayo_meet_allOut ε (Option (KayoMap String KorePattern)) :=
-  KayoBody.bind (KayoBody.request (.call_meet_all apart bound ps qs)) fun
-    | .ret_meet_all v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_may_meet {ε : Type} (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern) : KayoBody kayo_meet_allIn kayo_meet_allOut ε (Option (KayoMap String KorePattern)) :=
+  | call_meet_all (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern))
+inductive kayo_may_meetOut where
+  | ret_may_meet : (Option (KayoMap String KorePattern)) → kayo_may_meetOut
+  | ret_meet_all : (Option (KayoMap String KorePattern)) → kayo_may_meetOut
+abbrev __kayo_req_may_meet {ε : Type} (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern) : KayoBody kayo_may_meetIn kayo_may_meetOut ε (Option (KayoMap String KorePattern)) :=
   KayoBody.bind (KayoBody.request (.call_may_meet apart bound l r)) fun
     | .ret_may_meet v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_meet_all (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_meet_allIn kayo_meet_allOut Empty (Option (KayoMap String KorePattern)) :=
-  (let __k_scrut_0 := (ps, qs); (match __k_scrut_0 with | ((p :: more), (q :: rest)) => (do let __k_scrut_1 ← ((__kayo_req_may_meet apart bound p q)); (match __k_scrut_1 with | (Option.some m) => ((__kayo_req_meet_all apart m more rest)) | Option.none => (pure Option.none))) | _ => (pure (Option.some bound))))
-def __kayo_body_may_meet (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern) : KayoBody kayo_meet_allIn kayo_meet_allOut Empty (Option (KayoMap String KorePattern)) :=
+abbrev __kayo_req_meet_all {ε : Type} (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_may_meetIn kayo_may_meetOut ε (Option (KayoMap String KorePattern)) :=
+  KayoBody.bind (KayoBody.request (.call_meet_all apart bound ps qs)) fun
+    | .ret_meet_all v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_may_meet (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern) : KayoBody kayo_may_meetIn kayo_may_meetOut Empty (Option (KayoMap String KorePattern)) :=
   (let __k_scrut_0 := (l, r); (match __k_scrut_0 with | (_, (KorePattern.ElemVar (KoreElemVar.ElemVar x _))) => (let __k_scrut_1 := (KayoMap.get bound x); (match __k_scrut_1 with | (Option.some t) => ((__kayo_req_may_meet apart bound l t)) | Option.none => (pure (Option.some (KayoMap.insert bound x l))))) | ((KorePattern.App (KoreApp.App f _ ps)), (KorePattern.App (KoreApp.App g _ qs))) => (if (f != g) then (if (KayoSet.contains apart (KayoConcat.kConcat (KayoConcat.kConcat f " ") g)) then (pure Option.none) else (pure (Option.some bound))) else (do let __k_scrut_2 ← ((__kayo_req_meet_all apart bound ps qs)); (match __k_scrut_2 with | (Option.some m) => (pure (Option.some m)) | Option.none => (let __k_scrut_3 := (ps, qs); (match __k_scrut_3 with | ((a :: [b]), (c :: [d])) => (do let __k_if_4 ← (if (a == b) then pure true else (pure (c == d))); if __k_if_4 then (pure Option.none) else ((__kayo_req_meet_all apart bound [a, b] [d, c]))) | _ => (pure Option.none)))))) | _ => (pure (Option.some bound))))
-def kayo_meet_all_body : kayo_meet_allIn → KayoBody kayo_meet_allIn kayo_meet_allOut Empty kayo_meet_allOut
-  | .call_meet_all apart bound ps qs => do let v ← __kayo_body_meet_all apart bound ps qs; pure (.ret_meet_all v)
+def __kayo_body_meet_all (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : KayoBody kayo_may_meetIn kayo_may_meetOut Empty (Option (KayoMap String KorePattern)) :=
+  (let __k_scrut_0 := (ps, qs); (match __k_scrut_0 with | ((p :: more), (q :: rest)) => (do let __k_scrut_1 ← ((__kayo_req_may_meet apart bound p q)); (match __k_scrut_1 with | (Option.some m) => ((__kayo_req_meet_all apart m more rest)) | Option.none => (pure Option.none))) | _ => (pure (Option.some bound))))
+def kayo_may_meet_body : kayo_may_meetIn → KayoBody kayo_may_meetIn kayo_may_meetOut Empty kayo_may_meetOut
   | .call_may_meet apart bound l r => do let v ← __kayo_body_may_meet apart bound l r; pure (.ret_may_meet v)
-def kayo_meet_all_step (r : kayo_meet_allIn → Outcome kayo_meet_allOut) (s : kayo_meet_allIn) := (kayo_meet_all_body s).run r
-theorem kayo_meet_all_fuel_mono : FuelMono (runFuel kayo_meet_all_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_meet_all_body)
-def __kayo_fn_meet_all_fuel (fuel : Nat) (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome (Option (KayoMap String KorePattern)) := do
-  match ← runFuel kayo_meet_all_step fuel (.call_meet_all apart bound ps qs) with
-  | .ret_meet_all v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_meet_all := @__kayo_fn_meet_all_fuel
-def __kayo_fn_meet_all (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome (Option (KayoMap String KorePattern)) := __kayo_fn_meet_all_fuel defaultFuel apart bound ps qs
+  | .call_meet_all apart bound ps qs => do let v ← __kayo_body_meet_all apart bound ps qs; pure (.ret_meet_all v)
+def kayo_may_meet_step (r : kayo_may_meetIn → Outcome kayo_may_meetOut) (s : kayo_may_meetIn) := (kayo_may_meet_body s).run r
+theorem kayo_may_meet_fuel_mono : FuelMono (runFuel kayo_may_meet_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_may_meet_body)
+theorem kayo_may_meet_step_eq (__r : kayo_may_meetIn → Outcome kayo_may_meetOut) (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern) :
+    kayo_may_meet_step __r (.call_may_meet apart bound l r) =
+      KayoProg.run (do let v ← __kayo_body_may_meet apart bound l r; pure (.ret_may_meet v)) __r := rfl
+abbrev kayo_meet_allIn := kayo_may_meetIn
+abbrev kayo_meet_allOut := kayo_may_meetOut
+abbrev kayo_meet_all_step := kayo_may_meet_step
+theorem kayo_meet_all_fuel_mono : FuelMono (runFuel kayo_meet_all_step) := kayo_may_meet_fuel_mono
+theorem kayo_meet_all_step_eq (__r : kayo_may_meetIn → Outcome kayo_may_meetOut) (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) :
+    kayo_meet_all_step __r (.call_meet_all apart bound ps qs) =
+      KayoProg.run (do let v ← __kayo_body_meet_all apart bound ps qs; pure (.ret_meet_all v)) __r := rfl
 def __kayo_fn_may_meet_fuel (fuel : Nat) (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern) : Outcome (Option (KayoMap String KorePattern)) := do
-  match ← runFuel kayo_meet_all_step fuel (.call_may_meet apart bound l r) with
+  match ← runFuel kayo_may_meet_step fuel (.call_may_meet apart bound l r) with
   | .ret_may_meet v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_may_meet := @__kayo_fn_may_meet_fuel
 def __kayo_fn_may_meet (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (l : KorePattern) (r : KorePattern) : Outcome (Option (KayoMap String KorePattern)) := __kayo_fn_may_meet_fuel defaultFuel apart bound l r
+def __kayo_fn_meet_all_fuel (fuel : Nat) (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome (Option (KayoMap String KorePattern)) := do
+  match ← runFuel kayo_may_meet_step fuel (.call_meet_all apart bound ps qs) with
+  | .ret_meet_all v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_meet_all := @__kayo_fn_meet_all_fuel
+def __kayo_fn_meet_all (apart : (KayoSet String)) (bound : (KayoMap String KorePattern)) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome (Option (KayoMap String KorePattern)) := __kayo_fn_meet_all_fuel defaultFuel apart bound ps qs
 end
 @[expose] section
 inductive kayo_can_holdIn where

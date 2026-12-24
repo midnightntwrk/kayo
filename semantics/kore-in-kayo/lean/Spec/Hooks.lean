@@ -95,6 +95,16 @@ def kayo_float_args_body : kayo_float_argsIn → KayoBody kayo_float_argsIn kayo
 def kayo_float_args_step (r : kayo_float_argsIn → Outcome kayo_float_argsOut) (s : kayo_float_argsIn) := (kayo_float_args_body s).run r
 theorem kayo_float_args_fuel_mono : FuelMono (runFuel kayo_float_args_step) :=
   runFuel_mono_of_step_mono _ (KayoBody.mono kayo_float_args_body)
+theorem kayo_float_args_step_eq (__r : kayo_float_argsIn → Outcome kayo_float_argsOut) (th : Theory) (xs : (List KorePattern)) (ys : (List KorePattern)) (sure : Bool) :
+    kayo_float_args_step __r (.call_float_args th xs ys sure) =
+      KayoProg.run (do let v ← __kayo_body_float_args th xs ys sure; pure (.ret_float_args v)) __r := rfl
+abbrev kayo_floats_equalIn := kayo_float_argsIn
+abbrev kayo_floats_equalOut := kayo_float_argsOut
+abbrev kayo_floats_equal_step := kayo_float_args_step
+theorem kayo_floats_equal_fuel_mono : FuelMono (runFuel kayo_floats_equal_step) := kayo_float_args_fuel_mono
+theorem kayo_floats_equal_step_eq (__r : kayo_float_argsIn → Outcome kayo_float_argsOut) (th : Theory) (a : KorePattern) (b : KorePattern) :
+    kayo_floats_equal_step __r (.call_floats_equal th a b) =
+      KayoProg.run (do let v ← __kayo_body_floats_equal th a b; pure (.ret_floats_equal v)) __r := rfl
 def __kayo_fn_float_args_fuel (fuel : Nat) (th : Theory) (xs : (List KorePattern)) (ys : (List KorePattern)) (sure : Bool) : Outcome (Option Bool) := do
   match ← runFuel kayo_float_args_step fuel (.call_float_args th xs ys sure) with
   | .ret_float_args v => pure v
@@ -177,57 +187,74 @@ def __kayo_fn_default_of (key : String) : KayoRes (Option String) :=
 def __kayo_fn_naming (rs : (KayoMap String String)) : KayoRes (KayoMap String String) :=
   (do let __k_fl_0 ← (pure (rs).entries); let __k_fi_1 ← (pure rs); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let m := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_5 := (__k_lv_3).1; let __k_p2_6 := (__k_lv_3).2; (let k := __k_p1_5; (let v := __k_p2_6; (if (__kayo_fn_leaves_unnamed v) then (do let __k_scrut_4 ← (KayoLift.kLift (__kayo_fn_default_of k)); (match __k_scrut_4 with | (Option.some d) => (pure (KayoMap.insert m k d)) | Option.none => (pure m))) else (pure m)))))))) __k_fi_1)
 @[expose] section
-inductive kayo_held_argIn where
+inductive kayo_dispatchIn where
+  | call_dispatch (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern))
   | call_held_arg (th : Theory) (p : KorePattern)
   | call_unnamed_here (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut)
-  | call_dispatch (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern))
-inductive kayo_held_argOut where
-  | ret_held_arg : Bool → kayo_held_argOut
-  | ret_unnamed_here : HookOut → kayo_held_argOut
-  | ret_dispatch : HookOut → kayo_held_argOut
-abbrev __kayo_req_held_arg {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_held_argIn kayo_held_argOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_held_arg th p)) fun
-    | .ret_held_arg v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_unnamed_here {ε : Type} (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut) : KayoBody kayo_held_argIn kayo_held_argOut ε HookOut :=
-  KayoBody.bind (KayoBody.request (.call_unnamed_here th key f ss args out)) fun
-    | .ret_unnamed_here v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_dispatch {ε : Type} (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : KayoBody kayo_held_argIn kayo_held_argOut ε HookOut :=
+inductive kayo_dispatchOut where
+  | ret_dispatch : HookOut → kayo_dispatchOut
+  | ret_held_arg : Bool → kayo_dispatchOut
+  | ret_unnamed_here : HookOut → kayo_dispatchOut
+abbrev __kayo_req_dispatch {ε : Type} (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : KayoBody kayo_dispatchIn kayo_dispatchOut ε HookOut :=
   KayoBody.bind (KayoBody.request (.call_dispatch th key f ss args)) fun
     | .ret_dispatch v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_held_arg (th : Theory) (p : KorePattern) : KayoBody kayo_held_argIn kayo_held_argOut Empty Bool :=
-  (match p with | (KorePattern.App (KoreApp.App f ss ps)) => (if (f == "inj") then (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_held_arg th x)))) __k_fi_1) else (let __k_scrut_2 := (KayoMap.get (th).hooks f); (match __k_scrut_2 with | (Option.some key) => (if (key != "") then (do let __k_cmp_3 ← ((__kayo_req_dispatch th key f ss ps)); pure (__k_cmp_3 == HookOut.Raw)) else pure false) | Option.none => (pure false)))) | _ => (pure false))
-def __kayo_body_unnamed_here (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut) : KayoBody kayo_held_argIn kayo_held_argOut Empty HookOut :=
-  (do let __k_lv_0 ← (match out with | (HookOut.Unknown ) => (pure true) | (HookOut.Stop (KoreEnd.Unsupported _)) => (pure true) | _ => (pure false)); (let stuck := __k_lv_0; (do let __k_if_1 ← (if (!stuck) then pure true else (pure (!(KayoMap.contains (th).readings UNNAMED)))); if __k_if_1 then (pure out) else (do let __k_if_4 ← (do let __k_fl_2 ← (pure args); let __k_fi_3 ← (pure false); __k_fl_2.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_held_arg th x)))) __k_fi_3); if __k_if_4 then (pure HookOut.Raw) else (do let __k_scrut_7 ← (do let __k_arg_6 ← (do let __k_sf_5 ← (KayoLift.kLift (__kayo_fn_naming (th).readings)); pure ({ th with readings := __k_sf_5 } : Theory)); KayoBody.lift (__kayo_fn_answer __k_arg_6 key f ss args)); (match __k_scrut_7 with | (HookOut.Value _) => (pure HookOut.Raw) | (HookOut.Undefined ) => (pure HookOut.Raw) | _ => (pure out)))))))
-def __kayo_body_dispatch (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : KayoBody kayo_held_argIn kayo_held_argOut Empty HookOut :=
+abbrev __kayo_req_held_arg {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_dispatchIn kayo_dispatchOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_held_arg th p)) fun
+    | .ret_held_arg v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_unnamed_here {ε : Type} (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut) : KayoBody kayo_dispatchIn kayo_dispatchOut ε HookOut :=
+  KayoBody.bind (KayoBody.request (.call_unnamed_here th key f ss args out)) fun
+    | .ret_unnamed_here v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_dispatch (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : KayoBody kayo_dispatchIn kayo_dispatchOut Empty HookOut :=
   (do let __k_scrut_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_answer th key f ss args)); (__kayo_req_unnamed_here th key f ss args __k_arg_0)); (match __k_scrut_1 with | (HookOut.Undefined ) => (if (KayoSet.contains (th).claimed f) then (pure (HookOut.Stop (KoreEnd.Unsupported "hook-claimed-value"))) else (pure HookOut.Undefined)) | out => (pure out)))
-def kayo_held_arg_body : kayo_held_argIn → KayoBody kayo_held_argIn kayo_held_argOut Empty kayo_held_argOut
+def __kayo_body_held_arg (th : Theory) (p : KorePattern) : KayoBody kayo_dispatchIn kayo_dispatchOut Empty Bool :=
+  (match p with | (KorePattern.App (KoreApp.App f ss ps)) => (if (f == "inj") then (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_held_arg th x)))) __k_fi_1) else (let __k_scrut_2 := (KayoMap.get (th).hooks f); (match __k_scrut_2 with | (Option.some key) => (if (key != "") then (do let __k_cmp_3 ← ((__kayo_req_dispatch th key f ss ps)); pure (__k_cmp_3 == HookOut.Raw)) else pure false) | Option.none => (pure false)))) | _ => (pure false))
+def __kayo_body_unnamed_here (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut) : KayoBody kayo_dispatchIn kayo_dispatchOut Empty HookOut :=
+  (do let __k_lv_0 ← (match out with | (HookOut.Unknown ) => (pure true) | (HookOut.Stop (KoreEnd.Unsupported _)) => (pure true) | _ => (pure false)); (let stuck := __k_lv_0; (do let __k_if_1 ← (if (!stuck) then pure true else (pure (!(KayoMap.contains (th).readings UNNAMED)))); if __k_if_1 then (pure out) else (do let __k_if_4 ← (do let __k_fl_2 ← (pure args); let __k_fi_3 ← (pure false); __k_fl_2.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_held_arg th x)))) __k_fi_3); if __k_if_4 then (pure HookOut.Raw) else (do let __k_scrut_7 ← (do let __k_arg_6 ← (do let __k_sf_5 ← (KayoLift.kLift (__kayo_fn_naming (th).readings)); pure ({ th with readings := __k_sf_5 } : Theory)); KayoBody.lift (__kayo_fn_answer __k_arg_6 key f ss args)); (match __k_scrut_7 with | (HookOut.Value _) => (pure HookOut.Raw) | (HookOut.Undefined ) => (pure HookOut.Raw) | _ => (pure out)))))))
+def kayo_dispatch_body : kayo_dispatchIn → KayoBody kayo_dispatchIn kayo_dispatchOut Empty kayo_dispatchOut
+  | .call_dispatch th key f ss args => do let v ← __kayo_body_dispatch th key f ss args; pure (.ret_dispatch v)
   | .call_held_arg th p => do let v ← __kayo_body_held_arg th p; pure (.ret_held_arg v)
   | .call_unnamed_here th key f ss args out => do let v ← __kayo_body_unnamed_here th key f ss args out; pure (.ret_unnamed_here v)
-  | .call_dispatch th key f ss args => do let v ← __kayo_body_dispatch th key f ss args; pure (.ret_dispatch v)
-def kayo_held_arg_step (r : kayo_held_argIn → Outcome kayo_held_argOut) (s : kayo_held_argIn) := (kayo_held_arg_body s).run r
-theorem kayo_held_arg_fuel_mono : FuelMono (runFuel kayo_held_arg_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_held_arg_body)
+def kayo_dispatch_step (r : kayo_dispatchIn → Outcome kayo_dispatchOut) (s : kayo_dispatchIn) := (kayo_dispatch_body s).run r
+theorem kayo_dispatch_fuel_mono : FuelMono (runFuel kayo_dispatch_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_dispatch_body)
+theorem kayo_dispatch_step_eq (__r : kayo_dispatchIn → Outcome kayo_dispatchOut) (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) :
+    kayo_dispatch_step __r (.call_dispatch th key f ss args) =
+      KayoProg.run (do let v ← __kayo_body_dispatch th key f ss args; pure (.ret_dispatch v)) __r := rfl
+abbrev kayo_held_argIn := kayo_dispatchIn
+abbrev kayo_held_argOut := kayo_dispatchOut
+abbrev kayo_held_arg_step := kayo_dispatch_step
+theorem kayo_held_arg_fuel_mono : FuelMono (runFuel kayo_held_arg_step) := kayo_dispatch_fuel_mono
+theorem kayo_held_arg_step_eq (__r : kayo_dispatchIn → Outcome kayo_dispatchOut) (th : Theory) (p : KorePattern) :
+    kayo_held_arg_step __r (.call_held_arg th p) =
+      KayoProg.run (do let v ← __kayo_body_held_arg th p; pure (.ret_held_arg v)) __r := rfl
+abbrev kayo_unnamed_hereIn := kayo_dispatchIn
+abbrev kayo_unnamed_hereOut := kayo_dispatchOut
+abbrev kayo_unnamed_here_step := kayo_dispatch_step
+theorem kayo_unnamed_here_fuel_mono : FuelMono (runFuel kayo_unnamed_here_step) := kayo_dispatch_fuel_mono
+theorem kayo_unnamed_here_step_eq (__r : kayo_dispatchIn → Outcome kayo_dispatchOut) (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut) :
+    kayo_unnamed_here_step __r (.call_unnamed_here th key f ss args out) =
+      KayoProg.run (do let v ← __kayo_body_unnamed_here th key f ss args out; pure (.ret_unnamed_here v)) __r := rfl
+def __kayo_fn_dispatch_fuel (fuel : Nat) (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : Outcome HookOut := do
+  match ← runFuel kayo_dispatch_step fuel (.call_dispatch th key f ss args) with
+  | .ret_dispatch v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_dispatch := @__kayo_fn_dispatch_fuel
+def __kayo_fn_dispatch (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : Outcome HookOut := __kayo_fn_dispatch_fuel defaultFuel th key f ss args
 def __kayo_fn_held_arg_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_held_arg_step fuel (.call_held_arg th p) with
+  match ← runFuel kayo_dispatch_step fuel (.call_held_arg th p) with
   | .ret_held_arg v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_held_arg := @__kayo_fn_held_arg_fuel
 def __kayo_fn_held_arg (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_held_arg_fuel defaultFuel th p
 def __kayo_fn_unnamed_here_fuel (fuel : Nat) (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut) : Outcome HookOut := do
-  match ← runFuel kayo_held_arg_step fuel (.call_unnamed_here th key f ss args out) with
+  match ← runFuel kayo_dispatch_step fuel (.call_unnamed_here th key f ss args out) with
   | .ret_unnamed_here v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_unnamed_here := @__kayo_fn_unnamed_here_fuel
 def __kayo_fn_unnamed_here (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (out : HookOut) : Outcome HookOut := __kayo_fn_unnamed_here_fuel defaultFuel th key f ss args out
-def __kayo_fn_dispatch_fuel (fuel : Nat) (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : Outcome HookOut := do
-  match ← runFuel kayo_held_arg_step fuel (.call_dispatch th key f ss args) with
-  | .ret_dispatch v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_dispatch := @__kayo_fn_dispatch_fuel
-def __kayo_fn_dispatch (th : Theory) (key : String) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : Outcome HookOut := __kayo_fn_dispatch_fuel defaultFuel th key f ss args
 end
 @[expose] def __kayo_fn_marked_unnamed (rs : (KayoMap String String)) : KayoRes (KayoMap String String) :=
   (do let __k_if_7 ← (do let __k_fl_0 ← (pure (rs).entries); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_5 := (__k_lv_3).1; let __k_p2_6 := (__k_lv_3).2; (let k := __k_p1_5; (let v := __k_p2_6; (if acc then pure true else (if (__kayo_fn_leaves_unnamed v) then (do let __k_cmp_4 ← (KayoLift.kLift (__kayo_fn_default_of k)); pure (__k_cmp_4 != (Option.some v))) else pure false)))))))) __k_fi_1); if __k_if_7 then (let on := (KayoMap.insert rs UNNAMED "on"); (do let __k_if_15 ← (do let __k_fl_9 ← (pure (rs).entries); let __k_fi_10 ← (pure false); __k_fl_9.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_12 ← (pure __fold_elem); (let __k_p1_13 := (__k_lv_12).1; let __k_p2_14 := (__k_lv_12).2; (let v := __k_p2_14; (if acc then pure true else (pure (v == HELD)))))))) __k_fi_10); if __k_if_15 then (pure (KayoMap.insert on HELD "on")) else (pure on))) else (pure rs))

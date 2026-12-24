@@ -57,7 +57,7 @@ theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (B
         case true => cases ok
         dsimp only at ok
         refine ⟨(fun e => by rw [e, ro] at h; cases h), ih ?_⟩
-        cases he : __kayo_fn_check_expr_static rhs env true true emits hooks with
+        cases he : __kayo_fn_check_expr_static rhs { env with expected_ty := t } true true emits hooks with
         | ok r =>
           cases r <;> rw [he] at ok
           case error => cases ok

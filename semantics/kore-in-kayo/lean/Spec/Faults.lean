@@ -37,57 +37,74 @@ end
 @[expose] def __kayo_fn_raw_fault (raw : String) : Outcome Int :=
   ((KayoBody.lift (__kayo_fn_raw_fault_from raw (0 : UInt64) FAULT_NONE)) : KayoBody Unit Unit Empty Int).run (fun _ => .timeout)
 @[expose] section
-inductive kayo_pat_faultIn where
+inductive kayo_app_faultIn where
+  | call_app_fault (a : KoreApp)
   | call_pat_fault (p : KorePattern)
   | call_pats_fault (ps : (List KorePattern))
-  | call_app_fault (a : KoreApp)
-inductive kayo_pat_faultOut where
-  | ret_pat_fault : Int → kayo_pat_faultOut
-  | ret_pats_fault : Int → kayo_pat_faultOut
-  | ret_app_fault : Int → kayo_pat_faultOut
-abbrev __kayo_req_pat_fault {ε : Type} (p : KorePattern) : KayoBody kayo_pat_faultIn kayo_pat_faultOut ε Int :=
-  KayoBody.bind (KayoBody.request (.call_pat_fault p)) fun
-    | .ret_pat_fault v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_pats_fault {ε : Type} (ps : (List KorePattern)) : KayoBody kayo_pat_faultIn kayo_pat_faultOut ε Int :=
-  KayoBody.bind (KayoBody.request (.call_pats_fault ps)) fun
-    | .ret_pats_fault v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_app_fault {ε : Type} (a : KoreApp) : KayoBody kayo_pat_faultIn kayo_pat_faultOut ε Int :=
+inductive kayo_app_faultOut where
+  | ret_app_fault : Int → kayo_app_faultOut
+  | ret_pat_fault : Int → kayo_app_faultOut
+  | ret_pats_fault : Int → kayo_app_faultOut
+abbrev __kayo_req_app_fault {ε : Type} (a : KoreApp) : KayoBody kayo_app_faultIn kayo_app_faultOut ε Int :=
   KayoBody.bind (KayoBody.request (.call_app_fault a)) fun
     | .ret_app_fault v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_pat_fault (p : KorePattern) : KayoBody kayo_pat_faultIn kayo_pat_faultOut Empty Int :=
-  (match p with | (KorePattern.ElemVar _) => (pure FAULT_NONE) | (KorePattern.SetVar _) => (pure FAULT_NONE) | (KorePattern.App a) => ((__kayo_req_app_fault a)) | (KorePattern.StrLit s) => (KayoBody.lift (__kayo_fn_raw_fault s)) | (KorePattern.Top _) => (pure FAULT_NONE) | (KorePattern.Bottom _) => (pure FAULT_NONE) | (KorePattern.Not _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.And _ xs) => ((__kayo_req_pats_fault xs)) | (KorePattern.Or _ xs) => ((__kayo_req_pats_fault xs)) | (KorePattern.Implies _ x y) => (do let __k_arg_0 ← ((__kayo_req_pat_fault x)); let __k_arg_1 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_0 __k_arg_1)) | (KorePattern.Iff _ x y) => (do let __k_arg_2 ← ((__kayo_req_pat_fault x)); let __k_arg_3 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_2 __k_arg_3)) | (KorePattern.Exists _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Forall _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Mu _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Nu _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Ceil _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Floor _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Equals _ _ x y) => (do let __k_arg_4 ← ((__kayo_req_pat_fault x)); let __k_arg_5 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_4 __k_arg_5)) | (KorePattern.In _ _ x y) => (do let __k_arg_6 ← ((__kayo_req_pat_fault x)); let __k_arg_7 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_6 __k_arg_7)) | (KorePattern.Next _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Rewrites _ x y) => (do let __k_arg_8 ← ((__kayo_req_pat_fault x)); let __k_arg_9 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_8 __k_arg_9)) | (KorePattern.Dv _ v) => (KayoBody.lift (__kayo_fn_raw_fault v)) | (KorePattern.LeftAssoc a) => ((__kayo_req_app_fault a)) | (KorePattern.RightAssoc a) => ((__kayo_req_app_fault a)))
-def __kayo_body_pats_fault (ps : (List KorePattern)) : KayoBody kayo_pat_faultIn kayo_pat_faultOut Empty Int :=
-  (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure FAULT_NONE); __k_fl_0.foldlM (fun acc p => (do let __k_arg_2 ← ((__kayo_req_pat_fault p)); pure (__kayo_fn_int_max acc __k_arg_2))) __k_fi_1)
-def __kayo_body_app_fault (a : KoreApp) : KayoBody kayo_pat_faultIn kayo_pat_faultOut Empty Int :=
+abbrev __kayo_req_pat_fault {ε : Type} (p : KorePattern) : KayoBody kayo_app_faultIn kayo_app_faultOut ε Int :=
+  KayoBody.bind (KayoBody.request (.call_pat_fault p)) fun
+    | .ret_pat_fault v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_pats_fault {ε : Type} (ps : (List KorePattern)) : KayoBody kayo_app_faultIn kayo_app_faultOut ε Int :=
+  KayoBody.bind (KayoBody.request (.call_pats_fault ps)) fun
+    | .ret_pats_fault v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_app_fault (a : KoreApp) : KayoBody kayo_app_faultIn kayo_app_faultOut Empty Int :=
   (match a with | (KoreApp.App _ _ ps) => ((__kayo_req_pats_fault ps)))
-def kayo_pat_fault_body : kayo_pat_faultIn → KayoBody kayo_pat_faultIn kayo_pat_faultOut Empty kayo_pat_faultOut
+def __kayo_body_pat_fault (p : KorePattern) : KayoBody kayo_app_faultIn kayo_app_faultOut Empty Int :=
+  (match p with | (KorePattern.ElemVar _) => (pure FAULT_NONE) | (KorePattern.SetVar _) => (pure FAULT_NONE) | (KorePattern.App a) => ((__kayo_req_app_fault a)) | (KorePattern.StrLit s) => (KayoBody.lift (__kayo_fn_raw_fault s)) | (KorePattern.Top _) => (pure FAULT_NONE) | (KorePattern.Bottom _) => (pure FAULT_NONE) | (KorePattern.Not _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.And _ xs) => ((__kayo_req_pats_fault xs)) | (KorePattern.Or _ xs) => ((__kayo_req_pats_fault xs)) | (KorePattern.Implies _ x y) => (do let __k_arg_0 ← ((__kayo_req_pat_fault x)); let __k_arg_1 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_0 __k_arg_1)) | (KorePattern.Iff _ x y) => (do let __k_arg_2 ← ((__kayo_req_pat_fault x)); let __k_arg_3 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_2 __k_arg_3)) | (KorePattern.Exists _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Forall _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Mu _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Nu _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Ceil _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Floor _ _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Equals _ _ x y) => (do let __k_arg_4 ← ((__kayo_req_pat_fault x)); let __k_arg_5 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_4 __k_arg_5)) | (KorePattern.In _ _ x y) => (do let __k_arg_6 ← ((__kayo_req_pat_fault x)); let __k_arg_7 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_6 __k_arg_7)) | (KorePattern.Next _ x) => ((__kayo_req_pat_fault x)) | (KorePattern.Rewrites _ x y) => (do let __k_arg_8 ← ((__kayo_req_pat_fault x)); let __k_arg_9 ← ((__kayo_req_pat_fault y)); pure (__kayo_fn_int_max __k_arg_8 __k_arg_9)) | (KorePattern.Dv _ v) => (KayoBody.lift (__kayo_fn_raw_fault v)) | (KorePattern.LeftAssoc a) => ((__kayo_req_app_fault a)) | (KorePattern.RightAssoc a) => ((__kayo_req_app_fault a)))
+def __kayo_body_pats_fault (ps : (List KorePattern)) : KayoBody kayo_app_faultIn kayo_app_faultOut Empty Int :=
+  (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure FAULT_NONE); __k_fl_0.foldlM (fun acc p => (do let __k_arg_2 ← ((__kayo_req_pat_fault p)); pure (__kayo_fn_int_max acc __k_arg_2))) __k_fi_1)
+def kayo_app_fault_body : kayo_app_faultIn → KayoBody kayo_app_faultIn kayo_app_faultOut Empty kayo_app_faultOut
+  | .call_app_fault a => do let v ← __kayo_body_app_fault a; pure (.ret_app_fault v)
   | .call_pat_fault p => do let v ← __kayo_body_pat_fault p; pure (.ret_pat_fault v)
   | .call_pats_fault ps => do let v ← __kayo_body_pats_fault ps; pure (.ret_pats_fault v)
-  | .call_app_fault a => do let v ← __kayo_body_app_fault a; pure (.ret_app_fault v)
-def kayo_pat_fault_step (r : kayo_pat_faultIn → Outcome kayo_pat_faultOut) (s : kayo_pat_faultIn) := (kayo_pat_fault_body s).run r
-theorem kayo_pat_fault_fuel_mono : FuelMono (runFuel kayo_pat_fault_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_pat_fault_body)
+def kayo_app_fault_step (r : kayo_app_faultIn → Outcome kayo_app_faultOut) (s : kayo_app_faultIn) := (kayo_app_fault_body s).run r
+theorem kayo_app_fault_fuel_mono : FuelMono (runFuel kayo_app_fault_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_app_fault_body)
+theorem kayo_app_fault_step_eq (__r : kayo_app_faultIn → Outcome kayo_app_faultOut) (a : KoreApp) :
+    kayo_app_fault_step __r (.call_app_fault a) =
+      KayoProg.run (do let v ← __kayo_body_app_fault a; pure (.ret_app_fault v)) __r := rfl
+abbrev kayo_pat_faultIn := kayo_app_faultIn
+abbrev kayo_pat_faultOut := kayo_app_faultOut
+abbrev kayo_pat_fault_step := kayo_app_fault_step
+theorem kayo_pat_fault_fuel_mono : FuelMono (runFuel kayo_pat_fault_step) := kayo_app_fault_fuel_mono
+theorem kayo_pat_fault_step_eq (__r : kayo_app_faultIn → Outcome kayo_app_faultOut) (p : KorePattern) :
+    kayo_pat_fault_step __r (.call_pat_fault p) =
+      KayoProg.run (do let v ← __kayo_body_pat_fault p; pure (.ret_pat_fault v)) __r := rfl
+abbrev kayo_pats_faultIn := kayo_app_faultIn
+abbrev kayo_pats_faultOut := kayo_app_faultOut
+abbrev kayo_pats_fault_step := kayo_app_fault_step
+theorem kayo_pats_fault_fuel_mono : FuelMono (runFuel kayo_pats_fault_step) := kayo_app_fault_fuel_mono
+theorem kayo_pats_fault_step_eq (__r : kayo_app_faultIn → Outcome kayo_app_faultOut) (ps : (List KorePattern)) :
+    kayo_pats_fault_step __r (.call_pats_fault ps) =
+      KayoProg.run (do let v ← __kayo_body_pats_fault ps; pure (.ret_pats_fault v)) __r := rfl
+def __kayo_fn_app_fault_fuel (fuel : Nat) (a : KoreApp) : Outcome Int := do
+  match ← runFuel kayo_app_fault_step fuel (.call_app_fault a) with
+  | .ret_app_fault v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_app_fault := @__kayo_fn_app_fault_fuel
+def __kayo_fn_app_fault (a : KoreApp) : Outcome Int := __kayo_fn_app_fault_fuel defaultFuel a
 def __kayo_fn_pat_fault_fuel (fuel : Nat) (p : KorePattern) : Outcome Int := do
-  match ← runFuel kayo_pat_fault_step fuel (.call_pat_fault p) with
+  match ← runFuel kayo_app_fault_step fuel (.call_pat_fault p) with
   | .ret_pat_fault v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_pat_fault := @__kayo_fn_pat_fault_fuel
 def __kayo_fn_pat_fault (p : KorePattern) : Outcome Int := __kayo_fn_pat_fault_fuel defaultFuel p
 def __kayo_fn_pats_fault_fuel (fuel : Nat) (ps : (List KorePattern)) : Outcome Int := do
-  match ← runFuel kayo_pat_fault_step fuel (.call_pats_fault ps) with
+  match ← runFuel kayo_app_fault_step fuel (.call_pats_fault ps) with
   | .ret_pats_fault v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_pats_fault := @__kayo_fn_pats_fault_fuel
 def __kayo_fn_pats_fault (ps : (List KorePattern)) : Outcome Int := __kayo_fn_pats_fault_fuel defaultFuel ps
-def __kayo_fn_app_fault_fuel (fuel : Nat) (a : KoreApp) : Outcome Int := do
-  match ← runFuel kayo_pat_fault_step fuel (.call_app_fault a) with
-  | .ret_app_fault v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_app_fault := @__kayo_fn_app_fault_fuel
-def __kayo_fn_app_fault (a : KoreApp) : Outcome Int := __kayo_fn_app_fault_fuel defaultFuel a
 end
 @[expose] def __kayo_fn_attrs_fault (attrs : (List KoreApp)) : Outcome Int :=
   ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure FAULT_NONE); __k_fl_0.foldlM (fun acc a => (do let __k_arg_2 ← (KayoBody.lift (__kayo_fn_app_fault a)); pure (__kayo_fn_int_max acc __k_arg_2))) __k_fi_1) : KayoBody Unit Unit Empty Int).run (fun _ => .timeout)

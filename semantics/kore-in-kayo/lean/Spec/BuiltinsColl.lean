@@ -252,6 +252,23 @@ def kayo_arg_items_body : kayo_arg_itemsIn → KayoBody kayo_arg_itemsIn kayo_ar
 def kayo_arg_items_step (r : kayo_arg_itemsIn → Outcome kayo_arg_itemsOut) (s : kayo_arg_itemsIn) := (kayo_arg_items_body s).run r
 theorem kayo_arg_items_fuel_mono : FuelMono (runFuel kayo_arg_items_step) :=
   runFuel_mono_of_step_mono _ (KayoBody.mono kayo_arg_items_body)
+theorem kayo_arg_items_step_eq (__r : kayo_arg_itemsIn → Outcome kayo_arg_itemsOut) (th : Theory) (s : KoreSort) (p : KorePattern) :
+    kayo_arg_items_step __r (.call_arg_items th s p) =
+      KayoProg.run (do let v ← __kayo_body_arg_items th s p; pure (.ret_arg_items v)) __r := rfl
+abbrev kayo_coll_opsIn := kayo_arg_itemsIn
+abbrev kayo_coll_opsOut := kayo_arg_itemsOut
+abbrev kayo_coll_ops_step := kayo_arg_items_step
+theorem kayo_coll_ops_fuel_mono : FuelMono (runFuel kayo_coll_ops_step) := kayo_arg_items_fuel_mono
+theorem kayo_coll_ops_step_eq (__r : kayo_arg_itemsIn → Outcome kayo_arg_itemsOut) (th : Theory) (key : String) (app : KorePattern) (sorts : (List KoreSort)) (r : KoreSort) (args : (List KorePattern)) :
+    kayo_coll_ops_step __r (.call_coll_ops th key app sorts r args) =
+      KayoProg.run (do let v ← __kayo_body_coll_ops th key app sorts r args; pure (.ret_coll_ops v)) __r := rfl
+abbrev kayo_coll_rawIn := kayo_arg_itemsIn
+abbrev kayo_coll_rawOut := kayo_arg_itemsOut
+abbrev kayo_coll_raw_step := kayo_arg_items_step
+theorem kayo_coll_raw_fuel_mono : FuelMono (runFuel kayo_coll_raw_step) := kayo_arg_items_fuel_mono
+theorem kayo_coll_raw_step_eq (__r : kayo_arg_itemsIn → Outcome kayo_arg_itemsOut) (th : Theory) (key : String) (f : String) (args : (List KorePattern)) :
+    kayo_coll_raw_step __r (.call_coll_raw th key f args) =
+      KayoProg.run (do let v ← __kayo_body_coll_raw th key f args; pure (.ret_coll_raw v)) __r := rfl
 def __kayo_fn_arg_items_fuel (fuel : Nat) (th : Theory) (s : KoreSort) (p : KorePattern) : Outcome (Option (Coll × (List KorePattern))) := do
   match ← runFuel kayo_arg_items_step fuel (.call_arg_items th s p) with
   | .ret_arg_items v => pure v
@@ -274,42 +291,52 @@ end
 def __kayo_fn_partial_in (th : Theory) (ss : (List KoreSort)) : Bool :=
   Id.run ((if (th).partial_on then (do let __k_fl_0 ← (pure ss); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc s => (if acc then pure true else (pure (__kayo_fn_is_partial th s)))) __k_fi_1) else pure false) : Id Bool)
 @[expose] section
-inductive kayo_countedIn where
-  | call_counted (th : Theory) (p : KorePattern)
+inductive kayo_certainIn where
   | call_certain (th : Theory) (p : KorePattern)
-inductive kayo_countedOut where
-  | ret_counted : Bool → kayo_countedOut
-  | ret_certain : Bool → kayo_countedOut
-abbrev __kayo_req_counted {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_countedIn kayo_countedOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_counted th p)) fun
-    | .ret_counted v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_certain {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_countedIn kayo_countedOut ε Bool :=
+  | call_counted (th : Theory) (p : KorePattern)
+inductive kayo_certainOut where
+  | ret_certain : Bool → kayo_certainOut
+  | ret_counted : Bool → kayo_certainOut
+abbrev __kayo_req_certain {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_certainIn kayo_certainOut ε Bool :=
   KayoBody.bind (KayoBody.request (.call_certain th p)) fun
     | .ret_certain v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_counted (th : Theory) (p : KorePattern) : KayoBody kayo_countedIn kayo_countedOut Empty Bool :=
-  (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_made_of th p)); pure (__k_cmp_0 != Option.none)); if __k_sc_1 then pure true else (do let __k_sc_3 ← (do let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_list_count th p)); pure (__k_cmp_2 != Option.none)); if __k_sc_3 then (match p with | (KorePattern.App (KoreApp.App f [] xs)) => (do let __k_sc_4 ← (if ((KayoMap.get (th).hooks f) == (Option.some "LIST.range")) then pure true else (pure ((KayoMap.get (th).hooks f) == (Option.some "LIST.concat")))); if __k_sc_4 then (do let __k_fl_5 ← (pure xs); let __k_fi_6 ← (pure true); __k_fl_5.foldlM (fun acc x => (if acc then ((__kayo_req_certain th x)) else pure false)) __k_fi_6) else pure false) | _ => (pure false)) else pure false))
-def __kayo_body_certain (th : Theory) (p : KorePattern) : KayoBody kayo_countedIn kayo_countedOut Empty Bool :=
+abbrev __kayo_req_counted {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_certainIn kayo_certainOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_counted th p)) fun
+    | .ret_counted v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_certain (th : Theory) (p : KorePattern) : KayoBody kayo_certainIn kayo_certainOut Empty Bool :=
   (match p with | (KorePattern.Dv _ _) => (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_held th p)); pure (!__k_nb_0)) | (KorePattern.App (KoreApp.App f _ xs)) => (do let __k_sc_6 ← (do let __k_sc_3 ← (do let __k_sc_2 ← (do let __k_sc_1 ← (if (f == "inj") then pure true else (pure (KayoSet.contains (th).total f))); if __k_sc_1 then pure true else (if (KayoSet.contains (th).ctors f) then (pure ((__kayo_fn_reading th "constructor-term-value-count") == (Option.some "one-value"))) else pure false)); if __k_sc_2 then pure true else (pure (__kayo_fn_is_coll_ctor (KayoMap.getOr (th).hooks f "")))); if __k_sc_3 then (do let __k_fl_4 ← (pure xs); let __k_fi_5 ← (pure true); __k_fl_4.foldlM (fun acc x => (if acc then ((__kayo_req_certain th x)) else pure false)) __k_fi_5) else pure false); if __k_sc_6 then pure true else ((__kayo_req_counted th p))) | _ => (pure false))
-def kayo_counted_body : kayo_countedIn → KayoBody kayo_countedIn kayo_countedOut Empty kayo_countedOut
-  | .call_counted th p => do let v ← __kayo_body_counted th p; pure (.ret_counted v)
+def __kayo_body_counted (th : Theory) (p : KorePattern) : KayoBody kayo_certainIn kayo_certainOut Empty Bool :=
+  (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_made_of th p)); pure (__k_cmp_0 != Option.none)); if __k_sc_1 then pure true else (do let __k_sc_3 ← (do let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_list_count th p)); pure (__k_cmp_2 != Option.none)); if __k_sc_3 then (match p with | (KorePattern.App (KoreApp.App f [] xs)) => (do let __k_sc_4 ← (if ((KayoMap.get (th).hooks f) == (Option.some "LIST.range")) then pure true else (pure ((KayoMap.get (th).hooks f) == (Option.some "LIST.concat")))); if __k_sc_4 then (do let __k_fl_5 ← (pure xs); let __k_fi_6 ← (pure true); __k_fl_5.foldlM (fun acc x => (if acc then ((__kayo_req_certain th x)) else pure false)) __k_fi_6) else pure false) | _ => (pure false)) else pure false))
+def kayo_certain_body : kayo_certainIn → KayoBody kayo_certainIn kayo_certainOut Empty kayo_certainOut
   | .call_certain th p => do let v ← __kayo_body_certain th p; pure (.ret_certain v)
-def kayo_counted_step (r : kayo_countedIn → Outcome kayo_countedOut) (s : kayo_countedIn) := (kayo_counted_body s).run r
-theorem kayo_counted_fuel_mono : FuelMono (runFuel kayo_counted_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_counted_body)
-def __kayo_fn_counted_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_counted_step fuel (.call_counted th p) with
-  | .ret_counted v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_counted := @__kayo_fn_counted_fuel
-def __kayo_fn_counted (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_counted_fuel defaultFuel th p
+  | .call_counted th p => do let v ← __kayo_body_counted th p; pure (.ret_counted v)
+def kayo_certain_step (r : kayo_certainIn → Outcome kayo_certainOut) (s : kayo_certainIn) := (kayo_certain_body s).run r
+theorem kayo_certain_fuel_mono : FuelMono (runFuel kayo_certain_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_certain_body)
+theorem kayo_certain_step_eq (__r : kayo_certainIn → Outcome kayo_certainOut) (th : Theory) (p : KorePattern) :
+    kayo_certain_step __r (.call_certain th p) =
+      KayoProg.run (do let v ← __kayo_body_certain th p; pure (.ret_certain v)) __r := rfl
+abbrev kayo_countedIn := kayo_certainIn
+abbrev kayo_countedOut := kayo_certainOut
+abbrev kayo_counted_step := kayo_certain_step
+theorem kayo_counted_fuel_mono : FuelMono (runFuel kayo_counted_step) := kayo_certain_fuel_mono
+theorem kayo_counted_step_eq (__r : kayo_certainIn → Outcome kayo_certainOut) (th : Theory) (p : KorePattern) :
+    kayo_counted_step __r (.call_counted th p) =
+      KayoProg.run (do let v ← __kayo_body_counted th p; pure (.ret_counted v)) __r := rfl
 def __kayo_fn_certain_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_counted_step fuel (.call_certain th p) with
+  match ← runFuel kayo_certain_step fuel (.call_certain th p) with
   | .ret_certain v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_certain := @__kayo_fn_certain_fuel
 def __kayo_fn_certain (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_certain_fuel defaultFuel th p
+def __kayo_fn_counted_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_certain_step fuel (.call_counted th p) with
+  | .ret_counted v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_counted := @__kayo_fn_counted_fuel
+def __kayo_fn_counted (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_counted_fuel defaultFuel th p
 end
 @[expose] section
 inductive kayo_doubtful_atomsIn where
