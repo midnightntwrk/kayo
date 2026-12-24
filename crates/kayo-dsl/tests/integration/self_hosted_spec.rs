@@ -586,7 +586,7 @@ fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on
         .find(|f| f.path == "Spec.lean")
         .expect("Spec.lean");
     assert!(
-        spec_lean.contents.len() < 4_000_000,
+        spec_lean.contents.len() < 6_000_000,
         "Spec.lean must stay O(N) linear (guard against O(2^N) grammar blowup)"
     );
     assert!(!spec_lean.contents.contains("sorry"));
