@@ -2397,6 +2397,8 @@ struct Loaded {
     base: PathBuf,
     /// Machines that cannot be fuzzed, with the reason.
     skipped: BTreeMap<String, String>,
+    /// World-1 digest of the package that declares every subject.
+    digest: String,
 }
 
 fn load_specs(target: &Path) -> Result<Loaded, CliError> {
@@ -2451,6 +2453,7 @@ fn load_specs(target: &Path) -> Result<Loaded, CliError> {
         specs: subjects.into_iter().map(spec).collect(),
         base,
         skipped,
+        digest: package.core.semantic_digest.clone(),
     })
 }
 
@@ -2692,6 +2695,7 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
         specs,
         base,
         skipped,
+        digest,
     } = load_specs(&args.target)?;
     let mut report = FuzzReport {
         schema: "kayo-fuzz/1",
@@ -2743,50 +2747,63 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
         report.campaigns.push(campaign);
     }
     report.verdict = report.decide();
-    if let Some(first) = specs.first() {
-        let status = match report.verdict {
-            "agreed" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
-            "failed" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
-                count: report.findings.len().max(1),
-            },
-            _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
-        };
-        let total_traces: usize = report.campaigns.iter().map(|c| c.traces).sum();
-        let mut findings_preview: Vec<String> = report
-            .campaigns
-            .iter()
-            .flat_map(|c| c.buckets.iter().map(|b| bucket_preview(&c.subject, b)))
-            .take(MAX_PREVIEW)
-            .collect();
-        if findings_preview.is_empty() {
-            for (subj, reason) in report.skipped.iter().take(MAX_PREVIEW) {
-                findings_preview.push(format!("skipped `{subj}`: {reason}"));
-            }
-        }
-        let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
-            schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
-            kind: kayo_dsl::lang::campaign::CampaignKind::Fuzz,
-            spec_world1_digest: first.core.semantic_digest.clone(),
-            subject_or_adapter: Some(report.adapter.clone()),
-            status,
-            trials: Some(args.trials),
-            steps: Some(args.steps),
-            seed: Some(args.seed),
-            max_exponent_tenths: None,
-            crash_depth: None,
-            summary: format!(
-                "{} trace(s) across {} subject(s), {} finding(s) [{}]",
-                total_traces,
-                report.campaigns.len(),
-                report.findings.len(),
-                report.verdict
-            ),
-            findings_preview,
-            recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
-        };
-        crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
-    }
+    let receipt = fuzz_receipt(args, &digest, &report);
+    crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
     Ok(report)
+}
+
+fn fuzz_receipt(
+    args: &FuzzArgs,
+    digest: &str,
+    report: &FuzzReport,
+) -> kayo_dsl::lang::campaign::CampaignReceipt {
+    let status = match report.verdict {
+        "agreed" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+        "failed" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+            count: report.findings.len().max(1),
+        },
+        _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
+    };
+    let total_traces: usize = report.campaigns.iter().map(|c| c.traces).sum();
+    let mut findings_preview: Vec<String> = report
+        .campaigns
+        .iter()
+        .flat_map(|c| c.buckets.iter().map(|b| bucket_preview(&c.subject, b)))
+        .take(MAX_PREVIEW)
+        .collect();
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|(subject, reason)| format!("skipped `{subject}`: {reason}"));
+    findings_preview.extend(skipped.take(MAX_PREVIEW.saturating_sub(findings_preview.len())));
+    let subjects: Vec<String> = report
+        .campaigns
+        .iter()
+        .map(|c| format!("`{}`", c.subject))
+        .collect();
+    kayo_dsl::lang::campaign::CampaignReceipt {
+        schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+        kind: kayo_dsl::lang::campaign::CampaignKind::Fuzz,
+        spec_world1_digest: digest.to_owned(),
+        subject_or_adapter: Some(report.adapter.clone()),
+        status,
+        trials: Some(args.trials),
+        steps: Some(args.steps),
+        seed: Some(args.seed),
+        max_exponent_tenths: None,
+        crash_depth: None,
+        summary: format!(
+            "{} trace(s) across {} subject(s) ({}), {} skipped, {} finding(s) [{}]",
+            total_traces,
+            subjects.len(),
+            subjects.join(", "),
+            report.skipped.len(),
+            report.findings.len(),
+            report.verdict
+        ),
+        findings_preview,
+        recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
+    }
 }
 
 fn replay(target: &Path, finding: &FuzzFinding, adapter: &Adapter) -> Result<(), CliError> {
@@ -2901,7 +2918,10 @@ fn unmeasurable(f: &FnDecl) -> Option<String> {
     Some(format!("no input generator for parameter `{}`", param.name))
 }
 
-fn measure_cliffs(args: &FuzzArgs) -> Result<CliffsSummary, CliError> {
+fn measure_cliffs(
+    args: &FuzzArgs,
+    record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
+) -> Result<CliffsSummary, CliError> {
     let core = load_package(&resolve_target(&args.target)?.entry)?.core;
     let mut hint = None;
     let entries: Vec<&FnDecl> = if let Some(name) = &args.cliffs_entry {
@@ -2977,7 +2997,9 @@ fn measure_cliffs(args: &FuzzArgs) -> Result<CliffsSummary, CliError> {
         .iter()
         .filter(|e| e.scaling.has_cliff())
         .count();
-    record_cliffs_receipt(args, &core.semantic_digest, &out, cliff_count);
+    if args.cliffs_entry.is_none() {
+        record(&cliffs_receipt(args, &core.semantic_digest, &out, cliff_count));
+    }
     Ok(out)
 }
 
@@ -3005,7 +3027,12 @@ fn cliff_preview(report: &CliffsReport) -> String {
     )
 }
 
-fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cliff_count: usize) {
+fn cliffs_receipt(
+    args: &FuzzArgs,
+    digest: &str,
+    out: &CliffsSummary,
+    cliff_count: usize,
+) -> kayo_dsl::lang::campaign::CampaignReceipt {
     let max_exp_tenths = out
         .entries
         .iter()
@@ -3051,7 +3078,7 @@ fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cli
         .iter()
         .map(|(name, reason)| format!("skipped `{name}`: {reason}"));
     findings_preview.extend(skipped.take(MAX_PREVIEW.saturating_sub(findings_preview.len())));
-    let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
+    kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::Cliffs,
         spec_world1_digest: digest.to_owned(),
@@ -3071,8 +3098,7 @@ fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cli
         ),
         findings_preview,
         recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
-    };
-    crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
+    }
 }
 
 impl CliffsSummary {
@@ -4024,7 +4050,9 @@ fn output(
 /// Returns [`CliError`] on an invalid target or adapter, and for a stale finding.
 pub fn run(args: &FuzzArgs, json: bool) -> Result<(bool, String), CliError> {
     if args.cliffs {
-        let report = measure_cliffs(args)?;
+        let report = measure_cliffs(args, |receipt| {
+            crate::cache_adapter::record_user_campaign_receipt(&args.target, receipt);
+        })?;
         return Ok((
             report.verdict == PASSED,
             output(&report, json, || report.render())?,
@@ -5094,7 +5122,7 @@ pub fn size(xs: List<U64>) -> U64 { count(xs) }
 ";
         let (_dir, mut args) = spec_args(source);
         args.cliffs = true;
-        let report = measure_cliffs(&args).expect("pub");
+        let report = measure_cliffs(&args, |_| {}).expect("pub");
         assert_eq!(report.verdict, PASSED, "{}", report.render());
         assert_eq!((report.scope.as_str(), report.hint), ("pub-fns", None));
         let measured: Vec<&str> = report.entries.iter().map(|e| e.entry.as_str()).collect();
@@ -5102,19 +5130,91 @@ pub fn size(xs: List<U64>) -> U64 { count(xs) }
         assert!(report.skipped.is_empty(), "{}", report.render());
 
         args.cliffs_entry = Some("count".to_owned());
-        let report = measure_cliffs(&args).expect("private entry");
+        let report = measure_cliffs(&args, |_| {}).expect("private entry");
         assert_eq!((report.scope.as_str(), report.verdict), ("count", PASSED));
 
         let (_dir, mut args) = spec_args(&source.replace("pub fn", "fn"));
         args.cliffs = true;
-        let report = measure_cliffs(&args).expect("no pub");
+        let report = measure_cliffs(&args, |_| {}).expect("no pub");
         assert_eq!(report.verdict, "inconclusive");
         assert!(report.entries.is_empty() && report.skipped.is_empty());
         assert!(report.render().contains(NO_PUB_FNS), "{}", report.render());
         args.all_fns = true;
-        let report = measure_cliffs(&args).expect("all");
+        let report = measure_cliffs(&args, |_| {}).expect("all");
         assert_eq!((report.scope.as_str(), report.hint), ("all-fns", None));
         assert!(report.skipped.contains_key("choose"));
+    }
+
+    #[test]
+    fn fuzz_cliffs_entry_run_records_no_receipt() {
+        let (_dir, mut args) = spec_args(
+            "pub fn double(x: U64) -> U64 { U64::wrapping_add(x, x) }
+pub fn same(x: U64) -> U64 { x }
+",
+        );
+        args.cliffs = true;
+        let receipts = |args: &FuzzArgs| {
+            let mut receipts = Vec::new();
+            measure_cliffs(args, |r| receipts.push(r.clone())).expect("cliffs");
+            receipts
+        };
+        let full = receipts(&args);
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].subject_or_adapter.as_deref(), Some("pub-fns"));
+        args.cliffs_entry = Some("same".to_owned());
+        assert!(receipts(&args).is_empty());
+    }
+
+    #[test]
+    fn fuzz_receipt_names_every_subject_and_skip_of_the_package() {
+        use kayo_dsl::lang::campaign::CampaignStatus;
+        let machine = |name: &str| {
+            format!(
+                "pub machine {name} {{
+    tapes {{ n: U64 }}
+    rule set(v: U64) {{ n: _ => v }}
+}}
+"
+            )
+        };
+        let (_dir, mut args) = spec_args(&format!("{}{}", machine("Left"), machine("Right")));
+        args.trials = 5;
+        args.steps = 3;
+        let loaded = load_specs(&args.target).expect("specs");
+        assert_eq!(loaded.specs.len(), 2);
+        let digest = &loaded.digest;
+        assert!(loaded.specs.iter().all(|s| s.core.semantic_digest == *digest));
+
+        let mut report = fuzz(&args, &Adapter::Leg(CompareLeg::Native)).expect("fuzz");
+        assert_eq!(report.verdict, "agreed", "{}", report.render());
+        let receipt = fuzz_receipt(&args, digest, &report);
+        assert_eq!(receipt.status, CampaignStatus::Clean);
+        assert_eq!(&receipt.spec_world1_digest, digest);
+        for part in ["`Left`", "`Right`", "0 skipped"] {
+            assert!(receipt.summary.contains(part), "{part}: {}", receipt.summary);
+        }
+
+        report
+            .skipped
+            .insert("Cell".to_owned(), "the machine is generic".to_owned());
+        report.campaigns[0].buckets.push(FailureBucket {
+            key: BucketKey::new("step", ("core-eval", "native"), "state store", "set"),
+            count: 1,
+            witness: "set(0)".to_owned(),
+        });
+        report.verdict = report.decide();
+        let receipt = fuzz_receipt(&args, digest, &report);
+        assert!(matches!(receipt.status, CampaignStatus::Findings { .. }));
+        assert!(receipt.summary.contains("1 skipped"), "{}", receipt.summary);
+        assert!(
+            receipt.findings_preview.iter().any(|f| f.contains("skipped `Cell`")),
+            "{receipt:?}"
+        );
+
+        report.campaigns[0].buckets.clear();
+        report.verdict = report.decide();
+        let receipt = fuzz_receipt(&args, digest, &report);
+        assert_eq!(receipt.status, CampaignStatus::Inconclusive);
     }
 
     #[test]

@@ -435,6 +435,11 @@ fn gate_subject(
             "--secret and --disclosure need a .kayo package subject".to_owned(),
         ));
     }
+    if args.refinement.is_some() {
+        return Err(CliError::InvalidArgument(
+            "--refinement selects a refinement of a .kayo package subject".to_owned(),
+        ));
+    }
     if args.comparator.is_some() {
         return Err(CliError::InvalidArgument(
             "a comparator JSON subject cannot take --comparator".to_owned(),
@@ -2135,6 +2140,25 @@ fn verdict_of(
 /// # Errors
 /// Returns [`CliError`] on elaboration, emission, or gate errors.
 pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
+    build_with(args, |receipt| {
+        crate::cache_adapter::record_user_campaign_receipt(&args.subject.path, receipt);
+    })
+}
+
+fn build_with(
+    args: &RefineArgs,
+    record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
+) -> Result<RefineReport, CliError> {
+    let report = evaluate_report(args)?;
+    if args.subject.refinement.is_none()
+        && let Some(package) = &report.package
+    {
+        record(&refine_receipt(args, &package.world1_digest, &report));
+    }
+    Ok(report)
+}
+
+fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
     if args.verify_lean && args.emit_lean.is_none() {
         return Err(CliError::InvalidArgument(
             "--verify-lean requires --emit-lean <dir>".to_owned(),
@@ -2207,9 +2231,6 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
         (Some(_), None) => "package",
         _ => "gate",
     };
-    if let Some(pkg) = &subject.package {
-        record_refine_receipt(args, pkg, mode, verdict, &subject.adequacy);
-    }
     Ok(RefineReport {
         schema: "kayo-v2-refine",
         mode,
@@ -2223,26 +2244,41 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
     })
 }
 
-fn record_refine_receipt(
+fn refine_receipt(
     args: &RefineArgs,
-    pkg: &LoadedPackage,
-    mode: &str,
-    verdict: &str,
-    adequacy: &[AdequacyView],
-) {
-    let failed_gates: usize = adequacy
+    digest: &str,
+    report: &RefineReport,
+) -> kayo_dsl::lang::campaign::CampaignReceipt {
+    let plausible: VecDeque<String> = report
+        .plausible
         .iter()
-        .flat_map(|a| &a.gates)
-        .filter(|g| g.status == "failed")
-        .count();
-    let status = match verdict {
-        "accepted" | "elaborated" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
-        "rejected" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
-            count: failed_gates.max(1),
-        },
-        _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
-    };
-    let findings_preview: Vec<String> = adequacy
+        .flat_map(|p| &p.rows)
+        .filter_map(|row| match &row.verdict {
+            OracleVerdict::Counterexample { witness } => {
+                Some(format!("kayo_plausible {}: {witness}", row.obligation))
+            }
+            _ => None,
+        })
+        .collect();
+    let comparator: VecDeque<String> = report
+        .comparator
+        .iter()
+        .filter(|run| !run.accepted)
+        .flat_map(|run| {
+            run.problems
+                .iter()
+                .map(move |problem| format!("comparator {}: {problem}", run.config))
+        })
+        .collect();
+    let lean: VecDeque<String> = report
+        .lean
+        .iter()
+        .filter_map(|l| l.verify.as_ref())
+        .filter(|v| !v.accepted)
+        .map(|v| format!("lean verify: {}", v.error.as_ref().unwrap_or(&v.judgement)))
+        .collect();
+    let adequacy: VecDeque<String> = report
+        .adequacy
         .iter()
         .flat_map(|a| {
             a.gates
@@ -2250,13 +2286,33 @@ fn record_refine_receipt(
                 .filter(|g| g.status == "failed")
                 .map(move |g| format!("{} {}: {}", a.refinement, g.gate, g.detail))
         })
-        .take(5)
         .collect();
-    let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
+    let mut undecided: VecDeque<String> = report
+        .plausible
+        .iter()
+        .filter(|p| p.status == "inconclusive")
+        .map(|p| format!("kayo_plausible: {}", p.detail))
+        .collect();
+    if report.verdict == "elaborated" {
+        undecided.push_back(
+            "no Lean check ran; pass --comparator, or --emit-lean <dir> --verify-lean".to_owned(),
+        );
+    }
+    let failed_gates = adequacy.len();
+    let findings = plausible.len() + comparator.len() + lean.len() + failed_gates;
+    let status = match report.verdict {
+        "accepted" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+        "rejected" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+            count: findings.max(1),
+        },
+        _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
+    };
+    let findings_preview = take_turns(vec![plausible, comparator, lean, adequacy, undecided], 5);
+    kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::Refine,
-        spec_world1_digest: pkg.core.semantic_digest.clone(),
-        subject_or_adapter: Some(mode.to_owned()),
+        spec_world1_digest: digest.to_owned(),
+        subject_or_adapter: Some(report.mode.to_owned()),
         status,
         trials: args.plausible_tactic.map(|n| n.get() as usize),
         steps: Some(args.subject.max_stutter),
@@ -2265,14 +2321,13 @@ fn record_refine_receipt(
         crash_depth: None,
         summary: format!(
             "{} refinement(s), {} failed gate(s) [{}]",
-            adequacy.len(),
+            report.adequacy.len(),
             failed_gates,
-            verdict
+            report.verdict
         ),
         findings_preview,
         recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
-    };
-    crate::cache_adapter::record_user_campaign_receipt(&args.subject.path, &receipt);
+    }
 }
 
 /// Runs `kayo refine` and returns `(clean_exit, rendered_output)`.
@@ -2377,11 +2432,13 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
 
 #[cfg(test)]
 mod tests {
+    use kayo_dsl::lang::campaign::{CampaignReceipt, CampaignStatus, normalize_world1_digest};
+
     use super::*;
 
     /// `Fast::bump` leaves `todo` extra increments to the automatic rule `drain`.
-    fn counter(bump: &str, drain: &str, map: &str, tests: &str) -> CoreProgram {
-        kayo_dsl::lang::elaborate_spec(&format!(
+    fn counter_source(bump: &str, drain: &str, map: &str, tests: &str) -> String {
+        format!(
             "pub abi CounterAbi {{ rule bump(); rule total() -> U64; }}
 pub machine Base : CounterAbi {{
     tapes {{ n: U64 }}
@@ -2398,8 +2455,12 @@ fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool {{ {map} }}
 refinement FastRefinesBase : Fast => Base {{ map = agree; observes = {{ bump, total }}; }}
 {tests}
 "
-        ))
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        )
+    }
+
+    fn counter(bump: &str, drain: &str, map: &str, tests: &str) -> CoreProgram {
+        kayo_dsl::lang::elaborate_spec(&counter_source(bump, drain, map, tests))
+            .unwrap_or_else(|e| panic!("{e:?}"))
     }
 
     const EXACT: &str = "i.last.tapes.n == s.last.tapes.n && i.last.tapes.todo == 0";
@@ -2519,18 +2580,21 @@ test i { Fast::init({ n: 4 }).total() }
         assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
     }
 
-    fn refine(source: &str, extra: &[&str], json: bool) -> (bool, String) {
+    fn refine_args(path: &Path, extra: &[&str]) -> RefineArgs {
         #[derive(clap::Parser)]
         struct Cli {
             #[command(flatten)]
             args: RefineArgs,
         }
+        let argv = ["refine", path.to_str().expect("utf-8")];
+        <Cli as clap::Parser>::parse_from(argv.iter().chain(extra)).args
+    }
+
+    fn refine(source: &str, extra: &[&str], json: bool) -> (bool, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("pkg.kayo");
         std::fs::write(&path, source).expect("write");
-        let argv = ["refine", path.to_str().expect("utf-8")];
-        let cli = <Cli as clap::Parser>::parse_from(argv.iter().chain(extra));
-        run(&cli.args, json).expect("refine")
+        run(&refine_args(&path, extra), json).expect("refine")
     }
 
     #[test]
@@ -2596,6 +2660,135 @@ test i { Fast::init({ n: 4 }).total() }
             "{text}"
         );
         assert!(text.starts_with("refine [package]: ELABORATED"), "{text}");
+    }
+
+    fn refine_receipts(
+        source: &str,
+        extra: &[&str],
+    ) -> (RefineReport, Vec<CampaignReceipt>, String) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("pkg.kayo");
+        std::fs::write(&path, source).expect("write");
+        let args = refine_args(&path, extra);
+        let mut receipts = Vec::new();
+        let report = build_with(&args, |r| receipts.push(r.clone())).expect("refine");
+        let digest = load_package(&path).expect("package").core.semantic_digest.clone();
+        (report, receipts, digest)
+    }
+
+    #[test]
+    fn refine_receipt_of_a_falsified_law_is_not_clean() {
+        if !kayo_lang_verify::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let trap = "pub transparent fn id(b: U8) -> U8 { if b == 77 { 0 } else { b } }
+law same: forall b: U8. id(b) == b;
+test t { id(3) }
+";
+        let (report, receipts, digest) = refine_receipts(trap, &["--plausible-tactic=2000"]);
+        assert_eq!(report.verdict, "rejected");
+        let [receipt] = &receipts[..] else {
+            panic!("{receipts:?}");
+        };
+        assert_eq!(receipt.status, CampaignStatus::Findings { count: 1 });
+        assert_eq!(
+            normalize_world1_digest(&receipt.spec_world1_digest),
+            normalize_world1_digest(&digest)
+        );
+        assert!(
+            receipt.findings_preview.iter().any(|f| f.contains("b := 77")),
+            "{receipt:?}"
+        );
+    }
+
+    #[test]
+    fn refine_receipt_needs_the_whole_package() {
+        let (_, receipts, digest) = refine_receipts(&negated(""), &[]);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(
+            normalize_world1_digest(&receipts[0].spec_world1_digest),
+            normalize_world1_digest(&digest)
+        );
+        let (_, receipts, _) =
+            refine_receipts(&negated(""), &["--refinement", "NegRefinesBase"]);
+        assert!(receipts.is_empty(), "{receipts:?}");
+    }
+
+    #[test]
+    fn refine_receipt_is_clean_only_after_a_lean_verdict() {
+        let (mut report, receipts, digest) = refine_receipts(&negated(""), &[]);
+        assert_eq!(report.verdict, "elaborated");
+        assert_eq!(receipts[0].status, CampaignStatus::Inconclusive);
+        assert!(
+            receipts[0].findings_preview[0].contains("--verify-lean"),
+            "{receipts:?}"
+        );
+
+        report.verdict = "accepted";
+        let args = refine_args(Path::new("pkg.kayo"), &[]);
+        let receipt = refine_receipt(&args, &digest, &report);
+        assert_eq!(receipt.status, CampaignStatus::Clean);
+        assert!(receipt.findings_preview.is_empty(), "{receipt:?}");
+    }
+
+    #[test]
+    fn refine_receipt_previews_every_kind_of_failure() {
+        let (mut report, _, digest) =
+            refine_receipts(&counter_source("3", "1", EXACT, TESTS), &[]);
+        assert!(report.adequacy[0].gates.iter().any(|g| g.status == "failed"));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let gate = tmp.path().join("gate.json");
+        std::fs::write(&gate, r#"{"judgement": "rejected", "report": {}}"#).expect("write");
+        let mut run = run_gate(&gate, false).expect("gate");
+        run.status = "rejected";
+        run.problems = (0..9).map(|i| format!("gate problem {i}")).collect();
+        report.comparator = Some(run);
+        report.lean = Some(LeanView {
+            package: "Pkg".to_owned(),
+            files_written: 0,
+            theorems: Vec::new(),
+            verify: Some(LeanVerifyView {
+                accepted: false,
+                judgement: "rejected".to_owned(),
+                sandboxed: true,
+                paranoid: false,
+                kernels: Vec::new(),
+                six_tuple: None,
+                premises: BTreeMap::new(),
+                error: Some("lean problem".to_owned()),
+            }),
+        });
+        report.plausible = Some(PlausibleView {
+            status: "inconclusive",
+            detail: "no goal was tested".to_owned(),
+            rows: Vec::new(),
+        });
+        report.verdict = "rejected";
+        let args = refine_args(Path::new("pkg.kayo"), &[]);
+        let receipt = refine_receipt(&args, &digest, &report);
+        assert_eq!(receipt.findings_preview.len(), 5);
+        for part in ["gate problem 0", "lean problem", "no goal was tested", "D0"] {
+            assert!(
+                receipt.findings_preview.iter().any(|f| f.contains(part)),
+                "{part}: {receipt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refine_gate_subject_rejects_every_package_option() {
+        for extra in [
+            &["--refinement", "R"][..],
+            &["--secret", "key"],
+            &["--comparator", "other.json"],
+            &["--discharge", "p=t"],
+        ] {
+            let args = refine_args(Path::new("absent.json"), extra);
+            let err = build_with(&args, |_| panic!("receipt"))
+                .expect_err("package option")
+                .to_string();
+            assert!(err.contains(extra[0]), "{extra:?}: {err}");
+        }
     }
 
     fn vault(check: &str) -> String {

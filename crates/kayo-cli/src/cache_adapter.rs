@@ -193,14 +193,11 @@ fn render_cache_report(report: &CacheCommandReport) -> String {
     out
 }
 
-/// Returns the default per-UID user CAS directory (`$XDG_CACHE_HOME/kayo/cas` or
-/// `$HOME/.cache/kayo/cas`), or `None` when neither yields an absolute path.
-///
-/// Never falls back to a working-directory-relative path.
 /// Best-effort persistence of one exploratory campaign receipt into the user's CAS store.
 ///
-/// Silently skips persistence when the current executable has no digest or no user cache directory
-/// resolves, matching `kayo hillclimb`'s cache policy.
+/// Warns on standard error when the store cannot be opened or written.
+/// Skips persistence when the current executable has no digest or no user cache directory resolves,
+/// matching `kayo hillclimb`'s cache policy.
 pub fn record_user_campaign_receipt(
     target: &std::path::Path,
     receipt: &kayo_dsl::lang::campaign::CampaignReceipt,
@@ -211,13 +208,25 @@ pub fn record_user_campaign_receipt(
     let Some(dir) = default_user_cas_dir() else {
         return;
     };
-    let Ok(store) = CasStore::open(&dir) else {
-        return;
-    };
+    if let Err(reason) = persist_campaign_receipt(&dir, target, receipt) {
+        eprintln!(
+            "warning: the `{}` campaign receipt was not saved to {}: {reason}",
+            receipt.kind.as_str(),
+            dir.display()
+        );
+    }
+}
+
+fn persist_campaign_receipt(
+    dir: &std::path::Path,
+    target: &std::path::Path,
+    receipt: &kayo_dsl::lang::campaign::CampaignReceipt,
+) -> Result<(), String> {
+    let store = CasStore::open(dir).map_err(|e| format!("open the store: {e}"))?;
     let resolved = kayo_dsl::lang::flow::resolve_hillclimb_manifest(target);
     let project_id = kayo_dsl::lang::campaign::canonical_project_id(&resolved);
     let toolchain = kayo_dsl::lang::cache::detect_external_tools();
-    let _ = kayo_dsl::lang::campaign::record_campaign_receipt(&store, toolchain, &project_id, receipt);
+    kayo_dsl::lang::campaign::record_campaign_receipt(&store, toolchain, &project_id, receipt)
 }
 
 /// Default per-user CAS directory (`$XDG_CACHE_HOME/kayo/cas` or `$HOME/.cache/kayo/cas`), or
@@ -323,6 +332,45 @@ mod tests {
         assert_eq!(store.entry_count().expect("count"), 1);
         run(&["gc", "--all"]);
         assert_eq!(store.entry_count().expect("count"), 0);
+    }
+
+    #[test]
+    fn campaign_receipt_persistence_reports_open_and_write_failures() {
+        use kayo_dsl::lang::campaign::{
+            CAMPAIGN_RECEIPT_SCHEMA, CampaignKind, CampaignReceipt, CampaignStatus,
+        };
+
+        let dir = tempdir().expect("create tempdir");
+        let receipt = CampaignReceipt {
+            schema: CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+            kind: CampaignKind::Fuzz,
+            spec_world1_digest: "ab".repeat(32),
+            subject_or_adapter: None,
+            status: CampaignStatus::Clean,
+            trials: None,
+            steps: None,
+            seed: None,
+            max_exponent_tenths: None,
+            crash_depth: None,
+            summary: String::new(),
+            findings_preview: Vec::new(),
+            recorded_at_unix: 0,
+        };
+        let persist =
+            |cas: &std::path::Path| super::persist_campaign_receipt(cas, dir.path(), &receipt);
+
+        persist(&dir.path().join("cas")).expect("writable store");
+
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").expect("write");
+        let err = persist(&file).expect_err("the store root is a file");
+        assert!(err.contains("open"), "{err}");
+
+        let blocked = dir.path().join("blocked");
+        let store = CasStore::open(&blocked).expect("open cas");
+        std::fs::write(store.tmp_dir(), b"").expect("write");
+        let err = persist(&blocked).expect_err("the temporary directory is a file");
+        assert!(err.contains("campaign receipt blob"), "{err}");
     }
 
     #[test]
