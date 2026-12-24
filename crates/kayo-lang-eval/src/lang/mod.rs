@@ -6,6 +6,7 @@ pub use kayo_lang_core::lang::*;
 pub mod bisect;
 pub mod core_eval;
 pub mod project;
+pub mod reduce;
 
 use core_eval::{EvalOutcome, eval_program};
 

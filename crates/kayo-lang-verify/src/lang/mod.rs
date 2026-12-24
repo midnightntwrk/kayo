@@ -5,6 +5,7 @@
 pub use kayo_lang_core::lang::*;
 pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, project};
 
+pub mod adapter_proto;
 pub mod backend;
 pub mod cache;
 pub mod compare;
