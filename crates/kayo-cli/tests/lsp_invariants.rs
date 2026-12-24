@@ -78,6 +78,21 @@ impl LspSession {
         Self::spawn_process(&spec)
     }
 
+    fn spawn_spec_core(spec_manifest: &Path) -> Self {
+        let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
+            .args([
+                "lsp",
+                "--stdio",
+                "--sandbox",
+                "core",
+                "--spec",
+                spec_manifest.to_str().expect("utf8 spec path"),
+            ])
+            .stderr_mode(StderrMode::default())
+            .timeout(Duration::from_secs(60));
+        Self::spawn_process(&spec)
+    }
+
     fn spawn_process(spec: &ProcessSpec) -> Self {
         let mut child = StreamingChild::spawn(spec).expect("spawn kayo lsp --stdio");
         let stdin = child.take_stdin().expect("lsp stdin");
@@ -225,6 +240,22 @@ impl LspSession {
             "jsonrpc": "2.0",
             "id": id,
             "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }
+        }));
+        let resp =
+            self.recv_next_matching(Duration::from_secs(20), |m| m.get("id") == Some(&json!(id)));
+        resp["result"].clone()
+    }
+
+    fn completion(&mut self, uri: &str, line: u32, character: u32) -> Value {
+        let id = self.alloc_id();
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/completion",
             "params": {
                 "textDocument": { "uri": uri },
                 "position": { "line": line, "character": character }
@@ -477,4 +508,207 @@ fn lsp_invariants_jsonrpc_pipelined_utf8_framing_and_restore() {
         restored_syms, open_syms,
         "restoring original text must reproduce byte-identical documentSymbol"
     );
+}
+
+struct KoreEdit {
+    file: &'static str,
+    probe: &'static str,
+    broken: (&'static str, &'static str),
+}
+
+const KORE_EDITS: &[KoreEdit] = &[
+    KoreEdit {
+        file: "def-all-sentences.kore",
+        probe: "\\equals{S{}, R}",
+        broken: ("where a{}(X:S{}) :=", "where a{}(X:S{})"),
+    },
+    KoreEdit {
+        file: "fmt-canonical-comments-and-layout.kore",
+        probe: "#default",
+        broken: ("\"p\" = \"r\"", "\"p\" \"r\""),
+    },
+    KoreEdit {
+        file: "fmt-comments-and-layout.kore",
+        probe: "symbol c{}()",
+        broken: ("endmodule", ""),
+    },
+    KoreEdit {
+        file: "lex-quoted-hyphenated-names.kore",
+        probe: "x'{X'}",
+        broken: ("a'-'{}", "a'-'"),
+    },
+    KoreEdit {
+        file: "lex-escape-edges.kore",
+        probe: "module M",
+        broken: ("endmodule []", "endmodule"),
+    },
+    KoreEdit {
+        file: "hook-string-chr-last-surrogate.kore",
+        probe: "o{}(\\dv{N{}}",
+        broken: ("\\dv{N{}}(\"57343\")", "\\dv{N{}}(57343)"),
+    },
+    KoreEdit {
+        file: "malformed-n33-raw-non-ascii-literal.kore",
+        probe: "symbol Lblb{}",
+        broken: ("[label{}(\"é\")]", "[label{}(é)]"),
+    },
+];
+
+const WIDE_COMMENT: &str = "/* λ🦀 \\dv{} \"é */ ";
+
+fn utf16_position(text: &str, byte: usize) -> (u32, u32) {
+    let before = &text[..byte];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line = before.matches('\n').count();
+    let character = before[line_start..].encode_utf16().count();
+    (
+        u32::try_from(line).expect("u32 line"),
+        u32::try_from(character).expect("u32 character"),
+    )
+}
+
+fn shift_positions(v: &mut Value, at: (u32, u32), width: u32) {
+    match v {
+        Value::Object(fields) => {
+            if let (Some(line), Some(character)) = (
+                fields.get("line").and_then(Value::as_u64),
+                fields.get("character").and_then(Value::as_u64),
+            ) {
+                if line == u64::from(at.0) && character >= u64::from(at.1) {
+                    fields.insert("character".to_owned(), json!(character + u64::from(width)));
+                }
+            } else {
+                for field in fields.values_mut() {
+                    shift_positions(field, at, width);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                shift_positions(item, at, width);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct KoreView {
+    diagnostics: Value,
+    symbols: Value,
+    hovers: Vec<Value>,
+    completions: Vec<Value>,
+}
+
+fn kore_view(
+    session: &mut LspSession,
+    uri: &str,
+    published: &Value,
+    probes: &[(u32, u32)],
+) -> KoreView {
+    KoreView {
+        diagnostics: published["params"].clone(),
+        symbols: session.document_symbols(uri),
+        hovers: probes
+            .iter()
+            .map(|&(line, character)| session.hover(uri, line, character))
+            .collect(),
+        completions: probes
+            .iter()
+            .map(|&(line, character)| session.completion(uri, line, character))
+            .collect(),
+    }
+}
+
+#[test]
+fn lsp_invariants_kore_in_kayo_incremental_equals_fresh() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kore-in-kayo");
+    let manifest = root.join("spec/kayo.toml");
+    let mut inc = LspSession::spawn_spec_core(&manifest);
+    let mut fresh = LspSession::spawn_spec_core(&manifest);
+    let capabilities = inc.initialize()["result"]["capabilities"].clone();
+    assert_eq!(capabilities["documentSymbolProvider"], json!(true));
+    let _ = fresh.initialize();
+
+    for edit in KORE_EDITS {
+        let file = edit.file;
+        let uri = format!("file:///{file}");
+        let original = std::fs::read_to_string(root.join("corpus/smoke").join(file))
+            .unwrap_or_else(|e| panic!("{file}: {e}"));
+        let at = original
+            .find(edit.probe)
+            .unwrap_or_else(|| panic!("{file}: no probe `{}`", edit.probe));
+        assert!(
+            original.contains(edit.broken.0),
+            "{file}: no text `{}` to break",
+            edit.broken.0
+        );
+        let broken = original.replacen(edit.broken.0, edit.broken.1, 1);
+        let widened = format!("{}{WIDE_COMMENT}{}", &original[..at], &original[at..]);
+
+        let position = utf16_position(&original, at);
+        let wide_position = utf16_position(&widened, at + WIDE_COMMENT.len());
+        let width = wide_position.1 - position.1;
+        assert_eq!(wide_position.0, position.0);
+        assert_ne!(usize::try_from(width).expect("usize"), WIDE_COMMENT.len());
+        let probes = [(0, 0), position];
+        let wide_probes = [(0, 0), wide_position];
+
+        let published = inc.did_open(&uri, "kore", 1, &original);
+        let opened = kore_view(&mut inc, &uri, &published, &probes);
+        assert_eq!(opened.diagnostics["diagnostics"], json!([]), "{file}");
+        assert!(
+            opened.symbols.as_array().is_some_and(|s| !s.is_empty()),
+            "{file}: expected CST symbols"
+        );
+        assert!(
+            opened.completions[1]
+                .as_array()
+                .is_some_and(|c| !c.is_empty()),
+            "{file}: expected completions at {position:?}"
+        );
+        if capabilities["hoverProvider"] == json!(false) {
+            assert!(opened.hovers.iter().all(Value::is_null), "{file}");
+        }
+
+        let published = inc.did_change(&uri, 2, &broken);
+        let inc_broken = kore_view(&mut inc, &uri, &published, &probes);
+        assert!(
+            published["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|ds| ds.iter().any(|d| d["code"] == json!("cpct-recovery"))),
+            "{file}: broken edit must publish cpct-recovery: {published}"
+        );
+
+        let published = inc.did_change(&uri, 3, &widened);
+        let inc_widened = kore_view(&mut inc, &uri, &published, &wide_probes);
+        let mut shifted = opened.symbols.clone();
+        shift_positions(&mut shifted, position, width);
+        assert_eq!(
+            inc_widened.symbols, shifted,
+            "{file}: a comment must shift symbols by its UTF-16 width"
+        );
+
+        let published = inc.did_change(&uri, 4, &original);
+        let restored = kore_view(&mut inc, &uri, &published, &probes);
+        assert_eq!(restored, opened, "{file}: restored text diverged");
+
+        for (text, at_probes, expected) in [
+            (&broken, &probes, &inc_broken),
+            (&widened, &wide_probes, &inc_widened),
+        ] {
+            let published = fresh.did_open(&uri, "kore", 1, text);
+            let view = kore_view(&mut fresh, &uri, &published, at_probes);
+            assert_eq!(expected, &view, "{file}: incremental diverged from fresh");
+            fresh.send(&json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didClose",
+                "params": { "textDocument": { "uri": &uri } }
+            }));
+            let closed = fresh.wait_diagnostics(&uri);
+            assert_eq!(closed["params"]["diagnostics"], json!([]), "{file}");
+        }
+    }
+    inc.shutdown_and_exit();
+    fresh.shutdown_and_exit();
 }
