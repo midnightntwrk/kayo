@@ -937,6 +937,7 @@ cliffs = { max_exponent_tenths = 15 }
             seed: Some(0),
             max_exponent_tenths: Some(10),
             summary: "1 function(s) measured, 0 cliff(s) [passed]".to_owned(),
+            findings_preview: Vec::new(),
             recorded_at_unix: 1_700_000_000,
         };
         record_campaign_receipt(

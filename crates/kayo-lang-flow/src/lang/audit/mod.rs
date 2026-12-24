@@ -1635,7 +1635,14 @@ pub fn render_summary_text(report: &AuditReport) -> String {
                         }
                         _ => "fresh:inconclusive",
                     },
-                    crate::lang::campaign::CampaignFreshness::Stale => "stale",
+                    crate::lang::campaign::CampaignFreshness::Stale => match c.stale_reason {
+                        Some(crate::lang::campaign::CampaignStaleReason::ToolchainChanged) => {
+                            "stale:toolchain"
+                        }
+                        Some(crate::lang::campaign::CampaignStaleReason::SpecChanged) | None => {
+                            "stale:spec"
+                        }
+                    },
                     crate::lang::campaign::CampaignFreshness::NeverRun => "never-run",
                 };
                 format!("{}={tag}", c.kind.as_str())

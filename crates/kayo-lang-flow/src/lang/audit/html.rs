@@ -1135,10 +1135,17 @@ fn render_execution_strip(out: &mut String, report: &AuditReport) {
 }
 
 fn campaign_status_badge(row: &crate::lang::campaign::CampaignFreshnessRow) -> (&'static str, String) {
-    use crate::lang::campaign::{CampaignFreshness, CampaignStatus};
+    use crate::lang::campaign::{CampaignFreshness, CampaignStaleReason, CampaignStatus};
     match row.freshness {
         CampaignFreshness::NeverRun => ("muted", "never run".to_owned()),
-        CampaignFreshness::Stale => ("rev-warn", "stale (spec changed)".to_owned()),
+        CampaignFreshness::Stale => match row.stale_reason {
+            Some(CampaignStaleReason::ToolchainChanged) => {
+                ("rev-warn", "stale (toolchain changed)".to_owned())
+            }
+            Some(CampaignStaleReason::SpecChanged) | None => {
+                ("rev-warn", "stale (spec changed)".to_owned())
+            }
+        },
         CampaignFreshness::Fresh => match row.receipt.as_ref().map(|r| &r.status) {
             Some(CampaignStatus::Clean) => ("rev-ok", "fresh · clean".to_owned()),
             Some(CampaignStatus::Findings { count }) => {
@@ -1165,8 +1172,20 @@ fn render_campaigns_table(out: &mut String, rows: &[crate::lang::campaign::Campa
         let mut detail = row.receipt.as_ref().map_or_else(
             || format!("<span class=\"muted\">{}</span>", esc(&row.applicable_reason)),
             |r| {
-                let short = &r.spec_world1_digest[..r.spec_world1_digest.len().min(12)];
-                format!("{} <span class=\"mono sm muted\">(world1 {short})</span>", esc(&r.summary))
+                let norm = crate::lang::campaign::normalize_world1_digest(&r.spec_world1_digest);
+                let short = &norm[..norm.len().min(12)];
+                let mut d = format!(
+                    "{} <span class=\"mono sm muted\">(world1 {short})</span>",
+                    esc(&r.summary)
+                );
+                let preview_cls = match r.status {
+                    crate::lang::campaign::CampaignStatus::Findings { .. } => "c-fail sm mono",
+                    _ => "sm mono muted",
+                };
+                for item in &r.findings_preview {
+                    let _ = write!(d, "<div class=\"{preview_cls}\">&bull; {}</div>", esc(item));
+                }
+                d
             },
         );
         for v in &row.violations {
@@ -1230,6 +1249,69 @@ const fn gap_severity_meta(sev: GapSeverity) -> (&'static str, &'static str, &'s
     }
 }
 
+fn anchor_exists_in_report(anchor: &str, report: &AuditReport) -> bool {
+    match anchor {
+        "sec-transforms" => report.transforms.is_some(),
+        "sec-grammar-fuzz" => report.grammar_fuzz.is_some(),
+        "sec-crash-dst" => report.crash_dst.is_some(),
+        "sec-campaigns" => !report.campaigns.is_empty(),
+        "sec-refinement-adequacy" => !report.refinement_adequacy.is_empty(),
+        "sec-grammar-prod" => !report.coverage.grammar_productions.is_empty(),
+        "sec-obligations" => !report.coverage.obligations.is_empty(),
+        "sec-semantic-cov" => report.coverage.rich.is_some(),
+        "sec-fmt" => report.fmt_completeness.is_some(),
+        "sec-compiler-diag" => report
+            .axes
+            .iter()
+            .any(|a| a.key == "compiler-diagnostics" && a.passed < a.total),
+        "sec-properties" => !report.properties.is_empty(),
+        "sec-curated-mut" => report.curated_mutations.is_some(),
+        "sec-lean-pkg" => report.proofs.lean_proof_package.is_some(),
+        "sec-rules"
+        | "sec-auto-mut"
+        | "sec-spec-props"
+        | "sec-z3-laws"
+        | "sec-z3-overlaps"
+        | "sec-z3-bounds"
+        | "sec-lean-theorems"
+        | "sec-grammars" => true,
+        _ => false,
+    }
+}
+
+fn worklist_jump_target(axis: &str, report: &AuditReport) -> Option<(&'static str, Option<&'static str>)> {
+    let panel: &'static str = match axis {
+        "transforms" | "grammar-gen-parity" | "crash-dst" | "campaigns" => "gaps",
+        "review" => "review",
+        "checks" | "canonical-legs" | "self-tests" => "all-cases",
+        "rule-obligations"
+        | "grammar-obligations"
+        | "declared-obligations"
+        | "semantic-depth-coverage"
+        | "fmt-completeness"
+        | "fmt-2d"
+        | "fmt-lr"
+        | "fmt-metamorphic"
+        | "compiler-diagnostics" => "coverage",
+        "mutations" | "curated-mutations" | "properties" => "mutations",
+        "refinement-adequacy"
+        | "spec-properties"
+        | "z3-laws"
+        | "z3-overlaps"
+        | "z3-bounds"
+        | "lean-proof-package"
+        | "grammar-unambiguity" => "proofs",
+        a if a.starts_with("lean-") => "proofs",
+        a if a.starts_with("fmt:") => "all-cases",
+        _ => return None,
+    };
+    let anchor = axis_anchor(axis).filter(|a| anchor_exists_in_report(a, report));
+    if panel == "gaps" && anchor.is_none() {
+        return None;
+    }
+    Some((panel, anchor))
+}
+
 #[expect(clippy::too_many_lines, reason = "renders prioritized gap worklist, transform invariants, and grammar parity details")]
 fn render_worklist_panel(out: &mut String, report: &AuditReport) {
     const MAX_WORKLIST_ROWS: usize = 500;
@@ -1291,9 +1373,17 @@ fn render_worklist_panel(out: &mut String, report: &AuditReport) {
                 .file
                 .as_deref()
                 .map_or_else(String::new, |f| format!("<div class=\"mono sm muted\">{}</div>", esc(f)));
+            let (row_cls, jump_attrs) = match worklist_jump_target(&g.axis, report) {
+                Some((panel, Some(anchor))) => (
+                    "gap-row jumpable",
+                    format!(" data-jump=\"{panel}\" data-anchor=\"{anchor}\""),
+                ),
+                Some((panel, None)) => ("gap-row jumpable", format!(" data-jump=\"{panel}\"")),
+                None => ("gap-row", String::new()),
+            };
             let _ = writeln!(
                 out,
-                "    <tr class=\"gap-row\" data-sev=\"{sev_key}\"><td class=\"num mono muted\">{}</td><td><span class=\"rev-tag {sev_cls}\">{sev_lbl}</span></td><td><code>{}</code></td><td><code>{}</code>{file_html}</td><td><div>{}</div><div class=\"sm muted\">&rarr; {}</div></td></tr>",
+                "    <tr class=\"{row_cls}\" data-sev=\"{sev_key}\"{jump_attrs}><td class=\"num mono muted\">{}</td><td><span class=\"rev-tag {sev_cls}\">{sev_lbl}</span></td><td><code>{}</code></td><td><code>{}</code>{file_html}</td><td><div>{}</div><div class=\"sm muted\">&rarr; {}</div></td></tr>",
                 idx + 1,
                 esc(&g.axis),
                 esc(&g.id),
@@ -3865,6 +3955,8 @@ pre.code { margin: 0; padding: 11px 14px; background: #0a0d12; overflow-x: auto;
 .data-tbl th, .data-tbl td { padding: 7px 11px; border-bottom: 1px solid var(--line); text-align: left; }
 .data-tbl th { background: var(--surface2); color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .data-tbl .num { text-align: right; }
+.gap-row.jumpable { cursor: pointer; }
+.gap-row.jumpable:hover { background: var(--surface2); }
 .warn-box { border: 1px solid rgba(224,168,56,0.42); border-left: 3px solid var(--warn); border-radius: 5px; background: rgba(224,168,56,0.05); margin-bottom: 16px; overflow: hidden; }
 .warn-hdr { padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--warn); background: rgba(224,168,56,0.10); border-bottom: 1px solid rgba(224,168,56,0.28); }
 .fail-box { border: 1px solid rgba(240,96,96,0.45); border-left: 3px solid var(--fail); border-radius: 5px; background: rgba(240,96,96,0.05); margin-bottom: 16px; overflow: hidden; }
@@ -4382,28 +4474,56 @@ mod tests {
                 invalid_logs: Vec::new(),
                 notes: Vec::new(),
             })),
-            campaigns: vec![crate::lang::campaign::CampaignFreshnessRow {
-                kind: crate::lang::campaign::CampaignKind::Fuzz,
-                applicable_reason: "1 machine(s) declared".to_owned(),
-                gated: false,
-                freshness: crate::lang::campaign::CampaignFreshness::Fresh,
-                holds: true,
-                receipt: Some(crate::lang::campaign::CampaignReceipt {
-                    schema: crate::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+            campaigns: vec![
+                crate::lang::campaign::CampaignFreshnessRow {
                     kind: crate::lang::campaign::CampaignKind::Fuzz,
-                    spec_world1_digest: "0123456789abcdef".to_owned(),
-                    subject_or_adapter: Some("native".to_owned()),
-                    status: crate::lang::campaign::CampaignStatus::Clean,
-                    trials: Some(100),
-                    steps: Some(50),
-                    seed: Some(0),
-                    max_exponent_tenths: None,
-                    summary: "100 trace(s), 0 finding(s)".to_owned(),
-                    recorded_at_unix: 1_700_000_000,
-                }),
-                violations: Vec::new(),
-                command_hint: "kayo fuzz hillclimb.toml".to_owned(),
-            }],
+                    applicable_reason: "1 machine(s) declared".to_owned(),
+                    gated: false,
+                    freshness: crate::lang::campaign::CampaignFreshness::Fresh,
+                    stale_reason: None,
+                    holds: true,
+                    receipt: Some(crate::lang::campaign::CampaignReceipt {
+                        schema: crate::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+                        kind: crate::lang::campaign::CampaignKind::Fuzz,
+                        spec_world1_digest: "0123456789abcdef".to_owned(),
+                        subject_or_adapter: Some("native".to_owned()),
+                        status: crate::lang::campaign::CampaignStatus::Clean,
+                        trials: Some(100),
+                        steps: Some(50),
+                        seed: Some(0),
+                        max_exponent_tenths: None,
+                        summary: "100 trace(s), 0 finding(s)".to_owned(),
+                        findings_preview: Vec::new(),
+                        recorded_at_unix: 1_700_000_000,
+                    }),
+                    violations: Vec::new(),
+                    command_hint: "kayo fuzz hillclimb.toml".to_owned(),
+                },
+                crate::lang::campaign::CampaignFreshnessRow {
+                    kind: crate::lang::campaign::CampaignKind::Cliffs,
+                    applicable_reason: "1 fn(s) declared".to_owned(),
+                    gated: false,
+                    freshness: crate::lang::campaign::CampaignFreshness::Stale,
+                    stale_reason: Some(crate::lang::campaign::CampaignStaleReason::ToolchainChanged),
+                    holds: true,
+                    receipt: Some(crate::lang::campaign::CampaignReceipt {
+                        schema: crate::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+                        kind: crate::lang::campaign::CampaignKind::Cliffs,
+                        spec_world1_digest: "blake3:0123456789abcdef".to_owned(),
+                        subject_or_adapter: None,
+                        status: crate::lang::campaign::CampaignStatus::Findings { count: 1 },
+                        trials: None,
+                        steps: None,
+                        seed: Some(0),
+                        max_exponent_tenths: Some(21),
+                        summary: "1 function(s) measured, 1 cliff(s) [failed]".to_owned(),
+                        findings_preview: vec!["CLIFF in `slow` (budget = { call_fuel = 999 })".to_owned()],
+                        recorded_at_unix: 1_700_000_000,
+                    }),
+                    violations: Vec::new(),
+                    command_hint: "kayo fuzz hillclimb.toml --cliffs".to_owned(),
+                },
+            ],
         };
 
         let html = super::render_audit_html(&report, false);
@@ -4411,6 +4531,9 @@ mod tests {
         assert!(!html.contains("class=\"gate-bar\""));
         assert!(html.contains("id=\"sec-blockers\""));
         assert!(html.contains("require_fmt_completeness unmet"));
+        assert!(html.contains("class=\"gap-row jumpable\""));
+        assert!(html.contains("stale (toolchain changed)"));
+        assert!(html.contains("CLIFF in `slow`"));
         assert!(html.contains("const INITIAL_PANEL = \"gaps\";"));
         assert!(html.contains("id=\"panel-gaps\""));
         assert!(html.contains("Missing spacing pair"));

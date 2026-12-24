@@ -1714,17 +1714,24 @@ pub struct CampaignLatestKey<'a> {
 }
 
 impl CampaignLatestKey<'_> {
-    namespace!("campaign-latest", 1);
+    namespace!("campaign-latest", 2);
 
-    /// Encode the campaign kind and project identifier with an ephemeral toolchain so older
-    /// receipts remain readable as stale evidence after specification or Kayo updates.
+    /// Encode the campaign kind and project identifier with a fixed persistable sentinel
+    /// toolchain so receipts persist on disk and remain readable as stale evidence after
+    /// specification edits or `kayo` binary updates.
     #[must_use]
     pub fn to_cache_key(&self, _toolchain: ToolchainId) -> CacheKey {
         let Self { kind, project_id } = *self;
+        let sentinel = ToolchainId {
+            exe_digest: blake3::hash(b"kayo.campaign.latest.toolchain.v1")
+                .to_hex()
+                .to_string(),
+            ..ToolchainId::ephemeral()
+        };
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            ToolchainId::ephemeral(),
+            sentinel,
             &[kind.as_bytes(), project_id.as_bytes()],
         )
     }

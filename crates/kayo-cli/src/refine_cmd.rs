@@ -2223,6 +2223,16 @@ fn record_refine_receipt(
         },
         _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
     };
+    let findings_preview: Vec<String> = adequacy
+        .iter()
+        .flat_map(|a| {
+            a.gates
+                .iter()
+                .filter(|g| g.status == "failed")
+                .map(move |g| format!("{} {}: {}", a.refinement, g.gate, g.detail))
+        })
+        .take(5)
+        .collect();
     let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::Refine,
@@ -2239,6 +2249,7 @@ fn record_refine_receipt(
             failed_gates,
             verdict
         ),
+        findings_preview,
         recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
     };
     crate::cache_adapter::record_user_campaign_receipt(&args.subject.path, &receipt);
@@ -2434,7 +2445,7 @@ test i { Fast::init({ n: 4, todo: 0 }).bump() }";
     #[test]
     fn d0_budget_exhaustion_is_never_a_violation() {
         let spin = "partial fn spin(n: U64) -> U64 { spin(U64::wrapping_add(n, 1)) }";
-        let looping_step = r#"
+        let looping_step = r"
 pub abi TotalAbi { rule total() -> U64; }
 pub machine Base : TotalAbi {
     tapes { n: U64 }
@@ -2449,7 +2460,7 @@ fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool { i.last.tapes.n == s.last.tape
 refinement FastRefinesBase : Fast => Base { map = agree; observes = { total }; }
 test s { Base::init({ n: 4 }).total() }
 test i { Fast::init({ n: 4 }).total() }
-"#;
+";
         let core = kayo_dsl::lang::elaborate_spec(&format!("{spin}{looping_step}"))
             .unwrap_or_else(|e| panic!("{e:?}"));
         let f = d0(&core, 8).expect_err("the schedule search runs out of budget");

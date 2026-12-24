@@ -2593,6 +2593,17 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
             _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
         };
         let total_traces: usize = report.campaigns.iter().map(|c| c.traces).sum();
+        let mut findings_preview: Vec<String> = report
+            .findings
+            .iter()
+            .take(5)
+            .map(|p| format!("finding: {}", p.display()))
+            .collect();
+        if findings_preview.is_empty() {
+            for (subj, reason) in report.skipped.iter().take(5) {
+                findings_preview.push(format!("skipped `{subj}`: {reason}"));
+            }
+        }
         let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
             schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
             kind: kayo_dsl::lang::campaign::CampaignKind::Fuzz,
@@ -2610,6 +2621,7 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
                 report.findings.len(),
                 report.verdict
             ),
+            findings_preview,
             recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
         };
         crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
@@ -2819,6 +2831,21 @@ fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cli
         },
         _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
     };
+    let mut findings_preview: Vec<String> = out
+        .entries
+        .iter()
+        .filter(|e| e.scaling.has_cliff())
+        .take(5)
+        .map(|e| format!("CLIFF in `{}` ({})", e.entry, e.scaling.budget_snippet))
+        .collect();
+    if findings_preview.len() < 5 {
+        for (name, reason) in &out.skipped {
+            if findings_preview.len() >= 5 {
+                break;
+            }
+            findings_preview.push(format!("skipped `{name}`: {reason}"));
+        }
+    }
     let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::Cliffs,
@@ -2836,6 +2863,7 @@ fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cli
             out.skipped.len(),
             out.verdict
         ),
+        findings_preview,
         recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
     };
     crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
@@ -3290,6 +3318,24 @@ fn record_crash_receipt(args: &FuzzArgs, digest: &str, status: CrashStatus, out:
         },
         CrashStatus::Inconclusive => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
     };
+    let mut findings_preview: Vec<String> = out
+        .failures
+        .iter()
+        .take(5)
+        .map(|f| {
+            if let Some(ms) = f.missing_syncs.iter().next() {
+                format!("{}: crash@{} missing Sync ({ms})", f.source, f.crash_point)
+            } else {
+                format!("{}: crash@{} {}", f.source, f.crash_point, f.reason)
+            }
+        })
+        .collect();
+    for bad in &out.invalid_logs {
+        if findings_preview.len() >= 5 {
+            break;
+        }
+        findings_preview.push(format!("malformed {}: {}", bad.source, bad.reason));
+    }
     let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::CrashDst,
@@ -3308,6 +3354,7 @@ fn record_crash_receipt(args: &FuzzArgs, digest: &str, status: CrashStatus, out:
             out.invalid_logs.len(),
             out.verdict
         ),
+        findings_preview,
         recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
     };
     crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
@@ -4054,9 +4101,11 @@ machine Vault emits Ev {
         }
     }
 
+    type LegFault = (CompareLeg, fn(&str) -> String);
+
     thread_local! {
         /// Leg whose finished outcomes are rewritten, to stand in for a wrong backend.
-        static FAULT: std::cell::Cell<Option<(CompareLeg, fn(&str) -> String)>> =
+        static FAULT: std::cell::Cell<Option<LegFault>> =
             const { std::cell::Cell::new(None) };
     }
 

@@ -110,8 +110,20 @@ pub struct CampaignReceipt {
     pub max_exponent_tenths: Option<u32>,
     /// Concise factual summary of the run.
     pub summary: String,
+    /// Up to 5 concise finding or skip witness snippets from the run (informational).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings_preview: Vec<String>,
     /// Unix timestamp in seconds when recorded (informational only; never hashed into CAS keys).
     pub recorded_at_unix: u64,
+}
+
+/// Normalizes a World-1 semantic digest string to canonical bare lowercase hex, stripping any
+/// `"blake3:"` prefix so `CoreProgram::semantic_digest` and `PackageView::world1_digest` always
+/// hash identically across CAS keys.
+#[must_use]
+pub fn normalize_world1_digest(digest: &str) -> &str {
+    let trimmed = digest.trim();
+    trimmed.strip_prefix("blake3:").unwrap_or(trimmed)
 }
 
 /// Freshness of one campaign relative to the current specification's World-1 semantic digest.
@@ -124,6 +136,16 @@ pub enum CampaignFreshness {
     Stale,
     /// No receipt was found in CAS for this project.
     NeverRun,
+}
+
+/// Reason why a prior campaign receipt is [`CampaignFreshness::Stale`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CampaignStaleReason {
+    /// The specification's World-1 semantic digest changed since the last recorded run.
+    SpecChanged,
+    /// The specification is unchanged, but the running `kayo` binary / toolchain changed.
+    ToolchainChanged,
 }
 
 /// Optional per-campaign gate thresholds declared under `[hillclimb.campaigns]` in `hillclimb.toml`.
@@ -192,6 +214,9 @@ pub struct CampaignFreshnessRow {
     pub gated: bool,
     /// Freshness relative to the current `spec_world1_digest`.
     pub freshness: CampaignFreshness,
+    /// When `freshness == CampaignFreshness::Stale`, distinguishes spec edits from `kayo` rebuilds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_reason: Option<CampaignStaleReason>,
     /// Whether this row satisfies its policy (always `true` when `!gated`).
     pub holds: bool,
     /// Most relevant CAS receipt (fresh receipt, or prior stale receipt when available).
@@ -232,7 +257,10 @@ pub fn record_campaign_receipt(
     project_id: &str,
     receipt: &CampaignReceipt,
 ) -> Result<(), String> {
-    let bytes = serde_json::to_vec(receipt).map_err(|e| format!("serialize receipt: {e}"))?;
+    let mut normalized = receipt.clone();
+    normalize_world1_digest(&receipt.spec_world1_digest)
+        .clone_into(&mut normalized.spec_world1_digest);
+    let bytes = serde_json::to_vec(&normalized).map_err(|e| format!("serialize receipt: {e}"))?;
     let digest = cache
         .put_blob(
             CacheArtifactKind::OutcomeRecord,
@@ -242,15 +270,15 @@ pub fn record_campaign_receipt(
         )
         .map_err(|e| format!("put campaign receipt blob: {e}"))?;
     let exact = CampaignReceiptKey {
-        kind: receipt.kind.as_str(),
-        spec_world1_digest: &receipt.spec_world1_digest,
+        kind: normalized.kind.as_str(),
+        spec_world1_digest: &normalized.spec_world1_digest,
     }
     .to_cache_key(toolchain.clone());
     cache
         .put_ref(CampaignReceiptKey::DOMAIN, &exact, digest)
         .map_err(|e| format!("put campaign receipt ref: {e}"))?;
     let latest = CampaignLatestKey {
-        kind: receipt.kind.as_str(),
+        kind: normalized.kind.as_str(),
         project_id,
     }
     .to_cache_key(toolchain);
@@ -293,19 +321,20 @@ pub fn inspect_campaign_freshness(
             ordered.push((kind, "configured in [hillclimb.campaigns]".to_owned()));
         }
     }
+    let canonical_digest = normalize_world1_digest(spec_world1_digest);
     let mut rows = Vec::with_capacity(ordered.len());
     for (kind, reason) in ordered {
         let req = requirements.for_kind(kind);
         let gated = req.is_some();
-        let (freshness, receipt) = match cache {
+        let (freshness, stale_reason, receipt) = match cache {
             Some(store) => {
                 let exact_key = CampaignReceiptKey {
                     kind: kind.as_str(),
-                    spec_world1_digest,
+                    spec_world1_digest: canonical_digest,
                 }
                 .to_cache_key(toolchain.clone());
                 if let Some(r) = read_receipt(store, CampaignReceiptKey::DOMAIN, &exact_key) {
-                    (CampaignFreshness::Fresh, Some(r))
+                    (CampaignFreshness::Fresh, None, Some(r))
                 } else {
                     let latest_key = CampaignLatestKey {
                         kind: kind.as_str(),
@@ -313,16 +342,32 @@ pub fn inspect_campaign_freshness(
                     }
                     .to_cache_key(toolchain.clone());
                     match read_receipt(store, CampaignLatestKey::DOMAIN, &latest_key) {
-                        Some(prior) => (CampaignFreshness::Stale, Some(prior)),
-                        None => (CampaignFreshness::NeverRun, None),
+                        Some(prior) => {
+                            let why = if normalize_world1_digest(&prior.spec_world1_digest)
+                                == canonical_digest
+                            {
+                                CampaignStaleReason::ToolchainChanged
+                            } else {
+                                CampaignStaleReason::SpecChanged
+                            };
+                            (CampaignFreshness::Stale, Some(why), Some(prior))
+                        }
+                        None => (CampaignFreshness::NeverRun, None, None),
                     }
                 }
             }
-            None => (CampaignFreshness::NeverRun, None),
+            None => (CampaignFreshness::NeverRun, None, None),
         };
         let mut violations = Vec::new();
         if let Some(req) = req {
-            evaluate_requirement(kind, freshness, receipt.as_ref(), req, &mut violations);
+            evaluate_requirement(
+                kind,
+                freshness,
+                stale_reason,
+                receipt.as_ref(),
+                req,
+                &mut violations,
+            );
         }
         let holds = !gated || violations.is_empty();
         rows.push(CampaignFreshnessRow {
@@ -330,6 +375,7 @@ pub fn inspect_campaign_freshness(
             applicable_reason: reason,
             gated,
             freshness,
+            stale_reason,
             holds,
             receipt,
             violations,
@@ -342,6 +388,7 @@ pub fn inspect_campaign_freshness(
 fn evaluate_requirement(
     kind: CampaignKind,
     freshness: CampaignFreshness,
+    stale_reason: Option<CampaignStaleReason>,
     receipt: Option<&CampaignReceipt>,
     req: &CampaignRequirement,
     violations: &mut Vec<String>,
@@ -355,12 +402,16 @@ fn evaluate_requirement(
             return;
         }
         CampaignFreshness::Stale => {
-            let mut msg = format!(
-                "`{}` receipt is stale (specification World-1 digest or Kayo toolchain changed)",
-                kind.as_str()
-            );
+            let reason_txt = match stale_reason {
+                Some(CampaignStaleReason::ToolchainChanged) => "Kayo toolchain binary changed",
+                Some(CampaignStaleReason::SpecChanged) | None => {
+                    "specification World-1 digest changed"
+                }
+            };
+            let mut msg = format!("`{}` receipt is stale ({reason_txt})", kind.as_str());
             if let Some(r) = receipt {
-                let short = &r.spec_world1_digest[..r.spec_world1_digest.len().min(12)];
+                let norm = normalize_world1_digest(&r.spec_world1_digest);
+                let short = &norm[..norm.len().min(12)];
                 let _ = write!(msg, "; last ran on digest `{short}`");
             }
             violations.push(msg);
@@ -432,8 +483,87 @@ mod tests {
             seed: Some(0),
             max_exponent_tenths: Some(12),
             summary: "100 trials x 50 steps, 0 findings".to_owned(),
+            findings_preview: Vec::new(),
             recorded_at_unix: 1_700_000_000,
         }
+    }
+
+    #[test]
+    fn latest_key_is_persistable_and_distinguishes_prefix_normalized_fresh_toolchain_and_spec_stale() {
+        let key = CampaignLatestKey {
+            kind: "fuzz",
+            project_id: "/proj/hillclimb.toml",
+        }
+        .to_cache_key(ToolchainId::ephemeral());
+        assert!(
+            key.toolchain.is_persistable(),
+            "CampaignLatestKey must be persistable so DiskCasStore writes and reads stale pointers"
+        );
+
+        let cache = MemoryCache::new();
+        let tc1 = ToolchainId {
+            exe_digest: "1".repeat(64),
+            ..ToolchainId::ephemeral()
+        };
+        let tc2 = ToolchainId {
+            exe_digest: "2".repeat(64),
+            ..ToolchainId::ephemeral()
+        };
+        let applicable = vec![(CampaignKind::Refine, "has refinement".to_owned())];
+        let reqs = CampaignRequirements::default();
+
+        // Record with `blake3:` prefix (as PackageView::world1_digest formats it).
+        let receipt = sample_receipt(
+            CampaignKind::Refine,
+            "blake3:abcdef0123456789",
+            CampaignStatus::Clean,
+        );
+        record_campaign_receipt(&cache, tc1.clone(), "/proj", &receipt).expect("record");
+
+        // Inspect with bare hex (as CoreProgram::semantic_digest formats it) -> Fresh!
+        let fresh = inspect_campaign_freshness(
+            Some(&cache),
+            &tc1,
+            "/proj",
+            "abcdef0123456789",
+            "hillclimb.toml",
+            &applicable,
+            &reqs,
+        );
+        assert_eq!(fresh[0].freshness, CampaignFreshness::Fresh);
+        assert_eq!(fresh[0].stale_reason, None);
+
+        // Same spec digest, rebuilt kayo binary -> Stale(ToolchainChanged)!
+        let tc_stale = inspect_campaign_freshness(
+            Some(&cache),
+            &tc2,
+            "/proj",
+            "abcdef0123456789",
+            "hillclimb.toml",
+            &applicable,
+            &reqs,
+        );
+        assert_eq!(tc_stale[0].freshness, CampaignFreshness::Stale);
+        assert_eq!(
+            tc_stale[0].stale_reason,
+            Some(CampaignStaleReason::ToolchainChanged)
+        );
+
+        // Different spec digest, same kayo binary -> Stale(SpecChanged)!
+        let spec_stale = inspect_campaign_freshness(
+            Some(&cache),
+            &tc1,
+            "/proj",
+            "fedcba9876543210",
+            "hillclimb.toml",
+            &applicable,
+            &reqs,
+        );
+        assert_eq!(spec_stale[0].freshness, CampaignFreshness::Stale);
+        assert_eq!(
+            spec_stale[0].stale_reason,
+            Some(CampaignStaleReason::SpecChanged)
+        );
     }
 
     #[test]
