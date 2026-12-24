@@ -1118,7 +1118,7 @@ partial fn select_tail(arms: List<Arm>, v: CoreVal, e: Env, w: World, me: Str) -
 partial fn eval_tail(x: CoreExpr, e: Env, w: World, me: Str) -> Result<CoreVal, Exit> {
     let CoreExpr::Typed(_, node) = x;
     match node {
-        Node::Call(n, xs) => if n == me {
+        Node::Call(n, xs) | Node::CallInst(n, _, _, xs) => if n == me {
             invoke(n, arguments(xs, e, w)?, e, w, true)
         } else {
             eval(x, e, w)
@@ -1218,7 +1218,7 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
             let CoreVal::Seq(xs) = need(lookup(e, list), "unbound-var")?;
             quantify(q == "true", xs, v, b, e, w)
         },
-        Node::Call(n, xs) => invoke(n, arguments(xs, e, w)?, e, w, false),
+        Node::Call(n, xs) | Node::CallInst(n, _, _, xs) => invoke(n, arguments(xs, e, w)?, e, w, false),
         Node::Builtin(op, xs) => builtin(w.decls, op, arguments(xs, e, w)?),
         Node::Ctor(n, k, xs) => Result::Ok(CoreVal::Ctor(n, k, arguments(xs, e, w)?)),
         Node::Variant(n, k, fs) => Result::Ok(CoreVal::Variant(n, k, assign(fs, Map::empty(), e, w)?)),

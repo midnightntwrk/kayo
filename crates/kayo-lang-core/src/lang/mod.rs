@@ -31,7 +31,6 @@ mod grammar_obligations;
 pub mod hash;
 pub mod ide;
 pub mod instantiate;
-mod kinds;
 pub mod lockfile;
 #[doc(hidden)]
 pub mod lower;

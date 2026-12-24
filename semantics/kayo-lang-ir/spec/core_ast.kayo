@@ -9,6 +9,8 @@ pub enum DataDecl {
 
 pub enum ParamName {
     Name(Str),
+    ConstNat(Str),
+    ConstNatMin(Str, Int),
 }
 
 pub enum FieldTy {
@@ -40,6 +42,11 @@ pub enum CoreTest {
 pub enum CoreTy {
     Atom(Str),
     App(Str, List<CoreTy>),
+    Nat(Signed, List<NatTerm>),
+}
+
+pub enum NatTerm {
+    Term(Str, Signed),
 }
 
 pub enum Signed {
@@ -82,6 +89,7 @@ pub enum Node {
     Quant(Str, VarId, VarId, CoreExpr),
     Builtin(BuiltinOp, List<CoreExpr>),
     Call(Str, List<CoreExpr>),
+    CallInst(Str, CoreTy, List<CoreTy>, List<CoreExpr>),
     Ctor(Str, Str, List<CoreExpr>),
     Variant(Str, Str, List<FieldExpr>),
     Record(Str, MaybeExpr, List<FieldExpr>),
@@ -425,7 +433,7 @@ pub struct CoreProgramFull {
 
 pub enum CoreGenericParam {
     Type(Str, Option<CoreTy>),
-    ConstNat(Str),
+    ConstNat(Str, Int),
     RefBound(Str, CoreTy, CoreTy),
 }
 

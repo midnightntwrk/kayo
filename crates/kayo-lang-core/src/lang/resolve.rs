@@ -191,6 +191,8 @@ pub(crate) struct Declarations<'a> {
     /// Generic parameters of generic machines.
     pub(crate) machine_generics: BTreeMap<&'a str, &'a [GenericParam]>,
     pub(crate) token_groups: BTreeMap<&'a str, &'a [super::ast::TokenGroupEntry]>,
+    /// Generic calls with an argument that neither the call nor its context determines.
+    pub(crate) ambiguous_calls: BTreeSet<super::typed_ir::NodeId>,
 }
 
 pub(crate) fn unknown_type() -> TypeExpr {
@@ -231,19 +233,84 @@ pub(crate) fn check_closed_nat(expr: &ConstNatExpr) -> Result<(), ConstNatOutOfR
     Ok(())
 }
 
-/// Refuses a const-`Nat` argument when it, or a subtraction written inside it, is negative for some
-/// value of its parameters.
-pub(crate) fn check_nat(expr: &ConstNatExpr) -> Result<(), ConstNatOutOfRange> {
-    let Some(part) = expr.possibly_negative() else {
-        return Ok(());
+/// Declared least value of every `const N: Nat >= min` parameter in scope.
+pub(crate) type NatBounds = BTreeMap<String, u64>;
+
+/// The [`NatBounds`] that `params` declare.
+pub(crate) fn nat_bounds(params: &[GenericParam]) -> NatBounds {
+    params
+        .iter()
+        .filter_map(|p| match p {
+            GenericParam::ConstNat { name, min, .. } => Some((name.clone(), *min)),
+            GenericParam::Type { .. } | GenericParam::RefBound { .. } => None,
+        })
+        .collect()
+}
+
+/// `true` when `expr >= min` for every value that `bounds` allows its parameters.
+///
+/// A parameter has no greatest value, so a linear form has a least value exactly when no coefficient
+/// is negative, and takes it where every parameter is least.
+/// The products and the sum saturate, which keeps their sign.
+pub(crate) fn nat_at_least(expr: &ConstNatExpr, min: u64, bounds: &NatBounds) -> bool {
+    let mut least = i128::from(expr.constant()) - i128::from(min);
+    for (name, &coeff) in expr.terms() {
+        if coeff < 0 {
+            return false;
+        }
+        let bound = i128::from(bounds.get(name).copied().unwrap_or(0));
+        least = least.saturating_add(i128::from(coeff).saturating_mul(bound));
+    }
+    least >= 0
+}
+
+/// The declaration of the only parameter of `expr` that makes `expr >= min` hold.
+fn sufficient_bound(expr: &ConstNatExpr, min: u64) -> Option<String> {
+    let (name, &coeff) = expr.terms().first_key_value()?;
+    if expr.terms().len() != 1 || coeff <= 0 {
+        return None;
+    }
+    let missing = i128::from(min) - i128::from(expr.constant());
+    let coeff = i128::from(coeff);
+    let bound = (missing + coeff - 1) / coeff;
+    Some(format!("`<const {name}: Nat >= {bound}>`"))
+}
+
+/// Refuses an argument of a parameter `const N: Nat >= min` when it can be less than `min`, or when a
+/// subtraction written inside it can be negative, for some values that `bounds` allows.
+///
+/// `param` names the parameter in the message of an unsatisfied `min`.
+pub(crate) fn check_nat(
+    expr: &ConstNatExpr,
+    param: &str,
+    min: u64,
+    bounds: &NatBounds,
+) -> Result<(), ConstNatOutOfRange> {
+    let hint = |e: &ConstNatExpr, min| {
+        sufficient_bound(e, min).map_or_else(String::new, |b| format!("; declare {b}"))
     };
-    Err(if part.is_closed() {
-        ConstNatOutOfRange::value(&format!("`{part}`"))
-    } else {
-        ConstNatOutOfRange(format!(
-            "const `Nat` argument `{part}` is negative for some values of its parameters"
-        ))
-    })
+    if let Some(part) = expr
+        .differences()
+        .iter()
+        .chain([expr])
+        .find(|e| !nat_at_least(e, 0, bounds))
+    {
+        return Err(if part.is_closed() {
+            ConstNatOutOfRange::value(&format!("`{part}`"))
+        } else {
+            ConstNatOutOfRange(format!(
+                "const `Nat` argument `{part}` is negative for some values of its parameters{}",
+                hint(part, 0)
+            ))
+        });
+    }
+    if nat_at_least(expr, min, bounds) {
+        return Ok(());
+    }
+    Err(ConstNatOutOfRange(format!(
+        "const `Nat` argument `{expr}` does not satisfy the bound of `<const {param}: Nat >= {min}>`{}",
+        hint(expr, min)
+    )))
 }
 
 /// Replaces the generic parameters `params` in `t` by `args`.
@@ -746,6 +813,17 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
     table.index
 }
 
+/// Kind of a `const` generic parameter, reserved among type names.
+pub(crate) const NAT: &str = "Nat";
+
+pub(crate) fn reserved_nat(span: Span) -> LangError {
+    LangError::refusal(
+        "duplicate-declaration",
+        span,
+        "`Nat` is the reserved kind of `const N: Nat` parameters and cannot name a declaration or a type parameter",
+    )
+}
+
 /// Synthesized callable suffixes generated for every `grammar` declaration.
 /// Shared as the single source of truth between name resolution and Core-IR dependency hashing.
 pub(crate) const GRAMMAR_SUFFIXES: &[&str] = &[
@@ -788,6 +866,9 @@ pub(crate) fn resolve<'a>(
         };
         for k in with_generated(&key) {
             table.by_module.insert((module, k.0, k.1.clone()), id);
+            if k.1 == NAT && matches!(k.0, Ns::Type | Ns::Machine | Ns::Effect | Ns::Abi) {
+                return Err(reserved_nat(item_span(item)));
+            }
             if k.1 == SPAN_OF
                 || k.1 == UNDEF
                 || (k.0 == Ns::Constant && decls.generated.contains_key(&k.1))
@@ -948,11 +1029,15 @@ impl NameResolver<'_, '_> {
                 self.expr(value)?;
             }
             TopItem::Struct(s) => {
+                self.generic_params(&s.generic_params)?;
                 for f in &s.fields {
                     self.ty(&f.ty, f.span)?;
                 }
             }
-            TopItem::Enum(e) => self.variants(&e.variants)?,
+            TopItem::Enum(e) => {
+                self.generic_params(&e.generic_params)?;
+                self.variants(&e.variants)?;
+            }
             TopItem::Mapping(m) => {
                 self.ty(&m.src_ty, m.span)?;
                 self.ty(&m.dst_ty, m.span)?;
@@ -962,6 +1047,7 @@ impl NameResolver<'_, '_> {
                 }
             }
             TopItem::Fn(f) => {
+                self.generic_params(&f.generic_params)?;
                 self.params(&f.params)?;
                 self.ty(&f.ret_ty, f.span)?;
                 self.opt(f.requires.as_ref())?;
@@ -1017,20 +1103,7 @@ impl NameResolver<'_, '_> {
                     self.ty(&f.ret_ty, f.span)?;
                 }
             }
-            TopItem::TokensGroup { entries, .. } => {
-                for entry in entries {
-                    match entry {
-                        super::ast::TokenGroupEntry::Spread { group, span } => {
-                            self.visible(group, *span, &[Ns::Tokens])?;
-                        }
-                        super::ast::TokenGroupEntry::Token(t) => {
-                            if let Some(ty) = &t.ty {
-                                self.ty(ty, t.span)?;
-                            }
-                        }
-                    }
-                }
-            }
+            TopItem::TokensGroup { entries, .. } => self.token_entries(entries)?,
             TopItem::Abi(_)
             | TopItem::LawGroup(_)
             | TopItem::Relation(_)
@@ -1078,6 +1151,22 @@ impl NameResolver<'_, '_> {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn token_entries(&self, entries: &[super::ast::TokenGroupEntry]) -> Result<(), LangError> {
+        for entry in entries {
+            match entry {
+                super::ast::TokenGroupEntry::Spread { group, span } => {
+                    self.visible(group, *span, &[Ns::Tokens])?;
+                }
+                super::ast::TokenGroupEntry::Token(t) => {
+                    if let Some(ty) = &t.ty {
+                        self.ty(ty, t.span)?;
+                    }
+                }
+            }
         }
         Ok(())
     }

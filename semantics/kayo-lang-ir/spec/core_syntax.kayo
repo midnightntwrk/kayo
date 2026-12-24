@@ -14,6 +14,7 @@ import core_ast::{
     FieldPat,
     FieldTy,
     MaybeExpr,
+    NatTerm,
     Node,
     Param,
     ParamName,
@@ -41,6 +42,8 @@ pub grammar CoreDump: CoreLex <-> CoreProgram {
 
     ParamName {
         Name(n) <-> ParamName::Name(n);
+        "(" "const" Name(n) ")" <-> ParamName::ConstNat(n);
+        "(" "const" Name(n) ">=" Nat(k) ")" <-> ParamName::ConstNatMin(n, k);
     }
 
     FieldTy {
@@ -72,6 +75,11 @@ pub grammar CoreDump: CoreLex <-> CoreProgram {
     CoreTy {
         Name(n) <-> CoreTy::Atom(n);
         "[" Name(n) ts:CoreTy* "]" <-> CoreTy::App(n, ts);
+        "(" "nat" c:Signed ts:NatTerm* ")" <-> CoreTy::Nat(c, ts);
+    }
+
+    NatTerm {
+        "(" Name(n) k:Signed ")" <-> NatTerm::Term(n, k);
     }
 
     Signed {
@@ -114,6 +122,7 @@ pub grammar CoreDump: CoreLex <-> CoreProgram {
         "quant" Name(q) v:VarId xs:VarId b:CoreExpr <-> Node::Quant(q, v, xs, b);
         "builtin" op:BuiltinOp xs:CoreExpr* <-> Node::Builtin(op, xs);
         "call" Name(n) xs:CoreExpr* <-> Node::Call(n, xs);
+        "call" Name(n) "[" g:CoreTy gs:CoreTy* "]" xs:CoreExpr* <-> Node::CallInst(n, g, gs, xs);
         "ctor" Name(n) Name(k) xs:CoreExpr* <-> Node::Ctor(n, k, xs);
         "variant" Name(n) Name(k) fs:FieldExpr* <-> Node::Variant(n, k, fs);
         "record" Name(n) x:MaybeExpr fs:FieldExpr* <-> Node::Record(n, x, fs);

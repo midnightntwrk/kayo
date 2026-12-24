@@ -1,8 +1,9 @@
 //! Canonical executable projection of the pure core. The wire grammar lives in
 //! `semantics/kayo-lang-ir/spec/core_syntax.kayo`.
 use super::core_ir::{
-    BinaryMode, BitField, BuiltinOp as B, CoreExpr as E, CorePat as P, CoreProgram, CoreTy as T,
-    FieldDecl, FieldPat, IntWidth, TypeExpr as D, VariantKind,
+    BinaryMode, BitField, BuiltinOp as B, ConstNatExpr, CoreExpr as E, CoreGenericArg,
+    CoreGenericParam, CorePat as P, CoreProgram, CoreTy as T, FieldDecl, FieldPat, IntWidth,
+    MachineRef, TypeExpr as D, VariantKind,
 };
 use super::flow::escape_kayo_str_lit as string;
 use std::fmt::Write as _;
@@ -24,6 +25,47 @@ fn app(name: &str, args: &str) -> String {
     }
 }
 
+fn nat(e: &ConstNatExpr) -> String {
+    let mut out = format!("(nat {}", e.constant());
+    for (name, coeff) in e.terms() {
+        write!(out, " ({name} {coeff})").expect("write String");
+    }
+    out.push(')');
+    out
+}
+
+fn generic_param(p: &CoreGenericParam) -> Dump {
+    Ok(match p {
+        CoreGenericParam::Type {
+            name,
+            abi_bound: None,
+        } => name.clone(),
+        CoreGenericParam::ConstNat { name, min: 0 } => format!("(const {name})"),
+        CoreGenericParam::ConstNat { name, min } => format!("(const {name} >= {min})"),
+        CoreGenericParam::Type {
+            abi_bound: Some(_), ..
+        }
+        | CoreGenericParam::RefBound { .. } => return Err("bounded generic parameter"),
+    })
+}
+
+fn generic_arg(a: &CoreGenericArg) -> Dump {
+    match a {
+        CoreGenericArg::Type(t) => ty(t),
+        CoreGenericArg::Nat(e) => Ok(nat(e)),
+    }
+}
+
+fn machine(kind: &str, m: &MachineRef) -> Dump {
+    if m.states.is_some() {
+        return Err("machine state set");
+    }
+    Ok(app(
+        &format!("{kind} {}", m.name),
+        &many(&m.args, generic_arg)?,
+    ))
+}
+
 fn ty(t: &T) -> Dump {
     Ok(match t {
         T::Int(w) => format!("{w:?}"),
@@ -38,8 +80,11 @@ fn ty(t: &T) -> Dump {
         T::Struct(n, ts) => app(&format!("Struct {n}"), &many(ts, ty)?),
         T::Enum(n, ts) => app(&format!("Enum {n}"), &many(ts, ty)?),
         T::TypeParam(n) => app("Param", n),
-        T::Nat(e) => app("Param", &e.to_string()),
-        T::MachineState(_) | T::Trace(_) | T::Step(_) | T::Tapes(_) => return Err("machine type"),
+        T::Nat(e) => nat(e),
+        T::MachineState(m) => machine("MachineState", m)?,
+        T::Trace(m) => machine("Trace", m)?,
+        T::Step(m) => machine("Step", m)?,
+        T::Tapes(m) => machine("Tapes", m)?,
     })
 }
 
@@ -53,11 +98,7 @@ fn signature(t: &D) -> Dump {
         D::Set(a) => app("Set", &signature(a)?),
         D::Named(n, ts) => app(&format!("Named {n}"), &many(ts, signature)?),
         D::Trace(_) | D::Pool(_) => return Err("machine signature"),
-        D::ConstNat(e) => {
-            let mut parts = vec![e.constant().to_string()];
-            parts.extend(e.terms().iter().map(|(v, c)| format!("({v} {c})")));
-            app("ConstNat", &parts.join(" "))
-        }
+        D::ConstNat(e) => nat(e),
         D::Unit | D::Bool | D::Str | D::Bytes | D::F32 | D::F64 => format!("{t:?}"),
         D::Int | D::I64 | D::U8 | D::U16 | D::U32 | D::U64 | D::U256 => {
             format!("{:?}", IntWidth::from_type(t))
@@ -293,7 +334,19 @@ fn expr(e: &E) -> Dump {
             "ctor {ns} {op} {}",
             many(args.as_deref().unwrap_or_default(), expr)?
         ),
-        E::Call { callee, args, .. } => format!("call {callee} {}", many(args, expr)?),
+        E::Call {
+            callee,
+            generic_args,
+            args,
+            ..
+        } => {
+            let instance = if generic_args.is_empty() {
+                String::new()
+            } else {
+                format!("[{}] ", many(generic_args, generic_arg)?)
+            };
+            format!("call {callee} {instance}{}", many(args, expr)?)
+        }
         E::CtorStruct {
             enum_name,
             variant,
@@ -386,7 +439,7 @@ pub fn dump_pure_core(core: &CoreProgram) -> Result<String, &'static str> {
             out,
             "struct {} [{}] [{}]",
             s.name,
-            s.generic_param_names().join(" "),
+            many(&s.generic_params, generic_param)?,
             fields(&s.fields)?
         )
         .expect("write String");
@@ -404,7 +457,7 @@ pub fn dump_pure_core(core: &CoreProgram) -> Result<String, &'static str> {
             out,
             "enum {} [{}] [{variants}]",
             e.name,
-            e.generic_param_names().join(" ")
+            many(&e.generic_params, generic_param)?
         )
         .expect("write String");
     }
@@ -427,7 +480,7 @@ pub fn dump_pure_core(core: &CoreProgram) -> Result<String, &'static str> {
             "fn {} {} [{}] [{params}] {} {} {} {}",
             f.name,
             f.is_partial,
-            f.generic_param_names().join(" "),
+            many(&f.generic_params, generic_param)?,
             signature(&f.ret_ty)?,
             opt(f.requires.as_ref())?,
             opt(f.decreases.as_ref())?,
@@ -446,8 +499,18 @@ pub fn dump_pure_core(core: &CoreProgram) -> Result<String, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::dump_pure_core;
+    use super::{E, T, dump_pure_core, expr, generic_param, signature, ty};
+    use crate::lang::core_ir::{
+        CalleeTarget, ConstNatExpr, CoreGenericArg, CoreGenericParam, IntWidth, MachineRef,
+        TypeExpr,
+    };
     use crate::lang::elaborate_spec;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn linear(constant: i64, terms: &[(&str, i64)]) -> ConstNatExpr {
+        let terms: BTreeMap<_, _> = terms.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect();
+        ConstNatExpr::from_parts(constant, terms)
+    }
 
     #[test]
     fn span_free() {
@@ -455,6 +518,90 @@ mod tests {
         assert_eq!(
             dump("test t { let x = 1; x + 2 }"),
             dump("// moved\ntest t {\n let x=1; // comment\n x+2\n}")
+        );
+    }
+
+    #[test]
+    fn generic_params_show_kind_and_minimum() {
+        let nat = |min| CoreGenericParam::ConstNat {
+            name: "N".into(),
+            min,
+        };
+        assert_eq!(
+            generic_param(&CoreGenericParam::unbounded("T".into())).as_deref(),
+            Ok("T")
+        );
+        assert_eq!(generic_param(&nat(0)).as_deref(), Ok("(const N)"));
+        assert_eq!(generic_param(&nat(3)).as_deref(), Ok("(const N >= 3)"));
+        assert!(
+            generic_param(&CoreGenericParam::Type {
+                name: "S".into(),
+                abi_bound: Some(TypeExpr::Named("A".into(), Vec::new())),
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn nat_indices_are_linear_forms() {
+        let index = linear(-1, &[("N", 1), ("M", 2)]);
+        assert_eq!(
+            ty(&T::Struct("Word".into(), vec![T::Nat(index.clone())])).as_deref(),
+            Ok("[Struct Word (nat -1 (M 2) (N 1))]")
+        );
+        assert_eq!(
+            signature(&TypeExpr::Named(
+                "Word".into(),
+                vec![TypeExpr::ConstNat(index)]
+            ))
+            .as_deref(),
+            Ok("[Named Word (nat -1 (M 2) (N 1))]")
+        );
+        assert_eq!(ty(&T::Nat(linear(8, &[]))).as_deref(), Ok("(nat 8)"));
+    }
+
+    #[test]
+    fn machine_types_show_arguments() {
+        let mut m = MachineRef::plain("M".into());
+        assert_eq!(ty(&T::Trace(m.clone())).as_deref(), Ok("[Trace M]"));
+        m.args = vec![
+            CoreGenericArg::Type(T::Bool),
+            CoreGenericArg::Nat(linear(2, &[])),
+        ];
+        assert_eq!(
+            ty(&T::MachineState(m.clone())).as_deref(),
+            Ok("[MachineState M Bool (nat 2)]")
+        );
+        m.states = Some(BTreeSet::from(["Ready".to_owned()]));
+        assert!(ty(&T::Step(m)).is_err());
+    }
+
+    #[test]
+    fn calls_show_generic_arguments_when_present() {
+        let call = |generic_args, args| E::Call {
+            builtin: None,
+            target: CalleeTarget::Fn("f".into()),
+            callee: "f".into(),
+            generic_args,
+            args,
+            result_ty: T::Bool,
+        };
+        let one = || E::Int(1, T::Int(IntWidth::Int));
+        assert_eq!(
+            expr(&call(vec![], vec![one()])).as_deref(),
+            Ok("(Bool call f (Int num 1))")
+        );
+        let args = vec![
+            CoreGenericArg::Type(T::Int(IntWidth::U8)),
+            CoreGenericArg::Nat(linear(0, &[("N", 1)])),
+        ];
+        assert_eq!(
+            expr(&call(args.clone(), vec![one()])).as_deref(),
+            Ok("(Bool call f [U8 (nat 0 (N 1))] (Int num 1))")
+        );
+        assert_eq!(
+            expr(&call(args, vec![])).as_deref(),
+            Ok("(Bool call f [U8 (nat 0 (N 1))])")
         );
     }
 }
