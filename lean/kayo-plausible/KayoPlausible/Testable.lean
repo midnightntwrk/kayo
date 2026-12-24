@@ -60,10 +60,14 @@ structure Property.Sample (body : α → Property) where
   cfg : GenConfig
   rng : Rng
   inner : (body x).Input
+  verdict : Thunk (Option Bool)
+  ok : verdict.get = (body x).check inner
 
 def Property.Sample.draw (body : α → Property) (cfg : GenConfig) (rng : Rng) (x : α) :
     Option (Property.Sample body) :=
-  ((body x).generate.run cfg rng).1.map fun inner => ⟨x, cfg, rng, inner⟩
+  let p := body x
+  (p.generate.run cfg rng).1.map fun inner =>
+    ⟨x, cfg, rng, inner, Thunk.mk fun _ => p.check inner, rfl⟩
 
 def Property.quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Property) : Property where
   Input := Property.Sample body
@@ -72,12 +76,17 @@ def Property.quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Pr
     let (inner, next) := r.split
     (Property.Sample.draw body cfg inner x, next)⟩
   shrink s :=
+    let p := body s.x
     (Shrinkable.shrink s.x).filterMap (Property.Sample.draw body s.cfg s.rng) ++
-      ((body s.x).shrink s.inner).map fun y => { s with inner := y }
-  check s := (body s.x).check s.inner
+      (p.shrink s.inner).map fun y =>
+        ⟨s.x, s.cfg, s.rng, y, Thunk.mk fun _ => p.check y, rfl⟩
+  check s := s.verdict.get
   render s :=
     let rest := (body s.x).render s.inner
     if rest.isEmpty then reprStr s.x else reprStr s.x ++ ", " ++ rest
+
+example [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Property)
+    (s : Property.Sample body) : (Property.quantify body).check s = s.verdict.get := rfl
 
 instance [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Prop)
     [h : ∀ x, Testable (p x)] : Testable (∀ x, p x) :=

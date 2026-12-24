@@ -576,7 +576,7 @@ instance {α : Type} [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Prop)
   property := Property.quantify fun x => (h x).property
   verdict s := (h s.x).verdict s.inner
   values s := reprStr s.x :: (h s.x).values s.inner
-  check_eq s := (h s.x).check_eq s.inner
+  check_eq s := s.ok.trans ((h s.x).check_eq s.inner)
 
 def Witnessed.report {P : Sort _} (p : P) [h : Witnessed p] (tests : Nat) : Lean.Syntax :=
   let atoms := match h.property.search { tests } with
