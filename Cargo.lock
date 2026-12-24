@@ -1043,6 +1043,7 @@ dependencies = [
  "kayo-lang-core",
  "kayo-native-rt",
  "kayo-par",
+ "serde_json",
 ]
 
 [[package]]

@@ -30,6 +30,7 @@ pub mod grammar_lr;
 mod grammar_obligations;
 pub mod hash;
 pub mod ide;
+pub mod ide_contract;
 pub mod instantiate;
 mod kinds;
 pub mod lockfile;

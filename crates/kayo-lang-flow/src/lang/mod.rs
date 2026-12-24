@@ -3,12 +3,12 @@
 //! built atop [`kayo_lang_core`], [`kayo_lang_eval`], and [`kayo_lang_verify`].
 
 pub use kayo_lang_core::lang::*;
-pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, project};
+pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, ide_provider, project};
 pub use kayo_lang_verify::lang::{
     CompiledSpec, EmitReport, backend, build_spec_component_bytes, cache, compare, compile_path,
     compile_project_or_path, compile_spec, depset, emit_editor_bundles_for_path,
-    emit_spec_path_to_dir, emit_spec_source_to_dir, emit_wit_for_path, hillclimb, prove,
-    write_backend_files,
+    emit_spec_path_to_dir, emit_spec_source_to_dir, emit_wit_for_path, hillclimb, ide_native,
+    ide_verify, ide_wasm, prove, write_backend_files,
 };
 
 pub mod audit;

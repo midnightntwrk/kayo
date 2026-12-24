@@ -11,6 +11,7 @@
 
 pub mod adapter;
 pub(crate) mod artifacts;
+pub mod ide_hillclimb;
 pub mod manifest_v2;
 #[cfg(test)]
 mod manifest_v2_tests;
