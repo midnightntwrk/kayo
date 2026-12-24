@@ -7,7 +7,7 @@
 //! never masquerade as passing tests.
 
 use crate::lang::core_ir::{TestDecl, TypeExpr};
-use crate::lang::backend::lean::{LeanBackend, batch_source};
+use crate::lang::backend::lean::{batch_source, single_source};
 use crate::lang::backend::native::{
     NativeBackend, NativeEmitReport, check_native_idents, emit_batch_native_lib_with_limits,
 };
@@ -249,7 +249,7 @@ impl NondeterminismProbe {
         wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
         limits: NormativeLimits,
     ) -> Self {
-        Self::run(|| evaluate_core_leg_with_limits(leg, core, wasm_hooks, limits))
+        Self::run(|| evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None, limits, true))
     }
 
     /// Whether the leg is deterministic on this input, as decided by [`compare_outcomes`].
@@ -1179,7 +1179,7 @@ pub fn evaluate_core_leg_with_limits(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
 ) -> CanonicalOutcome {
-    evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None, limits)
+    evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None, limits, false)
 }
 
 /// Incomplete reason of a leg that cannot enforce the requested [`NormativeLimits`].
@@ -1218,6 +1218,7 @@ fn evaluate_core_leg_with_timeout(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     kore_timeout: Option<std::time::Duration>,
     limits: NormativeLimits,
+    reusable_world: bool,
 ) -> CanonicalOutcome {
     if let Some(reason) = unavailable_reason(leg) {
         return CanonicalOutcome::NotRun { reason };
@@ -1251,7 +1252,7 @@ fn evaluate_core_leg_with_timeout(
             }
             _ => eval_core_native_with_hooks(core, wasm_hooks),
         },
-        CompareLeg::Lean => eval_core_lean(core),
+        CompareLeg::Lean => eval_core_lean(core, reusable_world),
         CompareLeg::Tooling => eval_core_tooling(core),
         CompareLeg::KoreLean => eval_core_kore_lean(
             core,
@@ -1457,7 +1458,9 @@ pub fn evaluate_batch_with_limits(
             }
         };
         if leg != CompareLeg::Native || !wasm_hooks.is_empty() {
-            return vec![evaluate_core_leg_with_limits(leg, &single, wasm_hooks, limits[0])];
+            return vec![evaluate_core_leg_with_timeout(
+                leg, &single, wasm_hooks, None, limits[0], true,
+            )];
         }
     }
     if let Some(reason) = unavailable_reason(leg) {
@@ -1578,7 +1581,7 @@ pub fn evaluate_core_test_with_limits(
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
 ) -> Result<CanonicalOutcome, LangError> {
-    crate::lang::lower::verify_core_with_tests(program, std::slice::from_ref(test))?;
+    crate::lang::lower::verify_tests_against_sealed(program, std::slice::from_ref(test))?;
     let result = eval_test_with_limits(program, test, hooks, limits);
     let outcome = core_outcome(program, Some(test), result);
     Ok(validate_leg_outcome(
@@ -1996,6 +1999,7 @@ pub fn evaluate_object_kore(
             &BTreeMap::new(),
             Some(timeout),
             NormativeLimits::DEFAULT,
+            false,
         )
     }
 }
@@ -2771,7 +2775,7 @@ fn parse_batch_framed_outputs(bytes: &[u8], count: usize) -> Vec<CanonicalOutcom
 
 // Only comparison code is imported. Live proof audits still build, export
 // and replay the package independently. Never cache test results here.
-fn lean_module(source: &str) -> std::io::Result<PathBuf> {
+fn lean_module(source: &str) -> std::io::Result<LeanModule> {
     static VERSION: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
     let version = VERSION
         .get_or_init(|| {
@@ -2792,83 +2796,195 @@ fn lean_module(source: &str) -> std::io::Result<PathBuf> {
     }
     let root = std::env::home_dir()
         .ok_or_else(|| std::io::Error::other("no Lean comparison cache directory"))?
-        .join(".cache/kayo/lean-compare");
-    let dir = root.join(hash.finalize().to_hex().as_str());
-    let name = "KayoCompare.olean";
-    if !dir.join(name).is_file() {
-        fs::create_dir_all(&root)?;
-        let lock = fs::File::options()
-            .create(true)
-            .append(true)
-            .open(dir.with_extension("lock"))?;
-        lock.lock()?;
-        if dir.join(name).is_file() {
-            return Ok(dir);
-        }
-        let temp = tempfile::tempdir_in(&root)?;
-        let src = temp.path().join("KayoCompare.lean");
+        .join(".cache/kayo/lean-compare")
+        .join(LEAN_CACHE_LAYOUT);
+    fs::create_dir_all(&root)?;
+    let mut published = false;
+    let module = locked_lean_module(&root, hash.finalize().to_hex().as_str(), |dir| {
+        published = true;
+        let src = dir.join("KayoCompare.lean");
         fs::write(&src, source)?;
         let built = lean_spec()
-            .arg(format!("--root={}", temp.path().display()))
+            .arg(format!("--root={}", dir.display()))
             .arg("-o")
-            .arg(temp.path().join(name))
+            .arg(dir.join(LEAN_MODULE))
             .arg(src)
             .timeout(std::time::Duration::from_secs(300))
             .run()
             .map_err(std::io::Error::other)?;
-        if !built.success() {
-            return Err(std::io::Error::other(format!(
+        if built.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
                 "Lean module build failed: {}{}",
                 built.stdout_lossy(),
                 built.stderr_lossy()
-            )));
+            )))
         }
-        if let Err(err) = fs::rename(temp.path(), &dir)
-            && !dir.join(name).is_file()
-        {
-            return Err(err);
-        }
+    })?;
+    if published
+        && let Err(err) = evict_lean_modules(&root, LEAN_CACHE_MAX_BYTES, LEAN_CACHE_GRACE)
+    {
+        eprintln!("Lean comparison cache eviction failed: {err}");
     }
-    Ok(dir)
+    Ok(module)
 }
 
+const LEAN_MODULE: &str = "KayoCompare.olean";
+/// Subdirectory of the Lean comparison cache whose users all hold entry locks. Releases that use
+/// the parent directory without locks never see an entry removed.
+const LEAN_CACHE_LAYOUT: &str = "lru-1";
+/// Size the cache is reduced to after each publication.
+const LEAN_CACHE_MAX_BYTES: u64 = 4 << 30;
+/// Entries used more recently than this are never evicted: the 300 s run timeout and a margin.
+const LEAN_CACHE_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Compiled Lean module that no process evicts while this value is alive.
+struct LeanModule {
+    dir: PathBuf,
+    _shared: fs::File,
+}
+
+fn open_lean_lock(root: &Path, key: &str) -> std::io::Result<fs::File> {
+    fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("{key}.lock")))
+}
+
+/// Returns entry `key` of `root` under a shared lock, first running `build` on a private
+/// directory under an exclusive lock if the entry is absent.
+///
+/// The modification time of the lock file is the last use of the entry. Lock files are never
+/// removed, so every process locks the same file.
+fn locked_lean_module(
+    root: &Path,
+    key: &str,
+    mut build: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<LeanModule> {
+    let dir = root.join(key);
+    let lock = open_lean_lock(root, key)?;
+    loop {
+        lock.lock_shared()?;
+        if dir.join(LEAN_MODULE).is_file() {
+            lock.set_modified(std::time::SystemTime::now())?;
+            return Ok(LeanModule { dir, _shared: lock });
+        }
+        // Converting a held lock is unspecified and may deadlock, so the entry is checked again.
+        lock.unlock()?;
+        lock.lock()?;
+        if !dir.join(LEAN_MODULE).is_file() {
+            let temp = tempfile::tempdir_in(root)?;
+            build(temp.path())?;
+            if !temp.path().join(LEAN_MODULE).is_file() {
+                return Err(std::io::Error::other("Lean module build produced no .olean"));
+            }
+            if dir.try_exists()? {
+                fs::remove_dir_all(&dir)?;
+            }
+            fs::rename(temp.path(), &dir)?;
+        }
+        lock.set_modified(std::time::SystemTime::now())?;
+        lock.unlock()?;
+    }
+}
+
+/// Removes the least recently used entries of `root` until the rest fit in `max_bytes`, keeping
+/// entries that are locked or were used within `grace`.
+fn evict_lean_modules(
+    root: &Path,
+    max_bytes: u64,
+    grace: std::time::Duration,
+) -> std::io::Result<()> {
+    let mut entries = Vec::new();
+    let mut total = 0;
+    for entry in fs::read_dir(root)?.flatten() {
+        let Ok(key) = entry.file_name().into_string() else {
+            continue;
+        };
+        if blake3::Hash::from_hex(&key).is_err() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(entry.path()) else {
+            continue;
+        };
+        let bytes: u64 = files.flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+        total += bytes;
+        let Ok(used) = fs::metadata(root.join(format!("{key}.lock")))
+            .or_else(|_| entry.metadata())
+            .and_then(|m| m.modified())
+        else {
+            continue;
+        };
+        entries.push((used, key, bytes));
+    }
+    entries.sort();
+    let now = std::time::SystemTime::now();
+    for (used, key, bytes) in entries {
+        if total <= max_bytes || now.duration_since(used).map_or(true, |age| age < grace) {
+            break;
+        }
+        let lock = open_lean_lock(root, &key)?;
+        if lock.try_lock().is_err() || lock.metadata()?.modified()? != used {
+            continue;
+        }
+        match fs::remove_dir_all(root.join(&key)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => total -= bytes,
+        }
+    }
+    Ok(())
+}
+
+/// Command and file contents that run `source`. The returned module must outlive the run.
 fn lean_driver_source(
     source: &str,
     boundary: Option<usize>,
-) -> (kayo_process::ProcessSpec, std::borrow::Cow<'_, str>) {
+) -> (
+    kayo_process::ProcessSpec,
+    std::borrow::Cow<'_, str>,
+    Option<LeanModule>,
+) {
     use super::backend::lean::{prelude, project};
-    static PREFIX: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static PREFIX_FAILED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     let opts = project::options();
     if let Some(boundary) = boundary {
         let (world, tests) = source.split_at(boundary);
-        if let Ok(dir) = lean_module(&format!("{world}end KayoSpec\n")).inspect_err(|err| {
+        if let Ok(module) = lean_module(&format!("{world}end KayoSpec\n")).inspect_err(|err| {
             eprintln!("Lean comparison cache failed, falling back to the shared prelude: {err}");
         }) {
             let body = format!("import KayoCompare\n{opts}namespace KayoSpec\n{tests}");
-            return (lean_spec().env("LEAN_PATH", dir), body.into());
+            let command = lean_spec().env("LEAN_PATH", &module.dir);
+            return (command, body.into(), Some(module));
         }
     }
-    let prepared = PREFIX.get_or_init(|| {
+    let prefix = PREFIX.get_or_init(|| {
         let mut common = String::new();
         prelude::common(&mut common);
         common.replace_range(..prelude::OPTIONS.len(), opts);
-        let dir = lean_module(&common)
-            .inspect_err(|err| {
-                eprintln!("Lean prelude cache failed, falling back to full source: {err}");
-            })
-            .ok()?;
-        Some((common, dir))
+        common
     });
-    if let Some((prefix, dir)) = prepared
-        && let Some(rest) = source.strip_prefix(prefix)
-    {
-        let body = format!("import KayoCompare\n{opts}{rest}");
-        return (lean_spec().env("LEAN_PATH", dir), body.into());
+    if PREFIX_FAILED.load(Ordering::Relaxed) {
+        return (lean_spec(), source.into(), None);
     }
-    if prepared.is_some() {
+    let Some(rest) = source.strip_prefix(prefix.as_str()) else {
         eprintln!("Lean comparison prelude mismatch, falling back to full source");
+        return (lean_spec(), source.into(), None);
+    };
+    match lean_module(prefix) {
+        Ok(module) => {
+            let body = format!("import KayoCompare\n{opts}{rest}");
+            let command = lean_spec().env("LEAN_PATH", &module.dir);
+            (command, body.into(), Some(module))
+        }
+        Err(err) => {
+            PREFIX_FAILED.store(true, Ordering::Relaxed);
+            eprintln!("Lean prelude cache failed, falling back to full source: {err}");
+            (lean_spec(), source.into(), None)
+        }
     }
-    (lean_spec(), source.into())
 }
 
 fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutcome> {
@@ -2896,7 +3012,7 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
         ];
     }
     let file_path = dir.join("Spec.lean");
-    let (command, lean_src) = lean_driver_source(&lean_src, Some(boundary));
+    let (command, lean_src, module) = lean_driver_source(&lean_src, Some(boundary));
     if let Err(e) = fs::write(&file_path, lean_src.as_bytes()) {
         let _ = fs::remove_dir_all(&dir);
         return vec![
@@ -2911,6 +3027,7 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
         .arg(&file_path)
         .timeout(std::time::Duration::from_secs(300))
         .run();
+    drop(module);
     let _ = fs::remove_dir_all(&dir);
     let out = match run {
         Ok(out) => out,
@@ -3404,27 +3521,24 @@ pub fn lean_toolchain_available() -> bool {
     unavailable_reason(CompareLeg::Lean).is_none()
 }
 
-fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
-    let output = match LeanBackend.emit(core) {
-        Ok(o) => o,
+/// Runs the first test of `core`. `reusable_world` compiles World-1 into the shared cache, which
+/// pays off only when more tests run against the same declarations.
+fn eval_core_lean(core: &CoreProgram, reusable_world: bool) -> CanonicalOutcome {
+    let (spec_lean, boundary) = match single_source(core) {
+        Ok(source) => source,
         Err(e) => {
             return CanonicalOutcome::Error {
                 message: format!("LeanBackend::emit failed: {e}"),
             };
         }
     };
-    let Some(spec_lean) = output.files.iter().find(|f| f.path == "Spec.lean") else {
-        return CanonicalOutcome::Error {
-            message: "LeanBackend omitted Spec.lean".to_owned(),
-        };
-    };
 
     // Anti-shortcut Gate 1: zero `sorry`, zero `axiom`, zero `unsafe`/`implemented_by`, `autoImplicit false`
-    if !spec_lean.contents.contains("set_option autoImplicit false")
-        || spec_lean.contents.contains("sorry")
-        || spec_lean.contents.contains("\naxiom ")
-        || spec_lean.contents.contains("\nunsafe ")
-        || spec_lean.contents.contains("implemented_by")
+    if !spec_lean.contains("set_option autoImplicit false")
+        || spec_lean.contains("sorry")
+        || spec_lean.contains("\naxiom ")
+        || spec_lean.contains("\nunsafe ")
+        || spec_lean.contains("implemented_by")
     {
         return CanonicalOutcome::Error {
             message: "LeanLayer violated zero-sorry / zero-axiom / zero-unsafe / autoImplicit contract"
@@ -3434,28 +3548,28 @@ fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
 
     // Anti-shortcut Gate 2: reject stubbed `Step? := none` or `def law_... : Prop := True`
     if !core.machines.is_empty()
-        && spec_lean.contents.contains("Step? (c :")
-        && spec_lean.contents.contains("  none\n")
+        && spec_lean.contains("Step? (c :")
+        && spec_lean.contains("  none\n")
     {
         return CanonicalOutcome::Incomplete {
             reason: "lean-stubbed-machine-step".to_owned(),
         };
     }
-    if !core.laws.is_empty() && spec_lean.contents.contains(": Prop := True") {
+    if !core.laws.is_empty() && spec_lean.contains(": Prop := True") {
         return CanonicalOutcome::Incomplete {
             reason: "lean-stubbed-laws".to_owned(),
         };
     }
-    if !spec_lean.contents.contains("def __kayo_test_main") {
+    if !spec_lean.contains("def __kayo_test_main") {
         return CanonicalOutcome::Incomplete {
             reason: "lean-no-eval-entry".to_owned(),
         };
     }
 
-    run_lean_spec_and_parse(&spec_lean.contents)
+    run_lean_spec_and_parse(&spec_lean, reusable_world.then_some(boundary))
 }
 
-fn run_lean_spec_and_parse(spec_src: &str) -> CanonicalOutcome {
+fn run_lean_spec_and_parse(spec_src: &str, boundary: Option<usize>) -> CanonicalOutcome {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("kayo-cmp-lean-{}-{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -3464,28 +3578,29 @@ fn run_lean_spec_and_parse(spec_src: &str) -> CanonicalOutcome {
             message: format!("temp dir failed: {e}"),
         };
     }
-    let outcome = exec_lean_driver(&dir, spec_src);
+    let outcome = exec_lean_driver(&dir, spec_src, boundary);
     let _ = fs::remove_dir_all(&dir);
     outcome
 }
 
-fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
+fn exec_lean_driver(dir: &Path, spec_src: &str, boundary: Option<usize>) -> CanonicalOutcome {
     let lean_path = dir.join("Driver.lean");
     let mut driver = String::with_capacity(spec_src.len() + 96);
     driver.push_str(spec_src);
     driver.push_str("\ndef main : IO Unit := IO.println KayoSpec.__kayo_test_main\n");
-    let (command, driver) = lean_driver_source(&driver, None);
+    let (command, driver, module) = lean_driver_source(&driver, boundary);
     if let Err(e) = fs::write(&lean_path, driver.as_bytes()) {
         return CanonicalOutcome::Error {
             message: format!("write Driver.lean: {e}"),
         };
     }
-    let out = match command
+    let run = command
         .arg("--run")
         .arg(&lean_path)
         .timeout(std::time::Duration::from_secs(300))
-        .run()
-    {
+        .run();
+    drop(module);
+    let out = match run {
         Ok(out) => out,
         Err(err) => return tool_failure("lean", &err),
     };
@@ -4386,5 +4501,147 @@ mod compare_verdict_tests {
             NormativeLimits::DEFAULT,
         );
         assert_eq!(probe.determination(), Determination::Holds, "{probe:?}");
+    }
+}
+
+#[cfg(test)]
+mod lean_cache_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn key(n: u8) -> String {
+        blake3::hash(&[n]).to_hex().to_string()
+    }
+
+    fn publish(root: &Path, key: &str) -> LeanModule {
+        locked_lean_module(root, key, |dir| fs::write(dir.join(LEAN_MODULE), [0u8; 100]))
+            .expect("publish")
+    }
+
+    fn set_age(root: &Path, key: &str, age: Duration) {
+        open_lean_lock(root, key)
+            .and_then(|lock| lock.set_modified(SystemTime::now() - age))
+            .expect("age");
+    }
+
+    fn present(root: &Path, key: &str) -> bool {
+        root.join(key).join(LEAN_MODULE).is_file()
+    }
+
+    #[test]
+    fn a_hit_is_locked_touched_and_not_rebuilt() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let key = key(0);
+        drop(publish(root.path(), &key));
+        set_age(root.path(), &key, Duration::from_secs(7200));
+        let hit = locked_lean_module(root.path(), &key, |_| panic!("rebuilt a present entry"))
+            .expect("hit");
+        let other = open_lean_lock(root.path(), &key).expect("lock");
+        let used = other.metadata().and_then(|m| m.modified()).expect("mtime");
+        assert!(used.elapsed().unwrap_or_default() < Duration::from_secs(600));
+        assert!(other.try_lock().is_err(), "a used module is locked");
+        other.try_lock_shared().expect("concurrent users share the entry");
+        other.unlock().expect("unlock");
+        drop(hit);
+        other.try_lock().expect("dropping the module unlocks the entry");
+    }
+
+    #[test]
+    fn failed_and_partial_builds_are_not_published() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let key = key(0);
+        assert!(
+            locked_lean_module(root.path(), &key, |_| Err(std::io::Error::other("no"))).is_err()
+        );
+        assert!(locked_lean_module(root.path(), &key, |_| Ok(())).is_err());
+        assert!(!root.path().join(&key).exists());
+        fs::create_dir(root.path().join(&key)).expect("partial entry");
+        fs::write(root.path().join(&key).join("KayoCompare.lean"), "").expect("partial entry");
+        drop(publish(root.path(), &key));
+        assert!(present(root.path(), &key));
+    }
+
+    #[test]
+    fn eviction_is_lru_and_spares_locked_and_recent_entries() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        let keys: Vec<String> = (0..5).map(key).collect();
+        for key in &keys {
+            drop(publish(root, key));
+        }
+        for (key, age) in keys.iter().zip([5000, 4000, 3000, 2000, 60]) {
+            set_age(root, key, Duration::from_secs(age));
+        }
+        let in_use = open_lean_lock(root, &keys[0]).expect("lock");
+        in_use.lock_shared().expect("shared");
+        fs::create_dir(root.join(".tmpbuild")).expect("foreign directory");
+
+        evict_lean_modules(root, 500, LEAN_CACHE_GRACE).expect("within budget");
+        assert!(keys.iter().all(|key| present(root, key)));
+
+        evict_lean_modules(root, 300, LEAN_CACHE_GRACE).expect("evict");
+        let left: Vec<bool> = keys.iter().map(|key| present(root, key)).collect();
+        assert_eq!(left, [true, false, false, true, true]);
+
+        evict_lean_modules(root, 0, LEAN_CACHE_GRACE).expect("evict");
+        let left: Vec<bool> = keys.iter().map(|key| present(root, key)).collect();
+        assert_eq!(left, [true, false, false, false, true]);
+        assert!(root.join(".tmpbuild").is_dir());
+        for key in &keys {
+            assert!(root.join(format!("{key}.lock")).is_file(), "lock files are kept");
+        }
+        drop(publish(root, &keys[1]));
+        assert!(present(root, &keys[1]), "an evicted entry is rebuilt");
+    }
+
+    #[test]
+    fn concurrent_users_never_observe_an_evicted_module() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        std::thread::scope(|scope| {
+            for worker in 0..6u8 {
+                scope.spawn(move || {
+                    for round in 0..40u8 {
+                        let module = publish(root, &key((worker + round) % 3));
+                        for _ in 0..5 {
+                            assert!(module.dir.join(LEAN_MODULE).is_file());
+                            std::thread::yield_now();
+                        }
+                    }
+                });
+            }
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        evict_lean_modules(root, 0, Duration::ZERO).expect("evict");
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn reusable_and_single_use_worlds_give_the_same_outcome() {
+        if !lean_toolchain_available() {
+            return;
+        }
+        let core = crate::lang::elaborate_spec(
+            "const K: U8 = 250;
+             fn add(x: U8) -> U8 { x + K }
+             test ok { add(1) }
+             test overflow { add(9) }",
+        )
+        .expect("elaborate");
+        for test in &core.tests {
+            let single = core.with_tests(vec![test.clone()]).expect("single");
+            let (source, boundary) = single_source(&single).expect("emit");
+            assert!(source[..boundary].contains("add"));
+            assert!(!source[..boundary].contains("__kayo_test_main"));
+            assert!(source[boundary..].starts_with("def __kayo_test_main"));
+            let expected = evaluate_core_leg(CompareLeg::CoreEval, &single);
+            assert!(expected.is_completed(), "{expected:?}");
+            assert_eq!(eval_core_lean(&single, false), expected);
+            assert_eq!(eval_core_lean(&single, true), expected);
+        }
     }
 }

@@ -262,7 +262,15 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     check_and_elaborate_with_options(program, true)
 }
 
-pub(crate) fn check_and_elaborate_with_options(
+/// Same as [`check_and_elaborate`], leaving [`CoreProgramData::smt`](super::core_ir::CoreProgramData)
+/// without laws, bounds and pairs when `build_smt_plan` is `false`.
+///
+/// Digests, verification, overlaps and constants do not depend on `build_smt_plan`.
+///
+/// # Errors
+///
+/// Returns the same refusals as [`check_and_elaborate`].
+pub fn check_and_elaborate_with_options(
     program: &Program,
     build_smt_plan: bool,
 ) -> Result<CoreProgram, LangError> {
