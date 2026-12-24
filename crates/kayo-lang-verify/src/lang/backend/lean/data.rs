@@ -4,10 +4,11 @@
 //! constructor fields of the decreasing argument.
 
 use super::{
-    DataItem, collect_named_types, emit_lean_variant, lean_canon_binders, lean_ident, lean_type,
-    lean_type_app, lean_type_params,
+    DataItem, collect_named_types, const_nat_names, emit_lean_variant, is_const_nat,
+    lean_canon_binders, lean_ident, lean_implicit_binders, lean_type, lean_type_app,
+    lean_type_params,
 };
-use crate::lang::core_ir::{TypeExpr, VariantKind};
+use crate::lang::core_ir::{CoreGenericParam, TypeExpr, VariantKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -48,6 +49,13 @@ pub(super) fn params(item: &DataItem<'_>) -> Vec<String> {
     }
 }
 
+pub(super) fn generics<'a>(item: &DataItem<'a>) -> &'a [CoreGenericParam] {
+    match item {
+        DataItem::Struct(s) => &s.generic_params,
+        DataItem::Enum(e) => &e.generic_params,
+    }
+}
+
 pub(super) fn emit(
     out: &mut String,
     scc: &[&str],
@@ -65,7 +73,7 @@ pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, 
     }
     for &name in scc {
         let ps = params(&items[name]);
-        let tps = lean_type_params(&ps);
+        let tps = lean_type_params(generics(&items[name]));
         match items[name] {
             DataItem::Struct(s) => {
                 let _ = writeln!(out, "structure {name}{tps} where");
@@ -84,6 +92,290 @@ pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, 
     if scc.len() > 1 {
         out.push_str("end\n");
     }
+    emit_casts(out, scc, items);
+}
+
+/// Whether `ty` mentions one of the const `Nat` parameters `nats`.
+fn mentions_nat(ty: &TypeExpr, nats: &BTreeSet<&str>) -> bool {
+    match ty {
+        TypeExpr::ConstNat(e) => e.terms().keys().any(|n| nats.contains(n.as_str())),
+        TypeExpr::Named(n, args) => {
+            (args.is_empty() && nats.contains(n.as_str()))
+                || args.iter().any(|a| mentions_nat(a, nats))
+        }
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Trace(t)
+        | TypeExpr::Pool(t) => mentions_nat(t, nats),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
+            mentions_nat(a, nats) || mentions_nat(b, nats)
+        }
+        _ => false,
+    }
+}
+
+/// Index transport of one const-generic type: its binders, hypotheses and both applications.
+struct Cast<'a> {
+    name: &'a str,
+    item: &'a DataItem<'a>,
+    nats: BTreeSet<&'a str>,
+    /// Implicit binders of the type parameters.
+    types: String,
+    /// The type at its own parameters.
+    app: String,
+    /// The type at primed const `Nat` parameters.
+    target: String,
+}
+
+const SUBST_PROOF: &str = "(by subst_vars; rfl)";
+
+impl<'a> Cast<'a> {
+    fn new(name: &'a str, item: &'a DataItem<'a>) -> Option<Self> {
+        let gs = generics(item);
+        if !gs.iter().any(is_const_nat) {
+            return None;
+        }
+        let tps: Vec<&str> = gs.iter().filter(|g| !is_const_nat(g)).map(CoreGenericParam::name).collect();
+        let types = if tps.is_empty() {
+            String::new()
+        } else {
+            format!(" {{{} : Type}}", tps.join(" "))
+        };
+        let primed: Vec<String> = gs
+            .iter()
+            .map(|g| {
+                if is_const_nat(g) {
+                    prime(g.name(), 1)
+                } else {
+                    g.name().to_owned()
+                }
+            })
+            .collect();
+        Some(Self {
+            name,
+            item,
+            nats: gs.iter().filter(|g| is_const_nat(g)).map(CoreGenericParam::name).collect(),
+            types,
+            app: lean_type_app(name, &params(item)),
+            target: lean_type_app(name, &primed),
+        })
+    }
+
+    fn nat_names(&self) -> Vec<String> {
+        const_nat_names(generics(self.item))
+    }
+
+    /// `{N N' : Nat}` for every const `Nat` parameter, with `primes` primed copies.
+    fn nat_binders(&self, primes: usize) -> String {
+        let mut out = String::new();
+        for g in generics(self.item).iter().filter(|g| is_const_nat(g)) {
+            let names: Vec<String> = (0..=primes).map(|k| prime(g.name(), k)).collect();
+            let _ = write!(out, " {{{} : Nat}}", names.join(" "));
+        }
+        out
+    }
+
+    /// `(h_N : N = N')` for every const `Nat` parameter, from prime level `level`.
+    fn hyps(&self, level: usize) -> String {
+        let mut out = String::new();
+        for g in generics(self.item).iter().filter(|g| is_const_nat(g)) {
+            let _ = write!(
+                out,
+                " ({} : {} = {})",
+                hyp(g.name(), level),
+                prime(g.name(), level),
+                prime(g.name(), level + 1)
+            );
+        }
+        out
+    }
+
+    fn hyp_args(&self, level: usize) -> String {
+        let mut out = String::new();
+        for g in generics(self.item).iter().filter(|g| is_const_nat(g)) {
+            let _ = write!(out, " {}", hyp(g.name(), level));
+        }
+        out
+    }
+
+    /// A struct none of whose fields depends on an index is rebuilt field by field, so
+    /// projections of a cast reduce by `rfl`; every other type is transported along the equations.
+    fn fieldwise(&self) -> bool {
+        match self.item {
+            DataItem::Struct(s) => !s.fields.iter().any(|f| mentions_nat(&f.ty, &self.nats)),
+            DataItem::Enum(_) => false,
+        }
+    }
+
+    /// `term : ty` at the primed parameters.
+    fn transport(&self, term: &str, ty: &TypeExpr, items: &BTreeMap<&str, DataItem<'_>>) -> String {
+        if !mentions_nat(ty, &self.nats) {
+            return term.to_owned();
+        }
+        let indexed = |t: &TypeExpr| match t {
+            TypeExpr::Named(u, args) => items.get(u.as_str()).and_then(|item| {
+                let gs = generics(item);
+                let count = gs.iter().filter(|g| is_const_nat(g)).count();
+                let types_fixed = gs
+                    .iter()
+                    .zip(args)
+                    .all(|(g, a)| is_const_nat(g) || !mentions_nat(a, &self.nats));
+                (count > 0 && gs.len() == args.len() && types_fixed)
+                    .then(|| (u.clone(), format!(" {SUBST_PROOF}").repeat(count)))
+            }),
+            _ => None,
+        };
+        if let Some((_, proofs)) = indexed(ty) {
+            return format!("({term}.cast{proofs})");
+        }
+        if let TypeExpr::List(elem) = ty
+            && let Some((u, proofs)) = indexed(elem)
+        {
+            return format!("({u}.castList{proofs} {term})");
+        }
+        format!("(_root_.cast {SUBST_PROOF} {term})")
+    }
+
+    fn definitions(&self, out: &mut String) {
+        let Self { name, types, app, target, .. } = self;
+        let nats1 = self.nat_binders(1);
+        let nats0 = self.nat_binders(0);
+        let hyps = self.hyps(0);
+        let args = self.hyp_args(0);
+        let _ = writeln!(out, "namespace {name}");
+        if let DataItem::Struct(s) = self.item
+            && !s.fields.is_empty()
+        {
+            let mut eqs = String::new();
+            for (i, f) in s.fields.iter().enumerate() {
+                let field = lean_ident(&f.name);
+                let _ = write!(eqs, " (h{i} : x.{field} = y.{field})");
+            }
+            let _ = writeln!(
+                out,
+                "@[ext, scoped grind ext] theorem ext{types}{nats0} {{x y : {app}}}{eqs} : x = y := by\n  cases x; cases y; simp_all"
+            );
+        }
+        if self.fieldwise() {
+            let DataItem::Struct(s) = self.item else {
+                unreachable!("only a struct is cast field by field")
+            };
+            let mut anonymous = String::new();
+            for n in self.nat_names() {
+                let _ = write!(anonymous, " (_ : {n} = {n}')");
+            }
+            let fields: Vec<String> =
+                s.fields.iter().map(|f| format!("x.{}", lean_ident(&f.name))).collect();
+            let _ = writeln!(
+                out,
+                "@[scoped simp, scoped grind =] def cast{types}{nats1}{anonymous} (x : {app}) : {target} :=\n  ⟨{}⟩",
+                fields.join(", ")
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "def cast{types}{nats1}{hyps} (x : {app}) : {target} := by\n  subst_vars; exact x"
+            );
+        }
+        let mut reflexive = String::new();
+        let mut composed = String::new();
+        for n in self.nat_names() {
+            let _ = write!(reflexive, " ({} : {n} = {n})", hyp(&n, 0));
+            let _ = write!(composed, " ({}.trans {})", hyp(&n, 0), hyp(&n, 1));
+        }
+        let _ = writeln!(
+            out,
+            "@[scoped simp] theorem cast_self{types}{nats0}{reflexive} (x : {app}) : x.cast{args} = x := rfl"
+        );
+        let _ = writeln!(
+            out,
+            "@[scoped simp] theorem cast_cast{types}{}{hyps}{} (x : {app}) :\n    (x.cast{args}).cast{} = x.cast{composed} := by\n  subst_vars; rfl",
+            self.nat_binders(2),
+            self.hyps(1),
+            self.hyp_args(1)
+        );
+        let _ = writeln!(
+            out,
+            "def castList{types}{nats1}{hyps} (xs : List {app}) : List {target} := by\n  subst_vars; exact xs"
+        );
+        let _ = writeln!(
+            out,
+            "@[scoped simp] theorem castList_self{types}{nats0}{reflexive} (xs : List {app}) : castList{args} xs = xs := rfl"
+        );
+        let _ = writeln!(
+            out,
+            "@[scoped simp] theorem castList_nil{types}{nats1}{hyps} : castList{args} ([] : List {app}) = [] := by\n  subst_vars; rfl"
+        );
+        let _ = writeln!(
+            out,
+            "@[scoped simp] theorem castList_cons{types}{nats1}{hyps} (x : {app}) (xs : List {app}) :\n    castList{args} (x :: xs) = x.cast{args} :: castList{args} xs := by\n  subst_vars; rfl"
+        );
+        let _ = writeln!(out, "end {name}");
+    }
+
+    /// Constructor and projection equations of a transported type.
+    fn equations(&self, out: &mut String, items: &BTreeMap<&str, DataItem<'_>>) {
+        if self.fieldwise() {
+            return;
+        }
+        let Self { name, types, app, .. } = self;
+        let nats1 = self.nat_binders(1);
+        let hyps = self.hyps(0);
+        let args = self.hyp_args(0);
+        let _ = writeln!(out, "namespace {name}");
+        for (ctor, fields) in constructors(self.item) {
+            let mut binders = String::new();
+            let mut given = String::new();
+            let mut moved = String::new();
+            for (i, (_, ty)) in fields.iter().enumerate() {
+                let _ = write!(binders, " (a{i} : {})", lean_type(ty));
+                let _ = write!(given, " a{i}");
+                let _ = write!(moved, " {}", self.transport(&format!("a{i}"), ty, items));
+            }
+            let _ = writeln!(
+                out,
+                "@[scoped simp, scoped grind =] theorem cast_{ctor}{types}{nats1}{hyps}{binders} :\n    ({name}.{ctor}{given} : {app}).cast{args} = {name}.{ctor}{moved} := by\n  subst_vars; rfl"
+            );
+        }
+        if let DataItem::Struct(s) = self.item {
+            for f in &s.fields {
+                let field = lean_ident(&f.name);
+                let moved = self.transport(&format!("x.{field}"), &f.ty, items);
+                let _ = writeln!(
+                    out,
+                    "@[scoped simp, scoped grind =] theorem {}_cast{types}{nats1}{hyps} (x : {app}) :\n    (x.cast{args}).{field} = {moved} := by\n  subst_vars; rfl",
+                    f.name
+                );
+            }
+        }
+        let _ = writeln!(out, "end {name}");
+    }
+}
+
+/// `name` with `level` primes.
+fn prime(name: &str, level: usize) -> String {
+    lean_ident(&format!("{name}{}", "'".repeat(level)))
+}
+
+/// Hypothesis that equates prime level `level` of `name` with the next level.
+fn hyp(name: &str, level: usize) -> String {
+    format!("h_{name}{}", "'".repeat(level))
+}
+
+/// Scoped index transport of every const-generic type of `scc`, in the namespace of the type so
+/// that none of its `simp`, `grind` or `ext` attributes is global: `T.ext` (structs), `T.cast`,
+/// `cast_self`, `cast_cast`, `T.castList` with its list equations, and one equation per
+/// constructor and projection of a type whose fields depend on an index.
+fn emit_casts(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_>>) {
+    let casts: Vec<Cast<'_>> =
+        scc.iter().filter_map(|&name| Cast::new(name, &items[name])).collect();
+    for cast in &casts {
+        cast.definitions(out);
+    }
+    for cast in &casts {
+        cast.equations(out, items);
+    }
 }
 
 pub(super) fn emit_traversal(
@@ -101,8 +393,9 @@ pub(super) fn emit_traversal(
                 let ps = params(&items[name]);
                 let app = lean_type_app(name, &ps);
                 let mut tps = String::new();
-                for p in ps {
-                    let _ = write!(tps, " {{{p} : Type}}");
+                for g in generics(&items[name]) {
+                    let sort = if is_const_nat(g) { "Nat" } else { "Type" };
+                    let _ = write!(tps, " {{{} : {sort}}}", g.name());
                 }
                 let _ = writeln!(out, "def __kayo_tag_{name}{tps} : {app} → Nat");
                 for (idx, v) in e.variants.iter().enumerate() {
@@ -129,7 +422,7 @@ pub(super) fn emit_traversal(
         let item = &items[name];
         let ps = params(item);
         let app = lean_type_app(name, &ps);
-        let binders = gen_ctx.binders(&ps);
+        let binders = gen_ctx.binders(generics(item));
         if kind == TraversalKind::Cmp
             && !recursive
             && let DataItem::Enum(e) = item
@@ -153,7 +446,7 @@ pub(super) fn emit_traversal(
     let mut i = 0;
     while i < gen_ctx.nested.len() {
         let t = gen_ctx.nested[i].clone();
-        gen_ctx.container(out, i, &t, &params(&items[scc[0]]));
+        gen_ctx.container(out, i, &t, generics(&items[scc[0]]));
         i += 1;
     }
     if recursive {
@@ -162,7 +455,7 @@ pub(super) fn emit_traversal(
     for &name in scc {
         let ps = params(&items[name]);
         let app = lean_type_app(name, &ps);
-        let binders = gen_ctx.binders(&ps);
+        let binders = gen_ctx.binders(generics(&items[name]));
         match kind {
             TraversalKind::Canon => {
                 let _ = writeln!(
@@ -284,13 +577,10 @@ impl Traversal<'_> {
         };
         format!("__kayo_{op}_{name}")
     }
-    fn binders(&self, ps: &[String]) -> String {
-        if ps.is_empty() {
-            return String::new();
-        }
+    fn binders(&self, ps: &[CoreGenericParam]) -> String {
         match self.kind {
             TraversalKind::Canon => lean_canon_binders(ps),
-            TraversalKind::Cmp => lean_canon_binders(ps).replace("KayoCanon", "KayoCmp"),
+            TraversalKind::Cmp => lean_implicit_binders(ps, &["KayoCmp"]),
         }
     }
     fn header(&self, out: &mut String, name: &str, app: &str, binders: &str, ret: &str) {
@@ -341,7 +631,7 @@ impl Traversal<'_> {
         clippy::too_many_lines,
         reason = "emits Canon and linear Ordering structural container helpers in one match"
     )]
-    fn container(&mut self, out: &mut String, i: usize, t: &TypeExpr, ps: &[String]) {
+    fn container(&mut self, out: &mut String, i: usize, t: &TypeExpr, ps: &[CoreGenericParam]) {
         let name = format!("{}_nested{i}", self.scc[0]);
         let func = self.function(&name);
         let binders = self.binders(ps);

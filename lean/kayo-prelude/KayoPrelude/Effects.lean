@@ -93,6 +93,58 @@ def kayoUnwrapErr {ε α : Type} : Except ε α → KayoErr ε α
   | .ok v => .ok v
   | .error e => .propErr e
 
+instance : LawfulMonad KayoRes := LawfulMonad.mk' KayoRes
+  (id_map := fun x => by cases x <;> rfl)
+  (pure_bind := fun _ _ => rfl)
+  (bind_assoc := fun x _ _ => by cases x <;> rfl)
+
+@[simp] theorem KayoRes.pure_eq_ok {α : Type} (a : α) : (pure a : KayoRes α) = .ok a := rfl
+@[simp] theorem KayoRes.ok_bind {α β : Type} (a : α) (f : α → KayoRes β) : (KayoRes.ok a >>= f) = f a := rfl
+@[simp] theorem KayoRes.refused_bind {α β : Type} (c : String) (f : α → KayoRes β) :
+    (KayoRes.refused c >>= f) = .refused c := rfl
+@[simp] theorem KayoRes.kLift_eq {α : Type} (r : KayoRes α) : (KayoLift.kLift r : KayoRes α) = r := rfl
+@[simp] theorem KayoRes.kRefuse_eq {α : Type} (c : String) :
+    (KayoLift.kRefuse c : KayoRes α) = .refused c := rfl
+theorem KayoRes.bind_eq_ok_iff {α β : Type} (x : KayoRes α) (f : α → KayoRes β) (b : β) :
+    (x >>= f) = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x with
+  | ok a => exact ⟨fun h => ⟨a, rfl, h⟩, fun ⟨_, ha, h⟩ => KayoRes.ok.inj ha ▸ h⟩
+  | refused c => exact ⟨nofun, nofun⟩
+
+@[simp] theorem KayoErr.pure_eq_ok {ε α : Type} (a : α) : (pure a : KayoErr ε α) = .ok a := rfl
+@[simp] theorem KayoErr.ok_bind {ε α β : Type} (a : α) (f : α → KayoErr ε β) :
+    (KayoErr.ok a >>= f) = f a := rfl
+@[simp] theorem KayoErr.propErr_bind {ε α β : Type} (e : ε) (f : α → KayoErr ε β) :
+    (KayoErr.propErr e >>= f) = .propErr e := rfl
+@[simp] theorem KayoErr.refused_bind {ε α β : Type} (c : String) (f : α → KayoErr ε β) :
+    (KayoErr.refused c >>= f) = .refused c := rfl
+theorem KayoErr.bind_eq_ok_iff {ε α β : Type} (x : KayoErr ε α) (f : α → KayoErr ε β) (b : β) :
+    (x >>= f) = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x with
+  | ok a => exact ⟨fun h => ⟨a, rfl, h⟩, fun ⟨_, ha, h⟩ => KayoErr.ok.inj ha ▸ h⟩
+  | propErr e => exact ⟨nofun, nofun⟩
+  | refused c => exact ⟨nofun, nofun⟩
+theorem KayoErr.kLift_eq_ok_iff {ε α : Type} (r : KayoRes α) (a : α) :
+    (KayoLift.kLift r : KayoErr ε α) = .ok a ↔ r = .ok a := by
+  cases r with
+  | ok v => exact ⟨fun h => congrArg KayoRes.ok (KayoErr.ok.inj h), fun h => congrArg KayoErr.ok (KayoRes.ok.inj h)⟩
+  | refused c => exact ⟨nofun, nofun⟩
+theorem kayoUnwrapErr_eq_ok_iff {ε α : Type} (r : Except ε α) (a : α) :
+    kayoUnwrapErr r = .ok a ↔ r = .ok a := by
+  cases r with
+  | ok v => exact ⟨fun h => congrArg Except.ok (KayoErr.ok.inj h), fun h => congrArg KayoErr.ok (Except.ok.inj h)⟩
+  | error e => exact ⟨nofun, nofun⟩
+theorem kayoFinishErr_eq_ok_iff {ε α : Type} (x : KayoErr ε (Except ε α)) (r : Except ε α) :
+    kayoFinishErr x = .ok r ↔ x = .ok r ∨ ∃ e, x = .propErr e ∧ r = .error e := by
+  cases x with
+  | ok v =>
+    exact ⟨fun h => .inl (congrArg KayoErr.ok (KayoRes.ok.inj h)),
+      fun h => h.elim (fun h => congrArg KayoRes.ok (KayoErr.ok.inj h)) nofun⟩
+  | propErr e =>
+    exact ⟨fun h => .inr ⟨e, rfl, (KayoRes.ok.inj h).symm⟩,
+      fun h => h.elim nofun fun ⟨_, he, hr⟩ => hr ▸ KayoErr.propErr.inj he ▸ rfl⟩
+  | refused c => exact ⟨nofun, fun h => h.elim nofun nofun⟩
+
 inductive Outcome (α : Type) where
   | ok : α → Outcome α
   | refused : String → Outcome α

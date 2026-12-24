@@ -391,6 +391,10 @@ variable {α : Type}
 
 theorem kayoListGet_eq (xs : List α) (i : UInt64) : kayoListGet xs i = xs[i.toNat]? := rfl
 
+theorem kayoListDrop_eq (xs : List α) (n : UInt64) : kayoListDrop xs n = xs.drop n.toNat := rfl
+theorem kayoListTake_eq (xs : List α) (n : UInt64) : kayoListTake xs n = xs.take n.toNat := rfl
+@[simp] theorem list_kConcat (xs ys : List α) : KayoConcat.kConcat xs ys = xs ++ ys := rfl
+
 @[simp] theorem kayoListFirst_cons (x : α) (xs : List α) : kayoListFirst (x :: xs) = .ok x := rfl
 
 @[simp] theorem kayoListLast_singleton (x : α) : kayoListLast [x] = .ok x := rfl

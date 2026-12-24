@@ -2,14 +2,18 @@
 //! Monadic Lean 4 expression and compositional pattern compiler for `LeanLayer` (`A4`).
 
 use super::TypeCtx;
-use crate::lang::backend::lean::{lean_ident, lean_type};
+use crate::lang::ast::ConstNatExpr;
+use crate::lang::backend::lean::{
+    NatAtoms, lean_const_nat, lean_ident, lean_index_cast, lean_type, match_nat_type,
+    subst_nat_type,
+};
 use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, StatePat, TypeExpr,
     UnOp, VariantKind,
 };
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 
-use crate::lang::core_ir::{CoreFn, CoreProgram, StructDecl};
+use crate::lang::core_ir::{CoreFn, CoreGenericArg, CoreGenericParam, CoreProgram, StructDecl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -44,6 +48,18 @@ pub(super) struct LeanEmitCtx<'a> {
 enum Term {
     Value(String),
     Action(String),
+}
+
+/// Const `Nat` arguments of one call to a const-generic function.
+struct NatCall {
+    /// Explicit `Nat` arguments and bound proofs, each preceded by a space.
+    explicit: String,
+    /// Solved argument of every const `Nat` parameter, in normal form.
+    solution: BTreeMap<String, ConstNatExpr>,
+    /// Rendered argument of every const `Nat` parameter.
+    atoms: NatAtoms,
+    /// Whether every const `Nat` parameter is solved.
+    solved: bool,
 }
 
 impl Term {
@@ -316,9 +332,10 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::Call {
                 callee,
                 target,
+                generic_args,
                 args,
                 ..
-            } => return self.emit_call(callee, target, args),
+            } => return self.emit_call(callee, target, generic_args, args),
             Expr::Quantifier {
                 universal: true,
                 var,
@@ -630,7 +647,49 @@ impl<'a> LeanEmitCtx<'a> {
             }
             _ => lean_ident(field),
         };
-        Term::finish(&lets, format!("({value}).{proj}"))
+        let value = format!("({value}).{proj}");
+        let value = match self.indexed_field(base, field) {
+            Some((declared, atoms, normal)) => lean_index_cast(
+                self.core,
+                &value,
+                (&declared, &atoms),
+                (&normal, &NatAtoms::new()),
+            ),
+            None => value,
+        };
+        Term::finish(&lets, value)
+    }
+
+    /// Declared type of `field` of a const-generic struct value `base`, the rendered const `Nat`
+    /// arguments of the struct, and the field type at those arguments in normal form.
+    fn indexed_field(&self, base: &Expr, field: &str) -> Option<(TypeExpr, NatAtoms, TypeExpr)> {
+        let TypeExpr::Named(name, args) = self.index_type(base)? else {
+            return None;
+        };
+        let decl = self.core.structs.iter().find(|s| s.name == name)?;
+        let declared = &decl.fields.iter().find(|f| f.name == field)?.ty;
+        if decl.generic_params.len() != args.len() {
+            return None;
+        }
+        let mut atoms = NatAtoms::new();
+        let mut solution = BTreeMap::new();
+        for (p, arg) in decl.generic_params.iter().zip(&args) {
+            if !matches!(p, CoreGenericParam::ConstNat { .. }) {
+                continue;
+            }
+            let index = match arg {
+                TypeExpr::ConstNat(e) => e.clone(),
+                TypeExpr::Named(n, rest) if rest.is_empty() => ConstNatExpr::var(n.clone()),
+                _ => return None,
+            };
+            atoms.insert(p.name().to_owned(), lean_const_nat(&index));
+            solution.insert(p.name().to_owned(), index);
+        }
+        if atoms.is_empty() {
+            return None;
+        }
+        let normal = subst_nat_type(declared, &solution);
+        Some((declared.clone(), atoms, normal))
     }
 
     fn emit_try(&mut self, e: &Expr) -> String {
@@ -713,7 +772,7 @@ impl<'a> LeanEmitCtx<'a> {
         let vty = ann_ty.cloned().or_else(|| {
             // An untyped seed/default literal is polymorphic. Lean infers its width
             // from the fold body or map values, so it cannot establish a mixed Int op.
-            let inferred = value.ty().repr()?;
+            let inferred = self.index_type(value)?;
             let default_literal = match value {
                 Expr::ListFold { init, .. } => matches!(init.as_ref(), Expr::Int(..)),
                 Expr::QualCall {
@@ -1779,11 +1838,87 @@ impl<'a> LeanEmitCtx<'a> {
         Term::finish(&lets, format!("({owner}.{op} {})", vars.join(" ")))
     }
 
+    /// Const `Nat` arguments of a call to `f`: the recorded generic arguments, or else the
+    /// solution of the declared parameter types against the argument types.
+    fn nat_call(&self, f: &CoreFn, generic_args: &[CoreGenericArg], args: &[Expr]) -> Option<NatCall> {
+        let nats: BTreeSet<String> = f
+            .generic_params
+            .iter()
+            .filter(|p| matches!(p, CoreGenericParam::ConstNat { .. }))
+            .map(|p| p.name().to_owned())
+            .collect();
+        if nats.is_empty() {
+            return None;
+        }
+        let mut solution = BTreeMap::new();
+        if generic_args.len() == f.generic_params.len() {
+            for (p, a) in f.generic_params.iter().zip(generic_args) {
+                if let CoreGenericArg::Nat(e) = a {
+                    solution.insert(p.name().to_owned(), e.clone());
+                }
+            }
+        } else {
+            for (p, a) in f.params.iter().zip(args) {
+                if let Some(actual) = self.index_type(a) {
+                    match_nat_type(&p.ty, &actual, &nats, &mut solution);
+                }
+            }
+        }
+        let mut explicit = String::new();
+        let mut atoms = NatAtoms::new();
+        for p in &f.generic_params {
+            if let CoreGenericParam::ConstNat { name, min } = p {
+                let rendered = solution.get(name).map_or_else(|| "_".to_owned(), lean_const_nat);
+                let _ = write!(explicit, " {rendered}");
+                if *min > 0 {
+                    explicit.push_str(" (by omega)");
+                }
+                atoms.insert(name.clone(), rendered);
+            }
+        }
+        Some(NatCall {
+            explicit,
+            solved: solution.len() == nats.len(),
+            solution,
+            atoms,
+        })
+    }
+
+    /// Type of `e` with every const `Nat` index in normal form: a declared local type, the
+    /// instantiated return type of a const-generic call, or else the sealed Core type.
+    fn index_type(&self, e: &Expr) -> Option<TypeExpr> {
+        match e {
+            Expr::Var(v, _) => self.locals.get(&v.name_hint).cloned().or_else(|| e.ty().repr()),
+            Expr::Call {
+                callee,
+                target: crate::lang::core_ir::CalleeTarget::Fn(_),
+                generic_args,
+                args,
+                ..
+            } => self
+                .core
+                .fns
+                .iter()
+                .find(|f| &f.name == callee)
+                .and_then(|f| {
+                    let call = self.nat_call(f, generic_args, args)?;
+                    call.solved.then(|| subst_nat_type(&f.ret_ty, &call.solution))
+                })
+                .or_else(|| e.ty().repr()),
+            Expr::Field { base, field, .. } => self
+                .indexed_field(base, field)
+                .map(|(_, _, normal)| normal)
+                .or_else(|| e.ty().repr()),
+            _ => e.ty().repr(),
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "handles direct, recursive, fuel-threaded, and hook-scoped call emission")]
     fn emit_call(
         &mut self,
         callee: &str,
         target: &crate::lang::core_ir::CalleeTarget,
+        generic_args: &[CoreGenericArg],
         args: &[Expr],
     ) -> Term {
         use crate::lang::core_ir::{CalleeTarget, GrammarOp};
@@ -1865,12 +2000,19 @@ impl<'a> LeanEmitCtx<'a> {
             CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {}
         }
         if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
-            let callee_tparams: Vec<String> = self
-                .core
-                .fns
-                .iter()
-                .find(|f| f.name == callee)
-                .map_or_else(Vec::new, CoreFn::generic_param_names);
+            let callee_fn = self.core.fns.iter().find(|f| f.name == callee);
+            let nat_call = callee_fn
+                .and_then(|f| self.nat_call(f, generic_args, args))
+                .filter(|call| call.solved);
+            let callee_tparams: Vec<String> = callee_fn.map_or_else(Vec::new, |f| {
+                f.generic_params
+                    .iter()
+                    .filter(|p| {
+                        nat_call.is_none() || !matches!(p, CoreGenericParam::ConstNat { .. })
+                    })
+                    .map(|p| p.name().to_owned())
+                    .collect()
+            });
             let resolved_ptys: Vec<TypeExpr> = ptys
                 .iter()
                 .enumerate()
@@ -1879,17 +2021,50 @@ impl<'a> LeanEmitCtx<'a> {
                         args.get(i)
                             .and_then(|a| a.ty().repr())
                             .unwrap_or_else(|| pty.clone())
+                    } else if let Some(call) = &nat_call {
+                        subst_nat_type(pty, &call.solution)
                     } else {
                         pty.clone()
                     }
                 })
                 .collect();
             let (lets, mut vars) = self.emit_call_args(args, &resolved_ptys);
-            let hooks = if self.types.hook_fns.contains(callee) {
-                " __kayo_hooks"
-            } else {
-                ""
-            };
+            let canonical = NatAtoms::new();
+            if let Some(call) = &nat_call {
+                for ((var, arg), pty) in vars.iter_mut().zip(args).zip(&ptys) {
+                    if let Some(actual) = self.index_type(arg) {
+                        *var = lean_index_cast(
+                            self.core,
+                            var,
+                            (&actual, &canonical),
+                            (pty, &call.atoms),
+                        );
+                    }
+                }
+            }
+            // The callee returns its declared type at the rendered arguments, which Lean does not
+            // normalize; the caller continues at the normal form.
+            let result_cast = nat_call.as_ref().zip(callee_fn).and_then(|(call, f)| {
+                let normal = subst_nat_type(&f.ret_ty, &call.solution);
+                let cast = lean_index_cast(
+                    self.core,
+                    "__kayo_ret",
+                    (&f.ret_ty, &call.atoms),
+                    (&normal, &canonical),
+                );
+                (cast != "__kayo_ret").then_some((f, call, normal))
+            });
+            let hooks = format!(
+                "{}{}",
+                callee_fn
+                    .and_then(|f| self.nat_call(f, generic_args, args))
+                    .map_or_else(String::new, |call| call.explicit),
+                if self.types.hook_fns.contains(callee) {
+                    " __kayo_hooks"
+                } else {
+                    ""
+                }
+            );
             let args = vars.join(" ");
             let here = self.function.unwrap_or_default();
             let call = if self.types.ir_machine
@@ -1905,7 +2080,17 @@ impl<'a> LeanEmitCtx<'a> {
             if self.types.pure.contains(callee)
                 && !(here == callee && self.types.measured.contains_key(here))
             {
-                return Term::finish(&lets, format!("({call})"));
+                let value = format!("({call})");
+                let value = match &result_cast {
+                    Some((f, call, normal)) => lean_index_cast(
+                        self.core,
+                        &value,
+                        (&f.ret_ty, &call.atoms),
+                        (normal, &canonical),
+                    ),
+                    None => value,
+                };
+                return Term::finish(&lets, value);
             }
             let mut tail = if self.types.pure.contains(callee) {
                 format!("pure ({call})")
@@ -1974,6 +2159,16 @@ impl<'a> LeanEmitCtx<'a> {
                 tail = format!(
                     "(if __lt : 0 ≤ {measure} ∧ {measure} < KayoMeasure.kMeasure {old} then {tail} else {reject})"
                 );
+            }
+            if let Some((f, call, normal)) = &result_cast {
+                let ret = self.fresh("ret");
+                let cast = lean_index_cast(
+                    self.core,
+                    &ret,
+                    (&f.ret_ty, &call.atoms),
+                    (normal, &canonical),
+                );
+                tail = format!("(do let {ret} ← {tail}; pure {cast})");
             }
             return Term::Action(wrap_call_lets(&lets, &tail));
         }

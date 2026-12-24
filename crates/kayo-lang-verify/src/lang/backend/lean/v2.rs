@@ -793,6 +793,63 @@ pub fn law_group_namespace(pkg: &str, group: &str) -> String {
     format!("{pkg}.Laws.{}", lean_ident(group))
 }
 
+/// Tactic proof of one index equation of a `T.cast`, `T.castList` or type-level `cast`.
+pub const INDEX_CAST_PROOF: &str = "(by first | (simp +arith; done) | omega)";
+
+/// `term` viewed at type `target` through `caster`, which takes one equation per pair of
+/// `indices` (the rendered index of `term` and the rendered index of `target`).
+///
+/// Indices that render identically need no cast. Otherwise the cast is ascribed with `target`,
+/// because an index left as a metavariable cannot be solved from the equation proof. A `caster`
+/// that starts with `.` is applied to `term` as a method (`x.cast`).
+#[must_use]
+pub fn index_cast(
+    caster: &str,
+    term: &str,
+    indices: &[(String, String)],
+    target: &str,
+    proof: &str,
+) -> String {
+    if indices.iter().all(|(from, to)| from.trim() == to.trim()) {
+        return term.to_owned();
+    }
+    let proofs = format!(" {proof}").repeat(indices.len());
+    if caster.starts_with('.') {
+        let atom = term
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '«' | '»'));
+        let receiver = if atom || wrapped_in_parens(term) {
+            term.to_owned()
+        } else {
+            format!("({term})")
+        };
+        format!("({receiver}{caster}{proofs} : {target})")
+    } else {
+        format!("({caster}{proofs} ({term}) : {target})")
+    }
+}
+
+/// Whether `text` is one parenthesized group.
+fn wrapped_in_parens(text: &str) -> bool {
+    if !text.starts_with('(') || !text.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0_usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && i + 1 != text.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// `term : BitVec from` viewed at width `to`.
 ///
 /// Equal canonical widths that render identically need no cast; Presburger-equal widths whose
@@ -814,11 +871,12 @@ pub fn bitvec_width_cast(
         )));
     }
     let to_lean = lean_const_nat(to);
-    if from_lean.trim() == to_lean {
-        return Ok(term.to_owned());
-    }
-    Ok(format!(
-        "(BitVec.cast (by omega) ({term}) : BitVec {to_lean})"
+    Ok(index_cast(
+        "BitVec.cast",
+        term,
+        &[(from_lean.to_owned(), to_lean.clone())],
+        &format!("BitVec {to_lean}"),
+        "(by omega)",
     ))
 }
 
@@ -3085,5 +3143,313 @@ refinement PlainRefinesDoor : Plain => Door {
             strip_expose_attrs(src),
             "def f : String := \"@[expose] kept\"\n  def g := 1\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod const_generic_tests {
+    use super::*;
+    use crate::lang::backend::Backend;
+    use crate::lang::backend::lean::LeanBackend;
+    use crate::lang::core_ir::TypeExpr;
+
+    const DECLARED: &str = "pub struct Word<const N: Nat> { bits: List<Bool> }
+pub enum Packet<const N: Nat> { Empty, One(Word<N>), Many { ws: List<Word<N>>, tag: U8 } }
+pub fn concat<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: List::concat(x.bits, y.bits) } }
+pub fn swap<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Word<A + B> { concat(y, x) }
+pub fn tail_word<const N: Nat >= 1>(w: Word<N>) -> Word<N - 1> { new Word { bits: w.bits } }
+pub fn tail2<const A: Nat, const B: Nat>(x: Word<A + 1>, y: Word<B>) -> Word<A + B> { tail_word(concat(x, y)) }
+pub fn wrap<const N: Nat>(w: Word<N>) -> Packet<N> { Packet::One(w) }
+pub fn closed(a: Word<2>) -> Word<3> { tail_word(concat(a, a)) }
+pub struct Frame<const N: Nat> { hdr: Word<N>, body: List<Word<2 * N>> }
+pub fn header<const N: Nat>(f: Frame<N + 1>) -> Word<N + 1> { f.hdr }
+pub fn body<const N: Nat>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
+";
+
+    /// [`DECLARED`] in the syntax that infers the kind of a parameter from its uses.
+    const INFERRED: &str = "pub struct Word<N> { bits: List<Bool> }
+pub enum Packet<N> { Empty, One(Word<N>), Many { ws: List<Word<N>>, tag: U8 } }
+pub fn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: List::concat(x.bits, y.bits) } }
+pub fn swap<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { concat(y, x) }
+pub fn tail_word<N>(w: Word<N + 1>) -> Word<N> { new Word { bits: w.bits } }
+pub fn tail2<A, B>(x: Word<A + 1>, y: Word<B>) -> Word<A + B> { tail_word(concat(x, y)) }
+pub fn wrap<N>(w: Word<N>) -> Packet<N> { Packet::One(w) }
+pub fn closed(a: Word<2>) -> Word<3> { tail_word(concat(a, a)) }
+pub struct Frame<N> { hdr: Word<N>, body: List<Word<2 * N>> }
+pub fn header<N>(f: Frame<N + 1>) -> Word<N + 1> { f.hdr }
+pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
+";
+
+    fn const_nat(params: &mut [CoreGenericParam]) {
+        for p in params {
+            *p = CoreGenericParam::ConstNat {
+                name: p.name().to_owned(),
+                min: 0,
+            };
+        }
+    }
+
+    /// The fixture with one more declaration, given in both syntaxes.
+    fn fixture(declared: &str, inferred: &str) -> CoreProgram {
+        if let Ok(core) = crate::lang::elaborate_spec(&format!("{DECLARED}{declared}")) {
+            return core;
+        }
+        let core =
+            crate::lang::elaborate_spec(&format!("{INFERRED}{inferred}")).expect("fixture");
+        let n = ConstNatExpr::var("N".to_owned());
+        let one = ConstNatExpr::lit(1).expect("lit");
+        let word = |e: ConstNatExpr| TypeExpr::Named("Word".to_owned(), vec![TypeExpr::ConstNat(e)]);
+        core.try_reseal(|data| {
+            for s in &mut data.structs {
+                const_nat(&mut s.generic_params);
+            }
+            for e in &mut data.enums {
+                const_nat(&mut e.generic_params);
+            }
+            for f in &mut data.fns {
+                const_nat(&mut f.generic_params);
+                if f.name == "tail_word" {
+                    f.generic_params = vec![CoreGenericParam::ConstNat {
+                        name: "N".to_owned(),
+                        min: 1,
+                    }];
+                    f.params[0].ty = word(n.clone());
+                    f.ret_ty = word(n.sub(&one).expect("difference"));
+                }
+            }
+        })
+        .expect("reseal")
+    }
+
+    fn package() -> BTreeMap<String, String> {
+        let pkg = V2Package::from_core(&fixture("", ""), "Words").expect("lower");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let opts = V2Options {
+            prelude_dir: root.join("lean/kayo-prelude"),
+            plausible_dir: None,
+        };
+        emit_v2_package(&pkg, &opts)
+            .expect("emit")
+            .files
+            .into_iter()
+            .map(|f| (f.path, f.contents))
+            .collect()
+    }
+
+    #[test]
+    fn const_generic_package_passes_the_v2_lint() {
+        let files = package();
+        for (path, src) in files.iter().filter(|(path, _)| path.ends_with(".lean")) {
+            assert_eq!(lint_v2_source(path, src), Vec::<String>::new());
+        }
+        let spec = &files["Words/Spec.lean"];
+        let global = spec.replace("scoped ", "");
+        assert!(
+            lint_v2_source("Words/Spec.lean", &global)
+                .iter()
+                .any(|v| v.contains("global `@[simp, grind =]`")),
+            "the lint must reject the same casts with global attributes"
+        );
+    }
+
+    #[test]
+    fn const_nat_parameters_are_explicit_nat_binders_without_instances() {
+        let files = package();
+        let spec = &files["Words/Spec.lean"];
+        assert!(spec.contains("structure Word (N : Nat) where"));
+        assert!(spec.contains("inductive Packet (N : Nat) where"));
+        assert!(spec.contains("instance {N : Nat} : KayoCanon (Word N) := ⟨__kayo_canon_Word⟩"));
+        assert!(spec.contains("def __kayo_tag_Packet {N : Nat} : (Packet N) → Nat"));
+        for class in ["BEq", "KayoCanon", "KayoKeyOrd", "KayoCmp"] {
+            for file in files.values() {
+                assert!(!file.contains(&format!("[{class} N]")), "{class}");
+                assert!(!file.contains(&format!("[{class} A]")), "{class}");
+            }
+        }
+        let imp = &files["Words/Impl.lean"];
+        assert!(imp.contains(
+            "def __kayo_fn_concat (A : Nat) (B : Nat) (x : (Word A)) (y : (Word B)) : (Word (A + B)) :="
+        ));
+        assert!(imp.contains(
+            "set_option linter.unusedVariables false in\ndef __kayo_fn_tail_word (N : Nat) (h_N : 1 ≤ N) (w : (Word N)) : (Word (N - 1)) :="
+        ));
+        assert!(!imp.contains("{N : Nat}") && !imp.contains("{A B : Nat}"));
+    }
+
+    #[test]
+    fn const_generic_types_get_scoped_casts_in_their_namespace() {
+        let files = package();
+        let spec = &files["Words/Spec.lean"];
+        assert!(spec.contains(
+            "namespace Word\n@[ext, scoped grind ext] theorem ext {N : Nat} {x y : (Word N)} (h0 : x.bits = y.bits) : x = y := by"
+        ));
+        assert!(spec.contains(
+            "@[scoped simp, scoped grind =] def cast {N N' : Nat} (_ : N = N') (x : (Word N)) : (Word N') :=\n  ⟨x.bits⟩"
+        ));
+        assert!(spec.contains("@[scoped simp] theorem cast_self {N : Nat} (h_N : N = N) (x : (Word N)) : x.cast h_N = x := rfl"));
+        assert!(spec.contains("def cast {N N' : Nat} (h_N : N = N') (x : (Packet N)) : (Packet N') := by"));
+        assert!(!spec.contains("theorem ext {N : Nat} {x y : (Packet N)}"));
+        assert!(spec.contains(
+            "@[scoped simp, scoped grind =] theorem cast_One {N N' : Nat} (h_N : N = N') (a0 : (Word N)) :\n    (Packet.One a0 : (Packet N)).cast h_N = Packet.One (a0.cast (by subst_vars; rfl)) := by"
+        ));
+        assert!(spec.contains("Packet.Many (Word.castList (by subst_vars; rfl) a0) a1"));
+        assert!(spec.contains("@[scoped simp] theorem castList_cons {N N' : Nat} (h_N : N = N') (x : (Word N)) (xs : List (Word N)) :"));
+        assert!(spec.contains("def cast {N N' : Nat} (h_N : N = N') (x : (Frame N)) : (Frame N') := by"));
+        assert!(spec.contains(
+            "theorem ext {N : Nat} {x y : (Frame N)} (h0 : x.hdr = y.hdr) (h1 : x.body = y.body) : x = y := by"
+        ));
+        assert!(spec.contains(
+            "@[scoped simp, scoped grind =] theorem body_cast {N N' : Nat} (h_N : N = N') (x : (Frame N)) :\n    (x.cast h_N).body = (Word.castList (by subst_vars; rfl) x.body) := by"
+        ));
+        assert!(spec.contains(
+            "(Frame.mk a0 a1 : (Frame N)).cast h_N = Frame.mk (a0.cast (by subst_vars; rfl)) (Word.castList (by subst_vars; rfl) a1)"
+        ));
+    }
+
+    #[test]
+    fn mixed_parameters_keep_declaration_order_and_instances_on_types_only() {
+        let ps = [
+            CoreGenericParam::ConstNat { name: "N".to_owned(), min: 2 },
+            CoreGenericParam::unbounded("T".to_owned()),
+            CoreGenericParam::ConstNat { name: "M".to_owned(), min: 0 },
+        ];
+        assert_eq!(super::super::lean_type_params(&ps), " (N : Nat) (T : Type) (M : Nat)");
+        assert_eq!(
+            super::super::lean_fn_type_params(&ps),
+            " {T : Type} [BEq T] [KayoCanon T] [KayoKeyOrd T] [KayoCmp T] (N : Nat) (h_N : 2 ≤ N) (M : Nat)"
+        );
+        assert_eq!(super::super::lean_canon_binders(&ps), " {T : Type} [KayoCanon T] {N M : Nat}");
+        let types = [
+            CoreGenericParam::unbounded("A".to_owned()),
+            CoreGenericParam::unbounded("B".to_owned()),
+        ];
+        assert_eq!(super::super::lean_type_params(&types), " (A B : Type)");
+        assert_eq!(
+            super::super::lean_canon_binders(&types),
+            " {A B : Type} [KayoCanon A] [KayoCanon B]"
+        );
+    }
+
+    #[test]
+    fn calls_pass_nat_arguments_bound_proofs_and_ascribed_casts() {
+        let files = package();
+        let imp = &files["Words/Impl.lean"];
+        assert!(imp.contains(
+            "((__kayo_fn_concat B A y x).cast (by first | (simp +arith; done) | omega) : (Word (A + B)))"
+        ));
+        assert!(imp.contains(
+            "(__kayo_fn_tail_word (A + B + 1) (by omega) ((__kayo_fn_concat (A + 1) B x y).cast (by first | (simp +arith; done) | omega) : (Word (A + B + 1))))"
+        ));
+        assert!(imp.contains("(__kayo_fn_tail_word 4 (by omega) (__kayo_fn_concat 2 2 a a))"));
+        assert!(imp.contains("def __kayo_fn_wrap (N : Nat) (w : (Word N)) : (Packet N) :=\n  (Packet.One w)"));
+        assert!(imp.contains(
+            "(Word.castList (by first | (simp +arith; done) | omega) ((f).body) : (List (Word (2 * N + 2))))"
+        ));
+        assert!(imp.contains("(pure (f).hdr)"));
+    }
+
+    #[test]
+    fn index_rendering_and_casts() {
+        let n = ConstNatExpr::var("N".to_owned());
+        let lit = |k| ConstNatExpr::lit(k).expect("lit");
+        assert_eq!(lean_const_nat(&n), "N");
+        assert_eq!(lean_const_nat(&n.add(&lit(1)).expect("sum")), "(N + 1)");
+        assert_eq!(lean_const_nat(&n.sub(&lit(2)).expect("difference")), "(N - 2)");
+        assert_eq!(lean_const_nat(&n.scale(2).expect("product")), "(2 * N)");
+        assert_eq!(
+            lean_const_nat(&lit(3).sub(&n).expect("difference")),
+            "(Int.toNat ((-1) * (N : Int) + (3)))"
+        );
+        let pairs = [("(B + A)".to_owned(), "(A + B)".to_owned())];
+        assert_eq!(
+            index_cast(".cast", "x", &pairs, "(Word (A + B))", INDEX_CAST_PROOF),
+            "(x.cast (by first | (simp +arith; done) | omega) : (Word (A + B)))"
+        );
+        assert_eq!(
+            index_cast(".cast", "f a", &pairs, "T", INDEX_CAST_PROOF),
+            "((f a).cast (by first | (simp +arith; done) | omega) : T)"
+        );
+        assert_eq!(
+            index_cast("Word.castList", "xs", &pairs, "T", "(by omega)"),
+            "(Word.castList (by omega) (xs) : T)"
+        );
+        assert_eq!(index_cast(".cast", "x", &[("N".to_owned(), "N".to_owned())], "T", "p"), "x");
+    }
+
+    #[test]
+    fn lean_v1_refuses_a_const_generic_fn_in_a_fuel_group() {
+        let core = fixture(
+            "pub partial fn spin<const N: Nat>(w: Word<N>) -> Word<N> { spin(w) }\n",
+            "pub partial fn spin<N>(w: Word<N>) -> Word<N> { spin(w) }\n",
+        );
+        let Err(LangError::Backend { backend, detail }) = LeanBackend.emit(&core) else {
+            panic!("a const-generic fuel fn must be refused");
+        };
+        assert_eq!(backend, "lean");
+        assert!(detail.starts_with("const-generic-fuel-fn: const-generic fn `spin`"), "{detail}");
+        assert!(LeanBackend.emit(&fixture("", "")).is_ok());
+    }
+
+    const PROOFS: &str = "
+open Words Words.Word Words.Packet Words.Frame
+
+theorem swap_eq_cast (A B : Nat) (x : Word A) (y : Word B) :
+    __kayo_fn_swap A B x y = (__kayo_fn_concat B A y x).cast (by omega) := by
+  ext
+  simp [__kayo_fn_swap]
+
+theorem swap_grind (A B : Nat) (x : Word A) (y : Word B) :
+    __kayo_fn_swap A B x y = (__kayo_fn_concat B A y x).cast (by omega) := by
+  grind [__kayo_fn_swap]
+
+theorem tail2_bits (A B : Nat) (x : Word (A + 1)) (y : Word B) :
+    (__kayo_fn_tail2 A B x y).bits = x.bits ++ y.bits := by
+  simp [__kayo_fn_tail2, __kayo_fn_tail_word, __kayo_fn_concat]
+
+theorem closed_bits (a : Word 2) : (__kayo_fn_closed a).bits = a.bits ++ a.bits := by
+  simp [__kayo_fn_closed, __kayo_fn_tail_word, __kayo_fn_concat]
+
+theorem many_cast (N M : Nat) (h : N = M) (w : Word N) (t : UInt8) :
+    (Packet.Many [w] t).cast h = Packet.Many [w.cast h] t := by
+  simp
+
+theorem frame_cast_hdr (N M : Nat) (h : N = M) (f : Frame N) : (f.cast h).hdr = f.hdr.cast h := by
+  simp
+
+theorem body_length (N : Nat) (f : Frame (N + 1)) :
+    (__kayo_fn_body N f).length = f.body.length := by
+  simp [__kayo_fn_body]
+";
+
+    #[test]
+    fn const_generic_package_builds_and_its_casts_simplify_in_lean() {
+        if !crate::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (path, contents) in package() {
+            let contents = if path == "Words/Proofs.lean" {
+                contents.replace("\nend Words.Challenge", &format!("{PROOFS}\nend Words.Challenge"))
+            } else {
+                contents
+            };
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, contents).expect("write");
+        }
+        let result = kayo_process::ProcessSpec::new("lake")
+            .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+            .env("LEAN_NUM_THREADS", "1")
+            .current_dir(dir.path())
+            .args(["build", "Words.Spec", "Words.Impl", "Words.Proofs"])
+            .run()
+            .expect("lake");
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(!stdout.contains("warning:"), "{stdout}");
     }
 }
