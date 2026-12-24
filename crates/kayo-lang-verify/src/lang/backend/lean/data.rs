@@ -96,7 +96,7 @@ pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, 
 }
 
 /// Whether `ty` mentions one of the const `Nat` parameters `nats`.
-fn mentions_nat(ty: &TypeExpr, nats: &BTreeSet<&str>) -> bool {
+pub(super) fn mentions_nat(ty: &TypeExpr, nats: &BTreeSet<&str>) -> bool {
     match ty {
         TypeExpr::ConstNat(e) => e.terms().keys().any(|n| nats.contains(n.as_str())),
         TypeExpr::Named(n, args) => {
@@ -129,6 +129,12 @@ struct Cast<'a> {
 }
 
 const SUBST_PROOF: &str = "(by subst_vars; rfl)";
+
+/// Index transport `T.__kayo_cast` of a const-generic type `T`.
+pub(super) const CAST: &str = "__kayo_cast";
+/// Index transport `T.__kayo_castList` of a list of a const-generic type `T`.
+pub(super) const CAST_LIST: &str = "__kayo_castList";
+const EXT: &str = "__kayo_ext";
 
 impl<'a> Cast<'a> {
     fn new(name: &'a str, item: &'a DataItem<'a>) -> Option<Self> {
@@ -227,12 +233,12 @@ impl<'a> Cast<'a> {
             _ => None,
         };
         if let Some((_, proofs)) = indexed(ty) {
-            return format!("({term}.cast{proofs})");
+            return format!("({term}.{CAST}{proofs})");
         }
         if let TypeExpr::List(elem) = ty
             && let Some((u, proofs)) = indexed(elem)
         {
-            return format!("({u}.castList{proofs} {term})");
+            return format!("({u}.{CAST_LIST}{proofs} {term})");
         }
         format!("(_root_.cast {SUBST_PROOF} {term})")
     }
@@ -254,7 +260,7 @@ impl<'a> Cast<'a> {
             }
             let _ = writeln!(
                 out,
-                "@[ext, scoped grind ext] theorem ext{types}{nats0} {{x y : {app}}}{eqs} : x = y := by\n  cases x; cases y; simp_all"
+                "@[scoped ext, scoped grind ext] theorem {EXT}{types}{nats0} {{x y : {app}}}{eqs} : x = y := by\n  cases x; cases y; simp_all"
             );
         }
         if self.fieldwise() {
@@ -269,13 +275,13 @@ impl<'a> Cast<'a> {
                 s.fields.iter().map(|f| format!("x.{}", lean_ident(&f.name))).collect();
             let _ = writeln!(
                 out,
-                "@[scoped simp, scoped grind =] def cast{types}{nats1}{anonymous} (x : {app}) : {target} :=\n  ⟨{}⟩",
+                "@[scoped simp, scoped grind =] def {CAST}{types}{nats1}{anonymous} (x : {app}) : {target} :=\n  ⟨{}⟩",
                 fields.join(", ")
             );
         } else {
             let _ = writeln!(
                 out,
-                "def cast{types}{nats1}{hyps} (x : {app}) : {target} := by\n  subst_vars; exact x"
+                "def {CAST}{types}{nats1}{hyps} (x : {app}) : {target} := by\n  subst_vars; exact x"
             );
         }
         let mut reflexive = String::new();
@@ -286,30 +292,30 @@ impl<'a> Cast<'a> {
         }
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem cast_self{types}{nats0}{reflexive} (x : {app}) : x.cast{args} = x := rfl"
+            "@[scoped simp] theorem {CAST}_self{types}{nats0}{reflexive} (x : {app}) : x.{CAST}{args} = x := rfl"
         );
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem cast_cast{types}{}{hyps}{} (x : {app}) :\n    (x.cast{args}).cast{} = x.cast{composed} := by\n  subst_vars; rfl",
+            "@[scoped simp] theorem {CAST}_cast{types}{}{hyps}{} (x : {app}) :\n    (x.{CAST}{args}).{CAST}{} = x.{CAST}{composed} := by\n  subst_vars; rfl",
             self.nat_binders(2),
             self.hyps(1),
             self.hyp_args(1)
         );
         let _ = writeln!(
             out,
-            "def castList{types}{nats1}{hyps} (xs : List {app}) : List {target} := by\n  subst_vars; exact xs"
+            "def {CAST_LIST}{types}{nats1}{hyps} (xs : List {app}) : List {target} := by\n  subst_vars; exact xs"
         );
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem castList_self{types}{nats0}{reflexive} (xs : List {app}) : castList{args} xs = xs := rfl"
+            "@[scoped simp] theorem {CAST_LIST}_self{types}{nats0}{reflexive} (xs : List {app}) : {CAST_LIST}{args} xs = xs := rfl"
         );
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem castList_nil{types}{nats1}{hyps} : castList{args} ([] : List {app}) = [] := by\n  subst_vars; rfl"
+            "@[scoped simp] theorem {CAST_LIST}_nil{types}{nats1}{hyps} : {CAST_LIST}{args} ([] : List {app}) = [] := by\n  subst_vars; rfl"
         );
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem castList_cons{types}{nats1}{hyps} (x : {app}) (xs : List {app}) :\n    castList{args} (x :: xs) = x.cast{args} :: castList{args} xs := by\n  subst_vars; rfl"
+            "@[scoped simp] theorem {CAST_LIST}_cons{types}{nats1}{hyps} (x : {app}) (xs : List {app}) :\n    {CAST_LIST}{args} (x :: xs) = x.{CAST}{args} :: {CAST_LIST}{args} xs := by\n  subst_vars; rfl"
         );
         let _ = writeln!(out, "end {name}");
     }
@@ -333,9 +339,10 @@ impl<'a> Cast<'a> {
                 let _ = write!(given, " a{i}");
                 let _ = write!(moved, " {}", self.transport(&format!("a{i}"), ty, items));
             }
+            let applied = format!("{name}.{}", lean_ident(ctor));
             let _ = writeln!(
                 out,
-                "@[scoped simp, scoped grind =] theorem cast_{ctor}{types}{nats1}{hyps}{binders} :\n    ({name}.{ctor}{given} : {app}).cast{args} = {name}.{ctor}{moved} := by\n  subst_vars; rfl"
+                "@[scoped simp, scoped grind =] theorem {CAST}_ctor_{ctor}{types}{nats1}{hyps}{binders} :\n    ({applied}{given} : {app}).{CAST}{args} = {applied}{moved} := by\n  subst_vars; rfl"
             );
         }
         if let DataItem::Struct(s) = self.item {
@@ -344,7 +351,7 @@ impl<'a> Cast<'a> {
                 let moved = self.transport(&format!("x.{field}"), &f.ty, items);
                 let _ = writeln!(
                     out,
-                    "@[scoped simp, scoped grind =] theorem {}_cast{types}{nats1}{hyps} (x : {app}) :\n    (x.cast{args}).{field} = {moved} := by\n  subst_vars; rfl",
+                    "@[scoped simp, scoped grind =] theorem {CAST}_proj_{}{types}{nats1}{hyps} (x : {app}) :\n    (x.{CAST}{args}).{field} = {moved} := by\n  subst_vars; rfl",
                     f.name
                 );
             }
@@ -364,9 +371,13 @@ fn hyp(name: &str, level: usize) -> String {
 }
 
 /// Scoped index transport of every const-generic type of `scc`, in the namespace of the type so
-/// that none of its `simp`, `grind` or `ext` attributes is global: `T.ext` (structs), `T.cast`,
-/// `cast_self`, `cast_cast`, `T.castList` with its list equations, and one equation per
-/// constructor and projection of a type whose fields depend on an index.
+/// that none of its `simp`, `grind` or `ext` attributes is global: `T.__kayo_ext` (structs),
+/// `T.__kayo_cast` with `__kayo_cast_self` and `__kayo_cast_cast`, `T.__kayo_castList` with its
+/// list equations, and one equation `__kayo_cast_ctor_{C}` per constructor and
+/// `__kayo_cast_proj_{f}` per projection of a type whose fields depend on an index.
+///
+/// Every generated name starts with the reserved `__kayo_` prefix, so that no field or variant
+/// name collides with one.
 fn emit_casts(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_>>) {
     let casts: Vec<Cast<'_>> =
         scc.iter().filter_map(|&name| Cast::new(name, &items[name])).collect();

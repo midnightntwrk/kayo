@@ -6,12 +6,104 @@ use super::TypeCtx;
 use crate::lang::backend::lean::expr::{
     LeanEmitCtx, LeanMonad, bind_state_pat_types, emit_state_expr_lean, state_pat_to_pat,
 };
+use crate::lang::span::LangError;
+use crate::lang::backend::lean::data::mentions_nat;
 use crate::lang::backend::lean::{emit_lean_variant, lean_ident, lean_type};
-use crate::lang::core_ir::{RuleDecl, TypeExpr, VariantKind, WhereClause};
+use crate::lang::core_ir::{CoreGenericParam, RuleDecl, TypeExpr, VariantKind, WhereClause};
 
 use crate::lang::core_ir::{CoreMachine, CoreProgram, CoreTape};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+
+/// Whether `e` or one of its subexpressions has a type, a type annotation or a generic argument
+/// that mentions one of the const `Nat` parameters `nats`.
+fn expr_mentions_nat(e: &crate::lang::core_ir::Expr, nats: &BTreeSet<&str>) -> bool {
+    use crate::lang::core_ir::{CoreGenericArg, Expr};
+    if e.ty().repr().is_some_and(|ty| mentions_nat(&ty, nats)) {
+        return true;
+    }
+    let here = match e {
+        Expr::Call { generic_args, .. } => generic_args.iter().any(|a| match a {
+            CoreGenericArg::Nat(n) => n.terms().keys().any(|k| nats.contains(k.as_str())),
+            CoreGenericArg::Type(ty) => ty.repr().is_some_and(|ty| mentions_nat(&ty, nats)),
+        }),
+        Expr::Let { ty: Some(ty), .. } => mentions_nat(ty, nats),
+        _ => false,
+    };
+    let mut found = here;
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        found = found || expr_mentions_nat(child, nats);
+    });
+    found
+}
+
+/// What of machine `m` mentions one of its const `Nat` parameters, if anything does.
+fn const_nat_use(m: &CoreMachine) -> Option<String> {
+    let nats: BTreeSet<&str> = m
+        .generic_params
+        .iter()
+        .filter(|p| matches!(p, CoreGenericParam::ConstNat { .. }))
+        .map(CoreGenericParam::name)
+        .collect();
+    if nats.is_empty() {
+        return None;
+    }
+    let mentions = |ty: &TypeExpr| mentions_nat(ty, &nats);
+    if let Some(t) = m.tapes.iter().find(|t| mentions(&t.ty)) {
+        return Some(format!("tape `{}`", t.name));
+    }
+    for s in &m.states {
+        let indexed = match &s.kind {
+            VariantKind::Unit => false,
+            VariantKind::Tuple(ts) => ts.iter().any(mentions),
+            VariantKind::Struct(fs) => fs.iter().any(|f| mentions(&f.ty)),
+        };
+        if indexed {
+            return Some(format!("state `{}`", s.name));
+        }
+    }
+    if m.emits.as_ref().is_some_and(mentions) {
+        return Some("emitted event type".to_owned());
+    }
+    for r in &m.rules {
+        let signature = r
+            .input
+            .iter()
+            .chain(&r.extra_inputs)
+            .map(|(_, ty)| ty)
+            .chain(&r.ret_ty)
+            .any(mentions);
+        let mut body = false;
+        r.for_each_expr(|e| body = body || expr_mentions_nat(e, &nats));
+        if signature || body {
+            return Some(format!("rule `{}`", r.name));
+        }
+    }
+    None
+}
+
+/// Refuses a machine that uses one of its const `Nat` parameters.
+///
+/// The tapes, states, events and rules of a machine are closed Lean declarations, so a const
+/// `Nat` parameter would occur unbound in them. A machine that only declares the parameter is
+/// lowered as a closed machine.
+///
+/// # Errors
+/// Returns [`LangError::Backend`] naming the first such machine.
+pub(super) fn refuse_const_generic(core: &CoreProgram) -> Result<(), LangError> {
+    for m in &core.machines {
+        if let Some(what) = const_nat_use(m) {
+            return Err(LangError::Backend {
+                backend: "lean",
+                detail: format!(
+                    "const-generic-machine: {what} of machine `{}` mentions a const `Nat` parameter of the machine, which Lean v1 does not lower",
+                    m.name
+                ),
+            });
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn emit_lean_machine(
     out: &mut String,

@@ -887,14 +887,14 @@ fn tokens(src: &str) -> impl Iterator<Item = &str> {
     .filter(|t| !t.is_empty())
 }
 
-/// Whether `attr` (the text inside `@[…]` or `attribute […]`) registers a global `simp` or
-/// `grind` attribute.
+/// Whether `attr` (the text inside `@[…]` or `attribute […]`) registers a global `simp`,
+/// `grind` or `ext` attribute.
 fn global_simp(attr: &str) -> bool {
     split_top_level(attr).into_iter().any(|item| {
         let words: Vec<&str> = item.split_whitespace().collect();
         let pos = words
             .iter()
-            .position(|w| w.starts_with("simp") || w.starts_with("grind"));
+            .position(|w| w.starts_with("simp") || w.starts_with("grind") || *w == "ext");
         match pos {
             Some(p) => {
                 !words[..p]
@@ -1025,7 +1025,7 @@ pub fn header_imports(src: &str) -> Vec<HeaderImport> {
     out
 }
 
-/// Policy violations of one v2 Lean source: global `@[simp]`/`@[grind]` (also through
+/// Policy violations of one v2 Lean source: global `@[simp]`/`@[grind]`/`@[ext]` (also through
 /// `attribute [simp]` in any spacing), banned tokens (also inside possible string
 /// interpolations), declarations into reserved `Init`/`Std`/`Lean` namespaces, and `@[expose]`
 /// on a `structure`, `inductive` or `class`.
@@ -2340,6 +2340,9 @@ pub(crate) mod tests {
             "@[extern \"c\"] def f := 1",
             "@[expose] structure S where\n  x : Nat",
             "@[expose] public inductive I where\n  | a",
+            "@[ext] theorem e {x y : S} (h : x.a = y.a) : x = y := by cases x; cases y; simp_all",
+            "@[scoped simp, ext] theorem e : True := trivial",
+            "attribute [ext] e",
         ];
         for src in bad {
             assert!(!lint_v2_source("X.lean", src).is_empty(), "{src}");
@@ -2351,6 +2354,8 @@ pub(crate) mod tests {
             "-- native_decide is banned\n/- @[simp] -/ theorem t : True := trivial",
             "def external := 1",
             "@[scoped grind =] theorem t : 1 = 1 := rfl",
+            "@[scoped ext, scoped grind ext] theorem e : True := trivial",
+            "attribute [local ext] e",
         ];
         for src in good {
             assert!(
@@ -3271,7 +3276,7 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
             "def __kayo_fn_concat (A : Nat) (B : Nat) (x : (Word A)) (y : (Word B)) : (Word (A + B)) :="
         ));
         assert!(imp.contains(
-            "set_option linter.unusedVariables false in\ndef __kayo_fn_tail_word (N : Nat) (h_N : 1 ≤ N) (w : (Word N)) : (Word (N - 1)) :="
+            "set_option linter.unusedVariables false in\ndef __kayo_fn_tail_word (N : Nat) (__kayo_h_N : 1 ≤ N) (w : (Word N)) : (Word (N - 1)) :="
         ));
         assert!(!imp.contains("{N : Nat}") && !imp.contains("{A B : Nat}"));
     }
@@ -3281,28 +3286,28 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
         let files = package();
         let spec = &files["Words/Spec.lean"];
         assert!(spec.contains(
-            "namespace Word\n@[ext, scoped grind ext] theorem ext {N : Nat} {x y : (Word N)} (h0 : x.bits = y.bits) : x = y := by"
+            "namespace Word\n@[scoped ext, scoped grind ext] theorem __kayo_ext {N : Nat} {x y : (Word N)} (h0 : x.bits = y.bits) : x = y := by"
         ));
         assert!(spec.contains(
-            "@[scoped simp, scoped grind =] def cast {N N' : Nat} (_ : N = N') (x : (Word N)) : (Word N') :=\n  ⟨x.bits⟩"
+            "@[scoped simp, scoped grind =] def __kayo_cast {N N' : Nat} (_ : N = N') (x : (Word N)) : (Word N') :=\n  ⟨x.bits⟩"
         ));
-        assert!(spec.contains("@[scoped simp] theorem cast_self {N : Nat} (h_N : N = N) (x : (Word N)) : x.cast h_N = x := rfl"));
-        assert!(spec.contains("def cast {N N' : Nat} (h_N : N = N') (x : (Packet N)) : (Packet N') := by"));
+        assert!(spec.contains("@[scoped simp] theorem __kayo_cast_self {N : Nat} (h_N : N = N) (x : (Word N)) : x.__kayo_cast h_N = x := rfl"));
+        assert!(spec.contains("def __kayo_cast {N N' : Nat} (h_N : N = N') (x : (Packet N)) : (Packet N') := by"));
         assert!(!spec.contains("theorem ext {N : Nat} {x y : (Packet N)}"));
         assert!(spec.contains(
-            "@[scoped simp, scoped grind =] theorem cast_One {N N' : Nat} (h_N : N = N') (a0 : (Word N)) :\n    (Packet.One a0 : (Packet N)).cast h_N = Packet.One (a0.cast (by subst_vars; rfl)) := by"
+            "@[scoped simp, scoped grind =] theorem __kayo_cast_ctor_One {N N' : Nat} (h_N : N = N') (a0 : (Word N)) :\n    (Packet.One a0 : (Packet N)).__kayo_cast h_N = Packet.One (a0.__kayo_cast (by subst_vars; rfl)) := by"
         ));
-        assert!(spec.contains("Packet.Many (Word.castList (by subst_vars; rfl) a0) a1"));
-        assert!(spec.contains("@[scoped simp] theorem castList_cons {N N' : Nat} (h_N : N = N') (x : (Word N)) (xs : List (Word N)) :"));
-        assert!(spec.contains("def cast {N N' : Nat} (h_N : N = N') (x : (Frame N)) : (Frame N') := by"));
+        assert!(spec.contains("Packet.Many (Word.__kayo_castList (by subst_vars; rfl) a0) a1"));
+        assert!(spec.contains("@[scoped simp] theorem __kayo_castList_cons {N N' : Nat} (h_N : N = N') (x : (Word N)) (xs : List (Word N)) :"));
+        assert!(spec.contains("def __kayo_cast {N N' : Nat} (h_N : N = N') (x : (Frame N)) : (Frame N') := by"));
         assert!(spec.contains(
-            "theorem ext {N : Nat} {x y : (Frame N)} (h0 : x.hdr = y.hdr) (h1 : x.body = y.body) : x = y := by"
-        ));
-        assert!(spec.contains(
-            "@[scoped simp, scoped grind =] theorem body_cast {N N' : Nat} (h_N : N = N') (x : (Frame N)) :\n    (x.cast h_N).body = (Word.castList (by subst_vars; rfl) x.body) := by"
+            "theorem __kayo_ext {N : Nat} {x y : (Frame N)} (h0 : x.hdr = y.hdr) (h1 : x.body = y.body) : x = y := by"
         ));
         assert!(spec.contains(
-            "(Frame.mk a0 a1 : (Frame N)).cast h_N = Frame.mk (a0.cast (by subst_vars; rfl)) (Word.castList (by subst_vars; rfl) a1)"
+            "@[scoped simp, scoped grind =] theorem __kayo_cast_proj_body {N N' : Nat} (h_N : N = N') (x : (Frame N)) :\n    (x.__kayo_cast h_N).body = (Word.__kayo_castList (by subst_vars; rfl) x.body) := by"
+        ));
+        assert!(spec.contains(
+            "(Frame.mk a0 a1 : (Frame N)).__kayo_cast h_N = Frame.mk (a0.__kayo_cast (by subst_vars; rfl)) (Word.__kayo_castList (by subst_vars; rfl) a1)"
         ));
     }
 
@@ -3316,7 +3321,7 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
         assert_eq!(super::super::lean_type_params(&ps), " (N : Nat) (T : Type) (M : Nat)");
         assert_eq!(
             super::super::lean_fn_type_params(&ps),
-            " {T : Type} [BEq T] [KayoCanon T] [KayoKeyOrd T] [KayoCmp T] (N : Nat) (h_N : 2 ≤ N) (M : Nat)"
+            " {T : Type} [BEq T] [KayoCanon T] [KayoKeyOrd T] [KayoCmp T] (N : Nat) (__kayo_h_N : 2 ≤ N) (M : Nat)"
         );
         assert_eq!(super::super::lean_canon_binders(&ps), " {T : Type} [KayoCanon T] {N M : Nat}");
         let types = [
@@ -3335,15 +3340,15 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
         let files = package();
         let imp = &files["Words/Impl.lean"];
         assert!(imp.contains(
-            "((__kayo_fn_concat B A y x).cast (by first | (simp +arith; done) | omega) : (Word (A + B)))"
+            "((__kayo_fn_concat B A y x).__kayo_cast (by first | (simp +arith; done) | omega) : (Word (A + B)))"
         ));
         assert!(imp.contains(
-            "(__kayo_fn_tail_word (A + B + 1) (by omega) ((__kayo_fn_concat (A + 1) B x y).cast (by first | (simp +arith; done) | omega) : (Word (A + B + 1))))"
+            "(__kayo_fn_tail_word (A + B + 1) (by omega) ((__kayo_fn_concat (A + 1) B x y).__kayo_cast (by first | (simp +arith; done) | omega) : (Word (A + B + 1))))"
         ));
         assert!(imp.contains("(__kayo_fn_tail_word 4 (by omega) (__kayo_fn_concat 2 2 a a))"));
-        assert!(imp.contains("def __kayo_fn_wrap (N : Nat) (w : (Word N)) : (Packet N) :=\n  (Packet.One w)"));
+        assert!(imp.contains("def __kayo_fn_wrap (N : Nat) (w : (Word N)) : (Packet N) :=\n  Id.run ((pure ((Packet.One w) : (Packet N))) : Id (Packet N))"));
         assert!(imp.contains(
-            "(Word.castList (by first | (simp +arith; done) | omega) ((f).body) : (List (Word (2 * N + 2))))"
+            "(Word.__kayo_castList (by first | (simp +arith; done) | omega) ((f).body) : (List (Word (2 * N + 2))))"
         ));
         assert!(imp.contains("(pure (f).hdr)"));
     }
@@ -3370,8 +3375,8 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
             "((f a).cast (by first | (simp +arith; done) | omega) : T)"
         );
         assert_eq!(
-            index_cast("Word.castList", "xs", &pairs, "T", "(by omega)"),
-            "(Word.castList (by omega) (xs) : T)"
+            index_cast("Word.__kayo_castList", "xs", &pairs, "T", "(by omega)"),
+            "(Word.__kayo_castList (by omega) (xs) : T)"
         );
         assert_eq!(index_cast(".cast", "x", &[("N".to_owned(), "N".to_owned())], "T", "p"), "x");
     }
@@ -3394,12 +3399,12 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
 open Words Words.Word Words.Packet Words.Frame
 
 theorem swap_eq_cast (A B : Nat) (x : Word A) (y : Word B) :
-    __kayo_fn_swap A B x y = (__kayo_fn_concat B A y x).cast (by omega) := by
+    __kayo_fn_swap A B x y = (__kayo_fn_concat B A y x).__kayo_cast (by omega) := by
   ext
   simp [__kayo_fn_swap]
 
 theorem swap_grind (A B : Nat) (x : Word A) (y : Word B) :
-    __kayo_fn_swap A B x y = (__kayo_fn_concat B A y x).cast (by omega) := by
+    __kayo_fn_swap A B x y = (__kayo_fn_concat B A y x).__kayo_cast (by omega) := by
   grind [__kayo_fn_swap]
 
 theorem tail2_bits (A B : Nat) (x : Word (A + 1)) (y : Word B) :
@@ -3410,10 +3415,10 @@ theorem closed_bits (a : Word 2) : (__kayo_fn_closed a).bits = a.bits ++ a.bits 
   simp [__kayo_fn_closed, __kayo_fn_tail_word, __kayo_fn_concat]
 
 theorem many_cast (N M : Nat) (h : N = M) (w : Word N) (t : UInt8) :
-    (Packet.Many [w] t).cast h = Packet.Many [w.cast h] t := by
+    (Packet.Many [w] t).__kayo_cast h = Packet.Many [w.__kayo_cast h] t := by
   simp
 
-theorem frame_cast_hdr (N M : Nat) (h : N = M) (f : Frame N) : (f.cast h).hdr = f.hdr.cast h := by
+theorem frame_cast_hdr (N M : Nat) (h : N = M) (f : Frame N) : (f.__kayo_cast h).hdr = f.hdr.__kayo_cast h := by
   simp
 
 theorem body_length (N : Nat) (f : Frame (N + 1)) :

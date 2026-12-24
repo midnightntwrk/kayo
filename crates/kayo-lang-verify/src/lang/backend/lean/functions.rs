@@ -622,6 +622,16 @@ fn calls_const_generic(core: &CoreProgram, body: &Expr) -> bool {
         .any(|f| is_const_generic(f) && callees.contains(&f.name))
 }
 
+/// Whether `e` or one of its subexpressions is a value of a const-generic data type, whose
+/// members need index casts.
+fn uses_indexed_data(core: &CoreProgram, e: &Expr) -> bool {
+    let mut found = e.ty().repr().is_some_and(|ty| super::mentions_indexed_data(core, &ty));
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        found = found || uses_indexed_data(core, child);
+    });
+    found
+}
+
 /// Refuses a const-generic function in a fuel group.
 ///
 /// The request and response sums `{tag}In` and `{tag}Out` of a fuel group are closed types, so a
@@ -684,10 +694,11 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
     } else {
         LeanMonad::Res
     };
-    // The direct equations apply a callee to its value arguments only.
+    // The direct equations apply a callee to its value arguments only and cast no index.
     if t.pure.contains(&f.name)
         && !t.coerced.contains(&f.name)
         && !calls_const_generic(core, &f.body)
+        && !uses_indexed_data(core, &f.body)
         && let Some(term) = super::direct::term(f, t)
     {
         return term;

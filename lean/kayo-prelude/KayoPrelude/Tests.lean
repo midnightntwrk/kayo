@@ -9,6 +9,8 @@ set_option maxRecDepth 8192
 example : LawfulBEq KayoU256 := inferInstance
 example : (Outcome.timeout >>= fun n : Nat => .ok (n + 1)) = .timeout := rfl
 example : (Outcome.refused "x" >>= fun n : Nat => .ok (n + 1)) = .refused "x" := rfl
+example (x : KayoRes Nat) : (do let a ← x; pure a) = x := by simp
+example (x : KayoErr String Nat) : (do let a ← x; pure a) = x := by simp
 example : kayoFinishOpt (kayoUnwrapOpt none) = .ok (none : Option Nat) := rfl
 example : kayoFinishErr (kayoUnwrapErr (.error 1)) = .ok (.error 1 : Except Nat Bool) := rfl
 

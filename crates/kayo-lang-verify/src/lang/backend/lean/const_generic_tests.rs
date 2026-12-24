@@ -1,0 +1,382 @@
+#![forbid(unsafe_code)]
+//! Index casts, reserved names and refusals of const-generic programs, built with Lean.
+
+use super::v2::{V2Options, V2Package, emit_v2_package, lint_v2_source};
+use super::{LeanBackend, TOOLCHAIN, emit_lean_spec};
+use crate::lang::backend::Backend;
+use crate::lang::core_ir::CoreProgram;
+use crate::lang::span::LangError;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const WORD: &str = "pub struct Word<const N: Nat> { bits: List<Bool> }
+pub fn concat<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: List::concat(x.bits, y.bits) } }
+";
+
+/// Members whose declared index `A + B` renders as `A + 1 + B` at the instance `<A + 1, B>`,
+/// while the value has the normal form `A + B + 1`.
+const MEMBERS: &str = "pub struct Pair<const A: Nat, const B: Nat> { both: Word<A + B>, tag: U8 }
+pub fn mkp<const A: Nat, const B: Nat>(w: Word<A + B + 1>) -> Pair<A + 1, B> { new Pair { both: w, tag: 0 } }
+pub fn unp<const A: Nat, const B: Nat>(p: Pair<A + 1, B>) -> Word<A + B + 1> { match p { Pair { both: b, .. } => b } }
+pub fn unp_let<const A: Nat, const B: Nat>(p: Pair<A + 1, B>) -> Word<A + B + 1> { let Pair { both: b, .. } = p; b }
+pub fn upd<const A: Nat, const B: Nat>(p: Pair<A + 1, B>, w: Word<A + B + 1>) -> Pair<A + 1, B> { new Pair { ..p, both: w } }
+pub enum E<const A: Nat, const B: Nat> { J(Word<A + B>), K, S { w: Word<A + B>, tag: U8 }, T(Word<A + B>, F64), Q { w: Word<A + B>, big: F64 } }
+pub fn mke<const A: Nat, const B: Nat>(w: Word<A + B + 1>) -> E<A + 1, B> { E::J(w) }
+pub fn une<const A: Nat, const B: Nat>(e: E<A + 1, B>, d: Word<A + B + 1>) -> Word<A + B + 1> { match e { E::J(w) => w, E::K => d, _ => d } }
+pub fn mks<const A: Nat, const B: Nat>(w: Word<A + B + 1>) -> E<A + 1, B> { E::S { w: w, tag: 1 } }
+pub fn uns<const A: Nat, const B: Nat>(e: E<A + 1, B>, d: Word<A + B + 1>) -> Word<A + B + 1> { match e { E::S { w: v, .. } => v, _ => d } }
+pub fn unt<const A: Nat, const B: Nat>(e: E<A + 1, B>, d: Word<A + B + 1>) -> Word<A + B + 1> { match e { E::T(w, 1.5) => w, _ => d } }
+pub fn unq<const A: Nat, const B: Nat>(e: E<A + 1, B>, d: Word<A + B + 1>) -> Word<A + B + 1> { match e { E::Q { w: v, big: 1.5 } => v, _ => d } }
+pub fn nested<const A: Nat, const B: Nat>(e: Option<E<A + 1, B>>, d: Word<A + B + 1>) -> Word<A + B + 1> { match e { Option::Some(E::J(w)) => w, _ => d } }
+pub fn closed(w: Word<5>) -> E<2, 3> { E::J(w) }
+";
+
+/// Calls whose callee names its type parameter differently from the caller.
+const CALLS: &str = "pub struct Vec<T, const N: Nat> { items: List<T> }
+pub fn app<T, const A: Nat, const B: Nat>(x: Vec<T, A>, y: Vec<T, B>) -> Vec<T, A + B> { new Vec { items: List::concat(x.items, y.items) } }
+pub fn use8(x: Vec<U8, 2>, y: Vec<U8, 3>) -> Vec<U8, 5> { app(x, y) }
+pub fn swp<U, const A: Nat, const B: Nat>(x: Vec<U, A>, y: Vec<U, B>) -> Vec<U, A + B> { app(y, x) }
+pub fn callee<U, const A: Nat>(x: Word<A>, u: U) -> (Word<A>, U) { (x, u) }
+pub fn caller<V, const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>, v: V) -> (Word<A + B>, V) { callee(concat(y, x), v) }
+pub fn id<U>(u: U) -> U { u }
+pub fn f<V>(v: V) -> V { id(v) }
+";
+
+/// Indexed values inside a type that is not a const-generic data type, which a type-level
+/// `cast` transports unless the indices are closed.
+const CONTAINERS: &str = "pub fn opt<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Option<Word<A + B>> { Option::Some(concat(x, y)) }
+pub fn opt2<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Option<Word<A + B>> { opt(y, x) }
+pub fn dbl<const N: Nat>(x: Option<Word<2 * N>>) -> Option<Word<2 * N>> { x }
+pub fn dbl2(x: Option<Word<4>>) -> Option<Word<4>> { dbl(x) }
+";
+
+/// Field and variant names that the generated transport would shadow without a reserved prefix.
+const NAMES: &str = "pub struct W<const N: Nat> { cast: U8, ext: U8 }
+pub fn g<const N: Nat>(w: W<N>) -> U8 { w.cast }
+pub struct V<const N: Nat> { hdr: U8, hdr_cast: List<V<N>> }
+pub enum En<const N: Nat> { cons(V<N>), nil, self(V<N>), cast }
+pub fn hdr<const N: Nat>(v: V<N + 1>) -> U8 { v.hdr }
+";
+
+/// A value parameter named like the former bound hypothesis `h_N`.
+const BOUNDS: &str = "pub fn tail_word<const N: Nat >= 1>(w: Word<N>) -> Word<N - 1> { new Word { bits: w.bits } }
+pub fn shadow<const N: Nat >= 1>(h_N: Word<N>) -> Word<N - 1> { tail_word(h_N) }
+";
+
+const PROOFS: &str = "
+open Fix Fix.Word Fix.Pair Fix.E Fix.V Fix.En
+
+theorem pair_ext (A B : Nat) (p q : Pair A B) (h : p.both = q.both) (t : p.tag = q.tag) :
+    p = q := by
+  ext1 <;> assumption
+
+theorem mkp_both (A B : Nat) (w : Word (A + B + 1)) :
+    (__kayo_fn_mkp A B w).both = w.__kayo_cast (by omega) := by
+  simp [__kayo_fn_mkp]
+
+theorem unp_mkp (A B : Nat) (w : Word (A + B + 1)) :
+    __kayo_fn_unp A B (__kayo_fn_mkp A B w) = w := by
+  simp [__kayo_fn_unp, __kayo_fn_mkp]
+
+theorem une_mke (A B : Nat) (w d : Word (A + B + 1)) :
+    __kayo_fn_une A B (__kayo_fn_mke A B w) d = w := by
+  simp [__kayo_fn_une, __kayo_fn_mke]
+
+theorem self_cast (N M : Nat) (h : N = M) (v : V N) :
+    (En.self v).__kayo_cast h = En.self (v.__kayo_cast h) := by
+  simp
+
+theorem hdr_cast_cast (N M : Nat) (h : N = M) (v : V N) :
+    (v.__kayo_cast h).hdr_cast = V.__kayo_castList h v.hdr_cast := by
+  simp
+";
+
+fn core(parts: &[&str]) -> CoreProgram {
+    crate::lang::elaborate_spec(&parts.concat()).expect("fixture")
+}
+
+fn everything() -> CoreProgram {
+    core(&[WORD, MEMBERS, CALLS, CONTAINERS, NAMES, BOUNDS])
+}
+
+fn v1(core: &CoreProgram) -> String {
+    emit_lean_spec(core).expect("v1")
+}
+
+fn v2(core: &CoreProgram) -> BTreeMap<String, String> {
+    let pkg = V2Package::from_core(core, "Fix").expect("lower");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let opts = V2Options {
+        prelude_dir: root.join("lean/kayo-prelude"),
+        plausible_dir: None,
+    };
+    emit_v2_package(&pkg, &opts)
+        .expect("emit")
+        .files
+        .into_iter()
+        .map(|f| (f.path, f.contents))
+        .collect()
+}
+
+/// Body of `__kayo_fn_{name}` in `source`: the line after its signature.
+fn definition<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!("def __kayo_fn_{name} "))
+        .unwrap_or_else(|| panic!("no definition of `{name}`"));
+    source[start..].lines().nth(1).expect("body")
+}
+
+fn is_lean(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|ext| ext == "lean")
+}
+
+fn refusal(core: &CoreProgram) -> String {
+    let Err(LangError::Backend { backend, detail }) = LeanBackend.emit(core) else {
+        panic!("the program must be refused");
+    };
+    assert_eq!(backend, "lean");
+    detail
+}
+
+/// Output of a successful build.
+fn built(result: &kayo_process::ProcessOutput, source: &str) -> String {
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.success(),
+        "{stdout}\n{}\n{source}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    stdout.into_owned()
+}
+
+fn build_v1(core: &CoreProgram) {
+    let source = v1(core);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("Probe.lean");
+    std::fs::write(&path, &source).expect("write");
+    let result = kayo_process::ProcessSpec::new("lean")
+        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+        .env("LEAN_NUM_THREADS", "1")
+        .arg(path)
+        .run()
+        .expect("lean");
+    built(&result, &source);
+}
+
+fn build_v2(core: &CoreProgram, proofs: &str) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut sources = String::new();
+    for (path, contents) in v2(core) {
+        if is_lean(&path) {
+            assert_eq!(lint_v2_source(&path, &contents), Vec::<String>::new());
+        }
+        let contents = if path == "Fix/Proofs.lean" {
+            contents.replace("\nend Fix.Challenge", &format!("{proofs}\nend Fix.Challenge"))
+        } else {
+            contents
+        };
+        if path == "Fix/Spec.lean" || path == "Fix/Impl.lean" {
+            sources.push_str(&contents);
+        }
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, contents).expect("write");
+    }
+    let result = kayo_process::ProcessSpec::new("lake")
+        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+        .env("LEAN_NUM_THREADS", "1")
+        .current_dir(dir.path())
+        .args(["build", "Fix.Spec", "Fix.Impl", "Fix.Proofs"])
+        .run()
+        .expect("lake");
+    let stdout = built(&result, &sources);
+    assert!(!stdout.contains("warning:"), "{stdout}");
+}
+
+#[test]
+fn members_are_cast_between_the_normal_form_and_the_instance() {
+    let spec = v1(&core(&[WORD, MEMBERS]));
+    let cast = "(by first | (simp +arith; done) | omega)";
+    let field = format!("(w.__kayo_cast {cast} : (Word (A + 1 + B)))");
+    assert!(
+        definition(&spec, "mkp").contains(&format!("({{ both := {field}, tag := (0 : UInt8) }} : (Pair (A + 1) B))")),
+        "{}",
+        definition(&spec, "mkp")
+    );
+    assert!(
+        definition(&spec, "upd").contains(&format!("with both := {field} }} : (Pair (A + 1) B))")),
+        "{}",
+        definition(&spec, "upd")
+    );
+    assert!(
+        definition(&spec, "mke").contains(&format!("((E.J {field}) : (E (A + 1) B))")),
+        "{}",
+        definition(&spec, "mke")
+    );
+    assert!(
+        definition(&spec, "mks").contains(&format!("((E.S {field} (1 : UInt8)) : (E (A + 1) B))")),
+        "{}",
+        definition(&spec, "mks")
+    );
+    let bound = |x: &str| format!("(let {x} := ({x}.__kayo_cast {cast} : (Word (A + B + 1))); ");
+    for (name, x) in [("unp", "b"), ("une", "w"), ("uns", "v"), ("nested", "w")] {
+        assert!(definition(&spec, name).contains(&bound(x)), "{}", definition(&spec, name));
+    }
+    assert!(
+        definition(&spec, "unp_let")
+            .contains(&format!("(((__k_lv_0).both).__kayo_cast {cast} : (Word (A + B + 1)))")),
+        "{}",
+        definition(&spec, "unp_let")
+    );
+    // A pattern that Lean cannot match natively casts each member while it destructures.
+    for (name, x, member) in [("unt", "w", "__k_cv_"), ("unq", "v", "__k_sv_")] {
+        let body = definition(&spec, name);
+        let start = body.find(&format!("(let {x} := ({member}")).unwrap_or_else(|| panic!("{body}"));
+        assert!(
+            body[start..].contains(&format!(".__kayo_cast {cast} : (Word (A + B + 1))); ")),
+            "{body}"
+        );
+    }
+    assert!(
+        definition(&spec, "closed").contains("((E.J w) : (E 2 3))"),
+        "{}",
+        definition(&spec, "closed")
+    );
+}
+
+#[test]
+fn call_casts_name_the_type_arguments_of_the_caller() {
+    let spec = v1(&core(&[WORD, CALLS]));
+    for name in ["use8", "swp", "caller", "f"] {
+        let body = definition(&spec, name);
+        let names_callee_parameter = body
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == "T" || (name != "swp" && word == "U"));
+        assert!(!names_callee_parameter, "{name}: {body}");
+    }
+    assert!(!definition(&spec, "use8").contains("cast"), "{}", definition(&spec, "use8"));
+    assert!(!definition(&spec, "f").contains("cast"), "{}", definition(&spec, "f"));
+    assert!(
+        definition(&spec, "swp").contains(": (Vec U (A + B)))"),
+        "{}",
+        definition(&spec, "swp")
+    );
+    let caller = definition(&spec, "caller");
+    assert!(
+        caller.contains(": (Word (A + B))) v)") && caller.matches("cast").count() == 1,
+        "{caller}"
+    );
+}
+
+#[test]
+fn type_level_cast_is_skipped_for_closed_indices() {
+    let spec = v1(&core(&[WORD, CONTAINERS]));
+    assert!(
+        definition(&spec, "opt2").contains(
+            "(_root_.cast (by first | (simp +arith; done) | omega) ((__kayo_fn_opt B A y x)) : (Option (Word (A + B))))"
+        ),
+        "{}",
+        definition(&spec, "opt2")
+    );
+    assert!(
+        definition(&spec, "dbl2").contains("(__kayo_fn_dbl 2 x)"),
+        "{}",
+        definition(&spec, "dbl2")
+    );
+}
+
+#[test]
+fn generated_transport_has_reserved_scoped_names() {
+    let files = v2(&core(&[WORD, NAMES]));
+    let spec = &files["Fix/Spec.lean"];
+    for decl in [
+        "namespace W\n@[scoped ext, scoped grind ext] theorem __kayo_ext {N : Nat} {x y : (W N)} (h0 : x.cast = y.cast) (h1 : x.ext = y.ext) : x = y := by",
+        "@[scoped simp, scoped grind =] def __kayo_cast {N N' : Nat} (_ : N = N') (x : (W N)) : (W N') :=\n  ⟨x.cast, x.ext⟩",
+        "theorem __kayo_cast_self {N : Nat} (h_N : N = N) (x : (W N)) : x.__kayo_cast h_N = x := rfl",
+        "theorem __kayo_cast_cast {N N' N'' : Nat}",
+        "def __kayo_castList {N N' : Nat} (h_N : N = N') (xs : List (W N)) : List (W N') := by",
+        "theorem __kayo_cast_proj_hdr {N N' : Nat}",
+        "theorem __kayo_cast_proj_hdr_cast {N N' : Nat} (h_N : N = N') (x : (V N)) :\n    (x.__kayo_cast h_N).hdr_cast = (V.__kayo_castList (by subst_vars; rfl) x.hdr_cast) := by",
+        "theorem __kayo_cast_ctor_self {N N' : Nat} (h_N : N = N') (a0 : (V N)) :\n    (En.self a0 : (En N)).__kayo_cast h_N = En.self (a0.__kayo_cast (by subst_vars; rfl)) := by",
+        "theorem __kayo_cast_ctor_cast {N N' : Nat} (h_N : N = N') :\n    (En.cast : (En N)).__kayo_cast h_N = En.cast := by",
+    ] {
+        assert!(spec.contains(decl), "{decl}\n{spec}");
+    }
+    for (path, src) in files.iter().filter(|(path, _)| is_lean(path)) {
+        assert_eq!(lint_v2_source(path, src), Vec::<String>::new());
+    }
+    let global = spec.replace("@[scoped ext, scoped grind ext]", "@[ext, scoped grind ext]");
+    assert!(
+        lint_v2_source("Fix/Spec.lean", &global)
+            .iter()
+            .any(|v| v.contains("global `@[ext, scoped grind ext]`")),
+        "the lint must reject a global `ext` attribute"
+    );
+}
+
+#[test]
+fn bound_hypothesis_has_a_reserved_name() {
+    let spec = v1(&core(&[WORD, BOUNDS]));
+    assert!(
+        spec.contains("def __kayo_fn_shadow (N : Nat) (__kayo_h_N : 1 ≤ N) (h_N : (Word N)) : (Word (N - 1)) :="),
+        "{}",
+        definition(&spec, "shadow")
+    );
+}
+
+#[test]
+fn machine_that_uses_its_const_nat_parameter_is_refused() {
+    for (machine, what) in [
+        (TAPE, "tape `w`"),
+        ("machine M<const N: Nat> { tapes { n: U8 } states { Idle, Busy(Word<N>) } rule step: Idle -> Idle { n: x => x + 1 } where { requires n < 3; } }\n", "state `Busy`"),
+        ("machine M<const N: Nat> { tapes { n: U8 } rule push(w: Word<N>) { n: x => x + 1 } where { requires n < 3; } }\n", "rule `push`"),
+    ] {
+        let detail = refusal(&core(&[WORD, machine, RELATION]));
+        assert!(
+            detail.starts_with(&format!("const-generic-machine: {what} of machine `M` mentions")),
+            "{detail}"
+        );
+    }
+    assert!(LeanBackend.emit(&core(&[WORD, CELL])).is_ok());
+}
+
+/// Lean v2 lowers a machine only as the closed instance that a refinement names, so it emits
+/// no declaration of the generic machine.
+#[test]
+fn lean_v2_emits_no_declaration_of_a_const_generic_machine() {
+    let files = v2(&core(&[WORD, TAPE, RELATION]));
+    for (path, src) in &files {
+        assert!(!src.contains("MTapes") && !src.contains("(Word N)"), "{path}\n{src}");
+    }
+}
+
+const TAPE: &str = "machine M<const N: Nat> { tapes { w: Word<N>, n: U8 } rule step { n: x => x + 1 } where { requires n < 3; } }\n";
+const RELATION: &str = "relation r(a: M<4>);\n";
+
+const CELL: &str = "machine Cell<const N: Nat> {
+    tapes { n: U8 }
+    rule step { n: x => x + 1 } where { requires n < 3; }
+}
+relation same_cell(a: Cell<4>, b: Cell<4>);
+";
+
+#[test]
+fn const_generic_programs_build_in_lean_v1() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    build_v1(&everything());
+    build_v1(&core(&[WORD, CELL]));
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/kayo-lang/corpus/331-turbofish-forms.kayo");
+    build_v1(&core(&[&std::fs::read_to_string(corpus).expect("corpus")]));
+}
+
+#[test]
+fn const_generic_programs_build_in_lean_v2() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    build_v2(&everything(), PROOFS);
+    build_v2(&core(&[WORD, TAPE, RELATION]), "");
+}

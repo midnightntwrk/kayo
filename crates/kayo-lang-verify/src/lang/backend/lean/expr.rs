@@ -2,10 +2,9 @@
 //! Monadic Lean 4 expression and compositional pattern compiler for `LeanLayer` (`A4`).
 
 use super::TypeCtx;
-use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::lean::{
-    NatAtoms, lean_const_nat, lean_ident, lean_index_cast, lean_type, match_nat_type,
-    subst_nat_type,
+    NatAtoms, data_generics, lean_const_nat, lean_ident, lean_index_cast, lean_type,
+    lean_type_subst, match_nat_type, match_type_params,
 };
 use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, StatePat, TypeExpr,
@@ -50,14 +49,41 @@ enum Term {
     Action(String),
 }
 
-/// Const `Nat` arguments of one call to a const-generic function.
+/// Generic arguments of one use of a generic declaration: an instance of a data type or a call
+/// to a function.
+#[derive(Default)]
+struct Instance {
+    /// Parameters with a known argument.
+    params: Vec<String>,
+    /// Argument of every parameter of `params`, with every const `Nat` index in normal form.
+    args: Vec<TypeExpr>,
+    /// Lean term that the declaration receives for every parameter of `params`.
+    atoms: NatAtoms,
+    /// Parameters without a known argument.
+    open: Vec<String>,
+}
+
+impl Instance {
+    fn bind(&mut self, param: &str, arg: TypeExpr, lean: String) {
+        self.params.push(param.to_owned());
+        self.args.push(arg);
+        self.atoms.insert(param.to_owned(), lean);
+    }
+
+    /// `declared` at the arguments, with every const `Nat` index in normal form. `None` when
+    /// `declared` mentions a parameter without a known argument.
+    fn normal(&self, declared: &TypeExpr) -> Option<TypeExpr> {
+        (!type_mentions_any_param(declared, &self.open))
+            .then(|| crate::lang::resolve::member_type(declared, &self.params, &self.args))
+    }
+}
+
+/// Generic arguments of one call to a const-generic function.
 struct NatCall {
     /// Explicit `Nat` arguments and bound proofs, each preceded by a space.
     explicit: String,
-    /// Solved argument of every const `Nat` parameter, in normal form.
-    solution: BTreeMap<String, ConstNatExpr>,
-    /// Rendered argument of every const `Nat` parameter.
-    atoms: NatAtoms,
+    /// Argument of every generic parameter that is solved.
+    inst: Instance,
     /// Whether every const `Nat` parameter is solved.
     solved: bool,
 }
@@ -283,13 +309,13 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::IsPat { expr, pat, .. } => self.emit_is_pat(expr, pat),
             Expr::StructLit {
                 name, base, fields, ..
-            } => return self.emit_struct_lit(name, base.as_deref(), fields),
+            } => return self.emit_struct_lit(name, base.as_deref(), fields, expr.ty().repr().as_ref()),
             Expr::CtorStruct {
                 enum_name,
                 variant,
                 fields,
                 ..
-            } => return self.emit_ctor_struct(enum_name, variant, fields),
+            } => return self.emit_ctor_struct(enum_name, variant, fields, expr.ty().repr().as_ref()),
             Expr::Coerce {
                 value,
                 src,
@@ -327,7 +353,12 @@ impl<'a> LeanEmitCtx<'a> {
                 )
             }
             Expr::QualCall { ns, op, args, .. } => {
-                return self.emit_hook_or_ctor_qual(ns, op, args.as_deref().unwrap_or_default());
+                return self.emit_hook_or_ctor_qual(
+                    ns,
+                    op,
+                    args.as_deref().unwrap_or_default(),
+                    expr.ty().repr().as_ref(),
+                );
             }
             Expr::Call {
                 callee,
@@ -649,47 +680,201 @@ impl<'a> LeanEmitCtx<'a> {
         };
         let value = format!("({value}).{proj}");
         let value = match self.indexed_field(base, field) {
-            Some((declared, atoms, normal)) => lean_index_cast(
-                self.core,
-                &value,
-                (&declared, &atoms),
-                (&normal, &NatAtoms::new()),
-            ),
+            Some((declared, inst)) => self.at_normal(&inst, &value, &declared),
             None => value,
         };
         Term::finish(&lets, value)
     }
 
-    /// Declared type of `field` of a const-generic struct value `base`, the rendered const `Nat`
-    /// arguments of the struct, and the field type at those arguments in normal form.
-    fn indexed_field(&self, base: &Expr, field: &str) -> Option<(TypeExpr, NatAtoms, TypeExpr)> {
-        let TypeExpr::Named(name, args) = self.index_type(base)? else {
+    /// Generic arguments of the data type instance that `lean` renders to, whose normal form is
+    /// `normal`.
+    fn instance(&self, lean: (&TypeExpr, &NatAtoms), normal: &TypeExpr) -> Option<Instance> {
+        let (TypeExpr::Named(name, lean_args), TypeExpr::Named(normal_name, args)) =
+            (lean.0, normal)
+        else {
             return None;
         };
-        let decl = self.core.structs.iter().find(|s| s.name == name)?;
-        let declared = &decl.fields.iter().find(|f| f.name == field)?.ty;
-        if decl.generic_params.len() != args.len() {
+        let generics = data_generics(self.core, name);
+        if name != normal_name
+            || generics.is_empty()
+            || generics.len() != args.len()
+            || generics.len() != lean_args.len()
+        {
             return None;
         }
-        let mut atoms = NatAtoms::new();
-        let mut solution = BTreeMap::new();
-        for (p, arg) in decl.generic_params.iter().zip(&args) {
-            if !matches!(p, CoreGenericParam::ConstNat { .. }) {
-                continue;
+        let mut inst = Instance::default();
+        for ((g, arg), lean_arg) in generics.iter().zip(args).zip(lean_args) {
+            inst.bind(g.name(), arg.clone(), lean_type_subst(lean_arg, lean.1));
+        }
+        Some(inst)
+    }
+
+    /// Generic arguments of the data type of a value of type `ty`, which is in normal form.
+    fn value_instance(&self, ty: &TypeExpr) -> Option<Instance> {
+        self.instance((ty, &NatAtoms::new()), ty)
+    }
+
+    /// `value`, which Lean types as `declared` at the arguments of `inst`, at the normal form
+    /// of that type.
+    fn at_normal(&self, inst: &Instance, value: &str, declared: &TypeExpr) -> String {
+        match inst.normal(declared) {
+            Some(normal) => lean_index_cast(
+                self.core,
+                value,
+                (declared, &inst.atoms),
+                (&normal, &NatAtoms::new()),
+            ),
+            None => value.to_owned(),
+        }
+    }
+
+    /// `value`, whose Lean type is the normal form of `declared` at the arguments of `inst`, at
+    /// the type that Lean computes for `declared` at those arguments.
+    fn at_declared(&self, inst: &Instance, value: &str, declared: &TypeExpr) -> String {
+        match inst.normal(declared) {
+            Some(normal) => lean_index_cast(
+                self.core,
+                value,
+                (&normal, &NatAtoms::new()),
+                (declared, &inst.atoms),
+            ),
+            None => value.to_owned(),
+        }
+    }
+
+    /// `term : T`, ascribed with `ty` when `T` is an instance `ty` of a const-generic data type:
+    /// Lean cannot solve an index of `T` from the type of a member such as `Word (?A + ?B)`.
+    fn ascribe_indexed(&self, term: String, ty: Option<&TypeExpr>) -> String {
+        match ty {
+            Some(ty @ TypeExpr::Named(name, _))
+                if data_generics(self.core, name)
+                    .iter()
+                    .any(|g| matches!(g, CoreGenericParam::ConstNat { .. }))
+                    && !type_has_int(ty) =>
+            {
+                format!("({term} : {})", lean_type(ty))
             }
-            let index = match arg {
-                TypeExpr::ConstNat(e) => e.clone(),
-                TypeExpr::Named(n, rest) if rest.is_empty() => ConstNatExpr::var(n.clone()),
-                _ => return None,
-            };
-            atoms.insert(p.name().to_owned(), lean_const_nat(&index));
-            solution.insert(p.name().to_owned(), index);
+            _ => term,
         }
-        if atoms.is_empty() {
+    }
+
+    /// Rebindings `(x, cast)` of the variables that `pat` binds at a Lean type which differs
+    /// from the normal form. `lean` is the Lean type of the matched value and `normal` its
+    /// normal form.
+    fn pat_casts(
+        &self,
+        pat: &Pat,
+        lean: (&TypeExpr, &NatAtoms),
+        normal: &TypeExpr,
+        out: &mut Vec<(String, String)>,
+    ) {
+        let bind = |x: &crate::lang::core_ir::VarId, out: &mut Vec<(String, String)>| {
+            let name = lean_ident(x);
+            let cast = lean_index_cast(self.core, &name, lean, (normal, &NatAtoms::new()));
+            if cast != name && out.iter().all(|(bound, _)| *bound != name) {
+                out.push((name, cast));
+            }
+        };
+        match (pat, lean.0, normal) {
+            (Pat::Bind(x), ..) => bind(x, out),
+            (Pat::At(x, inner), ..) => {
+                bind(x, out);
+                self.pat_casts(inner, lean, normal, out);
+            }
+            (Pat::Or(a, b), ..) => {
+                self.pat_casts(a, lean, normal, out);
+                self.pat_casts(b, lean, normal, out);
+            }
+            (Pat::Some(p), TypeExpr::Option(l), TypeExpr::Option(n))
+            | (Pat::ListSingle(p), TypeExpr::List(l), TypeExpr::List(n))
+            | (Pat::Ok(p), TypeExpr::Result(l, _), TypeExpr::Result(n, _))
+            | (Pat::Err(p), TypeExpr::Result(_, l), TypeExpr::Result(_, n)) => {
+                self.pat_casts(p, (l, lean.1), n, out);
+            }
+            (Pat::Tuple(a, b), TypeExpr::Tuple(la, lb, ..), TypeExpr::Tuple(na, nb, ..)) => {
+                self.pat_casts(a, (la, lean.1), na, out);
+                self.pat_casts(b, (lb, lean.1), nb, out);
+            }
+            (Pat::ListCons { head, tail, .. }, TypeExpr::List(l), TypeExpr::List(n)) => {
+                self.pat_casts(head, (l, lean.1), n, out);
+                self.pat_casts(tail, lean, normal, out);
+            }
+            (Pat::Ctor { enum_name, variant, args, .. }, ..) => {
+                let key = (enum_name.clone(), variant.clone());
+                if let Some(inst) = self.instance(lean, normal)
+                    && let Some(declared) = self.types.enum_tuples.get(&key)
+                {
+                    for (p, ty) in args.iter().zip(declared) {
+                        self.member_pat_casts(p, &inst, ty, out);
+                    }
+                }
+            }
+            (Pat::CtorStruct { enum_name, variant, fields, .. }, ..) => {
+                if let Some(inst) = self.instance(lean, normal) {
+                    let declared = self.ctor_struct_field_order(enum_name, variant);
+                    self.field_pat_casts(fields, &inst, &declared, out);
+                }
+            }
+            (Pat::Struct { fields, .. }, TypeExpr::Named(name, _), _) => {
+                if let Some(inst) = self.instance(lean, normal)
+                    && let Some(decl) = self.core.structs.iter().find(|s| &s.name == name)
+                {
+                    let declared: Vec<(String, TypeExpr)> =
+                        decl.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
+                    self.field_pat_casts(fields, &inst, &declared, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn member_pat_casts(
+        &self,
+        pat: &Pat,
+        inst: &Instance,
+        declared: &TypeExpr,
+        out: &mut Vec<(String, String)>,
+    ) {
+        if let Some(normal) = inst.normal(declared) {
+            self.pat_casts(pat, (declared, &inst.atoms), &normal, out);
+        }
+    }
+
+    fn field_pat_casts(
+        &self,
+        fields: &[FieldPat],
+        inst: &Instance,
+        declared: &[(String, TypeExpr)],
+        out: &mut Vec<(String, String)>,
+    ) {
+        let field = |name: &str| declared.iter().find(|(k, _)| k == name).map(|(_, ty)| ty);
+        for fp in fields {
+            match fp {
+                FieldPat::Rest => {}
+                FieldPat::Shorthand(x) => {
+                    if let Some(ty) = field(&x.name_hint) {
+                        self.member_pat_casts(&Pat::Bind(x.clone()), inst, ty, out);
+                    }
+                }
+                FieldPat::Named(name, p) => {
+                    if let Some(ty) = field(name) {
+                        self.member_pat_casts(p, inst, ty, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Declared type of `field` of a generic struct value `base`, and the generic arguments of
+    /// the struct.
+    fn indexed_field(&self, base: &Expr, field: &str) -> Option<(TypeExpr, Instance)> {
+        let ty = self.index_type(base)?;
+        let TypeExpr::Named(name, _) = &ty else {
             return None;
-        }
-        let normal = subst_nat_type(declared, &solution);
-        Some((declared.clone(), atoms, normal))
+        };
+        let decl = self.core.structs.iter().find(|s| &s.name == name)?;
+        let declared = decl.fields.iter().find(|f| f.name == field)?.ty.clone();
+        Some((declared, self.value_instance(&ty)?))
     }
 
     fn emit_try(&mut self, e: &Expr) -> String {
@@ -897,6 +1082,17 @@ impl<'a> LeanEmitCtx<'a> {
                 .collect::<Option<Vec<_>>>()
                 .map(|ps| ps.join(" | "));
             guarded |= pattern.is_none();
+            // A guarded arm casts each member while it destructures the value.
+            let mut casts = Vec::new();
+            if pattern.is_some()
+                && let Some(ty) = &sty
+            {
+                self.pat_casts(pat, (ty, &NatAtoms::new()), ty, &mut casts);
+            }
+            let body = casts
+                .iter()
+                .rev()
+                .fold(body, |body, (x, cast)| format!("(let {x} := {cast}; {body})"));
             branches.push((pat, pattern, body));
         }
         let fail = "(KayoLift.kRefuse \"non-exhaustive-match\")";
@@ -1070,26 +1266,31 @@ impl<'a> LeanEmitCtx<'a> {
         name: &str,
         base: Option<&Expr>,
         fields: &[(String, Expr)],
+        ty: Option<&TypeExpr>,
     ) -> Term {
-        let tparams: Vec<String> = self
-            .core
-            .structs
-            .iter()
-            .find(|s| s.name == name)
-            .map(StructDecl::generic_param_names)
-            .unwrap_or_default();
-        let ty_annot = if tparams.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{name}{}", " _".repeat(tparams.len()))
-        };
+        let decl = self.core.structs.iter().find(|s| s.name == name);
+        let tparams: Vec<String> = decl.map(StructDecl::generic_param_names).unwrap_or_default();
+        let inst = ty.and_then(|ty| self.value_instance(ty));
         let mut lets = Vec::new();
         let base_var = base.map(|b| self.operand(&mut lets, "sb", b, b.ty().repr().as_ref()));
         let mut assigns = Vec::with_capacity(fields.len());
+        let mut indexed = false;
         for (k, e) in fields {
             let fv = self.operand(&mut lets, "sf", e, e.ty().repr().as_ref());
-            assigns.push(format!("{} := {fv}", lean_ident(k)));
+            let declared = decl.and_then(|d| d.fields.iter().find(|f| &f.name == k));
+            let cast = match (&inst, declared) {
+                (Some(inst), Some(f)) => self.at_declared(inst, &fv, &f.ty),
+                _ => fv.clone(),
+            };
+            indexed |= cast != fv;
+            assigns.push(format!("{} := {cast}", lean_ident(k)));
         }
+        // Lean cannot solve the indices of the struct from the type of a cast field.
+        let ty_annot = match ty {
+            Some(ty) if indexed => lean_type(ty),
+            _ if tparams.is_empty() => name.to_owned(),
+            _ => format!("{name}{}", " _".repeat(tparams.len())),
+        };
         let ctor = match base_var {
             Some(bv) => format!("({{ {bv} with {} }} : {ty_annot})", assigns.join(", ")),
             None => format!("({{ {} }} : {ty_annot})", assigns.join(", ")),
@@ -1102,8 +1303,10 @@ impl<'a> LeanEmitCtx<'a> {
         enum_name: &str,
         variant: &str,
         fields: &[(String, Expr)],
+        ty: Option<&TypeExpr>,
     ) -> Term {
         let ordered = self.ctor_struct_field_order(enum_name, variant);
+        let inst = ty.and_then(|ty| self.value_instance(ty));
         let owner = if self.types.machines.contains_key(enum_name) {
             format!("{}State", self.types.state_owner(enum_name))
         } else {
@@ -1119,14 +1322,17 @@ impl<'a> LeanEmitCtx<'a> {
                 )
             })
             .collect();
-        let args: Vec<_> = ordered
+        let args: Vec<String> = ordered
             .iter()
-            .map(|(name, _)| values[name].as_str())
+            .map(|(name, declared)| match &inst {
+                Some(inst) => self.at_declared(inst, &values[name], declared),
+                None => values[name].clone(),
+            })
             .collect();
         let app = if args.is_empty() {
             format!("{owner}.{variant}")
         } else {
-            format!("({owner}.{variant} {})", args.join(" "))
+            self.ascribe_indexed(format!("({owner}.{variant} {})", args.join(" ")), ty)
         };
         Term::finish(&lets, app)
     }
@@ -1805,7 +2011,13 @@ impl<'a> LeanEmitCtx<'a> {
         Term::finish(&lets, out)
     }
 
-    fn emit_hook_or_ctor_qual(&mut self, ns: &str, op: &str, as_: &[Expr]) -> Term {
+    fn emit_hook_or_ctor_qual(
+        &mut self,
+        ns: &str,
+        op: &str,
+        as_: &[Expr],
+        ty: Option<&TypeExpr>,
+    ) -> Term {
         if let Some((ptys, _)) = self
             .types
             .hooks
@@ -1831,41 +2043,62 @@ impl<'a> LeanEmitCtx<'a> {
             return Term::Value(format!("{owner}.{op}"));
         }
         let mut lets = Vec::new();
-        let vars = as_
+        let mut vars = as_
             .iter()
             .map(|a| self.operand(&mut lets, "ca", a, a.ty().repr().as_ref()))
             .collect::<Vec<_>>();
-        Term::finish(&lets, format!("({owner}.{op} {})", vars.join(" ")))
+        if let Some(inst) = ty.and_then(|ty| self.value_instance(ty))
+            && let Some(declared) = self.types.enum_tuples.get(&(ns.to_owned(), op.to_owned()))
+        {
+            for (var, declared) in vars.iter_mut().zip(declared) {
+                *var = self.at_declared(&inst, var, declared);
+            }
+        }
+        let app = self.ascribe_indexed(format!("({owner}.{op} {})", vars.join(" ")), ty);
+        Term::finish(&lets, app)
     }
 
-    /// Const `Nat` arguments of a call to `f`: the recorded generic arguments, or else the
-    /// solution of the declared parameter types against the argument types.
+    /// Generic arguments of a call to a const-generic `f`: the recorded generic arguments, or
+    /// else the solution of the declared parameter types against the argument types.
     fn nat_call(&self, f: &CoreFn, generic_args: &[CoreGenericArg], args: &[Expr]) -> Option<NatCall> {
-        let nats: BTreeSet<String> = f
-            .generic_params
-            .iter()
-            .filter(|p| matches!(p, CoreGenericParam::ConstNat { .. }))
-            .map(|p| p.name().to_owned())
-            .collect();
+        let is_nat = |p: &&CoreGenericParam| matches!(p, CoreGenericParam::ConstNat { .. });
+        let names = |nat: bool| -> BTreeSet<String> {
+            f.generic_params
+                .iter()
+                .filter(|p| is_nat(p) == nat)
+                .map(|p| p.name().to_owned())
+                .collect()
+        };
+        let nats = names(true);
         if nats.is_empty() {
             return None;
         }
         let mut solution = BTreeMap::new();
+        let mut types = BTreeMap::new();
         if generic_args.len() == f.generic_params.len() {
             for (p, a) in f.generic_params.iter().zip(generic_args) {
-                if let CoreGenericArg::Nat(e) = a {
-                    solution.insert(p.name().to_owned(), e.clone());
+                match a {
+                    CoreGenericArg::Nat(e) => {
+                        solution.insert(p.name().to_owned(), e.clone());
+                    }
+                    CoreGenericArg::Type(ty) => {
+                        if let Some(ty) = ty.repr() {
+                            types.insert(p.name().to_owned(), ty);
+                        }
+                    }
                 }
             }
         } else {
+            let tparams = names(false);
             for (p, a) in f.params.iter().zip(args) {
                 if let Some(actual) = self.index_type(a) {
                     match_nat_type(&p.ty, &actual, &nats, &mut solution);
+                    match_type_params(&p.ty, &actual, &tparams, &mut types);
                 }
             }
         }
         let mut explicit = String::new();
-        let mut atoms = NatAtoms::new();
+        let mut inst = Instance::default();
         for p in &f.generic_params {
             if let CoreGenericParam::ConstNat { name, min } = p {
                 let rendered = solution.get(name).map_or_else(|| "_".to_owned(), lean_const_nat);
@@ -1873,14 +2106,24 @@ impl<'a> LeanEmitCtx<'a> {
                 if *min > 0 {
                     explicit.push_str(" (by omega)");
                 }
-                atoms.insert(name.clone(), rendered);
+                match solution.get(name) {
+                    Some(e) => inst.bind(name, TypeExpr::ConstNat(e.clone()), rendered),
+                    None => inst.open.push(name.clone()),
+                }
+            } else {
+                match types.remove(p.name()) {
+                    Some(ty) => {
+                        let rendered = lean_type(&ty);
+                        inst.bind(p.name(), ty, rendered);
+                    }
+                    None => inst.open.push(p.name().to_owned()),
+                }
             }
         }
         Some(NatCall {
             explicit,
             solved: solution.len() == nats.len(),
-            solution,
-            atoms,
+            inst,
         })
     }
 
@@ -1902,12 +2145,12 @@ impl<'a> LeanEmitCtx<'a> {
                 .find(|f| &f.name == callee)
                 .and_then(|f| {
                     let call = self.nat_call(f, generic_args, args)?;
-                    call.solved.then(|| subst_nat_type(&f.ret_ty, &call.solution))
+                    call.inst.normal(&f.ret_ty).filter(|_| call.solved)
                 })
                 .or_else(|| e.ty().repr()),
             Expr::Field { base, field, .. } => self
                 .indexed_field(base, field)
-                .map(|(_, _, normal)| normal)
+                .and_then(|(declared, inst)| inst.normal(&declared))
                 .or_else(|| e.ty().repr()),
             _ => e.ty().repr(),
         }
@@ -2001,9 +2244,11 @@ impl<'a> LeanEmitCtx<'a> {
         }
         if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
             let callee_fn = self.core.fns.iter().find(|f| f.name == callee);
-            let nat_call = callee_fn
-                .and_then(|f| self.nat_call(f, generic_args, args))
-                .filter(|call| call.solved);
+            let nat_call = callee_fn.and_then(|f| self.nat_call(f, generic_args, args));
+            let explicit = nat_call
+                .as_ref()
+                .map_or_else(String::new, |call| call.explicit.clone());
+            let nat_call = nat_call.filter(|call| call.solved);
             let callee_tparams: Vec<String> = callee_fn.map_or_else(Vec::new, |f| {
                 f.generic_params
                     .iter()
@@ -2022,43 +2267,25 @@ impl<'a> LeanEmitCtx<'a> {
                             .and_then(|a| a.ty().repr())
                             .unwrap_or_else(|| pty.clone())
                     } else if let Some(call) = &nat_call {
-                        subst_nat_type(pty, &call.solution)
+                        call.inst.normal(pty).unwrap_or_else(|| pty.clone())
                     } else {
                         pty.clone()
                     }
                 })
                 .collect();
             let (lets, mut vars) = self.emit_call_args(args, &resolved_ptys);
-            let canonical = NatAtoms::new();
+            // Lean types a parameter and the result at the rendered generic arguments, which it
+            // does not normalize; the caller holds every value at the normal form.
             if let Some(call) = &nat_call {
-                for ((var, arg), pty) in vars.iter_mut().zip(args).zip(&ptys) {
-                    if let Some(actual) = self.index_type(arg) {
-                        *var = lean_index_cast(
-                            self.core,
-                            var,
-                            (&actual, &canonical),
-                            (pty, &call.atoms),
-                        );
-                    }
+                for (var, pty) in vars.iter_mut().zip(&ptys) {
+                    *var = self.at_declared(&call.inst, var, pty);
                 }
             }
-            // The callee returns its declared type at the rendered arguments, which Lean does not
-            // normalize; the caller continues at the normal form.
-            let result_cast = nat_call.as_ref().zip(callee_fn).and_then(|(call, f)| {
-                let normal = subst_nat_type(&f.ret_ty, &call.solution);
-                let cast = lean_index_cast(
-                    self.core,
-                    "__kayo_ret",
-                    (&f.ret_ty, &call.atoms),
-                    (&normal, &canonical),
-                );
-                (cast != "__kayo_ret").then_some((f, call, normal))
+            let result_cast = nat_call.as_ref().zip(callee_fn).filter(|(call, f)| {
+                self.at_normal(&call.inst, "__kayo_ret", &f.ret_ty) != "__kayo_ret"
             });
             let hooks = format!(
-                "{}{}",
-                callee_fn
-                    .and_then(|f| self.nat_call(f, generic_args, args))
-                    .map_or_else(String::new, |call| call.explicit),
+                "{explicit}{}",
                 if self.types.hook_fns.contains(callee) {
                     " __kayo_hooks"
                 } else {
@@ -2081,13 +2308,8 @@ impl<'a> LeanEmitCtx<'a> {
                 && !(here == callee && self.types.measured.contains_key(here))
             {
                 let value = format!("({call})");
-                let value = match &result_cast {
-                    Some((f, call, normal)) => lean_index_cast(
-                        self.core,
-                        &value,
-                        (&f.ret_ty, &call.atoms),
-                        (normal, &canonical),
-                    ),
+                let value = match result_cast {
+                    Some((call, f)) => self.at_normal(&call.inst, &value, &f.ret_ty),
                     None => value,
                 };
                 return Term::finish(&lets, value);
@@ -2160,14 +2382,9 @@ impl<'a> LeanEmitCtx<'a> {
                     "(if __lt : 0 ≤ {measure} ∧ {measure} < KayoMeasure.kMeasure {old} then {tail} else {reject})"
                 );
             }
-            if let Some((f, call, normal)) = &result_cast {
+            if let Some((call, f)) = result_cast {
                 let ret = self.fresh("ret");
-                let cast = lean_index_cast(
-                    self.core,
-                    &ret,
-                    (&f.ret_ty, &call.atoms),
-                    (normal, &canonical),
-                );
+                let cast = self.at_normal(&call.inst, &ret, &f.ret_ty);
                 tail = format!("(do let {ret} ← {tail}; pure {cast})");
             }
             return Term::Action(wrap_call_lets(&lets, &tail));
@@ -2860,14 +3077,17 @@ impl<'a> LeanEmitCtx<'a> {
             bound_stages.push(cur_b.clone());
             collect_pat_vars_into(sub_p, &mut cur_b);
         }
+        let inst = ty.and_then(|ty| self.value_instance(ty));
         let mut acc = ok_k.to_owned();
         for (i, (sub_p, v)) in args.iter().zip(&vars).enumerate().rev() {
-            let sub_ty = arg_tys
-                .as_ref()
-                .and_then(|ts| ts.get(i))
-                .map(|t| self.types.member_type(ty, t));
+            let declared = arg_tys.as_ref().and_then(|ts| ts.get(i));
+            let sub_ty = declared.map(|t| self.types.member_type(ty, t));
+            let member = match (&inst, declared) {
+                (Some(inst), Some(t)) => self.at_normal(inst, v, t),
+                _ => v.clone(),
+            };
             let mut stage_b = bound_stages[i].clone();
-            acc = self.emit_pat_cps(v, sub_p, sub_ty.as_ref(), &mut stage_b, &acc, fail_k);
+            acc = self.emit_pat_cps(&member, sub_p, sub_ty.as_ref(), &mut stage_b, &acc, fail_k);
         }
         *bound = cur_b;
         format!(
@@ -2898,6 +3118,15 @@ impl<'a> LeanEmitCtx<'a> {
         };
         let ordered = self.ctor_struct_field_order(enum_name, variant);
         let vars: Vec<String> = ordered.iter().map(|_| self.fresh("sv")).collect();
+        let inst = ty.and_then(|ty| self.value_instance(ty));
+        let members: Vec<String> = vars
+            .iter()
+            .zip(&ordered)
+            .map(|(v, (_, declared))| match &inst {
+                Some(inst) => self.at_normal(inst, v, declared),
+                None => v.clone(),
+            })
+            .collect();
         let mut acc = ok_k.to_owned();
         let mut stages = field_bound_stages(fields, bound);
         for (fp, bound) in fields.iter().zip(stages.iter_mut()).rev() {
@@ -2907,7 +3136,7 @@ impl<'a> LeanEmitCtx<'a> {
                     if let Some(pos) = ordered.iter().position(|(k, _)| k == &f.name_hint) {
                         let sub = Pat::Bind(f.clone());
                         acc = self.emit_pat_cps(
-                            &vars[pos],
+                            &members[pos],
                             &sub,
                             Some(&self.types.member_type(ty, &ordered[pos].1)),
                             bound,
@@ -2919,7 +3148,7 @@ impl<'a> LeanEmitCtx<'a> {
                 FieldPat::Named(f, p) => {
                     if let Some(pos) = ordered.iter().position(|(k, _)| k == f) {
                         acc = self.emit_pat_cps(
-                            &vars[pos],
+                            &members[pos],
                             p,
                             Some(&self.types.member_type(ty, &ordered[pos].1)),
                             bound,
@@ -2955,6 +3184,20 @@ impl<'a> LeanEmitCtx<'a> {
         ok_k: &str,
         fail_k: &str,
     ) -> String {
+        let inst = ty.and_then(|ty| self.value_instance(ty));
+        let struct_name = name.or(match ty {
+            Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
+            _ => None,
+        });
+        let decl = struct_name.and_then(|n| self.core.structs.iter().find(|s| s.name == n));
+        let member = |this: &Self, field: &str| {
+            let fv = format!("({val_var}).{}", lean_ident(field));
+            let declared = decl.and_then(|d| d.fields.iter().find(|f| f.name == field));
+            match (&inst, declared) {
+                (Some(inst), Some(f)) => this.at_normal(inst, &fv, &f.ty),
+                _ => fv,
+            }
+        };
         let mut acc = ok_k.to_owned();
         let mut stages = field_bound_stages(fields, bound);
         for (fp, bound) in fields.iter().zip(stages.iter_mut()).rev() {
@@ -2963,12 +3206,12 @@ impl<'a> LeanEmitCtx<'a> {
                 FieldPat::Shorthand(f) => {
                     let fty = self.types.struct_field_type(name, ty, &f.name_hint);
                     let sub = Pat::Bind(f.clone());
-                    let fv = format!("({val_var}).{}", lean_ident(f));
+                    let fv = member(self, &f.name_hint);
                     acc = self.emit_pat_cps(&fv, &sub, fty.as_ref(), bound, &acc, fail_k);
                 }
                 FieldPat::Named(f, p) => {
                     let fty = self.types.struct_field_type(name, ty, f);
-                    let fv = format!("({val_var}).{}", lean_ident(f));
+                    let fv = member(self, f);
                     acc = self.emit_pat_cps(&fv, p, fty.as_ref(), bound, &acc, fail_k);
                 }
             }
@@ -3163,6 +3406,15 @@ pub(super) fn lean_str_lit(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Whether `ty` mentions `Int`, which may stand for a literal whose width is not resolved.
+fn type_has_int(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named(_, args) => args.iter().any(type_has_int),
+        TypeExpr::Trace(a) | TypeExpr::Pool(a) => type_has_int(a),
+        _ => type_has_placeholder_int(ty),
+    }
 }
 
 fn type_has_placeholder_int(ty: &TypeExpr) -> bool {
