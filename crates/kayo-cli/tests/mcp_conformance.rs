@@ -941,3 +941,138 @@ fn mcp_workspace_root_rejects_symlinked_import_escape() {
 
     client.close();
 }
+
+#[cfg(unix)]
+#[test]
+fn mcp_pinned_spec_inside_workspace_root_rejects_symlink_escape_at_startup_and_reload() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().join("ws");
+    let outside = tmp.path().join("outside");
+    let spec_startup = root.join("spec_startup");
+    let spec_reload = root.join("spec_reload");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    fs::create_dir_all(&spec_startup).expect("mkdir spec_startup");
+    fs::create_dir_all(&spec_reload).expect("mkdir spec_reload");
+
+    let outside_secret = outside.join("secret.kayo");
+    fs::write(&outside_secret, "pub fn secret_val() -> Int { 1337 }\n")
+        .expect("write outside secret.kayo");
+
+    let manifest_toml =
+        "[package]\nname = \"ws-spec\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n[ide]\nextensions = [\"toy\"]\n";
+
+    // 1. Symlink escape present at startup -> `initialize` rejects with -32602.
+    symlink(&outside_secret, spec_startup.join("secret.kayo")).expect("symlink startup secret");
+    fs::write(spec_startup.join("kayo.toml"), manifest_toml).expect("write startup kayo.toml");
+    fs::write(
+        spec_startup.join("main.kayo"),
+        "import secret::{secret_val};\npub fn caller() -> Int { secret_val() }\n",
+    )
+    .expect("write startup main.kayo");
+
+    let mut startup_client =
+        McpClient::spawn_with_args(Some(&spec_startup.join("kayo.toml")), Some(&root));
+    let init_err = startup_client.request(1, "initialize", &json!({}));
+    assert_eq!(
+        init_err["error"]["code"], -32602,
+        "pinned spec inside --workspace-root with symlink escape must reject initialize with -32602: {init_err}"
+    );
+    assert!(
+        init_err["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("escapes configured `--workspace-root`")),
+        "expected confinement error message: {init_err}"
+    );
+    startup_client.close();
+
+    // 2. Clean at startup, symlink escape introduced before `allow_reload: true` -> rejects with -32602.
+    fs::write(spec_reload.join("kayo.toml"), manifest_toml).expect("write reload kayo.toml");
+    fs::write(
+        spec_reload.join("main.kayo"),
+        "pub fn caller() -> Int { 7 }\n",
+    )
+    .expect("write clean main.kayo");
+
+    let mut reload_client =
+        McpClient::spawn_with_args(Some(&spec_reload.join("kayo.toml")), Some(&root));
+    let _ = initialize_pinned(&mut reload_client, 1);
+    let ok = parse_tool_payload(&reload_client.call_tool(
+        2,
+        "kayo_query",
+        &json!({"query": "caller()"}),
+    ));
+    assert_eq!(ok["query_result"], json!(7), "{ok}");
+
+    symlink(&outside_secret, spec_reload.join("secret.kayo")).expect("symlink reload secret");
+    fs::write(
+        spec_reload.join("main.kayo"),
+        "import secret::{secret_val};\npub fn caller() -> Int { secret_val() }\n",
+    )
+    .expect("rewrite main.kayo with symlink import");
+
+    let reload_err = reload_client.call_tool(
+        3,
+        "kayo_query",
+        &json!({"query": "caller()", "allow_reload": true}),
+    );
+    assert_eq!(
+        reload_err["error"]["code"], -32602,
+        "pinned spec allow_reload with symlink escape must reject with -32602: {reload_err}"
+    );
+    assert!(
+        reload_err["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("escapes configured `--workspace-root`")),
+        "expected confinement error message: {reload_err}"
+    );
+    reload_client.close();
+}
+
+#[test]
+fn mcp_try_law_respects_workspace_root_and_ignores_ancestor_manifest() {
+    let tmp = tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    let ws = repo.join("ws");
+    fs::create_dir_all(&ws).expect("mkdir ws");
+
+    // Malformed ancestor manifest above --workspace-root must never be read.
+    fs::write(repo.join("kayo.toml"), "this is [not valid toml = = =\n")
+        .expect("write malformed ancestor kayo.toml");
+
+    let file = ws.join("a.kayo");
+    fs::write(
+        &file,
+        "import kayo_ide::ide::{IdeDiag};\npub fn ok(x: Int) -> Int { x + 1 }\n",
+    )
+    .expect("write a.kayo");
+
+    let mut client = McpClient::spawn_with_args(None, Some(&ws));
+    let _ = client.request(1, "initialize", &json!({}));
+
+    let resp = client.call_tool(
+        2,
+        "kayo_try_law",
+        &json!({
+            "file": file.to_str().expect("utf8 path"),
+            "law_expr": "forall x: Int. ok(x) == x + 1",
+            "rlimit": 250_000,
+        }),
+    );
+    assert!(
+        resp.get("error").is_none(),
+        "kayo_try_law must not fail on malformed ancestor kayo.toml: {resp}"
+    );
+    assert_eq!(
+        resp["result"]["isError"],
+        json!(false),
+        "kayo_try_law must elaborate cleanly without reading ancestor kayo.toml: {resp}"
+    );
+    let payload = parse_tool_payload(&resp);
+    if z3_available() {
+        assert_eq!(payload["try_law"]["status"], "proved", "{payload}");
+    }
+
+    client.close();
+}

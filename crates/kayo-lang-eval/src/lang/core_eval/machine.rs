@@ -143,13 +143,8 @@ fn record_actions(
     let Some(&m) = w.machines.get(machine) else {
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
-    if tapes.len() != m.tapes.len() || m.tapes.iter().any(|t| !tapes.contains_key(&t.name)) {
-        return EvalFlow::Refused("tape-initializer-mismatch".to_owned());
-    }
-    for t in &m.tapes {
-        if let Some(v) = tapes.remove(&t.name) {
-            tapes.insert(t.name.clone(), coerce_type(&t.ty, v));
-        }
+    if let Err(flow) = coerce_tapes(m, &mut tapes) {
+        return flow;
     }
     let mut last = Val::step(StepVal {
         machine: m.name.clone(),
@@ -210,6 +205,22 @@ fn record_actions(
     EvalFlow::Ok(last)
 }
 
+/// Coerces `tapes` to the tape types of `m`; refuses a missing or an unknown tape.
+pub(super) fn coerce_tapes(
+    m: &CoreMachine,
+    tapes: &mut BTreeMap<String, Val>,
+) -> Result<(), EvalFlow> {
+    if tapes.len() != m.tapes.len() || m.tapes.iter().any(|t| !tapes.contains_key(&t.name)) {
+        return Err(EvalFlow::Refused("tape-initializer-mismatch".to_owned()));
+    }
+    for t in &m.tapes {
+        if let Some(v) = tapes.remove(&t.name) {
+            tapes.insert(t.name.clone(), coerce_type(&t.ty, v));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct FiredRule {
     name: String,
@@ -218,10 +229,7 @@ struct FiredRule {
 
 fn record_step(steps: &mut Vec<StepTraceEntry>, fired: FiredRule, state_after: &Val) {
     let emitted_events = match state_after {
-        Val::Step(step) => match &step.event {
-            Val::Some(event) => vec![(**event).clone()],
-            _ => Vec::new(),
-        },
+        Val::Step(step) => emitted_events(&step.event),
         _ => Vec::new(),
     };
     steps.push(StepTraceEntry {
@@ -233,7 +241,14 @@ fn record_step(steps: &mut Vec<StepTraceEntry>, fired: FiredRule, state_after: &
     });
 }
 
-fn step_val(m: &CoreMachine, tapes: BTreeMap<String, Val>, state: Val, event: Val) -> Val {
+pub(super) fn emitted_events(event: &Val) -> Vec<Val> {
+    match event {
+        Val::Some(event) => vec![(**event).clone()],
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn step_val(m: &CoreMachine, tapes: BTreeMap<String, Val>, state: Val, event: Val) -> Val {
     Val::step(StepVal {
         machine: m.name.clone(),
         tapes,
@@ -892,9 +907,10 @@ pub(super) fn try_one_rule(
         }
     }
 
+    let mut returned = None;
     if let Some(ret) = &rule.ret_expr {
         match eval_expr(ret, world, &mut env) {
-            EvalFlow::Ok(_) => {}
+            EvalFlow::Ok(v) => returned = Some(v),
             EvalFlow::PropNone => return StepFlow::Stuck,
             EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
             EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
@@ -942,6 +958,7 @@ pub(super) fn try_one_rule(
         state: next_st,
         event: emitted,
         fired_rule_id,
+        returned,
     }))
 }
 

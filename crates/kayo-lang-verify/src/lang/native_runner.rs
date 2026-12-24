@@ -60,7 +60,27 @@ pub(super) const LINK_FLAGS: &[&str] = &[
     "-L",
     "dependency={dir}",
 ];
-const COMPILE_FLAGS: &[&[&str]] = &[RUNTIME_FLAGS, LINK_FLAGS, PROFILE, LIB_FLAGS, DRIVER_FLAGS];
+const COMPILE_FLAGS: &[&[&str]] = &[
+    RUNTIME_FLAGS,
+    LINK_FLAGS,
+    BATCH_OPT,
+    PROFILE,
+    LIB_FLAGS,
+    DRIVER_FLAGS,
+];
+const SESSION_COMPILE_FLAGS: &[&[&str]] = &[
+    RUNTIME_FLAGS,
+    LINK_FLAGS,
+    SESSION_OPT,
+    PROFILE,
+    LIB_FLAGS,
+    DRIVER_FLAGS,
+];
+
+/// Optimization of coverage and mutant schemata runners, whose cost is dominated by rustc.
+const BATCH_OPT: &[&str] = &["-C", "opt-level=1"];
+/// Optimization of [`NativeJsonSession`] runners, which answer calls for as long as they live.
+const SESSION_OPT: &[&str] = &["-C", "opt-level=2"];
 
 pub(super) fn resolve_flags<'a>(
     flags: &'a [&str],
@@ -73,8 +93,6 @@ pub(super) fn resolve_flags<'a>(
 
 const PROFILE: &[&str] = &[
     "--edition=2024",
-    "-C",
-    "opt-level=2",
     "-C",
     "codegen-units=16",
     "-C",
@@ -499,6 +517,10 @@ fn compile(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
     compile_with_runtime_root(&cache_dir()?, dir, lib, driver)
 }
 
+fn compile_session(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
+    compile_with_flags(&cache_dir()?, dir, lib, driver, SESSION_OPT)
+}
+
 /// Builds `libspec.rlib` and the `runner` binary in `dir`, linking the persistent runtime rlib
 /// cached under `runtime_root`.
 fn compile_with_runtime_root(
@@ -506,6 +528,16 @@ fn compile_with_runtime_root(
     dir: &Path,
     lib: &str,
     driver: &str,
+) -> Result<(), String> {
+    compile_with_flags(runtime_root, dir, lib, driver, BATCH_OPT)
+}
+
+fn compile_with_flags(
+    runtime_root: &Path,
+    dir: &Path,
+    lib: &str,
+    driver: &str,
+    opt: &[&str],
 ) -> Result<(), String> {
     let rustc = kayo_process::tools::resolved_rustc().ok_or("rustc not found")?;
     let runtime = runtime_rlib_in(runtime_root, &rustc.version_verbose, |build_dir| {
@@ -523,6 +555,7 @@ fn compile_with_runtime_root(
         let out = ProcessSpec::new(&rustc.path)
             .timeout(std::time::Duration::from_secs(300))
             .args(resolve_flags(LINK_FLAGS, runtime_dir))
+            .args(opt)
             .args(PROFILE)
             .args(resolve_flags(flags, dir))
             .arg(output)
@@ -993,9 +1026,16 @@ impl NativeJsonSession {
         validate_native_lib(program, &lib).map_err(|e| format!("{e:?}"))?;
         let (driver, fn_entries, query_entries) = json_driver(program);
         let version = rustc_version().ok_or("rustc unavailable")?;
-        let hash = key(&program.semantic_digest, version, RUNTIME, &lib, &driver);
+        let hash = key_with_flags(
+            &program.semantic_digest,
+            version,
+            RUNTIME,
+            &lib,
+            &driver,
+            SESSION_COMPILE_FLAGS,
+        );
         let path = cached_locked(&cache_dir()?, &format!("{hash}-json"), |dir| {
-            compile(dir, &lib, &driver)
+            compile_session(dir, &lib, &driver)
         })?;
         Ok(Self {
             path,
@@ -1400,7 +1440,8 @@ impl MutantSchemata {
 #[cfg(test)]
 mod runtime_cache_tests {
     use super::{
-        COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, RUNTIME, RUNTIME_FLAGS, RUNTIME_RLIB,
+        COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, MutantSchemata, NormativeLimits, RUNTIME,
+        RUNTIME_FLAGS, RUNTIME_RLIB, key_with_flags,
         build_runtime, cache_dir, cache_dir_from, cache_entries, cached_locked, compile,
         compile_with_runtime_root, coverage_key, driver, driver_source, emit_coverage_lib,
         emit_runner_lib, evaluate_calls, evict, lock_entry, lock_path, request, run, runtime_key, runtime_key_with, runtime_rlib_in,
@@ -1465,6 +1506,64 @@ mod runtime_cache_tests {
         .expect("lock");
         let other = fs::File::options().append(true).open(&path).expect("lock file");
         assert!(other.try_lock().is_err(), "the current lock file is locked");
+    }
+
+    #[test]
+    fn batch_and_session_runners_have_distinct_cache_keys() {
+        assert_ne!(
+            key_with_flags("w", "v", "rt", "lib", "driver", super::COMPILE_FLAGS),
+            key_with_flags("w", "v", "rt", "lib", "driver", super::SESSION_COMPILE_FLAGS)
+        );
+    }
+
+    #[test]
+    fn schemata_runner_survives_deep_recursion() {
+        let program = |delta: u32| {
+            elaborate_spec(&format!(
+                "enum Chain {{ Nil, Link(Int, Chain) }}
+                 partial fn sum(n: Int, a: Str, b: List<Int>) -> Int {{ if n == 0 {{ {delta} }} else {{ n + sum(n - 1, a, List::concat(b, [])) }} }}
+                 partial fn chain(n: Int, c: Chain) -> Chain {{ if n == 0 {{ c }} else {{ chain(n - 1, Chain::Link(n, c)) }} }}
+                 partial fn len(c: Chain) -> Int {{ match c {{ Chain::Nil => {delta}, Chain::Link(_, rest) => 1 + len(rest) }} }}
+                 fn built(n: Int) -> Int {{ len(chain(n, Chain::Nil)) }}
+                 test deep {{ sum(100000, \"k\", [1, 2]) }}
+                 test nested {{ built(1000) }}"
+            ))
+            .expect("deep program")
+        };
+        let base = program(0);
+        let runner = MutantSchemata::build(&base, &[&program(1)])
+            .expect("build")
+            .expect("supported");
+        let raised = NormativeLimits {
+            call_depth: 1_000_000,
+            call_fuel: 1_000_000,
+            ..NormativeLimits::DEFAULT
+        };
+        let mutant = runner.id(0).expect("mutant");
+        let [deep, nested] = base.tests.as_slice() else {
+            panic!("two tests");
+        };
+        let calls = [
+            (0, deep, raised),
+            (mutant, deep, raised),
+            (0, nested, raised),
+            (mutant, nested, raised),
+        ];
+        let int = |n: u64| CanonicalOutcome::Finished {
+            value: format!("int({n})"),
+        };
+        assert_eq!(
+            runner.batch(&base, &calls).expect("run"),
+            [int(5_000_050_000), int(5_000_050_001), int(1000), int(1001)]
+        );
+        assert_eq!(
+            runner
+                .batch(&base, &[(mutant, deep, NormativeLimits::DEFAULT)])
+                .expect("run"),
+            [CanonicalOutcome::Incomplete {
+                reason: "call-depth-limit:512".to_owned()
+            }]
+        );
     }
 
     fn scratch() -> tempfile::TempDir {

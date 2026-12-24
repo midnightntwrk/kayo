@@ -37,6 +37,15 @@ structure CfgRule where
   assoc : String
   binds : (List (String × UInt64))
   guard : (List KStmt)
+inductive LrAction where
+  | Shift : UInt64 → LrAction
+  | Reduce : UInt64 → LrAction
+  | Accept : LrAction
+  | Conflict : LrAction
+structure LrTable where
+  rules : (List CfgRule)
+  action : (KayoMap (UInt64 × String) LrAction)
+  goto : (KayoMap (UInt64 × String) UInt64)
 structure ObjTokSpec where
   name : String
   ty : (Option KType)
@@ -56,14 +65,6 @@ structure ObjGrammar where
   lits : (KayoSet String)
   highlight_lits : (KayoSet String)
   lit_list : (List String)
-inductive LrAction where
-  | Shift : UInt64 → LrAction
-  | Reduce : UInt64 → LrAction
-  | Accept : LrAction
-  | Conflict : LrAction
-structure LrTable where
-  rules : (List CfgRule)
-  action : (KayoMap (UInt64 × String) LrAction)
-  goto : (KayoMap (UInt64 × String) UInt64)
+  lr : (Except String LrTable)
 
 end KayoSpec

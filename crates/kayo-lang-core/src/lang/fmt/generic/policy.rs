@@ -222,6 +222,18 @@ pub(super) fn cached_format_policy(g: &CoreGrammar) -> Arc<CompiledFormatPolicy>
         .format_policy(g, CompiledFormatPolicy::from_grammar)
 }
 
+impl CompiledFormatPolicy {
+    /// Returns `true` when at least one production in this grammar is steerable (either via
+    /// `steerable` format directives or an EBNF separated list), enabling `smashed-line` linting
+    /// and steerable-list multiline sweeps.
+    #[must_use]
+    pub fn has_steerable_productions(&self) -> bool {
+        self.prod_info
+            .iter()
+            .any(|pf| (pf.flags & PF_MAYBE_STEERABLE) != 0)
+    }
+}
+
 fn format_target_key(t: &FormatTarget) -> String {
     match t {
         FormatTarget::Ctor { enum_name, variant } => format!("{enum_name}::{variant}"),

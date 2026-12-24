@@ -12,7 +12,7 @@ use serde_json::{Map as JsonMap, Value, json};
 
 use crate::CliError;
 use crate::inspect_cmd::{
-    self, InspectArgs, LoadedSpecEngine, load_spec_engine_with_sandbox,
+    self, InspectArgs, LoadedSpecEngine, load_spec_engine_with_sandbox_confined,
 };
 use crate::lsp_cmd::{IdeSandbox, read_bounded_line, validate_ide_sandbox};
 
@@ -108,10 +108,36 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
         .workspace_root
         .as_deref()
         .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+    let pinned_spec_confined_root = workspace_root.as_ref().and_then(|canon_root| {
+        let spec = args.spec.as_deref()?;
+        let norm_abs_spec = std::path::absolute(spec).ok().map(|p| normalize_lexical(&p));
+        let norm_abs_raw_root = args
+            .workspace_root
+            .as_deref()
+            .and_then(|r| std::path::absolute(r).ok())
+            .map(|p| normalize_lexical(&p));
+        let canon_spec = fs::canonicalize(spec).ok();
+        let canon_parent = spec.parent().and_then(|p| fs::canonicalize(p).ok());
+        let inside = norm_abs_spec
+            .as_deref()
+            .is_some_and(|p| p.starts_with(canon_root))
+            || norm_abs_spec
+                .as_deref()
+                .zip(norm_abs_raw_root.as_deref())
+                .is_some_and(|(p, r)| p.starts_with(r))
+            || canon_spec
+                .as_deref()
+                .is_some_and(|c| c.starts_with(canon_root))
+            || canon_parent
+                .as_deref()
+                .is_some_and(|p| p.starts_with(canon_root));
+        inside.then(|| canon_root.clone())
+    });
 
     let mut session = McpSession {
         args,
         workspace_root,
+        pinned_spec_confined_root,
         initialized: false,
         protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
         pinned_digest: None,
@@ -186,6 +212,7 @@ impl RpcError {
 struct McpSession<'a> {
     args: &'a McpArgs,
     workspace_root: Option<PathBuf>,
+    pinned_spec_confined_root: Option<PathBuf>,
     initialized: bool,
     protocol_version: &'static str,
     pinned_digest: Option<String>,
@@ -265,14 +292,22 @@ impl McpSession<'_> {
         let mut meta = JsonMap::new();
 
         if let Some(spec_path) = self.args.spec.as_deref() {
-            let loaded = load_spec_engine_with_sandbox(
+            let loaded = load_spec_engine_with_sandbox_confined(
                 spec_path,
                 self.args.grammar.as_deref(),
                 self.args.sandbox,
                 self.args.wasm_fuel,
                 self.args.wasm_max_memory_bytes,
+                self.pinned_spec_confined_root.as_deref(),
             )
-            .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("escapes configured `--workspace-root`") {
+                    RpcError::invalid_params(msg)
+                } else {
+                    RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
+                }
+            })?;
             let spec_digest = loaded.fingerprint.spec_digest.clone();
             let world1_digest = loaded.fingerprint.world1_digest.clone();
             meta.insert("spec_digest".to_owned(), Value::String(spec_digest.clone()));
@@ -400,18 +435,24 @@ impl McpSession<'_> {
             })));
         }
 
-        let reloaded = load_spec_engine_with_sandbox(
+        let reloaded = load_spec_engine_with_sandbox_confined(
             spec_path,
             self.args.grammar.as_deref(),
             self.args.sandbox,
             self.args.wasm_fuel,
             self.args.wasm_max_memory_bytes,
+            self.pinned_spec_confined_root.as_deref(),
         )
         .map_err(|e| {
-            RpcError::spec_drift(json!({
-                "pinned_digest": self.pinned_digest,
-                "error": e.to_string(),
-            }))
+            let msg = e.to_string();
+            if msg.contains("escapes configured `--workspace-root`") {
+                RpcError::invalid_params(msg)
+            } else {
+                RpcError::spec_drift(json!({
+                    "pinned_digest": self.pinned_digest,
+                    "error": msg,
+                }))
+            }
         })?;
         let new_digest = reloaded.fingerprint.spec_digest.clone();
 

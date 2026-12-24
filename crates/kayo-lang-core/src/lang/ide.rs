@@ -1040,7 +1040,10 @@ impl WorkspaceEngine {
                 "cannot safely rename: document `{uri}` has parse, link, or resolution errors"
             ));
         }
-        let Some((_, target)) = doc.offset(line, col).and_then(|o| target_at(doc, o)) else {
+        let Some(cursor_offset) = doc.offset(line, col) else {
+            return Err("no renameable symbol at position".to_owned());
+        };
+        let Some((_, target)) = target_at(doc, cursor_offset) else {
             return Err("no renameable symbol at position".to_owned());
         };
 
@@ -1056,15 +1059,11 @@ impl WorkspaceEngine {
                     def_span.start,
                     def_span.end,
                 );
-                let default_sites = [LocalBinderSite {
-                    span: *def_span,
-                    is_field_shorthand: false,
-                }];
-                let sites: &[LocalBinderSite] = doc
-                    .resolved
-                    .local_binders
-                    .get(&binder_key)
-                    .map_or(&default_sites, |(_, s)| s.as_slice());
+                let Some((_, sites)) = doc.resolved.local_binders.get(&binder_key) else {
+                    return Err(format!(
+                        "cannot safely rename `{name}`: binding is not a tracked local binder"
+                    ));
+                };
                 for &site in sites {
                     let Some(((ds, de), expand_shorthand)) =
                         narrow_local_binder(&doc.text, site, name)
@@ -1121,6 +1120,11 @@ impl WorkspaceEngine {
                 name,
                 def_span,
             } => {
+                if *namespace == DeclNamespace::LawGroup {
+                    return Err(format!(
+                        "cannot safely rename `law_group` `{name}`: law_group references are not tracked for rename"
+                    ));
+                }
                 let Some(site) = def_site(doc, module) else {
                     return Err(format!("cannot locate definition site for `{name}`"));
                 };
@@ -1250,6 +1254,15 @@ impl WorkspaceEngine {
                     }
                 }
             }
+        }
+
+        let cursor_in_origin_edit = raw_edits.get(&doc.uri).is_some_and(|spans| {
+            spans
+                .keys()
+                .any(|&(s, e)| s <= cursor_offset && cursor_offset <= e)
+        });
+        if !cursor_in_origin_edit {
+            return Err("no renameable symbol at position".to_owned());
         }
 
         let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
@@ -2739,6 +2752,12 @@ impl GenericWorkspaceSnapshot {
                 "cannot safely rename: document `{uri}` has syntax errors or repairs"
             ));
         }
+        let Some(cursor_offset) = origin_doc
+            .line_index
+            .offset(&origin_doc.text, line, col)
+        else {
+            return Err("no renameable symbol at position".to_owned());
+        };
         let Some((def_uri, def_range, raw_name, _kind)) = self.target_def_at(uri, line, col) else {
             return Err("no renameable symbol at position".to_owned());
         };
@@ -2808,6 +2827,15 @@ impl GenericWorkspaceSnapshot {
                     )
                 })?;
             raw_edits.entry(loc.uri).or_default().insert((ns, ne));
+        }
+
+        let cursor_in_origin_edit = raw_edits.get(uri).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|&(s, e)| s <= cursor_offset && cursor_offset <= e)
+        });
+        if !cursor_in_origin_edit {
+            return Err("no renameable symbol at position".to_owned());
         }
 
         let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
@@ -2885,47 +2913,66 @@ impl GenericWorkspaceSnapshot {
     }
 
     fn target_def_at(&self, uri: &str, line: u32, col: u32) -> Option<(String, IdeRange, String, String)> {
-        if !self.docs.contains_key(uri) {
-            return None;
-        }
-        if let Some(r) = self
-            .refs
-            .iter()
-            .filter(|r| r.use_uri.as_deref() == Some(uri) && r.use_range.contains(line, col))
-            .min_by_key(|r| range_rank(r.use_range, line, col))
-        {
-            return Some((
-                r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
-                r.def_range,
-                r.name.clone().unwrap_or_default(),
-                r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
-            ));
-        }
-        if let Some(r) = self
-            .refs
-            .iter()
-            .filter(|r| r.def_uri.as_deref() == Some(uri) && r.def_range.contains(line, col))
-            .min_by_key(|r| range_rank(r.def_range, line, col))
-        {
-            return Some((
-                r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
-                r.def_range,
-                r.name.clone().unwrap_or_default(),
-                r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
-            ));
-        }
+        type TargetRank = (bool, u8, (bool, u32, u32), u8);
+        type TargetHit = (String, IdeRange, String, String);
+
         let doc = self.docs.get(uri)?;
-        let sym = doc
-            .symbols
-            .iter()
-            .filter(|s| s.kind != "nonterminal" && s.selection_range.contains(line, col))
-            .min_by_key(|s| range_rank(s.selection_range, line, col))?;
-        Some((
-            uri.to_owned(),
-            sym.selection_range,
-            sym.name.clone(),
-            sym.kind.clone(),
-        ))
+        let cursor_tok = extract_generic_token_at(&doc.text, &doc.line_index, line, col);
+        let mut best: Option<(TargetRank, TargetHit)> = None;
+        let mut consider = |tier: u8,
+                            range: IdeRange,
+                            def_uri: String,
+                            def_range: IdeRange,
+                            name: String,
+                            kind: String| {
+            let name_mismatch = !cursor_tok
+                .as_deref()
+                .is_some_and(|tok| !name.is_empty() && name == tok);
+            let rank = range_rank(range, line, col);
+            let key = if name_mismatch {
+                (true, tier, rank, 0)
+            } else {
+                (false, 0, rank, tier)
+            };
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((key, (def_uri, def_range, name, kind)));
+            }
+        };
+        for r in &self.refs {
+            if r.use_uri.as_deref() == Some(uri) && r.use_range.contains(line, col) {
+                consider(
+                    0,
+                    r.use_range,
+                    r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
+                    r.def_range,
+                    r.name.clone().unwrap_or_default(),
+                    r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
+                );
+            }
+            if r.def_uri.as_deref() == Some(uri) && r.def_range.contains(line, col) {
+                consider(
+                    1,
+                    r.def_range,
+                    r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
+                    r.def_range,
+                    r.name.clone().unwrap_or_default(),
+                    r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
+                );
+            }
+        }
+        for sym in &doc.symbols {
+            if sym.kind != "nonterminal" && sym.selection_range.contains(line, col) {
+                consider(
+                    2,
+                    sym.selection_range,
+                    uri.to_owned(),
+                    sym.selection_range,
+                    sym.name.clone(),
+                    sym.kind.clone(),
+                );
+            }
+        }
+        best.map(|(_, hit)| hit)
     }
 }
 
@@ -6625,5 +6672,204 @@ fn broken() -> Int {
             "late cancel must clear interface_digests to prevent stale early cutoff"
         );
         assert!(!snap.docs["mem://c.dsl"].early_cutoff_hit);
+    }
+
+    #[test]
+    fn native_rename_refuses_non_cursor_token_machine_tape_and_law_group() {
+        // 1. Native: cursor on `b` in `helper(p.b)` refuses (must NOT rename `helper`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///cursor_contain.kayo";
+            let src = "struct P { b: Int }\nfn helper(x: Int) -> Int { x + 1 }\nfn caller(p: P) -> Int { helper(p.b) }\n";
+            engine.update_document(uri, src.to_owned());
+            let col_b = u32::try_from(
+                src.lines()
+                    .nth(2)
+                    .expect("line 3")
+                    .find("p.b")
+                    .expect("p.b")
+                    + 3,
+            )
+            .expect("col");
+            assert!(
+                engine.rename_edits(uri, 3, col_b, "width").is_err(),
+                "renaming with cursor on `b` in `helper(p.b)` must refuse instead of renaming `helper`"
+            );
+            let col_helper = u32::try_from(
+                src.lines()
+                    .nth(2)
+                    .expect("line 3")
+                    .find("helper")
+                    .expect("helper")
+                    + 1,
+            )
+            .expect("col");
+            let ok = engine
+                .rename_edits(uri, 3, col_helper, "renamed_helper")
+                .expect("renaming directly on `helper` succeeds");
+            assert_eq!(ok[uri].len(), 2);
+        }
+
+        // 2. Native: renaming a machine tape field refuses cleanly.
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///machine_tape.kayo";
+            let src = "machine Counter {\n    tapes { n: Int, limit: Int }\n    rule step { n: v => v + 1, } where { requires v < limit; }\n}\ntest t { let r = Counter::run({ n: 0, limit: 3 }); r.last.tapes.limit == 3 }\n";
+            engine.update_document(uri, src.to_owned());
+            let col_limit_req = u32::try_from(
+                src.lines()
+                    .nth(2)
+                    .expect("line 3")
+                    .find("limit")
+                    .expect("limit")
+                    + 1,
+            )
+            .expect("col");
+            assert!(
+                engine.rename_edits(uri, 3, col_limit_req, "max").is_err(),
+                "renaming a machine tape from a requires clause must refuse cleanly"
+            );
+        }
+
+        // 3. Native: renaming a `law_group` refuses cleanly.
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///law_group_rename.kayo";
+            let src = "fn inc(x: Int) -> Int { x + 1 }\nlaw_group arith@\"1.0.0\" {\n    law inc_gt: forall x: Int. inc(x) > x;\n}\nlaw uses: forall x: Int. inc(x) >= x using arith@\"1.0.0\";\n";
+            engine.update_document(uri, src.to_owned());
+            let col_arith = u32::try_from(
+                src.lines()
+                    .nth(1)
+                    .expect("line 2")
+                    .find("arith")
+                    .expect("arith")
+                    + 1,
+            )
+            .expect("col");
+            assert!(
+                engine.rename_edits(uri, 2, col_arith, "math").is_err(),
+                "renaming a law_group must refuse cleanly"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_rename_prefers_cursor_token_and_refuses_keyword() {
+        struct ToyIrLikeProvider;
+
+        impl IdeSemanticProvider for ToyIrLikeProvider {
+            fn capabilities(&self) -> IdeCapabilities {
+                IdeCapabilities {
+                    spec_name: "toy-ir-like".to_owned(),
+                    world1_digest: "tir1".to_owned(),
+                    has_grammar: false,
+                    grammar_name: None,
+                    extensions: vec!["tir".to_owned()],
+                    has_diag: false,
+                    has_symbols: true,
+                    has_refs: true,
+                    has_hover: false,
+                    law_count: 0,
+                    machine_count: 0,
+                }
+            }
+
+            fn analyze(
+                &self,
+                docs: &BTreeMap<String, String>,
+                _focus_uri: Option<&str>,
+                _cancel: &CancelToken,
+            ) -> Result<IdeSemanticOutput, IdeProviderError> {
+                let uri = docs.keys().next().cloned().unwrap_or_default();
+                let def_a = range_1(2, 3, 2, 16);
+                let def_b = range_1(3, 3, 3, 16);
+                let def_c = range_1(4, 3, 4, 19);
+                let use_ret = range_1(5, 3, 5, 10);
+                let sym = |name: &str, range: IdeRange| IdeSymbol {
+                    name: name.to_owned(),
+                    kind: "register".to_owned(),
+                    range,
+                    selection_range: range,
+                };
+                let r = |use_range: IdeRange, def_range: IdeRange, name: &str| IdeRef {
+                    use_uri: Some(uri.clone()),
+                    use_range,
+                    def_uri: Some(uri.clone()),
+                    def_range,
+                    name: Some(name.to_owned()),
+                    kind: Some("register".to_owned()),
+                };
+                Ok(IdeSemanticOutput {
+                    symbols: vec![sym("%a", def_a), sym("%b", def_b), sym("%c", def_c)],
+                    refs: vec![
+                        r(def_c, def_a, "%a"),
+                        r(def_c, def_b, "%b"),
+                        r(use_ret, def_c, "%c"),
+                    ],
+                    ..IdeSemanticOutput::default()
+                })
+            }
+
+            fn hover(
+                &self,
+                _docs: &BTreeMap<String, String>,
+                _uri: &str,
+                _line: u32,
+                _col: u32,
+                _cancel: &CancelToken,
+            ) -> Result<Option<IdeHover>, IdeProviderError> {
+                Ok(None)
+            }
+
+            fn eval_query(
+                &self,
+                _query_name: &str,
+                _args: &[serde_json::Value],
+                _cancel: &CancelToken,
+            ) -> Result<serde_json::Value, IdeProviderError> {
+                Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+            }
+        }
+
+        let mut engine =
+            GenericDslEngine::with_providers(None, Some(Arc::new(ToyIrLikeProvider)), None);
+        let uri = "mem://ir.tir";
+        let src = "block entry {\n  %a = const 1;\n  %b = const 2;\n  %c = add %a, %b;\n  ret %c;\n}\n";
+        engine.update_document(uri, src.to_owned());
+
+        let apply_edits = |edits: &[(IdeRange, String)]| {
+            let mut out = src.to_owned();
+            let idx = LineIndex::new(src);
+            for (r, rep) in edits.iter().rev() {
+                let s = idx.offset(src, r.start_line, r.start_col).expect("start");
+                let e = idx.offset(src, r.end_line, r.end_col).expect("end");
+                out.replace_range(s..e, rep);
+            }
+            out
+        };
+
+        let add_line = src.lines().nth(3).expect("add line");
+        let col_b = u32::try_from(add_line.find("%b").expect("%b") + 1).expect("col");
+        let edits_b = engine
+            .try_rename_edits(uri, 4, col_b, "%y")
+            .expect("renaming %b on add line succeeds");
+        assert_eq!(
+            apply_edits(&edits_b[uri]),
+            "block entry {\n  %a = const 1;\n  %y = const 2;\n  %c = add %a, %y;\n  ret %c;\n}\n"
+        );
+
+        let col_c = u32::try_from(add_line.find("%c").expect("%c") + 1).expect("col");
+        let edits_c = engine
+            .try_rename_edits(uri, 4, col_c, "%sum")
+            .expect("renaming %c at its definition on add line succeeds");
+        assert_eq!(
+            apply_edits(&edits_c[uri]),
+            "block entry {\n  %a = const 1;\n  %b = const 2;\n  %sum = add %a, %b;\n  ret %sum;\n}\n"
+        );
+
+        assert!(
+            engine.try_rename_edits(uri, 5, 4, "%z").is_err(),
+            "renaming with cursor on `ret` keyword must refuse"
+        );
     }
 }

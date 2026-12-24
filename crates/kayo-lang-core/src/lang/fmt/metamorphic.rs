@@ -36,6 +36,9 @@ pub enum MetamorphicVerdict {
     Fail,
     /// No probe ran, so the property was not checked.
     Inconclusive,
+    /// The grammar statically contains no construct targeted by this operator (verified after
+    /// parsing valid inputs).
+    NotApplicable,
 }
 
 /// Result of running one universal metamorphic operator.
@@ -45,6 +48,9 @@ pub struct MetamorphicOpResult {
     pub id: &'static str,
     /// Number of synthetic probes executed.
     pub probes: usize,
+    /// True when the grammar statically has no construct targeted by this operator after parsing
+    /// valid inputs, distinguishing `NotApplicable` from `Inconclusive`.
+    pub not_applicable: bool,
     /// Concise diagnostic of the first violation. `None` is a pass only when `probes > 0`; see
     /// [`Self::verdict`].
     pub failure: Option<String>,
@@ -54,10 +60,11 @@ impl MetamorphicOpResult {
     /// Verdict of the operator.
     #[must_use]
     pub const fn verdict(&self) -> MetamorphicVerdict {
-        match (&self.failure, self.probes) {
-            (Some(_), _) => MetamorphicVerdict::Fail,
-            (None, 0) => MetamorphicVerdict::Inconclusive,
-            (None, _) => MetamorphicVerdict::Pass,
+        match (&self.failure, self.probes, self.not_applicable) {
+            (Some(_), _, _) => MetamorphicVerdict::Fail,
+            (None, 0, true) => MetamorphicVerdict::NotApplicable,
+            (None, 0, false) => MetamorphicVerdict::Inconclusive,
+            (None, _, _) => MetamorphicVerdict::Pass,
         }
     }
 }
@@ -79,8 +86,8 @@ impl MetamorphicSuiteResult {
             .count()
     }
 
-    /// Verdict of the suite: any violation fails it, and it passes only when every operator
-    /// passed.
+    /// Verdict of the suite: any violation fails it, and it passes only when at least one
+    /// applicable operator ran and every applicable operator passed.
     #[must_use]
     pub fn verdict(&self) -> MetamorphicVerdict {
         if self
@@ -89,17 +96,20 @@ impl MetamorphicSuiteResult {
             .any(|r| r.verdict() == MetamorphicVerdict::Fail)
         {
             MetamorphicVerdict::Fail
-        } else if self.results.is_empty() || self.passed() < self.total() {
+        } else if self.total() == 0 || self.passed() < self.total() {
             MetamorphicVerdict::Inconclusive
         } else {
             MetamorphicVerdict::Pass
         }
     }
 
-    /// Total number of operators executed.
+    /// Number of applicable operators (excluding [`MetamorphicVerdict::NotApplicable`]).
     #[must_use]
     pub fn total(&self) -> usize {
-        self.results.len()
+        self.results
+            .iter()
+            .filter(|r| r.verdict() != MetamorphicVerdict::NotApplicable)
+            .count()
     }
 
     /// Failure messages for all operators that found a violation.
@@ -302,6 +312,7 @@ fn op_prefix_and_deletion_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!("prefix truncation at byte {cut}: {err}")),
                 };
             }
@@ -319,6 +330,7 @@ fn op_prefix_and_deletion_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!("token deletion [{s}..{e}]: {err}")),
                 };
             }
@@ -345,6 +357,7 @@ fn op_prefix_and_deletion_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!("token insertion at byte {e}: {err}")),
                 };
             }
@@ -353,6 +366,7 @@ fn op_prefix_and_deletion_sweep(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: false,
         failure: None,
     }
 }
@@ -720,6 +734,7 @@ fn op_trivia_product_injection(
                         return MetamorphicOpResult {
                             id: ID,
                             probes,
+                            not_applicable: false,
                             failure: Some(
                                 "variant `crlf-outside-fmt-off` retained raw '\\r' in formatted output"
                                     .to_owned(),
@@ -736,6 +751,7 @@ fn op_trivia_product_injection(
                     return MetamorphicOpResult {
                         id: ID,
                         probes,
+                        not_applicable: false,
                         failure: Some(format!(
                             "variant `{label}` failed oracle: {err} (input={:?})",
                             &candidate[..preview_end]
@@ -767,6 +783,7 @@ fn op_trivia_product_injection(
                                 return MetamorphicOpResult {
                                     id: ID,
                                     probes,
+                                    not_applicable: false,
                                     failure: Some(format!(
                                         "verbatim fmt-off ({lp}) failed oracle: {err}"
                                     )),
@@ -776,6 +793,7 @@ fn op_trivia_product_injection(
                                 return MetamorphicOpResult {
                                     id: ID,
                                     probes,
+                                    not_applicable: false,
                                     failure: Some(format!(
                                         "verbatim fmt-off ({lp}) silently reformatted messy payload"
                                     )),
@@ -802,6 +820,7 @@ fn op_trivia_product_injection(
                                 return MetamorphicOpResult {
                                     id: ID,
                                     probes,
+                                    not_applicable: false,
                                     failure: Some(format!(
                                         "verbatim fmt-off ({bo}..{bc}) failed oracle: {err}"
                                     )),
@@ -811,6 +830,7 @@ fn op_trivia_product_injection(
                                 return MetamorphicOpResult {
                                     id: ID,
                                     probes,
+                                    not_applicable: false,
                                     failure: Some(format!(
                                         "verbatim fmt-off ({bo}..{bc}) silently reformatted messy payload"
                                     )),
@@ -826,6 +846,7 @@ fn op_trivia_product_injection(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: false,
         failure: None,
     }
 }
@@ -967,6 +988,7 @@ fn op_decl_isolation_monotonicity(
                     return MetamorphicOpResult {
                         id: ID,
                         probes,
+                        not_applicable: false,
                         failure: Some(format!("combined decl pair ({i}, {j}) failed: {err}")),
                     };
                 }
@@ -977,6 +999,7 @@ fn op_decl_isolation_monotonicity(
                         return MetamorphicOpResult {
                             id: ID,
                             probes,
+                            not_applicable: false,
                             failure: Some(format!(
                                 "declaration pair ({i}, {j}) broke isolation monotonicity"
                             )),
@@ -990,6 +1013,7 @@ fn op_decl_isolation_monotonicity(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: false,
         failure: None,
     }
 }
@@ -1087,6 +1111,7 @@ fn op_steerable_multiline_sweep(
 ) -> MetamorphicOpResult {
     const ID: &str = "metamorphic::steerable-multiline-sweep";
     let mut probes = 0usize;
+    let mut parsed_any = false;
     let mut seen_contexts: std::collections::BTreeSet<(u16, u16, bool)> =
         std::collections::BTreeSet::new();
     let mut seen_single_heads: std::collections::BTreeSet<String> =
@@ -1097,6 +1122,7 @@ fn op_steerable_multiline_sweep(
         if !parsed.is_ok() {
             continue;
         }
+        parsed_any = true;
         let parent_kind = build_parent_kind_map(&parsed.arena);
 
         for (nid_idx, nd) in parsed.arena.nodes.iter().enumerate() {
@@ -1154,6 +1180,7 @@ fn op_steerable_multiline_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "multiline steerable `{}` (single_elem={is_single}) failed oracle: {err}",
                         parsed.kind_name(nd.kind)
@@ -1166,6 +1193,7 @@ fn op_steerable_multiline_sweep(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: probes == 0 && parsed_any && !policy.has_steerable_productions(),
         failure: None,
     }
 }
@@ -1194,6 +1222,7 @@ fn op_format_range_boundary_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "format_range(0..len) disagreed with full-file canonical format: {edit:?}"
                     )),
@@ -1245,6 +1274,7 @@ fn op_format_range_boundary_sweep(
                         return MetamorphicOpResult {
                             id: ID,
                             probes,
+                            not_applicable: false,
                             failure: Some(format!(
                                 "invalid edit span ({s}..{e}) for len {} in `{label}`",
                                 text.len()
@@ -1255,6 +1285,7 @@ fn op_format_range_boundary_sweep(
                         return MetamorphicOpResult {
                             id: ID,
                             probes,
+                            not_applicable: false,
                             failure: Some(
                                 "format_range modified content inside `kayo-fmt: off` region"
                                     .to_owned(),
@@ -1271,6 +1302,7 @@ fn op_format_range_boundary_sweep(
                             return MetamorphicOpResult {
                                 id: ID,
                                 probes,
+                                not_applicable: false,
                                 failure: Some(format!(
                                     "format_range edit broke valid parse in `{label}`"
                                 )),
@@ -1284,6 +1316,7 @@ fn op_format_range_boundary_sweep(
                             return MetamorphicOpResult {
                                 id: ID,
                                 probes,
+                                not_applicable: false,
                                 failure: Some(format!(
                                     "format_range broke comment fidelity in `{label}`: {err}"
                                 )),
@@ -1298,6 +1331,7 @@ fn op_format_range_boundary_sweep(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: false,
         failure: None,
     }
 }
@@ -1648,6 +1682,7 @@ grammar DLang: DLex <-> DProg {
             return MetamorphicOpResult {
                 id: ID,
                 probes: 1,
+                not_applicable: false,
                 failure: Some(err.clone()),
             };
         }
@@ -1662,6 +1697,7 @@ grammar DLang: DLex <-> DProg {
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!("synthetic DSL `{label}` format failed: {e}")),
                 };
             }
@@ -1671,6 +1707,7 @@ grammar DLang: DLex <-> DProg {
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "synthetic DSL `{label}` detached doc comment after `kayo-fmt: on`:\n{formatted}"
                     )),
@@ -1680,6 +1717,7 @@ grammar DLang: DLex <-> DProg {
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "synthetic DSL `{label}` injected blank line before `}}` after `kayo-fmt: on`:\n{formatted}"
                     )),
@@ -1696,6 +1734,7 @@ grammar DLang: DLex <-> DProg {
             return MetamorphicOpResult {
                 id: ID,
                 probes,
+                not_applicable: false,
                 failure: Some(format!("synthetic DSL `{label}` lint parity drifted")),
             };
         }
@@ -1710,6 +1749,7 @@ grammar DLang: DLex <-> DProg {
             return MetamorphicOpResult {
                 id: ID,
                 probes,
+                not_applicable: false,
                 failure: Some(format!(
                     "synthetic DSL `{label}` resilient formatter not idempotent"
                 )),
@@ -1721,6 +1761,7 @@ grammar DLang: DLex <-> DProg {
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "synthetic DSL `{label}` format_grammar_range(0..len) disagreed with full format: {edit:?}"
                     )),
@@ -1730,6 +1771,7 @@ grammar DLang: DLex <-> DProg {
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "synthetic DSL `{label}` format_grammar_range failed: {err}"
                     )),
@@ -1741,6 +1783,7 @@ grammar DLang: DLex <-> DProg {
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: false,
         failure: None,
     }
 }
@@ -1753,6 +1796,7 @@ mod tests {
         MetamorphicOpResult {
             id: "metamorphic::test-op",
             probes,
+            not_applicable: false,
             failure: failure.map(str::to_owned),
         }
     }
@@ -1780,6 +1824,21 @@ mod tests {
         suite.results.truncate(1);
         assert_eq!(suite.verdict(), MetamorphicVerdict::Pass);
         assert!(suite.failures().is_empty() && suite.inconclusive().is_empty());
+
+        let na = MetamorphicOpResult {
+            id: "metamorphic::na-op",
+            probes: 0,
+            not_applicable: true,
+            failure: None,
+        };
+        assert_eq!(na.verdict(), MetamorphicVerdict::NotApplicable);
+        let na_only = MetamorphicSuiteResult { results: vec![na.clone()] };
+        assert_eq!(na_only.total(), 0);
+        assert_eq!(na_only.verdict(), MetamorphicVerdict::Inconclusive);
+        let mixed = MetamorphicSuiteResult { results: vec![op(2, None), na] };
+        assert_eq!((mixed.passed(), mixed.total()), (1, 1));
+        assert_eq!(mixed.verdict(), MetamorphicVerdict::Pass);
+        assert!(mixed.inconclusive().is_empty());
     }
 
     #[test]

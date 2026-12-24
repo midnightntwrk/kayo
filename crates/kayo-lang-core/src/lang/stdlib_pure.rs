@@ -115,7 +115,7 @@ pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> E
     if let (Some(i), [Val::List(vs), _, val]) = (set_index, args.as_mut_slice()) {
         let mut out = std::mem::take(vs);
         if i < out.len() {
-            out[i] = std::mem::replace(val, Val::Unit);
+            out.set_val(i, std::mem::replace(val, Val::Unit));
         }
         return EvalFlow::Ok(Val::List(out));
     }
@@ -205,7 +205,7 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
             let i = val_as_usize(idx)?;
             let mut v2 = vs.clone();
             if i < v2.len() {
-                v2[i] = val.clone();
+                v2.set_val(i, val.clone());
             }
             EvalFlow::Ok(Val::List(v2))
         }
@@ -1325,6 +1325,36 @@ mod tests {
             apply_binop(BinOp::Concat, xs(), xs()),
             EvalFlow::Ok(Val::List(ref l)) if l.fixed_tag() == u8_tag && *l == u8s(&[1, 2, 1, 2])
         ));
+    }
+
+    #[test]
+    fn list_set_keeps_a_matching_tag_and_clears_it_on_mismatch() {
+        let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+        let byte = |n| Val::Int(IntWidth::U8, n);
+        let tag = Some(FixedIntTag::U8);
+        let base = ListVal::from_coerced(vec![byte(1), byte(2), byte(3)], tag);
+        for (val, want) in [
+            (byte(9), tag),
+            (byte(256), None),
+            (Val::Int(IntWidth::U16, 9), None),
+            (Val::Unit, None),
+        ] {
+            let args = |list| vec![Val::List(list), Val::Int(IntWidth::U64, 1), val.clone()];
+            let unique = ListVal::from_coerced(base.to_vec(), tag);
+            for flow in [
+                eval_builtin_owned(B::ListSet, args(unique), &program),
+                eval_builtin_owned(B::ListSet, args(base.clone()), &program),
+                eval_builtin_qual(B::ListSet, &args(base.clone()), &program),
+            ] {
+                let EvalFlow::Ok(Val::List(out)) = flow else {
+                    panic!("List::set did not return a list");
+                };
+                assert_eq!(out.to_vec(), [byte(1), val.clone(), byte(3)]);
+                assert_eq!(out.fixed_tag(), want);
+            }
+        }
+        assert_eq!(base.to_vec(), [byte(1), byte(2), byte(3)]);
+        assert_eq!(base.fixed_tag(), tag);
     }
 
     fn zeros(n: Val) -> Option<EvalFlow> {

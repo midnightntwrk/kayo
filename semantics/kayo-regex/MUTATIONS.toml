@@ -181,3 +181,27 @@ misunderstanding = "`re_longest_prefix_at` ignores non-ASCII quit bytes on `\\b`
 file = "regex.kayo"
 find = "Option::Some(b) => if has_wb && b >= 128 {\n                        RePrefixRes::Done(best1)"
 replace = "Option::Some(b) => if false && has_wb && b >= 128 {\n                        RePrefixRes::Done(best1)"
+
+[[mutation]]
+id = "open-quant-budget-uses-min-only"
+misunderstanding = "Open-ended brace quantifier `{min,}` undercounts expansion budget as `min_n` instead of `min_n + 1`"
+[[mutation.edit]]
+file = "regex.kayo"
+find = "        Option::None => min_n + 1,"
+replace = "        Option::None => min_n,"
+
+[[mutation]]
+id = "utf8-ws-drops-ogham-space"
+misunderstanding = "Unicode `\\s` omits Ogham space mark (U+1680, 0xE1 0x9A 0x80)"
+[[mutation.edit]]
+file = "regex.kayo"
+find = "        } else if b == 225 {\n            [Re::Seq(Re::Byte(154), Re::Byte(128))]"
+replace = "        } else if false && b == 225 {\n            [Re::Seq(Re::Byte(154), Re::Byte(128))]"
+
+[[mutation]]
+id = "ci-range-drops-partial-lower-clamp"
+misunderstanding = "Case-insensitive range folding `(?i)[`-c]` fails to clamp `lo < 97` to `'a'` before folding to uppercase"
+[[mutation.edit]]
+file = "regex.kayo"
+find = "                let ulo = if lo < 97 {\n                    97 - 32\n                } else {\n                    lo - 32\n                };"
+replace = "                let ulo = lo - 32;"

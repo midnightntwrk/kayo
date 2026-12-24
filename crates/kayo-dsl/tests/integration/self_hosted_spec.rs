@@ -994,10 +994,9 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
         .filter(|p| p.extension().is_some_and(|e| e == "rxcase"))
         .collect();
     files.sort();
-    assert_eq!(
-        files.len(),
-        33,
-        "expected full kayo-regex corpus (33 .rxcase files), found {}",
+    assert!(
+        files.len() >= 33,
+        "expected full kayo-regex corpus (>= 33 .rxcase files), found {}",
         files.len()
     );
 
@@ -1063,6 +1062,39 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                 panic!("{name}: expected RegexStmt variant");
             };
             let CtorVal { variant, args, .. } = &**cv;
+            if variant == "Valid" {
+                let Some(Val::Str(pat_lit)) = args.first() else {
+                    panic!("{name}: expected one string literal in RegexStmt::Valid");
+                };
+                let pat = unescape_lit(pat_lit);
+                total_checks += 1;
+                let (rx_out, _, _) = eval_fn_with_coverage(
+                    &regex_core,
+                    "re_is_valid_token_regex",
+                    vec![Val::str(pat.clone())],
+                    &BTreeMap::new(),
+                );
+                let rx_ok = match rx_out {
+                    EvalOutcome::Finished(Val::Bool(b)) => b,
+                    other => panic!("{name}: unexpected kayo-regex valid {other:?}"),
+                };
+                let rust_ok =
+                    kayo_lang_eval::lang::grammar_lr::validate_token_regex_hybrid(&pat).is_ok();
+                let (lang_out, _, _) = eval_fn_with_coverage(
+                    &lang_core,
+                    "re_is_valid_token_regex",
+                    vec![Val::str(pat.clone())],
+                    &BTreeMap::new(),
+                );
+                let lang_ok = match lang_out {
+                    EvalOutcome::Finished(Val::Bool(b)) => b,
+                    other => panic!("{name}: unexpected kayo-lang valid {other:?}"),
+                };
+                assert_eq!(rx_ok, rust_ok, "{name}: kayo-regex vs Rust valid mismatch on pat={pat:?}");
+                assert_eq!(lang_ok, rust_ok, "{name}: kayo-lang vs Rust valid mismatch on pat={pat:?}");
+                expected_bits.push(if rust_ok { 'T' } else { 'F' });
+                continue;
+            }
             let (Some(Val::Str(pat_lit)), Some(Val::Str(tok_lit))) = (args.first(), args.get(1))
             else {
                 panic!("{name}: expected two string literals in RegexStmt::{variant}");
@@ -1070,6 +1102,58 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
             let pat = unescape_lit(pat_lit);
             let tok = unescape_lit(tok_lit);
             total_checks += 1;
+
+            if variant == "Exact" {
+                let (rx_out, _, _) = eval_fn_with_coverage(
+                    &regex_core,
+                    "re_matches_exact",
+                    vec![Val::str(pat.clone()), Val::str(tok.clone())],
+                    &BTreeMap::new(),
+                );
+                let rx_hit = match rx_out {
+                    EvalOutcome::Finished(Val::Bool(b)) => b,
+                    other => panic!("{name}: unexpected kayo-regex exact {other:?}"),
+                };
+                let rust_hit = match kayo_lang_eval::lang::grammar_lr::validate_token_regex_hybrid(&pat) {
+                    Ok(()) => {
+                        let spec = kayo_dsl::lang::core_ir::CoreTokenSpec {
+                            name: "T".to_owned(),
+                            ty: kayo_dsl::lang::ast::TypeExpr::Str,
+                            pattern: pat.clone(),
+                            scope: "token".to_owned(),
+                            is_skip: false,
+                        };
+                        if tok.is_empty() {
+                            match kayo_lang_eval::lang::grammar_lr::compile_token_dfa(&pat) {
+                                Ok(dfa) => dfa
+                                    .states
+                                    .get(dfa.start as usize)
+                                    .is_some_and(|s| s.accept),
+                                Err(_) => kayo_lang_eval::lang::grammar_lr::token_matches_spec(
+                                    &spec, "",
+                                ),
+                            }
+                        } else {
+                            kayo_lang_eval::lang::grammar_lr::token_matches_spec(&spec, &tok)
+                        }
+                    }
+                    Err(_) => false,
+                };
+                let (lang_out, _, _) = eval_fn_with_coverage(
+                    &lang_core,
+                    "re_matches_exact",
+                    vec![Val::str(pat.clone()), Val::str(tok.clone())],
+                    &BTreeMap::new(),
+                );
+                let lang_hit = match lang_out {
+                    EvalOutcome::Finished(Val::Bool(b)) => b,
+                    other => panic!("{name}: unexpected kayo-lang exact {other:?}"),
+                };
+                assert_eq!(rx_hit, rust_hit, "{name}: kayo-regex vs Rust exact mismatch on pat={pat:?} tok={tok:?}");
+                assert_eq!(lang_hit, rust_hit, "{name}: kayo-lang vs Rust exact mismatch on pat={pat:?} tok={tok:?}");
+                expected_bits.push(if rust_hit { 'T' } else { 'F' });
+                continue;
+            }
 
             if variant == "Prefix" {
                 let (rx_out, _, _) = eval_fn_with_coverage(

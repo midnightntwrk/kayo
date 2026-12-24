@@ -575,6 +575,13 @@ fn export_constants(out: &mut String, core: &CoreProgram) {
     }
 }
 
+/// Inner attributes of every `NativeLayer` crate root.
+macro_rules! native_crate_attrs {
+    () => {
+        "#![no_std]\n#![forbid(unsafe_code)]\n#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, non_upper_case_globals, unused_comparisons, clippy::all)]\n"
+    };
+}
+
 /// Crate-level header written first into every `NativeLayer` library by the emitter.
 ///
 /// `#![forbid(unsafe_code)]` makes rustc reject any `unsafe` block, function, or impl in the
@@ -582,7 +589,26 @@ fn export_constants(out: &mut String, core: &CoreProgram) {
 /// textually scoped `todo!`/`unimplemented!` macros shadow the `core` prelude macros for the
 /// whole file, so any stub that reaches the generated code is a compile error. String literals
 /// are never inspected, so their contents cannot trip either check.
-pub const NATIVE_LIB_HEADER: &str = "#![no_std]\n#![forbid(unsafe_code)]\n#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, non_upper_case_globals, unused_comparisons, clippy::all)]\n#[allow(unused_macros)]\nmacro_rules! todo { ($($t:tt)*) => { compile_error!(\"kayo-native: todo! is forbidden in emitted code\") }; }\n#[allow(unused_macros)]\nmacro_rules! unimplemented { ($($t:tt)*) => { compile_error!(\"kayo-native: unimplemented! is forbidden in emitted code\") }; }\n";
+pub const NATIVE_LIB_HEADER: &str = concat!(native_crate_attrs!(), "#[allow(unused_macros)]\nmacro_rules! todo { ($($t:tt)*) => { compile_error!(\"kayo-native: todo! is forbidden in emitted code\") }; }\n#[allow(unused_macros)]\nmacro_rules! unimplemented { ($($t:tt)*) => { compile_error!(\"kayo-native: unimplemented! is forbidden in emitted code\") }; }\n");
+
+/// Bundles emitted libraries into one crate with the module `__kayo_case_<i>` for `libs[i]`.
+///
+/// The inner attributes of [`NATIVE_LIB_HEADER`] move to the crate root, so `#![no_std]` and
+/// `#![forbid(unsafe_code)]` still hold for every module, and the stub-rejecting macros stay in
+/// each module. `None` when a library does not start with that header.
+pub(crate) fn emit_shard_lib(libs: &[&str]) -> Option<String> {
+    let mut out = String::with_capacity(libs.iter().map(|lib| lib.len() + 64).sum());
+    out.push_str(native_crate_attrs!());
+    out.push_str("extern crate alloc;\n");
+    for (idx, lib) in libs.iter().enumerate() {
+        if !NativeEmitReport::of_emitted(lib).forbid_unsafe {
+            return None;
+        }
+        let module = lib.strip_prefix(native_crate_attrs!())?;
+        let _ = writeln!(out, "pub mod __kayo_case_{idx} {{\n{module}\n}}");
+    }
+    Some(out)
+}
 
 /// Contract facts the `NativeLayer` emitter records about a generated library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2733,7 +2759,24 @@ fn emit_test_main(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
 
 #[cfg(test)]
 mod tests {
-    use super::{TypeCtx, emit_batch_native_lib, emit_law, emit_lib_rs};
+    use super::{
+        NATIVE_LIB_HEADER, TypeCtx, emit_batch_native_lib, emit_law, emit_lib_rs, emit_shard_lib,
+    };
+
+    #[test]
+    fn shard_hoists_crate_attributes_and_keeps_the_stub_gates_per_module() {
+        let core = crate::lang::elaborate_spec("const K: U8 = 1; test t { K }").expect("valid spec");
+        let lib = emit_lib_rs(&core, &core.semantic_digest);
+        let shard = emit_shard_lib(&[&lib, &lib]).expect("emitted libraries");
+        let (root, modules) = shard.split_once("pub mod __kayo_case_0 {").expect("first module");
+        assert!(root.starts_with("#![no_std]\n#![forbid(unsafe_code)]\n"), "{root}");
+        assert!(!modules.contains("#!["));
+        assert!(modules.contains("pub mod __kayo_case_1 {"));
+        assert_eq!(modules.matches("macro_rules! todo {").count(), 2);
+        assert_eq!(modules.matches("macro_rules! unimplemented {").count(), 2);
+        assert!(lib.starts_with(NATIVE_LIB_HEADER));
+        assert_eq!(emit_shard_lib(&[&lib, "fn main() {}"]), None);
+    }
 
     #[test]
     fn runs_law_is_vacuous_below_two_steps() {

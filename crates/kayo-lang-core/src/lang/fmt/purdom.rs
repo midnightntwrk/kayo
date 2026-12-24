@@ -61,6 +61,7 @@ pub(crate) fn op_purdom_and_delim_break_sweep(
             return MetamorphicOpResult {
                 id: ID,
                 probes,
+                not_applicable: false,
                 failure: Some(format!(
                     "Purdom sentence for `{label}` failed oracle: {err}\nsource: {:?}",
                     sent.text
@@ -121,6 +122,7 @@ pub(crate) fn op_purdom_and_delim_break_sweep(
                     return MetamorphicOpResult {
                         id: ID,
                         probes,
+                        not_applicable: false,
                         failure: Some(format!(
                             "delimiter-break after `{}` in `{}` child#{ch_idx} failed oracle: {err}\nsource: {:?}",
                             parsed.arena.token_text(tid),
@@ -136,6 +138,7 @@ pub(crate) fn op_purdom_and_delim_break_sweep(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: false,
         failure: None,
     }
 }
@@ -157,6 +160,7 @@ pub(crate) fn op_dfa_lr_merge_hazard_sweep(
 ) -> MetamorphicOpResult {
     const ID: &str = "metamorphic::dfa-lr-merge-hazard-sweep";
     let mut probes = 0usize;
+    let mut parsed_any = false;
     let mut seen_hazards: BTreeSet<(String, String, String)> = BTreeSet::new();
 
     for src in report
@@ -169,6 +173,7 @@ pub(crate) fn op_dfa_lr_merge_hazard_sweep(
         if !parsed.is_ok() {
             continue;
         }
+        parsed_any = true;
         let non_empty: Vec<usize> = parsed
             .arena
             .tokens
@@ -220,6 +225,7 @@ pub(crate) fn op_dfa_lr_merge_hazard_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "merge-hazard tuple ({t0:?}, {t1:?}, {t2:?}) failed oracle: {err}"
                     )),
@@ -272,6 +278,7 @@ pub(crate) fn op_dfa_lr_merge_hazard_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!(
                         "Purdom steerable `{}` failed oracle: {err}",
                         parsed.kind_name(nd.kind)
@@ -284,6 +291,7 @@ pub(crate) fn op_dfa_lr_merge_hazard_sweep(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: probes == 0 && parsed_any && !policy.has_steerable_productions(),
         failure: None,
     }
 }
@@ -336,6 +344,7 @@ pub(crate) fn op_negative_and_adversarial_trivia_sweep(
             return MetamorphicOpResult {
                 id: ID,
                 probes,
+                not_applicable: false,
                 failure: Some(format!(
                     "strict formatter accepted invalid DFA prefix {bad:?}"
                 )),
@@ -345,6 +354,7 @@ pub(crate) fn op_negative_and_adversarial_trivia_sweep(
             return MetamorphicOpResult {
                 id: ID,
                 probes,
+                not_applicable: false,
                 failure: Some(format!(
                     "resilient formatter failed on DFA prefix {bad:?}: {err}"
                 )),
@@ -383,6 +393,7 @@ pub(crate) fn op_negative_and_adversarial_trivia_sweep(
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
+                    not_applicable: false,
                     failure: Some(format!("degenerate case `{label}` failed oracle: {err}")),
                 };
             }
@@ -390,6 +401,7 @@ pub(crate) fn op_negative_and_adversarial_trivia_sweep(
             return MetamorphicOpResult {
                 id: ID,
                 probes,
+                not_applicable: false,
                 failure: Some(format!(
                     "degenerate case `{label}` failed resilient oracle: {err}"
                 )),
@@ -434,6 +446,7 @@ pub(crate) fn op_negative_and_adversarial_trivia_sweep(
                     return MetamorphicOpResult {
                         id: ID,
                         probes,
+                        not_applicable: false,
                         failure: Some(format!(
                             "interior-`}}` kayo-fmt: off failed oracle: {err}"
                         )),
@@ -445,6 +458,7 @@ pub(crate) fn op_negative_and_adversarial_trivia_sweep(
                         return MetamorphicOpResult {
                             id: ID,
                             probes,
+                            not_applicable: false,
                             failure: Some(format!(
                                 "interior-`}}` kayo-fmt: off leaked out of VerbatimOff: expected {needle:?} verbatim in:\n{}",
                                 det.formatted
@@ -460,6 +474,7 @@ pub(crate) fn op_negative_and_adversarial_trivia_sweep(
     MetamorphicOpResult {
         id: ID,
         probes,
+        not_applicable: false,
         failure: None,
     }
 }

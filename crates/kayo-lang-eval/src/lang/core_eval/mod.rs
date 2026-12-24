@@ -17,8 +17,8 @@ mod type_gen;
 mod wasm_hooks;
 
 pub use checkpoint::{
-    MachineCheckpoint, MachineSession, RunSuffix, SessionStep, capture_checkpoint,
-    restore_checkpoint, step_from_checkpoint,
+    FiredStep, MachineCheckpoint, MachineSession, RunSuffix, SavedSession, SessionStep,
+    capture_checkpoint, restore_checkpoint, step_from_checkpoint,
 };
 pub use crash_dst::{
     BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashEpochTrace, CrashRefinementConfig,
@@ -35,7 +35,7 @@ pub use type_gen::{GuardDict, TypeGen};
 pub use wasm_hooks::{component_val_to_val, eval_wasm_hook_runtime, val_to_component_val};
 
 use crate::lang::core_ir::{CoreGrammar, CoreMachine, CoreProgram, IntWidth};
-use crate::lang::core_ir::{FnDecl, HookBind, LawDecl, QueryDecl};
+use crate::lang::core_ir::{Expr, FnDecl, HookBind, LawDecl, QueryDecl};
 use crate::lang::grammar_lr::LrTable;
 pub use crate::lang::val::{
     EvalOutcome, HookRuntime, Val, cmp_val_decl_order, mask_width, ordered_entries,
@@ -49,8 +49,9 @@ pub use kayo_budget::NormativeLimits;
 use kayo_hooks::WasmHookRuntime;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use stdlib::coerce_type;
 
 #[doc(hidden)]
@@ -64,6 +65,8 @@ pub(super) struct StepResult {
     pub(super) state: Val,
     pub(super) event: Val,
     pub(super) fired_rule_id: Option<u32>,
+    /// Value of the rule's return expression.
+    pub(super) returned: Option<Val>,
 }
 
 pub(super) enum StepFlow {
@@ -113,16 +116,121 @@ impl HookScope {
     }
 }
 
+/// Declaration name borrowed from a program, found by `&str` and `&String` keys alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct DeclName<'p>(&'p String);
+
+impl std::borrow::Borrow<str> for DeclName<'_> {
+    fn borrow(&self) -> &str {
+        self.0
+    }
+}
+
+impl std::borrow::Borrow<String> for DeclName<'_> {
+    fn borrow(&self) -> &String {
+        self.0
+    }
+}
+
+type DeclIndex<'p, T> = BTreeMap<DeclName<'p>, T>;
+
+fn decl_index<'p, D>(decls: &'p [D], name: impl Fn(&'p D) -> &'p String) -> DeclIndex<'p, &'p D> {
+    decls.iter().map(|d| (DeclName(name(d)), d)).collect()
+}
+
+/// Declaration indexes of one [`CoreProgram`], shared by every evaluation of it.
+///
+/// Holds no state of a run: call fuel, evaluated constants, hit counts and coverage belong to the
+/// [`World`] of each evaluation, so sharing one index never changes an outcome.
+pub struct PreparedProgram<'p> {
+    pub(super) program: &'p CoreProgram,
+    pub(super) const_index: DeclIndex<'p, usize>,
+    pub(super) fns: DeclIndex<'p, &'p FnDecl>,
+    pub(super) grammars: DeclIndex<'p, &'p CoreGrammar>,
+    pub(super) machines: DeclIndex<'p, &'p CoreMachine>,
+    pub(super) queries: DeclIndex<'p, &'p QueryDecl>,
+    pub(super) laws: DeclIndex<'p, &'p LawDecl>,
+    /// Local slot count per function, measured once at its first call, used to presize call frames.
+    frame_lens: DeclIndex<'p, OnceLock<u32>>,
+}
+
+impl<'p> PreparedProgram<'p> {
+    /// Indexes the declarations of `program`.
+    #[must_use]
+    pub fn new(program: &'p CoreProgram) -> Self {
+        Self {
+            program,
+            const_index: program
+                .consts
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (DeclName(&c.name), i))
+                .collect(),
+            fns: decl_index(&program.fns, |f| &f.name),
+            grammars: decl_index(&program.grammars, |g| &g.name),
+            machines: decl_index(&program.machines, |m| &m.name),
+            queries: decl_index(&program.queries, |q| &q.name),
+            laws: decl_index(&program.laws, |l| &l.name),
+            frame_lens: program
+                .fns
+                .iter()
+                .map(|f| (DeclName(&f.name), OnceLock::new()))
+                .collect(),
+        }
+    }
+
+    /// The indexed program.
+    #[must_use]
+    pub const fn program(&self) -> &'p CoreProgram {
+        self.program
+    }
+
+    fn world(&self, limits: NormativeLimits) -> World<'_> {
+        world_of(ProgramRef::Borrowed(self), &BTreeMap::new(), limits)
+    }
+
+    /// Evaluates `body` in a fresh world as the body of a `test` without hook bindings.
+    #[must_use]
+    pub fn eval_test_body(&self, body: &Expr, limits: NormativeLimits) -> EvalOutcome {
+        eval_test_body_in_world(&[], body, &mut self.world(limits))
+    }
+
+    /// Evaluates the function `fn_name` on `args` in a fresh world without hook runtimes.
+    #[must_use]
+    pub fn eval_fn(&self, fn_name: &str, args: Vec<Val>, limits: NormativeLimits) -> EvalOutcome {
+        eval_fn_in_world(&self.world(limits), fn_name, args)
+    }
+
+    /// Evaluates the query `query_name` on `args` in a fresh world without hook runtimes; also
+    /// returns the call fuel used.
+    #[must_use]
+    pub fn eval_query(
+        &self,
+        query_name: &str,
+        args: Vec<Val>,
+        limits: NormativeLimits,
+    ) -> (EvalOutcome, u64) {
+        let mut world = self.world(limits);
+        let outcome = eval_query_in_world(&mut world, query_name, args);
+        (outcome, limits.call_fuel - world.call_fuel.get())
+    }
+}
+
+/// The index of a [`World`]: borrowed from the caller, or built for a single evaluation.
+#[derive(Clone)]
+pub(super) enum ProgramRef<'a> {
+    Borrowed(&'a PreparedProgram<'a>),
+    Owned(Rc<PreparedProgram<'a>>),
+}
+
+/// Runtime state of one evaluation; its declarations are the fields of [`PreparedProgram`].
+///
+/// A clone shares every counter and memo table.
+#[derive(Clone)]
 pub(super) struct World<'a> {
-    pub(super) program: &'a CoreProgram,
+    prepared: ProgramRef<'a>,
     pub(super) const_slots: Rc<[OnceCell<Val>]>,
-    pub(super) const_index: Rc<BTreeMap<String, usize>>,
     pub(super) const_active: Rc<RefCell<Vec<bool>>>,
-    pub(super) fns: Rc<BTreeMap<String, &'a FnDecl>>,
-    pub(super) grammars: Rc<BTreeMap<String, &'a CoreGrammar>>,
-    pub(super) machines: Rc<BTreeMap<String, &'a CoreMachine>>,
-    pub(super) queries: Rc<BTreeMap<String, &'a QueryDecl>>,
-    pub(super) laws: Rc<BTreeMap<String, &'a LawDecl>>,
     pub(super) hooks: Rc<HookScope>,
     pub(super) wasm_hooks: Rc<BTreeMap<String, Arc<WasmHookRuntime>>>,
     /// `0` = World-1 fn, `1` = World-1 rule, `2` = World-2 query/test
@@ -155,8 +263,6 @@ pub(super) struct World<'a> {
     pub(super) limits: NormativeLimits,
     /// Opt-in dense semantic coverage collector (`None` during normal evaluation = zero overhead).
     pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
-    /// Lazily computed local slot count per function, used to presize call frames.
-    pub(super) frame_lens: Rc<RefCell<BTreeMap<String, u32>>>,
     /// First [`World::observe_grammar_fault`] stop of the running grammar operation.
     pub(super) grammar_fault: Rc<RefCell<Option<EvalFlow>>>,
 }
@@ -169,6 +275,18 @@ pub(super) const CANCEL_CHECK_INTERVAL: u64 = 1024;
 
 /// Refusal code emitted when evaluation is preempted via a [`CancelToken`].
 pub const CANCELLED_REFUSAL: &str = "cancelled";
+
+impl<'a> Deref for World<'a> {
+    type Target = PreparedProgram<'a>;
+
+    #[inline]
+    fn deref(&self) -> &PreparedProgram<'a> {
+        match &self.prepared {
+            ProgramRef::Borrowed(p) => p,
+            ProgramRef::Owned(p) => p,
+        }
+    }
+}
 
 impl World<'_> {
     /// Attaches a cooperative [`CancelToken`] and expected generation snapshot to this world.
@@ -304,16 +422,16 @@ impl World<'_> {
 
     /// Number of local slots a call frame of `f` needs.
     pub(super) fn frame_len(&self, f: &FnDecl) -> u32 {
-        if let Some(&n) = self.frame_lens.borrow().get(f.name.as_str()) {
-            return n;
-        }
-        let exprs = [Some(&f.body), f.requires.as_ref(), f.decreases.as_ref()];
-        let n = crate::lang::val::frame_len_of(
-            f.params.iter().map(|p| p.id),
-            exprs.into_iter().flatten(),
-        );
-        self.frame_lens.borrow_mut().insert(f.name.clone(), n);
-        n
+        let measure = || {
+            let exprs = [Some(&f.body), f.requires.as_ref(), f.decreases.as_ref()];
+            crate::lang::val::frame_len_of(
+                f.params.iter().map(|p| p.id),
+                exprs.into_iter().flatten(),
+            )
+        };
+        self.frame_lens
+            .get(f.name.as_str())
+            .map_or_else(measure, |n| *n.get_or_init(measure))
     }
 
     /// Lazily evaluate and memoize a top-level `const` in `mode = 0` (`World-1` purity).
@@ -476,8 +594,9 @@ pub fn eval_all_tests_with_coverage_and_limits(
     if program.tests.is_empty() {
         outcomes.push((String::new(), EvalOutcome::Finished(Val::Unit)));
     }
+    let prepared = PreparedProgram::new(program);
     for test in &program.tests {
-        let mut world = function_world_with_limits(program, wasm_hooks, limits);
+        let mut world = world_of(ProgramRef::Borrowed(&prepared), wasm_hooks, limits);
         let outcome = eval_test_in_world(test, &mut world);
         outcomes.push((test.name.clone(), outcome));
         for (total, hits) in [
@@ -506,12 +625,13 @@ pub fn eval_program_all_tests_with_limits(
     program: &CoreProgram,
     limits: NormativeLimits,
 ) -> Vec<(String, EvalOutcome)> {
+    let prepared = PreparedProgram::new(program);
     program
         .tests
         .iter()
         .map(|test| {
-            let mut world = function_world_with_limits(program, &BTreeMap::new(), limits);
-            (test.name.clone(), eval_test_in_world(test, &mut world))
+            let outcome = eval_test_in_world(test, &mut prepared.world(limits));
+            (test.name.clone(), outcome)
         })
         .collect()
 }
@@ -548,9 +668,14 @@ pub fn eval_tests_batch_with_wasm_hooks(
     tests: &[&crate::lang::core_ir::TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<EvalOutcome> {
+    let prepared = PreparedProgram::new(program);
     tests
         .iter()
-        .map(|test| eval_test_with_limits(program, test, wasm_hooks, NormativeLimits::DEFAULT))
+        .map(|test| {
+            let program = ProgramRef::Borrowed(&prepared);
+            let mut world = world_of(program, wasm_hooks, NormativeLimits::DEFAULT);
+            eval_test_in_world(test, &mut world)
+        })
         .collect()
 }
 
@@ -597,12 +722,20 @@ pub fn eval_program_with_limits(
 }
 
 fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'_>) -> EvalOutcome {
+    eval_test_body_in_world(&test.hook_binds, &test.body, world)
+}
+
+fn eval_test_body_in_world(
+    hook_binds: &[HookBind],
+    body: &Expr,
+    world: &mut World<'_>,
+) -> EvalOutcome {
     world.mode = 2;
     let mut env = Env::new();
-    let result = match eval_hook_binds(&test.hook_binds, world, &mut env) {
+    let result = match eval_hook_binds(hook_binds, world, &mut env) {
         Ok(hooks) => {
             world.hooks = HookScope::root(hooks);
-            kayo_par::with_worker_stack(|| eval_expr(&test.body, world, &mut env))
+            kayo_par::with_worker_stack(|| eval_expr(body, world, &mut env))
         }
         Err(flow) => flow,
     };
@@ -653,84 +786,25 @@ pub fn eval_fn_with_coverage(
 ) {
     let world = function_world(program, wasm_hooks);
 
+    let outcome = eval_fn_in_world(&world, fn_name, args);
+    (outcome, world.rule_hits.take(), world.fn_hits.take())
+}
+
+fn eval_fn_in_world(world: &World<'_>, fn_name: &str, args: Vec<Val>) -> EvalOutcome {
     let Some(&func) = world.fns.get(fn_name) else {
-        return (
-            EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")),
-            world.rule_hits.borrow().clone(),
-            world.fn_hits.borrow().clone(),
-        );
+        return EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}"));
     };
-    let outcome = outcome_at(Boundary::Fn, eval_call_fn(func, args, &Env::new(), &world));
-    (
-        outcome,
-        world.rule_hits.borrow().clone(),
-        world.fn_hits.borrow().clone(),
-    )
+    outcome_at(Boundary::Fn, eval_call_fn(func, args, &Env::new(), world))
 }
 
 pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
-    World {
-        program: w.program,
-        const_slots: Rc::clone(&w.const_slots),
-        const_index: Rc::clone(&w.const_index),
-        const_active: Rc::clone(&w.const_active),
-        fns: Rc::clone(&w.fns),
-        grammars: Rc::clone(&w.grammars),
-        machines: Rc::clone(&w.machines),
-        queries: Rc::clone(&w.queries),
-        laws: Rc::clone(&w.laws),
-        hooks: Rc::clone(&w.hooks),
-        wasm_hooks: Rc::clone(&w.wasm_hooks),
-        mode,
-        rule_hits: Rc::clone(&w.rule_hits),
-        fn_hits: Rc::clone(&w.fn_hits),
-        grammar_hits: Rc::clone(&w.grammar_hits),
-        lr_tables: Rc::clone(&w.lr_tables),
-        cst_nodes: Rc::clone(&w.cst_nodes),
-        next_cst_id: Rc::clone(&w.next_cst_id),
-        last_node_id: Rc::clone(&w.last_node_id),
-        origin_stack: Rc::clone(&w.origin_stack),
-        cancel: w.cancel.clone(),
-        cancel_ticks: Rc::clone(&w.cancel_ticks),
-        call_depth: Rc::clone(&w.call_depth),
-        call_fuel: Rc::clone(&w.call_fuel),
-        limits: w.limits,
-        rich_cov: w.rich_cov.as_ref().map(Rc::clone),
-        frame_lens: Rc::clone(&w.frame_lens),
-        grammar_fault: Rc::clone(&w.grammar_fault),
-    }
+    World { mode, ..w.clone() }
 }
 
 pub(super) fn with_hooks<'a>(w: &World<'a>, extra: Vec<HookEntry>) -> World<'a> {
     World {
-        program: w.program,
-        const_slots: Rc::clone(&w.const_slots),
-        const_index: Rc::clone(&w.const_index),
-        const_active: Rc::clone(&w.const_active),
-        fns: Rc::clone(&w.fns),
-        grammars: Rc::clone(&w.grammars),
-        machines: Rc::clone(&w.machines),
-        queries: Rc::clone(&w.queries),
-        laws: Rc::clone(&w.laws),
         hooks: HookScope::nested(extra, &w.hooks),
-        wasm_hooks: Rc::clone(&w.wasm_hooks),
-        mode: w.mode,
-        rule_hits: Rc::clone(&w.rule_hits),
-        fn_hits: Rc::clone(&w.fn_hits),
-        grammar_hits: Rc::clone(&w.grammar_hits),
-        lr_tables: Rc::clone(&w.lr_tables),
-        cst_nodes: Rc::clone(&w.cst_nodes),
-        next_cst_id: Rc::clone(&w.next_cst_id),
-        last_node_id: Rc::clone(&w.last_node_id),
-        origin_stack: Rc::clone(&w.origin_stack),
-        cancel: w.cancel.clone(),
-        cancel_ticks: Rc::clone(&w.cancel_ticks),
-        call_depth: Rc::clone(&w.call_depth),
-        call_fuel: Rc::clone(&w.call_fuel),
-        limits: w.limits,
-        rich_cov: w.rich_cov.as_ref().map(Rc::clone),
-        frame_lens: Rc::clone(&w.frame_lens),
-        grammar_fault: Rc::clone(&w.grammar_fault),
+        ..w.clone()
     }
 }
 
@@ -746,46 +820,23 @@ fn function_world_with_limits<'a>(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
 ) -> World<'a> {
-    let const_slots: Rc<[OnceCell<Val>]> = (0..program.consts.len())
-        .map(|_| OnceCell::new())
-        .collect::<Vec<_>>()
-        .into();
-    let const_index: Rc<BTreeMap<String, usize>> = Rc::new(
-        program
-            .consts
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.name.clone(), i))
-            .collect(),
-    );
+    let prepared = ProgramRef::Owned(Rc::new(PreparedProgram::new(program)));
+    world_of(prepared, wasm_hooks, limits)
+}
+
+fn world_of<'a>(
+    prepared: ProgramRef<'a>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> World<'a> {
+    let consts = match &prepared {
+        ProgramRef::Borrowed(p) => p.program.consts.len(),
+        ProgramRef::Owned(p) => p.program.consts.len(),
+    };
     World {
-        program,
-        const_slots,
-        const_index,
-        const_active: Rc::new(RefCell::new(vec![false; program.consts.len()])),
-        fns: Rc::new(program.fns.iter().map(|f| (f.name.clone(), f)).collect()),
-        grammars: Rc::new(
-            program
-                .grammars
-                .iter()
-                .map(|g| (g.name.clone(), g))
-                .collect(),
-        ),
-        machines: Rc::new(
-            program
-                .machines
-                .iter()
-                .map(|m| (m.name.clone(), m))
-                .collect(),
-        ),
-        queries: Rc::new(
-            program
-                .queries
-                .iter()
-                .map(|q| (q.name.clone(), q))
-                .collect(),
-        ),
-        laws: Rc::new(program.laws.iter().map(|l| (l.name.clone(), l)).collect()),
+        prepared,
+        const_slots: (0..consts).map(|_| OnceCell::new()).collect(),
+        const_active: Rc::new(RefCell::new(vec![false; consts])),
         hooks: Rc::default(),
         wasm_hooks: Rc::new(wasm_hooks.clone()),
         mode: 0,
@@ -803,7 +854,6 @@ fn function_world_with_limits<'a>(
         call_fuel: Rc::new(Cell::new(limits.call_fuel)),
         limits,
         rich_cov: None,
-        frame_lens: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_fault: Rc::new(RefCell::new(None)),
     }
 }
@@ -964,10 +1014,7 @@ pub fn eval_fn_with_cancel(
 ) -> EvalOutcome {
     let world = function_world_with_limits(program, wasm_hooks, limits)
         .with_cancel_token(cancel, expected_gen);
-    let Some(&func) = world.fns.get(fn_name) else {
-        return EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}"));
-    };
-    outcome_at(Boundary::Fn, eval_call_fn(func, args, &Env::new(), &world))
+    eval_fn_in_world(&world, fn_name, args)
 }
 
 /// Evaluate a named World-2 `query` declaration `query_name(args...)` with cooperative

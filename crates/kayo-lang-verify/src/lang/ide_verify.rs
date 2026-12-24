@@ -30,6 +30,7 @@ pub struct CachedVerifyOverlayProvider {
     core: Arc<CoreProgram>,
     spec_source: Option<String>,
     entry_path: Option<PathBuf>,
+    confined_root: Option<PathBuf>,
     cache: Option<Arc<dyn ArtifactCache>>,
     toolchain: ToolchainId,
     cached_laws: RwLock<BTreeMap<String, LawProofEntry>>,
@@ -44,6 +45,7 @@ impl std::fmt::Debug for CachedVerifyOverlayProvider {
             .field("world1_digest", &self.core.semantic_digest)
             .field("has_spec_source", &self.spec_source.is_some())
             .field("entry_path", &self.entry_path)
+            .field("confined_root", &self.confined_root)
             .field("has_artifact_cache", &self.cache.is_some())
             .field("cached_law_entries", &cached_count)
             .field("surviving_mutant_decls", &mutant_count)
@@ -60,6 +62,7 @@ impl CachedVerifyOverlayProvider {
             core,
             spec_source: None,
             entry_path: None,
+            confined_root: None,
             cache: None,
             toolchain: ToolchainId::current(),
             cached_laws: RwLock::new(BTreeMap::new()),
@@ -77,10 +80,18 @@ impl CachedVerifyOverlayProvider {
 
     /// Attaches the entry `.kayo` module path so multi-file [`IdeVerifyOverlayProvider::try_law`]
     /// elaborates against the full module graph via
-    /// [`crate::lang::load_and_elaborate_with_overrides`].
+    /// [`crate::lang::load_and_elaborate_with_overrides_confined`].
     #[must_use]
     pub fn with_entry_path(mut self, path: PathBuf) -> Self {
         self.entry_path = Some(path);
+        self
+    }
+
+    /// Constrains multi-file [`IdeVerifyOverlayProvider::try_law`] elaboration and ancestor
+    /// manifest discovery to `root` when `Some`.
+    #[must_use]
+    pub fn with_confined_root(mut self, root: Option<PathBuf>) -> Self {
+        self.confined_root = root;
         self
     }
 
@@ -389,6 +400,7 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
             &self.core,
             self.spec_source.as_deref(),
             self.entry_path.as_deref(),
+            self.confined_root.as_deref(),
             request,
             cancel,
         )
