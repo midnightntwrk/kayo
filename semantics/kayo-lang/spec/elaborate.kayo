@@ -154,9 +154,9 @@ struct Elab {
     bounds: Map<Str, Int>,
 }
 
-// While this holds, a type that nothing determines is accepted. The Rust type checker accepts the same programs.
+// General undetermined type arguments are refused with `ambiguous-type-argument` on both Rust and spec.
 fn defer_general_ambiguity() -> Bool {
-    true
+    false
 }
 
 fn mismatch<T>() -> Result<T, Str> {

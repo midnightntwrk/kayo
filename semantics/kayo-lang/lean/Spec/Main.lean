@@ -4,6 +4,8 @@ public import Spec.Ast
 public import Spec.Syntax
 public import Spec.Helpers
 public import Spec.Check
+public import Spec.Elaborate
+public import Spec.Verify
 public import Spec.EvalBase
 public import Spec.Eval
 public import Spec.LowerToCore
@@ -16,12 +18,20 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+@[expose] def __kayo_fn_check_kayo_elaboration («elab» : String) (src : String) : Outcome (Except String String) :=
+  (KayoBody.finish ((let __k_scrut_0 := ((__kayo_fn_KayoLang_parse_str «elab»), (__kayo_fn_KayoLang_parse_str src)); (match __k_scrut_0 with | ((Option.some e), (Option.some s)) => (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_check_verified_corrupted e s)); KayoBody.err __k_tr_1); (pure (Except.ok "ok"))) | _ => (pure (Except.error "parse-error")))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
 def __kayo_fn_parse_kayo_modules (srcs : (List (String × String))) : KayoRes (Except String (List (String × KProgram))) :=
   kayoFinishErr ((match srcs with | [] => (pure (Except.ok ([] : List (String × KProgram)))) | ((name, src) :: rest) => (let __k_scrut_0 := (__kayo_fn_KayoLang_parse_str src); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some prog) => (do let __k_arg_3 ← (do let __k_b_2 ← (do let __k_tr_1 ← (KayoLift.kLift (__kayo_fn_parse_kayo_modules rest)); kayoUnwrapErr __k_tr_1); pure ([(name, prog)] ++ __k_b_2)); pure (Except.ok __k_arg_3))))) : KayoErr String (Except String (List (String × KProgram))))
 @[expose] def __kayo_fn_check_kayo_modules (srcs : (List (String × String))) : Outcome (Except String String) :=
   (KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← (KayoLift.kLift (__kayo_fn_parse_kayo_modules srcs)); KayoBody.err __k_tr_0); (let mods := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_check_module_imports mods)); KayoBody.err __k_tr_2); (pure (Except.ok "ok"))))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_check_kayo_source (src : String) : Outcome (Except String String) :=
   (KayoBody.finish ((let __k_scrut_0 := (__kayo_fn_KayoLang_parse_str src); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some prog) => (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_check_program prog)); KayoBody.err __k_tr_1); (pure (Except.ok "ok"))))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
+@[expose] def __kayo_fn_elab_calls_kayo_source (src : String) : Outcome (Except String String) :=
+  (KayoBody.finish ((let __k_scrut_0 := (__kayo_fn_KayoLang_parse_str src); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some prog) => (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_check_program_elaborated prog)); KayoBody.err __k_tr_1); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let «elab» := __k_p2_6; (do let __k_arg_4 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_elab_calls «elab»)); KayoBody.lift (__kayo_fn_elab_calls_text __k_arg_3)); pure (Except.ok __k_arg_4))))))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
+def __kayo_fn_elaboration_prelude : String :=
+  "struct Word<const N: Nat> { v: Int } enum Opt<T> { No, Yes(T) } fn id<T>(x: T) -> T { x } fn size<T>() -> Int { unconstrained<Int>() } fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) } fn wide<const N: Nat >= 2>(w: Word<N>) -> Word<2 * N + 1> { unconstrained<Word<2 * N + 1>>() } fn index<const N: Nat>() -> Int { unconstrained<Int>() } "
+def __kayo_fn_elaboration («elab» : String) (src : String) : Outcome String :=
+  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_check_kayo_elaboration (KayoConcat.kConcat (__kayo_fn_elaboration_prelude ) «elab») (KayoConcat.kConcat (__kayo_fn_elaboration_prelude ) src))); (match __k_scrut_0 with | (Except.ok text) | (Except.error text) => (pure text))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
 def __kayo_fn_probe_arg (w : KWidth) (n : Int) : KVal :=
   Id.run ((match w with | (KWidth.U256 ) => (pure (KVal.U256Val (kayoIntToU256 n))) | _ => (pure (KVal.Int w n))) : Id KVal)
 def __kayo_fn_probe_width (w : String) : KWidth :=
@@ -30,8 +40,14 @@ def __kayo_fn_probe_width (w : String) : KWidth :=
   ((let kw := (__kayo_fn_probe_width w); (do let __k_scrut_5 ← (do let __k_arg_4 ← (do let __k_fl_1 ← (pure args); let __k_fi_2 ← (pure ([] : List KVal)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let n := __fold_el_1; (pure (__fold_acc_0 ++ [(__kayo_fn_probe_arg kw n)])))) __k_fi_2); KayoBody.lift (__kayo_fn_eval_fixed_width_qual kw op __k_arg_4)); (match __k_scrut_5 with | (Option.some (Except.ok v)) => (KayoBody.lift (__kayo_fn_format_val (__kayo_fn_empty_decl_order ) v)) | (Option.some (Except.error code)) => (pure (KayoConcat.kConcat "refused:" code)) | Option.none => (pure "unsupported")))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
 @[expose] def __kayo_fn_eval_kayo_source (src : String) : Outcome (Except String String) :=
   (KayoBody.finish ((let __k_scrut_0 := (__kayo_fn_KayoLang_parse_str src); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some prog) => (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_check_program prog)); KayoBody.err __k_tr_1); (let checked := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_eval_program_ast_ord checked)); KayoBody.err __k_tr_3); (let __k_p1_6 := (__k_lv_4).1; let __k_p2_7 := (__k_lv_4).2; (let val := __k_p1_6; (let ord := __k_p2_7; (do let __k_arg_5 ← (KayoBody.lift (__kayo_fn_format_val ord val)); pure (Except.ok __k_arg_5)))))))))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
+def __kayo_fn_verdict (ok : Bool) : String :=
+  (if ok then "ok" else "elab-verify-failed")
+def __kayo_fn_has_type (e : KExpr) (t : KType) : KayoRes String :=
+  (do let __k_arg_2 ← (do let __k_cmp_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_verify_env ([] : List KTopItem))); KayoLift.kLift (__kayo_fn_verify_expr __k_arg_0 e (Option.some t))); pure (__k_cmp_1 == (Except.ok t))); pure (__kayo_fn_verdict __k_arg_2))
 @[expose] def __kayo_fn_lower_kayo_to_core (src : String) : Outcome (Except String String) :=
   (KayoBody.finish ((let __k_scrut_0 := (__kayo_fn_KayoLang_parse_str src); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some prog) => (do let __k_arg_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_check_program_typed prog)); KayoBody.err __k_tr_1); KayoBody.lift (__kayo_fn_lower_program_to_core_dump __k_arg_2)))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
+def __kayo_fn_misjudged (cases : (List (String × (Bool × String)))) : (List String) :=
+  Id.run ((do let __k_fl_0 ← (pure cases); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let c := __fold_el_1; (do let __k_scrut_3 ← (if (((c).snd).snd == (__kayo_fn_verdict ((c).snd).fst)) then (pure Option.none) else (pure (Option.some (c).fst))); (match __k_scrut_3 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_1) : Id (List String))
 @[expose] def __kayo_fn_parse_kayo_ok (src : String) : Bool :=
   Id.run ((let __k_scrut_0 := (__kayo_fn_KayoLang_parse_str src); (match __k_scrut_0 with | (Option.some _) => (pure true) | Option.none => (pure false))) : Id Bool)
 def __kayo_law_kayo_u8_mask_in_bounds (__kayo_hooks : __KayoHooks) (n : Int) : Outcome Bool :=

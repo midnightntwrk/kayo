@@ -1,0 +1,57 @@
+module
+public import Spec.Elaborate
+
+public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+
+namespace KayoSpec
+
+theorem plain_type_zero (t : KType) :
+    __kayo_fn_plain_type_fuel 0 t = .timeout := rfl
+
+theorem plain_type_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_plain_type_step (__k + 1) (.call_plain_type t) =
+      tagOutcome kayo_plain_typeOut.ret_plain_type (KayoProg.run (__kayo_body_plain_type t) (runFuel kayo_plain_type_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_plain_type t) (runFuel kayo_plain_type_step __k) kayo_plain_typeOut.ret_plain_type
+
+theorem plain_type_succ (__k : Nat) (t : KType) :
+    __kayo_fn_plain_type_fuel (__k + 1) t = KayoProg.run (__kayo_body_plain_type t) (runFuel kayo_plain_type_step __k) := by
+  unfold __kayo_fn_plain_type_fuel
+  rw [plain_type_raw_succ]
+  cases KayoProg.run (__kayo_body_plain_type t) (runFuel kayo_plain_type_step __k) <;> rfl
+
+theorem plain_type_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_plain_type_step __k (.call_plain_type t) = tagOutcome kayo_plain_typeOut.ret_plain_type (__kayo_fn_plain_type_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [plain_type_raw_succ, plain_type_succ]
+
+theorem plain_type_return_tag (__k : Nat) (t : KType) (__out : kayo_plain_typeOut)
+    (__h : runFuel kayo_plain_type_step __k (.call_plain_type t) = .ok __out) :
+    ∃ __v : KType, __out = .ret_plain_type __v ∧ __kayo_fn_plain_type_fuel __k t = .ok __v := by
+  rw [plain_type_dispatch] at __h
+  cases __r : __kayo_fn_plain_type_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem plain_type_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_plain_type (ε := ε) t) (runFuel kayo_plain_type_step __k) =
+      match __kayo_fn_plain_type_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_plain_type KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, plain_type_dispatch]
+  cases __kayo_fn_plain_type_fuel __k t <;> rfl
+
+theorem plain_type_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_plain_type (ε := Empty) t) (runFuel kayo_plain_type_step __k) = __kayo_fn_plain_type_fuel __k t := by
+  unfold KayoProg.run
+  rw [plain_type_request_eval]
+  cases __kayo_fn_plain_type_fuel __k t <;> rfl
+
+
+end KayoSpec

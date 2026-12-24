@@ -1,0 +1,40 @@
+module
+public import KayoPrelude
+public import Spec.AstDecls
+public import Spec.HelpersDecls
+public import Spec.TyformsDecls
+public import Spec.VerifyDecls
+
+@[expose] public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+
+namespace KayoSpec
+structure NatFloor where
+  actual : KType
+  min : Int
+  bounds : (KayoMap String Int)
+inductive VarKind where
+  | Any : VarKind
+  | Nat : VarKind
+  | Integer : VarKind
+  | Float : VarKind
+  | Scalar : VarKind
+structure Elab where
+  next : Int
+  kinds : (KayoMap String VarKind)
+  solved : (KayoMap String KType)
+  inits : (KayoMap String KType)
+  pending : (List NatForm_m7tyforms)
+  floors : (List NatFloor)
+  tries : (List KType)
+  bounds : (KayoMap String Int)
+structure ElabCall where
+  decl : String
+  callee : String
+  args : (List KType)
+
+end KayoSpec

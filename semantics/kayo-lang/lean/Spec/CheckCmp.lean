@@ -1,10 +1,13 @@
 module
 public import Spec.CheckDecls
 public import Spec.AstCmp
+public import Spec.ElaborateCmp
 public import Spec.EvalBaseCmp
 public import Spec.HelpersCmp
 public import Spec.KayoRegexAstCmp
 public import Spec.KayoRegexRegexCmp
+public import Spec.TyformsCmp
+public import Spec.VerifyCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -83,12 +86,12 @@ def __kayo_cmp_NamedConst (x y : NamedConst) : Ordering :=
 instance : KayoCmp NamedConst := ⟨__kayo_cmp_NamedConst⟩
 instance : BEq NamedConst := ⟨fun x y => __kayo_cmp_NamedConst x y == .eq⟩
 instance : KayoKeyOrd NamedConst := ⟨fun x y => __kayo_cmp_NamedConst x y == .lt⟩
-def __kayo_cmp_NatForm (x y : NatForm) : Ordering :=
+def __kayo_cmp_NatForm_m5check (x y : NatForm_m5check) : Ordering :=
   match x with
   | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
-instance : KayoCmp NatForm := ⟨__kayo_cmp_NatForm⟩
-instance : BEq NatForm := ⟨fun x y => __kayo_cmp_NatForm x y == .eq⟩
-instance : KayoKeyOrd NatForm := ⟨fun x y => __kayo_cmp_NatForm x y == .lt⟩
+instance : KayoCmp NatForm_m5check := ⟨__kayo_cmp_NatForm_m5check⟩
+instance : BEq NatForm_m5check := ⟨fun x y => __kayo_cmp_NatForm_m5check x y == .eq⟩
+instance : KayoKeyOrd NatForm_m5check := ⟨fun x y => __kayo_cmp_NatForm_m5check x y == .lt⟩
 def __kayo_cmp_NatScope (x y : NatScope) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)

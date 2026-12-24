@@ -723,6 +723,7 @@ fn default_numbers(u: &mut Unifier) {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "finalizes typechecker tables, obligations, and ambiguity checks")]
 fn finish_typechecker<'a>(cx: TypeChecker<'a, '_>) -> Checked<Solved<'a>> {
     let TypeChecker {
         d,
@@ -805,6 +806,15 @@ fn finish_typechecker<'a>(cx: TypeChecker<'a, '_>) -> Checked<Solved<'a>> {
             tag_indices(t, d);
         }
     }
+    if let Some(e) = first_open(&u, &numeric_exprs, &generic_calls) {
+        out_of_range.get_or_init(|| {
+            LangError::refusal(
+                "ambiguous-type-argument",
+                e.span(),
+                "cannot infer this type; annotate it",
+            )
+        });
+    }
     for (id, params, mut args) in generic_calls {
         for (p, t) in params.iter().zip(&mut args) {
             u.normalize(t);
@@ -856,6 +866,31 @@ impl NatObligation {
         }
         Ok(())
     }
+}
+
+/// Whether inference left a type variable in `t`.
+fn has_var(t: &Ty) -> bool {
+    let mut found = matches!(t, Ty::Var(_));
+    t.clone().children(&mut |c| found |= has_var(c));
+    found
+}
+
+/// The first expression whose type, or one of whose generic arguments, nothing determines.
+fn first_open<'a>(
+    u: &Unifier,
+    exprs: &[(&'a Expr, Ty)],
+    calls: &[(NodeId, &[GenericParam], Vec<Ty>)],
+) -> Option<&'a Expr> {
+    let open = |t: &Ty| has_var(&u.resolve(t.clone()));
+    let open_calls: BTreeSet<_> = calls
+        .iter()
+        .filter(|(_, _, args)| args.iter().any(open))
+        .map(|(id, ..)| *id)
+        .collect();
+    exprs
+        .iter()
+        .find(|(e, t)| open_calls.contains(&expr_id(e)) || open(t))
+        .map(|(e, _)| *e)
 }
 
 /// `true` when nothing determines `t`, the argument of a generic call.

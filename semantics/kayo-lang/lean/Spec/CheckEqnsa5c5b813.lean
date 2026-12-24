@@ -98,48 +98,48 @@ theorem resolve_grammar_items_names_request_run (__k : Nat) (ds : (List KGrammar
   cases __kayo_fn_resolve_grammar_items_names_fuel __k ds locals env <;> rfl
 
 
-theorem v2_fn_names_zero (attrs : (List KAttr)) (req : (Option KExpr)) (body : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) :
-    __kayo_fn_v2_fn_names_fuel 0 attrs req body bound acc = .timeout := rfl
+theorem v2_nat_negatives_zero (t : KType) :
+    __kayo_fn_v2_nat_negatives_fuel 0 t = .timeout := rfl
 
-theorem v2_fn_names_raw_succ (__k : Nat) (attrs : (List KAttr)) (req : (Option KExpr)) (body : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) :
-    runFuel kayo_v2_fn_names_step (__k + 1) (.call_v2_fn_names attrs req body bound acc) =
-      tagOutcome kayo_v2_fn_namesOut.ret_v2_fn_names (KayoProg.run (__kayo_body_v2_fn_names attrs req body bound acc) (runFuel kayo_v2_fn_names_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_v2_fn_names attrs req body bound acc) (runFuel kayo_v2_fn_names_step __k) kayo_v2_fn_namesOut.ret_v2_fn_names
+theorem v2_nat_negatives_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_v2_nat_negatives_step (__k + 1) (.call_v2_nat_negatives t) =
+      tagOutcome kayo_v2_nat_negativesOut.ret_v2_nat_negatives (KayoProg.run (__kayo_body_v2_nat_negatives t) (runFuel kayo_v2_nat_negatives_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_nat_negatives t) (runFuel kayo_v2_nat_negatives_step __k) kayo_v2_nat_negativesOut.ret_v2_nat_negatives
 
-theorem v2_fn_names_succ (__k : Nat) (attrs : (List KAttr)) (req : (Option KExpr)) (body : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) :
-    __kayo_fn_v2_fn_names_fuel (__k + 1) attrs req body bound acc = KayoProg.run (__kayo_body_v2_fn_names attrs req body bound acc) (runFuel kayo_v2_fn_names_step __k) := by
-  unfold __kayo_fn_v2_fn_names_fuel
-  rw [v2_fn_names_raw_succ]
-  cases KayoProg.run (__kayo_body_v2_fn_names attrs req body bound acc) (runFuel kayo_v2_fn_names_step __k) <;> rfl
+theorem v2_nat_negatives_succ (__k : Nat) (t : KType) :
+    __kayo_fn_v2_nat_negatives_fuel (__k + 1) t = KayoProg.run (__kayo_body_v2_nat_negatives t) (runFuel kayo_v2_nat_negatives_step __k) := by
+  unfold __kayo_fn_v2_nat_negatives_fuel
+  rw [v2_nat_negatives_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_nat_negatives t) (runFuel kayo_v2_nat_negatives_step __k) <;> rfl
 
-theorem v2_fn_names_dispatch (__k : Nat) (attrs : (List KAttr)) (req : (Option KExpr)) (body : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) :
-    runFuel kayo_v2_fn_names_step __k (.call_v2_fn_names attrs req body bound acc) = tagOutcome kayo_v2_fn_namesOut.ret_v2_fn_names (__kayo_fn_v2_fn_names_fuel __k attrs req body bound acc) := by
+theorem v2_nat_negatives_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_v2_nat_negatives_step __k (.call_v2_nat_negatives t) = tagOutcome kayo_v2_nat_negativesOut.ret_v2_nat_negatives (__kayo_fn_v2_nat_negatives_fuel __k t) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [v2_fn_names_raw_succ, v2_fn_names_succ]
+  | succ k => rw [v2_nat_negatives_raw_succ, v2_nat_negatives_succ]
 
-theorem v2_fn_names_return_tag (__k : Nat) (attrs : (List KAttr)) (req : (Option KExpr)) (body : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) (__out : kayo_v2_fn_namesOut)
-    (__h : runFuel kayo_v2_fn_names_step __k (.call_v2_fn_names attrs req body bound acc) = .ok __out) :
-    ∃ __v : (KayoSet String), __out = .ret_v2_fn_names __v ∧ __kayo_fn_v2_fn_names_fuel __k attrs req body bound acc = .ok __v := by
-  rw [v2_fn_names_dispatch] at __h
-  cases __r : __kayo_fn_v2_fn_names_fuel __k attrs req body bound acc <;> rw [__r] at __h <;> cases __h
+theorem v2_nat_negatives_return_tag (__k : Nat) (t : KType) (__out : kayo_v2_nat_negativesOut)
+    (__h : runFuel kayo_v2_nat_negatives_step __k (.call_v2_nat_negatives t) = .ok __out) :
+    ∃ __v : (List NatForm_m5check), __out = .ret_v2_nat_negatives __v ∧ __kayo_fn_v2_nat_negatives_fuel __k t = .ok __v := by
+  rw [v2_nat_negatives_dispatch] at __h
+  cases __r : __kayo_fn_v2_nat_negatives_fuel __k t <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem v2_fn_names_request_eval {ε : Type} (__k : Nat) (attrs : (List KAttr)) (req : (Option KExpr)) (body : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) :
-    KayoProg.eval (__kayo_req_v2_fn_names (ε := ε) attrs req body bound acc) (runFuel kayo_v2_fn_names_step __k) =
-      match __kayo_fn_v2_fn_names_fuel __k attrs req body bound acc with
+theorem v2_nat_negatives_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_v2_nat_negatives (ε := ε) t) (runFuel kayo_v2_nat_negatives_step __k) =
+      match __kayo_fn_v2_nat_negatives_fuel __k t with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_v2_fn_names KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, v2_fn_names_dispatch]
-  cases __kayo_fn_v2_fn_names_fuel __k attrs req body bound acc <;> rfl
+  unfold __kayo_req_v2_nat_negatives KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_nat_negatives_dispatch]
+  cases __kayo_fn_v2_nat_negatives_fuel __k t <;> rfl
 
-theorem v2_fn_names_request_run (__k : Nat) (attrs : (List KAttr)) (req : (Option KExpr)) (body : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) :
-    KayoProg.run (__kayo_req_v2_fn_names (ε := Empty) attrs req body bound acc) (runFuel kayo_v2_fn_names_step __k) = __kayo_fn_v2_fn_names_fuel __k attrs req body bound acc := by
+theorem v2_nat_negatives_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_v2_nat_negatives (ε := Empty) t) (runFuel kayo_v2_nat_negatives_step __k) = __kayo_fn_v2_nat_negatives_fuel __k t := by
   unfold KayoProg.run
-  rw [v2_fn_names_request_eval]
-  cases __kayo_fn_v2_fn_names_fuel __k attrs req body bound acc <;> rfl
+  rw [v2_nat_negatives_request_eval]
+  cases __kayo_fn_v2_nat_negatives_fuel __k t <;> rfl
 
 
 end KayoSpec

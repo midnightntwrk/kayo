@@ -40,6 +40,7 @@ const ORACLE_KINDS: &[&str] = &[
     "kayo-dsl",
     "kayo-dsl-eval",
     "kayo-dsl-check",
+    "kayo-dsl-elab",
     "kayo-dsl-modules",
     "kayo-dsl-fmt",
     "wasmtime",

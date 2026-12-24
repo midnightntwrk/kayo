@@ -98,6 +98,50 @@ theorem open_types_request_run (__k : Nat) (ts : (List KType)) (name : String) (
   cases __kayo_fn_open_types_fuel __k ts name i <;> rfl
 
 
+theorem v2_nat_differences_zero (t : KType) :
+    __kayo_fn_v2_nat_differences_fuel 0 t = .timeout := rfl
+
+theorem v2_nat_differences_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_v2_nat_differences_step (__k + 1) (.call_v2_nat_differences t) =
+      tagOutcome kayo_v2_nat_differencesOut.ret_v2_nat_differences (KayoProg.run (__kayo_body_v2_nat_differences t) (runFuel kayo_v2_nat_differences_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_nat_differences t) (runFuel kayo_v2_nat_differences_step __k) kayo_v2_nat_differencesOut.ret_v2_nat_differences
+
+theorem v2_nat_differences_succ (__k : Nat) (t : KType) :
+    __kayo_fn_v2_nat_differences_fuel (__k + 1) t = KayoProg.run (__kayo_body_v2_nat_differences t) (runFuel kayo_v2_nat_differences_step __k) := by
+  unfold __kayo_fn_v2_nat_differences_fuel
+  rw [v2_nat_differences_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_nat_differences t) (runFuel kayo_v2_nat_differences_step __k) <;> rfl
+
+theorem v2_nat_differences_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_v2_nat_differences_step __k (.call_v2_nat_differences t) = tagOutcome kayo_v2_nat_differencesOut.ret_v2_nat_differences (__kayo_fn_v2_nat_differences_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [v2_nat_differences_raw_succ, v2_nat_differences_succ]
+
+theorem v2_nat_differences_return_tag (__k : Nat) (t : KType) (__out : kayo_v2_nat_differencesOut)
+    (__h : runFuel kayo_v2_nat_differences_step __k (.call_v2_nat_differences t) = .ok __out) :
+    ∃ __v : (List NatForm_m5check), __out = .ret_v2_nat_differences __v ∧ __kayo_fn_v2_nat_differences_fuel __k t = .ok __v := by
+  rw [v2_nat_differences_dispatch] at __h
+  cases __r : __kayo_fn_v2_nat_differences_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem v2_nat_differences_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_v2_nat_differences (ε := ε) t) (runFuel kayo_v2_nat_differences_step __k) =
+      match __kayo_fn_v2_nat_differences_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_v2_nat_differences KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_nat_differences_dispatch]
+  cases __kayo_fn_v2_nat_differences_fuel __k t <;> rfl
+
+theorem v2_nat_differences_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_v2_nat_differences (ε := Empty) t) (runFuel kayo_v2_nat_differences_step __k) = __kayo_fn_v2_nat_differences_fuel __k t := by
+  unfold KayoProg.run
+  rw [v2_nat_differences_request_eval]
+  cases __kayo_fn_v2_nat_differences_fuel __k t <;> rfl
+
+
 theorem v2_type_names_zero (t : KType) (acc : (KayoSet String)) :
     __kayo_fn_v2_type_names_fuel 0 t acc = .timeout := rfl
 

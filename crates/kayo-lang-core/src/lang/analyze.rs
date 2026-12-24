@@ -1522,6 +1522,7 @@ mod tests {
             [
                 "ast",
                 "check",
+                "elaborate",
                 "eval",
                 "eval_base",
                 "helpers",
@@ -1531,7 +1532,9 @@ mod tests {
                 "limits",
                 "lower_to_core",
                 "main",
-                "syntax"
+                "syntax",
+                "tyforms",
+                "verify"
             ]
         );
         assert!(core.modules.iter().all(|m| !m.digest.is_empty()));

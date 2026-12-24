@@ -1,10 +1,13 @@
 module
 public import Spec.CheckDecls
 public import Spec.AstCanon
+public import Spec.ElaborateCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
 public import Spec.KayoRegexAstCanon
 public import Spec.KayoRegexRegexCanon
+public import Spec.TyformsCanon
+public import Spec.VerifyCanon
 
 @[expose] public section
 set_option autoImplicit false
@@ -68,11 +71,11 @@ def __kayo_canon_NamedConst (x : NamedConst) : String :=
   | .mk a0 a1 a2 => "struct(NamedConst{" ++ String.intercalate ", " [("foreign: " ++ (KayoCanon.kCanon a2)), ("private: " ++ (KayoCanon.kCanon a1)), ("value: " ++ (KayoCanon.kCanon a0))] ++ "})"
 instance : KayoCanon NamedConst := ⟨__kayo_canon_NamedConst⟩
 instance : Repr NamedConst where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_NatForm (x : NatForm) : String :=
+def __kayo_canon_NatForm_m5check (x : NatForm_m5check) : String :=
   match x with
-  | .mk a0 a1 => "struct(NatForm{" ++ String.intercalate ", " [("constant: " ++ (KayoCanon.kCanon a0)), ("terms: " ++ (KayoCanon.kCanon a1))] ++ "})"
-instance : KayoCanon NatForm := ⟨__kayo_canon_NatForm⟩
-instance : Repr NatForm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+  | .mk a0 a1 => "struct(NatForm_m5check{" ++ String.intercalate ", " [("constant: " ++ (KayoCanon.kCanon a0)), ("terms: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon NatForm_m5check := ⟨__kayo_canon_NatForm_m5check⟩
+instance : Repr NatForm_m5check where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_NatScope (x : NatScope) : String :=
   match x with
   | .mk a0 a1 a2 a3 a4 => "struct(NatScope{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("fns: " ++ (KayoCanon.kCanon a2)), ("leaky: " ++ (KayoCanon.kCanon a4)), ("private_ref: " ++ (KayoCanon.kCanon a3)), ("types: " ++ (KayoCanon.kCanon a1))] ++ "})"

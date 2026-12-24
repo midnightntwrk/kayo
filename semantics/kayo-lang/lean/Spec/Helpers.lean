@@ -13,6 +13,77 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+@[expose] def __kayo_fn_v2_param_list (ps : KGenericParamList) : (List KGenericParam) :=
+  (match ps with | (KGenericParamList.Single p) => [p] | (KGenericParamList.Cons p rest) => (p :: (__kayo_fn_v2_param_list rest)))
+termination_by structural ps
+@[expose] def __kayo_fn_list_contains_str (xs : (List String)) (target : String) : KayoRes Bool :=
+  (match xs with | [] => (pure false) | (h :: t) => (if (h == target) then (pure true) else (KayoLift.kLift (__kayo_fn_list_contains_str t target))))
+@[expose] section
+mutual
+def __kayo_fn_expr_to_pat (e : KExpr) : KayoRes KPat :=
+  match e with
+  | (KExpr.Var x) => (pure (KPat.Var x))
+  | (KExpr.IntLit n) => (pure (KPat.IntLit n))
+  | (KExpr.HexLit s) => (pure (KPat.HexLit s))
+  | (KExpr.FloatLit s) => (pure (KPat.FloatLit s))
+  | (KExpr.BoolTrue ) => (pure KPat.BoolTrue)
+  | (KExpr.BoolFalse ) => (pure KPat.BoolFalse)
+  | (KExpr.StrLit s) => (pure (KPat.StrLit s))
+  | (KExpr.Unit ) => (pure KPat.Unit)
+  | (KExpr.QualPath en vn) => (pure (KPat.CtorUnit en vn))
+  | (KExpr.QualCall en vn args) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_exprs_to_pat_list args)); pure (KPat.CtorTuple en vn __k_ca_0))
+  | (KExpr.QualStruct en vn fs) => (do let __k_ca_1 ← (KayoLift.kLift (__kayo_fn_inits_to_field_pat_list fs)); pure (KPat.CtorStruct en vn __k_ca_1))
+  | (KExpr.Tuple a rest) => (do let __k_ca_2 ← (KayoLift.kLift (__kayo_fn_expr_to_pat a)); let __k_ca_3 ← (KayoLift.kLift (__kayo_fn_exprs_to_pat_list rest)); pure (KPat.Tuple __k_ca_2 __k_ca_3))
+  | (KExpr.List es) => (do let __k_ca_4 ← (KayoLift.kLift (__kayo_fn_list_elems_to_pat_list es)); pure (KPat.List __k_ca_4))
+  | _ => (pure KPat.Wild)
+termination_by structural e
+def __kayo_fn_exprs_to_pat_list (xs : (List KExpr)) : KayoRes KPatList :=
+  match xs with
+  | [] => (pure KPatList.Nil)
+  | [e] => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_expr_to_pat e)); pure (KPatList.Single __k_ca_0))
+  | (e :: rest) => (do let __k_ca_1 ← (KayoLift.kLift (__kayo_fn_expr_to_pat e)); let __k_ca_2 ← (KayoLift.kLift (__kayo_fn_exprs_to_pat_list rest)); pure (KPatList.Cons __k_ca_1 __k_ca_2))
+termination_by structural xs
+def __kayo_fn_inits_to_field_pat_list (xs : (List KFieldInit)) : KayoRes KFieldPatList :=
+  match xs with
+  | [] => (pure KFieldPatList.Nil)
+  | [fi] => (match fi with | (KFieldInit.Shorthand n) => (pure (KFieldPatList.Single (KFieldPat.Shorthand n))) | (KFieldInit.Init n e) => (do let __k_ca_1 ← (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_expr_to_pat e)); pure (KFieldPat.Field n __k_ca_0)); pure (KFieldPatList.Single __k_ca_1)) | (KFieldInit.Spread _) => (pure KFieldPatList.Rest))
+  | (fi :: rest) => (match fi with | (KFieldInit.Shorthand n) => (do let __k_ca_2 ← (KayoLift.kLift (__kayo_fn_inits_to_field_pat_list rest)); pure (KFieldPatList.Cons (KFieldPat.Shorthand n) __k_ca_2)) | (KFieldInit.Init n e) => (do let __k_ca_4 ← (do let __k_ca_3 ← (KayoLift.kLift (__kayo_fn_expr_to_pat e)); pure (KFieldPat.Field n __k_ca_3)); let __k_ca_5 ← (KayoLift.kLift (__kayo_fn_inits_to_field_pat_list rest)); pure (KFieldPatList.Cons __k_ca_4 __k_ca_5)) | (KFieldInit.Spread _) => (pure KFieldPatList.Rest))
+termination_by structural xs
+def __kayo_fn_list_elem_to_pat (el : KListElem) : KayoRes KListPatElem :=
+  match el with
+  | (KListElem.Expr e) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_expr_to_pat e)); pure (KListPatElem.Elem __k_ca_0))
+  | (KListElem.Spread (KExpr.Var r)) => (pure (KListPatElem.RestBind r))
+  | (KListElem.Spread _) => (pure KListPatElem.RestWild)
+termination_by structural el
+def __kayo_fn_list_elems_to_pat_list (xs : (List KListElem)) : KayoRes KListPatElemList :=
+  match xs with
+  | [] => (pure KListPatElemList.Nil)
+  | [el] => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_list_elem_to_pat el)); pure (KListPatElemList.Single __k_ca_0))
+  | (el :: rest) => (do let __k_ca_1 ← (KayoLift.kLift (__kayo_fn_list_elem_to_pat el)); let __k_ca_2 ← (KayoLift.kLift (__kayo_fn_list_elems_to_pat_list rest)); pure (KListPatElemList.Cons __k_ca_1 __k_ca_2))
+termination_by structural xs
+end
+abbrev kayo_expr_to_pat_mutual_induct := @__kayo_fn_expr_to_pat.mutual_induct
+abbrev kayo_exprs_to_pat_list_mutual_induct := @__kayo_fn_expr_to_pat.mutual_induct
+abbrev kayo_inits_to_field_pat_list_mutual_induct := @__kayo_fn_expr_to_pat.mutual_induct
+abbrev kayo_list_elem_to_pat_mutual_induct := @__kayo_fn_expr_to_pat.mutual_induct
+abbrev kayo_list_elems_to_pat_list_mutual_induct := @__kayo_fn_expr_to_pat.mutual_induct
+example : True := by have := @__kayo_fn_expr_to_pat.eq_def; trivial
+example : True := by have := @__kayo_fn_exprs_to_pat_list.eq_def; trivial
+example : True := by have := @__kayo_fn_inits_to_field_pat_list.eq_def; trivial
+example : True := by have := @__kayo_fn_list_elem_to_pat.eq_def; trivial
+example : True := by have := @__kayo_fn_list_elems_to_pat_list.eq_def; trivial
+example : True := by have := @__kayo_fn_expr_to_pat.mutual_induct; trivial
+end
+def __kayo_fn_tape_or_inits_to_diffs (xs : (List KTapeOrInit)) : KayoRes (List KTapeDiff) :=
+  (match xs with | [] => (pure ([] : List KTapeDiff)) | (h :: t) => (do let __k_lv_2 ← (match h with | (KTapeOrInit.ReadOrInit n e) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_expr_to_pat e)); pure (KTapeDiff.Read n __k_ca_0)) | (KTapeOrInit.ReadWild n) => (pure (KTapeDiff.Read n KPat.Wild)) | (KTapeOrInit.WriteExpr n lhs rhs) => (do let __k_ca_1 ← (KayoLift.kLift (__kayo_fn_expr_to_pat lhs)); pure (KTapeDiff.Write n __k_ca_1 rhs)) | (KTapeOrInit.WriteWild n rhs) => (pure (KTapeDiff.Write n KPat.Wild rhs))); (let d := __k_lv_2; (do let __k_b_3 ← (KayoLift.kLift (__kayo_fn_tape_or_inits_to_diffs t)); pure ([d] ++ __k_b_3)))))
+@[expose] def __kayo_fn_rule_body_diffs (rb : KRuleBody) : KayoRes (List KTapeDiff) :=
+  (match rb with | (KRuleBody.Plain ds) => (pure ds) | (KRuleBody.TransTuple _ _ _ ds) => (pure ds) | (KRuleBody.TransIf _ _ _ _ ds) => (pure ds) | (KRuleBody.TransMatch _ _ _ ds) => (pure ds) | (KRuleBody.TransBrace _ _ first tail) => (match tail with | (KRuleSecondBrace.None ) => (KayoLift.kLift (__kayo_fn_tape_or_inits_to_diffs first)) | (KRuleSecondBrace.Diffs ds) => (pure ds)))
+def __kayo_fn_tape_or_inits_to_field_inits (xs : (List KTapeOrInit)) : KayoRes (List KFieldInit) :=
+  (match xs with | [] => (pure ([] : List KFieldInit)) | (h :: t) => (do let __k_lv_0 ← (match h with | (KTapeOrInit.ReadOrInit n e) => (pure (KFieldInit.Init n e)) | _ => (pure (KFieldInit.Shorthand "_"))); (let fi := __k_lv_0; (do let __k_b_1 ← (KayoLift.kLift (__kayo_fn_tape_or_inits_to_field_inits t)); pure ([fi] ++ __k_b_1)))))
+@[expose] def __kayo_fn_rule_body_trans (rb : KRuleBody) : KayoRes (Option (KStatePat × KStateExpr)) :=
+  (match rb with | (KRuleBody.Plain _) => (pure Option.none) | (KRuleBody.TransTuple «from» «to» args _) => (pure (Option.some («from», (KStateExpr.Tuple «to» args)))) | (KRuleBody.TransIf «from» c t f _) => (pure (Option.some («from», (KStateExpr.If c t f)))) | (KRuleBody.TransMatch «from» scr arms _) => (pure (Option.some («from», (KStateExpr.Match scr arms)))) | (KRuleBody.TransBrace «from» «to» first tail) => (match tail with | (KRuleSecondBrace.None ) => (pure (Option.some («from», (KStateExpr.Unit «to»)))) | (KRuleSecondBrace.Diffs _) => (do let __k_arg_2 ← (do let __k_t2_1 ← (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_tape_or_inits_to_field_inits first)); pure (KStateExpr.Struct «to» __k_ca_0)); pure («from», __k_t2_1)); pure (Option.some __k_arg_2))))
+@[expose] def __kayo_fn_rule_params_vec (ps : (Option KOptRuleParams)) : KayoRes (List KParam) :=
+  (match ps with | (Option.some (KOptRuleParams.Params xs)) => (pure xs) | Option.none => (pure ([] : List KParam)))
 def __kayo_fn_add_variant_ranks (e : String) (vs : (List (String × (List String)))) (i : Int) (ranks : (KayoMap String Int)) (fields : (KayoMap String (List String))) : KayoRes ((KayoMap String Int) × (KayoMap String (List String))) :=
   (match vs with | [] => (pure (ranks, fields)) | ((vn, names) :: rest) => (do let __k_arg_0 ← (KayoLift.kLift (KayoInt.kAdd i (1 : Int))); KayoLift.kLift (__kayo_fn_add_variant_ranks e rest __k_arg_0 (KayoMap.insert ranks vn i) (KayoMap.insert fields (KayoConcat.kConcat (KayoConcat.kConcat e "::") vn) names))))
 @[expose] def __kayo_fn_type_list_vec (xs : KTypeList) : (List KType) :=
@@ -20,8 +91,12 @@ def __kayo_fn_add_variant_ranks (e : String) (vs : (List (String × (List String
 termination_by structural xs
 @[expose] def __kayo_fn_turbofish_inst (n : String) (ts : KTypeList) (tail : KTurbofishTail) : KExpr :=
   (KExpr.Inst (__kayo_fn_type_list_vec ts) (match tail with | (KTurbofishTail.Call es) => (KExpr.Call n es) | (KTurbofishTail.QualCall op es) => (KExpr.QualCall n op es) | (KTurbofishTail.QualPath op) => (KExpr.QualPath n op) | (KTurbofishTail.QualStruct v fs) => (KExpr.QualStruct n v fs) | (KTurbofishTail.StructLit fs) => (KExpr.StructLit n fs) | (KTurbofishTail.MachineInit fs) => (KExpr.MachineInit n fs) | (KTurbofishTail.MachineRun fs) => (KExpr.MachineRun n fs)))
-@[expose] def __kayo_fn_list_contains_str (xs : (List String)) (target : String) : KayoRes Bool :=
-  (match xs with | [] => (pure false) | (h :: t) => (if (h == target) then (pure true) else (KayoLift.kLift (__kayo_fn_list_contains_str t target))))
+@[expose] def __kayo_fn_instance_key : String :=
+  "#inst"
+@[expose] def __kayo_fn_last_val (xs : (List KVal)) : KayoRes (Option KVal) :=
+  (let __k_scrut_0 := (UInt64.ofNat (xs).length); (match __k_scrut_0 with | 0 => (pure Option.none) | n => (do let __k_i_1 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoListGet xs __k_i_1))))
+@[expose] def __kayo_fn_held_instance (v : KVal) : KayoRes (Option String) :=
+  (match v with | (KVal.List steps) => (do let __k_scrut_0 ← (KayoLift.kLift (__kayo_fn_last_val steps)); (match __k_scrut_0 with | (Option.some (KVal.Step _ tps _ _)) => (let __k_scrut_1 := (KayoMap.get tps (__kayo_fn_instance_key )); (match __k_scrut_1 with | (Option.some (KVal.Str inst)) => (pure (Option.some inst)) | _ => (pure Option.none))) | _ => (pure Option.none))) | _ => (pure Option.none))
 @[expose] def __kayo_fn_effect_binds_vec (bs : KEffectBinds) : KayoRes (List (String × String)) :=
   (match bs with | (KEffectBinds.One (KEffectBind.Bind e h)) => (pure [(e, h)]) | (KEffectBinds.Many xs) => (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ([] : List (String × String))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let b := __fold_el_1; (do let __k_e_3 ← (match b with | (KEffectBind.Bind e h) => (pure (e, h))); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1))
 @[expose] def __kayo_fn_field_pat_list_unpack (xs : KFieldPatList) : ((List KFieldPat) × Bool) :=
@@ -328,6 +403,10 @@ def __kayo_fn_insert_entry {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] [Kayo
   ((match entries with | [] => (pure [pair]) | (head :: rest) => (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_key_before ord (pair).fst (head).fst)); if __k_if_0 then (pure ([pair] ++ entries)) else (do let __k_b_1 ← (KayoBody.lift (__kayo_fn_insert_entry ord pair rest)); pure ([head] ++ __k_b_1)))) : KayoBody Unit Unit Empty (List (KVal × V))).run (fun _ => .timeout)
 @[expose] def __kayo_fn_ordered_entries {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] [KayoCmp V] (ord : DeclOrder) (m : (KayoMap KVal V)) : Outcome (List (KVal × V)) :=
   ((do let __k_fl_0 ← (pure (m).entries); let __k_fi_1 ← (pure ([] : List (KVal × V))); __k_fl_0.foldlM (fun acc pair => (KayoBody.lift (__kayo_fn_insert_entry ord pair acc))) __k_fi_1) : KayoBody Unit Unit Empty (List (KVal × V))).run (fun _ => .timeout)
+@[expose] def __kayo_fn_declared_tapes (tps : (KayoMap String KVal)) : (KayoMap String KVal) :=
+  Id.run ((do let __k_fl_0 ← (pure (tps).entries); let __k_fi_1 ← (pure tps); __k_fl_0.foldlM (fun acc e => (if (kayoStrStartsWith (e).fst "#") then (pure (KayoMap.remove acc (e).fst)) else (pure acc))) __k_fi_1) : Id (KayoMap String KVal))
+@[expose] def __kayo_fn_instance_struct (v : KVal) : KayoRes KVal :=
+  (match v with | (KVal.List steps) => (do let __k_scrut_0 ← (KayoLift.kLift (__kayo_fn_last_val steps)); (match __k_scrut_0 with | (Option.some (KVal.Step m tps st _)) => (do let __k_lv_2 ← (do let __k_scrut_1 ← (KayoLift.kLift (__kayo_fn_held_instance v)); (match __k_scrut_1 with | (Option.some n) => (pure n) | Option.none => (pure m))); (let inst := __k_lv_2; (let fields := (__kayo_fn_declared_tapes tps); (match st with | (KVal.Unit ) => (pure (KVal.Struct (KayoConcat.kConcat inst "__Inst") fields)) | (KVal.Ctor _ vn args) => (pure (KVal.Struct (KayoConcat.kConcat inst "__Inst") (KayoMap.insert fields "__state" (KVal.Ctor (KayoConcat.kConcat inst "__State") vn args)))) | (KVal.CtorStruct _ vn fs) => (pure (KVal.Struct (KayoConcat.kConcat inst "__Inst") (KayoMap.insert fields "__state" (KVal.CtorStruct (KayoConcat.kConcat inst "__State") vn fs)))) | _ => (pure v))))) | _ => (pure v))) | _ => (pure v))
 def __kayo_fn_join_hint (a : WidthHint) (b : WidthHint) : WidthHint :=
   Id.run ((let __k_scrut_0 := (a, b); (match __k_scrut_0 with | ((WidthHint.Required _), _) => (pure a) | (_, (WidthHint.Required _)) => (pure b) | ((WidthHint.Binding ), (WidthHint.Fixed t)) | ((WidthHint.Fixed t), (WidthHint.Binding )) => (pure (WidthHint.Required t)) | ((WidthHint.Unknown ), _) => (pure b) | _ => (pure a))) : Id WidthHint)
 def __kayo_fn_only_constraint (h : WidthHint) : WidthHint :=
@@ -477,8 +556,6 @@ end
   ((let __k_scrut_0 := (p, ty); (match __k_scrut_0 with | ((KPat.Var n), Option.none) => (do let __k_lv_3 ← (do let __k_fl_1 ← (pure (env).entries); let __k_fi_2 ← (pure (KayoMap.empty : KayoMap String WidthHint)); __k_fl_1.foldlM (fun acc pair => (pure (KayoMap.insert acc (pair).fst (__kayo_fn_value_hint (pair).snd)))) __k_fi_2); (let scope := __k_lv_3; (do let __k_lv_5 ← (do let __k_arg_4 ← (KayoBody.lift (__kayo_fn_width_hint body (KayoMap.insert scope n WidthHint.Binding))); pure (__kayo_fn_only_constraint __k_arg_4)); (let constraint := __k_lv_5; (do let __k_lv_8 ← (do let __k_scrut_7 ← (do let __k_arg_6 ← (KayoBody.lift (__kayo_fn_width_hint value scope)); pure (__kayo_fn_join_hint constraint __k_arg_6)); (match __k_scrut_7 with | (WidthHint.Required t) | (WidthHint.Fixed t) => (pure (Option.some t)) | _ => (pure Option.none))); (let expected := __k_lv_8; (KayoBody.lift (__kayo_fn_resolve_literals value expected)))))))) | _ => (KayoBody.lift (__kayo_fn_resolve_literals value ty)))) : KayoBody Unit Unit Empty KExpr).run (fun _ => .timeout)
 @[expose] def __kayo_fn_v2_param_min (p : KGenericParam) : KayoRes (Option Int) :=
   (match p with | (KGenericParam.ConstNat _) => (pure (Option.some (0 : Int))) | (KGenericParam.ConstNatGe _ min) => (pure (Option.some min)) | (KGenericParam.Type _) | (KGenericParam.Bound _ _) | (KGenericParam.RefBound _ _ _) => (pure Option.none))
-@[expose] def __kayo_fn_declared_tapes (tps : (KayoMap String KVal)) : (KayoMap String KVal) :=
-  Id.run ((do let __k_fl_0 ← (pure (tps).entries); let __k_fi_1 ← (pure tps); __k_fl_0.foldlM (fun acc e => (if (kayoStrStartsWith (e).fst "#") then (pure (KayoMap.remove acc (e).fst)) else (pure acc))) __k_fi_1) : Id (KayoMap String KVal))
 @[expose] def __kayo_fn_v2_param_name (p : KGenericParam) : KayoRes String :=
   (match p with | (KGenericParam.Type n) | (KGenericParam.Bound n _) | (KGenericParam.RefBound n _ _) | (KGenericParam.ConstNat n) | (KGenericParam.ConstNatGe n _) => (pure n))
 def __kayo_fn_vec_type_list (ts : (List KType)) : KayoRes KTypeList :=
@@ -512,140 +589,13 @@ end
   (do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_add_variant_ranks e vs (0 : Int) (KayoMap.empty : KayoMap String Int) (ord).fields)); (let __k_p1_1 := (__k_lv_0).1; let __k_p2_2 := (__k_lv_0).2; (let ranks := __k_p1_1; (let fields := __k_p2_2; (pure ({ variants := (KayoMap.insert (ord).variants e ranks), fields := fields } : DeclOrder))))))
 @[expose] def __kayo_fn_decl_order_add_struct (ord : DeclOrder) (s : String) (names : (List String)) : DeclOrder :=
   Id.run ((pure ({ ord with fields := (KayoMap.insert (ord).fields s names) } : DeclOrder)) : Id DeclOrder)
-@[expose] section
-inductive kayo_expr_to_patIn where
-  | call_expr_to_pat (e : KExpr)
-  | call_exprs_to_pat_list (xs : (List KExpr))
-  | call_inits_to_field_pat_list (xs : (List KFieldInit))
-  | call_list_elem_to_pat (el : KListElem)
-  | call_list_elems_to_pat_list (xs : (List KListElem))
-inductive kayo_expr_to_patOut where
-  | ret_expr_to_pat : KPat → kayo_expr_to_patOut
-  | ret_exprs_to_pat_list : KPatList → kayo_expr_to_patOut
-  | ret_inits_to_field_pat_list : KFieldPatList → kayo_expr_to_patOut
-  | ret_list_elem_to_pat : KListPatElem → kayo_expr_to_patOut
-  | ret_list_elems_to_pat_list : KListPatElemList → kayo_expr_to_patOut
-abbrev __kayo_req_expr_to_pat {ε : Type} (e : KExpr) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut ε KPat :=
-  KayoBody.bind (KayoBody.request (.call_expr_to_pat e)) fun
-    | .ret_expr_to_pat v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_exprs_to_pat_list {ε : Type} (xs : (List KExpr)) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut ε KPatList :=
-  KayoBody.bind (KayoBody.request (.call_exprs_to_pat_list xs)) fun
-    | .ret_exprs_to_pat_list v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_inits_to_field_pat_list {ε : Type} (xs : (List KFieldInit)) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut ε KFieldPatList :=
-  KayoBody.bind (KayoBody.request (.call_inits_to_field_pat_list xs)) fun
-    | .ret_inits_to_field_pat_list v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_list_elem_to_pat {ε : Type} (el : KListElem) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut ε KListPatElem :=
-  KayoBody.bind (KayoBody.request (.call_list_elem_to_pat el)) fun
-    | .ret_list_elem_to_pat v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_list_elems_to_pat_list {ε : Type} (xs : (List KListElem)) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut ε KListPatElemList :=
-  KayoBody.bind (KayoBody.request (.call_list_elems_to_pat_list xs)) fun
-    | .ret_list_elems_to_pat_list v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_expr_to_pat (e : KExpr) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut Empty KPat :=
-  (match e with | (KExpr.Var x) => (pure (KPat.Var x)) | (KExpr.IntLit n) => (pure (KPat.IntLit n)) | (KExpr.HexLit s) => (pure (KPat.HexLit s)) | (KExpr.FloatLit s) => (pure (KPat.FloatLit s)) | (KExpr.BoolTrue ) => (pure KPat.BoolTrue) | (KExpr.BoolFalse ) => (pure KPat.BoolFalse) | (KExpr.StrLit s) => (pure (KPat.StrLit s)) | (KExpr.Unit ) => (pure KPat.Unit) | (KExpr.QualPath en vn) => (pure (KPat.CtorUnit en vn)) | (KExpr.QualCall en vn args) => (do let __k_ca_0 ← ((__kayo_req_exprs_to_pat_list args)); pure (KPat.CtorTuple en vn __k_ca_0)) | (KExpr.QualStruct en vn fs) => (do let __k_ca_1 ← ((__kayo_req_inits_to_field_pat_list fs)); pure (KPat.CtorStruct en vn __k_ca_1)) | (KExpr.Tuple a rest) => (do let __k_ca_2 ← ((__kayo_req_expr_to_pat a)); let __k_ca_3 ← ((__kayo_req_exprs_to_pat_list rest)); pure (KPat.Tuple __k_ca_2 __k_ca_3)) | (KExpr.List es) => (do let __k_ca_4 ← ((__kayo_req_list_elems_to_pat_list es)); pure (KPat.List __k_ca_4)) | _ => (pure KPat.Wild))
-def __kayo_body_exprs_to_pat_list (xs : (List KExpr)) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut Empty KPatList :=
-  (match xs with | [] => (pure KPatList.Nil) | [e] => (do let __k_ca_0 ← ((__kayo_req_expr_to_pat e)); pure (KPatList.Single __k_ca_0)) | (e :: rest) => (do let __k_ca_1 ← ((__kayo_req_expr_to_pat e)); let __k_ca_2 ← ((__kayo_req_exprs_to_pat_list rest)); pure (KPatList.Cons __k_ca_1 __k_ca_2)))
-def __kayo_body_inits_to_field_pat_list (xs : (List KFieldInit)) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut Empty KFieldPatList :=
-  (match xs with | [] => (pure KFieldPatList.Nil) | [fi] => (match fi with | (KFieldInit.Shorthand n) => (pure (KFieldPatList.Single (KFieldPat.Shorthand n))) | (KFieldInit.Init n e) => (do let __k_ca_1 ← (do let __k_ca_0 ← ((__kayo_req_expr_to_pat e)); pure (KFieldPat.Field n __k_ca_0)); pure (KFieldPatList.Single __k_ca_1)) | (KFieldInit.Spread _) => (pure KFieldPatList.Rest)) | (fi :: rest) => (match fi with | (KFieldInit.Shorthand n) => (do let __k_ca_2 ← ((__kayo_req_inits_to_field_pat_list rest)); pure (KFieldPatList.Cons (KFieldPat.Shorthand n) __k_ca_2)) | (KFieldInit.Init n e) => (do let __k_ca_4 ← (do let __k_ca_3 ← ((__kayo_req_expr_to_pat e)); pure (KFieldPat.Field n __k_ca_3)); let __k_ca_5 ← ((__kayo_req_inits_to_field_pat_list rest)); pure (KFieldPatList.Cons __k_ca_4 __k_ca_5)) | (KFieldInit.Spread _) => (pure KFieldPatList.Rest)))
-def __kayo_body_list_elem_to_pat (el : KListElem) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut Empty KListPatElem :=
-  (match el with | (KListElem.Expr e) => (do let __k_ca_0 ← ((__kayo_req_expr_to_pat e)); pure (KListPatElem.Elem __k_ca_0)) | (KListElem.Spread (KExpr.Var r)) => (pure (KListPatElem.RestBind r)) | (KListElem.Spread _) => (pure KListPatElem.RestWild))
-def __kayo_body_list_elems_to_pat_list (xs : (List KListElem)) : KayoBody kayo_expr_to_patIn kayo_expr_to_patOut Empty KListPatElemList :=
-  (match xs with | [] => (pure KListPatElemList.Nil) | [el] => (do let __k_ca_0 ← ((__kayo_req_list_elem_to_pat el)); pure (KListPatElemList.Single __k_ca_0)) | (el :: rest) => (do let __k_ca_1 ← ((__kayo_req_list_elem_to_pat el)); let __k_ca_2 ← ((__kayo_req_list_elems_to_pat_list rest)); pure (KListPatElemList.Cons __k_ca_1 __k_ca_2)))
-def kayo_expr_to_pat_body : kayo_expr_to_patIn → KayoBody kayo_expr_to_patIn kayo_expr_to_patOut Empty kayo_expr_to_patOut
-  | .call_expr_to_pat e => do let v ← __kayo_body_expr_to_pat e; pure (.ret_expr_to_pat v)
-  | .call_exprs_to_pat_list xs => do let v ← __kayo_body_exprs_to_pat_list xs; pure (.ret_exprs_to_pat_list v)
-  | .call_inits_to_field_pat_list xs => do let v ← __kayo_body_inits_to_field_pat_list xs; pure (.ret_inits_to_field_pat_list v)
-  | .call_list_elem_to_pat el => do let v ← __kayo_body_list_elem_to_pat el; pure (.ret_list_elem_to_pat v)
-  | .call_list_elems_to_pat_list xs => do let v ← __kayo_body_list_elems_to_pat_list xs; pure (.ret_list_elems_to_pat_list v)
-def kayo_expr_to_pat_step (r : kayo_expr_to_patIn → Outcome kayo_expr_to_patOut) (s : kayo_expr_to_patIn) := (kayo_expr_to_pat_body s).run r
-theorem kayo_expr_to_pat_fuel_mono : FuelMono (runFuel kayo_expr_to_pat_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_expr_to_pat_body)
-theorem kayo_expr_to_pat_step_eq (__r : kayo_expr_to_patIn → Outcome kayo_expr_to_patOut) (e : KExpr) :
-    kayo_expr_to_pat_step __r (.call_expr_to_pat e) =
-      KayoProg.run (do let v ← __kayo_body_expr_to_pat e; pure (.ret_expr_to_pat v)) __r := rfl
-abbrev kayo_exprs_to_pat_listIn := kayo_expr_to_patIn
-abbrev kayo_exprs_to_pat_listOut := kayo_expr_to_patOut
-abbrev kayo_exprs_to_pat_list_step := kayo_expr_to_pat_step
-theorem kayo_exprs_to_pat_list_fuel_mono : FuelMono (runFuel kayo_exprs_to_pat_list_step) := kayo_expr_to_pat_fuel_mono
-theorem kayo_exprs_to_pat_list_step_eq (__r : kayo_expr_to_patIn → Outcome kayo_expr_to_patOut) (xs : (List KExpr)) :
-    kayo_exprs_to_pat_list_step __r (.call_exprs_to_pat_list xs) =
-      KayoProg.run (do let v ← __kayo_body_exprs_to_pat_list xs; pure (.ret_exprs_to_pat_list v)) __r := rfl
-abbrev kayo_inits_to_field_pat_listIn := kayo_expr_to_patIn
-abbrev kayo_inits_to_field_pat_listOut := kayo_expr_to_patOut
-abbrev kayo_inits_to_field_pat_list_step := kayo_expr_to_pat_step
-theorem kayo_inits_to_field_pat_list_fuel_mono : FuelMono (runFuel kayo_inits_to_field_pat_list_step) := kayo_expr_to_pat_fuel_mono
-theorem kayo_inits_to_field_pat_list_step_eq (__r : kayo_expr_to_patIn → Outcome kayo_expr_to_patOut) (xs : (List KFieldInit)) :
-    kayo_inits_to_field_pat_list_step __r (.call_inits_to_field_pat_list xs) =
-      KayoProg.run (do let v ← __kayo_body_inits_to_field_pat_list xs; pure (.ret_inits_to_field_pat_list v)) __r := rfl
-abbrev kayo_list_elem_to_patIn := kayo_expr_to_patIn
-abbrev kayo_list_elem_to_patOut := kayo_expr_to_patOut
-abbrev kayo_list_elem_to_pat_step := kayo_expr_to_pat_step
-theorem kayo_list_elem_to_pat_fuel_mono : FuelMono (runFuel kayo_list_elem_to_pat_step) := kayo_expr_to_pat_fuel_mono
-theorem kayo_list_elem_to_pat_step_eq (__r : kayo_expr_to_patIn → Outcome kayo_expr_to_patOut) (el : KListElem) :
-    kayo_list_elem_to_pat_step __r (.call_list_elem_to_pat el) =
-      KayoProg.run (do let v ← __kayo_body_list_elem_to_pat el; pure (.ret_list_elem_to_pat v)) __r := rfl
-abbrev kayo_list_elems_to_pat_listIn := kayo_expr_to_patIn
-abbrev kayo_list_elems_to_pat_listOut := kayo_expr_to_patOut
-abbrev kayo_list_elems_to_pat_list_step := kayo_expr_to_pat_step
-theorem kayo_list_elems_to_pat_list_fuel_mono : FuelMono (runFuel kayo_list_elems_to_pat_list_step) := kayo_expr_to_pat_fuel_mono
-theorem kayo_list_elems_to_pat_list_step_eq (__r : kayo_expr_to_patIn → Outcome kayo_expr_to_patOut) (xs : (List KListElem)) :
-    kayo_list_elems_to_pat_list_step __r (.call_list_elems_to_pat_list xs) =
-      KayoProg.run (do let v ← __kayo_body_list_elems_to_pat_list xs; pure (.ret_list_elems_to_pat_list v)) __r := rfl
-def __kayo_fn_expr_to_pat_fuel (fuel : Nat) (e : KExpr) : Outcome KPat := do
-  match ← runFuel kayo_expr_to_pat_step fuel (.call_expr_to_pat e) with
-  | .ret_expr_to_pat v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_expr_to_pat := @__kayo_fn_expr_to_pat_fuel
-def __kayo_fn_expr_to_pat (e : KExpr) : Outcome KPat := __kayo_fn_expr_to_pat_fuel defaultFuel e
-def __kayo_fn_exprs_to_pat_list_fuel (fuel : Nat) (xs : (List KExpr)) : Outcome KPatList := do
-  match ← runFuel kayo_expr_to_pat_step fuel (.call_exprs_to_pat_list xs) with
-  | .ret_exprs_to_pat_list v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_exprs_to_pat_list := @__kayo_fn_exprs_to_pat_list_fuel
-def __kayo_fn_exprs_to_pat_list (xs : (List KExpr)) : Outcome KPatList := __kayo_fn_exprs_to_pat_list_fuel defaultFuel xs
-def __kayo_fn_inits_to_field_pat_list_fuel (fuel : Nat) (xs : (List KFieldInit)) : Outcome KFieldPatList := do
-  match ← runFuel kayo_expr_to_pat_step fuel (.call_inits_to_field_pat_list xs) with
-  | .ret_inits_to_field_pat_list v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_inits_to_field_pat_list := @__kayo_fn_inits_to_field_pat_list_fuel
-def __kayo_fn_inits_to_field_pat_list (xs : (List KFieldInit)) : Outcome KFieldPatList := __kayo_fn_inits_to_field_pat_list_fuel defaultFuel xs
-def __kayo_fn_list_elem_to_pat_fuel (fuel : Nat) (el : KListElem) : Outcome KListPatElem := do
-  match ← runFuel kayo_expr_to_pat_step fuel (.call_list_elem_to_pat el) with
-  | .ret_list_elem_to_pat v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_list_elem_to_pat := @__kayo_fn_list_elem_to_pat_fuel
-def __kayo_fn_list_elem_to_pat (el : KListElem) : Outcome KListPatElem := __kayo_fn_list_elem_to_pat_fuel defaultFuel el
-def __kayo_fn_list_elems_to_pat_list_fuel (fuel : Nat) (xs : (List KListElem)) : Outcome KListPatElemList := do
-  match ← runFuel kayo_expr_to_pat_step fuel (.call_list_elems_to_pat_list xs) with
-  | .ret_list_elems_to_pat_list v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_list_elems_to_pat_list := @__kayo_fn_list_elems_to_pat_list_fuel
-def __kayo_fn_list_elems_to_pat_list (xs : (List KListElem)) : Outcome KListPatElemList := __kayo_fn_list_elems_to_pat_list_fuel defaultFuel xs
-end
-def __kayo_fn_tape_or_inits_to_diffs (xs : (List KTapeOrInit)) : Outcome (List KTapeDiff) :=
-  ((match xs with | [] => (pure ([] : List KTapeDiff)) | (h :: t) => (do let __k_lv_2 ← (match h with | (KTapeOrInit.ReadOrInit n e) => (do let __k_ca_0 ← (KayoBody.lift (__kayo_fn_expr_to_pat e)); pure (KTapeDiff.Read n __k_ca_0)) | (KTapeOrInit.ReadWild n) => (pure (KTapeDiff.Read n KPat.Wild)) | (KTapeOrInit.WriteExpr n lhs rhs) => (do let __k_ca_1 ← (KayoBody.lift (__kayo_fn_expr_to_pat lhs)); pure (KTapeDiff.Write n __k_ca_1 rhs)) | (KTapeOrInit.WriteWild n rhs) => (pure (KTapeDiff.Write n KPat.Wild rhs))); (let d := __k_lv_2; (do let __k_b_3 ← (KayoBody.lift (__kayo_fn_tape_or_inits_to_diffs t)); pure ([d] ++ __k_b_3))))) : KayoBody Unit Unit Empty (List KTapeDiff)).run (fun _ => .timeout)
-@[expose] def __kayo_fn_rule_body_diffs (rb : KRuleBody) : Outcome (List KTapeDiff) :=
-  ((match rb with | (KRuleBody.Plain ds) => (pure ds) | (KRuleBody.TransTuple _ _ _ ds) => (pure ds) | (KRuleBody.TransIf _ _ _ _ ds) => (pure ds) | (KRuleBody.TransMatch _ _ _ ds) => (pure ds) | (KRuleBody.TransBrace _ _ first tail) => (match tail with | (KRuleSecondBrace.None ) => (KayoBody.lift (__kayo_fn_tape_or_inits_to_diffs first)) | (KRuleSecondBrace.Diffs ds) => (pure ds))) : KayoBody Unit Unit Empty (List KTapeDiff)).run (fun _ => .timeout)
-def __kayo_fn_tape_or_inits_to_field_inits (xs : (List KTapeOrInit)) : KayoRes (List KFieldInit) :=
-  (match xs with | [] => (pure ([] : List KFieldInit)) | (h :: t) => (do let __k_lv_0 ← (match h with | (KTapeOrInit.ReadOrInit n e) => (pure (KFieldInit.Init n e)) | _ => (pure (KFieldInit.Shorthand "_"))); (let fi := __k_lv_0; (do let __k_b_1 ← (KayoLift.kLift (__kayo_fn_tape_or_inits_to_field_inits t)); pure ([fi] ++ __k_b_1)))))
-@[expose] def __kayo_fn_rule_body_trans (rb : KRuleBody) : KayoRes (Option (KStatePat × KStateExpr)) :=
-  (match rb with | (KRuleBody.Plain _) => (pure Option.none) | (KRuleBody.TransTuple «from» «to» args _) => (pure (Option.some («from», (KStateExpr.Tuple «to» args)))) | (KRuleBody.TransIf «from» c t f _) => (pure (Option.some («from», (KStateExpr.If c t f)))) | (KRuleBody.TransMatch «from» scr arms _) => (pure (Option.some («from», (KStateExpr.Match scr arms)))) | (KRuleBody.TransBrace «from» «to» first tail) => (match tail with | (KRuleSecondBrace.None ) => (pure (Option.some («from», (KStateExpr.Unit «to»)))) | (KRuleSecondBrace.Diffs _) => (do let __k_arg_2 ← (do let __k_t2_1 ← (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_tape_or_inits_to_field_inits first)); pure (KStateExpr.Struct «to» __k_ca_0)); pure («from», __k_t2_1)); pure (Option.some __k_arg_2))))
 @[expose] def __kayo_fn_id_list_vec (xs : KIdList) : (List String) :=
   (match xs with | (KIdList.Nil ) => [] | (KIdList.Single x) => [x] | (KIdList.Cons x rest) => (x :: (__kayo_fn_id_list_vec rest)))
 termination_by structural xs
-@[expose] def __kayo_fn_v2_param_list (ps : KGenericParamList) : (List KGenericParam) :=
-  (match ps with | (KGenericParamList.Single p) => [p] | (KGenericParamList.Cons p rest) => (p :: (__kayo_fn_v2_param_list rest)))
-termination_by structural ps
 @[expose] def __kayo_fn_v2_generic_params (g : KGenericParams) : (List KGenericParam) :=
   (match g with | (KGenericParams.None ) => [] | (KGenericParams.Some ps) => (__kayo_fn_v2_param_list ps))
 @[expose] def __kayo_fn_strip_inst (e : KExpr) : KExpr :=
   (match e with | (KExpr.Inst _ x) => x | (KExpr.Turbofish n ts tail) => (match (__kayo_fn_turbofish_inst n ts tail) with | (KExpr.Inst _ x) => x | x => x) | _ => e)
-@[expose] def __kayo_fn_rule_params_vec (ps : (Option KOptRuleParams)) : KayoRes (List KParam) :=
-  (match ps with | (Option.some (KOptRuleParams.Params xs)) => (pure xs) | Option.none => (pure ([] : List KParam)))
 @[expose] section
 inductive kayo_escape_canon_str_loopIn where
   | call_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64)
@@ -724,7 +674,6 @@ inductive kayo_format_map_entriesIn where
   | call_format_map_entries (ord : DeclOrder) (entries : (List (KVal × KVal)))
   | call_format_ntuple (ord : DeclOrder) (xs : (List KVal))
   | call_format_pool_entries (ord : DeclOrder) (entries : (List (Int × KVal)))
-  | call_format_pool_item (ord : DeclOrder) (v : KVal)
   | call_format_set_entries (ord : DeclOrder) (entries : (List (KVal × Bool)))
   | call_format_struct_fields (ord : DeclOrder) (entries : (List (String × KVal)))
   | call_format_val (ord : DeclOrder) (v : KVal)
@@ -733,7 +682,6 @@ inductive kayo_format_map_entriesOut where
   | ret_format_map_entries : String → kayo_format_map_entriesOut
   | ret_format_ntuple : String → kayo_format_map_entriesOut
   | ret_format_pool_entries : String → kayo_format_map_entriesOut
-  | ret_format_pool_item : String → kayo_format_map_entriesOut
   | ret_format_set_entries : String → kayo_format_map_entriesOut
   | ret_format_struct_fields : String → kayo_format_map_entriesOut
   | ret_format_val : String → kayo_format_map_entriesOut
@@ -749,10 +697,6 @@ abbrev __kayo_req_format_ntuple {ε : Type} (ord : DeclOrder) (xs : (List KVal))
 abbrev __kayo_req_format_pool_entries {ε : Type} (ord : DeclOrder) (entries : (List (Int × KVal))) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut ε String :=
   KayoBody.bind (KayoBody.request (.call_format_pool_entries ord entries)) fun
     | .ret_format_pool_entries v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_pool_item {ε : Type} (ord : DeclOrder) (v : KVal) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_pool_item ord v)) fun
-    | .ret_format_pool_item v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_format_set_entries {ε : Type} (ord : DeclOrder) (entries : (List (KVal × Bool))) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut ε String :=
   KayoBody.bind (KayoBody.request (.call_format_set_entries ord entries)) fun
@@ -775,22 +719,19 @@ def __kayo_body_format_map_entries (ord : DeclOrder) (entries : (List (KVal × K
 def __kayo_body_format_ntuple (ord : DeclOrder) (xs : (List KVal)) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty String :=
   (match xs with | [] => (pure "unit") | [x] => ((__kayo_req_format_val ord x)) | (x :: rest) => (do let __k_a_4 ← (do let __k_a_2 ← (do let __k_a_1 ← (do let __k_b_0 ← ((__kayo_req_format_val ord x)); pure (KayoConcat.kConcat "tuple(" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 ", ")); let __k_b_3 ← ((__kayo_req_format_ntuple ord rest)); pure (KayoConcat.kConcat __k_a_2 __k_b_3)); pure (KayoConcat.kConcat __k_a_4 ")")))
 def __kayo_body_format_pool_entries (ord : DeclOrder) (entries : (List (Int × KVal))) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty String :=
-  (do let __k_arg_5 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_4 ← (match p with | (k, v) => (do let __k_b_3 ← ((__kayo_req_format_pool_item ord v)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (k : Int))) ") => ") __k_b_3))); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_5 ", "))
-def __kayo_body_format_pool_item (ord : DeclOrder) (v : KVal) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty String :=
-  (match v with | (KVal.List steps) => (let __k_scrut_0 := (steps).reverse; (match __k_scrut_0 with | ((KVal.Step mname tps st _) :: _) => (match st with | (KVal.Unit ) => (do let __k_a_2 ← (do let __k_b_1 ← ((__kayo_req_format_struct_fields ord (tps).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" mname) "__Inst{") __k_b_1)); pure (KayoConcat.kConcat __k_a_2 "})")) | (KVal.Ctor en vn _) => (let with_st := (KayoMap.insert tps "__state" (KVal.Ctor (KayoConcat.kConcat en "__State") vn ([] : List KVal))); (do let __k_a_5 ← (do let __k_b_4 ← ((__kayo_req_format_struct_fields ord (with_st).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" mname) "__Inst{") __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "})"))) | _ => ((__kayo_req_format_val ord v))) | _ => ((__kayo_req_format_val ord v)))) | _ => ((__kayo_req_format_val ord v)))
+  (do let __k_arg_6 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_5 ← (match p with | (k, v) => (do let __k_b_4 ← (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_instance_struct v)); (__kayo_req_format_val ord __k_arg_3)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (k : Int))) ") => ") __k_b_4))); pure (__fold_acc_0 ++ [__k_e_5])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_6 ", "))
 def __kayo_body_format_set_entries (ord : DeclOrder) (entries : (List (KVal × Bool))) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty String :=
   (do let __k_arg_4 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_3 ← (match p with | (k, _) => ((__kayo_req_format_val ord k))); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_4 ", "))
 def __kayo_body_format_struct_fields (ord : DeclOrder) (entries : (List (String × KVal))) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty String :=
   (do let __k_arg_5 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_4 ← (match p with | (k, v) => (do let __k_b_3 ← ((__kayo_req_format_val ord v)); pure (KayoConcat.kConcat (KayoConcat.kConcat k ": ") __k_b_3))); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_5 ", "))
 def __kayo_body_format_val (ord : DeclOrder) (v : KVal) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty String :=
-  (match v with | (KVal.Unit ) => (pure "unit") | (KVal.Bool b) => (if b then (pure "bool(true)") else (pure "bool(false)")) | (KVal.Int _ n) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (n : Int))) ")")) | (KVal.U256Val u) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (KayoU256.toStr u)) ")")) | (KVal.F32Val f) => (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF32.toBits f).toNat) (8 : Int))); pure (KayoConcat.kConcat "f32(0x" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 ")")) | (KVal.F64Val f) => (do let __k_a_3 ← (do let __k_b_2 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF64.toBits f).toNat) (16 : Int))); pure (KayoConcat.kConcat "f64(0x" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ")")) | (KVal.Str s) => (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_escape_canon_str_loop s (0 : UInt64) (0 : UInt64))); pure (KayoConcat.kConcat "str(\"" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "\")")) | (KVal.Bytes bs) => (do let __k_a_7 ← (do let __k_b_6 ← (KayoBody.lift (__kayo_fn_format_bytes_dec bs (0 : UInt64) (KayoBytes.len bs) ([] : List String))); pure (KayoConcat.kConcat "bytes([" __k_b_6)); pure (KayoConcat.kConcat __k_a_7 "])")) | (KVal.NoneVal ) => (pure "none") | (KVal.SomeVal inner) => (do let __k_a_9 ← (do let __k_b_8 ← ((__kayo_req_format_val ord inner)); pure (KayoConcat.kConcat "some(" __k_b_8)); pure (KayoConcat.kConcat __k_a_9 ")")) | (KVal.OkVal inner) => (do let __k_a_11 ← (do let __k_b_10 ← ((__kayo_req_format_val ord inner)); pure (KayoConcat.kConcat "ok(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 ")")) | (KVal.ErrVal inner) => (do let __k_a_13 ← (do let __k_b_12 ← ((__kayo_req_format_val ord inner)); pure (KayoConcat.kConcat "err(" __k_b_12)); pure (KayoConcat.kConcat __k_a_13 ")")) | (KVal.Tuple a b) => (do let __k_a_18 ← (do let __k_a_16 ← (do let __k_a_15 ← (do let __k_b_14 ← ((__kayo_req_format_val ord a)); pure (KayoConcat.kConcat "tuple(" __k_b_14)); pure (KayoConcat.kConcat __k_a_15 ", ")); let __k_b_17 ← ((__kayo_req_format_val ord b)); pure (KayoConcat.kConcat __k_a_16 __k_b_17)); pure (KayoConcat.kConcat __k_a_18 ")")) | (KVal.NTuple xs) => ((__kayo_req_format_ntuple ord xs)) | (KVal.List xs) => (do let __k_a_20 ← (do let __k_b_19 ← ((__kayo_req_format_val_list ord xs)); pure (KayoConcat.kConcat "list([" __k_b_19)); pure (KayoConcat.kConcat __k_a_20 "])")) | (KVal.Map m) => (do let __k_a_23 ← (do let __k_b_22 ← (do let __k_arg_21 ← (KayoBody.lift (__kayo_fn_ordered_entries ord m)); (__kayo_req_format_map_entries ord __k_arg_21)); pure (KayoConcat.kConcat "map({" __k_b_22)); pure (KayoConcat.kConcat __k_a_23 "})")) | (KVal.Set s) => (do let __k_a_26 ← (do let __k_b_25 ← (do let __k_arg_24 ← (KayoBody.lift (__kayo_fn_ordered_entries ord s)); (__kayo_req_format_set_entries ord __k_arg_24)); pure (KayoConcat.kConcat "set({" __k_b_25)); pure (KayoConcat.kConcat __k_a_26 "})")) | (KVal.Struct name fs) => (do let __k_a_28 ← (do let __k_b_27 ← ((__kayo_req_format_struct_fields ord (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" name) "{") __k_b_27)); pure (KayoConcat.kConcat __k_a_28 "})")) | (KVal.Ctor en vn args) => (if ((UInt64.ofNat (args).length) == (0 : UInt64)) then (pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) ")")) else (do let __k_a_30 ← (do let __k_b_29 ← ((__kayo_req_format_val_list ord args)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) "(") __k_b_29)); pure (KayoConcat.kConcat __k_a_30 "))"))) | (KVal.CtorStruct en vn fs) => (do let __k_a_32 ← (do let __k_b_31 ← ((__kayo_req_format_struct_fields ord (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor_struct(" en) "::") vn) "{") __k_b_31)); pure (KayoConcat.kConcat __k_a_32 "})")) | (KVal.Step m tps st ev) => (do let __k_a_40 ← (do let __k_a_38 ← (do let __k_a_37 ← (do let __k_a_35 ← (do let __k_a_34 ← (do let __k_b_33 ← ((__kayo_req_format_val ord st)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "step(" m) ", state=") __k_b_33)); pure (KayoConcat.kConcat __k_a_34 ", tapes={")); let __k_b_36 ← ((__kayo_req_format_struct_fields ord ((__kayo_fn_declared_tapes tps)).entries)); pure (KayoConcat.kConcat __k_a_35 __k_b_36)); pure (KayoConcat.kConcat __k_a_37 "}, event=")); let __k_b_39 ← ((__kayo_req_format_val ord ev)); pure (KayoConcat.kConcat __k_a_38 __k_b_39)); pure (KayoConcat.kConcat __k_a_40 ")")) | (KVal.Pool m next_id items) => (do let __k_a_44 ← (do let __k_a_43 ← (do let __k_a_42 ← (do let __k_b_41 ← ((__kayo_req_format_pool_entries ord (items).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(Pool__" m) "{items: map({") __k_b_41)); pure (KayoConcat.kConcat __k_a_42 "}), next_id: int(")); pure (KayoConcat.kConcat __k_a_43 (toString (next_id : Int)))); pure (KayoConcat.kConcat __k_a_44 ")})")) | (KVal.Closure _ _ _) => (pure "closure"))
+  (match v with | (KVal.Unit ) => (pure "unit") | (KVal.Bool b) => (if b then (pure "bool(true)") else (pure "bool(false)")) | (KVal.Int _ n) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (n : Int))) ")")) | (KVal.U256Val u) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (KayoU256.toStr u)) ")")) | (KVal.F32Val f) => (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF32.toBits f).toNat) (8 : Int))); pure (KayoConcat.kConcat "f32(0x" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 ")")) | (KVal.F64Val f) => (do let __k_a_3 ← (do let __k_b_2 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF64.toBits f).toNat) (16 : Int))); pure (KayoConcat.kConcat "f64(0x" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ")")) | (KVal.Str s) => (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_escape_canon_str_loop s (0 : UInt64) (0 : UInt64))); pure (KayoConcat.kConcat "str(\"" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "\")")) | (KVal.Bytes bs) => (do let __k_a_7 ← (do let __k_b_6 ← (KayoBody.lift (__kayo_fn_format_bytes_dec bs (0 : UInt64) (KayoBytes.len bs) ([] : List String))); pure (KayoConcat.kConcat "bytes([" __k_b_6)); pure (KayoConcat.kConcat __k_a_7 "])")) | (KVal.NoneVal ) => (pure "none") | (KVal.SomeVal inner) => (do let __k_a_9 ← (do let __k_b_8 ← ((__kayo_req_format_val ord inner)); pure (KayoConcat.kConcat "some(" __k_b_8)); pure (KayoConcat.kConcat __k_a_9 ")")) | (KVal.OkVal inner) => (do let __k_a_11 ← (do let __k_b_10 ← ((__kayo_req_format_val ord inner)); pure (KayoConcat.kConcat "ok(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 ")")) | (KVal.ErrVal inner) => (do let __k_a_13 ← (do let __k_b_12 ← ((__kayo_req_format_val ord inner)); pure (KayoConcat.kConcat "err(" __k_b_12)); pure (KayoConcat.kConcat __k_a_13 ")")) | (KVal.Tuple a b) => (do let __k_a_18 ← (do let __k_a_16 ← (do let __k_a_15 ← (do let __k_b_14 ← ((__kayo_req_format_val ord a)); pure (KayoConcat.kConcat "tuple(" __k_b_14)); pure (KayoConcat.kConcat __k_a_15 ", ")); let __k_b_17 ← ((__kayo_req_format_val ord b)); pure (KayoConcat.kConcat __k_a_16 __k_b_17)); pure (KayoConcat.kConcat __k_a_18 ")")) | (KVal.NTuple xs) => ((__kayo_req_format_ntuple ord xs)) | (KVal.List xs) => (do let __k_scrut_19 ← (KayoLift.kLift (__kayo_fn_held_instance v)); (match __k_scrut_19 with | (Option.some _) => (do let __k_arg_20 ← (KayoLift.kLift (__kayo_fn_instance_struct v)); (__kayo_req_format_val ord __k_arg_20)) | Option.none => (do let __k_a_22 ← (do let __k_b_21 ← ((__kayo_req_format_val_list ord xs)); pure (KayoConcat.kConcat "list([" __k_b_21)); pure (KayoConcat.kConcat __k_a_22 "])")))) | (KVal.Map m) => (do let __k_a_25 ← (do let __k_b_24 ← (do let __k_arg_23 ← (KayoBody.lift (__kayo_fn_ordered_entries ord m)); (__kayo_req_format_map_entries ord __k_arg_23)); pure (KayoConcat.kConcat "map({" __k_b_24)); pure (KayoConcat.kConcat __k_a_25 "})")) | (KVal.Set s) => (do let __k_a_28 ← (do let __k_b_27 ← (do let __k_arg_26 ← (KayoBody.lift (__kayo_fn_ordered_entries ord s)); (__kayo_req_format_set_entries ord __k_arg_26)); pure (KayoConcat.kConcat "set({" __k_b_27)); pure (KayoConcat.kConcat __k_a_28 "})")) | (KVal.Struct name fs) => (do let __k_a_30 ← (do let __k_b_29 ← ((__kayo_req_format_struct_fields ord (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" name) "{") __k_b_29)); pure (KayoConcat.kConcat __k_a_30 "})")) | (KVal.Ctor en vn args) => (if ((UInt64.ofNat (args).length) == (0 : UInt64)) then (pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) ")")) else (do let __k_a_32 ← (do let __k_b_31 ← ((__kayo_req_format_val_list ord args)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) "(") __k_b_31)); pure (KayoConcat.kConcat __k_a_32 "))"))) | (KVal.CtorStruct en vn fs) => (do let __k_a_34 ← (do let __k_b_33 ← ((__kayo_req_format_struct_fields ord (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor_struct(" en) "::") vn) "{") __k_b_33)); pure (KayoConcat.kConcat __k_a_34 "})")) | (KVal.Step m tps st ev) => (do let __k_a_42 ← (do let __k_a_40 ← (do let __k_a_39 ← (do let __k_a_37 ← (do let __k_a_36 ← (do let __k_b_35 ← ((__kayo_req_format_val ord st)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "step(" m) ", state=") __k_b_35)); pure (KayoConcat.kConcat __k_a_36 ", tapes={")); let __k_b_38 ← ((__kayo_req_format_struct_fields ord ((__kayo_fn_declared_tapes tps)).entries)); pure (KayoConcat.kConcat __k_a_37 __k_b_38)); pure (KayoConcat.kConcat __k_a_39 "}, event=")); let __k_b_41 ← ((__kayo_req_format_val ord ev)); pure (KayoConcat.kConcat __k_a_40 __k_b_41)); pure (KayoConcat.kConcat __k_a_42 ")")) | (KVal.Pool m next_id items) => (do let __k_a_46 ← (do let __k_a_45 ← (do let __k_a_44 ← (do let __k_b_43 ← ((__kayo_req_format_pool_entries ord (items).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(Pool__" m) "{items: map({") __k_b_43)); pure (KayoConcat.kConcat __k_a_44 "}), next_id: int(")); pure (KayoConcat.kConcat __k_a_45 (toString (next_id : Int)))); pure (KayoConcat.kConcat __k_a_46 ")})")) | (KVal.Closure _ _ _) => (pure "closure"))
 def __kayo_body_format_val_list (ord : DeclOrder) (xs : (List KVal)) : KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty String :=
   (do let __k_arg_4 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let v := __fold_el_1; (do let __k_e_3 ← ((__kayo_req_format_val ord v)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_4 ", "))
 def kayo_format_map_entries_body : kayo_format_map_entriesIn → KayoBody kayo_format_map_entriesIn kayo_format_map_entriesOut Empty kayo_format_map_entriesOut
   | .call_format_map_entries ord entries => do let v ← __kayo_body_format_map_entries ord entries; pure (.ret_format_map_entries v)
   | .call_format_ntuple ord xs => do let v ← __kayo_body_format_ntuple ord xs; pure (.ret_format_ntuple v)
   | .call_format_pool_entries ord entries => do let v ← __kayo_body_format_pool_entries ord entries; pure (.ret_format_pool_entries v)
-  | .call_format_pool_item ord v => do let v ← __kayo_body_format_pool_item ord v; pure (.ret_format_pool_item v)
   | .call_format_set_entries ord entries => do let v ← __kayo_body_format_set_entries ord entries; pure (.ret_format_set_entries v)
   | .call_format_struct_fields ord entries => do let v ← __kayo_body_format_struct_fields ord entries; pure (.ret_format_struct_fields v)
   | .call_format_val ord v => do let v ← __kayo_body_format_val ord v; pure (.ret_format_val v)
@@ -815,13 +756,6 @@ theorem kayo_format_pool_entries_fuel_mono : FuelMono (runFuel kayo_format_pool_
 theorem kayo_format_pool_entries_step_eq (__r : kayo_format_map_entriesIn → Outcome kayo_format_map_entriesOut) (ord : DeclOrder) (entries : (List (Int × KVal))) :
     kayo_format_pool_entries_step __r (.call_format_pool_entries ord entries) =
       KayoProg.run (do let v ← __kayo_body_format_pool_entries ord entries; pure (.ret_format_pool_entries v)) __r := rfl
-abbrev kayo_format_pool_itemIn := kayo_format_map_entriesIn
-abbrev kayo_format_pool_itemOut := kayo_format_map_entriesOut
-abbrev kayo_format_pool_item_step := kayo_format_map_entries_step
-theorem kayo_format_pool_item_fuel_mono : FuelMono (runFuel kayo_format_pool_item_step) := kayo_format_map_entries_fuel_mono
-theorem kayo_format_pool_item_step_eq (__r : kayo_format_map_entriesIn → Outcome kayo_format_map_entriesOut) (ord : DeclOrder) (v : KVal) :
-    kayo_format_pool_item_step __r (.call_format_pool_item ord v) =
-      KayoProg.run (do let v ← __kayo_body_format_pool_item ord v; pure (.ret_format_pool_item v)) __r := rfl
 abbrev kayo_format_set_entriesIn := kayo_format_map_entriesIn
 abbrev kayo_format_set_entriesOut := kayo_format_map_entriesOut
 abbrev kayo_format_set_entries_step := kayo_format_map_entries_step
@@ -868,12 +802,6 @@ def __kayo_fn_format_pool_entries_fuel (fuel : Nat) (ord : DeclOrder) (entries :
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_format_pool_entries := @__kayo_fn_format_pool_entries_fuel
 def __kayo_fn_format_pool_entries (ord : DeclOrder) (entries : (List (Int × KVal))) : Outcome String := __kayo_fn_format_pool_entries_fuel defaultFuel ord entries
-def __kayo_fn_format_pool_item_fuel (fuel : Nat) (ord : DeclOrder) (v : KVal) : Outcome String := do
-  match ← runFuel kayo_format_map_entries_step fuel (.call_format_pool_item ord v) with
-  | .ret_format_pool_item v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_pool_item := @__kayo_fn_format_pool_item_fuel
-def __kayo_fn_format_pool_item (ord : DeclOrder) (v : KVal) : Outcome String := __kayo_fn_format_pool_item_fuel defaultFuel ord v
 def __kayo_fn_format_set_entries_fuel (fuel : Nat) (ord : DeclOrder) (entries : (List (KVal × Bool))) : Outcome String := do
   match ← runFuel kayo_format_map_entries_step fuel (.call_format_set_entries ord entries) with
   | .ret_format_set_entries v => pure v

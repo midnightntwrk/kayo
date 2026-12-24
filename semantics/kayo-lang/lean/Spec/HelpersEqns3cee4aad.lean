@@ -142,50 +142,6 @@ theorem format_pool_entries_request_run (__k : Nat) (ord : DeclOrder) (entries :
   cases __kayo_fn_format_pool_entries_fuel __k ord entries <;> rfl
 
 
-theorem format_pool_item_zero (ord : DeclOrder) (v : KVal) :
-    __kayo_fn_format_pool_item_fuel 0 ord v = .timeout := rfl
-
-theorem format_pool_item_raw_succ (__k : Nat) (ord : DeclOrder) (v : KVal) :
-    runFuel kayo_format_map_entries_step (__k + 1) (.call_format_pool_item ord v) =
-      tagOutcome kayo_format_map_entriesOut.ret_format_pool_item (KayoProg.run (__kayo_body_format_pool_item ord v) (runFuel kayo_format_map_entries_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_pool_item ord v) (runFuel kayo_format_map_entries_step __k) kayo_format_map_entriesOut.ret_format_pool_item
-
-theorem format_pool_item_succ (__k : Nat) (ord : DeclOrder) (v : KVal) :
-    __kayo_fn_format_pool_item_fuel (__k + 1) ord v = KayoProg.run (__kayo_body_format_pool_item ord v) (runFuel kayo_format_map_entries_step __k) := by
-  unfold __kayo_fn_format_pool_item_fuel
-  rw [format_pool_item_raw_succ]
-  cases KayoProg.run (__kayo_body_format_pool_item ord v) (runFuel kayo_format_map_entries_step __k) <;> rfl
-
-theorem format_pool_item_dispatch (__k : Nat) (ord : DeclOrder) (v : KVal) :
-    runFuel kayo_format_map_entries_step __k (.call_format_pool_item ord v) = tagOutcome kayo_format_map_entriesOut.ret_format_pool_item (__kayo_fn_format_pool_item_fuel __k ord v) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [format_pool_item_raw_succ, format_pool_item_succ]
-
-theorem format_pool_item_return_tag (__k : Nat) (ord : DeclOrder) (v : KVal) (__out : kayo_format_map_entriesOut)
-    (__h : runFuel kayo_format_map_entries_step __k (.call_format_pool_item ord v) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_pool_item __v ∧ __kayo_fn_format_pool_item_fuel __k ord v = .ok __v := by
-  rw [format_pool_item_dispatch] at __h
-  cases __r : __kayo_fn_format_pool_item_fuel __k ord v <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem format_pool_item_request_eval {ε : Type} (__k : Nat) (ord : DeclOrder) (v : KVal) :
-    KayoProg.eval (__kayo_req_format_pool_item (ε := ε) ord v) (runFuel kayo_format_map_entries_step __k) =
-      match __kayo_fn_format_pool_item_fuel __k ord v with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_format_pool_item KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_pool_item_dispatch]
-  cases __kayo_fn_format_pool_item_fuel __k ord v <;> rfl
-
-theorem format_pool_item_request_run (__k : Nat) (ord : DeclOrder) (v : KVal) :
-    KayoProg.run (__kayo_req_format_pool_item (ε := Empty) ord v) (runFuel kayo_format_map_entries_step __k) = __kayo_fn_format_pool_item_fuel __k ord v := by
-  unfold KayoProg.run
-  rw [format_pool_item_request_eval]
-  cases __kayo_fn_format_pool_item_fuel __k ord v <;> rfl
-
-
 theorem format_set_entries_zero (ord : DeclOrder) (entries : (List (KVal × Bool))) :
     __kayo_fn_format_set_entries_fuel 0 ord entries = .timeout := rfl
 

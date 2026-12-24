@@ -2,11 +2,14 @@ module
 public import KayoPrelude
 public import Spec.AstDecls
 public import Spec.CheckDecls
+public import Spec.ElaborateDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
 public import Spec.KayoLangIrCoreAstDecls
 public import Spec.KayoRegexAstDecls
 public import Spec.KayoRegexRegexDecls
+public import Spec.TyformsDecls
+public import Spec.VerifyDecls
 
 @[expose] public section
 set_option autoImplicit false

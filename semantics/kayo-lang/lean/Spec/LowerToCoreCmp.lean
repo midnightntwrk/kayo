@@ -2,11 +2,14 @@ module
 public import Spec.LowerToCoreDecls
 public import Spec.AstCmp
 public import Spec.CheckCmp
+public import Spec.ElaborateCmp
 public import Spec.EvalBaseCmp
 public import Spec.HelpersCmp
 public import Spec.KayoLangIrCoreAstCmp
 public import Spec.KayoRegexAstCmp
 public import Spec.KayoRegexRegexCmp
+public import Spec.TyformsCmp
+public import Spec.VerifyCmp
 
 @[expose] public section
 set_option autoImplicit false

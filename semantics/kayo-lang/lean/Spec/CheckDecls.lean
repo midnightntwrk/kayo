@@ -1,10 +1,13 @@
 module
 public import KayoPrelude
 public import Spec.AstDecls
+public import Spec.ElaborateDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
 public import Spec.KayoRegexAstDecls
 public import Spec.KayoRegexRegexDecls
+public import Spec.TyformsDecls
+public import Spec.VerifyDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -83,7 +86,7 @@ structure NamedConst where
   value : (Option Int)
   «private» : Bool
   foreign : Bool
-structure NatForm where
+structure NatForm_m5check where
   constant : Int
   terms : (List (String × Int))
 structure NatScope where

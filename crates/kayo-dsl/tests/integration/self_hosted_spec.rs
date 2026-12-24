@@ -72,7 +72,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     spec_files.sort();
-    assert_eq!(spec_files.len(), 9, "expected 9 self-hosted spec .kayo files");
+    assert_eq!(spec_files.len(), 12, "expected 12 self-hosted spec .kayo files");
     files.extend(spec_files);
 
     let mut parsed_ok = 0usize;
@@ -348,7 +348,7 @@ test t { pick(false) }"#,
             "neg_index",
         ),
         (
-            r#"fn f() -> U8 { let _ = undef("unused"); 1 }
+            r#"fn f() -> U8 { let _: U8 = undef("unused"); 1 }
 test t { f() }"#,
             "unused",
         ),

@@ -2,11 +2,14 @@ module
 public import Spec.EvalDecls
 public import Spec.AstCanon
 public import Spec.CheckCanon
+public import Spec.ElaborateCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
 public import Spec.KayoRegexAstCanon
 public import Spec.KayoRegexRegexCanon
 public import Spec.LimitsCanon
+public import Spec.TyformsCanon
+public import Spec.VerifyCanon
 
 @[expose] public section
 set_option autoImplicit false

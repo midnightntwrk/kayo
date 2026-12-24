@@ -877,6 +877,10 @@ fn self_hosted_spec_tests_pin_smoke_and_private_import() {
                 "self_hosted_private_import".to_owned(),
                 "tuple(err(str(\"private-import\")), tuple(ok(str(\"ok\")), tuple(err(str(\"private-import\")), ok(str(\"ok\")))))".to_owned()
             ),
+            (
+                "self_hosted_corrupted_elaboration".to_owned(),
+                "list([])".to_owned()
+            ),
         ]
     );
 }
@@ -1036,7 +1040,7 @@ fn spec_self_tests_run_on_all_legs() {
         .iter()
         .filter(|c| c.group_key == "spec-self-tests")
         .collect();
-    assert_eq!(cases.len(), 2);
+    assert_eq!(cases.len(), 3);
     let smoke = cases
         .iter()
         .find(|c| c.id == "spec::self_hosted_kayo_smoke")

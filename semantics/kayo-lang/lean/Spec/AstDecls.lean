@@ -9,6 +9,38 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+mutual
+inductive KType where
+  | Unit : KType
+  | Bool : KType
+  | U8 : KType
+  | U16 : KType
+  | U32 : KType
+  | U64 : KType
+  | I64 : KType
+  | U256 : KType
+  | F32 : KType
+  | F64 : KType
+  | Int : KType
+  | Str : KType
+  | Bytes : KType
+  | Named : String → KType
+  | LiteralRange : Int → Int → KType
+  | Any : KType
+  | Conflict : KType
+  | MachineStep : KType → KType
+  | MachineTapes : KType → KType
+  | Generic : String → KTypeList → KType
+  | Tuple : KType → KTypeList → KType
+  | NatLit : Int → KType
+  | NatAdd : KType → KType → KType
+  | NatSub : KType → KType → KType
+  | NatMul : KType → KType → KType
+inductive KTypeList where
+  | Nil : KTypeList
+  | Single : KType → KTypeList
+  | Cons : KType → KTypeList → KTypeList
+end
 inductive KBitField where
   | Lit : Int → Int → KBitField
   | HexLit : String → Int → KBitField
@@ -58,38 +90,6 @@ inductive KPatList where
   | Nil : KPatList
   | Single : KPat → KPatList
   | Cons : KPat → KPatList → KPatList
-end
-mutual
-inductive KType where
-  | Unit : KType
-  | Bool : KType
-  | U8 : KType
-  | U16 : KType
-  | U32 : KType
-  | U64 : KType
-  | I64 : KType
-  | U256 : KType
-  | F32 : KType
-  | F64 : KType
-  | Int : KType
-  | Str : KType
-  | Bytes : KType
-  | Named : String → KType
-  | LiteralRange : Int → Int → KType
-  | Any : KType
-  | Conflict : KType
-  | MachineStep : KType → KType
-  | MachineTapes : KType → KType
-  | Generic : String → KTypeList → KType
-  | Tuple : KType → KTypeList → KType
-  | NatLit : Int → KType
-  | NatAdd : KType → KType → KType
-  | NatSub : KType → KType → KType
-  | NatMul : KType → KType → KType
-inductive KTypeList where
-  | Nil : KTypeList
-  | Single : KType → KTypeList
-  | Cons : KType → KTypeList → KTypeList
 end
 inductive KEffectBind where
   | Bind : String → String → KEffectBind
@@ -278,6 +278,9 @@ inductive KLawBody where
   | ForallVals : (List KParam) → KExpr → KLawBody
 inductive KMappingArm where
   | Arm : KPat → KPat → KMappingArm
+inductive KGenericParams where
+  | None : KGenericParams
+  | Some : KGenericParamList → KGenericParams
 inductive KUsingGroup where
   | Group : String → String → KUsingGroup
   | Except : String → String → KIdList → KUsingGroup
@@ -298,9 +301,6 @@ inductive KOptWith where
   | With : (List KHookBind) → KOptWith
 inductive KTestDecl where
   | Test : String → (Option KOptWith) → KBlock → KTestDecl
-inductive KGenericParams where
-  | None : KGenericParams
-  | Some : KGenericParamList → KGenericParams
 inductive KFnDecl where
   | Fn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
   | PartialFn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl

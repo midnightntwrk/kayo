@@ -1,6 +1,7 @@
 module
 public import Spec.Eval
 public import Spec.CheckEqns
+public import Spec.ElaborateEqns
 public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
 public import Spec.KayoRegexRegexEqns
