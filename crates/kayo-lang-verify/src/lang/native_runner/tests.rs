@@ -2287,7 +2287,8 @@ fn legal_names_do_not_meet_instance_names() {
     ] {
         assert_eq!(three_legs(src), [int(want)], "{src}");
         let core = elaborate_spec(src).expect("elaborates");
-        let lean = crate::lang::backend::Backend::emit(&crate::lang::backend::lean::LeanBackend, &core);
+        let closed = crate::lang::backend::lean::lean_exec_program(&core).expect("closes");
+        let lean = crate::lang::backend::Backend::emit(&crate::lang::backend::lean::LeanBackend, &closed);
         assert!(lean.is_ok(), "{src}: {:?}", lean.err());
     }
 }
