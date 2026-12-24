@@ -205,6 +205,7 @@ impl IdeInvariantReport {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ProviderCacheKey {
     world1_digest: String,
+    queries_digest: [u8; 32],
     spec_name: String,
     grammar: Option<String>,
     extensions: Vec<String>,
@@ -212,6 +213,18 @@ struct ProviderCacheKey {
     symbols: Option<String>,
     refs: Option<String>,
     hover: Option<String>,
+}
+
+fn compute_queries_digest(core: &CoreProgram) -> [u8; 32] {
+    let mut queries: Vec<_> = core.queries.iter().collect();
+    queries.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut hasher = blake3::Hasher::new();
+    kayo_cas_core::update_len_prefixed(&mut hasher, b"kayo-ide-hillclimb-queries/1");
+    for q in queries {
+        let bytes = serde_json::to_vec(q).unwrap_or_else(|_| format!("{q:?}").into_bytes());
+        kayo_cas_core::update_len_prefixed(&mut hasher, &bytes);
+    }
+    *hasher.finalize().as_bytes()
 }
 
 #[derive(Clone)]
@@ -234,6 +247,7 @@ fn cached_providers_for(
     let ide_spec = ide.cloned().unwrap_or_default();
     let key = ProviderCacheKey {
         world1_digest: core.compute_world1_digest(),
+        queries_digest: compute_queries_digest(core),
         spec_name: spec_name.to_owned(),
         grammar: ide_spec.grammar.clone(),
         extensions: ide_spec.extensions.clone(),
@@ -810,8 +824,9 @@ fn run_parity_for_docs(
     let cancel = CancelToken::new();
     let uri_label = focus.unwrap_or("<workspace>");
     let core_res = providers.core_eval.analyze(docs, focus, &cancel);
+    let native_before = providers.native.native_execution_count();
     let native_res = providers.native.analyze(docs, focus, &cancel);
-    if providers.native.ran_natively() {
+    if providers.native.native_execution_count() > native_before {
         report.native_executed += 1;
         report.parity_checks += 1;
     }
@@ -826,8 +841,9 @@ fn run_parity_for_docs(
 
     #[cfg(feature = "wasm-hooks")]
     if check_wasm {
+        let wasm_before = providers.wasm.wasm_execution_count();
         let wasm_res = providers.wasm.analyze(docs, focus, &cancel);
-        if providers.wasm.ran_in_wasm() {
+        if providers.wasm.wasm_execution_count() > wasm_before {
             report.wasm_executed += 1;
             report.parity_checks += 1;
             report.wasm_leg_checked = true;
@@ -899,10 +915,11 @@ fn check_provider_parity(
                 let core_h = providers
                     .core_eval
                     .hover(&single_docs, &input.uri, line, col, &cancel);
+                let native_before = providers.native.native_execution_count();
                 let native_h = providers
                     .native
                     .hover(&single_docs, &input.uri, line, col, &cancel);
-                if providers.native.ran_natively() {
+                if providers.native.native_execution_count() > native_before {
                     report.native_executed += 1;
                     report.parity_checks += 1;
                 }
@@ -910,10 +927,11 @@ fn check_provider_parity(
 
                 #[cfg(feature = "wasm-hooks")]
                 if check_wasm_leg {
+                    let wasm_before = providers.wasm.wasm_execution_count();
                     let wasm_h = providers
                         .wasm
                         .hover(&single_docs, &input.uri, line, col, &cancel);
-                    if providers.wasm.ran_in_wasm() {
+                    if providers.wasm.wasm_execution_count() > wasm_before {
                         report.wasm_executed += 1;
                         report.parity_checks += 1;
                         report.wasm_leg_checked = true;
@@ -1619,5 +1637,100 @@ mod tests {
         let roundtrip: IdeInvariantReport =
             serde_json::from_str(&json).expect("deserialize report");
         assert_eq!(roundtrip, report);
+    }
+
+    #[test]
+    fn provider_cache_invalidates_on_world2_query_hook_edit() {
+        let spec_v1 = r#"
+pub struct QSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct QDiag {
+    span: QSpan,
+    message: Str,
+}
+
+query q_diag(text: Str) -> List<QDiag> {
+    let _ = text;
+    [new QDiag {
+        span: new QSpan { start: 0, end: 0 },
+        message: "v1-query-diag",
+    }]
+}
+"#;
+        let spec_v2 = r#"
+pub struct QSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct QDiag {
+    span: QSpan,
+    message: Str,
+}
+
+query q_diag(text: Str) -> List<QDiag> {
+    let _ = text;
+    [new QDiag {
+        span: new QSpan { start: 0, end: 0 },
+        message: "v2-query-diag-mutated",
+    }]
+}
+"#;
+        let core_v1 = Arc::new(
+            kayo_lang_verify::lang::elaborate_spec(spec_v1).expect("elaborate query spec v1"),
+        );
+        let core_v2 = Arc::new(
+            kayo_lang_verify::lang::elaborate_spec(spec_v2).expect("elaborate query spec v2"),
+        );
+        assert_eq!(
+            core_v1.compute_world1_digest(),
+            core_v2.compute_world1_digest(),
+            "World-2 query edit leaves World-1 digest unchanged"
+        );
+        assert_ne!(
+            compute_queries_digest(&core_v1),
+            compute_queries_digest(&core_v2),
+            "queries digest must change when query hook body is mutated"
+        );
+
+        let ide = IdeManifestSpec {
+            diag: Some("q_diag".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let p1 = cached_providers_for(&core_v1, Some(&ide), "query-cache-test");
+        let p2 = cached_providers_for(&core_v2, Some(&ide), "query-cache-test");
+        assert!(!Arc::ptr_eq(&p1.core_eval, &p2.core_eval));
+        assert!(!Arc::ptr_eq(&p1.native, &p2.native));
+        #[cfg(feature = "wasm-hooks")]
+        assert!(!Arc::ptr_eq(&p1.wasm, &p2.wasm));
+
+        let docs = BTreeMap::from([("file:///a.txt".to_owned(), "hello".to_owned())]);
+        let cancel = CancelToken::new();
+        let out1 = p1
+            .native
+            .analyze(&docs, Some("file:///a.txt"), &cancel)
+            .expect("v1 native analyze");
+        let out2 = p2
+            .native
+            .analyze(&docs, Some("file:///a.txt"), &cancel)
+            .expect("v2 native analyze");
+        assert_eq!(out1.diagnostics[0].message, "v1-query-diag");
+        assert_eq!(out2.diagnostics[0].message, "v2-query-diag-mutated");
+        #[cfg(feature = "wasm-hooks")]
+        {
+            let w1 = p1
+                .wasm
+                .analyze(&docs, Some("file:///a.txt"), &cancel)
+                .expect("v1 wasm analyze");
+            let w2 = p2
+                .wasm
+                .analyze(&docs, Some("file:///a.txt"), &cancel)
+                .expect("v2 wasm analyze");
+            assert_eq!(w1.diagnostics[0].message, "v1-query-diag");
+            assert_eq!(w2.diagnostics[0].message, "v2-query-diag-mutated");
+        }
     }
 }

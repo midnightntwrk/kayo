@@ -136,20 +136,30 @@ impl CachedVerifyOverlayProvider {
         }
     }
 
-    /// Looks up a cached [`LawProofEntry`] for `law_name` from the in-memory map or the optional
-    /// [`ArtifactCache`] (strictly read-only; never spawns Z3).
-    ///
-    /// Matches both canonical (`mod__law`) and unqualified source names.
+    /// Looks up a cached [`LawProofEntry`] for `law_name` in the root module from the in-memory
+    /// map or the optional [`ArtifactCache`] (strictly read-only; never spawns Z3).
     #[must_use]
     pub fn cached_law_verdict(&self, law_name: &str) -> Option<LawProofEntry> {
+        self.cached_law_verdict_for_uri(law_name, None)
+    }
+
+    /// Looks up a cached [`LawProofEntry`] for `law_name` scoped to the module owning `uri`
+    /// (defaulting to the root module when `uri` is `None` or does not match an imported module)
+    /// from the in-memory map or optional [`ArtifactCache`] (strictly read-only; never spawns Z3).
+    #[must_use]
+    pub fn cached_law_verdict_for_uri(
+        &self,
+        law_name: &str,
+        uri: Option<&str>,
+    ) -> Option<LawProofEntry> {
         if let Ok(guard) = self.cached_laws.read()
-            && let Some(entry) = self.lookup_decl_in_map(&guard, DeclNamespace::Law, law_name, None)
+            && let Some(entry) = self.lookup_decl_in_map(&guard, DeclNamespace::Law, law_name, uri)
         {
             return Some(entry.clone());
         }
         let cache = self.cache.as_deref()?;
         let from_cas = prove::lookup_cached_law_verdicts(&self.core, cache, &self.toolchain);
-        self.lookup_decl_in_map(&from_cas, DeclNamespace::Law, law_name, None)
+        self.lookup_decl_in_map(&from_cas, DeclNamespace::Law, law_name, uri)
             .cloned()
     }
 
@@ -179,6 +189,60 @@ impl CachedVerifyOverlayProvider {
         self.try_warm_prove_laws(rlimit).unwrap_or_default()
     }
 
+    fn resolve_owner_for_uri(&self, uri: Option<&str>) -> Option<&str> {
+        let root = self.core.modules.last().map(|m| m.id.as_str());
+        let Some(u) = uri.filter(|u| !u.is_empty()) else {
+            return root;
+        };
+        if let Some(entry) = &self.entry_path {
+            let uri_path = uri_to_path_buf(u);
+            let canon_uri = std::fs::canonicalize(&uri_path).unwrap_or(uri_path);
+            let canon_entry = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.clone());
+            if canon_uri == canon_entry {
+                return root;
+            }
+            if let Some(base_dir) = entry.parent() {
+                for m in &self.core.modules {
+                    let mod_path = base_dir.join(&m.rel_path);
+                    let canon_mod = std::fs::canonicalize(&mod_path).unwrap_or(mod_path);
+                    if canon_mod == canon_uri {
+                        return Some(m.id.as_str());
+                    }
+                }
+            }
+        }
+        let norm_uri = normalize_slash_path(u);
+        let mut best: Option<(usize, &str)> = None;
+        for m in &self.core.modules {
+            let rel = m.rel_path.replace('\\', "/");
+            let matches_rel = norm_uri == rel || norm_uri.ends_with(&format!("/{rel}"));
+            if matches_rel && best.is_none_or(|(best_len, _)| rel.len() > best_len) {
+                best = Some((rel.len(), m.id.as_str()));
+            }
+        }
+        best.map(|(_, id)| id).or(root)
+    }
+
+    fn owner_of_decl(&self, ns: DeclNamespace, canonical: &str) -> Option<&str> {
+        if let Some(owner) = self.core.decl_modules.get(ns, canonical) {
+            return Some(owner.as_str());
+        }
+        if ns == DeclNamespace::Law
+            && let Some((prefix, _)) = canonical.split_once("::")
+            && let Some(owner) = self
+                .core
+                .decl_modules
+                .get(DeclNamespace::LawGroup, prefix)
+                .or_else(|| self.core.decl_modules.get(DeclNamespace::Effect, prefix))
+        {
+            return Some(owner.as_str());
+        }
+        if self.core.modules.len() == 1 {
+            return self.core.modules.first().map(|m| m.id.as_str());
+        }
+        None
+    }
+
     fn lookup_decl_in_map<'a, T>(
         &self,
         map: &'a BTreeMap<String, T>,
@@ -186,49 +250,12 @@ impl CachedVerifyOverlayProvider {
         name: &str,
         uri: Option<&str>,
     ) -> Option<&'a T> {
-        if let Some(found) = map.get(name) {
-            return Some(found);
-        }
-        let matches: Vec<(&String, &T)> = map
-            .iter()
-            .filter(|(k, _)| {
-                self.core.decl_modules.source_name(k) == name
-                    || k.rsplit_once("__").is_some_and(|(_, local)| local == name)
-            })
-            .collect();
-        if matches.len() == 1 {
-            return Some(matches[0].1);
-        }
-        let uri_stem = uri.and_then(|u| {
-            let tail = u.rsplit('/').next().unwrap_or(u);
-            tail.strip_suffix(".kayo")
-        });
-        if let Some(stem) = uri_stem {
-            let suffix = format!("::{stem}");
-            let prefix = format!("{stem}__");
-            let mid = format!("__{stem}__");
-            if let Some((_, val)) = matches.iter().find(|(k, _)| {
-                self.core
-                    .decl_modules
-                    .get(ns, k)
-                    .is_some_and(|owner| owner == stem || owner.ends_with(&suffix))
-                    || k.starts_with(&prefix)
-                    || k.contains(&mid)
-            }) {
-                return Some(*val);
-            }
-        }
-        if let Some(root) = self.core.modules.last().map(|m| m.id.as_str())
-            && let Some((_, val)) = matches.iter().find(|(k, _)| {
-                self.core
-                    .decl_modules
-                    .get(ns, k)
-                    .is_some_and(|owner| owner == root)
-            })
-        {
-            return Some(*val);
-        }
-        matches.first().map(|(_, v)| *v)
+        let target_owner = self.resolve_owner_for_uri(uri)?;
+        map.iter().find_map(|(k, v)| {
+            let owner_matches = self.owner_of_decl(ns, k) == Some(target_owner);
+            let name_matches = k == name || self.core.decl_modules.source_name(k) == name;
+            (owner_matches && name_matches).then_some(v)
+        })
     }
 
     fn resolve_cached_map(
@@ -303,7 +330,7 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
                 return Err(IdeProviderError::Cancelled);
             }
             if let Some(&n) =
-                self.lookup_decl_in_map(&mutants, DeclNamespace::Value, &decl.name, Some(uri))
+                self.lookup_decl_in_map(&mutants, decl.ns, &decl.name, Some(uri))
                 && n > 0
             {
                 lenses.push(IdeCodeLens {
@@ -384,6 +411,16 @@ fn format_law_overlay_title(entry: Option<&LawProofEntry>, surviving_mutants: Op
     }
 }
 
+fn uri_to_path_buf(uri: &str) -> PathBuf {
+    PathBuf::from(uri.strip_prefix("file://").unwrap_or(uri))
+}
+
+fn normalize_slash_path(raw: &str) -> String {
+    raw.strip_prefix("file://")
+        .unwrap_or(raw)
+        .replace('\\', "/")
+}
+
 struct LawAnchor {
     name: String,
     range: IdeRange,
@@ -392,6 +429,7 @@ struct LawAnchor {
 }
 
 struct DeclAnchor {
+    ns: DeclNamespace,
     name: String,
     range: IdeRange,
 }
@@ -431,10 +469,12 @@ fn extract_decl_anchors(text: &str) -> ExtractedAnchors {
                     }
                 }
                 TopItem::Fn(f) => other_decls.push(DeclAnchor {
+                    ns: DeclNamespace::Value,
                     name: f.name.clone(),
                     range: IdeRange::from_span(src, f.span),
                 }),
                 TopItem::Machine(m) => other_decls.push(DeclAnchor {
+                    ns: DeclNamespace::Machine,
                     name: m.name.clone(),
                     range: IdeRange::from_span(src, m.span),
                 }),
@@ -774,10 +814,9 @@ law entry_check: forall x: Int . triple(x) == x + x + x;
             .with_toolchain(tc);
         let cancel = CancelToken::new();
 
-        // Canonical `helper__triple_eq` must match unqualified `law triple_eq:` in `helper.kayo`.
         provider.set_cached_laws(vec![
             LawProofEntry {
-                name: "helper__triple_eq".to_owned(),
+                name: "triple_eq".to_owned(),
                 status: LawProofStatus::Proved,
                 detail: None,
             },
@@ -799,9 +838,20 @@ law entry_check: forall x: Int . triple(x) == x + x + x;
         assert_eq!(helper_hints[0].label, "✓ Z3 Proved");
         assert_eq!(
             provider
-                .cached_law_verdict("triple_eq")
+                .cached_law_verdict_for_uri("triple_eq", Some("file:///helper.kayo"))
                 .map(|e| e.status),
             Some(LawProofStatus::Proved)
+        );
+        assert_eq!(
+            provider
+                .cached_law_verdict("entry_check")
+                .map(|e| e.status),
+            Some(LawProofStatus::Proved)
+        );
+        assert_eq!(
+            provider.cached_law_verdict("triple_eq"),
+            None,
+            "root lookup must not return helper module's law"
         );
 
         // Prover / Z3-lowering error MUST propagate from `try_warm_prove_laws` instead of
@@ -836,5 +886,88 @@ law entry_check: forall x: Int . triple(x) == x + x + x;
             )
             .expect("multi-file try_law");
         assert_eq!(verdict.status, "proved", "{verdict:?}");
+    }
+
+    #[test]
+    fn ide_verify_same_law_name_across_modules_never_cross_contaminates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let helper_path = dir.path().join("helper.kayo");
+        let entry_path = dir.path().join("main.kayo");
+        let helper_src =
+            "pub fn triple(x: Int) -> Int { x + x + x }\npub law foo: forall x: Int . triple(x) == x * 3;\n";
+        let entry_src =
+            "import helper::{triple};\nlaw foo: forall x: Int . triple(x) == x + x + x;\n";
+        std::fs::write(&helper_path, helper_src).expect("write helper.kayo");
+        std::fs::write(&entry_path, entry_src).expect("write main.kayo");
+
+        let (_, core) =
+            crate::lang::load_and_elaborate_with_overrides(&entry_path, &BTreeMap::new())
+                .expect("elaborate colliding-law project");
+        let core = Arc::new(core);
+        assert!(core.smt.laws.iter().any(|l| l.name == "foo_m6helper"));
+        assert!(core.smt.laws.iter().any(|l| l.name == "foo"));
+        assert_eq!(
+            core.decl_modules.get(DeclNamespace::Law, "foo_m6helper").map(String::as_str),
+            Some("helper")
+        );
+        assert_eq!(
+            core.decl_modules.get(DeclNamespace::Law, "foo").map(String::as_str),
+            Some("main")
+        );
+
+        let helper_uri = format!("file://{}", helper_path.display());
+        let main_uri = format!("file://{}", entry_path.display());
+        let cancel = CancelToken::new();
+
+        let helper_only = CachedVerifyOverlayProvider::new(Arc::clone(&core))
+            .with_entry_path(entry_path.clone())
+            .with_cached_laws(vec![LawProofEntry {
+                name: "foo_m6helper".to_owned(),
+                status: LawProofStatus::Proved,
+                detail: None,
+            }]);
+        assert_eq!(
+            helper_only.code_lenses(&helper_uri, helper_src, &cancel).expect("helper lenses")[0].title,
+            "✓ Z3 Proved"
+        );
+        assert_eq!(
+            helper_only.inlay_hints(&helper_uri, helper_src, &cancel).expect("helper hints")[0].label,
+            "✓ Z3 Proved"
+        );
+        assert_eq!(
+            helper_only.cached_law_verdict_for_uri("foo", Some(&helper_uri)).map(|e| e.status),
+            Some(LawProofStatus::Proved)
+        );
+        assert_eq!(
+            helper_only.code_lenses(&main_uri, entry_src, &cancel).expect("main lenses")[0].title,
+            "◦ Law (run prove)"
+        );
+        assert_eq!(
+            helper_only.inlay_hints(&main_uri, entry_src, &cancel).expect("main hints")[0].label,
+            "◦ Law (run prove)"
+        );
+        assert_eq!(helper_only.cached_law_verdict("foo"), None);
+        assert_eq!(helper_only.cached_law_verdict_for_uri("foo", Some(&main_uri)), None);
+
+        let main_only = CachedVerifyOverlayProvider::new(Arc::clone(&core))
+            .with_entry_path(entry_path)
+            .with_cached_laws(vec![LawProofEntry {
+                name: "foo".to_owned(),
+                status: LawProofStatus::Proved,
+                detail: None,
+            }]);
+        assert_eq!(
+            main_only.code_lenses(&helper_uri, helper_src, &cancel).expect("helper rev")[0].title,
+            "◦ Law (run prove)"
+        );
+        assert_eq!(main_only.cached_law_verdict_for_uri("foo", Some(&helper_uri)), None);
+        assert_eq!(
+            main_only.code_lenses(&main_uri, entry_src, &cancel).expect("main rev")[0].title,
+            "✓ Z3 Proved"
+        );
+        assert_eq!(
+            main_only.cached_law_verdict("foo").map(|e| e.status),
+            Some(LawProofStatus::Proved)
+        );
     }
 }

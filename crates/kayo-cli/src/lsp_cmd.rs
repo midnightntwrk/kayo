@@ -1413,7 +1413,9 @@ fn handle_execute_command<W: Write>(
             }
         }
         "kayo.showProof" => {
-            let verdict = provider.and_then(|v| v.cached_law_verdict(arg_name));
+            let verdict = provider.and_then(|v| {
+                v.cached_law_verdict_for_uri(arg_name, (!arg_uri.is_empty()).then_some(arg_uri))
+            });
             let payload = json!({
                 "command": "kayo.showProof",
                 "uri": arg_uri,

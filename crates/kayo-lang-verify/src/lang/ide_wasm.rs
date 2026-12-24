@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "wasm-hooks")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "wasm-hooks")]
 use std::borrow::Cow;
 #[cfg(feature = "wasm-hooks")]
@@ -74,6 +76,15 @@ const WASM_HOOKS_DISABLED_MSG: &str =
 #[cfg(feature = "wasm-hooks")]
 const IDE_PROVIDER_INTERFACE: &str = "kayo:ide-provider/provider@0.1.0";
 
+#[cfg(feature = "wasm-hooks")]
+const HOOK_MASK_DIAG: u8 = 1 << 0;
+
+#[cfg(feature = "wasm-hooks")]
+const HOOK_MASK_SYMBOLS: u8 = 1 << 1;
+
+#[cfg(feature = "wasm-hooks")]
+const HOOK_MASK_REFS: u8 = 1 << 2;
+
 /// WebAssembly Component (`kayo:ide-provider@0.1.0`) implementation of [`IdeSemanticProvider`]
 /// executed inside Wasmtime under [`kayo_hooks::WasmProfile::IDE_COMPONENT`] with fuel metering,
 /// linear-memory caps, and epoch-interruption cancellation wired to [`CancelToken`].
@@ -88,7 +99,7 @@ pub struct WasmComponentIdeProvider {
     strict_sandbox: bool,
     fuel_per_call: u64,
     max_memory_bytes: usize,
-    ran_in_wasm: AtomicBool,
+    wasm_executions: AtomicU64,
     #[cfg(feature = "wasm-hooks")]
     dispatcher: OnceLock<Result<Arc<WasmComponentDispatcher>, String>>,
     #[cfg(feature = "wasm-hooks")]
@@ -159,7 +170,7 @@ impl WasmComponentIdeProvider {
             strict_sandbox: false,
             fuel_per_call: DEFAULT_IDE_WASM_FUEL_PER_CALL,
             max_memory_bytes: DEFAULT_IDE_WASM_MAX_MEMORY_BYTES,
-            ran_in_wasm: AtomicBool::new(false),
+            wasm_executions: AtomicU64::new(0),
             #[cfg(feature = "wasm-hooks")]
             dispatcher: OnceLock::new(),
             #[cfg(feature = "wasm-hooks")]
@@ -204,7 +215,13 @@ impl WasmComponentIdeProvider {
     /// sandbox.
     #[must_use]
     pub fn ran_in_wasm(&self) -> bool {
-        self.ran_in_wasm.load(Ordering::Acquire)
+        self.wasm_execution_count() > 0
+    }
+
+    /// Returns the total number of Wasmtime Component invocations completed by this provider.
+    #[must_use]
+    pub fn wasm_execution_count(&self) -> u64 {
+        self.wasm_executions.load(Ordering::Acquire)
     }
 
     /// Returns `true` when configured `[ide]` hooks rely on CST `span_of` and bypass Wasm
@@ -354,6 +371,7 @@ impl WasmComponentIdeProvider {
         &self,
         dispatcher: &WasmComponentDispatcher,
         docs: &BTreeMap<String, String>,
+        hook_mask: u8,
         cancel: &CancelToken,
         expected_gen: u64,
     ) -> Result<WitSemanticOutput, IdeProviderError> {
@@ -361,13 +379,13 @@ impl WasmComponentIdeProvider {
         let raw = invoke_with_cancel_bridge(
             dispatcher,
             "analyze",
-            &[arg],
+            &[arg, ComponentVal::U8(hook_mask)],
             self.fuel_per_call,
             self.max_memory_bytes,
             cancel,
             expected_gen,
         )?;
-        self.ran_in_wasm.store(true, Ordering::Release);
+        self.wasm_executions.fetch_add(1, Ordering::AcqRel);
         let payload = unwrap_wit_result(raw)?;
         decode_wit_semantic_output(&payload)
     }
@@ -412,13 +430,20 @@ impl WasmComponentIdeProvider {
         diag_mode: Option<AnalyzeInputMode>,
         sym_mode: Option<AnalyzeInputMode>,
         ref_mode: Option<AnalyzeInputMode>,
-        has_files_list: bool,
+        files_list_mask: u8,
+        per_doc_mask: u8,
         cancel: &CancelToken,
         expected_gen: u64,
     ) -> Result<IdeSemanticOutput, IdeProviderError> {
         let mut merged = IdeSemanticOutput::default();
-        if has_files_list {
-            let full = self.invoke_analyze_raw(dispatcher, docs, cancel, expected_gen)?;
+        if files_list_mask != 0 {
+            let full = self.invoke_analyze_raw(
+                dispatcher,
+                docs,
+                files_list_mask,
+                cancel,
+                expected_gen,
+            )?;
             let full_proj = project_wit_semantic_output(full, table, None);
             if diag_mode == Some(AnalyzeInputMode::FilesList) {
                 merged.diagnostics = full_proj.diagnostics;
@@ -434,7 +459,13 @@ impl WasmComponentIdeProvider {
         for (uri, text) in docs {
             let mut single = BTreeMap::new();
             single.insert(uri.clone(), text.clone());
-            let per_doc = self.invoke_analyze_raw(dispatcher, &single, cancel, expected_gen)?;
+            let per_doc = self.invoke_analyze_raw(
+                dispatcher,
+                &single,
+                per_doc_mask,
+                cancel,
+                expected_gen,
+            )?;
             let per_proj = project_wit_semantic_output(per_doc, table, Some(uri));
             if diag_mode.is_some_and(|m| m != AnalyzeInputMode::FilesList) {
                 merged.diagnostics.extend(per_proj.diagnostics);
@@ -486,69 +517,38 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
         check_cancel(cancel, expected_gen)?;
 
-        let has_files_list = modes.contains(&Some(AnalyzeInputMode::FilesList));
-        let has_per_doc = modes.iter().any(|m| {
-            matches!(
-                m,
-                Some(AnalyzeInputMode::DocText | AnalyzeInputMode::UriAndText)
-            )
-        });
-
+        let (files_list_mask, per_doc_mask) = analyze_hook_masks(modes);
         let table = DocLineTable::from_docs(docs);
-        let output = match (focus_uri, has_files_list, has_per_doc) {
+        let output = match (focus_uri, files_list_mask != 0, per_doc_mask != 0) {
             (Some(focus), true, true) => {
-                let full = self.invoke_analyze_raw(dispatcher, docs, cancel, expected_gen)?;
-                let mut focused_docs = BTreeMap::new();
-                if let Some(text) = docs.get(focus) {
-                    focused_docs.insert(focus.to_owned(), text.clone());
-                }
-                let scoped =
-                    self.invoke_analyze_raw(dispatcher, &focused_docs, cancel, expected_gen)?;
+                let full = self.invoke_analyze_raw(
+                    dispatcher, docs, files_list_mask, cancel, expected_gen,
+                )?;
+                let focused_docs = single_doc_map(docs, focus);
+                let scoped = self.invoke_analyze_raw(
+                    dispatcher, &focused_docs, per_doc_mask, cancel, expected_gen,
+                )?;
                 project_wit_semantic_output(
-                    WitSemanticOutput {
-                        diagnostics: if diag_mode == Some(AnalyzeInputMode::FilesList) {
-                            full.diagnostics
-                        } else {
-                            scoped.diagnostics
-                        },
-                        symbols: if sym_mode == Some(AnalyzeInputMode::FilesList) {
-                            full.symbols
-                        } else {
-                            scoped.symbols
-                        },
-                        refs: if ref_mode == Some(AnalyzeInputMode::FilesList) {
-                            full.refs
-                        } else {
-                            scoped.refs
-                        },
-                        interface_digests: full.interface_digests,
-                    },
+                    merge_focused_wit_outputs(full, scoped, modes),
                     &table,
                     focus_uri,
                 )
             }
             (Some(focus), false, true) => {
-                let mut focused_docs = BTreeMap::new();
-                if let Some(text) = docs.get(focus) {
-                    focused_docs.insert(focus.to_owned(), text.clone());
-                }
-                let scoped =
-                    self.invoke_analyze_raw(dispatcher, &focused_docs, cancel, expected_gen)?;
+                let focused_docs = single_doc_map(docs, focus);
+                let scoped = self.invoke_analyze_raw(
+                    dispatcher, &focused_docs, per_doc_mask, cancel, expected_gen,
+                )?;
                 project_wit_semantic_output(scoped, &table, focus_uri)
             }
             (None, _, true) if docs.len() > 1 => self.analyze_multi_doc_unfocused(
-                dispatcher,
-                docs,
-                &table,
-                diag_mode,
-                sym_mode,
-                ref_mode,
-                has_files_list,
-                cancel,
-                expected_gen,
+                dispatcher, docs, &table, diag_mode, sym_mode, ref_mode,
+                files_list_mask, per_doc_mask, cancel, expected_gen,
             )?,
             _ => {
-                let full = self.invoke_analyze_raw(dispatcher, docs, cancel, expected_gen)?;
+                let full = self.invoke_analyze_raw(
+                    dispatcher, docs, files_list_mask | per_doc_mask, cancel, expected_gen,
+                )?;
                 project_wit_semantic_output(full, &table, focus_uri)
             }
         };
@@ -616,7 +616,7 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             cancel,
             expected_gen,
         )?;
-        self.ran_in_wasm.store(true, Ordering::Release);
+        self.wasm_executions.fetch_add(1, Ordering::AcqRel);
         let payload = unwrap_wit_result(raw)?;
         let opt_hover = decode_wit_hover_option(&payload)?;
         check_cancel(cancel, expected_gen)?;
@@ -707,7 +707,7 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             cancel,
             expected_gen,
         )?;
-        self.ran_in_wasm.store(true, Ordering::Release);
+        self.wasm_executions.fetch_add(1, Ordering::AcqRel);
         let payload = unwrap_wit_result(raw)?;
         let ComponentVal::String(json_str) = payload else {
             return Err(IdeProviderError::SpecError(
@@ -717,6 +717,59 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
         check_cancel(cancel, expected_gen)?;
         serde_json::from_str(&json_str)
             .map_err(|e| IdeProviderError::SpecError(format!("invalid JSON from wasm guest: {e}")))
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn analyze_hook_masks(modes: [Option<AnalyzeInputMode>; 3]) -> (u8, u8) {
+    let mut files_list_mask: u8 = 0;
+    let mut per_doc_mask: u8 = 0;
+    for (mode, bit) in [
+        (modes[0], HOOK_MASK_DIAG),
+        (modes[1], HOOK_MASK_SYMBOLS),
+        (modes[2], HOOK_MASK_REFS),
+    ] {
+        match mode {
+            Some(AnalyzeInputMode::FilesList) => files_list_mask |= bit,
+            Some(AnalyzeInputMode::DocText | AnalyzeInputMode::UriAndText) => per_doc_mask |= bit,
+            _ => {}
+        }
+    }
+    (files_list_mask, per_doc_mask)
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn single_doc_map(docs: &BTreeMap<String, String>, focus: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Some(text) = docs.get(focus) {
+        out.insert(focus.to_owned(), text.clone());
+    }
+    out
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn merge_focused_wit_outputs(
+    full: WitSemanticOutput,
+    scoped: WitSemanticOutput,
+    modes: [Option<AnalyzeInputMode>; 3],
+) -> WitSemanticOutput {
+    WitSemanticOutput {
+        diagnostics: if modes[0] == Some(AnalyzeInputMode::FilesList) {
+            full.diagnostics
+        } else {
+            scoped.diagnostics
+        },
+        symbols: if modes[1] == Some(AnalyzeInputMode::FilesList) {
+            full.symbols
+        } else {
+            scoped.symbols
+        },
+        refs: if modes[2] == Some(AnalyzeInputMode::FilesList) {
+            full.refs
+        } else {
+            scoped.refs
+        },
+        interface_digests: full.interface_digests,
     }
 }
 
@@ -780,22 +833,27 @@ fn invoke_with_cancel_bridge(
     let done_bg = Arc::clone(&done);
     let cancel_bg = cancel.clone();
     let epoch_handle = dispatcher.epoch_handle();
-    let watcher = std::thread::spawn(move || {
-        let (lock, cvar) = &*done_bg;
-        let Ok(mut finished) = lock.lock() else {
-            return;
-        };
-        while !*finished {
-            if cancel_bg.is_cancelled() || cancel_bg.is_stale(expected_gen) {
-                cancel_flag_bg.store(true, Ordering::Release);
-                epoch_handle.increment_epoch();
-            }
-            let Ok((guard, _)) = cvar.wait_timeout(finished, Duration::from_millis(1)) else {
-                break;
+    let watcher = std::thread::Builder::new()
+        .name("kayo-wasm-epoch".to_owned())
+        .spawn(move || {
+            let (lock, cvar) = &*done_bg;
+            let Ok(mut finished) = lock.lock() else {
+                return;
             };
-            finished = guard;
-        }
-    });
+            while !*finished {
+                if cancel_bg.is_cancelled() || cancel_bg.is_stale(expected_gen) {
+                    cancel_flag_bg.store(true, Ordering::Release);
+                    epoch_handle.increment_epoch();
+                }
+                let Ok((guard, _)) = cvar.wait_timeout(finished, Duration::from_millis(1)) else {
+                    break;
+                };
+                finished = guard;
+            }
+        })
+        .map_err(|e| {
+            IdeProviderError::SpecError(format!("failed to spawn wasm epoch watcher thread: {e}"))
+        })?;
     let watcher_guard = WatcherGuard {
         done,
         handle: Some(watcher),
@@ -970,7 +1028,7 @@ fn toolchain_cache_key(rustc_ver: &str) -> String {
 #[cfg(feature = "wasm-hooks")]
 fn component_cache_key(lib_rs: &str, shim_rs: &str, rustc_ver: &str) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    kayo_cas_core::update_len_prefixed(&mut hasher, b"kayo-ide-wasm-component/2");
+    kayo_cas_core::update_len_prefixed(&mut hasher, b"kayo-ide-wasm-component/3");
     kayo_cas_core::update_len_prefixed(&mut hasher, lib_rs.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, shim_rs.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, RUNTIME.as_bytes());
@@ -1040,9 +1098,26 @@ fn stage_artifacts_recursive(src_dir: &Path, dst_dir: &Path, extensions: &[&str]
             && let Some(file_name) = path.file_name()
         {
             let dest = dst_dir.join(file_name);
-            if !dest.exists() {
-                fs::copy(&path, &dest)
-                    .map_err(|e| format!("stage {} -> {}: {e}", path.display(), dest.display()))?;
+            let tmp_dest = dst_dir.join(format!(
+                ".{}.tmp.{}",
+                file_name.to_string_lossy(),
+                std::process::id()
+            ));
+            if let Err(e) = fs::copy(&path, &tmp_dest) {
+                let _ = fs::remove_file(&tmp_dest);
+                return Err(format!(
+                    "stage {} -> {}: {e}",
+                    path.display(),
+                    dest.display()
+                ));
+            }
+            if let Err(e) = fs::rename(&tmp_dest, &dest) {
+                let _ = fs::remove_file(&tmp_dest);
+                return Err(format!(
+                    "publish {} -> {}: {e}",
+                    tmp_dest.display(),
+                    dest.display()
+                ));
             }
         }
     }
@@ -1168,6 +1243,15 @@ fn ensure_wasm_toolchain_cache() -> Result<WasmToolchainCache, String> {
         || !host_deps_dir.is_dir();
 
     if needs_build {
+        let _ = fs::remove_file(&ready_marker);
+        if target_deps_dir.exists() {
+            fs::remove_dir_all(&target_deps_dir)
+                .map_err(|e| format!("clean {}: {e}", target_deps_dir.display()))?;
+        }
+        if host_deps_dir.exists() {
+            fs::remove_dir_all(&host_deps_dir)
+                .map_err(|e| format!("clean {}: {e}", host_deps_dir.display()))?;
+        }
         build_wasm_toolchain_stub(&tc_dir, &target_dir, &target_deps_dir, &host_deps_dir)?;
         if find_prefixed_rlib(&target_deps_dir, "kayo_native_rt").is_none() {
             return Err(format!(
@@ -1181,7 +1265,15 @@ fn ensure_wasm_toolchain_cache() -> Result<WasmToolchainCache, String> {
                 target_deps_dir.display()
             ));
         }
-        fs::write(&ready_marker, b"ok\n").map_err(|e| format!("write READY marker: {e}"))?;
+        let ready_tmp = tc_dir.join(format!(".READY.tmp.{}", std::process::id()));
+        if let Err(e) = fs::write(&ready_tmp, b"ok\n") {
+            let _ = fs::remove_file(&ready_tmp);
+            return Err(format!("write READY temp marker: {e}"));
+        }
+        if let Err(e) = fs::rename(&ready_tmp, &ready_marker) {
+            let _ = fs::remove_file(&ready_tmp);
+            return Err(format!("publish READY marker: {e}"));
+        }
     }
 
     let kayo_native_rt_rlib = find_prefixed_rlib(&target_deps_dir, "kayo_native_rt")
@@ -1520,19 +1612,27 @@ fn emit_ide_component_shim(core: &CoreProgram, ide: &IdeManifestSpec) -> String 
     out.push_str("impl Guest for KayoIdeProviderComponent {\n");
 
     // `analyze`
-    out.push_str("    fn analyze(docs: Vec<DocInput>) -> Result<SemanticOutput, String> {\n");
+    out.push_str(
+        "    fn analyze(docs: Vec<DocInput>, hook_mask: u8) -> Result<SemanticOutput, String> {\n",
+    );
     out.push_str("        let hooks = spec::__KayoHooks::__evaluation();\n");
     out.push_str("        let mut diagnostics: Vec<Diag> = Vec::new();\n");
     out.push_str("        let mut symbols: Vec<Symbol> = Vec::new();\n");
     out.push_str("        let mut refs: Vec<SymRef> = Vec::new();\n");
     if let Some(h) = &diag_hook {
+        out.push_str("        if (hook_mask & 1) != 0 {\n");
         emit_analyze_hook_call(&mut out, core, &types, h, "diagnostics", "project_diags");
+        out.push_str("        }\n");
     }
     if let Some(h) = &sym_hook {
+        out.push_str("        if (hook_mask & 2) != 0 {\n");
         emit_analyze_hook_call(&mut out, core, &types, h, "symbols", "project_symbols");
+        out.push_str("        }\n");
     }
     if let Some(h) = &ref_hook {
+        out.push_str("        if (hook_mask & 4) != 0 {\n");
         emit_analyze_hook_call(&mut out, core, &types, h, "refs", "project_refs");
+        out.push_str("        }\n");
     }
     out.push_str(
         "        Ok(SemanticOutput {\n\
@@ -1689,7 +1789,10 @@ fn emit_analyze_hook_call(
                 out,
                 "            let jv = parse_jval(&raw).ok_or_else(|| String::from({err_msg:?}))?;"
             );
-            let _ = writeln!(out, "            {target_vec}.extend({projector}(&jv, &docs, None));");
+            let _ = writeln!(
+                out,
+                "            {target_vec}.extend({projector}(&jv, &docs, None)?);"
+            );
             out.push_str("        }\n");
         }
         AnalyzeInputMode::DocText => {
@@ -1708,7 +1811,7 @@ fn emit_analyze_hook_call(
             );
             let _ = writeln!(
                 out,
-                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str())));"
+                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str()))?);"
             );
             out.push_str("        }\n");
         }
@@ -1728,7 +1831,7 @@ fn emit_analyze_hook_call(
             );
             let _ = writeln!(
                 out,
-                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str())));"
+                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str()))?);"
             );
             out.push_str("        }\n");
         }
@@ -2156,9 +2259,19 @@ fn extract_severity(v: Option<&JVal>) -> String {
     }
 }
 
-fn project_diags(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<Diag> {
-    let Some(items) = unwrap_opt(v).and_then(JVal::as_arr) else {
-        return Vec::new();
+fn validate_array_or_null<'a>(v: &'a JVal, hook_role: &str) -> Result<Option<&'a [JVal]>, String> {
+    match unwrap_opt(v) {
+        None => Ok(None),
+        Some(JVal::Arr(items)) => Ok(Some(items.as_slice())),
+        Some(_) => Err(format!(
+            "IDE `{hook_role}` hook returned malformed non-array value"
+        )),
+    }
+}
+
+fn project_diags(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Result<Vec<Diag>, String> {
+    let Some(items) = validate_array_or_null(v, "diag")? else {
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -2210,12 +2323,12 @@ fn project_diags(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<
             related,
         });
     }
-    out
+    Ok(out)
 }
 
-fn project_symbols(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<Symbol> {
-    let Some(items) = unwrap_opt(v).and_then(JVal::as_arr) else {
-        return Vec::new();
+fn project_symbols(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Result<Vec<Symbol>, String> {
+    let Some(items) = validate_array_or_null(v, "symbols")? else {
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -2245,12 +2358,12 @@ fn project_symbols(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Ve
             container,
         });
     }
-    out
+    Ok(out)
 }
 
-fn project_refs(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<SymRef> {
-    let Some(items) = unwrap_opt(v).and_then(JVal::as_arr) else {
-        return Vec::new();
+fn project_refs(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Result<Vec<SymRef>, String> {
+    let Some(items) = validate_array_or_null(v, "refs")? else {
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -2280,7 +2393,7 @@ fn project_refs(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<S
             kind: extract_opt_str(obj_get(obj, "kind")),
         });
     }
-    out
+    Ok(out)
 }
 
 fn project_hover(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Option<Hover> {
@@ -4403,5 +4516,168 @@ pub fn span_len(sp: Span) -> U64 {
                 .expect("wasm span_len"),
             json!(14)
         );
+    }
+
+    #[test]
+    fn wasm_ide_provider_rejects_malformed_non_array_hook_outputs() {
+        let src = r#"
+pub struct BadSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct BadDiag {
+    span: BadSpan,
+    message: Str,
+}
+
+pub enum DiagRes {
+    Ok(List<BadDiag>),
+    Err(Str),
+}
+
+pub fn result_diag(text: Str) -> DiagRes {
+    let _ = text;
+    DiagRes::Ok([new BadDiag {
+        span: new BadSpan { start: 0, end: 0 },
+        message: "wrapped",
+    }])
+}
+
+pub fn int_symbols(text: Str) -> U64 {
+    Str::len(text)
+}
+
+pub fn struct_refs(text: Str) -> BadSpan {
+    new BadSpan { start: 0, end: Str::len(text) }
+}
+"#;
+        let core = Arc::new(elaborate_spec(src).expect("elaborate malformed wasm hook spec"));
+        let docs = BTreeMap::from([("file:///a.txt".to_owned(), "hello".to_owned())]);
+        let cancel = CancelToken::new();
+
+        for (role, ide) in [
+            (
+                "diag",
+                IdeManifestSpec {
+                    diag: Some("result_diag".to_owned()),
+                    ..IdeManifestSpec::default()
+                },
+            ),
+            (
+                "symbols",
+                IdeManifestSpec {
+                    symbols: Some("int_symbols".to_owned()),
+                    ..IdeManifestSpec::default()
+                },
+            ),
+            (
+                "refs",
+                IdeManifestSpec {
+                    refs: Some("struct_refs".to_owned()),
+                    ..IdeManifestSpec::default()
+                },
+            ),
+        ] {
+            let wasm = WasmComponentIdeProvider::new(
+                Arc::clone(&core),
+                Some(ide),
+                format!("wasm_bad_{role}"),
+            )
+            .with_strict_sandbox(true);
+            let err = wasm
+                .analyze(&docs, Some("file:///a.txt"), &cancel)
+                .expect_err("malformed non-array wasm hook output must fail with SpecError");
+            assert!(wasm.ran_in_wasm());
+            assert!(
+                matches!(err, IdeProviderError::SpecError(ref msg) if msg.contains(role)),
+                "expected SpecError mentioning `{role}`, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wasm_analyze_hook_mask_avoids_running_per_doc_hook_on_unfocused_sibling() {
+        let src = r#"
+pub struct MSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct MDiag {
+    span: MSpan,
+    message: Str,
+}
+
+pub struct MSym {
+    name: Str,
+    kind: Str,
+    span: MSpan,
+    uri: Option<Str>,
+}
+
+pub fn per_doc_diag(text: Str) -> List<MDiag>
+requires text != "refuse-me"
+{
+    [new MDiag {
+        span: new MSpan { start: 0, end: Str::len(text) },
+        message: "ok:" ++ text,
+    }]
+}
+
+pub fn all_files_symbols(files: List<(Str, Str)>) -> List<MSym> {
+    let count = U64::to_str(List::len(files));
+    List::fold(files, [], |acc, entry| {
+        let (uri, content) = entry;
+        List::push(acc, new MSym {
+            name: uri ++ ":" ++ count,
+            kind: "doc",
+            span: new MSpan { start: 0, end: Str::len(content) },
+            uri: Option::Some(uri),
+        })
+    })
+}
+"#;
+        let core = Arc::new(elaborate_spec(src).expect("elaborate hook-mask spec"));
+        let ide = IdeManifestSpec {
+            diag: Some("per_doc_diag".to_owned()),
+            symbols: Some("all_files_symbols".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let core_eval =
+            CoreEvalIdeProvider::new(Arc::clone(&core), Some(ide.clone()), "mask".to_owned());
+        let native =
+            NativeIdeProvider::new(Arc::clone(&core), Some(ide.clone()), "mask".to_owned());
+        let wasm = WasmComponentIdeProvider::new(core, Some(ide), "mask".to_owned())
+            .with_strict_sandbox(true);
+
+        let docs = BTreeMap::from([
+            ("file:///a.txt".to_owned(), "good".to_owned()),
+            ("file:///b.txt".to_owned(), "refuse-me".to_owned()),
+        ]);
+        let cancel = CancelToken::new();
+
+        let expected_core = core_eval
+            .analyze(&docs, Some("file:///a.txt"), &cancel)
+            .expect("core_eval analyze doc A");
+        let expected_native = native
+            .analyze(&docs, Some("file:///a.txt"), &cancel)
+            .expect("native analyze doc A");
+        let actual_wasm = wasm
+            .analyze(&docs, Some("file:///a.txt"), &cancel)
+            .expect("wasm analyze doc A must not run per-doc diag on unrelated doc B");
+
+        assert!(wasm.ran_in_wasm());
+        assert_eq!(actual_wasm, expected_core);
+        assert_eq!(actual_wasm, expected_native);
+        assert_eq!(actual_wasm.diagnostics.len(), 1);
+        assert_eq!(actual_wasm.diagnostics[0].message, "ok:good");
+        assert_eq!(actual_wasm.symbols.len(), 1);
+        assert_eq!(actual_wasm.symbols[0].name, "file:///a.txt:2");
+
+        let err_b = wasm
+            .analyze(&docs, Some("file:///b.txt"), &cancel)
+            .expect_err("focusing doc B itself must still trigger per_doc_diag refusal");
+        assert!(matches!(err_b, IdeProviderError::SpecError(_)), "{err_b:?}");
     }
 }

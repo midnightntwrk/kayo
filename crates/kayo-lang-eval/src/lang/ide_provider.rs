@@ -909,7 +909,13 @@ struct FilesListCache {
     hook_results: BTreeMap<String, JsonValue>,
 }
 
-fn validate_array_or_null<'a>(
+/// Validates that a serialized IDE hook payload is either JSON null / `Option::None` or an array
+/// (optionally wrapped in `Option::Some`), rejecting malformed non-array values.
+///
+/// # Errors
+///
+/// Returns [`IdeProviderError::SpecError`] when `value` unwraps to a non-array JSON value.
+pub fn validate_array_or_null<'a>(
     value: &'a JsonValue,
     hook_role: &str,
 ) -> Result<Option<&'a [JsonValue]>, IdeProviderError> {

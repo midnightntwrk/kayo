@@ -59,7 +59,7 @@ interface provider {
     interface-digests: list<tuple<string, string>>,
   }
 
-  analyze: func(docs: list<doc-input>) -> result<semantic-output, string>;
+  analyze: func(docs: list<doc-input>, hook-mask: u8) -> result<semantic-output, string>;
   hover-at: func(docs: list<doc-input>, uri: string, byte-offset: u32) -> result<option<hover>, string>;
   eval-query: func(expr-src: string, docs: list<doc-input>) -> result<string, string>;
 }

@@ -2,7 +2,7 @@
 //! Persistent `-O2` native runner implementation of the IDE semantic provider contract.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use kayo_budget::NormativeLimits;
@@ -19,6 +19,7 @@ use kayo_lang_core::lang::val::{Val, mask_width};
 use kayo_lang_eval::lang::ide_provider::{
     CoreEvalIdeProvider, DocLineTable, ide_hooks_use_span_of, json_to_val_for_type,
     project_diagnostics_json, project_hover_json, project_refs_json, project_symbols_json,
+    validate_array_or_null,
 };
 use serde_json::Value as JsonValue;
 
@@ -34,7 +35,7 @@ pub struct NativeIdeProvider {
     ide: IdeManifestSpec,
     uses_span_of: bool,
     session: OnceLock<Result<NativeJsonSession, String>>,
-    ran_natively: AtomicBool,
+    native_executions: AtomicU64,
     limits: NormativeLimits,
     grammar: Option<String>,
     diag_hook: Option<ResolvedHook>,
@@ -88,7 +89,7 @@ impl NativeIdeProvider {
             ide: ide_spec,
             uses_span_of,
             session: OnceLock::new(),
-            ran_natively: AtomicBool::new(false),
+            native_executions: AtomicU64::new(0),
             limits: NormativeLimits::DEFAULT,
             grammar,
             diag_hook,
@@ -109,7 +110,13 @@ impl NativeIdeProvider {
     /// Returns `true` if at least one hook or query has executed on the compiled native runner.
     #[must_use]
     pub fn ran_natively(&self) -> bool {
-        self.ran_natively.load(Ordering::Acquire)
+        self.native_execution_count() > 0
+    }
+
+    /// Returns the total number of native runner hook/query executions completed by this provider.
+    #[must_use]
+    pub fn native_execution_count(&self) -> u64 {
+        self.native_executions.load(Ordering::Acquire)
     }
 
     /// Returns `true` when configured `[ide]` hooks require CST `span_of` and therefore bypass
@@ -199,15 +206,15 @@ impl NativeIdeProvider {
         check_cancel(cancel, expected_gen)?;
         match outcome {
             NativeJsonOutcome::Finished { value } => {
-                self.ran_natively.store(true, Ordering::Release);
+                self.native_executions.fetch_add(1, Ordering::AcqRel);
                 Ok(value)
             }
             NativeJsonOutcome::Refused { code, .. } => {
-                self.ran_natively.store(true, Ordering::Release);
+                self.native_executions.fetch_add(1, Ordering::AcqRel);
                 Err(IdeProviderError::SpecError(code))
             }
             NativeJsonOutcome::Incomplete { reason } => {
-                self.ran_natively.store(true, Ordering::Release);
+                self.native_executions.fetch_add(1, Ordering::AcqRel);
                 Err(IdeProviderError::BudgetExceeded(reason))
             }
             NativeJsonOutcome::Error { message } => Err(map_native_worker_error(message)),
@@ -386,18 +393,13 @@ impl IdeSemanticProvider for NativeIdeProvider {
 
         if let Some((hook, mode)) = diag_plan {
             let Some(rows) = self.run_native_analyze_hook(
-                session,
-                hook,
-                mode,
-                docs,
-                focus_uri,
-                cancel,
-                expected_gen,
+                session, hook, mode, docs, focus_uri, cancel, expected_gen,
             )?
             else {
                 return self.fallback.analyze(docs, focus_uri, cancel);
             };
             for (proj_focus, value) in rows {
+                let _ = validate_array_or_null(&value, "diag")?;
                 let projected = if docs.len() <= 1 {
                     project_diagnostics_json(&value, docs, proj_focus.as_deref())
                 } else {
@@ -409,18 +411,13 @@ impl IdeSemanticProvider for NativeIdeProvider {
 
         if let Some((hook, mode)) = sym_plan {
             let Some(rows) = self.run_native_analyze_hook(
-                session,
-                hook,
-                mode,
-                docs,
-                focus_uri,
-                cancel,
-                expected_gen,
+                session, hook, mode, docs, focus_uri, cancel, expected_gen,
             )?
             else {
                 return self.fallback.analyze(docs, focus_uri, cancel);
             };
             for (proj_focus, value) in rows {
+                let _ = validate_array_or_null(&value, "symbols")?;
                 let projected = if docs.len() <= 1 {
                     project_symbols_json(&value, docs, proj_focus.as_deref())
                 } else {
@@ -432,18 +429,13 @@ impl IdeSemanticProvider for NativeIdeProvider {
 
         if let Some((hook, mode)) = ref_plan {
             let Some(rows) = self.run_native_analyze_hook(
-                session,
-                hook,
-                mode,
-                docs,
-                focus_uri,
-                cancel,
-                expected_gen,
+                session, hook, mode, docs, focus_uri, cancel, expected_gen,
             )?
             else {
                 return self.fallback.analyze(docs, focus_uri, cancel);
             };
             for (proj_focus, value) in rows {
+                let _ = validate_array_or_null(&value, "refs")?;
                 let projected = if docs.len() <= 1 {
                     project_refs_json(&value, docs, proj_focus.as_deref())
                 } else {
@@ -1270,5 +1262,79 @@ pub fn direct_diag(src: Str) -> List<Str> {
             matches!(err, IdeProviderError::SpecError(ref msg) if msg.contains("native sandbox unavailable")),
             "unexpected error: {err:?}"
         );
+    }
+
+    #[test]
+    fn native_ide_provider_rejects_malformed_non_array_hook_outputs() {
+        let src = r#"
+pub struct BadSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct BadDiag {
+    span: BadSpan,
+    message: Str,
+}
+
+pub enum DiagRes {
+    Ok(List<BadDiag>),
+    Err(Str),
+}
+
+pub fn result_diag(text: Str) -> DiagRes {
+    let _ = text;
+    DiagRes::Ok([new BadDiag {
+        span: new BadSpan { start: 0, end: 0 },
+        message: "wrapped",
+    }])
+}
+
+pub fn int_symbols(text: Str) -> U64 {
+    Str::len(text)
+}
+
+pub fn struct_refs(text: Str) -> BadSpan {
+    new BadSpan { start: 0, end: Str::len(text) }
+}
+"#;
+        let core = Arc::new(elaborate_spec(src).expect("elaborate malformed hook spec"));
+        let docs = BTreeMap::from([("file:///a.txt".to_owned(), "hello".to_owned())]);
+        let cancel = CancelToken::new();
+
+        for (role, ide) in [
+            (
+                "diag",
+                IdeManifestSpec {
+                    diag: Some("result_diag".to_owned()),
+                    ..IdeManifestSpec::default()
+                },
+            ),
+            (
+                "symbols",
+                IdeManifestSpec {
+                    symbols: Some("int_symbols".to_owned()),
+                    ..IdeManifestSpec::default()
+                },
+            ),
+            (
+                "refs",
+                IdeManifestSpec {
+                    refs: Some("struct_refs".to_owned()),
+                    ..IdeManifestSpec::default()
+                },
+            ),
+        ] {
+            let native =
+                NativeIdeProvider::new(Arc::clone(&core), Some(ide), format!("bad_{role}"));
+            let err = native
+                .analyze(&docs, Some("file:///a.txt"), &cancel)
+                .expect_err("malformed non-array hook output must fail with SpecError");
+            assert!(native.ran_natively());
+            assert!(
+                matches!(err, IdeProviderError::SpecError(ref msg) if msg.contains(role)),
+                "expected SpecError mentioning `{role}`, got {err:?}"
+            );
+        }
     }
 }
