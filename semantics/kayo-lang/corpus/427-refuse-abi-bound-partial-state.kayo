@@ -1,0 +1,37 @@
+// 427 (Refusal): A machine can declare an `abi` whose rule starts in one state only, but it does not meet the bound: the call can refuse in another live state (`abi-bound-unsatisfied`).
+abi Stepper {
+    rule step(x: U8);
+}
+
+machine Pump : Stepper {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Idle,
+        Full,
+        terminal Broken,
+    }
+
+    rule step(x: U8): Idle -> Full {
+        n: a => a + x,
+    }
+
+    rule drain(): Full -> Idle {
+        n: _ => 0,
+    }
+
+    rule smash(): Full -> Broken {
+        n: a => a,
+    }
+}
+
+fn once<S: Stepper>(s: S) -> S {
+    s.step(1)
+}
+
+test refused {
+    let p: Pump = Pump::init({ n: 0 });
+    once(p).n
+}

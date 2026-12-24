@@ -146,10 +146,8 @@ fn nat_eq(a: KType, b: KType) -> Bool {
 
 // ----- State sets -----
 
-// Names of machine states, sorted and distinct, so equal sets are equal values.
-pub struct StateSet {
-    names: List<Str>,
-}
+// A set of states of one machine is `None` for all states, or `Some` of its states, sorted and distinct. A set
+// that has every state is `None`, so equal sets are equal values.
 
 fn state_marks(ns: List<Str>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
     match ns {
@@ -165,8 +163,9 @@ fn state_keys(es: List<(Str, Bool)>) -> List<Str> {
     }
 }
 
-pub fn state_set(ns: List<Str>) -> StateSet {
-    new StateSet { names: state_keys(Map::entries(state_marks(ns, Map::empty()))) }
+// The states `ns`, sorted and distinct.
+pub fn state_list(ns: List<Str>) -> List<Str> {
+    state_keys(Map::entries(state_marks(ns, Map::empty())))
 }
 
 fn state_names(ss: KIdList) -> List<Str> {
@@ -177,9 +176,81 @@ fn state_names(ss: KIdList) -> List<Str> {
     }
 }
 
-// The set that the states `ss` of a machine type denote, whatever their order and repetitions.
-pub fn written_states(ss: KIdList) -> StateSet {
-    state_set(state_names(ss))
+// The states that `ss` of a machine type denotes, whatever their order and repetitions.
+pub fn written_states(ss: KIdList) -> List<Str> {
+    state_list(state_names(ss))
+}
+
+pub fn state_ids(ns: List<Str>) -> KIdList {
+    match ns {
+        [] => KIdList::Nil,
+        [s] => KIdList::Single(s),
+        [s, rest @ ..] => KIdList::Cons(s, state_ids(rest)),
+    }
+}
+
+pub fn state_set_mem(s: Str, xs: List<Str>) -> Bool {
+    match xs {
+        [] => false,
+        [x, rest @ ..] => s == x || state_set_mem(s, rest),
+    }
+}
+
+fn states_sub(xs: List<Str>, ys: List<Str>) -> Bool {
+    match xs {
+        [] => true,
+        [x, rest @ ..] => state_set_mem(x, ys) && states_sub(rest, ys),
+    }
+}
+
+fn states_kept(xs: List<Str>, ys: List<Str>, member: Bool) -> List<Str> {
+    match xs {
+        [] => [],
+        [x, rest @ ..] => if state_set_mem(x, ys) == member {
+            [x] ++ states_kept(rest, ys, member)
+        } else {
+            states_kept(rest, ys, member)
+        },
+    }
+}
+
+// The set of the states `xs`, where `all` has the states of the machine.
+pub fn state_set_of(all: List<Str>, xs: List<Str>) -> Option<List<Str>> {
+    if states_sub(all, xs) {
+        Option::None
+    } else {
+        Option::Some(xs)
+    }
+}
+
+pub fn state_set_sub(a: Option<List<Str>>, b: Option<List<Str>>) -> Bool {
+    match (a, b) {
+        (_, Option::None) => true,
+        (Option::None, Option::Some(_)) => false,
+        (Option::Some(xs), Option::Some(ys)) => states_sub(xs, ys),
+    }
+}
+
+pub fn state_set_join(all: List<Str>, a: Option<List<Str>>, b: Option<List<Str>>) -> Option<List<Str>> {
+    match (a, b) {
+        (Option::Some(xs), Option::Some(ys)) => state_set_of(all, state_list(xs ++ ys)),
+        _ => Option::None,
+    }
+}
+
+pub fn state_set_inter(a: Option<List<Str>>, b: Option<List<Str>>) -> Option<List<Str>> {
+    match (a, b) {
+        (Option::None, _) => b,
+        (_, Option::None) => a,
+        (Option::Some(xs), Option::Some(ys)) => Option::Some(states_kept(xs, ys, true)),
+    }
+}
+
+pub fn state_set_diff(all: List<Str>, a: Option<List<Str>>, b: List<Str>) -> Option<List<Str>> {
+    match a {
+        Option::Some(xs) => Option::Some(states_kept(xs, b, false)),
+        Option::None => state_set_of(all, states_kept(all, b, false)),
+    }
 }
 
 // ----- Types -----
@@ -276,6 +347,159 @@ pub fn tys_eq(xs: List<KType>, ys: List<KType>) -> Bool {
         },
     }
 }
+
+// ----- Subtypes -----
+
+// The name of the declaration that `t` applies, or an empty name.
+pub fn ty_name(t: KType) -> Str {
+    match t {
+        KType::Named(n) => n,
+        KType::Generic(n, _) => n,
+        KType::MachineStates(m, _) => ty_name(m),
+        _ => "",
+    }
+}
+
+// The machine type `t` without its state set.
+pub fn plain_machine(t: KType) -> KType {
+    match t {
+        KType::MachineStates(m, _) => m,
+        _ => t,
+    }
+}
+
+// The state set of the machine type `t`, where `machines` has the states of each machine in order.
+pub fn type_states(machines: Map<Str, List<Str>>, t: KType) -> Option<List<Str>> {
+    match t {
+        KType::MachineStates(m, ss) => state_set_of(Map::get_or(machines, ty_name(m), []), written_states(ss)),
+        _ => Option::None,
+    }
+}
+
+// The machine type `t` with the state set `ss` in place of its own.
+pub fn with_states(t: KType, ss: Option<List<Str>>) -> KType {
+    match ss {
+        Option::Some(xs) => KType::MachineStates(plain_machine(t), state_ids(xs)),
+        Option::None => plain_machine(t),
+    }
+}
+
+// Whether a value of type `a` has type `b`, neither of which has an argument that can differ in its states.
+fn ty_flat_sub(machines: Map<Str, List<Str>>, a: KType, b: KType) -> Bool {
+    ty_eq(plain_machine(a), plain_machine(b)) && state_set_sub(type_states(machines, a), type_states(machines, b))
+}
+
+fn covariant(n: Str) -> Bool {
+    match n {
+        "Option" | "List" | "Result" | "Trace" => true,
+        _ => false,
+    }
+}
+
+// Whether every value of type `a` has type `b`. A machine type with fewer states is a subtype. `Option`, `List`,
+// `Result`, `Trace`, tuples and the values of a `Map` are covariant; every other argument is invariant.
+pub fn ty_sub(machines: Map<Str, List<Str>>, a: KType, b: KType) -> Bool {
+    match a {
+        KType::Tuple(x, xs) => match b {
+            KType::Tuple(y, ys) => ty_sub(machines, x, y) && ty_list_sub(machines, xs, ys),
+            _ => false,
+        },
+        KType::Generic("Map", KTypeList::Cons(k, KTypeList::Single(v))) => match b {
+            KType::Generic("Map", KTypeList::Cons(j, KTypeList::Single(w))) => ty_eq(k, j) && ty_sub(machines, v, w),
+            _ => false,
+        },
+        KType::Generic(n, xs) => match b {
+            KType::Generic(m, ys) => n == m && (if covariant(n) {
+                ty_list_sub(machines, xs, ys)
+            } else {
+                ty_list_eq(xs, ys)
+            }),
+            _ => ty_flat_sub(machines, a, b),
+        },
+        _ => ty_flat_sub(machines, a, b),
+    }
+}
+
+pub fn ty_list_sub(machines: Map<Str, List<Str>>, xs: KTypeList, ys: KTypeList) -> Bool {
+    match xs {
+        KTypeList::Nil => ty_list_empty(ys),
+        KTypeList::Single(x) => match ty_list_next(ys) {
+            Option::Some((y, rest)) => ty_sub(machines, x, y) && ty_list_empty(rest),
+            Option::None => false,
+        },
+        KTypeList::Cons(x, xr) => match ty_list_next(ys) {
+            Option::Some((y, yr)) => ty_sub(machines, x, y) && ty_list_sub(machines, xr, yr),
+            Option::None => false,
+        },
+    }
+}
+
+pub fn tys_sub(machines: Map<Str, List<Str>>, xs: List<KType>, ys: List<KType>) -> Bool {
+    match xs {
+        [] => ys == [],
+        [x, xr @ ..] => match ys {
+            [y, yr @ ..] => ty_sub(machines, x, y) && tys_sub(machines, xr, yr),
+            [] => false,
+        },
+    }
+}
+
+fn ty_flat_join(machines: Map<Str, List<Str>>, a: KType, b: KType) -> Option<KType> {
+    if ty_eq(plain_machine(a), plain_machine(b)) {
+        Option::Some(with_states(a, state_set_join(Map::get_or(machines, ty_name(a), []), type_states(machines, a), type_states(machines, b))))
+    } else {
+        Option::None
+    }
+}
+
+// The least type that `a` and `b` are both subtypes of.
+pub fn ty_join(machines: Map<Str, List<Str>>, a: KType, b: KType) -> Option<KType> {
+    match a {
+        KType::Tuple(x, xs) => match b {
+            KType::Tuple(y, ys) => Option::Some(KType::Tuple(ty_join(machines, x, y)?, ty_list_join(machines, xs, ys)?)),
+            _ => Option::None,
+        },
+        KType::Generic("Map", KTypeList::Cons(k, KTypeList::Single(v))) => match b {
+            KType::Generic("Map", KTypeList::Cons(j, KTypeList::Single(w))) => if ty_eq(k, j) {
+                Option::Some(KType::Generic("Map", KTypeList::Cons(k, KTypeList::Single(ty_join(machines, v, w)?))))
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        },
+        KType::Generic(n, xs) => match b {
+            KType::Generic(m, ys) => if n == m && covariant(n) {
+                Option::Some(KType::Generic(n, ty_list_join(machines, xs, ys)?))
+            } else if n == m && ty_list_eq(xs, ys) {
+                Option::Some(a)
+            } else {
+                Option::None
+            },
+            _ => ty_flat_join(machines, a, b),
+        },
+        _ => ty_flat_join(machines, a, b),
+    }
+}
+
+pub fn ty_list_join(machines: Map<Str, List<Str>>, xs: KTypeList, ys: KTypeList) -> Option<KTypeList> {
+    match xs {
+        KTypeList::Nil => if ty_list_empty(ys) {
+            Option::Some(xs)
+        } else {
+            Option::None
+        },
+        KTypeList::Single(x) => match ty_list_next(ys) {
+            Option::Some((y, KTypeList::Nil)) => Option::Some(KTypeList::Single(ty_join(machines, x, y)?)),
+            _ => Option::None,
+        },
+        KTypeList::Cons(x, xr) => match ty_list_next(ys) {
+            Option::Some((y, yr)) => Option::Some(KTypeList::Cons(ty_join(machines, x, y)?, ty_list_join(machines, xr, yr)?)),
+            Option::None => Option::None,
+        },
+    }
+}
+
+// ----- Substitution -----
 
 // `t` with the type `subst[n]` for each name `n`. The replacement is simultaneous.
 pub fn ty_subst(t: KType, subst: Map<Str, KType>) -> KType {
