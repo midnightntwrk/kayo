@@ -2177,3 +2177,35 @@ source = "abi Dup<T, T> { fn f(x: T) -> T; }"
 [[case]]
 expect = "duplicate-type-param"
 source = "transparent fn dup<T, T>(x: T) -> T { x }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nfn h<A, B>(x: Word<A + B>, y: Word<A + 2 * B>) -> Word<A> { new Word { bits: [] } }\nfn f(x: Word<5>, y: Word<7>) -> Word<4> { h(x, y) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nfn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: x.bits ++ y.bits } }\nfn f(x: Word<9>) -> Word<8> { concat(x, new Word { bits: [] }) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nfn h<A, B>(x: Word<A + B>, y: Word<A + B + 1>) -> U8 { 1 }\nfn f(x: Word<5>, y: Word<5>) -> U8 { h(x, y) }"
+
+[[case]]
+expect = "wrong-submachine-state"
+source = "machine Conn { states { Open, Closed } tapes { x: U8 } rule close(): Open -> Closed { x: a => a } }\nmachine Host { states { A, B } tapes { c: Conn, z: U8 } rule r0(): A -> B { c: a => a.close() } rule r1(): B -> B { c: z => z.close(), z: _ => 1 } }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<N> { bits: List<Bool> }\npartial fn g<N>(k: U8, x: Word<N + 1>) -> U8 { if k == 0 { 0 } else { g(k - 1, x) } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Batch<N> { next: Word<N + 1> }\nfn f(b: Batch<U8>) -> U8 { let n = b.next; 1 }"
+
+[[case]]
+expect = "wrong-submachine-state"
+source = "machine Conn { states { Init, Open } tapes { x: U8 } rule open(): Init -> Open { x: a => a } }\nmachine Host { tapes { x: U8 } rule go(p: Option<Conn>) { x: a => match p { Option::Some(q) => { let _ = q.open(); a }, Option::None => a } } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { states { Init, Open } tapes { x: U8 } rule open(): Init -> Open { x: a => a } }\nmachine Host { tapes { c: Conn } rule step() { c: q => match q { w @ Conn::Init => w.open(), w @ Conn::Open => w } } }"
