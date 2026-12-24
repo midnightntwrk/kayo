@@ -3,4 +3,5 @@ machine Holder<T> {
     rule step() { n: x => x }
 }
 struct Wrapper<T> { inner: Holder<T> }
+fn keep(w: Wrapper<U8>) -> U8 { 0 }
 relation observed(h: Holder<U8>);

@@ -369,7 +369,7 @@ test t { f() }"#,
 
 #[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
-    use kayo_dsl::lang::compare::canonicalize_val;
+    use kayo_dsl::lang::compare::canonicalize_val_for;
     use kayo_dsl::lang::core_eval::eval_program;
     use kayo_dsl::lang::parser::parse_program;
     use kayo_dsl::lang::LangError;
@@ -398,7 +398,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
             .into_owned();
         let expected: String = match parse_program(&src).and_then(|p| check_and_elaborate(&p)) {
             Ok(c) => match eval_program(&c) {
-                EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val(&v)),
+                EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val_for(&v, Some(&c))),
                 EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
                 EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             },
@@ -557,7 +557,7 @@ fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on
     use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
     use kayo_dsl::lang::backend::tooling::ToolingBackend;
     use kayo_dsl::lang::backend::Backend;
-    use kayo_dsl::lang::compare::canonicalize_val;
+    use kayo_dsl::lang::compare::canonicalize_val_for;
     use kayo_dsl::lang::core_eval::eval_program;
     use kayo_dsl::lang::parser::parse_program;
     use kayo_dsl::lang::LangError;
@@ -632,7 +632,7 @@ fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on
         let name = path.file_name().expect("filename").to_string_lossy().into_owned();
         let expected: String = match parse_program(&src).and_then(|p| check_and_elaborate(&p)) {
             Ok(c) => match eval_program(&c) {
-                EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val(&v)),
+                EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val_for(&v, Some(&c))),
                 EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
                 EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             },

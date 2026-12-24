@@ -254,7 +254,7 @@ impl ConstNatOutOfRange {
     /// The `const-nat-out-of-range` refusal of the declaration at `span`.
     #[must_use]
     pub fn at(&self, span: Span) -> LangError {
-        LangError::refusal(CONST_NAT_OUT_OF_RANGE, span, self.to_string())
+        LangError::refusal("const-nat-out-of-range", span, self.to_string())
     }
 }
 

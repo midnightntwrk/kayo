@@ -1792,8 +1792,8 @@ file = "corpus/340-refuse-rule-return-without-type.kayo"
 expect = "refused:rule-return-without-type"
 
 [[case]]
-id = "341-refuse-rule-where-multiple-returns"
-file = "corpus/341-refuse-rule-where-multiple-returns.kayo"
+id = "syntax-refusal-rule-where-multiple-returns"
+file = "corpus/compiler/syntax-refusal-rule-where-multiple-returns.kayo"
 expect = "refused:parse-error"
 
 [[case]]
