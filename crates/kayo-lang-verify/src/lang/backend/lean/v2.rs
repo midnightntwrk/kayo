@@ -894,7 +894,9 @@ fn global_simp(attr: &str) -> bool {
         let words: Vec<&str> = item.split_whitespace().collect();
         let pos = words
             .iter()
-            .position(|w| w.starts_with("simp") || w.starts_with("grind") || *w == "ext");
+            .position(|w| {
+                w.starts_with("simp") || w.starts_with("grind") || *w == "ext" || w.starts_with("ext(")
+            });
         match pos {
             Some(p) => {
                 !words[..p]
@@ -3286,28 +3288,28 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
         let files = package();
         let spec = &files["Words/Spec.lean"];
         assert!(spec.contains(
-            "namespace Word\n@[scoped ext, scoped grind ext] theorem __kayo_ext {N : Nat} {x y : (Word N)} (h0 : x.bits = y.bits) : x = y := by"
+            "namespace Word\n@[scoped ext, scoped grind ext] theorem __kayo_ext {N : Nat} {__kayo_x __kayo_y : (Word N)} (__kayo_h0 : __kayo_x.bits = __kayo_y.bits) : __kayo_x = __kayo_y := by"
         ));
         assert!(spec.contains(
-            "@[scoped simp, scoped grind =] def __kayo_cast {N N' : Nat} (_ : N = N') (x : (Word N)) : (Word N') :=\n  ⟨x.bits⟩"
+            "@[scoped simp, scoped grind =] def __kayo_cast {N N' : Nat} (_ : N = N') (__kayo_x : (Word N)) : (Word N') :=\n  ⟨__kayo_x.bits⟩"
         ));
-        assert!(spec.contains("@[scoped simp] theorem __kayo_cast_self {N : Nat} (h_N : N = N) (x : (Word N)) : x.__kayo_cast h_N = x := rfl"));
-        assert!(spec.contains("def __kayo_cast {N N' : Nat} (h_N : N = N') (x : (Packet N)) : (Packet N') := by"));
-        assert!(!spec.contains("theorem ext {N : Nat} {x y : (Packet N)}"));
+        assert!(spec.contains("@[scoped simp] theorem __kayo_cast_self {N : Nat} (__kayo_h_N : N = N) (__kayo_x : (Word N)) : __kayo_x.__kayo_cast __kayo_h_N = __kayo_x := rfl"));
+        assert!(spec.contains("def __kayo_cast {N N' : Nat} (__kayo_h_N : N = N') (__kayo_x : (Packet N)) : (Packet N') := by"));
+        assert!(!spec.contains("theorem ext {N : Nat} {__kayo_x __kayo_y : (Packet N)}"));
         assert!(spec.contains(
-            "@[scoped simp, scoped grind =] theorem __kayo_cast_ctor_One {N N' : Nat} (h_N : N = N') (a0 : (Word N)) :\n    (Packet.One a0 : (Packet N)).__kayo_cast h_N = Packet.One (a0.__kayo_cast (by subst_vars; rfl)) := by"
+            "@[scoped simp, scoped grind =] theorem __kayo_cast_ctor_One {N N' : Nat} (__kayo_h_N : N = N') (__kayo_a0 : (Word N)) :\n    (Packet.One __kayo_a0 : (Packet N)).__kayo_cast __kayo_h_N = Packet.One (__kayo_a0.__kayo_cast (by subst_vars; rfl)) := by"
         ));
-        assert!(spec.contains("Packet.Many (Word.__kayo_castList (by subst_vars; rfl) a0) a1"));
-        assert!(spec.contains("@[scoped simp] theorem __kayo_castList_cons {N N' : Nat} (h_N : N = N') (x : (Word N)) (xs : List (Word N)) :"));
-        assert!(spec.contains("def __kayo_cast {N N' : Nat} (h_N : N = N') (x : (Frame N)) : (Frame N') := by"));
+        assert!(spec.contains("Packet.Many (Word.__kayo_castList (by subst_vars; rfl) __kayo_a0) __kayo_a1"));
+        assert!(spec.contains("@[scoped simp] theorem __kayo_castList_cons {N N' : Nat} (__kayo_h_N : N = N') (__kayo_x : (Word N)) (__kayo_xs : List (Word N)) :"));
+        assert!(spec.contains("def __kayo_cast {N N' : Nat} (__kayo_h_N : N = N') (__kayo_x : (Frame N)) : (Frame N') := by"));
         assert!(spec.contains(
-            "theorem __kayo_ext {N : Nat} {x y : (Frame N)} (h0 : x.hdr = y.hdr) (h1 : x.body = y.body) : x = y := by"
-        ));
-        assert!(spec.contains(
-            "@[scoped simp, scoped grind =] theorem __kayo_cast_proj_body {N N' : Nat} (h_N : N = N') (x : (Frame N)) :\n    (x.__kayo_cast h_N).body = (Word.__kayo_castList (by subst_vars; rfl) x.body) := by"
+            "theorem __kayo_ext {N : Nat} {__kayo_x __kayo_y : (Frame N)} (__kayo_h0 : __kayo_x.hdr = __kayo_y.hdr) (__kayo_h1 : __kayo_x.body = __kayo_y.body) : __kayo_x = __kayo_y := by"
         ));
         assert!(spec.contains(
-            "(Frame.mk a0 a1 : (Frame N)).__kayo_cast h_N = Frame.mk (a0.__kayo_cast (by subst_vars; rfl)) (Word.__kayo_castList (by subst_vars; rfl) a1)"
+            "@[scoped simp, scoped grind =] theorem __kayo_cast_proj_body {N N' : Nat} (__kayo_h_N : N = N') (__kayo_x : (Frame N)) :\n    (__kayo_x.__kayo_cast __kayo_h_N).body = (Word.__kayo_castList (by subst_vars; rfl) __kayo_x.body) := by"
+        ));
+        assert!(spec.contains(
+            "(Frame.mk __kayo_a0 __kayo_a1 : (Frame N)).__kayo_cast __kayo_h_N = Frame.mk (__kayo_a0.__kayo_cast (by subst_vars; rfl)) (Word.__kayo_castList (by subst_vars; rfl) __kayo_a1)"
         ));
     }
 
