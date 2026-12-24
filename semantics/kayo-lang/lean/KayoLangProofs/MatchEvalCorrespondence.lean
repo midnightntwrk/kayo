@@ -9,11 +9,11 @@ open Bridge
 def nestedOr := KPat.Tuple (.Or (.Var "x") .Wild) (.Single (.Var "x"))
 def duplicateField := KPat.Struct "S" (.Cons (.Field "b" .Wild) (.Single (.Field "b" .BoolTrue)))
 def recordEnv : CheckEnv :=
-  { __kayo_fn_empty_check_env with struct_fields := KayoMap.empty.insert "S" [.Field "b" .Bool] }
+  { emptyCheckEnv with struct_fields := KayoMap.empty.insert "S" [.Field "b" .Bool] }
 
 set_option maxRecDepth 8192 in
 theorem nested_or_rejected :
-    __kayo_fn_check_match_arms_static [arm nestedOr] none __kayo_fn_empty_check_env
+    __kayo_fn_check_match_arms_static [arm nestedOr] none emptyCheckEnv
       false false false .empty = .ok (.error "or-pat-binder-mismatch") ∧
     __kayo_fn_match_pat nestedOr (.Tuple (.Bool true) (.Bool false)) .empty = .ok none := by
   exact ⟨rfl, rfl⟩
@@ -245,12 +245,12 @@ def boolArms := [arm .BoolTrue, arm .BoolFalse]
 
 set_option maxRecDepth 8192 in
 theorem boolean_dispatch (b : Bool) (w : EvalWorld) (e effs effs' : Bindings) :
-    __kayo_fn_check_match_arms_static boolArms (some .Bool) __kayo_fn_empty_check_env
+    __kayo_fn_check_match_arms_static boolArms (some .Bool) emptyCheckEnv
       false false false .empty = .ok (.ok ()) ∧
-    __kayo_fn_match_coverage boolArms __kayo_fn_empty_check_env = .ok (true, []) ∧
+    __kayo_fn_match_coverage boolArms emptyCheckEnv = .ok (true, []) ∧
     Selected defaultFuel boolArms (.Bool b) w e effs (__kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs) ∧
     __kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs ≠ .ok (.Refused "non-exhaustive-match", effs') := by
-  have coverage : __kayo_fn_match_coverage boolArms __kayo_fn_empty_check_env = .ok (true, []) := by
+  have coverage : __kayo_fn_match_coverage boolArms emptyCheckEnv = .ok (true, []) := by
     decide +kernel
   have unguarded (pre p g rhs tail) (eq : boolArms = pre ++ .Arm p (some g) rhs :: tail) : False := by
     have mem : KMatchArm.Arm p (some g) rhs ∈ boolArms := eq ▸ List.mem_append_right _ (.head _)

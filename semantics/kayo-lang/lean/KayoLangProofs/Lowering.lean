@@ -4,6 +4,7 @@ import Spec.EvalBaseEqns
 import Spec.HelpersEqns
 import KayoLangProofs.CoreIr
 import KayoLangProofs.LoweringIr
+import KayoLangProofs.MatchExhaustiveness
 
 set_option linter.unusedSimpArgs false
 
@@ -1283,7 +1284,7 @@ namespace Examples
 
 def ctx : LowerCtx :=
   { vars := .empty, types := .empty, next_id := 0, consts := .empty,
-    env := __kayo_fn_empty_check_env, expected := none }
+    env := emptyCheckEnv, expected := none }
 
 def world : IrSpec.World := { constants := .empty, functions := .empty, hooks := [], decls := [] }
 

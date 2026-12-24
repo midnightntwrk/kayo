@@ -9,8 +9,15 @@ theorem wild_always_useful_on_empty (env : CheckEnv) :
     __kayo_fn_match_useful [] [.Wild] env = .ok true := by
   rfl
 
+def emptyCheckEnv : CheckEnv :=
+  match h : __kayo_fn_empty_check_env with
+  | .ok env => env
+  | .refused _ => nomatch h
+
+theorem empty_check_env_ok : __kayo_fn_empty_check_env = .ok emptyCheckEnv := rfl
+
 def opEnv : CheckEnv :=
-  { __kayo_fn_empty_check_env with enums := KayoMap.empty.insert "Op" ["Push", "Pop"] }
+  { emptyCheckEnv with enums := KayoMap.empty.insert "Op" ["Push", "Pop"] }
 
 def arm (p : KPat) : KMatchArm := .Arm p none .Unit
 
@@ -39,16 +46,16 @@ def nonePair := arm (.Tuple (.CtorUnit "Option" "None") (.Single .Wild))
 
 set_option maxRecDepth 8192 in
 theorem tuple_matrix_completeness :
-    __kayo_fn_check_match_exhaustiveness [somePair .BoolTrue, nonePair] __kayo_fn_empty_check_env =
+    __kayo_fn_check_match_exhaustiveness [somePair .BoolTrue, nonePair] emptyCheckEnv =
       .ok (.error "non-exhaustive-match") ∧
     __kayo_fn_check_match_exhaustiveness [somePair .BoolTrue, nonePair, somePair .BoolFalse]
-      __kayo_fn_empty_check_env = .ok (.ok ()) := by
+      emptyCheckEnv = .ok (.ok ()) := by
   constructor <;> decide +kernel
 
 theorem guard_classification (b : KBlock) :
     __kayo_fn_row_is_guarded ["x", "x"] false none = .ok true ∧
     __kayo_fn_row_is_guarded [] false (some b) = .ok true ∧
-    __kayo_fn_match_coverage [.Arm .Wild (some b) .Unit] __kayo_fn_empty_check_env =
+    __kayo_fn_match_coverage [.Arm .Wild (some b) .Unit] emptyCheckEnv =
       .ok (false, []) := by
   exact ⟨rfl, rfl, rfl⟩
 
