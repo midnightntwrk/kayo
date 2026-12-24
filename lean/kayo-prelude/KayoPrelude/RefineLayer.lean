@@ -632,6 +632,12 @@ inductive AfterCall (e : E.Q) : St S C → Out (E.R e) → St S C → Prop where
 
 end Crash
 
+/--
+`withCrash` and `withVisibleCrash` fire a crash only from a state that `S.Enabled` admits and that `step` governs.
+A state `sc` with a pending external `.call` resumes only through `afterCall`, so no crash fires between a `.call` and its answer.
+This is sound for closed machines (`E = Iface.empty`), which have no `.call`.
+An open machine must not rely on these models for a crash during a pending `.call`.
+-/
 def Sem.withCrash {E F : Iface} {Ev : Type} (S : Sem E F Ev) (C : CrashModel S.St Ev) :
     Sem E F Ev where
   St := Crash.St S C
@@ -1458,6 +1464,147 @@ theorem Refines.withVisibleCrash {E F : Iface} {Ev : Type} {impl spec : Sem E F 
     (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs) :
     Refines (impl.withVisibleCrash Ci) (spec.withVisibleCrash Cs) :=
   ⟨Sem.withVisibleCrash_total ht, hacc, ⟨sim.withVisibleCrash cs⟩⟩
+
+namespace Crash
+
+variable {E : Iface} {Ev : Type}
+
+def eraseObs : RunObs E (Ev ⊕ CrashEv) → Option (RunObs E Ev)
+  | .ev (.inl e) => some (.ev e)
+  | .ev (.inr _) => none
+  | .ret => some .ret
+  | .abort => some .abort
+  | .call q => some (.call q)
+  | .answer q r => some (.answer q r)
+
+theorem eraseObs_evs (ves : List (Ev ⊕ CrashEv)) :
+    (RunObs.evs (E := E) ves).filterMap eraseObs = RunObs.evs (ves.filterMap Sum.getLeft?) := by
+  induction ves with
+  | nil => rfl
+  | cons a ves ih =>
+    cases a with
+    | inl e => exact congrArg (RunObs.ev e :: ·) ih
+    | inr c => exact ih
+
+theorem eraseObs_append (o1 o2 : List (RunObs E (Ev ⊕ CrashEv))) :
+    (o1 ++ o2).filterMap eraseObs = o1.filterMap eraseObs ++ o2.filterMap eraseObs := by
+  induction o1 with
+  | nil => rfl
+  | cons a o1 ih =>
+    cases a with
+    | ev e =>
+      cases e with
+      | inl e => exact congrArg (RunObs.ev e :: ·) ih
+      | inr c => exact ih
+    | ret => exact congrArg (RunObs.ret :: ·) ih
+    | abort => exact congrArg (RunObs.abort :: ·) ih
+    | call q => exact congrArg (RunObs.call q :: ·) ih
+    | answer q r => exact congrArg (RunObs.answer q r :: ·) ih
+
+theorem eraseObs_end {F : Iface} (k : End E F) :
+    [(k.obs : RunObs E (Ev ⊕ CrashEv))].filterMap eraseObs = [k.obs] := by
+  cases k <;> rfl
+
+end Crash
+
+namespace Sem
+
+variable {E F : Iface} {Ev : Type} {S : Sem E F Ev} {C : CrashModel S.St Ev}
+
+theorem withVisibleCrash_plus_erase {s s' : (S.withVisibleCrash C).St} {ves : List (Ev ⊕ CrashEv)}
+    (h : (S.withVisibleCrash C).Plus s ves s') :
+    (S.withCrash C).Plus s (ves.filterMap Sum.getLeft?) s' := by
+  induction h with
+  | single h1 => exact .single (S := S.withCrash C) (Crash.VStep.erase h1)
+  | cons h1 _ he ih =>
+    subst he
+    exact .cons (S := S.withCrash C) (Crash.VStep.erase h1) ih (Crash.erase_append _ _)
+
+theorem withVisibleCrash_run_erase {s : (S.withVisibleCrash C).St}
+    {o : List (RunObs E (Ev ⊕ CrashEv))} (h : (S.withVisibleCrash C).Run s o) :
+    (S.withCrash C).Run s (o.filterMap Crash.eraseObs) := by
+  induction h with
+  | steps hs =>
+    rw [Crash.eraseObs_evs]
+    exact .steps (withVisibleCrash_steps_erase hs)
+  | ends he =>
+    rw [Crash.eraseObs_append, Crash.eraseObs_evs, Crash.eraseObs_end]
+    exact .ends (withVisibleCrash_endsWith_erase he)
+  | resume he ha _ ih =>
+    rw [Crash.eraseObs_append, Crash.eraseObs_evs]
+    exact .resume (S := S.withCrash C) (withVisibleCrash_endsWith_erase he) ha ih
+
+theorem withCrash_run_visible {s : (S.withCrash C).St} {o : List (RunObs E Ev)}
+    (h : (S.withCrash C).Run s o) :
+    ∃ vo, (S.withVisibleCrash C).Run s vo ∧ vo.filterMap Crash.eraseObs = o := by
+  induction h with
+  | steps hs =>
+    obtain ⟨ves, hv, e⟩ := withCrash_steps_visible hs
+    exact ⟨_, .steps hv, by rw [Crash.eraseObs_evs, e]⟩
+  | ends he =>
+    obtain ⟨ves, hv, e⟩ := withCrash_endsWith_visible he
+    exact ⟨_, .ends hv, by rw [Crash.eraseObs_append, Crash.eraseObs_evs, e, Crash.eraseObs_end]⟩
+  | @resume _ _ _ es q r _ he ha _ ih =>
+    obtain ⟨ves, hv, e⟩ := withCrash_endsWith_visible he
+    obtain ⟨vo, hvo, eo⟩ := ih
+    refine ⟨_, .resume (S := S.withVisibleCrash C) hv ha hvo, ?_⟩
+    rw [Crash.eraseObs_append, Crash.eraseObs_evs, e]
+    exact congrArg (fun t => RunObs.evs es ++ RunObs.call q :: RunObs.answer q r :: t) eo
+
+theorem withCrash_total_of_visible (h : (S.withVisibleCrash C).Total) : (S.withCrash C).Total where
+  init_total := h.init_total
+  progress s hr := by
+    rcases h.progress s (withVisibleCrash_reach_iff.mpr hr) with ⟨ves, s', hs⟩ | ⟨ves, k, s', ht⟩
+    · exact .inl ⟨_, s', Crash.VStep.erase hs⟩
+    · exact .inr ⟨_, k, s', withVisibleCrash_term_erase ht⟩
+  receptive s es q sc hr hc r := by
+    cases hc with
+    | mk hcall =>
+      exact h.receptive _ _ q _ (withVisibleCrash_reach_iff.mpr hr) (Crash.VCall.mk hcall rfl) r
+
+end Sem
+
+def SimUp.eraseCrash {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
+    {Ci : CrashModel impl.St Ev} {Cs : CrashModel spec.St Ev}
+    (sim : SimUp (impl.withVisibleCrash Ci) (spec.withVisibleCrash Cs)) :
+    SimUp (impl.withCrash Ci) (spec.withCrash Cs) where
+  Idx := sim.Idx
+  ord := sim.ord
+  wf := sim.wf
+  R := sim.R
+  Rc := sim.Rc
+  init_sim := sim.init_sim
+  step_sim i s1 es s1' s2 hR hs := by
+    obtain ⟨ves, hv, he⟩ := Crash.Step.visible hs
+    subst he
+    rcases sim.step_sim i s1 ves s1' s2 hR hv with ⟨i', s2', hp, hR'⟩ | ⟨he, h⟩
+    · exact .inl ⟨i', s2', Sem.withVisibleCrash_plus_erase hp, hR'⟩
+    · subst he
+      exact .inr ⟨rfl, h⟩
+  ends_sim i s1 es k s1' s2 hR ht := by
+    obtain ⟨ves, hv, he⟩ := Sem.withCrash_term_visible ht
+    subst he
+    obtain ⟨s2', hends, hrc⟩ := sim.ends_sim i s1 ves k s1' s2 hR hv
+    exact ⟨s2', Sem.withVisibleCrash_endsWith_erase hends, hrc⟩
+  after_call_sim := sim.after_call_sim
+
+theorem Refines.eraseCrash {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
+    {Ci : CrashModel impl.St Ev} {Cs : CrashModel spec.St Ev}
+    (h : Refines (impl.withVisibleCrash Ci) (spec.withVisibleCrash Cs)) :
+    Refines (impl.withCrash Ci) (spec.withCrash Cs) :=
+  ⟨Sem.withCrash_total_of_visible h.total, h.accepts_mono, h.sim.elim fun sim => ⟨sim.eraseCrash⟩⟩
+
+/-- info: 'KayoPrelude.Sem.withVisibleCrash_run_erase' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Sem.withVisibleCrash_run_erase
+
+/-- info: 'KayoPrelude.Sem.withCrash_run_visible' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Sem.withCrash_run_visible
+
+/-- info: 'KayoPrelude.Refines.eraseCrash' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Refines.eraseCrash
 
 /-- info: 'KayoPrelude.SimUp.withCrash' does not depend on any axioms -/
 #guard_msgs in

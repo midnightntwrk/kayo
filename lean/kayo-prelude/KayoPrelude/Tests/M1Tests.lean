@@ -382,7 +382,7 @@ theorem slow_visible_crash_refines :
   Refines.withVisibleCrash slow_crash_refines.total (fun _ h => h) _ slowWalCrashSim
 
 theorem slow_crash_trace_in_wal :
-    ∃ s2', (store.withCrash walCrash).Steps (.down (5 : Nat)) [.e1] s2' := by
+    (store.withCrash walCrash).Steps (.down (5 : Nat)) [.e1] (.up ((5 : Nat), (0 : Nat))) := by
   have hsteps : (store.withCrash slowCrash).Steps (.down ((2 : Nat), (3 : Nat))) [.e1]
       (.up ((5 : Nat), (0 : Nat))) :=
     .cons (S := store.withCrash slowCrash) (s2 := .recovering (((2 : Nat), (3 : Nat)), 2))
@@ -400,8 +400,12 @@ theorem slow_crash_trace_in_wal :
   have hR : (SimUp.withCrash _ slowWalCrashSim).R (.inr (.inl ()))
       (.down ((2 : Nat), (3 : Nat))) (.down (5 : Nat)) :=
     .down ⟨((2 : Nat), (3 : Nat)), rfl, rfl⟩
-  obtain ⟨_, s2', h, _⟩ := (SimUp.withCrash _ slowWalCrashSim).steps hR hsteps
-  exact ⟨s2', h⟩
+  obtain ⟨_, s2', h, hR'⟩ := (SimUp.withCrash _ slowWalCrashSim).steps hR hsteps
+  cases hR' with
+  | up hup =>
+    obtain ⟨_, h1, h2⟩ := hup
+    subst h1 h2
+    exact h
 
 /--
 info: 'KayoPrelude.Tests.M1Tests.slow_crash_refines' depends on axioms: [propext]
@@ -664,6 +668,174 @@ theorem synced_visible_crash_refines :
       (fun _ _ q => q.elim) (fun d _ => ⟨d, rfl⟩)
       (fun r _ => .inr ⟨[.saw r], r, rfl, rfl⟩))
     (fun _ h => h) (SimUp.refl syncedStore) (CrashSim.refl syncedCrash)
+
+def forgetful : DurStore where
+  St := Bool
+  init _ s := s = false
+  step s es s' := (s = false ∧ es = [.ack] ∧ s' = true) ∨ (s = true ∧ es = [] ∧ s' = true) ∨
+    (s = true ∧ es = [] ∧ s' = false)
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def amnesia : CrashModel Bool DurEv :=
+  .atomic Unit (fun _ _ => True) (fun _ es s => es = [] ∧ s = false)
+
+theorem syncedStore_enabled (s : syncedStore.St) : syncedStore.Enabled s := by
+  cases s with
+  | false => exact .inl ⟨[.ack], true, .inl ⟨rfl, rfl, rfl⟩⟩
+  | true => exact .inl ⟨[], true, .inr ⟨rfl, rfl, rfl⟩⟩
+
+theorem forgetful_enabled (s : forgetful.St) : forgetful.Enabled s := by
+  cases s with
+  | false => exact .inl ⟨[.ack], true, .inl ⟨rfl, rfl, rfl⟩⟩
+  | true => exact .inl ⟨[], true, .inr (.inl ⟨rfl, rfl, rfl⟩)⟩
+
+theorem amnesia_live (r : Unit) : (amnesia : CrashModel syncedStore.St DurEv).RecEnabled r :=
+  .inr ⟨[], false, rfl, rfl⟩
+
+theorem forgetful_withCrash_total : (forgetful.withCrash amnesia).Total :=
+  Sem.withCrash_total_reach (fun _ _ => ⟨false, rfl⟩) (fun s _ => forgetful_enabled s)
+    (fun _ _ q => q.elim) (fun d _ => ⟨d, rfl⟩) (fun _ _ => .inr ⟨[], false, rfl, rfl⟩)
+
+theorem synced_amnesia_forgets :
+    (syncedStore.withCrash amnesia).Plus (.up true) [] (.up false) :=
+  .cons (S := syncedStore.withCrash amnesia) (s2 := .down ()) (es1 := []) (es2 := [])
+    (Crash.Step.crash (S := syncedStore) (C := amnesia) (syncedStore_enabled true) True.intro)
+    (.cons (S := syncedStore.withCrash amnesia) (s2 := .recovering ()) (es1 := []) (es2 := [])
+      (Crash.Step.recoverStart (S := syncedStore) (C := amnesia) rfl)
+      (.single (S := syncedStore.withCrash amnesia)
+        (Crash.Step.recoverDone (S := syncedStore) (C := amnesia) ⟨rfl, rfl⟩)) rfl) rfl
+
+def forgetfulSilentSim : SimUp (forgetful.withCrash amnesia) (syncedStore.withCrash amnesia) :=
+  .ofClosed (fun s1 s2 => s2 = s1)
+    (fun _ s1 h => ⟨s1, h, rfl⟩)
+    (fun s1 es s1' s2 hR hs => by
+      cases hs with
+      | run hstep =>
+        subst hR
+        rcases hstep with h | h | ⟨a, b, c⟩
+        · exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+            (Crash.Step.run (S := syncedStore) (C := amnesia) (.inl h)), rfl⟩
+        · exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+            (Crash.Step.run (S := syncedStore) (C := amnesia) (.inr h)), rfl⟩
+        · subst a b c
+          exact ⟨_, synced_amnesia_forgets, rfl⟩
+      | crash _ hc =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.crash (S := syncedStore) (C := amnesia) (syncedStore_enabled _) hc), rfl⟩
+      | recoverStart h =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.recoverStart (S := syncedStore) (C := amnesia) h), rfl⟩
+      | recoverStep h => exact h.elim
+      | recoverCrash _ h =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.recoverCrash (S := syncedStore) (C := amnesia) (amnesia_live _) h), rfl⟩
+      | recoverDone h =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.recoverDone (S := syncedStore) (C := amnesia) h), rfl⟩)
+    (fun s1 es k s1' s2 _ ht => by
+      cases ht with
+      | ret h => cases h with | mk h => exact h.elim
+      | abort h => cases h with | mk h => exact h.elim
+      | call h => cases h with | mk h => exact h.elim)
+
+theorem forgetful_silent_crash_refines :
+    Refines (forgetful.withCrash amnesia) (syncedStore.withCrash amnesia) :=
+  ⟨forgetful_withCrash_total, fun _ h => h, ⟨forgetfulSilentSim⟩⟩
+
+theorem forgetful_double_ack :
+    (forgetful.withVisibleCrash amnesia).Steps (.up false) [.inl .ack, .inl .ack] (.up true) :=
+  .cons (S := forgetful.withVisibleCrash amnesia) (s2 := .up true)
+    (es1 := [.inl .ack]) (es2 := [.inl .ack])
+    (Crash.VStep.run (S := forgetful) (C := amnesia) (es := [.ack]) (.inl ⟨rfl, rfl, rfl⟩) rfl)
+    (.cons (S := forgetful.withVisibleCrash amnesia) (s2 := .up false)
+      (es1 := []) (es2 := [.inl .ack])
+      (Crash.VStep.run (S := forgetful) (C := amnesia) (es := [])
+        (.inr (.inr ⟨rfl, rfl, rfl⟩)) rfl)
+      (.single (S := forgetful.withVisibleCrash amnesia)
+        (Crash.VStep.run (S := forgetful) (C := amnesia) (es := [.ack])
+          (.inl ⟨rfl, rfl, rfl⟩) rfl)) rfl) rfl
+
+theorem forgetful_double_ack_silent :
+    (forgetful.withCrash amnesia).Steps (.up false) [.ack, .ack] (.up true) :=
+  Sem.withVisibleCrash_steps_erase forgetful_double_ack
+
+theorem synced_acked_quiet {s s' : (syncedStore.withVisibleCrash amnesia).St}
+    {ves : List (DurEv ⊕ CrashEv)}
+    (h : (syncedStore.withVisibleCrash amnesia).Steps s ves s') (hs : s = .up true)
+    (hc : Sum.inr CrashEv.crash ∉ ves) : ves = [] := by
+  induction h with
+  | refl s => rfl
+  | cons h1 _ he ih =>
+    subst hs he
+    cases h1 with
+    | run hstep hv =>
+      rcases hstep with ⟨a, _, _⟩ | ⟨_, b, c⟩
+      · cases a
+      · subst b c hv
+        exact ih rfl (fun hm => hc (List.mem_append.mpr (.inr hm)))
+    | crash _ _ => exact (hc (List.mem_append.mpr (.inl (List.mem_singleton.mpr rfl)))).elim
+
+theorem synced_no_double_ack_from {s s' : (syncedStore.withVisibleCrash amnesia).St}
+    {ves : List (DurEv ⊕ CrashEv)}
+    (h : (syncedStore.withVisibleCrash amnesia).Steps s ves s') (hs : s = .up false)
+    (hv : ves = [.inl .ack, .inl .ack]) : False := by
+  cases h with
+  | refl => cases hv
+  | cons h1 hrest he =>
+    subst hs hv
+    cases h1 with
+    | run hstep hv =>
+      rcases hstep with ⟨_, b, c⟩ | ⟨a, _, _⟩
+      · subst b c hv
+        simp at he
+        subst he
+        have := synced_acked_quiet hrest rfl (by simp)
+        simp at this
+      · cases a
+    | crash hen hc => simp at he
+
+theorem synced_no_double_ack {s' : (syncedStore.withVisibleCrash amnesia).St} :
+    ¬ (syncedStore.withVisibleCrash amnesia).Steps (.up false) [.inl .ack, .inl .ack] s' :=
+  fun h => synced_no_double_ack_from h rfl rfl
+
+theorem forgetful_visible_crash_not_refined :
+    ¬ Refines (forgetful.withVisibleCrash amnesia) (syncedStore.withVisibleCrash amnesia) :=
+  fun h => by
+    obtain ⟨sim⟩ := h.sim
+    obtain ⟨i, s2, hinit, hR⟩ := sim.init_sim () (.up false) ⟨false, rfl, rfl⟩
+    obtain ⟨s0, hs0, rfl⟩ := hinit
+    cases hs0
+    obtain ⟨_, s2', hsteps, _⟩ := sim.steps hR forgetful_double_ack
+    exact synced_no_double_ack hsteps
+
+theorem synced_amnesia_double_ack_silent :
+    ∃ s', (syncedStore.withCrash amnesia).Steps (.up false) [.ack, .ack] s' := by
+  obtain ⟨_, s', h, _⟩ := forgetfulSilentSim.steps (i := ()) (s2 := .up false) rfl
+    forgetful_double_ack_silent
+  exact ⟨s', h⟩
+
+theorem synced_crash_refines_by_erasure :
+    Refines (syncedStore.withCrash syncedCrash) (syncedStore.withCrash syncedCrash) :=
+  synced_visible_crash_refines.eraseCrash
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.forgetful_silent_crash_refines' does not depend on any axioms
+-/
+#guard_msgs in
+#print axioms forgetful_silent_crash_refines
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.forgetful_visible_crash_not_refined' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms forgetful_visible_crash_not_refined
 
 def bottom (E F : Iface) (Ev : Type) : Sem E F Ev where
   St := Empty
