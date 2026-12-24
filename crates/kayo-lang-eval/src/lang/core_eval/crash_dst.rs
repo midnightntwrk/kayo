@@ -758,61 +758,83 @@ impl<'a> Mutations<'a> {
             e: &Expr,
             in_loop: bool,
             visiting_fns: &mut Vec<String>,
-            calls: &mut usize,
-        ) {
+            memo: &mut HashMap<(String, bool), usize>,
+        ) -> (usize, bool) {
             match e {
                 Expr::ListFold {
                     list, init, body, ..
                 } => {
-                    visit_expr(this, of, list, in_loop, visiting_fns, calls);
-                    visit_expr(this, of, init, in_loop, visiting_fns, calls);
-                    visit_expr(this, of, body, true, visiting_fns, calls);
-                    return;
+                    let (a, ca) = visit_expr(this, of, list, in_loop, visiting_fns, memo);
+                    let (b, cb) = visit_expr(this, of, init, in_loop, visiting_fns, memo);
+                    let (c, cc) = visit_expr(this, of, body, true, visiting_fns, memo);
+                    return (a + b + c, ca || cb || cc);
                 }
                 Expr::Call { callee, args, .. } => {
+                    let mut total = 0;
+                    let mut hit_cycle = false;
                     for arg in args {
-                        visit_expr(this, of, arg, in_loop, visiting_fns, calls);
+                        let (n, c) = visit_expr(this, of, arg, in_loop, visiting_fns, memo);
+                        total += n;
+                        hit_cycle |= c;
                     }
                     if let Some((machine, name)) = callee.split_once("__call_") {
                         if machine == of {
                             let n = this.changes(machine, name);
-                            *calls += if in_loop && n > 0 { n.max(2) } else { n };
+                            total += if in_loop && n > 0 { n.max(2) } else { n };
                         }
-                        return;
+                        return (total, hit_cycle);
                     }
                     if let Some((machine, name)) = parse_handle_specialization(callee)
                         && machine == of
                     {
                         let n = this.changes(machine, name);
-                        *calls += if in_loop && n > 0 { n.max(2) } else { n };
-                        return;
+                        total += if in_loop && n > 0 { n.max(2) } else { n };
+                        return (total, hit_cycle);
                     }
                     if let Some(f) = this.program.fns.iter().find(|f| f.name == *callee) {
                         if visiting_fns.iter().any(|name| name == callee) {
                             if f.params.iter().any(|p| instance_machine(&p.ty) == Some(of)) {
-                                *calls += 2;
+                                total += 2;
                             }
+                            hit_cycle = true;
+                        } else if let Some(&cached) = memo.get(&(callee.clone(), in_loop)) {
+                            total += cached;
                         } else {
                             visiting_fns.push(callee.clone());
-                            visit_expr(this, of, &f.body, in_loop, visiting_fns, calls);
+                            let (n, c) =
+                                visit_expr(this, of, &f.body, in_loop, visiting_fns, memo);
                             visiting_fns.pop();
+                            if !c {
+                                memo.insert((callee.clone(), in_loop), n);
+                            }
+                            total += n;
+                            hit_cycle |= c;
                         }
                     }
-                    return;
+                    return (total, hit_cycle);
                 }
                 _ => {}
             }
-            for_each_child(e, &mut |c| {
-                visit_expr(this, of, c, in_loop, visiting_fns, calls);
+            let mut total = 0;
+            let mut hit_cycle = false;
+            for_each_child(e, &mut |child| {
+                let (n, c) = visit_expr(this, of, child, in_loop, visiting_fns, memo);
+                total += n;
+                hit_cycle |= c;
             });
+            (total, hit_cycle)
         }
         let Some(of) = instance_machine(ty) else {
             return 0;
         };
+        if !self.program.machines.iter().any(|m| m.name == of) {
+            return 0;
+        }
         let mut calls = 0;
         let mut visiting_fns = Vec::new();
+        let mut memo = HashMap::new();
         rule.for_each_expr(|e| {
-            visit_expr(self, of, e, false, &mut visiting_fns, &mut calls);
+            calls += visit_expr(self, of, e, false, &mut visiting_fns, &mut memo).0;
         });
         calls
     }
