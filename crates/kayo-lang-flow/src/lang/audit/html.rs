@@ -95,32 +95,19 @@ pub fn render_audit_html_with_token(
     out.push_str(CSS);
     out.push_str("\n</style>\n</head>\n<body>\n");
 
-    // Hard red soundness alert (only shown when soundness_ok == false)
-    if !report.soundness_ok {
-        out.push_str("<div class=\"alert-bar\">\n  <div class=\"container\">\n");
-        out.push_str("    <strong>Soundness failure</strong> — resolve before sign-off:\n    <ul>\n");
-        for msg in &report.soundness_failures {
-            let _ = writeln!(out, "      <li>{}</li>", esc(msg));
-        }
-        out.push_str("    </ul>\n  </div>\n</div>\n");
-    }
-
-    // Gate failure alert (surfaces gate-only failures that are not soundness failures)
-    let extra_gate_failures: Vec<&String> = report
+    let extra_gate_count = report
         .gate_failures
         .iter()
         .filter(|msg| !report.soundness_failures.contains(*msg))
-        .collect();
-    if !report.gate_ok && !extra_gate_failures.is_empty() {
-        out.push_str("<div class=\"gate-bar\">\n  <div class=\"container\">\n");
-        out.push_str("    <strong>Gate failure</strong> — policy requirements not met:\n    <ul>\n");
-        for msg in &extra_gate_failures {
-            let _ = writeln!(out, "      <li>{}</li>", esc(msg));
-        }
-        out.push_str("    </ul>\n  </div>\n</div>\n");
-    }
+        .count();
+    let total_blockers = report.soundness_failures.len() + extra_gate_count;
+    let blockers_anchor = if total_blockers > 0 {
+        " data-anchor=\"sec-blockers\""
+    } else {
+        ""
+    };
 
-    // Crisp neutral top bar
+    // Crisp neutral top bar — page always opens directly on title, legs, and status pills.
     out.push_str("<header>\n  <div class=\"container hdr-row\">\n    <div>\n");
     let _ = writeln!(out, "      <h1>{}</h1>", esc(&report.title));
     let _ = write!(
@@ -176,24 +163,41 @@ pub fn render_audit_html_with_token(
         }
     }
     out.push_str("</div></div>\n    <div class=\"hdr-status\">\n");
-    let _ = writeln!(
-        out,
-        "      <span class=\"tag {}\">soundness: {}</span>",
-        if report.soundness_ok { "ok" } else { "fail" },
-        if report.soundness_ok { "ok" } else { "fail" }
-    );
-    let _ = writeln!(
-        out,
-        "      <span class=\"tag {}\">gate: {}</span>",
-        if report.gate_ok { "ok" } else { "fail" },
-        if report.gate_ok { "pass" } else { "fail" }
-    );
+    if report.soundness_ok {
+        out.push_str("      <span class=\"tag ok\">soundness: ok</span>\n");
+    } else {
+        let cnt = if report.soundness_failures.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", report.soundness_failures.len())
+        };
+        let _ = writeln!(
+            out,
+            "      <button type=\"button\" class=\"tag fail hdr-jump\" data-jump=\"gaps\"{blockers_anchor}>soundness: fail{cnt}</button>"
+        );
+    }
+    if report.gate_ok {
+        out.push_str("      <span class=\"tag ok\">gate: pass</span>\n");
+    } else {
+        let cnt = if total_blockers == 0 {
+            String::new()
+        } else {
+            format!(" ({total_blockers})")
+        };
+        let _ = writeln!(
+            out,
+            "      <button type=\"button\" class=\"tag fail hdr-jump\" data-jump=\"gaps\"{blockers_anchor}>gate: fail{cnt}</button>"
+        );
+    }
     out.push_str("    </div>\n  </div>\n</header>\n");
 
     out.push_str("<main class=\"container\">\n");
 
     // Unified Scorecard Table (first-principles typographic ledger!)
     render_scorecard_table(&mut out, report);
+
+    // Compact collapsible Soundness & Gate Blockers strip (replaces above-header banners)
+    render_blockers_strip(&mut out, report);
 
     // Compact collapsible Execution Plan & Phase Timings strip
     render_execution_strip(&mut out, report);
@@ -870,6 +874,95 @@ fn format_leg_list(legs: &[CompareLeg]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+fn render_blockers_strip(out: &mut String, report: &AuditReport) {
+    if report.soundness_ok && report.gate_ok {
+        return;
+    }
+    let extra_gate: Vec<&str> = report
+        .gate_failures
+        .iter()
+        .filter(|msg| !report.soundness_failures.contains(*msg))
+        .map(String::as_str)
+        .collect();
+    let total = report.soundness_failures.len() + extra_gate.len();
+    if total == 0 {
+        return;
+    }
+    let gap_summaries: std::collections::BTreeSet<&str> =
+        report.gaps.iter().map(|g| g.summary.as_str()).collect();
+    let mut rows: Vec<(&'static str, &'static str, &str, bool)> = Vec::with_capacity(total);
+    for msg in &report.soundness_failures {
+        rows.push((
+            "SOUNDNESS",
+            "rev-fail",
+            msg.as_str(),
+            gap_summaries.contains(msg.as_str()),
+        ));
+    }
+    for msg in &extra_gate {
+        rows.push(("GATE", "rev-warn", *msg, gap_summaries.contains(*msg)));
+    }
+    // Surface policy-only blockers not already present in the Worklist first.
+    rows.sort_by_key(|(_, _, _, in_worklist)| *in_worklist);
+    let policy_only = rows.iter().filter(|(_, _, _, in_w)| !*in_w).count();
+
+    let mut summary_parts = Vec::new();
+    if !report.soundness_failures.is_empty() {
+        let n = report.soundness_failures.len();
+        summary_parts.push(format!("{n} soundness"));
+    }
+    if !extra_gate.is_empty() {
+        let n = extra_gate.len();
+        summary_parts.push(format!(
+            "{n} gate policy{}",
+            if n == 1 { "" } else { " items" }
+        ));
+    }
+    if policy_only == 0 {
+        summary_parts.push("all tracked in Worklist below".to_owned());
+    } else if policy_only < total {
+        summary_parts.push(format!("{policy_only} policy-only"));
+    }
+    let heading = if !report.soundness_ok && !extra_gate.is_empty() {
+        "Soundness &amp; Gate Blockers"
+    } else if !report.soundness_ok {
+        "Soundness Blockers"
+    } else {
+        "Gate Blockers"
+    };
+
+    let mut body = String::from(
+        "<table class=\"data-tbl\"><thead><tr><th>Kind</th><th>Blocker</th><th>Tracked</th></tr></thead><tbody>\n",
+    );
+    for (kind, cls, msg, in_worklist) in rows {
+        let where_lbl = if in_worklist {
+            "<span class=\"muted sm\">Worklist</span>"
+        } else {
+            "<span class=\"c-warn sm\">Policy only</span>"
+        };
+        let _ = writeln!(
+            body,
+            "  <tr><td><span class=\"rev-tag {cls}\">{kind}</span></td><td>{}</td><td>{where_lbl}</td></tr>",
+            esc(msg)
+        );
+    }
+    body.push_str("</tbody></table>\n");
+
+    let tone = if report.soundness_ok {
+        FoldTone::Warn
+    } else {
+        FoldTone::Fail
+    };
+    render_fold_bar_with_id(
+        out,
+        Some("sec-blockers"),
+        tone,
+        total,
+        &format!("{heading} · {}", esc(&summary_parts.join(" · "))),
+        &body,
+    );
 }
 
 #[expect(clippy::too_many_lines, reason = "renders compact execution plan and phase timing telemetry strip")]
@@ -1682,6 +1775,8 @@ enum FoldTone {
     Info,
     /// Advisory warning list (subtle amber indicator).
     Warn,
+    /// Blocking failure list (subtle red indicator).
+    Fail,
 }
 
 fn render_fold_bar(
@@ -1691,14 +1786,32 @@ fn render_fold_bar(
     summary_label: &str,
     table_html: &str,
 ) {
+    render_fold_bar_with_id(out, None, tone, row_count, summary_label, table_html);
+}
+
+fn render_fold_bar_with_id(
+    out: &mut String,
+    id: Option<&str>,
+    tone: FoldTone,
+    row_count: usize,
+    summary_label: &str,
+    table_html: &str,
+) {
     let (cls, icon) = match tone {
         FoldTone::Ok => ("fold-ok", "<span class=\"fold-ico c-ok\">&#10003;</span>"),
         FoldTone::Info => ("fold-info", ""),
         FoldTone::Warn => ("fold-warn", "<span class=\"fold-ico c-warn\">&#9888;</span>"),
+        FoldTone::Fail => ("fold-fail", "<span class=\"fold-ico c-fail\">&#10005;</span>"),
+    };
+    let id_attr = id.map_or_else(String::new, |i| format!(" id=\"{i}\""));
+    let hint = if row_count == 1 {
+        "Show 1 row".to_owned()
+    } else {
+        format!("Show all {row_count} rows")
     };
     let _ = writeln!(
         out,
-        "  <details class=\"fold-bar {cls}\"><summary>{icon}<span class=\"fold-title\">{summary_label}</span><span class=\"fold-hint\">Show all {row_count} rows</span></summary>\n{table_html}  </details>"
+        "  <details class=\"fold-bar {cls}\"{id_attr}><summary>{icon}<span class=\"fold-title\">{summary_label}</span><span class=\"fold-hint\">{hint}</span></summary>\n{table_html}  </details>"
     );
 }
 
@@ -3654,9 +3767,6 @@ body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI
 .c-warn { color: var(--warn); }
 .c-fail { color: var(--fail); font-weight: 600; }
 .c-info { color: var(--info); }
-.alert-bar { background: #2c1215; border-bottom: 1px solid #6b2328; padding: 10px 0; color: #ffd4d4; font-size: 13px; }
-.alert-bar ul, .gate-bar ul { margin: 4px 0 0 18px; padding: 0; }
-.gate-bar { background: #292011; border-bottom: 1px solid #664d1a; padding: 10px 0; color: #ffe7b3; font-size: 13px; }
 header { border-bottom: 1px solid var(--line); padding: 16px 0; background: var(--surface); }
 .hdr-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 h1 { margin: 0 0 4px; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
@@ -3675,6 +3785,8 @@ h3 { margin: 14px 0 8px; font-size: 13.5px; font-weight: 600; }
 .tag { font-family: ui-monospace, monospace; font-size: 11.5px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface2); }
 .tag.ok { color: var(--ok); border-color: rgba(70,195,123,0.35); }
 .tag.fail { color: var(--fail); border-color: rgba(240,96,96,0.5); background: rgba(240,96,96,0.08); }
+.tag.hdr-jump { cursor: pointer; }
+.tag.hdr-jump:hover { filter: brightness(1.15); }
 main { padding-top: 18px; padding-bottom: 64px; }
 
 /* Unified Scorecard Table — zero neon cards, zero donut rings */
@@ -3766,6 +3878,7 @@ pre.code { margin: 0; padding: 11px 14px; background: #0a0d12; overflow-x: auto;
 details.fold-bar { border: 1px solid rgba(38,46,57,0.7); border-radius: 5px; background: transparent; margin-bottom: 14px; overflow: hidden; }
 details.fold-bar.fold-ok { border-left: 2px solid rgba(70,195,123,0.45); }
 details.fold-bar.fold-warn { border-left: 2px solid rgba(224,168,56,0.55); }
+details.fold-bar.fold-fail { border-left: 2px solid rgba(240,96,96,0.65); }
 details.fold-bar > summary { list-style: none; display: flex; justify-content: space-between; align-items: center; padding: 6px 11px; cursor: pointer; background: transparent; color: var(--muted); font-size: 12px; font-weight: 400; user-select: none; }
 details.fold-bar > summary:hover, details.fold-bar[open] > summary { color: var(--text); background: rgba(25,32,41,0.45); }
 details.fold-bar > summary::-webkit-details-marker { display: none; }
@@ -3872,6 +3985,7 @@ document.addEventListener("click", () => {
 document.querySelectorAll("[data-jump]").forEach(el => el.addEventListener("click", () => {
   setPanel(el.dataset.jump);
   const anchor = el.dataset.anchor && document.getElementById(el.dataset.anchor);
+  if (anchor && anchor.tagName === "DETAILS") anchor.open = true;
   (anchor || document.querySelector(".tabs")).scrollIntoView({ behavior: "smooth", block: "start" });
 }));
 document.querySelectorAll("#case-groups .chip").forEach(ch => ch.addEventListener("click", () => {
@@ -4293,7 +4407,9 @@ mod tests {
         };
 
         let html = super::render_audit_html(&report, false);
-        assert!(html.contains("class=\"gate-bar\""));
+        assert!(!html.contains("class=\"alert-bar\""));
+        assert!(!html.contains("class=\"gate-bar\""));
+        assert!(html.contains("id=\"sec-blockers\""));
         assert!(html.contains("require_fmt_completeness unmet"));
         assert!(html.contains("const INITIAL_PANEL = \"gaps\";"));
         assert!(html.contains("id=\"panel-gaps\""));
