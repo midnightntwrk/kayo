@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 use clap::Args;
-use kayo_dsl::lang::core_ir::{CoreGrammar, CoreProgram, DeclNamespace};
+use kayo_dsl::lang::cache::ArtifactCache;
+use kayo_dsl::lang::core_ir::CoreProgram;
 use kayo_dsl::lang::ide::{
     CancelToken, CompletionCandidate, GenericDslEngine, IdeCodeLens, IdeDiagnostic, IdeInlayHint,
     IdeLocation, IdeRange, IdeSemanticProvider, IdeSymbol, IdeVerifyOverlayProvider,
@@ -18,21 +19,32 @@ use kayo_dsl::lang::ide::{
 use kayo_dsl::lang::ide_native::NativeIdeProvider;
 use kayo_dsl::lang::ide_provider::CoreEvalIdeProvider;
 use kayo_dsl::lang::ide_verify::CachedVerifyOverlayProvider;
-use kayo_dsl::lang::load_and_elaborate_with_overrides;
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::CliError;
+use crate::inspect_cmd::{
+    LoadedSpecEngine, load_spec_engine_with_sandbox, open_default_artifact_cache,
+};
 use crate::lsp_watch::{SpecReloadEvent, SpecWatcher};
 
+/// JSON-RPC 2.0 `ParseError`.
+const LSP_PARSE_ERROR: i32 = -32700;
+/// JSON-RPC 2.0 `InvalidRequest`.
+const LSP_INVALID_REQUEST: i32 = -32600;
+/// JSON-RPC 2.0 `MethodNotFound`.
+const LSP_METHOD_NOT_FOUND: i32 = -32601;
+/// JSON-RPC 2.0 `InvalidParams`.
+const LSP_INVALID_PARAMS: i32 = -32602;
+/// JSON-RPC 2.0 `InternalError`.
+const LSP_INTERNAL_ERROR: i32 = -32603;
+/// LSP 3.17 `ServerNotInitialized`.
+const LSP_SERVER_NOT_INITIALIZED: i32 = -32002;
 /// JSON-RPC 2.0 / LSP 3.17 `RequestCancelled` error code.
 const LSP_REQUEST_CANCELLED: i32 = -32800;
-
-/// Semantic provider execution backend for [`load_generic_engine_with_backend`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IdeProviderBackend {
-    /// Direct `CoreEval` interpreter for sub-second `--watch-spec` hot-reloads.
-    CoreEval,
-}
+/// Maximum LSP frame body or header line length (64 MiB).
+const MAX_LSP_FRAME_BYTES: usize = 64 * 1024 * 1024;
+/// Advertised `workspace/executeCommand` command identifiers.
+const LSP_EXECUTE_COMMANDS: &[&str] = &["kayo.proveLaw", "kayo.showProof", "kayo.showMutants"];
 
 /// Semantic provider sandbox backend for `kayo lsp` and `kayo inspect`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -102,7 +114,8 @@ pub(crate) fn build_ide_semantic_provider(
             {
                 let mut provider = kayo_dsl::lang::ide_wasm::WasmComponentIdeProvider::new(
                     core, ide_spec, spec_name,
-                );
+                )
+                .with_strict_sandbox(true);
                 if wasm_fuel.is_some() || wasm_max_memory_bytes.is_some() {
                     let fuel = wasm_fuel
                         .unwrap_or(kayo_dsl::lang::ide_wasm::DEFAULT_IDE_WASM_FUEL_PER_CALL);
@@ -126,9 +139,12 @@ pub(crate) fn build_ide_semantic_provider(
 
 /// Runs `kayo lsp --stdio` until the client sends `exit` or closes stdin.
 ///
+/// Returns `Ok(true)` when a clean LSP `shutdown` preceded `exit` (process exit code 0), or
+/// `Ok(false)` when `exit` arrived without `shutdown` (process exit code 1 per LSP 3.17).
+///
 /// # Errors
 /// Returns [`CliError`] on invalid `--spec` / `--watch-spec` / `--sandbox` or fatal stdio errors.
-pub fn run_lsp(args: &LspArgs) -> Result<(), CliError> {
+pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
     if args.watch_spec && args.spec.is_none() {
         return Err(CliError::InvalidArgument(
             "`--watch-spec` requires `--spec <spec>`".to_owned(),
@@ -136,24 +152,37 @@ pub fn run_lsp(args: &LspArgs) -> Result<(), CliError> {
     }
     validate_ide_sandbox(args.sandbox)?;
     kayo_dsl::lang::prove::register_ide_law_prover();
-    let generic = load_generic_engine_with_sandbox(
+
+    // Construct SpecWatcher BEFORE loading the initial engine so edits arriving during startup
+    // elaboration are detected on the first watch poll (zero startup race).
+    let watcher = if args.watch_spec {
+        args.spec.as_ref().map(|p| {
+            SpecWatcher::new(p.clone(), args.grammar.clone()).with_sandbox(
+                args.sandbox,
+                args.wasm_fuel,
+                args.wasm_max_memory_bytes,
+            )
+        })
+    } else {
+        None
+    };
+
+    let loaded = load_generic_loaded_with_sandbox(
         args.spec.as_deref(),
         args.grammar.as_deref(),
         args.sandbox,
         args.wasm_fuel,
         args.wasm_max_memory_bytes,
     )?;
-    let watcher = if args.watch_spec {
-        args.spec
-            .as_ref()
-            .map(|p| SpecWatcher::new(p.clone(), args.grammar.clone()))
-    } else {
-        None
+    let (generic, generic_verify) = match loaded {
+        Some(l) => (Some(l.engine), Some(l.verify)),
+        None => (None, None),
     };
+
     let stdout = io::stdout();
     let mut reader = BufReader::new(io::stdin());
     let mut writer = stdout.lock();
-    serve_lsp_loop_with_watcher(&mut reader, &mut writer, generic, watcher)
+    serve_lsp_loop_with_watcher(&mut reader, &mut writer, generic, generic_verify, watcher)
 }
 
 #[cfg(test)]
@@ -161,31 +190,17 @@ pub(crate) fn load_generic_engine(
     spec: Option<&Path>,
     grammar_name: Option<&str>,
 ) -> Result<Option<GenericDslEngine>, CliError> {
-    load_generic_engine_with_sandbox(spec, grammar_name, IdeSandbox::Native, None, None)
+    load_generic_loaded_with_sandbox(spec, grammar_name, IdeSandbox::Native, None, None)
+        .map(|opt| opt.map(|l| l.engine))
 }
 
-pub(crate) fn load_generic_engine_with_backend(
-    spec: Option<&Path>,
-    grammar_name: Option<&str>,
-    backend: IdeProviderBackend,
-) -> Result<Option<GenericDslEngine>, CliError> {
-    let sandbox = match backend {
-        IdeProviderBackend::CoreEval => IdeSandbox::Core,
-    };
-    load_generic_engine_with_sandbox(spec, grammar_name, sandbox, None, None)
-}
-
-#[expect(
-    clippy::large_stack_frames,
-    reason = "loads and elaborates a user specification project into semantic + verify providers"
-)]
-pub(crate) fn load_generic_engine_with_sandbox(
+fn load_generic_loaded_with_sandbox(
     spec: Option<&Path>,
     grammar_name: Option<&str>,
     sandbox: IdeSandbox,
     wasm_fuel: Option<u64>,
     wasm_max_memory_bytes: Option<usize>,
-) -> Result<Option<GenericDslEngine>, CliError> {
+) -> Result<Option<LoadedSpecEngine>, CliError> {
     validate_ide_sandbox(sandbox)?;
     let Some(spec_path) = spec else {
         if grammar_name.is_some() {
@@ -195,158 +210,20 @@ pub(crate) fn load_generic_engine_with_sandbox(
         }
         return Ok(None);
     };
-
-    let (core, mut ide_spec, spec_name, spec_source) =
-        if spec_path.is_dir()
-            || spec_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"))
-        {
-            let manifest_path = if spec_path.is_dir() {
-                spec_path.join("kayo.toml")
-            } else {
-                spec_path.to_path_buf()
-            };
-            let loaded = Box::new(
-                kayo_dsl::lang::project::load_project(&manifest_path).map_err(|e| {
-                    CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
-                })?,
-            );
-            let entry_source = std::fs::read_to_string(loaded.manifest.entry_path()).ok();
-            let name = if loaded.manifest.name.is_empty() {
-                spec_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("spec")
-                    .to_owned()
-            } else {
-                loaded.manifest.name.clone()
-            };
-            (loaded.core, loaded.manifest.ide, name, entry_source)
-        } else {
-            let (_, core) = load_and_elaborate_with_overrides(spec_path, &BTreeMap::new())
-                .map_err(|e| {
-                    CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
-                })?;
-            let entry_source = std::fs::read_to_string(spec_path).ok();
-            let name = spec_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("spec")
-                .to_owned();
-            (core, None, name, entry_source)
-        };
-
-    let selected_grammar = select_grammar(&core, spec_path, grammar_name, ide_spec.as_ref())?;
-    if let Some(ref mut ide) = ide_spec
-        && grammar_name.is_some()
-    {
-        ide.grammar = selected_grammar.as_ref().map(|g| g.name.clone());
-    }
-
-    let core = Arc::new(core);
-    let semantic = build_ide_semantic_provider(
-        Arc::clone(&core),
-        ide_spec,
-        spec_name,
+    load_spec_engine_with_sandbox(
+        spec_path,
+        grammar_name,
         sandbox,
         wasm_fuel,
         wasm_max_memory_bytes,
-    )?;
-    let mut verify = CachedVerifyOverlayProvider::new(Arc::clone(&core));
-    if let Some(src) = spec_source {
-        verify = verify.with_spec_source(src);
-    }
-    let verify: Arc<dyn IdeVerifyOverlayProvider> = Arc::new(verify);
-
-    Ok(Some(GenericDslEngine::with_providers(
-        selected_grammar,
-        Some(semantic),
-        Some(verify),
-    )))
+    )
+    .map(Some)
 }
 
-fn select_grammar(
-    core: &CoreProgram,
-    spec_path: &Path,
-    cli_grammar: Option<&str>,
-    ide_spec: Option<&kayo_dsl::lang::manifest::IdeManifestSpec>,
-) -> Result<Option<CoreGrammar>, CliError> {
-    if let Some(name) = cli_grammar {
-        return find_grammar_by_name(core, name)
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| {
-                if core.grammars.is_empty() {
-                    CliError::InvalidArgument(format!(
-                        "grammar `{name}` not found in `{}` (spec defines no `grammar` declarations)",
-                        spec_path.display()
-                    ))
-                } else {
-                    let avail: Vec<&str> = core.grammars.iter().map(|g| g.name.as_str()).collect();
-                    CliError::InvalidArgument(format!(
-                        "grammar `{name}` not found in `{}` (available: {})",
-                        spec_path.display(),
-                        avail.join(", ")
-                    ))
-                }
-            });
-    }
-
-    if let Some(ide_grammar) = ide_spec.and_then(|i| i.grammar.as_deref()) {
-        return find_grammar_by_name(core, ide_grammar)
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| {
-                let avail: Vec<&str> = core.grammars.iter().map(|g| g.name.as_str()).collect();
-                CliError::InvalidArgument(format!(
-                    "[ide].grammar `{ide_grammar}` not found in `{}` (available: {})",
-                    spec_path.display(),
-                    avail.join(", ")
-                ))
-            });
-    }
-
-    match core.grammars.as_slice() {
-        [] => Ok(None),
-        [single] => Ok(Some(single.clone())),
-        many => {
-            let avail: Vec<&str> = many.iter().map(|g| g.name.as_str()).collect();
-            Err(CliError::InvalidArgument(format!(
-                "spec `{}` defines multiple grammars ({}); specify `--grammar <Name>`",
-                spec_path.display(),
-                avail.join(", ")
-            )))
-        }
-    }
-}
-
-fn find_grammar_by_name<'a>(core: &'a CoreProgram, raw: &str) -> Option<&'a CoreGrammar> {
-    let name = raw.trim();
-    if let Some(found) = core.grammars.iter().find(|g| g.name == name) {
-        return Some(found);
-    }
-    if let Some((mod_prefix, local)) = name.rsplit_once("::") {
-        let mangled = format!("{}__{local}", mod_prefix.replace("::", "__"));
-        if let Some(found) = core.grammars.iter().find(|g| g.name == mangled) {
-            return Some(found);
-        }
-        let suffix = format!("::{mod_prefix}");
-        if let Some(found) = core.grammars.iter().find(|g| {
-            core.decl_modules.source_name(&g.name) == local
-                && core
-                    .decl_modules
-                    .get(DeclNamespace::Grammar, &g.name)
-                    .is_some_and(|owner| owner == mod_prefix || owner.ends_with(&suffix))
-        }) {
-            return Some(found);
-        }
-        return None;
-    }
-    core.grammars
-        .iter()
-        .find(|g| core.decl_modules.source_name(&g.name) == name)
+enum QueuedItem {
+    Message(QueuedMsg),
+    ParseError(String),
+    InvalidFrame(String),
 }
 
 struct QueuedMsg {
@@ -358,7 +235,7 @@ struct QueuedMsg {
 
 #[derive(Default)]
 struct DispatchQueue {
-    queue: VecDeque<QueuedMsg>,
+    queue: VecDeque<QueuedItem>,
     in_flight: BTreeMap<String, CancelToken>,
     active_did_change: Option<(String, CancelToken)>,
     eof: bool,
@@ -375,8 +252,54 @@ fn serve_lsp_loop<R: BufRead + Send, W: Write>(
     reader: &mut R,
     writer: &mut W,
     generic: Option<GenericDslEngine>,
-) -> Result<(), CliError> {
-    serve_lsp_loop_with_watcher(reader, writer, generic, None)
+) -> Result<bool, CliError> {
+    serve_lsp_loop_with_watcher(reader, writer, generic, None, None)
+}
+
+#[derive(Default)]
+struct RefreshState {
+    codelens_refresh_support: bool,
+    inlay_hint_refresh_support: bool,
+    next_server_req_id: u64,
+}
+
+impl RefreshState {
+    fn next_id(&mut self) -> u64 {
+        self.next_server_req_id = self.next_server_req_id.saturating_add(1);
+        self.next_server_req_id
+    }
+
+    fn send_codelens_refresh<W: Write>(&mut self, writer: &mut W) -> Result<(), CliError> {
+        if !self.codelens_refresh_support {
+            return Ok(());
+        }
+        let id = self.next_id();
+        write_lsp_message(
+            writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "workspace/codeLens/refresh",
+                "params": Value::Null,
+            }),
+        )
+    }
+
+    fn send_inlay_hint_refresh<W: Write>(&mut self, writer: &mut W) -> Result<(), CliError> {
+        if !self.inlay_hint_refresh_support {
+            return Ok(());
+        }
+        let id = self.next_id();
+        write_lsp_message(
+            writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "workspace/inlayHint/refresh",
+                "params": Value::Null,
+            }),
+        )
+    }
 }
 
 /// Core JSON-RPC 2.0 / LSP 3.17 framing & dispatch loop with cooperative cancellation, rapid
@@ -390,16 +313,22 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
     reader: &mut R,
     writer: &mut W,
     mut generic: Option<GenericDslEngine>,
+    mut generic_verify: Option<Arc<CachedVerifyOverlayProvider>>,
     mut watcher: Option<SpecWatcher>,
-) -> Result<(), CliError> {
+) -> Result<bool, CliError> {
     let shared = Arc::new((Mutex::new(DispatchQueue::default()), Condvar::new()));
 
     std::thread::scope(|scope| {
         let reader_shared = Arc::clone(&shared);
         scope.spawn(move || {
             loop {
-                match read_lsp_message(reader) {
-                    Ok(Some(msg)) => {
+                match read_lsp_outcome(reader) {
+                    Ok(LspReadOutcome::Message(msg)) => {
+                        // Ignore incoming JSON-RPC response frames (have `id`, no `method`) to
+                        // avoid ping-pong on server-to-client `workspace/*/refresh` requests.
+                        if msg.get("method").is_none() && msg.get("id").is_some() {
+                            continue;
+                        }
                         let method = msg
                             .get("method")
                             .and_then(Value::as_str)
@@ -416,8 +345,10 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     tok.cancel();
                                 }
                                 for item in &guard.queue {
-                                    if item.id.as_ref().is_some_and(|i| id_key(i) == key) {
-                                        item.cancel.cancel();
+                                    if let QueuedItem::Message(qm) = item
+                                        && qm.id.as_ref().is_some_and(|i| id_key(i) == key)
+                                    {
+                                        qm.cancel.cancel();
                                     }
                                 }
                             }
@@ -432,10 +363,14 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             if method == "textDocument/didChange"
-                                && guard
-                                    .queue
-                                    .iter()
-                                    .all(|q| q.id.is_none() && q.method == "textDocument/didChange")
+                                && guard.queue.iter().all(|q| {
+                                    matches!(
+                                        q,
+                                        QueuedItem::Message(qm)
+                                            if qm.id.is_none()
+                                                && qm.method == "textDocument/didChange"
+                                    )
+                                })
                                 && let Some(uri) = msg
                                     .pointer("/params/textDocument/uri")
                                     .and_then(Value::as_str)
@@ -444,12 +379,12 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             {
                                 active_tok.cancel();
                             }
-                            guard.queue.push_back(QueuedMsg {
+                            guard.queue.push_back(QueuedItem::Message(QueuedMsg {
                                 msg,
                                 method,
                                 id,
                                 cancel,
-                            });
+                            }));
                             drop(guard);
                             reader_shared.1.notify_one();
                         }
@@ -457,7 +392,27 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             break;
                         }
                     }
-                    Ok(None) => {
+                    Ok(LspReadOutcome::ParseError(detail)) => {
+                        let mut guard = reader_shared
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.queue.push_back(QueuedItem::ParseError(detail));
+                        drop(guard);
+                        reader_shared.1.notify_one();
+                    }
+                    Ok(LspReadOutcome::InvalidFrame(detail)) => {
+                        let mut guard = reader_shared
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.queue.push_back(QueuedItem::InvalidFrame(detail));
+                        guard.eof = true;
+                        drop(guard);
+                        reader_shared.1.notify_one();
+                        break;
+                    }
+                    Ok(LspReadOutcome::Eof) => {
                         let mut guard = reader_shared
                             .0
                             .lock()
@@ -483,12 +438,26 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
         });
 
         let mut workspace = WorkspaceEngine::new();
+        let artifact_cache = open_default_artifact_cache();
+        let mut workspace_verify: BTreeMap<String, (String, Arc<CachedVerifyOverlayProvider>)> =
+            BTreeMap::new();
         let mut open_docs: BTreeMap<String, String> = BTreeMap::new();
+        let mut last_published_diags: BTreeMap<String, Vec<IdeDiagnostic>> = BTreeMap::new();
+        let mut initialized = false;
         let mut shutdown_requested = false;
+        let mut refresh_state = RefreshState::default();
 
         loop {
             if let Some(spec_watcher) = watcher.as_mut() {
-                handle_spec_watcher_poll(spec_watcher, &mut generic, &open_docs, writer)?;
+                handle_spec_watcher_poll(
+                    spec_watcher,
+                    &mut generic,
+                    &mut generic_verify,
+                    &open_docs,
+                    &mut last_published_diags,
+                    &mut refresh_state,
+                    writer,
+                )?;
             }
 
             let next = {
@@ -498,30 +467,33 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 loop {
                     if let Some(item) = guard.queue.pop_front() {
-                        if let Some(req_id) = &item.id {
-                            guard
-                                .in_flight
-                                .insert(id_key(req_id), item.cancel.clone());
-                        }
-                        if item.method == "textDocument/didChange"
-                            && let Some(uri) = item
-                                .msg
-                                .pointer("/params/textDocument/uri")
-                                .and_then(Value::as_str)
-                        {
-                            // Coalesce consecutive rapid `didChange` notifications for the same URI.
-                            if let Some(front) = guard.queue.front()
-                                && front.method == "textDocument/didChange"
-                                && front
+                        if let QueuedItem::Message(qm) = item {
+                            if let Some(req_id) = &qm.id {
+                                guard
+                                    .in_flight
+                                    .insert(id_key(req_id), qm.cancel.clone());
+                            }
+                            if qm.method == "textDocument/didChange"
+                                && let Some(uri) = qm
                                     .msg
                                     .pointer("/params/textDocument/uri")
                                     .and_then(Value::as_str)
-                                    == Some(uri)
                             {
-                                item.cancel.cancel();
-                                continue;
+                                // Coalesce consecutive rapid `didChange` notifications for the same URI.
+                                if let Some(QueuedItem::Message(front)) = guard.queue.front()
+                                    && front.method == "textDocument/didChange"
+                                    && front
+                                        .msg
+                                        .pointer("/params/textDocument/uri")
+                                        .and_then(Value::as_str)
+                                        == Some(uri)
+                                {
+                                    qm.cancel.cancel();
+                                    continue;
+                                }
+                                guard.active_did_change = Some((uri.to_owned(), qm.cancel.clone()));
                             }
-                            guard.active_did_change = Some((uri.to_owned(), item.cancel.clone()));
+                            break Some(QueuedItem::Message(qm));
                         }
                         break Some(item);
                     }
@@ -550,7 +522,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                 }
             };
 
-            let Some(item) = next else {
+            let Some(queued) = next else {
                 let done = {
                     let guard = shared
                         .0
@@ -562,6 +534,28 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                     break;
                 }
                 continue;
+            };
+
+            let item = match queued {
+                QueuedItem::ParseError(detail) => {
+                    write_lsp_error(
+                        writer,
+                        &Value::Null,
+                        LSP_PARSE_ERROR,
+                        &format!("Parse error: {detail}"),
+                    )?;
+                    continue;
+                }
+                QueuedItem::InvalidFrame(detail) => {
+                    write_lsp_error(
+                        writer,
+                        &Value::Null,
+                        LSP_INVALID_REQUEST,
+                        &format!("Invalid frame: {detail}"),
+                    )?;
+                    break;
+                }
+                QueuedItem::Message(qm) => qm,
             };
 
             let method = item.method;
@@ -577,34 +571,46 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                     return Ok(false);
                 }
 
+                if method == "exit" {
+                    return Ok(true);
+                }
+
+                if !initialized && method != "initialize" {
+                    if let Some(req_id) = &id {
+                        write_lsp_error(
+                            writer,
+                            req_id,
+                            LSP_SERVER_NOT_INITIALIZED,
+                            "Server not initialized",
+                        )?;
+                    }
+                    return Ok(false);
+                }
+
+                if shutdown_requested {
+                    if let Some(req_id) = &id {
+                        write_lsp_error(
+                            writer,
+                            req_id,
+                            LSP_INVALID_REQUEST,
+                            "Server is shutting down",
+                        )?;
+                    }
+                    return Ok(false);
+                }
+
                 match method.as_str() {
                     "initialize" => {
-                        let result = json!({
-                            "capabilities": {
-                                "textDocumentSync": 1,
-                                "hoverProvider": true,
-                                "definitionProvider": true,
-                                "referencesProvider": true,
-                                "renameProvider": true,
-                                "documentSymbolProvider": true,
-                                "completionProvider": {
-                                    "triggerCharacters": [".", ":", " "]
-                                },
-                                "documentFormattingProvider": true,
-                                "documentRangeFormattingProvider": true,
-                                "codeActionProvider": {
-                                    "codeActionKinds": ["quickfix", "source.organizeImports"]
-                                },
-                                "codeLensProvider": {
-                                    "resolveProvider": false
-                                },
-                                "inlayHintProvider": true,
-                            },
-                            "serverInfo": {
-                                "name": "kayo-lsp",
-                                "version": env!("CARGO_PKG_VERSION"),
-                            }
-                        });
+                        initialized = true;
+                        refresh_state.codelens_refresh_support = params
+                            .pointer("/capabilities/workspace/codeLens/refreshSupport")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        refresh_state.inlay_hint_refresh_support = params
+                            .pointer("/capabilities/workspace/inlayHint/refreshSupport")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let result = build_initialize_result(generic.as_ref());
                         if let Some(req_id) = &id {
                             write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
                         }
@@ -616,7 +622,6 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             write_lsp_result_or_cancel(writer, req_id, &cancel, &Value::Null)?;
                         }
                     }
-                    "exit" => return Ok(true),
                     "textDocument/didOpen" => {
                         if let (Some(uri), Some(text)) = (
                             params
@@ -647,6 +652,15 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     generic.as_ref(),
                                     &workspace,
                                 )?;
+                                last_published_diags.insert(uri.to_owned(), diags);
+                                republish_changed_open_diagnostics(
+                                    writer,
+                                    Some(uri),
+                                    &open_docs,
+                                    &mut last_published_diags,
+                                    generic.as_ref(),
+                                    &workspace,
+                                )?;
                             }
                         }
                     }
@@ -655,7 +669,10 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .pointer("/textDocument/uri")
                             .and_then(Value::as_str)
                             && let Some(text) = params
-                                .pointer("/contentChanges/0/text")
+                                .get("contentChanges")
+                                .and_then(Value::as_array)
+                                .and_then(|arr| arr.last())
+                                .and_then(|c| c.get("text"))
                                 .and_then(Value::as_str)
                         {
                             open_docs.insert(uri.to_owned(), text.to_owned());
@@ -679,6 +696,15 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     generic.as_ref(),
                                     &workspace,
                                 )?;
+                                last_published_diags.insert(uri.to_owned(), diags);
+                                republish_changed_open_diagnostics(
+                                    writer,
+                                    Some(uri),
+                                    &open_docs,
+                                    &mut last_published_diags,
+                                    generic.as_ref(),
+                                    &workspace,
+                                )?;
                             }
                         }
                     }
@@ -688,12 +714,22 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .and_then(Value::as_str)
                         {
                             open_docs.remove(uri);
+                            last_published_diags.remove(uri);
+                            workspace_verify.remove(uri);
                             if let Some(g) = &mut generic {
                                 g.close_document(uri);
                             } else {
                                 workspace.close_document(uri);
                             }
                             publish_diagnostics(writer, uri, "", &[], generic.as_ref(), &workspace)?;
+                            republish_changed_open_diagnostics(
+                                writer,
+                                None,
+                                &open_docs,
+                                &mut last_published_diags,
+                                generic.as_ref(),
+                                &workspace,
+                            )?;
                         }
                     }
                     "textDocument/documentSymbol" => {
@@ -725,10 +761,13 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         let src_text = lookup_open_source(uri, generic.as_ref(), &workspace);
-                        let (line, col) = lsp_position_1based(src_text, &params);
+                        let (line0, col0_utf16) = lsp_position_0based_utf16(&params);
                         let hover = if let Some(g) = &generic {
-                            g.hover(uri, line, col)
+                            g.hover_utf16_with_cancel(uri, line0, col0_utf16, &cancel)
                         } else {
+                            let (line, col) = kayo_dsl::lang::syntax_tree::utf16_pos_to_line_col(
+                                src_text, line0, col0_utf16,
+                            );
                             workspace.hover(uri, line, col, false, None)
                         };
                         let result = hover.map_or(Value::Null, |h| {
@@ -805,25 +844,52 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                         let new_name = params.get("newName").and_then(Value::as_str).unwrap_or("");
                         let src_text = lookup_open_source(uri, generic.as_ref(), &workspace);
                         let (line, col) = lsp_position_1based(src_text, &params);
-                        let result = if new_name.is_empty() {
-                            Value::Null
+                        if new_name.is_empty() {
+                            if let Some(req_id) = &id {
+                                write_lsp_error(
+                                    writer,
+                                    req_id,
+                                    LSP_INVALID_PARAMS,
+                                    "rename `newName` must be non-empty",
+                                )?;
+                            }
                         } else if let Some(g) = &generic {
                             let edits_by_uri = g.rename_edits(uri, line, col, new_name);
-                            rename_map_to_lsp(edits_by_uri, src_text, generic.as_ref(), &workspace)
-                        } else {
-                            let locs = workspace.references(uri, line, col);
-                            let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> =
-                                BTreeMap::new();
-                            for loc in locs {
-                                edits_by_uri
-                                    .entry(loc.uri)
-                                    .or_default()
-                                    .push((loc.range, new_name.to_owned()));
+                            let result = rename_map_to_lsp(
+                                edits_by_uri,
+                                src_text,
+                                generic.as_ref(),
+                                &workspace,
+                            );
+                            if let Some(req_id) = &id {
+                                write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
                             }
-                            rename_map_to_lsp(edits_by_uri, src_text, generic.as_ref(), &workspace)
-                        };
-                        if let Some(req_id) = &id {
-                            write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
+                        } else {
+                            match workspace.rename_edits(uri, line, col, new_name) {
+                                Ok(edits_by_uri) => {
+                                    let result = rename_map_to_lsp(
+                                        edits_by_uri,
+                                        src_text,
+                                        generic.as_ref(),
+                                        &workspace,
+                                    );
+                                    if let Some(req_id) = &id {
+                                        write_lsp_result_or_cancel(
+                                            writer, req_id, &cancel, &result,
+                                        )?;
+                                    }
+                                }
+                                Err(reason) => {
+                                    if let Some(req_id) = &id {
+                                        write_lsp_error(
+                                            writer,
+                                            req_id,
+                                            LSP_INVALID_PARAMS,
+                                            &reason,
+                                        )?;
+                                    }
+                                }
+                            }
                         }
                     }
                     "textDocument/completion" => {
@@ -857,9 +923,19 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .unwrap_or("");
                         let src_text = lookup_open_source(uri, generic.as_ref(), &workspace);
                         let lenses: Vec<IdeCodeLens> = if let Some(g) = &generic {
-                            g.code_lenses(uri)
+                            if let Some(v) = &generic_verify {
+                                v.code_lenses(uri, src_text, &cancel).unwrap_or_default()
+                            } else {
+                                g.code_lenses(uri)
+                            }
                         } else {
-                            workspace_code_lenses(&workspace, uri, &cancel)
+                            workspace_code_lenses(
+                                &workspace,
+                                &mut workspace_verify,
+                                artifact_cache.as_ref(),
+                                uri,
+                                &cancel,
+                            )
                         };
                         let lsp_lenses: Vec<Value> = lenses
                             .iter()
@@ -881,9 +957,19 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .unwrap_or("");
                         let src_text = lookup_open_source(uri, generic.as_ref(), &workspace);
                         let hints: Vec<IdeInlayHint> = if let Some(g) = &generic {
-                            g.inlay_hints(uri)
+                            if let Some(v) = &generic_verify {
+                                v.inlay_hints(uri, src_text, &cancel).unwrap_or_default()
+                            } else {
+                                g.inlay_hints(uri)
+                            }
                         } else {
-                            workspace_inlay_hints(&workspace, uri, &cancel)
+                            workspace_inlay_hints(
+                                &workspace,
+                                &mut workspace_verify,
+                                artifact_cache.as_ref(),
+                                uri,
+                                &cancel,
+                            )
                         };
                         let req_start_line = params
                             .pointer("/range/start/line")
@@ -924,6 +1010,19 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 &Value::Array(lsp_hints),
                             )?;
                         }
+                    }
+                    "workspace/executeCommand" => {
+                        handle_execute_command(
+                            writer,
+                            id.as_ref(),
+                            &cancel,
+                            &params,
+                            generic_verify.as_ref(),
+                            &workspace,
+                            &mut workspace_verify,
+                            artifact_cache.as_ref(),
+                            &mut refresh_state,
+                        )?;
                     }
                     "textDocument/formatting" => {
                         let uri = params
@@ -1106,11 +1205,16 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                     }
                     _ => {
                         if let Some(req_id) = &id {
-                            write_lsp_result_or_cancel(writer, req_id, &cancel, &Value::Null)?;
+                            write_lsp_error(
+                                writer,
+                                req_id,
+                                LSP_METHOD_NOT_FOUND,
+                                &format!("Method not found: {method}"),
+                            )?;
                         }
                     }
                 }
-                Ok(shutdown_requested && method == "exit")
+                Ok(false)
             })();
 
             {
@@ -1130,14 +1234,227 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                 break;
             }
         }
-        Ok(())
+        Ok(shutdown_requested)
     })
+}
+
+fn build_initialize_result(generic: Option<&GenericDslEngine>) -> Value {
+    let caps = if let Some(g) = generic {
+        let c = g.capabilities();
+        let completion = if c.has_grammar || c.has_symbols {
+            json!({ "triggerCharacters": [".", ":", " "] })
+        } else {
+            json!(false)
+        };
+        let code_action = if c.has_grammar {
+            json!({ "codeActionKinds": ["quickfix"] })
+        } else {
+            json!(false)
+        };
+        json!({
+            "textDocumentSync": 1,
+            "hoverProvider": c.has_hover,
+            "definitionProvider": c.has_refs,
+            "referencesProvider": c.has_refs,
+            "renameProvider": c.has_refs,
+            "documentSymbolProvider": c.has_symbols || c.has_grammar,
+            "completionProvider": completion,
+            "documentFormattingProvider": c.has_grammar,
+            "documentRangeFormattingProvider": c.has_grammar,
+            "codeActionProvider": code_action,
+            "codeLensProvider": {
+                "resolveProvider": false
+            },
+            "inlayHintProvider": true,
+            "executeCommandProvider": {
+                "commands": LSP_EXECUTE_COMMANDS
+            }
+        })
+    } else {
+        json!({
+            "textDocumentSync": 1,
+            "hoverProvider": true,
+            "definitionProvider": true,
+            "referencesProvider": true,
+            "renameProvider": true,
+            "documentSymbolProvider": true,
+            "completionProvider": {
+                "triggerCharacters": [".", ":", " "]
+            },
+            "documentFormattingProvider": true,
+            "documentRangeFormattingProvider": true,
+            "codeActionProvider": {
+                "codeActionKinds": ["quickfix", "source.organizeImports"]
+            },
+            "codeLensProvider": {
+                "resolveProvider": false
+            },
+            "inlayHintProvider": true,
+            "executeCommandProvider": {
+                "commands": LSP_EXECUTE_COMMANDS
+            }
+        })
+    };
+
+    json!({
+        "capabilities": caps,
+        "serverInfo": {
+            "name": "kayo-lsp",
+            "version": env!("CARGO_PKG_VERSION"),
+        }
+    })
+}
+
+fn republish_changed_open_diagnostics<W: Write>(
+    writer: &mut W,
+    skip_uri: Option<&str>,
+    open_docs: &BTreeMap<String, String>,
+    last_published: &mut BTreeMap<String, Vec<IdeDiagnostic>>,
+    generic: Option<&GenericDslEngine>,
+    workspace: &WorkspaceEngine,
+) -> Result<(), CliError> {
+    for (other_uri, fallback_text) in open_docs {
+        if skip_uri == Some(other_uri.as_str()) {
+            continue;
+        }
+        let (src_text, current_diags): (&str, &[IdeDiagnostic]) = if let Some(g) = generic {
+            (
+                g.source_text(other_uri).unwrap_or(fallback_text.as_str()),
+                g.diagnostics(other_uri),
+            )
+        } else if let Some(snap) = workspace.snapshot(other_uri) {
+            (snap.text.as_str(), snap.diagnostics.as_slice())
+        } else {
+            continue;
+        };
+        let changed = last_published
+            .get(other_uri)
+            .map(Vec::as_slice)
+            != Some(current_diags);
+        if changed {
+            publish_diagnostics(writer, other_uri, src_text, current_diags, generic, workspace)?;
+            last_published.insert(other_uri.clone(), current_diags.to_vec());
+        }
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "dispatches workspace/executeCommand against persistent verify providers and refresh state"
+)]
+fn handle_execute_command<W: Write>(
+    writer: &mut W,
+    id: Option<&Value>,
+    cancel: &CancelToken,
+    params: &Value,
+    generic_verify: Option<&Arc<CachedVerifyOverlayProvider>>,
+    workspace: &WorkspaceEngine,
+    workspace_verify: &mut BTreeMap<String, (String, Arc<CachedVerifyOverlayProvider>)>,
+    artifact_cache: Option<&Arc<dyn ArtifactCache>>,
+    refresh_state: &mut RefreshState,
+) -> Result<(), CliError> {
+    let command = params
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let args = params
+        .get("arguments")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let arg_uri = args.first().and_then(Value::as_str).unwrap_or("");
+    let arg_name = args.get(1).and_then(Value::as_str).unwrap_or("");
+
+    let provider = if let Some(v) = generic_verify {
+        Some(Arc::clone(v))
+    } else if !arg_uri.is_empty() {
+        get_or_create_workspace_verify(workspace, workspace_verify, artifact_cache, arg_uri)
+    } else {
+        None
+    };
+
+    match command {
+        "kayo.proveLaw" => {
+            let Some(v) = provider else {
+                if let Some(req_id) = id {
+                    write_lsp_error(
+                        writer,
+                        req_id,
+                        LSP_INVALID_PARAMS,
+                        "no active verification provider for `kayo.proveLaw`",
+                    )?;
+                }
+                return Ok(());
+            };
+            match v.try_warm_prove_laws(None) {
+                Ok(laws) => {
+                    refresh_state.send_codelens_refresh(writer)?;
+                    refresh_state.send_inlay_hint_refresh(writer)?;
+                    let payload = json!({
+                        "command": "kayo.proveLaw",
+                        "uri": arg_uri,
+                        "law": arg_name,
+                        "laws": laws,
+                    });
+                    if let Some(req_id) = id {
+                        write_lsp_result_or_cancel(writer, req_id, cancel, &payload)?;
+                    }
+                }
+                Err(err) => {
+                    if let Some(req_id) = id {
+                        write_lsp_error(
+                            writer,
+                            req_id,
+                            LSP_INTERNAL_ERROR,
+                            &format!("proveLaw failed: {err}"),
+                        )?;
+                    }
+                }
+            }
+        }
+        "kayo.showProof" => {
+            let verdict = provider.and_then(|v| v.cached_law_verdict(arg_name));
+            let payload = json!({
+                "command": "kayo.showProof",
+                "uri": arg_uri,
+                "law": arg_name,
+                "verdict": verdict,
+            });
+            if let Some(req_id) = id {
+                write_lsp_result_or_cancel(writer, req_id, cancel, &payload)?;
+            }
+        }
+        "kayo.showMutants" => {
+            let payload = json!({
+                "command": "kayo.showMutants",
+                "uri": arg_uri,
+                "decl": arg_name,
+            });
+            if let Some(req_id) = id {
+                write_lsp_result_or_cancel(writer, req_id, cancel, &payload)?;
+            }
+        }
+        _ => {
+            if let Some(req_id) = id {
+                write_lsp_error(
+                    writer,
+                    req_id,
+                    LSP_INVALID_PARAMS,
+                    &format!("unknown command `{command}`"),
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn handle_spec_watcher_poll<W: Write>(
     watcher: &mut SpecWatcher,
     generic: &mut Option<GenericDslEngine>,
+    generic_verify: &mut Option<Arc<CachedVerifyOverlayProvider>>,
     open_docs: &BTreeMap<String, String>,
+    last_published_diags: &mut BTreeMap<String, Vec<IdeDiagnostic>>,
+    refresh_state: &mut RefreshState,
     writer: &mut W,
 ) -> Result<(), CliError> {
     match watcher.poll_reload() {
@@ -1154,36 +1471,25 @@ fn handle_spec_watcher_poll<W: Write>(
         }
         SpecReloadEvent::Reloaded {
             engine: mut next_engine,
+            verify: next_verify,
             summary,
         } => {
             for (uri, text) in open_docs {
                 next_engine.update_document(uri, text.clone());
             }
             *generic = Some(*next_engine);
+            *generic_verify = Some(next_verify);
             let empty_ws = WorkspaceEngine::new();
             if let Some(g) = generic.as_ref() {
                 for (uri, text) in open_docs {
                     let src_text = g.source_text(uri).unwrap_or(text.as_str());
                     let diags = g.diagnostics(uri);
                     publish_diagnostics(writer, uri, src_text, diags, Some(g), &empty_ws)?;
+                    last_published_diags.insert(uri.clone(), diags.to_vec());
                 }
             }
-            write_lsp_message(
-                writer,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "method": "workspace/codeLens/refresh",
-                    "params": Value::Null,
-                }),
-            )?;
-            write_lsp_message(
-                writer,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "method": "workspace/inlayHint/refresh",
-                    "params": Value::Null,
-                }),
-            )?;
+            refresh_state.send_codelens_refresh(writer)?;
+            refresh_state.send_inlay_hint_refresh(writer)?;
             write_log_message(writer, 3, &format!("kayo lsp --watch-spec: {summary}"))?;
             Ok(())
         }
@@ -1204,18 +1510,27 @@ fn write_log_message<W: Write>(writer: &mut W, level: u8, message: &str) -> Resu
     )
 }
 
-fn write_cancelled_response<W: Write>(writer: &mut W, req_id: &Value) -> Result<(), CliError> {
+fn write_lsp_error<W: Write>(
+    writer: &mut W,
+    req_id: &Value,
+    code: i32,
+    message: &str,
+) -> Result<(), CliError> {
     write_lsp_message(
         writer,
         &json!({
             "jsonrpc": "2.0",
             "id": req_id,
             "error": {
-                "code": LSP_REQUEST_CANCELLED,
-                "message": "Request cancelled",
+                "code": code,
+                "message": message,
             }
         }),
     )
+}
+
+fn write_cancelled_response<W: Write>(writer: &mut W, req_id: &Value) -> Result<(), CliError> {
+    write_lsp_error(writer, req_id, LSP_REQUEST_CANCELLED, "Request cancelled")
 }
 
 fn write_lsp_result_or_cancel<W: Write>(
@@ -1364,36 +1679,71 @@ fn workspace_completion_items(workspace: &WorkspaceEngine, uri: &str) -> Vec<Val
     items
 }
 
+fn get_or_create_workspace_verify(
+    workspace: &WorkspaceEngine,
+    cache_map: &mut BTreeMap<String, (String, Arc<CachedVerifyOverlayProvider>)>,
+    artifact_cache: Option<&Arc<dyn ArtifactCache>>,
+    uri: &str,
+) -> Option<Arc<CachedVerifyOverlayProvider>> {
+    let snap = workspace.snapshot(uri)?;
+    let core = snap.core.as_ref()?;
+    let digest = core.compute_world1_digest();
+    if let Some((cached_digest, provider)) = cache_map.get(uri)
+        && *cached_digest == digest
+    {
+        return Some(Arc::clone(provider));
+    }
+    let mut provider = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
+        .with_spec_source(snap.text.clone());
+    if let Some(path) = uri_to_local_path(uri) {
+        provider = provider.with_entry_path(path);
+    }
+    if let Some(cas) = artifact_cache {
+        provider = provider.with_cache(Arc::clone(cas));
+    }
+    let arc = Arc::new(provider);
+    cache_map.insert(uri.to_owned(), (digest, Arc::clone(&arc)));
+    Some(arc)
+}
+
 fn workspace_code_lenses(
     workspace: &WorkspaceEngine,
+    workspace_verify: &mut BTreeMap<String, (String, Arc<CachedVerifyOverlayProvider>)>,
+    artifact_cache: Option<&Arc<dyn ArtifactCache>>,
     uri: &str,
     cancel: &CancelToken,
 ) -> Vec<IdeCodeLens> {
     let Some(snap) = workspace.snapshot(uri) else {
         return Vec::new();
     };
-    let Some(core) = snap.core.as_ref() else {
+    let Some(provider) =
+        get_or_create_workspace_verify(workspace, workspace_verify, artifact_cache, uri)
+    else {
         return Vec::new();
     };
-    let provider = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
-        .with_spec_source(snap.text.clone());
-    provider.code_lenses(uri, &snap.text, cancel).unwrap_or_default()
+    provider
+        .code_lenses(uri, &snap.text, cancel)
+        .unwrap_or_default()
 }
 
 fn workspace_inlay_hints(
     workspace: &WorkspaceEngine,
+    workspace_verify: &mut BTreeMap<String, (String, Arc<CachedVerifyOverlayProvider>)>,
+    artifact_cache: Option<&Arc<dyn ArtifactCache>>,
     uri: &str,
     cancel: &CancelToken,
 ) -> Vec<IdeInlayHint> {
     let Some(snap) = workspace.snapshot(uri) else {
         return Vec::new();
     };
-    let Some(core) = snap.core.as_ref() else {
+    let Some(provider) =
+        get_or_create_workspace_verify(workspace, workspace_verify, artifact_cache, uri)
+    else {
         return Vec::new();
     };
-    let provider = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
-        .with_spec_source(snap.text.clone());
-    provider.inlay_hints(uri, &snap.text, cancel).unwrap_or_default()
+    provider
+        .inlay_hints(uri, &snap.text, cancel)
+        .unwrap_or_default()
 }
 
 fn code_lens_to_lsp(src: &str, lens: &IdeCodeLens) -> Value {
@@ -1461,7 +1811,7 @@ fn minimal_line_edit(old: &str, new: &str) -> Option<Value> {
     }))
 }
 
-fn lsp_position_1based(src: &str, params: &Value) -> (u32, u32) {
+fn lsp_position_0based_utf16(params: &Value) -> (u32, u32) {
     let line0 = u32::try_from(
         params
             .pointer("/position/line")
@@ -1476,6 +1826,11 @@ fn lsp_position_1based(src: &str, params: &Value) -> (u32, u32) {
             .unwrap_or(0),
     )
     .unwrap_or(0);
+    (line0, col0_utf16)
+}
+
+fn lsp_position_1based(src: &str, params: &Value) -> (u32, u32) {
+    let (line0, col0_utf16) = lsp_position_0based_utf16(params);
     kayo_dsl::lang::syntax_tree::utf16_pos_to_line_col(src, line0, col0_utf16)
 }
 
@@ -1533,11 +1888,21 @@ fn publish_diagnostics<W: Write>(
                     .iter()
                     .map(|rel| {
                         let rel_uri = rel.uri.as_deref().unwrap_or(uri);
+                        let disk_src;
                         let rel_src = if rel_uri == uri {
                             src
                         } else {
-                            let s = lookup_open_source(rel_uri, generic, workspace);
-                            if s.is_empty() { src } else { s }
+                            let open = lookup_open_source(rel_uri, generic, workspace);
+                            if !open.is_empty() {
+                                open
+                            } else if let Some(path) = uri_to_local_path(rel_uri)
+                                && let Ok(text) = std::fs::read_to_string(path)
+                            {
+                                disk_src = text;
+                                disk_src.as_str()
+                            } else {
+                                src
+                            }
                         };
                         json!({
                             "location": {
@@ -1563,31 +1928,138 @@ fn publish_diagnostics<W: Write>(
     )
 }
 
-fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<Option<Value>, CliError> {
-    let mut content_length: Option<usize> = None;
-    let mut header = String::new();
+enum LspReadOutcome {
+    Eof,
+    Message(Value),
+    ParseError(String),
+    InvalidFrame(String),
+}
+
+/// Reads a single line into `out` capped at `max_bytes`, returning `Ok(None)` on EOF,
+/// `Ok(Some(true))` when complete, or `Ok(Some(false))` if the line exceeded `max_bytes`.
+pub(crate) fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<Option<bool>> {
+    out.clear();
+    let mut read_any = false;
     loop {
-        header.clear();
-        let n = reader.read_line(&mut header)?;
-        if n == 0 {
-            return Ok(None);
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(read_any.then_some(true));
         }
+        read_any = true;
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Ok(Some(false));
+            }
+            out.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            return Ok(Some(true));
+        }
+        let len = buf.len();
+        if out.len().saturating_add(len) > max_bytes {
+            reader.consume(len);
+            // Drain remainder of oversized line until `\n` or EOF.
+            loop {
+                let rem = reader.fill_buf()?;
+                if rem.is_empty() {
+                    break;
+                }
+                if let Some(pos) = rem.iter().position(|&b| b == b'\n') {
+                    reader.consume(pos + 1);
+                    break;
+                }
+                let rlen = rem.len();
+                reader.consume(rlen);
+            }
+            return Ok(Some(false));
+        }
+        out.extend_from_slice(buf);
+        reader.consume(len);
+    }
+}
+
+fn read_lsp_outcome<R: BufRead>(reader: &mut R) -> Result<LspReadOutcome, CliError> {
+    let mut content_length: Option<usize> = None;
+    let mut header_bytes = Vec::new();
+    let mut saw_header = false;
+    loop {
+        match read_bounded_line(reader, &mut header_bytes, MAX_LSP_FRAME_BYTES)? {
+            None => {
+                return Ok(if saw_header {
+                    LspReadOutcome::InvalidFrame("truncated LSP headers".to_owned())
+                } else {
+                    LspReadOutcome::Eof
+                });
+            }
+            Some(false) => {
+                return Ok(LspReadOutcome::InvalidFrame(format!(
+                    "LSP header line exceeds {MAX_LSP_FRAME_BYTES} bytes"
+                )));
+            }
+            Some(true) => {}
+        }
+        let Ok(header) = std::str::from_utf8(&header_bytes) else {
+            return Ok(LspReadOutcome::InvalidFrame(
+                "non-UTF-8 LSP header".to_owned(),
+            ));
+        };
         let trimmed = header.trim();
         if trimmed.is_empty() {
             break;
         }
-        if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
-            content_length = rest.trim().parse::<usize>().ok();
+        saw_header = true;
+        if let Some((name, rest)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            match rest.trim().parse::<usize>() {
+                Ok(len) if len <= MAX_LSP_FRAME_BYTES => content_length = Some(len),
+                Ok(len) => {
+                    return Ok(LspReadOutcome::InvalidFrame(format!(
+                        "Content-Length {len} exceeds maximum {MAX_LSP_FRAME_BYTES} bytes"
+                    )));
+                }
+                Err(_) => {
+                    return Ok(LspReadOutcome::InvalidFrame(
+                        "invalid Content-Length header".to_owned(),
+                    ));
+                }
+            }
         }
     }
     let Some(len) = content_length else {
-        return Ok(None);
+        return Ok(if saw_header {
+            LspReadOutcome::InvalidFrame("missing Content-Length header".to_owned())
+        } else {
+            LspReadOutcome::Eof
+        });
     };
     let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf)?;
-    let val: Value = serde_json::from_slice(&buf)
-        .map_err(|e| CliError::InvalidArgument(format!("invalid LSP JSON: {e}")))?;
-    Ok(Some(val))
+    if let Err(err) = reader.read_exact(&mut buf) {
+        if err.kind() == io::ErrorKind::UnexpectedEof {
+            return Ok(LspReadOutcome::Eof);
+        }
+        return Err(CliError::Io(err));
+    }
+    Ok(match serde_json::from_slice::<Value>(&buf) {
+        Ok(val) => LspReadOutcome::Message(val),
+        Err(e) => LspReadOutcome::ParseError(e.to_string()),
+    })
+}
+
+#[cfg(test)]
+fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<Option<Value>, CliError> {
+    match read_lsp_outcome(reader)? {
+        LspReadOutcome::Eof => Ok(None),
+        LspReadOutcome::Message(v) => Ok(Some(v)),
+        LspReadOutcome::ParseError(e) | LspReadOutcome::InvalidFrame(e) => {
+            Err(CliError::InvalidArgument(e))
+        }
+    }
 }
 
 fn write_lsp_message<W: Write>(writer: &mut W, msg: &Value) -> Result<(), CliError> {
@@ -2025,6 +2497,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "verifies grammarless capability gating, diagnostics, symbols, and overlays end-to-end")]
     fn lsp_spec_toy_isa_archetype3_grammarless_works_with_verify_overlays() {
         let spec_path = ide_fixture_dir("toy_isa").join("kayo.toml");
         let engine = load_generic_engine(Some(&spec_path), None)
@@ -2081,6 +2554,26 @@ mod tests {
         serve_lsp_loop(&mut reader, &mut out_buf, engine).expect("serve toy_isa lsp");
 
         let msgs = parse_frames(&out_buf);
+        let init_resp = msgs.iter().find(|m| m.get("id") == Some(&json!(1))).expect("init");
+        let init_caps = &init_resp["result"]["capabilities"];
+        assert_eq!(init_caps["hoverProvider"], json!(false), "{init_caps}");
+        assert_eq!(init_caps["referencesProvider"], json!(false), "{init_caps}");
+        assert_eq!(init_caps["renameProvider"], json!(false), "{init_caps}");
+        assert_eq!(
+            init_caps["documentFormattingProvider"],
+            json!(false),
+            "{init_caps}"
+        );
+        assert_eq!(
+            init_caps["documentRangeFormattingProvider"],
+            json!(false),
+            "{init_caps}"
+        );
+        assert_eq!(
+            init_caps["documentSymbolProvider"],
+            json!(true),
+            "{init_caps}"
+        );
         let ok_diag = msgs
             .iter()
             .find(|m| {
@@ -2377,5 +2870,210 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
             json!(LSP_REQUEST_CANCELLED),
             "expected RequestCancelled (-32800) for id 42, got {resp_42}"
         );
+    }
+
+    #[test]
+    fn lsp_protocol_lifecycle_errors_case_insensitive_header_and_response_frame_ignore() {
+        // 1. Pre-initialize request -> -32002; unknown method -> -32601; post-shutdown -> -32600;
+        //    malformed JSON -> -32700; incoming response frame ignored cleanly; lowercase header works.
+        let mut input = Vec::new();
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": "file:///a.kayo"}, "position": {"line": 0, "character": 0}}
+        })));
+        let init_body = serde_json::to_vec(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}),
+        )
+        .expect("init json");
+        input.extend(format!("content-length: {}\r\n\r\n", init_body.len()).into_bytes());
+        input.extend(init_body);
+        // Incoming response frame from client (has id, no method) -> ignored with zero ping-pong.
+        input.extend(frame(&json!({"jsonrpc": "2.0", "id": 999, "result": null})));
+        // Unknown request method -> -32601.
+        input.extend(frame(&json!({"jsonrpc": "2.0", "id": 3, "method": "kayo/unknownMethod", "params": {}})));
+        // Malformed JSON frame -> -32700.
+        let bad_json = b"{not valid json";
+        input.extend(format!("Content-Length: {}\r\n\r\n", bad_json.len()).into_bytes());
+        input.extend_from_slice(bad_json);
+        // Shutdown then post-shutdown request -> -32600.
+        input.extend(frame(&json!({"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": null})));
+        input.extend(frame(&json!({"jsonrpc": "2.0", "id": 5, "method": "kayo/blastRadius", "params": {}})));
+        input.extend(frame(&json!({"jsonrpc": "2.0", "method": "exit", "params": null})));
+
+        let mut reader = Cursor::new(input);
+        let mut out_buf = Vec::new();
+        let clean = serve_lsp_loop(&mut reader, &mut out_buf, None).expect("serve lsp");
+        assert!(clean, "shutdown preceded exit");
+
+        let msgs = parse_frames(&out_buf);
+        let r1 = msgs.iter().find(|m| m.get("id") == Some(&json!(1))).expect("r1");
+        assert_eq!(r1["error"]["code"], json!(LSP_SERVER_NOT_INITIALIZED));
+        let r2 = msgs.iter().find(|m| m.get("id") == Some(&json!(2))).expect("r2");
+        assert!(r2["result"]["capabilities"]["executeCommandProvider"]["commands"].is_array());
+        assert!(msgs.iter().all(|m| m.get("id") != Some(&json!(999))));
+        let r3 = msgs.iter().find(|m| m.get("id") == Some(&json!(3))).expect("r3");
+        assert_eq!(r3["error"]["code"], json!(LSP_METHOD_NOT_FOUND));
+        let parse_err = msgs
+            .iter()
+            .find(|m| m.get("error").and_then(|e| e.get("code")) == Some(&json!(LSP_PARSE_ERROR)))
+            .expect("parse error -32700");
+        assert_eq!(parse_err["id"], Value::Null);
+        let r5 = msgs.iter().find(|m| m.get("id") == Some(&json!(5))).expect("r5");
+        assert_eq!(r5["error"]["code"], json!(LSP_INVALID_REQUEST));
+
+        // 2. Exit without shutdown returns Ok(false) so main exits with code 1.
+        let mut ungraceful = Vec::new();
+        ungraceful.extend(frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})));
+        ungraceful.extend(frame(&json!({"jsonrpc": "2.0", "method": "exit", "params": null})));
+        let mut reader2 = Cursor::new(ungraceful);
+        let mut out_buf2 = Vec::new();
+        let clean2 = serve_lsp_loop(&mut reader2, &mut out_buf2, None).expect("serve ungraceful");
+        assert!(!clean2, "exit without shutdown must return false");
+    }
+
+    #[test]
+    fn lsp_native_rename_refuses_invalid_identifier_with_32602_and_execute_command_proves_law() {
+        let uri = "file:///exec_cmd.kayo";
+        let src = "pub fn inc(x: Int) -> Int {\n    x + 1\n}\nlaw inc_gt: forall x: Int . inc(x) == x + 1;\n";
+
+        let mut input = Vec::new();
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "capabilities": {
+                    "workspace": {
+                        "codeLens": { "refreshSupport": true },
+                        "inlayHint": { "refreshSupport": true }
+                    }
+                }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {"textDocument": {"uri": uri, "languageId": "kayo", "version": 1, "text": src}}
+        })));
+        // Invalid newName ("123bad") must return JSON-RPC -32602 cleanly.
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/rename",
+            "params": {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 7}, "newName": "123bad"}
+        })));
+        if kayo_dsl::lang::prove::z3_available() {
+            input.extend(frame(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "workspace/executeCommand",
+                "params": {"command": "kayo.proveLaw", "arguments": [uri, "inc_gt"]}
+            })));
+            input.extend(frame(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "textDocument/codeLens",
+                "params": {"textDocument": {"uri": uri}}
+            })));
+        }
+        input.extend(frame(&json!({"jsonrpc": "2.0", "id": 9, "method": "shutdown", "params": null})));
+        input.extend(frame(&json!({"jsonrpc": "2.0", "method": "exit", "params": null})));
+
+        let mut reader = Cursor::new(input);
+        let mut out_buf = Vec::new();
+        let clean = serve_lsp_loop(&mut reader, &mut out_buf, None).expect("serve lsp");
+        assert!(clean);
+
+        let msgs = parse_frames(&out_buf);
+        let r_ren = msgs.iter().find(|m| m.get("id") == Some(&json!(2))).expect("rename err");
+        assert_eq!(r_ren["error"]["code"], json!(LSP_INVALID_PARAMS), "{r_ren}");
+
+        if kayo_dsl::lang::prove::z3_available() {
+            let r_cmd = msgs.iter().find(|m| m.get("id") == Some(&json!(3))).expect("exec cmd");
+            assert!(r_cmd.get("error").is_none(), "{r_cmd}");
+            let refresh_cl = msgs
+                .iter()
+                .find(|m| m.get("method") == Some(&json!("workspace/codeLens/refresh")))
+                .expect("workspace/codeLens/refresh request");
+            let refresh_ih = msgs
+                .iter()
+                .find(|m| m.get("method") == Some(&json!("workspace/inlayHint/refresh")))
+                .expect("workspace/inlayHint/refresh request");
+            let id_cl = refresh_cl["id"].as_u64().expect("numeric id on codeLens/refresh");
+            let id_ih = refresh_ih["id"].as_u64().expect("numeric id on inlayHint/refresh");
+            assert!(id_ih > id_cl, "server request IDs must be monotonically increasing");
+
+            let r_cl = msgs.iter().find(|m| m.get("id") == Some(&json!(4))).expect("codeLens");
+            let title = r_cl["result"][0]["command"]["title"]
+                .as_str()
+                .unwrap_or("");
+            assert!(
+                title.contains("Proved"),
+                "expected persistent provider to show Z3 Proved after kayo.proveLaw, got: {r_cl}"
+            );
+        }
+    }
+
+    #[test]
+    fn vscode_generated_launch_args_have_no_duplicate_stdio_and_parse_via_lsp_args() {
+        use clap::Parser as _;
+
+        #[derive(Debug, clap::Parser)]
+        struct LspArgsParser {
+            #[command(flatten)]
+            lsp: LspArgs,
+        }
+
+        let out = tempfile::tempdir().expect("tempdir");
+        for (fixture, slug) in [("toy_lang", "toy-lang"), ("toy_isa", "toy-isa")] {
+            let manifest = ide_fixture_dir(fixture).join("kayo.toml");
+            let bundle_dir = out.path().join(slug);
+            kayo_dsl::lang::emit_editor_bundles_for_path(&manifest, &bundle_dir, None)
+                .expect("emit editor bundle");
+            let ext_js = std::fs::read_to_string(
+                bundle_dir.join("vscode").join(slug).join("extension.js"),
+            )
+            .expect("read generated extension.js");
+
+            // Extract `const args = [...];` and any `args.push(...);` string tokens.
+            let mut argv = vec!["kayo-lsp".to_owned()];
+            let mut in_args = false;
+            for line in ext_js.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("const args = [") {
+                    in_args = true;
+                    let inner = rest.trim_end_matches("];").trim();
+                    for tok in inner.split(',') {
+                        let s = tok.trim().trim_matches('"');
+                        if !s.is_empty() && s != "lsp" {
+                            argv.push(s.to_owned());
+                        }
+                    }
+                } else if in_args && let Some(rest) = t.strip_prefix("args.push(") {
+                    let inner = rest.trim_end_matches(");").trim();
+                    for tok in inner.split(',') {
+                        let tok = tok.trim();
+                        if tok == "specPath" {
+                            argv.push(manifest.display().to_string());
+                        } else {
+                            let s = tok.trim_matches('"');
+                            if !s.is_empty() {
+                                argv.push(s.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+
+            let stdio_count = argv.iter().filter(|a| a.as_str() == "--stdio").count();
+            assert_eq!(
+                stdio_count, 1,
+                "expected exactly one --stdio in generated VS Code args for {fixture}: {argv:?}"
+            );
+            let parsed = LspArgsParser::try_parse_from(&argv)
+                .unwrap_or_else(|e| panic!("failed to parse generated VS Code args {argv:?}: {e}"));
+            assert!(parsed.lsp.stdio);
+            assert_eq!(parsed.lsp.spec.as_deref(), Some(manifest.as_path()));
+        }
     }
 }

@@ -5,15 +5,31 @@
 //! across every file in `--corpus`, reporting deterministic per-file deltas for diagnostics,
 //! outline symbols, CPCT+ parse recovery, and formatted output.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kayo_dsl::lang::ide::{IdeDiagnostic, IdeSymbol};
+use kayo_dsl::lang::ide::{IdeDiagnostic, IdeSymbol, file_uri_from_path};
 use serde::Serialize;
 
 use crate::CliError;
-use crate::inspect_cmd::load_spec_engine;
+use crate::inspect_cmd::{
+    LoadedSpecEngine, MAX_INSPECT_FILE_BYTES, load_spec_engine_with_sandbox,
+};
+use crate::lsp_cmd::IdeSandbox;
+
+/// Maximum number of files allowed in a `--corpus` directory walk.
+pub(crate) const MAX_CORPUS_FILES: usize = 10_000;
+
+/// Options controlling sandbox, grammar, and optional pre-loaded candidate engine for `--diff-spec`.
+pub(crate) struct DiffSpecOptions<'a> {
+    pub(crate) grammar: Option<&'a str>,
+    pub(crate) sandbox: IdeSandbox,
+    pub(crate) wasm_fuel: Option<u64>,
+    pub(crate) wasm_max_memory_bytes: Option<usize>,
+    pub(crate) new_loaded: Option<&'a mut LoadedSpecEngine>,
+}
 
 /// Summary of CPCT+ parse-recovery changes for a single corpus file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -122,19 +138,74 @@ pub fn run_diff_spec(
     corpus: &Path,
     grammar: Option<&str>,
 ) -> Result<DiffSpecReport, CliError> {
-    let mut old_loaded = load_spec_engine(old_spec, grammar)?;
-    let mut new_loaded = load_spec_engine(new_spec, grammar)?;
-    let corpus_files = collect_corpus_files(corpus)?;
+    run_diff_spec_with_options(
+        old_spec,
+        new_spec,
+        corpus,
+        DiffSpecOptions {
+            grammar,
+            sandbox: IdeSandbox::Native,
+            wasm_fuel: None,
+            wasm_max_memory_bytes: None,
+            new_loaded: None,
+        },
+    )
+}
 
-    let mut summary = DiffSpecSummary {
-        files_total: corpus_files.len(),
-        ..DiffSpecSummary::default()
+/// Compares `old_spec` against `new_spec` across `corpus` with explicit sandbox settings and an
+/// optional already-loaded candidate [`LoadedSpecEngine`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "evaluates diagnostics, symbols, parse recovery, and formatting deltas across corpus files"
+)]
+pub(crate) fn run_diff_spec_with_options(
+    old_spec: &Path,
+    new_spec: &Path,
+    corpus: &Path,
+    options: DiffSpecOptions<'_>,
+) -> Result<DiffSpecReport, CliError> {
+    let mut old_loaded = load_spec_engine_with_sandbox(
+        old_spec,
+        options.grammar,
+        options.sandbox,
+        options.wasm_fuel,
+        options.wasm_max_memory_bytes,
+    )?;
+    let mut owned_new;
+    let new_loaded = if let Some(cached) = options.new_loaded {
+        cached
+    } else {
+        owned_new = load_spec_engine_with_sandbox(
+            new_spec,
+            options.grammar,
+            options.sandbox,
+            options.wasm_fuel,
+            options.wasm_max_memory_bytes,
+        )?;
+        &mut owned_new
     };
+
+    let allowed_extensions = merge_extensions(&old_loaded.extensions, &new_loaded.extensions);
+    let corpus_files = collect_corpus_files(corpus, &allowed_extensions)?;
+
+    let mut summary = DiffSpecSummary::default();
     let mut files = Vec::with_capacity(corpus_files.len());
 
     for (rel_path, abs_path) in corpus_files {
-        let src = fs::read_to_string(&abs_path)?;
-        let uri = format!("file:///{rel_path}");
+        let meta = fs::metadata(&abs_path)?;
+        if meta.len() > MAX_INSPECT_FILE_BYTES {
+            return Err(CliError::InvalidArgument(format!(
+                "corpus file `{}` exceeds maximum inspect size of {} bytes",
+                abs_path.display(),
+                MAX_INSPECT_FILE_BYTES
+            )));
+        }
+        let bytes = fs::read(&abs_path)?;
+        let Ok(src) = String::from_utf8(bytes) else {
+            // Skip non-UTF-8 binary files cleanly.
+            continue;
+        };
+        let uri = file_uri_from_path(Path::new(&rel_path));
 
         let old_cap = capture_file(&mut old_loaded.engine, &uri, &src);
         let new_cap = capture_file(&mut new_loaded.engine, &uri, &src);
@@ -175,6 +246,7 @@ pub fn run_diff_spec(
             || parse_recovery_change.is_some()
             || format_diff.is_some();
 
+        summary.files_total += 1;
         if changed {
             summary.files_changed += 1;
         }
@@ -210,6 +282,14 @@ pub fn run_diff_spec(
         summary,
         files,
     })
+}
+
+fn merge_extensions(a: &[String], b: &[String]) -> BTreeSet<String> {
+    a.iter()
+        .chain(b.iter())
+        .map(|ext| ext.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|ext| !ext.is_empty())
+        .collect()
 }
 
 /// Renders a [`DiffSpecReport`] as either pretty JSON or concise human-readable text.
@@ -338,14 +418,14 @@ fn extract_parse_repairs(
         .collect()
 }
 
-fn collect_corpus_files(corpus: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
-    if !corpus.exists() {
-        return Err(CliError::InvalidArgument(format!(
-            "corpus path `{}` does not exist",
-            corpus.display()
-        )));
-    }
-    if corpus.is_file() {
+fn collect_corpus_files(
+    corpus: &Path,
+    allowed_extensions: &BTreeSet<String>,
+) -> Result<Vec<(String, PathBuf)>, CliError> {
+    let meta = fs::metadata(corpus).map_err(|_| {
+        CliError::InvalidArgument(format!("corpus path `{}` does not exist", corpus.display()))
+    })?;
+    if meta.is_file() {
         let name = corpus
             .file_name()
             .and_then(|n| n.to_str())
@@ -354,7 +434,7 @@ fn collect_corpus_files(corpus: &Path) -> Result<Vec<(String, PathBuf)>, CliErro
         return Ok(vec![(name, corpus.to_path_buf())]);
     }
     let mut out = Vec::new();
-    walk_corpus_dir(corpus, corpus, &mut out)?;
+    walk_corpus_dir(corpus, corpus, allowed_extensions, &mut out)?;
     out.sort_by(|(a, _), (b, _)| a.cmp(b));
     Ok(out)
 }
@@ -362,6 +442,7 @@ fn collect_corpus_files(corpus: &Path) -> Result<Vec<(String, PathBuf)>, CliErro
 fn walk_corpus_dir(
     root: &Path,
     dir: &Path,
+    allowed_extensions: &BTreeSet<String>,
     out: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), CliError> {
     let mut entries = Vec::new();
@@ -370,12 +451,35 @@ fn walk_corpus_dir(
     }
     entries.sort();
     for path in entries {
-        if path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
             if path.file_name().is_some_and(|n| n == ".git") {
                 continue;
             }
-            walk_corpus_dir(root, &path, out)?;
-        } else if path.is_file() {
+            walk_corpus_dir(root, &path, allowed_extensions, out)?;
+        } else if ft.is_file() {
+            if !allowed_extensions.is_empty() {
+                let matches_ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| allowed_extensions.contains(&e.to_ascii_lowercase()));
+                if !matches_ext {
+                    continue;
+                }
+            }
+            if out.len() >= MAX_CORPUS_FILES {
+                return Err(CliError::InvalidArgument(format!(
+                    "corpus `{}` exceeds maximum limit of {} files",
+                    root.display(),
+                    MAX_CORPUS_FILES
+                )));
+            }
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -583,5 +687,24 @@ mod tests {
         assert_eq!(report.files[1].diagnostics_added.len(), 1);
         assert_eq!(report.files[1].diagnostics_removed.len(), 1);
         assert!(report.files[1].format_diff.is_none());
+    }
+
+    #[test]
+    fn diff_spec_filters_extensions_skips_binary_and_avoids_symlink_cycles() {
+        let tmp = tempdir().expect("tempdir");
+        let corpus = tmp.path().join("corpus");
+        fs::create_dir_all(&corpus).expect("mkdir corpus");
+        fs::write(corpus.join("valid.toy"), "let x = 1;\neval x;\n").expect("write valid.toy");
+        fs::write(corpus.join("README.md"), "# ignored markdown\n").expect("write README.md");
+        fs::write(corpus.join("binary.toy"), [0xFF_u8, 0xFE, 0x00, 0x80]).expect("write binary.toy");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&corpus, corpus.join("loop_self")).expect("symlink cycle");
+        }
+
+        let spec = ide_fixture_dir("toy_lang").join("kayo.toml");
+        let report = run_diff_spec(&spec, &spec, &corpus, None).expect("run_diff_spec");
+        assert_eq!(report.summary.files_total, 1, "{report:?}");
+        assert_eq!(report.files[0].path, "valid.toy");
     }
 }

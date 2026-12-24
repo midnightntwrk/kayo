@@ -422,6 +422,47 @@ mod wasm_enabled {
         assert_inspect_fuel_exhaustion(&manifest, &target);
         assert_lsp_fuel_exhaustion(&manifest);
     }
+
+    #[test]
+    fn wasm_sandbox_fails_closed_for_host_cst_span_of_specs() {
+        let toy_lang_manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kayo-lang-eval/tests/fixtures/ide/toy_lang/kayo.toml");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = tmp.path().join("sample.toy");
+        fs::write(&target, "let x = 1;\neval x;\n").expect("write sample.toy");
+
+        let out = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
+            .args([
+                "inspect",
+                "--spec",
+                toy_lang_manifest.to_str().expect("utf8 manifest"),
+                "--sandbox",
+                "wasm",
+                "--json",
+                target.to_str().expect("utf8 target"),
+            ])
+            .timeout(Duration::from_secs(60))
+            .run()
+            .expect("run kayo inspect --sandbox wasm on toy_lang");
+        let stdout = out.stdout_lossy();
+        let parsed: Value = serde_json::from_str(&stdout).unwrap_or_else(|e| {
+            panic!("expected JSON diagnostics for strict-sandbox refusal: {e}\nstdout={stdout}\nstderr={}", out.stderr_lossy())
+        });
+        assert!(
+            !out.success(),
+            "strict --sandbox wasm on CST span_of spec must exit non-zero: {stdout}"
+        );
+        let diags = parsed["diagnostics"].as_array().expect("diagnostics array");
+        assert!(
+            diags.iter().any(|d| {
+                d["code"].as_str() == Some("ide-spec-error")
+                    && d["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("wasm strict sandbox"))
+            }),
+            "strict --sandbox wasm must fail closed instead of silently running host CoreEval: {parsed}"
+        );
+    }
 }
 
 #[cfg(not(feature = "wasm-hooks"))]

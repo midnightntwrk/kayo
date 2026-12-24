@@ -9,22 +9,61 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
+use kayo_dsl::lang::cache::ArtifactCache;
 use kayo_dsl::lang::core_ir::{CoreGrammar, CoreProgram, DeclNamespace, Param, TypeExpr};
 use kayo_dsl::lang::ide::{
     CancelToken, GenericDslEngine, IdeBlastRadius, IdeCapabilities, IdeDiagnostic, IdeHover,
     IdeLocation, IdeSemanticProvider, IdeSeverity, IdeSymbol, IdeVerifyOverlayProvider,
     LawProofEntry, LawProofStatus, TryLawRequest, TryLawVerdict, WorkspaceEngine,
+    file_uri_from_path,
 };
 use kayo_dsl::lang::load_and_elaborate_with_overrides;
-use kayo_dsl::lang::manifest::IdeManifestSpec;
+use kayo_dsl::lang::manifest::{IdeManifestSpec, KayoManifest};
+use kayo_dsl::lang::module_sources::ModuleSources;
 use kayo_dsl::lang::resolve::ResolvedTarget;
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 
 use crate::CliError;
-use crate::inspect_diff::{self, DiffSpecReport};
+use crate::inspect_diff::{self, DiffSpecOptions, DiffSpecReport};
 use crate::lsp_cmd::{IdeSandbox, build_ide_semantic_provider, validate_ide_sandbox};
+
+/// Maximum single source file size read by `kayo inspect`, `kayo mcp`, and `--diff-spec` (32 MiB).
+pub(crate) const MAX_INSPECT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Converts a local filesystem path (relative or absolute) into a canonical RFC 3986 `file://` URI.
+#[must_use]
+pub(crate) fn local_file_uri(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    };
+    file_uri_from_path(&abs)
+}
+
+/// Reads a UTF-8 file from disk while enforcing [`MAX_INSPECT_FILE_BYTES`].
+pub(crate) fn read_bounded_utf8(path: &Path) -> Result<String, CliError> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_INSPECT_FILE_BYTES {
+        return Err(CliError::InvalidArgument(format!(
+            "file `{}` exceeds maximum inspect size of {} bytes",
+            path.display(),
+            MAX_INSPECT_FILE_BYTES
+        )));
+    }
+    Ok(fs::read_to_string(path)?)
+}
+
+/// Opens the default per-user CAS store as an [`ArtifactCache`], returning `None` if unavailable.
+#[must_use]
+pub(crate) fn open_default_artifact_cache() -> Option<Arc<dyn ArtifactCache>> {
+    let dir = crate::cache_adapter::default_user_cas_dir()?;
+    kayo_cas_core::store::CasStore::open(&dir)
+        .ok()
+        .map(|store| Arc::new(store) as Arc<dyn ArtifactCache>)
+}
 
 /// Command-line arguments for `kayo inspect` (dual human/agent query CLI).
 #[derive(Debug, Clone, Default, Args)]
@@ -136,12 +175,59 @@ enum InspectOutcome {
     Report(Box<InspectReport>),
 }
 
+/// Composite BLAKE3 fingerprint covering all loaded `.kayo` module sources (including imports and
+/// World-2 `query` bodies), `kayo.toml` raw bytes (root + path dependencies), and selected grammar.
+#[derive(Debug, Clone)]
+pub(crate) struct SpecFingerprint {
+    pub(crate) spec_digest: String,
+    pub(crate) world1_digest: String,
+    pub(crate) manifest_path: Option<PathBuf>,
+    pub(crate) manifest_hash: Option<[u8; 32]>,
+    pub(crate) dep_manifests: BTreeMap<PathBuf, [u8; 32]>,
+    pub(crate) module_files: BTreeMap<PathBuf, [u8; 32]>,
+}
+
+impl SpecFingerprint {
+    /// Verifies that every manifest and `.kayo` module file hashed into [`Self::spec_digest`] is
+    /// still present and byte-for-byte identical on disk (single pass, no re-elaboration).
+    #[must_use]
+    pub(crate) fn is_unchanged_on_disk(&self) -> bool {
+        if let (Some(path), Some(expected)) = (&self.manifest_path, &self.manifest_hash) {
+            let Ok(bytes) = fs::read(path) else {
+                return false;
+            };
+            if blake3::hash(&bytes).as_bytes() != expected {
+                return false;
+            }
+        }
+        for (path, expected) in &self.dep_manifests {
+            let Ok(bytes) = fs::read(path) else {
+                return false;
+            };
+            if blake3::hash(&bytes).as_bytes() != expected {
+                return false;
+            }
+        }
+        for (path, expected) in &self.module_files {
+            let Ok(bytes) = fs::read(path) else {
+                return false;
+            };
+            if blake3::hash(&bytes).as_bytes() != expected {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Loaded `--spec` engine bundle combining [`GenericDslEngine`], the configured
-/// [`IdeSemanticProvider`], and [`CachedVerifyOverlayProvider`].
+/// [`IdeSemanticProvider`], [`CachedVerifyOverlayProvider`], and composite [`SpecFingerprint`].
 pub(crate) struct LoadedSpecEngine {
     pub(crate) core: Arc<CoreProgram>,
     pub(crate) engine: GenericDslEngine,
     pub(crate) verify: Arc<CachedVerifyOverlayProvider>,
+    pub(crate) fingerprint: SpecFingerprint,
+    pub(crate) extensions: Vec<String>,
 }
 
 /// Evaluates `kayo inspect` in-process and returns `(clean, structured_json_value)` for
@@ -150,7 +236,16 @@ pub(crate) struct LoadedSpecEngine {
 /// # Errors
 /// Returns [`CliError`] on invalid arguments, I/O errors, spec loading errors, or JSON failure.
 pub fn inspect_report_json(args: &InspectArgs) -> Result<(bool, JsonValue), CliError> {
-    let (clean, outcome) = execute_inspect(args)?;
+    inspect_report_json_with_loaded(args, None)
+}
+
+/// Evaluates `kayo inspect` reusing an already-loaded [`LoadedSpecEngine`] when provided
+/// (eliminating TOCTOU double-read and cold re-elaboration in warm `kayo mcp` sessions).
+pub(crate) fn inspect_report_json_with_loaded(
+    args: &InspectArgs,
+    loaded: Option<&mut LoadedSpecEngine>,
+) -> Result<(bool, JsonValue), CliError> {
+    let (clean, outcome) = execute_inspect_with_loaded(args, loaded)?;
     let value = match outcome {
         InspectOutcome::Capabilities(caps) => serde_json::to_value(caps),
         InspectOutcome::DiffSpec(diff) => serde_json::to_value(diff),
@@ -165,7 +260,7 @@ pub fn inspect_report_json(args: &InspectArgs) -> Result<(bool, JsonValue), CliE
 /// # Errors
 /// Returns [`CliError`] on invalid arguments, I/O errors, or JSON serialization failure.
 pub fn run_inspect(args: &InspectArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    let (clean, outcome) = execute_inspect(args)?;
+    let (clean, outcome) = execute_inspect_with_loaded(args, None)?;
     match outcome {
         InspectOutcome::Capabilities(caps) => {
             render_capabilities(&caps, json_output).map(|s| (clean, s))
@@ -177,7 +272,10 @@ pub fn run_inspect(args: &InspectArgs, json_output: bool) -> Result<(bool, Strin
     }
 }
 
-fn execute_inspect(args: &InspectArgs) -> Result<(bool, InspectOutcome), CliError> {
+fn execute_inspect_with_loaded(
+    args: &InspectArgs,
+    loaded: Option<&mut LoadedSpecEngine>,
+) -> Result<(bool, InspectOutcome), CliError> {
     validate_ide_sandbox(args.sandbox)?;
     kayo_dsl::lang::prove::register_ide_law_prover();
 
@@ -194,8 +292,18 @@ fn execute_inspect(args: &InspectArgs) -> Result<(bool, InspectOutcome), CliErro
         let corpus = args.corpus.as_deref().ok_or_else(|| {
             CliError::InvalidArgument("`--diff-spec` requires `--corpus <DIR_OR_FILE>`".to_owned())
         })?;
-        let report =
-            inspect_diff::run_diff_spec(old_spec, new_spec, corpus, args.grammar.as_deref())?;
+        let report = inspect_diff::run_diff_spec_with_options(
+            old_spec,
+            new_spec,
+            corpus,
+            DiffSpecOptions {
+                grammar: args.grammar.as_deref(),
+                sandbox: args.sandbox,
+                wasm_fuel: args.wasm_fuel,
+                wasm_max_memory_bytes: args.wasm_max_memory_bytes,
+                new_loaded: loaded,
+            },
+        )?;
         return Ok((true, InspectOutcome::DiffSpec(Box::new(report))));
     }
 
@@ -216,12 +324,12 @@ fn execute_inspect(args: &InspectArgs) -> Result<(bool, InspectOutcome), CliErro
         && !args.prove;
 
     if only_capabilities {
-        let caps = compute_capabilities(args)?;
+        let caps = compute_capabilities_with_loaded(args, loaded.as_deref())?;
         return Ok((true, InspectOutcome::Capabilities(caps)));
     }
 
     if let Some(spec_path) = args.spec.as_deref() {
-        return execute_spec_inspect(args, spec_path);
+        return execute_spec_inspect(args, spec_path, loaded);
     }
 
     let file = args.file.as_deref().ok_or_else(|| {
@@ -233,14 +341,20 @@ fn execute_inspect(args: &InspectArgs) -> Result<(bool, InspectOutcome), CliErro
     execute_kayo_inspect(args, file)
 }
 
-fn compute_capabilities(args: &InspectArgs) -> Result<IdeCapabilities, CliError> {
+fn compute_capabilities_with_loaded(
+    args: &InspectArgs,
+    loaded: Option<&LoadedSpecEngine>,
+) -> Result<IdeCapabilities, CliError> {
     if let Some(spec_path) = args.spec.as_deref() {
-        let loaded = load_spec_engine_for_args(spec_path, args)?;
-        return Ok(loaded.engine.capabilities());
+        if let Some(cached) = loaded {
+            return Ok(cached.engine.capabilities());
+        }
+        let fresh = load_spec_engine_for_args(spec_path, args)?;
+        return Ok(fresh.engine.capabilities());
     }
     if let Some(file) = args.file.as_deref() {
-        let src = fs::read_to_string(file)?;
-        let uri = format!("file://{}", file.display());
+        let src = read_bounded_utf8(file)?;
+        let uri = local_file_uri(file);
         let mut engine = WorkspaceEngine::new();
         let snap = engine.update_document(&uri, src);
         let spec_name = file
@@ -287,10 +401,21 @@ fn compute_capabilities(args: &InspectArgs) -> Result<IdeCapabilities, CliError>
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "orchestrates spec-backed diagnostics, symbols, hover, query, prove, and try-law in one pass"
+)]
 fn execute_spec_inspect(
     args: &InspectArgs,
     spec_path: &Path,
+    cached_loaded: Option<&mut LoadedSpecEngine>,
 ) -> Result<(bool, InspectOutcome), CliError> {
+    if let Some(decl) = args.blast_radius.as_deref() {
+        return Err(CliError::InvalidArgument(format!(
+            "`--blast-radius {decl}` is only supported for native `.kayo` files without `--spec`"
+        )));
+    }
+
     let has_doc_queries = args.symbols
         || args.diagnostics
         || args.at.is_some()
@@ -305,7 +430,13 @@ fn execute_spec_inspect(
         ));
     }
 
-    let mut loaded = load_spec_engine_for_args(spec_path, args)?;
+    let mut owned_loaded;
+    let loaded = if let Some(cached) = cached_loaded {
+        cached
+    } else {
+        owned_loaded = load_spec_engine_for_args(spec_path, args)?;
+        &mut owned_loaded
+    };
     let show_all = !args.symbols
         && !args.diagnostics
         && args.at.is_none()
@@ -315,13 +446,15 @@ fn execute_spec_inspect(
         && args.blast_radius.is_none()
         && !args.prove;
 
-    let laws = args
-        .prove
-        .then(|| loaded.verify.warm_prove_laws(args.rlimit));
+    let laws = if args.prove {
+        Some(loaded.verify.try_warm_prove_laws(args.rlimit)?)
+    } else {
+        None
+    };
 
     let (file_label, doc_ctx, diags, syms) = if let Some(file) = args.file.as_deref() {
-        let src = fs::read_to_string(file)?;
-        let uri = format!("file://{}", file.display());
+        let src = read_bounded_utf8(file)?;
+        let uri = local_file_uri(file);
         let diags = loaded.engine.update_document(&uri, src.clone());
         let syms = loaded.engine.document_symbols(&uri);
         (
@@ -373,6 +506,10 @@ fn execute_spec_inspect(
         None => None,
     };
 
+    if let Some((ref uri, _)) = doc_ctx {
+        loaded.engine.close_document(uri);
+    }
+
     let no_diag_errors = diags
         .as_ref()
         .is_none_or(|ds| !ds.iter().any(|d| d.severity == IdeSeverity::Error));
@@ -403,8 +540,8 @@ fn execute_spec_inspect(
 }
 
 fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, InspectOutcome), CliError> {
-    let src = fs::read_to_string(file)?;
-    let uri = format!("file://{}", file.display());
+    let src = read_bounded_utf8(file)?;
+    let uri = local_file_uri(file);
     let show_all = !args.symbols
         && !args.diagnostics
         && args.at.is_none()
@@ -440,29 +577,41 @@ fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, Inspec
         .as_deref()
         .map(|name| lookup_symbol_workspace(&engine, &uri, name, args.prove));
 
-    let blast_radius = args
-        .blast_radius
-        .as_deref()
-        .and_then(|decl| engine.blast_radius_of(&uri, decl));
+    let blast_radius = match args.blast_radius.as_deref() {
+        Some(decl) => Some(engine.blast_radius_of(&uri, decl).ok_or_else(|| {
+            CliError::InvalidArgument(format!(
+                "declaration `{decl}` not found for `--blast-radius` in `{}`",
+                file.display()
+            ))
+        })?),
+        None => None,
+    };
 
+    let artifact_cache = open_default_artifact_cache();
     let laws = if args.prove {
-        if let Some(rlimit) = args.rlimit {
-            core_opt.as_ref().map_or_else(
-                || Some(Vec::new()),
-                |core| {
-                    let verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()));
-                    Some(verify.warm_prove_laws(Some(rlimit)))
-                },
-            )
+        if let Some(core) = core_opt.as_ref() {
+            let mut verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
+                .with_spec_source(src.clone())
+                .with_entry_path(file.to_path_buf());
+            if let Some(cache) = artifact_cache.as_ref() {
+                verify = verify.with_cache(Arc::clone(cache));
+            }
+            Some(verify.try_warm_prove_laws(args.rlimit)?)
         } else {
-            Some(engine.prove_laws(&uri, None))
+            Some(Vec::new())
         }
     } else {
         None
     };
 
-    let (query_result, try_law) =
-        eval_kayo_query_and_try_law(args, file, &uri, &src, core_opt.as_ref())?;
+    let (query_result, try_law) = eval_kayo_query_and_try_law(
+        args,
+        file,
+        &uri,
+        &src,
+        core_opt.as_ref(),
+        artifact_cache.as_ref(),
+    )?;
 
     let capabilities = args
         .capabilities
@@ -471,7 +620,12 @@ fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, Inspec
     let try_law_clean = try_law
         .as_ref()
         .is_none_or(|verdict| verdict.status == "proved");
-    let clean = no_diag_errors && try_law_clean;
+    let laws_clean = laws.as_ref().is_none_or(|entries| {
+        entries
+            .iter()
+            .all(|e| !matches!(e.status, LawProofStatus::Refuted | LawProofStatus::ToolError))
+    });
+    let clean = no_diag_errors && try_law_clean && laws_clean;
 
     let report = InspectReport {
         file: file.display().to_string(),
@@ -495,6 +649,7 @@ fn eval_kayo_query_and_try_law(
     uri: &str,
     src: &str,
     core_opt: Option<&CoreProgram>,
+    artifact_cache: Option<&Arc<dyn ArtifactCache>>,
 ) -> Result<(Option<JsonValue>, Option<TryLawVerdict>), CliError> {
     let query_result = match args.query.as_deref() {
         Some(expr) => {
@@ -536,8 +691,12 @@ fn eval_kayo_query_and_try_law(
                     file.display()
                 ))
             })?;
-            let verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
-                .with_spec_source(src.to_owned());
+            let mut verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
+                .with_spec_source(src.to_owned())
+                .with_entry_path(file.to_path_buf());
+            if let Some(cache) = artifact_cache {
+                verify = verify.with_cache(Arc::clone(cache));
+            }
             Some(
                 verify
                     .try_law(
@@ -594,20 +753,10 @@ fn load_spec_engine_for_args(
     )
 }
 
-/// Loads a `.kayo` file, `kayo.toml`, or project directory directly into a [`GenericDslEngine`]
-/// wired with the native semantic provider and [`CachedVerifyOverlayProvider`] (supporting
-/// grammar-backed Archetypes 1 & 2, grammarless Archetype 3, and
-/// `semantics/kayo-lang/spec/kayo.toml`).
-pub(crate) fn load_spec_engine(
-    spec_path: &Path,
-    grammar_name: Option<&str>,
-) -> Result<LoadedSpecEngine, CliError> {
-    load_spec_engine_with_sandbox(spec_path, grammar_name, IdeSandbox::Native, None, None)
-}
-
 #[expect(
     clippy::large_stack_frames,
-    reason = "loads and elaborates a user specification project once per inspect invocation"
+    clippy::too_many_lines,
+    reason = "loads and elaborates a user specification project once with composite fingerprint and CAS"
 )]
 pub(crate) fn load_spec_engine_with_sandbox(
     spec_path: &Path,
@@ -623,12 +772,24 @@ pub(crate) fn load_spec_engine_with_sandbox(
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
 
-    let (core, mut ide_spec, spec_name, spec_source) = if is_manifest {
+    let (
+        core,
+        mut ide_spec,
+        spec_name,
+        entry_path,
+        spec_source,
+        manifest_path_opt,
+        manifest_bytes_opt,
+        dep_manifests,
+    ) = if is_manifest {
         let manifest_path = if spec_path.is_dir() {
             spec_path.join("kayo.toml")
         } else {
             spec_path.to_path_buf()
         };
+        let manifest_bytes = fs::read(&manifest_path).map_err(|e| {
+            CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+        })?;
         let loaded = Box::new(
             kayo_dsl::lang::project::load_project(&manifest_path).map_err(|e| {
                 CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
@@ -643,9 +804,20 @@ pub(crate) fn load_spec_engine_with_sandbox(
         } else {
             loaded.manifest.name.clone()
         };
-        let entry_src = fs::read_to_string(loaded.manifest.entry_path()).ok();
+        let entry_path = loaded.manifest.entry_path();
+        let entry_src = fs::read_to_string(&entry_path).ok();
         let ide = loaded.manifest.ide.clone();
-        (Arc::new(loaded.core), ide, name, entry_src)
+        let deps = collect_dep_manifest_bytes(&loaded.manifest);
+        (
+            Arc::new(loaded.core),
+            ide,
+            name,
+            entry_path,
+            entry_src,
+            Some(manifest_path),
+            Some(manifest_bytes),
+            deps,
+        )
     } else {
         let (_, core) =
             load_and_elaborate_with_overrides(spec_path, &BTreeMap::new()).map_err(|e| {
@@ -657,7 +829,16 @@ pub(crate) fn load_spec_engine_with_sandbox(
             .unwrap_or("spec")
             .to_owned();
         let src = fs::read_to_string(spec_path).ok();
-        (Arc::new(core), None, name, src)
+        (
+            Arc::new(core),
+            None,
+            name,
+            spec_path.to_path_buf(),
+            src,
+            None,
+            None,
+            BTreeMap::new(),
+        )
     };
 
     let selected_grammar = select_spec_grammar(&core, ide_spec.as_ref(), grammar_name, spec_path)?;
@@ -667,6 +848,19 @@ pub(crate) fn load_spec_engine_with_sandbox(
             effective.grammar = Some(g.name.clone());
         }
     }
+    let extensions = ide_spec
+        .as_ref()
+        .map(|i| i.extensions.clone())
+        .unwrap_or_default();
+
+    let fingerprint = build_spec_fingerprint(
+        &core,
+        &entry_path,
+        manifest_path_opt,
+        manifest_bytes_opt.as_deref(),
+        &dep_manifests,
+        selected_grammar.as_ref().map(|g| g.name.as_str()),
+    )?;
 
     let semantic = build_ide_semantic_provider(
         Arc::clone(&core),
@@ -676,9 +870,13 @@ pub(crate) fn load_spec_engine_with_sandbox(
         wasm_fuel,
         wasm_max_memory_bytes,
     )?;
-    let mut verify_provider = CachedVerifyOverlayProvider::new(Arc::clone(&core));
+    let mut verify_provider =
+        CachedVerifyOverlayProvider::new(Arc::clone(&core)).with_entry_path(entry_path);
     if let Some(src) = spec_source {
         verify_provider = verify_provider.with_spec_source(src);
+    }
+    if let Some(cache) = open_default_artifact_cache() {
+        verify_provider = verify_provider.with_cache(cache);
     }
     let verify = Arc::new(verify_provider);
     let verify_dyn: Arc<dyn IdeVerifyOverlayProvider> =
@@ -689,10 +887,107 @@ pub(crate) fn load_spec_engine_with_sandbox(
         core,
         engine,
         verify,
+        fingerprint,
+        extensions,
     })
 }
 
-fn select_spec_grammar(
+fn collect_dep_manifest_bytes(root: &KayoManifest) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root.clone()];
+    while let Some(manifest) = stack.pop() {
+        for dep_name in manifest.dependencies.keys() {
+            let Some(dep_dir) = manifest.dependency_dir(dep_name) else {
+                continue;
+            };
+            let dep_manifest = dep_dir.join("kayo.toml");
+            let canon = fs::canonicalize(&dep_manifest).unwrap_or_else(|_| dep_manifest.clone());
+            if !visited.insert(canon) {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&dep_manifest) {
+                out.insert(dep_manifest.clone(), bytes);
+                if let Ok(child) = KayoManifest::load(&dep_manifest) {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn hash_framed(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn build_spec_fingerprint(
+    core: &CoreProgram,
+    entry_path: &Path,
+    manifest_path: Option<PathBuf>,
+    manifest_bytes: Option<&[u8]>,
+    dep_manifests: &BTreeMap<PathBuf, Vec<u8>>,
+    selected_grammar: Option<&str>,
+) -> Result<SpecFingerprint, CliError> {
+    let (_, sources) = ModuleSources::load(entry_path).map_err(|e| {
+        CliError::InvalidArgument(format!("spec `{}`: {e}", entry_path.display()))
+    })?;
+    let sources_digest = sources.digest(&BTreeMap::new());
+    let pinned = sources.pinned(&BTreeMap::new());
+    let mut module_files = BTreeMap::new();
+    for (path, text) in pinned {
+        // Skip virtual `<embedded>/...` stdlib modules that live in binary memory rather than on disk.
+        if path.is_file() {
+            module_files.insert(path, *blake3::hash(text.as_bytes()).as_bytes());
+        }
+    }
+
+    let manifest_hash = manifest_bytes.map(|b| *blake3::hash(b).as_bytes());
+    let mut dep_manifest_hashes = BTreeMap::new();
+    for (path, bytes) in dep_manifests {
+        dep_manifest_hashes.insert(path.clone(), *blake3::hash(bytes).as_bytes());
+    }
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-ide:spec-digest:v1\0");
+    hash_framed(&mut hasher, sources_digest.as_bytes());
+    match manifest_bytes {
+        Some(bytes) => {
+            hasher.update(&[1]);
+            hash_framed(&mut hasher, bytes);
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.update(&(dep_manifest_hashes.len() as u64).to_le_bytes());
+    for hash in dep_manifest_hashes.values() {
+        hash_framed(&mut hasher, hash);
+    }
+    match selected_grammar {
+        Some(name) => {
+            hasher.update(&[1]);
+            hash_framed(&mut hasher, name.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    let spec_digest = hasher.finalize().to_hex().to_string();
+
+    Ok(SpecFingerprint {
+        spec_digest,
+        world1_digest: core.compute_world1_digest(),
+        manifest_path,
+        manifest_hash,
+        dep_manifests: dep_manifest_hashes,
+        module_files,
+    })
+}
+
+/// Unified grammar selection shared between `kayo lsp` and `kayo inspect`.
+pub(crate) fn select_spec_grammar(
     core: &CoreProgram,
     ide_spec: Option<&IdeManifestSpec>,
     grammar_override: Option<&str>,
@@ -703,11 +998,18 @@ fn select_spec_grammar(
             .cloned()
             .map(Some)
             .ok_or_else(|| {
-                let avail = available_grammar_names(core).join(", ");
-                CliError::InvalidArgument(format!(
-                    "grammar `{name}` not found in `{}` (available: {avail})",
-                    spec_path.display()
-                ))
+                if core.grammars.is_empty() {
+                    CliError::InvalidArgument(format!(
+                        "grammar `{name}` not found in `{}` (spec defines no `grammar` declarations)",
+                        spec_path.display()
+                    ))
+                } else {
+                    let avail = available_grammar_names(core).join(", ");
+                    CliError::InvalidArgument(format!(
+                        "grammar `{name}` not found in `{}` (available: {avail})",
+                        spec_path.display()
+                    ))
+                }
             });
     }
 
@@ -1620,5 +1922,55 @@ law double_eq: forall x: Int . double(x) == x * 2;
                 .as_str()
                 .is_some_and(|c| !c.trim().is_empty())
         );
+    }
+
+    #[test]
+    fn kayo_inspect_prove_refuted_law_is_unclean_and_blast_radius_errors_are_explicit() {
+        let tmp = tempdir().expect("tempdir");
+        let file = tmp.path().join("refuted_law.kayo");
+        fs::write(
+            &file,
+            "pub fn f(x: Int) -> Int { x + 1 }\nlaw bad_law: forall x: Int . f(x) == x;\n",
+        )
+        .expect("write refuted_law.kayo");
+
+        // Unknown decl in --blast-radius returns InvalidArgument.
+        let err_unknown = inspect_report_json(&InspectArgs {
+            file: Some(file.clone()),
+            blast_radius: Some("does_not_exist".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect_err("unknown decl must error");
+        assert!(matches!(err_unknown, CliError::InvalidArgument(_)), "{err_unknown:?}");
+
+        // --blast-radius paired with --spec returns InvalidArgument.
+        let toy_file = tmp.path().join("a.toy");
+        fs::write(&toy_file, "let x = 1;\n").expect("write a.toy");
+        let err_spec_br = inspect_report_json(&InspectArgs {
+            file: Some(toy_file),
+            spec: Some(ide_fixture("toy_lang")),
+            blast_radius: Some("x".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect_err("--blast-radius with --spec must error");
+        assert!(matches!(err_spec_br, CliError::InvalidArgument(_)), "{err_spec_br:?}");
+
+        // Relative path produces valid RFC 3986 file:/// URI.
+        let rel_uri = local_file_uri(Path::new("relative_sample.kayo"));
+        assert!(rel_uri.starts_with("file:///"), "expected absolute file URI, got {rel_uri}");
+
+        if !z3_available() {
+            return;
+        }
+
+        let (clean, val) = inspect_report_json(&InspectArgs {
+            file: Some(file),
+            prove: true,
+            rlimit: Some(250_000),
+            ..InspectArgs::default()
+        })
+        .expect("prove refuted_law.kayo");
+        assert!(!clean, "refuted law must make `kayo inspect --prove` unclean: {val}");
+        assert_eq!(val["laws"][0]["status"], "refuted", "{val}");
     }
 }

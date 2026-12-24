@@ -1161,10 +1161,7 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Lsp(args) => {
-            lsp_cmd::run_lsp(args)?;
-            Ok(true)
-        }
+        Command::Lsp(args) => lsp_cmd::run_lsp(args),
         Command::Inspect(args) => {
             let (clean, rendered) = inspect_cmd::run_inspect(args, cli.json)?;
             print!("{rendered}");

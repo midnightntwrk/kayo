@@ -198,7 +198,7 @@ fn assert_broken_edit_keeps_last_good(client: &mut LspClient, spec_dir: &Path, c
     assert_eq!(sym_resp["result"].as_array().map(Vec::len), Some(1));
 }
 
-fn assert_fixed_spec_hot_reloads(client: &LspClient, spec_dir: &Path, corpus_uri: &str) {
+fn assert_fixed_spec_hot_reloads(client: &mut LspClient, spec_dir: &Path, corpus_uri: &str) {
     let mut seen = Vec::new();
     write_watchable_spec(spec_dir, "ROM:");
 
@@ -218,22 +218,31 @@ fn assert_fixed_spec_hot_reloads(client: &LspClient, spec_dir: &Path, corpus_uri
             .contains("expected prefix ROM:"),
         "expected new ROM: diagnostic after hot-reload: {refreshed_diag}"
     );
+    let cl_req = client
+        .wait_for(&mut seen, Duration::from_secs(5), |m| {
+            m.get("method") == Some(&json!("workspace/codeLens/refresh"))
+        })
+        .unwrap_or_else(|| panic!("expected workspace/codeLens/refresh; seen={seen:?}"));
+    let ih_req = client
+        .wait_for(&mut seen, Duration::from_secs(5), |m| {
+            m.get("method") == Some(&json!("workspace/inlayHint/refresh"))
+        })
+        .unwrap_or_else(|| panic!("expected workspace/inlayHint/refresh; seen={seen:?}"));
+
+    let cl_id = cl_req["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("expected numeric id on codeLens/refresh: {cl_req}"));
+    let ih_id = ih_req["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("expected numeric id on inlayHint/refresh: {ih_req}"));
     assert!(
-        client
-            .wait_for(&mut seen, Duration::from_secs(5), |m| {
-                m.get("method") == Some(&json!("workspace/codeLens/refresh"))
-            })
-            .is_some(),
-        "expected workspace/codeLens/refresh; seen={seen:?}"
+        ih_id > cl_id,
+        "refresh server request IDs must be monotonically increasing: {cl_id} vs {ih_id}"
     );
-    assert!(
-        client
-            .wait_for(&mut seen, Duration::from_secs(5), |m| {
-                m.get("method") == Some(&json!("workspace/inlayHint/refresh"))
-            })
-            .is_some(),
-        "expected workspace/inlayHint/refresh; seen={seen:?}"
-    );
+
+    // Send client responses back to verify the reader ignores response frames with zero ping-pong.
+    client.send(&json!({"jsonrpc": "2.0", "id": cl_id, "result": null}));
+    client.send(&json!({"jsonrpc": "2.0", "id": ih_id, "result": null}));
 }
 
 #[test]
@@ -254,7 +263,19 @@ fn lsp_watch_spec_survives_broken_edit_and_hot_reloads_on_fix() {
     let mut client = LspClient::spawn(&spec);
 
     let corpus_uri = "file:///corpus_buf.isa";
-    client.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "capabilities": {
+                "workspace": {
+                    "codeLens": { "refreshSupport": true },
+                    "inlayHint": { "refreshSupport": true }
+                }
+            }
+        }
+    }));
     client.send(&json!({
         "jsonrpc": "2.0",
         "method": "textDocument/didOpen",
@@ -291,8 +312,34 @@ fn lsp_watch_spec_survives_broken_edit_and_hot_reloads_on_fix() {
     );
 
     assert_broken_edit_keeps_last_good(&mut client, spec_dir.path(), corpus_uri);
-    assert_fixed_spec_hot_reloads(&client, spec_dir.path(), corpus_uri);
+    assert_fixed_spec_hot_reloads(&mut client, spec_dir.path(), corpus_uri);
     client.shutdown_and_exit(3);
+}
+
+#[test]
+fn lsp_exit_without_shutdown_exits_nonzero() {
+    let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
+        .args(["lsp", "--stdio"])
+        .stderr_mode(StderrMode::default())
+        .timeout(Duration::from_secs(30));
+    let mut client = LspClient::spawn(&spec);
+    client.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+    let mut seen = Vec::new();
+    let _ = client
+        .wait_for(&mut seen, Duration::from_secs(10), |m| {
+            m.get("id") == Some(&json!(1))
+        })
+        .expect("initialize response");
+    client.send(&json!({"jsonrpc": "2.0", "method": "exit", "params": null}));
+    client.stdin.take();
+    let status = client.child.wait().expect("wait lsp child");
+    if let Some(h) = client.reader_handle.take() {
+        let _ = h.join();
+    }
+    assert!(
+        !status.success(),
+        "LSP 3.17 requires exit code 1 when exit arrives without shutdown, got {status:?}"
+    );
 }
 
 #[test]

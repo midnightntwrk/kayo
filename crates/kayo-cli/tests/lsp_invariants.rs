@@ -57,6 +57,14 @@ struct LspSession {
 }
 
 impl LspSession {
+    fn spawn_native() -> Self {
+        let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
+            .args(["lsp", "--stdio"])
+            .stderr_mode(StderrMode::default())
+            .timeout(Duration::from_secs(60));
+        Self::spawn_process(&spec)
+    }
+
     fn spawn_spec(spec_manifest: &Path) -> Self {
         let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
@@ -67,7 +75,11 @@ impl LspSession {
             ])
             .stderr_mode(StderrMode::default())
             .timeout(Duration::from_secs(60));
-        let mut child = StreamingChild::spawn(&spec).expect("spawn kayo lsp --stdio --spec");
+        Self::spawn_process(&spec)
+    }
+
+    fn spawn_process(spec: &ProcessSpec) -> Self {
+        let mut child = StreamingChild::spawn(spec).expect("spawn kayo lsp --stdio");
         let stdin = child.take_stdin().expect("lsp stdin");
         let stdout = child.take_stdout().expect("lsp stdout");
         let (tx, rx) = mpsc::channel();
@@ -191,6 +203,22 @@ impl LspSession {
         resp["result"].clone()
     }
 
+    fn definition(&mut self, uri: &str, line: u32, character: u32) -> Value {
+        let id = self.alloc_id();
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }
+        }));
+        let resp =
+            self.recv_next_matching(Duration::from_secs(20), |m| m.get("id") == Some(&json!(id)));
+        resp["result"].clone()
+    }
+
     fn hover(&mut self, uri: &str, line: u32, character: u32) -> Value {
         let id = self.alloc_id();
         self.send(&json!({
@@ -276,6 +304,67 @@ fn assert_did_change_sequence_matches_fresh_did_open(
         inc_hover, fresh_hover,
         "{fixture}: hover after didOpen -> didChange -> didChange diverged from fresh didOpen"
     );
+    if let Some(ref hov) = inc_hover {
+        assert!(
+            hov.is_object() && hov.get("range").is_some_and(Value::is_object),
+            "{fixture}: expected non-null hover with explicit range, got {hov}"
+        );
+    }
+}
+
+#[test]
+fn lsp_invariants_utf16_same_line_emoji_before_probed_identifier() {
+    let uri = "file:///utf16_emoji.kayo";
+    let line0 = "pub fn greet(s: Str) -> Str { s }\n";
+    let line1 = "pub fn main() -> Str { let _ = \"🦀🚀\"; greet(\"hi\") }\n";
+    let src = format!("{line0}{line1}");
+
+    // Exact UTF-16 code-unit columns of `greet("hi")` on line 1 (`🦀` and `🚀` are 2 UTF-16 units each,
+    // 4 UTF-8 bytes each, so UTF-16 offset differs from both scalar offset and byte offset).
+    let call_text = "greet(\"hi\")";
+    let greet_byte = line1.find(call_text).expect("greet call in line1");
+    let expected_start_utf16 =
+        u32::try_from(line1[..greet_byte].encode_utf16().count()).expect("u32");
+    let expected_end_utf16 =
+        expected_start_utf16 + u32::try_from(call_text.encode_utf16().count()).expect("u32");
+    assert_ne!(
+        usize::try_from(expected_start_utf16).expect("usize"),
+        greet_byte,
+        "test must exercise non-trivial UTF-16 vs UTF-8 byte offset delta"
+    );
+
+    let mut session = LspSession::spawn_native();
+    let _ = session.initialize();
+    let diags = session.did_open(uri, "kayo", 1, &src);
+    assert_eq!(diags["params"]["diagnostics"], json!([]), "{diags}");
+
+    let hov = session.hover(uri, 1, expected_start_utf16);
+    assert!(
+        hov.is_object(),
+        "hover at UTF-16 col {expected_start_utf16} must be non-null: {hov}"
+    );
+    assert!(
+        hov["contents"]["value"]
+            .as_str()
+            .is_some_and(|v| v.contains("fn greet")),
+        "expected hover for `fn greet`, got: {hov}"
+    );
+    assert_eq!(
+        hov["range"],
+        json!({
+            "start": { "line": 1, "character": expected_start_utf16 },
+            "end": { "line": 1, "character": expected_end_utf16 },
+        }),
+        "hover range must be in exact UTF-16 code units: {hov}"
+    );
+
+    let def = session.definition(uri, 1, expected_start_utf16);
+    assert_eq!(def["uri"], json!(uri), "{def}");
+    assert_eq!(def["range"]["start"]["line"], json!(0), "{def}");
+    assert_eq!(def["range"]["start"]["character"], json!(7), "{def}");
+    assert_eq!(def["range"]["end"]["character"], json!(12), "{def}");
+
+    session.shutdown_and_exit();
 }
 
 #[test]

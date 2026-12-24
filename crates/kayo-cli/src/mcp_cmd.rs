@@ -2,24 +2,39 @@
 //! Slim synchronous, document-stateless JSON-RPC 2.0 `kayo mcp --stdio` server backed by
 //! `kayo inspect`.
 
+use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
 use kayo_lang_verify::lang::prove::{TRY_LAW_DEFAULT_RLIMIT, TRY_LAW_MAX_RLIMIT};
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::CliError;
-use crate::inspect_cmd::{self, InspectArgs};
+use crate::inspect_cmd::{
+    self, InspectArgs, LoadedSpecEngine, load_spec_engine_with_sandbox,
+};
+use crate::lsp_cmd::{IdeSandbox, read_bounded_line, validate_ide_sandbox};
 
-const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] = &[
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2025-11-25";
+const STRUCTURED_CONTENT_MIN_VERSION: &str = "2025-06-18";
+
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 const MCP_SPEC_DRIFT_ERROR: i64 = -32001;
+const MCP_SERVER_NOT_INITIALIZED: i64 = -32002;
 const SPEC_DRIFT_MESSAGE: &str = "spec digest mismatch or drift detected";
+/// Maximum MCP wire frame body or line length (64 MiB).
+const MAX_MCP_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 /// Command-line arguments for `kayo mcp`.
 #[derive(Debug, Clone, Default, Args)]
@@ -33,6 +48,18 @@ pub struct McpArgs {
     /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
     #[arg(long)]
     pub grammar: Option<String>,
+    /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
+    #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
+    pub sandbox: IdeSandbox,
+    /// Optional per-call Wasmtime fuel ceiling when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_fuel: Option<u64>,
+    /// Optional per-call Wasmtime linear-memory cap in bytes when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_max_memory_bytes: Option<usize>,
+    /// Optional canonicalized workspace root confining all `file`, `corpus`, and spec paths.
+    #[arg(long)]
+    pub workspace_root: Option<PathBuf>,
 }
 
 /// Runs `kayo mcp --stdio` until stdin closes.
@@ -49,6 +76,15 @@ pub fn run_mcp(args: &McpArgs) -> Result<(), CliError> {
         return Err(CliError::InvalidArgument(
             "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
         ));
+    }
+    validate_ide_sandbox(args.sandbox)?;
+    if let Some(root) = args.workspace_root.as_deref()
+        && !root.is_dir()
+    {
+        return Err(CliError::InvalidArgument(format!(
+            "`--workspace-root` `{}` is not an existing directory",
+            root.display()
+        )));
     }
     let stdout = io::stdout();
     let mut reader = BufReader::new(io::stdin());
@@ -68,9 +104,18 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
     writer: &mut W,
     args: &McpArgs,
 ) -> Result<(), CliError> {
+    let workspace_root = args
+        .workspace_root
+        .as_deref()
+        .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+
     let mut session = McpSession {
         args,
+        workspace_root,
+        initialized: false,
+        protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
         pinned_digest: None,
+        loaded_spec: None,
     };
 
     loop {
@@ -79,6 +124,11 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
             ReadOutcome::ParseError(detail) => {
                 let err = RpcError::new(JSONRPC_PARSE_ERROR, format!("parse error: {detail}"));
                 write_mcp_message(writer, &err.into_response(&Value::Null))?;
+            }
+            ReadOutcome::OversizedFrame(detail) => {
+                let err = RpcError::new(JSONRPC_INVALID_REQUEST, detail);
+                write_mcp_message(writer, &err.into_response(&Value::Null))?;
+                break;
             }
             ReadOutcome::Message(msg) => {
                 if let Some(resp) = session.handle_message(&msg) {
@@ -135,7 +185,11 @@ impl RpcError {
 
 struct McpSession<'a> {
     args: &'a McpArgs,
+    workspace_root: Option<PathBuf>,
+    initialized: bool,
+    protocol_version: &'static str,
     pinned_digest: Option<String>,
+    loaded_spec: Option<LoadedSpecEngine>,
 }
 
 impl McpSession<'_> {
@@ -174,40 +228,56 @@ impl McpSession<'_> {
     }
 
     fn handle_initialize(&mut self, params: Option<&Value>) -> Result<Value, RpcError> {
-        let protocol_version = params
+        let requested_version = params
             .and_then(|p| p.get("protocolVersion"))
-            .and_then(Value::as_str)
-            .unwrap_or(MCP_PROTOCOL_VERSION);
+            .and_then(Value::as_str);
+        self.protocol_version = negotiate_protocol_version(requested_version);
 
-        let mut server_info = json!({
-            "name": "kayo-mcp",
-            "version": env!("CARGO_PKG_VERSION"),
-        });
         let mut meta = JsonMap::new();
 
         if let Some(spec_path) = self.args.spec.as_deref() {
-            let digest = compute_spec_world1_digest(spec_path, self.args.grammar.as_deref())
-                .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
-            if let Some(obj) = server_info.as_object_mut() {
-                obj.insert("world1_digest".to_owned(), Value::String(digest.clone()));
-            }
-            meta.insert("world1_digest".to_owned(), Value::String(digest.clone()));
-            self.pinned_digest = Some(digest);
+            let loaded = load_spec_engine_with_sandbox(
+                spec_path,
+                self.args.grammar.as_deref(),
+                self.args.sandbox,
+                self.args.wasm_fuel,
+                self.args.wasm_max_memory_bytes,
+            )
+            .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
+            let spec_digest = loaded.fingerprint.spec_digest.clone();
+            let world1_digest = loaded.fingerprint.world1_digest.clone();
+            meta.insert("spec_digest".to_owned(), Value::String(spec_digest.clone()));
+            meta.insert("world1_digest".to_owned(), Value::String(world1_digest));
+            self.pinned_digest = Some(spec_digest);
+            self.loaded_spec = Some(loaded);
         } else {
             self.pinned_digest = None;
+            self.loaded_spec = None;
         }
 
+        self.initialized = true;
+
         Ok(json!({
-            "protocolVersion": protocol_version,
+            "protocolVersion": self.protocol_version,
             "capabilities": {
                 "tools": { "listChanged": false }
             },
-            "serverInfo": server_info,
+            "serverInfo": {
+                "name": "kayo-mcp",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
             "_meta": Value::Object(meta),
         }))
     }
 
     fn handle_tools_call(&mut self, params: Option<&Value>) -> Result<Value, RpcError> {
+        if !self.initialized {
+            return Err(RpcError::new(
+                MCP_SERVER_NOT_INITIALIZED,
+                "server not initialized: call `initialize` before `tools/call`",
+            ));
+        }
+
         let params_obj = params
             .and_then(Value::as_object)
             .ok_or_else(|| RpcError::invalid_params("`tools/call` params must be a JSON object"))?;
@@ -226,18 +296,28 @@ impl McpSession<'_> {
             }
         };
 
+        validate_tool_arguments(name, arguments)?;
         self.verify_spec_pin(arguments)?;
         let inspect_args = self.build_inspect_args(name, arguments)?;
 
-        match inspect_cmd::inspect_report_json(&inspect_args) {
+        match inspect_cmd::inspect_report_json_with_loaded(&inspect_args, self.loaded_spec.as_mut())
+        {
             Ok((_clean, payload)) => {
                 let text = serde_json::to_string(&payload)
                     .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
-                Ok(json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "structuredContent": payload,
-                    "isError": false,
-                }))
+                let mut result = JsonMap::new();
+                result.insert(
+                    "content".to_owned(),
+                    json!([{ "type": "text", "text": text }]),
+                );
+                if self.protocol_version >= STRUCTURED_CONTENT_MIN_VERSION {
+                    result.insert("structuredContent".to_owned(), payload);
+                }
+                result.insert("isError".to_owned(), Value::Bool(false));
+                if let Some(digest) = &self.pinned_digest {
+                    result.insert("_meta".to_owned(), json!({ "spec_digest": digest }));
+                }
+                Ok(Value::Object(result))
             }
             Err(err) => Ok(json!({
                 "content": [{ "type": "text", "text": err.to_string() }],
@@ -260,43 +340,110 @@ impl McpSession<'_> {
             return Ok(());
         };
 
-        let current_digest = compute_spec_world1_digest(spec_path, self.args.grammar.as_deref())
-            .map_err(|e| {
-                RpcError::spec_drift(json!({
-                    "pinned_digest": self.pinned_digest,
-                    "error": e.to_string(),
-                }))
-            })?;
+        // Fast single-pass on-disk hash check against the cached LoadedSpecEngine fingerprint.
+        if let (Some(loaded), Some(pinned)) = (self.loaded_spec.as_ref(), self.pinned_digest.as_ref())
+            && loaded.fingerprint.is_unchanged_on_disk()
+        {
+            if let Some(exp) = expected
+                && exp != pinned.as_str()
+            {
+                return Err(RpcError::spec_drift(json!({
+                    "pinned_digest": pinned,
+                    "expected_spec_digest": exp,
+                })));
+            }
+            return Ok(());
+        }
 
-        let pinned = self
-            .pinned_digest
-            .get_or_insert_with(|| current_digest.clone())
-            .clone();
-
-        let drifted = current_digest != pinned;
-        if drifted && !allow_reload {
+        // On-disk files changed (or engine not yet cached): reject unless allow_reload is true.
+        if !allow_reload
+            && let Some(pinned) = self.pinned_digest.as_deref()
+        {
             return Err(RpcError::spec_drift(json!({
                 "pinned_digest": pinned,
-                "current_digest": current_digest,
+                "reason": "on-disk specification files changed since session pin",
             })));
         }
 
-        let effective = if drifted { &current_digest } else { &pinned };
+        let reloaded = load_spec_engine_with_sandbox(
+            spec_path,
+            self.args.grammar.as_deref(),
+            self.args.sandbox,
+            self.args.wasm_fuel,
+            self.args.wasm_max_memory_bytes,
+        )
+        .map_err(|e| {
+            RpcError::spec_drift(json!({
+                "pinned_digest": self.pinned_digest,
+                "error": e.to_string(),
+            }))
+        })?;
+        let new_digest = reloaded.fingerprint.spec_digest.clone();
+
         if let Some(exp) = expected
-            && exp != effective
+            && exp != new_digest.as_str()
         {
             return Err(RpcError::spec_drift(json!({
-                "pinned_digest": effective,
+                "pinned_digest": new_digest,
                 "expected_spec_digest": exp,
             })));
         }
 
-        if drifted && allow_reload {
-            self.pinned_digest = Some(current_digest);
-        }
+        self.pinned_digest = Some(new_digest);
+        self.loaded_spec = Some(reloaded);
         Ok(())
     }
 
+    fn confine_path(&self, raw: PathBuf) -> Result<PathBuf, RpcError> {
+        let Some(root) = self.workspace_root.as_deref() else {
+            return Ok(raw);
+        };
+        let joined = if raw.is_absolute() {
+            raw
+        } else {
+            root.join(&raw)
+        };
+
+        if let Ok(canon) = fs::canonicalize(&joined) {
+            if canon.starts_with(root) {
+                return Ok(canon);
+            }
+            return Err(RpcError::invalid_params(format!(
+                "path `{}` escapes configured `--workspace-root`",
+                joined.display()
+            )));
+        }
+
+        // Target does not exist yet: normalize lexically and check nearest existing ancestor.
+        let normalized = normalize_lexical(&joined);
+        if !normalized.starts_with(root) {
+            return Err(RpcError::invalid_params(format!(
+                "path `{}` escapes configured `--workspace-root`",
+                joined.display()
+            )));
+        }
+        let mut cursor = normalized.as_path();
+        while !cursor.exists() {
+            let Some(parent) = cursor.parent() else {
+                break;
+            };
+            cursor = parent;
+        }
+        if let Ok(canon_ancestor) = fs::canonicalize(cursor)
+            && !canon_ancestor.starts_with(root)
+        {
+            return Err(RpcError::invalid_params(format!(
+                "path `{}` escapes configured `--workspace-root` via symlink",
+                joined.display()
+            )));
+        }
+        Ok(normalized)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "maps all 6 MCP tools to confined InspectArgs with sandbox forwarding"
+    )]
     fn build_inspect_args(
         &self,
         tool: &str,
@@ -304,12 +451,21 @@ impl McpSession<'_> {
     ) -> Result<InspectArgs, RpcError> {
         let spec = self.args.spec.clone();
         let grammar = self.args.grammar.clone();
+        let sandbox = self.args.sandbox;
+        let wasm_fuel = self.args.wasm_fuel;
+        let wasm_max_memory_bytes = self.args.wasm_max_memory_bytes;
+
         match tool {
             "kayo_capabilities" => Ok(InspectArgs {
-                file: opt_path(arguments, "file")?,
+                file: opt_path(arguments, "file")?
+                    .map(|p| self.confine_path(p))
+                    .transpose()?,
                 capabilities: true,
                 spec,
                 grammar,
+                sandbox,
+                wasm_fuel,
+                wasm_max_memory_bytes,
                 ..InspectArgs::default()
             }),
             "kayo_inspect" => {
@@ -323,7 +479,7 @@ impl McpSession<'_> {
                     None
                 };
                 Ok(InspectArgs {
-                    file: Some(req_path(arguments, "file")?),
+                    file: Some(self.confine_path(req_path(arguments, "file")?)?),
                     diagnostics: opt_bool(arguments, "diagnostics")?.unwrap_or(false),
                     symbols: opt_bool(arguments, "symbols")?.unwrap_or(false),
                     at: opt_str(arguments, "at")?.map(str::to_owned),
@@ -332,42 +488,72 @@ impl McpSession<'_> {
                     rlimit: bounded_rlimit,
                     spec,
                     grammar,
+                    sandbox,
+                    wasm_fuel,
+                    wasm_max_memory_bytes,
                     ..InspectArgs::default()
                 })
             }
             "kayo_symbol" => Ok(InspectArgs {
-                file: Some(req_path(arguments, "file")?),
+                file: Some(self.confine_path(req_path(arguments, "file")?)?),
                 symbol: Some(req_str(arguments, "symbol")?.to_owned()),
                 spec,
                 grammar,
+                sandbox,
+                wasm_fuel,
+                wasm_max_memory_bytes,
                 ..InspectArgs::default()
             }),
             "kayo_query" => Ok(InspectArgs {
-                file: opt_path(arguments, "file")?,
+                file: opt_path(arguments, "file")?
+                    .map(|p| self.confine_path(p))
+                    .transpose()?,
                 query: Some(req_str(arguments, "query")?.to_owned()),
                 spec,
                 grammar,
+                sandbox,
+                wasm_fuel,
+                wasm_max_memory_bytes,
                 ..InspectArgs::default()
             }),
             "kayo_try_law" => Ok(InspectArgs {
-                file: opt_path(arguments, "file")?,
+                file: opt_path(arguments, "file")?
+                    .map(|p| self.confine_path(p))
+                    .transpose()?,
                 try_law: Some(req_str(arguments, "law_expr")?.to_owned()),
                 rlimit: Some(parse_bounded_rlimit(arguments)?),
                 spec,
                 grammar,
+                sandbox,
+                wasm_fuel,
+                wasm_max_memory_bytes,
                 ..InspectArgs::default()
             }),
             "kayo_diff_spec" => {
-                let effective_spec = match (spec, opt_path(arguments, "new_spec")?) {
-                    (Some(pinned), _) => Some(pinned),
+                let candidate_new = opt_path(arguments, "new_spec")?
+                    .map(|p| self.confine_path(p))
+                    .transpose()?;
+                let effective_spec = match (spec, candidate_new) {
+                    (Some(pinned), Some(candidate)) => {
+                        if !paths_refer_to_same_spec(&pinned, &candidate) {
+                            return Err(RpcError::invalid_params(
+                                "`new_spec` conflicts with server-pinned `--spec`",
+                            ));
+                        }
+                        Some(pinned)
+                    }
+                    (Some(pinned), None) => Some(pinned),
                     (None, Some(candidate)) => Some(candidate),
                     (None, None) => None,
                 };
                 Ok(InspectArgs {
-                    diff_spec: Some(req_path(arguments, "old_spec")?),
-                    corpus: Some(req_path(arguments, "corpus")?),
+                    diff_spec: Some(self.confine_path(req_path(arguments, "old_spec")?)?),
+                    corpus: Some(self.confine_path(req_path(arguments, "corpus")?)?),
                     spec: effective_spec,
                     grammar,
+                    sandbox,
+                    wasm_fuel,
+                    wasm_max_memory_bytes,
                     ..InspectArgs::default()
                 })
             }
@@ -376,40 +562,111 @@ impl McpSession<'_> {
     }
 }
 
-fn compute_spec_world1_digest(spec: &Path, grammar: Option<&str>) -> Result<String, CliError> {
-    let loaded = inspect_cmd::load_spec_engine(spec, grammar)?;
-    Ok(loaded.core.compute_world1_digest())
+fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    if let Some(req) = requested
+        && let Some(&matched) = SUPPORTED_MCP_PROTOCOL_VERSIONS
+            .iter()
+            .find(|&&supported| supported == req)
+    {
+        return matched;
+    }
+    DEFAULT_MCP_PROTOCOL_VERSION
+}
+
+fn validate_tool_arguments(
+    tool: &str,
+    arguments: &JsonMap<String, Value>,
+) -> Result<(), RpcError> {
+    let allowed: &[&str] = match tool {
+        "kayo_capabilities" => &["file"],
+        "kayo_inspect" => &[
+            "file",
+            "diagnostics",
+            "symbols",
+            "at",
+            "blast_radius",
+            "prove",
+            "rlimit",
+        ],
+        "kayo_symbol" => &["file", "symbol"],
+        "kayo_query" => &["file", "query"],
+        "kayo_try_law" => &["file", "law_expr", "rlimit"],
+        "kayo_diff_spec" => &["old_spec", "corpus", "new_spec"],
+        _ => return Err(RpcError::invalid_params(format!("unknown tool `{tool}`"))),
+    };
+
+    for key in arguments.keys() {
+        let k = key.as_str();
+        if k != "expected_spec_digest" && k != "allow_reload" && !allowed.contains(&k) {
+            return Err(RpcError::invalid_params(format!(
+                "unknown argument `{key}` for tool `{tool}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn paths_refer_to_same_spec(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| normalize_lexical(a));
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| normalize_lexical(b));
+    ca == cb
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 enum ReadOutcome {
     Eof,
     Message(Value),
     ParseError(String),
+    OversizedFrame(String),
 }
 
 fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<ReadOutcome, CliError> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            return Ok(ReadOutcome::Eof);
+    let mut line_bytes = Vec::new();
+    let line = loop {
+        match read_bounded_line(reader, &mut line_bytes, MAX_MCP_FRAME_BYTES)? {
+            None => return Ok(ReadOutcome::Eof),
+            Some(false) => {
+                return Ok(ReadOutcome::OversizedFrame(format!(
+                    "MCP line exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
+                )));
+            }
+            Some(true) => {}
         }
-        if !line.trim().is_empty() {
-            break;
+        let Ok(s) = std::str::from_utf8(&line_bytes) else {
+            return Ok(ReadOutcome::ParseError("non-UTF-8 MCP input".to_owned()));
+        };
+        if !s.trim().is_empty() {
+            break s.trim().to_owned();
         }
-    }
+    };
 
-    let trimmed = line.trim();
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        return Ok(match serde_json::from_str::<Value>(trimmed) {
+    if line.starts_with('{') || line.starts_with('[') {
+        return Ok(match serde_json::from_str::<Value>(&line) {
             Ok(val) => ReadOutcome::Message(val),
             Err(err) => ReadOutcome::ParseError(err.to_string()),
         });
     }
 
-    let mut content_length = match parse_header_line(trimmed) {
+    let mut content_length = match parse_header_line(&line) {
         HeaderLine::ContentLength(len) => Some(len),
+        HeaderLine::Oversized(len) => {
+            return Ok(ReadOutcome::OversizedFrame(format!(
+                "Content-Length {len} exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
+            )));
+        }
         HeaderLine::Other => None,
         HeaderLine::Invalid => {
             return Ok(ReadOutcome::ParseError(
@@ -419,17 +676,30 @@ fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<ReadOutcome, CliError>
     };
 
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            return Ok(ReadOutcome::Eof);
+        match read_bounded_line(reader, &mut line_bytes, MAX_MCP_FRAME_BYTES)? {
+            None => return Ok(ReadOutcome::Eof),
+            Some(false) => {
+                return Ok(ReadOutcome::OversizedFrame(format!(
+                    "MCP header line exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
+                )));
+            }
+            Some(true) => {}
         }
-        let hdr = line.trim();
+        let Ok(s) = std::str::from_utf8(&line_bytes) else {
+            return Ok(ReadOutcome::ParseError("non-UTF-8 MCP header".to_owned()));
+        };
+        let hdr = s.trim();
         if hdr.is_empty() {
             break;
         }
-        if let HeaderLine::ContentLength(len) = parse_header_line(hdr) {
-            content_length = Some(len);
+        match parse_header_line(hdr) {
+            HeaderLine::ContentLength(len) => content_length = Some(len),
+            HeaderLine::Oversized(len) => {
+                return Ok(ReadOutcome::OversizedFrame(format!(
+                    "Content-Length {len} exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
+                )));
+            }
+            HeaderLine::Other | HeaderLine::Invalid => {}
         }
     }
 
@@ -440,7 +710,12 @@ fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<ReadOutcome, CliError>
     };
 
     let mut body = vec![0_u8; len];
-    reader.read_exact(&mut body)?;
+    if let Err(err) = reader.read_exact(&mut body) {
+        if err.kind() == io::ErrorKind::UnexpectedEof {
+            return Ok(ReadOutcome::Eof);
+        }
+        return Err(CliError::Io(err));
+    }
     Ok(match serde_json::from_slice::<Value>(&body) {
         Ok(val) => ReadOutcome::Message(val),
         Err(err) => ReadOutcome::ParseError(err.to_string()),
@@ -449,6 +724,7 @@ fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<ReadOutcome, CliError>
 
 enum HeaderLine {
     ContentLength(usize),
+    Oversized(usize),
     Other,
     Invalid,
 }
@@ -458,9 +734,11 @@ fn parse_header_line(line: &str) -> HeaderLine {
         return HeaderLine::Invalid;
     };
     if name.trim().eq_ignore_ascii_case("content-length") {
-        val.trim()
-            .parse::<usize>()
-            .map_or(HeaderLine::Invalid, HeaderLine::ContentLength)
+        match val.trim().parse::<usize>() {
+            Ok(len) if len <= MAX_MCP_FRAME_BYTES => HeaderLine::ContentLength(len),
+            Ok(len) => HeaderLine::Oversized(len),
+            Err(_) => HeaderLine::Invalid,
+        }
     } else {
         HeaderLine::Other
     }
@@ -536,14 +814,14 @@ fn tool_def(name: &str, description: &str, props: &[(&str, Value)], required: &[
         "expected_spec_digest".to_owned(),
         json!({
             "type": "string",
-            "description": "Optional expected BLAKE3 world1_digest for --spec; rejects with -32001 on mismatch."
+            "description": "Optional expected composite BLAKE3 spec_digest for --spec; rejects with -32001 on mismatch."
         }),
     );
     properties.insert(
         "allow_reload".to_owned(),
         json!({
             "type": "boolean",
-            "description": "Set true to acknowledge on-disk --spec drift and re-pin the new world1_digest."
+            "description": "Set true to acknowledge on-disk --spec drift and re-pin the new composite spec_digest."
         }),
     );
 
@@ -635,7 +913,7 @@ fn tool_schemas() -> Value {
             &[
                 ("old_spec", str_prop("Baseline .kayo specification or kayo.toml path.")),
                 ("corpus", str_prop("Corpus file or directory path to inspect.")),
-                ("new_spec", str_prop("Candidate specification path (used only when server --spec is not set).")),
+                ("new_spec", str_prop("Candidate specification path (must match or be omitted when server --spec is pinned).")),
             ],
             &["old_spec", "corpus"],
         ),
@@ -662,7 +940,7 @@ mod tests {
 
     #[test]
     fn accepts_newline_and_content_length_framing_and_ignores_notifications() {
-        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}});
         let notif = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
         let ping_body =
             serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}))
@@ -676,6 +954,7 @@ mod tests {
         let responses = run_session(&wire, &McpArgs::default());
         assert_eq!(responses.len(), 3, "{responses:?}");
         assert_eq!(responses[0]["id"], 1);
+        assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(responses[0]["result"]["serverInfo"]["name"], "kayo-mcp");
         assert_eq!(responses[1]["id"], 2);
         assert_eq!(responses[1]["result"], json!({}));
@@ -700,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn enforces_bounded_rlimit_and_rejects_unknown_methods_and_invalid_rlimit() {
+    fn enforces_pre_init_guard_bounded_rlimit_unknown_keys_and_oversized_frame() {
         let mut args = JsonMap::new();
         assert_eq!(parse_bounded_rlimit(&args).ok(), Some(TRY_LAW_DEFAULT_RLIMIT));
 
@@ -714,18 +993,66 @@ mod tests {
         assert!(parse_bounded_rlimit(&args).is_err());
 
         let wire = format!(
-            "{}\n{}\n",
-            json!({"jsonrpc": "2.0", "id": 1, "method": "resources/list"}),
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            // Pre-initialize tools/call -> -32002
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kayo_capabilities", "arguments": {}}}),
+            // Initialize with unsupported protocol version -> defaults to 2025-11-25
+            json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}}),
+            // Unknown method -> -32601
+            json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}),
+            // Invalid rlimit -> -32602
             json!({
                 "jsonrpc": "2.0",
-                "id": 2,
+                "id": 4,
                 "method": "tools/call",
                 "params": {"name": "kayo_try_law", "arguments": {"law_expr": "true", "rlimit": 0}}
             }),
+            // Unknown argument key (additionalProperties: false) -> -32602
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "kayo_capabilities", "arguments": {"bogus_key": 123}}
+            }),
+            // Oversized Content-Length -> rejected cleanly without OOM
+            "Content-Length: 999999999999\r\n\r\n",
         );
         let responses = run_session(&wire, &McpArgs::default());
-        assert_eq!(responses.len(), 2);
-        assert_eq!(responses[0]["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
-        assert_eq!(responses[1]["error"]["code"], JSONRPC_INVALID_PARAMS);
+        assert_eq!(responses.len(), 6, "{responses:?}");
+        assert_eq!(responses[0]["error"]["code"], MCP_SERVER_NOT_INITIALIZED);
+        assert_eq!(responses[1]["result"]["protocolVersion"], "2025-11-25");
+        assert_eq!(responses[2]["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
+        assert_eq!(responses[3]["error"]["code"], JSONRPC_INVALID_PARAMS);
+        assert_eq!(responses[4]["error"]["code"], JSONRPC_INVALID_PARAMS);
+        assert_eq!(responses[5]["error"]["code"], JSONRPC_INVALID_REQUEST);
+    }
+
+    #[test]
+    fn negotiates_protocol_version_and_gates_structured_content() {
+        let old_wire = format!(
+            "{}\n{}\n",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "kayo_capabilities", "arguments": {}}}),
+        );
+        let old_resps = run_session(&old_wire, &McpArgs::default());
+        assert_eq!(old_resps[0]["result"]["protocolVersion"], "2024-11-05");
+        assert!(
+            old_resps[1]["result"].get("structuredContent").is_none(),
+            "2024-11-05 must omit structuredContent: {}",
+            old_resps[1]
+        );
+
+        let new_wire = format!(
+            "{}\n{}\n",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "kayo_capabilities", "arguments": {}}}),
+        );
+        let new_resps = run_session(&new_wire, &McpArgs::default());
+        assert_eq!(new_resps[0]["result"]["protocolVersion"], "2025-06-18");
+        assert!(
+            new_resps[1]["result"].get("structuredContent").is_some(),
+            "2025-06-18 must include structuredContent: {}",
+            new_resps[1]
+        );
     }
 }
