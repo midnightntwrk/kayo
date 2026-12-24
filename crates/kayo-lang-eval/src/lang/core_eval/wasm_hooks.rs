@@ -7,8 +7,8 @@ use crate::lang::core_ir::IntWidth;
 use crate::lang::core_ir::TypeExpr;
 use crate::lang::u256::KayoU256;
 use kayo_hooks::{
-    ComponentVal, EntryIndex, GuestHookDispatch, WasmComponentDispatcher, WasmGuestDispatcher,
-    WasmHookRuntime,
+    ComponentVal, EntryIndex, GuestHookDispatch, SharedHookTape, WasmComponentDispatcher,
+    WasmGuestDispatcher, WasmHookRuntime,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -83,13 +83,23 @@ pub fn eval_wasm_hook_runtime(
     ret_ty: &TypeExpr,
     args: &[Val],
 ) -> EvalFlow {
-    match runtime {
+    let flow = match runtime {
         WasmHookRuntime::Component(comp) => {
             eval_wasm_component_hook(comp, hook_name, op_name, param_tys, ret_ty, args)
         }
         WasmHookRuntime::CoreModule(core_mod) => {
             eval_wasm_guest_hook(core_mod, entry_index, args, ret_ty)
         }
+    };
+    replay_flow(runtime.hook_tape(), flow)
+}
+
+/// Replaces `flow` when the replay of `tape` has stopped: the tape does not describe this run, so
+/// the program has no result.
+fn replay_flow(tape: Option<&SharedHookTape>, flow: EvalFlow) -> EvalFlow {
+    match tape.and_then(SharedHookTape::replay_mismatch) {
+        Some(mismatch) => EvalFlow::Incomplete(format!("wasm-hook-replay:{mismatch}")),
+        None => flow,
     }
 }
 
@@ -497,7 +507,31 @@ pub(super) fn decode_wasm_guest_resp(out: &[u8], ret_ty: &TypeExpr) -> EvalFlow 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kayo_hooks::tape::{HookCassette, HookOp};
     use kayo_hooks::{GuestPoolConfig, HookError};
+
+    #[test]
+    fn a_stopped_replay_is_incomplete_and_never_a_program_result() {
+        let is_ok = |flow| matches!(flow, EvalFlow::Ok(Val::Unit));
+        let tape = SharedHookTape::replaying(HookCassette::default());
+        assert!(is_ok(replay_flow(None, EvalFlow::Ok(Val::Unit))));
+        assert!(is_ok(replay_flow(Some(&tape), EvalFlow::Ok(Val::Unit))));
+        let op = HookOp::CoreEntry(EntryIndex(0));
+        let error = tape
+            .replay_next([0; 32], &op, &[])
+            .expect("replaying")
+            .expect_err("the tape is empty");
+        assert!(matches!(
+            dispatch_error("wasm-hook-error", &error),
+            EvalFlow::Refused(_)
+        ));
+        for flow in [EvalFlow::Ok(Val::Unit), dispatch_error("wasm-hook-error", &error)] {
+            assert!(matches!(
+                replay_flow(Some(&tape), flow),
+                EvalFlow::Incomplete(reason) if reason.contains("mismatch at call 0")
+            ));
+        }
+    }
 
     #[test]
     fn pool_saturation_is_incomplete_but_guest_traps_are_refusals() {
