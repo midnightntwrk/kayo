@@ -1146,30 +1146,7 @@ impl Rewriter<'_> {
             _ => {}
         }
         super::core_ir::for_each_child_mut(e, &mut |c| self.expr(c));
-        // Replacing `ConstParam` with `Expr::Int` inside `Expr::Coerce` produces a literal width
-        // cast, which Core represents as `QualCall(IntCast)` rather than `Coerce`.
-        if let Expr::Coerce {
-            src,
-            ns,
-            op,
-            value,
-            result_ty,
-        } = e
-            && matches!(value.as_ref(), Expr::Int(..) | Expr::BigInt(..))
-            && let CoreTy::Int(dst) = *result_ty
-        {
-            let builtin = super::core_ir::BuiltinOp::IntCast(*src, dst);
-            let arg = std::mem::replace(&mut **value, Expr::Unit(CoreTy::Unit));
-            *e = Expr::QualCall {
-                ns: std::mem::take(ns),
-                owner: None,
-                op: std::mem::take(op),
-                builtin: Some(builtin),
-                target: super::core_ir::QualTarget::Builtin(builtin),
-                args: Some(vec![arg]),
-                result_ty: result_ty.clone(),
-            };
-        }
+        lower_literal_coerce(e);
     }
 
     fn machine(&mut self, m: &mut CoreMachine) {
@@ -1202,6 +1179,33 @@ impl Rewriter<'_> {
     /// The instances that the rewritten calls name.
     fn finish(self) -> Result<Vec<InstantiationSpec>, LangError> {
         self.error.map_or(Ok(self.queue), Err)
+    }
+}
+
+/// Replacing `ConstParam` with `Expr::Int` inside `Expr::Coerce` produces a literal width cast,
+/// which Core represents as `QualCall(IntCast)` rather than `Coerce`.
+fn lower_literal_coerce(e: &mut Expr) {
+    if let Expr::Coerce {
+        src,
+        ns,
+        op,
+        value,
+        result_ty,
+    } = e
+        && matches!(value.as_ref(), Expr::Int(..) | Expr::BigInt(..))
+        && let CoreTy::Int(dst) = *result_ty
+    {
+        let builtin = super::core_ir::BuiltinOp::IntCast(*src, dst);
+        let arg = std::mem::replace(&mut **value, Expr::Unit(CoreTy::Unit));
+        *e = Expr::QualCall {
+            ns: std::mem::take(ns),
+            owner: None,
+            op: std::mem::take(op),
+            builtin: Some(builtin),
+            target: super::core_ir::QualTarget::Builtin(builtin),
+            args: Some(vec![arg]),
+            result_ty: result_ty.clone(),
+        };
     }
 }
 
