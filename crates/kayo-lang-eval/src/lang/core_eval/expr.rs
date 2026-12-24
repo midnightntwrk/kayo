@@ -1634,7 +1634,7 @@ mod tests {
             r#"fn pick(b: Bool) -> U8 { if b { 7 } else { undef("neg_index") } }
                test value { pick(true) }
                test direct { pick(false) }
-               test strict { let _ = undef("unused"); 1 }"#,
+               test strict { let _: U8 = undef("unused"); 1 }"#,
         );
         assert_eq!(got[1..], ["undef:neg_index", "undef:unused"].map(refused));
         assert!(matches!(&got[0], EvalOutcome::Finished(_)), "{got:?}");

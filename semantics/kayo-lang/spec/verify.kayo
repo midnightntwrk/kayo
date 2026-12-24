@@ -445,7 +445,7 @@ fn where_fails(b: KBlock) -> Bool {
 }
 
 // Whether a call of a rule can leave the machine unchanged, so that it returns an `Option`.
-fn rule_guarded(body: KRuleBody, wh: Option<KBlock>) -> Bool {
+pub fn rule_guarded(body: KRuleBody, wh: Option<KBlock>) -> Bool {
     let clauses = match wh {
         Option::Some(b) => where_fails(b) || block_tries(b),
         Option::None => false,
@@ -1246,7 +1246,7 @@ fn bit_width(t: KType) -> Int {
         KType::U8 => 8,
         KType::U16 => 16,
         KType::U32 => 32,
-        KType::U64 => 64,
+        KType::U64 | KType::I64 => 64,
         KType::U256 => 256,
         _ => 0,
     }

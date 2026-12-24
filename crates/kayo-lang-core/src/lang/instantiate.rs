@@ -3323,14 +3323,14 @@ law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
             "machine M<const N: Nat >= 2> { tapes { n: U8 } rule step() { n: x => x } }\n",
         )
         .expect("elaborates");
-        let code = |specs: &[InstantiationSpec]| {
+        let refusal = |specs: &[InstantiationSpec]| {
             core.instantiate(specs).err().and_then(|e| e.refusal_code())
         };
         let m = |n| InstantiationSpec::machine("M", vec![nat(n)]);
-        assert_eq!(code(&[m(2)]), None);
-        assert_eq!(code(&[m(1)]), Some("const-nat-out-of-range"));
+        assert_eq!(refusal(&[m(2)]), None);
+        assert_eq!(refusal(&[m(1)]), Some("const-nat-out-of-range"));
         let many: Vec<_> = (0..=MAX_INSTANCES as u64).map(|n| m(n + 2)).collect();
-        assert_eq!(code(&many), Some("instantiation-limit"));
+        assert_eq!(refusal(&many), Some("instantiation-limit"));
     }
 
     #[test]

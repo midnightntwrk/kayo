@@ -3341,3 +3341,35 @@ source = "fn none<T>() -> Option<T> { Option::None } fn size<T>() -> Int { 1 } f
 [[case]]
 expect = "non-exhaustive-match"
 source = "fn none<T>() -> Option<T> { Option::None } fn size<T>() -> Int { 1 } fn f() -> Int { size() } fn g(b: Bool) -> Int { match b { true => 1 } }"
+
+[[case]]
+expect = "ok"
+source = "machine F<const N: Nat> { tapes { len: Int } } fn f<const N: Nat>(x: F<N>) -> Int { x.len } fn g(o: Option<F<4>>) -> Int { match o { Option::Some(x) => x.len, Option::None => 0 } } test t { let x = F::<4>::init({ len: 1 }); f(x) + g(Option::Some(x)) }"
+
+[[case]]
+expect = "ok"
+source = "fn low(x: I64) -> I64 { x & 1 } test t { low(-1) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct K { id: Int } machine C { tapes { k: K } } fn two(c: C) -> (C, C) { (c, c) }"
+
+[[case]]
+expect = "ok"
+source = "fn f(c: C) -> Int { match c.z() { Option::Some(d) => d.n, Option::None => 0 } } machine C { tapes { n: Int } rule z() { n: 0 => 7 } }"
+
+[[case]]
+expect = "ok"
+source = "fn f(c: C) -> Int { match c.dec() { Option::Some(d) => d.n, Option::None => 0 } } machine C { tapes { n: Int } rule dec() { n: x => x - 1 } where { requires x > 0; } }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "fn f(c: C) -> Int { match c.dec() { Option::Some(d) => d.n } } machine C { tapes { n: Int } rule dec() { n: x => x - 1 } where { requires x > 0; } }"
+
+[[case]]
+expect = "machine-run-in-world1"
+source = "machine C { tapes { n: Int } } fn f() -> C { C::init({ n: 1 }) }"
+
+[[case]]
+expect = "pool-member-not-copyable"
+source = "linear struct K { id: Int } machine C { tapes { k: K } } struct S { p: Pool<C> }"

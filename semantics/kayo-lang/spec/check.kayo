@@ -65,7 +65,7 @@ import ast::{
     KUsingGroup,
     KVariantDecl
 };
-import elaborate::{elaborate_program};
+import elaborate::{ElabCall, elab_calls, elaborate_program};
 import eval_base::{is_ident_str};
 import kayo_regex::regex::{re_is_valid_token_regex};
 import helpers::{
@@ -94,7 +94,7 @@ import helpers::{
     v2_param_min,
     v2_param_name
 };
-import verify::{verify_elaborated};
+import verify::{rule_guarded, verify_elaborated};
 
 pub struct CheckedRule {
     has_params: Bool,
@@ -360,7 +360,11 @@ partial fn type_resource_kind_inner(ty: KType, env: CheckEnv, seen: Set<Str>) ->
             let path = Set::insert(seen, n);
             let own = Map::get_or(env.struct_kinds, n, "copy");
             let fields = fields_resource_kind(Map::get_or(env.struct_fields, n, []), env, path);
-            List::fold(Map::get_or(env.variants, n, []), combine_resource_kind(own, fields), |acc, v| {
+            let held = List::fold(Map::get_or(env.machine_items, n, []), fields, |acc, i| match i {
+                KMachineItem::Tapes(ts) => combine_resource_kind(acc, types_resource_kind(tape_types(ts, env, Set::empty()), env, path)),
+                _ => acc,
+            });
+            List::fold(Map::get_or(env.variants, n, []), combine_resource_kind(own, held), |acc, v| {
                 let k = match v {
                     KVariantDecl::Tuple(_, ts) | KVariantDecl::TermTuple(_, ts) => types_resource_kind(type_list_vec(ts), env, path),
                     KVariantDecl::Struct(_, fs) | KVariantDecl::TermStruct(_, fs) => fields_resource_kind(fs, env, path),
@@ -369,10 +373,24 @@ partial fn type_resource_kind_inner(ty: KType, env: CheckEnv, seen: Set<Str>) ->
                 combine_resource_kind(acc, k)
             })
         },
+        // No use of a trace consumes a tape of its steps.
+        KType::Generic("Trace", _) => "copy",
         KType::Generic(n, args) => combine_resource_kind(type_resource_kind_inner(KType::Named(n), env, seen), types_resource_kind(type_list_vec(args), env, seen)),
         KType::Tuple(a, rest) => types_resource_kind(List::concat([a], type_list_vec(rest)), env, seen),
         _ => "copy",
     }
+}
+
+// The types of the tapes `ts` and of the groups that they spread, except the groups `seen`.
+partial fn tape_types(ts: List<KTapeDecl>, env: CheckEnv, seen: Set<Str>) -> List<KType> {
+    List::fold(ts, [], |acc, t| acc ++ (match t {
+        KTapeDecl::Rw(_, ty) | KTapeDecl::Ro(_, ty) => [ty],
+        KTapeDecl::Spread(g) => if Set::contains(seen, g) {
+            []
+        } else {
+            tape_types(Map::get_or(env.tapes_groups, g, []), env, Set::insert(seen, g))
+        },
+    }))
 }
 
 fn combine_resource_kind(a: Str, b: Str) -> Str {
@@ -1075,10 +1093,7 @@ partial fn ctor_enum_name(c: Str, i: U64, n: U64) -> Str {
 fn enum_or_states(en: Str, env: CheckEnv) -> List<Str> {
     match Map::get(env.enums, en) {
         Option::Some(vs) => vs,
-        Option::None => match Map::get(env.machines, en) {
-            Option::Some(m) => m.sts,
-            Option::None => [],
-        },
+        Option::None => List::map(Map::get_or(env.variants, en, []), |v| variant_name(v)),
     }
 }
 
@@ -2546,6 +2561,43 @@ fn check_qualified(n: Str, op: Str, args: List<KExpr>, env: CheckEnv) -> Result<
     }
 }
 
+// The return type of rule `method` of machine `name`, and whether the rule is guarded. The machine can be
+// declared after the use of the rule.
+fn rule_outcome(name: Str, method: Str, env: CheckEnv) -> Option<(Option<KType>, Bool)> {
+    match Map::get(env.machines, name) {
+        Option::Some(cm) => {
+            let cr = Map::get(cm.rules, method)?;
+            Option::Some((cr.ret_ty, cr.is_guarded))
+        },
+        Option::None => List::fold(Map::get_or(env.machine_items, name, []), Option::None, |prev, item| match item {
+            KMachineItem::Rule(KRuleDecl::Rule(n, _, ret, body, wh)) => if n != method {
+                prev
+            } else {
+                Option::Some((ret, rule_guarded(body, wh)))
+            },
+            _ => prev,
+        }),
+    }
+}
+
+// The type of a call of rule `method` on the machine instance `m` that returns handlers of the types `handlers`.
+fn rule_call_type(m: KType, method: Str, handlers: List<KType>, env: CheckEnv) -> Option<KType> {
+    let (ret, guarded) = rule_outcome(machine_name(m), method, env)?;
+    let parts = match ret {
+        Option::Some(KType::Unit) | Option::None => handlers,
+        Option::Some(t) => handlers ++ [substitute_type(t, member_bindings(Option::Some(m), env))],
+    };
+    let whole = match parts {
+        [] => m,
+        _ => KType::Tuple(m, inferred_types(parts)),
+    };
+    Option::Some(if guarded {
+        KType::Generic("Option", KTypeList::Single(whole))
+    } else {
+        whole
+    })
+}
+
 fn method_params(name: Str, method: Str, env: CheckEnv) -> Option<(Bool, List<KType>)> {
     match Map::get(env.machines, name) {
         Option::Some(cm) => {
@@ -2853,9 +2905,13 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
         },
         KExpr::MachineInit(n, fs) => {
             let _ = visible_item("machine:" ++ n, env)?;
-            let inits = fs;
-            let _ = check_field_inits_static(inits, machine_tape_fields(n, env), env, in_world1, in_rule, has_emits, allowed_hooks)?;
-            check_machine_init_fields(n, inits, env)
+            if in_world1 && !in_rule && Set::contains(env.declared_machines, n) {
+                Result::Err("machine-run-in-world1")
+            } else {
+                let inits = fs;
+                let _ = check_field_inits_static(inits, machine_tape_fields(n, env), env, in_world1, in_rule, has_emits, allowed_hooks)?;
+                check_machine_init_fields(n, inits, env)
+            }
         },
         KExpr::Try(a) => {
             let is_res = match strip_inst(a) {
@@ -4376,26 +4432,10 @@ pub partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str,
         },
         KExpr::MethodCall(base, mname, _) => match infer_simple_expr_type(base, env, var_tys, cur_tapes) {
             Option::Some(KType::Generic("Trace", ts)) => Option::Some(KType::Generic("Trace", ts)),
-            Option::Some(m) => match Map::get(env.machines, machine_name(m)) {
-                Option::Some(cm) => if mname == "run" {
-                    Option::Some(m)
-                } else {
-                    match Map::get(cm.rules, mname) {
-                        Option::Some(cr) => {
-                            let inner = match cr.ret_ty {
-                                Option::Some(rt) => KType::Tuple(m, KTypeList::Single(substitute_type(rt, member_bindings(Option::Some(m), env)))),
-                                Option::None => m,
-                            };
-                            if cr.is_guarded {
-                                Option::Some(KType::Generic("Option", KTypeList::Single(inner)))
-                            } else {
-                                Option::Some(inner)
-                            }
-                        },
-                        Option::None => Option::None,
-                    }
-                },
-                Option::None => Option::None,
+            Option::Some(m) => if mname == "run" && Set::contains(env.declared_machines, machine_name(m)) {
+                Option::Some(m)
+            } else {
+                rule_call_type(m, mname, [], env)
             },
             _ => Option::None,
         },
@@ -4406,24 +4446,7 @@ pub partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str,
             });
             match inner {
                 KExpr::MethodCall(base, mname, _) => match infer_simple_expr_type(base, env, var_tys, cur_tapes) {
-                    Option::Some(m) => match Map::get(env.machines, machine_name(m)) {
-                        Option::Some(cm) => match Map::get(cm.rules, mname) {
-                            Option::Some(cr) => {
-                                let parts = match cr.ret_ty {
-                                    Option::Some(rt) => List::concat(h_tys, [substitute_type(rt, member_bindings(Option::Some(m), env))]),
-                                    Option::None => h_tys,
-                                };
-                                let tup = KType::Tuple(m, inferred_types(parts));
-                                if cr.is_guarded {
-                                    Option::Some(KType::Generic("Option", KTypeList::Single(tup)))
-                                } else {
-                                    Option::Some(tup)
-                                }
-                            },
-                            Option::None => Option::None,
-                        },
-                        Option::None => Option::None,
-                    },
+                    Option::Some(m) => rule_call_type(m, mname, h_tys, env),
                     _ => Option::None,
                 },
                 _ => infer_simple_expr_type(inner, env, var_tys, cur_tapes),
@@ -5072,6 +5095,21 @@ fn check_attrs_static(attrs: List<KAttr>, env: CheckEnv) -> Result<Unit, Str> {
     }
 }
 
+fn check_fn_resources(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
+    let (attrs, ps, req, body) = match fd {
+        KFnDecl::Fn(a, _, _, pl, _, rq, b) | KFnDecl::TransparentFn(a, _, _, pl, _, rq, b) | KFnDecl::PartialFn(a, _, _, pl, _, rq, b) | KFnDecl::TransparentPartialFn(a, _, _, pl, _, rq, b) => (a, pl, rq, b),
+    };
+    let guarded = match req {
+        Option::Some(r) => KBlock::StmtSeq(KStmt::Requires(r), body),
+        Option::None => body,
+    };
+    let measured = List::fold(attrs, guarded, |b, attr| match attr {
+        KAttr::Decreases(e) => KBlock::ExprSeq(e, b),
+        _ => b,
+    });
+    check_body_resources(ps, measured, env)
+}
+
 fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
     let (attrs, n, tps, ps, ret_ty, req, body) = match fd {
         KFnDecl::Fn(a, fname, t, pl, rt, rq, b) | KFnDecl::TransparentFn(a, fname, t, pl, rt, rq, b) | KFnDecl::PartialFn(a, fname, t, pl, rt, rq, b) | KFnDecl::TransparentPartialFn(a, fname, t, pl, rt, rq, b) => (a, fname, t, pl, rt, rq, b),
@@ -5090,15 +5128,8 @@ fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
     })?;
     let _ = check_attrs_static(attrs, scope)?;
     let _ = check_block_static(resolve_return(body, ret_ty), new CheckEnv { ..scope, expected_ty: ret_ty }, true, false, false, Set::empty())?;
-    let guarded = match req {
-        Option::Some(r) => KBlock::StmtSeq(KStmt::Requires(r), body),
-        Option::None => body,
-    };
-    let measured = List::fold(attrs, guarded, |b, attr| match attr {
-        KAttr::Decreases(e) => KBlock::ExprSeq(e, b),
-        _ => b,
-    });
-    let _ = check_body_resources(ps, measured, env_t)?;
+    let _ = check_pool_members([ret_ty] ++ all_params(ps), env)?;
+    let _ = check_fn_resources(fd, env_t)?;
     check_expected(KExpr::Block(body), ret_ty, scope)
 }
 
@@ -5188,15 +5219,6 @@ fn state_expr_targets(se: KStateExpr) -> List<Str> {
         KStateExpr::Unit(n) | KStateExpr::Tuple(n, _) | KStateExpr::Struct(n, _) => [n],
         KStateExpr::If(_, t, f) => List::concat(state_expr_targets(t), state_expr_targets(f)),
         KStateExpr::Match(_, arms) => state_match_arms_targets(arms),
-    }
-}
-
-fn block_has_requires(b: KBlock) -> Bool {
-    match b {
-        KBlock::Empty | KBlock::Tail(_) => false,
-        KBlock::ExprSeq(_, rest) => block_has_requires(rest),
-        KBlock::StmtSeq(KStmt::Requires(_), _) => true,
-        KBlock::StmtSeq(_, rest) => block_has_requires(rest),
     }
 }
 
@@ -5478,10 +5500,7 @@ fn check_machine_rules(
                 } else {
                     let is_stateful = List::len(sts) > 0;
                     let trans_opt = rule_body_trans(rbody);
-                    let is_guarded = match opt_wh {
-                        Option::Some(wb) => block_has_requires(wb),
-                        Option::None => false,
-                    };
+                    let is_guarded = rule_guarded(rbody, opt_wh);
                     let trans_res = match (is_stateful, trans_opt) {
                         (true, Option::None) => Result::Err("missing-state-transition"),
                         (false, Option::Some(_)) => Result::Err("state-transition-on-stateless-machine"),
@@ -5559,24 +5578,44 @@ fn check_machine_rules(
     }
 }
 
-fn machine_holds_resource(m: Str, env: CheckEnv) -> Bool {
-    match Map::get(env.machines, m) {
-        Option::Some(cm) => List::fold(Map::entries(cm.tps), false, |acc, e| match e {
-            (_, (_, ty)) => acc || type_resource_kind(ty, env) != "copy",
-        }),
-        Option::None => type_resource_kind(KType::Named(m), env) != "copy",
+// Whether `t` has a pool whose members carry a resource. A pool prunes and copies its members.
+partial fn pools_resource(t: KType, env: CheckEnv) -> Bool {
+    let own = match t {
+        KType::Generic("Pool", KTypeList::Single(m)) => type_resource_kind(m, env) != "copy",
+        _ => false,
+    };
+    own || List::fold(type_children(t), false, |found, x| found || pools_resource(x, env))
+}
+
+fn check_pool_members(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
+    if List::fold(ts, false, |found, t| found || pools_resource(t, env)) {
+        Result::Err("pool-member-not-copyable")
+    } else {
+        Result::Ok(())
     }
 }
 
-fn pool_member_not_copyable(ty: KType, env: CheckEnv) -> Bool {
-    match ty {
-        KType::Generic("Pool", ts_l) => match type_list_vec(ts_l) {
-            [KType::Named(m)] => machine_holds_resource(m, env),
-            [other] => type_resource_kind(other, env) != "copy",
-            _ => false,
-        },
-        _ => false,
-    }
+fn variant_types(vs: List<KVariantDecl>) -> List<KType> {
+    List::fold(vs, [], |acc, v| acc ++ (match v {
+        KVariantDecl::Tuple(_, ts) | KVariantDecl::TermTuple(_, ts) => type_list_vec(ts),
+        KVariantDecl::Struct(_, fs) | KVariantDecl::TermStruct(_, fs) => field_types(fs),
+        KVariantDecl::Unit(_) | KVariantDecl::TermUnit(_) => [],
+    }))
+}
+
+fn field_types(fs: List<KFieldDecl>) -> List<KType> {
+    List::map(fs, |f| match f {
+        KFieldDecl::Field(_, t) => t,
+    })
+}
+
+// The types of the states and of the rule parameters of a machine.
+fn machine_item_types(items: List<KMachineItem>) -> List<KType> {
+    List::fold(items, [], |acc, i| acc ++ (match i {
+        KMachineItem::States(vs) => variant_types(vs),
+        KMachineItem::Rule(KRuleDecl::Rule(_, ps, _, _, _)) => all_params(rule_params_vec(ps)),
+        KMachineItem::Tapes(_) => [],
+    }))
 }
 
 pub fn with_generics(ps: List<KGenericParam>, env: CheckEnv) -> CheckEnv {
@@ -5642,13 +5681,7 @@ fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<CheckEnv, Str
                 Option::None => Set::empty(),
             };
             let (tps, sts, terms) = check_machine_items_pass1(items, env, Map::empty(), [], Set::empty(), false)?;
-            let _ = (if List::fold(Map::entries(tps), false, |acc, e| match e {
-                (_, (_, ty)) => acc || pool_member_not_copyable(ty, env),
-            }) {
-                Result::Err("pool-member-not-copyable")
-            } else {
-                Result::Ok(())
-            })?;
+            let _ = check_pool_members(List::map(Map::entries(tps), |e| (e.1).1) ++ machine_item_types(items), env)?;
             let (rules, rule_decls) = check_machine_rules(mname, items, tape_scope(tps, env), tps, sts, terms, has_emits, allowed_hooks, Map::empty(), [])?;
             let cm = new CheckedMachine { tps: tps, sts: sts, terminals: terms, rules: rules, rule_decls: rule_decls, has_emits: has_emits, hooks: allowed_hooks };
             Result::Ok(new CheckEnv { ..outer, machines: Map::insert(env.machines, mname, cm) })
@@ -7012,11 +7045,13 @@ fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv
             KTopItem::Struct(_, tps, fs) | KTopItem::AffineStruct(_, tps, fs) | KTopItem::LinearStruct(_, tps, fs) => {
                 let _ = check_param_bounds(v2_generic_params(tps), false)?;
                 let _ = visible_fields(fs, with_generics(v2_generic_params(tps), env))?;
+                let _ = check_pool_members(field_types(fs), env)?;
                 check_top_items_loop(rest, env)
             },
             KTopItem::Enum(_, tps, vs) => {
                 let _ = check_param_bounds(v2_generic_params(tps), false)?;
                 let _ = visible_variants(vs, with_generics(v2_generic_params(tps), env))?;
+                let _ = check_pool_members(variant_types(vs), env)?;
                 check_top_items_loop(rest, env)
             },
             KTopItem::Grammar(_, g_src, g_ast_ty, ds) => {
@@ -7041,6 +7076,7 @@ fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv
             },
             KTopItem::Const(_, ty, value) => {
                 let _ = visible_types([ty], env)?;
+                let _ = check_pool_members([ty], env)?;
                 let _ = check_expr_static(resolve_literals(value, Option::Some(ty)), new CheckEnv { ..env, expected_ty: ty }, true, false, false, Set::empty())?;
                 let _ = check_body_resources([], KBlock::Tail(value), env)?;
                 let _ = check_expected(value, ty, env)?;
@@ -7965,7 +8001,75 @@ pub fn check_program_elaborated(prog: KProgram) -> Result<(KChecked, KProgram), 
     let checked = check_const_cycles(check_in_scope(prog, empty_check_env()), [("", items)])?;
     let _ = v2_check_nat_ranges([("", items)])?;
     let elab = elaborated_module(items, prog)?;
+    let _ = check_generic_resources(items, elab, checked.env)?;
     Result::Ok((checked, elab))
+}
+
+// The parameters `names` that the arguments `ts`, written in the scope `env`, make a resource, with its kind.
+partial fn resource_args(names: List<Str>, ts: List<KType>, env: CheckEnv) -> List<(Str, Str)> {
+    match (names, ts) {
+        ([n, nr @ ..], [t, tr @ ..]) => {
+            let kind = type_resource_kind(t, env);
+            (if kind == "copy" {
+                []
+            } else {
+                [(n, kind)]
+            }) ++ resource_args(nr, tr, env)
+        },
+        _ => [],
+    }
+}
+
+// Checks the body of each `fn` that a call of `todo` instantiates at a resource, and then the calls in it. The
+// kinds with a call are those of the parameters of its enclosing `fn`.
+partial fn check_resource_calls(todo: List<(ElabCall, List<(Str, Str)>)>, calls: List<ElabCall>, fns: Map<Str, KFnDecl>, env: CheckEnv, seen: Set<(Str, List<(Str, Str)>)>) -> Result<Unit, Str> {
+    match todo {
+        [] => Result::Ok(()),
+        [(c, outer), rest @ ..] => {
+            let scope = resource_scope(outer, env);
+            let kinds = resource_args(v2_param_names(Map::get_or(env.fn_generics, c.callee, [])), c.args, scope);
+            match Map::get(fns, c.callee) {
+                Option::Some(fd) => if kinds == [] || Set::contains(seen, (c.callee, kinds)) {
+                    check_resource_calls(rest, calls, fns, env, seen)
+                } else {
+                    let inner = with_const_params(Map::get_or(env.fn_generics, c.callee, []), resource_scope(kinds, env));
+                    match check_fn_resources(fd, inner) {
+                        Result::Err(_) => Result::Err("linear-generic-violation"),
+                        Result::Ok(_) => {
+                            let next = List::filter_map(calls, |d| if d.decl == c.callee {
+                                Option::Some((d, kinds))
+                            } else {
+                                Option::None
+                            });
+                            check_resource_calls(rest ++ next, calls, fns, env, Set::insert(seen, (c.callee, kinds)))
+                        },
+                    }
+                },
+                Option::None => check_resource_calls(rest, calls, fns, env, seen),
+            }
+        },
+    }
+}
+
+fn resource_scope(kinds: List<(Str, Str)>, env: CheckEnv) -> CheckEnv {
+    new CheckEnv { ..env, struct_kinds: List::fold(kinds, env.struct_kinds, |acc, k| Map::insert(acc, k.0, k.1)) }
+}
+
+// Each generic `fn` uses its arguments as resources where a call of the elaborated program `elab` makes them so.
+fn check_generic_resources(items: List<KTopItem>, elab: KProgram, env: CheckEnv) -> Result<Unit, Str> {
+    if has_resources(env) {
+        let fns = List::fold(items, Map::empty(), |acc, it| match it {
+            KTopItem::Fn(fd) => match top_item_name(it) {
+                Option::Some(n) => Map::insert(acc, n, fd),
+                Option::None => acc,
+            },
+            _ => acc,
+        });
+        let calls = elab_calls(elab);
+        check_resource_calls(List::map(calls, |c| (c, [])), calls, fns, env, Set::empty())
+    } else {
+        Result::Ok(())
+    }
 }
 
 // `prog` with the types that Stage 1 infers, where `decls` declares the names in scope. Stage 2 accepts the
@@ -7976,9 +8080,10 @@ fn elaborated_module(decls: List<KTopItem>, prog: KProgram) -> Result<KProgram, 
     Result::Ok(elab)
 }
 
+// The elaboration of `prog` if the checker accepts it, with each `pub` item as the item itself.
 pub fn check_program(prog: KProgram) -> Result<KProgram, Str> {
-    let checked = check_program_typed(prog)?;
-    Result::Ok(checked.prog)
+    let (_, KProgram::Program(items, tests)) = check_program_elaborated(prog)?;
+    Result::Ok(KProgram::Program(strip_pub(items), tests))
 }
 
 // ----- v2 static checks: `transparent fn`, `relation`, `abi`, `refinement`, `law_group` -----

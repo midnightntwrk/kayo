@@ -939,8 +939,8 @@ id = "sh-check-pool-member-resource-allowed"
 misunderstanding = "a `Pool<M>` member may hold a resource"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "            [KType::Named(m)] => machine_holds_resource(m, env),"
-  replace = "            [KType::Named(m)] => false,"
+  find = "        KType::Generic(\"Pool\", KTypeList::Single(m)) => type_resource_kind(m, env) != \"copy\","
+  replace = "        KType::Generic(\"Pool\", KTypeList::Single(_)) => false,"
 
 [[mutation]]
 id = "sh-check-len-consumes"
@@ -1000,11 +1000,11 @@ misunderstanding = "`Option::<T>::None` may take an argument list"
 
 [[mutation]]
 id = "sh-eval-turbofish-operands-untyped"
-misunderstanding = "explicit generic arguments do not give the operands of a builtin their width"
+misunderstanding = "the type that elaboration solves for a literal does not give the literal its width"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "            KExpr::QualCall(n, op, typed_operands(es, inst_operands(n, op, ts, List::len(es))))"
-  replace = "            KExpr::QualCall(n, op, es)"
+  find = "eval_expr_eff(literal_at(t, strip_inst(expr)), w, env, effs)"
+  replace = "eval_expr_eff(strip_inst(expr), w, env, effs)"
 
 [[mutation]]
 id = "sh-check-open-const-nat-refused"
@@ -1042,25 +1042,25 @@ misunderstanding = "the state of a machine instance has no type"
 id = "sh-check-turbofish-trace-is-any-list"
 misunderstanding = "a trace is a list of every element type"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "            if conflicting_type(steps) {\n                steps\n"
-  replace = "            if conflicting_type(steps) {\n                container_type(\"Trace\", m)\n"
+  file = "elaborate.kayo"
+  find = "            let (step, s1) = unify(KType::MachineStep(m), e, s)?;\n            Result::Ok((ty_generic(\"List\", [step]), s1))"
+  replace = "            Result::Ok((ty_generic(\"List\", [e]), s))"
 
 [[mutation]]
 id = "sh-check-container-literals-untyped"
-misunderstanding = "a generic argument gives a width to a lone literal but not to one inside a list or tuple"
+misunderstanding = "a generic argument gives a width to a lone literal but not to one inside a list"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "    if type_holds(t, \"width\") {\n"
-  replace = "    if fixed_integer(t) || t == KType::F32 {\n"
+  file = "elaborate.kayo"
+  find = "            let (x, t, s1) = elab(env, e, Option::Some(a), s)?;\n            let (xs, u, s2) = elab_elems(env, rest, t, s1)?;"
+  replace = "            let (x, _, s1) = elab(env, e, Option::None, s)?;\n            let (xs, u, s2) = elab_elems(env, rest, a, s1)?;"
 
 [[mutation]]
 id = "sh-check-bound-literals-untyped"
 misunderstanding = "a bound list of literals keeps no width when it is passed at a fixed-width type"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "        KExpr::Let(KPat::Var(\"#operand\"), target, x, KExpr::Var(\"#operand\"))"
-  replace = "        x"
+  file = "elaborate.kayo"
+  find = "            let (x, t, s1) = elab(env, e, ann, s)?;\n"
+  replace = "            let (x, t, s0) = elab(env, e, ann, s)?;\n            let s1 = new Elab { ..s0, solved: List::fold(unsolved(s0), s0.solved, |acc, v| if v.1 == VarKind::Integer { Map::insert(acc, v.0, KType::Int) } else { acc }) };\n"
 
 [[mutation]]
 id = "sh-check-const-param-shadowed"

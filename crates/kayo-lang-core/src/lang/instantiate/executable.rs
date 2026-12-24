@@ -563,7 +563,7 @@ mod tests {
         }
         p.for_each_expr(|e| {
             visit_exprs(e, &mut |e| {
-                assert!(!matches!(e, Expr::ConstParam { .. }), "{e:?}")
+                assert!(!matches!(e, Expr::ConstParam { .. }), "{e:?}");
             });
         });
     }
@@ -848,7 +848,7 @@ mod tests {
     fn sites(e: &Expr) -> usize {
         let mut n = 0;
         visit_exprs(e, &mut |e| {
-            n += usize::from(matches!(e, Expr::If { .. } | Expr::Match { .. }))
+            n += usize::from(matches!(e, Expr::If { .. } | Expr::Match { .. }));
         });
         n
     }
@@ -872,7 +872,7 @@ mod tests {
             assert_eq!(sites(body(exe, "f__4")), sites(body(&p, "f")), "{source}");
             let mut refusals = 0;
             visit_exprs(body(exe, "f__4"), &mut |e| {
-                refusals += usize::from(refuses(e))
+                refusals += usize::from(refuses(e));
             });
             assert_eq!(refusals, 1, "{source}");
         }
