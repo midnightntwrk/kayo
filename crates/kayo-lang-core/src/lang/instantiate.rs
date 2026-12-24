@@ -623,6 +623,58 @@ fn machine_types_mut(m: &mut CoreMachine) -> Vec<&mut TypeExpr> {
     out
 }
 
+/// Every expression of the rules of `m`.
+fn machine_exprs_mut(m: &mut CoreMachine) -> Vec<&mut Expr> {
+    let mut out: Vec<&mut Expr> = Vec::new();
+    for r in &mut m.rules {
+        out.extend(r.state_trans.iter_mut().map(|st| &mut st.to));
+        out.extend(r.diffs.iter_mut().filter_map(|d| d.after.as_mut()));
+        out.extend(r.where_clauses.iter_mut().map(|wc| match wc {
+            WhereClause::Requires(x) | WhereClause::Emit(x) | WhereClause::Let(_, x) => x,
+        }));
+        out.extend(r.ret_expr.iter_mut());
+    }
+    out
+}
+
+/// Every expression of `f`.
+fn fn_exprs_mut(f: &mut FnDecl) -> impl Iterator<Item = &mut Expr> {
+    f.requires
+        .iter_mut()
+        .chain(f.decreases.iter_mut())
+        .chain([&mut f.body])
+}
+
+/// Applies `f` to every `let` annotation in `e`.
+fn visit_let_types(e: &mut Expr, f: &mut dyn FnMut(&mut TypeExpr)) {
+    if let Expr::Let { ty: Some(t), .. } = e {
+        f(t);
+    }
+    super::core_ir::for_each_child_mut(e, &mut |c| visit_let_types(c, f));
+}
+
+/// Substitutes the generic parameters in every `let` annotation of `exprs` and redirects it,
+/// recording the const-`Nat` forms it mentions.
+fn instantiate_let_types<'e>(
+    exprs: impl IntoIterator<Item = &'e mut Expr>,
+    subst: &Subst,
+    forms: &mut BTreeMap<String, ConstNatExpr>,
+    generic: &BTreeSet<String>,
+    queue: &mut Vec<InstantiationSpec>,
+) -> Result<(), LangError> {
+    let mut result = Ok(());
+    for e in exprs {
+        visit_let_types(e, &mut |t| {
+            nat_forms(t, forms);
+            if result.is_ok() {
+                result = subst.ty(t);
+                redirect(t, &[], generic, queue);
+            }
+        });
+    }
+    result
+}
+
 /// Rewrites closed references `G<args>` to generic machines into their instance names, queueing
 /// every reference not yet instantiated.
 fn redirect(
@@ -675,6 +727,8 @@ fn instantiate_machine(
     template: &CoreMachine,
     spec: &InstantiationSpec,
     data: &CoreProgramData,
+    generic: &BTreeSet<String>,
+    queue: &mut Vec<InstantiationSpec>,
 ) -> Result<CoreMachine, LangError> {
     let subst = Subst::new(&template.name, &template.generic_params, &spec.args)?;
     let mangled = spec.mangled_name();
@@ -683,7 +737,9 @@ fn instantiate_machine(
     for t in machine_types_mut(&mut m) {
         nat_forms(t, &mut forms);
         subst.ty(t)?;
+        redirect(t, &[], generic, queue);
     }
+    instantiate_let_types(machine_exprs_mut(&mut m), &subst, &mut forms, generic, queue)?;
     let rewriter = Rewriter {
         rename: Some((template.name.as_str(), mangled.as_str())),
         types: template
@@ -709,6 +765,8 @@ fn instantiate_fn(
     template: &FnDecl,
     spec: &InstantiationSpec,
     data: &CoreProgramData,
+    generic: &BTreeSet<String>,
+    queue: &mut Vec<InstantiationSpec>,
 ) -> Result<FnDecl, LangError> {
     let params: Vec<CoreGenericParam> = template
         .type_params
@@ -741,7 +799,9 @@ fn instantiate_fn(
     {
         nat_forms(t, &mut forms);
         subst.ty(t)?;
+        redirect(t, &[], generic, queue);
     }
+    instantiate_let_types(fn_exprs_mut(&mut f), &subst, &mut forms, generic, queue)?;
     let rewriter = Rewriter {
         rename: None,
         types: params
@@ -757,14 +817,7 @@ fn instantiate_fn(
             .collect(),
         kept: Kept::new(),
     };
-    for e in f
-        .requires
-        .iter_mut()
-        .chain(f.decreases.iter_mut())
-        .chain([&mut f.body])
-    {
-        rewriter.expr(e);
-    }
+    fn_exprs_mut(&mut f).for_each(|e| rewriter.expr(e));
     f.name = spec.mangled_name();
     f.type_params.clear();
     Ok(f)
@@ -813,7 +866,8 @@ impl CoreProgram {
                         .iter()
                         .find(|f| f.name == spec.name && !f.type_params.is_empty())
                         .ok_or_else(|| unknown(spec))?;
-                    fn_instances.push((spec, instantiate_fn(template, spec, data)?));
+                    fn_instances
+                        .push((spec, instantiate_fn(template, spec, data, &generic, &mut queue)?));
                 }
                 _ => return Err(unknown(spec)),
             }
@@ -844,12 +898,9 @@ impl CoreProgram {
                 .iter()
                 .find(|m| m.name == spec.name)
                 .ok_or_else(|| unknown(&spec))?;
-            let mut inst = instantiate_machine(template, &spec, data)?;
+            let inst = instantiate_machine(template, &spec, data, &generic, &mut queue)?;
             if declares(data, &mangled) {
                 return Err(collision(&mangled));
-            }
-            for t in machine_types_mut(&mut inst) {
-                redirect(t, &[], &generic, &mut queue);
             }
             done.insert(mangled, (spec, inst));
         }
@@ -995,10 +1046,7 @@ fn rewrite_exprs(draft: &mut CoreProgramData, rw: &Rewriter<'_>) {
         i.laws.iter_mut().for_each(|l| rw.expr(law_expr_mut(l)));
     }
     for f in &mut draft.fns {
-        for e in f.requires.iter_mut().chain(&mut f.decreases) {
-            rw.expr(e);
-        }
-        rw.expr(&mut f.body);
+        fn_exprs_mut(f).for_each(|e| rw.expr(e));
     }
     for r in draft
         .grammars
@@ -1210,6 +1258,56 @@ fn erase_indices(draft: &mut CoreProgramData) {
         kept,
     };
     rewrite_exprs(draft, &rewriter);
+    draft.fns.iter_mut().for_each(prune_type_params);
+}
+
+/// Drops every type parameter of `f` that its erased signature no longer mentions.
+///
+/// A call cannot determine such a parameter, and no value of `f` has a type built from it alone, so
+/// a remaining mention in the body, such as `let x: Option<T> = Option::None`, becomes `Unit`.
+fn prune_type_params(f: &mut FnDecl) {
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    for t in f.params.iter().map(|p| &p.ty).chain([&f.ret_ty]) {
+        visit_named(t, &mut |n, _| {
+            used.insert(n.to_owned());
+        });
+    }
+    let (kept, dropped): (Vec<String>, Vec<String>) = std::mem::take(&mut f.type_params)
+        .into_iter()
+        .partition(|p| used.contains(p));
+    f.type_params = kept;
+    if dropped.is_empty() {
+        return;
+    }
+    let rewriter = Rewriter {
+        rename: None,
+        types: dropped.iter().map(|p| (p.clone(), CoreTy::Unit)).collect(),
+        nats: BTreeMap::new(),
+        kept: Kept::new(),
+    };
+    for e in fn_exprs_mut(f) {
+        visit_let_types(e, &mut |t| replace_params_with_unit(t, &dropped));
+        rewriter.expr(e);
+    }
+}
+
+fn replace_params_with_unit(t: &mut TypeExpr, params: &[String]) {
+    match t {
+        TypeExpr::Named(n, args) if args.is_empty() && params.contains(n) => *t = TypeExpr::Unit,
+        TypeExpr::Named(_, args) => args
+            .iter_mut()
+            .for_each(|a| replace_params_with_unit(a, params)),
+        TypeExpr::Option(x)
+        | TypeExpr::List(x)
+        | TypeExpr::Set(x)
+        | TypeExpr::Pool(x)
+        | TypeExpr::Trace(x) => replace_params_with_unit(x, params),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            replace_params_with_unit(a, params);
+            replace_params_with_unit(b, params);
+        }
+        _ => {}
+    }
 }
 
 fn erase_type(t: &mut TypeExpr, kept: &Kept) {
@@ -1375,6 +1473,80 @@ law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
         assert_eq!(mono.structs, core.structs);
         assert_eq!(mono.fns, core.fns);
         assert_eq!(mono.semantic_digest, core.semantic_digest);
+    }
+
+    #[test]
+    fn erasure_prunes_index_parameters_of_functions() {
+        let core = elaborate_spec(
+            "struct Word<N> { bits: List<Bool> }\nstruct Tag<T> { n: U8 }\n\
+             fn len<N>(w: Word<N>) -> U64 { List::len(w.bits) }\n\
+             fn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: List::concat(x.bits, y.bits) } }\n\
+             fn mk<T>() -> Tag<T> { new Tag { n: 1 } }\n\
+             fn second<N, T>(w: Word<N>, v: T) -> T { v }\n\
+             fn blank<T>(t: Tag<T>) -> Bool { let x: Option<T> = Option::None; x is Option::None }\n",
+        )
+        .expect("elaborates");
+        let mono = core.instantiate(&[]).expect("erases");
+        let params: Vec<(&str, &[String])> = mono
+            .fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.type_params.as_slice()))
+            .collect();
+        assert_eq!(
+            params,
+            [
+                ("len", &[][..]),
+                ("concat", &[]),
+                ("mk", &[]),
+                ("second", &["T".to_owned()]),
+                ("blank", &[]),
+            ]
+        );
+    }
+
+    fn let_types(exprs: Vec<&mut Expr>) -> Vec<TypeExpr> {
+        let mut out = Vec::new();
+        for e in exprs {
+            visit_let_types(e, &mut |t| out.push(t.clone()));
+        }
+        out
+    }
+
+    #[test]
+    fn let_annotations_are_instantiated() {
+        let option = |t| TypeExpr::Option(Box::new(t));
+        let core = elaborate_spec(
+            "struct Word<N> { bits: List<Bool> }\n\
+             machine M<T, const N: Nat> { tapes { v: Option<T>, n: U8 }\n\
+             rule set(x: Option<T>) { v: _ => { let y: Option<T> = x; y }, n: k => { let w: Option<Word<N + 1>> = Option::None; k } } }\n\
+             fn id<T>(x: Option<T>) -> Option<T> { let y: Option<T> = x; y }\n",
+        )
+        .expect("elaborates");
+        let mut mono = (*core
+            .instantiate(&[
+                InstantiationSpec::machine("M", vec![TypeExpr::U8, nat(2)]),
+                InstantiationSpec::function("id", vec![TypeExpr::Bool]),
+            ])
+            .expect("monomorphizes"))
+        .clone();
+        let m = mono
+            .machines
+            .iter_mut()
+            .find(|m| m.name == "M__U8__2")
+            .expect("instance");
+        assert_eq!(
+            let_types(machine_exprs_mut(m)),
+            [
+                option(TypeExpr::U8),
+                option(named("Word", vec![])),
+            ]
+        );
+        let id = mono
+            .fns
+            .iter_mut()
+            .find(|f| f.name == "id__Bool")
+            .expect("instance");
+        assert_eq!(let_types(fn_exprs_mut(id).collect()), [option(TypeExpr::Bool)]);
     }
 
     #[test]

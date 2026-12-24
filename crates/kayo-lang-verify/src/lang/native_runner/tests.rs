@@ -986,6 +986,84 @@ test t { run(1) }
 }
 
 #[test]
+fn native_runs_generic_functions_over_const_indices_like_core_eval() {
+    let core = elaborate_spec(
+        "struct Word<N> { bits: List<Bool> }
+struct Tag<T> { n: U64 }
+fn len<N>(w: Word<N>) -> U64 { List::len(w.bits) }
+fn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: List::concat(x.bits, y.bits) } }
+fn succ<N>(w: Word<N>) -> Word<N + 1> { new Word { bits: List::concat(w.bits, [true]) } }
+fn mk<T>() -> Tag<T> { new Tag { n: 5 } }
+fn pick<N, T>(w: Word<N>, v: T, d: T) -> T { if (List::len(w.bits) == 0) { d } else { v } }
+fn blank<T>(t: Tag<T>) -> U64 { let x: Option<T> = Option::None; if (x is Option::None) { t.n } else { 0 } }
+fn two() -> Word<2> { new Word { bits: [true, false] } }
+fn tag() -> Tag<U8> { mk() }
+fn unused<N>(w: Word<N>) -> Word<N> { w }
+fn run_len(x: U64) -> U64 { len(two()) + x }
+fn run_concat(x: U64) -> U64 { len(concat(two(), succ(two()))) + x }
+fn run_bits(x: U64) -> List<Bool> { concat(two(), succ(two())).bits }
+fn run_phantom(x: U64) -> U64 { blank(tag()) + x }
+fn run_mixed(x: U64) -> (U64, List<Bool>) { (pick(two(), x, 8), pick(two(), [true], [])) }
+test len { run_len(0) }
+test concat { run_concat(0) }
+test bits { run_bits(0) }
+test phantom { run_phantom(0) }
+test mixed { run_mixed(7) }
+",
+    )
+    .expect("generic functions over const indices");
+    let rows = native_parity(&core);
+    let value = |i: usize| match &rows[i].0 {
+        CanonicalOutcome::Finished { value } => value.as_str(),
+        other => panic!("{}: {other:?}", core.tests[i].name),
+    };
+    assert_eq!((value(0), value(1), value(3)), ("int(2)", "int(5)", "int(5)"));
+    for i in [2, 4] {
+        value(i);
+    }
+}
+
+#[test]
+fn native_runs_let_annotations_of_generic_machine_instances() {
+    let core = elaborate_spec(
+        "machine M<T> { tapes { v: Option<T>, n: U8 } rule set(x: Option<T>) { v: _ => { let y: Option<T> = x; y }, n: k => k } }
+relation uses(a: M<U8>, b: M<Bool>);
+fn run(x: U64) -> U64 { x + 1 }
+test t { run(1) }
+",
+    )
+    .expect("generic machine");
+    assert_eq!(
+        native_parity(&core)[0].0,
+        CanonicalOutcome::Finished {
+            value: "int(2)".into()
+        }
+    );
+}
+
+#[test]
+fn native_binds_a_submachine_with_an_at_pattern_like_core_eval() {
+    let core = elaborate_spec(
+        "machine Conn { tapes { n: U8 } states { Closed, Open }
+    rule open(): Closed -> Open { n: x => U8::wrapping_add(x, 1) }
+    rule close(): Open -> Closed { n: x => x } }
+machine Host { tapes { c: Conn } states { Idle, Live }
+    rule go(): Idle -> Live { c: _ => match c { q @ Conn::Closed => q.open(), q @ Conn::Open => q } } }
+test t { Host::init({ c: Conn::init({ n: 4 }) }).go() }
+",
+    )
+    .expect("at pattern on a sub-machine");
+    let tests: Vec<_> = core.tests.iter().collect();
+    let run = |leg| evaluate_core_leg_batch_with_hooks(leg, &core, &tests, &BTreeMap::new());
+    let native = run(CompareLeg::Native);
+    assert_eq!(native, run(CompareLeg::CoreEval));
+    let CanonicalOutcome::Finished { value } = &native[0] else {
+        panic!("{native:?}");
+    };
+    assert!(value.contains("Open") && value.contains('5'), "{value}");
+}
+
+#[test]
 fn native_artifacts_identify_the_source_of_a_generic_machine_program() {
     use crate::lang::backend::native::{NativeBackend, emit_component_crate, native_program};
     use crate::lang::backend::{Backend as _, BackendOutput};

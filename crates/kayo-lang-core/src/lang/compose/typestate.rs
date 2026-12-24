@@ -715,6 +715,7 @@ fn bind_pat_env(
             }
         }
         Pat::At(v, inner, _) => {
+            let state = narrowed_state(inner, kind).or(state);
             bind_pat_env(
                 &Pat::Var(v.clone(), Span::default()),
                 kind,
@@ -2189,28 +2190,33 @@ fn lower_match(
             Expr::Var(v, _) => Some(v.clone()),
             _ => None,
         };
-        let state_scr = Expr::Field {
-            base: Box::new(ls.expr),
-            field: "__state".to_owned(),
-            span,
+        // An arm that binds the instance itself matches the instance instead of its state.
+        let on_instance = arms.iter().any(|(pat, _)| binds_scrutinee(pat));
+        let new_scr = if on_instance {
+            ls.expr
+        } else {
+            Expr::Field {
+                base: Box::new(ls.expr),
+                field: "__state".to_owned(),
+                span,
+            }
         };
         let mut new_arms = Vec::with_capacity(arms.len());
         let mut acc: Option<BranchAbstraction> = None;
         for (pat, body) in arms {
             let mut arm_env = env.clone();
-            let new_pat = if let Some(rp) = rewrite_submachine_state_pat(pat, mname, ctx.machines) {
-                if let Some(sv) = &scr_var
-                    && let Some(vname) = pat_variant_name(pat)
-                {
-                    let mut narrowed = BTreeSet::new();
-                    narrowed.insert(vname);
-                    arm_env.states.insert(sv.clone(), narrowed);
-                }
-                rp
+            let new_pat = if on_instance {
+                instance_pat(pat, mname, ctx.machines)
             } else {
-                pat.clone()
+                rewrite_submachine_state_pat(pat, mname, ctx.machines)
+                    .unwrap_or_else(|| pat.clone())
             };
-            unbind_pat_env(pat, &mut arm_env);
+            if let Some(sv) = &scr_var
+                && let Some(narrowed) = narrowed_state(pat, &ls.kind)
+            {
+                arm_env.states.insert(sv.clone(), narrowed);
+            }
+            bind_pat_env(pat, &ls.kind, ls.state.clone(), &[], &mut arm_env, ctx);
             let lb = lower_expr(body, expected, &arm_env, ctx)?;
             acc = Some(match acc {
                 None => (lb.kind, lb.state, lb.elem_states),
@@ -2224,7 +2230,7 @@ fn lower_match(
             acc.unwrap_or_else(|| (TapeKind::Plain(TypeExpr::Unit), None, Vec::new()));
         return Ok(LoweredExpr {
             expr: Expr::Match {
-                scrutinee: Box::new(state_scr),
+                scrutinee: Box::new(new_scr),
                 arms: new_arms,
                 span,
             },
@@ -2383,6 +2389,11 @@ fn rewrite_submachine_state_pat(
             Box::new(rewrite_submachine_state_pat(b, mname, machines)?),
             *span,
         )),
+        Pat::At(v, inner, span) => Some(Pat::At(
+            v.clone(),
+            Box::new(rewrite_submachine_state_pat(inner, mname, machines)?),
+            *span,
+        )),
         _ => None,
     }
 }
@@ -2390,7 +2401,49 @@ fn rewrite_submachine_state_pat(
 fn pat_variant_name(pat: &Pat) -> Option<String> {
     match pat {
         Pat::Ctor { variant, .. } | Pat::CtorStruct { variant, .. } => Some(variant.clone()),
+        Pat::At(_, inner, _) => pat_variant_name(inner),
         _ => None,
+    }
+}
+
+/// The only state in which a sub-machine of `kind` matches `pat`.
+fn narrowed_state(pat: &Pat, kind: &TapeKind) -> Option<BTreeSet<String>> {
+    let TapeKind::SubMachine(_) = kind else {
+        return None;
+    };
+    pat_variant_name(pat).map(|v| BTreeSet::from([v]))
+}
+
+/// `true` when `pat` binds the whole value it matches.
+fn binds_scrutinee(pat: &Pat) -> bool {
+    match pat {
+        Pat::Var(..) | Pat::At(..) => true,
+        Pat::Or(a, b, _) => binds_scrutinee(a) || binds_scrutinee(b),
+        _ => false,
+    }
+}
+
+/// `pat` over the instance struct of `mname`: each state pattern matches the `__state` field.
+fn instance_pat(pat: &Pat, mname: &str, machines: &BTreeMap<String, CoreMachine>) -> Pat {
+    match pat {
+        Pat::At(v, inner, span) => Pat::At(
+            v.clone(),
+            Box::new(instance_pat(inner, mname, machines)),
+            *span,
+        ),
+        Pat::Or(a, b, span) => Pat::Or(
+            Box::new(instance_pat(a, mname, machines)),
+            Box::new(instance_pat(b, mname, machines)),
+            *span,
+        ),
+        _ => match rewrite_submachine_state_pat(pat, mname, machines) {
+            Some(state) => Pat::Struct {
+                name: Some(format!("{mname}__Inst")),
+                fields: vec![FieldPat::Named("__state".to_owned(), state), FieldPat::Rest],
+                span: pat.span(),
+            },
+            None => pat.clone(),
+        },
     }
 }
 
