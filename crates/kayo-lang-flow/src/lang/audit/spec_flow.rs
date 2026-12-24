@@ -986,7 +986,9 @@ fn audit_prepared_driver<'scope>(
         if secondary && let Some(p) = projection {
             let extra = leg_map
                 .into_iter()
-                .filter(|(_, c)| c.status != LegCellStatus::NotRun)
+                .filter(|(_, c)| {
+                    !matches!(c.status, LegCellStatus::NotRun | LegCellStatus::NotApplicable)
+                })
                 .map(|(k, c)| (format!("{}:{k}", p.name), c));
             if fc.id != entry.id
                 && let Some(case) = case_entries.last_mut()
