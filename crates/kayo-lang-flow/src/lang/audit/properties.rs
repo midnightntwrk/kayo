@@ -546,12 +546,37 @@ impl Assertions {
         if failures.is_empty() {
             failures = prove::noninterference(core, m, secrets);
         }
+        let secret_set: BTreeSet<String> = secrets.iter().cloned().collect();
+        let ct_note = if failures.is_empty() {
+            match kayo_lang_verify::lang::funnel_v2::check_machine_constant_time(
+                core,
+                &m.name,
+                &secret_set,
+            ) {
+                Ok(rules) => Some(format!(
+                    "CT shape + two-run verified across {rules} rule(s)"
+                )),
+                Err(f) => {
+                    let wit = f
+                        .witness
+                        .as_deref()
+                        .map_or_else(String::new, |w| format!(" [witness: {w}]"));
+                    failures.push(format!("CT(Q6): {}{wit}", f.detail));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut row = SpecProperty::new("noninterference", policy, subject, failures);
         if policy == NoninterferenceRequirement::Any {
             if row.failures.is_empty() {
                 row.evidence.push("no observable interference found".into());
             }
             row = row.advisory();
+        }
+        if let Some(note) = ct_note {
+            row.evidence.push(note);
         }
         row.evidence
             .push(format!("secret tapes [{}]", secrets.join(", ")));

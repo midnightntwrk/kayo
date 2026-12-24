@@ -169,6 +169,7 @@ pub(super) fn run_kayo_corpus_audit(
     }
 
     let mut case_entries = Vec::with_capacity(raw_cases.len());
+    let mut single_core: Option<crate::lang::core_ir::CoreProgram> = None;
     let mut corpus_rich = crate::lang::coverage::RichCaseCoverage::default();
     let mut corpus_per_case_rich: BTreeMap<String, crate::lang::coverage::RichCaseCoverage> =
         BTreeMap::new();
@@ -190,6 +191,9 @@ pub(super) fn run_kayo_corpus_audit(
         let mut native = BTreeMap::new();
         let (program, outcomes) = match checked {
             Ok(core) => {
+                if raw_cases.len() == 1 {
+                    single_core = Some(core.clone());
+                }
                 no_tests &= core.tests.is_empty();
                 let tests: Vec<_> = core.tests.iter().collect();
                 let joint = if legs.contains(&CompareLeg::Native) {
@@ -587,6 +591,31 @@ pub(super) fn run_kayo_corpus_audit(
     );
     report.prune = prune;
     apply_corpus_ledger(&mut report, &case_ledger.seal(), ledger_misuse);
+    if let Some(core) = &single_core {
+        let target_display = report.target.clone();
+        let outcomes_holder = Outcomes::new(cache);
+        super::connected::attach_refinement_adequacy(
+            core,
+            &target_display,
+            flow_meta,
+            plan.mutations.value,
+            plan.z3_proofs.value && z3_available(),
+            &BTreeSet::new(),
+            &mut report,
+        );
+        super::connected::attach_crash_dst(core, &target_display, flow_meta, &mut report);
+        super::connected::attach_campaign_freshness(
+            core,
+            "corpus",
+            target,
+            &target_display,
+            flow_meta,
+            cache,
+            outcomes_holder.toolchain(),
+            &mut report,
+        );
+        report.gaps.sort_by_key(|g| g.severity);
+    }
     Ok(report)
 }
 
@@ -1722,6 +1751,28 @@ fn audit_prepared_driver<'scope>(
     }
     .attach(&axes, &mut report)?;
     clock.record(|t| &mut t.fmt_ms);
+    let target_display = report.target.clone();
+    super::connected::attach_refinement_adequacy(
+        base_core,
+        &target_display,
+        flow_meta,
+        plan.mutations.value,
+        plan.z3_proofs.value && z3_available(),
+        &waived_obligation_ids,
+        &mut report,
+    );
+    super::connected::attach_crash_dst(base_core, &target_display, flow_meta, &mut report);
+    super::connected::attach_campaign_freshness(
+        base_core,
+        &manifest.spec.driver,
+        target,
+        &target_display,
+        flow_meta,
+        cache.cache,
+        cache.toolchain(),
+        &mut report,
+    );
+    clock.record(|t| &mut t.flow_ms);
     let curated_survived: Vec<String> = report
         .curated_mutations
         .as_ref()
@@ -2766,7 +2817,7 @@ impl AuditAxis for GrammarGenParityAxis {
                     .to_owned(),
             ));
         }
-        report.grammar_fuzz = Some(gf_summary);
+        report.grammar_fuzz = Some(Box::new(gf_summary));
         Ok(())
     }
 }

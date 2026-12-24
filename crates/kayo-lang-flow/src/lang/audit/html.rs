@@ -198,6 +198,9 @@ pub fn render_audit_html_with_token(
     // Compact collapsible Execution Plan & Phase Timings strip
     render_execution_strip(&mut out, report);
 
+    // Compact collapsible CAS Exploratory Campaigns freshness strip (when applicable)
+    render_campaigns_strip(&mut out, report);
+
     // Pick initial tab from first principles: surface failures/gaps before empty review banners.
     let initial_panel = if !report.soundness_ok || !report.gate_ok {
         "gaps"
@@ -517,7 +520,13 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             "transforms" => "invariant failures",
             "mutations" => "inconclusive",
             "spec-properties" => "violated",
-            "grammar-tooling" | "grammar-gen-parity" | "fmt-metamorphic" | "fmt-2d" => "failed",
+            "campaigns" => "findings",
+            "crash-dst"
+            | "refinement-adequacy"
+            | "grammar-tooling"
+            | "grammar-gen-parity"
+            | "fmt-metamorphic"
+            | "fmt-2d" => "failed",
             _ => "DoesNotHold",
         };
         parts.push(format!("<span class=\"c-fail\">{} {lbl}</span>", ax.failed));
@@ -559,6 +568,8 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
                 | "fmt-2d"
                 | "fmt-lr" => "uncovered",
                 "grammar-gen-parity" => "skipped / unprobed",
+                "campaigns" => "stale / never run",
+                "crash-dst" => "no crashable writes",
                 "z3-laws" | "z3-overlaps" | "fmt-metamorphic" => "inconclusive",
                 "lean-proof-package" => "advisory / unverified",
                 key if key.starts_with("lean-") => "pending kernel audit",
@@ -610,7 +621,10 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
 fn axis_anchor(key: &str) -> Option<&'static str> {
     match key {
         "transforms" => Some("sec-transforms"),
-        "grammar-gen-parity" | "grammar-tooling" => Some("sec-grammar-fuzz"),
+        "grammar-gen-parity" => Some("sec-grammar-fuzz"),
+        "crash-dst" => Some("sec-crash-dst"),
+        "campaigns" => Some("sec-campaigns"),
+        "refinement-adequacy" => Some("sec-refinement-adequacy"),
         "rule-obligations" => Some("sec-rules"),
         "grammar-obligations" => Some("sec-grammar-prod"),
         "declared-obligations" => Some("sec-obligations"),
@@ -653,6 +667,9 @@ fn axis_help(key: &str) -> &'static str {
         "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs`, `distinct_outputs`, or `fixed_point` across a named group of cases under a projection).",
         "grammar-tooling" => "Validates emitted TextMate and Tree-sitter tooling artifacts against Purdom-generated grammar sentences.",
         "grammar-gen-parity" => "Fuzzes generated grammar inputs across CoreEval and compiled subjects (Native/Lean) checking parse, unparse, highlight, and driver evaluation parity.",
+        "crash-dst" => "Runs deterministic disk-log crash-prefix simulation (`[hillclimb] crash_dst`) over every `DiskOp` trace emitted by specification tests, verifying recovery and naming any missing `DiskOp::Sync`.",
+        "campaigns" => "Checks content-addressed CAS receipts for gated exploratory campaigns declared under `[hillclimb.campaigns]` (`fuzz`, `cliffs`, `crash_dst`, `refine`) at the current World-1 semantic digest.",
+        "refinement-adequacy" => "Runs in-process refinement adequacy gates (`Q0`, `Q1`, `Q4`, `Q5`, `Q6`) for every `refinement` declared by the specification.",
         "transforms" => "Checks canonical Core-IR content-addressing digest stability and per-case blast-radius dependency witnesses (`CaseDepSet`).",
         "fmt-metamorphic" => "Runs universal metamorphic formatter operators (idempotence, trivia/comment attachment, token-preservation) across the formatter corpus.",
         "rule-obligations" => "Counts how many `machine` `rule`s and spec functions actually fired dynamically during `core-eval`. Any 0-hit entry is an unreached obligation (dead or untested spec code).",
@@ -1024,6 +1041,90 @@ fn render_execution_strip(out: &mut String, report: &AuditReport) {
     );
 }
 
+fn campaign_status_badge(row: &crate::lang::campaign::CampaignFreshnessRow) -> (&'static str, String) {
+    use crate::lang::campaign::{CampaignFreshness, CampaignStatus};
+    match row.freshness {
+        CampaignFreshness::NeverRun => ("muted", "never run".to_owned()),
+        CampaignFreshness::Stale => ("rev-warn", "stale (spec changed)".to_owned()),
+        CampaignFreshness::Fresh => match row.receipt.as_ref().map(|r| &r.status) {
+            Some(CampaignStatus::Clean) => ("rev-ok", "fresh · clean".to_owned()),
+            Some(CampaignStatus::Findings { count }) => {
+                ("rev-fail", format!("fresh · {count} finding(s)"))
+            }
+            Some(CampaignStatus::Inconclusive) | None => {
+                ("rev-warn", "fresh · inconclusive".to_owned())
+            }
+        },
+    }
+}
+
+fn render_campaigns_table(out: &mut String, rows: &[crate::lang::campaign::CampaignFreshnessRow]) {
+    out.push_str("<table class=\"data-tbl\"><thead><tr><th>Campaign</th><th>Policy</th><th>Freshness</th><th>Last Run / Violations</th><th>Command</th></tr></thead><tbody>\n");
+    for row in rows {
+        let (badge_cls, badge_lbl) = campaign_status_badge(row);
+        let (pol_cls, pol_lbl) = if !row.gated {
+            ("rev-info", "ADVISORY")
+        } else if row.holds {
+            ("rev-ok", "GATED: PASS")
+        } else {
+            ("rev-fail", "GATED: FAIL")
+        };
+        let mut detail = row.receipt.as_ref().map_or_else(
+            || format!("<span class=\"muted\">{}</span>", esc(&row.applicable_reason)),
+            |r| {
+                let short = &r.spec_world1_digest[..r.spec_world1_digest.len().min(12)];
+                format!("{} <span class=\"mono sm muted\">(world1 {short})</span>", esc(&r.summary))
+            },
+        );
+        for v in &row.violations {
+            let _ = write!(detail, "<div class=\"c-fail sm\">{}</div>", esc(v));
+        }
+        let _ = writeln!(
+            out,
+            "  <tr><td><strong>{}</strong><div class=\"sm muted\">{}</div></td><td><span class=\"rev-tag {pol_cls}\">{pol_lbl}</span></td><td><span class=\"rev-tag {badge_cls}\">{}</span></td><td>{detail}</td><td><code>{}</code></td></tr>",
+            esc(row.kind.label()),
+            esc(&row.applicable_reason),
+            esc(&badge_lbl),
+            esc(&row.command_hint)
+        );
+    }
+    out.push_str("</tbody></table>\n");
+}
+
+fn render_campaigns_strip(out: &mut String, report: &AuditReport) {
+    if report.campaigns.is_empty() {
+        return;
+    }
+    let parts: Vec<String> = report
+        .campaigns
+        .iter()
+        .map(|row| {
+            let (_, lbl) = campaign_status_badge(row);
+            format!("{}: {lbl}", row.kind.as_str())
+        })
+        .collect();
+    let tone = if report.campaigns.iter().any(|r| r.gated && !r.holds) {
+        FoldTone::Warn
+    } else if report
+        .campaigns
+        .iter()
+        .all(|r| r.freshness == crate::lang::campaign::CampaignFreshness::Fresh && r.holds)
+    {
+        FoldTone::Ok
+    } else {
+        FoldTone::Info
+    };
+    let mut tbl = String::new();
+    render_campaigns_table(&mut tbl, &report.campaigns);
+    render_fold_bar(
+        out,
+        tone,
+        report.campaigns.len(),
+        &format!("Exploratory Campaigns (CAS Freshness) · {}", esc(&parts.join(" · "))),
+        &tbl,
+    );
+}
+
 const fn gap_severity_meta(sev: GapSeverity) -> (&'static str, &'static str, &'static str) {
     match sev {
         GapSeverity::Soundness => ("soundness", "SOUNDNESS", "rev-fail"),
@@ -1189,6 +1290,70 @@ fn render_worklist_panel(out: &mut String, report: &AuditReport) {
             }
             out.push_str("  </ul></div>\n");
         }
+    }
+
+    // Opt-in Crash Recovery DST (`report.crash_dst`)
+    if let Some(cd) = &report.crash_dst {
+        let status_cls = match cd.status.as_str() {
+            "passed" => "c-ok",
+            "failed" => "c-fail",
+            _ => "c-warn",
+        };
+        let _ = writeln!(
+            out,
+            "  <h2 id=\"sec-crash-dst\">Crash Recovery DST (<code>{}</code>) — <span class=\"{status_cls}\">{}</span> ({} log(s) · {} crash image(s))</h2>",
+            esc(&cd.recovery),
+            esc(&cd.status),
+            cd.logs_checked,
+            cd.images_checked
+        );
+        if !cd.failures.is_empty() {
+            let _ = writeln!(
+                out,
+                "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Failing Crash Images ({})</div><table class=\"data-tbl tbl-fail\"><thead><tr><th>Source</th><th class=\"num\">Prefix</th><th>Missing Sync Blame</th><th>Detail</th></tr></thead><tbody>",
+                cd.failures.len()
+            );
+            for f in &cd.failures {
+                let _ = writeln!(
+                    out,
+                    "    <tr><td><code>{}</code></td><td class=\"num mono\">{}/{}</td><td class=\"c-fail\">{}</td><td>{}</td></tr>",
+                    esc(&f.source),
+                    f.prefix_len,
+                    f.log_ops,
+                    esc(f.missing_sync.as_deref().unwrap_or("—")),
+                    esc(&f.detail)
+                );
+            }
+            out.push_str("  </tbody></table></div>\n");
+        }
+        if !cd.invalid_logs.is_empty() {
+            let _ = writeln!(
+                out,
+                "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Malformed Disk Logs ({})</div><ul>",
+                cd.invalid_logs.len()
+            );
+            for inv in &cd.invalid_logs {
+                let _ = writeln!(out, "    <li><code>{}</code></li>", esc(inv));
+            }
+            out.push_str("  </ul></div>\n");
+        }
+        if !cd.notes.is_empty() {
+            out.push_str("  <div class=\"warn-box\"><div class=\"warn-hdr\">&#9888; Crash DST Notes</div><ul>\n");
+            for n in &cd.notes {
+                let _ = writeln!(out, "    <li>{}</li>", esc(n));
+            }
+            out.push_str("  </ul></div>\n");
+        }
+    }
+
+    // Exploratory Campaigns CAS Freshness (`report.campaigns`)
+    if !report.campaigns.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <h2 id=\"sec-campaigns\">Exploratory Campaigns (CAS Freshness) — {} applicable</h2>",
+            report.campaigns.len()
+        );
+        render_campaigns_table(out, &report.campaigns);
     }
 
     out.push_str("</section>\n");
@@ -2953,8 +3118,58 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
         out.push_str("</div>");
     }
     out.push_str("</section></div>\n");
+    render_refinement_adequacy_section(out, &report.refinement_adequacy);
     render_grammar_proofs_table(out, report);
     out.push_str("</section>\n");
+}
+
+fn render_refinement_adequacy_section(
+    out: &mut String,
+    rows: &[crate::lang::audit::connected::RefinementAdequacyRow],
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let ok_cnt = rows.iter().filter(|r| r.complete).count();
+    let _ = writeln!(
+        out,
+        "  <h2 id=\"sec-refinement-adequacy\">Refinement Adequacy [Q0–Q6] — {ok_cnt} / {} complete</h2>",
+        rows.len()
+    );
+    for row in rows {
+        let (badge_cls, badge_lbl) = if row.complete {
+            ("rev-ok", "COMPLETE")
+        } else {
+            ("rev-fail", "INCOMPLETE")
+        };
+        let _ = writeln!(
+            out,
+            "  <h3><code>{}</code> (<code>{}</code> &rArr; <code>{}</code>) <span class=\"rev-tag {badge_cls}\">{badge_lbl}</span></h3>",
+            esc(&row.refinement),
+            esc(&row.impl_ty),
+            esc(&row.spec_ty)
+        );
+        out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Gate</th><th>Status</th><th>Blame</th><th>Detail &amp; Witness</th></tr></thead><tbody>\n");
+        for g in &row.gates {
+            let st_cls = match g.status.as_str() {
+                "passed" => "c-ok",
+                "failed" => "c-fail",
+                _ => "muted",
+            };
+            let mut detail = esc(&g.detail);
+            if let Some(w) = &g.witness {
+                let _ = write!(detail, "<div class=\"mono sm muted\">witness: {}</div>", esc(w));
+            }
+            let _ = writeln!(
+                out,
+                "    <tr><td><code>{}</code></td><td class=\"mono nowrap {st_cls}\">{}</td><td class=\"mono sm muted\">{}</td><td>{detail}</td></tr>",
+                esc(&g.gate),
+                esc(&g.status),
+                esc(g.blame.as_deref().unwrap_or("—"))
+            );
+        }
+        out.push_str("  </tbody></table>\n");
+    }
 }
 
 fn render_package_theorems(out: &mut String, pkg: &super::LeanProofPackageAudit) {
@@ -4007,7 +4222,7 @@ mod tests {
                 checks_total: 5,
                 failures: Vec::new(),
             }),
-            grammar_fuzz: Some(GrammarFuzzSummary {
+            grammar_fuzz: Some(Box::new(GrammarFuzzSummary {
                 total_probes: 10,
                 passed: 10,
                 failed: 0,
@@ -4017,7 +4232,7 @@ mod tests {
                 failures: Vec::new(),
                 skipped_probes: 0,
                 skipped: Vec::new(),
-            }),
+            })),
             fmt_completeness: Some(Box::new(FmtCompletenessSummary {
                 mode: "grammar:G".to_owned(),
                 dirty_transform_cases: 2,
@@ -4031,6 +4246,50 @@ mod tests {
                 ..FmtCompletenessSummary::default()
             })),
             prune: None,
+            refinement_adequacy: vec![crate::lang::audit::connected::RefinementAdequacyRow {
+                refinement: "ImplRefinesSpec".to_owned(),
+                impl_ty: "Impl".to_owned(),
+                spec_ty: "Spec".to_owned(),
+                complete: true,
+                gates: vec![crate::lang::audit::connected::RefinementGateRow {
+                    gate: "Q0".to_owned(),
+                    status: "passed".to_owned(),
+                    detail: "observations distinct".to_owned(),
+                    witness: None,
+                    blame: None,
+                }],
+            }],
+            crash_dst: Some(Box::new(crate::lang::audit::connected::CrashDstAuditSummary {
+                recovery: "recover".to_owned(),
+                status: "passed".to_owned(),
+                logs_checked: 1,
+                images_checked: 5,
+                failures: Vec::new(),
+                invalid_logs: Vec::new(),
+                notes: Vec::new(),
+            })),
+            campaigns: vec![crate::lang::campaign::CampaignFreshnessRow {
+                kind: crate::lang::campaign::CampaignKind::Fuzz,
+                applicable_reason: "1 machine(s) declared".to_owned(),
+                gated: false,
+                freshness: crate::lang::campaign::CampaignFreshness::Fresh,
+                holds: true,
+                receipt: Some(crate::lang::campaign::CampaignReceipt {
+                    schema: crate::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+                    kind: crate::lang::campaign::CampaignKind::Fuzz,
+                    spec_world1_digest: "0123456789abcdef".to_owned(),
+                    subject_or_adapter: Some("native".to_owned()),
+                    status: crate::lang::campaign::CampaignStatus::Clean,
+                    trials: Some(100),
+                    steps: Some(50),
+                    seed: Some(0),
+                    max_exponent_tenths: None,
+                    summary: "100 trace(s), 0 finding(s)".to_owned(),
+                    recorded_at_unix: 1_700_000_000,
+                }),
+                violations: Vec::new(),
+                command_hint: "kayo fuzz hillclimb.toml".to_owned(),
+            }],
         };
 
         let html = super::render_audit_html(&report, false);
@@ -4053,6 +4312,11 @@ mod tests {
         assert!(html.contains("Uncovered Semantic Obligations"));
         assert!(html.contains("fn_if::f#0::else"));
         assert!(html.contains("data-anchor=\"sec-transforms\""));
+        assert!(html.contains("id=\"sec-refinement-adequacy\""));
+        assert!(html.contains("ImplRefinesSpec"));
+        assert!(html.contains("id=\"sec-crash-dst\""));
+        assert!(html.contains("id=\"sec-campaigns\""));
+        assert!(html.contains("fresh · clean"));
         assert_eq!(
             super::parse_auto_mutant_tag("fn.re_apply_quant.binop-Add-to-Sub#2").2,
             "Replace `+` with `-`"

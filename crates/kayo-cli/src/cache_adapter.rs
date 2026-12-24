@@ -197,6 +197,33 @@ fn render_cache_report(report: &CacheCommandReport) -> String {
 /// `$HOME/.cache/kayo/cas`), or `None` when neither yields an absolute path.
 ///
 /// Never falls back to a working-directory-relative path.
+/// Best-effort persistence of one exploratory campaign receipt into the user's CAS store.
+///
+/// Silently skips persistence when the current executable has no digest or no user cache directory
+/// resolves, matching `kayo hillclimb`'s cache policy.
+pub fn record_user_campaign_receipt(
+    target: &std::path::Path,
+    receipt: &kayo_dsl::lang::campaign::CampaignReceipt,
+) {
+    if kayo_check::current_exe_digest().is_none() {
+        return;
+    }
+    let Some(dir) = default_user_cas_dir() else {
+        return;
+    };
+    let Ok(store) = CasStore::open(&dir) else {
+        return;
+    };
+    let resolved = kayo_dsl::lang::flow::resolve_hillclimb_manifest(target);
+    let project_id = kayo_dsl::lang::campaign::canonical_project_id(&resolved);
+    let toolchain = kayo_dsl::lang::cache::detect_external_tools();
+    let _ = kayo_dsl::lang::campaign::record_campaign_receipt(&store, toolchain, &project_id, receipt);
+}
+
+/// Default per-user CAS directory (`$XDG_CACHE_HOME/kayo/cas` or `$HOME/.cache/kayo/cas`), or
+/// `None` when neither yields an absolute path.
+///
+/// Never falls back to a working-directory-relative path.
 #[must_use]
 pub fn default_user_cas_dir() -> Option<PathBuf> {
     user_cas_dir_from(

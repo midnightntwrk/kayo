@@ -8,6 +8,7 @@ pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, ide_provider, proje
 pub mod adapter_proto;
 pub mod backend;
 pub mod cache;
+pub mod campaign;
 pub mod compare;
 pub mod depset;
 pub mod exploit_fixtures;

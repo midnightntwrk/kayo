@@ -2488,6 +2488,36 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
         report.campaigns.push(campaign);
     }
     report.verdict = report.decide();
+    if let Some(first) = specs.first() {
+        let status = match report.verdict {
+            "agreed" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+            "failed" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+                count: report.findings.len().max(1),
+            },
+            _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
+        };
+        let total_traces: usize = report.campaigns.iter().map(|c| c.traces).sum();
+        let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
+            schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+            kind: kayo_dsl::lang::campaign::CampaignKind::Fuzz,
+            spec_world1_digest: first.core.semantic_digest.clone(),
+            subject_or_adapter: Some(report.adapter.clone()),
+            status,
+            trials: Some(args.trials),
+            steps: Some(args.steps),
+            seed: Some(args.seed),
+            max_exponent_tenths: None,
+            summary: format!(
+                "{} trace(s) across {} subject(s), {} finding(s) [{}]",
+                total_traces,
+                report.campaigns.len(),
+                report.findings.len(),
+                report.verdict
+            ),
+            recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
+        };
+        crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
+    }
     Ok(report)
 }
 
@@ -2651,7 +2681,68 @@ fn measure_cliffs(args: &FuzzArgs) -> Result<CliffsSummary, CliError> {
     } else if out.skipped.is_empty() && !out.entries.is_empty() {
         out.verdict = PASSED;
     }
+    let cliff_count = out
+        .entries
+        .iter()
+        .filter(|e| e.scaling.has_cliff())
+        .count();
+    record_cliffs_receipt(args, &core.semantic_digest, &out, cliff_count);
     Ok(out)
+}
+
+fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cliff_count: usize) {
+    let max_exp_tenths = out
+        .entries
+        .iter()
+        .flat_map(|e| e.scaling.trends.iter())
+        .flat_map(|t| t.exponents.iter())
+        .copied()
+        .filter(|e| e.is_finite() && *e >= 0.0)
+        .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.max(v))))
+        .map(|v| {
+            let scaled = (v * 10.0).round();
+            if scaled <= 0.0 {
+                0_u32
+            } else if scaled >= f64::from(u32::MAX) {
+                u32::MAX
+            } else {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "bounded in 0..=u32::MAX"
+                )]
+                {
+                    scaled as u32
+                }
+            }
+        });
+    let status = match out.verdict {
+        PASSED => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+        "failed" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+            count: cliff_count.max(1),
+        },
+        _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
+    };
+    let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
+        schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+        kind: kayo_dsl::lang::campaign::CampaignKind::Cliffs,
+        spec_world1_digest: digest.to_owned(),
+        subject_or_adapter: None,
+        status,
+        trials: None,
+        steps: None,
+        seed: Some(args.seed),
+        max_exponent_tenths: max_exp_tenths,
+        summary: format!(
+            "{} function(s) measured, {} cliff(s), {} skipped [{}]",
+            out.entries.len(),
+            cliff_count,
+            out.skipped.len(),
+            out.verdict
+        ),
+        recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
+    };
+    crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
 }
 
 impl CliffsSummary {
@@ -3091,7 +3182,39 @@ fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
         CrashStatus::Failed => "failed",
         CrashStatus::Inconclusive => "inconclusive",
     };
+    record_crash_receipt(args, &core.semantic_digest, status, &out);
     Ok(out)
+}
+
+fn record_crash_receipt(args: &FuzzArgs, digest: &str, status: CrashStatus, out: &CrashSummary) {
+    let c_status = match status {
+        CrashStatus::Passed => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+        CrashStatus::Failed => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+            count: (out.failures.len() + out.invalid_logs.len()).max(1),
+        },
+        CrashStatus::Inconclusive => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
+    };
+    let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
+        schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+        kind: kayo_dsl::lang::campaign::CampaignKind::CrashDst,
+        spec_world1_digest: digest.to_owned(),
+        subject_or_adapter: Some(out.recovery.clone()),
+        status: c_status,
+        trials: Some(args.trials),
+        steps: Some(args.steps),
+        seed: Some(args.seed),
+        max_exponent_tenths: None,
+        summary: format!(
+            "{} log(s), {} image(s), {} failed, {} malformed [{}]",
+            out.logs,
+            out.images,
+            out.failures.len(),
+            out.invalid_logs.len(),
+            out.verdict
+        ),
+        recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
+    };
+    crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
 }
 
 impl CrashSummary {

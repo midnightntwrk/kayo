@@ -14,6 +14,7 @@ pub mod adequacy_v2;
 pub mod buckets;
 pub mod cliffs;
 pub mod compiler_cases;
+pub mod connected;
 pub use compiler_cases::CompilerCase;
 mod finalize;
 mod fmt_audit;
@@ -152,6 +153,14 @@ pub struct AuditSettings {
     /// Pinned refusals at compiler boundaries outside the source evaluator.
     #[serde(default)]
     pub compiler_cases: Vec<CompilerCase>,
+    /// Optional opt-in deterministic disk-log crash-prefix DST recovery target (`fn_name` or
+    /// `Machine::AcceptState`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_dst: Option<String>,
+    /// Optional CAS-backed freshness gates for exploratory campaigns (`fuzz`, `cliffs`,
+    /// `crash_dst`, `refine`).
+    #[serde(default)]
+    pub campaigns: crate::lang::campaign::CampaignRequirements,
 }
 
 /// Metamorphic relation for user-declared `[[property]]` entries in `FLOW.toml`.
@@ -1198,13 +1207,22 @@ pub struct AuditReport {
     pub transforms: Option<TransformAuditSummary>,
     /// Grammar-driven cross-leg parity summary (`GrammarGenParityAxis`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grammar_fuzz: Option<GrammarFuzzSummary>,
+    pub grammar_fuzz: Option<Box<GrammarFuzzSummary>>,
     /// Systematic 5-axis formatter & lint completeness report (`FMT-2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fmt_completeness: Option<Box<FmtCompletenessSummary>>,
     /// Corpus-pruning report requested by [`AuditOptions::prune`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune: Option<Box<CorpusPruneReport>>,
+    /// In-process refinement adequacy (`Q0`–`Q6`) when the specification declares `refinement`s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refinement_adequacy: Vec<connected::RefinementAdequacyRow>,
+    /// Opt-in deterministic disk-log crash-prefix DST summary (`[hillclimb] crash_dst`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_dst: Option<Box<connected::CrashDstAuditSummary>>,
+    /// Read-only CAS freshness attestations for applicable/gated exploratory campaigns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaigns: Vec<crate::lang::campaign::CampaignFreshnessRow>,
 }
 
 impl AuditReport {
@@ -1599,6 +1617,31 @@ pub fn render_summary_text(report: &AuditReport) -> String {
                 fc.metamorphic_total,
             );
         }
+    }
+    if !report.campaigns.is_empty() {
+        let parts: Vec<String> = report
+            .campaigns
+            .iter()
+            .map(|c| {
+                let tag = match c.freshness {
+                    crate::lang::campaign::CampaignFreshness::Fresh => match c
+                        .receipt
+                        .as_ref()
+                        .map(|r| &r.status)
+                    {
+                        Some(crate::lang::campaign::CampaignStatus::Clean) => "fresh:clean",
+                        Some(crate::lang::campaign::CampaignStatus::Findings { .. }) => {
+                            "fresh:findings"
+                        }
+                        _ => "fresh:inconclusive",
+                    },
+                    crate::lang::campaign::CampaignFreshness::Stale => "stale",
+                    crate::lang::campaign::CampaignFreshness::NeverRun => "never-run",
+                };
+                format!("{}={tag}", c.kind.as_str())
+            })
+            .collect();
+        let _ = writeln!(out, "\nExploratory campaigns (CAS): {}", parts.join(" | "));
     }
     if !report.coverage.waivers.is_empty() {
         let proved = report

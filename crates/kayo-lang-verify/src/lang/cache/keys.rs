@@ -137,6 +137,8 @@ tool_deps! {
     Z3LawVerdictKey<'_> => |_| ToolDeps::Z3;
     Z3RuleWindowKey<'_> => |_| ToolDeps::Z3;
     LeanRefineVerdictKey<'_> => |_| ToolDeps::LEAN;
+    CampaignReceiptKey<'_> => |_| ToolDeps::NONE;
+    CampaignLatestKey<'_> => |_| ToolDeps::NONE;
 }
 
 impl ToolDependent for OutcomeBatchKey<'_> {
@@ -195,6 +197,8 @@ typed_cache_keys! {
     Z3LawVerdictKey<'_>,
     Z3RuleWindowKey<'_>,
     LeanRefineVerdictKey<'_>,
+    CampaignReceiptKey<'_>,
+    CampaignLatestKey<'_>,
     OutcomeBatchKey<'_>,
 }
 
@@ -1664,6 +1668,64 @@ impl LeanRefineVerdictKey<'_> {
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &parts,
+        )
+    }
+}
+
+/// CAS key for one exploratory campaign receipt pinned to a World-1 specification digest and the
+/// active Kayo toolchain identity.
+#[derive(Clone, Copy)]
+pub struct CampaignReceiptKey<'a> {
+    /// Campaign kind (`"fuzz"`, `"cliffs"`, `"crash-dst"`, `"refine"`).
+    pub kind: &'a str,
+    /// Canonical World-1 semantic digest of the specification.
+    pub spec_world1_digest: &'a str,
+}
+
+impl CampaignReceiptKey<'_> {
+    namespace!("campaign-receipt", 1);
+
+    /// Encode the campaign kind and canonical World-1 specification digest under the current
+    /// Kayo executable toolchain.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            kind,
+            spec_world1_digest,
+        } = *self;
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[kind.as_bytes(), spec_world1_digest.as_bytes()],
+        )
+    }
+}
+
+/// CAS pointer to the most recently recorded campaign receipt for one project/manifest path,
+/// independent of toolchain or specification digest so `hillclimb` can distinguish `stale` from
+/// `never run`.
+#[derive(Clone, Copy)]
+pub struct CampaignLatestKey<'a> {
+    /// Campaign kind (`"fuzz"`, `"cliffs"`, `"crash-dst"`, `"refine"`).
+    pub kind: &'a str,
+    /// Stable canonical identifier of the project manifest or entry file.
+    pub project_id: &'a str,
+}
+
+impl CampaignLatestKey<'_> {
+    namespace!("campaign-latest", 1);
+
+    /// Encode the campaign kind and project identifier with an ephemeral toolchain so older
+    /// receipts remain readable as stale evidence after specification or Kayo updates.
+    #[must_use]
+    pub fn to_cache_key(&self, _toolchain: ToolchainId) -> CacheKey {
+        let Self { kind, project_id } = *self;
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            ToolchainId::ephemeral(),
+            &[kind.as_bytes(), project_id.as_bytes()],
         )
     }
 }

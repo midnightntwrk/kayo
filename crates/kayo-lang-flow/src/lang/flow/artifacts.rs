@@ -45,7 +45,7 @@ impl<'a> Outcomes<'a> {
         }
     }
 
-    fn toolchain(&self) -> &ToolchainId {
+    pub(crate) fn toolchain(&self) -> &ToolchainId {
         self.identity
             .get_or_init(crate::lang::cache::detect_external_tools)
     }

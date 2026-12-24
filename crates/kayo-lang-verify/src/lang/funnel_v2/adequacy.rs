@@ -1296,6 +1296,42 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
     ))
 }
 
+/// Runs static container-taint analysis and two-run secret-varying execution on one standalone
+/// machine (`[hillclimb] secret_tapes` without a disclosure function or refinement wrapper).
+///
+/// # Errors
+/// Returns a [`GateFailure`] for [`GateId::Q6`] if the machine or any secret name is unknown, if
+/// static taint or two-run branch/outcome execution detects a secret leak, or if no comparable pair
+/// completes.
+pub fn check_machine_constant_time(
+    core: &CoreProgram,
+    machine: &str,
+    secrets: &BTreeSet<String>,
+) -> Result<usize, GateFailure> {
+    if secrets.is_empty() {
+        return Err(ct_fail(
+            CtCanary::VacuousDisclosure,
+            BlameTarget::SpecContract,
+            "constant-time claim declares no secret",
+            machine.to_owned(),
+        ));
+    }
+    let mut found = BTreeSet::new();
+    let rules = ct::ct_machine(core, machine, secrets, &mut found)?;
+    let undeclared: Vec<&String> = secrets.difference(&found).collect();
+    if let Some(first) = undeclared.first() {
+        return Err(ct_fail(
+            CtCanary::VacuousDisclosure,
+            BlameTarget::SpecContract,
+            &format!(
+                "claimed secret(s) {undeclared:?} name no tape, rule input or payload field of machine `{machine}`"
+            ),
+            (*first).clone(),
+        ));
+    }
+    Ok(rules)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Q7 6-tuple & sidecar discipline
 // ---------------------------------------------------------------------------------------------

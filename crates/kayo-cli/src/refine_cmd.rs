@@ -2162,6 +2162,9 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
         (Some(_), None) => "package",
         _ => "gate",
     };
+    if let Some(pkg) = &subject.package {
+        record_refine_receipt(args, pkg, mode, verdict, &subject.adequacy);
+    }
     Ok(RefineReport {
         schema: "kayo-v2-refine",
         mode,
@@ -2173,6 +2176,46 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
         premises,
         adequacy: subject.adequacy,
     })
+}
+
+fn record_refine_receipt(
+    args: &RefineArgs,
+    pkg: &LoadedPackage,
+    mode: &str,
+    verdict: &str,
+    adequacy: &[AdequacyView],
+) {
+    let failed_gates: usize = adequacy
+        .iter()
+        .flat_map(|a| &a.gates)
+        .filter(|g| g.status == "failed")
+        .count();
+    let status = match verdict {
+        "accepted" | "elaborated" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+        "rejected" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+            count: failed_gates.max(1),
+        },
+        _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
+    };
+    let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
+        schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+        kind: kayo_dsl::lang::campaign::CampaignKind::Refine,
+        spec_world1_digest: pkg.core.semantic_digest.clone(),
+        subject_or_adapter: Some(mode.to_owned()),
+        status,
+        trials: args.plausible_tactic.map(|n| n.get() as usize),
+        steps: Some(args.subject.max_stutter),
+        seed: None,
+        max_exponent_tenths: None,
+        summary: format!(
+            "{} refinement(s), {} failed gate(s) [{}]",
+            adequacy.len(),
+            failed_gates,
+            verdict
+        ),
+        recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
+    };
+    crate::cache_adapter::record_user_campaign_receipt(&args.subject.path, &receipt);
 }
 
 /// Runs `kayo refine` and returns `(clean_exit, rendered_output)`.

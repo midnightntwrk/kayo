@@ -29,6 +29,7 @@ pub use adequacy::{
     PackageSnapshot, ProofLaneSubmission, RelationMutants, SIDECAR_THEOREM_PREFIX, SidecarDischarge,
     UbObservation,
     collect_q0_observations, collect_ub_observations, harness_submission, implication_laws,
+    check_machine_constant_time,
     q0_observation_collapse, q1_non_vacuity, q2_hook_tape_parity, q3_delta_ub, q4_branch_coverage,
     q5_mutation_kills, q6_ct_canaries, q7_recomputed, q7_six_tuple_discipline, run_adequacy_gates,
     statically_vacuous_laws,

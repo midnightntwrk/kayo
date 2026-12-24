@@ -1091,6 +1091,9 @@ pub(super) fn finalize_audit_report(
         grammar_fuzz: None,
         fmt_completeness: None,
         prune: None,
+        refinement_adequacy: Vec::new(),
+        crash_dst: None,
+        campaigns: Vec::new(),
     }
 }
 
