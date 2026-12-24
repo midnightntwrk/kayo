@@ -30,6 +30,7 @@ mod machine;
 mod mapping;
 pub(crate) mod prelude;
 pub(crate) mod project;
+mod reserved;
 
 #[cfg(test)]
 mod const_generic_tests;
@@ -124,6 +125,7 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     let types = &planned;
     functions::refuse_const_generic_fuel(core, types)?;
     machine::refuse_const_generic(core)?;
+    reserved::refuse_reserved_binders(core)?;
     let query_needs_err_try = core
         .queries
         .iter()

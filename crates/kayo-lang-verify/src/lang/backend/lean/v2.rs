@@ -1851,6 +1851,8 @@ impl V2Package {
             instantiated = core.instantiate(&uses)?;
             &instantiated
         };
+        super::machine::refuse_const_generic_laws(core)?;
+        super::reserved::refuse_reserved_binders(core)?;
         let types = TypeCtx::from_core(core);
         let order = crate::lang::analyze::world2_order(core)?;
         let mut planned = types.clone();

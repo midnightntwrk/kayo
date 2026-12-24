@@ -533,3 +533,145 @@ fn lean_v1_executes_the_closed_program() {
         "{batch}"
     );
 }
+
+fn corpus(name: &str) -> CoreProgram {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/kayo-lang/corpus")
+        .join(name);
+    core(&[&std::fs::read_to_string(path).expect("corpus")])
+}
+
+fn v2_refusal(core: &CoreProgram) -> String {
+    let Err(LangError::Backend { backend, detail }) = V2Package::from_core(core, "Fix") else {
+        panic!("the program must be refused");
+    };
+    assert_eq!(backend, "lean");
+    detail
+}
+
+/// A machine whose rule guard, and no rule diff, reads the const parameter.
+const GUARD: &str = "machine Counter<const N: Nat> { tapes { x: Int } rule add { x: v => v + 1 } where { requires v < N; } }\n";
+
+/// A machine none of whose rules reads the const parameter that its laws read.
+const LAWFUL: &str = "machine Counter<const N: Nat> { tapes { x: Int } rule add { x: v => v + 1 } where { requires v < 10; } }\n";
+const STEPS_LAW: &str = "law adds: forall [s1, s2] in Counter::steps. s2.tapes.x == s1.tapes.x + N;\n";
+const RUNS_LAW: &str = "law stops: forall [a, .., b] in Counter::runs. b.tapes.x == N;\n";
+const LAW_TEST: &str = "test t { let fours = Counter::<4>::run({ x: 0 }); fours.last.tapes.x }\n";
+
+#[test]
+fn rule_that_reads_the_const_nat_parameter_is_refused() {
+    let rule = "const-generic-machine: rule `add` of machine `Counter` mentions";
+    for name in ["393-const-param-machine-rule.kayo", "394-const-param-machine-law.kayo"] {
+        let open = corpus(name);
+        let detail = refusal(&open);
+        assert!(detail.starts_with(rule), "{detail}");
+        let closed = lean_exec_program(&open).expect("closes");
+        emit_lean_spec(&closed).expect("the closed program is lowered");
+    }
+    let detail = refusal(&core(&[GUARD]));
+    assert!(detail.starts_with(rule), "{detail}");
+}
+
+#[test]
+fn law_that_reads_the_const_nat_parameter_is_refused() {
+    for (law, name) in [(STEPS_LAW, "adds"), (RUNS_LAW, "stops")] {
+        let expected =
+            format!("const-generic-machine: law `{name}` over machine `Counter` mentions");
+        for program in [core(&[LAWFUL, law]), core(&[LAWFUL, law, LAW_TEST])] {
+            let detail = refusal(&program);
+            assert!(detail.starts_with(&expected), "{detail}");
+            let detail = v2_refusal(&program);
+            assert!(detail.starts_with(&expected), "{detail}");
+        }
+    }
+    let detail = v2_refusal(&corpus("394-const-param-machine-law.kayo"));
+    assert!(
+        detail.starts_with("const-generic-machine: law `adds` over machine `Counter` mentions"),
+        "{detail}"
+    );
+    let open = core(&[LAWFUL, STEPS_LAW, LAW_TEST]);
+    let closed = lean_exec_program(&open).expect("closes");
+    emit_lean_spec(&closed).expect("the closed program is lowered");
+    assert!(LeanBackend.emit(&core(&[LAWFUL])).is_ok());
+}
+
+/// Spellings that the emitted Lean generates or names unqualified.
+const RESERVED: [&str; 12] = [
+    "__k_a_0", "__kayo_x", "__req", "__prev", "__dec", "Int", "Bool", "List", "UInt64", "KayoRes",
+    "pure", "decide",
+];
+
+#[test]
+fn binder_with_a_reserved_lean_spelling_is_refused() {
+    for name in RESERVED {
+        let expected = format!("reserved-identifier: `{name}` in fn `f` ");
+        for source in [
+            format!("pub fn f<const {name}: Nat>(k: Int) -> Int {{ k + 1 + {name} }}\n"),
+            format!("pub fn f<const {name}: Nat>(k: Int) -> Int {{ k + 1 }}\n"),
+            format!("pub fn f({name}: Int, k: Int) -> Int {{ k + 1 + {name} }}\n"),
+            format!("pub fn f(k: Int) -> Int {{ let {name} = k; k + 1 }}\n"),
+        ] {
+            let program = core(&[&source]);
+            let detail = refusal(&program);
+            assert!(detail.starts_with(&expected), "{source}{detail}");
+            let detail = v2_refusal(&program);
+            assert!(detail.starts_with(&expected), "{source}{detail}");
+        }
+    }
+    let closed = core(&[
+        "pub fn f<const __k_a_0: Nat>(k: Int) -> Int { k + 1 + __k_a_0 }\ntest t { f::<40>(1) }\n",
+    ]);
+    let closed = lean_exec_program(&closed).expect("closes");
+    emit_lean_spec(&closed).expect("the closed program has no const parameter");
+}
+
+/// A function whose binders have the spellings that the front end synthesizes or that the rule
+/// lowering avoids, none of which the emitted Lean generates.
+const UNRESERVED: &str = "pub fn g<const K: Nat>(__bits: Int, __inst: Int, __kayo_arg_v: Int, __fold_acc_0: Int, env: Int, n: Int, x: Int) -> Int { __bits + __inst + __kayo_arg_v + __fold_acc_0 + env + n + x + K }\n";
+
+const UNRESERVED_PROOFS: &str = "
+open KayoSpec Fix
+
+theorem g_eq (K : Nat) : __kayo_checked_g K 1 2 3 4 5 6 7 = .ok (28 + K) := by
+  simp [__kayo_checked_g, KayoInt.kAdd, kayoCheckInt, KayoLift.kLift]
+";
+
+#[test]
+fn committed_sources_have_no_reserved_binder() {
+    LeanBackend.emit(&core(&[UNRESERVED])).expect("v1");
+    V2Package::from_core(&core(&[UNRESERVED]), "Fix").expect("v2");
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics")];
+    let mut checked = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).expect("dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "kayo") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read");
+            let Ok(open) = crate::lang::elaborate_spec(&source) else {
+                continue;
+            };
+            let closed = lean_exec_program(&open).ok();
+            for program in std::iter::once(&open).chain(closed.as_deref()) {
+                if let Err(e) = super::reserved::refuse_reserved_binders(program) {
+                    panic!("{}: {e:?}", path.display());
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 500, "{checked}");
+}
+
+#[test]
+fn unreserved_binders_build_in_lean_v2() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    build_v2(&core(&[UNRESERVED]), UNRESERVED_PROOFS);
+}
