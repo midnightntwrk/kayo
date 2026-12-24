@@ -200,6 +200,7 @@ theorem check_program_elaborated_verified {p checked e}
   obtain ⟨_, -, h⟩ := eval_bind_ok h
   obtain ⟨_, -, h⟩ := eval_bind_ok h
   obtain ⟨elaborated, elaborates, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
   cases h
   exact ⟨resolved, decls, eval_lift_err_ok resolves, eval_kLift_ok strips,
     elaborated_module_verified (eval_lift_err_ok elaborates)⟩
@@ -215,13 +216,12 @@ theorem check_program_typed_verified {p checked}
 
 theorem check_program_verified {p out}
     (h : __kayo_fn_check_program p = .ok (.ok out)) :
-    ∃ checked e, checked.prog = out ∧
+    ∃ checked e,
       __kayo_fn_check_program_elaborated p = .ok (.ok (checked, e)) ∧ Verified p e := by
   unfold __kayo_fn_check_program at h
-  obtain ⟨checked, typed, h⟩ := eval_bind_ok (run_finish_ok h)
-  cases h
-  obtain ⟨e, accepted, verified⟩ := check_program_typed_verified (eval_lift_err_ok typed)
-  exact ⟨checked, e, rfl, accepted, verified⟩
+  obtain ⟨⟨checked, e⟩, elaborated, _⟩ := eval_bind_ok (run_finish_ok h)
+  have accepted := eval_lift_err_ok elaborated
+  exact ⟨checked, e, accepted, check_program_elaborated_verified accepted⟩
 
 theorem str_cmp_refl (a : String) : compare a a = .eq := Std.ReflCmp.compare_self
 

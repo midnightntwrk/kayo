@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem try_ok_tape_or_inits_zero (xs : (List KTapeOrInit)) :
-    __kayo_fn_try_ok_tape_or_inits_fuel 0 xs = .timeout := rfl
-
-theorem try_ok_tape_or_inits_raw_succ (__k : Nat) (xs : (List KTapeOrInit)) :
-    runFuel kayo_try_ok_tape_or_inits_step (__k + 1) (.call_try_ok_tape_or_inits xs) =
-      tagOutcome kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits (KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits
-
-theorem try_ok_tape_or_inits_succ (__k : Nat) (xs : (List KTapeOrInit)) :
-    __kayo_fn_try_ok_tape_or_inits_fuel (__k + 1) xs = KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) := by
-  unfold __kayo_fn_try_ok_tape_or_inits_fuel
-  rw [try_ok_tape_or_inits_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) <;> rfl
-
-theorem try_ok_tape_or_inits_dispatch (__k : Nat) (xs : (List KTapeOrInit)) :
-    runFuel kayo_try_ok_tape_or_inits_step __k (.call_try_ok_tape_or_inits xs) = tagOutcome kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits (__kayo_fn_try_ok_tape_or_inits_fuel __k xs) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [try_ok_tape_or_inits_raw_succ, try_ok_tape_or_inits_succ]
-
-theorem try_ok_tape_or_inits_return_tag (__k : Nat) (xs : (List KTapeOrInit)) (__out : kayo_try_ok_tape_or_initsOut)
-    (__h : runFuel kayo_try_ok_tape_or_inits_step __k (.call_try_ok_tape_or_inits xs) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_tape_or_inits __v ∧ __kayo_fn_try_ok_tape_or_inits_fuel __k xs = .ok __v := by
-  rw [try_ok_tape_or_inits_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem try_ok_tape_or_inits_request_eval {ε : Type} (__k : Nat) (xs : (List KTapeOrInit)) :
-    KayoProg.eval (__kayo_req_try_ok_tape_or_inits (ε := ε) xs) (runFuel kayo_try_ok_tape_or_inits_step __k) =
-      match __kayo_fn_try_ok_tape_or_inits_fuel __k xs with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_tape_or_inits KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_tape_or_inits_dispatch]
-  cases __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rfl
-
-theorem try_ok_tape_or_inits_request_run (__k : Nat) (xs : (List KTapeOrInit)) :
-    KayoProg.run (__kayo_req_try_ok_tape_or_inits (ε := Empty) xs) (runFuel kayo_try_ok_tape_or_inits_step __k) = __kayo_fn_try_ok_tape_or_inits_fuel __k xs := by
-  unfold KayoProg.run
-  rw [try_ok_tape_or_inits_request_eval]
-  cases __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rfl
-
-
 theorem v2_rule_names_zero (r : KRuleDecl) (acc : (KayoSet String)) :
     __kayo_fn_v2_rule_names_fuel 0 r acc = .timeout := rfl
 
@@ -96,6 +52,50 @@ theorem v2_rule_names_request_run (__k : Nat) (r : KRuleDecl) (acc : (KayoSet St
   unfold KayoProg.run
   rw [v2_rule_names_request_eval]
   cases __kayo_fn_v2_rule_names_fuel __k r acc <;> rfl
+
+
+theorem tape_types_zero (ts : (List KTapeDecl)) (env : CheckEnv) (seen : (KayoSet String)) :
+    __kayo_fn_tape_types_fuel 0 ts env seen = .timeout := rfl
+
+theorem tape_types_raw_succ (__k : Nat) (ts : (List KTapeDecl)) (env : CheckEnv) (seen : (KayoSet String)) :
+    runFuel kayo_tape_types_step (__k + 1) (.call_tape_types ts env seen) =
+      tagOutcome kayo_tape_typesOut.ret_tape_types (KayoProg.run (__kayo_body_tape_types ts env seen) (runFuel kayo_tape_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_tape_types ts env seen) (runFuel kayo_tape_types_step __k) kayo_tape_typesOut.ret_tape_types
+
+theorem tape_types_succ (__k : Nat) (ts : (List KTapeDecl)) (env : CheckEnv) (seen : (KayoSet String)) :
+    __kayo_fn_tape_types_fuel (__k + 1) ts env seen = KayoProg.run (__kayo_body_tape_types ts env seen) (runFuel kayo_tape_types_step __k) := by
+  unfold __kayo_fn_tape_types_fuel
+  rw [tape_types_raw_succ]
+  cases KayoProg.run (__kayo_body_tape_types ts env seen) (runFuel kayo_tape_types_step __k) <;> rfl
+
+theorem tape_types_dispatch (__k : Nat) (ts : (List KTapeDecl)) (env : CheckEnv) (seen : (KayoSet String)) :
+    runFuel kayo_tape_types_step __k (.call_tape_types ts env seen) = tagOutcome kayo_tape_typesOut.ret_tape_types (__kayo_fn_tape_types_fuel __k ts env seen) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [tape_types_raw_succ, tape_types_succ]
+
+theorem tape_types_return_tag (__k : Nat) (ts : (List KTapeDecl)) (env : CheckEnv) (seen : (KayoSet String)) (__out : kayo_tape_typesOut)
+    (__h : runFuel kayo_tape_types_step __k (.call_tape_types ts env seen) = .ok __out) :
+    ∃ __v : (List KType), __out = .ret_tape_types __v ∧ __kayo_fn_tape_types_fuel __k ts env seen = .ok __v := by
+  rw [tape_types_dispatch] at __h
+  cases __r : __kayo_fn_tape_types_fuel __k ts env seen <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem tape_types_request_eval {ε : Type} (__k : Nat) (ts : (List KTapeDecl)) (env : CheckEnv) (seen : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_tape_types (ε := ε) ts env seen) (runFuel kayo_tape_types_step __k) =
+      match __kayo_fn_tape_types_fuel __k ts env seen with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_tape_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, tape_types_dispatch]
+  cases __kayo_fn_tape_types_fuel __k ts env seen <;> rfl
+
+theorem tape_types_request_run (__k : Nat) (ts : (List KTapeDecl)) (env : CheckEnv) (seen : (KayoSet String)) :
+    KayoProg.run (__kayo_req_tape_types (ε := Empty) ts env seen) (runFuel kayo_tape_types_step __k) = __kayo_fn_tape_types_fuel __k ts env seen := by
+  unfold KayoProg.run
+  rw [tape_types_request_eval]
+  cases __kayo_fn_tape_types_fuel __k ts env seen <;> rfl
 
 
 theorem v2_args_match_zero (ps : (List KGenericParam)) (args : (List KType)) (consts : (KayoMap String Int)) :

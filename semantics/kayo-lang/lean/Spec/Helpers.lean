@@ -91,12 +91,6 @@ def __kayo_fn_add_variant_ranks (e : String) (vs : (List (String × (List String
 termination_by structural xs
 @[expose] def __kayo_fn_turbofish_inst (n : String) (ts : KTypeList) (tail : KTurbofishTail) : KExpr :=
   (KExpr.Inst (__kayo_fn_type_list_vec ts) (match tail with | (KTurbofishTail.Call es) => (KExpr.Call n es) | (KTurbofishTail.QualCall op es) => (KExpr.QualCall n op es) | (KTurbofishTail.QualPath op) => (KExpr.QualPath n op) | (KTurbofishTail.QualStruct v fs) => (KExpr.QualStruct n v fs) | (KTurbofishTail.StructLit fs) => (KExpr.StructLit n fs) | (KTurbofishTail.MachineInit fs) => (KExpr.MachineInit n fs) | (KTurbofishTail.MachineRun fs) => (KExpr.MachineRun n fs)))
-@[expose] def __kayo_fn_instance_key : String :=
-  "#inst"
-@[expose] def __kayo_fn_last_val (xs : (List KVal)) : KayoRes (Option KVal) :=
-  (let __k_scrut_0 := (UInt64.ofNat (xs).length); (match __k_scrut_0 with | 0 => (pure Option.none) | n => (do let __k_i_1 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoListGet xs __k_i_1))))
-@[expose] def __kayo_fn_held_instance (v : KVal) : KayoRes (Option String) :=
-  (match v with | (KVal.List steps) => (do let __k_scrut_0 ← (KayoLift.kLift (__kayo_fn_last_val steps)); (match __k_scrut_0 with | (Option.some (KVal.Step _ tps _ _)) => (let __k_scrut_1 := (KayoMap.get tps (__kayo_fn_instance_key )); (match __k_scrut_1 with | (Option.some (KVal.Str inst)) => (pure (Option.some inst)) | _ => (pure Option.none))) | _ => (pure Option.none))) | _ => (pure Option.none))
 @[expose] def __kayo_fn_effect_binds_vec (bs : KEffectBinds) : KayoRes (List (String × String)) :=
   (match bs with | (KEffectBinds.One (KEffectBind.Bind e h)) => (pure [(e, h)]) | (KEffectBinds.Many xs) => (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ([] : List (String × String))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let b := __fold_el_1; (do let __k_e_3 ← (match b with | (KEffectBind.Bind e h) => (pure (e, h))); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1))
 @[expose] def __kayo_fn_field_pat_list_unpack (xs : KFieldPatList) : ((List KFieldPat) × Bool) :=
@@ -132,6 +126,8 @@ end
 termination_by structural xs
 @[expose] def __kayo_fn_bit_binder_width (width : Int) : KWidth :=
   (if (decide (width ≤ (8 : Int))) then (KWidth.U8 ) else (if (decide (width ≤ (16 : Int))) then (KWidth.U16 ) else (if (decide (width ≤ (32 : Int))) then (KWidth.U32 ) else (if (decide (width ≤ (64 : Int))) then (KWidth.U64 ) else (if (decide (width ≤ (256 : Int))) then (KWidth.U256 ) else (KWidth.Int ))))))
+@[expose] def __kayo_fn_last_val (xs : (List KVal)) : KayoRes (Option KVal) :=
+  (let __k_scrut_0 := (UInt64.ofNat (xs).length); (match __k_scrut_0 with | 0 => (pure Option.none) | n => (do let __k_i_1 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoListGet xs __k_i_1))))
 @[expose] section
 inductive kayo_parse_dec_exp_digitsIn where
   | call_parse_dec_exp_digits (s : String) (pos : UInt64) (len : UInt64) (acc : Int)
@@ -300,6 +296,10 @@ termination_by structural xs
   ((match p with | (KPat.NegDecLit n) => (do let __k_ca_0 ← (KayoLift.kLift (KayoInt.kNeg n)); pure (KPat.DecLit __k_ca_0)) | (KPat.NegHexLit h) => (do let __k_ca_2 ← (do let __k_ng_1 ← (KayoBody.lift (__kayo_fn_hex_integer h)); KayoLift.kLift (KayoInt.kNeg __k_ng_1)); pure (KPat.DecLit __k_ca_2)) | (KPat.NegFloatLit s) => (pure (KPat.FloatLit (KayoConcat.kConcat "-" s))) | _ => (pure p)) : KayoBody Unit Unit Empty KPat).run (fun _ => .timeout)
 @[expose] def __kayo_fn_empty_decl_order : DeclOrder :=
   Id.run ((pure ({ variants := (KayoMap.empty : KayoMap String (KayoMap String Int)), fields := (KayoMap.empty : KayoMap String (List String)) } : DeclOrder)) : Id DeclOrder)
+@[expose] def __kayo_fn_instance_key : String :=
+  "#inst"
+@[expose] def __kayo_fn_held_instance (v : KVal) : KayoRes (Option String) :=
+  (match v with | (KVal.List steps) => (do let __k_scrut_0 ← (KayoLift.kLift (__kayo_fn_last_val steps)); (match __k_scrut_0 with | (Option.some (KVal.Step _ tps _ _)) => (let __k_scrut_1 := (KayoMap.get tps (__kayo_fn_instance_key )); (match __k_scrut_1 with | (Option.some (KVal.Str inst)) => (pure (Option.some inst)) | _ => (pure Option.none))) | _ => (pure Option.none))) | _ => (pure Option.none))
 @[expose] section
 inductive kayo_byte_key_beforeIn where
   | call_byte_key_before (a : KayoBytes) (b : KayoBytes) (i : UInt64)
@@ -558,10 +558,6 @@ end
   (match p with | (KGenericParam.ConstNat _) => (pure (Option.some (0 : Int))) | (KGenericParam.ConstNatGe _ min) => (pure (Option.some min)) | (KGenericParam.Type _) | (KGenericParam.Bound _ _) | (KGenericParam.RefBound _ _ _) => (pure Option.none))
 @[expose] def __kayo_fn_v2_param_name (p : KGenericParam) : KayoRes String :=
   (match p with | (KGenericParam.Type n) | (KGenericParam.Bound n _) | (KGenericParam.RefBound n _ _) | (KGenericParam.ConstNat n) | (KGenericParam.ConstNatGe n _) => (pure n))
-def __kayo_fn_vec_type_list (ts : (List KType)) : KayoRes KTypeList :=
-  (match ts with | [] => (pure KTypeList.Nil) | [t] => (pure (KTypeList.Single t)) | (t :: rest) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_vec_type_list rest)); pure (KTypeList.Cons t __k_ca_0)))
-@[expose] def __kayo_fn_inst_operands (n : String) (op : String) (ts : (List KType)) (arity : UInt64) : KayoRes (List KType) :=
-  (do let __k_lv_1 ← (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_vec_type_list ts)); pure (KType.Generic n __k_ca_0)); (let whole := __k_lv_1; (let __k_scrut_2 := (n, (op, ts)); (match __k_scrut_2 with | (_, ("empty", _)) | (_, ("None", _)) => (pure ([] : List KType)) | ("Option", ("Some", [t])) | ("Result", ("Ok", (t :: [_]))) | ("Result", ("Err", (_ :: [t]))) => (pure [t]) | ("List", ("push", [t])) | ("Set", ("insert", [t])) | ("Set", ("contains", [t])) | ("Set", ("remove", [t])) | ("Map", ("get", (t :: [_]))) | ("Map", ("contains", (t :: [_]))) | ("Map", ("remove", (t :: [_]))) => (pure [whole, t]) | ("List", ("concat", _)) | ("List", ("union", _)) | ("Set", ("concat", _)) | ("Set", ("union", _)) => (pure [whole, whole]) | ("List", ("get", _)) | ("List", ("take", _)) | ("List", ("drop", _)) => (pure [whole, KType.U64]) | ("List", ("get_or", [t])) | ("List", ("set", [t])) => (pure [whole, KType.U64, t]) | ("Map", ("insert", (k :: [v]))) | ("Map", ("get_or", (k :: [v]))) => (pure [whole, k, v]) | ("Option", ("unwrap_or", [t])) | ("Result", ("unwrap_or", (t :: [_]))) => (pure [whole, t]) | ("Map", ("reduce_by_key", (k :: [v]))) => (if (arity == (3 : UInt64)) then (pure [(KType.Generic "List" (KTypeList.Single (KType.Tuple k (KTypeList.Single KType.Any)))), v]) else (pure [KType.Any, KType.Any, v])) | _ => (pure [whole])))))
 @[expose] section
 inductive kayo_parse_float_lit_valIn where
   | call_parse_float_lit_val (text : String)
@@ -585,6 +581,8 @@ def __kayo_fn_parse_float_lit_val_fuel (fuel : Nat) (text : String) : Outcome KV
 abbrev __kayo_worker_parse_float_lit_val := @__kayo_fn_parse_float_lit_val_fuel
 def __kayo_fn_parse_float_lit_val (text : String) : Outcome KVal := __kayo_fn_parse_float_lit_val_fuel defaultFuel text
 end
+@[expose] def __kayo_fn_strip_inst (e : KExpr) : KExpr :=
+  (match e with | (KExpr.Inst _ x) => x | (KExpr.Turbofish n ts tail) => (match (__kayo_fn_turbofish_inst n ts tail) with | (KExpr.Inst _ x) => x | x => x) | _ => e)
 @[expose] def __kayo_fn_decl_order_add_enum (ord : DeclOrder) (e : String) (vs : (List (String × (List String)))) : KayoRes DeclOrder :=
   (do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_add_variant_ranks e vs (0 : Int) (KayoMap.empty : KayoMap String Int) (ord).fields)); (let __k_p1_1 := (__k_lv_0).1; let __k_p2_2 := (__k_lv_0).2; (let ranks := __k_p1_1; (let fields := __k_p2_2; (pure ({ variants := (KayoMap.insert (ord).variants e ranks), fields := fields } : DeclOrder))))))
 @[expose] def __kayo_fn_decl_order_add_struct (ord : DeclOrder) (s : String) (names : (List String)) : DeclOrder :=
@@ -594,8 +592,10 @@ end
 termination_by structural xs
 @[expose] def __kayo_fn_v2_generic_params (g : KGenericParams) : (List KGenericParam) :=
   (match g with | (KGenericParams.None ) => [] | (KGenericParams.Some ps) => (__kayo_fn_v2_param_list ps))
-@[expose] def __kayo_fn_strip_inst (e : KExpr) : KExpr :=
-  (match e with | (KExpr.Inst _ x) => x | (KExpr.Turbofish n ts tail) => (match (__kayo_fn_turbofish_inst n ts tail) with | (KExpr.Inst _ x) => x | x => x) | _ => e)
+def __kayo_fn_vec_type_list (ts : (List KType)) : KayoRes KTypeList :=
+  (match ts with | [] => (pure KTypeList.Nil) | [t] => (pure (KTypeList.Single t)) | (t :: rest) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_vec_type_list rest)); pure (KTypeList.Cons t __k_ca_0)))
+@[expose] def __kayo_fn_inst_operands (n : String) (op : String) (ts : (List KType)) (arity : UInt64) : KayoRes (List KType) :=
+  (do let __k_lv_1 ← (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_vec_type_list ts)); pure (KType.Generic n __k_ca_0)); (let whole := __k_lv_1; (let __k_scrut_2 := (n, (op, ts)); (match __k_scrut_2 with | (_, ("empty", _)) | (_, ("None", _)) => (pure ([] : List KType)) | ("Option", ("Some", [t])) | ("Result", ("Ok", (t :: [_]))) | ("Result", ("Err", (_ :: [t]))) => (pure [t]) | ("List", ("push", [t])) | ("Set", ("insert", [t])) | ("Set", ("contains", [t])) | ("Set", ("remove", [t])) | ("Map", ("get", (t :: [_]))) | ("Map", ("contains", (t :: [_]))) | ("Map", ("remove", (t :: [_]))) => (pure [whole, t]) | ("List", ("concat", _)) | ("List", ("union", _)) | ("Set", ("concat", _)) | ("Set", ("union", _)) => (pure [whole, whole]) | ("List", ("get", _)) | ("List", ("take", _)) | ("List", ("drop", _)) => (pure [whole, KType.U64]) | ("List", ("get_or", [t])) | ("List", ("set", [t])) => (pure [whole, KType.U64, t]) | ("Map", ("insert", (k :: [v]))) | ("Map", ("get_or", (k :: [v]))) => (pure [whole, k, v]) | ("Option", ("unwrap_or", [t])) | ("Result", ("unwrap_or", (t :: [_]))) => (pure [whole, t]) | ("Map", ("reduce_by_key", (k :: [v]))) => (if (arity == (3 : UInt64)) then (pure [(KType.Generic "List" (KTypeList.Single (KType.Tuple k (KTypeList.Single KType.Any)))), v]) else (pure [KType.Any, KType.Any, v])) | _ => (pure [whole])))))
 @[expose] section
 inductive kayo_escape_canon_str_loopIn where
   | call_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64)

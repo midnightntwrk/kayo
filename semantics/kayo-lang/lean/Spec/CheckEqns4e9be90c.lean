@@ -142,4 +142,48 @@ theorem desugar_law_body_pipes_request_run (__k : Nat) (body : KLawBody) (cs : N
   cases __kayo_fn_desugar_law_body_pipes_fuel __k body cs <;> rfl
 
 
+theorem try_ok_tape_or_inits_zero (xs : (List KTapeOrInit)) :
+    __kayo_fn_try_ok_tape_or_inits_fuel 0 xs = .timeout := rfl
+
+theorem try_ok_tape_or_inits_raw_succ (__k : Nat) (xs : (List KTapeOrInit)) :
+    runFuel kayo_try_ok_tape_or_inits_step (__k + 1) (.call_try_ok_tape_or_inits xs) =
+      tagOutcome kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits (KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits
+
+theorem try_ok_tape_or_inits_succ (__k : Nat) (xs : (List KTapeOrInit)) :
+    __kayo_fn_try_ok_tape_or_inits_fuel (__k + 1) xs = KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) := by
+  unfold __kayo_fn_try_ok_tape_or_inits_fuel
+  rw [try_ok_tape_or_inits_raw_succ]
+  cases KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) <;> rfl
+
+theorem try_ok_tape_or_inits_dispatch (__k : Nat) (xs : (List KTapeOrInit)) :
+    runFuel kayo_try_ok_tape_or_inits_step __k (.call_try_ok_tape_or_inits xs) = tagOutcome kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits (__kayo_fn_try_ok_tape_or_inits_fuel __k xs) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [try_ok_tape_or_inits_raw_succ, try_ok_tape_or_inits_succ]
+
+theorem try_ok_tape_or_inits_return_tag (__k : Nat) (xs : (List KTapeOrInit)) (__out : kayo_try_ok_tape_or_initsOut)
+    (__h : runFuel kayo_try_ok_tape_or_inits_step __k (.call_try_ok_tape_or_inits xs) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_try_ok_tape_or_inits __v ∧ __kayo_fn_try_ok_tape_or_inits_fuel __k xs = .ok __v := by
+  rw [try_ok_tape_or_inits_dispatch] at __h
+  cases __r : __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem try_ok_tape_or_inits_request_eval {ε : Type} (__k : Nat) (xs : (List KTapeOrInit)) :
+    KayoProg.eval (__kayo_req_try_ok_tape_or_inits (ε := ε) xs) (runFuel kayo_try_ok_tape_or_inits_step __k) =
+      match __kayo_fn_try_ok_tape_or_inits_fuel __k xs with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_try_ok_tape_or_inits KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, try_ok_tape_or_inits_dispatch]
+  cases __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rfl
+
+theorem try_ok_tape_or_inits_request_run (__k : Nat) (xs : (List KTapeOrInit)) :
+    KayoProg.run (__kayo_req_try_ok_tape_or_inits (ε := Empty) xs) (runFuel kayo_try_ok_tape_or_inits_step __k) = __kayo_fn_try_ok_tape_or_inits_fuel __k xs := by
+  unfold KayoProg.run
+  rw [try_ok_tape_or_inits_request_eval]
+  cases __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rfl
+
+
 end KayoSpec

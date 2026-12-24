@@ -3805,7 +3805,7 @@ id = "check:static-refusals-r4"
 category = "Static Checks"
 description = "Self-hosted static refusals: duplicate type parameters, measures on mutual recursion, one emit per rule, owned inputs of guarded rules, copyable pool members"
 cases = ["307-refuse-duplicate-type-param", "308-refuse-mutual-recursion-measure", "310-refuse-multiple-emits-per-rule", "311-refuse-guarded-rule-owned-input", "312-refuse-pool-member-not-copyable"]
-rules = ["fn::check_type_params_unique", "fn::check_mutual_recursion_measures", "fn::block_emit_count", "fn::params_hold_resource", "fn::pool_member_not_copyable"]
+rules = ["fn::check_type_params_unique", "fn::check_mutual_recursion_measures", "fn::block_emit_count", "fn::params_hold_resource", "fn::check_pool_members"]
 
 [[obligation]]
 id = "compose:pipe-and-soacs"
@@ -4261,7 +4261,7 @@ category = "Differential regression"
 description = "A const `Nat` argument names a linear `Int` `const` by its value; a generic parameter hides the `const`, and the interface of a `pub` declaration names only `pub` `const`s"
 cases = ["407-const-in-type-linear", "408-const-param-shadows-const-in-type", "409-refuse-const-in-type-negative", "410-refuse-const-in-type-overflow", "411-refuse-const-in-type-nonlinear", "412-refuse-const-in-type-non-int", "414-refuse-const-in-type-negative-operand", "visibility-const-in-type", "visibility-private-const-in-type"]
 refusals = ["const-nat-out-of-range", "private-in-public", "type-mismatch"]
-rules = ["fn::linear_value", "fn::resolve_nat", "fn::hide_consts", "fn::check_public_consts"]
+rules = ["fn::linear_value", "fn::resolve_nat", "fn::hide_consts", "fn::resolve_modules"]
 
 [[obligation]]
 id = "consts:evaluation-order"
@@ -4277,7 +4277,7 @@ category = "Differential regression"
 description = "A machine value has the type of its machine wherever it is held, whatever the declaration order; an instance `M<args>` is represented by one `struct` that is named after `M` and `args`"
 cases = ["416-submachine-tape-passed-to-fn", "417-machine-in-containers-before-declaration", "418-generic-machine-value-names", "419-open-generic-submachine", "420-refuse-tapeless-linear-submachine"]
 refusals = ["linear-unconsumed"]
-rules = ["fn::held_instance", "fn::instance_struct", "fn::name_instance", "fn::instance_name", "fn::mangle_type", "fn::matched_state"]
+rules = ["fn::held_instance", "fn::instance_struct", "fn::name_instance", "fn::mangle_type", "fn::matched_state"]
 
 [[obligation]]
 id = "refusal:empty-pub-import"

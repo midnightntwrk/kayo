@@ -21,4 +21,4 @@ fn f3<const N: Nat>() -> Int {
 
 fn f4<const N: Nat>() -> Int { N }
 
-test limit { f1::<1>() }
+fn trigger() -> Int { f1::<1>() }

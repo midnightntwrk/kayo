@@ -51,6 +51,7 @@ structure SealedRule where
   trans : (Option (KStatePat × KStateExpr))
   diffs : (List KTapeDiff)
   wh : (Option KBlock)
+  guarded : Bool
 structure SealedMachine where
   name : String
   generics : (List KGenericParam)

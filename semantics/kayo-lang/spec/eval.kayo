@@ -1128,10 +1128,6 @@ partial fn configs(m: Map<Str, KVal>) -> Map<Str, KVal> {
     List::fold(Map::entries(m), m, |acc, e| Map::insert(acc, e.0, config(e.1)))
 }
 
-partial fn config_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
-    List::map(Map::entries(m), |e| (config(e.0), e.1))
-}
-
 // `v` with its final configuration in place of each machine value, so that values that `==` equates are the
 // same key.
 partial fn config(v: KVal) -> KVal {
@@ -1149,8 +1145,8 @@ partial fn config(v: KVal) -> KVal {
         KVal::Struct(n, fs) => KVal::Struct(n, configs(fs)),
         KVal::Ctor(n, tag, xs) => KVal::Ctor(n, tag, List::map(xs, |x| config(x))),
         KVal::CtorStruct(n, tag, fs) => KVal::CtorStruct(n, tag, configs(fs)),
-        KVal::Map(m) => KVal::Map(List::fold(config_entries(m), Map::empty(), |acc, e| Map::insert(acc, e.0, config(e.1)))),
-        KVal::Set(m) => KVal::Set(List::fold(config_entries(m), Map::empty(), |acc, e| Map::insert(acc, e.0, e.1))),
+        KVal::Map(m) => KVal::Map(List::fold(Map::entries(m), Map::empty(), |acc, e| Map::insert(acc, config(e.0), config(e.1)))),
+        KVal::Set(m) => KVal::Set(List::fold(Map::entries(m), Map::empty(), |acc, e| Map::insert(acc, config(e.0), e.1))),
         KVal::Pool(m, n, items) => KVal::Pool(m, n, List::fold(Map::entries(items), items, |acc, e| Map::insert(acc, e.0, config(e.1)))),
         _ => v,
     }

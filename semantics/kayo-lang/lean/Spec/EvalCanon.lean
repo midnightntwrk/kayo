@@ -46,7 +46,7 @@ instance : KayoCanon SealedFn := ⟨__kayo_canon_SealedFn⟩
 instance : Repr SealedFn where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_SealedRule (x : SealedRule) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(SealedRule{" ++ String.intercalate ", " [("diffs: " ++ (KayoCanon.kCanon a5)), ("has_params: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a2)), ("ret_ty: " ++ (KayoCanon.kCanon a3)), ("trans: " ++ (KayoCanon.kCanon a4)), ("wh: " ++ (KayoCanon.kCanon a6))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => "struct(SealedRule{" ++ String.intercalate ", " [("diffs: " ++ (KayoCanon.kCanon a5)), ("guarded: " ++ (KayoCanon.kCanon a7)), ("has_params: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a2)), ("ret_ty: " ++ (KayoCanon.kCanon a3)), ("trans: " ++ (KayoCanon.kCanon a4)), ("wh: " ++ (KayoCanon.kCanon a6))] ++ "})"
 instance : KayoCanon SealedRule := ⟨__kayo_canon_SealedRule⟩
 instance : Repr SealedRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_SealedMachine (x : SealedMachine) : String :=

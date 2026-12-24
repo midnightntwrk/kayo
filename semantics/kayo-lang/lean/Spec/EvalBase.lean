@@ -33,114 +33,6 @@ def __kayo_fn_width_mod (w : KWidth) : Int :=
   (match w with | (KWidth.Int ) => n | (KWidth.I64 ) => (let r := (__kayo_fn_euclid_mod n (18446744073709551616 : Int)); (if (decide (r > (9223372036854775807 : Int))) then ((r : Int) - (18446744073709551616 : Int)) else r)) | _ => (__kayo_fn_euclid_mod n (__kayo_fn_width_mod w)))
 @[expose] def __kayo_checked_mask_width (w : KWidth) (n : Int) : KayoRes Int :=
   (match w with | (KWidth.Int ) => (pure n) | (KWidth.I64 ) => (do let __k_lv_0 ← (KayoLift.kLift (__kayo_checked_euclid_mod n (18446744073709551616 : Int))); (let r := __k_lv_0; (if (decide (r > (9223372036854775807 : Int))) then (KayoLift.kLift (KayoInt.kSub r (18446744073709551616 : Int))) else (pure r)))) | _ => (KayoLift.kLift (__kayo_checked_euclid_mod n (__kayo_fn_width_mod w))))
-def __kayo_fn_is_nat_form (t : KType) : Bool :=
-  Id.run ((match t with | (KType.NatAdd _ _) | (KType.NatSub _ _) | (KType.NatMul _ _) => (pure true) | _ => (pure false)) : Id Bool)
-@[expose] section
-inductive kayo_mangle_name_fromIn where
-  | call_mangle_name_from (x : String) (start : UInt64) (pos : UInt64)
-inductive kayo_mangle_name_fromOut where
-  | ret_mangle_name_from : String → kayo_mangle_name_fromOut
-abbrev __kayo_req_mangle_name_from {ε : Type} (x : String) (start : UInt64) (pos : UInt64) : KayoBody kayo_mangle_name_fromIn kayo_mangle_name_fromOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_mangle_name_from x start pos)) fun
-    | .ret_mangle_name_from v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_mangle_name_from (x : String) (start : UInt64) (pos : UInt64) : KayoBody kayo_mangle_name_fromIn kayo_mangle_name_fromOut Empty String :=
-  (let __k_scrut_0 := (kayoStrByteAt x pos); (match __k_scrut_0 with | Option.none => (pure (kayoStrSlice x start pos)) | (Option.some 95) => (do let __k_b_3 ← (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); (__kayo_req_mangle_name_from x __k_arg_1 __k_arg_2)); pure (KayoConcat.kConcat (KayoConcat.kConcat (kayoStrSlice x start pos) "_u") __k_b_3)) | (Option.some _) => (do let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); (__kayo_req_mangle_name_from x start __k_arg_4))))
-def kayo_mangle_name_from_body : kayo_mangle_name_fromIn → KayoBody kayo_mangle_name_fromIn kayo_mangle_name_fromOut Empty kayo_mangle_name_fromOut
-  | .call_mangle_name_from x start pos => do let v ← __kayo_body_mangle_name_from x start pos; pure (.ret_mangle_name_from v)
-def kayo_mangle_name_from_step (r : kayo_mangle_name_fromIn → Outcome kayo_mangle_name_fromOut) (s : kayo_mangle_name_fromIn) := (kayo_mangle_name_from_body s).run r
-theorem kayo_mangle_name_from_fuel_mono : FuelMono (runFuel kayo_mangle_name_from_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_mangle_name_from_body)
-def __kayo_fn_mangle_name_from_fuel (fuel : Nat) (x : String) (start : UInt64) (pos : UInt64) : Outcome String := do
-  match ← runFuel kayo_mangle_name_from_step fuel (.call_mangle_name_from x start pos) with
-  | .ret_mangle_name_from v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_mangle_name_from := @__kayo_fn_mangle_name_from_fuel
-def __kayo_fn_mangle_name_from (x : String) (start : UInt64) (pos : UInt64) : Outcome String := __kayo_fn_mangle_name_from_fuel defaultFuel x start pos
-end
-def __kayo_fn_mangle_name (x : String) : Outcome String :=
-  ((KayoBody.lift (__kayo_fn_mangle_name_from x (0 : UInt64) (0 : UInt64))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
-def __kayo_fn_mangle_nats (nats : (List Int)) : KayoRes String :=
-  (match nats with | (n :: _) => (pure (toString (n : Int))) | [] => (pure ""))
-@[expose] section
-inductive kayo_mangle_appliedIn where
-  | call_mangle_applied (head : String) (args : (List KType))
-  | call_mangle_type (t : KType)
-inductive kayo_mangle_appliedOut where
-  | ret_mangle_applied : String → kayo_mangle_appliedOut
-  | ret_mangle_type : String → kayo_mangle_appliedOut
-abbrev __kayo_req_mangle_applied {ε : Type} (head : String) (args : (List KType)) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_mangle_applied head args)) fun
-    | .ret_mangle_applied v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_mangle_type {ε : Type} (t : KType) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_mangle_type t)) fun
-    | .ret_mangle_type v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_mangle_applied (head : String) (args : (List KType)) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut Empty String :=
-  (match args with | [] => (pure head) | (a :: rest) => (do let __k_a_4 ← (do let __k_fl_0 ← (pure rest); let __k_fi_1 ← (do let __k_b_2 ← ((__kayo_req_mangle_type a)); pure (KayoConcat.kConcat (KayoConcat.kConcat head "_o") __k_b_2)); __k_fl_0.foldlM (fun acc t => (do let __k_b_3 ← ((__kayo_req_mangle_type t)); pure (KayoConcat.kConcat (KayoConcat.kConcat acc "_c") __k_b_3))) __k_fi_1); pure (KayoConcat.kConcat __k_a_4 "_e")))
-def __kayo_body_mangle_type (t : KType) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut Empty String :=
-  (match t with | (KType.Unit ) => (pure "Unit") | (KType.Bool ) => (pure "Bool") | (KType.U8 ) => (pure "U8") | (KType.U16 ) => (pure "U16") | (KType.U32 ) => (pure "U32") | (KType.U64 ) => (pure "U64") | (KType.I64 ) => (pure "I64") | (KType.U256 ) => (pure "U256") | (KType.F32 ) => (pure "F32") | (KType.F64 ) => (pure "F64") | (KType.Int ) => (pure "Int") | (KType.Str ) => (pure "Str") | (KType.Bytes ) => (pure "Bytes") | (KType.NatLit n) => (pure (toString (n : Int))) | (KType.Named x) => (KayoBody.lift (__kayo_fn_mangle_name x)) | (KType.Generic x ts) => (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_mangle_name x)); (__kayo_req_mangle_applied __k_arg_0 (__kayo_fn_type_list_vec ts))) | (KType.Tuple t1 ts) => ((__kayo_req_mangle_applied "Tuple" ([t1] ++ (__kayo_fn_type_list_vec ts)))) | _ => (pure "Any"))
-def kayo_mangle_applied_body : kayo_mangle_appliedIn → KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut Empty kayo_mangle_appliedOut
-  | .call_mangle_applied head args => do let v ← __kayo_body_mangle_applied head args; pure (.ret_mangle_applied v)
-  | .call_mangle_type t => do let v ← __kayo_body_mangle_type t; pure (.ret_mangle_type v)
-def kayo_mangle_applied_step (r : kayo_mangle_appliedIn → Outcome kayo_mangle_appliedOut) (s : kayo_mangle_appliedIn) := (kayo_mangle_applied_body s).run r
-theorem kayo_mangle_applied_fuel_mono : FuelMono (runFuel kayo_mangle_applied_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_mangle_applied_body)
-theorem kayo_mangle_applied_step_eq (__r : kayo_mangle_appliedIn → Outcome kayo_mangle_appliedOut) (head : String) (args : (List KType)) :
-    kayo_mangle_applied_step __r (.call_mangle_applied head args) =
-      KayoProg.run (do let v ← __kayo_body_mangle_applied head args; pure (.ret_mangle_applied v)) __r := rfl
-abbrev kayo_mangle_typeIn := kayo_mangle_appliedIn
-abbrev kayo_mangle_typeOut := kayo_mangle_appliedOut
-abbrev kayo_mangle_type_step := kayo_mangle_applied_step
-theorem kayo_mangle_type_fuel_mono : FuelMono (runFuel kayo_mangle_type_step) := kayo_mangle_applied_fuel_mono
-theorem kayo_mangle_type_step_eq (__r : kayo_mangle_appliedIn → Outcome kayo_mangle_appliedOut) (t : KType) :
-    kayo_mangle_type_step __r (.call_mangle_type t) =
-      KayoProg.run (do let v ← __kayo_body_mangle_type t; pure (.ret_mangle_type v)) __r := rfl
-def __kayo_fn_mangle_applied_fuel (fuel : Nat) (head : String) (args : (List KType)) : Outcome String := do
-  match ← runFuel kayo_mangle_applied_step fuel (.call_mangle_applied head args) with
-  | .ret_mangle_applied v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_mangle_applied := @__kayo_fn_mangle_applied_fuel
-def __kayo_fn_mangle_applied (head : String) (args : (List KType)) : Outcome String := __kayo_fn_mangle_applied_fuel defaultFuel head args
-def __kayo_fn_mangle_type_fuel (fuel : Nat) (t : KType) : Outcome String := do
-  match ← runFuel kayo_mangle_applied_step fuel (.call_mangle_type t) with
-  | .ret_mangle_type v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_mangle_type := @__kayo_fn_mangle_type_fuel
-def __kayo_fn_mangle_type (t : KType) : Outcome String := __kayo_fn_mangle_type_fuel defaultFuel t
-end
-@[expose] section
-inductive kayo_remove_oneIn where
-  | call_remove_one (xs : (List Int)) (n : Int)
-inductive kayo_remove_oneOut where
-  | ret_remove_one : (List Int) → kayo_remove_oneOut
-abbrev __kayo_req_remove_one {ε : Type} (xs : (List Int)) (n : Int) : KayoBody kayo_remove_oneIn kayo_remove_oneOut ε (List Int) :=
-  KayoBody.bind (KayoBody.request (.call_remove_one xs n)) fun
-    | .ret_remove_one v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_remove_one (xs : (List Int)) (n : Int) : KayoBody kayo_remove_oneIn kayo_remove_oneOut Empty (List Int) :=
-  (match xs with | [] => (pure ([] : List Int)) | (x :: rest) => (if (x == n) then (pure rest) else (do let __k_b_0 ← ((__kayo_req_remove_one rest n)); pure ([x] ++ __k_b_0))))
-def kayo_remove_one_body : kayo_remove_oneIn → KayoBody kayo_remove_oneIn kayo_remove_oneOut Empty kayo_remove_oneOut
-  | .call_remove_one xs n => do let v ← __kayo_body_remove_one xs n; pure (.ret_remove_one v)
-def kayo_remove_one_step (r : kayo_remove_oneIn → Outcome kayo_remove_oneOut) (s : kayo_remove_oneIn) := (kayo_remove_one_body s).run r
-theorem kayo_remove_one_fuel_mono : FuelMono (runFuel kayo_remove_one_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_remove_one_body)
-def __kayo_fn_remove_one_fuel (fuel : Nat) (xs : (List Int)) (n : Int) : Outcome (List Int) := do
-  match ← runFuel kayo_remove_one_step fuel (.call_remove_one xs n) with
-  | .ret_remove_one v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_remove_one := @__kayo_fn_remove_one_fuel
-def __kayo_fn_remove_one (xs : (List Int)) (n : Int) : Outcome (List Int) := __kayo_fn_remove_one_fuel defaultFuel xs n
-end
-def __kayo_fn_instance_name (m : String) (args : (List KType)) (nats : (List Int)) : Outcome (Option String) :=
-  ((if ((UInt64.ofNat (args).length) == (0 : UInt64)) then (pure (Option.some m)) else (do let __k_lv_2 ← (do let __k_fl_0 ← (pure args); let __k_fi_1 ← (pure nats); __k_fl_0.foldlM (fun acc a => (match a with | (KType.NatLit n) => (KayoBody.lift (__kayo_fn_remove_one acc n)) | _ => (pure acc))) __k_fi_1); (let free := __k_lv_2; (do let __k_lv_7 ← (do let __k_l_6 ← (do let __k_fl_3 ← (pure args); let __k_fi_4 ← (pure ([] : List KType)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let a := __fold_el_1; (if (__kayo_fn_is_nat_form a) then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_4); pure (UInt64.ofNat (__k_l_6).length)); (let forms := __k_lv_7; (do let __k_lv_13 ← (do let __k_l_12 ← (do let __k_fl_8 ← (pure args); let __k_fi_9 ← (pure ([] : List KType)); __k_fl_8.foldlM (fun __fold_acc_2 __fold_el_3 => (let a := __fold_el_3; (do let __k_if_11 ← (match a with | (KType.Named _) => (pure true) | _ => (pure false)); if __k_if_11 then (pure (__fold_acc_2 ++ [__fold_el_3])) else (pure __fold_acc_2)))) __k_fi_9); pure (UInt64.ofNat (__k_l_12).length)); (let names := __k_lv_13; (do let __k_lv_14 ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (free).length) forms)); (let named_nats := __k_lv_14; (do let __k_lv_20 ← (match free with | [] => (pure true) | (n :: rest) => (do let __k_cmp_19 ← (do let __k_l_18 ← (do let __k_fl_15 ← (pure rest); let __k_fi_16 ← (pure ([] : List Int)); __k_fl_15.foldlM (fun __fold_acc_4 __fold_el_5 => (let k := __fold_el_5; (if (k != n) then (pure (__fold_acc_4 ++ [__fold_el_5])) else (pure __fold_acc_4)))) __k_fi_16); pure (UInt64.ofNat (__k_l_18).length)); pure (__k_cmp_19 == (0 : UInt64)))); (let known := __k_lv_20; (do let __k_if_21 ← (if known then (if (named_nats == (0 : UInt64)) then pure true else (pure (named_nats == names))) else pure false); if __k_if_21 then (do let __k_lv_26 ← (do let __k_fl_22 ← (pure args); let __k_fi_23 ← (pure ([] : List String)); __k_fl_22.foldlM (fun __fold_acc_6 __fold_el_7 => (let a := __fold_el_7; (do let __k_e_25 ← (match a with | (KType.Named x) => (if (named_nats == (0 : UInt64)) then (KayoBody.lift (__kayo_fn_mangle_name x)) else (KayoLift.kLift (__kayo_fn_mangle_nats free))) | _ => (if (__kayo_fn_is_nat_form a) then (KayoLift.kLift (__kayo_fn_mangle_nats free)) else (KayoBody.lift (__kayo_fn_mangle_type a)))); pure (__fold_acc_6 ++ [__k_e_25])))) __k_fi_23); (let parts := __k_lv_26; (do let __k_arg_29 ← (do let __k_fl_27 ← (pure parts); let __k_fi_28 ← (KayoBody.lift (__kayo_fn_mangle_name m)); __k_fl_27.foldlM (fun acc p => (pure (KayoConcat.kConcat (KayoConcat.kConcat acc "__") p))) __k_fi_28); pure (Option.some __k_arg_29)))) else (pure Option.none))))))))))))) : KayoBody Unit Unit Empty (Option String)).run (fun _ => .timeout)
-@[expose] def __kayo_fn_val_to_int (v : KVal) : (Option Int) :=
-  Id.run ((match v with | (KVal.Int _ n) => (pure (Option.some n)) | (KVal.U256Val u) => (pure (Option.some (Int.ofNat u.val))) | _ => (pure Option.none)) : Id (Option Int))
-def __kayo_fn_step_const_values (tps : (KayoMap String KVal)) : (List Int) :=
-  Id.run ((do let __k_fl_0 ← (pure (tps).entries); let __k_fi_1 ← (pure ([] : List Int)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let e := __fold_el_1; (do let __k_scrut_3 ← (if (kayoStrStartsWith (e).fst "#const:") then (pure (__kayo_fn_val_to_int (e).snd)) else (pure Option.none)); (match __k_scrut_3 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_1) : Id (List Int))
-def __kayo_fn_name_instance (m : String) (args : (List KType)) (steps : (List KVal)) : Outcome KVal :=
-  ((do let __k_scrut_2 ← (do let __k_t1_0 ← (KayoLift.kLift (__kayo_fn_last_val steps)); let __k_t2_1 ← (KayoLift.kLift (__kayo_fn_held_instance (KVal.List steps))); pure (__k_t1_0, __k_t2_1)); (match __k_scrut_2 with | ((Option.some (KVal.Step sm tps st ev)), Option.none) => (if (sm == m) then (do let __k_scrut_3 ← (KayoBody.lift (__kayo_fn_instance_name m args (__kayo_fn_step_const_values tps))); (match __k_scrut_3 with | (Option.some inst) => (let named := (KVal.Step sm (KayoMap.insert tps (__kayo_fn_instance_key ) (KVal.Str inst)) st ev); (do let __k_ca_7 ← (do let __k_a_6 ← (do let __k_n_5 ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (steps).length) (1 : UInt64))); pure (kayoListTake steps __k_n_5)); pure (__k_a_6 ++ [named])); pure (KVal.List __k_ca_7))) | Option.none => (pure (KVal.List steps)))) else (pure (KVal.List steps))) | _ => (pure (KVal.List steps)))) : KayoBody Unit Unit Empty KVal).run (fun _ => .timeout)
 @[expose] def __kayo_fn_narrow_u256 (w : KWidth) (u : KayoU256) : KVal :=
   Id.run ((pure (KVal.Int w (__kayo_fn_mask_width w (Int.ofNat (UInt64.ofNat u.val).toNat)))) : Id KVal)
 @[expose] def __kayo_checked_narrow_u256 (w : KWidth) (u : KayoU256) : KayoRes KVal :=
@@ -167,7 +59,7 @@ abbrev __kayo_req_coerce_val_type {ε : Type} (ty : KType) (v : KVal) : KayoBody
 def __kayo_body_coerce_val_list (ts : (List KType)) (vs : (List KVal)) : KayoBody kayo_coerce_val_listIn kayo_coerce_val_listOut Empty (List KVal) :=
   (let __k_scrut_0 := (ts, vs); (match __k_scrut_0 with | ((t :: tr), (v :: vr)) => (do let __k_a_2 ← (do let __k_el_1 ← ((__kayo_req_coerce_val_type t v)); pure [__k_el_1]); let __k_b_3 ← ((__kayo_req_coerce_val_list tr vr)); pure (__k_a_2 ++ __k_b_3)) | _ => (pure vs)))
 def __kayo_body_coerce_val_type (ty : KType) (v : KVal) : KayoBody kayo_coerce_val_listIn kayo_coerce_val_listOut Empty KVal :=
-  (let __k_scrut_0 := (ty, v); (match __k_scrut_0 with | ((KType.U8 ), (KVal.Int _ n)) => (do let __k_ca_1 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U8 n)); pure (KVal.Int KWidth.U8 __k_ca_1)) | ((KType.U16 ), (KVal.Int _ n)) => (do let __k_ca_2 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U16 n)); pure (KVal.Int KWidth.U16 __k_ca_2)) | ((KType.U32 ), (KVal.Int _ n)) => (do let __k_ca_3 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U32 n)); pure (KVal.Int KWidth.U32 __k_ca_3)) | ((KType.U64 ), (KVal.Int _ n)) => (do let __k_ca_4 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U64 n)); pure (KVal.Int KWidth.U64 __k_ca_4)) | ((KType.I64 ), (KVal.Int _ n)) => (do let __k_ca_5 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.I64 n)); pure (KVal.Int KWidth.I64 __k_ca_5)) | ((KType.U256 ), (KVal.Int _ n)) => (pure (KVal.U256Val (kayoIntToU256 n))) | ((KType.Int ), (KVal.Int _ n)) => (pure (KVal.Int KWidth.Int n)) | ((KType.U8 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U8 u)) | ((KType.U16 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U16 u)) | ((KType.U32 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U32 u)) | ((KType.U64 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U64 u)) | ((KType.I64 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.I64 u)) | ((KType.Int ), (KVal.U256Val u)) => (pure (__kayo_fn_u256_to_int_val u)) | ((KType.Generic "Option" ts), (KVal.SomeVal inner)) => (let __k_scrut_6 := (__kayo_fn_type_list_vec ts); (match __k_scrut_6 with | [it] => (do let __k_ca_7 ← ((__kayo_req_coerce_val_type it inner)); pure (KVal.SomeVal __k_ca_7)) | _ => (pure (KVal.SomeVal inner)))) | ((KType.Generic "Result" ts), (KVal.OkVal inner)) => (let __k_scrut_8 := (__kayo_fn_type_list_vec ts); (match __k_scrut_8 with | (ok_t :: [_]) => (do let __k_ca_9 ← ((__kayo_req_coerce_val_type ok_t inner)); pure (KVal.OkVal __k_ca_9)) | _ => (pure (KVal.OkVal inner)))) | ((KType.Generic "Map" ts), (KVal.Map m)) => (let __k_scrut_10 := (__kayo_fn_type_list_vec ts); (match __k_scrut_10 with | (kt :: [vt]) => (do let __k_ca_15 ← (do let __k_fl_11 ← (pure (m).entries); let __k_fi_12 ← (pure (KayoMap.empty : KayoMap KVal KVal)); __k_fl_11.foldlM (fun acc pair => (match pair with | (k, x) => (do let __k_k_13 ← ((__kayo_req_coerce_val_type kt k)); let __k_v_14 ← ((__kayo_req_coerce_val_type vt x)); pure (KayoMap.insert acc __k_k_13 __k_v_14)))) __k_fi_12); pure (KVal.Map __k_ca_15)) | _ => (pure v))) | ((KType.Generic "Set" ts), (KVal.Set s)) => (let __k_scrut_16 := (__kayo_fn_type_list_vec ts); (match __k_scrut_16 with | [et] => (do let __k_ca_20 ← (do let __k_fl_17 ← (pure (s).entries); let __k_fi_18 ← (pure (KayoMap.empty : KayoMap KVal Bool)); __k_fl_17.foldlM (fun acc pair => (match pair with | (k, _) => (do let __k_k_19 ← ((__kayo_req_coerce_val_type et k)); pure (KayoMap.insert acc __k_k_19 true)))) __k_fi_18); pure (KVal.Set __k_ca_20)) | _ => (pure v))) | ((KType.Generic "List" ts), (KVal.List xs)) => (let __k_scrut_21 := (__kayo_fn_type_list_vec ts); (match __k_scrut_21 with | [et] => (do let __k_ca_26 ← (do let __k_fl_22 ← (pure xs); let __k_fi_23 ← (pure ([] : List KVal)); __k_fl_22.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_25 ← ((__kayo_req_coerce_val_type et x)); pure (__fold_acc_0 ++ [__k_e_25])))) __k_fi_23); pure (KVal.List __k_ca_26)) | _ => (pure (KVal.List xs)))) | ((KType.Named m), (KVal.List steps)) => (KayoBody.lift (__kayo_fn_name_instance m ([] : List KType) steps)) | ((KType.Generic m ts), (KVal.List steps)) => (KayoBody.lift (__kayo_fn_name_instance m (__kayo_fn_type_list_vec ts) steps)) | ((KType.Tuple t1 trest), (KVal.Tuple a b)) => (let __k_scrut_27 := (__kayo_fn_type_list_vec trest); (match __k_scrut_27 with | [t2] => (do let __k_ca_28 ← ((__kayo_req_coerce_val_type t1 a)); let __k_ca_29 ← ((__kayo_req_coerce_val_type t2 b)); pure (KVal.Tuple __k_ca_28 __k_ca_29)) | (t2 :: more) => (do let __k_ca_30 ← ((__kayo_req_coerce_val_type t1 a)); let __k_ca_33 ← (do let __k_arg_32 ← (do let __k_ca_31 ← (KayoLift.kLift (__kayo_fn_vec_to_type_list more)); pure (KType.Tuple t2 __k_ca_31)); (__kayo_req_coerce_val_type __k_arg_32 b)); pure (KVal.Tuple __k_ca_30 __k_ca_33)) | _ => (pure (KVal.Tuple a b)))) | ((KType.Tuple t1 trest), (KVal.NTuple vs)) => (do let __k_ca_34 ← ((__kayo_req_coerce_val_list ([t1] ++ (__kayo_fn_type_list_vec trest)) vs)); pure (KVal.NTuple __k_ca_34)) | (_, other) => (pure other)))
+  (let __k_scrut_0 := (ty, v); (match __k_scrut_0 with | ((KType.U8 ), (KVal.Int _ n)) => (do let __k_ca_1 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U8 n)); pure (KVal.Int KWidth.U8 __k_ca_1)) | ((KType.U16 ), (KVal.Int _ n)) => (do let __k_ca_2 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U16 n)); pure (KVal.Int KWidth.U16 __k_ca_2)) | ((KType.U32 ), (KVal.Int _ n)) => (do let __k_ca_3 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U32 n)); pure (KVal.Int KWidth.U32 __k_ca_3)) | ((KType.U64 ), (KVal.Int _ n)) => (do let __k_ca_4 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U64 n)); pure (KVal.Int KWidth.U64 __k_ca_4)) | ((KType.I64 ), (KVal.Int _ n)) => (do let __k_ca_5 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.I64 n)); pure (KVal.Int KWidth.I64 __k_ca_5)) | ((KType.U256 ), (KVal.Int _ n)) => (pure (KVal.U256Val (kayoIntToU256 n))) | ((KType.Int ), (KVal.Int _ n)) => (pure (KVal.Int KWidth.Int n)) | ((KType.U8 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U8 u)) | ((KType.U16 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U16 u)) | ((KType.U32 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U32 u)) | ((KType.U64 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U64 u)) | ((KType.I64 ), (KVal.U256Val u)) => (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.I64 u)) | ((KType.Int ), (KVal.U256Val u)) => (pure (__kayo_fn_u256_to_int_val u)) | ((KType.Generic "Option" ts), (KVal.SomeVal inner)) => (let __k_scrut_6 := (__kayo_fn_type_list_vec ts); (match __k_scrut_6 with | [it] => (do let __k_ca_7 ← ((__kayo_req_coerce_val_type it inner)); pure (KVal.SomeVal __k_ca_7)) | _ => (pure (KVal.SomeVal inner)))) | ((KType.Generic "Result" ts), (KVal.OkVal inner)) => (let __k_scrut_8 := (__kayo_fn_type_list_vec ts); (match __k_scrut_8 with | (ok_t :: [_]) => (do let __k_ca_9 ← ((__kayo_req_coerce_val_type ok_t inner)); pure (KVal.OkVal __k_ca_9)) | _ => (pure (KVal.OkVal inner)))) | ((KType.Generic "Map" ts), (KVal.Map m)) => (let __k_scrut_10 := (__kayo_fn_type_list_vec ts); (match __k_scrut_10 with | (kt :: [vt]) => (do let __k_ca_15 ← (do let __k_fl_11 ← (pure (m).entries); let __k_fi_12 ← (pure (KayoMap.empty : KayoMap KVal KVal)); __k_fl_11.foldlM (fun acc pair => (match pair with | (k, x) => (do let __k_k_13 ← ((__kayo_req_coerce_val_type kt k)); let __k_v_14 ← ((__kayo_req_coerce_val_type vt x)); pure (KayoMap.insert acc __k_k_13 __k_v_14)))) __k_fi_12); pure (KVal.Map __k_ca_15)) | _ => (pure v))) | ((KType.Generic "Set" ts), (KVal.Set s)) => (let __k_scrut_16 := (__kayo_fn_type_list_vec ts); (match __k_scrut_16 with | [et] => (do let __k_ca_20 ← (do let __k_fl_17 ← (pure (s).entries); let __k_fi_18 ← (pure (KayoMap.empty : KayoMap KVal Bool)); __k_fl_17.foldlM (fun acc pair => (match pair with | (k, _) => (do let __k_k_19 ← ((__kayo_req_coerce_val_type et k)); pure (KayoMap.insert acc __k_k_19 true)))) __k_fi_18); pure (KVal.Set __k_ca_20)) | _ => (pure v))) | ((KType.Generic "List" ts), (KVal.List xs)) => (let __k_scrut_21 := (__kayo_fn_type_list_vec ts); (match __k_scrut_21 with | [et] => (do let __k_ca_26 ← (do let __k_fl_22 ← (pure xs); let __k_fi_23 ← (pure ([] : List KVal)); __k_fl_22.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_25 ← ((__kayo_req_coerce_val_type et x)); pure (__fold_acc_0 ++ [__k_e_25])))) __k_fi_23); pure (KVal.List __k_ca_26)) | _ => (pure (KVal.List xs)))) | ((KType.Tuple t1 trest), (KVal.Tuple a b)) => (let __k_scrut_27 := (__kayo_fn_type_list_vec trest); (match __k_scrut_27 with | [t2] => (do let __k_ca_28 ← ((__kayo_req_coerce_val_type t1 a)); let __k_ca_29 ← ((__kayo_req_coerce_val_type t2 b)); pure (KVal.Tuple __k_ca_28 __k_ca_29)) | (t2 :: more) => (do let __k_ca_30 ← ((__kayo_req_coerce_val_type t1 a)); let __k_ca_33 ← (do let __k_arg_32 ← (do let __k_ca_31 ← (KayoLift.kLift (__kayo_fn_vec_to_type_list more)); pure (KType.Tuple t2 __k_ca_31)); (__kayo_req_coerce_val_type __k_arg_32 b)); pure (KVal.Tuple __k_ca_30 __k_ca_33)) | _ => (pure (KVal.Tuple a b)))) | ((KType.Tuple t1 trest), (KVal.NTuple vs)) => (do let __k_ca_34 ← ((__kayo_req_coerce_val_list ([t1] ++ (__kayo_fn_type_list_vec trest)) vs)); pure (KVal.NTuple __k_ca_34)) | (_, other) => (pure other)))
 def kayo_coerce_val_list_body : kayo_coerce_val_listIn → KayoBody kayo_coerce_val_listIn kayo_coerce_val_listOut Empty kayo_coerce_val_listOut
   | .call_coerce_val_list ts vs => do let v ← __kayo_body_coerce_val_list ts vs; pure (.ret_coerce_val_list v)
   | .call_coerce_val_type ty v => do let v ← __kayo_body_coerce_val_type ty v; pure (.ret_coerce_val_type v)
@@ -250,6 +142,8 @@ def __kayo_fn_matched_state (m : String) (val : KVal) : KayoRes KVal :=
   (match val with | (KVal.List steps) => (do let __k_scrut_0 ← (KayoLift.kLift (__kayo_fn_last_val steps)); (match __k_scrut_0 with | (Option.some (KVal.Step sm _ st _)) => (if (sm == m) then (pure st) else (pure val)) | _ => (pure val))) | _ => (pure val))
 def __kayo_fn_sum_bit_widths (bs : (List KBitField)) : KayoRes Int :=
   (match bs with | [] => (pure (0 : Int)) | ((KBitField.Lit _ w) :: rest) => (do let __k_b_0 ← (KayoLift.kLift (__kayo_fn_sum_bit_widths rest)); KayoLift.kLift (KayoInt.kAdd w __k_b_0)) | ((KBitField.HexLit _ w) :: rest) => (do let __k_b_1 ← (KayoLift.kLift (__kayo_fn_sum_bit_widths rest)); KayoLift.kLift (KayoInt.kAdd w __k_b_1)) | ((KBitField.Var _ w) :: rest) => (do let __k_b_2 ← (KayoLift.kLift (__kayo_fn_sum_bit_widths rest)); KayoLift.kLift (KayoInt.kAdd w __k_b_2)))
+@[expose] def __kayo_fn_val_to_int (v : KVal) : (Option Int) :=
+  Id.run ((match v with | (KVal.Int _ n) => (pure (Option.some n)) | (KVal.U256Val u) => (pure (Option.some (Int.ofNat u.val))) | _ => (pure Option.none)) : Id (Option Int))
 def __kayo_fn_ntuple_pair (xs : (List KVal)) : KayoRes KVal :=
   (match xs with | [] => (pure KVal.Unit) | [x] => (pure x) | (x :: rest) => (pure (KVal.Tuple x (KVal.NTuple rest))))
 def __kayo_fn_pool_struct (m : String) (n : Int) (items : (KayoMap Int KVal)) : KayoRes KVal :=
@@ -997,6 +891,79 @@ def __kayo_fn_match_obj_tok_by_name_loop (ts : (List ObjTokSpec)) (g : ObjGramma
   ((match ts with | [] => (pure Option.none) | (spec :: rest) => (do let __k_if_0 ← (if ((spec).name == tname) then (pure (!(spec).is_skip)) else pure false); if __k_if_0 then (KayoBody.lift (__kayo_fn_match_obj_tok_spec spec g tok)) else (KayoBody.lift (__kayo_fn_match_obj_tok_by_name_loop rest g tname tok)))) : KayoBody Unit Unit Empty (Option KVal)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_match_obj_tok_by_name (g : ObjGrammar) (tname : String) (tok : String) : Outcome (Option KVal) :=
   ((KayoBody.lift (__kayo_fn_match_obj_tok_by_name_loop (g).toks g tname tok)) : KayoBody Unit Unit Empty (Option KVal)).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_mangle_name_fromIn where
+  | call_mangle_name_from (x : String) (start : UInt64) (pos : UInt64)
+inductive kayo_mangle_name_fromOut where
+  | ret_mangle_name_from : String → kayo_mangle_name_fromOut
+abbrev __kayo_req_mangle_name_from {ε : Type} (x : String) (start : UInt64) (pos : UInt64) : KayoBody kayo_mangle_name_fromIn kayo_mangle_name_fromOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_mangle_name_from x start pos)) fun
+    | .ret_mangle_name_from v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_mangle_name_from (x : String) (start : UInt64) (pos : UInt64) : KayoBody kayo_mangle_name_fromIn kayo_mangle_name_fromOut Empty String :=
+  (let __k_scrut_0 := (kayoStrByteAt x pos); (match __k_scrut_0 with | Option.none => (pure (kayoStrSlice x start pos)) | (Option.some 95) => (do let __k_b_3 ← (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); (__kayo_req_mangle_name_from x __k_arg_1 __k_arg_2)); pure (KayoConcat.kConcat (KayoConcat.kConcat (kayoStrSlice x start pos) "_u") __k_b_3)) | (Option.some _) => (do let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); (__kayo_req_mangle_name_from x start __k_arg_4))))
+def kayo_mangle_name_from_body : kayo_mangle_name_fromIn → KayoBody kayo_mangle_name_fromIn kayo_mangle_name_fromOut Empty kayo_mangle_name_fromOut
+  | .call_mangle_name_from x start pos => do let v ← __kayo_body_mangle_name_from x start pos; pure (.ret_mangle_name_from v)
+def kayo_mangle_name_from_step (r : kayo_mangle_name_fromIn → Outcome kayo_mangle_name_fromOut) (s : kayo_mangle_name_fromIn) := (kayo_mangle_name_from_body s).run r
+theorem kayo_mangle_name_from_fuel_mono : FuelMono (runFuel kayo_mangle_name_from_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_mangle_name_from_body)
+def __kayo_fn_mangle_name_from_fuel (fuel : Nat) (x : String) (start : UInt64) (pos : UInt64) : Outcome String := do
+  match ← runFuel kayo_mangle_name_from_step fuel (.call_mangle_name_from x start pos) with
+  | .ret_mangle_name_from v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_mangle_name_from := @__kayo_fn_mangle_name_from_fuel
+def __kayo_fn_mangle_name_from (x : String) (start : UInt64) (pos : UInt64) : Outcome String := __kayo_fn_mangle_name_from_fuel defaultFuel x start pos
+end
+def __kayo_fn_mangle_name (x : String) : Outcome String :=
+  ((KayoBody.lift (__kayo_fn_mangle_name_from x (0 : UInt64) (0 : UInt64))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_mangle_appliedIn where
+  | call_mangle_applied (head : String) (args : (List KType))
+  | call_mangle_type (t : KType)
+inductive kayo_mangle_appliedOut where
+  | ret_mangle_applied : String → kayo_mangle_appliedOut
+  | ret_mangle_type : String → kayo_mangle_appliedOut
+abbrev __kayo_req_mangle_applied {ε : Type} (head : String) (args : (List KType)) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_mangle_applied head args)) fun
+    | .ret_mangle_applied v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_mangle_type {ε : Type} (t : KType) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_mangle_type t)) fun
+    | .ret_mangle_type v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_mangle_applied (head : String) (args : (List KType)) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut Empty String :=
+  (match args with | [] => (pure head) | (a :: rest) => (do let __k_a_4 ← (do let __k_fl_0 ← (pure rest); let __k_fi_1 ← (do let __k_b_2 ← ((__kayo_req_mangle_type a)); pure (KayoConcat.kConcat (KayoConcat.kConcat head "_o") __k_b_2)); __k_fl_0.foldlM (fun acc t => (do let __k_b_3 ← ((__kayo_req_mangle_type t)); pure (KayoConcat.kConcat (KayoConcat.kConcat acc "_c") __k_b_3))) __k_fi_1); pure (KayoConcat.kConcat __k_a_4 "_e")))
+def __kayo_body_mangle_type (t : KType) : KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut Empty String :=
+  (match t with | (KType.Unit ) => (pure "Unit") | (KType.Bool ) => (pure "Bool") | (KType.U8 ) => (pure "U8") | (KType.U16 ) => (pure "U16") | (KType.U32 ) => (pure "U32") | (KType.U64 ) => (pure "U64") | (KType.I64 ) => (pure "I64") | (KType.U256 ) => (pure "U256") | (KType.F32 ) => (pure "F32") | (KType.F64 ) => (pure "F64") | (KType.Int ) => (pure "Int") | (KType.Str ) => (pure "Str") | (KType.Bytes ) => (pure "Bytes") | (KType.NatLit n) => (pure (toString (n : Int))) | (KType.Named x) => (let __k_scrut_0 := (kayoStrStripPrefix x "#"); (match __k_scrut_0 with | (Option.some n) => (pure n) | Option.none => (KayoBody.lift (__kayo_fn_mangle_name x)))) | (KType.Generic x ts) => (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_mangle_name x)); (__kayo_req_mangle_applied __k_arg_1 (__kayo_fn_type_list_vec ts))) | (KType.Tuple t1 ts) => ((__kayo_req_mangle_applied "Tuple" ([t1] ++ (__kayo_fn_type_list_vec ts)))) | _ => (pure "Any"))
+def kayo_mangle_applied_body : kayo_mangle_appliedIn → KayoBody kayo_mangle_appliedIn kayo_mangle_appliedOut Empty kayo_mangle_appliedOut
+  | .call_mangle_applied head args => do let v ← __kayo_body_mangle_applied head args; pure (.ret_mangle_applied v)
+  | .call_mangle_type t => do let v ← __kayo_body_mangle_type t; pure (.ret_mangle_type v)
+def kayo_mangle_applied_step (r : kayo_mangle_appliedIn → Outcome kayo_mangle_appliedOut) (s : kayo_mangle_appliedIn) := (kayo_mangle_applied_body s).run r
+theorem kayo_mangle_applied_fuel_mono : FuelMono (runFuel kayo_mangle_applied_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_mangle_applied_body)
+theorem kayo_mangle_applied_step_eq (__r : kayo_mangle_appliedIn → Outcome kayo_mangle_appliedOut) (head : String) (args : (List KType)) :
+    kayo_mangle_applied_step __r (.call_mangle_applied head args) =
+      KayoProg.run (do let v ← __kayo_body_mangle_applied head args; pure (.ret_mangle_applied v)) __r := rfl
+abbrev kayo_mangle_typeIn := kayo_mangle_appliedIn
+abbrev kayo_mangle_typeOut := kayo_mangle_appliedOut
+abbrev kayo_mangle_type_step := kayo_mangle_applied_step
+theorem kayo_mangle_type_fuel_mono : FuelMono (runFuel kayo_mangle_type_step) := kayo_mangle_applied_fuel_mono
+theorem kayo_mangle_type_step_eq (__r : kayo_mangle_appliedIn → Outcome kayo_mangle_appliedOut) (t : KType) :
+    kayo_mangle_type_step __r (.call_mangle_type t) =
+      KayoProg.run (do let v ← __kayo_body_mangle_type t; pure (.ret_mangle_type v)) __r := rfl
+def __kayo_fn_mangle_applied_fuel (fuel : Nat) (head : String) (args : (List KType)) : Outcome String := do
+  match ← runFuel kayo_mangle_applied_step fuel (.call_mangle_applied head args) with
+  | .ret_mangle_applied v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_mangle_applied := @__kayo_fn_mangle_applied_fuel
+def __kayo_fn_mangle_applied (head : String) (args : (List KType)) : Outcome String := __kayo_fn_mangle_applied_fuel defaultFuel head args
+def __kayo_fn_mangle_type_fuel (fuel : Nat) (t : KType) : Outcome String := do
+  match ← runFuel kayo_mangle_applied_step fuel (.call_mangle_type t) with
+  | .ret_mangle_type v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_mangle_type := @__kayo_fn_mangle_type_fuel
+def __kayo_fn_mangle_type (t : KType) : Outcome String := __kayo_fn_mangle_type_fuel defaultFuel t
+end
 @[expose] def __kayo_fn_val_to_u256 (v : KVal) : (Option KayoU256) :=
   Id.run ((match v with | (KVal.U256Val u) => (pure (Option.some u)) | (KVal.Int _ n) => (pure (Option.some (kayoIntToU256 n))) | _ => (pure Option.none)) : Id (Option KayoU256))
 @[expose] def __kayo_fn_cast_source (w : KWidth) (v : KVal) : KayoRes (Option Int) :=
@@ -1116,6 +1083,8 @@ def __kayo_fn_fw_unary (w : KWidth) (n : Int) (op : String) (a : Int) : Outcome 
   (__kayo_fn_mask_width w ((a : Int) * b))
 @[expose] def __kayo_checked_wrapping_mul_int (w : KWidth) (a : Int) (b : Int) : KayoRes Int :=
   (do let __k_arg_0 ← (KayoLift.kLift (KayoInt.kMul a b)); KayoLift.kLift (__kayo_checked_mask_width w __k_arg_0))
+@[expose] def __kayo_fn_name_instance (t : KType) (v : KVal) : Outcome KVal :=
+  ((do let __k_lv_0 ← (match t with | (KType.Named n) => (pure (n, ([] : List KType))) | (KType.Generic n ts) => (pure (n, (__kayo_fn_type_list_vec ts))) | _ => (pure ("", ([] : List KType)))); (let __k_p1_10 := (__k_lv_0).1; let __k_p2_11 := (__k_lv_0).2; (let m := __k_p1_10; (let args := __k_p2_11; (match v with | (KVal.List steps) => (do let __k_scrut_1 ← (KayoLift.kLift (__kayo_fn_last_val steps)); (match __k_scrut_1 with | (Option.some (KVal.Step sm tps st ev)) => (if (sm == m) then (do let __k_lv_5 ← (do let __k_fl_2 ← (pure args); let __k_fi_3 ← (if (args == ([] : List KType)) then (pure m) else (KayoBody.lift (__kayo_fn_mangle_name m))); __k_fl_2.foldlM (fun acc a => (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_mangle_type a)); pure (KayoConcat.kConcat (KayoConcat.kConcat acc "__") __k_b_4))) __k_fi_3); (let inst := __k_lv_5; (let named := (KVal.Step sm (KayoMap.insert tps (__kayo_fn_instance_key ) (KVal.Str inst)) st ev); (do let __k_ca_9 ← (do let __k_a_8 ← (do let __k_n_7 ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (steps).length) (1 : UInt64))); pure (kayoListTake steps __k_n_7)); pure (__k_a_8 ++ [named])); pure (KVal.List __k_ca_9))))) else (pure v)) | _ => (pure v))) | _ => (pure v)))))) : KayoBody Unit Unit Empty KVal).run (fun _ => .timeout)
 def __kayo_fn_attr_highlight_scope (attrs : (List KAttr)) («def» : String) : KayoRes String :=
   (match attrs with | [] => (pure «def») | ((KAttr.Arg "highlight" sc) :: _) => (pure sc) | (_ :: rest) => (KayoLift.kLift (__kayo_fn_attr_highlight_scope rest «def»)))
 def __kayo_fn_attr_is_skip (attrs : (List KAttr)) : KayoRes Bool :=

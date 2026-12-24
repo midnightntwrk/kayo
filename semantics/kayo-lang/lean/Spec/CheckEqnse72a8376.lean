@@ -54,6 +54,50 @@ theorem check_grammar_prod_types_request_run (__k : Nat) (ds : (List KGrammarIte
   cases __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env <;> rfl
 
 
+theorem resource_args_zero (names : (List String)) (ts : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resource_args_fuel 0 names ts env = .timeout := rfl
+
+theorem resource_args_raw_succ (__k : Nat) (names : (List String)) (ts : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resource_args_step (__k + 1) (.call_resource_args names ts env) =
+      tagOutcome kayo_resource_argsOut.ret_resource_args (KayoProg.run (__kayo_body_resource_args names ts env) (runFuel kayo_resource_args_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resource_args names ts env) (runFuel kayo_resource_args_step __k) kayo_resource_argsOut.ret_resource_args
+
+theorem resource_args_succ (__k : Nat) (names : (List String)) (ts : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resource_args_fuel (__k + 1) names ts env = KayoProg.run (__kayo_body_resource_args names ts env) (runFuel kayo_resource_args_step __k) := by
+  unfold __kayo_fn_resource_args_fuel
+  rw [resource_args_raw_succ]
+  cases KayoProg.run (__kayo_body_resource_args names ts env) (runFuel kayo_resource_args_step __k) <;> rfl
+
+theorem resource_args_dispatch (__k : Nat) (names : (List String)) (ts : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resource_args_step __k (.call_resource_args names ts env) = tagOutcome kayo_resource_argsOut.ret_resource_args (__kayo_fn_resource_args_fuel __k names ts env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resource_args_raw_succ, resource_args_succ]
+
+theorem resource_args_return_tag (__k : Nat) (names : (List String)) (ts : (List KType)) (env : CheckEnv) (__out : kayo_resource_argsOut)
+    (__h : runFuel kayo_resource_args_step __k (.call_resource_args names ts env) = .ok __out) :
+    ∃ __v : (List (String × String)), __out = .ret_resource_args __v ∧ __kayo_fn_resource_args_fuel __k names ts env = .ok __v := by
+  rw [resource_args_dispatch] at __h
+  cases __r : __kayo_fn_resource_args_fuel __k names ts env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resource_args_request_eval {ε : Type} (__k : Nat) (names : (List String)) (ts : (List KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resource_args (ε := ε) names ts env) (runFuel kayo_resource_args_step __k) =
+      match __kayo_fn_resource_args_fuel __k names ts env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resource_args KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resource_args_dispatch]
+  cases __kayo_fn_resource_args_fuel __k names ts env <;> rfl
+
+theorem resource_args_request_run (__k : Nat) (names : (List String)) (ts : (List KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resource_args (ε := Empty) names ts env) (runFuel kayo_resource_args_step __k) = __kayo_fn_resource_args_fuel __k names ts env := by
+  unfold KayoProg.run
+  rw [resource_args_request_eval]
+  cases __kayo_fn_resource_args_fuel __k names ts env <;> rfl
+
+
 theorem closed_type_zero (t : KType) (level : String) :
     __kayo_fn_closed_type_fuel 0 t level = .timeout := rfl
 

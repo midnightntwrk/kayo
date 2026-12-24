@@ -1177,7 +1177,7 @@ fn round2_empty_corpus() {
 fn round2_standalone_imports() {
     let report = audit_fixture("semantics/kayo-lang/spec/main.kayo");
     assert_eq!(report.proofs.laws_proved, 10);
-    assert_eq!(report.cases.len(), 2);
+    assert_eq!(report.cases.len(), 3);
     assert!(
         report
             .cases
@@ -1216,7 +1216,7 @@ fn round3_no_tests() {
 fn round3_directory_imports() {
     let report = audit_fixture("semantics/kayo-lang/spec");
     assert!(report.gate_ok && report.soundness_ok);
-    assert_eq!((report.cases.len(), report.proofs.laws_proved), (2, 10));
+    assert_eq!((report.cases.len(), report.proofs.laws_proved), (3, 10));
     assert!(report.cases.iter().all(|c| c.outcome_kind == "finished"));
 }
 
@@ -1247,7 +1247,7 @@ fn round3_unmanifested_directory() {
 fn round4_zero_test_static_refusals() {
     for (path, properties) in [
         ("semantics/kayo-lang/compiler-refusals/linear-shadowing.kayo", 10),
-        ("semantics/kayo-lang/compiler-refusals", 19),
+        ("semantics/kayo-lang/compiler-refusals", 10),
     ] {
         let report = audit_fixture(path);
         let checks = report
@@ -2638,8 +2638,10 @@ machine Worker {
 fn id_machine(m: Worker) -> Worker { m }
 test t { 1 }
 ";
+    let core = check_and_elaborate(&parse_program(phantom_mpe_src).expect("parse phantom"))
+        .expect("M3a demand-driven synthesis must synthesize Worker__Inst for fn-only machine");
     assert!(
-        check_and_elaborate(&parse_program(phantom_mpe_src).expect("parse phantom")).is_err(),
-        "verify_core must reject unembedded Worker__Inst that backends do not synthesize"
+        core.structs.iter().any(|s| s.name == "Worker__Inst"),
+        "Worker__Inst must be synthesized on demand"
     );
 }
