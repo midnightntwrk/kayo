@@ -1,0 +1,91 @@
+---
+title: Hillclimbing & Mutation Testing
+description: Drive specification quality with hillclimb.toml, the nine assertion families, conic mutation testing, and content-hashed REVIEW.toml sign-offs.
+---
+
+`kayo hillclimb` is Kayo's unified verification, coverage, mutation-testing, and proof-gate runner for `.kayo` specifications and external reference oracles.
+
+```bash
+# Run the full verification gate
+kayo hillclimb semantics/kayo-lang --gate
+
+# List the highest-leverage remaining gaps (uncovered rules, surviving mutants, failed assertions)
+kayo hillclimb semantics/kayo-lang --next
+
+# Render an interactive HTML dashboard or serve it locally
+kayo hillclimb semantics/kayo-lang --html report.html
+kayo hillclimb semantics/kayo-lang --serve
+```
+
+## The nine specification assertion families
+
+Configure declarative invariants under `[hillclimb]` in `hillclimb.toml`. Any failed assertion appears in `--next` and fails `--gate`:
+
+```toml
+[hillclimb]
+determinism = "strict"
+determinism_overrides = { Dispatcher = "ordered" }
+progress = "deadlock_free"
+progress_overrides = { Dispatcher = "no_dead_rules" }
+totality = "total_fns"
+step_complexity = "o1"
+step_complexity_overrides = { Loader = "any" }
+codec_policy = "bijective"
+codec_policy_overrides = { Text = "roundtrip" }
+allowed_effects = []
+bounds = "strict"
+lean_proofs = "verified"
+laws = "all_proved"
+noninterference = "strict"
+secret_tapes = { Worker = ["key"] }
+```
+
+| Assertion | What it enforces |
+|---|---|
+| `determinism` | `ordered` bans `unconstrained<T>()`; `strict` additionally proves all autonomous rule pairs disjoint with zero inconclusive pairs. |
+| `progress` | `no_dead_rules` checks reachability and execution of every rule; `deadlock_free` additionally requires transition coverage of every non-terminal state. |
+| `totality` | `total_fns` forbids `partial fn` declarations. |
+| `step_complexity` | `o1` enforces acyclic function/constant graphs and restricts operations to the constant-cost allowlist. |
+| `codec_policy` | `roundtrip` checks decode-after-encode; `bijective` adds canonical encoding, Van Wyk highlight totality, and lossless CST recovery on primary string grammars. |
+| `allowed_effects` | Allowlists external hook namespaces and machine effects (`[]` requires a self-contained spec). |
+| `bounds` | `strict` rejects checked-arithmetic overflow warnings, unsupported operations, and inconclusive Z3 bounds results. |
+| `lean_proofs`, `laws` | `verified` requires Lean kernel, declaration, and axiom audits (`{propext, Classical.choice, Quot.sound}`); `all_proved` requires every Z3-unknown law to be discharged by a Lean theorem or explicit law waiver. |
+| `noninterference` | `strict` verifies 2-copy self-composition independence of public outputs from `secret_tapes`. |
+
+## Corpora, domains & subjects
+
+`hillclimb.toml` cleanly separates test discovery (`[[corpus]]` / `[[case]]`), named selection slices (`[domain.<name>]`), and comparison participants (`[[subject]]` with `role = "spec" | "oracle" | "object"`):
+
+```toml
+[[corpus]]
+name = "core"
+glob = "corpus/core/*.kayo"
+expect_ext = ".expect"
+budget = { call_fuel = 100_000 }
+
+[[subject]]
+kind = "native"
+
+[[subject]]
+kind = "core-eval"
+domain = "core"
+
+[[subject]]
+kind = "expected"
+role = "oracle"
+
+[coverage]
+domain = "core"
+
+[mutations]
+domain = "core"
+```
+
+External reference oracles (WebAssembly `.wast` via `wasmtime`, Rust Stable-MIR, Ethereum EVM state tests, or any JSONL subprocess via `kind = "command"`) plug in through the same `[[subject]]` interface.
+
+## Conic mutation testing & `REVIEW.toml` v2
+
+- **Dependency cones (`CaseDepSet`)**: Tracks positive declaration dependencies and negative machine-rule dependencies, verified by Spec-EMI dead-branch checks. Mutation campaigns evaluate only cases inside each mutant's dependency cone and cache 1-eval `MutantKillWitness` records for fast deterministic re-verification.
+- **Declared `gap`s and `XPass` detection**: Incomplete cases may pin `gap = "ok:unsupported:..."` (visible in `--next`, never earning coverage or mutation credit). Once a pinned gap or waiver starts passing `expect`, `--gate` fails with `XPass` so stale pins are removed promptly.
+- **Content-hashed sign-offs (`kayo review`)**: `REVIEW.toml` v2 binds approvals and waivers to both `outcome_blake3` and `semantic_blake3`, detects orphaned entries, and supports format-only diffs (`kayo review --format-only`).
+- **Semantic bisection**: When a semantic diff breaks a case, in-memory `ddmin` bisection (`audit::bisect`) isolates the minimal culpable declaration subset in one shot without `git bisect`.

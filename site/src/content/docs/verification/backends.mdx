@@ -1,0 +1,64 @@
+---
+title: Five Sibling Backends
+description: How Kayo lowers a sealed span-free CoreProgram IR into CoreEval, NativeLayer, SymbolicLayer, KoreLean, and LeanLayer with differential parity.
+---
+
+Every `.kayo` file or `kayo.toml` project elaborates into a single sealed, span-free, structurally verified `CoreProgram` IR with an order-independent World-1 BLAKE3 digest. That IR is the sole boundary shared by Kayo's five canonical execution and proof legs:
+
+```text
+.kayo / kayo.toml ──► CoreProgram (span-free, verified, World-1 BLAKE3)
+                        │
+     ┌──────────────────┼───────────┬───────────────┬──────────────┐
+     ▼                  ▼           ▼               ▼              ▼
+  CoreEval         NativeLayer SymbolicLayer    KoreLean       LeanLayer
+ (ref. IR)        (Rust/WASM)  (KORE + Z3)    (Lean KORE)     (Lean 4.37)
+```
+
+## The five canonical legs
+
+| Leg | Role | Key Properties |
+|---|---|---|
+| **CoreEval** | Direct Core-IR reference interpreter | Checked fixed-width arithmetic, exact `Int`, live Wasm Component `extern hook` dispatch, `query` streaming, and `mapping`/`grammar` execution. |
+| **NativeLayer** | Zero-interpreter Rust / WASM AOT codegen | `#![no_std]`-ready crates with typed `step`, session-typed `states` coroutines, `O(1)` streaming queries, `wasmtime 51` / `pulley32` Wasm Components, and persistent content-addressed batch runners (`~/.cache/kayo/native-runners`). |
+| **SymbolicLayer** | Standard Reference-K 7.1.337 KORE lowering | Executed natively by `kayo-symbolic` with live Wasmtime hook dispatch, keeping source laws separate from executable simplification axioms. |
+| **KoreLean** | Certified Lean 4 KORE evaluator | Executes the lowered KORE definition inside `kore-in-lean/` with proof-carrying certificate replay (`Exec.verify`). |
+| **LeanLayer** | Direct Lean 4.37.0 extraction | Deterministic, zero-`sorry`, zero-`axiom`, zero-`native_decide` Lean 4 (`Spec/<Module>.lean`) emitting computable `step_fn`, inductive `Step`, `step_sound`, `step_complete`, `deterministic`, codec roundtrips, and `readonly` preservation theorems. |
+
+## Generated Lean theorems
+
+When emitting a specification to Lean 4 (`kayo dsl emit` or `kayo lean emit`), Kayo automatically generates and proves structural contracts alongside your machine definitions:
+
+| Generated declaration | Contract |
+|---|---|
+| `*_step_sound` / `*_step_complete` | Exact equivalence between computable `*_step_fn` and the inductive `Step` relation. |
+| `*_deterministic` | Uniqueness of autonomous transitions (`Deterministic (StepRel hooks)`). |
+| `*_encode_decode_canonical` | Decoding `raw` to `some val` implies encoding `val` recovers `raw` verbatim. |
+| `*_decode_encode_roundtrip` | Decoding the encoding of `val` returns `some val` (with `*_well_formed` hypothesis for packed bitfields). |
+| `*_readonly_step` / `*_readonly_star` | Every autonomous step (and finite run) preserves all `readonly` tapes. |
+| `*_readonly_input` | Invoking a callable input rule preserves all `readonly` tapes. |
+| `<child>_refines_<base>` | Instantiates `KayoRefinement` connecting child steps to zero or more base steps. |
+
+## NativeLayer batch runners & mutant schemata
+
+For large conformance suites and mutation campaigns, Kayo avoids recompiling Rust per test case:
+
+- **Persistent JSONL runner**: Compiles the World-1 library and JSONL driver once with `rustc -C opt-level=2`, keyed by semantic digest, generated sources, runtime sources, compiler version, and flags. Warm runs spend `0 s` recompiling.
+- **Opt-in instrumented coverage**: Separate cache key with per-thread counters drained per case, matching CoreEval coverage 100%.
+- **Native mutant schemata**: Compiles baseline and compatible mutants once per campaign, dispatching by variant ID and replaying proposed kills through CoreEval for confirmation.
+
+## Differential comparison
+
+Compare any single `.kayo` file, `kayo.toml` project, corpus directory, or manifest across legs:
+
+```bash
+# Compare a single spec across all legs
+kayo dsl compare semantics/kayo-lang/corpus/17-law-steps-invariant-term.kayo
+
+# Include anti-shortcut metamorphic properties and Core-IR mutation kills
+kayo dsl compare semantics/kayo-lang/corpus/ --properties --mutations
+
+# Inspect the sealed CoreProgram IR directly
+kayo core dump semantics/kayo-lang/corpus/01-wrapping-arith.kayo
+```
+
+All emitted KORE, Rust/Cargo, and Lean/Lake artifacts stay free of embedded global digest churn — provenance lives in sidecar `manifest.json` files paired with write-if-changed emission.

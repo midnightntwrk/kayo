@@ -1,0 +1,74 @@
+---
+title: CLI Reference
+description: Complete command reference for the unified kayo CLI across language compilation, verification, formatting, LSP, Lean, and KORE tooling.
+---
+
+The unified `kayo` CLI (`kayo-cli`) exposes language authoring, formal verification, formatting, IDE, Lean, and KORE corpus tools under one binary.
+
+## Top-level commands
+
+| Command | Purpose |
+|---|---|
+| `kayo dsl <action>` | Direct `.kayo` language commands (`check`, `emit`, `prove`, `run`, `compare`, `wit`, `editor-bundle`, `build-component`, `run-component`, `componentize`, `mutations`, `adapter`). |
+| `kayo hillclimb <dir>` | Run parity, coverage, mutations, assertions, Z3/Lean proofs, `--next`, `--gate`, and `--html` / `--serve` dashboards. |
+| `kayo check <dir>` | Fast inner-loop manifest check against expectations and optional `--mutations MUTATIONS.toml`. |
+| `kayo review <dir>` | Manage content-hashed corpus sign-offs and waivers in `REVIEW.toml` v2 (including `--format-only`). |
+| `kayo fmt [paths...]` | Format `.kayo` or custom `--spec` DSL files with 6-part CST self-checking (`--check`, `--changed`, `--staged`, `--diff`, `--json`, `--stdin`). |
+| `kayo lsp` | Launch the LSP 3.17 server over `--stdio` (native `.kayo` or `--spec <kayo.toml> --grammar <Name>`). |
+| `kayo inspect <file>` | 1-shot structured diagnostics, symbols, hover, blast-radius, and Z3 inspection for humans and agents. |
+| `kayo diff <a> <b>` | Declaration-level semantic diff over `DefDigest { I, S, T }` and transitive reverse-cone blast radius. |
+| `kayo resolve <a> <b>` | Classify imported name changes as `DropIn`, `Recheck`, or `Breaking`. |
+| `kayo explain <code>` | Explain a canonical `KY####` diagnostic refusal code (`--list` shows all registered codes). |
+| `kayo core dump <file>` | Print canonical typed `CoreProgram` IR for a pure `.kayo` file. |
+| `kayo lean <action>` | Emit, build, audit, certify, and compare Lean 4 proof projects (`audit`, `certify`, etc.). |
+| `kayo kore <action>` | KORE & KORE-in-K corpus tools (`parse`, `print`, `validate`, `digest`, `kast`, `sentences-equal`, `replace-attributes`, `coherence`, `rulings`, `expect`, `census`, `transform`). |
+| `kayo run <target>` | Execute a `.kayo` file, `kayo.toml` project, or compiled KORE bundle. |
+| `kayo cache <action>` | Maintain the content-addressed cache (`gc`, `verify`, `stats`). |
+| `kayo refine` | Tree-shake, pin, emit `kayo2lean v2`, and run the 6-kernel comparator gate. |
+| `kayo sign-off` / `revoke` | Write `trust-ledger.toml`, `contract-diff.kayo`, `chain.html`, CRDT sign-offs, and revocations. |
+| `kayo selftest prims` | Run built-in 8-leg guarded-primitive parity self-tests. |
+
+## `kayo dsl` subcommands
+
+```bash
+# Parse, overlap-check, and validate lowered KORE (--fast skips KORE)
+kayo dsl check path/to/spec.kayo [--fast]
+
+# Discharge pure laws, M::steps invariants, overlaps, and bounds via Z3
+kayo dsl prove path/to/spec.kayo
+
+# Emit Native Rust, Symbolic KORE, Lean 4, and Tooling artifacts
+kayo dsl emit path/to/kayo.toml --out-dir dist/emitted [--mutants 8]
+
+# Run tests on selected legs (core-eval, symbolic, native, lean)
+kayo dsl run path/to/spec.kayo --legs core-eval,native
+
+# Differential comparison with optional metamorphic properties and mutations
+kayo dsl compare path/to/corpus/ \
+  --legs core-eval,symbolic,native,lean,tooling \
+  [--properties] [--mutations] [--oracle "cmd ..."]
+
+# Emit WIT interfaces and build/run composable WebAssembly Components
+kayo dsl wit path/to/kayo.toml -o spec.wit
+kayo dsl build-component path/to/kayo.toml --out dist/spec.component.wasm
+kayo dsl run-component dist/spec.component.wasm --hook dist/hook.component.wasm
+
+# Generate VS Code and Neovim editor bundles from any grammar block
+kayo dsl editor-bundle path/to/kayo.toml --out editors --ext .kayo
+```
+
+## `kayo kore` subcommands
+
+```bash
+# Structural KORE parsing, validation, canonical printing, BLAKE3 digest, and KAST JSON
+kayo kore parse definition.kore [--pattern]
+kayo kore validate definition.kore [--pattern]
+kayo kore print definition.kore [--pattern]
+kayo kore digest definition.kore [--pattern --alpha-invariant]
+kayo kore kast definition.kore [--pattern]
+
+# Normative corpus coherence, ruling validation, and sidecar expectation checks
+kayo kore coherence semantics/kore
+kayo kore rulings semantics/kore
+kayo kore expect --check semantics/kore
+```

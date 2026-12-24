@@ -1,0 +1,44 @@
+---
+title: SMT Proving with Z3
+description: Discharge pure laws, 1-step M::steps invariants, rule guard disjointness, arithmetic overflow bounds, and noninterference via Z3.
+---
+
+`kayo dsl prove` lowers World-1 obligations strictly through Kayo's closed `SmtIr` into Z3 with deterministic settings (`smt.random_seed 0` and fixed `rlimit`).
+
+## What `kayo dsl prove` checks
+
+Running `kayo dsl prove <target>` discharges four classes of obligations in one pass:
+
+1. **Pure equational `law`s**: Quantified formulas over unbounded `Int`, fixed-width integers (`U8`–`U256`, `I64`), IEEE-754 `F32`/`F64` (SMT-LIB2 `FloatingPoint` `RNE`), booleans, constants, and helper functions.
+2. **1-step inductive `M::steps` machine laws**: Checked independently against every rule of machine `M`. On refutation, Kayo reports the exact violating rule and a concrete counterexample state.
+3. **Rule guard disjointness**: For pairs of autonomous rules that syntactic overlap analysis could not separate, Z3 checks `guard_a ∧ guard_b` (`unsat` → `Disjoint`, `sat` → concrete overlapping witness state).
+4. **Static checked-arithmetic bounds**: Verifies that fixed-width `+`, `-`, `*`, `/`, `%`, and unary `-` cannot overflow or divide by zero under the enclosing function or rule `requires` preconditions.
+
+```bash
+kayo dsl prove semantics/kayo-lang/corpus/17-law-steps-invariant-term.kayo
+```
+
+## Hardening guarantees
+
+Kayo's Z3 integration enforces several anti-false-positive safeguards:
+
+- **Vacuity refusal**: Premises-only vacuity detection rejects laws whose assumptions are unsatisfiable so a contradictory precondition never passes silently.
+- **Concrete model replay**: Every `Refuted` counterexample model returned by Z3 is replayed through `CoreEval` before being cached or reported.
+- **Explicit `ToolError` separation**: Solver crashes, missing `z3` binaries, or timeouts are reported as `LawProofStatus::ToolError` rather than `Unknown` or `Proved`.
+- **Version-pinned Z3 CAS**: Cache keys include `z3_version()` and persist **only** `Proved` and replayed `Refuted` verdicts — never `Unknown` or `ToolError`.
+
+## Checking noninterference & constant-time runs
+
+In `hillclimb.toml`, declaring `noninterference = "strict"` paired with `secret_tapes = { Worker = ["key"] }` instructs Z3 to run a 2-copy self-composition check on each configured rule:
+
+- Public tapes, control state, and arguments are shared across both copies; secret tapes vary independently.
+- Z3 verifies that independent secrets preserve ordered rule dispatch, refusal codes, successful execution, public tape updates, emitted events, return values, and resulting control state.
+
+To lift one-step noninterference into multi-step **constant-time runs** in Lean 4, prove `StepNonInterferent R Obs EqPub` in `KayoPrelude.Machine`:
+
+- `StepNonInterferent.same_steps` proves that any two terminal runs from publicly related inputs execute the **exact same number of machine transitions** and end in related states with equal observations.
+- `StepEventNonInterferent.same_trace` additionally proves full event-trace equality.
+
+<Aside type="note">
+`same_steps` guarantees constant transition count in the machine semantics; it does not make claims about host hardware timing of individual transitions.
+</Aside>

@@ -1,0 +1,101 @@
+---
+title: Types, Functions & Patterns
+description: Primitives, algebraic data types, linear and affine resources, total functions, and exhaustive pattern matching in kayo-lang.
+---
+
+`kayo-lang` combines algebraic data types, exact and checked numeric types, opt-in resource linearity, and pure total functions.
+
+## Primitives & containers
+
+| Category | Types |
+|---|---|
+| **Scalars** | `Unit`, `Bool`, `Str`, `Bytes` |
+| **Exact integer** | `Int` (unbounded mathematical integers `ℤ`) |
+| **Checked fixed-width** | `U8`, `U16`, `U32`, `U64`, `I64`, `U256` |
+| **IEEE-754 floats** | `F32`, `F64` (deterministic canonical-NaN software IEEE-754) |
+| **Containers** | `Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`, `Set<T>`, `Pool<M>`, `Cst<T>`, `Span`, N-ary tuples `(A, B, ...)` |
+
+Numeric types never coerce implicitly: integer literals take their type from context and must fit its range, and mixing widths requires explicit conversions such as `U8::to_int(x)`. Bitwise operators (`&`, `|`, `^`, `<<`, `>>`) are defined on fixed-width integers only (never on `Int` or `F32`/`F64`). Collection lengths, indices, slice endpoints, and `Span` fields use `U64`.
+
+## Structs, enums & resource linearity
+
+```kayo
+import word::{addmod_word};
+
+const GAS_BASE: U64 = 2;
+
+pub struct Point {
+    x: U64,
+    y: U64,
+}
+
+// Must be consumed exactly once across every control-flow branch
+linear struct TransferAsset {
+    to: U64,
+    amount: U64,
+}
+
+// Consumed at most once; drop explicitly with `discard(h)`
+affine struct Hit {
+    target: U64,
+    dmg: U64,
+}
+
+enum Expr<T> {
+    Lit(T),
+    Add { lhs: Expr<T>, rhs: Expr<T> },
+}
+```
+
+Resource linearity propagates transitively through structs, tuples, options, and lists:
+
+- Reading a copyable field (`hit.target`) borrows without consuming the enclosing resource.
+- Projecting a `linear` or `affine` field with `.field` is statically refused (`linear-field-borrow`) — destructure the enclosing struct instead.
+- Wildcards (`let _ = asset;`) and `..` rest patterns that omit linear or affine fields are statically refused.
+- Linearity is checked statically and erased before Rust, KORE, Z3, and Lean emission.
+
+## Pure functions & termination
+
+`fn` is pure, first-order, and **total by default**:
+
+```kayo
+fn eval_add(a: U8, b: U8) -> U8 {
+    a + b
+}
+
+// Explicit termination measure lowers to Lean `termination_by`
+#[decreases(e)]
+fn exp_loop(acc: U256, b: U256, e: U256) -> U256 {
+    if e == 0 {
+        acc
+    } else {
+        exp_loop(acc * b, b * b, e >> 1)
+    }
+}
+```
+
+- Use `partial fn` to opt into general recursion (which `totality = "total_fns"` in `hillclimb.toml` can statically forbid).
+- Inside `fn`, `?` propagates `Option::None` or `Result::Err`. Inside a `rule`'s `where` block, `?` is permitted **only** on `Option` (indicating rule match failure), never `Result`.
+
+## Pattern matching & pipes
+
+Patterns support literals, wildcards `_`, constructors, struct patterns (`S { f, .. }`), or-patterns (`P1 | P2`), non-linear repeated variables (desugared to fresh binders plus equality guards), list slice patterns (`[hd, tl @ ..]`), `expr is Pat` predicates, and at-bindings (`x @ Pat`).
+
+```kayo
+fn is_pair_equal(pair: (U64, U64)) -> Bool {
+    match pair {
+        (x, x) => true,
+        _      => false,
+    }
+}
+```
+
+### Pipes & collection combinators
+
+The pipe operator `x |> f(a, b)` desugars to `f(x, a, b)` and pairs with deterministic Futhark-style collection combinators:
+
+- `List::fold`, `List::filter_map`
+- `Map::map_step`, `Map::retain`, `Map::reduce_by_key`
+- `Pool::spawn`, `Pool::map_step`, `Pool::len`, `Pool::entries`
+
+Element-local `map_step` loops are pure and confluent in canonical sorted key order, and `Map::reduce_by_key` combinators can have their associativity/commutativity verified in Z3 or Lean 4.

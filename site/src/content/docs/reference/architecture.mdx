@@ -1,0 +1,44 @@
+---
+title: Architecture & Crate Layering
+description: Kayo's 3-stage roadmap, strict acyclic L0–L6 crate layering, standing constraints C-01 through C-08, and workspace guardrails.
+---
+
+Kayo is structured around a strict acyclic crate hierarchy (`L0`–`L6`) and an independent Lean 4.37.0 foundation (`kore-in-lean/`).
+
+## Macro 3-stage roadmap
+
+1. **Stage 1 (KORE Engine & Normative Corpus)**: Clean-slate Rust engine (`kayo-kore`, `kayo-hooks`, `kayo-symbolic`, `kayo-check`) anchored to the normative KORE corpus (`semantics/kore/`).
+2. **Stage 2 (`kore-in-lean/`)**: Decoupled Lean 4.37.0 KORE model theory (`KoreLean.Logic`), certified evaluator with proof-carrying replay, and `P3` model checker sharing the same repository pin as `semantics/kore/`.
+3. **Stage 3 (Unified Proof Bridge)**: Connects `kayo-dsl`'s `LeanLayer` (`Spec.lean`) and external K/KORE definitions to `KoreLean.Logic`'s `KoreLean.Bridge.Presentation` via `lean/kayo-bridge/`.
+
+## Strict acyclic crate layering
+
+| Layer | Crate | Role |
+|---:|---|---|
+| **L0** | `kayo-kore` | Interned KORE AST, 2-token streaming lexer, compact printer, BLAKE3 canonical digest, zero-alloc `Pattern::drop`, structural KORE-to-KAST bridge. |
+| **L1** | `kayo-hooks` | Single-source `HookId` + `HookDescriptor` table, pure-Rust exact domain math (`FloatFormat`, `SmallInt`, `float_exact`), optional capped-pool Wasmtime guest hooks. |
+| **L2** | `kayo-bundle` | Unified `manifest.json` `CompiledBundle`, hot `sentence_provenance` + cold `.prov.zst`, `BuildFingerprint`, `TelemetrySink`. |
+| **L2.5** | `kayo-k-prelude` *(opt)* | Opt-in Reference-K 7.1.337 standard prelude files (NCSA-licensed), enabled only under the `embedded-k-prelude` feature. |
+| **L3** | `kayo-k-frontend` | Boxed legacy K-language frontend (fail-closed lowering, hybrid-DFA lexer, arena Earley parser; tracked for replacement by `semantics/k-in-kayo/`). |
+| **L4** | `kayo-symbolic` | Strictly symbolic KORE execution, matching, simplification, Z3, `RunRequest` / `ReadingPolicy` / `ExecutionBudget` / `EvalTrace`. |
+| **L5** | `kayo-dsl` | Standalone `kayo-lang` compiler: sealed `CoreProgram` IR, sibling backends (`CoreEval`/`Native`/`Symbolic`/`Lean`), `ToolingLayer`, Wasm Components, `hillclimb.toml` drivers, Z3 `prove`, `kayo fmt`, and `kayo lsp`. |
+| **L5** | `kayo-check` | Generic obligation, mutation, comparison, coverage, and property engine: binary CAS with locked fail-closed `gc`, serde lockfile, `kayo-adapter/1` JSONL. |
+| **L5.5** | `kayo-kore-corpus` *(leaf)* | KORE-in-K corpus tooling (coherence, rulings, `end.toml` derivation, equivalence transforms). No L0–L5 core crate may depend on it. |
+| **L6** | `kayo-cli` | Unified `clap` CLI, warm JSONL daemon, benchmark harness, and 3-tier cached differential oracle. |
+
+Supporting crates include `kayo-browser` (a `wasm32-unknown-unknown` JSON facade over elaboration, KORE lowering, `CoreEval`, and `NativeSymbolicEngine`), `kayo-native-rt`, `kayo-cas-core`, `kayo-budget`, `kayo-process`, `kayo-par`, `kayo-telemetry`, and the modular `kayo-lang-*` crates.
+
+## Standing constraints (`C-01`–`C-08`)
+
+- **`C-01` (Strictly Symbolic Backend)**: `kayo-symbolic` stays strictly symbolic; concrete execution speed belongs to `NativeLayer` and `LeanLayer`.
+- **`C-02` (Decoupled Lean Package)**: `kore-in-lean/` lives as an independent Lake package with zero Cargo coupling.
+- **`C-03` (Reference-K 7.1.337 & Standard KORE Compatibility)**: Emitted `definition.kore` remains valid standard KORE with symbol-signature parity.
+- **`C-04` (First-Principles Correctness)**: Never parse, print, compare, normalize, or interpret K or KORE in Python, regex, or shell text tools.
+- **`C-05` (Native Symbolic Engine)**: `kayo-symbolic` executes KORE directly in Rust with zero external interpreter dependencies in the default path.
+- **`C-06` (Anti-Overfitting)**: Keep core L0–L5 crates free of corpus-specific assumptions and validate against held-out external specifications.
+- **`C-07` (Cached Reference-K Oracle by Default)**: Default Tier-0 differential checks (`< 100 ms`) read frozen snapshots and permanent caches; live Reference-K runs only on explicit `--oracle=ref-k-live`.
+- **`C-08` (Clean Domain Naming)**: Every crate, module, type, flag, and test uses plain, idiomatic, domain-descriptive Rust names.
+
+## Licensing
+
+Kayo is dual-licensed under **MIT** or **Apache-2.0**, at your option. Core library crates (`kayo-kore`, `kayo-hooks`, `kayo-bundle`, `kayo-symbolic`, `kayo-dsl`, `kayo-k-frontend` with default features, `kayo-check` with default features, and `kore-in-lean`) contain exclusively MIT/Apache-2.0 code; optional Reference-K 7.1.337 prelude files live solely in the opt-in `kayo-k-prelude` crate under the University of Illinois/NCSA Open Source License.
