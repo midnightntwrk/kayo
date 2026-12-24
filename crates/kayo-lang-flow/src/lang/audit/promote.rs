@@ -6,7 +6,7 @@
 //! A Rust `#[test]` is never a promotion; [`export_debug_rust_repro`] only prints a debugging aid.
 
 pub use kayo_lang_eval::lang::reduce::{reduce_trace, reduce_val};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::buckets::BucketKey;
 use super::{ObligationSpec, load_flow_audit_metadata};
 use crate::lang::LangError;
+use crate::lang::ast::TopItem;
 use crate::lang::compare::CompareLeg;
 use crate::lang::flow::{KayoFlowManifest, run_kayo_flow};
 use crate::lang::parser::parse_program;
@@ -32,7 +33,8 @@ pub const PROMOTED_CATEGORY: &str = "Fuzz Regression";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FindingKind {
-    /// One Kayo `test` block that runs a machine trace.
+    /// One Kayo `test` block that runs a machine trace, after the [`observer_name`] machine when
+    /// the test shows returned values.
     KayoTest,
     /// One corpus file of a `driver = "source"` specification.
     CorpusFile,
@@ -176,15 +178,47 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), LangError> {
         .map_err(|e| io_error(path, &e))
 }
 
-/// Holds an exclusive lock on the directory of `path` until the result is dropped.
-fn lock_directory(path: &Path) -> Result<File, LangError> {
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    File::open(dir)
-        .and_then(|file| file.lock().map(|()| file))
-        .map_err(|e| io_error(dir, &e))
+/// Canonical directories of the files that a promotion into `manifest_path` rewrites.
+/// The ascending order is the lock order, so concurrent promotions cannot deadlock.
+fn promotion_directories(manifest_path: &Path) -> Result<BTreeSet<PathBuf>, LangError> {
+    let manifest = KayoFlowManifest::load(manifest_path)?;
+    let mut files = vec![manifest_path.to_path_buf()];
+    if manifest.spec.driver == "kayo-tests" {
+        files.push(entry_module(manifest_path, &manifest)?);
+    }
+    files
+        .iter()
+        .map(|path| {
+            let dir = path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            dir.canonicalize().map_err(|e| io_error(dir, &e))
+        })
+        .collect()
+}
+
+/// Holds exclusive locks on [`promotion_directories`] until the result is dropped.
+///
+/// The manifest names the entry module, so it is read again under the locks, and they are taken
+/// again when the directories changed.
+fn lock_promotion(manifest_path: &Path) -> Result<Vec<File>, LangError> {
+    let mut dirs = promotion_directories(manifest_path)?;
+    loop {
+        let locks = dirs
+            .iter()
+            .map(|dir| {
+                File::open(dir)
+                    .and_then(|file| file.lock().map(|()| file))
+                    .map_err(|e| io_error(dir, &e))
+            })
+            .collect::<Result<_, _>>()?;
+        let current = promotion_directories(manifest_path)?;
+        if current == dirs {
+            return Ok(locks);
+        }
+        dirs = current;
+    }
 }
 
 /// Writes `finding` to `<dir>/<id>.json` and returns the path.
@@ -204,7 +238,8 @@ pub fn persist_finding(dir: &Path, finding: &FuzzFinding) -> Result<PathBuf, Lan
 /// Reads the finding at `path`.
 ///
 /// # Errors
-/// Returns [`StaleFinding::Unreadable`] for a missing or malformed file or another schema.
+/// Returns [`StaleFinding::Unreadable`] for a missing or malformed file, another schema, or an
+/// identifier that [`export_debug_rust_repro`] and [`promote_finding`] cannot use as a name.
 pub fn load_finding(path: &Path) -> Result<FuzzFinding, StaleFinding> {
     let unreadable = |detail: String| StaleFinding::Unreadable {
         path: path.display().to_string(),
@@ -216,6 +251,7 @@ pub fn load_finding(path: &Path) -> Result<FuzzFinding, StaleFinding> {
     if finding.schema != FINDING_SCHEMA {
         return Err(unreadable(format!("schema is `{}`", finding.schema)));
     }
+    check_id(&finding.id).map_err(|e| unreadable(e.to_string()))?;
     Ok(finding)
 }
 
@@ -296,14 +332,27 @@ fn check_id(id: &str) -> Result<(), LangError> {
     }
 }
 
+/// Name of the machine that may stand before the `test` block of the finding `id`, to call the
+/// rules of the subject and keep the values they return.
+#[must_use]
+pub fn observer_name(id: &str) -> String {
+    format!("Observer_{id}")
+}
+
 fn parse_test(finding: &FuzzFinding) -> Result<(), LangError> {
     let program = parse_program(&finding.source)?;
-    if program.items.is_empty() && matches!(&program.tests[..], [t] if t.name == finding.id) {
+    let observer_only = match &program.items[..] {
+        [] => true,
+        [TopItem::Machine(m)] => m.name == observer_name(&finding.id),
+        _ => false,
+    };
+    if observer_only && matches!(&program.tests[..], [t] if t.name == finding.id) {
         Ok(())
     } else {
         Err(refuse(
             finding,
-            "the source is not one `test` block with the name of the finding",
+            "the source is not one `test` block with the name of the finding, \
+             with at most its observer machine",
         ))
     }
 }
@@ -460,7 +509,8 @@ fn reference_outcome(manifest: &Path, finding: &FuzzFinding) -> Result<(String, 
 ///
 /// Existing bytes of the manifest stay unchanged. The entries are evaluated before they are kept,
 /// and every changed file is restored when a step fails.
-/// Concurrent promotions into manifests of one directory run one after another.
+/// Concurrent promotions that share the directory of a manifest or of an entry module run one after
+/// another.
 ///
 /// # Errors
 /// Returns [`LangError`] for a finding without a specification or implementation difference, a
@@ -471,7 +521,7 @@ pub fn promote_finding(
     finding: &FuzzFinding,
 ) -> Result<Promotion, LangError> {
     check_promotable(finding)?;
-    let _lock = lock_directory(manifest_path)?;
+    let _locks = lock_promotion(manifest_path)?;
     let manifest = KayoFlowManifest::load(manifest_path)?;
     let original =
         std::fs::read_to_string(manifest_path).map_err(|e| io_error(manifest_path, &e))?;
@@ -816,6 +866,104 @@ file = \"empty\"
             );
             assert!(spec.contains(&format!("test {id} ")), "{id} lost its test");
         }
+    }
+
+    /// Directories `a` and `b` whose manifests share the entry module `spec/main.kayo`.
+    fn shared_entry() -> (tempfile::TempDir, [PathBuf; 2]) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(dir.path().join("spec")).expect("spec");
+        fs::write(dir.path().join("spec/main.kayo"), SPEC).expect("spec");
+        let manifests = ["a", "b"].map(|name| {
+            fs::create_dir(dir.path().join(name)).expect("directory");
+            let path = dir.path().join(name).join("hillclimb.toml");
+            fs::write(&path, MANIFEST.replace("main.kayo", "../spec/main.kayo")).expect("manifest");
+            path
+        });
+        (dir, manifests)
+    }
+
+    fn named(id: &str) -> FuzzFinding {
+        let mut f = finding();
+        f.source = f.source.replace(&f.id, id);
+        id.clone_into(&mut f.id);
+        f
+    }
+
+    #[test]
+    fn promote_waits_for_the_manifest_and_entry_directories() {
+        for held in ["a", "spec"] {
+            let (dir, [manifest, _]) = shared_entry();
+            let lock = File::open(dir.path().join(held)).expect("directory");
+            lock.lock().expect("lock");
+            std::thread::scope(|scope| {
+                let promotion = scope.spawn(|| promote_finding(&manifest, &finding()));
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let early = promotion.is_finished();
+                let spec = fs::read_to_string(dir.path().join("spec/main.kayo")).expect("spec");
+                lock.unlock().expect("unlock");
+                assert!(!early && spec == SPEC, "`{held}` is not locked");
+                promotion.join().expect("thread").expect("promote");
+            });
+        }
+    }
+
+    #[test]
+    fn promote_keeps_concurrent_promotions_into_a_shared_entry_module() {
+        let (dir, manifests) = shared_entry();
+        std::thread::scope(|scope| {
+            for i in 0..6 {
+                let manifest = &manifests[i % 2];
+                scope.spawn(move || {
+                    promote_finding(manifest, &named(&format!("fuzz_put_{i}"))).expect("promote");
+                });
+            }
+        });
+        let spec = fs::read_to_string(dir.path().join("spec/main.kayo")).expect("spec");
+        for i in 0..6 {
+            assert!(spec.contains(&format!("test fuzz_put_{i} ")), "{spec}");
+        }
+        for manifest in &manifests {
+            let (parsed, _, report) =
+                run_kayo_flow(manifest, Some(&[CompareLeg::CoreEval]), None).expect("flow");
+            assert_eq!(parsed.cases.len(), 4);
+            assert!(report.is_clean(), "{}", report.render_text());
+        }
+    }
+
+    #[test]
+    fn promote_does_not_load_a_finding_whose_id_is_not_an_identifier() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("finding.json");
+        for id in [
+            "x() {} pub fn owned() { std::process::exit(1) } fn y",
+            "../escape",
+            "Upper",
+            "",
+        ] {
+            let mut f = finding();
+            id.clone_into(&mut f.id);
+            fs::write(&path, serde_json::to_string(&f).expect("json")).expect("write");
+            let err = load_finding(&path).expect_err(id);
+            assert!(matches!(err, StaleFinding::Unreadable { .. }), "{err}");
+            assert!(err.to_string().contains("identifier"), "{err}");
+        }
+    }
+
+    #[test]
+    fn promote_accepts_only_the_observer_of_the_finding_beside_its_test() {
+        let (dir, manifest) = flow();
+        let with = |machine: &str| {
+            let mut f = finding();
+            f.source = format!("machine {machine} {{ tapes {{ n: U64 }} }}\n{}", f.source);
+            f
+        };
+        for name in ["Other", "Observer_fuzz_put_2"] {
+            let err = promote_finding(&manifest, &with(name)).expect_err(name);
+            assert!(err.to_string().contains("one `test` block"), "{err}");
+        }
+        promote_finding(&manifest, &with("Observer_fuzz_put_1")).expect("promote");
+        let spec = fs::read_to_string(dir.path().join("main.kayo")).expect("spec");
+        assert!(spec.contains("machine Observer_fuzz_put_1 "), "{spec}");
     }
 
     #[test]

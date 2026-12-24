@@ -21,8 +21,8 @@ pub use checkpoint::{
     restore_checkpoint, step_from_checkpoint,
 };
 pub use crash_dst::{
-    CrashDstError, CrashFailure, CrashImage, CrashReport, DiskOp, MissingSync, RecoveryTarget,
-    core_eval_check, crash_schedule, diagnose_missing_sync, disk_ops_from_trace,
+    CrashDstError, CrashFailure, CrashImage, CrashReport, CrashStatus, DiskOp, MissingSync,
+    RecoveryTarget, core_eval_check, crash_schedule, diagnose_missing_sync, disk_ops_from_trace,
     pathfinder_crash_images, run_crash_images, validate_log,
 };
 pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};

@@ -17,14 +17,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use clap::Args;
-use kayo_dsl::lang::ast::Program;
+use kayo_dsl::lang::ast::{self, Program, TopItem};
 use kayo_dsl::lang::audit::buckets::{BucketKey, FailureBucket, bucket_failures};
 use kayo_dsl::lang::audit::cliffs::{
     CliffConfig, CliffsReport, DEFAULT_CLIFFS_SEED, detect_cliffs,
 };
 use kayo_dsl::lang::audit::promote::{
     FINDING_SCHEMA, FindingKind, FuzzFinding, Promotion, StaleFinding, export_debug_rust_repro,
-    load_finding, persist_finding, promote_finding, reduce_trace, reduce_val,
+    load_finding, observer_name, persist_finding, promote_finding, reduce_trace, reduce_val,
     replay_persisted_finding,
 };
 use kayo_dsl::lang::builtin::BuiltinOp;
@@ -32,16 +32,16 @@ use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::compare::{
     CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks, evaluate_leg,
 };
-use kayo_dsl::lang::core_eval::crash_dst::{
-    DiskOp, RecoveryTarget, core_eval_check, disk_ops_from_trace, run_crash_images, validate_log,
-};
+use kayo_dsl::lang::compose::rule_is_guarded;
 use kayo_dsl::lang::core_eval::{
-    EvalOutcome, MachineTraceRecorder, NormativeLimits, TraceAction, TraceEnd, TypeGen,
-    eval_program_all_tests,
+    CrashReport, CrashStatus, DiskOp, EvalOutcome, MachineTraceRecorder, NormativeLimits,
+    RecoveryTarget, TraceAction, TraceEnd, TypeGen, core_eval_check, disk_ops_from_trace,
+    eval_program_all_tests, run_crash_images, validate_log,
 };
 use kayo_dsl::lang::core_ir::{
-    CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl, FnOrigin, IntWidth,
-    RuleDecl, TestDecl, TypeExpr, VariantDecl, VariantKind, WhereClause, for_each_child,
+    CalleeTarget, CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl,
+    FnOrigin, IntWidth, RuleDecl, StatePat, TestDecl, TypeExpr, VariantDecl, VariantKind,
+    WhereClause, for_each_child,
 };
 use kayo_dsl::lang::flow::{
     KayoFlowManifest, is_kayo_flow_manifest, resolve_hillclimb_manifest, run_kayo_flow,
@@ -64,7 +64,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::CliError;
-use crate::refine_cmd::{Tapes, is_input_rule, returns_value, test_runs};
+use crate::refine_cmd::{Tapes, is_input_rule, test_runs};
 use crate::v2_pkg::load_package;
 
 /// Percentage of arguments drawn from values of earlier steps.
@@ -567,6 +567,11 @@ fn float(width: FloatWidth, bits: u64) -> Result<Val, String> {
     }
 }
 
+/// Whether `text` has only hexadecimal digits; `from_str_radix` also accepts a sign.
+fn is_hex(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Reads a value of type `ty` back from the encoding of [`export_trace_to_itf_json`].
 #[expect(clippy::too_many_lines, reason = "one arm per type")]
 fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, String> {
@@ -576,6 +581,7 @@ fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, Strin
     let bits = || {
         let digits = value["bits"].as_str().and_then(|b| b.strip_prefix("0x"));
         digits
+            .filter(|b| is_hex(b))
             .and_then(|b| u64::from_str_radix(b, 16).ok())
             .ok_or_else(mismatch)
     };
@@ -606,15 +612,13 @@ fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, Strin
         TypeExpr::F64 => float(FloatWidth::F64, bits()?)?,
         TypeExpr::Str => Val::Str(value.as_str().ok_or_else(mismatch)?.to_owned()),
         TypeExpr::Bytes => {
-            let digits: Vec<char> = value["value"]
-                .as_str()
-                .ok_or_else(mismatch)?
-                .chars()
-                .collect();
-            let bytes = digits.chunks(2).map(|pair| {
-                let pair: String = pair.iter().collect();
-                u8::from_str_radix(&pair, 16).map_err(|_| mismatch())
-            });
+            let digits = value["value"].as_str().ok_or_else(mismatch)?;
+            if !is_hex(digits) || !digits.len().is_multiple_of(2) {
+                return Err(mismatch());
+            }
+            let bytes = (0..digits.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).map_err(|_| mismatch()));
             Val::Bytes(bytes.collect::<Result<Vec<_>, _>>()?.into())
         }
         TypeExpr::Option(t) => match payload() {
@@ -716,13 +720,15 @@ fn decode_variant(
 
 /// What the adapter steps.
 enum Subject {
-    /// Input rules of a machine. `observed` also emits the value that a rule returns.
-    /// The compiled legs need one event type, so `unobserved` rules return a value that only an
-    /// external adapter compares.
+    /// Input rules of a machine.
     Machine {
         machine: Box<CoreMachine>,
-        observed: Box<CoreProgram>,
-        unobserved: Vec<String>,
+        /// Copy for the reference interpreter in which the events of the machine are the values
+        /// that its input rules return.
+        returning: Box<CoreProgram>,
+        /// Input rules that an observer machine cannot call. The legs do not compare returned
+        /// values of a trace with one of them.
+        opaque: BTreeSet<String>,
     },
     /// Lines given to an evaluation function.
     Source { eval: String, lines: Vec<String> },
@@ -739,6 +745,197 @@ struct Spec {
 enum Last {
     Stepped { returned: Vec<(TypeExpr, Val)> },
     Refused,
+}
+
+/// Type of the value that a caller of `rule` gets, if any.
+fn returned_type(rule: &RuleDecl) -> Option<&TypeExpr> {
+    rule.ret_expr.as_ref()?;
+    rule.ret_ty.as_ref().filter(|ty| **ty != TypeExpr::Unit)
+}
+
+/// Observer tape that holds the values returned by `rule`.
+fn returned_tape(rule: &str) -> String {
+    format!("returned_{rule}")
+}
+
+/// Kayo source text of `ty`.
+fn type_text(ty: &TypeExpr) -> Option<String> {
+    let generic = |name: &str, args: &[&TypeExpr]| -> Option<String> {
+        let args = args.iter().map(|t| type_text(t));
+        Some(format!(
+            "{name}<{}>",
+            args.collect::<Option<Vec<_>>>()?.join(", ")
+        ))
+    };
+    Some(match ty {
+        TypeExpr::Option(t) => generic("Option", &[t])?,
+        TypeExpr::Result(t, e) => generic("Result", &[t, e])?,
+        TypeExpr::List(t) => generic("List", &[t])?,
+        TypeExpr::Set(t) => generic("Set", &[t])?,
+        TypeExpr::Pool(t) => generic("Pool", &[t])?,
+        TypeExpr::Trace(t) => generic("Trace", &[t])?,
+        TypeExpr::Map(k, v) => generic("Map", &[k, v])?,
+        TypeExpr::Tuple(a, b, flat) => {
+            let rest = type_text(b)?;
+            let rest = match **b {
+                TypeExpr::Tuple(..) if *flat => between(&rest, "(", ")")?,
+                _ => &rest,
+            };
+            format!("({}, {rest})", type_text(a)?)
+        }
+        TypeExpr::Named(name, args) if args.is_empty() => name.clone(),
+        TypeExpr::Named(name, args) => generic(name, &args.iter().collect::<Vec<_>>())?,
+        TypeExpr::ConstNat(_) => return None,
+        TypeExpr::Unit
+        | TypeExpr::Bool
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
+        | TypeExpr::Int
+        | TypeExpr::Str
+        | TypeExpr::Bytes => format!("{ty:?}"),
+    })
+}
+
+fn source_machine<'a>(program: &'a Program, name: &str) -> Option<&'a ast::MachineDecl> {
+    program.items.iter().find_map(|item| match item {
+        TopItem::Machine(m) if m.name == name => Some(m),
+        _ => None,
+    })
+}
+
+/// Pattern of every value in the typestate `name` of `machine`.
+fn state_pattern(machine: &CoreMachine, name: &str) -> Option<String> {
+    let state = machine.states.iter().find(|s| s.name == name)?;
+    let payload = match &state.kind {
+        VariantKind::Unit => String::new(),
+        VariantKind::Tuple(tys) => format!("({})", vec!["_"; tys.len()].join(", ")),
+        VariantKind::Struct(_) => " { .. }".to_owned(),
+    };
+    Some(format!("{}::{name}{payload}", machine.name))
+}
+
+/// Declaration of the machine `name`, which calls the rules of `steps` on an instance of `machine`
+/// and keeps the values they return.
+///
+/// A `test` can chain the rules of a machine but cannot see what they return; only a machine that
+/// owns an instance can write `let (next, value) = instance.rule(..)`.
+/// The observer has no input rule, so it is never a subject itself.
+fn observer(
+    program: &Program,
+    machine: &CoreMachine,
+    name: &str,
+    steps: &[Step],
+) -> Option<String> {
+    let source = source_machine(program, &machine.name)?;
+    let mut calls = String::new();
+    let mut returned: BTreeMap<&str, (String, Vec<String>)> = BTreeMap::new();
+    for (i, step) in steps.iter().enumerate() {
+        let rule = machine.rules.iter().find(|r| r.name == step.rule)?;
+        let guarded = source.items.iter().find_map(|item| match item {
+            ast::MachineItem::Rule(r) if r.name == step.rule => Some(rule_is_guarded(r)),
+            _ => None,
+        })?;
+        let args = step.args.iter().map(literal).collect::<Option<Vec<_>>>()?;
+        let mut call = format!("s{i}.{}({})", step.rule, args.join(", "));
+        match &rule.state_trans {
+            Some(trans) if machine.states.len() > 1 => {
+                let (StatePat::Unit(from) | StatePat::Tuple(from, _) | StatePat::Struct(from, _)) =
+                    &trans.from;
+                if !guarded {
+                    call = format!("Option::Some({call})");
+                }
+                let from = state_pattern(machine, from)?;
+                call = format!("(match (s{i}) {{ {from} => {call}, _ => Option::None }})?");
+            }
+            _ if guarded => call.push('?'),
+            _ => {}
+        }
+        let next = i + 1;
+        if let Some(ty) = returned_type(rule) {
+            let _ = writeln!(calls, "        let (s{next}, r{next}) = {call};");
+            let (_, values) = returned
+                .entry(&step.rule)
+                .or_insert((type_text(ty)?, Vec::new()));
+            values.push(format!("r{next}"));
+        } else {
+            let _ = writeln!(calls, "        let s{next} = {call};");
+        }
+    }
+    let mut tapes = format!("subject: {}", machine.name);
+    let mut diffs = format!("subject: s0 => s{}", steps.len());
+    for (rule, (ty, values)) in &returned {
+        let tape = returned_tape(rule);
+        let _ = write!(tapes, ", {tape}: List<{ty}>");
+        let _ = write!(diffs, ", {tape}: _ => [{}]", values.join(", "));
+    }
+    Some(format!(
+        "machine {name} {{
+    tapes {{ {tapes} }}
+    states {{ Start, terminal Done }}
+    rule observe: Start -> Done {{ {diffs} }} where {{
+{calls}    }}
+}}
+"
+    ))
+}
+
+/// Input rules of `machine` that no observer can call, for example because a tape cannot hold the
+/// type they return. Empty when no input rule returns a value.
+fn opaque_rules(program: &Program, core: &CoreProgram, machine: &CoreMachine) -> BTreeSet<String> {
+    let rules: Vec<&RuleDecl> = machine.rules.iter().filter(|r| is_input_rule(r)).collect();
+    if rules.iter().all(|r| returned_type(r).is_none()) {
+        return BTreeSet::new();
+    }
+    let types = TypeGen::new(core);
+    let step = |rule: &&RuleDecl| -> Option<Step> {
+        let args = parameters(rule).into_iter().map(|(_, ty)| {
+            let samples = types.samples(ty, SAMPLE_DEPTH, SAMPLES_PER_TYPE);
+            samples.into_iter().find(|v| literal(v).is_some())
+        });
+        Some(Step {
+            rule: rule.name.clone(),
+            args: args.collect::<Option<_>>()?,
+        })
+    };
+    // The generator never calls a rule without argument values, so it needs no observer.
+    let steps: Vec<Step> = rules.iter().filter_map(step).collect();
+    let accepted = |steps: &[Step]| {
+        observer(program, machine, "Observer_probe", steps)
+            .is_some_and(|source| check_source(program, &source).is_ok())
+    };
+    if accepted(&steps) {
+        return BTreeSet::new();
+    }
+    steps
+        .iter()
+        .filter(|s| !accepted(std::slice::from_ref(s)))
+        .map(|s| s.rule.clone())
+        .collect()
+}
+
+/// Checks the declarations and `test` blocks of `source` against `program`, without the tests and
+/// the equally named declarations of `program`, which may contain an earlier promotion of `source`.
+fn check_source(program: &Program, source: &str) -> Result<CoreProgram, LangError> {
+    let added = parse_program(source)?;
+    let mut program = program.clone();
+    program.items.retain(|item| {
+        !matches!(item, TopItem::Machine(m)
+            if added.items.iter().any(|a| matches!(a, TopItem::Machine(a) if a.name == m.name)))
+    });
+    if !added.items.is_empty() {
+        // Loading has resolved the names of every module, and an added declaration has no module.
+        program.modules.clear();
+        program.decl_modules = ast::DeclModules::default();
+    }
+    program.items.extend(added.items);
+    program.tests = added.tests;
+    check_and_elaborate(&program)
 }
 
 fn parameters(rule: &RuleDecl) -> Vec<&(String, TypeExpr)> {
@@ -807,31 +1004,91 @@ impl Spec {
     }
 
     /// Text kept in a finding: a `test` block, or the corpus file.
+    ///
+    /// When a step returns a value, the test evaluates to `(trace, observer trace)`.
     fn source(&self, name: &str, trace: &Trace) -> Option<String> {
-        match self.subject {
-            Subject::Source { .. } => Some(trace.text()),
-            Subject::Machine { .. } => {
-                Some(format!("test {name} {{ {} }}", self.expression(trace)?))
-            }
+        let machine = match &self.subject {
+            Subject::Source { .. } => return Some(trace.text()),
+            Subject::Machine { machine, .. } => machine,
+        };
+        let expression = self.expression(trace)?;
+        if !self.observes(trace) {
+            return Some(format!("test {name} {{ {expression} }}"));
         }
+        let observer_name = observer_name(name);
+        let observer = observer(&self.program, machine, &observer_name, &trace.steps)?;
+        let returning: BTreeSet<&str> = trace
+            .steps
+            .iter()
+            .map(|s| s.rule.as_str())
+            .filter(|rule| self.returned(rule).is_some())
+            .collect();
+        let mut tapes = format!("subject: {}", self.expression(&trace.prefix(0))?);
+        for rule in returning {
+            let _ = write!(tapes, ", {}: []", returned_tape(rule));
+        }
+        Some(format!(
+            "{observer}test {name} {{ ({expression}, {observer_name}::run({{ {tapes} }})) }}"
+        ))
     }
 
-    /// Checks `test` blocks against the specification.
+    /// Checks `test` blocks, and the observers they use, against the specification.
     fn check_tests(&self, source: &str) -> Result<CoreProgram, LangError> {
-        let mut program = self.program.clone();
-        program.tests = parse_program(source)?.tests;
-        check_and_elaborate(&program)
+        check_source(&self.program, source)
     }
 
-    /// Whether the event of rule `name` carries its returned value.
-    fn returns(&self, name: &str) -> bool {
+    /// Type of the value that input rule `name` returns.
+    fn returned(&self, name: &str) -> Option<&TypeExpr> {
         let Subject::Machine { machine, .. } = &self.subject else {
+            return None;
+        };
+        returned_type(machine.rules.iter().find(|r| r.name == name)?)
+    }
+
+    /// Whether the legs evaluate `trace` with an observer of its returned values.
+    fn observes(&self, trace: &Trace) -> bool {
+        let Subject::Machine { opaque, .. } = &self.subject else {
             return false;
         };
+        trace.steps.iter().any(|s| self.returned(&s.rule).is_some())
+            && trace.steps.iter().all(|s| !opaque.contains(&s.rule))
+    }
+
+    /// Input rules whose returned value the legs do not compare in every trace.
+    fn unobserved(&self) -> Vec<String> {
+        let Subject::Machine {
+            machine, opaque, ..
+        } = &self.subject
+        else {
+            return Vec::new();
+        };
+        let hides_others = opaque.iter().any(|rule| self.returned(rule).is_none());
         machine
             .rules
             .iter()
-            .any(|r| r.name == name && returns_value(r))
+            .filter(|r| is_input_rule(r) && returned_type(r).is_some())
+            .filter(|r| hides_others || opaque.contains(&r.name))
+            .map(|r| r.name.clone())
+            .collect()
+    }
+
+    /// Reads the outcome of `trace` that [`Self::source`] gives. The events of the last step end
+    /// with the value it returned, when the trace has an observer.
+    fn last_step(&self, trace: &Trace, value: &str) -> Option<LastStep> {
+        if !self.observes(trace) {
+            return LastStep::parse(value);
+        }
+        let [steps, observer] = split_top(between(value, "tuple(", ")")?, ", ")[..] else {
+            return None;
+        };
+        let mut step = LastStep::parse(steps)?;
+        let rule = &trace.steps.last()?.rule;
+        if self.returned(rule).is_some() {
+            let observer = LastStep::parse(observer)?;
+            let values = observer.state.get(&returned_tape(rule))?.as_array()?;
+            step.events.push(values.last()?.clone());
+        }
+        Some(step)
     }
 
     fn outcomes(
@@ -851,32 +1108,50 @@ impl Spec {
     ) -> Result<Vec<Vec<CanonicalOutcome>>, String> {
         let mut source = String::new();
         for (i, trace) in traces.iter().enumerate() {
-            let body = self
-                .expression(trace)
-                .ok_or("a value has no Kayo literal")?;
-            let _ = writeln!(source, "test fuzz_trace_{i} {{ {body} }}");
+            let name = format!("fuzz_trace_{i}");
+            let text = match self.subject {
+                Subject::Machine { .. } => self.source(&name, trace),
+                Subject::Source { .. } => self
+                    .expression(trace)
+                    .map(|body| format!("test {name} {{ {body} }}")),
+            };
+            let _ = writeln!(source, "{}", text.ok_or("a value has no Kayo literal")?);
         }
-        let mut core = self.check_tests(&source).map_err(|e| e.to_string())?;
-        if let Subject::Machine {
-            machine,
-            unobserved,
-            ..
-        } = &self.subject
-            && unobserved.is_empty()
-        {
-            core = emit_returns(&core, machine).map_err(|e| e.to_string())?;
-        }
-        let core = start_in(core, self.name(), start)?;
+        let program = start_in(self.program.clone(), self.name(), start);
+        let core = check_source(&program, &source).map_err(|e| e.to_string())?;
         let tests: Vec<&TestDecl> = core.tests.iter().collect();
-        Ok(legs
+        let mut outcomes: Vec<Vec<CanonicalOutcome>> = legs
             .iter()
             .map(|leg| evaluate_core_leg_batch_with_hooks(*leg, &core, &tests, &BTreeMap::new()))
-            .collect())
+            .collect();
+        // The trace is evaluated before its observer, so a refusal that the trace alone does not
+        // have is one of the observer and would hide the trace.
+        for (i, trace) in traces.iter().enumerate() {
+            let refused = |leg: &Vec<CanonicalOutcome>| {
+                matches!(leg.get(i), Some(CanonicalOutcome::Refused { .. }))
+            };
+            if self.observes(trace)
+                && outcomes.iter().any(refused)
+                && *self.record(&core, trace).end() == TraceEnd::Ok
+                && legs
+                    .iter()
+                    .zip(&outcomes)
+                    .any(|(leg, o)| *leg == CompareLeg::CoreEval && refused(o))
+            {
+                for outcome in outcomes.iter_mut().filter_map(|leg| leg.get_mut(i)) {
+                    *outcome = CanonicalOutcome::Incomplete {
+                        reason: "the observer of returned values refuses a completed trace"
+                            .to_owned(),
+                    };
+                }
+            }
+        }
+        Ok(outcomes)
     }
 
-    fn record(&self, observed: &CoreProgram, trace: &Trace) -> MachineTraceRecorder {
+    fn record(&self, core: &CoreProgram, trace: &Trace) -> MachineTraceRecorder {
         MachineTraceRecorder::record(
-            observed,
+            core,
             self.name(),
             trace.init.clone(),
             &trace.actions(),
@@ -889,36 +1164,29 @@ impl Spec {
     fn last(&self, trace: &Trace, rejected: Option<&CanonicalOutcome>) -> Result<Last, String> {
         match &self.subject {
             Subject::Machine {
-                machine, observed, ..
+                machine, returning, ..
             } => {
-                let run = self.record(observed, trace);
+                let run = self.record(&self.core, trace);
                 match run.end() {
                     TraceEnd::Ok => {}
                     TraceEnd::Refused(_) => return Ok(Last::Refused),
                     TraceEnd::Timeout => return Err("timeout".to_owned()),
                     TraceEnd::Incomplete(reason) => return Err(reason.clone()),
                 }
-                let rule = trace
-                    .steps
-                    .last()
-                    .and_then(|s| machine.rules.iter().find(|r| r.name == s.rule));
-                let returned = rule.and_then(|r| {
-                    if returns_value(r) {
-                        r.ret_ty.as_ref()
-                    } else {
-                        machine.emits.as_ref()
-                    }
-                });
-                let events = run
-                    .steps()
-                    .last()
-                    .map(|s| s.emitted_events.clone())
-                    .unwrap_or_default();
-                Ok(Last::Stepped {
-                    returned: returned
-                        .map(|ty| events.into_iter().map(|v| (ty.clone(), v)).collect())
-                        .unwrap_or_default(),
-                })
+                let events = |run: &MachineTraceRecorder| {
+                    let last = run.steps().last();
+                    last.map(|s| s.emitted_events.clone()).unwrap_or_default()
+                };
+                let mut returned: Vec<(TypeExpr, Val)> = machine
+                    .emits
+                    .iter()
+                    .flat_map(|ty| events(&run).into_iter().map(|v| (ty.clone(), v)))
+                    .collect();
+                if let Some(ty) = trace.steps.last().and_then(|s| self.returned(&s.rule)) {
+                    let values = events(&self.record(returning, trace));
+                    returned.extend(values.into_iter().map(|v| (ty.clone(), v)));
+                }
+                Ok(Last::Stepped { returned })
             }
             Subject::Source { .. } => {
                 let line = trace.with_steps(trace.steps[trace.steps.len() - 1..].to_vec());
@@ -947,14 +1215,35 @@ impl Spec {
         }
     }
 
+    /// The case of a completed `run` of `trace`. The events of each step end with the value that its
+    /// rule returned.
+    fn completed_case(
+        &self,
+        trace: &Trace,
+        run: &MachineTraceRecorder,
+    ) -> Result<DifferentialCase, String> {
+        let mut case = DifferentialCase::from_trace(self.name(), run)?;
+        if let Subject::Machine { returning, .. } = &self.subject
+            && trace.steps.iter().any(|s| self.returned(&s.rule).is_some())
+        {
+            let returned =
+                DifferentialCase::from_trace(self.name(), &self.record(returning, trace))?;
+            let returned = returned.kayo.into_values().flatten();
+            for (step, value) in case.kayo.values_mut().flatten().zip(returned) {
+                step.events.extend(value.events);
+            }
+        }
+        Ok(case)
+    }
+
     /// The reference observations of `trace` in the state encoding of an external adapter.
     fn external_case(&self, trace: &Trace) -> Result<DifferentialCase, String> {
-        let Subject::Machine { observed, .. } = &self.subject else {
+        let Subject::Machine { .. } = &self.subject else {
             return self.leg_case(&[CompareLeg::CoreEval], trace);
         };
-        let run = self.record(observed, trace);
+        let run = self.record(&self.core, trace);
         if *run.end() == TraceEnd::Ok {
-            return DifferentialCase::from_trace(self.name(), &run);
+            return self.completed_case(trace, &run);
         }
         let TraceEnd::Refused(code) = run.end() else {
             return Err(format!("the reference ended with {:?}", run.end()));
@@ -966,8 +1255,8 @@ impl Spec {
         if run.steps().len() != trace.steps.len() {
             return Err("a step before the last one is refused".to_owned());
         }
-        let run = self.record(observed, &trace.with_steps(completed.to_vec()));
-        let mut case = DifferentialCase::from_trace(self.name(), &run)?;
+        let completed = trace.with_steps(completed.to_vec());
+        let mut case = self.completed_case(&completed, &self.record(&self.core, &completed))?;
         case.actions.push(ActionPayload {
             rule: last.rule.clone(),
             inputs: encode(&last.args)?,
@@ -994,12 +1283,12 @@ impl Spec {
             .zip(self.outcomes(legs, &prefixes)?)
             .map(|(leg, outcomes)| {
                 let mut state = init.clone();
-                let steps = outcomes.into_iter().map(|out| {
+                let steps = outcomes.into_iter().zip(&prefixes).map(|(out, trace)| {
                     let mut events = Vec::new();
                     let outcome = match out {
                         CanonicalOutcome::Finished { value } => {
                             let step = match self.subject {
-                                Subject::Machine { .. } => LastStep::parse(&value),
+                                Subject::Machine { .. } => self.last_step(trace, &value),
                                 Subject::Source { .. } => None,
                             };
                             state = if let Some(mut step) = step {
@@ -1044,17 +1333,17 @@ impl Spec {
         })
     }
 
-    /// Reason why a case of the specification cannot show the failure in `key`.
-    fn unpinnable(&self, key: &BucketKey) -> Option<String> {
-        let Subject::Machine { machine, .. } = &self.subject else {
+    /// Reason why a case of the specification cannot show the failure of `finding`.
+    fn unpinnable(&self, finding: &FuzzFinding) -> Option<String> {
+        if finding.kind != FindingKind::KayoTest || finding.bucket.error_code != RETURNED {
             return None;
-        };
-        let rule = machine.rules.iter().find(|r| r.name == key.ast_head)?;
-        (key.error_code == RETURNED && returns_value(rule)).then(|| {
+        }
+        let shown = self.trace_of(finding).is_ok_and(|t| self.observes(&t));
+        (!shown).then(|| {
             format!(
-                "only the value that `{}` returns differs, and a `test` observes tapes and events; \
-                 write the value to a tape or emit it",
-                rule.name
+                "only the value that `{}` returns differs, and no observer machine can call every \
+                 rule of the trace; write the value to a tape or emit it",
+                finding.bucket.ast_head
             )
         })
     }
@@ -1251,7 +1540,19 @@ impl Adapter {
                 Self::Leg(leg) => e.kayo.get(leg)?,
                 Self::InProcess(..) | Self::Command(_) => e.external.as_ref()?,
             };
-            Some(difference(reference, other, spec.returns(rule)))
+            let trace = Trace {
+                init: Tapes::new(),
+                steps: case.actions[..=step?]
+                    .iter()
+                    .map(|a| Step {
+                        rule: a.rule.clone(),
+                        args: Vec::new(),
+                    })
+                    .collect(),
+            };
+            let returns = spec.returned(rule).is_some()
+                && (!matches!(self, Self::Leg(_)) || spec.observes(&trace));
+            Some(difference(reference, other, returns))
         });
         BucketKey::new(
             if step.is_some() { "step" } else { "echo" },
@@ -1283,7 +1584,9 @@ fn builtin(name: &str) -> Result<Adapter, CliError> {
 }
 
 /// Observable parts in which two observations of one step differ, without their values:
-/// `state a,b`, [`EMITTED`] or [`RETURNED`], joined by ` + `.
+/// `state a,b`, [`EMITTED`] and [`RETURNED`], joined by ` + `.
+///
+/// With `returns`, the last event of `reference` is the value that the rule returned.
 fn difference(reference: &StepObservation, other: &StepObservation, returns: bool) -> String {
     let code = |outcome: &StepOutcome| match outcome {
         StepOutcome::Stepped => "stepped".to_owned(),
@@ -1309,8 +1612,17 @@ fn difference(reference: &StepObservation, other: &StepObservation, returns: boo
             names.into_iter().collect::<Vec<_>>().join(",")
         ));
     }
-    if reference.events != other.events {
-        parts.push(if returns { RETURNED } else { EMITTED }.to_owned());
+    let emitted = reference.events.len() - usize::from(returns && !reference.events.is_empty());
+    let split = |step: &StepObservation| {
+        let (events, returned) = step.events.split_at(emitted.min(step.events.len()));
+        (events.to_vec(), returned.to_vec())
+    };
+    let ((events, returned), (other_events, other_returned)) = (split(reference), split(other));
+    if !returns && reference.events != other.events || events != other_events {
+        parts.push(EMITTED.to_owned());
+    }
+    if returns && returned != other_returned {
+        parts.push(RETURNED.to_owned());
     }
     parts.join(" + ")
 }
@@ -1707,7 +2019,7 @@ struct Campaign {
     rules: BTreeMap<String, RuleCount>,
     /// Input rules that completed no step.
     unexercised: Vec<String>,
-    /// Rules whose returned value was not compared.
+    /// Rules whose returned value was not compared in every trace.
     unobserved: Vec<String>,
     /// Failures by bucket.
     buckets: Vec<FailureBucket>,
@@ -1734,9 +2046,9 @@ fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campa
             .map(|(rule, _)| rule.clone())
             .collect(),
         rules: generated.rules.clone(),
-        unobserved: match (&spec.subject, adapter) {
-            (Subject::Machine { unobserved, .. }, Adapter::Leg(_)) => unobserved.clone(),
-            _ => Vec::new(),
+        unobserved: match adapter {
+            Adapter::Leg(_) => spec.unobserved(),
+            Adapter::InProcess(..) | Adapter::Command(_) => Vec::new(),
         },
         buckets: Vec::new(),
         findings: Vec::new(),
@@ -1834,56 +2146,54 @@ fn corpus_lines(base: &Path, manifest: &KayoFlowManifest) -> Result<Vec<String>,
     Ok(lines)
 }
 
-/// Makes the input rules of `machine` emit the value they return.
-fn emit_returns(core: &CoreProgram, machine: &CoreMachine) -> Result<CoreProgram, LangError> {
+/// `core` in which the events of `machine` are the values that its input rules return.
+///
+/// Only the reference interpreter runs it, beside the unchanged `core`: values of different types
+/// can share the event of an interpreter, but not the event type of a compiled leg.
+fn returning_core(core: &CoreProgram, machine: &CoreMachine) -> Result<CoreProgram, LangError> {
     core.try_reseal(|d| {
         for m in d.machines.iter_mut().filter(|m| m.name == machine.name) {
             for rule in &mut m.rules {
-                if is_input_rule(rule) && returns_value(rule) {
-                    m.emits = m.emits.take().or_else(|| rule.ret_ty.clone());
-                    rule.where_clauses
-                        .extend(rule.ret_expr.clone().map(WhereClause::Emit));
+                rule.where_clauses
+                    .retain(|w| !matches!(w, WhereClause::Emit(_)));
+                if is_input_rule(rule)
+                    && let Some(ty) = returned_type(rule)
+                {
+                    m.emits = Some(ty.clone());
+                    let value = rule.ret_expr.clone().map(WhereClause::Emit);
+                    rule.where_clauses.extend(value);
                 }
             }
         }
     })
 }
 
-fn machine_subject(core: &CoreProgram, machine: &CoreMachine) -> Result<Subject, CliError> {
-    let returning: Vec<&RuleDecl> = machine
-        .rules
-        .iter()
-        .filter(|r| is_input_rule(r) && returns_value(r))
-        .collect();
-    let types: BTreeSet<String> = returning
-        .iter()
-        .filter_map(|r| r.ret_ty.as_ref())
-        .chain(&machine.emits)
-        .map(|ty| format!("{ty:?}"))
-        .collect();
-    let unobserved = if types.len() > 1 {
-        returning.iter().map(|r| r.name.clone()).collect()
-    } else {
-        Vec::new()
-    };
+fn machine_subject(
+    program: &Program,
+    core: &CoreProgram,
+    machine: &CoreMachine,
+) -> Result<Subject, CliError> {
     Ok(Subject::Machine {
         machine: Box::new(machine.clone()),
-        observed: Box::new(emit_returns(core, machine)?),
-        unobserved,
+        returning: Box::new(returning_core(core, machine)?),
+        opaque: opaque_rules(program, core, machine),
     })
 }
 
-/// `core` with the typestate of index `start` of `machine` as its initial one.
-fn start_in(core: CoreProgram, machine: &str, start: usize) -> Result<CoreProgram, String> {
-    if start == 0 {
-        return Ok(core);
-    }
-    core.try_reseal(|d| {
-        if let Some(m) = d.machines.iter_mut().find(|m| m.name == machine) {
-            m.states.swap(0, start);
+/// `program` with the typestate of index `start` of `machine` as its initial one.
+fn start_in(mut program: Program, machine: &str, start: usize) -> Program {
+    for item in &mut program.items {
+        if let TopItem::Machine(m) = item
+            && m.name == machine
+        {
+            for item in &mut m.items {
+                if let ast::MachineItem::States(states, _) = item {
+                    states.swap(0, start);
+                }
+            }
         }
-    })
-    .map_err(|e| e.to_string())
+    }
+    program
 }
 
 /// Specification that a manifest, package or file names.
@@ -1955,7 +2265,7 @@ fn load_specs(target: &Path) -> Result<Loaded, CliError> {
         let machines = package.core.machines.iter();
         for m in machines.filter(|m| m.rules.iter().any(is_input_rule)) {
             if m.generic_params.is_empty() {
-                subjects.push(machine_subject(&package.core, m)?);
+                subjects.push(machine_subject(&package.program, &package.core, m)?);
             } else {
                 skipped.insert(m.name.clone(), "the machine is generic".to_owned());
             }
@@ -2000,10 +2310,15 @@ struct FuzzReport {
 }
 
 impl FuzzReport {
-    /// `agreed` needs a comparison of every trace and a completed step of every input rule.
+    /// `agreed` needs a comparison of every trace and returned value, and a completed step of every
+    /// input rule.
     fn decide(&self) -> &'static str {
-        let agreed =
-            |c: &Campaign| c.agreed > 0 && c.agreed == c.traces && c.unexercised.is_empty();
+        let agreed = |c: &Campaign| {
+            c.agreed > 0
+                && c.agreed == c.traces
+                && c.unexercised.is_empty()
+                && c.unobserved.is_empty()
+        };
         if self.campaigns.iter().any(|c| !c.buckets.is_empty()) {
             "failed"
         } else if self.skipped.is_empty()
@@ -2088,7 +2403,7 @@ fn promote(
     spec: &Spec,
     finding: &FuzzFinding,
 ) -> Result<Promotion, String> {
-    if let Some(reason) = spec.unpinnable(&finding.bucket) {
+    if let Some(reason) = spec.unpinnable(finding) {
         return Err(reason);
     }
     replay(&args.target, finding, adapter).map_err(|e| e.to_string())?;
@@ -2399,6 +2714,37 @@ struct CrashLogFailure {
     missing_syncs: BTreeSet<String>,
 }
 
+impl CrashLogFailure {
+    fn first_of(source: String, operations: usize, report: &CrashReport) -> Option<Self> {
+        let first = report.failures.first()?;
+        Some(Self {
+            source,
+            operations,
+            failures: report.failures.len(),
+            crash_point: first.image.crash_point,
+            persisted: first.image.persisted.clone(),
+            omitted: first.image.omitted.clone(),
+            reason: first.reason.clone(),
+            missing_syncs: report
+                .failures
+                .iter()
+                .flat_map(|f| &f.missing_syncs)
+                .map(ToString::to_string)
+                .collect(),
+        })
+    }
+}
+
+/// Disk log that names a write twice, or a write that is not logged before.
+#[derive(Debug, Serialize)]
+struct InvalidLog {
+    /// Test, or generated trace, that wrote the log.
+    source: String,
+    /// Operations in the log.
+    operations: usize,
+    reason: String,
+}
+
 /// Report of `kayo fuzz --crash-dst`.
 #[derive(Debug, Serialize)]
 struct CrashSummary {
@@ -2406,10 +2752,13 @@ struct CrashSummary {
     /// `passed`, `failed`, or `inconclusive`.
     verdict: &'static str,
     recovery: String,
+    /// Checked logs with a write.
     logs: usize,
     images: usize,
     failures: Vec<CrashLogFailure>,
-    /// Tests and machines without a checked log, with the reason.
+    /// Malformed logs, which are failures of their writer.
+    invalid_logs: Vec<InvalidLog>,
+    /// Tests, traces and machines without a checked log, with the reason.
     skipped: BTreeMap<String, String>,
 }
 
@@ -2462,35 +2811,98 @@ fn recovery_target(core: &CoreProgram, name: Option<&str>) -> Result<RecoveryTar
     }
 }
 
-fn runs_machine(e: &Expr, names: &BTreeSet<&str>) -> bool {
-    if let Expr::MachineInit { machine, .. } | Expr::MachineRun { machine, .. } = e
-        && names.contains(machine.as_str())
+/// Whether `e`, or a function or query that it calls, runs a machine of `names`.
+fn runs_machine(
+    core: &CoreProgram,
+    e: &Expr,
+    names: &BTreeSet<&str>,
+    visited: &mut BTreeSet<String>,
+) -> bool {
+    let body = match e {
+        Expr::MachineInit { machine, .. } | Expr::MachineRun { machine, .. }
+            if names.contains(machine.as_str()) =>
+        {
+            return true;
+        }
+        Expr::Call {
+            target: CalleeTarget::Fn(name),
+            ..
+        } => core.fns.iter().find(|f| f.name == *name).map(|f| &f.body),
+        Expr::Call {
+            target: CalleeTarget::Query(name),
+            ..
+        } => core
+            .queries
+            .iter()
+            .find(|q| q.name == *name)
+            .map(|q| &q.body),
+        _ => None,
+    };
+    if let (Expr::Call { callee, .. }, Some(body)) = (e, body)
+        && visited.insert(callee.clone())
+        && runs_machine(core, body, names, visited)
     {
         return true;
     }
     let mut found = false;
-    for_each_child(e, &mut |c| found |= runs_machine(c, names));
+    for_each_child(e, &mut |c| {
+        found = found || runs_machine(core, c, names, visited);
+    });
     found
 }
 
-/// Disk log of a test that returns the trace of a machine.
-fn test_log(outcome: &EvalOutcome) -> Result<Vec<DiskOp>, String> {
-    let steps: Vec<Val> = match outcome {
-        EvalOutcome::Finished(Val::List(steps)) => steps.iter().cloned().collect(),
-        EvalOutcome::Finished(_) => return Err("the test does not return a trace".to_owned()),
-        EvalOutcome::Refused(code) => return Err(format!("the test is refused: {code}")),
-        EvalOutcome::Incomplete { reason } => return Err(reason.clone()),
-    };
-    let log = disk_ops_from_trace(&steps).map_err(|e| e.to_string())?;
-    validate_log(&log).map_err(|e| e.to_string())?;
-    Ok(log)
+/// Steps of every trace of a machine of `names` in `val`, with the name of the machine.
+fn writer_traces<'a>(val: &Val, names: &BTreeSet<&'a str>, out: &mut Vec<(&'a str, Vec<Val>)>) {
+    match val {
+        Val::List(items) => {
+            if let Some(Val::Step { machine, .. }) = items.iter().next() {
+                if let Some(name) = names.get(machine.as_str()) {
+                    out.push((name, items.iter().cloned().collect()));
+                }
+                return;
+            }
+            for item in items {
+                writer_traces(item, names, out);
+            }
+        }
+        Val::Tuple(a, b) => {
+            writer_traces(a, names, out);
+            writer_traces(b, names, out);
+        }
+        Val::Some(v) | Val::Ok(v) | Val::Err(v) => writer_traces(v, names, out),
+        Val::Ctor(_, _, args) => {
+            for v in args {
+                writer_traces(v, names, out);
+            }
+        }
+        Val::Struct(_, fields) | Val::CtorStruct(_, _, fields) => {
+            for v in fields.values() {
+                writer_traces(v, names, out);
+            }
+        }
+        _ => {}
+    }
 }
 
-/// Disk logs of generated traces, each cut before an operation that makes it malformed.
-fn generated_logs(spec: &Spec, args: &FuzzArgs) -> Result<Vec<Vec<DiskOp>>, String> {
+/// Disk log of one trace of a writer.
+struct WriterLog<'a> {
+    writer: &'a str,
+    /// Test, or generated trace, that wrote the log.
+    source: String,
+    log: Vec<DiskOp>,
+}
+
+/// Disk logs of generated traces, which can be malformed, and the reasons why traces are cut short.
+fn generated_logs<'a>(
+    spec: &Spec,
+    writer: &'a str,
+    args: &FuzzArgs,
+) -> Result<(Vec<WriterLog<'a>>, BTreeMap<String, String>), String> {
     let generated = Generator::new(spec)?.run(args.seed, args.trials, args.steps);
     let mut logs = Vec::new();
-    for trace in &generated.traces {
+    let mut cut = BTreeMap::new();
+    for (i, trace) in generated.traces.iter().enumerate() {
+        let source = format!("machine {writer} trace {i}");
         let mut actions = trace.actions();
         actions.push(TraceAction::Resume { handle_arms: &[] });
         let run = MachineTraceRecorder::record(
@@ -2501,32 +2913,59 @@ fn generated_logs(spec: &Spec, args: &FuzzArgs) -> Result<Vec<Vec<DiskOp>>, Stri
             &BTreeMap::new(),
             NormativeLimits::DEFAULT,
         );
-        let steps: Vec<Val> = run.steps().iter().map(|s| s.state_after.clone()).collect();
-        let mut log = disk_ops_from_trace(&steps).map_err(|e| e.to_string())?;
-        while validate_log(&log).is_err() {
-            log.pop();
+        match run.end() {
+            TraceEnd::Ok | TraceEnd::Refused(_) => {}
+            end => {
+                cut.insert(source.clone(), format!("the trace is incomplete: {end:?}"));
+            }
         }
-        logs.push(log);
+        let steps: Vec<Val> = run.steps().iter().map(|s| s.state_after.clone()).collect();
+        logs.push(WriterLog {
+            writer,
+            source,
+            log: disk_ops_from_trace(&steps).map_err(|e| e.to_string())?,
+        });
     }
-    Ok(logs)
+    Ok((logs, cut))
 }
 
-/// Disk logs of the tests and generated traces of `writers`, with their source.
-fn disk_logs(
+/// Disk logs of the tests and generated traces of `writers`.
+fn disk_logs<'a>(
     args: &FuzzArgs,
     program: &Program,
     core: &CoreProgram,
-    writers: &[&CoreMachine],
+    writers: &[&'a CoreMachine],
     skipped: &mut BTreeMap<String, String>,
-) -> Result<Vec<(String, Vec<DiskOp>)>, CliError> {
-    let mut logs: Vec<(String, Vec<DiskOp>)> = Vec::new();
+) -> Result<Vec<WriterLog<'a>>, CliError> {
+    let mut logs = Vec::new();
     let names: BTreeSet<&str> = writers.iter().map(|m| m.name.as_str()).collect();
     for (test, (name, outcome)) in core.tests.iter().zip(eval_program_all_tests(core)) {
-        if runs_machine(&test.body, &names) {
-            match test_log(&outcome) {
-                Ok(log) => logs.push((format!("test {name}"), log)),
-                Err(reason) => {
-                    skipped.insert(format!("test {name}"), reason);
+        if !runs_machine(core, &test.body, &names, &mut BTreeSet::new()) {
+            continue;
+        }
+        let source = format!("test {name}");
+        let mut traces = Vec::new();
+        let reason = match &outcome {
+            EvalOutcome::Finished(val) => {
+                writer_traces(val, &names, &mut traces);
+                "the test does not return a trace".to_owned()
+            }
+            EvalOutcome::Refused(why) => format!("the test is refused: {why}"),
+            EvalOutcome::Incomplete { reason } => reason.clone(),
+        };
+        if traces.is_empty() {
+            skipped.insert(source, reason);
+            continue;
+        }
+        for (writer, steps) in traces {
+            match disk_ops_from_trace(&steps) {
+                Ok(log) => logs.push(WriterLog {
+                    writer,
+                    source: source.clone(),
+                    log,
+                }),
+                Err(e) => {
+                    skipped.insert(source.clone(), e.to_string());
                 }
             }
         }
@@ -2536,19 +2975,17 @@ fn disk_logs(
             let spec = Spec {
                 program: program.clone(),
                 core: core.clone(),
-                subject: machine_subject(core, m)?,
+                subject: machine_subject(program, core, m)?,
             };
-            generated_logs(&spec, args)
+            generated_logs(&spec, &m.name, args)
         } else {
             Err("the machine is generic".to_owned())
         };
         match generated {
-            Ok(generated) => logs.extend(
-                generated
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, log)| (format!("machine {} trace {i}", m.name), log)),
-            ),
+            Ok((generated, cut)) => {
+                logs.extend(generated);
+                skipped.extend(cut);
+            }
             Err(reason) => {
                 skipped.insert(format!("machine {}", m.name), reason);
             }
@@ -2588,55 +3025,85 @@ fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
         logs: 0,
         images: 0,
         failures: Vec::new(),
+        invalid_logs: Vec::new(),
         skipped: BTreeMap::new(),
     };
     let logs = disk_logs(args, &package.program, core, &writers, &mut out.skipped)?;
-    let mut seen: Vec<Vec<DiskOp>> = Vec::new();
-    for (source, log) in logs {
-        if !log.iter().any(|op| matches!(op, DiskOp::Write { .. })) || seen.contains(&log) {
-            continue;
-        }
-        let check = core_eval_check(core, &target).map_err(|e| invalid(&e))?;
-        let report = run_crash_images(&log, check).map_err(|e| invalid(&e))?;
-        out.logs += 1;
-        out.images += report.images;
-        if let Some(first) = report.failures.first() {
-            out.failures.push(CrashLogFailure {
+    let mut seen: Vec<(Vec<DiskOp>, CrashStatus)> = Vec::new();
+    let mut covered: BTreeSet<&str> = BTreeSet::new();
+    for WriterLog {
+        writer,
+        source,
+        log,
+    } in logs
+    {
+        if let Err(e) = validate_log(&log) {
+            covered.insert(writer);
+            out.invalid_logs.push(InvalidLog {
                 source,
                 operations: log.len(),
-                failures: report.failures.len(),
-                crash_point: first.image.crash_point,
-                persisted: first.image.persisted.clone(),
-                omitted: first.image.omitted.clone(),
-                reason: first.reason.clone(),
-                missing_syncs: report
-                    .failures
-                    .iter()
-                    .flat_map(|f| &f.missing_syncs)
-                    .map(ToString::to_string)
-                    .collect(),
+                reason: e.to_string(),
             });
+            continue;
         }
-        seen.push(log);
+        let status = if let Some((_, status)) = seen.iter().find(|(old, _)| *old == log) {
+            *status
+        } else {
+            let check = core_eval_check(core, &target).map_err(|e| invalid(&e))?;
+            let report = run_crash_images(&log, check).map_err(|e| invalid(&e))?;
+            let status = report.status();
+            out.logs += usize::from(!report.no_crashable_writes);
+            out.images += report.images;
+            out.failures
+                .extend(CrashLogFailure::first_of(source, log.len(), &report));
+            seen.push((log, status));
+            status
+        };
+        if status != CrashStatus::Inconclusive {
+            covered.insert(writer);
+        }
+    }
+    for m in writers
+        .iter()
+        .filter(|m| !covered.contains(m.name.as_str()))
+    {
+        let reason = if m.rules.iter().any(is_input_rule) {
+            "no test and no generated trace of the machine writes to the disk"
+        } else {
+            "the machine has no input rule, and no test returns a trace of it that writes to the disk"
+        };
+        out.skipped
+            .entry(format!("machine {}", m.name))
+            .or_insert_with(|| reason.to_owned());
     }
     out.failures.sort_by_key(|f| f.operations);
-    if !out.failures.is_empty() {
-        out.verdict = "failed";
-    } else if out.logs > 0 && out.skipped.is_empty() {
-        out.verdict = PASSED;
-    }
+    out.invalid_logs.sort_by_key(|l| l.operations);
+    let status =
+        if !out.invalid_logs.is_empty() || seen.iter().any(|(_, s)| *s == CrashStatus::Failed) {
+            CrashStatus::Failed
+        } else if out.skipped.is_empty() {
+            CrashStatus::Passed
+        } else {
+            CrashStatus::Inconclusive
+        };
+    out.verdict = match status {
+        CrashStatus::Passed => PASSED,
+        CrashStatus::Failed => "failed",
+        CrashStatus::Inconclusive => "inconclusive",
+    };
     Ok(out)
 }
 
 impl CrashSummary {
     fn render(&self) -> String {
         let mut out = format!(
-            "fuzz crash-dst [{}]: {}\n  {} disk log(s), {} crash image(s), {} log(s) failed\n",
+            "fuzz crash-dst [{}]: {}\n  {} disk log(s), {} crash image(s), {} log(s) failed, {} malformed\n",
             self.recovery,
             self.verdict.to_uppercase(),
             self.logs,
             self.images,
-            self.failures.len()
+            self.failures.len(),
+            self.invalid_logs.len()
         );
         for f in self.failures.iter().take(MAX_SHOWN_LOGS) {
             let _ = writeln!(
@@ -2648,12 +3115,16 @@ impl CrashSummary {
                 let _ = writeln!(out, "    {sync}");
             }
         }
-        if let Some(more) = self
-            .failures
-            .len()
-            .checked_sub(MAX_SHOWN_LOGS)
-            .filter(|n| *n > 0)
-        {
+        for l in self.invalid_logs.iter().take(MAX_SHOWN_LOGS) {
+            let _ = writeln!(
+                out,
+                "  {}: malformed log of {} operation(s): {}",
+                l.source, l.operations, l.reason
+            );
+        }
+        let more = self.failures.len().saturating_sub(MAX_SHOWN_LOGS)
+            + self.invalid_logs.len().saturating_sub(MAX_SHOWN_LOGS);
+        if more > 0 {
             let _ = writeln!(out, "  {more} more failing log(s) in the --json report");
         }
         for (name, reason) in &self.skipped {
@@ -2722,20 +3193,16 @@ pub(crate) fn leg_endpoint(
 }
 
 impl Spec {
-    fn machine(&self) -> Result<(&CoreMachine, &CoreProgram, &[String]), String> {
+    fn machine(&self) -> Result<&CoreMachine, String> {
         match &self.subject {
-            Subject::Machine {
-                machine,
-                observed,
-                unobserved,
-            } => Ok((machine, observed, unobserved)),
+            Subject::Machine { machine, .. } => Ok(machine),
             Subject::Source { .. } => Err("the specification has no machine".to_owned()),
         }
     }
 
     /// Tapes and typestate of an encoded state.
     fn decode_state(&self, state: &Value) -> Result<MachineState, String> {
-        let (machine, ..) = self.machine()?;
+        let machine = self.machine()?;
         let tapes = machine
             .tapes
             .iter()
@@ -2758,15 +3225,27 @@ impl Spec {
 
     /// Reads an event of the machine, or a returned value, which has the type of its rule.
     fn decode_event(&self, event: &Value) -> Result<Val, String> {
-        let (machine, ..) = self.machine()?;
-        let returned = machine.rules.iter().filter(|r| returns_value(r));
+        let machine = self.machine()?;
         machine
             .emits
             .iter()
-            .chain(returned.filter_map(|r| r.ret_ty.as_ref()))
+            .chain(machine.rules.iter().filter_map(returned_type))
             .filter_map(|ty| decode(&self.core, ty, event).ok())
             .find(|v| encode(std::slice::from_ref(v)).is_ok_and(|e| e[..] == [event.clone()]))
             .ok_or_else(|| format!("{event} is not an event of `{}`", machine.name))
+    }
+
+    /// `core` with the typestate of index `start` of the machine as its initial one.
+    fn core_from(&self, start: usize, core: &CoreProgram) -> Result<CoreProgram, String> {
+        if start == 0 {
+            return Ok(core.clone());
+        }
+        core.try_reseal(|d| {
+            for m in d.machines.iter_mut().filter(|m| m.name == self.name()) {
+                m.states.swap(0, start);
+            }
+        })
+        .map_err(|e| e.to_string())
     }
 
     /// Steps the last action of `trace` on `leg`; the state is `None` unless the step completed.
@@ -2776,20 +3255,25 @@ impl Spec {
         start: usize,
         trace: &Trace,
     ) -> Result<(StepEffect<Val>, Option<MachineState>), String> {
-        let (machine, observed, unobserved) = self.machine()?;
         let ended = |outcome| {
             let events = Vec::new();
             Ok((StepEffect { events, outcome }, None))
         };
-        let run = self.record(&start_in(observed.clone(), &machine.name, start)?, trace);
+        let run = self.record(&self.core_from(start, &self.core)?, trace);
         if leg == CompareLeg::CoreEval {
             return match (run.end(), run.steps().last()) {
                 (TraceEnd::Ok, Some(step)) => {
                     let Val::Step { tapes, state, .. } = &step.state_after else {
                         return Err("the step has no state".to_owned());
                     };
+                    let mut events = step.emitted_events.clone();
+                    if let Subject::Machine { returning, .. } = &self.subject {
+                        let returned = self.record(&self.core_from(start, returning)?, trace);
+                        let returned = returned.steps().last();
+                        events.extend(returned.iter().flat_map(|s| s.emitted_events.clone()));
+                    }
                     let effect = StepEffect {
-                        events: step.emitted_events.clone(),
+                        events,
                         outcome: StepOutcome::Stepped,
                     };
                     Ok((effect, Some((tapes.clone(), (**state).clone()))))
@@ -2801,7 +3285,8 @@ impl Spec {
             };
         }
         if let Some(step) = trace.steps.last()
-            && unobserved.contains(&step.rule)
+            && self.returned(&step.rule).is_some()
+            && !self.observes(trace)
         {
             return ended(StepOutcome::Incomplete {
                 reason: format!(
@@ -2820,7 +3305,8 @@ impl Spec {
         };
         match (outcome, run.end()) {
             (CanonicalOutcome::Finished { value }, _) => {
-                let step = LastStep::parse(value)
+                let step = self
+                    .last_step(trace, value)
                     .ok_or_else(|| format!("the outcome is not a trace: {value}"))?;
                 let state = self.decode_state(&Value::Object(step.state))?;
                 let events = step.events.iter().map(|e| self.decode_event(e));
@@ -2855,7 +3341,7 @@ impl StepAdapter for KayoStepAdapter {
         let (tapes, typestate) = spec.decode_state(state)?;
         let start = match &typestate {
             Val::Ctor(_, name, args) if args.is_empty() => {
-                let (machine, ..) = spec.machine()?;
+                let machine = spec.machine()?;
                 machine.states.iter().position(|s| s.name == *name)
             }
             Val::Unit => Some(0),
@@ -2892,7 +3378,7 @@ impl StepAdapter for KayoStepAdapter {
         let Some(spec) = &self.spec else {
             return Ok((rule, Payload::Json(Value::Array(action.inputs.clone()))));
         };
-        let (machine, ..) = spec.machine()?;
+        let machine = spec.machine()?;
         let decl = machine
             .rules
             .iter()
@@ -2986,8 +3472,8 @@ fn output(
 
 /// Executes `kayo fuzz` and returns `(clean_exit, rendered_output)`.
 ///
-/// A campaign exits cleanly only when every trace was compared and agreed, and every input rule
-/// completed a step.
+/// A campaign exits cleanly only when every trace and returned value was compared and agreed, and
+/// every input rule completed a step.
 /// A replay exits cleanly only when the recorded failure appears again.
 ///
 /// # Errors
@@ -3263,23 +3749,191 @@ file = \"empty\"
         assert_eq!(again.not_promoted.len(), 1, "{}", again.render());
     }
 
+    /// Runs the promoted case of `report` on its manifest and returns whether it holds.
+    fn promoted_case_holds(report: &FuzzReport) -> bool {
+        let [promotion] = &report.promoted[..] else {
+            panic!("{}", report.render());
+        };
+        let legs = [CompareLeg::CoreEval, CompareLeg::Native];
+        let (_, _, flow) = run_kayo_flow(&promotion.manifest, Some(&legs), None).expect("flow");
+        let case = flow.cases.iter().find(|c| c.id == promotion.obligation.id);
+        case.expect("promoted case").holds
+    }
+
     #[test]
-    fn fuzz_does_not_promote_a_difference_that_a_test_cannot_show() {
-        let (_dir, mut args) = flow();
+    fn fuzz_promotes_a_returned_value_that_reproduces_the_bug() {
+        let (dir, mut args) = flow();
         args.promote = Some(args.target.clone());
         let report = fuzz(&args, &store(Bug::PeeksDeleted)).expect("fuzz");
         let [bucket] = &report.campaigns[0].buckets[..] else {
             panic!("{}", report.render());
         };
+        assert_eq!(bucket.key.error_code, RETURNED);
         assert!(
             bucket.witness.ends_with(".put(0, 0).delete(0).peek(0)"),
             "{bucket:?}"
         );
-        assert!(report.promoted.is_empty(), "{}", report.render());
-        let reason = report.not_promoted.values().next().expect("reason");
-        assert!(reason.contains("`peek` returns"), "{reason}");
-        let text = fs::read_to_string(&args.target).expect("text");
-        assert_eq!(text, MANIFEST);
+        assert!(report.not_promoted.is_empty(), "{}", report.render());
+        let results: Vec<&str> = report.reverified.values().map(String::as_str).collect();
+        assert_eq!(results, ["reproduced"], "{}", report.render());
+        assert!(promoted_case_holds(&report));
+
+        let entry = dir.path().join("main.kayo");
+        let fixed = fs::read_to_string(&entry).expect("spec");
+        let peek = "{ store: s } where { Map::get(s, k) }";
+        assert!(fixed.contains(peek), "{fixed}");
+        let broken = fixed.replace(peek, "{ store: s } where { Option::Some(k) }");
+        fs::write(&entry, broken).expect("spec");
+        assert!(!promoted_case_holds(&report));
+
+        // The promoted observer is no subject, and a second campaign finds the same failure.
+        fs::write(&entry, fixed).expect("spec");
+        let native = fuzz(&args, &Adapter::Leg(CompareLeg::Native)).expect("fuzz");
+        assert_eq!(native.verdict, "agreed", "{}", native.render());
+        assert_eq!(native.campaigns.len(), 1, "{}", native.render());
+        let again = fuzz(&args, &store(Bug::PeeksDeleted)).expect("fuzz");
+        let reason = again.not_promoted.values().next().expect("reason");
+        assert!(reason.contains("already promoted"), "{reason}");
+    }
+
+    const VAULT: &str = "enum Ev { Took(U64) }
+machine Vault emits Ev {
+    tapes { n: U64 }
+    states { Open, Busy(U64), terminal Shut }
+    rule set(k: U64): Open -> Open { n: _ => k }
+    rule take(k: U64) -> U64: Open -> if k == 3 { Open } else { Busy(k) } { n: n => n }
+        where { requires k < 100; emit Ev::Took(k); U64::saturating_sub(n, k) }
+    rule full() -> Bool: Busy(_) -> Open { n: n => n } where { n > 0 }
+    rule shut(): Open -> Shut { n: n => n }
+}
+";
+
+    #[test]
+    fn fuzz_compares_the_event_and_the_returned_value_of_every_rule() {
+        let (_dir, mut args) = spec_args(VAULT);
+        args.steps = 8;
+        let report = fuzz(&args, &Adapter::Leg(CompareLeg::Native)).expect("fuzz");
+        assert_eq!(report.verdict, "agreed", "{}", report.render());
+        assert!(report.campaigns[0].unobserved.is_empty());
+
+        for (from, to, rule, code) in [
+            ("U64::saturating_sub(n, k)", "k", "take", RETURNED),
+            ("Ev::Took(k)", "Ev::Took(n)", "take", EMITTED),
+            ("n > 0", "n > 1", "full", RETURNED),
+        ] {
+            assert!(VAULT.contains(from), "{from}");
+            let (_other, other) = spec_args(&VAULT.replace(from, to));
+            for leg in [CompareLeg::CoreEval, CompareLeg::Native] {
+                args.trials = if leg == CompareLeg::Native { 5 } else { 40 };
+                let report = fuzz(&args, &step_adapter(&other.target, leg)).expect("fuzz");
+                assert_eq!(report.verdict, "failed", "{from}: {}", report.render());
+                for bucket in &report.campaigns[0].buckets {
+                    let key = (bucket.key.ast_head.as_str(), bucket.key.error_code.as_str());
+                    assert_eq!(key, (rule, code), "{from}: {}", report.render());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_legs_observe_events_and_returned_values_of_two_types() {
+        let (_dir, args) = spec_args(VAULT);
+        let specs = load_specs(&args.target).expect("specs").specs;
+        let val = |n: u8| Val::Int(IntWidth::U64, n.into());
+        let step = |rule: &str, args: &[Val]| Step {
+            rule: rule.to_owned(),
+            args: args.to_vec(),
+        };
+        let trace = Trace {
+            init: Tapes::from([("n".to_owned(), val(9))]),
+            steps: vec![step("take", &[val(2)]), step("full", &[])],
+        };
+        let legs = [
+            CompareLeg::CoreEval,
+            CompareLeg::Native,
+            CompareLeg::Symbolic,
+        ];
+        let case = specs[0].leg_case(&legs, &trace).expect("case");
+        assert_eq!(case.kayo.len(), legs.len());
+        for (leg, steps) in &case.kayo {
+            let took = json!({ "tag": "Took", "value": { "#bigint": "2" } });
+            assert_eq!(
+                steps[0].events,
+                [took, json!({ "#bigint": "7" })],
+                "{leg:?}"
+            );
+            assert_eq!(steps[1].events, [json!(true)], "{leg:?}");
+        }
+    }
+
+    #[test]
+    fn fuzz_with_an_unobserved_returned_value_is_inconclusive() {
+        // A tape list cannot hold an affine value, so no observer keeps what `pass` returns.
+        let source = "affine struct Ticket { id: U64 }
+machine Gate {
+    tapes { n: U64 }
+    rule pass(k: U64) -> Ticket { n: _ => k } where { new Ticket { id: k } }
+    rule read() -> U64 { n: n => n } where { n }
+}
+";
+        let (_dir, args) = spec_args(source);
+        let mut report = fuzz(&args, &Adapter::Leg(CompareLeg::Native)).expect("fuzz");
+        let c = &report.campaigns[0];
+        assert!(c.traces > 0 && c.agreed == c.traces, "{}", report.render());
+        assert_eq!(c.unobserved, ["pass"]);
+        assert_eq!(report.verdict, "inconclusive", "{}", report.render());
+        assert!(
+            report
+                .render()
+                .contains("returned value of `pass` not compared")
+        );
+        report.campaigns[0].unobserved.clear();
+        assert_eq!(report.decide(), "agreed");
+    }
+
+    #[test]
+    fn fuzz_observes_returned_values_of_every_type() {
+        for ty in [
+            "(U64, Bool, U64)",
+            "(U64, (Bool, U64))",
+            "((U64, Bool), U64)",
+            "Map<U64, List<Str>>",
+            "Result<Set<U8>, Bytes>",
+            "Pair<Option<Int>>",
+            "F64",
+        ] {
+            let source = format!(
+                "struct Pair<T> {{ a: T, b: T }}
+machine Cell {{
+    tapes {{ v: Option<{ty}> }}
+    rule echo() -> {ty} {{ v: Option::Some(x) }} where {{ x }}
+    rule unit() -> Unit {{ v: v => v }} where {{ () }}
+}}
+"
+            );
+            let core = elaborate_spec(&source).expect(ty);
+            let echo = core.machines[0].rules.iter().find(|r| r.name == "echo");
+            let returned = returned_type(echo.expect("echo")).expect("type");
+            assert_eq!(type_text(returned).as_deref(), Some(ty));
+            let (_dir, args) = spec_args(&source);
+            let specs = load_specs(&args.target).expect("specs").specs;
+            assert!(specs[0].unobserved().is_empty(), "{ty}");
+        }
+    }
+
+    #[test]
+    fn fuzz_refuses_malformed_hexadecimal_payloads() {
+        let core = elaborate_spec(SPEC).expect("core");
+        let bytes = |text: &str| {
+            let value = json!({ "tag": "Bytes", "value": text });
+            decode(&core, &TypeExpr::Bytes, &value)
+        };
+        assert_eq!(bytes("01ff"), Ok(Val::Bytes(vec![1, 255].into())));
+        for bad in ["1", "01f", "+1", "01+f", "0g", "\u{e9}a"] {
+            assert!(bytes(bad).is_err(), "{bad}");
+        }
+        let bits = json!({ "tag": "F32", "bits": "0x+1" });
+        assert!(decode(&core, &TypeExpr::F32, &bits).is_err());
     }
 
     #[test]
@@ -3307,7 +3961,10 @@ file = \"empty\"
             let CanonicalOutcome::Finished { value } = outcome else {
                 panic!("{outcome:?}");
             };
-            assert!(value.contains("event=some(some(int(2)))"), "{value}");
+            assert!(
+                value.contains("returned_peek: list([some(int(2))])"),
+                "{value}"
+            );
         }
     }
 
@@ -3797,6 +4454,118 @@ fn recovers(disk: Map<Str, Bytes>, acked: List<U64>) -> Bool { disk == Map::empt
         assert!(report.logs > 0 && report.images > 0, "{}", report.render());
         assert_eq!(report.verdict, "failed", "{}", report.render());
         assert!(report.failures[0].source.starts_with("machine Log trace"));
+    }
+
+    /// Specification with writers `machines`, and recovery code that accepts every image.
+    fn writers(machines: &str) -> (tempfile::TempDir, FuzzArgs) {
+        let (dir, mut args) = spec_args(&format!(
+            "enum DiskOp {{
+    Write {{ id: U64, key: Str, bytes: Bytes }},
+    Sync {{ up_to_write: U64 }},
+    Ack {{ write_id: U64 }},
+}}
+fn recovers(disk: Map<Str, Bytes>, acked: List<U64>) -> Bool {{ true }}
+{machines}"
+        ));
+        args.crash_dst = true;
+        args.trials = 10;
+        args.steps = 5;
+        (dir, args)
+    }
+
+    const GOOD_WRITER: &str = "machine Good emits DiskOp {
+    tapes { next: U64 }
+    rule append(b: U8) { next: n => n + 1 }
+        where { emit DiskOp::Write { id: n, key: \"log\", bytes: Bytes::from_list([b]) }; }
+}
+";
+
+    /// Writer that logs `Write(1), Sync(1), Ack(ack)`; `params` makes its rules input rules.
+    fn acks(params: &str, ack: u8) -> String {
+        format!(
+            "machine Acks emits DiskOp {{
+    tapes {{ n: U64 }}
+    states {{ Start, Written, Synced, terminal Done }}
+    rule write{params}: Start -> Written {{ n: v => v }}
+        where {{ emit DiskOp::Write {{ id: 1, key: \"a\", bytes: Bytes::from_list([1]) }}; }}
+    rule sync{params}: Written -> Synced {{ n: v => v }}
+        where {{ emit DiskOp::Sync {{ up_to_write: 1 }}; }}
+    rule ack{params}: Synced -> Done {{ n: v => v }}
+        where {{ emit DiskOp::Ack {{ write_id: {ack} }}; }}
+}}
+"
+        )
+    }
+
+    #[test]
+    fn fuzz_crash_dst_reports_a_malformed_log() {
+        let tested = |ack| format!("{}test acks {{ Acks::run({{ n: 0 }}) }}\n", acks("", ack));
+        for (good, bad) in [(acks("()", 1), acks("()", 2)), (tested(1), tested(2))] {
+            let (_dir, args) = writers(&good);
+            let report = check_crashes(&args).expect("crash");
+            assert_eq!(report.verdict, "passed", "{}", report.render());
+
+            let (_dir, args) = writers(&bad);
+            let report = check_crashes(&args).expect("crash");
+            assert_eq!(report.verdict, "failed", "{}", report.render());
+            assert!(!run(&args, false).expect("run").0);
+            let text = report.render();
+            assert!(text.contains("operation 2 names write 2"), "{text}");
+        }
+    }
+
+    #[test]
+    fn fuzz_crash_dst_needs_a_checked_log_of_every_writer() {
+        let (_dir, args) = writers(GOOD_WRITER);
+        let report = check_crashes(&args).expect("crash");
+        assert_eq!(report.verdict, "passed", "{}", report.render());
+
+        let silent = "machine Other emits DiskOp {
+    tapes { n: U64 }
+    rule bump(k: U64) { n: _ => k }
+}
+";
+        for other in [silent.to_owned(), acks("", 1).replace("Acks", "Other")] {
+            let (_dir, args) = writers(&format!("{GOOD_WRITER}{other}"));
+            let report = check_crashes(&args).expect("crash");
+            assert_eq!(report.verdict, "inconclusive", "{}", report.render());
+            assert!(report.logs > 0 && report.failures.is_empty());
+            assert!(
+                report.skipped.contains_key("machine Other"),
+                "{}",
+                report.render()
+            );
+        }
+
+        // Equal logs of two writers cover both.
+        let twin = GOOD_WRITER.replace("Good", "Twin");
+        let (_dir, args) = writers(&format!("{GOOD_WRITER}{twin}"));
+        let report = check_crashes(&args).expect("crash");
+        assert_eq!(report.verdict, "passed", "{}", report.render());
+    }
+
+    #[test]
+    fn fuzz_crash_dst_reads_the_log_of_a_test_that_calls_a_helper() {
+        let helper = "query helped(n: U64) -> Trace<Acks> { Acks::run({ n: n }) }\n";
+        for (ack, verdict) in [(1, "passed"), (2, "failed")] {
+            let (_dir, args) = writers(&format!(
+                "{}{helper}test acks {{ (helped(0), 1) }}\n",
+                acks("", ack)
+            ));
+            let report = check_crashes(&args).expect("crash");
+            assert_eq!(report.verdict, verdict, "{}", report.render());
+        }
+        let (_dir, args) = writers(&format!(
+            "{GOOD_WRITER}{}{helper}test acks {{ helped(0).last.tapes.n }}\n",
+            acks("", 1)
+        ));
+        let report = check_crashes(&args).expect("crash");
+        assert_eq!(report.verdict, "inconclusive", "{}", report.render());
+        assert!(
+            report.skipped.contains_key("test acks"),
+            "{}",
+            report.render()
+        );
     }
 
     fn step_adapter(target: &Path, leg: CompareLeg) -> Adapter {
