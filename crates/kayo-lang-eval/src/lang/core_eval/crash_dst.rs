@@ -124,13 +124,40 @@ pub struct CrashFailure {
     pub missing_syncs: Vec<MissingSync>,
 }
 
+/// What a [`CrashReport`] shows about the recovery code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashStatus {
+    /// Recovery accepted every image of a log with writes.
+    Passed,
+    /// Recovery did not accept some image.
+    Failed,
+    /// The log has no write, so no crash can lose data.
+    Inconclusive,
+}
+
 /// Result of checking every image of [`crash_schedule`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrashReport {
     /// Number of images checked.
     pub images: usize,
+    /// Whether the log has no write; the only image is then the empty disk.
+    pub no_crashable_writes: bool,
     /// Images that failed, in schedule order.
     pub failures: Vec<CrashFailure>,
+}
+
+impl CrashReport {
+    /// Verdict of the report; it is [`CrashStatus::Passed`] only when the log has writes.
+    #[must_use]
+    pub const fn status(&self) -> CrashStatus {
+        if !self.failures.is_empty() {
+            CrashStatus::Failed
+        } else if self.no_crashable_writes {
+            CrashStatus::Inconclusive
+        } else {
+            CrashStatus::Passed
+        }
+    }
 }
 
 struct LoggedWrite<'a> {
@@ -354,7 +381,11 @@ pub fn run_crash_images(
             });
         }
     }
-    Ok(CrashReport { images, failures })
+    Ok(CrashReport {
+        images,
+        no_crashable_writes: !log.iter().any(|op| matches!(op, DiskOp::Write { .. })),
+        failures,
+    })
 }
 
 /// Recovery code in a `.kayo` program.
@@ -623,6 +654,22 @@ mod tests {
             .map(|image| (image.persisted.clone(), image.acked.clone()))
             .collect();
         assert_eq!(keys.len(), schedule.len());
+    }
+
+    #[test]
+    fn log_without_writes_is_inconclusive() {
+        let run = |log: &[DiskOp], ok: bool| {
+            run_crash_images(log, |_| if ok { Ok(()) } else { Err("no".to_owned()) })
+                .expect("valid log")
+        };
+        let empty = run(&[], true);
+        assert!(empty.no_crashable_writes);
+        assert_eq!(empty.status(), CrashStatus::Inconclusive);
+        assert_eq!(run(&[], false).status(), CrashStatus::Failed);
+        let synced = run(&[write(0), sync(0)], true);
+        assert!(!synced.no_crashable_writes);
+        assert_eq!(synced.status(), CrashStatus::Passed);
+        assert_eq!(run(&[write(0)], false).status(), CrashStatus::Failed);
     }
 
     #[test]

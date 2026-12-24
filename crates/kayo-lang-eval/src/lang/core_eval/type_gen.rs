@@ -683,10 +683,10 @@ fn int_val(width: IntWidth, n: KayoInt) -> Option<Val> {
 
 fn floats(width: FloatWidth) -> Vec<Val> {
     match width {
-        FloatWidth::F32 => [0.0_f32, 1.0]
+        FloatWidth::F32 => [0.0_f32, -0.0, 1.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
             .map(|x| Val::F32(KayoF32::from_bits(x.to_bits())))
             .to_vec(),
-        FloatWidth::F64 => [0.0_f64, 1.0]
+        FloatWidth::F64 => [0.0_f64, -0.0, 1.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
             .map(|x| Val::F64(KayoF64::from_bits(x.to_bits())))
             .to_vec(),
     }
@@ -731,8 +731,26 @@ fn interleave(groups: Vec<Vec<Val>>, cap: usize) -> Vec<Val> {
     out
 }
 
-/// Cartesian product of `columns`; a sample covers every item of every column before it combines
-/// them in lexicographic order.
+/// Position in column `c` of row `k` of a sample over columns of at most `widest` items.
+///
+/// Each column is a permutation of `0..widest`, so the first `widest` rows cover every item.
+/// From three items up, the first two columns differ in some rows, and from four items up they
+/// are equal in the even rows.
+const fn covering_index(widest: usize, k: usize, c: usize) -> usize {
+    let odd = widest / 2;
+    if k % 2 == 1 {
+        2 * ((k / 2 + c) % odd) + 1
+    } else {
+        let shift = match c.checked_div(odd) {
+            Some(shift) => shift,
+            None => 0,
+        };
+        2 * ((k / 2 + shift) % widest.div_ceil(2))
+    }
+}
+
+/// Cartesian product of `columns`; a sample covers every item of every column, with equal and
+/// unequal positions, before it combines them in lexicographic order.
 fn product(columns: &[Rc<[Val]>], mode: Mode) -> Option<Vec<Vec<Val>>> {
     let total = columns
         .iter()
@@ -764,10 +782,16 @@ fn product(columns: &[Rc<[Val]>], mode: Mode) -> Option<Vec<Vec<Val>>> {
                 return Some(vec![]);
             }
             let widest = columns.iter().map(|c| c.len()).max().unwrap_or(0);
-            let covering = (0..widest).map(|k| columns.iter().map(|c| k % c.len()).collect());
+            let row = |index: &dyn Fn(usize) -> usize| -> Vec<usize> {
+                let positions = columns.iter().enumerate();
+                positions.map(|(c, items)| index(c) % items.len()).collect()
+            };
+            let covering = (0..widest).map(|k| row(&|c| covering_index(widest, k, c)));
+            let shifted = (0..widest).map(|k| row(&|c| k + c));
             let mut seen = BTreeSet::new();
             Some(
                 covering
+                    .chain(shifted)
                     .chain((0..total).map(lexicographic))
                     .filter(|row: &Vec<usize>| seen.insert(row.clone()))
                     .take(cap.min(total))
@@ -957,6 +981,65 @@ fn pair(p: Pair<U8>) -> U8 { p.l }
             })
             .collect();
         assert_eq!(shapes, ["Leaf", "Node", "Tag"]);
+    }
+
+    #[test]
+    fn nested_products_have_equal_and_unequal_fields_and_every_item() {
+        let core = elaborate("struct P { a: Int, b: Int } fn p(x: P) -> Int { x.a }");
+        let mut guards = GuardDict::default();
+        guards.add_int(IntWidth::Int, &KayoInt::from(700));
+        let generator = TypeGen::with_guards(&core, guards);
+        let int = || Box::new(TypeExpr::Int);
+        let items = generator.child(&TypeExpr::Int, 1, Mode::Sample(8)).expect("items");
+        assert_eq!(items.len(), FIELD_SAMPLES);
+        for ty in [TypeExpr::Tuple(int(), int(), false), named("P")] {
+            let nested = generator.child(&ty, 2, Mode::Sample(64)).expect("samples");
+            assert_eq!(nested.len(), FIELD_SAMPLES);
+            let fields: Vec<(&Val, &Val)> = nested
+                .iter()
+                .map(|v| match v {
+                    Val::Tuple(a, b) => (&**a, &**b),
+                    Val::Struct(_, r) => (&r["a"], &r["b"]),
+                    v => panic!("not a product: {v:?}"),
+                })
+                .collect();
+            assert!(fields.iter().any(|(a, b)| a != b), "{ty:?}: {fields:?}");
+            assert!(fields.iter().any(|(a, b)| a == b), "{ty:?}: {fields:?}");
+            for item in items.iter() {
+                assert!(fields.iter().any(|(a, _)| *a == item), "{item:?}");
+                assert!(fields.iter().any(|(_, b)| *b == item), "{item:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn product_samples_separate_every_pair_of_columns() {
+        for (len, width) in [(2, 2), (3, 3), (4, 4), (7, 6), (8, 8), (8, 12)] {
+            let items: Rc<[Val]> = (0..len).map(|n| Val::Int(IntWidth::U8, n)).collect();
+            let columns = vec![items; width];
+            let rows = product(&columns, Mode::Sample(FIELD_SAMPLES)).expect("rows");
+            for a in 0..width {
+                for b in 0..a {
+                    assert!(rows.iter().any(|r| r[a] != r[b]), "{len} items, columns {b} and {a}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn float_samples_include_signed_zeros_infinities_and_nan() {
+        let core = elaborate(TYPES);
+        let generator = TypeGen::new(&core);
+        for depth in [0, 1] {
+            let f64s = generator.samples(&TypeExpr::F64, depth, FIELD_SAMPLES);
+            for x in [0.0, -0.0, 1.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(f64s.contains(&Val::F64(KayoF64::from_bits(x.to_bits()))), "{x}");
+            }
+            let f32s = generator.samples(&TypeExpr::F32, depth, FIELD_SAMPLES);
+            for x in [0.0, -0.0, 1.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(f32s.contains(&Val::F32(KayoF32::from_bits(x.to_bits()))), "{x}");
+            }
+        }
     }
 
     #[test]
