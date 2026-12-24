@@ -1797,11 +1797,6 @@ file = "corpus/340-refuse-rule-return-without-type.kayo"
 expect = "refused:rule-return-without-type"
 
 [[case]]
-id = "341-refuse-rule-where-multiple-returns"
-file = "corpus/341-refuse-rule-where-multiple-returns.kayo"
-expect = "refused:parse-error"
-
-[[case]]
 id = "342-rule-where-clauses-after-return"
 file = "corpus/342-rule-where-clauses-after-return.kayo"
 expect = "ok:tuple(int(2), int(1))"
@@ -2397,6 +2392,11 @@ expect = "refused:parse-error"
 [[case]]
 id = "syntax-refusal-pub-import"
 file = "corpus/compiler/syntax-refusal-pub-import.kayo"
+expect = "refused:parse-error"
+
+[[case]]
+id = "syntax-refusal-rule-where-multiple-returns"
+file = "corpus/compiler/syntax-refusal-rule-where-multiple-returns.kayo"
 expect = "refused:parse-error"
 
 [[case]]
