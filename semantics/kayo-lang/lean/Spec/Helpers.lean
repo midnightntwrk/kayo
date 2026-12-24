@@ -15,11 +15,13 @@ set_option maxRecDepth 16384
 namespace KayoSpec
 def __kayo_fn_add_variant_ranks (e : String) (vs : (List (String × (List String)))) (i : Int) (ranks : (KayoMap String Int)) (fields : (KayoMap String (List String))) : KayoRes ((KayoMap String Int) × (KayoMap String (List String))) :=
   (match vs with | [] => (pure (ranks, fields)) | ((vn, names) :: rest) => (do let __k_arg_0 ← (KayoLift.kLift (KayoInt.kAdd i (1 : Int))); KayoLift.kLift (__kayo_fn_add_variant_ranks e rest __k_arg_0 (KayoMap.insert ranks vn i) (KayoMap.insert fields (KayoConcat.kConcat (KayoConcat.kConcat e "::") vn) names))))
-@[expose] def __kayo_fn_list_contains_str (xs : (List String)) (target : String) : KayoRes Bool :=
-  (match xs with | [] => (pure false) | (h :: t) => (if (h == target) then (pure true) else (KayoLift.kLift (__kayo_fn_list_contains_str t target))))
 @[expose] def __kayo_fn_type_list_vec (xs : KTypeList) : (List KType) :=
   (match xs with | (KTypeList.Nil ) => [] | (KTypeList.Single x) => [x] | (KTypeList.Cons x rest) => (x :: (__kayo_fn_type_list_vec rest)))
 termination_by structural xs
+@[expose] def __kayo_fn_turbofish_inst (n : String) (ts : KTypeList) (tail : KTurbofishTail) : KExpr :=
+  (KExpr.Inst (__kayo_fn_type_list_vec ts) (match tail with | (KTurbofishTail.Call es) => (KExpr.Call n es) | (KTurbofishTail.QualCall op es) => (KExpr.QualCall n op es) | (KTurbofishTail.QualPath op) => (KExpr.QualPath n op) | (KTurbofishTail.QualStruct v fs) => (KExpr.QualStruct n v fs) | (KTurbofishTail.StructLit fs) => (KExpr.StructLit n fs) | (KTurbofishTail.MachineInit fs) => (KExpr.MachineInit n fs) | (KTurbofishTail.MachineRun fs) => (KExpr.MachineRun n fs)))
+@[expose] def __kayo_fn_list_contains_str (xs : (List String)) (target : String) : KayoRes Bool :=
+  (match xs with | [] => (pure false) | (h :: t) => (if (h == target) then (pure true) else (KayoLift.kLift (__kayo_fn_list_contains_str t target))))
 @[expose] def __kayo_fn_effect_binds_vec (bs : KEffectBinds) : KayoRes (List (String × String)) :=
   (match bs with | (KEffectBinds.One (KEffectBind.Bind e h)) => (pure [(e, h)]) | (KEffectBinds.Many xs) => (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ([] : List (String × String))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let b := __fold_el_1; (do let __k_e_3 ← (match b with | (KEffectBind.Bind e h) => (pure (e, h))); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1))
 @[expose] def __kayo_fn_field_pat_list_unpack (xs : KFieldPatList) : ((List KFieldPat) × Bool) :=
@@ -506,8 +508,6 @@ def __kayo_fn_parse_float_lit_val_fuel (fuel : Nat) (text : String) : Outcome KV
 abbrev __kayo_worker_parse_float_lit_val := @__kayo_fn_parse_float_lit_val_fuel
 def __kayo_fn_parse_float_lit_val (text : String) : Outcome KVal := __kayo_fn_parse_float_lit_val_fuel defaultFuel text
 end
-@[expose] def __kayo_fn_turbofish_inst (n : String) (ts : KTypeList) (tail : KTurbofishTail) : KExpr :=
-  (KExpr.Inst (__kayo_fn_type_list_vec ts) (match tail with | (KTurbofishTail.Call es) => (KExpr.Call n es) | (KTurbofishTail.QualCall op es) => (KExpr.QualCall n op es) | (KTurbofishTail.QualPath op) => (KExpr.QualPath n op) | (KTurbofishTail.QualStruct v fs) => (KExpr.QualStruct n v fs) | (KTurbofishTail.StructLit fs) => (KExpr.StructLit n fs) | (KTurbofishTail.MachineInit fs) => (KExpr.MachineInit n fs) | (KTurbofishTail.MachineRun fs) => (KExpr.MachineRun n fs)))
 @[expose] def __kayo_fn_decl_order_add_enum (ord : DeclOrder) (e : String) (vs : (List (String × (List String)))) : KayoRes DeclOrder :=
   (do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_add_variant_ranks e vs (0 : Int) (KayoMap.empty : KayoMap String Int) (ord).fields)); (let __k_p1_1 := (__k_lv_0).1; let __k_p2_2 := (__k_lv_0).2; (let ranks := __k_p1_1; (let fields := __k_p2_2; (pure ({ variants := (KayoMap.insert (ord).variants e ranks), fields := fields } : DeclOrder))))))
 @[expose] def __kayo_fn_decl_order_add_struct (ord : DeclOrder) (s : String) (names : (List String)) : DeclOrder :=

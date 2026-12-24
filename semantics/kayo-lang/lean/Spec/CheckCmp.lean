@@ -77,13 +77,9 @@ end
 instance : KayoCmp MPat := ⟨__kayo_cmp_MPat⟩
 instance : BEq MPat := ⟨fun x y => __kayo_cmp_MPat x y == .eq⟩
 instance : KayoKeyOrd MPat := ⟨fun x y => __kayo_cmp_MPat x y == .lt⟩
-def __kayo_tag_NamedConst : NamedConst → Nat
-  | .Linear _ _ => 0
-  | .Unfit => 1
 def __kayo_cmp_NamedConst (x y : NamedConst) : Ordering :=
   match x with
-  | .Linear a0 a1 => match y with | .Linear b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 0 (__kayo_tag_NamedConst y)
-  | .Unfit => match y with | .Unfit => Ordering.eq | _ => compare 1 (__kayo_tag_NamedConst y)
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
 instance : KayoCmp NamedConst := ⟨__kayo_cmp_NamedConst⟩
 instance : BEq NamedConst := ⟨fun x y => __kayo_cmp_NamedConst x y == .eq⟩
 instance : KayoKeyOrd NamedConst := ⟨fun x y => __kayo_cmp_NamedConst x y == .lt⟩
@@ -95,7 +91,7 @@ instance : BEq NatForm := ⟨fun x y => __kayo_cmp_NatForm x y == .eq⟩
 instance : KayoKeyOrd NatForm := ⟨fun x y => __kayo_cmp_NatForm x y == .lt⟩
 def __kayo_cmp_NatScope (x y : NatScope) : Ordering :=
   match x with
-  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+  | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
 instance : KayoCmp NatScope := ⟨__kayo_cmp_NatScope⟩
 instance : BEq NatScope := ⟨fun x y => __kayo_cmp_NatScope x y == .eq⟩
 instance : KayoKeyOrd NatScope := ⟨fun x y => __kayo_cmp_NatScope x y == .lt⟩

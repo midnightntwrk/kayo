@@ -7910,7 +7910,7 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
 
 // `checked`, after a cycle of `const`s through a `fn` or a binding expression is refused. Only a
 // const `Nat` out of range is refused later than such a cycle.
-partial fn check_const_cycles<T>(checked: Result<T, Str>, decls: List<(Str, List<KTopItem>)>) -> Result<T, Str> {
+fn check_const_cycles<T>(checked: Result<T, Str>, decls: List<(Str, List<KTopItem>)>) -> Result<T, Str> {
     let _ = (match checked {
         Result::Ok(_) | Result::Err("const-nat-out-of-range") => Result::Ok(ordered_consts(decls)?),
         Result::Err(code) => Result::Err(code),

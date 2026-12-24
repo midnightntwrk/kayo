@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem import_scope_zero (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) :
+    __kayo_fn_import_scope_fuel 0 name scopes mods path = .timeout := rfl
+
+theorem import_scope_raw_succ (__k : Nat) (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) :
+    runFuel kayo_import_scope_step (__k + 1) (.call_import_scope name scopes mods path) =
+      tagOutcome kayo_import_scopeOut.ret_import_scope (KayoProg.run (__kayo_body_import_scope name scopes mods path) (runFuel kayo_import_scope_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_import_scope name scopes mods path) (runFuel kayo_import_scope_step __k) kayo_import_scopeOut.ret_import_scope
+
+theorem import_scope_succ (__k : Nat) (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) :
+    __kayo_fn_import_scope_fuel (__k + 1) name scopes mods path = KayoProg.run (__kayo_body_import_scope name scopes mods path) (runFuel kayo_import_scope_step __k) := by
+  unfold __kayo_fn_import_scope_fuel
+  rw [import_scope_raw_succ]
+  cases KayoProg.run (__kayo_body_import_scope name scopes mods path) (runFuel kayo_import_scope_step __k) <;> rfl
+
+theorem import_scope_dispatch (__k : Nat) (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) :
+    runFuel kayo_import_scope_step __k (.call_import_scope name scopes mods path) = tagOutcome kayo_import_scopeOut.ret_import_scope (__kayo_fn_import_scope_fuel __k name scopes mods path) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [import_scope_raw_succ, import_scope_succ]
+
+theorem import_scope_return_tag (__k : Nat) (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) (__out : kayo_import_scopeOut)
+    (__h : runFuel kayo_import_scope_step __k (.call_import_scope name scopes mods path) = .ok __out) :
+    ∃ __v : (Option NatScope), __out = .ret_import_scope __v ∧ __kayo_fn_import_scope_fuel __k name scopes mods path = .ok __v := by
+  rw [import_scope_dispatch] at __h
+  cases __r : __kayo_fn_import_scope_fuel __k name scopes mods path <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem import_scope_request_eval {ε : Type} (__k : Nat) (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_import_scope (ε := ε) name scopes mods path) (runFuel kayo_import_scope_step __k) =
+      match __kayo_fn_import_scope_fuel __k name scopes mods path with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_import_scope KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, import_scope_dispatch]
+  cases __kayo_fn_import_scope_fuel __k name scopes mods path <;> rfl
+
+theorem import_scope_request_run (__k : Nat) (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) :
+    KayoProg.run (__kayo_req_import_scope (ε := Empty) name scopes mods path) (runFuel kayo_import_scope_step __k) = __kayo_fn_import_scope_fuel __k name scopes mods path := by
+  unfold KayoProg.run
+  rw [import_scope_request_eval]
+  cases __kayo_fn_import_scope_fuel __k name scopes mods path <;> rfl
+
+
 theorem nat_equations_zero (formals : (List KType)) (actuals : (List KType)) :
     __kayo_fn_nat_equations_fuel 0 formals actuals = .timeout := rfl
 

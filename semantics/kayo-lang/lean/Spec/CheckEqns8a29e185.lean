@@ -142,4 +142,48 @@ theorem desugar_tape_diffs_pipes_request_run (__k : Nat) (ds : (List KTapeDiff))
   cases __kayo_fn_desugar_tape_diffs_pipes_fuel __k ds cs <;> rfl
 
 
+theorem note_tapes_group_zero (cs : NatScope) (it : KTopItem) :
+    __kayo_fn_note_tapes_group_fuel 0 cs it = .timeout := rfl
+
+theorem note_tapes_group_raw_succ (__k : Nat) (cs : NatScope) (it : KTopItem) :
+    runFuel kayo_note_tapes_group_step (__k + 1) (.call_note_tapes_group cs it) =
+      tagOutcome kayo_note_tapes_groupOut.ret_note_tapes_group (KayoProg.run (__kayo_body_note_tapes_group cs it) (runFuel kayo_note_tapes_group_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_note_tapes_group cs it) (runFuel kayo_note_tapes_group_step __k) kayo_note_tapes_groupOut.ret_note_tapes_group
+
+theorem note_tapes_group_succ (__k : Nat) (cs : NatScope) (it : KTopItem) :
+    __kayo_fn_note_tapes_group_fuel (__k + 1) cs it = KayoProg.run (__kayo_body_note_tapes_group cs it) (runFuel kayo_note_tapes_group_step __k) := by
+  unfold __kayo_fn_note_tapes_group_fuel
+  rw [note_tapes_group_raw_succ]
+  cases KayoProg.run (__kayo_body_note_tapes_group cs it) (runFuel kayo_note_tapes_group_step __k) <;> rfl
+
+theorem note_tapes_group_dispatch (__k : Nat) (cs : NatScope) (it : KTopItem) :
+    runFuel kayo_note_tapes_group_step __k (.call_note_tapes_group cs it) = tagOutcome kayo_note_tapes_groupOut.ret_note_tapes_group (__kayo_fn_note_tapes_group_fuel __k cs it) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [note_tapes_group_raw_succ, note_tapes_group_succ]
+
+theorem note_tapes_group_return_tag (__k : Nat) (cs : NatScope) (it : KTopItem) (__out : kayo_note_tapes_groupOut)
+    (__h : runFuel kayo_note_tapes_group_step __k (.call_note_tapes_group cs it) = .ok __out) :
+    ∃ __v : NatScope, __out = .ret_note_tapes_group __v ∧ __kayo_fn_note_tapes_group_fuel __k cs it = .ok __v := by
+  rw [note_tapes_group_dispatch] at __h
+  cases __r : __kayo_fn_note_tapes_group_fuel __k cs it <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem note_tapes_group_request_eval {ε : Type} (__k : Nat) (cs : NatScope) (it : KTopItem) :
+    KayoProg.eval (__kayo_req_note_tapes_group (ε := ε) cs it) (runFuel kayo_note_tapes_group_step __k) =
+      match __kayo_fn_note_tapes_group_fuel __k cs it with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_note_tapes_group KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, note_tapes_group_dispatch]
+  cases __kayo_fn_note_tapes_group_fuel __k cs it <;> rfl
+
+theorem note_tapes_group_request_run (__k : Nat) (cs : NatScope) (it : KTopItem) :
+    KayoProg.run (__kayo_req_note_tapes_group (ε := Empty) cs it) (runFuel kayo_note_tapes_group_step __k) = __kayo_fn_note_tapes_group_fuel __k cs it := by
+  unfold KayoProg.run
+  rw [note_tapes_group_request_eval]
+  cases __kayo_fn_note_tapes_group_fuel __k cs it <;> rfl
+
+
 end KayoSpec

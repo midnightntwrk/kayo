@@ -1552,7 +1552,7 @@ fn generic_argument_parse_error_matches_rust_and_self_hosted_checker() {
         // Multi-item priority: parse-error must beat earlier typecheck errors (Round 5 P0-5).
         "fn g() -> Int { true }\nfn f(x: Option<Int, Int>) -> Int { 0 }",
         "struct S { a: Int }\nfn g() -> S { new S { a: true } }\nstruct T { b: Map<Int> }",
-        "struct W<const N: Nat> { b: U8 }\nstruct S { w: W<9223372036854775807 * 2 - 9223372036854775807 * 2> }",
+        "const A: Int = 2;\nstruct W<const N: Nat> { b: U8 }\nstruct S { w: W<A * A> }",
         "struct W<const N: Nat> { b: U8 }\nstruct S<const A: Nat, const B: Nat> { w: W<A * B> }",
         // Parameterized NT call cannot carry repeat suffix (Round 5 P0-4).
         "enum E { N(Int), L(List<E>) }\ntokens Lex { Num: Int = \"[0-9]+\", }\ngrammar G: Lex <-> E { E { xs:R(2)* <-> E::L(xs); } R(p: Int) -> E { n:Num <-> E::N(n); } }",

@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem try_ok_rule_body_zero (body : KRuleBody) :
-    __kayo_fn_try_ok_rule_body_fuel 0 body = .timeout := rfl
-
-theorem try_ok_rule_body_raw_succ (__k : Nat) (body : KRuleBody) :
-    runFuel kayo_try_ok_rule_body_step (__k + 1) (.call_try_ok_rule_body body) =
-      tagOutcome kayo_try_ok_rule_bodyOut.ret_try_ok_rule_body (KayoProg.run (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k) kayo_try_ok_rule_bodyOut.ret_try_ok_rule_body
-
-theorem try_ok_rule_body_succ (__k : Nat) (body : KRuleBody) :
-    __kayo_fn_try_ok_rule_body_fuel (__k + 1) body = KayoProg.run (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k) := by
-  unfold __kayo_fn_try_ok_rule_body_fuel
-  rw [try_ok_rule_body_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k) <;> rfl
-
-theorem try_ok_rule_body_dispatch (__k : Nat) (body : KRuleBody) :
-    runFuel kayo_try_ok_rule_body_step __k (.call_try_ok_rule_body body) = tagOutcome kayo_try_ok_rule_bodyOut.ret_try_ok_rule_body (__kayo_fn_try_ok_rule_body_fuel __k body) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [try_ok_rule_body_raw_succ, try_ok_rule_body_succ]
-
-theorem try_ok_rule_body_return_tag (__k : Nat) (body : KRuleBody) (__out : kayo_try_ok_rule_bodyOut)
-    (__h : runFuel kayo_try_ok_rule_body_step __k (.call_try_ok_rule_body body) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_rule_body __v ∧ __kayo_fn_try_ok_rule_body_fuel __k body = .ok __v := by
-  rw [try_ok_rule_body_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_rule_body_fuel __k body <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem try_ok_rule_body_request_eval {ε : Type} (__k : Nat) (body : KRuleBody) :
-    KayoProg.eval (__kayo_req_try_ok_rule_body (ε := ε) body) (runFuel kayo_try_ok_rule_body_step __k) =
-      match __kayo_fn_try_ok_rule_body_fuel __k body with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_rule_body KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_rule_body_dispatch]
-  cases __kayo_fn_try_ok_rule_body_fuel __k body <;> rfl
-
-theorem try_ok_rule_body_request_run (__k : Nat) (body : KRuleBody) :
-    KayoProg.run (__kayo_req_try_ok_rule_body (ε := Empty) body) (runFuel kayo_try_ok_rule_body_step __k) = __kayo_fn_try_ok_rule_body_fuel __k body := by
-  unfold KayoProg.run
-  rw [try_ok_rule_body_request_eval]
-  cases __kayo_fn_try_ok_rule_body_fuel __k body <;> rfl
-
-
 theorem v2_nat_open_zero (t : KType) :
     __kayo_fn_v2_nat_open_fuel 0 t = .timeout := rfl
 

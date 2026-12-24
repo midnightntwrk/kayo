@@ -79,9 +79,10 @@ inductive MPat where
   | Wild : MPat
   | Ctor : String → (List MPat) → MPat
   | Rec : String → (List (String × MPat)) → MPat
-inductive NamedConst where
-  | Linear : Int → Bool → NamedConst
-  | Unfit : NamedConst
+structure NamedConst where
+  value : (Option Int)
+  «private» : Bool
+  foreign : Bool
 structure NatForm where
   constant : Int
   terms : (List (String × Int))
@@ -89,7 +90,8 @@ structure NatScope where
   consts : (KayoMap String NamedConst)
   types : (KayoMap String (List KGenericParam))
   fns : (KayoMap String (List KGenericParam))
-  exported : Bool
+  private_ref : (Option String)
+  leaky : (KayoSet String)
 inductive SubValShape where
   | Plain : SubValShape
   | Absent : SubValShape

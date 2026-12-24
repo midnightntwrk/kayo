@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_public_consts_zero (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) :
-    __kayo_fn_check_public_consts_fuel 0 pub_items groups cs = .timeout := rfl
-
-theorem check_public_consts_raw_succ (__k : Nat) (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) :
-    runFuel kayo_check_public_consts_step (__k + 1) (.call_check_public_consts pub_items groups cs) =
-      tagOutcome kayo_check_public_constsOut.ret_check_public_consts (KayoProg.run (__kayo_body_check_public_consts pub_items groups cs) (runFuel kayo_check_public_consts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_public_consts pub_items groups cs) (runFuel kayo_check_public_consts_step __k) kayo_check_public_constsOut.ret_check_public_consts
-
-theorem check_public_consts_succ (__k : Nat) (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) :
-    __kayo_fn_check_public_consts_fuel (__k + 1) pub_items groups cs = KayoProg.run (__kayo_body_check_public_consts pub_items groups cs) (runFuel kayo_check_public_consts_step __k) := by
-  unfold __kayo_fn_check_public_consts_fuel
-  rw [check_public_consts_raw_succ]
-  cases KayoProg.run (__kayo_body_check_public_consts pub_items groups cs) (runFuel kayo_check_public_consts_step __k) <;> rfl
-
-theorem check_public_consts_dispatch (__k : Nat) (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) :
-    runFuel kayo_check_public_consts_step __k (.call_check_public_consts pub_items groups cs) = tagOutcome kayo_check_public_constsOut.ret_check_public_consts (__kayo_fn_check_public_consts_fuel __k pub_items groups cs) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [check_public_consts_raw_succ, check_public_consts_succ]
-
-theorem check_public_consts_return_tag (__k : Nat) (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) (__out : kayo_check_public_constsOut)
-    (__h : runFuel kayo_check_public_consts_step __k (.call_check_public_consts pub_items groups cs) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_public_consts __v ∧ __kayo_fn_check_public_consts_fuel __k pub_items groups cs = .ok __v := by
-  rw [check_public_consts_dispatch] at __h
-  cases __r : __kayo_fn_check_public_consts_fuel __k pub_items groups cs <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem check_public_consts_request_eval {ε : Type} (__k : Nat) (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) :
-    KayoProg.eval (__kayo_req_check_public_consts (ε := ε) pub_items groups cs) (runFuel kayo_check_public_consts_step __k) =
-      match __kayo_fn_check_public_consts_fuel __k pub_items groups cs with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_check_public_consts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_public_consts_dispatch]
-  cases __kayo_fn_check_public_consts_fuel __k pub_items groups cs <;> rfl
-
-theorem check_public_consts_request_run (__k : Nat) (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) :
-    KayoProg.run (__kayo_req_check_public_consts (ε := Empty) pub_items groups cs) (runFuel kayo_check_public_consts_step __k) = __kayo_fn_check_public_consts_fuel __k pub_items groups cs := by
-  unfold KayoProg.run
-  rw [check_public_consts_request_eval]
-  cases __kayo_fn_check_public_consts_fuel __k pub_items groups cs <;> rfl
-
-
 theorem v2_grammar_syms_names_zero (syms : (List KGrammarSym)) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
     __kayo_fn_v2_grammar_syms_names_fuel 0 syms rhs acc = .timeout := rfl
 
