@@ -687,11 +687,6 @@ fn const_param_bounds_and_turbofish_refusals() {
         ("fn g() -> Int { f::<3> }", "expected `(` or `::`", true),
         ("fn g(x: M) -> Int { x.step::<3>() }", "expected `}`", true),
         ("fn g() -> Int { m::f::<3>() }", "expected `}`", true),
-        (
-            "fn g() -> O { Opt::<1, 2>::Some { a: 1 } }",
-            "explicit generic arguments on struct variant `Opt::Some` are not supported yet",
-            false,
-        ),
     ] {
         let err = parse_err(src);
         assert!(err.contains(needle), "`{src}`: expected `{needle}` in `{err}`");
@@ -719,6 +714,7 @@ fn turbofish_records_explicit_type_args() {
         ("f::<List<U8>, 3,>(1)", vec![u8s(), nat(3)]),
         ("List::<U8>::empty()", vec![TypeExpr::U8]),
         ("Opt::<1, 2>::None", vec![nat(1), nat(2)]),
+        ("Opt::<1, 2>::Some { a: 1 }", vec![nat(1), nat(2)]),
         ("Option::<U8>::None", vec![TypeExpr::U8]),
         ("Option::<U8>::Some(1)", vec![TypeExpr::U8]),
         ("Result::<U8, Int>::Err(1)", vec![TypeExpr::U8, TypeExpr::Int]),

@@ -2047,12 +2047,14 @@ impl CanonEncode for Expr {
             Self::CtorStruct {
                 enum_name,
                 variant,
+                explicit_type_args,
                 fields,
                 span: _,
             } => {
                 sink.write_tag(17);
                 sink.write_str(enum_name);
                 sink.write_str(variant);
+                sink.write_slice(explicit_type_args);
                 sink.write_slice(fields);
             }
             Self::StructLit {

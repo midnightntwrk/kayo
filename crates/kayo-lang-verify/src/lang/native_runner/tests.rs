@@ -911,8 +911,8 @@ fn native_undef_label_matches_core_eval() {
     assert_eq!(rows[3].0, undef("unused"));
 }
 
-const LANES: &str = "struct Word<N> { bits: List<Bool> }
-struct Pair<N, T> { l: Word<N>, r: Word<N + 1>, v: T }
+const LANES: &str = "struct Word<const N: Nat> { bits: List<Bool> }
+struct Pair<const N: Nat, T> { l: Word<N>, r: Word<N + 1>, v: T }
 machine Lanes<const N: Nat> { tapes { w: Word<N>, p: Pair<N, U8>, n: U8 } rule step() { n: x => x } }
 law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
 relation wider(a: Lanes<2>, b: Lanes<4>);
@@ -961,7 +961,7 @@ fn native_runs_const_nat_generic_machine_instances_like_core_eval() {
 
 #[test]
 fn native_erases_const_indices_without_a_generic_machine() {
-    const WORD: &str = "struct Word<N> { bits: List<Bool> }\n";
+    const WORD: &str = "struct Word<const N: Nat> { bits: List<Bool> }\n";
     for (rest, value) in [
         ("fn run(x: U64) -> U64 { x + 1 }\ntest t { run(1) }\n", "int(2)"),
         (
@@ -991,17 +991,17 @@ test t { run(1) }
 #[test]
 fn native_runs_generic_functions_over_const_indices_like_core_eval() {
     let core = elaborate_spec(
-        "struct Word<N> { bits: List<Bool> }
+        "struct Word<const N: Nat> { bits: List<Bool> }
 struct Tag<T> { n: U64 }
-fn len<N>(w: Word<N>) -> U64 { List::len(w.bits) }
-fn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: List::concat(x.bits, y.bits) } }
-fn succ<N>(w: Word<N>) -> Word<N + 1> { new Word { bits: List::concat(w.bits, [true]) } }
+fn len<const N: Nat>(w: Word<N>) -> U64 { List::len(w.bits) }
+fn concat<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: List::concat(x.bits, y.bits) } }
+fn succ<const N: Nat>(w: Word<N>) -> Word<N + 1> { new Word { bits: List::concat(w.bits, [true]) } }
 fn mk<T>() -> Tag<T> { new Tag { n: 5 } }
-fn pick<N, T>(w: Word<N>, v: T, d: T) -> T { if (List::len(w.bits) == 0) { d } else { v } }
+fn pick<const N: Nat, T>(w: Word<N>, v: T, d: T) -> T { if (List::len(w.bits) == 0) { d } else { v } }
 fn blank<T>(t: Tag<T>) -> U64 { let x: Option<T> = Option::None; if (x is Option::None) { t.n } else { 0 } }
 fn two() -> Word<2> { new Word { bits: [true, false] } }
 fn tag() -> Tag<U8> { mk() }
-fn unused<N>(w: Word<N>) -> Word<N> { w }
+fn unused<const N: Nat>(w: Word<N>) -> Word<N> { w }
 fn run_len(x: U64) -> U64 { len(two()) + x }
 fn run_concat(x: U64) -> U64 { len(concat(two(), succ(two()))) + x }
 fn run_bits(x: U64) -> List<Bool> { concat(two(), succ(two())).bits }

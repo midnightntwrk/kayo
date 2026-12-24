@@ -2065,6 +2065,8 @@ pub enum Expr {
         enum_name: String,
         /// Variant name.
         variant: String,
+        /// Explicit `::<...>` generic arguments of the enum, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Field initializers.
         fields: Vec<(String, Expr)>,
         /// Source span.
@@ -2315,6 +2317,9 @@ impl Expr {
                 explicit_type_args, ..
             }
             | Self::StructLit {
+                explicit_type_args, ..
+            }
+            | Self::CtorStruct {
                 explicit_type_args, ..
             }
             | Self::Call {

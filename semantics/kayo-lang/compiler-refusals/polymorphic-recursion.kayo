@@ -1,4 +1,4 @@
-pub struct Word<N> { bits: List<Bool> }
+pub struct Word<const N: Nat> { bits: List<Bool> }
 
 machine Grow<const N: Nat> {
     tapes { w: Word<N>, next: Option<Grow<N + 1>> }

@@ -1,5 +1,5 @@
 // 314: `+` and `-` associate to the left in const-`Nat` type arguments, so `5 - 2 + 1` (4) != `2` (`5 - (2 + 1)`).
-pub struct Word<N> { bits: List<Bool> }
+pub struct Word<const N: Nat> { bits: List<Bool> }
 
 abi RightSub<const W: Nat> {
     rule load(w: Word<W>);

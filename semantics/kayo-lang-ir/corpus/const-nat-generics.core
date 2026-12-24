@@ -1,0 +1,4 @@
+core1
+struct Word [(const N)] [(bits Int)]
+fn grow false [T (const N >= 1) (const M)] [(0 [Named Word (nat 0 (N 1))]) (1 [Named T])] [Named Word (nat -1 (M 2) (N 1))] _ _ ([Struct Word (nat -1 (M 2) (N 1))] record Word _ (bits (Int field "bits" ([Struct Word (nat 0 (N 1))] var 0))))
+test t (Int field "bits" ([Struct Word (nat 11)] call grow [U8 (nat 8) (nat 2)] ([Struct Word (nat 8)] record Word _ (bits (Int num 7))) (U8 num 1)))

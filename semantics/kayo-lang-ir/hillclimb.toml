@@ -654,6 +654,11 @@ id = "undeclared-record-order"
 file = "corpus/undeclared-record-order.core"
 expect = "ok:set({struct(P{a: int(1), b: int(9)}), struct(P{a: int(2), b: int(3)})})"
 
+[[case]]
+id = "const-nat-generics"
+file = "corpus/const-nat-generics.core"
+expect = "ok:int(7)"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
@@ -774,7 +779,7 @@ rules = ["fn::reduce", "fn::quantify", "fn::builtin", "fn::ordered", "fn::before
 id = "adts"
 category = "Data"
 description = "Match constructor fields and preserve untouched fields in struct updates"
-cases = ["03-adt-and-struct-update", "106-match-exhaustive-structural", "167-generic-ctor-and-struct-literals"]
+cases = ["03-adt-and-struct-update", "106-match-exhaustive-structural", "167-generic-ctor-and-struct-literals", "const-nat-generics"]
 rules = ["fn::patterns", "fn::fields_match", "fn::assign", "fn::project"]
 
 [[obligation]]

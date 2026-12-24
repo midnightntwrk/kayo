@@ -563,6 +563,40 @@ fn grammar_rhs_subsumes(child_rule: &CoreGrammarRule, parent_rule: &CoreGrammarR
     }
 }
 
+/// Whether the unparameterized nonterminal in `b` structurally subsumes the one in `a`, under the
+/// same repetition.
+fn nested_nt_subsumes(
+    g: &CoreGrammar,
+    a: &GrammarItem,
+    b: &GrammarItem,
+    active: &mut BTreeSet<(String, String)>,
+    memo: &mut BTreeMap<(String, String), bool>,
+) -> bool {
+    let (
+        GrammarItem::TypedNonTerm {
+            nonterm: narrow,
+            repeat: narrow_repeat,
+            args: narrow_args,
+            ..
+        },
+        GrammarItem::TypedNonTerm {
+            nonterm: wide,
+            repeat: wide_repeat,
+            args: wide_args,
+            ..
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    let find = |name: &str| g.nonterms.iter().find(|n| n.name == name);
+    narrow_repeat == wide_repeat
+        && narrow_args.is_empty()
+        && wide_args.is_empty()
+        && matches!((find(wide), find(narrow)), (Some(wide), Some(narrow))
+            if nt_structurally_subsumes(g, wide, narrow, active, memo))
+}
+
 /// Structural subsumption check: returns `true` iff every rule of `sub` (including
 /// `BracketVar` pass-throughs) is structurally producible by `sup` with identical RHS
 /// (including exact capture-variable slot mapping), compatible items (modulo `sub -> sup`
@@ -645,7 +679,10 @@ fn nt_structurally_subsumes_inner(
                     .items
                     .iter()
                     .zip(&r_sup.items)
-                    .all(|(ia, ib)| grammar_item_subsumes(ia, ib, &sub.name, &sup.name))
+                    .all(|(ia, ib)| {
+                        grammar_item_subsumes(ia, ib, &sub.name, &sup.name)
+                            || nested_nt_subsumes(g, ia, ib, active, memo)
+                    })
                 && ((r_sub.level == 0 && r_sup.level == 0)
                     || (r_sub.level > 0 && r_sup.level > 0 && r_sup.assoc == r_sub.assoc))
         }) else {
@@ -4041,6 +4078,52 @@ grammar SepG: SepLex <-> Root {
             classes.iter().any(|nt| nt == "Inner"),
             "EBNF sep1 helper states inside `Inner` must attribute `lr_error` to `Inner`, got {classes:?}"
         );
+    }
+
+    #[test]
+    fn unparse_keeps_parentheses_when_a_nested_nonterminal_is_narrower() {
+        let src = |narrow: &str| {
+            format!(
+                r#"
+enum Tail {{ Call(Str), Lit(Str) }}
+enum Ex {{ Var(Str), App(Str, Tail), And(Ex, Ex), Or(Ex, Ex) }}
+tokens NLex {{
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}}
+grammar NG: NLex <-> Ex {{
+    Cond -> Ex {{
+        "(" e:Full ")" <-> e;
+        Id(x) <-> Ex::Var(x);
+        Id(f) "::" t:NarrowTail <-> Ex::App(f, t);
+        a "&&" b <-> Ex::And(a, b);
+        a "||" b <-> Ex::Or(a, b);
+        precedence {{ left Ex::And; left Ex::Or; }}
+    }}
+    Full -> Ex {{
+        "(" e ")" <-> e;
+        Id(x) <-> Ex::Var(x);
+        Id(f) "::" t:FullTail <-> Ex::App(f, t);
+        a "&&" b <-> Ex::And(a, b);
+        a "||" b <-> Ex::Or(a, b);
+        precedence {{ left Ex::And; left Ex::Or; }}
+    }}
+    NarrowTail -> Tail {{ {narrow} }}
+    FullTail -> Tail {{
+        "(" Id(x) ")" <-> Tail::Call(x);
+        "[" Id(x) "]" <-> Tail::Lit(x);
+    }}
+}}
+"#
+            )
+        };
+        let g = first_grammar(&src(r#""(" Id(x) ")" <-> Tail::Call(x);"#));
+        let ast = parse_cst_lr(&g, "a && (b || c)").expect("parses").ast;
+        let text = unparse_ast(&g, &ast).expect("unparses");
+        assert_eq!(parse_cst_lr(&g, &text).expect("reparses").ast, ast, "{text}");
+
+        let wider = first_grammar(&src(r#""<" Id(x) ">" <-> Tail::Call(x);"#));
+        assert_eq!(find_bracket_delims(&wider, &wider.nonterms[0]), None);
     }
 
     #[test]

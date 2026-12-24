@@ -483,18 +483,11 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .filter(|g| g.axis == "compiler-diagnostics")
         .map(|g| g.id.as_str())
         .collect();
-    // Registered before the generic-instantiation checks that emit them, so no case can refuse yet.
-    // The exact comparison fails as soon as one is covered.
-    let pending = [
-        "diagnostic:ambiguous-type-argument",
-        "diagnostic:instantiation-limit",
-        "diagnostic:polymorphic-recursion",
-    ];
-    assert_eq!(
-        uncovered, pending,
-        "every other static refusal code must have a refusing corpus case"
+    assert!(
+        uncovered.is_empty(),
+        "every static refusal code must have a refusing corpus case; uncovered={uncovered:?}"
     );
-    assert_eq!(diagnostics.passed + pending.len(), diagnostics.total);
+    assert_eq!(diagnostics.passed, diagnostics.total);
 
     // Every declared hillclimb obligation must be reached.
     let decl_ob = report

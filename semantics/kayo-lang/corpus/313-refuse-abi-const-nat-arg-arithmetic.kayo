@@ -1,5 +1,5 @@
 // 313: `*` binds tighter than `+` in const-`Nat` type arguments, so `2 * (3 + 1)` != `2 * 3 + 1`.
-pub struct Word<N> { bits: List<Bool> }
+pub struct Word<const N: Nat> { bits: List<Bool> }
 
 abi MulFirst<const W: Nat> {
     rule load(w: Word<2 * W>);

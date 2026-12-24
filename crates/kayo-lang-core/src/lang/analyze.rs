@@ -1345,8 +1345,8 @@ mod termination_ids {
     #[test]
     fn enum_shadow_refused() {
         assert_refused(
-            "enum Nat { Z, S(Nat) }
-             fn h(n: Nat) -> U8 { let n = Nat::S(n); match n { Nat::Z => 0, Nat::S(m) => h(m) } }",
+            "enum Peano { Z, S(Peano) }
+             fn h(n: Peano) -> U8 { let n = Peano::S(n); match n { Peano::Z => 0, Peano::S(m) => h(m) } }",
         );
     }
 }

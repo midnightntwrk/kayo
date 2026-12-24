@@ -1303,7 +1303,7 @@ fn self_hosted_spec_isolates_module_namespaces_like_rust() {
         "pub struct Step { n: U8 }\npub fn pa_run(s: Step) -> U8 { s.n }\npub enum Node { A }\n";
     let pb = "pub struct Step { m: U64, k: U8 }\nenum Node { B(U8) }\n\
               pub fn pb_make() -> U8 { let s = new Step { m: 1, k: 2 }; s.k }\n";
-    let out_of_range = "pub struct W<N> { b: U8 }\npub struct S { w: W<2 - 5> }\n";
+    let out_of_range = "pub struct W<const N: Nat> { b: U8 }\npub struct S { w: W<2 - 5> }\n";
     let cases: [ModuleCase<'_>; 8] = [
         (
             &[("lib", out_of_range), ("main", "import lib::{S};\nfn f(s: S) -> U8 { 1 }\n")],
@@ -1516,7 +1516,7 @@ fn self_hosted_spec_refuses_private_types_and_data_recursion_like_rust() {
         ),
         (
             "enum S<T> { Nil, Cons(T, S<List<T>>) }\n",
-            Some("polymorphic-const-recursion"),
+            Some("polymorphic-recursion"),
         ),
         ("enum L<T> { Nil, Cons(T, L<T>) }\n", None),
     ] {
@@ -1549,8 +1549,8 @@ fn generic_argument_parse_error_matches_rust_and_self_hosted_checker() {
         // Multi-item priority: parse-error must beat earlier typecheck errors (Round 5 P0-5).
         "fn g() -> Int { true }\nfn f(x: Option<Int, Int>) -> Int { 0 }",
         "struct S { a: Int }\nfn g() -> S { new S { a: true } }\nstruct T { b: Map<Int> }",
-        "struct W<N> { b: U8 }\nstruct S { w: W<9223372036854775807 * 2 - 9223372036854775807 * 2> }",
-        "struct W<N> { b: U8 }\nstruct S<A, B> { w: W<A * B> }",
+        "struct W<const N: Nat> { b: U8 }\nstruct S { w: W<9223372036854775807 * 2 - 9223372036854775807 * 2> }",
+        "struct W<const N: Nat> { b: U8 }\nstruct S<const A: Nat, const B: Nat> { w: W<A * B> }",
         // Parameterized NT call cannot carry repeat suffix (Round 5 P0-4).
         "enum E { N(Int), L(List<E>) }\ntokens Lex { Num: Int = \"[0-9]+\", }\ngrammar G: Lex <-> E { E { xs:R(2)* <-> E::L(xs); } R(p: Int) -> E { n:Num <-> E::N(n); } }",
         // Nested NT block inside NT block is a parse-error in both parsers (Round 5 P1-2).

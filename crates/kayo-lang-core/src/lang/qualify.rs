@@ -1301,9 +1301,13 @@ impl Renamer<'_> {
                 }
             }
             Expr::CtorStruct {
-                enum_name, fields, ..
+                enum_name,
+                explicit_type_args,
+                fields,
+                ..
             } => {
                 self.name(enum_name, CTOR_SPACES);
+                self.type_args(explicit_type_args);
                 for (_, e) in fields.iter_mut() {
                     self.expr(e);
                 }

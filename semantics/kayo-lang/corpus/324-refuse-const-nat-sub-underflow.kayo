@@ -1,6 +1,6 @@
 // 324: Open const-Nat subtraction `N - 1` inside `N - 1 + 1` underflows at N = 0 and must be refused.
-pub struct Word<N> { bits: List<Bool> }
+pub struct Word<const N: Nat> { bits: List<Bool> }
 
-fn bad<N>(w: Word<N>) -> Word<N - 1 + 1> {
+fn bad<const N: Nat>(w: Word<N>) -> Word<N - 1 + 1> {
     w
 }

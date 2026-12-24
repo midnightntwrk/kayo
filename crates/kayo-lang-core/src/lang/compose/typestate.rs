@@ -1352,6 +1352,7 @@ fn lower_expr(
         Expr::CtorStruct {
             enum_name,
             variant,
+            explicit_type_args,
             fields,
             span,
         } => {
@@ -1363,6 +1364,7 @@ fn lower_expr(
                 Expr::CtorStruct {
                     enum_name: enum_name.clone(),
                     variant: variant.clone(),
+                    explicit_type_args: explicit_type_args.clone(),
                     fields: nfs,
                     span: *span,
                 },

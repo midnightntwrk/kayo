@@ -368,11 +368,13 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
         Expr::CtorStruct {
             enum_name,
             variant,
+            explicit_type_args,
             fields,
             span,
         } => Expr::CtorStruct {
             enum_name: enum_name.clone(),
             variant: variant.clone(),
+            explicit_type_args: explicit_type_args.clone(),
             fields: fields
                 .iter()
                 .map(|(k, v)| (k.clone(), rewrite_expr(v, None, machines)))

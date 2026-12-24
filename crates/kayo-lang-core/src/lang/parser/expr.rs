@@ -719,20 +719,13 @@ impl Parser {
             return self.parse_machine_run_expr(name, explicit_type_args, sp);
         }
         if !self.no_struct_brace && *self.peek_kind() == TokenKind::LBrace {
-            if !inferred {
-                return Err(LangError::parse(
-                    sp.merge(osp),
-                    format!(
-                        "explicit generic arguments on struct variant `{name}::{op}` are not supported yet"
-                    ),
-                ));
-            }
             self.bump();
             let fields = self.parse_field_inits()?;
             let end = self.expect(&TokenKind::RBrace, "`}`")?;
             return Ok(Expr::CtorStruct {
                 enum_name: name,
                 variant: op,
+                explicit_type_args,
                 fields,
                 span: sp.merge(end),
             });

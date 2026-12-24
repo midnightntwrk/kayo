@@ -1737,6 +1737,26 @@ file = "corpus/328-refuse-unknown-abi-bound.kayo"
 expect = "refused:unknown-abi"
 
 [[case]]
+id = "329-refuse-const-nat-bound-unsatisfied"
+file = "corpus/329-refuse-const-nat-bound-unsatisfied.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "330-refuse-reserved-nat-decl"
+file = "corpus/330-refuse-reserved-nat-decl.kayo"
+expect = "refused:duplicate-declaration"
+
+[[case]]
+id = "331-turbofish-forms"
+file = "corpus/331-turbofish-forms.kayo"
+expect = "ok:tuple(int(7), tuple(int(0), tuple(int(2), set({int(1)}))))"
+
+[[case]]
+id = "332-refuse-law-domain-generic-args"
+file = "corpus/332-refuse-law-domain-generic-args.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -2789,7 +2809,8 @@ compiler_cases = [
     { file = "compiler-refusals/linear-shadowing.kayo", expect = "linear-shadowing" },
     { file = "corpus/compiler/linear-with-hook-bind.kayo", expect = "linear-already-consumed" },
     { file = "compiler-refusals/nested-else.kayo", expect = "nested-else" },
-    { file = "compiler-refusals/polymorphic-const-recursion.kayo", expect = "polymorphic-const-recursion" },
+    { file = "compiler-refusals/polymorphic-recursion.kayo", expect = "polymorphic-recursion" },
+    { file = "compiler-refusals/ambiguous-type-argument.kayo", expect = "ambiguous-type-argument" },
     { file = "compiler-refusals/private-in-public.kayo", expect = "private-in-public" },
     { file = "compiler-refusals/relation-in-exec.kayo", expect = "relation-in-exec" },
     { file = "compiler-refusals/reserved-rule-suffix.kayo", expect = "reserved-rule-suffix" },
@@ -2801,6 +2822,7 @@ compiler_cases = [
     { file = "compiler-refusals/unknown-law-group-member.kayo", expect = "unknown-law-group-member" },
     { file = "compiler-refusals/ast-depth-limit.kayo", expect = "ast-depth-limit" },
     { file = "compiler-refusals/const-instance-limit.kayo", expect = "const-instance-limit" },
+    { file = "compiler-refusals/instantiation-limit.kayo", action = "monomorphize", expect = "instantiation-limit" },
     { file = "compiler-refusals/try-without-target.kayo", expect = "try-without-target" },
     { file = "compiler-refusals/duplicate-type-param.kayo", expect = "duplicate-type-param" },
     { file = "compiler-refusals/mutual-recursion-measure.kayo", expect = "mutual-recursion-measure" },
@@ -3775,7 +3797,7 @@ refusals = ["tuple-arity-mismatch"]
 id = "refusal:const-nat-out-of-range"
 category = "Static Refusals"
 description = "Every const `Nat` argument without parameters, written or reached by instantiation, has a value in `0..=i64::MAX`"
-cases = ["318-refuse-const-nat-negative", "319-refuse-const-nat-negative-instance", "320-refuse-const-nat-overflow-instance", "321-refuse-const-nat-negative-abi-header", "322-refuse-const-nat-negative-annotation"]
+cases = ["318-refuse-const-nat-negative", "319-refuse-const-nat-negative-instance", "320-refuse-const-nat-overflow-instance", "321-refuse-const-nat-negative-abi-header", "322-refuse-const-nat-negative-annotation", "329-refuse-const-nat-bound-unsatisfied"]
 refusals = ["const-nat-out-of-range"]
 rules = ["fn::v2_nat_value", "fn::v2_check_nats", "fn::v2_walk_instances", "fn::v2_check_nat_ranges"]
 

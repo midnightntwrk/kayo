@@ -1171,11 +1171,13 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
         Expr::CtorStruct {
             enum_name,
             variant,
+            explicit_type_args,
             fields,
             span,
         } => Expr::CtorStruct {
             enum_name: enum_name.clone(),
             variant: variant.clone(),
+            explicit_type_args: explicit_type_args.clone(),
             fields: fields
                 .iter()
                 .map(|(k, e)| Ok((k.clone(), desugar_expr(e)?)))
@@ -1601,7 +1603,12 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
             normalize_expr(base, consts);
             normalize_exprs(args, consts);
         }
-        Expr::CtorStruct { fields, .. } => {
+        Expr::CtorStruct {
+            explicit_type_args,
+            fields,
+            ..
+        } => {
+            normalize_types(explicit_type_args, consts);
             normalize_exprs(fields.iter_mut().map(|(_, e)| e), consts);
         }
         Expr::StructLit {

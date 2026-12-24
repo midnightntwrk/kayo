@@ -1,0 +1,4 @@
+#[decreases(n)]
+fn free<T>(n: U8) -> List<T> {
+    if n == 0 { [] } else { let _ = free(n - 1); [] }
+}

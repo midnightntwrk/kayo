@@ -1,0 +1,36 @@
+// 331: explicit generic arguments `name::<args>` on every expression that takes them, in both expression and condition position.
+struct Word<const N: Nat> { bits: List<Bool> }
+
+enum Opt<const N: Nat, T> {
+    None,
+    Some { word: Word<N>, tag: T },
+}
+
+machine Cell<const N: Nat> {
+    tapes { n: U8 }
+    rule step { n: x => x + 1 } where { requires n < 3; }
+}
+
+relation same_cell(a: Cell<4>, b: Cell<4>);
+
+fn zeros<const N: Nat>(w: Word<N>) -> Word<N> { w }
+
+fn same<T>(x: T) -> T { x }
+
+fn tag(o: Opt<2, U8>) -> U8 {
+    match o {
+        Opt::None => 0,
+        Opt::Some { tag: t, .. } => t,
+    }
+}
+
+test turbofish_forms {
+    let w = new Word::<2> { bits: [true, false] };
+    let o = Opt::<2, U8,>::Some { word: zeros::<2>(w), tag: 7 };
+    let _ = Cell::<4>::init({ n: 1 });
+    let _ = Cell::<4>::run({ n: 0 });
+    let a = if same::<U8>(1) == 1 { tag(o) } else { 0 };
+    let b = if Option::<U8>::Some(3) == Option::<U8>::None { 1 } else { tag(Opt::<2, U8>::None) };
+    let c = if Option::<U8>::None == Option::Some(3) { 1 } else { 2 };
+    (a, (b, (c, Set::insert(Set::<U8>::empty(), 1))))
+}

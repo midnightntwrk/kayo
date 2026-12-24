@@ -3490,10 +3490,14 @@ impl<'a> TypeChecker<'a, '_> {
             Expr::CtorStruct {
                 enum_name,
                 variant,
+                explicit_type_args,
                 fields,
                 ..
             } => {
                 let (owner, vars) = self.owner(enum_name, sp);
+                let params =
+                    self.d.params.get(enum_name.as_str()).copied().unwrap_or_default();
+                self.seed(enum_name, params, &vars, explicit_type_args, sp)?;
                 let Some(VariantKind::Struct(ds)) = self.d.variant(enum_name, variant) else {
                     return Err(mismatch(sp, "invalid record constructor"));
                 };

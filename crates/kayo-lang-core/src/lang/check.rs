@@ -1621,6 +1621,7 @@ fn pat_to_expr(pat: &Pat, sp: Span) -> Expr {
         } => Expr::CtorStruct {
             enum_name: enum_name.clone(),
             variant: variant.clone(),
+            explicit_type_args: Vec::new(),
             fields: field_pats_to_inits(fields, sp),
             span: sp,
         },

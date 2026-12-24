@@ -1084,6 +1084,7 @@ fn thread_effects_expr(
         Expr::CtorStruct {
             enum_name,
             variant,
+            explicit_type_args,
             fields,
             span,
         } => {
@@ -1099,6 +1100,7 @@ fn thread_effects_expr(
                 Expr::CtorStruct {
                     enum_name: enum_name.clone(),
                     variant: variant.clone(),
+                    explicit_type_args: explicit_type_args.clone(),
                     fields: nfs,
                     span: *span,
                 },
@@ -1880,6 +1882,7 @@ pub(super) fn state_expr_to_expr(enum_name: &str, se: &StateExpr, sp: Span) -> E
         StateExpr::Struct(v, fields) => Expr::CtorStruct {
             enum_name: enum_name.to_owned(),
             variant: v.clone(),
+            explicit_type_args: Vec::new(),
             fields: fields.clone(),
             span: sp,
         },

@@ -776,14 +776,6 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Remove the name from `except`, or fix its spelling to an existing member of the group.",
     },
     DiagnosticDoc {
-        code: "polymorphic-const-recursion",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::MachinesAndTypestates,
-        summary: "Generic machine instantiation would not terminate",
-        explanation: "Monomorphization copies `machine M<const N: Nat>` once per closed argument. On a cycle of machine instantiations every generic argument must be closed or a lone parameter, otherwise (e.g. `Grow<N + 1>` or `M<List<T>>`) the instance set is infinite.",
-        how_to_fix: "Break the recursive instantiation, or pass the parameter unchanged (or a literal) around the cycle.",
-    },
-    DiagnosticDoc {
         code: "polymorphic-recursion",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,

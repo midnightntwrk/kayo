@@ -2017,10 +2017,24 @@ fn param_scope(ps: List<KParam>, env: CheckEnv) -> Result<CheckEnv, Str> {
     }
 }
 
+// The inferred type `t` without the traces of generic machines, whose type does not name the instance.
+partial fn without_generic_traces(t: KType, env: CheckEnv) -> KType {
+    match t {
+        KType::Generic("Trace", KTypeList::Single(KType::Named(n))) => if Map::contains(env.type_params, n) {
+            KType::Unit
+        } else {
+            t
+        },
+        KType::Generic(n, ts) => KType::Generic(n, inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x, env)))),
+        KType::Tuple(a, ts) => KType::Tuple(without_generic_traces(a, env), inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x, env)))),
+        _ => t,
+    }
+}
+
 fn pattern_scope(p: KPat, ty: Option<KType>, env: CheckEnv) -> Result<CheckEnv, Str> {
     let _ = (match ty {
         Option::None => Result::Ok(()),
-        Option::Some(t) => visible_types([t], env),
+        Option::Some(t) => visible_types([without_generic_traces(t, env)], env),
     })?;
     shape_scope(p, ty, env)
 }
