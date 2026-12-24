@@ -90,6 +90,18 @@ theorem fresh_insert (e : Bindings) (x : String) (v : KVal) (f : e.get x = none)
   rw [absent, keys, ((insert_perm e x v ((absent ..).mp f)).map Prod.fst).mem_iff]
   exact fun h => (List.mem_cons.mp h).elim (fun eq => ne (by simp [eq])) ((absent ..).mp hn)
 
+theorem matched_ctor (m en vn : String) (vs : List KVal) :
+    __kayo_fn_matched_state m (.Ctor en vn vs) = .ok (.Ctor en vn vs) := rfl
+
+theorem matched_some (m : String) (v : KVal) :
+    __kayo_fn_matched_state m (.SomeVal v) = .ok (.SomeVal v) := rfl
+
+theorem matched_ok (m : String) (v : KVal) :
+    __kayo_fn_matched_state m (.OkVal v) = .ok (.OkVal v) := rfl
+
+theorem matched_err (m : String) (v : KVal) :
+    __kayo_fn_matched_state m (.ErrVal v) = .ok (.ErrVal v) := rfl
+
 macro "match_step" : tactic => `(tactic|
   (simp only [Returns, pat, tuple, elems, args, fields] at *
    first
@@ -103,7 +115,8 @@ macro "match_step" : tactic => `(tactic|
      __kayo_body_match_field_pats, KayoProg.run, KayoProg.eval_finish, KayoProg.eval_bind,
      KayoProg.eval_opt, KayoProg.eval_request, KayoProg.eval_lift, KayoProg.eval_kLift,
      KayoProg.eval, Bind.bind, pure, List.cons_append,
-     List.nil_append, beq_self_eq_true, ↓reduceIte, *]
+     List.nil_append, beq_self_eq_true, ↓reduceIte, matched_ctor, matched_some, matched_ok,
+     matched_err, *]
    try rfl))
 
 theorem var_safe (x v t) : Safe (k + 1) [x] (pat (.Var x) v t) := by
