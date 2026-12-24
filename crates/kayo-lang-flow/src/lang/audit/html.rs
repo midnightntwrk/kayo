@@ -1500,18 +1500,19 @@ fn render_crash_dst(out: &mut String, cd: &super::connected::CrashDstAuditSummar
     };
     let _ = writeln!(
         out,
-        "  <h2 id=\"sec-crash-dst\">Crash Refinement DST — <span class=\"{}\">{}</span> ({} / {} crash image(s) passed · {})</h2>",
+        "  <h2 id=\"sec-crash-dst\">Crash Refinement DST — <span class=\"{}\">{}</span> ({} / {} crash image(s) passed · {} undecided · {})</h2>",
         status_cls(&cd.status),
         esc(&cd.status),
         cd.passed_images,
         cd.images_checked,
+        cd.undecided_images,
         esc(&cd.coverage)
     );
-    out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Refinement</th><th>Status</th><th>Coverage</th><th class=\"num\">Schedules</th><th class=\"num\">Images passed</th><th class=\"num\">Depth 1</th><th class=\"num\">Depth 2+</th></tr></thead><tbody>\n");
+    out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Refinement</th><th>Status</th><th>Fault coverage</th><th class=\"num\">Schedules</th><th class=\"num\">Images passed</th><th class=\"num\">Undecided</th><th class=\"num\">Depth 1</th><th class=\"num\">Depth 2+</th></tr></thead><tbody>\n");
     for r in &cd.refinements {
         let _ = writeln!(
             out,
-            "    <tr><td><code>{}</code> : <code>{}</code> =&gt; <code>{}</code></td><td class=\"{}\">{}</td><td>{}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{} / {}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td></tr>",
+            "    <tr><td><code>{}</code> : <code>{}</code> =&gt; <code>{}</code></td><td class=\"{}\">{}</td><td>{}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{} / {}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td></tr>",
             esc(&r.refinement),
             esc(&r.impl_machine),
             esc(&r.spec_machine),
@@ -1521,6 +1522,7 @@ fn render_crash_dst(out: &mut String, cd: &super::connected::CrashDstAuditSummar
             r.traces_checked,
             r.passed_images,
             r.images_checked,
+            r.undecided_images,
             r.depth1_images,
             r.depth2_images
         );
@@ -1534,16 +1536,25 @@ fn render_crash_dst(out: &mut String, cd: &super::connected::CrashDstAuditSummar
         );
         for r in &cd.refinements {
             for f in &r.failures {
+                let detail = if f.barriers.len() > 1 {
+                    let mut list = format!("{} barriers, all required:<ol>", f.barriers.len());
+                    for barrier in &f.barriers {
+                        let _ = write!(list, "<li>{}</li>", esc(barrier));
+                    }
+                    list.push_str("</ol>");
+                    list
+                } else {
+                    esc(&f.detail)
+                };
                 let _ = writeln!(
                     out,
-                    "    <tr><td><code>{}</code></td><td class=\"num mono\">{}</td><td><code>{}</code> (step {})</td><td><code>{}</code></td><td><strong class=\"c-fail\">{}</strong>: {}</td><td>{}</td></tr>",
+                    "    <tr><td><code>{}</code></td><td class=\"num mono\">{}</td><td><code>{}</code> (step {})</td><td><code>{}</code></td><td><strong class=\"c-fail\">{}</strong>: {detail}</td><td>{}</td></tr>",
                     esc(&r.refinement),
                     f.depth,
                     esc(&f.crash_rule),
                     f.crash_step_index,
                     esc(&f.faults.join(", ")),
                     esc(&f.diagnosis),
-                    esc(&f.detail),
                     esc(&f.observed_mismatch)
                 );
             }
@@ -4488,8 +4499,9 @@ mod tests {
                 status: "passed".to_owned(),
                 coverage: "Sampled".to_owned(),
                 images_checked: 5,
-                passed_images: 5,
+                passed_images: 4,
                 failed_images: 0,
+                undecided_images: 1,
                 refinements: vec![crate::lang::audit::connected::CrashDstRefinementRow {
                     refinement: "ImplRefinesSpec".to_owned(),
                     impl_machine: "Impl".to_owned(),
@@ -4498,7 +4510,8 @@ mod tests {
                     coverage: "Sampled".to_owned(),
                     traces_checked: 1,
                     images_checked: 5,
-                    passed_images: 5,
+                    passed_images: 4,
+                    undecided_images: 1,
                     depth1_images: 3,
                     depth2_images: 2,
                     failures: Vec::new(),
@@ -4523,6 +4536,7 @@ mod tests {
                         steps: Some(50),
                         seed: Some(0),
                         max_exponent_tenths: None,
+                        crash_depth: None,
                         summary: "100 trace(s), 0 finding(s)".to_owned(),
                         findings_preview: Vec::new(),
                         recorded_at_unix: 1_700_000_000,
@@ -4547,6 +4561,7 @@ mod tests {
                         steps: None,
                         seed: Some(0),
                         max_exponent_tenths: Some(21),
+                        crash_depth: None,
                         summary: "1 function(s) measured, 1 cliff(s) [failed]".to_owned(),
                         findings_preview: vec!["CLIFF in `slow` (budget = { call_fuel = 999 })".to_owned()],
                         recorded_at_unix: 1_700_000_000,
@@ -4585,7 +4600,7 @@ mod tests {
         assert!(html.contains("id=\"sec-refinement-adequacy\""));
         assert!(html.contains("ImplRefinesSpec"));
         assert!(html.contains("id=\"sec-crash-dst\""));
-        assert!(html.contains("(5 / 5 crash image(s) passed · Sampled)"));
+        assert!(html.contains("(4 / 5 crash image(s) passed · 1 undecided · Sampled)"));
         assert!(html.contains("id=\"sec-campaigns\""));
         assert!(html.contains("fresh · clean"));
         assert_eq!(

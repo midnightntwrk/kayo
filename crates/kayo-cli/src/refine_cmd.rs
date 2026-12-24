@@ -2238,6 +2238,7 @@ fn record_refine_receipt(
         steps: Some(args.subject.max_stutter),
         seed: None,
         max_exponent_tenths: None,
+        crash_depth: None,
         summary: format!(
             "{} refinement(s), {} failed gate(s) [{}]",
             adequacy.len(),

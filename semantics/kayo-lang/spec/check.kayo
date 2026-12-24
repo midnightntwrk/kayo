@@ -7256,6 +7256,7 @@ partial fn v2_requal_types(ts: KTypeList, ren: Map<Str, Str>) -> KTypeList {
     match ts {
         KTypeList::Nil => KTypeList::Nil,
         KTypeList::Single(a) => KTypeList::Single(v2_requal_type(a, ren)),
+        KTypeList::Cons(a, KTypeList::Nil) => KTypeList::Single(v2_requal_type(a, ren)),
         KTypeList::Cons(a, rest) => KTypeList::Cons(v2_requal_type(a, ren), v2_requal_types(rest, ren)),
     }
 }
@@ -8921,6 +8922,7 @@ partial fn v2_normal_types(ts: KTypeList) -> KTypeList {
     match ts {
         KTypeList::Nil => KTypeList::Nil,
         KTypeList::Single(a) => KTypeList::Single(v2_normal_type(a)),
+        KTypeList::Cons(a, KTypeList::Nil) => KTypeList::Single(v2_normal_type(a)),
         KTypeList::Cons(a, rest) => KTypeList::Cons(v2_normal_type(a), v2_normal_types(rest)),
     }
 }

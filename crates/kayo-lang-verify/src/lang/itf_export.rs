@@ -12,6 +12,7 @@ const RULE_VAR: &str = "kayo::rule";
 const INPUTS_VAR: &str = "kayo::inputs";
 const EVENTS_VAR: &str = "kayo::events";
 const INCARNATION_VAR: &str = "kayo::incarnation";
+const INIT_RULE_NAME: &str = "kayo::init";
 const CRASH_RULE_NAME: &str = "kayo::crash";
 const ABSENT_VAR: &str = "kayo::absent";
 
@@ -32,6 +33,10 @@ pub struct CrashIncarnationInput<'a> {
 /// It is informational and must not enter a content digest.
 #[derive(Debug, Clone, Copy)]
 pub struct CrashItfMeta<'a> {
+    /// Entry file of the specification, as the exporter names it.
+    pub entry: &'a str,
+    /// World-1 semantic digest of the specification that produced the trace.
+    pub spec_world1_digest: &'a str,
     /// Name of the refinement under test.
     pub refinement: &'a str,
     /// Number of crashes in the counterexample.
@@ -91,9 +96,9 @@ pub fn export_trace_to_itf_string(
 
 /// Exports a multi-incarnation crash counterexample as one ITF object.
 ///
-/// Each incarnation after `0` starts with a `kayo::crash` state.
-/// That state holds the variables of the first recorded state of the incarnation, and its
-/// `kayo::inputs` holds one `{ tape, fault }` record per hardware fault.
+/// Each incarnation after `0` starts with a `kayo::crash` state in place of its `kayo::init` state.
+/// The `kayo::crash` state holds the variables of the first recorded state of the incarnation, and
+/// its `kayo::inputs` holds one `{ tape, fault }` record per hardware fault.
 /// `#meta.index` counts states across all incarnations.
 ///
 /// Every state assigns every variable.
@@ -115,7 +120,9 @@ pub fn export_crash_trace_to_itf_json(
         for inc in incarnations {
             let boundary = (inc.incarnation > 0)
                 .then(|| crash_boundary_state(inc, has_events));
-            let recorded = inc.trace.steps().iter().map(|step| itf_state(step, has_events));
+            let recorded = steps_after_boundary(inc)
+                .iter()
+                .map(|step| itf_state(step, has_events));
             for mut state in boundary.into_iter().chain(recorded) {
                 state.insert("#meta".to_owned(), json!({ "index": states.len() }));
                 state.insert(
@@ -143,6 +150,8 @@ pub fn export_crash_trace_to_itf_json(
                 "kayo": {
                     "end": itf_end(end),
                     "crash": {
+                        "entry": meta.entry,
+                        "spec_world1_digest": meta.spec_world1_digest,
                         "refinement": meta.refinement,
                         "depth": meta.depth,
                         "diagnosis": meta.diagnosis,
@@ -167,6 +176,13 @@ pub fn export_crash_trace_to_itf_string(
 ) -> Result<String, serde_json::Error> {
     let value = export_crash_trace_to_itf_json(incarnations, meta);
     kayo_par::with_worker_stack(|| serde_json::to_string(&value))
+}
+
+fn steps_after_boundary<'a>(inc: &CrashIncarnationInput<'a>) -> &'a [StepTraceEntry] {
+    match inc.trace.steps() {
+        [init, rest @ ..] if inc.incarnation > 0 && init.rule_name == INIT_RULE_NAME => rest,
+        steps => steps,
+    }
 }
 
 fn crash_boundary_state(inc: &CrashIncarnationInput<'_>, has_events: bool) -> Map<String, Value> {
@@ -592,6 +608,8 @@ mod tests {
     const STATELESS: &str = "machine M { tapes { x: U8, } rule tick(k: U8) { x: v => v + k, } }";
 
     const CRASH_META: CrashItfMeta<'static> = CrashItfMeta {
+        entry: "spec/disk.kayo",
+        spec_world1_digest: "0123abcd",
         refinement: "DiskRefinesLog",
         depth: 1,
         diagnosis: "lost-write",
@@ -662,6 +680,8 @@ mod tests {
         assert_eq!(
             itf["#meta"]["kayo"]["crash"],
             json!({
+                "entry": meta.entry,
+                "spec_world1_digest": meta.spec_world1_digest,
                 "refinement": meta.refinement,
                 "depth": meta.depth,
                 "diagnosis": meta.diagnosis,
@@ -671,11 +691,11 @@ mod tests {
         let mut rules = Vec::new();
         let mut epochs = Vec::new();
         for inc in incarnations {
-            let steps = inc.trace.steps();
-            let boundary = (inc.incarnation > 0).then_some("kayo::crash");
-            let names = boundary
-                .into_iter()
-                .chain(steps.iter().map(|s| s.rule_name.as_str()));
+            let mut names: Vec<&str> =
+                inc.trace.steps().iter().map(|s| s.rule_name.as_str()).collect();
+            if inc.incarnation > 0 {
+                names.splice(..names.len().min(1), ["kayo::crash"]);
+            }
             for name in names {
                 rules.push(json!(name));
                 epochs.push(json!({ "#bigint": inc.incarnation.to_string() }));
@@ -709,7 +729,11 @@ mod tests {
             ])
         );
         let states = itf["states"].as_array().expect("states");
-        assert_eq!(states.len(), 5);
+        assert_eq!(states.len(), 4);
+        assert_eq!(
+            column(&itf, "kayo::rule"),
+            [json!("kayo::init"), json!("add"), json!("kayo::crash"), json!("add")]
+        );
         assert_eq!(
             states[2],
             json!({
@@ -725,7 +749,7 @@ mod tests {
                 "kayo::events": [],
             })
         );
-        assert_eq!(states[4]["x"], json!({ "#bigint": "5" }));
+        assert_eq!(states[3]["x"], json!({ "#bigint": "5" }));
         let text = export_crash_trace_to_itf_string(&incarnations, &CRASH_META).expect("JSON text");
         assert_eq!(serde_json::from_str::<Value>(&text).expect("JSON"), itf);
     }
@@ -744,10 +768,12 @@ mod tests {
         let meta = CrashItfMeta { depth: 2, ..CRASH_META };
         let itf = export_crash_trace_to_itf_json(&incarnations, &meta);
         assert_crash_adr_015(&itf, &incarnations, &meta);
-        assert_eq!(itf["states"].as_array().map(Vec::len), Some(9));
-        assert_eq!(itf["states"][5]["kayo::rule"], "kayo::crash");
-        assert_eq!(itf["states"][5]["kayo::inputs"], json!([]));
-        assert_eq!(itf["states"][5]["x"], json!({ "#bigint": "250" }));
+        assert_eq!(itf["states"].as_array().map(Vec::len), Some(7));
+        assert_eq!(itf["states"][3]["kayo::rule"], "kayo::crash");
+        assert_eq!(itf["states"][3]["x"], json!({ "#bigint": "3" }));
+        assert_eq!(itf["states"][4]["kayo::rule"], "kayo::crash");
+        assert_eq!(itf["states"][4]["kayo::inputs"], json!([]));
+        assert_eq!(itf["states"][4]["x"], json!({ "#bigint": "250" }));
         assert_eq!(itf["#meta"]["kayo"]["end"]["kind"], "refused");
     }
 
@@ -770,10 +796,10 @@ mod tests {
         assert_crash_adr_015(&itf, &incarnations, &CRASH_META);
         let absent = json!({ "#unserializable": "kayo::absent" });
         let states = itf["states"].as_array().expect("states");
-        assert_eq!(states.len(), 6);
+        assert_eq!(states.len(), 5);
         for (i, state) in states.iter().enumerate() {
             assert_eq!(state["kayo::state"] == absent, i >= 2, "state {i}");
-            assert_eq!(state["x"] == absent, i == 5, "state {i}");
+            assert_eq!(state["x"] == absent, i == 4, "state {i}");
         }
     }
 

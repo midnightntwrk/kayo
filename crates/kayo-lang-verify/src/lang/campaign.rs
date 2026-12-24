@@ -18,6 +18,11 @@ use crate::lang::cache::{
 /// Schema identifier of [`CampaignReceipt`].
 pub const CAMPAIGN_RECEIPT_SCHEMA: &str = "kayo.campaign.receipt/1";
 
+/// Crash depth that a gated `crash-dst` campaign requires without an explicit `min_depth`.
+///
+/// Depth 2 is the smallest depth that crashes recovery itself.
+pub const DEFAULT_MIN_CRASH_DEPTH: usize = 2;
+
 /// Exploratory or external verification campaign whose freshness `hillclimb` can attest via CAS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -108,6 +113,9 @@ pub struct CampaignReceipt {
     /// Worst observed scaling growth exponent in tenths (e.g. `15` = `1.5`, for `cliffs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_exponent_tenths: Option<u32>,
+    /// Maximum number of crashes in one run (for `crash-dst`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_depth: Option<usize>,
     /// Concise factual summary of the run.
     pub summary: String,
     /// Up to 5 concise finding or skip witness snippets from the run (informational).
@@ -161,6 +169,9 @@ pub struct CampaignRequirement {
     /// Maximum allowed growth exponent in tenths (e.g. `15` = `1.5`, for `cliffs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_exponent_tenths: Option<u32>,
+    /// Minimum crash depth required for `crash-dst`; [`DEFAULT_MIN_CRASH_DEPTH`] when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_depth: Option<usize>,
 }
 
 /// Optional `[hillclimb.campaigns]` opt-in policy table in `hillclimb.toml`.
@@ -452,6 +463,15 @@ fn evaluate_requirement(
             r.steps.unwrap_or(0)
         ));
     }
+    if kind == CampaignKind::CrashDst {
+        let depth = r.crash_depth.unwrap_or(0);
+        let min_depth = req.min_depth.unwrap_or(DEFAULT_MIN_CRASH_DEPTH);
+        if depth < min_depth {
+            violations.push(format!(
+                "ran to crash depth {depth}, policy requires at least {min_depth} (`--crash-depth {min_depth}`)"
+            ));
+        }
+    }
     if let Some(max_exp) = req.max_exponent_tenths
         && let Some(obs) = r.max_exponent_tenths
         && obs > max_exp
@@ -482,6 +502,7 @@ mod tests {
             steps: Some(50),
             seed: Some(0),
             max_exponent_tenths: Some(12),
+            crash_depth: None,
             summary: "100 trials x 50 steps, 0 findings".to_owned(),
             findings_preview: Vec::new(),
             recorded_at_unix: 1_700_000_000,
@@ -584,7 +605,7 @@ mod tests {
             fuzz: Some(CampaignRequirement {
                 min_trials: Some(50),
                 min_steps: Some(20),
-                max_exponent_tenths: None,
+                ..CampaignRequirement::default()
             }),
             ..CampaignRequirements::default()
         };
@@ -670,13 +691,11 @@ mod tests {
         let gated_reqs = CampaignRequirements {
             fuzz: Some(CampaignRequirement {
                 min_trials: Some(200),
-                min_steps: None,
-                max_exponent_tenths: None,
+                ..CampaignRequirement::default()
             }),
             cliffs: Some(CampaignRequirement {
-                min_trials: None,
-                min_steps: None,
                 max_exponent_tenths: Some(15),
+                ..CampaignRequirement::default()
             }),
             ..CampaignRequirements::default()
         };
@@ -693,5 +712,47 @@ mod tests {
         assert!(gated[0].violations[0].contains("200"));
         assert!(!gated[1].holds);
         assert!(gated[1].violations[0].contains("2.1"));
+    }
+
+    #[test]
+    fn gated_crash_dst_requires_depth_two_unless_min_depth_is_declared() {
+        let holds = |crash_depth, min_depth| {
+            let cache = MemoryCache::new();
+            let tc = ToolchainId::current();
+            let receipt = CampaignReceipt {
+                crash_depth,
+                ..sample_receipt(CampaignKind::CrashDst, "d1", CampaignStatus::Clean)
+            };
+            record_campaign_receipt(&cache, tc.clone(), "/p", &receipt).expect("record");
+            let reqs = CampaignRequirements {
+                crash_dst: Some(CampaignRequirement {
+                    min_depth,
+                    ..CampaignRequirement::default()
+                }),
+                ..CampaignRequirements::default()
+            };
+            let rows = inspect_campaign_freshness(Some(&cache), &tc, "/p", "d1", "t", &[], &reqs);
+            assert_eq!(rows[0].freshness, CampaignFreshness::Fresh);
+            if let [violation] = &rows[0].violations[..] {
+                assert!(violation.contains("policy requires at least"), "{violation}");
+            }
+            rows[0].holds
+        };
+        assert!(!holds(None, None));
+        assert!(!holds(Some(1), None));
+        assert!(holds(Some(2), None));
+        assert!(holds(Some(3), None));
+        assert!(holds(Some(1), Some(1)));
+        assert!(!holds(Some(2), Some(3)));
+    }
+
+    #[test]
+    fn receipts_and_requirements_without_a_depth_still_parse() {
+        let receipt = sample_receipt(CampaignKind::CrashDst, "d1", CampaignStatus::Clean);
+        let json = serde_json::to_value(&receipt).expect("JSON");
+        assert!(json.get("crash_depth").is_none());
+        assert_eq!(serde_json::from_value::<CampaignReceipt>(json).expect("receipt"), receipt);
+        let empty: CampaignRequirement = serde_json::from_str("{}").expect("requirement");
+        assert_eq!(empty, CampaignRequirement::default());
     }
 }

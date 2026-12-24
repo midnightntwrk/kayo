@@ -123,13 +123,19 @@ fn bounded_masks(p: List<PendingWrite>) -> List<U64> {
     masks
 }
 
+pub fn fits_mask(p: List<PendingWrite>) -> Bool {
+    List::len(p) <= MASK_BITS
+}
+
+pub fn lists_every_fault(p: List<PendingWrite>) -> Bool {
+    fits_mask(p) && capped_fault_count(survivors_by_key(p)) <= MAX_EXACT_FAULTS
+}
+
 pub fn lww_faults(p: List<PendingWrite>) -> List<KvFault> {
-    let maskable = List::take(p, MASK_BITS);
-    let groups = survivors_by_key(maskable);
-    let masks = if capped_fault_count(groups) > MAX_EXACT_FAULTS {
-        bounded_masks(maskable)
+    let masks = if lists_every_fault(p) {
+        exact_masks(survivors_by_key(p))
     } else {
-        exact_masks(groups)
+        bounded_masks(List::take(p, MASK_BITS))
     };
     List::map(masks, |m| new KvFault { keep_mask: m })
 }
@@ -181,6 +187,8 @@ pub machine KvDisk {
     rule power_loss(fault: KvFault) {
         durable: d => apply_mask(d, p, fault.keep_mask),
         pending: p => [],
+    } where {
+        requires fits_mask(p);
     }
 }
 
@@ -284,6 +292,8 @@ test large_products_fall_back_to_bounded_masks {
     let eleven = writes_to(numbered_keys(11));
     let bounded = mask_set(eleven);
     assert(List::len(ten) == 1024);
+    assert(lists_every_fault(writes_to(numbered_keys(10))));
+    assert(!lists_every_fault(eleven));
     assert(List::len(masks_of(eleven)) == 32);
     assert(Set::contains(bounded, 0));
     assert(Set::contains(bounded, 7));
@@ -296,6 +306,8 @@ test large_products_fall_back_to_bounded_masks {
 test writes_beyond_the_mask_width_are_lost {
     let p = writes_to(numbered_keys(70));
     let all = apply_mask(Map::empty(), p, 18446744073709551615);
+    assert(!fits_mask(p) && !lists_every_fault(p));
+    assert(fits_mask(List::take(p, 64)) && !fits_mask(List::take(p, 65)));
     assert(List::len(masks_of(p)) == 191);
     assert(List::len(Map::entries(all)) == 64);
     assert(!Map::contains(all, "k64"))

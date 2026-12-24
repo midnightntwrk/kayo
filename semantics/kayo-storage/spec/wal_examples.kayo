@@ -62,6 +62,8 @@ pub machine FixedWal : KvAbi {
         SyncData,
         ClearWal,
         Ready,
+        WalWritten,
+        WalSynced,
     }
 
     rule boot_scan: Scan -> if w is Option::None { Ready } else { Apply } {
@@ -88,12 +90,22 @@ pub machine FixedWal : KvAbi {
         let (d1, _) = d.del("wal");
     }
 
-    rule put(v: U8): Ready -> Ready {
-        disk: d => d3,
+    rule put(v: U8): Ready -> WalWritten {
+        disk: d => d1,
+        wal_val: _ => Option::Some(encode(v)),
     } where {
         let (d1, _) = d.put("wal", encode(v));
-        let d2 = d1.sync(SyncScope::Key("wal"));
-        let (d3, _) = d2.put("data", encode(v));
+    }
+
+    rule sync_wal: WalWritten -> WalSynced {
+        disk: d => d.sync(SyncScope::Key("wal")),
+    }
+
+    rule write_data: WalSynced -> Ready {
+        disk: d => d1,
+        wal_val: w => Option::None,
+    } where {
+        let (d1, _) = d.put("data", encode(decode(w)));
     }
 
     rule get() -> U8: Ready -> Ready {
@@ -112,7 +124,11 @@ pub fn fixed_wal_abs(i: Trace<FixedWal>, s: Trace<KvSpec>) -> Bool {
 pub refinement FixedWalRefinesKv : FixedWal => KvSpec {
     map = fixed_wal_abs;
     observes = { put, get };
-    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
 }
 
 pub machine BuggyWalDepth2 : KvAbi {
@@ -126,6 +142,8 @@ pub machine BuggyWalDepth2 : KvAbi {
         Apply,
         ClearWal,
         Ready,
+        WalWritten,
+        WalSynced,
     }
 
     rule boot_scan: Scan -> if w is Option::None { Ready } else { Apply } {
@@ -148,12 +166,22 @@ pub machine BuggyWalDepth2 : KvAbi {
         let (d1, _) = d.del("wal");
     }
 
-    rule put(v: U8): Ready -> Ready {
-        disk: d => d3,
+    rule put(v: U8): Ready -> WalWritten {
+        disk: d => d1,
+        wal_val: _ => Option::Some(encode(v)),
     } where {
         let (d1, _) = d.put("wal", encode(v));
-        let d2 = d1.sync(SyncScope::Key("wal"));
-        let (d3, _) = d2.put("data", encode(v));
+    }
+
+    rule sync_wal: WalWritten -> WalSynced {
+        disk: d => d.sync(SyncScope::Key("wal")),
+    }
+
+    rule write_data: WalSynced -> Ready {
+        disk: d => d1,
+        wal_val: w => Option::None,
+    } where {
+        let (d1, _) = d.put("data", encode(decode(w)));
     }
 
     rule get() -> U8: Ready -> Ready {
@@ -172,7 +200,11 @@ pub fn buggy_wal_abs(i: Trace<BuggyWalDepth2>, s: Trace<KvSpec>) -> Bool {
 pub refinement BuggyWalDepth2RefinesKv : BuggyWalDepth2 => KvSpec {
     map = buggy_wal_abs;
     observes = { put, get };
-    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
 }
 
 pub machine NonAtomicTwoWrite : KvAbi {
@@ -227,7 +259,11 @@ pub fn two_write_abs(i: Trace<NonAtomicTwoWrite>, s: Trace<KvSpec>) -> Bool {
 pub refinement NonAtomicTwoWriteRefinesKv : NonAtomicTwoWrite => KvSpec {
     map = two_write_abs;
     observes = { put, get };
-    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
 }
 
 pub machine UnsyncedReadLeak : KvAbi {
@@ -261,7 +297,11 @@ pub fn read_leak_abs(i: Trace<UnsyncedReadLeak>, s: Trace<KvSpec>) -> Bool {
 pub refinement UnsyncedReadLeakRefinesKv : UnsyncedReadLeak => KvSpec {
     map = read_leak_abs;
     observes = { put, get };
-    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
 }
 
 pub machine WarDoubleApply : KvAbi {
@@ -276,6 +316,7 @@ pub machine WarDoubleApply : KvAbi {
         SyncData,
         ClearWal,
         Ready,
+        WalWritten,
     }
 
     rule boot_scan: Scan -> if w is Option::None { Ready } else { Apply } {
@@ -303,12 +344,15 @@ pub machine WarDoubleApply : KvAbi {
         let (d1, _) = d.del("wal");
     }
 
-    rule put(v: U8): Ready -> Ready {
-        disk: d => d3,
+    rule put(v: U8): Ready -> WalWritten {
+        disk: d => d2,
     } where {
         let (d1, bal) = d.get("bal");
         let (d2, _) = d1.put("wal", encode(U8::wrapping_sub(v, decode(bal))));
-        let d3 = d2.sync(SyncScope::Key("wal"));
+    }
+
+    rule sync_wal: WalWritten -> Ready {
+        disk: d => d.sync(SyncScope::Key("wal")),
     }
 
     rule get() -> U8: Ready -> Ready {
@@ -328,7 +372,11 @@ pub fn war_abs(i: Trace<WarDoubleApply>, s: Trace<KvSpec>) -> Bool {
 pub refinement WarDoubleApplyRefinesKv : WarDoubleApply => KvSpec {
     map = war_abs;
     observes = { put, get };
-    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
 }
 
 fn disk_of(entries: List<(Str, U8)>) -> Map<Str, Bytes> {
@@ -432,7 +480,7 @@ fn only(v: U8) -> Set<U8> {
 }
 
 test fixed_wal_survives_repeated_crashes {
-    let acked = fixed_wal_boot(disk_of([("data", 10)])).put(15);
+    let acked = fixed_wal_boot(disk_of([("data", 10)])).put(15).resume();
     let first = crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending);
     let second = fixed_wal_recrash(first);
     assert(fixed_wal_reads(first) == only(15));
@@ -440,7 +488,7 @@ test fixed_wal_survives_repeated_crashes {
     let third = fixed_wal_recrash(second);
     assert(fixed_wal_reads(third) == only(15));
     let next_images = List::fold(first, [], |acc, d| {
-        let t = fixed_wal_boot(d).put(20);
+        let t = fixed_wal_boot(d).put(20).resume();
         acc ++ crash_images(t.last.tapes.disk.durable, t.last.tapes.disk.pending)
     });
     assert(fixed_wal_reads(next_images) == only(20));
@@ -449,7 +497,7 @@ test fixed_wal_survives_repeated_crashes {
 }
 
 test buggy_wal_loses_an_acked_put_at_depth_two {
-    let acked = buggy_wal_boot(disk_of([("data", 10)])).put(15);
+    let acked = buggy_wal_boot(disk_of([("data", 10)])).put(15).resume();
     let first = crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending);
     let second = buggy_wal_recrash(first);
     assert(buggy_wal_reads(first) == only(15));
@@ -458,7 +506,7 @@ test buggy_wal_loses_an_acked_put_at_depth_two {
 }
 
 test war_double_applies_at_depth_two {
-    let acked = war_boot(disk_of([("bal", 10)])).put(15);
+    let acked = war_boot(disk_of([("bal", 10)])).put(15).resume();
     let first = crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending);
     let second = war_recrash(first);
     assert(war_reads(first) == only(15));
@@ -491,9 +539,9 @@ test fresh_boots_match_the_initial_spec {
     assert(read_leak_abs(read_leak_boot(Map::empty()), spec));
     assert(war_abs(war_boot(Map::empty()), spec));
     let next = spec.put(7);
-    assert(fixed_wal_abs(fixed_wal_boot(Map::empty()).put(7), next));
-    assert(buggy_wal_abs(buggy_wal_boot(Map::empty()).put(7), next));
+    assert(fixed_wal_abs(fixed_wal_boot(Map::empty()).put(7).resume(), next));
+    assert(buggy_wal_abs(buggy_wal_boot(Map::empty()).put(7).resume(), next));
     assert(two_write_abs(two_write_boot(Map::empty()).put(7).resume(), next));
     assert(read_leak_abs(read_leak_boot(Map::empty()).put(7), next));
-    assert(war_abs(war_boot(Map::empty()).put(7), next))
+    assert(war_abs(war_boot(Map::empty()).put(7).resume(), next))
 }

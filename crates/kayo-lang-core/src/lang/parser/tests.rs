@@ -410,6 +410,23 @@ fn crash_clause_parses_single_and_set_fields_in_any_order() {
 }
 
 #[test]
+fn crash_refs_accept_contextual_keyword_tape_names() {
+    for tape in ["left", "right", "tapes", "states", "rule", "machine"] {
+        let prog = parse(&format!(
+            "machine Wal {{ tapes {{ {tape}: Disk }} }}\n\
+             refinement R : Wal => Kv {{ crash = {{ persist = {tape}.power_loss; faults = {{ {tape}.cuts }}; }}; }}"
+        ));
+        let TopItem::Refinement(r) = &prog.items[1] else {
+            panic!("expected refinement");
+        };
+        let c = r.crash.as_ref().expect("crash clause");
+        assert_eq!(crash_refs(&c.persist), [(tape, "power_loss")]);
+        assert_eq!(crash_refs(&c.faults), [(tape, "cuts")]);
+    }
+    assert!(parse_program("refinement R : A => B { crash = { persist = d.left; }; }").is_err());
+}
+
+#[test]
 fn malformed_crash_clauses_are_refused() {
     for (body, needle) in [
         ("crash = { };", "missing crash field `persist`"),

@@ -2669,3 +2669,11 @@ source = "machine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefineme
 [[case]]
 expect = "ok"
 source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\ntapes Media { disk: Disk }\nmachine Wal { tapes { ..Media, cache: U8 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; }; }"
+
+[[case]]
+expect = "ok"
+source = "machine Disk { tapes { n: U8 } rule lose(k: (U8, U8,)) { n: _ => k.0 } rule fs() -> List<(U8, U8)> { n: a } where { [(a, 0)] } }\nmachine Wal { tapes { disk: Disk } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.lose; faults = disk.fs; }; }"
+
+[[case]]
+expect = "ok"
+source = "abi Store { rule put(k: (U8, U8)); }\nmachine Disk : Store { tapes { n: U8 } rule put(k: (U8, U8,)) { n: _ => k.0 } }"

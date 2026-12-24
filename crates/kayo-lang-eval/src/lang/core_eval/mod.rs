@@ -21,7 +21,7 @@ pub use checkpoint::{
     restore_checkpoint, step_from_checkpoint,
 };
 pub use crash_dst::{
-    CrashCoverageMode, CrashDiagnosis, CrashEpochTrace, CrashRefinementConfig,
+    BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashEpochTrace, CrashRefinementConfig,
     CrashRefinementFailure, CrashRefinementReport, CrashStatus, check_all_crash_refinements,
     check_crash_refinement,
 };

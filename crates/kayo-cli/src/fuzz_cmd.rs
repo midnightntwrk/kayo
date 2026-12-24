@@ -38,7 +38,7 @@ use kayo_dsl::lang::compare::{
 };
 use kayo_dsl::lang::compose::rule_is_guarded;
 use kayo_dsl::lang::core_eval::{
-    CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
+    BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
     CrashRefinementReport, CrashStatus, MachineTraceRecorder, NormativeLimits, TraceAction,
     TraceEnd, TypeGen, check_all_crash_refinements, check_crash_refinement,
 };
@@ -97,6 +97,9 @@ const STATE_VAR: &str = "kayo::state";
 /// State variable of a leg observation that holds the canonical steps before the last one.
 const EARLIER_VAR: &str = "kayo::earlier";
 const NO_CRASH_CLAUSE: &str = "no refinement with a `crash = { ... }` clause found";
+const ITF_NOTE: &str = "each .itf.json file is for trace viewers only; the same `kayo fuzz --crash-dst` command reproduces every failure deterministically";
+const PARTIAL_RECEIPT_NOTE: &str =
+    "no campaign receipt recorded: `--refinement` leaves other crash refinements unchecked";
 /// Failures of one crash refinement listed in text output.
 const MAX_SHOWN_CRASHES: usize = 10;
 /// Bucket summaries and cliffs that a campaign receipt previews.
@@ -158,7 +161,9 @@ pub struct FuzzArgs {
     /// Crash every `refinement` that declares `crash = { persist = ...; ... };` at each step, and
     /// check that the recovered implementation still refines its specification, instead of fuzzing.
     ///
-    /// Writes one `.itf.json` trace per failure to `.kayo-fuzz` next to the target.
+    /// Writes one `.itf.json` trace per failure to `.kayo-fuzz` next to the target, in place of the
+    /// traces of an earlier run. The traces are for trace viewers; the check itself is
+    /// deterministic, so the same command reproduces every failure.
     #[arg(
         long,
         conflicts_with_all = ["adapter", "promote", "replay", "export_debug_rust", "cliffs"]
@@ -168,6 +173,8 @@ pub struct FuzzArgs {
     #[arg(long, value_name = "N", default_value_t = 2, value_parser = positive, requires = "crash_dst")]
     pub crash_depth: usize,
     /// Only refinement that `--crash-dst` checks; without it, every one with a `crash` clause.
+    ///
+    /// Records no campaign receipt when it leaves out a refinement with a `crash` clause.
     #[arg(long, value_name = "NAME", requires = "crash_dst")]
     pub refinement: Option<String>,
 }
@@ -2749,6 +2756,7 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
             steps: Some(args.steps),
             seed: Some(args.seed),
             max_exponent_tenths: None,
+            crash_depth: None,
             summary: format!(
                 "{} trace(s) across {} subject(s), {} finding(s) [{}]",
                 total_traces,
@@ -3036,6 +3044,7 @@ fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cli
         steps: None,
         seed: Some(args.seed),
         max_exponent_tenths: max_exp_tenths,
+        crash_depth: None,
         summary: format!(
             "{} function(s) measured, {} cliff(s), {} skipped [{}]",
             out.entries.len(),
@@ -3112,15 +3121,55 @@ struct CrashFailureSummary {
     itf: PathBuf,
 }
 
+/// One barrier that the implementation needs.
+#[derive(Debug, Serialize)]
+struct BarrierSiteSummary {
+    machine: String,
+    before_rule: String,
+    after_rule: Option<String>,
+    barrier_tape: String,
+    barrier_rule: String,
+}
+
+impl From<&BarrierSite> for BarrierSiteSummary {
+    fn from(site: &BarrierSite) -> Self {
+        let BarrierSite {
+            machine,
+            before_rule,
+            after_rule,
+            barrier_tape,
+            barrier_rule,
+        } = site.clone();
+        Self {
+            machine,
+            before_rule,
+            after_rule,
+            barrier_tape,
+            barrier_rule,
+        }
+    }
+}
+
+impl std::fmt::Display for BarrierSiteSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}.{}` in `{}` after `{}`",
+            self.barrier_tape, self.barrier_rule, self.machine, self.before_rule
+        )?;
+        match &self.after_rule {
+            Some(rule) => write!(f, " and before `{rule}`"),
+            None => Ok(()),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CrashDiagnosisSummary {
     MissingBarrier {
-        machine: String,
-        before_rule: String,
-        after_rule: Option<String>,
-        barrier_tape: String,
-        barrier_rule: String,
+        /// Every barrier of the repair; no barrier can be left out.
+        sites: Vec<BarrierSiteSummary>,
         verified_images: usize,
     },
     AtomicityOrRecovery {
@@ -3133,24 +3182,20 @@ enum CrashDiagnosisSummary {
 
 impl From<&CrashDiagnosis> for CrashDiagnosisSummary {
     fn from(diagnosis: &CrashDiagnosis) -> Self {
-        match diagnosis.clone() {
+        match diagnosis {
             CrashDiagnosis::MissingBarrier {
-                machine,
-                before_rule,
-                after_rule,
-                barrier_tape,
-                barrier_rule,
+                sites,
                 verified_images,
             } => Self::MissingBarrier {
-                machine,
-                before_rule,
-                after_rule,
-                barrier_tape,
-                barrier_rule,
-                verified_images,
+                sites: sites.iter().map(Into::into).collect(),
+                verified_images: *verified_images,
             },
-            CrashDiagnosis::AtomicityOrRecovery { detail } => Self::AtomicityOrRecovery { detail },
-            CrashDiagnosis::RecoveryFailed { detail } => Self::RecoveryFailed { detail },
+            CrashDiagnosis::AtomicityOrRecovery { detail } => Self::AtomicityOrRecovery {
+                detail: detail.clone(),
+            },
+            CrashDiagnosis::RecoveryFailed { detail } => Self::RecoveryFailed {
+                detail: detail.clone(),
+            },
         }
     }
 }
@@ -3159,19 +3204,21 @@ impl std::fmt::Display for CrashDiagnosisSummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingBarrier {
-                machine,
-                before_rule,
-                after_rule,
-                barrier_tape,
-                barrier_rule,
+                sites,
                 verified_images,
             } => {
-                write!(
-                    f,
-                    "MissingBarrier {{ insert `{barrier_tape}.{barrier_rule}` in `{machine}` after `{before_rule}`"
-                )?;
-                if let Some(rule) = after_rule {
-                    write!(f, " and before `{rule}`")?;
+                f.write_str("MissingBarrier { insert ")?;
+                if sites.len() > 1 {
+                    write!(f, "all {} of ", sites.len())?;
+                }
+                for (i, site) in sites.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    if sites.len() > 1 {
+                        write!(f, "({}) ", i + 1)?;
+                    }
+                    write!(f, "{site}")?;
                 }
                 write!(f, "; the repair passes {verified_images} image(s) }}")
             }
@@ -3189,13 +3236,16 @@ struct CrashRefinementSummary {
     spec_machine: String,
     /// `passed`, `failed`, or `inconclusive`.
     status: &'static str,
-    /// `exhaustive` or `sampled`.
+    /// Whether every fault was applied at the crash points of the sampled schedules: `exhaustive`
+    /// or `sampled`.
     coverage: &'static str,
     traces_checked: usize,
     images_checked: usize,
     depth1_images: usize,
     depth2_images: usize,
     images_pruned_duplicates: usize,
+    /// Faults, crash points and images without a verdict.
+    images_undecided: usize,
     failures: Vec<CrashFailureSummary>,
     skipped_reasons: Vec<String>,
 }
@@ -3210,7 +3260,9 @@ struct CrashSummary {
     refinements: Vec<CrashRefinementSummary>,
     /// Refinements with a `crash` clause that `--refinement` leaves out.
     not_selected: Vec<String>,
-    hint: Option<&'static str>,
+    /// Whether the run speaks for the whole specification, so that it records a campaign receipt.
+    records_receipt: bool,
+    hint: Option<String>,
 }
 
 const fn crash_status_text(status: CrashStatus) -> &'static str {
@@ -3229,8 +3281,53 @@ const fn crash_diagnosis_kind(diagnosis: &CrashDiagnosis) -> &'static str {
     }
 }
 
+/// Specification and directory of the traces that `--crash-dst` saves.
+struct CrashTraceStore<'a> {
+    dir: PathBuf,
+    entry: String,
+    spec_world1_digest: &'a str,
+}
+
+/// File name of a crash trace of `refinement`, up to its index.
+fn crash_trace_prefix(refinement: &str) -> String {
+    let name: String = refinement
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("crash-{name}-")
+}
+
+/// Deletes every trace of `refinement` that an earlier run saved in `dir`.
+fn remove_crash_traces(dir: &Path, refinement: &str) -> Result<(), CliError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let prefix = crash_trace_prefix(refinement);
+    for entry in entries {
+        let entry = entry?;
+        let is_trace = entry.file_name().to_str().is_some_and(|name| {
+            // The digits keep the traces of a refinement whose name extends this one.
+            name.strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(".itf.json"))
+                .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if is_trace {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn persist_crash_trace(
-    dir: &Path,
+    store: &CrashTraceStore<'_>,
     index: usize,
     failure: &CrashRefinementFailure,
 ) -> Result<PathBuf, CliError> {
@@ -3252,6 +3349,8 @@ fn persist_crash_trace(
     let mut text = export_crash_trace_to_itf_string(
         &incarnations,
         &CrashItfMeta {
+            entry: &store.entry,
+            spec_world1_digest: store.spec_world1_digest,
             refinement: &failure.refinement,
             depth: failure.depth,
             diagnosis: crash_diagnosis_kind(&failure.diagnosis),
@@ -3259,27 +3358,18 @@ fn persist_crash_trace(
         },
     )?;
     text.push('\n');
-    let name: String = failure
-        .refinement
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("crash-{name}-{index}.itf.json"));
+    std::fs::create_dir_all(&store.dir)?;
+    let prefix = crash_trace_prefix(&failure.refinement);
+    let path = store.dir.join(format!("{prefix}{index}.itf.json"));
     std::fs::write(&path, text)?;
     Ok(path)
 }
 
 fn summarize_crash_report(
-    dir: &Path,
+    store: &CrashTraceStore<'_>,
     report: CrashRefinementReport,
 ) -> Result<CrashRefinementSummary, CliError> {
+    remove_crash_traces(&store.dir, &report.refinement)?;
     let failures = report
         .failures
         .iter()
@@ -3296,7 +3386,7 @@ fn summarize_crash_report(
                     .collect(),
                 observed_mismatch: f.observed_mismatch.clone(),
                 diagnosis: (&f.diagnosis).into(),
-                itf: persist_crash_trace(dir, i, f)?,
+                itf: persist_crash_trace(store, i, f)?,
             })
         })
         .collect::<Result<_, CliError>>()?;
@@ -3314,12 +3404,18 @@ fn summarize_crash_report(
         depth1_images: report.depth1_images,
         depth2_images: report.depth2_images,
         images_pruned_duplicates: report.images_pruned_duplicates,
+        images_undecided: report.images_undecided,
         failures,
         skipped_reasons: report.skipped_reasons,
     })
 }
 
-fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
+/// Checks the crash refinements of the target, and passes the campaign receipt to `record` unless
+/// `--refinement` leaves out a refinement with a `crash` clause.
+fn check_crashes(
+    args: &FuzzArgs,
+    record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
+) -> Result<CrashSummary, CliError> {
     let target = resolve_target(&args.target)?;
     let package = load_package(&target.entry)?;
     let core = &package.core;
@@ -3328,6 +3424,7 @@ fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
         ..CrashRefinementConfig::default()
     };
     let mut not_selected = Vec::new();
+    let mut hint = None;
     let reports = if let Some(name) = &args.refinement {
         let Some(selected) = core.refinements.iter().find(|r| r.name == *name) else {
             return Err(CliError::InvalidArgument(format!(
@@ -3339,6 +3436,7 @@ fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
         if selected.crash.is_some() {
             vec![check_crash_refinement(core, name, &config)]
         } else {
+            hint = Some(format!("refinement `{name}` has no `crash` clause"));
             Vec::new()
         }
     } else {
@@ -3351,21 +3449,31 @@ fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
     } else {
         CrashStatus::Inconclusive
     };
-    let dir = target.base.join(".kayo-fuzz");
+    let entry = target.entry.strip_prefix(&target.base);
+    let store = CrashTraceStore {
+        dir: target.base.join(".kayo-fuzz"),
+        entry: entry.unwrap_or(&target.entry).display().to_string(),
+        spec_world1_digest: &core.semantic_digest,
+    };
     let refinements = reports
         .into_iter()
-        .map(|r| summarize_crash_report(&dir, r))
+        .map(|r| summarize_crash_report(&store, r))
         .collect::<Result<Vec<_>, _>>()?;
+    if refinements.is_empty() {
+        hint.get_or_insert_with(|| NO_CRASH_CLAUSE.to_owned());
+    }
     let out = CrashSummary {
-        schema: "kayo-fuzz-crash/2",
+        schema: "kayo-fuzz-crash/3",
         verdict: crash_status_text(status),
         max_depth: args.crash_depth,
-        hint: refinements.is_empty().then_some(NO_CRASH_CLAUSE),
+        hint,
         refinements,
+        records_receipt: not_selected.is_empty(),
         not_selected,
     };
-    let receipt = crash_receipt(&core.semantic_digest, status, &out);
-    crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
+    if out.records_receipt {
+        record(&crash_receipt(&core.semantic_digest, status, &out));
+    }
     Ok(out)
 }
 
@@ -3383,9 +3491,8 @@ fn crash_receipt(
         CrashStatus::Failed => CampaignStatus::Findings {
             count: failures.max(1),
         },
-        // The receipt speaks for the whole specification.
-        CrashStatus::Passed if out.not_selected.is_empty() => CampaignStatus::Clean,
-        CrashStatus::Passed | CrashStatus::Inconclusive => CampaignStatus::Inconclusive,
+        CrashStatus::Passed => CampaignStatus::Clean,
+        CrashStatus::Inconclusive => CampaignStatus::Inconclusive,
     };
     let failing = out.refinements.iter().flat_map(|r| {
         r.failures.iter().map(move |f| {
@@ -3404,14 +3511,9 @@ fn crash_receipt(
                 .iter()
                 .map(move |reason| format!("{}: {reason}", r.refinement))
         });
-    let not_selected = out
-        .not_selected
-        .iter()
-        .map(|name| format!("not selected: `{name}`"));
     let findings_preview = failing
         .chain(undecided)
-        .chain(not_selected)
-        .chain(out.hint.map(str::to_owned))
+        .chain(out.hint.clone())
         .take(MAX_PREVIEW)
         .collect();
     let names: Vec<&str> = out
@@ -3429,6 +3531,7 @@ fn crash_receipt(
         steps: None,
         seed: None,
         max_exponent_tenths: None,
+        crash_depth: Some(out.max_depth),
         summary: format!(
             "{} refinement(s) to crash depth {}, {images} image(s), {failures} failure(s) [{}]",
             names.len(),
@@ -3447,23 +3550,30 @@ impl CrashSummary {
             self.max_depth,
             self.verdict.to_uppercase()
         );
-        if let Some(hint) = self.hint {
+        if let Some(hint) = &self.hint {
             let _ = writeln!(out, "  {hint}");
         }
         for r in &self.refinements {
+            let faults = if r.coverage == "exhaustive" {
+                format!(
+                    "exhaustive faults over {} sampled schedules",
+                    r.traces_checked
+                )
+            } else {
+                format!("sampled faults over {} schedules", r.traces_checked)
+            };
             let _ = writeln!(
                 out,
-                "  {} ({} => {}): {}, {}\n    {} trace(s), {} image(s): {} at depth 1, {} at depth 2+, {} duplicate(s) pruned",
+                "  {} ({} => {}): {}, {faults}\n    {} image(s): {} at depth 1, {} at depth 2+, {} duplicate(s) pruned, {} undecided",
                 r.refinement,
                 r.impl_machine,
                 r.spec_machine,
                 r.status.to_uppercase(),
-                r.coverage.to_uppercase(),
-                r.traces_checked,
                 r.images_checked,
                 r.depth1_images,
                 r.depth2_images,
-                r.images_pruned_duplicates
+                r.images_pruned_duplicates,
+                r.images_undecided
             );
             for f in r.failures.iter().take(MAX_SHOWN_CRASHES) {
                 let faults: Vec<String> = f
@@ -3493,6 +3603,12 @@ impl CrashSummary {
         }
         for name in &self.not_selected {
             let _ = writeln!(out, "  {name}: not selected");
+        }
+        if !self.records_receipt {
+            let _ = writeln!(out, "  note: {PARTIAL_RECEIPT_NOTE}");
+        }
+        if self.refinements.iter().any(|r| !r.failures.is_empty()) {
+            let _ = writeln!(out, "  note: {ITF_NOTE}");
         }
         out
     }
@@ -3853,7 +3969,9 @@ pub fn run(args: &FuzzArgs, json: bool) -> Result<(bool, String), CliError> {
         ));
     }
     if args.crash_dst {
-        let report = check_crashes(args)?;
+        let report = check_crashes(args, |receipt| {
+            crate::cache_adapter::record_user_campaign_receipt(&args.target, receipt);
+        })?;
         return Ok((
             report.verdict == PASSED,
             output(&report, json, || report.render())?,
@@ -4992,18 +5110,20 @@ machine Disk {
         format!(
             "machine {name} : Kv {{
     tapes {{ disk: Disk, log: Option<U8> }}
-    states {{ Scan, Apply, {state}Clear, Ready }}
+    states {{ Scan, Apply, {state}Clear, Ready, Logged, Synced }}
     rule scan: Scan -> if w is Option::None {{ Ready }} else {{ Apply }} {{ disk: d => d1, log: _ => w }}
         where {{ let (d1, w) = d.read(\"wal\"); }}
     rule apply: Apply -> {applied} {{ disk: d => d.write(\"data\", w), log: w => Option::None }}
     {rule}
     rule clear: Clear -> Ready {{ disk: d => d.write(\"wal\", Option::None) }}
-    rule put(v: U8): Ready -> Ready {{ disk: d => d.write(\"wal\", Option::Some(v)).sync().write(\"data\", Option::Some(v)) }}
+    rule put(v: U8): Ready -> Logged {{ disk: d => d.write(\"wal\", Option::Some(v)), log: _ => Option::Some(v) }}
+    rule sync_log: Logged -> Synced {{ disk: d => d.sync() }}
+    rule store: Synced -> Ready {{ disk: d => d.write(\"data\", w), log: w => Option::None }}
     rule get() -> U8: Ready -> Ready {{ disk: d => d1 }}
         where {{ let (d1, v) = d.read(\"data\"); value(v) }}
 }}
 test {name}_run {{
-    {name}::init({{ disk: Disk::init({{ durable: Map::empty(), pending: [] }}), log: Option::None }}).resume().put(15)
+    {name}::init({{ disk: Disk::init({{ durable: Map::empty(), pending: [] }}), log: Option::None }}).resume().put(15).resume()
 }}
 {}",
             crash_refinement(name)
@@ -5014,9 +5134,11 @@ test {name}_run {{
         format!(
             "machine TwoWrites : Kv {{
     tapes {{ disk: Disk, next: U8 }}
-    states {{ Ready, Second }}
-    rule put(v: U8): Ready -> Second {{ disk: d => d.write(\"a\", Option::Some(v)).sync(), next: _ => v }}
-    rule second: Second -> Ready {{ disk: d => d.write(\"b\", Option::Some(v)).sync(), next: v }}
+    states {{ Ready, SyncFirst, Second, SyncSecond }}
+    rule put(v: U8): Ready -> SyncFirst {{ disk: d => d.write(\"a\", Option::Some(v)), next: _ => v }}
+    rule sync_first: SyncFirst -> Second {{ disk: d => d.sync() }}
+    rule second: Second -> SyncSecond {{ disk: d => d.write(\"b\", Option::Some(v)), next: v }}
+    rule sync_second: SyncSecond -> Ready {{ disk: d => d.sync() }}
     rule get() -> U8: Ready -> Ready {{ disk: d => d2 }}
         where {{
             let (d1, a) = d.read(\"a\");
@@ -5038,21 +5160,41 @@ test two_writes {{
         (dir, args)
     }
 
-    fn receipt_status(report: &CrashSummary) -> kayo_dsl::lang::campaign::CampaignStatus {
-        let status = match report.verdict {
-            PASSED => CrashStatus::Passed,
-            "failed" => CrashStatus::Failed,
-            _ => CrashStatus::Inconclusive,
-        };
-        let receipt = crash_receipt("digest", status, report);
-        assert_eq!(receipt.kind.as_str(), "crash-dst");
-        receipt.status
+    fn checked(
+        args: &FuzzArgs,
+    ) -> (
+        CrashSummary,
+        Option<kayo_dsl::lang::campaign::CampaignReceipt>,
+    ) {
+        let mut receipt = None;
+        let report = check_crashes(args, |r| receipt = Some(r.clone())).expect("crash");
+        assert_eq!(report.records_receipt, receipt.is_some());
+        if let Some(receipt) = &receipt {
+            assert_eq!(receipt.kind.as_str(), "crash-dst");
+            assert_eq!(receipt.crash_depth, Some(args.crash_depth));
+        }
+        (report, receipt)
+    }
+
+    fn receipt_status(
+        receipt: Option<kayo_dsl::lang::campaign::CampaignReceipt>,
+    ) -> kayo_dsl::lang::campaign::CampaignStatus {
+        receipt.expect("receipt").status
+    }
+
+    fn trace_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir.join(".kayo-fuzz"))
+            .expect("trace directory")
+            .map(|e| e.expect("entry").file_name().into_string().expect("name"))
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
     fn fuzz_crash_dst_passes_a_wal_with_every_barrier() {
         let (dir, args) = crash_args(&wal("FixedWal", true));
-        let report = check_crashes(&args).expect("crash");
+        let (report, receipt) = checked(&args);
         let text = report.render();
         assert_eq!(report.verdict, PASSED, "{text}");
         let [r] = &report.refinements[..] else {
@@ -5061,13 +5203,20 @@ test two_writes {{
         assert!(r.traces_checked > 0 && r.depth1_images > 0 && r.depth2_images > 0);
         assert_eq!(r.images_checked, r.depth1_images + r.depth2_images);
         assert!(
-            text.contains("FixedWalRefinesKv (FixedWal => KvSpec): PASSED, EXHAUSTIVE"),
+            text.contains(&format!(
+                "FixedWalRefinesKv (FixedWal => KvSpec): PASSED, exhaustive faults over {} sampled schedules",
+                r.traces_checked
+            )),
+            "{text}"
+        );
+        assert!(
+            !text.contains("EXHAUSTIVE") && !text.contains("note:"),
             "{text}"
         );
         assert!(run(&args, false).expect("run").0);
         assert!(!dir.path().join(".kayo-fuzz").exists());
         assert_eq!(
-            receipt_status(&report),
+            receipt_status(receipt),
             kayo_dsl::lang::campaign::CampaignStatus::Clean
         );
     }
@@ -5076,7 +5225,7 @@ test two_writes {{
     fn fuzz_crash_dst_names_the_missing_barrier_of_a_depth_two_crash() {
         let (dir, mut args) = crash_args(&wal("BuggyWal", false));
         args.crash_depth = 1;
-        let report = check_crashes(&args).expect("crash");
+        let (report, _) = checked(&args);
         assert_eq!(report.verdict, PASSED, "{}", report.render());
 
         args.crash_depth = 2;
@@ -5087,10 +5236,16 @@ test two_writes {{
             "depth 2, crash after step",
             "MissingBarrier { insert `disk.sync` in `BuggyWal` after `apply` and before `clear`",
             ".itf.json",
+            "trace viewers only",
         ] {
             assert!(text.contains(part), "no `{part}` in {text}");
         }
 
+        let digest = load_package(&args.target)
+            .expect("package")
+            .core
+            .semantic_digest
+            .clone();
         let (clean, text) = run(&args, true).expect("run");
         assert!(!clean, "{text}");
         let report: Value = serde_json::from_str(&text).expect("JSON");
@@ -5101,6 +5256,9 @@ test two_writes {{
         assert!(!failures.is_empty());
         for failure in failures {
             assert_eq!(failure["diagnosis"]["kind"], "missing_barrier");
+            let sites = failure["diagnosis"]["sites"].as_array().expect("sites");
+            assert_eq!(sites.len(), 1, "{failure}");
+            assert_eq!(sites[0]["before_rule"], "apply");
             assert!(failure["faults"]["disk"].is_string(), "{failure}");
             let path = Path::new(failure["itf"].as_str().expect("path"));
             assert!(path.starts_with(dir.path().join(".kayo-fuzz")));
@@ -5108,6 +5266,8 @@ test two_writes {{
                 serde_json::from_str(&fs::read_to_string(path).expect("ITF file")).expect("ITF");
             let crash = &itf["#meta"]["kayo"]["crash"];
             assert_eq!(crash["refinement"], "BuggyWalRefinesKv");
+            assert_eq!(crash["entry"], "main.kayo");
+            assert_eq!(crash["spec_world1_digest"], digest);
             assert_eq!(crash["depth"], 2);
             assert_eq!(crash["diagnosis"], "missing-barrier");
             assert_eq!(crash["mismatch"], failure["observed_mismatch"]);
@@ -5120,14 +5280,14 @@ test two_writes {{
     #[test]
     fn fuzz_crash_dst_does_not_blame_a_barrier_for_a_torn_write() {
         let (_dir, args) = crash_args(&two_writes());
-        let report = check_crashes(&args).expect("crash");
+        let (report, receipt) = checked(&args);
         let text = report.render();
         assert_eq!(report.verdict, "failed", "{text}");
         assert!(text.contains("AtomicityOrRecovery {"), "{text}");
         let failures = &report.refinements[0].failures;
         assert!(failures.iter().all(|f| f.itf.is_file()));
         assert_eq!(
-            receipt_status(&report),
+            receipt_status(receipt),
             kayo_dsl::lang::campaign::CampaignStatus::Findings {
                 count: failures.len()
             }
@@ -5144,32 +5304,155 @@ test two_writes {{
             text.contains("no refinement with a `crash = { ... }` clause found"),
             "{text}"
         );
-        let report = check_crashes(&args).expect("crash");
+        let (_, receipt) = checked(&args);
         assert_eq!(
-            receipt_status(&report),
+            receipt_status(receipt),
             kayo_dsl::lang::campaign::CampaignStatus::Inconclusive
         );
     }
 
     #[test]
+    fn fuzz_crash_dst_lists_every_barrier_of_a_repair() {
+        let site = |rule: &str, after_rule: Option<&str>| BarrierSite {
+            machine: "Wal".to_owned(),
+            before_rule: rule.to_owned(),
+            after_rule: after_rule.map(str::to_owned),
+            barrier_tape: "disk".to_owned(),
+            barrier_rule: "sync".to_owned(),
+        };
+        let diagnosis = CrashDiagnosis::MissingBarrier {
+            sites: vec![site("put", Some("store")), site("apply", None)],
+            verified_images: 7,
+        };
+        assert_eq!(
+            CrashDiagnosisSummary::from(&diagnosis).to_string(),
+            "MissingBarrier { insert all 2 of (1) `disk.sync` in `Wal` after `put` and before `store`, \
+             (2) `disk.sync` in `Wal` after `apply`; the repair passes 7 image(s) }"
+        );
+    }
+
+    #[test]
+    fn fuzz_crash_dst_deletes_the_traces_of_an_earlier_run() {
+        let (dir, args) = crash_args(&wal("Wal", false));
+        let (report, _) = checked(&args);
+        let failures = report.refinements[0].failures.len();
+        assert!(failures > 0, "{}", report.render());
+        let traces = dir.path().join(".kayo-fuzz");
+        let kept = [
+            "crash-OtherRefinesKv-0.itf.json",
+            "crash-WalRefinesKv--More-0.itf.json",
+            "finding.json",
+        ];
+        for name in kept.iter().chain(&["crash-WalRefinesKv-99.itf.json"]) {
+            fs::write(traces.join(name), "{}").expect("write");
+        }
+
+        checked(&args);
+        let mut expected: Vec<String> = (0..failures)
+            .map(|i| format!("crash-WalRefinesKv-{i}.itf.json"))
+            .chain(kept.map(str::to_owned))
+            .collect();
+        expected.sort();
+        assert_eq!(trace_files(dir.path()), expected);
+
+        fs::write(&args.target, format!("{CRASH_DISK}{}", wal("Wal", true))).expect("fix");
+        let (report, _) = checked(&args);
+        assert_eq!(report.verdict, PASSED, "{}", report.render());
+        assert_eq!(trace_files(dir.path()), kept);
+    }
+
+    #[test]
     fn fuzz_crash_dst_checks_only_the_selected_refinement() {
         let (_dir, mut args) = crash_args(&format!("{}{}", wal("FixedWal", true), two_writes()));
-        let report = check_crashes(&args).expect("crash");
+        let (report, _) = checked(&args);
         assert_eq!(report.verdict, "failed", "{}", report.render());
         assert_eq!(report.refinements.len(), 2);
 
         args.refinement = Some("FixedWalRefinesKv".to_owned());
-        let report = check_crashes(&args).expect("crash");
-        assert_eq!(report.verdict, PASSED, "{}", report.render());
+        let (report, receipt) = checked(&args);
+        let text = report.render();
+        assert_eq!(report.verdict, PASSED, "{text}");
         assert_eq!(report.not_selected, ["TwoWritesRefinesKv"]);
-        assert_eq!(
-            receipt_status(&report),
-            kayo_dsl::lang::campaign::CampaignStatus::Inconclusive
-        );
+        assert!(receipt.is_none());
+        assert!(text.contains("no campaign receipt recorded"), "{text}");
 
         args.refinement = Some("Absent".to_owned());
         let err = run(&args, false).expect_err("absent").to_string();
         assert!(err.contains("no refinement `Absent`"), "{err}");
+    }
+
+    #[test]
+    fn fuzz_crash_dst_names_a_selected_refinement_without_a_crash_clause() {
+        let plain = "refinement Plain : FixedWal => KvSpec { observes = { put, get }; }\n";
+        let (_dir, mut args) = crash_args(&format!("{}{plain}", wal("FixedWal", true)));
+        args.refinement = Some("Plain".to_owned());
+        let (report, receipt) = checked(&args);
+        let text = report.render();
+        assert_eq!(report.verdict, "inconclusive", "{text}");
+        assert!(
+            text.contains("refinement `Plain` has no `crash` clause"),
+            "{text}"
+        );
+        assert!(!text.contains(NO_CRASH_CLAUSE), "{text}");
+        assert!(receipt.is_none());
+    }
+
+    #[test]
+    fn fuzz_crash_dst_partial_run_keeps_the_receipt_of_a_full_run() {
+        use kayo_dsl::lang::cache::{MemoryCache, ToolchainId};
+        use kayo_dsl::lang::campaign::{
+            CampaignFreshness, CampaignRequirement, CampaignRequirements, CampaignStatus,
+            inspect_campaign_freshness, record_campaign_receipt,
+        };
+        let (_dir, mut args) = crash_args(&format!("{}{}", wal("Left", true), wal("Right", true)));
+        let digest = load_package(&args.target)
+            .expect("package")
+            .core
+            .semantic_digest
+            .clone();
+        let cache = MemoryCache::new();
+        let toolchain = ToolchainId::current();
+        let record = |args: &FuzzArgs| {
+            check_crashes(args, |receipt| {
+                record_campaign_receipt(&cache, toolchain.clone(), "/p", receipt).expect("record");
+            })
+            .expect("crash")
+        };
+        let gate = || {
+            let requirements = CampaignRequirements {
+                crash_dst: Some(CampaignRequirement::default()),
+                ..CampaignRequirements::default()
+            };
+            inspect_campaign_freshness(
+                Some(&cache),
+                &toolchain,
+                "/p",
+                &digest,
+                "main.kayo",
+                &[],
+                &requirements,
+            )
+            .remove(0)
+        };
+
+        assert_eq!(record(&args).verdict, PASSED);
+        let full = gate();
+        assert!(full.holds, "{full:?}");
+        assert_eq!(full.freshness, CampaignFreshness::Fresh);
+        assert_eq!(
+            full.receipt.as_ref().map(|r| &r.status),
+            Some(&CampaignStatus::Clean)
+        );
+
+        args.refinement = Some("LeftRefinesKv".to_owned());
+        args.crash_depth = 1;
+        assert!(!record(&args).records_receipt);
+        assert_eq!(gate(), full);
+
+        args.refinement = None;
+        assert!(record(&args).records_receipt);
+        let shallow = gate();
+        assert!(!shallow.holds, "{shallow:?}");
     }
 
     fn step_adapter(target: &Path, leg: CompareLeg) -> Adapter {

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kayo_lang_eval::lang::core_eval::{
-    CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
+    BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
     CrashRefinementReport, CrashStatus, check_all_crash_refinements,
     eval_program_all_tests_with_rich_coverage,
 };
@@ -84,6 +84,9 @@ pub struct CrashDstFailureRow {
     pub diagnosis: String,
     /// Explanation of the diagnosis.
     pub detail: String,
+    /// Every barrier that a `"MissingBarrier"` repair needs; no barrier can be left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub barriers: Vec<String>,
 }
 
 /// Crash check of one `refinement` with a `crash` clause.
@@ -103,8 +106,11 @@ pub struct CrashDstRefinementRow {
     pub traces_checked: usize,
     /// Distinct crash images from which recovery ran.
     pub images_checked: usize,
-    /// Images without a failure; `0` when the check is inconclusive.
+    /// Images with neither a failure nor a missing verdict; `0` when the check is inconclusive.
     pub passed_images: usize,
+    /// Faults, crash points and images without a verdict.
+    #[serde(default)]
+    pub undecided_images: usize,
     /// Images after one crash.
     pub depth1_images: usize,
     /// Images after two or more crashes.
@@ -130,6 +136,9 @@ pub struct CrashDstAuditSummary {
     pub passed_images: usize,
     /// Number of failing images.
     pub failed_images: usize,
+    /// Sum of [`CrashDstRefinementRow::undecided_images`].
+    #[serde(default)]
+    pub undecided_images: usize,
     /// One row per checked refinement, in declaration order.
     pub refinements: Vec<CrashDstRefinementRow>,
 }
@@ -356,24 +365,34 @@ const fn crash_diagnosis_kind(diagnosis: &CrashDiagnosis) -> &'static str {
     }
 }
 
+fn barrier_site_text(site: &BarrierSite) -> String {
+    let BarrierSite {
+        machine,
+        before_rule,
+        after_rule,
+        barrier_tape,
+        barrier_rule,
+    } = site;
+    let until = after_rule.as_deref().map_or_else(
+        || "before the call or recovery completes".to_owned(),
+        |rule| format!("before rule `{rule}`"),
+    );
+    format!("`{machine}` needs `{barrier_tape}.{barrier_rule}` after rule `{before_rule}` and {until}")
+}
+
+fn crash_barriers(diagnosis: &CrashDiagnosis) -> Vec<String> {
+    match diagnosis {
+        CrashDiagnosis::MissingBarrier { sites, .. } => sites.iter().map(barrier_site_text).collect(),
+        CrashDiagnosis::AtomicityOrRecovery { .. } | CrashDiagnosis::RecoveryFailed { .. } => Vec::new(),
+    }
+}
+
 fn crash_diagnosis_detail(diagnosis: &CrashDiagnosis) -> String {
     match diagnosis {
-        CrashDiagnosis::MissingBarrier {
-            machine,
-            before_rule,
-            after_rule,
-            barrier_tape,
-            barrier_rule,
-            verified_images,
-        } => {
-            let until = after_rule.as_deref().map_or_else(
-                || "before the call or recovery completes".to_owned(),
-                |rule| format!("before rule `{rule}`"),
-            );
-            format!(
-                "`{machine}` needs `{barrier_tape}.{barrier_rule}` after rule `{before_rule}` and {until}; the repaired schedule passes {verified_images} image(s)"
-            )
-        }
+        CrashDiagnosis::MissingBarrier { verified_images, .. } => format!(
+            "{}; the repaired schedule passes {verified_images} image(s)",
+            crash_barriers(diagnosis).join("; ")
+        ),
         CrashDiagnosis::AtomicityOrRecovery { detail }
         | CrashDiagnosis::RecoveryFailed { detail } => detail.clone(),
     }
@@ -382,12 +401,18 @@ fn crash_diagnosis_detail(diagnosis: &CrashDiagnosis) -> String {
 fn crash_repair_action(report: &CrashRefinementReport, diagnosis: &CrashDiagnosis) -> String {
     let machine = &report.impl_machine;
     match diagnosis {
-        CrashDiagnosis::MissingBarrier {
-            before_rule,
-            barrier_tape,
-            barrier_rule,
-            ..
-        } => format!("Call `{barrier_tape}.{barrier_rule}` after rule `{before_rule}` of `{machine}`"),
+        CrashDiagnosis::MissingBarrier { sites, .. } => {
+            let calls: Vec<String> = sites
+                .iter()
+                .map(|s| {
+                    format!(
+                        "`{}.{}` after rule `{}` of `{}`",
+                        s.barrier_tape, s.barrier_rule, s.before_rule, s.machine
+                    )
+                })
+                .collect();
+            format!("Call {}", calls.join(", and "))
+        }
         CrashDiagnosis::AtomicityOrRecovery { .. } => {
             format!("Make the interrupted update of `{machine}` atomic, or make its recovery idempotent")
         }
@@ -410,6 +435,7 @@ fn crash_failure_row(failure: &CrashRefinementFailure) -> CrashDstFailureRow {
         observed_mismatch: failure.observed_mismatch.clone(),
         diagnosis: crash_diagnosis_kind(&failure.diagnosis).to_owned(),
         detail: crash_diagnosis_detail(&failure.diagnosis),
+        barriers: crash_barriers(&failure.diagnosis),
     }
 }
 
@@ -424,10 +450,12 @@ fn crash_refinement_row(report: &CrashRefinementReport) -> CrashDstRefinementRow
         images_checked: report.images_checked,
         passed_images: match report.status {
             CrashStatus::Inconclusive => 0,
-            CrashStatus::Passed | CrashStatus::Failed => {
-                report.images_checked.saturating_sub(report.failures.len())
-            }
+            CrashStatus::Passed | CrashStatus::Failed => report
+                .images_checked
+                .saturating_sub(report.failures.len())
+                .saturating_sub(report.images_undecided),
         },
+        undecided_images: report.images_undecided,
         depth1_images: report.depth1_images,
         depth2_images: report.depth2_images,
         failures: report.failures.iter().map(crash_failure_row).collect(),
@@ -472,12 +500,15 @@ fn attach_crash_reports(
         images_checked: refinements.iter().map(|r| r.images_checked).sum(),
         passed_images: refinements.iter().map(|r| r.passed_images).sum(),
         failed_images: refinements.iter().map(|r| r.failures.len()).sum(),
+        undecided_images: refinements.iter().map(|r| r.undecided_images).sum(),
         refinements,
     };
     let without_verdict = checks
         .iter()
-        .filter(|c| c.status == CrashStatus::Inconclusive)
-        .map(|c| c.images_checked.max(1))
+        .map(|c| match c.status {
+            CrashStatus::Inconclusive => c.images_checked.max(c.images_undecided).max(1),
+            CrashStatus::Passed | CrashStatus::Failed => c.images_undecided,
+        })
         .sum();
     report.axes.push(AxisScore::build(
         "checks",
@@ -720,22 +751,26 @@ machine Cell {
     const SYNCED: &str = r"
 machine Synced : Port {
     tapes { cell: Cell, }
-    rule set(n: U8) { cell: c => c.write(n).flush(), }
-    rule get() -> U8 { cell: c => c1, } where { let (c1, n) = c.read(); n }
+    states { Ready, Written, }
+    rule set(n: U8): Ready -> Written { cell: c => c.write(n), }
+    rule sync: Written -> Ready { cell: c => c.flush(), }
+    rule get() -> U8: Ready -> Ready { cell: c => c1, } where { let (c1, n) = c.read(); n }
 }
 refinement SyncedRefinesSpec : Synced => Spec {
     observes = { set, get };
     crash = { persist = cell.cut; faults = cell.faults; barrier = cell.flush; };
 }
-test synced { Synced::init({ cell: Cell::init({ durable: 3, cached: 3 }) }).set(5) }
+test synced { Synced::init({ cell: Cell::init({ durable: 3, cached: 3 }) }).set(5).resume() }
 ";
 
     const TORN: &str = r"
 machine Torn : Port {
     tapes { a: Cell, b: Cell, n: U8, }
-    states { Ready, Half, }
-    rule set(v: U8): Ready -> Half { a: c => c.write(v).flush(), n: _ => v, }
-    rule second: Half -> Ready { b: c => c.write(n).flush(), n: n, }
+    states { Ready, FirstWritten, Half, SecondWritten, }
+    rule set(v: U8): Ready -> FirstWritten { a: c => c.write(v), n: _ => v, }
+    rule sync_first: FirstWritten -> Half { a: c => c.flush(), }
+    rule second: Half -> SecondWritten { b: c => c.write(n), n: n, }
+    rule sync_second: SecondWritten -> Ready { b: c => c.flush(), }
     rule get() -> U8: Ready -> Ready { a: c => c1, b: d => d1, } where {
         let (c1, x) = c.read();
         let (d1, y) = d.read();
@@ -747,23 +782,24 @@ refinement TornRefinesSpec : Torn => Spec {
     crash = { persist = { a.cut, b.cut }; faults = { a.faults, b.faults }; barrier = { a.flush, b.flush }; };
 }
 test torn {
-    Torn::init({ a: Cell::init({ durable: 3, cached: 3 }), b: Cell::init({ durable: 3, cached: 3 }), n: 0 }).set(5)
+    Torn::init({ a: Cell::init({ durable: 3, cached: 3 }), b: Cell::init({ durable: 3, cached: 3 }), n: 0 }).set(5).resume()
 }
 ";
 
     const WAL: &str = r"
 machine Wal : Port {
     tapes { log: Cell, data: Cell, n: U8, }
-    states { Scan, Apply, Clear, Ready, }
+    states { Scan, Apply, Clear, Ready, Settled, Logged, Synced, Stored, }
     rule scan: Scan -> if v == 0 { Ready } else { Apply } { log: l => l1, n: _ => v, } where {
         let (l1, v) = l.read();
     }
     rule apply: Apply -> Clear { data: d => d.write(n), n: n, }
     rule clear: Clear -> Ready { log: l => l.write(0), }
-    rule set(v: U8): Ready -> Ready {
-        log: l => l.write(v).flush(),
-        data: d => if v == 0 { d.write(v).flush() } else { d.write(v) },
-    }
+    rule set(v: U8): Ready -> Settled { data: d => d.flush(), n: _ => v, }
+    rule write_log: Settled -> Logged { log: l => l.write(n), n: n, }
+    rule sync_log: Logged -> Synced { log: l => l.flush(), }
+    rule store: Synced -> if n == 0 { Stored } else { Ready } { data: d => d.write(n), n: n, }
+    rule sync_data: Stored -> Ready { data: d => d.flush(), }
     rule get() -> U8: Ready -> Ready { data: d => d1, } where { let (d1, v) = d.read(); v }
 }
 refinement WalRefinesSpec : Wal => Spec {
@@ -771,9 +807,24 @@ refinement WalRefinesSpec : Wal => Spec {
     crash = { persist = { log.cut, data.cut }; faults = { log.faults, data.faults }; barrier = data.flush; };
 }
 test wal {
-    Wal::init({ log: Cell::init({ durable: 0, cached: 0 }), data: Cell::init({ durable: 3, cached: 3 }), n: 0 }).resume().set(5)
+    Wal::init({ log: Cell::init({ durable: 0, cached: 0 }), data: Cell::init({ durable: 3, cached: 3 }), n: 0 }).resume().set(5).resume()
 }
 ";
+
+    /// `spec` with every flushing step replaced by a step that changes nothing.
+    fn without_flush(spec: &str) -> String {
+        spec.replace("c => c.flush()", "c => c")
+    }
+
+    /// [`SYNCED`] whose `set` completes without a flush.
+    fn unsynced() -> String {
+        let spec = SYNCED
+            .replace("Ready -> Written {", "Ready -> Ready {")
+            .replace("    rule sync: Written -> Ready { cell: c => c.flush(), }\n", "")
+            .replace("states { Ready, Written, }", "states { Ready, }");
+        assert!(!spec.contains("Written") && !spec.contains("c.flush()"), "{spec}");
+        spec
+    }
 
     fn audit_with(spec: &str, hillclimb: &str) -> AuditReport {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -799,6 +850,9 @@ test wal {
         let engine = check_all_crash_refinements(&core, &CrashRefinementConfig::default());
         let images: usize = engine.iter().map(|r| r.images_checked).sum();
         let failed: usize = engine.iter().map(|r| r.failures.len()).sum();
+        let undecided: usize = engine.iter().map(|r| r.images_undecided).sum();
+        assert_eq!(undecided, 0, "{engine:#?}");
+        assert_eq!(summary.undecided_images, undecided);
         assert!(images > 0, "{engine:#?}");
         assert_eq!(summary.images_checked, images);
         assert_eq!(summary.failed_images, failed);
@@ -862,7 +916,7 @@ test t { Impl::init({ v: 3 }).set(5) }";
 
     #[test]
     fn depth_1_failures_are_diagnosed_and_counted_per_image() {
-        let unsynced = SYNCED.replace(".write(n).flush()", ".write(n)");
+        let unsynced = unsynced();
         let (report, summary) = crash_audit(&format!("{CRASH_BASE}{unsynced}"));
         assert_eq!(summary.status, "failed", "{summary:#?}");
         let failure = &summary.refinements[0].failures[0];
@@ -901,7 +955,13 @@ test t { Impl::init({ v: 3 }).set(5) }";
         }
         assert!(report.soundness_failures.iter().any(|f| f.contains("at depth 2")));
 
-        let fixed = WAL.replace("data: d => d.write(n), n: n", "data: d => d.write(n).flush(), n: n");
+        let fixed = WAL
+            .replace("states { Scan, Apply,", "states { Scan, Apply, Applied,")
+            .replace(
+                "rule apply: Apply -> Clear { data: d => d.write(n), n: n, }",
+                "rule apply: Apply -> Applied { data: d => d.write(n), n: n, }
+    rule sync_apply: Applied -> Clear { data: d => d.flush(), }",
+            );
         let (report, summary) = crash_audit(&format!("{CRASH_BASE}{fixed}"));
         assert_eq!(summary.status, "passed", "{summary:#?}");
         assert!(!report.gate_failures.iter().any(|f| f.starts_with("Crash refinement")));
@@ -909,11 +969,10 @@ test t { Impl::init({ v: 3 }).set(5) }";
 
     #[test]
     fn image_counts_add_up_over_refinements() {
-        let unsynced = SYNCED
+        let unsynced = unsynced()
             .replace("Synced", "Lazy")
-            .replace("test synced", "test lazy")
-            .replace(".write(n).flush()", ".write(n)");
-        let torn = TORN.replace(".flush(),", ",");
+            .replace("test synced", "test lazy");
+        let torn = without_flush(TORN);
         let (report, summary) = crash_audit(&format!("{CRASH_BASE}{SYNCED}{unsynced}{torn}"));
         let statuses: Vec<&str> = summary.refinements.iter().map(|r| r.status.as_str()).collect();
         assert_eq!(statuses, ["passed", "failed", "failed"]);
@@ -941,11 +1000,89 @@ test t { Impl::init({ v: 3 }).set(5) }";
         let summary = report.crash_dst.as_ref().expect("crash_dst");
         assert_eq!(summary.status, "inconclusive", "{summary:#?}");
         assert_eq!((summary.images_checked, summary.passed_images), (0, 0));
-        assert_eq!(crash_axis(&report).uncovered, 1);
+        assert!(summary.undecided_images > 0);
+        assert_eq!(crash_axis(&report).uncovered, summary.undecided_images);
         assert!(!report.gate_ok);
         let gap = report.gaps.iter().find(|g| g.axis == "crash-dst").expect("gap");
         assert_eq!(gap.severity, GapSeverity::Coverage);
         assert!(gap.summary.contains("cell.faults"), "{}", gap.summary);
+    }
+
+    #[test]
+    fn undecided_images_are_not_counted_as_passed() {
+        let spec = format!("{CRASH_BASE}{}", unsynced());
+        let core = crate::lang::elaborate_spec(&spec).expect("elaborate");
+        let mut checks = check_all_crash_refinements(&core, &CrashRefinementConfig::default());
+        let [check] = &mut checks[..] else {
+            panic!("{checks:#?}");
+        };
+        assert_eq!(check.status, CrashStatus::Failed);
+        assert_eq!(check.failures.len(), 1);
+        check.images_checked = 10;
+        check.images_undecided = 4;
+        let attach = |checks: &[CrashRefinementReport]| {
+            let mut report = audit_with("fn id(x: U8) -> U8 { x }\ntest t { id(1) }", "");
+            attach_crash_reports(checks, "hillclimb.toml", &mut report);
+            let summary = report.crash_dst.clone().expect("crash_dst");
+            let axis = crash_axis(&report);
+            assert_eq!(axis.passed, summary.passed_images);
+            assert_eq!(axis.failed, summary.failed_images);
+            assert_eq!(axis.total, axis.passed + axis.failed + axis.uncovered);
+            let counts = (axis.passed, axis.failed, axis.uncovered);
+            (counts, summary, report)
+        };
+
+        let (counts, summary, report) = attach(&checks);
+        assert_eq!(counts, (5, 1, 4));
+        assert_eq!((summary.passed_images, summary.undecided_images), (5, 4));
+        assert_eq!(summary.refinements[0].undecided_images, 4);
+        let html = crate::lang::audit::html::render_audit_html(&report, false);
+        assert!(html.contains("(5 / 10 crash image(s) passed · 4 undecided · "));
+
+        checks[0].images_undecided = 40;
+        assert_eq!(attach(&checks).0, (0, 1, 40));
+
+        checks[0].failures.clear();
+        checks[0].status = CrashStatus::Inconclusive;
+        assert_eq!(attach(&checks).0, (0, 0, 40));
+        checks[0].images_undecided = 4;
+        assert_eq!(attach(&checks).0, (0, 0, 10));
+    }
+
+    #[test]
+    fn missing_barrier_lists_every_site() {
+        let spec = format!("{CRASH_BASE}{}", unsynced());
+        let core = crate::lang::elaborate_spec(&spec).expect("elaborate");
+        let mut checks = check_all_crash_refinements(&core, &CrashRefinementConfig::default());
+        let site = |before: &str, after: Option<&str>| BarrierSite {
+            machine: "Synced".to_owned(),
+            before_rule: before.to_owned(),
+            after_rule: after.map(str::to_owned),
+            barrier_tape: "cell".to_owned(),
+            barrier_rule: "flush".to_owned(),
+        };
+        checks[0].failures[0].diagnosis = CrashDiagnosis::MissingBarrier {
+            sites: vec![site("set", Some("sync")), site("sync", None)],
+            verified_images: 6,
+        };
+        let mut report = audit_with("fn id(x: U8) -> U8 { x }\ntest t { id(1) }", "");
+        attach_crash_reports(&checks, "hillclimb.toml", &mut report);
+        let first = "`Synced` needs `cell.flush` after rule `set` and before rule `sync`";
+        let second = "`Synced` needs `cell.flush` after rule `sync` and before the call or recovery completes";
+        let failure = &report.crash_dst.as_ref().expect("crash_dst").refinements[0].failures[0];
+        assert_eq!(failure.barriers, [first, second]);
+        assert_eq!(
+            failure.detail,
+            format!("{first}; {second}; the repaired schedule passes 6 image(s)")
+        );
+        let gap = report.gaps.iter().find(|g| g.axis == "crash-dst").expect("gap");
+        assert_eq!(
+            gap.action,
+            "Call `cell.flush` after rule `set` of `Synced`, and `cell.flush` after rule `sync` of `Synced`"
+        );
+        let html = crate::lang::audit::html::render_audit_html(&report, false);
+        assert!(html.contains("2 barriers, all required:<ol><li>"));
+        assert_eq!(html.matches("<li>`Synced` needs `cell.flush`").count(), 2);
     }
 
     #[test]
@@ -1047,6 +1184,7 @@ cliffs = { max_exponent_tenths = 15 }
             steps: None,
             seed: Some(0),
             max_exponent_tenths: Some(10),
+            crash_depth: None,
             summary: "1 function(s) measured, 0 cliff(s) [passed]".to_owned(),
             findings_preview: Vec::new(),
             recorded_at_unix: 1_700_000_000,

@@ -421,7 +421,7 @@ impl Parser {
     }
 
     fn parse_crash_rule_ref(&mut self) -> Result<CrashRuleRef, LangError> {
-        let (tape, start) = self.expect_ident()?;
+        let (tape, start) = self.expect_field_or_ident()?;
         self.expect(&TokenKind::Dot, "`.`")?;
         let (rule, end) = self.expect_ident()?;
         Ok(CrashRuleRef {
