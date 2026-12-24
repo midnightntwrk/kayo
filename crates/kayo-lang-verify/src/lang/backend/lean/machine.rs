@@ -535,10 +535,11 @@ pub(super) fn emit_machine_types(
     let _ = writeln!(out, "  event : Option {ev_ty}");
     out.push_str("  deriving Repr, BEq\n\n");
 
+    let shown = m.template.as_deref().unwrap_or(mn);
     let _ = writeln!(out, "instance : KayoCanon {mn}StepRec where");
     let _ = writeln!(
         out,
-        "  kCanon s :=\n    let x := s.tapes\n    s!\"step({mn}, state={{KayoCanon.kCanon s.state}}, tapes=\\{{{{String.intercalate \", \" [{}]}}}}, event={{KayoCanon.kCanon s.event}})\"\n",
+        "  kCanon s :=\n    let x := s.tapes\n    s!\"step({shown}, state={{KayoCanon.kCanon s.state}}, tapes=\\{{{{String.intercalate \", \" [{}]}}}}, event={{KayoCanon.kCanon s.event}})\"\n",
         canon_parts.join(", ")
     );
     let _ = writeln!(
@@ -553,12 +554,13 @@ pub(super) fn emit_machine_types(
 
 fn emit_state_canon(out: &mut String, m: &CoreMachine) {
     let mn = &m.name;
+    let shown = m.template.as_deref().unwrap_or(mn);
     let _ = writeln!(out, "instance : KayoCanon {mn}State where");
     out.push_str("  kCanon\n");
     for s in &m.states {
         match &s.kind {
             VariantKind::Unit => {
-                let _ = writeln!(out, "    | .{0} => \"ctor({mn}::{0})\"", s.name);
+                let _ = writeln!(out, "    | .{0} => \"ctor({shown}::{0})\"", s.name);
             }
             VariantKind::Tuple(ts) => {
                 let vs: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
@@ -566,7 +568,7 @@ fn emit_state_canon(out: &mut String, m: &CoreMachine) {
                     vs.iter().map(|v| format!("KayoCanon.kCanon {v}")).collect();
                 let _ = writeln!(
                     out,
-                    "    | .{} {} => s!\"ctor({mn}::{}({{String.intercalate \", \" [{}]}}))\"",
+                    "    | .{} {} => s!\"ctor({shown}::{}({{String.intercalate \", \" [{}]}}))\"",
                     s.name,
                     vs.join(" "),
                     s.name,
@@ -587,7 +589,7 @@ fn emit_state_canon(out: &mut String, m: &CoreMachine) {
                     .collect();
                 let _ = writeln!(
                     out,
-                    "    | .{} {} => s!\"ctor_struct({mn}::{}\\{{{{String.intercalate \", \" [{}]}}}})\"",
+                    "    | .{} {} => s!\"ctor_struct({shown}::{}\\{{{{String.intercalate \", \" [{}]}}}})\"",
                     s.name,
                     vs.join(" "),
                     s.name,

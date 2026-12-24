@@ -3387,7 +3387,15 @@ pub fn lean_toolchain_available() -> bool {
 }
 
 fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
-    let output = match LeanBackend.emit(core) {
+    let core = match super::backend::lean::lean_exec_program(core) {
+        Ok(c) => c,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("LeanBackend::instantiate failed: {e}"),
+            };
+        }
+    };
+    let output = match LeanBackend.emit(&core) {
         Ok(o) => o,
         Err(e) => {
             return CanonicalOutcome::Error {

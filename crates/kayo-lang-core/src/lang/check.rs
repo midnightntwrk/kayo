@@ -267,6 +267,32 @@ pub(crate) fn check_and_elaborate_with_options(
     kayo_par::with_worker_stack(|| elaborate_checked(program, build_smt_plan))
 }
 
+fn check_const_nat_bounds_i64(program: &Program) -> Result<(), LangError> {
+    use super::ast::GenericParam;
+    for item in &program.items {
+        let params: &[GenericParam] = match item {
+            TopItem::Struct(d) => &d.generic_params,
+            TopItem::Enum(d) => &d.generic_params,
+            TopItem::Fn(d) => &d.generic_params,
+            TopItem::Machine(d) => &d.generic_params,
+            TopItem::Abi(d) => &d.generic_params,
+            TopItem::Refinement(d) => &d.generic_params,
+            _ => &[],
+        };
+        for p in params {
+            if let GenericParam::ConstNat { min, span, .. } = p
+                && i64::try_from(*min).is_err()
+            {
+                return Err(LangError::parse(
+                    *span,
+                    "lower bound of a `const` parameter exceeds `i64::MAX`",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
@@ -275,6 +301,7 @@ pub(crate) fn check_and_elaborate_with_options(
 fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProgram, LangError> {
     let max_ast_depth = kayo_budget::HostBudgetLimits::default().ast_depth;
     super::ast::check_ast_depth(program, max_ast_depth)?;
+    check_const_nat_bounds_i64(program)?;
     let desugared = super::desugar::desugar_program(program)?;
     let program = &desugared;
     super::ast::check_ast_depth(program, max_ast_depth)?;

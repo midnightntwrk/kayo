@@ -78,22 +78,14 @@ impl Parser {
         })
     }
 
-    /// Lower bound of a `const` parameter: an integer literal in the const-`Nat` domain.
+    /// Lower bound of a `const` parameter: a decimal literal (range-checked against `i64::MAX` in `check.rs`
+    /// so `parse_program` stays 100% bidirectionally equivalent to `syntax.kayo`).
     fn parse_const_nat_min(&mut self) -> Result<(u64, Span), LangError> {
         let sp = self.span();
-        let too_large = |v: &dyn std::fmt::Display| {
-            LangError::parse(
-                sp,
-                format!("lower bound `{v}` of a `const` parameter exceeds `i64::MAX`"),
-            )
-        };
         self.expect_decimal()?;
         let min = match self.peek_kind() {
-            TokenKind::Int(v) => u64::try_from(*v)
-                .ok()
-                .filter(|n| i64::try_from(*n).is_ok())
-                .ok_or_else(|| too_large(v))?,
-            TokenKind::BigInt(v) => return Err(too_large(v)),
+            TokenKind::Int(v) => u64::try_from(*v).unwrap_or(u64::MAX),
+            TokenKind::BigInt(_) => u64::MAX,
             other => {
                 return Err(LangError::parse(
                     sp,

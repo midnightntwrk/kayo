@@ -249,15 +249,39 @@ pub fn emit_batch_lean_spec(
     batch_source(core, tests).map(|(source, _)| source)
 }
 
+pub(crate) fn lean_exec_program(
+    core: &CoreProgram,
+) -> Result<std::borrow::Cow<'_, CoreProgram>, LangError> {
+    use crate::lang::instantiate::{InstantiationSpec, has_index_params};
+    if !core.machines.iter().any(|m| !m.generic_params.is_empty()) {
+        return Ok(std::borrow::Cow::Borrowed(core));
+    }
+    let uses = InstantiationSpec::closed_uses(core);
+    if uses.is_empty() && !has_index_params(core) {
+        return Ok(std::borrow::Cow::Borrowed(core));
+    }
+    Ok(std::borrow::Cow::Owned(core.instantiate(&uses)?))
+}
+
 pub(crate) fn batch_source(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<(String, usize), LangError> {
+    let mono;
+    let (core, batch_tests): (&CoreProgram, Vec<&crate::lang::core_ir::TestDecl>) =
+        if core.machines.iter().any(|m| !m.generic_params.is_empty()) {
+            let with_tests = core.with_tests(tests.iter().copied().cloned().collect())?;
+            mono = lean_exec_program(&with_tests)?.into_owned();
+            let refs = mono.tests.iter().collect();
+            (&mono, refs)
+        } else {
+            (core, tests.to_vec())
+        };
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
     emit_lean_spec_world1(&mut out, core, &types)?;
     let boundary = out.len();
-    for (idx, test) in tests.iter().enumerate() {
+    for (idx, test) in batch_tests.iter().enumerate() {
         let mut ectx = LeanEmitCtx::new(core, &types, LeanMonad::Res);
         let hooks_e = ectx.emit_hooks_override(&test.hook_binds);
         let body_e = ectx.emit_expr(&test.body, None);
@@ -266,7 +290,7 @@ pub(crate) fn batch_source(
             "def __kayo_vec_{idx} : String :=\n  let res : Outcome _ := do\n    let __kayo_hooks := __KayoHooks.empty\n    let __kayo_hooks ← {hooks_e}\n    {body_e}\n  kayoFormatOutcome res\n"
         );
     }
-    emit_batch_main(&mut out, tests.len());
+    emit_batch_main(&mut out, batch_tests.len());
     if out.contains("sorry")
         || out.contains("\naxiom ")
         || out.contains("\nunsafe ")

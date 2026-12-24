@@ -676,12 +676,6 @@ fn const_param_bounds_and_turbofish_refusals() {
         ("fn f<const N: Nat >= -1>() -> Int { 0 }", "must be a decimal literal", true),
         ("fn f<const N: Nat >= 1 + 1>() -> Int { 0 }", "expected `>`", true),
         ("fn f<const N: Nat > 1>() -> Int { 0 }", "expected `(`", true),
-        ("struct S<const N: Nat >= 9223372036854775808> { }", "exceeds `i64::MAX`", false),
-        (
-            "struct S<const N: Nat >= 999999999999999999999999999999999999999999> { }",
-            "exceeds `i64::MAX`",
-            false,
-        ),
         ("struct S<> { }", "empty generic parameter list", true),
         ("fn g() -> Int { f::<>() }", "empty generic argument list", true),
         ("fn g() -> Int { f::<3> }", "expected `(` or `::`", true),
@@ -695,6 +689,17 @@ fn const_param_bounds_and_turbofish_refusals() {
             grammar_rejects,
             "syntax.kayo verdict for {src}"
         );
+    }
+    for src in [
+        "struct S<const N: Nat >= 9223372036854775808> { }",
+        "struct S<const N: Nat >= 999999999999999999999999999999999999999999> { }",
+    ] {
+        assert!(crate::lang::fmt::parse_kayo_cst(src).is_ok(), "{src}");
+        assert!(parse_program(src).is_ok(), "parser stays bidirectional with syntax.kayo for {src}");
+        let err = crate::lang::elaborate_spec(src)
+            .expect_err(src)
+            .to_string();
+        assert!(err.contains("exceeds `i64::MAX`"), "`{src}`: {err}");
     }
 }
 
