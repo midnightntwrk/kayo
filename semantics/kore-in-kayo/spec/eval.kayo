@@ -2433,8 +2433,6 @@ pub const POINT_CITED: Int = 1;
 
 pub const POINT_SILENT: Int = 2;
 
-pub const POINT_VALUE_SILENT: Int = 3;
-
 fn point_use(key: Str) -> Int {
     if key == "hook-at-declared-sort" || key == "hook-constant-recognition" || key == "count-empty-needle" || key == "replace-empty-needle" || key == "replace-negative-count" || key == "rfind-below-zero" || key == "rfind-direction" || key == "string-count-overlapping-occurrences" || key == "substr-empty-range-inside" || key == "base2string-letter-case" || key == "search-at-length" || key == "bytes-conversion-added-enum-constructor" {
         POINT_CITED
@@ -2466,13 +2464,6 @@ fn unread_hook_key(th: Theory, out: HookOut) -> Option<(Str, Str)> {
     }
 }
 
-fn hook_value(out: HookOut) -> Bool {
-    match out {
-        HookOut::Value(_) => true,
-        _ => false,
-    }
-}
-
 pub partial fn dispatch_read(th: Theory, key: Str, g: Str, gs: List<KoreSort>, gargs: List<KorePattern>) -> HookOut {
     let out = dispatch(th, key, g, gs, gargs);
     match unread_hook_key(th, out) {
@@ -2481,13 +2472,6 @@ pub partial fn dispatch_read(th: Theory, key: Str, g: Str, gs: List<KoreSort>, g
             let how = point_use(k);
             if how == POINT_SILENT {
                 dispatch_read(new Theory { ..th, readings: Map::insert(th.readings, k, v) }, key, g, gs, gargs)
-            } else if how == POINT_VALUE_SILENT {
-                let again = dispatch_read(new Theory { ..th, readings: Map::insert(th.readings, k, v) }, key, g, gs, gargs);
-                if hook_value(again) {
-                    again
-                } else {
-                    out
-                }
             } else {
                 out
             }

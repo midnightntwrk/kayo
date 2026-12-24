@@ -1,0 +1,11 @@
+#run M #default () { go{}() }
+[]
+module M
+  sort S{} []
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-sort F{} [hook{}("FLOAT.Float")]
+  symbol go{}() : S{} [constructor{}(), functional{}()]
+  symbol c{}(F{}) : S{} [constructor{}(), functional{}()]
+  hooked-symbol least{}(N{}, N{}) : F{} [function{}(), hook{}("FLOAT.minValue")]
+  axiom{} \rewrites{S{}}(go{}(), c{}(least{}(\dv{N{}}("3"), \dv{N{}}("4")))) []
+endmodule []

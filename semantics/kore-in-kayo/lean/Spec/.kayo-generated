@@ -160,12 +160,11 @@ Spec/MatchingCmp.lean
 Spec/MatchingDecls.lean
 Spec/MatchingEqns.lean
 Spec/MatchingEqns10bf8331.lean
+Spec/MatchingEqns641fa268.lean
 Spec/MatchingEqns7a04c983.lean
 Spec/MatchingEqnsa16cb82a.lean
-Spec/MatchingEqnsab7c8c08.lean
 Spec/MatchingEqnsb1007a3d.lean
 Spec/MatchingEqnsb15d3f80.lean
-Spec/MatchingEqnse3a87282.lean
 Spec/MatchingEqnse7413d97.lean
 Spec/MintWidth.lean
 Spec/MintWidthCanon.lean

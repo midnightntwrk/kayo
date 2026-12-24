@@ -1,0 +1,12 @@
+#run M #default () { go{}() }
+[]
+module M
+  sort S{} []
+  hooked-sort B{} [hook{}("BOOL.Bool")]
+  hooked-sort F{} [hook{}("FLOAT.Float")]
+  symbol go{}() : S{} [constructor{}(), functional{}()]
+  symbol c{}(B{}) : S{} [constructor{}(), functional{}()]
+  hooked-symbol mul{}(F{}, F{}) : F{} [function{}(), hook{}("FLOAT.mul")]
+  hooked-symbol eq{}(F{}, F{}) : B{} [function{}(), hook{}("FLOAT.eq")]
+  axiom{} \rewrites{S{}}(go{}(), c{}(eq{}(mul{}(\dv{F{}}("1e8000p2x18"), \dv{F{}}("1.0p2x18")), \dv{F{}}("1e8000p2x18")))) []
+endmodule []

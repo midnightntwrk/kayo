@@ -1036,12 +1036,6 @@ def POINT_SILENT : Int :=
   | .ok v => v
   | .refused _ => default
 
-def POINT_VALUE_SILENT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (3 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
 def T423 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t423-unstated-fact-conditional-end (7)") : KayoRes String) with

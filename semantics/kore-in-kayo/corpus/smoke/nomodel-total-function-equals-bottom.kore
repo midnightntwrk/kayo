@@ -1,0 +1,9 @@
+#run M #default () { a{}() }
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol f{}() : S{} [function{}(), total{}()]
+  axiom{R} \equals{S{}, R}(f{}(), \bottom{S{}}()) []
+  axiom{} \rewrites{S{}}(a{}(), f{}()) []
+endmodule []

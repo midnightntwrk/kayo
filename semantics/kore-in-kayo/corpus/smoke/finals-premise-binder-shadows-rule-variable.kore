@@ -1,0 +1,11 @@
+#run M #default () { go{}(a{}()) }
+[]
+module M
+  sort S{} []
+  sort T{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol k{}(S{}) : S{} [constructor{}(), functional{}()]
+  symbol go{}(S{}) : T{} [constructor{}(), functional{}()]
+  symbol ok{}() : T{} [constructor{}(), functional{}()]
+  axiom{} \rewrites{T{}}(\and{T{}}(go{}(X:S{}), \exists{T{}}(Y:S{}, \or{T{}}(\equals{S{}, T{}}(k{}(X:S{}), k{}(k{}(Y:S{}))), \exists{T{}}(X:S{}, \and{T{}}(\equals{S{}, T{}}(k{}(X:S{}), k{}(k{}(Y:S{}))), \equals{S{}, T{}}(k{}(k{}(Y:S{})), k{}(X:S{}))))))), ok{}()) []
+endmodule []
