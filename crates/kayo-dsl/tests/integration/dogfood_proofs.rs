@@ -1,6 +1,7 @@
 //! Regenerate and audit the frozen language and machine proofs with the pinned toolchain.
 
 use crate::support::{self, cli};
+use kayo_dsl::lang::backend::lean::audit::{AuditPolicy, Mode, run_with_policy};
 use kayo_process::ProcessSpec;
 use std::{
     fs,
@@ -20,11 +21,16 @@ fn checked(spec: &ProcessSpec) -> String {
     log
 }
 
+/// The only package whose proofs relate a specification to `kore-in-lean`.
+const KORE_EQUIVALENCE_PACKAGE: &str = "kore-in-kayo/lean";
+
 fn check_imports(dir: &Path) {
     for item in fs::read_dir(dir).expect("read Lean project") {
         let path = item.expect("read entry").path();
         if path.is_dir() {
-            if path.file_name().is_some_and(|name| name != ".lake") {
+            let skipped = path.file_name().is_some_and(|name| name == ".lake")
+                || path.ends_with(Path::new(KORE_EQUIVALENCE_PACKAGE).join("Equiv"));
+            if !skipped {
                 check_imports(&path);
             }
         } else if path.extension().is_some_and(|ext| ext == "lean") {
@@ -58,6 +64,13 @@ fn dogfood_proofs() {
     }
 }
 
+#[test]
+fn varint_and_kore_equivalence_proofs() {
+    for path in ["kayo-varint/lean", KORE_EQUIVALENCE_PACKAGE] {
+        check_package(cli(), &package_path(path), 1);
+    }
+}
+
 fn check_package(kayo: &Path, package: &Path, specs: usize) {
     let generate = || {
         checked(
@@ -75,16 +88,6 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
                 .timeout(Duration::from_secs(300)),
         )
     };
-    let lean = |args: &[&str]| {
-        checked(
-            &ProcessSpec::new(kayo)
-                .current_dir(package)
-                .arg("lean")
-                .args(args)
-                .timeout(Duration::from_secs(300)),
-        )
-    };
-
     assert_eq!(
         fs::read_to_string(package.join("lean-toolchain"))
             .expect("Lean pin")
@@ -112,7 +115,25 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
     );
     let replay = build();
     assert!(!replay.contains("Built "), "{replay}");
-    let audit = lean(&["audit", "."]);
+    if package.ends_with(KORE_EQUIVALENCE_PACKAGE) {
+        // `kayo lean audit` has no option that permits `KoreLean` imports.
+        let policy = AuditPolicy {
+            allow_kore_lean: true,
+        };
+        let summary = run_with_policy(package, Mode::Audit { paranoid: false }, policy)
+            .expect("Lean audit");
+        assert_eq!(summary.judgement, "accepted", "{summary:?}");
+        for theorem in ["KoreEquiv.finals_agree_iff", "KoreProofs.norm_pat_idempotent"] {
+            assert!(summary.theorem_names.iter().any(|n| n == theorem), "missing {theorem}");
+        }
+        return;
+    }
+    let audit = checked(
+        &ProcessSpec::new(kayo)
+            .current_dir(package)
+            .args(["lean", "audit", "."])
+            .timeout(Duration::from_secs(300)),
+    );
     assert!(
         audit.contains("lake check accepted"),
         "{audit}"

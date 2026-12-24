@@ -32,6 +32,7 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 | `MUTATIONS.toml` | 208 misreadings of KORE. The cases of the domain `core` must kill each of them. |
 | `corpus/smoke/` | Files of the curated cases. |
 | `corpus/regression/{flow,flow-explicit,legacy}/` | Files of the imported cases, each directory with an `expectations.toml` index. |
+| `lean/` | Lean package: the emitted `Spec`, and the proof libraries `Proofs` and `Equiv`. `generate.sh` regenerates `Spec`. |
 | `tools/gen_registry.py` | Generator of `spec/readings_data.kayo`. It is the only file that reads the KORE-in-K specification, and the gate does not run it. |
 
 `static-check` runs `check_kore_source`.
@@ -183,7 +184,10 @@ The HTML report has 4.9 MB.
 - **Declared properties.** The remaining 110 properties are waived. None is `XPass` and none fails.
 - **Self-tests.** The 30 self-tests on the five legs `core-eval`, `native`, `symbolic`, `lean` and `kore-lean` are 150 checks. The 30 checks of `kore-lean` did not run, because its toolchain was missing on the host.
 - **Work bound.** `kore-lean` evaluates a self-test under a fixed work allowance and answers `unsupported:search-bound` past it. A self-test must not evaluate a request in explicit mode, which probes each open point. Such a request belongs in the corpus.
-- **Lean.** No case is checked against Lean.
+- **Lean.** The gate grades no corpus case on the `lean` leg.
+  The package `lean/` holds the emitted `Spec`, proofs about normalization (`Proofs`), and proofs that `Spec` agrees with `kore-in-lean` on syntax, sort substitution, scalar hooks and ends (`Equiv`).
+  `Equiv/Examples.lean` checks concrete terms and ends in Lean.
+  The integration test `varint_and_kore_equivalence_proofs` builds and audits the package.
 - **Misreadings.** The gate kills all 208 mutations of `MUTATIONS.toml`. The automatic mutants are a sample of 8, and another sample can hold a survivor.
 - **Format block.** No mutation edits the `format` block of `spec/syntax.kayo`. The mutation check runs `eval_kore_source` and `check_kore_source`, which do not use the formatter, so such a mutation always survives. The three formatter checks of the table cover this block.
 

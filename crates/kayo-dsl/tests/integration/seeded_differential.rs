@@ -1,7 +1,7 @@
 //! Reproducible small programs with shared declarations and independent World-2 tests.
 
 use kayo_dsl::lang::{
-    compare::{CanonicalOutcome, CompareLeg, RefusalPhase, compare_core_all_tests, evaluate_leg},
+    compare::{CanonicalOutcome, CompareLeg, NotRunReason, RefusalPhase, compare_core_all_tests, evaluate_leg},
     core_eval::{EvalOutcome, Val, eval_fn_with_coverage},
     core_ir::CoreProgram,
     elaborate_spec,
@@ -160,9 +160,40 @@ fn frontend_selftest_has_no_failures() {
     let types = report.type_mutations;
     assert!(types.failures.is_empty(), "{}", types.failures.join("\n---\n"));
     assert!(types.erased > 0 && types.overwritten > 0 && types.swapped > 0);
-    for (leg, reason) in report.not_run {
-        assert_eq!(leg, CompareLeg::Lean, "{reason:?}");
+    let lake = kayo_process::ProcessSpec::new("lake").arg("--version").run();
+    let lake_present = lake.is_ok_and(|out| out.success());
+    match check_not_run(&report.not_run, lake_present) {
+        Ok(diagnostics) => diagnostics.iter().for_each(|d| eprintln!("{d}")),
+        Err(failure) => panic!("{failure}"),
     }
+}
+
+/// Describes each leg that did not run. Only Lean may be absent, and only without `lake`.
+fn check_not_run(
+    not_run: &[(CompareLeg, NotRunReason)],
+    lake_present: bool,
+) -> Result<Vec<String>, String> {
+    let describe = |(leg, reason): &(CompareLeg, NotRunReason)| {
+        let text = format!("NOT RUN: {} leg of the frontend self-test: {reason}", leg.as_str());
+        if *leg != CompareLeg::Lean {
+            Err(text)
+        } else if lake_present {
+            Err(format!("{text}, although `lake` is installed"))
+        } else {
+            Ok(text)
+        }
+    };
+    not_run.iter().map(describe).collect()
+}
+
+#[test]
+fn a_lean_leg_that_did_not_run_fails_when_lake_is_installed() {
+    let lean = [(CompareLeg::Lean, NotRunReason::DisabledByCli)];
+    let shown = check_not_run(&lean, false).expect("no lake");
+    assert!(shown[0].starts_with("NOT RUN: lean leg"), "{shown:?}");
+    assert!(check_not_run(&lean, true).is_err());
+    assert!(check_not_run(&[(CompareLeg::Native, NotRunReason::DisabledByCli)], false).is_err());
+    assert_eq!(check_not_run(&[], true), Ok(Vec::new()));
 }
 
 /// Static check result of the Rust compiler and of the self-hosted spec, `ok` or a refusal code.

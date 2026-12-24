@@ -62,21 +62,23 @@ fn par_map<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R + 
         .collect()
 }
 
+/// Cases that exceed a normative limit, so that every executing leg stops before a result.
+const LIMIT_CASES: [&str; 1] = ["276-call-depth-limit"];
+
 fn assert_executing_leg<'a>(
     leg: &str,
     verdicts: impl Iterator<Item = (&'a String, &'a LegVerdict)> + Clone,
     runtime: usize,
 ) {
-    let not_applicable: Vec<_> = verdicts
-        .clone()
-        .filter(|(_, v)| matches!(v, LegVerdict::NotApplicable))
-        .map(|(id, _)| id.as_str())
-        .collect();
+    let ids = |want: fn(&LegVerdict) -> bool| -> Vec<_> {
+        verdicts.clone().filter(|(_, v)| want(v)).map(|(id, _)| id.as_str()).collect()
+    };
+    let not_applicable = ids(|v| matches!(v, LegVerdict::NotApplicable));
     assert_eq!(not_applicable, TIER_BC_CASES, "{leg}");
-    let agree = verdicts
-        .filter(|(_, v)| matches!(v, LegVerdict::Agree))
-        .count();
-    assert_eq!(agree + not_applicable.len(), runtime, "{leg}");
+    let incomplete = ids(|v| matches!(v, LegVerdict::Incomplete { .. }));
+    assert_eq!(incomplete, LIMIT_CASES, "{leg}");
+    let agree = ids(|v| matches!(v, LegVerdict::Agree)).len();
+    assert_eq!(agree + incomplete.len() + not_applicable.len(), runtime, "{leg}");
 }
 
 #[test]

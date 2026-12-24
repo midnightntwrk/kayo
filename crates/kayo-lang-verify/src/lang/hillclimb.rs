@@ -15,12 +15,14 @@ use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, CompareReport, LegVerdict, RefusalPhase, canonicalize_val,
     evaluate_leg, judge_leg,
 };
-use crate::lang::core_eval::{EvalOutcome, eval_program};
+use crate::lang::core_eval::{EvalOutcome, eval_program_with_grammar_coverage};
 use crate::lang::core_hash::QualKey;
-use crate::lang::core_ir::{CoreProgram, CoreProgramData};
+use crate::lang::core_ir::{CoreProgram, CoreProgramData, TestDecl};
+use crate::lang::elaborate_spec;
 use crate::lang::parser::parse_program;
+use crate::lang::transform::{Evaluation, EvaluationCache, check_source_transforms};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -199,107 +201,85 @@ impl HillclimbReport {
 #[must_use]
 pub fn run_metamorphic_properties(cases: &[(String, PathBuf, String)]) -> Vec<PropertyOutcome> {
     vec![
-        prop_world2_digest_isolation(cases),
-        prop_decl_order_invariance(cases),
+        prop_source_transforms(cases),
+        prop_world2_backend_isolation(cases),
         prop_typestate_native_compile_fail(cases),
     ]
 }
 
-fn prop_world2_digest_isolation(cases: &[(String, PathBuf, String)]) -> PropertyOutcome {
+/// Rule and function hits of one test.
+type TestCoverage = (BTreeMap<String, usize>, BTreeMap<String, usize>);
+
+/// Runs `test` alone and returns its outcome with the rule and function hits.
+fn evaluate_test(core: &CoreProgram, test: &TestDecl) -> Evaluation<CanonicalOutcome, TestCoverage> {
+    match core.with_tests(vec![test.clone()]) {
+        Ok(only) => {
+            let (outcome, rules, fns, _) = eval_program_with_grammar_coverage(&only, &BTreeMap::new());
+            Evaluation {
+                outcome: eval_outcome_to_canonical(outcome),
+                coverage: (rules, fns),
+            }
+        }
+        Err(err) => Evaluation {
+            outcome: CanonicalOutcome::Error {
+                message: err.to_string(),
+            },
+            coverage: TestCoverage::default(),
+        },
+    }
+}
+
+fn prop_source_transforms(cases: &[(String, PathBuf, String)]) -> PropertyOutcome {
+    let mut cache = EvaluationCache::default();
     let mut checked = 0usize;
     let mut passed = 0usize;
     let mut failures = Vec::new();
     for (id, _, src) in cases {
-        let Ok(prog) = parse_program(src) else {
+        if elaborate_spec(src).is_err() {
             continue;
-        };
-        let Ok(base) = check_and_elaborate(&prog) else {
-            continue;
-        };
+        }
         checked += 1;
-        let probed_src = format!("{src}\ntest __kayo_world2_probe {{ 1 + 1 }}\n");
-        let Ok(prog2) = parse_program(&probed_src) else {
-            failures.push(format!("{id}: failed to parse World-2 probe"));
-            continue;
-        };
-        let Ok(mutated) = check_and_elaborate(&prog2) else {
-            failures.push(format!("{id}: failed to elaborate World-2 probe"));
-            continue;
-        };
-        if base.semantic_digest != mutated.semantic_digest {
-            failures.push(format!("{id}: World-2 edit changed semantic_digest"));
-            continue;
+        match check_source_transforms(src, &mut cache, elaborate_spec, evaluate_test) {
+            Ok(broken) if broken.is_empty() => passed += 1,
+            Ok(broken) => failures.extend(broken.iter().map(|f| format!("{id}: {f}"))),
+            Err(err) => failures.push(format!("{id}: {err}")),
         }
-        let s1 = SymbolicBackend.emit(&base).ok();
-        let s2 = SymbolicBackend.emit(&mutated).ok();
-        let l1 = LeanBackend.emit(&base).ok();
-        let l2 = LeanBackend.emit(&mutated).ok();
-        if s1 != s2 {
-            failures.push(format!("{id}: World-2 edit changed SymbolicLayer output"));
-            continue;
-        }
-        if l1 != l2 {
-            failures.push(format!("{id}: World-2 edit changed LeanLayer output"));
-            continue;
-        }
-        passed += 1;
     }
     PropertyOutcome {
-        name: "world2-digest-isolation".to_owned(),
+        name: "source-transforms".to_owned(),
         checked,
         passed,
         failures,
     }
 }
 
-fn prop_decl_order_invariance(cases: &[(String, PathBuf, String)]) -> PropertyOutcome {
+fn prop_world2_backend_isolation(cases: &[(String, PathBuf, String)]) -> PropertyOutcome {
     let mut checked = 0usize;
     let mut passed = 0usize;
     let mut failures = Vec::new();
     for (id, _, src) in cases {
-        let Ok(prog) = parse_program(src) else {
+        let Ok(base) = elaborate_spec(src) else {
             continue;
         };
-        let Ok(base_core) = check_and_elaborate(&prog) else {
-            continue;
-        };
-        // Rotate independent top-level `struct`/`enum`/`fn` declarations (keeping `tapes`/`machine`
-        // refinement ordering intact).
-        let movable: Vec<usize> = prog
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| {
-                matches!(item, TopItem::Struct(_) | TopItem::Enum(_) | TopItem::Fn(_)).then_some(i)
-            })
-            .collect();
-        if movable.len() < 2 {
-            continue;
-        }
         checked += 1;
-        let mut rotated = prog.clone();
-        let last_val = rotated.items[movable[movable.len() - 1]].clone();
-        for k in (1..movable.len()).rev() {
-            rotated.items[movable[k]] = rotated.items[movable[k - 1]].clone();
-        }
-        rotated.items[movable[0]] = last_val;
-
-        let Ok(rot_core) = check_and_elaborate(&rotated) else {
-            failures.push(format!("{id}: rotated declarations failed elaboration"));
-            continue;
+        let probed_src = format!("{src}\ntest __kayo_world2_probe {{ 1 + 1 }}\n");
+        let probed = match elaborate_spec(&probed_src) {
+            Ok(core) => core,
+            Err(err) => {
+                failures.push(format!("{id}: World-2 probe was rejected: {err}"));
+                continue;
+            }
         };
-        let out1 = eval_program(&base_core);
-        let out2 = eval_program(&rot_core);
-        if out1 == out2 {
-            passed += 1;
+        if SymbolicBackend.emit(&base).ok() != SymbolicBackend.emit(&probed).ok() {
+            failures.push(format!("{id}: World-2 edit changed SymbolicLayer output"));
+        } else if LeanBackend.emit(&base).ok() != LeanBackend.emit(&probed).ok() {
+            failures.push(format!("{id}: World-2 edit changed LeanLayer output"));
         } else {
-            failures.push(format!(
-                "{id}: decl-order changed outcome ({out1:?} vs {out2:?})"
-            ));
+            passed += 1;
         }
     }
     PropertyOutcome {
-        name: "decl-order-invariance".to_owned(),
+        name: "world2-backend-isolation".to_owned(),
         checked,
         passed,
         failures,
@@ -2332,6 +2312,36 @@ pub fn run_lean_trace_translation_validation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metamorphic_properties_use_the_shared_transform_checker() {
+        let case = |id: &str, src: &str| (id.to_owned(), PathBuf::from(id), src.to_owned());
+        let cases = [
+            case("ok", "fn f(x: Int) -> Int { x + 1 }\nfn g(y: Int) -> Int { f(y) }\ntest t { g(1) }"),
+            case("refused", "test t { missing() }"),
+            case("taken", "fn __kayo_transform_probe(x: Int) -> Int { x }\ntest t { 1 }"),
+        ];
+        let props = run_metamorphic_properties(&cases);
+        let transforms = &props[0];
+        assert_eq!(transforms.name, "source-transforms");
+        assert_eq!((transforms.checked, transforms.passed), (2, 1));
+        assert!(
+            transforms.failures[0].starts_with("taken: IndependentFn: transformed program was rejected"),
+            "{:?}",
+            transforms.failures
+        );
+        assert_eq!((props[1].checked, props[1].passed), (2, 2), "{:?}", props[1].failures);
+    }
+
+    #[test]
+    fn evaluate_test_returns_the_outcome_and_the_hits_of_one_test() {
+        let core = elaborate_spec("fn f() -> Int { 1 }\ntest a { 2 }\ntest b { f() }").expect("spec");
+        let run = |i: usize| evaluate_test(&core, &core.tests[i]);
+        let (a, b) = (run(0), run(1));
+        assert_ne!(a.outcome, b.outcome);
+        assert!(a.coverage.1.is_empty());
+        assert_eq!(b.coverage.1.get("f"), Some(&1));
+    }
 
     fn diag(level: &str, code: Option<&str>, message: &str) -> String {
         serde_json::json!({

@@ -15,8 +15,10 @@ use std::path::PathBuf;
 
 use kayo_dsl::lang::builtin::{BuiltinOp, FIXED_WIDTH_BIT_OPS};
 use kayo_dsl::lang::check::check_and_elaborate;
-use kayo_dsl::lang::compare::{CompareLeg, canonicalize_val, compare_cases};
-use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_fn_with_coverage, eval_program};
+use kayo_dsl::lang::compare::{
+    CanonicalOutcome, CompareLeg, canonicalize_val, compare_cases, evaluate_core_leg_with_limits,
+};
+use kayo_dsl::lang::core_eval::{EvalOutcome, NormativeLimits, Val, eval_fn_with_coverage, eval_program};
 use kayo_dsl::lang::core_ir::{CoreProgram, IntWidth};
 use kayo_dsl::lang::elaborate_spec;
 use kayo_dsl::lang::project::load_project_with_overrides;
@@ -284,6 +286,9 @@ fn fixed_width_refusing_ops_are_bounds_checked_and_may_refuse() {
     }
 }
 
+/// Calls that evaluate all 65,536 operand pairs, which exceed the default limit.
+const U8_EXHAUSTIVE_CALL_FUEL: u64 = 10_000_000;
+
 const U8_EXHAUSTIVE_SPEC: &str = r"
 fn bit(b: Bool) -> U64 { if b { 1 } else { 0 } }
 fn opt(o: Option<U8>) -> U64 {
@@ -336,21 +341,21 @@ test t_u8_exhaustive { a_hi(0, 0) }
 
 #[test]
 fn fixed_width_u8_native_matches_core_eval_exhaustively() {
-    let cases = vec![(
-        "fixed_width_u8_exhaustive".to_owned(),
-        PathBuf::from("fixed_width_u8_exhaustive.kayo"),
-        U8_EXHAUSTIVE_SPEC.to_owned(),
-    )];
-    let report = compare_cases(&cases, &[CompareLeg::CoreEval, CompareLeg::Native]);
-    assert!(report.is_consistent(), "{}", report.render_text());
-    let native = &report.summaries["native"];
-    assert_eq!(native.runtime_agree, 1, "{}", report.render_text());
-    assert_eq!(
-        (native.incomplete, native.disagree, native.error),
-        (0, 0, 0),
-        "{}",
-        report.render_text()
-    );
+    let core = elaborate_spec(U8_EXHAUSTIVE_SPEC).expect("spec");
+    let run = |leg, call_fuel| {
+        let limits = NormativeLimits {
+            call_fuel,
+            ..NormativeLimits::DEFAULT
+        };
+        evaluate_core_leg_with_limits(leg, &core, &BTreeMap::new(), limits)
+    };
+    for leg in [CompareLeg::CoreEval, CompareLeg::Native] {
+        let short = run(leg, NormativeLimits::DEFAULT_CALL_FUEL);
+        assert!(matches!(short, CanonicalOutcome::Incomplete { .. }), "{leg:?}: {short:?}");
+    }
+    let reference = run(CompareLeg::CoreEval, U8_EXHAUSTIVE_CALL_FUEL);
+    assert!(matches!(reference, CanonicalOutcome::Finished { .. }), "{reference:?}");
+    assert_eq!(run(CompareLeg::Native, U8_EXHAUSTIVE_CALL_FUEL), reference);
 }
 
 const BOUNDARY_SPEC: &str = r"

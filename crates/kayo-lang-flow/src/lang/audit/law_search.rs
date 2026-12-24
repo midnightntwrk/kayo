@@ -37,6 +37,8 @@ const MAX_DISCARDS: usize = 1000;
 const MAX_LIMITED: usize = 8;
 /// Law evaluations that shrinking one counterexample may use.
 const MAX_REDUCE_CALLS: usize = 4000;
+/// Trials that must hold before a law whose search ran out of time counts as passed.
+const MIN_TRIALS: usize = 8;
 /// Time after which no further trial of a law starts.
 const TIME_LIMIT: Duration = Duration::from_secs(2);
 /// Sampled values per input type.
@@ -79,8 +81,8 @@ fn search_law(core: &CoreProgram, name: &str) -> Result<Check, String> {
         domains: domains(&program, &values, law)?,
     };
     Ok(match finite_inputs(&values, law) {
-        Some(inputs) => search.run(inputs.into_iter(), true),
-        None => search.run((0..).map(|trial| search.sample(trial)), false),
+        Some(inputs) => search.run(inputs.into_iter(), true, TIME_LIMIT),
+        None => search.run((0..).map(|trial| search.sample(trial)), false, TIME_LIMIT),
     })
 }
 
@@ -422,10 +424,23 @@ impl Search<'_> {
             .collect()
     }
 
-    fn run(&self, inputs: impl Iterator<Item = Vec<Input>>, exhaustive: bool) -> Check {
+    /// Runs at least one trial and starts no further one after `time_limit`.
+    /// A search cut short below [`MIN_TRIALS`] is inconclusive, which [`Check::GaveUp`] reports.
+    fn run(
+        &self,
+        inputs: impl Iterator<Item = Vec<Input>>,
+        exhaustive: bool,
+        time_limit: Duration,
+    ) -> Check {
         let start = Instant::now();
         let (mut tests, mut discards, mut limited) = (0, 0, 0);
         for (trial, input) in inputs.enumerate() {
+            if trial > 0 && start.elapsed() >= time_limit {
+                if tests < MIN_TRIALS {
+                    return Check::GaveUp { discards: discards + limited };
+                }
+                break;
+            }
             match self.verdict(&input) {
                 Verdict::Holds => tests += 1,
                 Verdict::Fails(code) => return self.falsified(trial, input, code.as_deref()),
@@ -435,7 +450,7 @@ impl Search<'_> {
             if discards >= MAX_DISCARDS || limited >= MAX_LIMITED {
                 return Check::GaveUp { discards: discards + limited };
             }
-            if !exhaustive && tests >= TRIALS || start.elapsed() > TIME_LIMIT {
+            if !exhaustive && tests >= TRIALS {
                 break;
             }
         }
@@ -808,6 +823,33 @@ law first_kept: forall tr: Trace<Ledger>. tr.first == tr.first;
         assert_eq!(check(source, "all_bytes"), Check::Passed { tests: 256 });
         assert_eq!(witness(source, "wide"), "173");
         assert_eq!(witness(source, "one_byte"), "b = 173, c = false");
+    }
+
+    #[test]
+    fn a_search_out_of_time_needs_the_minimum_trials_to_pass() {
+        let source = "
+            law same: forall xs: List<Int>. xs == xs;
+            law both: forall a: Bool, b: Bool. a == a && b == b;
+            law wrong: forall b: U8. List::len([b]) == 2;";
+        let spec = elaborate_spec(source).expect("spec");
+        let core = z3_program(&spec).expect("program");
+        let run = |name: &str, time_limit| {
+            let law = core.laws.iter().find(|l| l.name == name).expect("law");
+            let program = law_program(&core, law).expect("law program");
+            let values = TypeGen::new(&program);
+            let search = Search {
+                core: &program,
+                domains: domains(&program, &values, law).expect("domains"),
+            };
+            match finite_inputs(&values, law) {
+                Some(inputs) => search.run(inputs.into_iter(), true, time_limit),
+                None => search.run((0..).map(|t| search.sample(t)), false, time_limit),
+            }
+        };
+        assert_eq!(run("same", Duration::ZERO), Check::GaveUp { discards: 0 });
+        assert_eq!(run("both", Duration::ZERO), Check::GaveUp { discards: 0 });
+        assert_eq!(run("both", TIME_LIMIT), Check::Passed { tests: 4 });
+        assert!(matches!(run("wrong", Duration::ZERO), Check::Falsified { .. }));
     }
 
     #[test]
