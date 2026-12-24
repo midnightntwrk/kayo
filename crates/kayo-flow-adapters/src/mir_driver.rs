@@ -9,11 +9,16 @@
 //! - Lowers the Stable-MIR CFG into `mir.kayo` `MirProgram` + `Mir::run({ ... })`!
 
 use super::wasm_component::emit_kayo_str;
+use super::{from_json, to_json, unknown_action};
 use kayo_lang_core::lang::span::LangError;
 use kayo_lang_flow::lang::core_eval::NormativeLimits;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
+use kayo_lang_verify::lang::adapter_proto::{
+    ActionPayload, StepAdapter, StepEffect, StepOutcome,
+};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -26,7 +31,7 @@ const MAX_MIR_LOCALS: usize = 1 << 16;
 const ORACLE_TAG: &str = "KAYO-ORACLE ";
 
 /// `UnOp` variants of `semantics/mir/body.kayo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum MirUnOp {
     Not,
     Neg,
@@ -45,7 +50,7 @@ impl MirUnOp {
 }
 
 /// `BinOp` variants of `semantics/mir/body.kayo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum MirBinOp {
     Add,
     Sub,
@@ -95,7 +100,7 @@ impl MirBinOp {
 }
 
 /// `AggregateKind` variants of `semantics/mir/body.kayo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum MirAggKind {
     Tuple,
     Array,
@@ -112,7 +117,7 @@ impl MirAggKind {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MirVectorFile {
     /// Optional real Rust source defining `fn entry() -> i64` executed live by `rustc` as oracle.
@@ -125,7 +130,7 @@ struct MirVectorFile {
     functions: Vec<MirFnJson>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MirFnJson {
     fn_id: u32,
@@ -134,7 +139,7 @@ struct MirFnJson {
     blocks: Vec<MirBlockJson>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MirBlockJson {
     #[serde(default)]
@@ -142,7 +147,7 @@ struct MirBlockJson {
     terminator: MirTermJson,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MirStmtJson {
     Assign {
@@ -154,7 +159,7 @@ enum MirStmtJson {
     Nop,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MirProjJson {
     Deref,
@@ -163,7 +168,7 @@ enum MirProjJson {
     ConstantIndex { offset: u64, from_end: bool },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MirRvalueJson {
     Use {
@@ -200,7 +205,7 @@ enum MirRvalueJson {
     },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MirOpJson {
     Copy {
@@ -226,7 +231,7 @@ enum MirOpJson {
     },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MirTermJson {
     Goto {
@@ -234,6 +239,7 @@ enum MirTermJson {
     },
     SwitchInt {
         discr: MirOpJson,
+        #[serde(with = "switch_branches")]
         branches: Vec<(u128, u32)>,
         otherwise: u32,
     },
@@ -256,6 +262,45 @@ enum MirTermJson {
     Return,
     Resume,
     Unreachable,
+}
+
+/// JSON form of `switch_int` branches: a value above `u64::MAX` is a decimal string, because
+/// internally tagged enums cannot hold a `u128`.
+mod switch_branches {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Discr {
+        Number(u64),
+        Decimal(String),
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        branches: &[(u128, u32)],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(branches.iter().map(|&(value, block)| {
+            let discr = u64::try_from(value)
+                .map_or_else(|_| Discr::Decimal(value.to_string()), Discr::Number);
+            (discr, block)
+        }))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<(u128, u32)>, D::Error> {
+        Vec::<(Discr, u32)>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(discr, block)| {
+                let value = match discr {
+                    Discr::Number(n) => n.into(),
+                    Discr::Decimal(text) => text.parse().map_err(D::Error::custom)?,
+                };
+                Ok((value, block))
+            })
+            .collect()
+    }
 }
 
 fn emit_proj(p: &MirProjJson) -> String {
@@ -1246,9 +1291,84 @@ pub fn project_mir_outcome(out: &CanonicalOutcome) -> String {
     value.clone()
 }
 
+/// Rust program exchanged over `kayo-adapter/1`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirState {
+    rust_src: String,
+    functions: Vec<MirFnJson>,
+}
+
+/// `run` action exchanged over `kayo-adapter/1`.
+#[derive(Debug, Clone, Copy)]
+pub struct MirRun;
+
+/// `kayo-adapter/1` adapter that runs `entry` of the Rust program with `rustc`.
+///
+/// `run` keeps the state and emits `"ok:<int>"` or `"panic"`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MirStepAdapter;
+
+impl StepAdapter for MirStepAdapter {
+    type State = MirState;
+    type Action = MirRun;
+    type Event = String;
+
+    fn decode_state(&self, state: &Value) -> Result<MirState, String> {
+        let state: MirState = from_json(state)?;
+        validate_mir_functions(&state.functions)?;
+        Ok(state)
+    }
+
+    fn encode_state(&self, state: &MirState) -> Result<Value, String> {
+        to_json(state)
+    }
+
+    fn decode_action(&self, action: &ActionPayload) -> Result<MirRun, String> {
+        if action.rule == "run" && action.inputs.is_empty() {
+            Ok(MirRun)
+        } else {
+            Err(unknown_action(action))
+        }
+    }
+
+    fn encode_action(&self, _action: &MirRun) -> Result<ActionPayload, String> {
+        Ok(ActionPayload {
+            rule: "run".to_owned(),
+            inputs: Vec::new(),
+        })
+    }
+
+    fn decode_event(&self, event: &Value) -> Result<String, String> {
+        from_json(event)
+    }
+
+    fn encode_event(&self, event: &String) -> Result<Value, String> {
+        to_json(event)
+    }
+
+    fn step(
+        &mut self,
+        state: &mut MirState,
+        _action: &MirRun,
+    ) -> Result<StepEffect<String>, String> {
+        Ok(StepEffect {
+            events: vec![run_rustc_oracle(&state.rust_src)?],
+            outcome: StepOutcome::Stepped,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kayo_lang_verify::lang::adapter_proto::{
+        AdapterEndpoint as _, AdapterOp, AdapterReply, AdapterRequest, AdapterServer,
+        DifferentialCase, EchoPayload, Finding, InProcessTransport, StepObservation,
+        run_differential,
+    };
+    use kayo_lang_verify::lang::compare::CompareLeg;
+    use serde_json::json;
 
     fn switch(s: &str) -> Result<Option<MirTermJson>, String> {
         try_parse_mir_term(s, &BTreeMap::new())
@@ -1447,5 +1567,72 @@ mod tests {
         assert!(path.is_dir());
         drop(dir);
         assert!(!path.exists());
+    }
+
+    fn program() -> Value {
+        json!({
+            "rust_src": "fn entry() -> i64 { 41 + 1 }",
+            "functions": [{
+                "fn_id": 0, "arg_count": 0, "local_count": 2,
+                "blocks": [
+                    {
+                        "statements": [{
+                            "kind": "assign", "local": 1,
+                            "projections": [{ "kind": "constant_index", "offset": 3, "from_end": true }],
+                            "rvalue": {
+                                "kind": "cast_int", "dst_bits": 64, "dst_signed": true,
+                                "operand": { "kind": "int", "value": -7, "bits": 32, "signed": true },
+                            },
+                        }],
+                        "terminator": {
+                            "kind": "switch_int",
+                            "discr": { "kind": "copy", "local": 1, "projections": [] },
+                            "branches": [[1, 1], ["340282366920938463463374607431768211455", 1]],
+                            "otherwise": 1,
+                        },
+                    },
+                    { "statements": [], "terminator": { "kind": "return" } },
+                ],
+            }],
+        })
+    }
+
+    #[test]
+    fn echo_round_trips_mir_and_exposes_ignored_fields() {
+        let mut server = AdapterServer::new(MirStepAdapter);
+        let mut echo = |state: Value| {
+            let payload = EchoPayload::State { state };
+            let reply = server
+                .handle(&AdapterRequest::new(1, AdapterOp::Echo { payload: payload.clone() }))
+                .reply;
+            (reply, AdapterReply::Echoed { payload })
+        };
+        let (reply, same) = echo(program());
+        assert_eq!(reply, same);
+        let mut ignored = program();
+        ignored["functions"][0]["blocks"][0]["statements"][0]["volatile"] = json!(true);
+        let (reply, same) = echo(ignored);
+        assert_ne!(reply, same);
+    }
+
+    #[test]
+    fn step_runs_the_program_with_rustc() {
+        let observed = StepObservation {
+            state: program(),
+            events: vec![json!("ok:42")],
+            outcome: StepOutcome::Stepped,
+        };
+        let case = DifferentialCase {
+            case: "mir".to_owned(),
+            init: program(),
+            actions: vec![ActionPayload { rule: "run".to_owned(), inputs: Vec::new() }],
+            kayo: BTreeMap::from([(CompareLeg::CoreEval, vec![observed])]),
+            ..DifferentialCase::default()
+        };
+        let mut server = AdapterServer::new(MirStepAdapter);
+        assert_eq!(
+            run_differential(&mut InProcessTransport(&mut server), &case),
+            Finding::Agree { steps: 1 }
+        );
     }
 }

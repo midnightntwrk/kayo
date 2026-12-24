@@ -13,11 +13,18 @@ use super::wasm_component::{
     instantiate_top_component, lookup_comp_export_func, project_comp_val,
     split_top_level_commas_aware, wast_val_to_cabi,
 };
+use super::{from_json, to_json, unknown_action};
 use kayo_lang_core::lang::span::LangError;
 use kayo_lang_flow::lang::core_eval::NormativeLimits;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
+use kayo_lang_verify::lang::adapter_proto::{
+    ActionPayload, EchoPayload, StepAdapter, StepEffect, StepOutcome,
+};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use kayo_hooks::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -31,11 +38,158 @@ use wast::core::{AbstractHeapType, HeapType, NanPattern, WastArgCore, WastRetCor
 use wast::parser::{self, ParseBuffer};
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet, Wat};
 
+/// Operator name in `wasm.kayo`; always an entry of [`OP_NAMES`].
+type OpName = &'static str;
+
+const OP_NAMES: [&str; 99] = [
+    "CvtOp::F32ConvertI32S",
+    "CvtOp::F32ConvertI32U",
+    "CvtOp::F32ConvertI64S",
+    "CvtOp::F32ConvertI64U",
+    "CvtOp::F32DemoteF64",
+    "CvtOp::F32ReinterpretI32",
+    "CvtOp::F64ConvertI32S",
+    "CvtOp::F64ConvertI32U",
+    "CvtOp::F64ConvertI64S",
+    "CvtOp::F64ConvertI64U",
+    "CvtOp::F64PromoteF32",
+    "CvtOp::F64ReinterpretI64",
+    "CvtOp::I32ReinterpretF32",
+    "CvtOp::I32TruncF32S",
+    "CvtOp::I32TruncF32U",
+    "CvtOp::I32TruncF64S",
+    "CvtOp::I32TruncF64U",
+    "CvtOp::I32WrapI64",
+    "CvtOp::I64ExtendI32S",
+    "CvtOp::I64ExtendI32U",
+    "CvtOp::I64ReinterpretF64",
+    "CvtOp::I64TruncF32S",
+    "CvtOp::I64TruncF32U",
+    "CvtOp::I64TruncF64S",
+    "CvtOp::I64TruncF64U",
+    "FBinOp::Add",
+    "FBinOp::Copysign",
+    "FBinOp::Div",
+    "FBinOp::Max",
+    "FBinOp::Min",
+    "FBinOp::Mul",
+    "FBinOp::Sub",
+    "FRelOp::Eq",
+    "FRelOp::Ge",
+    "FRelOp::Gt",
+    "FRelOp::Le",
+    "FRelOp::Lt",
+    "FRelOp::Ne",
+    "FUnOp::Abs",
+    "FUnOp::Ceil",
+    "FUnOp::Floor",
+    "FUnOp::Nearest",
+    "FUnOp::Neg",
+    "FUnOp::Sqrt",
+    "FUnOp::Trunc",
+    "IBinOp::Add",
+    "IBinOp::And",
+    "IBinOp::DivS",
+    "IBinOp::DivU",
+    "IBinOp::Mul",
+    "IBinOp::Or",
+    "IBinOp::RemS",
+    "IBinOp::RemU",
+    "IBinOp::Rotl",
+    "IBinOp::Rotr",
+    "IBinOp::Shl",
+    "IBinOp::ShrS",
+    "IBinOp::ShrU",
+    "IBinOp::Sub",
+    "IBinOp::Xor",
+    "IRelOp::Eq",
+    "IRelOp::GeS",
+    "IRelOp::GeU",
+    "IRelOp::GtS",
+    "IRelOp::GtU",
+    "IRelOp::LeS",
+    "IRelOp::LeU",
+    "IRelOp::LtS",
+    "IRelOp::LtU",
+    "IRelOp::Ne",
+    "IUnOp::Clz",
+    "IUnOp::Ctz",
+    "IUnOp::Extend16S",
+    "IUnOp::Extend32S",
+    "IUnOp::Extend8S",
+    "IUnOp::Popcnt",
+    "LoadKind::F32",
+    "LoadKind::F64",
+    "LoadKind::I32",
+    "LoadKind::I32Load16S",
+    "LoadKind::I32Load16U",
+    "LoadKind::I32Load8S",
+    "LoadKind::I32Load8U",
+    "LoadKind::I64",
+    "LoadKind::I64Load16S",
+    "LoadKind::I64Load16U",
+    "LoadKind::I64Load32S",
+    "LoadKind::I64Load32U",
+    "LoadKind::I64Load8S",
+    "LoadKind::I64Load8U",
+    "StoreKind::F32",
+    "StoreKind::F64",
+    "StoreKind::I32",
+    "StoreKind::I32Store16",
+    "StoreKind::I32Store8",
+    "StoreKind::I64",
+    "StoreKind::I64Store16",
+    "StoreKind::I64Store32",
+    "StoreKind::I64Store8",
+];
+
+fn op_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<OpName, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    OP_NAMES
+        .into_iter()
+        .find(|known| *known == name)
+        .ok_or_else(|| D::Error::custom(format!("unknown Wasm operator `{name}`")))
+}
+
+mod hex_bytes {
+    use serde::{Deserialize as _, Deserializer, Serializer, de::Error as _};
+    use std::fmt::Write as _;
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            let _ = write!(out, "{b:02x}");
+        }
+        serializer.serialize_str(&out)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let digit = |c: u8| {
+            char::from(c)
+                .to_digit(16)
+                .and_then(|d| u8::try_from(d).ok())
+                .ok_or_else(|| D::Error::custom("byte string is not hex"))
+        };
+        let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(D::Error::custom("byte string has an odd number of hex digits"));
+        }
+        pairs
+            .iter()
+            .map(|&[hi, lo]| Ok(digit(hi)? << 4 | digit(lo)?))
+            .collect()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Decoded Core Wasm 2.0 binary model (from `wasmparser`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum CValType {
     I32,
     I64,
@@ -69,7 +223,8 @@ impl CValType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum CVal {
     I32(u32),
     I64(u64),
@@ -94,13 +249,15 @@ impl CVal {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CFuncType {
     pub(super) params: Vec<CValType>,
     pub(super) results: Vec<CValType>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 enum CImportKind {
     Func,
     Table,
@@ -108,27 +265,31 @@ enum CImportKind {
     Global,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CImport {
     module: String,
     name: String,
     kind: CImportKind,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CTableDecl {
     elem_ty: CValType,
     min: u32,
     max: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CMemDecl {
     min_pages: u64,
     max_pages: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 enum ConstOp {
     I32Const(i32),
     I64Const(i64),
@@ -145,46 +306,54 @@ enum ConstOp {
     I64Mul,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CGlobalDecl {
     mutable: bool,
     init: Vec<ConstOp>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 enum CElemMode {
     Passive,
     Declared,
     Active { table_idx: u32, offset: Vec<ConstOp> },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CElemDecl {
     elem_ty: CValType,
     mode: CElemMode,
     items: Vec<Vec<ConstOp>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 enum CDataMode {
     Passive,
     Active { mem_idx: u32, offset: Vec<ConstOp> },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CDataDecl {
     mode: CDataMode,
+    #[serde(with = "hex_bytes")]
     bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CFuncBody {
     type_idx: u32,
     locals: Vec<CValType>,
     body: Vec<CInstr>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum CInstr {
     Unreachable,
     Nop,
@@ -246,12 +415,14 @@ pub(super) enum CInstr {
     RefIsNull,
     RefFunc(u32),
     Load {
-        kind: &'static str,
+        #[serde(deserialize_with = "op_name")]
+        kind: OpName,
         align: u32,
         offset: u64,
     },
     Store {
-        kind: &'static str,
+        #[serde(deserialize_with = "op_name")]
+        kind: OpName,
         align: u32,
         offset: u64,
     },
@@ -264,22 +435,23 @@ pub(super) enum CInstr {
     Const(CVal),
     I32Eqz,
     I64Eqz,
-    I32UnOp(&'static str),
-    I64UnOp(&'static str),
-    I32BinOp(&'static str),
-    I64BinOp(&'static str),
-    I32RelOp(&'static str),
-    I64RelOp(&'static str),
-    F32UnOp(&'static str),
-    F64UnOp(&'static str),
-    F32BinOp(&'static str),
-    F64BinOp(&'static str),
-    F32RelOp(&'static str),
-    F64RelOp(&'static str),
-    Cvt(&'static str),
+    I32UnOp(#[serde(deserialize_with = "op_name")] OpName),
+    I64UnOp(#[serde(deserialize_with = "op_name")] OpName),
+    I32BinOp(#[serde(deserialize_with = "op_name")] OpName),
+    I64BinOp(#[serde(deserialize_with = "op_name")] OpName),
+    I32RelOp(#[serde(deserialize_with = "op_name")] OpName),
+    I64RelOp(#[serde(deserialize_with = "op_name")] OpName),
+    F32UnOp(#[serde(deserialize_with = "op_name")] OpName),
+    F64UnOp(#[serde(deserialize_with = "op_name")] OpName),
+    F32BinOp(#[serde(deserialize_with = "op_name")] OpName),
+    F64BinOp(#[serde(deserialize_with = "op_name")] OpName),
+    F32RelOp(#[serde(deserialize_with = "op_name")] OpName),
+    F64RelOp(#[serde(deserialize_with = "op_name")] OpName),
+    Cvt(#[serde(deserialize_with = "op_name")] OpName),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum CExportKind {
     Func(u32),
     Table(u32),
@@ -287,7 +459,8 @@ pub(super) enum CExportKind {
     Global(u32),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct DecodedCoreModule {
     types: Vec<CFuncType>,
     imports: Vec<CImport>,
@@ -1120,7 +1293,8 @@ pub(super) fn decode_core_module(bytes: &[u8]) -> Result<DecodedCoreModule, Stri
 // Instantiated Core Wasm Store (supports multi-module `(register ...)` linking)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum StoreFunc {
     Wasm {
         ty: CFuncType,
@@ -1128,22 +1302,26 @@ pub(super) enum StoreFunc {
         locals: Vec<CValType>,
         body: Vec<CInstr>,
     },
+    #[serde(skip)]
     CanonLower {
         comp_id: u32,
         target_comp_func: u32,
         opts: StoreCanonOpts,
         ty: CFuncType,
     },
+    #[serde(skip)]
     CanonResourceNew {
         comp_id: u32,
         res_id: u32,
         ty: CFuncType,
     },
+    #[serde(skip)]
     CanonResourceDrop {
         comp_id: u32,
         res_id: u32,
         ty: CFuncType,
     },
+    #[serde(skip)]
     CanonResourceRep {
         comp_id: u32,
         res_id: u32,
@@ -1151,40 +1329,48 @@ pub(super) enum StoreFunc {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoreTable {
     elem_ty: CValType,
     max_size: Option<u32>,
     elems: Vec<CVal>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoreMem {
     max_pages: Option<u64>,
     pages: u64,
+    #[serde(with = "hex_bytes")]
     data: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoreGlobal {
     mutable: bool,
     value: CVal,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoreElem {
     elem_ty: CValType,
     elems: Vec<CVal>,
     dropped: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoreData {
+    #[serde(with = "hex_bytes")]
     bytes: Vec<u8>,
     dropped: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoreModule {
     types: Vec<CFuncType>,
     pub(super) func_addrs: Vec<u32>,
@@ -1196,13 +1382,15 @@ pub(super) struct StoreModule {
     pub(super) exports: BTreeMap<String, CExportKind>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 enum ActiveTarget {
     Core(usize),
     Component(usize),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CoreWorld {
     pub(super) funcs: Vec<StoreFunc>,
     tables: Vec<StoreTable>,
@@ -1217,11 +1405,17 @@ pub(super) struct CoreWorld {
     /// Start functions that must execute on initial store creation (in instantiation order).
     init_calls: Vec<(u32, u32)>,
     /// WebAssembly Component Model store tables.
+    #[serde(skip)]
     pub(super) comp_inst_count: usize,
+    #[serde(skip)]
     pub(super) comp_funcs: Vec<StoreCompFunc>,
+    #[serde(skip)]
     pub(super) comp_res: Vec<StoreResInfo>,
+    #[serde(skip)]
     pub(super) top_comps: Vec<TopCompInst>,
+    #[serde(skip)]
     pub(super) named_comps: BTreeMap<String, usize>,
+    #[serde(skip)]
     pub(super) registered_comps: BTreeMap<String, usize>,
 }
 
@@ -2710,9 +2904,202 @@ fn pin_assert_return(results: &[WastRet<'_>]) -> Option<String> {
     Some(format!("ok:[{}]", parts.join(", ")))
 }
 
+/// Prefix of every instantiation error that the Wasm specification defines as a trap.
+const INSTANTIATION_TRAP: &str = "instantiation trap:";
+
+impl CoreWorld {
+    /// Checks that every address in the store resolves, so stepping cannot index out of range.
+    fn check_addresses(&self) -> Result<(), String> {
+        let within = |what: &str, addrs: &[u32], len: usize| {
+            addrs
+                .iter()
+                .find(|&&a| a as usize >= len)
+                .map_or(Ok(()), |a| Err(format!("{what} address {a} out of range ({len})")))
+        };
+        for m in &self.modules {
+            within("function", &m.func_addrs, self.funcs.len())?;
+            within("table", &m.table_addrs, self.tables.len())?;
+            within("memory", &m.mem_addrs, self.mems.len())?;
+            within("global", &m.global_addrs, self.globals.len())?;
+            within("element", &m.elem_addrs, self.elems.len())?;
+            within("data", &m.data_addrs, self.datas.len())?;
+            for export in m.exports.values() {
+                match *export {
+                    CExportKind::Func(i) => within("exported function", &[i], m.func_addrs.len()),
+                    CExportKind::Table(i) => within("exported table", &[i], m.table_addrs.len()),
+                    CExportKind::Memory(i) => within("exported memory", &[i], m.mem_addrs.len()),
+                    CExportKind::Global(i) => within("exported global", &[i], m.global_addrs.len()),
+                }?;
+            }
+        }
+        for mem in &self.mems {
+            if usize::try_from(mem.pages).ok().and_then(|p| p.checked_mul(WASM_PAGE_BYTES))
+                != Some(mem.data.len())
+            {
+                return Err(format!("memory of {} pages holds {} bytes", mem.pages, mem.data.len()));
+            }
+        }
+        let active = match self.active_target {
+            Some(ActiveTarget::Component(_)) => return Err("components are not supported".to_owned()),
+            Some(ActiveTarget::Core(i)) => Some(i),
+            None => None,
+        };
+        let instances = self.named_mods.values().chain(self.registered.values()).copied();
+        instances
+            .chain(active)
+            .find(|&i| i >= self.modules.len())
+            .map_or(Ok(()), |i| Err(format!("module instance {i} out of range")))
+    }
+}
+
+/// Store of the Wasm adapter, exchanged over `kayo-adapter/1`.
+#[derive(Debug, Clone)]
+pub struct WasmState(CoreWorld);
+
+/// `instantiate` or `register` action exchanged over `kayo-adapter/1`.
+#[derive(Debug, Clone)]
+pub struct WasmAction(WasmActionKind);
+
+#[derive(Debug, Clone)]
+enum WasmActionKind {
+    Instantiate {
+        module: Box<DecodedCoreModule>,
+        name: Option<String>,
+    },
+    Register {
+        name: String,
+        instance: usize,
+    },
+}
+
+/// `kayo-adapter/1` adapter of the core Wasm store model.
+///
+/// `instantiate(module, name)` allocates a module and queues its start function;
+/// `register(name, instance)` makes an instance importable. It does not execute functions, and it
+/// does not support components.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WasmStepAdapter;
+
+impl WasmStepAdapter {
+    /// Payloads with a non-default value in fields that are usually `0` or `None`.
+    ///
+    /// # Errors
+    /// Returns a message when the payload has no JSON form.
+    pub fn echo_probes() -> Result<Vec<EchoPayload>, String> {
+        let offset = || vec![ConstOp::I32Const(-1), ConstOp::GlobalGet(1), ConstOp::I32Add];
+        let module = DecodedCoreModule {
+            tables: vec![CTableDecl { elem_ty: CValType::ExternRef, min: 1, max: Some(2) }],
+            mems: vec![CMemDecl { min_pages: 1, max_pages: Some(2) }],
+            exports: BTreeMap::from([("m".to_owned(), CExportKind::Memory(1))]),
+            start: Some(1),
+            elems: vec![CElemDecl {
+                elem_ty: CValType::FuncRef,
+                mode: CElemMode::Active { table_idx: 1, offset: offset() },
+                items: vec![vec![ConstOp::RefFunc(1)]],
+            }],
+            datas: vec![CDataDecl {
+                mode: CDataMode::Active { mem_idx: 1, offset: offset() },
+                bytes: vec![0, 0xff],
+            }],
+            ..DecodedCoreModule::default()
+        };
+        let action = WasmAction(WasmActionKind::Instantiate {
+            module: Box::new(module),
+            name: Some("m".to_owned()),
+        });
+        Ok(vec![EchoPayload::Action(Self.encode_action(&action)?)])
+    }
+}
+
+impl StepAdapter for WasmStepAdapter {
+    type State = WasmState;
+    type Action = WasmAction;
+    type Event = std::convert::Infallible;
+
+    fn decode_state(&self, state: &Value) -> Result<WasmState, String> {
+        let world: CoreWorld = from_json(state)?;
+        world.check_addresses()?;
+        Ok(WasmState(world))
+    }
+
+    fn encode_state(&self, state: &WasmState) -> Result<Value, String> {
+        to_json(&state.0)
+    }
+
+    fn decode_action(&self, action: &ActionPayload) -> Result<WasmAction, String> {
+        let kind = match (action.rule.as_str(), action.inputs.as_slice()) {
+            ("instantiate", [module, name]) => WasmActionKind::Instantiate {
+                module: Box::new(from_json(module)?),
+                name: from_json(name)?,
+            },
+            ("register", [name, instance]) => WasmActionKind::Register {
+                name: from_json(name)?,
+                instance: from_json(instance)?,
+            },
+            _ => return Err(unknown_action(action)),
+        };
+        Ok(WasmAction(kind))
+    }
+
+    fn encode_action(&self, action: &WasmAction) -> Result<ActionPayload, String> {
+        let (rule, inputs) = match &action.0 {
+            WasmActionKind::Instantiate { module, name } => {
+                ("instantiate", vec![to_json(module)?, to_json(name)?])
+            }
+            WasmActionKind::Register { name, instance } => {
+                ("register", vec![to_json(name)?, to_json(instance)?])
+            }
+        };
+        Ok(ActionPayload { rule: rule.to_owned(), inputs })
+    }
+
+    fn decode_event(&self, event: &Value) -> Result<Self::Event, String> {
+        Err(format!("the wasm adapter emits no events, got {event}"))
+    }
+
+    fn encode_event(&self, event: &Self::Event) -> Result<Value, String> {
+        match *event {}
+    }
+
+    fn step(
+        &mut self,
+        state: &mut WasmState,
+        action: &WasmAction,
+    ) -> Result<StepEffect<Self::Event>, String> {
+        let world = &mut state.0;
+        let outcome = match &action.0 {
+            WasmActionKind::Instantiate { module, name } => {
+                match world.instantiate_module(module, name.as_deref()) {
+                    Ok(_) => StepOutcome::Stepped,
+                    Err(e) if e.starts_with(INSTANTIATION_TRAP) => StepOutcome::Refused {
+                        code: "instantiation-trap".to_owned(),
+                    },
+                    Err(e) => return Err(e),
+                }
+            }
+            WasmActionKind::Register { name, instance } => {
+                world.registered.insert(name.clone(), *instance);
+                StepOutcome::Stepped
+            }
+        };
+        if outcome == StepOutcome::Stepped {
+            world.check_addresses()?;
+        }
+        Ok(StepEffect { events: Vec::new(), outcome })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kayo_lang_verify::lang::adapter_proto::{
+        AdapterServer, Blame, DifferentialCase, Finding, InProcessTransport, StepObservation,
+        run_differential,
+    };
+    use kayo_lang_verify::lang::compare::CompareLeg;
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     fn module_bytes(src: &str) -> Vec<u8> {
         let buf = ParseBuffer::new(src).expect("lex");
@@ -2838,5 +3225,204 @@ mod tests {
             pin_comp_val(&WastVal::Option(Some(Box::new(WastVal::Bool(true))))),
             Some(WastOracleVal::COption(Some(Box::new(WastOracleVal::CBool(true)))))
         );
+    }
+
+    const NAMED_OPERATORS: &str = "\
+        i32.load i64.load f32.load f64.load i32.load8_s i32.load8_u i32.load16_s i32.load16_u \
+        i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s i64.load32_u i32.store \
+        i64.store f32.store f64.store i32.store8 i32.store16 i64.store8 i64.store16 i64.store32 \
+        i32.clz i32.ctz i32.popcnt i32.extend8_s i32.extend16_s i64.clz i64.ctz i64.popcnt \
+        i64.extend8_s i64.extend16_s i64.extend32_s i32.add i32.sub i32.mul i32.div_u i32.div_s \
+        i32.rem_u i32.rem_s i32.and i32.or i32.xor i32.shl i32.shr_u i32.shr_s i32.rotl i32.rotr \
+        i64.add i64.sub i64.mul i64.div_u i64.div_s i64.rem_u i64.rem_s i64.and i64.or i64.xor \
+        i64.shl i64.shr_u i64.shr_s i64.rotl i64.rotr i32.eq i32.ne i32.lt_u i32.lt_s i32.gt_u \
+        i32.gt_s i32.le_u i32.le_s i32.ge_u i32.ge_s i64.eq i64.ne i64.lt_u i64.lt_s i64.gt_u \
+        i64.gt_s i64.le_u i64.le_s i64.ge_u i64.ge_s f32.abs f32.neg f32.ceil f32.floor \
+        f32.trunc f32.nearest f32.sqrt f64.abs f64.neg f64.ceil f64.floor f64.trunc f64.nearest \
+        f64.sqrt f32.add f32.sub f32.mul f32.div f32.min f32.max f32.copysign f64.add f64.sub \
+        f64.mul f64.div f64.min f64.max f64.copysign f32.eq f32.ne f32.lt f32.gt f32.le f32.ge \
+        f64.eq f64.ne f64.lt f64.gt f64.le f64.ge i32.wrap_i64 i64.extend_i32_s i64.extend_i32_u \
+        f32.demote_f64 f64.promote_f32 f32.convert_i32_s f32.convert_i32_u f32.convert_i64_s \
+        f32.convert_i64_u f64.convert_i32_s f64.convert_i32_u f64.convert_i64_s \
+        f64.convert_i64_u i32.trunc_f32_s i32.trunc_f32_u i32.trunc_f64_s i32.trunc_f64_u \
+        i64.trunc_f32_s i64.trunc_f32_u i64.trunc_f64_s i64.trunc_f64_u i32.reinterpret_f32 \
+        i64.reinterpret_f64 f32.reinterpret_i32 f64.reinterpret_i64";
+
+    #[test]
+    fn every_named_operator_survives_the_echo() {
+        let body: String = NAMED_OPERATORS
+            .split_whitespace()
+            .fold(String::new(), |body, op| body + "unreachable " + op + "\n");
+        let module = decode(&format!("(module (memory 1) (func {body} unreachable))")).expect("decode");
+        let sent = instantiate(&module, None);
+        let action = WasmStepAdapter.decode_action(&sent).expect("known operators");
+        assert_eq!(WasmStepAdapter.encode_action(&action).expect("encode"), sent);
+        let text = sent.inputs[0].to_string();
+        for name in OP_NAMES {
+            assert!(text.contains(name), "{name} is not produced by the decoder");
+        }
+    }
+
+    fn instantiate(module: &DecodedCoreModule, name: Option<&str>) -> ActionPayload {
+        ActionPayload {
+            rule: "instantiate".to_owned(),
+            inputs: vec![to_json(module).expect("json"), json!(name)],
+        }
+    }
+
+    fn two_memories(mem_idx: u32) -> DecodedCoreModule {
+        let mem = || CMemDecl { min_pages: 1, max_pages: None };
+        DecodedCoreModule {
+            mems: vec![mem(), mem()],
+            datas: vec![CDataDecl {
+                mode: CDataMode::Active { mem_idx, offset: vec![ConstOp::I32Const(2)] },
+                bytes: b"ab".to_vec(),
+            }],
+            ..DecodedCoreModule::default()
+        }
+    }
+
+    fn store_after(module: &DecodedCoreModule) -> Value {
+        let mut world = CoreWorld::default();
+        world.instantiate_module(module, None).expect("instantiate");
+        to_json(&world).expect("json")
+    }
+
+    fn case_for(module: &DecodedCoreModule, state: Value, outcome: StepOutcome) -> DifferentialCase {
+        let observed = vec![StepObservation { state, events: Vec::new(), outcome }];
+        DifferentialCase {
+            case: "wasm".to_owned(),
+            init: to_json(&CoreWorld::default()).expect("json"),
+            actions: vec![instantiate(module, None)],
+            kayo: BTreeMap::from([
+                (CompareLeg::CoreEval, observed.clone()),
+                (CompareLeg::Native, observed),
+            ]),
+            ..DifferentialCase::default()
+        }
+    }
+
+    struct LossyMemIdx {
+        inner: WasmStepAdapter,
+        steps: Rc<Cell<usize>>,
+        remove_field: bool,
+    }
+
+    impl StepAdapter for LossyMemIdx {
+        type State = WasmState;
+        type Action = WasmAction;
+        type Event = std::convert::Infallible;
+
+        fn decode_state(&self, state: &Value) -> Result<WasmState, String> {
+            self.inner.decode_state(state)
+        }
+        fn encode_state(&self, state: &WasmState) -> Result<Value, String> {
+            self.inner.encode_state(state)
+        }
+        fn decode_action(&self, action: &ActionPayload) -> Result<WasmAction, String> {
+            let mut action = self.inner.decode_action(action)?;
+            if let WasmActionKind::Instantiate { module, .. } = &mut action.0 {
+                for data in &mut module.datas {
+                    if let CDataMode::Active { mem_idx, .. } = &mut data.mode {
+                        *mem_idx = 0;
+                    }
+                }
+            }
+            Ok(action)
+        }
+        fn encode_action(&self, action: &WasmAction) -> Result<ActionPayload, String> {
+            let mut out = self.inner.encode_action(action)?;
+            if self.remove_field
+                && let Some(active) = out.inputs[0]
+                    .pointer_mut("/datas/0/mode/Active")
+                    .and_then(Value::as_object_mut)
+            {
+                active.remove("mem_idx");
+            }
+            Ok(out)
+        }
+        fn decode_event(&self, event: &Value) -> Result<Self::Event, String> {
+            self.inner.decode_event(event)
+        }
+        fn encode_event(&self, event: &Self::Event) -> Result<Value, String> {
+            self.inner.encode_event(event)
+        }
+        fn step(
+            &mut self,
+            state: &mut WasmState,
+            action: &WasmAction,
+        ) -> Result<StepEffect<Self::Event>, String> {
+            self.steps.set(self.steps.get() + 1);
+            self.inner.step(state, action)
+        }
+    }
+
+    #[test]
+    fn active_data_segments_step_into_their_memory() {
+        let module = two_memories(1);
+        let case = case_for(&module, store_after(&module), StepOutcome::Stepped);
+        assert_ne!(store_after(&module), store_after(&two_memories(0)));
+        let mut server = AdapterServer::new(WasmStepAdapter);
+        assert_eq!(
+            run_differential(&mut InProcessTransport(&mut server), &case),
+            Finding::Agree { steps: 1 }
+        );
+    }
+
+    #[test]
+    fn lost_mem_idx_blames_the_adapter_before_any_step() {
+        let observable = two_memories(1);
+        let hidden = two_memories(0);
+        for remove_field in [true, false] {
+            for (module, probes) in [
+                (&observable, Vec::new()),
+                (&hidden, WasmStepAdapter::echo_probes().expect("probes")),
+            ] {
+                let mut case = case_for(module, store_after(module), StepOutcome::Stepped);
+                case.echo_probes = probes;
+                let steps = Rc::new(Cell::new(0));
+                let mut server = AdapterServer::new(LossyMemIdx {
+                    inner: WasmStepAdapter,
+                    steps: Rc::clone(&steps),
+                    remove_field,
+                });
+                let finding = run_differential(&mut InProcessTransport(&mut server), &case);
+                let Finding::Blamed { blame: Blame::Adapter, step: None, rationale, .. } = &finding
+                else {
+                    panic!("{finding:?}");
+                };
+                assert!(rationale.contains("mem_idx"), "{rationale}");
+                assert_eq!(steps.get(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_bounds_segments_refuse_the_step() {
+        let mut module = two_memories(1);
+        module.datas[0].bytes = vec![0; WASM_PAGE_BYTES];
+        let empty = to_json(&CoreWorld::default()).expect("json");
+        let refused = StepOutcome::Refused { code: "instantiation-trap".to_owned() };
+        let case = case_for(&module, empty, refused);
+        let mut server = AdapterServer::new(WasmStepAdapter);
+        assert_eq!(
+            run_differential(&mut InProcessTransport(&mut server), &case),
+            Finding::Agree { steps: 1 }
+        );
+    }
+
+    #[test]
+    fn unresolvable_stores_and_modules_are_errors() {
+        let mut world = CoreWorld::default();
+        world.registered.insert("m".to_owned(), 0);
+        let state = to_json(&world).expect("json");
+        assert!(WasmStepAdapter.decode_state(&state).is_err());
+        let mut module = two_memories(1);
+        module.exports.insert("f".to_owned(), CExportKind::Func(7));
+        let action = WasmStepAdapter
+            .decode_action(&instantiate(&module, None))
+            .expect("decode");
+        let mut state = WasmState(CoreWorld::default());
+        assert!(WasmStepAdapter.step(&mut state, &action).is_err());
     }
 }

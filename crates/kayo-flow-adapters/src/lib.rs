@@ -14,9 +14,36 @@ use kayo_lang_core::lang::span::LangError;
 use kayo_lang_flow::lang::flow::{
     PreparedVector, VectorDriver, register_vector_driver,
 };
+use kayo_lang_verify::lang::adapter_proto::{ActionPayload, AdapterEndpoint, AdapterServer};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::path::Path;
 use std::sync::{Arc, Once};
+
+fn from_json<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    T::deserialize(value).map_err(|e| e.to_string())
+}
+
+fn to_json(value: &impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+fn unknown_action(action: &ActionPayload) -> String {
+    format!("unknown action `{}` with {} inputs", action.rule, action.inputs.len())
+}
+
+/// Creates the `kayo-adapter/1` endpoint of a built-in adapter (`"wasm"`, `"mir"`, `"evm"`).
+#[must_use]
+pub fn builtin_adapter_endpoint(name: &str) -> Option<Box<dyn AdapterEndpoint>> {
+    Some(match name {
+        "wasm" => Box::new(AdapterServer::new(wasm_driver::WasmStepAdapter)),
+        "mir" => Box::new(AdapterServer::new(mir_driver::MirStepAdapter)),
+        "evm" => Box::new(AdapterServer::new(evm_driver::EvmStepAdapter)),
+        _ => return None,
+    })
+}
 
 struct WasmAdapter;
 
@@ -94,7 +121,9 @@ mod tests {
                 lookup_vector_driver(name).is_some(),
                 "adapter `{name}` must be registered"
             );
+            assert!(builtin_adapter_endpoint(name).is_some(), "{name}");
         }
+        assert!(builtin_adapter_endpoint("command").is_none());
     }
 
     #[test]
