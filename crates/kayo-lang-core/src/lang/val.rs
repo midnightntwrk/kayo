@@ -435,8 +435,8 @@ impl Val {
                     pending.push(*b);
                 }
                 Self::List(xs) => {
-                    if xs.is_unique() {
-                        pending.extend(xs.into_vec());
+                    if let Some(elems) = xs.into_backing_vec() {
+                        pending.extend(elems);
                     }
                 }
                 Self::Map(m) => {
@@ -623,6 +623,14 @@ impl<T> SharedSlice<T> {
         Arc::strong_count(&self.buf) == 1 && Arc::weak_count(&self.buf) == 0
     }
 
+    /// The whole backing buffer, including elements outside the window,
+    /// if this value holds the last reference to it.
+    ///
+    /// Exactly one of several concurrent releasers receives the buffer.
+    pub(crate) fn into_backing_vec(self) -> Option<Vec<T>> {
+        Arc::into_inner(self.buf)
+    }
+
     /// Capacity of the backing buffer.
     #[must_use]
     pub fn buffer_capacity(&self) -> usize {
@@ -729,6 +737,24 @@ impl SharedSlice<Val> {
             None
         };
         self.push(v);
+        self.tag = tag;
+    }
+
+    /// Replaces the element at `idx`, keeping the tag iff `val` matches it.
+    ///
+    /// A uniquely owned buffer is updated in place;
+    /// a shared buffer is copied once, window only.
+    ///
+    /// # Panics
+    /// Panics if `idx` is not less than the visible length.
+    pub fn set_val(&mut self, idx: usize, val: Val) {
+        assert!(idx < self.len(), "index {idx} out of bounds for length {}", self.len());
+        let tag = self.tag.filter(|t| FixedIntTag::of_val(&val) == Some(*t));
+        if let Some(buf) = Arc::get_mut(&mut self.buf) {
+            buf[self.start + idx] = val;
+        } else {
+            self.make_vec_mut()[idx] = val;
+        }
         self.tag = tag;
     }
 

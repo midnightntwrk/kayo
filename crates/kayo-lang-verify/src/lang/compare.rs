@@ -3230,9 +3230,14 @@ fn open_lean_lock(root: &Path, key: &str) -> std::io::Result<fs::File> {
 }
 
 /// Returns entry `key` of `root` under a shared lock, first running `build` on a private
-/// directory under an exclusive lock if the entry is absent.
+/// directory if the entry is absent.
 ///
-/// The modification time of the lock file is the last use of the entry. Lock files are never
+/// `{key}.build.lock` serializes builders and is only acquired while `{key}.lock` is not held, so
+/// the lock order is always `{key}.build.lock`, then `{key}.lock`. Builders that wait for another
+/// build then take `{key}.lock` shared, so they never wait for the users of the built entry.
+/// `{key}.lock` is exclusive only to publish an absent entry or to evict one.
+///
+/// The modification time of `{key}.lock` is the last use of the entry. Lock files are never
 /// removed, so every process locks the same file.
 fn locked_lean_module(
     root: &Path,
@@ -3241,21 +3246,30 @@ fn locked_lean_module(
 ) -> std::io::Result<LeanModule> {
     let dir = root.join(key);
     let lock = open_lean_lock(root, key)?;
-    loop {
+    let lock_present = || -> std::io::Result<bool> {
         lock.lock_shared()?;
         if dir.join(LEAN_MODULE).is_file() {
             lock.set_modified(std::time::SystemTime::now())?;
-            return Ok(LeanModule { dir, _shared: lock });
+            return Ok(true);
         }
-        // Converting a held lock is unspecified and may deadlock, so the entry is checked again.
         lock.unlock()?;
+        Ok(false)
+    };
+    if lock_present()? {
+        return Ok(LeanModule { dir, _shared: lock });
+    }
+    let build_lock = open_lean_lock(root, &format!("{key}.build"))?;
+    build_lock.lock()?;
+    // Converting a held lock is unspecified and may deadlock, so publication releases the
+    // exclusive lock. The entry can be evicted before the shared lock is acquired.
+    while !lock_present()? {
+        let temp = tempfile::tempdir_in(root)?;
+        build(temp.path())?;
+        if !temp.path().join(LEAN_MODULE).is_file() {
+            return Err(std::io::Error::other("Lean module build produced no .olean"));
+        }
         lock.lock()?;
         if !dir.join(LEAN_MODULE).is_file() {
-            let temp = tempfile::tempdir_in(root)?;
-            build(temp.path())?;
-            if !temp.path().join(LEAN_MODULE).is_file() {
-                return Err(std::io::Error::other("Lean module build produced no .olean"));
-            }
             if dir.try_exists()? {
                 fs::remove_dir_all(&dir)?;
             }
@@ -3264,6 +3278,8 @@ fn locked_lean_module(
         lock.set_modified(std::time::SystemTime::now())?;
         lock.unlock()?;
     }
+    drop(build_lock);
+    Ok(LeanModule { dir, _shared: lock })
 }
 
 /// Removes the least recently used entries of `root` until the rest fit in `max_bytes`, keeping
@@ -5138,6 +5154,50 @@ mod lean_cache_tests {
         other.unlock().expect("unlock");
         drop(hit);
         other.try_lock().expect("dropping the module unlocks the entry");
+    }
+
+    #[test]
+    fn concurrent_misses_share_one_build_without_waiting_for_its_users() {
+        const WORKERS: usize = 8;
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        let key = key(0);
+        let builds = std::sync::atomic::AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(WORKERS);
+        let holders = std::sync::Mutex::new(0);
+        let acquired = std::sync::Condvar::new();
+        let all_held: Vec<bool> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..WORKERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let module = locked_lean_module(root, &key, |dir| {
+                            builds.fetch_add(1, Ordering::Relaxed);
+                            std::thread::sleep(Duration::from_millis(150));
+                            fs::write(dir.join(LEAN_MODULE), [0u8; 100])
+                        })
+                        .expect("module");
+                        *holders.lock().expect("holders") += 1;
+                        acquired.notify_all();
+                        // Every worker keeps its module until all workers hold one.
+                        let timed_out = acquired
+                            .wait_timeout_while(
+                                holders.lock().expect("holders"),
+                                Duration::from_secs(20),
+                                |held| *held < WORKERS,
+                            )
+                            .expect("holders")
+                            .1
+                            .timed_out();
+                        drop(module);
+                        !timed_out
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|worker| worker.join().expect("worker")).collect()
+        });
+        assert_eq!(all_held, [true; WORKERS], "a worker waited for another worker's module");
+        assert_eq!(builds.load(Ordering::Relaxed), 1);
     }
 
     #[test]
