@@ -68,7 +68,8 @@ fn error(detail: impl Into<String>) -> LangError {
 }
 
 /// One component of a hierarchical Lean name.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(untagged)]
 pub enum NamePart {
     /// String component.
     Str(String),
@@ -77,7 +78,7 @@ pub enum NamePart {
 }
 
 /// Structural Lean name: its components from the root.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 pub struct LeanName(pub Vec<NamePart>);
 
 fn simple_part(part: &str) -> bool {

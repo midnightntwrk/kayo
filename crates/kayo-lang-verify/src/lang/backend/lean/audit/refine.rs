@@ -25,7 +25,7 @@
 //! same comparator run.
 
 use super::super::TOOLCHAIN;
-use super::super::stmt_digest::{ExportIndex, LeanName, NamePart};
+use super::super::stmt_digest::{ExportIndex, LeanName};
 use super::super::v2::{
     V2Manifest, check_lean_root, header_imports, lint_v2_prover_source, lint_v2_source,
     proof_only_mentions, v2_lake_manifest, v2_lakefile,
@@ -410,9 +410,7 @@ fn resolved_package_dirs(stage: &Path) -> io::Result<Vec<PathBuf>> {
     let manifest: ResolvedManifest =
         serde_json::from_slice(&fs::read(stage.join("lake-manifest.json"))?)
             .map_err(Error::other)?;
-    let packages_dir = manifest
-        .packages_dir
-        .unwrap_or_else(|| PathBuf::from(".lake/packages"));
+    let packages_dir = manifest.packages_dir();
     manifest
         .packages
         .iter()
@@ -637,21 +635,25 @@ fn package_lean_path(dir: &Path) -> io::Result<OsString> {
     std::env::join_paths(lean_path).map_err(Error::other)
 }
 
-/// Marker of the result line of [`PACKAGE_OWNED_PROBE`].
-const PACKAGE_OWNED_MARKER: &str = "KAYO_PACKAGE_OWNED ";
-
-/// Lean program of [`collect_package_owned_constants`]. It imports the module named by
-/// `KAYO_OWNED_MODULE` without loading environment extensions or plugins, so no code of the
-/// package runs, and prints every constant of each imported module whose `.olean` resolves
-/// strictly inside `.lake/build/lib/lean` of the working directory, as name component lists.
-const PACKAGE_OWNED_PROBE: &str = r#"import Lean
+/// Start of a Lean program that prints a name as the JSON array read by [`LeanName`].
+pub(super) const NAME_PARTS_HEADER: &str = "import Lean
 open Lean
 
 partial def kayoNameParts : Name → Array Json
   | .anonymous => #[]
   | .str p s => (kayoNameParts p).push (toJson s)
   | .num p n => (kayoNameParts p).push (toJson n)
+";
 
+/// Marker of the result line of [`PACKAGE_OWNED_PROBE`].
+const PACKAGE_OWNED_MARKER: &str = "KAYO_PACKAGE_OWNED ";
+
+/// Lean program of [`collect_package_owned_constants`], after [`NAME_PARTS_HEADER`].
+/// It imports the module named by `KAYO_OWNED_MODULE` without loading environment extensions or
+/// plugins, so no code of the package runs, and prints every constant of each imported module
+/// whose `.olean` resolves strictly inside `.lake/build/lib/lean` of the working directory, as
+/// name component lists.
+const PACKAGE_OWNED_PROBE: &str = r#"
 #eval show IO Unit from do
   let some text ← IO.getEnv "KAYO_OWNED_MODULE"
     | throw <| IO.userError "KAYO_OWNED_MODULE is not set"
@@ -688,7 +690,7 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     #[derive(serde::Deserialize)]
     struct Probe {
         root_owned: bool,
-        constants: Vec<Vec<serde_json::Value>>,
+        constants: BTreeSet<LeanName>,
     }
     let dir = dir.canonicalize()?;
     let mounts = LakeMounts {
@@ -701,7 +703,7 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     let lean = toolchain_bin()?.join("lean");
     let (spec, _) = sandboxed_tool(&dir, &lean, &["--stdin".to_owned()], &mounts)?;
     let out = spec
-        .stdin_bytes(PACKAGE_OWNED_PROBE)
+        .stdin_bytes([NAME_PARTS_HEADER, PACKAGE_OWNED_PROBE].concat())
         .timeout(std::time::Duration::from_secs(600))
         .run()
         .map_err(proc_err)?;
@@ -731,25 +733,7 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
             "`{module}` does not resolve to an .olean inside the package's {LAKE_LEAN_LIB_DIR}"
         )));
     }
-    probe
-        .constants
-        .into_iter()
-        .map(|parts| {
-            parts
-                .into_iter()
-                .map(|part| match part {
-                    serde_json::Value::String(s) => Ok(NamePart::Str(s)),
-                    serde_json::Value::Number(n) => n.as_u64().map(NamePart::Num).ok_or_else(|| {
-                        other(format!("malformed name component {n} in the ownership probe"))
-                    }),
-                    other_part => Err(other(format!(
-                        "malformed name component {other_part} in the ownership probe"
-                    ))),
-                })
-                .collect::<io::Result<Vec<_>>>()
-                .map(LeanName)
-        })
-        .collect()
+    Ok(probe.constants)
 }
 
 /// Statement exports of a chain gate, taken by [`export_chain_gate_digests`].
@@ -1530,6 +1514,7 @@ pub(crate) mod tests {
     };
     use super::*;
     use crate::lang::ast::ConstNatExpr;
+    use crate::lang::backend::lean::stmt_digest::NamePart;
     use std::time::Instant;
 
     const SIM_R: &str = "namespace Toy\n\ndef simR (a b : Nat) : Prop := a = b\n\nend Toy\n\n";

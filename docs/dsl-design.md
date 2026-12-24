@@ -447,6 +447,7 @@ machine SigmaProtocol {
    The audit permits only `propext`, `Classical.choice` and `Quot.sound` as axioms.
    The emitter splits declarations into `Spec/<Module>.lean` by source owner.
    `kayo lean audit <dir>` checks the exported declarations and replays the same export through the kernel.
+   A package that redefines a standard constant such as `Nat.add` or `propext` must be audited with `--paranoid`, because the default audit trusts those names and can accept a proof of `False` from them.
    Hillclimb also uses `lake comparator` to compare law theorem statements with generated propositions.
 
 ### NativeLayer batch execution

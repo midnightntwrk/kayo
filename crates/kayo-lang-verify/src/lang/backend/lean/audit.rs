@@ -24,7 +24,7 @@ pub use refine::{
 pub(crate) use refine::tests::{lake_lock, live_package as live_toy_package};
 
 use super::TOOLCHAIN;
-use super::stmt_digest::{NamePart, render_child};
+use super::stmt_digest::{LeanName, NamePart, render_child};
 use crate::lang::cache::{
     ArtifactCache, CacheKey, LeanReplayKey, detect_external_tools, load_outcome_record,
     store_outcome_record,
@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, BufRead as _, BufReader, Error};
+use std::io::{self, BufRead, BufReader, Error};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -440,7 +440,7 @@ fn parse_axioms_string(detail: &str) -> Vec<String> {
     let mut out: Vec<String> = body
         .split(',')
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+        .filter(|s| !matches!(s.to_ascii_lowercase().as_str(), "" | "none" | "uses no axioms"))
         .map(ToOwned::to_owned)
         .collect();
     out.sort();
@@ -653,17 +653,32 @@ fn verify_leanexport_policy(
         return Err(Error::other("no Lean modules found to audit"));
     }
     let stdlib = stdlib_opaques(dir)?;
-    let mut child = kayo_process::StreamingChild::spawn(
-        &lake_command()
-            .current_dir(dir)
-            .args(["env", "leanexport"])
-            .args(modules)
-            .stderr_mode(kayo_process::StderrMode::Piped),
-    )
-    .map_err(proc_err)?;
+    let theorems = discover_package_theorems(dir)?;
+    let spec = lake_command()
+        .current_dir(dir)
+        .args(["env", "leanexport"])
+        .args(modules)
+        .stderr_mode(kayo_process::StderrMode::Piped);
+    read_export(&spec, |export| {
+        let violations = Vec::new();
+        verify_export(export.lines(), stdlib, violations, &theorems, policy, io::sink())
+            .map(|(theorems, _)| theorems)
+    })
+}
+
+/// Run the exporter `spec` and `read` its output.
+///
+/// # Errors
+/// Fails when the exporter does not exit successfully, whatever `read` returned: an export that
+/// ends early can still be well formed.
+fn read_export<T>(
+    spec: &kayo_process::ProcessSpec,
+    read: impl FnOnce(BufReader<std::process::ChildStdout>) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut child = kayo_process::StreamingChild::spawn(spec).map_err(proc_err)?;
     let stdout = child
         .take_stdout()
-        .ok_or_else(|| Error::other("missing leanexport stdout pipe"))?;
+        .ok_or_else(|| Error::other("missing Lean export stdout pipe"))?;
     let stderr = child.take_stderr();
     let err_thread = std::thread::spawn(move || {
         let mut buf = String::new();
@@ -672,45 +687,66 @@ fn verify_leanexport_policy(
         }
         buf
     });
-    let mut names = BTreeMap::<u64, String>::new();
-    names.insert(0, String::new());
-    let mut violations = Vec::new();
-    let declared = discover_package_theorems(dir)?;
+    let result = read(BufReader::new(stdout));
+    let status = child.wait()?;
+    let stderr_text = err_thread.join().unwrap_or_default();
+    if !status.success() {
+        let read_error = result.err().map(|e| format!("\n{e}")).unwrap_or_default();
+        return Err(Error::other(format!(
+            "Lean export failed ({status}): {stderr_text}{read_error}"
+        )));
+    }
+    result
+}
+
+/// Copy the NDJSON `lines` of an export to `out`, enforce `policy` on them, and return those of
+/// `theorems` that they declare and every constant that they declare.
+///
+/// # Errors
+/// Fails when `violations` is not empty or an exported declaration violates `policy`.
+fn verify_export(
+    lines: impl Iterator<Item = io::Result<String>>,
+    stdlib_opaques: &BTreeSet<String>,
+    mut violations: Vec<String>,
+    theorems: &BTreeSet<String>,
+    policy: AuditPolicy,
+    out: impl io::Write,
+) -> io::Result<(Vec<String>, BTreeSet<String>)> {
+    use std::io::Write as _;
+    let mut writer = io::BufWriter::new(out);
+    let mut names = BTreeMap::from([(0, String::new())]);
+    let mut declared = BTreeSet::new();
     let mut package_theorems = BTreeSet::new();
 
-    for line in BufReader::new(stdout).lines() {
+    for line in lines {
         let line = line?;
+        writer.write_all(line.as_bytes())?;
+        writer.write_all(b"\n")?;
         if line.is_empty() || line.starts_with("{\"ie\":") || line.starts_with("{\"il\":") {
             continue;
         }
-        let val: serde_json::Value = serde_json::from_str(&line)
-            .map_err(|e| Error::other(format!("malformed leanexport NDJSON: {e}")))?;
+        let val: serde_json::Value = serde_json::from_str(&line).map_err(malformed_export)?;
         record_export_name(&val, &mut names);
+        declared.extend(declared_name_ids(&val).filter_map(|id| names.get(&id).cloned()));
         check_export_record(
             &val,
             &names,
             |name, violations| {
-                if !stdlib.contains(name) {
+                if !stdlib_opaques.contains(name) {
                     violations.push(format!("non-total opaque/partial declaration `{name}`"));
                 }
             },
             policy,
             &mut violations,
             |name| {
-                if declared.contains(name) {
+                if theorems.contains(name) {
                     package_theorems.insert(name.to_owned());
                 }
             },
         );
     }
+    writer.flush()?;
 
-    let status = child.wait()?;
-    let stderr_text = err_thread.join().unwrap_or_default();
-    if !status.success() {
-        return Err(Error::other(format!(
-            "leanexport policy pass failed ({status}): {stderr_text}"
-        )));
-    }
     if !violations.is_empty() {
         violations.truncate(10);
         return Err(Error::other(format!(
@@ -718,7 +754,12 @@ fn verify_leanexport_policy(
             violations.join("\n  - ")
         )));
     }
-    Ok(package_theorems.into_iter().collect())
+    Ok((package_theorems.into_iter().collect(), declared))
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "used as a `map_err` function")]
+fn malformed_export(e: serde_json::Error) -> Error {
+    Error::other(format!("malformed leanexport NDJSON: {e}"))
 }
 
 /// Comment- and string-literal-aware source scan rejecting `@[implemented_by ...]` (which lives
@@ -1126,107 +1167,183 @@ fn lakefile_toml_covers_root(src: &str, root: &str) -> bool {
     false
 }
 
-/// Stream `leanexport` once into an immutable file `export_out` while simultaneously enforcing
-/// Kayo's totality and isolation policy on those exact bytes.
-fn export_and_verify_policy(
-    dir: &Path,
-    modules: &[String],
-    policy: AuditPolicy,
-    export_out: &Path,
-) -> io::Result<Vec<String>> {
-    if modules.is_empty() {
-        return Err(Error::other("no Lean modules found to audit"));
-    }
-    std::thread::scope(|scope| {
-        let stdlib = scope.spawn(|| stdlib_opaques(dir));
-        let mut opaques = Vec::new();
-        let names = export_package(dir, modules, policy, export_out, &mut opaques)?;
-        let stdlib = stdlib
-            .join()
-            .map_err(|_| Error::other("stdlib export panicked"))??;
-        if let Some(name) = opaques.iter().find(|name| !stdlib.contains(*name)) {
-            return Err(Error::other(format!(
-                "Lean totality/isolation policy rejected package:\n  - non-total opaque/partial declaration `{name}`"
-            )));
-        }
-        Ok(names)
-    })
+/// Lean program of [`export_package`], after [`refine::NAME_PARTS_HEADER`], run as
+/// `<search path> <package directory> <dependency directory> <audited module>...`.
+///
+/// It exports the constants of the package with their reference closure in the format of
+/// `leanexport`, after one line that holds a [`PackageConstants`].
+/// The package owns each library directory of the search path that is inside the package
+/// directory and outside the directory of fetched dependencies, and each one that holds an
+/// audited module, which a `buildDir` can place elsewhere.
+/// So it owns the path dependencies nested in it, and no other dependency.
+/// An unsafe constant is omitted, as `leanexport` does, and so is the internal partial definition
+/// that the compiler declares beside a recursive function: no safe constant can refer to either.
+/// A module belongs to a standard library only if its artifact is in the toolchain, so a
+/// dependency module of that name does not.
+/// The modules are imported without environment extensions, so no code of the package runs.
+const PACKAGE_EXPORT_PROGRAM: &str = r#"
+def main (args : List String) : IO Unit := do
+  let path :: dir :: fetched :: modules := args
+    | throw <| IO.userError "missing arguments"
+  let path := System.SearchPath.parse path
+  let toolchain ← getBuildDir
+  initSearchPath toolchain path
+  let inside (dir file : System.FilePath) : Bool :=
+    file.toString.startsWith (dir.toString ++ System.FilePath.pathSeparator.toString)
+  let audited := modules.toArray.map String.toName
+  let mut own := path.filter fun lib => inside dir lib && !inside fetched lib
+  for m in audited do
+    let olean ← findOLean m
+    own := own ++ path.filter fun lib => inside lib olean && !own.contains lib
+  let stdlib ← IO.FS.realPath (toolchain / "lib" / "lean")
+  let env ← importModules (audited.map ({ module := · })) {} (loadExts := false)
+  let mut constants := #[]
+  let mut opaques := #[]
+  for m in env.header.moduleNames, data in env.header.moduleData do
+    let olean ← findOLean m
+    if own.any (inside · olean) then
+      for name in data.constNames do
+        let some info := env.find? name
+          | throw <| IO.userError s!"{name} is not in the environment"
+        unless info.isUnsafe || (info.isPartial && name.isInternal) do
+          constants := constants.push name
+    else if [`Init, `Std, `Lean].contains m.getRoot && inside stdlib (← IO.FS.realPath olean) then
+      for info in data.constants do
+        if info matches .opaqueInfo _ then
+          opaques := opaques.push info.name
+  IO.println (Json.mkObj [("own", toJson (constants.map kayoNameParts)),
+    ("stdlib_opaques", toJson (opaques.map kayoNameParts)),
+    ("kore_lean", toJson (env.header.moduleNames.filter (·.getRoot == `KoreLean)))]).compress
+  LeanExport.dumpEnv env (some constants.toList)
+"#;
+
+/// First line that [`PACKAGE_EXPORT_PROGRAM`] prints.
+#[derive(Deserialize)]
+struct PackageConstants {
+    /// Constants that the export must declare.
+    own: Vec<LeanName>,
+    /// The `opaque` constants of the imported `Init`, `Std` and `Lean` modules of the toolchain.
+    stdlib_opaques: Vec<LeanName>,
+    /// Imported modules of the `KoreLean` library.
+    kore_lean: Vec<String>,
 }
 
+/// `LEAN_PATH` that Lake gives the package in `dir`, with the library directory of every package
+/// under its configured `buildDir` and `leanLibDir`.
+fn lake_lean_path(dir: &Path) -> io::Result<String> {
+    let out = lake_command()
+        .current_dir(dir)
+        .args(["env", "printenv", "LEAN_PATH"])
+        .run()
+        .map_err(proc_err)?;
+    checked_output(&out, "lake env")?;
+    let stdout = out.stdout_lossy();
+    let path = stdout.lines().last().unwrap_or_default();
+    Ok(path.to_owned())
+}
+
+/// Export every constant of the package in `dir`, with the constants it refers to, to
+/// `export_out`, and enforce Kayo's totality and isolation policy on those exact bytes.
+///
+/// A constant of the toolchain or of a dependency outside `dir` that no constant of the package
+/// refers to is not exported.
 fn export_package(
     dir: &Path,
     modules: &[String],
     policy: AuditPolicy,
     export_out: &Path,
-    opaques: &mut Vec<String>,
 ) -> io::Result<Vec<String>> {
-    use std::io::Write as _;
-    let mut child = kayo_process::StreamingChild::spawn(
-        &lake_command()
-            .current_dir(dir)
-            .args(["env", "leanexport"])
-            .args(modules)
-            .stderr_mode(kayo_process::StderrMode::Piped),
-    )
-    .map_err(proc_err)?;
-    let stdout = child
-        .take_stdout()
-        .ok_or_else(|| Error::other("missing leanexport stdout pipe"))?;
-    let stderr = child.take_stderr();
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut s) = stderr {
-            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
-        }
-        buf
-    });
-    let mut writer = io::BufWriter::new(fs::File::create(export_out)?);
-    let mut names = BTreeMap::<u64, String>::new();
-    names.insert(0, String::new());
-    let mut violations = Vec::new();
-    let declared = discover_package_theorems(dir)?;
-    let mut package_theorems = BTreeSet::new();
+    let dir = dir.canonicalize()?;
+    let manifest: ResolvedManifest =
+        serde_json::from_slice(&fs::read(dir.join("lake-manifest.json"))?).map_err(Error::other)?;
+    let mut program = tempfile::Builder::new()
+        .prefix("kayo-lean-export-")
+        .suffix(".lean")
+        .tempfile()?;
+    let source = [
+        "import LeanExport.Basic\n",
+        refine::NAME_PARTS_HEADER,
+        PACKAGE_EXPORT_PROGRAM,
+    ]
+    .concat();
+    io::Write::write_all(&mut program, source.as_bytes())?;
+    // The package is not on the search path of the program itself, so it cannot shadow a module
+    // that the program imports.
+    let spec = kayo_process::ProcessSpec::new(toolchain_bin()?.join("lean"))
+        .current_dir(&dir)
+        .env_remove("LEAN_PATH")
+        .arg("--run")
+        .arg(program.path())
+        .arg(lake_lean_path(&dir)?)
+        .arg(&dir)
+        .arg(dir.join(manifest.packages_dir()))
+        .args(modules)
+        .stderr_mode(kayo_process::StderrMode::Piped);
+    let theorems = discover_package_theorems(&dir)?;
+    read_export(&spec, |export| {
+        read_package_export(export, &theorems, policy, fs::File::create(export_out)?)
+    })
+}
 
-    for line in BufReader::new(stdout).lines() {
-        let line = line?;
-        writer.write_all(line.as_bytes())?;
-        writer.write_all(b"\n")?;
-        if line.is_empty() || line.starts_with("{\"ie\":") || line.starts_with("{\"il\":") {
-            continue;
-        }
-        let val: serde_json::Value = serde_json::from_str(&line)
-            .map_err(|e| Error::other(format!("malformed leanexport NDJSON: {e}")))?;
-        record_export_name(&val, &mut names);
-        check_export_record(
-            &val,
-            &names,
-            |name, _| opaques.push(name.to_owned()),
-            policy,
-            &mut violations,
-            |name| {
-                if declared.contains(name) {
-                    package_theorems.insert(name.to_owned());
-                }
-            },
+/// Copy the export printed by [`PACKAGE_EXPORT_PROGRAM`] to `out`, enforce `policy` on it, and
+/// return those of `theorems` that it contains.
+///
+/// # Errors
+/// Fails when a constant that the first line lists is not declared in the export.
+/// `lake check --from-export` accepts an export that lacks constants, so no later step does.
+fn read_package_export(
+    export: impl BufRead,
+    theorems: &BTreeSet<String>,
+    policy: AuditPolicy,
+    out: impl io::Write,
+) -> io::Result<Vec<String>> {
+    let mut lines = export.lines();
+    let first = lines
+        .next()
+        .ok_or_else(|| Error::other("the Lean export is empty"))??;
+    let constants: PackageConstants = serde_json::from_str(&first).map_err(malformed_export)?;
+    let opaques = constants
+        .stdlib_opaques
+        .iter()
+        .map(LeanName::to_string)
+        .collect();
+    let mut violations = Vec::new();
+    if !policy.allow_kore_lean {
+        violations.extend(
+            constants
+                .kore_lean
+                .iter()
+                .map(|module| format!("forbidden KoreLean import `{module}`")),
         );
     }
-    writer.flush()?;
+    let (theorems, declared) =
+        verify_export(lines, &opaques, violations, theorems, policy, out)?;
+    let mut missing = constants
+        .own
+        .iter()
+        .map(LeanName::to_string)
+        .filter(|name| !declared.contains(name));
+    if let Some(name) = missing.next() {
+        return Err(Error::other(format!(
+            "the Lean export lacks {} constant(s) of the package, among them `{name}`",
+            missing.count() + 1
+        )));
+    }
+    Ok(theorems)
+}
 
-    let status = child.wait()?;
-    let stderr_text = err_thread.join().unwrap_or_default();
-    if !status.success() {
-        return Err(Error::other(format!(
-            "leanexport policy pass failed ({status}): {stderr_text}"
-        )));
-    }
-    if !violations.is_empty() {
-        violations.truncate(10);
-        return Err(Error::other(format!(
-            "Lean totality/isolation policy rejected package:\n  - {}",
-            violations.join("\n  - ")
-        )));
-    }
-    Ok(package_theorems.into_iter().collect())
+/// Name identifiers of the constants that one export record declares.
+fn declared_name_ids(record: &serde_json::Value) -> impl Iterator<Item = u64> {
+    let single = ["axiom", "def", "opaque", "quot", "thm"]
+        .into_iter()
+        .filter_map(|kind| record.get(kind));
+    let inductive = ["types", "ctors", "recs"]
+        .into_iter()
+        .filter_map(|field| record.get("inductive")?.get(field)?.as_array())
+        .flatten();
+    single
+        .chain(inductive)
+        .filter_map(|constant| constant.get("name")?.as_u64())
 }
 
 fn verify_kernel_reports(
@@ -1973,7 +2090,7 @@ fn run_lake_check(
         .prefix("kayo-lean-export-")
         .suffix(".ndjson")
         .tempfile()?;
-    let theorem_names = export_and_verify_policy(dir, modules, policy, export_tmp.path())?;
+    let theorem_names = export_package(dir, modules, policy, export_tmp.path())?;
     let theorems = theorem_names.len();
 
     let replay = ReplayPolicy {
@@ -2287,6 +2404,14 @@ struct ResolvedManifest {
     packages: Vec<ResolvedPackage>,
 }
 
+impl ResolvedManifest {
+    fn packages_dir(&self) -> &Path {
+        self.packages_dir
+            .as_deref()
+            .unwrap_or_else(|| Path::new(".lake/packages"))
+    }
+}
+
 #[derive(Deserialize)]
 struct ResolvedPackage {
     name: String,
@@ -2328,9 +2453,7 @@ fn verify_prelude_resolution(ws: &Path, prelude: &Path) -> io::Result<()> {
     let manifest: ResolvedManifest =
         serde_json::from_slice(&fs::read(ws.join("lake-manifest.json"))?).map_err(Error::other)?;
     let trusted = prelude.canonicalize()?;
-    let packages_dir = manifest
-        .packages_dir
-        .unwrap_or_else(|| PathBuf::from(".lake/packages"));
+    let packages_dir = manifest.packages_dir();
     let mut pinned = false;
     for package in &manifest.packages {
         let name = package.name.trim_matches(['«', '»']);
@@ -2732,7 +2855,258 @@ def s : String := "implemented_by"
             ]
         );
         assert!(parse_axioms_string("Uses axioms: none").is_empty());
+        assert!(parse_axioms_string("Uses no axioms").is_empty());
     }
+
+    const PROOF_LAKEFILE: &str =
+        "name = \"proof\"\ndefaultTargets = [\"Proof\"]\n[[lean_lib]]\nname = \"Proof\"\n";
+
+    fn write_files(dir: &Path, files: &[(&str, &str)]) {
+        for (file, text) in files {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    fn proof_package(source: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        write_files(
+            dir.path(),
+            &[
+                ("lean-toolchain", TOOLCHAIN),
+                ("lakefile.toml", PROOF_LAKEFILE),
+                ("Proof.lean", source),
+            ],
+        );
+        dir
+    }
+
+    /// Workspace with the package `proof`, whose module `Proof` is `source`, and the package
+    /// `dep`, whose library `lib` has the only module `module`, at the path `dep` from `proof`.
+    fn dependent_package(source: &str, dep: &str, module: &str, text: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let proof = dir.path().join("proof");
+        fs::create_dir(&proof).unwrap();
+        let (lib, _) = module.split_once('.').unwrap_or((module, ""));
+        write_files(
+            &proof,
+            &[
+                ("lean-toolchain", TOOLCHAIN),
+                (
+                    "lakefile.toml",
+                    &format!("{PROOF_LAKEFILE}[[require]]\nname = \"dep\"\npath = \"{dep}\"\n"),
+                ),
+                ("Proof.lean", source),
+                (&format!("{dep}/lean-toolchain"), TOOLCHAIN),
+                (
+                    &format!("{dep}/lakefile.toml"),
+                    &format!(
+                        "name = \"dep\"\n[[lean_lib]]\nname = \"{lib}\"\nglobs = [\"{module}\"]\n"
+                    ),
+                ),
+                (&format!("{dep}/{}.lean", module.replace('.', "/")), text),
+            ],
+        );
+        dir
+    }
+
+    fn rejection(dir: &Path) -> String {
+        audit(dir, false).unwrap_err().to_string()
+    }
+
+    fn audit(dir: &Path, paranoid: bool) -> io::Result<AuditSummary> {
+        run_with_policy(dir, Mode::Audit { paranoid }, AuditPolicy::default())
+    }
+
+    #[test]
+    fn package_export_holds_every_package_constant_and_no_unused_library() {
+        let dir = proof_package(
+            "inductive Tree where\n  | leaf : Tree\n  | node : Tree → Tree → Tree\n\n\
+             def Tree.isLeaf : Tree → Bool\n  | .leaf => true\n  | .node _ _ => false\n\n\
+             private theorem unused : True := trivial\n\n\
+             theorem Tree.isLeaf_leaf : Tree.leaf.isLeaf = true := rfl\n",
+        );
+        let summary = audit(dir.path(), false).unwrap();
+        assert_eq!(summary.axioms, ["propext"]);
+        assert_eq!(summary.theorem_names, ["Tree.isLeaf_leaf"]);
+
+        let out = dir.path().join("export.ndjson");
+        let modules = ["Proof".to_owned()];
+        export_package(dir.path(), &modules, AuditPolicy::default(), &out).unwrap();
+        let mut names = BTreeMap::from([(0, String::new())]);
+        let mut declared = BTreeSet::new();
+        for line in fs::read_to_string(&out).unwrap().lines() {
+            let record = serde_json::from_str(line).unwrap();
+            record_export_name(&record, &mut names);
+            declared.extend(declared_name_ids(&record).map(|id| names[&id].clone()));
+        }
+        for name in ["Tree", "Tree.node", "Tree.rec", "Tree.isLeaf", "Bool"] {
+            assert!(declared.contains(name), "{name}");
+        }
+        assert!(declared.iter().any(|name| name.ends_with(".unused")));
+        assert!(!declared.contains("Classical.choice"));
+        assert!(!declared.contains("List.map"));
+    }
+
+    #[test]
+    fn package_constant_missing_from_the_export_fails() {
+        let read = |declared: &str| {
+            let export = format!(
+                "{{\"own\":{declared},\"stdlib_opaques\":[],\"kore_lean\":[]}}\n\
+                 {{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Own\"}}}}\n\
+                 {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"kept\"}}}}\n\
+                 {{\"in\":3,\"str\":{{\"pre\":1,\"str\":\"lost\"}}}}\n\
+                 {{\"thm\":{{\"name\":2}}}}\n"
+            );
+            read_package_export(
+                export.as_bytes(),
+                &BTreeSet::from(["Own.kept".to_owned()]),
+                AuditPolicy::default(),
+                io::sink(),
+            )
+        };
+        assert_eq!(read(r#"[["Own","kept"]]"#).unwrap(), ["Own.kept"]);
+        let error = read(r#"[["Own","kept"],["Own","lost"]]"#)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("lacks 1 constant") && error.contains("`Own.lost`"), "{error}");
+    }
+
+    #[test]
+    fn unused_private_partial_and_opaque_are_rejected_by_name() {
+        for source in [
+            "private partial def hidden (n : Nat) : Nat := hidden n\n",
+            "private opaque hidden : Nat\n",
+        ] {
+            let error = rejection(proof_package(source).path());
+            assert!(
+                error.contains("non-total") && error.contains(".hidden`"),
+                "{source}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn unused_constants_of_a_nested_dependency_only_are_checked() {
+        let source = "import Dep\ntheorem fine : True := trivial\n";
+        let bad = "theorem depbad : False := sorry\n";
+        let nested = dependent_package(source, "dep", "Dep", bad);
+        let error = rejection(&nested.path().join("proof"));
+        assert!(error.contains("sorryAx"), "{error}");
+
+        let outside = dependent_package(source, "../dep", "Dep", bad);
+        audit(&outside.path().join("proof"), false).unwrap();
+    }
+
+    #[test]
+    fn relocated_library_directories_are_checked() {
+        let outside = tempfile::tempdir().unwrap();
+        for setting in [
+            "buildDir = \"out\"".to_owned(),
+            "leanLibDir = \"ll\"".to_owned(),
+            format!("buildDir = {:?}", outside.path()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let proof = dir.path().join("proof");
+            let package = |source| {
+                write_files(
+                    &proof,
+                    &[
+                        ("lean-toolchain", TOOLCHAIN),
+                        ("lakefile.toml", &format!("{setting}\n{PROOF_LAKEFILE}")),
+                        ("Proof.lean", source),
+                    ],
+                );
+            };
+            package("theorem good : True := trivial\n");
+            assert_eq!(audit(&proof, false).unwrap().theorem_names, ["good"]);
+            package("theorem bad : False := sorry\n");
+            let error = rejection(&proof);
+            assert!(error.contains("sorryAx"), "{setting}: {error}");
+        }
+    }
+
+    #[test]
+    fn opaque_of_a_module_that_only_looks_standard_is_rejected() {
+        let source = "import Std.Zed\ntheorem good : zed = zed := rfl\n";
+        for dep in ["dep", "../dep"] {
+            let dir = dependent_package(source, dep, "Std.Zed", "opaque zed : Nat\n");
+            let error = rejection(&dir.path().join("proof"));
+            assert!(error.contains("declaration `zed`"), "{dep}: {error}");
+        }
+    }
+
+    #[test]
+    fn unreferenced_kore_lean_import_is_rejected() {
+        let dir = dependent_package(
+            "import KoreLean.Logic\ntheorem good : True := trivial\n",
+            "../dep",
+            "KoreLean.Logic",
+            "theorem unused : True := trivial\n",
+        );
+        let proof = dir.path().join("proof");
+        let error = rejection(&proof);
+        assert!(error.contains("import `KoreLean.Logic`"), "{error}");
+        let policy = AuditPolicy {
+            allow_kore_lean: true,
+        };
+        run_with_policy(&proof, Mode::Audit { paranoid: false }, policy).unwrap();
+    }
+
+    #[test]
+    fn failed_exporter_is_rejected_after_a_well_formed_export() {
+        let run = |script: &str| {
+            let spec = kayo_process::ProcessSpec::new("sh")
+                .args(["-c", script])
+                .stderr_mode(kayo_process::StderrMode::Piped);
+            read_export(&spec, |export| export.lines().collect::<io::Result<Vec<_>>>())
+        };
+        assert_eq!(run("echo whole").unwrap(), ["whole"]);
+        let error = run("echo whole; echo reason >&2; exit 3").unwrap_err().to_string();
+        assert!(error.contains("reason"), "{error}");
+    }
+
+    #[test]
+    fn paranoid_audit_rejects_a_redefined_nat() {
+        let dir = proof_package(REDEFINED_NAT);
+        let error = audit(dir.path(), true).unwrap_err().to_string();
+        assert!(
+            error.contains("rejected package") && error.contains("Nat.add"),
+            "{error}"
+        );
+    }
+
+    /// Proof of `False` from a `Nat.add` that disagrees with the arithmetic built into a kernel.
+    const REDEFINED_NAT: &str = r"prelude
+set_option autoImplicit false
+set_option genCtorIdx false
+universe u v
+unsafe axiom lcErased : Type
+unsafe axiom lcAny : Type
+inductive False : Prop
+inductive True : Prop
+  | intro : True
+inductive Eq {α : Sort u} (a : α) : α → Prop
+  | refl : Eq a a
+inductive Nat : Type
+  | zero : Nat
+  | succ (n : Nat) : Nat
+@[class] inductive OfNat (α : Type u) (n : Nat) : Type u
+  | mk (x : α) : OfNat α n
+@[reducible] noncomputable def OfNat.ofNat {α : Type u} (n : Nat) [i : OfNat α n] : α :=
+  OfNat.rec (motive := fun _ => α) (fun x => x) i
+@[instance, reducible] noncomputable def instLit (n : Nat) : OfNat Nat n := OfNat.mk n
+noncomputable def Nat.add (_ _ : Nat) : Nat := Nat.zero
+theorem unfolded (a b : Nat) : Eq (Nat.add a b) Nat.zero := Eq.refl
+theorem computed : Eq (Nat.add 1 1) 2 := Eq.refl
+noncomputable def P (n : Nat) : Prop := Nat.rec (motive := fun _ => Prop) False (fun _ _ => True) n
+theorem p2 : P (Nat.succ 1) := True.intro
+theorem p2' : P 2 := p2
+theorem two_zero : Eq 2 Nat.zero :=
+  Eq.rec (motive := fun x _ => Eq x Nat.zero) (unfolded 1 1) computed
+theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
+";
 
     #[test]
     fn core_ir_proofs_four_laws_discovered_and_verified_by_lake_comparator() {
