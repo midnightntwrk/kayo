@@ -1809,3 +1809,92 @@ fn eviction_removes_least_recently_used_entries_outside_the_grace_period() {
     assert_eq!(present(), [false, true, false, true], "recent use is protected");
     assert!(root.path().join("note.txt").is_file());
 }
+
+/// Results of every test in `src`, after checking that Native and Core agree.
+#[track_caller]
+fn agreed(src: &str) -> Vec<CanonicalOutcome> {
+    let core = elaborate_spec(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let tests: Vec<_> = core.tests.iter().collect();
+    let [expected, native] = [CompareLeg::CoreEval, CompareLeg::Native]
+        .map(|leg| evaluate_core_leg_batch_with_hooks(leg, &core, &tests, &BTreeMap::new()));
+    assert_eq!(native, expected);
+    native
+}
+
+const CELL: &str = "machine Cell<const N: Nat> {
+    tapes { n: U8 }
+    rule step() { n: x => x + 1 } where { requires x < 3; }
+}
+";
+
+#[test]
+fn stored_generic_machine_instances_run_natively() {
+    let src = format!(
+        "{CELL}
+test by_let {{ let c = Cell::<4>::init({{ n: 1 }}); c.last.tapes.n }}
+test in_tuple {{ let p = (Cell::<4>::init({{ n: 1 }}), 2); p.0.last.tapes.n }}
+test in_list {{ match [Cell::<4>::init({{ n: 1 }})] {{ [c] => c.last.tapes.n, _ => 0 }} }}
+test in_option {{
+    match Option::Some(Cell::<4>::init({{ n: 1 }})) {{ Option::Some(c) => c.last.tapes.n, Option::None => 0 }}
+}}
+test by_if {{
+    let c = if 1 == 1 {{ Cell::<4>::init({{ n: 1 }}) }} else {{ Cell::<4>::init({{ n: 2 }}) }};
+    c.last.tapes.n
+}}
+test two_instances {{
+    let p = (Cell::<4>::init({{ n: 1 }}), Cell::<5>::init({{ n: 1 }}));
+    p.0.last.tapes.n + p.1.last.tapes.n - 1
+}}
+"
+    );
+    assert_eq!(agreed(&src), vec![finished("int(1)"); 6]);
+}
+
+#[test]
+fn generic_machine_tapes_states_and_laws_run_natively() {
+    let src = "
+machine G<T> { tapes { v: T, n: U8 } rule step() { n: x => x + 1 } where { requires x < 3; } }
+machine S<T> {
+    tapes { n: U8, v: T }
+    states { Idle, terminal Busy(T) }
+    rule go: Idle -> Busy(x) { n: k => k + 1, v: x => x }
+}
+law same: forall [s, t] in G::steps. s.tapes.v == t.tapes.v;
+test tape { G::<U8>::init({ v: 3, n: 0 }).last.tapes.v + 100 }
+test payload { match S::<U8>::run({ n: 0, v: 5 }).last.state { S::Busy(x) => x, _ => 0 } }
+test law_u8 { same(G::<U8>::run({ v: 3, n: 0 })) }
+test law_bool { same(G::<Bool>::run({ v: true, n: 0 })) }
+";
+    let expected = ["int(103)", "int(5)", "bool(true)", "bool(true)"].map(finished);
+    assert_eq!(agreed(src), expected);
+}
+
+#[test]
+fn generic_sub_machines_run_natively() {
+    let src = format!(
+        "{CELL}
+machine C<T> {{
+    tapes {{ n: U8, v: T, c: Cell<4> }}
+    rule bump() -> U8 {{ n: x => {{ let y: Option<T> = Option::None; x + 1 }} }} where {{ x }}
+}}
+machine P {{
+    tapes {{ m: C<Bool>, k: U8 }}
+    rule go {{ m: m0 => m1, k: x => x + r }} where {{ requires x < 2; let (m1, r) = m0.bump(); }}
+}}
+test t {{
+    let m = P::run({{
+        m: C::<Bool>::init({{ n: 1, v: true, c: Cell::<4>::init({{ n: 7 }}) }}),
+        k: 0,
+    }}).last.tapes;
+    (m.k, m.m.c.n)
+}}
+"
+    );
+    assert_eq!(agreed(&src), [finished("tuple(int(3), int(7))")]);
+}
+
+#[test]
+fn explicit_fold_element_type_runs_natively() {
+    let src = "test t { List::<U8>::fold([1, 2], 0, |a, x| a + x) }";
+    assert_eq!(agreed(src), [finished("int(3)")]);
+}

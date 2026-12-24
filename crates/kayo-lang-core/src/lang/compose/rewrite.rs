@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! World-2 (`test`, `query`, `law`) sub-machine & `Pool<M>` expression rewriting.
 
+use super::instances::initialized;
 use crate::lang::ast::{Expr, TypeExpr, VariantKind};
 use crate::lang::stage::StageMachine as CoreMachine;
 use crate::lang::span::Span;
@@ -47,10 +48,11 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             hook_binds,
             span,
         } => {
+            let instance = initialized(expr, machine, machines.types, machines.machines);
             if let Some(TypeExpr::Named(inst_name, _)) = expected_ty
-                && inst_name == &format!("{machine}__Inst")
+                && inst_name == &format!("{instance}__Inst")
             {
-                return build_submachine_inst_lit(machine, fields, *span, machines);
+                return build_submachine_inst_lit(&instance, fields, *span, machines);
             }
             let new_fields = rewrite_machine_init_fields(machine, fields, machines);
             Expr::MachineInit {
@@ -338,8 +340,10 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             acc_var,
             elem_var,
             body,
+            explicit_type_args,
             span,
         } => Expr::ListFold {
+            explicit_type_args: explicit_type_args.clone(),
             list: Box::new(rewrite_expr(list, None, machines)),
             init: Box::new(rewrite_expr(init, None, machines)),
             acc_var: acc_var.clone(),

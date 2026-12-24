@@ -2016,6 +2016,7 @@ impl CanonEncode for Expr {
                 acc_var,
                 elem_var,
                 body,
+                explicit_type_args,
                 span: _,
             } => {
                 sink.write_tag(15);
@@ -2024,6 +2025,7 @@ impl CanonEncode for Expr {
                 sink.write_str(acc_var);
                 sink.write_str(elem_var);
                 body.canon_encode(sink);
+                sink.write_slice(explicit_type_args);
             }
             Self::QualCall {
                 ns,

@@ -208,6 +208,8 @@ pub struct Token {
     pub kind: TokenKind,
     /// Source span.
     pub span: Span,
+    /// `true` for an integer spelled `0x...`.
+    pub hex: bool,
 }
 
 /// Lex a `.kayo` source string into a vector of [`Token`]s terminated by [`TokenKind::Eof`].
@@ -281,6 +283,7 @@ impl<'a> Lexer<'a> {
         tokens.push(Token {
             kind: TokenKind::Eof,
             span: Span::new(self.bytes.len(), self.bytes.len(), self.line, self.col),
+            hex: false,
         });
         let trivia = std::mem::take(&mut self.trivia);
         Ok((tokens, trivia))
@@ -440,6 +443,7 @@ impl<'a> Lexer<'a> {
         Ok(Token {
             kind: TokenKind::Str(out),
             span: Span::new(start, self.i, start_line, start_col),
+            hex: false,
         })
     }
 
@@ -471,12 +475,14 @@ impl<'a> Lexer<'a> {
                 return Ok(Token {
                     kind: TokenKind::Int(val),
                     span,
+                    hex: true,
                 });
             }
             if let Some(big) = kayo_native_rt::KayoInt::from_str_radix(&raw, 16) {
                 return Ok(Token {
                     kind: TokenKind::BigInt(big.to_string()),
                     span,
+                    hex: true,
                 });
             }
             return Err(LangError::parse(
@@ -532,6 +538,7 @@ impl<'a> Lexer<'a> {
             return Ok(Token {
                 kind: TokenKind::Float(raw),
                 span,
+                hex: false,
             });
         }
         let raw: String = self.src[start..self.i]
@@ -543,12 +550,14 @@ impl<'a> Lexer<'a> {
             return Ok(Token {
                 kind: TokenKind::Int(val),
                 span,
+                hex: false,
             });
         }
         if let Some(big) = kayo_native_rt::KayoInt::from_str_radix(&raw, 10) {
             return Ok(Token {
                 kind: TokenKind::BigInt(big.to_string()),
                 span,
+                hex: false,
             });
         }
         Err(LangError::parse(
@@ -579,6 +588,7 @@ impl<'a> Lexer<'a> {
             return Token {
                 kind: TokenKind::KwBitsBang,
                 span: Span::new(start, self.i, start_line, start_col),
+                hex: false,
             };
         }
         let kind = match word {
@@ -633,6 +643,7 @@ impl<'a> Lexer<'a> {
         Token {
             kind,
             span: Span::new(start, self.i, start_line, start_col),
+            hex: false,
         }
     }
 
@@ -653,6 +664,7 @@ impl<'a> Lexer<'a> {
                 return Ok(Token {
                     kind,
                     span: Span::new(start, self.i, start_line, start_col),
+                    hex: false,
                 });
             }
         }
@@ -679,6 +691,7 @@ impl<'a> Lexer<'a> {
                 return Ok(Token {
                     kind,
                     span: Span::new(start, self.i, start_line, start_col),
+                    hex: false,
                 });
             }
         }
@@ -717,6 +730,7 @@ impl<'a> Lexer<'a> {
             return Ok(Token {
                 kind,
                 span: Span::new(start, self.i, start_line, start_col),
+                hex: false,
             });
         }
         Err(LangError::parse(

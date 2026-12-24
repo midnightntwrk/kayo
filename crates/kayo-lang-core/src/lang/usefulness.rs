@@ -97,7 +97,7 @@ pub(crate) fn analyze_typed_pats(
     use super::typed_ir::Ty;
     let domain = match subject {
         Some(Ty::Bool) => Some(Family::Bool),
-        Some(Ty::List(_) | Ty::Trace(_)) => Some(Family::List),
+        Some(Ty::List(_) | Ty::Trace(..)) => Some(Family::List),
         Some(Ty::Option(_)) => Some(Family::Option),
         Some(Ty::Result(..)) => Some(Family::Result),
         Some(Ty::Enum(n, _)) => Some(Family::Enum(n.clone())),

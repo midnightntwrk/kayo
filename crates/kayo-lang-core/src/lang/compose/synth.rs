@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Sub-machine `M__Inst` / `M__State`, `Pool<M>`, and one-shot `effect` state-passing synthesis.
 
+use super::instances::submachine;
 use super::{
     SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded, state_enum_name,
     state_pat_binders,
@@ -57,14 +58,11 @@ pub(crate) fn classify_and_synthesize_tape(
     ctx: &mut SubmachineContext<'_>,
 ) -> Result<(TapeKind, TypeExpr), LangError> {
     match ty {
-        TypeExpr::Named(mname, args) if args.is_empty() => {
-            let base_m = mname.strip_suffix("__Inst").unwrap_or(mname);
-            if ctx.machines.contains_key(base_m) {
-                ensure_machine_synthesized(base_m, ctx);
-                return Ok((
-                    TapeKind::SubMachine(base_m.to_owned()),
-                    TypeExpr::Named(format!("{base_m}__Inst"), Vec::new()),
-                ));
+        TypeExpr::Named(mname, args) => {
+            if let Some(m) = submachine(mname, args, ctx.machines) {
+                ensure_machine_synthesized(&m, ctx);
+                let inst = TypeExpr::Named(format!("{m}__Inst"), Vec::new());
+                return Ok((TapeKind::SubMachine(m), inst));
             }
             if let Some(pool_m) = mname.strip_prefix("Pool__")
                 && ctx.machines.contains_key(pool_m)
@@ -80,33 +78,25 @@ pub(crate) fn classify_and_synthesize_tape(
         }
         TypeExpr::Map(k, v) => {
             if let TypeExpr::Named(mname, args) = v.as_ref()
-                && args.is_empty()
+                && let Some(m) = submachine(mname, args, ctx.machines)
             {
-                let base_m = mname.strip_suffix("__Inst").unwrap_or(mname);
-                if ctx.machines.contains_key(base_m) {
-                    ensure_machine_synthesized(base_m, ctx);
-                    return Ok((
-                        TapeKind::MapSubMachine((**k).clone(), base_m.to_owned()),
-                        TypeExpr::Map(
-                            k.clone(),
-                            Box::new(TypeExpr::Named(format!("{base_m}__Inst"), Vec::new())),
-                        ),
-                    ));
-                }
+                ensure_machine_synthesized(&m, ctx);
+                let inst = TypeExpr::Named(format!("{m}__Inst"), Vec::new());
+                return Ok((
+                    TapeKind::MapSubMachine((**k).clone(), m),
+                    TypeExpr::Map(k.clone(), Box::new(inst)),
+                ));
             }
             Ok((TapeKind::Plain(ty.clone()), ty.clone()))
         }
         TypeExpr::Pool(inner) => {
             if let TypeExpr::Named(mname, args) = inner.as_ref()
-                && args.is_empty()
-                && ctx.machines.contains_key(mname)
+                && let Some(m) = submachine(mname, args, ctx.machines)
             {
-                ensure_machine_synthesized(mname, ctx);
-                ensure_pool_synthesized(mname, ctx);
-                return Ok((
-                    TapeKind::PoolSubMachine(mname.clone()),
-                    TypeExpr::Named(format!("Pool__{mname}"), Vec::new()),
-                ));
+                ensure_machine_synthesized(&m, ctx);
+                ensure_pool_synthesized(&m, ctx);
+                let pool = TypeExpr::Named(format!("Pool__{m}"), Vec::new());
+                return Ok((TapeKind::PoolSubMachine(m), pool));
             }
             Err(LangError::refusal(
                 "unknown-pool-machine",
@@ -1291,6 +1281,7 @@ fn thread_effects_expr(
             acc_var,
             elem_var,
             body,
+            explicit_type_args,
             span,
         } => {
             let (mut binds, nl) = thread_effects_expr(list, eff_to_handler, cur_h, ctx)?;
@@ -1305,6 +1296,7 @@ fn thread_effects_expr(
                 return Ok((
                     binds,
                     Expr::ListFold {
+                        explicit_type_args: explicit_type_args.clone(),
                         list: Box::new(nl),
                         init: Box::new(ni),
                         acc_var: acc_var.clone(),
@@ -1338,6 +1330,7 @@ fn thread_effects_expr(
                 span: *span,
             };
             let fold_e = Expr::ListFold {
+                explicit_type_args: explicit_type_args.clone(),
                 list: Box::new(nl),
                 init: Box::new(packed_init),
                 acc_var: packed_acc,
@@ -1735,6 +1728,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
 
     // `Pool__M__prune(pool: Pool__M) -> Pool__M`
     let prune_items = Expr::ListFold {
+        explicit_type_args: Vec::new(),
         list: Box::new(Expr::QualCall {
             explicit_type_args: Vec::new(),
             ns: "Map".to_owned(),

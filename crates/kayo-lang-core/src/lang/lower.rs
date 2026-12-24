@@ -20,7 +20,7 @@ use super::{
     },
     stage::StageGrammar,
     resolve::{NatBounds, nat_at_least},
-    typed_ir::{Ty, TypeTable, TypedProgram, expr_id},
+    typed_ir::{Ty, TypeTable, TypedProgram, expr_id, instance_name},
     usefulness::EnumSigs,
 };
 use CoreTy as T;
@@ -55,13 +55,13 @@ impl CoreTy {
             Ty::Result(k, v) => Self::Result(bx(k), bx(v)),
             Ty::Struct(n, ts) => Self::Struct(n.clone(), ts.iter().map(Self::from_ty).collect()),
             Ty::Enum(n, ts) => Self::Enum(n.clone(), ts.iter().map(Self::from_ty).collect()),
-            Ty::Trace(n) => Self::Trace(MachineRef::plain(n.clone())),
-            Ty::Step(n) => Self::Step(MachineRef::plain(n.clone())),
-            Ty::Tapes(n) => Self::Tapes(MachineRef::plain(n.clone())),
-            Ty::Machine(n) => Self::Struct(format!("{n}__Inst"), vec![]),
+            Ty::Trace(n, ts) => Self::Trace(machine_ref(n, ts)),
+            Ty::Step(n, ts) => Self::Step(machine_ref(n, ts)),
+            Ty::Tapes(n, ts) => Self::Tapes(machine_ref(n, ts)),
+            Ty::Machine(n, ts) => Self::Struct(format!("{}__Inst", instance_name(n, ts)), vec![]),
             Ty::Pool(x) => {
-                if let Ty::Machine(n) = x.as_ref() {
-                    Self::Struct(format!("Pool__{n}"), vec![])
+                if let Ty::Machine(n, ts) = x.as_ref() {
+                    Self::Struct(format!("Pool__{}", instance_name(n, ts)), vec![])
                 } else {
                     Self::Unit
                 }
@@ -104,6 +104,13 @@ impl CoreTy {
     }
 }
 type Scope = BTreeMap<String, VarId>;
+
+fn machine_ref(name: &str, args: &[Ty]) -> MachineRef {
+    MachineRef {
+        args: args.iter().map(generic_arg).collect(),
+        ..MachineRef::plain(name.to_owned())
+    }
+}
 
 fn generic_arg(t: &Ty) -> CoreGenericArg {
     match CoreTy::from_ty(t) {
@@ -2453,9 +2460,11 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
                 }
                 verify_expr(body, &[], &scope, &ctx)?;
             }
-            LawBody::Expr(e)
-            | LawBody::Steps { body: e, .. }
-            | LawBody::Runs { body: e, .. } => verify_expr(e, &[], &scope, &ctx)?,
+            LawBody::Expr(e) => verify_expr(e, &[], &scope, &ctx)?,
+            LawBody::Steps { machine, body, .. } | LawBody::Runs { machine, body, .. } => {
+                let params = ctx.machines.get(machine.as_str()).copied().unwrap_or_default();
+                verify_expr(body, params, &scope, &ctx)?;
+            }
         }
     }
     for m in &core.machines {
@@ -2930,15 +2939,17 @@ fn verify_type(
         },
         T::Enum(name, args) => match ctx.enums.get(name.as_str()) {
             Some(decl) => verify_type_args(name, decl, args, params, ctx),
-            None if ctx.machines.contains_key(name.as_str()) => verify_arity(name, &[], args.len()),
-            None => Err(invalid(&format!("dangling enum type `{name}`"))),
+            None => match ctx.machines.get(name.as_str()) {
+                Some(decl) => verify_type_args(name, decl, args, params, ctx),
+                None => Err(invalid(&format!("dangling enum type `{name}`"))),
+            },
         },
         T::MachineState(m) | T::Trace(m) | T::Step(m) | T::Tapes(m) => {
             let Some(decl) = ctx.machines.get(m.name.as_str()) else {
                 return Err(invalid(&format!("dangling machine type `{}`", m.name)));
             };
-            // Machine types do not carry their arguments yet.
-            if m.args.is_empty() {
+            // The state expressions of a template name it without its own parameters.
+            if m.args.is_empty() && matches!(ty, T::MachineState(_)) {
                 return Ok(());
             }
             verify_generic_args(&m.name, decl, &m.args, params, ctx)

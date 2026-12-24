@@ -2043,6 +2043,8 @@ pub enum Expr {
         elem_var: String,
         /// Step expression.
         body: Box<Expr>,
+        /// Element type written as `List::<T>::fold`, or empty.
+        explicit_type_args: Vec<TypeExpr>,
         /// Source span.
         span: Span,
     },
@@ -2323,6 +2325,9 @@ impl Expr {
                 explicit_type_args, ..
             }
             | Self::Call {
+                explicit_type_args, ..
+            }
+            | Self::ListFold {
                 explicit_type_args, ..
             } => explicit_type_args,
             _ => &[],

@@ -11,7 +11,7 @@ use super::ast::{ConstNatExpr, DeclNamespace, TypeExpr};
 use super::core_ir::{
     CalleeTarget, CoreFieldPat, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine,
     CoreProgram, CoreProgramData, CoreTy, CtorOwner, Expr, FnDecl, GrammarItem, LawBody,
-    MachineRef, Pat, QualTarget, VariantKind, WhereClause,
+    MachineRef, Pat, QualTarget, QueryClause, VariantKind, WhereClause,
 };
 use super::resolve::ConstNatOutOfRange;
 use super::span::{LangError, Span};
@@ -68,7 +68,7 @@ impl InstantiationSpec {
     }
 
     /// Every closed instantiation of a generic machine named by a type in `program` outside the
-    /// generic templates themselves, in declaration order.
+    /// generic templates themselves, in declaration order, then every one held as a sub-machine.
     #[must_use]
     pub fn closed_uses(program: &CoreProgramData) -> Vec<Self> {
         let generic: BTreeSet<&str> = program
@@ -94,7 +94,27 @@ impl InstantiationSpec {
                 }
             });
         }
+        // Elaboration replaces a held instance by its lowered `struct`.
+        for s in &program.structs {
+            if let Some(instance) = s.name.strip_suffix("__Inst")
+                && let Some(spec) = generic.iter().find_map(|n| Self::demangled(n, instance))
+                && !out.contains(&spec)
+            {
+                out.push(spec);
+            }
+        }
         out
+    }
+
+    /// The instance of the machine `name` whose [`Self::mangled_name`] is `mangled`.
+    fn demangled(name: &str, mangled: &str) -> Option<Self> {
+        let args = mangled.strip_prefix(name)?.strip_prefix("__")?;
+        let args = args
+            .split("__")
+            .map(|a| demangle_ty(a).and_then(|(t, rest)| rest.is_empty().then_some(t)))
+            .collect::<Option<_>>()?;
+        let spec = Self::machine(name, args);
+        (spec.mangled_name() == mangled).then_some(spec)
     }
 }
 
@@ -191,6 +211,71 @@ fn wrap<'t>(head: &str, args: impl IntoIterator<Item = &'t TypeExpr>, out: &mut 
     out.push_str("_e");
 }
 
+/// Inverse of [`mangle_ty`]: the type that `s` starts with, and the rest of `s`.
+fn demangle_ty(s: &str) -> Option<(TypeExpr, &str)> {
+    let mut head = String::new();
+    let mut rest = s;
+    loop {
+        let end = rest.find('_').unwrap_or(rest.len());
+        head.push_str(&rest[..end]);
+        rest = &rest[end..];
+        let Some(after) = rest.strip_prefix("_u") else {
+            break;
+        };
+        head.push('_');
+        rest = after;
+    }
+    let mut args = Vec::new();
+    if let Some(mut inner) = rest.strip_prefix("_o") {
+        loop {
+            let (arg, after) = demangle_ty(inner)?;
+            args.push(arg);
+            if let Some(end) = after.strip_prefix("_e") {
+                rest = end;
+                break;
+            }
+            inner = after.strip_prefix("_c")?;
+        }
+    }
+    let mut args = args.into_iter();
+    let mut arg = || args.next().map(Box::new);
+    let t = match head.as_str() {
+        "" => return None,
+        "Option" => TypeExpr::Option(arg()?),
+        "List" => TypeExpr::List(arg()?),
+        "Set" => TypeExpr::Set(arg()?),
+        "Pool" => TypeExpr::Pool(arg()?),
+        "Trace" => TypeExpr::Trace(arg()?),
+        "Result" => TypeExpr::Result(arg()?, arg()?),
+        "Map" => TypeExpr::Map(arg()?, arg()?),
+        "Tuple" => {
+            let mut elems = args.rev();
+            let last = elems.next()?;
+            elems.enumerate().fold(last, |tail, (i, t)| {
+                TypeExpr::Tuple(Box::new(t), Box::new(tail), i > 0)
+            })
+        }
+        "Unit" => TypeExpr::Unit,
+        "Bool" => TypeExpr::Bool,
+        "U8" => TypeExpr::U8,
+        "U16" => TypeExpr::U16,
+        "U32" => TypeExpr::U32,
+        "U64" => TypeExpr::U64,
+        "I64" => TypeExpr::I64,
+        "U256" => TypeExpr::U256,
+        "F32" => TypeExpr::F32,
+        "F64" => TypeExpr::F64,
+        "Int" => TypeExpr::Int,
+        "Str" => TypeExpr::Str,
+        "Bytes" => TypeExpr::Bytes,
+        n => match n.parse::<u64>() {
+            Ok(n) => TypeExpr::ConstNat(ConstNatExpr::lit(n)?),
+            Err(_) => TypeExpr::Named(head, args.collect()),
+        },
+    };
+    Some((t, rest))
+}
+
 /// `true` when `t` mentions no const-`Nat` variable and none of the type parameters `params`.
 pub(super) fn is_closed(t: &TypeExpr, params: &[String]) -> bool {
     match t {
@@ -262,6 +347,7 @@ fn visit_named(t: &TypeExpr, f: &mut dyn FnMut(&str, &[TypeExpr])) {
 }
 
 /// Substitutes generic parameters in a surface type and evaluates closed const-`Nat` forms.
+#[derive(Clone)]
 struct Subst {
     names: Vec<String>,
     args: Vec<TypeExpr>,
@@ -358,7 +444,10 @@ fn core_ty(t: &TypeExpr, data: &CoreProgramData) -> CoreTy {
         TypeExpr::Map(a, b) => CoreTy::Map(bx(a), bx(b)),
         TypeExpr::Tuple(a, b, _) => CoreTy::Pair(bx(a), bx(b)),
         TypeExpr::Trace(x) => match x.as_ref() {
-            TypeExpr::Named(n, _) => CoreTy::Trace(MachineRef::plain(n.clone())),
+            TypeExpr::Named(n, args) => CoreTy::Trace(MachineRef {
+                args: args.iter().map(|a| core_arg(a, data)).collect(),
+                ..MachineRef::plain(n.clone())
+            }),
             other => CoreTy::List(Box::new(core_ty(other, data))),
         },
         TypeExpr::Pool(x) => match x.as_ref() {
@@ -367,15 +456,60 @@ fn core_ty(t: &TypeExpr, data: &CoreProgramData) -> CoreTy {
         },
         TypeExpr::ConstNat(e) => CoreTy::Nat(e.clone()),
         TypeExpr::Named(n, args) => {
+            let instance = InstantiationSpec::machine(n.clone(), args.clone());
             let args = args.iter().map(|a| core_ty(a, data)).collect();
             if data.enums.iter().any(|e| &e.name == n) {
                 CoreTy::Enum(n.clone(), args)
             } else if data.machines.iter().any(|m| &m.name == n) {
-                CoreTy::Struct(format!("{n}__Inst"), vec![])
+                CoreTy::Struct(format!("{}__Inst", instance.mangled_name()), vec![])
             } else {
                 CoreTy::Struct(n.clone(), args)
             }
         }
+    }
+}
+
+fn core_arg(t: &TypeExpr, data: &CoreProgramData) -> CoreGenericArg {
+    match core_ty(t, data) {
+        CoreTy::Nat(e) => CoreGenericArg::Nat(e),
+        t => CoreGenericArg::Type(t),
+    }
+}
+
+/// Type of a member declared as `declared` in a `struct` or `enum` applied to `args`.
+fn member_ty(
+    declared: &TypeExpr,
+    params: &[CoreGenericParam],
+    args: &[CoreTy],
+    data: &CoreProgramData,
+) -> CoreTy {
+    let mut member = Rewriter {
+        types: params.iter().map(|p| p.name().to_owned()).zip(args.iter().cloned()).collect(),
+        ..Rewriter::default()
+    };
+    let mut t = core_ty(declared, data);
+    parameters(&mut t, params);
+    member.ty(&mut t);
+    t
+}
+
+/// Spells every mention of `params` in `t` as a [`CoreTy::TypeParam`].
+fn parameters(t: &mut CoreTy, params: &[CoreGenericParam]) {
+    match t {
+        CoreTy::Struct(n, args) if args.is_empty() && params.iter().any(|p| p.name() == n) => {
+            *t = CoreTy::TypeParam(std::mem::take(n));
+        }
+        CoreTy::Struct(_, args) | CoreTy::Enum(_, args) => {
+            for a in args {
+                parameters(a, params);
+            }
+        }
+        CoreTy::Pair(a, b) | CoreTy::Result(a, b) | CoreTy::Map(a, b) => {
+            parameters(a, params);
+            parameters(b, params);
+        }
+        CoreTy::List(x) | CoreTy::Option(x) | CoreTy::Set(x) => parameters(x, params),
+        _ => {}
     }
 }
 
@@ -402,9 +536,12 @@ fn closed_type_expr(t: &CoreTy) -> Option<TypeExpr> {
             n.clone(),
             args.iter().map(closed_type_expr).collect::<Option<_>>()?,
         ),
+        CoreTy::Trace(m) => {
+            let args = closed_machine_spec(&m.name, &m.args)?.args;
+            TypeExpr::Trace(Box::new(TypeExpr::Named(m.name.clone(), args)))
+        }
         CoreTy::TypeParam(_)
         | CoreTy::MachineState(_)
-        | CoreTy::Trace(_)
         | CoreTy::Step(_)
         | CoreTy::Tapes(_) => return None,
     })
@@ -433,9 +570,13 @@ struct Rewriter<'s> {
     nats: BTreeMap<String, u64>,
     /// Generic parameters to erase.
     erasure: Erasure,
-    /// Generic machines whose closed `init` and `run` calls are redirected to instances.
+    /// Generic machines whose closed references are redirected to instances.
     generic: BTreeSet<String>,
-    /// Instances that the redirected calls name.
+    /// Type parameters in scope of the rewritten expression.
+    scope: Vec<String>,
+    /// Declarations that give the members of a matched `struct` or `enum` their types.
+    data: Option<&'s CoreProgramData>,
+    /// Instances that the redirected references name.
     queue: Vec<InstantiationSpec>,
     /// First const argument without a value in range.
     error: Option<LangError>,
@@ -580,13 +721,30 @@ impl Rewriter<'_> {
     fn ty(&mut self, t: &mut CoreTy) {
         match t {
             CoreTy::TypeParam(p) => {
-                if let Some(c) = self.types.get(p.as_str()) {
-                    *t = c.clone();
+                if let Some(mut c) = self.types.get(p.as_str()).cloned() {
+                    let types = std::mem::take(&mut self.types);
+                    self.ty(&mut c);
+                    self.types = types;
+                    *t = c;
                 }
             }
             CoreTy::MachineState(m) | CoreTy::Trace(m) | CoreTy::Step(m) | CoreTy::Tapes(m) => {
-                self.name(&mut m.name);
-                self.generic_args(&mut m.args);
+                self.machine_ref(&mut m.name, &mut m.args);
+            }
+            // The state of a step of a generic machine.
+            CoreTy::Enum(n, args) if self.generic.contains(n.as_str()) => {
+                let mut generic: Vec<_> = std::mem::take(args)
+                    .into_iter()
+                    .map(|a| match a {
+                        CoreTy::Nat(e) => CoreGenericArg::Nat(e),
+                        a => CoreGenericArg::Type(a),
+                    })
+                    .collect();
+                self.machine_ref(n, &mut generic);
+                args.extend(generic.into_iter().map(|a| match a {
+                    CoreGenericArg::Nat(e) => CoreTy::Nat(e),
+                    CoreGenericArg::Type(t) => t,
+                }));
             }
             CoreTy::Struct(n, args) | CoreTy::Enum(n, args) => {
                 retain_kept(&self.erasure.data, n, args);
@@ -624,14 +782,8 @@ impl Rewriter<'_> {
         }
     }
 
-    /// Rewrites the call `machine::<args>` and its result type, redirecting closed arguments to
-    /// the instance.
-    fn machine_call(
-        &mut self,
-        machine: &mut String,
-        args: &mut Vec<CoreGenericArg>,
-        result_ty: &mut CoreTy,
-    ) {
+    /// Rewrites the reference `machine<args>`, redirecting closed arguments to the instance.
+    fn machine_ref(&mut self, machine: &mut String, args: &mut Vec<CoreGenericArg>) {
         self.generic_args(args);
         let spec = if args.is_empty() || !self.generic.contains(machine.as_str()) {
             None
@@ -639,20 +791,11 @@ impl Rewriter<'_> {
             closed_machine_spec(machine, args)
         };
         let Some(spec) = spec else {
-            self.ty(result_ty);
             self.name(machine);
             return;
         };
-        let instance = spec.mangled_name();
-        let mut rename = Rewriter {
-            rename: Some((machine.as_str(), instance.as_str())),
-            types: self.types.clone(),
-            nats: self.nats.clone(),
-            ..Rewriter::default()
-        };
-        rename.ty(result_ty);
+        *machine = spec.mangled_name();
         args.clear();
-        *machine = instance;
         self.queue.push(spec);
     }
 
@@ -665,41 +808,68 @@ impl Rewriter<'_> {
         }
     }
 
-    fn owner_name(&self, owner: CtorOwner, n: &mut String) {
+    /// Renames the owner `n` of a constructor of type `ty`.
+    fn owner_name(&self, owner: CtorOwner, n: &mut String, ty: Option<&CoreTy>) {
         if owner == CtorOwner::MachineState {
+            self.name(n);
+        } else if self.generic.contains(n.as_str())
+            && let Some(CoreTy::Enum(instance, _)) = ty
+        {
+            n.clone_from(instance);
+        } else {
             self.name(n);
         }
     }
 
-    fn pat(&self, p: &mut Pat) {
+    /// Rewrites the pattern `p` of a value of the rewritten type `ty`, if known.
+    fn pat(&self, p: &mut Pat, ty: Option<&CoreTy>) {
         match p {
             Pat::Ctor {
                 enum_name,
                 owner,
+                variant,
                 args,
-                ..
             } => {
-                self.owner_name(*owner, enum_name);
-                for a in args {
-                    self.pat(a);
+                let members = self.variant_members(enum_name, variant, ty);
+                self.owner_name(*owner, enum_name, ty);
+                for (i, a) in args.iter_mut().enumerate() {
+                    self.pat(a, members.get(i).map(|(_, t)| t));
                 }
             }
             Pat::CtorStruct {
                 enum_name,
                 owner,
+                variant,
                 fields,
-                ..
             } => {
-                self.owner_name(*owner, enum_name);
-                self.field_pats(fields);
+                let members = self.variant_members(enum_name, variant, ty);
+                self.owner_name(*owner, enum_name, ty);
+                self.field_pats(fields, &members);
             }
-            Pat::Struct { fields, .. } => self.field_pats(fields),
-            Pat::At(_, x) | Pat::Some(x) | Pat::Ok(x) | Pat::Err(x) | Pat::ListSingle(x) => {
-                self.pat(x);
+            Pat::Struct { fields, .. } => {
+                let members = self.struct_members(ty);
+                self.field_pats(fields, &members);
             }
-            Pat::Or(a, b) | Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
-                self.pat(a);
-                self.pat(b);
+            Pat::At(_, x) => self.pat(x, ty),
+            Pat::Some(x) => self.pat(x, if let Some(CoreTy::Option(t)) = ty { Some(t) } else { None }),
+            Pat::Ok(x) => self.pat(x, if let Some(CoreTy::Result(t, _)) = ty { Some(t) } else { None }),
+            Pat::Err(x) => self.pat(x, if let Some(CoreTy::Result(_, t)) = ty { Some(t) } else { None }),
+            Pat::ListSingle(x) => self.pat(x, list_elem(ty)),
+            Pat::ListCons { head, tail } => {
+                self.pat(head, list_elem(ty));
+                self.pat(tail, ty);
+            }
+            Pat::Or(left, right) => {
+                self.pat(left, ty);
+                self.pat(right, ty);
+            }
+            Pat::Tuple(left, right) => {
+                let (left_ty, right_ty) = match ty {
+                    Some(CoreTy::Pair(l, r)) => (Some(&**l), Some(&**r)),
+                    _ => (None, None),
+                };
+                self.pat(left, left_ty);
+                self.pat(right, right_ty);
             }
             Pat::Wild
             | Pat::Int(_)
@@ -716,31 +886,68 @@ impl Rewriter<'_> {
         }
     }
 
-    fn field_pats(&self, fields: &mut [CoreFieldPat]) {
+    /// Payload types of the variant `v` of the enum `n`, matched against the type `ty`.
+    fn variant_members(&self, n: &str, v: &str, ty: Option<&CoreTy>) -> Vec<(String, CoreTy)> {
+        let (Some(data), Some(CoreTy::Enum(_, args))) = (self.data, ty) else {
+            return Vec::new();
+        };
+        let Some(e) = data.enums.iter().find(|e| e.name == n) else {
+            return Vec::new();
+        };
+        let member = |t| member_ty(t, &e.generic_params, args, data);
+        match e.variants.iter().find(|d| d.name == v).map(|d| &d.kind) {
+            Some(VariantKind::Tuple(ts)) => {
+                ts.iter().map(|t| (String::new(), member(t))).collect()
+            }
+            Some(VariantKind::Struct(fs)) => {
+                fs.iter().map(|f| (f.name.clone(), member(&f.ty))).collect()
+            }
+            Some(VariantKind::Unit) | None => Vec::new(),
+        }
+    }
+
+    fn struct_members(&self, ty: Option<&CoreTy>) -> Vec<(String, CoreTy)> {
+        let (Some(data), Some(CoreTy::Struct(n, args))) = (self.data, ty) else {
+            return Vec::new();
+        };
+        let Some(s) = data.structs.iter().find(|s| s.name == *n) else {
+            return Vec::new();
+        };
+        let member = |t| member_ty(t, &s.generic_params, args, data);
+        s.fields.iter().map(|f| (f.name.clone(), member(&f.ty))).collect()
+    }
+
+    fn field_pats(&self, fields: &mut [CoreFieldPat], members: &[(String, CoreTy)]) {
         for f in fields {
-            if let CoreFieldPat::Named(_, p) = f {
-                self.pat(p);
+            if let CoreFieldPat::Named(n, p) = f {
+                self.pat(p, members.iter().find(|(m, _)| m == n).map(|(_, t)| t));
             }
         }
     }
 
-    fn expr(&mut self, e: &mut Expr) {
-        if !matches!(e, Expr::MachineInit { .. } | Expr::MachineRun { .. }) {
-            self.ty(ty_mut(e));
+    /// The rewritten type of `e`, whose own node is rewritten after its parent.
+    fn pat_ty(&mut self, e: &Expr) -> Option<CoreTy> {
+        if self.generic.is_empty() {
+            return None;
         }
+        let mut t = e.ty().clone();
+        self.ty(&mut t);
+        Some(t)
+    }
+
+    fn expr(&mut self, e: &mut Expr) {
+        self.ty(ty_mut(e));
         match e {
             Expr::MachineInit {
                 machine,
                 generic_args,
-                result_ty,
                 ..
             }
             | Expr::MachineRun {
                 machine,
                 generic_args,
-                result_ty,
                 ..
-            } => self.machine_call(machine, generic_args, result_ty),
+            } => self.machine_ref(machine, generic_args),
             Expr::Call {
                 target,
                 generic_args,
@@ -752,29 +959,54 @@ impl Rewriter<'_> {
                 self.generic_args(generic_args);
             }
             Expr::QualCall {
-                ns, owner, target, ..
+                ns,
+                owner,
+                target,
+                result_ty,
+                ..
             } => {
                 if let Some(o) = owner {
-                    self.owner_name(*o, ns);
+                    self.owner_name(*o, ns, Some(result_ty));
                 }
                 if let QualTarget::Ctor {
                     enum_name, owner, ..
                 } = target
                 {
-                    self.owner_name(*owner, enum_name);
+                    self.owner_name(*owner, enum_name, Some(result_ty));
                 }
             }
             Expr::CtorStruct {
-                enum_name, owner, ..
-            } => self.owner_name(*owner, enum_name),
-            Expr::Match { arms, .. } => arms.iter_mut().for_each(|(p, _)| self.pat(p)),
-            Expr::Let { pat, ty, .. } => {
-                self.pat(pat);
+                enum_name,
+                owner,
+                result_ty,
+                ..
+            } => self.owner_name(*owner, enum_name, Some(result_ty)),
+            Expr::Match { scrutinee, arms, .. } => {
+                let t = self.pat_ty(scrutinee);
+                for (p, _) in arms {
+                    self.pat(p, t.as_ref());
+                }
+            }
+            Expr::TemporalMatch { clauses, .. } => {
+                for c in clauses {
+                    if let QueryClause::Let(p, x) = c {
+                        let t = self.pat_ty(x);
+                        self.pat(p, t.as_ref());
+                    }
+                }
+            }
+            Expr::Let { pat, ty, value, .. } => {
+                let t = self.pat_ty(value);
+                self.pat(pat, t.as_ref());
                 if let Some(t) = ty {
+                    redirect(t, &self.scope, &self.generic, &mut self.queue);
                     erase_type(t, &self.erasure.data);
                 }
             }
-            Expr::IsPat { pat, .. } => self.pat(pat),
+            Expr::IsPat { expr, pat, .. } => {
+                let t = self.pat_ty(expr);
+                self.pat(pat, t.as_ref());
+            }
             _ => {}
         }
         super::core_ir::for_each_child_mut(e, &mut |c| self.expr(c));
@@ -786,7 +1018,7 @@ impl Rewriter<'_> {
                 self.expr(&mut st.to);
             }
             for d in &mut r.diffs {
-                self.pat(&mut d.pat);
+                self.pat(&mut d.pat, None);
                 if let Some(a) = &mut d.after {
                     self.expr(a);
                 }
@@ -795,7 +1027,8 @@ impl Rewriter<'_> {
                 match wc {
                     WhereClause::Requires(x) | WhereClause::Emit(x) => self.expr(x),
                     WhereClause::Let(p, x) => {
-                        self.pat(p);
+                        let t = self.pat_ty(x);
+                        self.pat(p, t.as_ref());
                         self.expr(x);
                     }
                 }
@@ -809,6 +1042,14 @@ impl Rewriter<'_> {
     /// The instances that the rewritten calls name.
     fn finish(self) -> Result<Vec<InstantiationSpec>, LangError> {
         self.error.map_or(Ok(self.queue), Err)
+    }
+}
+
+fn list_elem(ty: Option<&CoreTy>) -> Option<&CoreTy> {
+    if let Some(CoreTy::List(t)) = ty {
+        Some(t)
+    } else {
+        None
     }
 }
 
@@ -972,6 +1213,19 @@ fn redirect(
     }
 }
 
+/// The laws over the steps or runs of `template`, whose copies may name further instances.
+fn laws_over(data: &CoreProgramData, template: &str) -> impl Iterator<Item = CoreLaw> {
+    data.laws
+        .iter()
+        .chain(data.law_groups.iter().flat_map(|g| &g.laws))
+        .chain(data.hooks.iter().chain(&data.abis).flat_map(|i| &i.laws))
+        .filter(move |l| {
+            matches!(&l.body, LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. }
+                if machine == template)
+        })
+        .cloned()
+}
+
 fn instantiate_machine(
     template: &CoreMachine,
     spec: &InstantiationSpec,
@@ -980,6 +1234,7 @@ fn instantiate_machine(
     queue: &mut Vec<InstantiationSpec>,
 ) -> Result<CoreMachine, LangError> {
     let subst = Subst::new(&template.name, &template.generic_params, &spec.args)?;
+    let law_subst = subst.clone();
     let mangled = spec.mangled_name();
     let mut m = template.clone();
     for t in machine_types_mut(&mut m) {
@@ -992,9 +1247,14 @@ fn instantiate_machine(
         types: subst.core_types(data),
         nats: subst.nats,
         generic: generic.clone(),
+        data: Some(data),
         ..Rewriter::default()
     };
     rewriter.machine(&mut m);
+    for mut law in laws_over(data, &template.name) {
+        instantiate_let_types([law_expr_mut(&mut law)], &law_subst, generic, queue)?;
+        rewriter.expr(law_expr_mut(&mut law));
+    }
     queue.extend(rewriter.finish()?);
     m.name = mangled;
     m.generic_params.clear();
@@ -1024,6 +1284,7 @@ fn instantiate_fn(
         types: subst.core_types(data),
         nats: subst.nats,
         generic: generic.clone(),
+        data: Some(data),
         ..Rewriter::default()
     };
     fn_exprs_mut(&mut f).for_each(|e| rewriter.expr(e));
@@ -1087,22 +1348,23 @@ impl CoreProgram {
         }
         let mut calls = Rewriter {
             generic: generic.clone(),
+            data: Some(data),
             ..Rewriter::default()
         };
         rewrite_exprs(&mut draft, &mut calls);
         queue.extend(calls.finish()?);
         let done = instantiate_machines(data, &generic, queue, fn_instances.len())?;
-        let mut instances: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut instances = Instances::new();
         for (mangled, (spec, _)) in &done {
             instances
                 .entry(spec.name.clone())
                 .or_default()
-                .push(mangled.clone());
+                .push((mangled.clone(), spec.clone()));
             inherit_ownership(&mut draft, DeclNamespace::Machine, &spec.name, mangled);
         }
         draft.machines.retain(|m| !instances.contains_key(&m.name));
         draft.machines.extend(done.into_values().map(|(_, m)| m));
-        specialize_all_laws(&mut draft, &instances);
+        specialize_all_laws(&mut draft, &instances, data, &generic)?;
         for (spec, f) in fn_instances {
             if draft.fns.contains(&f) {
                 continue;
@@ -1167,7 +1429,7 @@ fn over_limit(at: &str) -> LangError {
 /// Refuses a declaration that still names a template of `instances`.
 fn refuse_open_references(
     draft: &mut CoreProgramData,
-    instances: &BTreeMap<String, Vec<String>>,
+    instances: &Instances,
 ) -> Result<(), LangError> {
     let mut open = None;
     for (t, _) in declared_types_mut(draft) {
@@ -1298,13 +1560,30 @@ fn law_expr_mut(l: &mut CoreLaw) -> &mut Expr {
 }
 
 /// Applies `rw` to every expression of `draft` (mirrors [`CoreProgramData::for_each_expr`]).
-fn rewrite_exprs(draft: &mut CoreProgramData, rw: &mut Rewriter<'_>) {
-    draft.consts.iter_mut().for_each(|c| rw.expr(&mut c.value));
+/// Visits every root expression outside a machine, with the type parameters in its scope.
+fn for_each_expr_mut(draft: &mut CoreProgramData, f: &mut dyn FnMut(&[CoreGenericParam], &mut Expr)) {
+    let templates: BTreeMap<String, Vec<CoreGenericParam>> = draft
+        .machines
+        .iter()
+        .filter(|m| !m.generic_params.is_empty())
+        .map(|m| (m.name.clone(), m.generic_params.clone()))
+        .collect();
+    let law = |l: &mut CoreLaw, f: &mut dyn FnMut(&[CoreGenericParam], &mut Expr)| {
+        let params = match &l.body {
+            LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+                templates.get(machine).map_or(&[][..], Vec::as_slice)
+            }
+            LawBody::Expr(_) | LawBody::ForallVal { .. } => &[],
+        };
+        f(params, law_expr_mut(l));
+    };
+    draft.consts.iter_mut().for_each(|c| f(&[], &mut c.value));
     for i in draft.hooks.iter_mut().chain(&mut draft.abis) {
-        i.laws.iter_mut().for_each(|l| rw.expr(law_expr_mut(l)));
+        i.laws.iter_mut().for_each(|l| law(l, f));
     }
-    for f in &mut draft.fns {
-        fn_exprs_mut(f).for_each(|e| rw.expr(e));
+    for d in &mut draft.fns {
+        let params = d.generic_params.clone();
+        fn_exprs_mut(d).for_each(|e| f(&params, e));
     }
     for r in draft
         .grammars
@@ -1312,41 +1591,57 @@ fn rewrite_exprs(draft: &mut CoreProgramData, rw: &mut Rewriter<'_>) {
         .flat_map(|g| &mut g.nonterms)
         .flat_map(|nt| &mut nt.rules)
     {
-        r.guard.iter_mut().for_each(|e| rw.expr(e));
+        r.guard.iter_mut().for_each(|e| f(&[], e));
         for item in &mut r.items {
             match item {
                 GrammarItem::ByteRead {
                     len_expr: Some(e), ..
-                } => rw.expr(e),
+                } => f(&[], e),
                 GrammarItem::TypedNonTerm { args, .. } => {
                     for e in args.iter_mut() {
-                        rw.expr(e);
+                        f(&[], e);
                     }
                 }
                 _ => {}
             }
         }
     }
-    draft.machines.iter_mut().for_each(|m| rw.machine(m));
     for l in draft
         .laws
         .iter_mut()
         .chain(draft.law_groups.iter_mut().flat_map(|g| &mut g.laws))
     {
-        rw.expr(law_expr_mut(l));
+        law(l, f);
     }
     for r in &mut draft.refinements {
-        r.map_expr.iter_mut().for_each(|e| rw.expr(e));
+        r.map_expr.iter_mut().for_each(|e| f(&[], e));
     }
-    draft.queries.iter_mut().for_each(|q| rw.expr(&mut q.body));
+    draft.queries.iter_mut().for_each(|q| f(&[], &mut q.body));
     for t in &mut draft.tests {
         for h in &mut t.hook_binds {
-            h.args.iter_mut().for_each(|e| rw.expr(e));
-            rw.expr(&mut h.result);
+            h.args.iter_mut().for_each(|e| f(&[], e));
+            f(&[], &mut h.result);
         }
-        rw.expr(&mut t.body);
+        f(&[], &mut t.body);
     }
 }
+
+fn rewrite_exprs(draft: &mut CoreProgramData, rw: &mut Rewriter<'_>) {
+    for_each_expr_mut(draft, &mut |params, e| {
+        rw.scope = CoreGenericParam::names(params);
+        rw.expr(e);
+    });
+    for m in &mut draft.machines {
+        rw.scope = CoreGenericParam::names(&m.generic_params);
+        rw.machine(m);
+    }
+}
+
+/// Instance name and arguments of every instantiated template.
+type Instances = BTreeMap<String, Vec<(String, InstantiationSpec)>>;
+
+/// Instance name to law copy, for every law with more than one copy.
+type LawCopies = BTreeMap<String, BTreeMap<String, String>>;
 
 /// Specializes every law quantified over the steps or runs of an instantiated template.
 ///
@@ -1355,50 +1650,96 @@ fn rewrite_exprs(draft: &mut CoreProgramData, rw: &mut Rewriter<'_>) {
 /// Returns the copies of every renamed law.
 fn specialize_laws(
     laws: &mut Vec<CoreLaw>,
-    instances: &BTreeMap<String, Vec<String>>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut copies: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    instances: &Instances,
+    data: &CoreProgramData,
+    generic: &BTreeSet<String>,
+) -> Result<LawCopies, LangError> {
+    let mut copies = LawCopies::new();
     for law in std::mem::take(laws) {
         let template = match &law.body {
             LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => machine.clone(),
             LawBody::Expr(_) | LawBody::ForallVal { .. } => String::new(),
         };
-        let Some(names) = instances.get(&template) else {
+        let (Some(names), Some(decl)) = (
+            instances.get(&template),
+            data.machines.iter().find(|m| m.name == template),
+        ) else {
             laws.push(law);
             continue;
         };
-        for name in names {
+        for (name, spec) in names {
             let mut copy = law.clone();
             if let LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } = &mut copy.body {
                 machine.clone_from(name);
             }
-            Rewriter {
+            let subst = Subst::new(&template, &decl.generic_params, &spec.args)?;
+            instantiate_let_types([law_expr_mut(&mut copy)], &subst, generic, &mut Vec::new())?;
+            let mut rewriter = Rewriter {
                 rename: Some((&template, name)),
+                types: subst.core_types(data),
+                nats: subst.nats,
+                generic: generic.clone(),
+                data: Some(data),
                 ..Rewriter::default()
-            }
-            .expr(law_expr_mut(&mut copy));
+            };
+            rewriter.expr(law_expr_mut(&mut copy));
+            rewriter.finish()?;
             if names.len() > 1 {
                 copy.name.push_str(&name[template.len()..]);
                 copies
                     .entry(law.name.clone())
                     .or_default()
-                    .push(copy.name.clone());
+                    .insert(name.clone(), copy.name.clone());
             }
             laws.push(copy);
         }
     }
-    copies
+    Ok(copies)
 }
 
-fn specialize_all_laws(draft: &mut CoreProgramData, instances: &BTreeMap<String, Vec<String>>) {
-    let mut copies = specialize_laws(&mut draft.laws, instances);
-    let mut members: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+/// Redirects every call of a renamed law to the copy for the instance of its argument.
+fn redirect_law_calls(e: &mut Expr, copies: &LawCopies) {
+    if let Expr::Call {
+        target: CalleeTarget::Law(law),
+        callee,
+        args,
+        ..
+    } = e
+        && let Some(names) = copies.get(law)
+        && let Some(copy) = args
+            .first()
+            .and_then(|a| a.ty().machine_name())
+            .and_then(|m| names.get(m))
+    {
+        law.clone_from(copy);
+        callee.clone_from(copy);
+    }
+    super::core_ir::for_each_child_mut(e, &mut |c| redirect_law_calls(c, copies));
+}
+
+fn specialize_all_laws(
+    draft: &mut CoreProgramData,
+    instances: &Instances,
+    data: &CoreProgramData,
+    generic: &BTreeSet<String>,
+) -> Result<(), LangError> {
+    let mut copies = specialize_laws(&mut draft.laws, instances, data, generic)?;
+    let mut members: BTreeMap<String, LawCopies> = BTreeMap::new();
     for g in &mut draft.law_groups {
-        members.insert(g.name.clone(), specialize_laws(&mut g.laws, instances));
+        let renamed = specialize_laws(&mut g.laws, instances, data, generic)?;
+        members.insert(g.name.clone(), renamed);
     }
+    let mut iface_copies = LawCopies::new();
     for i in draft.hooks.iter_mut().chain(&mut draft.abis) {
-        copies.extend(specialize_laws(&mut i.laws, instances));
+        iface_copies.extend(specialize_laws(&mut i.laws, instances, data, generic)?);
     }
+    if !copies.is_empty() {
+        for_each_expr_mut(draft, &mut |_, e| redirect_law_calls(e, &copies));
+        for e in draft.machines.iter_mut().flat_map(machine_exprs_mut) {
+            redirect_law_calls(e, &copies);
+        }
+    }
+    copies.extend(iface_copies);
     let usings = draft
         .laws
         .iter_mut()
@@ -1416,16 +1757,20 @@ fn specialize_all_laws(draft: &mut CoreProgramData, instances: &BTreeMap<String,
         if let Some(renamed) = members.get(&u.group) {
             u.except = std::mem::take(&mut u.except)
                 .into_iter()
-                .flat_map(|l| renamed.get(&l).cloned().unwrap_or_else(|| vec![l]))
+                .flat_map(|l| {
+                    let names = renamed.get(&l).map(|c| c.values().cloned().collect());
+                    names.unwrap_or_else(|| vec![l])
+                })
                 .collect();
         }
     }
     copies.extend(members.into_values().flatten());
     for (law, names) in copies {
-        for name in names {
-            inherit_ownership(draft, DeclNamespace::Law, &law, &name);
+        for name in names.values() {
+            inherit_ownership(draft, DeclNamespace::Law, &law, name);
         }
     }
+    Ok(())
 }
 
 fn inherit_ownership(draft: &mut CoreProgramData, ns: DeclNamespace, from: &str, to: &str) {
@@ -1874,5 +2219,70 @@ law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
                 .expect_err(extra);
             assert_eq!(err.refusal_code(), Some(code), "{err}");
         }
+    }
+
+    #[test]
+    fn a_mangled_name_determines_its_instance() {
+        for args in [
+            vec![nat(4)],
+            vec![TypeExpr::Bool, nat(0)],
+            vec![named("Snake_Case", vec![nat(2), TypeExpr::U8])],
+            vec![TypeExpr::Map(
+                Box::new(TypeExpr::Option(Box::new(TypeExpr::Str))),
+                Box::new(TypeExpr::List(Box::new(named("A_u", vec![])))),
+            )],
+            vec![TypeExpr::Tuple(
+                Box::new(TypeExpr::U8),
+                Box::new(TypeExpr::Tuple(Box::new(TypeExpr::Int), Box::new(TypeExpr::Unit), false)),
+                true,
+            )],
+        ] {
+            let spec = InstantiationSpec::machine("M_x", args);
+            assert_eq!(InstantiationSpec::demangled("M_x", &spec.mangled_name()), Some(spec));
+        }
+        assert_eq!(InstantiationSpec::demangled("M", "M__"), None);
+        assert_eq!(InstantiationSpec::demangled("M", "N__4"), None);
+    }
+
+    #[test]
+    fn every_reference_names_the_instance() {
+        let core = elaborate_spec(
+            "machine G<T> { tapes { v: T } }
+law same: forall [a, b] in G::steps. a.tapes.v == b.tapes.v;
+machine C<const N: Nat> { tapes { n: U8 } }
+machine P { tapes { m: C<4> } }
+test x { let p = (G::<U8>::init({ v: 1 }), [G::<Bool>::init({ v: true })]); p.0.last.tapes.v }
+test y { same(G::<U8>::init({ v: 1 })) }
+test z { P::init({ m: C::<4>::init({ n: 1 }) }).last.tapes.m.n }
+",
+        )
+        .expect("elaborates");
+        let uses = InstantiationSpec::closed_uses(&core);
+        assert_eq!(uses, [InstantiationSpec::machine("C", vec![nat(4)])]);
+        let program = core.instantiate(&uses).expect("instantiates");
+        let mut machines: Vec<_> = program.machines.iter().map(|m| m.name.as_str()).collect();
+        machines.sort_unstable();
+        assert_eq!(machines, ["C__4", "G__Bool", "G__U8", "P"]);
+        let mut named = BTreeSet::new();
+        program.for_each_expr(|e| {
+            visit_exprs(e, &mut |e| {
+                if let Some(m) = e.ty().machine_ref() {
+                    assert!(m.args.is_empty(), "{m:?}");
+                    named.insert(m.name.clone());
+                }
+            });
+        });
+        assert!(named.iter().all(|n| machines.contains(&n.as_str())), "{named:?}");
+        let laws: Vec<_> = program.laws.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(laws, ["same__Bool", "same__U8"]);
+        let mut called = Vec::new();
+        program.for_each_expr(|e| {
+            visit_exprs(e, &mut |e| {
+                if let Expr::Call { target: CalleeTarget::Law(l), .. } = e {
+                    called.push(l.clone());
+                }
+            });
+        });
+        assert_eq!(called, ["same__U8"]);
     }
 }

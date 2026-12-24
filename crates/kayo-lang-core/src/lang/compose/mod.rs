@@ -3,6 +3,7 @@
 //! `linear`/`affine` static checker, finite-state typestate checking, and Futhark-style SOAC
 //! desugaring.
 
+mod instances;
 mod linearity;
 mod rewrite;
 
@@ -12,6 +13,7 @@ pub use synth::specialization_name;
 
 mod typestate;
 
+pub(crate) use instances::Templates;
 pub(crate) use linearity::{
     check_body_linearity, check_fn_linearity, check_machine_linearity, check_pool_members,
     check_test_linearity, data_linearities,

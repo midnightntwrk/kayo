@@ -4,6 +4,7 @@
 //! (`wrong-submachine-state`), pure sub-machine calls, one-shot `effect` `handle`, and
 //! `Pool<M>` / `Map<K, M>` pure combinator lowering.
 
+use super::instances::{initialized, submachine};
 use super::synth::{
     classify_and_synthesize_tape, ensure_effect_handled_rule_synthesized,
     ensure_machine_synthesized, ensure_pool_synthesized,
@@ -618,10 +619,9 @@ fn try_lower_submachine_diff_pat(
 
 fn type_to_kind(ty: &TypeExpr, ctx: &SubmachineContext<'_>) -> TapeKind {
     match ty {
-        TypeExpr::Named(m, args) if args.is_empty() => {
-            let base_m = m.strip_suffix("__Inst").unwrap_or(m);
-            if ctx.machines.contains_key(base_m) {
-                return TapeKind::SubMachine(base_m.to_owned());
+        TypeExpr::Named(m, args) => {
+            if let Some(m) = submachine(m, args, ctx.machines) {
+                return TapeKind::SubMachine(m);
             }
             if let Some(pool_m) = m.strip_prefix("Pool__")
                 && ctx.machines.contains_key(pool_m)
@@ -632,21 +632,17 @@ fn type_to_kind(ty: &TypeExpr, ctx: &SubmachineContext<'_>) -> TapeKind {
         }
         TypeExpr::Map(k, v) => {
             if let TypeExpr::Named(m, args) = v.as_ref()
-                && args.is_empty()
+                && let Some(m) = submachine(m, args, ctx.machines)
             {
-                let base_m = m.strip_suffix("__Inst").unwrap_or(m);
-                if ctx.machines.contains_key(base_m) {
-                    return TapeKind::MapSubMachine((**k).clone(), base_m.to_owned());
-                }
+                return TapeKind::MapSubMachine((**k).clone(), m);
             }
             TapeKind::Plain(ty.clone())
         }
         TypeExpr::Pool(inner) => {
             if let TypeExpr::Named(m, args) = inner.as_ref()
-                && args.is_empty()
-                && ctx.machines.contains_key(m)
+                && let Some(m) = submachine(m, args, ctx.machines)
             {
-                return TapeKind::PoolSubMachine(m.clone());
+                return TapeKind::PoolSubMachine(m);
             }
             TapeKind::Plain(ty.clone())
         }
@@ -913,6 +909,7 @@ fn lower_expr(
             span,
             ..
         } => {
+            let machine = &initialized(expr, machine, ctx.types, ctx.machines);
             if let Some(m) = ctx.machines.get(machine).cloned() {
                 ensure_machine_synthesized(machine, ctx);
                 let mut struct_fields = Vec::new();
@@ -1157,6 +1154,7 @@ fn lower_expr(
             acc_var,
             elem_var,
             body,
+            explicit_type_args,
             span,
         } => {
             let ll = lower_expr(list, None, env, ctx)?;
@@ -1195,6 +1193,7 @@ fn lower_expr(
             }
             Ok(LoweredExpr {
                 expr: Expr::ListFold {
+                    explicit_type_args: explicit_type_args.clone(),
                     list: Box::new(ll.expr),
                     init: Box::new(li.expr),
                     acc_var: acc_var.clone(),
@@ -2009,6 +2008,7 @@ fn lower_qual_call(
             };
 
             let fold = Expr::ListFold {
+                explicit_type_args: Vec::new(),
                 list: Box::new(Expr::QualCall {
                     explicit_type_args: Vec::new(),
                     ns: "Map".to_owned(),

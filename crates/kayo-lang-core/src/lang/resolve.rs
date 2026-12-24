@@ -1634,6 +1634,7 @@ impl NameResolver<'_, '_> {
                 body,
                 acc_var,
                 elem_var,
+                explicit_type_args: _,
                 span,
             } => {
                 let mut sub = self.clone();

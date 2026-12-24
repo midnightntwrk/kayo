@@ -1392,6 +1392,7 @@ pub(super) fn check_expr_lin(
             acc_var,
             elem_var,
             body,
+            explicit_type_args: _,
             span,
         } => {
             use crate::lang::typed_ir::Ty;

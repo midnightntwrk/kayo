@@ -87,6 +87,7 @@ impl Parser {
                 format!("lower bound `{v}` of a `const` parameter exceeds `i64::MAX`"),
             )
         };
+        self.expect_decimal()?;
         let min = match self.peek_kind() {
             TokenKind::Int(v) => u64::try_from(*v)
                 .ok()

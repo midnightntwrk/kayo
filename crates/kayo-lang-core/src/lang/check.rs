@@ -307,6 +307,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     let mut pending: Vec<PendingMachine<'_>> = Vec::new();
     let mut elaborated: Vec<(usize, CoreMachine)> = Vec::new();
     let mut machine_map: BTreeMap<String, CoreMachine> = BTreeMap::new();
+    let mut templates = super::compose::Templates::default();
     let mut effect_map: BTreeMap<String, crate::lang::ast::HookDecl> = BTreeMap::new();
     let mut synthesized_machines: BTreeSet<String> = BTreeSet::new();
     let mut synthesized_pools: BTreeSet<String> = BTreeSet::new();
@@ -359,40 +360,54 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
                 .take()
                 .or_else(|| pending.iter().position(|p| ready(&p.deps.named, &machine_map)))
             {
-                let PendingMachine { index, decl, mut sealed, .. } = pending.remove(at);
-                let prev_structs = structs.len();
-                let prev_enums = enums.len();
-                let prev_fns = fns.len();
-                let mut fresh_counter = 0;
-                let parent_hooks: BTreeSet<String> = sealed.hooks.iter().cloned().collect();
-                let mut sctx = SubmachineContext {
-                    structs: &mut structs,
-                    enums: &mut enums,
-                    fns: &mut fns,
-                    machines: &machine_map,
-                    effects: &effect_map,
-                    parent_hooks: &parent_hooks,
-                    fn_effects: &fn_effects,
-                    synthesized_machines: &mut synthesized_machines,
-                    synthesized_pools: &mut synthesized_pools,
-                    synthesized_handlers: &mut synthesized_handlers,
-                    fresh_counter: &mut fresh_counter,
-                    types: typed.types(),
-                };
-                elaborate_hierarchical_machine(&mut sealed, decl.span, &mut sctx)?;
-                if let Some(owner) = decl_modules.get(Ns::Machine, &decl.name).cloned() {
-                    for s in &structs[prev_structs..] {
-                        decl_modules.insert((Ns::Type, s.name.clone()), owner.clone());
+                let PendingMachine { index, decl, sealed, .. } = pending.remove(at);
+                templates.record(decl, &sealed);
+                let mut held = templates.held_by(decl, &sealed, typed.types(), &machine_map)?;
+                if let Some(m) = held.iter().find(|m| pre.machine_names.contains(&m.name)) {
+                    return Err(LangError::refusal(
+                        "instantiate-name-collision",
+                        decl.span,
+                        format!("the instance `{0}` is also declared as `machine {0}`", m.name),
+                    ));
+                }
+                held.push(sealed);
+                for mut sealed in held {
+                    let prev_structs = structs.len();
+                    let prev_enums = enums.len();
+                    let prev_fns = fns.len();
+                    let mut fresh_counter = 0;
+                    let parent_hooks: BTreeSet<String> = sealed.hooks.iter().cloned().collect();
+                    let mut sctx = SubmachineContext {
+                        structs: &mut structs,
+                        enums: &mut enums,
+                        fns: &mut fns,
+                        machines: &machine_map,
+                        effects: &effect_map,
+                        parent_hooks: &parent_hooks,
+                        fn_effects: &fn_effects,
+                        synthesized_machines: &mut synthesized_machines,
+                        synthesized_pools: &mut synthesized_pools,
+                        synthesized_handlers: &mut synthesized_handlers,
+                        fresh_counter: &mut fresh_counter,
+                        types: typed.types(),
+                    };
+                    elaborate_hierarchical_machine(&mut sealed, decl.span, &mut sctx)?;
+                    if let Some(owner) = decl_modules.get(Ns::Machine, &decl.name).cloned() {
+                        for s in &structs[prev_structs..] {
+                            decl_modules.insert((Ns::Type, s.name.clone()), owner.clone());
+                        }
+                        for e in &enums[prev_enums..] {
+                            decl_modules.insert((Ns::Type, e.name.clone()), owner.clone());
+                        }
+                        for f in &fns[prev_fns..] {
+                            decl_modules.insert((Ns::Value, f.name.clone()), owner.clone());
+                        }
                     }
-                    for e in &enums[prev_enums..] {
-                        decl_modules.insert((Ns::Type, e.name.clone()), owner.clone());
-                    }
-                    for f in &fns[prev_fns..] {
-                        decl_modules.insert((Ns::Value, f.name.clone()), owner.clone());
+                    machine_map.insert(sealed.name.clone(), sealed.clone());
+                    if sealed.name == decl.name {
+                        elaborated.push((index, sealed));
                     }
                 }
-                machine_map.insert(sealed.name.clone(), sealed.clone());
-                elaborated.push((index, sealed));
             }
         }};
     }
@@ -5388,7 +5403,7 @@ law uses: forall x: U8. inc(inc(x)) != inc(x) using arith@"1.0.0" except { inc_m
 
 #[cfg(test)]
 mod elaboration_tests {
-    use crate::lang::elaborate_spec;
+    use crate::lang::{LangError, elaborate_spec};
 
     fn code(src: &str) -> Option<&'static str> {
         elaborate_spec(src).err().and_then(|e| e.refusal_code())
@@ -5644,6 +5659,155 @@ mod elaboration_tests {
         assert_eq!(
             code("fn f(o: Option<Int>) -> Option<Int> { Option::Some(o? + 1) }"),
             None
+        );
+    }
+
+    /// Outcome of `src`: `ok`, `parse-error` or its refusal code.
+    fn outcome(src: &str) -> &'static str {
+        match elaborate_spec(src) {
+            Ok(_) => "ok",
+            Err(LangError::Parse { .. }) => "parse-error",
+            Err(e) => e.refusal_code().unwrap_or("error"),
+        }
+    }
+
+    #[track_caller]
+    fn outcomes(prelude: &str, cases: &[(&str, &str)]) {
+        for (src, expected) in cases {
+            assert_eq!(outcome(&format!("{prelude}{src}")), *expected, "{src}");
+        }
+    }
+
+    const CELL: &str = "machine Cell<const N: Nat> { tapes { n: U8 } }\n";
+    const GEN: &str = "machine G<T> { tapes { v: T } }\n";
+
+    #[test]
+    fn a_stored_machine_instance_keeps_its_arguments() {
+        let cell = |n| format!("Cell::<{n}>::init({{ n: 1 }})");
+        let (four, five) = (cell(4), cell(5));
+        let ok = [
+            format!("test t {{ let c = {four}; c.last.tapes.n }}"),
+            format!("test t {{ let p = ({four}, 2); p.0.last.tapes.n }}"),
+            format!("test t {{ [{four}] }}"),
+            format!("test t {{ Option::Some({four}) }}"),
+            format!("test t {{ if 1 == 1 {{ {four} }} else {{ {four} }} }}"),
+            format!("test t {{ {four} == Cell::<2 + 2>::init({{ n: 1 }}) }}"),
+        ];
+        let refused = [
+            format!("test t {{ {four} == {five} }}"),
+            format!("test t {{ [{four}, {five}] }}"),
+            format!("test t {{ let m = if 1 == 1 {{ {four} }} else {{ {five} }}; 1 }}"),
+        ];
+        for src in ok {
+            assert_eq!(outcome(&format!("{CELL}{src}")), "ok", "{src}");
+        }
+        for src in refused {
+            assert_eq!(outcome(&format!("{CELL}{src}")), "type-mismatch", "{src}");
+        }
+        let src = "test t { G::<U8>::init({ v: 1 }) == G::<Bool>::init({ v: true }) }";
+        outcomes(GEN, &[(src, "type-mismatch")]);
+    }
+
+    #[test]
+    fn tapes_of_a_generic_machine_have_its_arguments() {
+        outcomes(
+            GEN,
+            &[
+                ("test t { G::<U8>::init({ v: 3 }).last.tapes.v }", "ok"),
+                ("test t { G::<U8>::init({ v: 3 }).last.tapes.v + 100 }", "ok"),
+                ("test t { G::<Bool>::init({ v: true }).last.tapes.v + 100 }", "type-mismatch"),
+            ],
+        );
+        outcomes(
+            &format!("{CELL}machine P {{ tapes {{ m: Cell<4>, k: U8 }} }}\n"),
+            &[
+                ("test t { P::init({ m: Cell::<4>::init({ n: 1 }), k: 0 }) }", "ok"),
+                ("test t { P::init({ m: Cell::<5>::init({ n: 1 }), k: 0 }) }", "type-mismatch"),
+            ],
+        );
+    }
+
+    #[test]
+    fn list_fold_checks_its_explicit_element_type() {
+        outcomes(
+            "",
+            &[
+                ("test t { List::<U8>::fold([1, 2], 0, |a, x| a + x) }", "ok"),
+                ("test t { List::<U8, U8>::fold([1, 2], 0, |a, x| a + x) }", "type-mismatch"),
+                ("test t { List::<Bool>::fold([1, 2], 0, |a, x| a + x) }", "type-mismatch"),
+                ("test t { List::<4>::fold([1, 2], 0, |a, x| a + x) }", "type-mismatch"),
+            ],
+        );
+    }
+
+    #[test]
+    fn const_nat_literals_are_decimal() {
+        let f = "fn f<const N: Nat>() -> U8 { 1 }\n";
+        outcomes(
+            "",
+            &[
+                ("struct W<const N: Nat >= 2> { b: U8 }", "ok"),
+                ("struct W<const N: Nat >= 0x2> { b: U8 }", "parse-error"),
+                ("fn f<const N: Nat >= 0x2>() -> U8 { 1 }", "parse-error"),
+            ],
+        );
+        outcomes(
+            f,
+            &[
+                ("test t { f::<3>() }", "ok"),
+                ("test t { f::<0x3>() }", "parse-error"),
+                ("test t { f::<1 + 0x3>() }", "parse-error"),
+                ("test t { f::<3>() + 0x3 }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn calls_without_generic_parameters_refuse_a_turbofish() {
+        outcomes(
+            "",
+            &[
+                ("fn f() -> U8 { undef::<Bool>(\"lbl\") }", "type-mismatch"),
+                ("fn f() -> U8 { undef(\"lbl\") }", "ok"),
+                ("test t { assert::<U8>(true) }", "type-mismatch"),
+                ("test t { assert(true); 1 }", "ok"),
+                ("test t { Option::<U8>::None() }", "ctor-arity-mismatch"),
+                ("test t { Option::<U8>::None }", "ok"),
+                ("test t { Option::<U8>::Some(1, 2) }", "ctor-arity-mismatch"),
+                ("test t { Option::<U8>::Some }", "ctor-arity-mismatch"),
+                ("test t { Int::<U8>::abs(3) }", "type-mismatch"),
+                ("test t { U8::<U8>::add_wrapping(1, 2) }", "type-mismatch"),
+                ("test t { U8::add_wrapping(1, 2) }", "unknown-width-op"),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_unknown_law_domain_is_refused_before_its_arguments() {
+        outcomes(
+            CELL,
+            &[
+                (
+                    "law l: forall [s, t] in Cell::<4>::zork. s.tapes.n == s.tapes.n;",
+                    "invalid-law-domain",
+                ),
+                (
+                    "law l: forall [s, t] in Cell::<4>::steps. s.tapes.n == s.tapes.n;",
+                    "type-mismatch",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_law_may_relate_the_tapes_of_a_generic_machine() {
+        outcomes(
+            GEN,
+            &[
+                ("law l: forall [s, t] in G::steps. s.tapes.v == t.tapes.v;", "ok"),
+                ("law l: forall [s, .., t] in G::runs. s.tapes.v == t.tapes.v;", "ok"),
+                ("law l: forall [s, t] in G::steps. s.tapes.v == 1;", "type-mismatch"),
+            ],
         );
     }
 }

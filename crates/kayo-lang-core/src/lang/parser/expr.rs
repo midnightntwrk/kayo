@@ -79,6 +79,11 @@ impl Parser {
         Ok(())
     }
 
+    /// `assert::<...>` is a call that the checker refuses, not an `assert(..)` statement.
+    fn at_assert_turbofish(&self) -> bool {
+        self.peek_at(1).kind == TokenKind::ColonColon && self.peek_at(2).kind == TokenKind::Lt
+    }
+
     fn parse_statements(&mut self) -> Result<Expr, LangError> {
         let mut frames = Vec::new();
         let tail = loop {
@@ -102,7 +107,7 @@ impl Parser {
                         value,
                     });
                 }
-                TokenKind::KwAssert => {
+                TokenKind::KwAssert if !self.at_assert_turbofish() => {
                     self.bump();
                     self.expect(&TokenKind::LParen, "`(`")?;
                     let cond = self.with_depth(Self::parse_expr)?;
@@ -363,6 +368,10 @@ impl Parser {
                 Ok(Expr::Discard(Box::new(inner), sp.merge(end)))
             }
             TokenKind::Pipe => self.parse_lambda_expr(sp),
+            TokenKind::KwAssert if self.at_assert_turbofish() => {
+                self.bump();
+                self.parse_ident_expr("assert".to_owned(), sp)
+            }
             TokenKind::Ident(name) => {
                 self.bump();
                 self.parse_ident_expr(name, sp)

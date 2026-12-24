@@ -1282,8 +1282,10 @@ impl Renamer<'_> {
                 acc_var,
                 elem_var,
                 body,
+                explicit_type_args,
                 ..
             } => {
+                self.type_args(explicit_type_args);
                 self.expr(list);
                 self.expr(init);
                 self.with_locals([acc_var, elem_var]).expr(body);

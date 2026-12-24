@@ -500,7 +500,19 @@ impl Parser {
         Ok(lhs)
     }
 
+    /// Refuses a hexadecimal literal where the grammar takes a `DecLit`.
+    fn expect_decimal(&self) -> Result<(), LangError> {
+        if self.peek().hex {
+            return Err(LangError::parse(
+                self.span(),
+                "a const `Nat` literal must be decimal, found a hexadecimal literal",
+            ));
+        }
+        Ok(())
+    }
+
     fn parse_type_arg_atom(&mut self) -> Result<TypeExpr, LangError> {
+        self.expect_decimal()?;
         if let TokenKind::Int(v) = *self.peek_kind() {
             let sp = self.bump().span;
             let lit = u64::try_from(v)

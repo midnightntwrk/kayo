@@ -281,16 +281,16 @@ pub enum Ty {
     Struct(String, Vec<Ty>),
     /// Sum and instantiated parameters.
     Enum(String, Vec<Ty>),
-    /// Embedded machine.
-    Machine(String),
+    /// Embedded machine and its generic arguments.
+    Machine(String, Vec<Ty>),
     /// Effect interface.
     Effect(String),
-    /// Execution history.
-    Trace(String),
+    /// Execution history of a machine applied to generic arguments.
+    Trace(String, Vec<Ty>),
     /// A trace element.
-    Step(String),
+    Step(String, Vec<Ty>),
     /// A snapshot of machine tapes.
-    Tapes(String),
+    Tapes(String, Vec<Ty>),
     /// Machine pool.
     Pool(Box<Ty>),
     /// Lossless parse tree.
@@ -313,7 +313,13 @@ pub enum Ty {
 impl Ty {
     pub(crate) fn children(&mut self, f: &mut impl FnMut(&mut Self)) {
         match self {
-            Self::Tuple(ts) | Self::Struct(_, ts) | Self::Enum(_, ts) => ts.iter_mut().for_each(f),
+            Self::Tuple(ts)
+            | Self::Struct(_, ts)
+            | Self::Enum(_, ts)
+            | Self::Machine(_, ts)
+            | Self::Trace(_, ts)
+            | Self::Step(_, ts)
+            | Self::Tapes(_, ts) => ts.iter_mut().for_each(f),
             Self::List(t) | Self::Set(t) | Self::Pool(t) | Self::Option(t) | Self::Cst(t) => f(t),
             Self::Map(k, v) | Self::Result(k, v) | Self::Update(k, v) => {
                 f(k);
@@ -330,11 +336,7 @@ impl Ty {
             | Self::Bytes
             | Self::Int(_)
             | Self::Float(_)
-            | Self::Machine(_)
             | Self::Effect(_)
-            | Self::Trace(_)
-            | Self::Step(_)
-            | Self::Tapes(_)
             | Self::Param(_)
             | Self::Nat(_)
             | Self::Var(_) => {}
@@ -345,6 +347,7 @@ impl Ty {
         use TypeExpr as T;
         let bx = |t: &Self| Box::new(t.surface());
         let named = |n: &str| T::Named(n.into(), vec![]);
+        let applied = |n: &str, ts: &[Self]| T::Named(n.into(), ts.iter().map(Self::surface).collect());
         match self {
             Self::Unit => T::Unit,
             Self::Str => T::Str,
@@ -375,14 +378,12 @@ impl Ty {
                     T::Tuple(Box::new(t), Box::new(tail), i > 0)
                 })
             }
-            Self::Struct(n, ts) | Self::Enum(n, ts) => {
-                T::Named(n.clone(), ts.iter().map(Self::surface).collect())
-            }
-            Self::Machine(n) | Self::Effect(n) | Self::Param(n) => named(n),
+            Self::Struct(n, ts) | Self::Enum(n, ts) | Self::Machine(n, ts) => applied(n, ts),
+            Self::Effect(n) | Self::Param(n) => named(n),
             Self::Nat(n) => n.to_expr().map_or_else(|| named(""), T::ConstNat),
-            Self::Trace(n) => T::Trace(Box::new(named(n))),
-            Self::Step(n) => T::Named("#step".into(), vec![named(n)]),
-            Self::Tapes(n) => T::Named("#tapes".into(), vec![named(n)]),
+            Self::Trace(n, ts) => T::Trace(Box::new(applied(n, ts))),
+            Self::Step(n, ts) => T::Named("#step".into(), vec![applied(n, ts)]),
+            Self::Tapes(n, ts) => T::Named("#tapes".into(), vec![applied(n, ts)]),
             Self::Discarded | Self::Var(_) => named(""),
             Self::Fn(ps, r) => T::Named(
                 "#fn".into(),
@@ -394,10 +395,10 @@ impl Ty {
     pub(crate) fn lowered(&self) -> Option<TypeExpr> {
         let name = |n| TypeExpr::Named(n, vec![]);
         match self {
-            Self::Machine(m) => Some(name(format!("{m}__Inst"))),
+            Self::Machine(m, args) => Some(name(format!("{}__Inst", instance_name(m, args)))),
             Self::Pool(t) => {
-                if let Self::Machine(m) = t.as_ref() {
-                    Some(name(format!("Pool__{m}")))
+                if let Self::Machine(m, args) = t.as_ref() {
+                    Some(name(format!("Pool__{}", instance_name(m, args))))
                 } else {
                     None
                 }
@@ -406,6 +407,12 @@ impl Ty {
             _ => None,
         }
     }
+}
+
+/// Name of the machine `m` applied to `args`, as monomorphization spells it.
+pub(crate) fn instance_name(m: &str, args: &[Ty]) -> String {
+    super::instantiate::InstantiationSpec::machine(m, args.iter().map(Ty::surface).collect())
+        .mangled_name()
 }
 
 /// Stable dense AST node identifier surviving clones and reordering across elaboration.
@@ -462,6 +469,10 @@ impl TypeTable {
     #[must_use]
     pub fn binding(&self, p: &Pat, n: &str) -> Option<&Ty> {
         self.bindings.get(&(pat_id(p), n.into()))
+    }
+    /// Solved generic arguments of a call, machine `init` or machine `run`, if it has any.
+    pub(crate) fn arguments(&self, e: &Expr) -> Option<&[Ty]> {
+        self.call_args.get(&expr_id(e)).map(Vec::as_slice)
     }
     /// Callback function type recorded at a `ListFold` expression.
     #[must_use]

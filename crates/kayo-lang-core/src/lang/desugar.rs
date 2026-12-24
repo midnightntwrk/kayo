@@ -142,7 +142,7 @@ fn desugar_enum(e: &EnumDecl) -> EnumDecl {
     let consts = const_nat_params(&e.generic_params);
     let mut out = e.clone();
     normalize_generic_params(&mut out.generic_params, &consts);
-    normalize_variants(&mut out.variants, &consts);
+    edit_variants(&mut out.variants, &|t| normalize_const_nat(t, &consts));
     out
 }
 
@@ -214,10 +214,13 @@ fn desugar_fn(f: &FnDecl) -> Result<FnDecl, LangError> {
     normalize_generic_params(&mut out.generic_params, &consts);
     normalize_params(&mut out.params, &consts);
     normalize_const_nat(&mut out.ret_ty, &consts);
-    for e in out.decreases.iter_mut().chain(&mut out.requires) {
-        normalize_expr(e, &consts);
+    if !consts.is_empty() {
+        let edit = |t: &mut TypeExpr| normalize_const_nat(t, &consts);
+        for e in out.decreases.iter_mut().chain(&mut out.requires) {
+            edit_expr(e, &edit);
+        }
+        edit_expr(&mut out.body, &edit);
     }
-    normalize_expr(&mut out.body, &consts);
     Ok(out)
 }
 
@@ -377,7 +380,7 @@ fn desugar_machine(m: &MachineDecl) -> Result<MachineDecl, LangError> {
             MachineItem::Rule(r) => MachineItem::Rule(Box::new(desugar_rule(r)?)),
         };
         if !consts.is_empty() {
-            normalize_machine_item(&mut item, &consts);
+            edit_machine_item(&mut item, &|t| normalize_const_nat(t, &consts));
         }
         items.push(item);
     }
@@ -776,8 +779,7 @@ fn try_lower_list_fold(
     args: Vec<Expr>,
     sp: Span,
 ) -> Expr {
-    if explicit_type_args.is_empty()
-        && ns == "List"
+    if ns == "List"
         && op == "fold"
         && args.len() == 3
         && matches!(&args[2], Expr::Lambda { params, .. } if params.len() == 2)
@@ -805,6 +807,7 @@ fn try_lower_list_fold(
             }
         };
         return Expr::ListFold {
+            explicit_type_args,
             list: Box::new(list),
             init: Box::new(init),
             acc_var,
@@ -1136,8 +1139,10 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             acc_var,
             elem_var,
             body,
+            explicit_type_args,
             span,
         } => Expr::ListFold {
+            explicit_type_args: explicit_type_args.clone(),
             list: Box::new(desugar_expr(list)?),
             init: Box::new(desugar_expr(init)?),
             acc_var: acc_var.clone(),
@@ -1430,128 +1435,130 @@ fn normalize_generic_params(params: &mut [GenericParam], consts: &BTreeSet<Strin
     }
 }
 
-fn normalize_variants(vs: &mut [crate::lang::ast::VariantDecl], consts: &BTreeSet<String>) {
+/// Rewrites one written type in place.
+pub(crate) type TypeEdit<'a> = dyn Fn(&mut TypeExpr) + 'a;
+
+pub(crate) fn edit_variants(vs: &mut [crate::lang::ast::VariantDecl], edit: &TypeEdit<'_>) {
     for v in vs {
         match &mut v.kind {
             VariantKind::Unit => {}
             VariantKind::Tuple(ts) => {
                 for t in ts {
-                    normalize_const_nat(t, consts);
+                    edit(t);
                 }
             }
             VariantKind::Struct(fs) => {
                 for f in fs {
-                    normalize_const_nat(&mut f.ty, consts);
+                    edit(&mut f.ty);
                 }
             }
         }
     }
 }
 
-fn normalize_machine_item(item: &mut MachineItem, consts: &BTreeSet<String>) {
+fn edit_machine_item(item: &mut MachineItem, edit: &TypeEdit<'_>) {
     match item {
         MachineItem::Tapes(ts, _) => {
             for t in ts {
                 if let TapeDecl::Field { ty, .. } = t {
-                    normalize_const_nat(ty, consts);
+                    edit(ty);
                 }
             }
         }
-        MachineItem::States(vs, _) => normalize_variants(vs, consts),
-        MachineItem::Rule(r) => {
-            for (_, t) in r.input.iter_mut().chain(r.extra_inputs.iter_mut()) {
-                normalize_const_nat(t, consts);
-            }
-            if let Some(t) = &mut r.ret_ty {
-                normalize_const_nat(t, consts);
-            }
-            normalize_rule_exprs(r, consts);
-        }
+        MachineItem::States(vs, _) => edit_variants(vs, edit),
+        MachineItem::Rule(r) => edit_rule(r, edit),
     }
 }
 
-fn normalize_rule_exprs(r: &mut RuleDecl, consts: &BTreeSet<String>) {
+pub(crate) fn edit_rule(r: &mut RuleDecl, edit: &TypeEdit<'_>) {
+    for (_, t) in r.input.iter_mut().chain(r.extra_inputs.iter_mut()) {
+        edit(t);
+    }
+    if let Some(t) = &mut r.ret_ty {
+        edit(t);
+    }
+    edit_rule_exprs(r, edit);
+}
+
+fn edit_rule_exprs(r: &mut RuleDecl, edit: &TypeEdit<'_>) {
     if let Some(st) = &mut r.state_trans {
-        normalize_state_expr(&mut st.to, consts);
+        edit_state_expr(&mut st.to, edit);
     }
     for e in r.diffs.iter_mut().filter_map(|d| d.after.as_mut()) {
-        normalize_expr(e, consts);
+        edit_expr(e, edit);
     }
     for wc in &mut r.where_clauses {
         match wc {
             WhereClause::Requires(e, _) | WhereClause::Emit(e, _) | WhereClause::Let(_, e, _) => {
-                normalize_expr(e, consts);
+                edit_expr(e, edit);
             }
             WhereClause::RequiresElse(e, arm, _) | WhereClause::LetElse(_, e, arm, _) => {
-                normalize_expr(e, consts);
+                edit_expr(e, edit);
                 for item in &mut arm.items {
                     match item {
                         ElseItem::Let(_, e, _)
                         | ElseItem::Emit(e, _)
-                        | ElseItem::Update(_, e, _) => normalize_expr(e, consts),
-                        ElseItem::Goto(st, _) => normalize_state_expr(st, consts),
+                        | ElseItem::Update(_, e, _) => edit_expr(e, edit),
+                        ElseItem::Goto(st, _) => edit_state_expr(st, edit),
                     }
                 }
             }
         }
     }
     if let Some(e) = &mut r.ret_expr {
-        normalize_expr(e, consts);
+        edit_expr(e, edit);
     }
 }
 
-fn normalize_state_expr(st: &mut StateExpr, consts: &BTreeSet<String>) {
+fn edit_state_expr(st: &mut StateExpr, edit: &TypeEdit<'_>) {
     match st {
         StateExpr::Unit(_) => {}
-        StateExpr::Tuple(_, es) => normalize_exprs(es, consts),
-        StateExpr::Struct(_, fs) => normalize_exprs(fs.iter_mut().map(|(_, e)| e), consts),
+        StateExpr::Tuple(_, es) => edit_exprs(es, edit),
+        StateExpr::Struct(_, fs) => edit_exprs(fs.iter_mut().map(|(_, e)| e), edit),
         StateExpr::If {
             cond,
             then_st,
             else_st,
         } => {
-            normalize_expr(cond, consts);
-            normalize_state_expr(then_st, consts);
-            normalize_state_expr(else_st, consts);
+            edit_expr(cond, edit);
+            edit_state_expr(then_st, edit);
+            edit_state_expr(else_st, edit);
         }
         StateExpr::Match { scrutinee, arms } => {
-            normalize_expr(scrutinee, consts);
+            edit_expr(scrutinee, edit);
             for (_, st) in arms {
-                normalize_state_expr(st, consts);
+                edit_state_expr(st, edit);
             }
         }
     }
 }
 
-fn normalize_exprs<'a>(es: impl IntoIterator<Item = &'a mut Expr>, consts: &BTreeSet<String>) {
+fn edit_exprs<'a>(es: impl IntoIterator<Item = &'a mut Expr>, edit: &TypeEdit<'_>) {
     for e in es {
-        normalize_expr(e, consts);
+        edit_expr(e, edit);
     }
 }
 
-fn normalize_types(ts: &mut [TypeExpr], consts: &BTreeSet<String>) {
+fn edit_types(ts: &mut [TypeExpr], edit: &TypeEdit<'_>) {
     for t in ts {
-        normalize_const_nat(t, consts);
+        edit(t);
     }
 }
 
-fn normalize_hook_binds(binds: &mut [HookBind], consts: &BTreeSet<String>) {
+fn edit_hook_binds(binds: &mut [HookBind], edit: &TypeEdit<'_>) {
     for hb in binds {
-        normalize_exprs(&mut hb.args, consts);
-        normalize_expr(&mut hb.result, consts);
+        edit_exprs(&mut hb.args, edit);
+        edit_expr(&mut hb.result, edit);
     }
 }
 
-/// Applies [`normalize_const_nat`] to every type written inside `expr`: `let` annotations,
+/// Applies `edit` to every type written inside `expr`: `let` annotations,
 /// `unconstrained<T>()`, and explicit generic arguments.
 #[expect(
     clippy::too_many_lines,
     reason = "exhaustive traversal over every surface ast::Expr variant without a wildcard arm"
 )]
-fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
-    if consts.is_empty() {
-        return;
-    }
+fn edit_expr(expr: &mut Expr, edit: &TypeEdit<'_>) {
     match expr {
         Expr::Unit(_)
         | Expr::Int(..)
@@ -1561,7 +1568,7 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
         | Expr::Str(..)
         | Expr::Var(..)
         | Expr::None(_) => {}
-        Expr::Unconstrained(t, _) => normalize_const_nat(t, consts),
+        Expr::Unconstrained(t, _) => edit(t),
         Expr::Some(e, _)
         | Expr::Ok(e, _)
         | Expr::Err(e, _)
@@ -1572,44 +1579,44 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
         | Expr::IsPat { expr: e, .. }
         | Expr::Lambda { body: e, .. }
         | Expr::Forall { pred: e, .. }
-        | Expr::Exists { pred: e, .. } => normalize_expr(e, consts),
+        | Expr::Exists { pred: e, .. } => edit_expr(e, edit),
         Expr::Tuple(a, b, _, _)
         | Expr::Pipe { lhs: a, rhs: b, .. }
         | Expr::Binary { lhs: a, rhs: b, .. }
         | Expr::ListCons {
             head: a, tail: b, ..
         } => {
-            normalize_expr(a, consts);
-            normalize_expr(b, consts);
+            edit_expr(a, edit);
+            edit_expr(b, edit);
         }
-        Expr::TupleList(es, _) | Expr::List(es, _) => normalize_exprs(es, consts),
+        Expr::TupleList(es, _) | Expr::List(es, _) => edit_exprs(es, edit),
         Expr::Call {
             explicit_type_args,
             args,
             ..
         } => {
-            normalize_types(explicit_type_args, consts);
-            normalize_exprs(args, consts);
+            edit_types(explicit_type_args, edit);
+            edit_exprs(args, edit);
         }
         Expr::QualCall {
             explicit_type_args,
             args,
             ..
         } => {
-            normalize_types(explicit_type_args, consts);
-            normalize_exprs(args.iter_mut().flatten(), consts);
+            edit_types(explicit_type_args, edit);
+            edit_exprs(args.iter_mut().flatten(), edit);
         }
         Expr::MethodCall { base, args, .. } => {
-            normalize_expr(base, consts);
-            normalize_exprs(args, consts);
+            edit_expr(base, edit);
+            edit_exprs(args, edit);
         }
         Expr::CtorStruct {
             explicit_type_args,
             fields,
             ..
         } => {
-            normalize_types(explicit_type_args, consts);
-            normalize_exprs(fields.iter_mut().map(|(_, e)| e), consts);
+            edit_types(explicit_type_args, edit);
+            edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
         }
         Expr::StructLit {
             explicit_type_args,
@@ -1617,11 +1624,11 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
             fields,
             ..
         } => {
-            normalize_types(explicit_type_args, consts);
+            edit_types(explicit_type_args, edit);
             if let Some(b) = base {
-                normalize_expr(b, consts);
+                edit_expr(b, edit);
             }
-            normalize_exprs(fields.iter_mut().map(|(_, e)| e), consts);
+            edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
         }
         Expr::MachineInit {
             explicit_type_args,
@@ -1629,9 +1636,9 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
             hook_binds,
             ..
         } => {
-            normalize_types(explicit_type_args, consts);
-            normalize_exprs(fields.iter_mut().map(|(_, e)| e), consts);
-            normalize_hook_binds(hook_binds, consts);
+            edit_types(explicit_type_args, edit);
+            edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
+            edit_hook_binds(hook_binds, edit);
         }
         Expr::MachineRun {
             explicit_type_args,
@@ -1640,32 +1647,37 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
             hook_binds,
             ..
         } => {
-            normalize_types(explicit_type_args, consts);
-            normalize_exprs(fields.iter_mut().map(|(_, e)| e), consts);
-            normalize_exprs(handle_arms.iter_mut().map(|a| &mut a.arg), consts);
-            normalize_hook_binds(hook_binds, consts);
+            edit_types(explicit_type_args, edit);
+            edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
+            edit_exprs(handle_arms.iter_mut().map(|a| &mut a.arg), edit);
+            edit_hook_binds(hook_binds, edit);
         }
         Expr::ListFold {
-            list, init, body, ..
+            explicit_type_args,
+            list,
+            init,
+            body,
+            ..
         } => {
-            normalize_expr(list, consts);
-            normalize_expr(init, consts);
-            normalize_expr(body, consts);
+            edit_types(explicit_type_args, edit);
+            edit_expr(list, edit);
+            edit_expr(init, edit);
+            edit_expr(body, edit);
         }
         Expr::Assert { cond, rest, .. } => {
-            normalize_expr(cond, consts);
+            edit_expr(cond, edit);
             if let Some(r) = rest {
-                normalize_expr(r, consts);
+                edit_expr(r, edit);
             }
         }
         Expr::Let {
             ty, value, body, ..
         } => {
             if let Some(t) = ty {
-                normalize_const_nat(t, consts);
+                edit(t);
             }
-            normalize_expr(value, consts);
-            normalize_expr(body, consts);
+            edit_expr(value, edit);
+            edit_expr(body, edit);
         }
         Expr::If {
             cond,
@@ -1673,15 +1685,15 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
             else_br,
             ..
         } => {
-            normalize_expr(cond, consts);
-            normalize_expr(then_br, consts);
-            normalize_expr(else_br, consts);
+            edit_expr(cond, edit);
+            edit_expr(then_br, edit);
+            edit_expr(else_br, edit);
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            normalize_expr(scrutinee, consts);
-            normalize_exprs(arms.iter_mut().map(|(_, e)| e), consts);
+            edit_expr(scrutinee, edit);
+            edit_exprs(arms.iter_mut().map(|(_, e)| e), edit);
         }
         Expr::TemporalMatch {
             trace,
@@ -1690,20 +1702,20 @@ fn normalize_expr(expr: &mut Expr, consts: &BTreeSet<String>) {
             else_br,
             ..
         } => {
-            normalize_expr(trace, consts);
+            edit_expr(trace, edit);
             for c in clauses {
                 match c {
                     QueryClause::Requires(e, _)
                     | QueryClause::RequiresForall { pred: e, .. }
-                    | QueryClause::Let(_, e, _) => normalize_expr(e, consts),
+                    | QueryClause::Let(_, e, _) => edit_expr(e, edit),
                 }
             }
-            normalize_expr(then_br, consts);
-            normalize_expr(else_br, consts);
+            edit_expr(then_br, edit);
+            edit_expr(else_br, edit);
         }
         Expr::HandleEffect { expr, handlers, .. } => {
-            normalize_expr(expr, consts);
-            normalize_exprs(handlers.iter_mut().map(|(_, h)| h), consts);
+            edit_expr(expr, edit);
+            edit_exprs(handlers.iter_mut().map(|(_, h)| h), edit);
         }
     }
 }
