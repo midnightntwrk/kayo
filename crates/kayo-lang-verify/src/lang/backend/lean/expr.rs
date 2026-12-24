@@ -1150,6 +1150,47 @@ impl<'a> LeanEmitCtx<'a> {
         }
     }
 
+    /// Emits the body of a member of a structural `mutual` block: the `match` on the decreasing
+    /// parameter `param` at the top, with the leading `let`s of `shape` and the wrapper `finish`
+    /// inside every arm.
+    ///
+    /// The functional induction principle of the block then has one case per arm.
+    pub fn emit_hoisted_match(
+        &mut self,
+        shape: &crate::lang::analyze::StructuralMatch<'_>,
+        param: &crate::lang::core_ir::Param,
+        ret: &TypeExpr,
+        finish: &dyn Fn(String) -> String,
+    ) -> String {
+        let mut result = format!("match {} with", lean_ident(&param.name));
+        for (pat, arm) in shape.arms {
+            let saved = self.locals.clone();
+            self.types.bind_pat_types(pat, &param.ty, &mut self.locals);
+            let arm = shape.lets.iter().rev().fold(arm.clone(), |body, l| match l {
+                Expr::Let { pat, ty, value, result_ty, .. } => Expr::Let {
+                    pat: pat.clone(),
+                    ty: ty.clone(),
+                    value: value.clone(),
+                    body: Box::new(body),
+                    result_ty: result_ty.clone(),
+                },
+                _ => body,
+            });
+            let body = self.emit_expr(&arm, Some(ret));
+            self.locals = saved;
+            let alts: Vec<String> = crate::lang::core_ir::expand_or(pat)
+                .iter()
+                .filter_map(|alt| Self::native_pat(self.types, alt, &mut BTreeSet::new()))
+                .collect();
+            let _ = write!(result, "\n  | {} => {}", alts.join(" | "), finish(body));
+        }
+        if crate::lang::usefulness::core_needs_fallback(shape.arms, &self.types.enums) {
+            let fail = "(KayoLift.kRefuse \"non-exhaustive-match\")".to_owned();
+            let _ = write!(result, "\n  | _ => {}", finish(fail));
+        }
+        result
+    }
+
     /// Whether `p` matches every value of its type without a fallback branch.
     pub(super) fn is_irrefutable_pat(
         p: &Pat,
@@ -1190,7 +1231,7 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     pub(super) fn native_pat(
-        types: &TypeCtx,
+        types: &crate::lang::backend::native::types::TypeCtx,
         p: &Pat,
         bound: &mut BTreeSet<String>,
     ) -> Option<String> {

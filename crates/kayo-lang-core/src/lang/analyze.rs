@@ -8,6 +8,7 @@ use crate::lang::core_ir::{BitField, QueryClause, StatePat};
 use crate::lang::core_ir::{CalleeTarget, GrammarItem, GrammarOp, MappingDir};
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use crate::lang::core_ir::{CoreProgramData, FnEffects, FnOrigin, RecursionClass};
+use crate::lang::core_ir::{LeanStructuralScc, VariantKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Populate `fn_effects`, `fn_recursion`, and per-module BLAKE3 digests on `core`.
@@ -968,6 +969,418 @@ fn is_strict_subterm_expr(expr: &Expr, param: u32, strict: &StrictSet) -> bool {
     }
 }
 
+/// The multi-member function components of `core` that pass
+/// [`classify_lean_structural_scc`], in dependency order.
+pub(crate) fn classify_lean_structural_sccs(core: &CoreProgramData) -> Vec<LeanStructuralScc> {
+    let graph = build_eval_graph(core);
+    let nodes: Vec<EvalNode> = graph.keys().cloned().collect();
+    let fn_map: BTreeMap<&str, &FnDecl> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    let families = DataFamilies::of(core);
+    tarjan_scc(&nodes, &graph)
+        .iter()
+        .filter_map(|scc| classify_lean_structural_scc(core, &fn_map, &families, scc))
+        .collect()
+}
+
+/// Classifies one strongly connected component `scc` of the evaluation graph as a Lean 4
+/// structural `mutual` block.
+///
+/// The component must have at least two members, and every member must be a function without
+/// generic parameters and without a precondition. The numbered rules are those of the Lean
+/// emitter:
+///
+/// 1. Every member is [`RecursionClass::Structural`], is not `partial` and has no `#[decreases]`.
+/// 2. The body of every member is a sequence of irrefutable `let`s followed by a `match` on its
+///    decreasing parameter, and no arm pattern binds a name that the `let`s bind or read.
+/// 3. The decreasing parameters are all the same `List<T>`, or each is a type of one recursive
+///    data family or a `List` or `Option` that a field of that family holds.
+/// 4. No call into the component is inside a `List::fold`, a quantifier, a temporal `match` or a
+///    machine run.
+/// 5. Only a binder below a constructor in an arm pattern is a strict subterm: in that `match`,
+///    or in a nested `match` on a variable that is one. A field access is not a strict subterm,
+///    and neither is the variable of an equality pattern.
+/// 6. Every call into the component passes such a binder as the decreasing argument of the
+///    callee, outside of a nested `match` or `let` that destructures the same binder.
+///
+/// Rule 7, that no member calls a fuel-bounded function, is decided by the Lean backend, which
+/// owns the fuel plan.
+fn classify_lean_structural_scc(
+    core: &CoreProgramData,
+    fn_map: &BTreeMap<&str, &FnDecl>,
+    families: &DataFamilies<'_>,
+    scc: &[EvalNode],
+) -> Option<LeanStructuralScc> {
+    if scc.len() < 2 {
+        return None;
+    }
+    let mut members = BTreeMap::new();
+    for node in scc {
+        let f = *fn_map.get(node.as_fn()?)?;
+        let Some(RecursionClass::Structural { param_index, .. }) = core.fn_recursion.get(&f.name)
+        else {
+            return None;
+        };
+        if f.is_partial || f.decreases.is_some() || f.requires.is_some() || !f.generic_params.is_empty()
+        {
+            return None;
+        }
+        members.insert(f.name.as_str(), (f, *param_index));
+    }
+    let params: Vec<&TypeExpr> = members.values().map(|(f, i)| &f.params[*i].ty).collect();
+    if !families.one_family(&params) {
+        return None;
+    }
+    let targets: BTreeMap<&str, usize> = members.iter().map(|(&n, &(_, i))| (n, i)).collect();
+    members
+        .values()
+        .all(|&(f, i)| lean_structural_member(f, f.params[i].id, &targets))
+        .then(|| LeanStructuralScc {
+            members: targets.iter().map(|(&n, &i)| (n.to_owned(), i)).collect(),
+        })
+}
+
+/// The shape that rule 2 of the Lean structural classification requires of a function body.
+pub struct StructuralMatch<'a> {
+    /// The irrefutable `let` expressions that lead the body, outermost first.
+    pub lets: Vec<&'a Expr>,
+    /// The arms of the `match` on the decreasing parameter that follows them.
+    pub arms: &'a [(Pat, Expr)],
+}
+
+impl<'a> StructuralMatch<'a> {
+    /// The shape of `body` for the decreasing parameter `param`, when it has one.
+    #[must_use]
+    pub fn of(body: &'a Expr, param: u32) -> Option<Self> {
+        let mut lets = Vec::new();
+        let mut e = body;
+        loop {
+            match e {
+                Expr::Let { pat, body, .. } if pat_is_irrefutable_simple(pat) => {
+                    lets.push(e);
+                    e = body;
+                }
+                Expr::Match { scrutinee, arms, .. }
+                    if matches!(scrutinee.as_ref(), Expr::Var(v, _) if v.id == param) =>
+                {
+                    return Some(Self { lets, arms });
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// Rules 2 and 4 to 6 of [`classify_lean_structural_scc`] for the member `f`, whose decreasing
+/// parameter is `param`. `targets` holds the decreasing parameter index of every member.
+fn lean_structural_member(f: &FnDecl, param: u32, targets: &BTreeMap<&str, usize>) -> bool {
+    let Some(StructuralMatch { lets, arms }) = StructuralMatch::of(&f.body, param) else {
+        return false;
+    };
+    let mut outer = BTreeSet::new();
+    for l in &lets {
+        let Expr::Let { pat, value, .. } = l else {
+            return false;
+        };
+        pat_names(pat, &mut outer);
+        expr_names(value, &mut outer);
+        if !lean_structural_calls(value, &StrictSet::new(), false, targets) {
+            return false;
+        }
+    }
+    arms.iter().all(|(pat, arm)| {
+        let mut bound = BTreeSet::new();
+        pat_names(pat, &mut bound);
+        let mut strict = StrictSet::new();
+        arm_binders(pat, false, &mut strict);
+        bound.is_disjoint(&outer) && lean_structural_calls(arm, &strict, false, targets)
+    })
+}
+
+/// Adds the names that `pat` binds or compares with to `out`.
+fn pat_names(pat: &Pat, out: &mut BTreeSet<String>) {
+    let add = |v: &crate::lang::core_ir::VarId, out: &mut BTreeSet<String>| {
+        out.insert(v.name_hint.clone());
+    };
+    match pat {
+        Pat::Bind(v) | Pat::EqVar(v) => add(v, out),
+        Pat::At(v, p) => {
+            add(v, out);
+            pat_names(p, out);
+        }
+        Pat::Tuple(a, b) | Pat::Or(a, b) => {
+            pat_names(a, out);
+            pat_names(b, out);
+        }
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => pat_names(p, out),
+        Pat::ListCons { head, tail } => {
+            pat_names(head, out);
+            pat_names(tail, out);
+        }
+        Pat::Ctor { args, .. } => args.iter().for_each(|a| pat_names(a, out)),
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            for f in fields {
+                match f {
+                    FieldPat::Named(_, p) => pat_names(p, out),
+                    FieldPat::Shorthand(v) => add(v, out),
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+        Pat::Bits(bfs) => {
+            for bf in bfs {
+                if let BitField::Var { name, .. } = bf {
+                    add(name, out);
+                }
+            }
+        }
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(_, _)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::ListEmpty => {}
+    }
+}
+
+/// The names of the variables that `expr` reads or binds.
+fn expr_names(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Var(v, _) => {
+            out.insert(v.name_hint.clone());
+        }
+        Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => pat_names(pat, out),
+        Expr::Match { arms, .. } => arms.iter().for_each(|(pat, _)| pat_names(pat, out)),
+        Expr::ListFold { acc_var, elem_var, .. } => {
+            out.extend([acc_var.name_hint.clone(), elem_var.name_hint.clone()]);
+        }
+        Expr::Quantifier { var, .. } => {
+            out.insert(var.name_hint.clone());
+        }
+        _ => {}
+    }
+    super::core_ir::for_each_child(expr, &mut |child| expr_names(child, out));
+}
+
+/// The binders of the arm pattern `pat` that denote strict subterms of the matched value:
+/// those below a constructor. `below` tells whether `pat` itself is below one.
+fn arm_binders(pat: &Pat, below: bool, out: &mut StrictSet) {
+    match pat {
+        Pat::Bind(v) => {
+            if below {
+                out.insert(v.id);
+            }
+        }
+        Pat::At(v, inner) => {
+            if below {
+                out.insert(v.id);
+            }
+            arm_binders(inner, below, out);
+        }
+        Pat::Or(a, b) => {
+            let mut sa = StrictSet::new();
+            let mut sb = StrictSet::new();
+            arm_binders(a, below, &mut sa);
+            arm_binders(b, below, &mut sb);
+            out.extend(sa.intersection(&sb).copied());
+        }
+        Pat::Tuple(a, b) => {
+            arm_binders(a, true, out);
+            arm_binders(b, true, out);
+        }
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => arm_binders(p, true, out),
+        Pat::ListCons { head, tail } => {
+            arm_binders(head, true, out);
+            arm_binders(tail, true, out);
+        }
+        Pat::Ctor { args, .. } => args.iter().for_each(|a| arm_binders(a, true, out)),
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            for f in fields {
+                match f {
+                    FieldPat::Named(_, p) => arm_binders(p, true, out),
+                    FieldPat::Shorthand(v) => {
+                        out.insert(v.id);
+                    }
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+        Pat::Wild
+        | Pat::EqVar(_)
+        | Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(_, _)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::Bits(_)
+        | Pat::ListEmpty => {}
+    }
+}
+
+/// Whether every call into the component from `expr` passes a binder of `strict` as the
+/// decreasing argument of the callee, and none is at a `banned` position.
+fn lean_structural_calls(
+    expr: &Expr,
+    strict: &StrictSet,
+    banned: bool,
+    targets: &BTreeMap<&str, usize>,
+) -> bool {
+    if let Some(node) = EvalNode::entered_by(expr)
+        && let Some(&index) = node.as_fn().and_then(|n| targets.get(n))
+    {
+        let decreases = matches!(
+            expr,
+            Expr::Call { target: CalleeTarget::Fn(_), args, .. }
+                if matches!(args.get(index), Some(Expr::Var(v, _)) if strict.contains(&v.id))
+        );
+        if banned || !decreases {
+            return false;
+        }
+    }
+    let nested = match expr {
+        Expr::Match { scrutinee, arms, .. } => match scrutinee.as_ref() {
+            Expr::Var(v, _) if strict.contains(&v.id) => Some((v.id, arms.as_slice())),
+            _ => None,
+        },
+        Expr::Let { pat, value, .. } if !matches!(pat, Pat::Bind(_) | Pat::Wild) => {
+            match value.as_ref() {
+                Expr::Var(v, _) if strict.contains(&v.id) => Some((v.id, [].as_slice())),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((scrutinee, arms)) = nested {
+        let mut outer = strict.clone();
+        outer.remove(&scrutinee);
+        if let Expr::Let { value, body, .. } = expr {
+            return lean_structural_calls(value, strict, banned, targets)
+                && lean_structural_calls(body, &outer, banned, targets);
+        }
+        return arms.iter().all(|(pat, arm)| {
+            let mut inner = outer.clone();
+            arm_binders(pat, false, &mut inner);
+            lean_structural_calls(arm, &inner, banned, targets)
+        });
+    }
+    let banned = banned
+        || matches!(
+            expr,
+            Expr::ListFold { .. }
+                | Expr::Quantifier { .. }
+                | Expr::TemporalMatch { .. }
+                | Expr::MachineRun { .. }
+        );
+    let mut ok = true;
+    super::core_ir::for_each_child(expr, &mut |child| {
+        ok = ok && lean_structural_calls(child, strict, banned, targets);
+    });
+    ok
+}
+
+/// The recursive families of data declarations: the strongly connected components of the
+/// reference graph of `enum`s and `struct`s that hold a cycle.
+struct DataFamilies<'a> {
+    family: BTreeMap<&'a str, usize>,
+    fields: Vec<Vec<&'a TypeExpr>>,
+}
+
+impl<'a> DataFamilies<'a> {
+    fn of(core: &'a CoreProgramData) -> Self {
+        let mut decl_fields: BTreeMap<&str, Vec<&TypeExpr>> = BTreeMap::new();
+        for s in &core.structs {
+            decl_fields.insert(&s.name, s.fields.iter().map(|f| &f.ty).collect());
+        }
+        for e in &core.enums {
+            let fields = e.variants.iter().flat_map(|v| match &v.kind {
+                VariantKind::Unit => Vec::new(),
+                VariantKind::Tuple(ts) => ts.iter().collect(),
+                VariantKind::Struct(fs) => fs.iter().map(|f| &f.ty).collect(),
+            });
+            decl_fields.insert(&e.name, fields.collect());
+        }
+        let graph: BTreeMap<&str, BTreeSet<&str>> = decl_fields
+            .iter()
+            .map(|(&name, fields)| {
+                let mut refs = BTreeSet::new();
+                for ty in fields {
+                    for_each_subtype(ty, &mut |t| {
+                        if let TypeExpr::Named(n, _) = t
+                            && let Some((&decl, _)) = decl_fields.get_key_value(n.as_str())
+                        {
+                            refs.insert(decl);
+                        }
+                    });
+                }
+                (name, refs)
+            })
+            .collect();
+        let nodes: Vec<&str> = graph.keys().copied().collect();
+        let mut family = BTreeMap::new();
+        let mut fields = Vec::new();
+        for scc in tarjan_scc(&nodes, &graph) {
+            if scc.len() > 1 || graph[scc[0]].contains(scc[0]) {
+                family.extend(scc.iter().map(|&n| (n, fields.len())));
+                fields.push(scc.iter().flat_map(|n| decl_fields[n].iter().copied()).collect());
+            }
+        }
+        Self { family, fields }
+    }
+
+    /// Rule 3 of [`classify_lean_structural_scc`] for the decreasing parameter types `params`.
+    fn one_family(&self, params: &[&TypeExpr]) -> bool {
+        let named = params.iter().find_map(|ty| match ty {
+            TypeExpr::Named(n, _) => Some(self.family.get(n.as_str()).copied()),
+            _ => None,
+        });
+        let Some(family) = named else {
+            return matches!(params[0], TypeExpr::List(_)) && params.iter().all(|ty| *ty == params[0]);
+        };
+        let Some(family) = family else {
+            return false;
+        };
+        let in_family = |ty: &TypeExpr| {
+            matches!(ty, TypeExpr::Named(n, args)
+                if args.is_empty() && self.family.get(n.as_str()) == Some(&family))
+        };
+        params.iter().all(|&ty| match ty {
+            TypeExpr::Named(..) => in_family(ty),
+            TypeExpr::List(_) | TypeExpr::Option(_) => {
+                let mut recursive = false;
+                for_each_subtype(ty, &mut |t| recursive |= in_family(t));
+                let mut held = false;
+                for field in &self.fields[family] {
+                    for_each_subtype(field, &mut |t| held |= t == ty);
+                }
+                recursive && held
+            }
+            _ => false,
+        })
+    }
+}
+
+/// Calls `f` on `ty` and on every type inside it.
+fn for_each_subtype<'a>(ty: &'a TypeExpr, f: &mut impl FnMut(&'a TypeExpr)) {
+    f(ty);
+    match ty {
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Trace(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Pool(t) => for_each_subtype(t, f),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            for_each_subtype(a, f);
+            for_each_subtype(b, f);
+        }
+        TypeExpr::Named(_, args) => args.iter().for_each(|a| for_each_subtype(a, f)),
+        _ => {}
+    }
+}
+
 #[doc(hidden)]
 #[must_use]
 pub fn tarjan_scc<N: Ord + Clone>(
@@ -1339,6 +1752,40 @@ mod termination_ids {
         assert_eq!(core.fn_recursion["a"], RecursionClass::NonRec);
         assert_eq!(core.fn_recursion["p"], RecursionClass::DeclaredPartial);
         assert!(matches!(core.fn_recursion["even"], RecursionClass::Structural { .. }));
+    }
+
+    #[test]
+    fn lean_structural_components_pass_the_six_core_rules() {
+        let members = |fns: &str| -> Vec<Vec<String>> {
+            let src = format!(
+                "enum Tree {{ Leaf, Node(Tree, Tree), Kids(List<Tree>) }}
+                 partial fn spin(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ spin(n - 1) }} }}
+                 {fns}"
+            );
+            let core = crate::lang::elaborate_spec(&src).expect("elaborate");
+            let sccs = core.lean_structural_sccs().iter();
+            sccs.map(|scc| scc.members.iter().map(|(n, _)| n.clone()).collect()).collect()
+        };
+        let g = "fn g(ts: List<Tree>, k: Int) -> Int { match ts { [] => k, [h, t @ ..] => f(k, h) + g(t, k) } }";
+        for (f, accepted) in [
+            ("fn f(k: Int, t: Tree) -> Int { match t { Tree::Kids(ts) => g(ts, k), _ => spin(k) } }", true),
+            ("fn f(k: Int, t: Tree) -> Int { let j = k; match t { Tree::Kids(ts) => g(ts, j), _ => 0 } }", true),
+            ("fn f(k: Int, t: Tree) -> Int { let ts = k; match t { Tree::Kids(ts) => g(ts, k), _ => 0 } }", false),
+            ("fn f(k: Int, t: Tree) -> Int { if k == 0 { 0 } else { match t { Tree::Kids(ts) => g(ts, k), _ => 0 } } }", false),
+            ("fn f(k: Int, t: Tree) -> Int { match t { Tree::Kids(ts) => List::fold(ts, 0, |acc, x| acc + f(k, x)) + g(ts, k), _ => 0 } }", false),
+            ("fn f(k: Int, t: Tree) -> Int requires k >= 0 { match t { Tree::Kids(ts) => g(ts, k), _ => 0 } }", false),
+        ] {
+            let expected: Vec<Vec<String>> = if accepted {
+                vec![vec!["f".to_owned(), "g".to_owned()]]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(members(&format!("{f}\n{g}")), expected, "{f}");
+        }
+        assert_eq!(
+            members("fn solo(t: Tree) -> Int { match t { Tree::Node(l, _) => solo(l), _ => 0 } }"),
+            Vec::<Vec<String>>::new()
+        );
     }
 
     #[test]
