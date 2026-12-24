@@ -2092,6 +2092,15 @@ partial fn conflicting_type(t: KType) -> Bool {
     }
 }
 
+// An inferred type has no conflict, such as a type where a const `Nat` is needed.
+fn check_inferred(ty: Option<KType>) -> Result<Unit, Str> {
+    if conflicting_type(component_type(ty)) {
+        Result::Err("type-mismatch")
+    } else {
+        Result::Ok(())
+    }
+}
+
 fn is_int_like(t: KType) -> Bool {
     match t {
         KType::Any | KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 | KType::LiteralRange(_, _) => true,
@@ -2230,7 +2239,11 @@ fn check_init_fields(fs: List<KFieldInit>, ds: List<KFieldDecl>, env: CheckEnv, 
 
 fn let_scope(p: KPat, ty: Option<KType>, val: KExpr, env: CheckEnv) -> Result<CheckEnv, Str> {
     let inferred = match ty {
-        Option::None => infer_simple_expr_type(val, env, env.local_types, Map::empty()),
+        Option::None => {
+            let t = infer_simple_expr_type(val, env, env.local_types, Map::empty());
+            let _ = check_inferred(t)?;
+            t
+        },
         Option::Some(t) => {
             let _ = visible_types([t], env)?;
             let _ = check_expected(val, t, env)?;
@@ -2567,13 +2580,35 @@ fn method_params(name: Str, method: Str, env: CheckEnv) -> Option<(Bool, List<KT
     }
 }
 
-fn check_receiver(a: KExpr, method: Str, args: List<KExpr>, env: CheckEnv) -> Result<Unit, Str> {
-    let receiver = infer_simple_expr_type(a, env, env.local_types, Map::empty());
-    let (name, trace) = match receiver {
+// The machine that `a` holds, or an empty name, and whether `a` is a `Trace` of it.
+fn receiver_machine(a: KExpr, env: CheckEnv) -> (Str, Bool) {
+    match infer_simple_expr_type(a, env, env.local_types, Map::empty()) {
         Option::Some(KType::Generic("Trace", KTypeList::Single(KType::Named(n)))) => (n, true),
         Option::Some(KType::Named(n)) => (n, false),
         _ => ("", false),
-    };
+    }
+}
+
+fn receiver_params(a: KExpr, method: Str, env: CheckEnv) -> List<KType> {
+    match method_params(receiver_machine(a, env).0, method, env) {
+        Option::Some((_, types)) => types,
+        Option::None => [],
+    }
+}
+
+// The tapes of machine `n` as field declarations.
+fn machine_tape_fields(n: Str, env: CheckEnv) -> List<KFieldDecl> {
+    match Map::get(env.machines, n) {
+        Option::Some(cm) => List::map(Map::entries(cm.tps), |e| {
+            let (tname, (_, ty)) = e;
+            KFieldDecl::Field(tname, ty)
+        }),
+        Option::None => [],
+    }
+}
+
+fn check_receiver(a: KExpr, method: Str, args: List<KExpr>, env: CheckEnv) -> Result<Unit, Str> {
+    let (name, trace) = receiver_machine(a, env);
     if !Set::contains(env.declared_machines, name) {
         Result::Err("type-mismatch")
     } else if trace && method == "resume" && List::len(args) == 0 {
@@ -2644,7 +2679,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 Result::Err("machine-run-in-world1")
             } else {
                 let inits = fs;
-                let _ = check_field_inits_static(inits, [], env, in_world1, in_rule, has_emits, allowed_hooks)?;
+                let _ = check_field_inits_static(inits, machine_tape_fields(n, env), env, in_world1, in_rule, has_emits, allowed_hooks)?;
                 check_machine_init_fields(n, inits, env)
             }
         },
@@ -2677,6 +2712,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                         Option::None => match Map::get(env.generic_fns, f) {
                             Option::Some((names, formals)) => {
                                 let _ = check_arguments(es, instantiate_generic_args(names, formals, es, env, env.local_types), env)?;
+                                let _ = check_call_equations(f, names, formals, es, outer.expected_ty, env)?;
                                 let _ = check_generic_recursion(f, names, formals, es, outer.expected_ty, env)?;
                                 check_instance_nats(f, names, formals, es, outer.expected_ty, env)
                             },
@@ -2700,6 +2736,10 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             } else {
                 let es = args;
                 let _ = check_qualified(ns, op, es, env)?;
+                let _ = (match find_variant_decl(Map::get_or(env.variants, ns, []), op) {
+                    Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) => check_ctor_equations(ns, type_list_vec(ts), es, outer.expected_ty, env),
+                    _ => Result::Ok(()),
+                })?;
                 let start: (Result<Unit, Str>, List<KType>) = (Result::Ok(()), qual_expected_args(ns, op, context_type(e, outer.expected_ty, env), env));
                 let (checked, _) = List::fold(es, start, |prev, arg| {
                     let (res, tys) = prev;
@@ -2717,7 +2757,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                                     Result::Err("type-mismatch")
                                 } else {
                                     match lambda_pats_scope(pats, types, env) {
-                                        Result::Ok(scope) => check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks),
+                                        Result::Ok(scope) => check_expr_static(body, new CheckEnv { ..scope, expected_ty: t }, in_world1, in_rule, has_emits, allowed_hooks),
                                         Result::Err(err) => Result::Err(err),
                                     }
                                 }
@@ -2783,6 +2823,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 },
                 Option::None => Result::Ok(()),
             })?;
+            let _ = check_record_equations(n, Map::get_or(env.struct_fields, n, []), fs, outer.expected_ty, env)?;
             check_field_inits_static(fs, member_fields(Map::get_or(env.struct_fields, n, []), decl_expected_subst(n, context_type(e, outer.expected_ty, env), env)), env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::QualStruct(n, tag, fs) => {
@@ -2801,12 +2842,13 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                     Result::Err("type-mismatch")
                 },
             })?;
+            let _ = check_record_equations(n, variant_struct_fields(Map::get_or(env.variants, n, []), tag), fs, outer.expected_ty, env)?;
             check_field_inits_static(fs, member_fields(variant_struct_fields(Map::get_or(env.variants, n, []), tag), decl_expected_subst(n, context_type(e, outer.expected_ty, env), env)), env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::MachineInit(n, fs) => {
             let _ = visible_item("machine:" ++ n, env)?;
             let inits = fs;
-            let _ = check_field_inits_static(inits, [], env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_field_inits_static(inits, machine_tape_fields(n, env), env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_machine_init_fields(n, inits, env)
         },
         KExpr::Try(a) => {
@@ -2858,7 +2900,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 Option::Some(KType::Named(n) | KType::Generic(n, _)) => if Map::contains(env.struct_fields, n) {
                     match field_type(Map::get_or(env.struct_fields, n, []), f) {
                         Option::None => Result::Err("unknown-struct-field"),
-                        Option::Some(_) => Result::Ok(()),
+                        Option::Some(_) => check_inferred(infer_simple_expr_type(e, env, env.local_types, Map::empty())),
                     }
                 } else {
                     Result::Ok(())
@@ -2883,7 +2925,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let es = args;
             let _ = check_receiver(a, method, es, env)?;
-            check_exprs_static(es, [], env, in_world1, in_rule, has_emits, allowed_hooks)
+            check_exprs_static(es, receiver_params(a, method, env), env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::Handle(a, arms) => {
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
@@ -2966,7 +3008,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
         KExpr::Var(n) => {
             let _ = visible_item("const:" ++ n, env)?;
             if Set::contains(env.bound_vars, n) || Map::contains(env.local_types, n) {
-                Result::Ok(())
+                check_inferred(Map::get(env.local_types, n))
             } else {
                 Result::Err("unresolved-name")
             }
@@ -3340,6 +3382,45 @@ fn v2_nat_quotient(form: NatForm, k: Int) -> KType {
     }
 }
 
+// Every const `Nat` argument of `formals` that is an expression, paired with the argument of `actuals`
+// that it equals; `KType::Any` when that argument is not inferred.
+partial fn nat_equations(formals: List<KType>, actuals: List<KType>) -> List<(KType, KType)> {
+    match formals {
+        [] => [],
+        [formal, more @ ..] => {
+            let (actual, rest) = match actuals {
+                [a, others @ ..] => (a, others),
+                [] => (KType::Any, []),
+            };
+            let here = match formal {
+                KType::Generic(n, ts) => nat_equations(type_list_vec(ts), type_args_of(actual, n)),
+                KType::Tuple(t, ts) => nat_equations(List::concat([t], type_list_vec(ts)), match actual {
+                    KType::Tuple(u, us) => List::concat([u], type_list_vec(us)),
+                    _ => [],
+                }),
+                KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => [(formal, actual)],
+                _ => [],
+            };
+            List::concat(here, nat_equations(more, rest))
+        },
+    }
+}
+
+// `subst` solves every const `Nat` equation between `formals` and `actuals`. An equation that is
+// contradictory, that still has an unknown, or that has a type for a const `Nat` is refused.
+fn check_nat_equations(formals: List<KType>, actuals: List<KType>, subst: Map<Str, KType>) -> Result<Unit, Str> {
+    let solved = List::fold(nat_equations(formals, actuals), true, |ok, e| ok && (match (substitute_type(e.0, subst), e.1) {
+        (KType::Conflict, _) | (_, KType::Conflict) => false,
+        (_, KType::Any) => true,
+        (value, actual) => value == v2_normal_type(actual),
+    }));
+    if solved {
+        Result::Ok(())
+    } else {
+        Result::Err("type-mismatch")
+    }
+}
+
 // `inferred` extended by `unify_types` until no equation determines another parameter.
 partial fn solve_types(formals: List<KType>, actuals: List<KType>, inferred: Map<Str, KType>) -> Map<Str, KType> {
     let next = unify_types(formals, actuals, inferred);
@@ -3396,6 +3477,41 @@ fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: L
         },
         Option::None => Result::Ok(()),
     }
+}
+
+// The const `Nat` equations of a call to generic `fn f` have a solution, and only one.
+fn check_call_equations(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
+    check_equations(names, List::push(formals, Map::get_or(env.fns_ret, f, KType::Any)), es, expected, env)
+}
+
+// `check_call_equations` for the constructor of generic declaration `n` with fields of types `formals`.
+fn check_ctor_equations(n: Str, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
+    match Map::get(env.type_params, n) {
+        Option::Some(ps) => check_equations(ps, List::push(formals, decl_self_type(n, ps)), es, expected, env),
+        Option::None => Result::Ok(()),
+    }
+}
+
+fn check_record_equations(n: Str, ds: List<KFieldDecl>, fs: List<KFieldInit>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
+    let whole = decl_self_type(n, Map::get_or(env.type_params, n, []));
+    let inits = List::map(fs, |f| match f {
+        KFieldInit::Init(k, v) => (component_type(field_type(ds, k)), v),
+        KFieldInit::Shorthand(k) => (component_type(field_type(ds, k)), KExpr::Var(k)),
+        KFieldInit::Spread(v) => (whole, v),
+    });
+    check_ctor_equations(n, List::map(inits, |e| e.0), List::map(inits, |e| e.1), expected, env)
+}
+
+// Generic declaration `n` applied to its own parameters `ps`.
+fn decl_self_type(n: Str, ps: List<Str>) -> KType {
+    KType::Generic(n, inferred_types(List::map(ps, |p| KType::Named(p))))
+}
+
+// `formals` are the types of `es` followed by the type of the whole expression, over the parameters `names`.
+fn check_equations(names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
+    let actuals = List::push(List::map(es, |a| component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty()))), expected);
+    let inferred = solve_types(formals, actuals, Map::empty());
+    check_nat_equations(formals, actuals, List::fold(names, Map::empty(), |m, nm| Map::insert(m, nm, Map::get_or(inferred, nm, KType::Any))))
 }
 
 // Every const `Nat` argument in the signature of a call to generic `fn f` is in range.
@@ -3517,6 +3633,20 @@ fn qual_expected_args(ns: Str, op: Str, ctx: KType, env: CheckEnv) -> List<KType
         [list_context(ctx)]
     } else if ns == "List" && op == "push" {
         [list_context(ctx), List::get_or(type_args_of(ctx, "List"), 0, KType::Any)]
+    } else if ns == "List" && op == "set" {
+        [list_context(ctx), KType::U64, List::get_or(type_args_of(ctx, "List"), 0, KType::Any)]
+    } else if ns == "List" && op == "map" {
+        [KType::Any, List::get_or(type_args_of(ctx, "List"), 0, KType::Any)]
+    } else if ns == "List" && op == "filter_map" {
+        [KType::Any, container_type("Option", List::get_or(type_args_of(ctx, "List"), 0, KType::Any))]
+    } else if ns == "List" && op == "fold" {
+        [KType::Any, ctx, ctx]
+    } else if (ns == "List" || ns == "Map") && op == "get_or" {
+        [KType::Any, KType::Any, ctx]
+    } else if ns == "Set" && op == "insert" {
+        List::concat([ctx], type_args_of(ctx, "Set"))
+    } else if ns == "Map" && op == "insert" {
+        List::concat([ctx], type_args_of(ctx, "Map"))
     } else if Map::contains(env.enums, ns) {
         let subst = decl_expected_subst(ns, ctx, env);
         match find_variant_decl(Map::get_or(env.variants, ns, []), op) {
@@ -4701,7 +4831,7 @@ fn check_rule_diffs(ds: List<KTapeDiff>, tps: Map<Str, (Bool, KType)>, env: Chec
                     Option::None => Result::Err("unknown-tape"),
                     Option::Some((true, _)) => Result::Err("readonly-tape-mutation"),
                     Option::Some((false, ty)) => {
-                        let _ = check_expr_static(rhs, env, true, true, has_emits, allowed_hooks)?;
+                        let _ = check_expr_static(rhs, new CheckEnv { ..env, expected_ty: ty }, true, true, has_emits, allowed_hooks)?;
                         check_expected(rhs, ty, env)
                     },
                 },
@@ -5070,7 +5200,7 @@ enum SubValShape {
     PoolOf(Str),
 }
 
-fn tape_sub_shape(ty: KType, env: CheckEnv) -> SubValShape {
+partial fn tape_sub_shape(ty: KType, env: CheckEnv) -> SubValShape {
     match ty {
         KType::Named(mty) => match Map::get(env.machines, mty) {
             Option::Some(cm) => SubValShape::Sub(mty, cm.sts),
@@ -5091,6 +5221,19 @@ fn tape_sub_shape(ty: KType, env: CheckEnv) -> SubValShape {
                 SubValShape::Plain
             },
             _ => SubValShape::Plain,
+        },
+        KType::Generic("Option", KTypeList::Single(inner)) => match tape_sub_shape(inner, env) {
+            SubValShape::Sub(mty, sts) => SubValShape::OptSub(mty, sts),
+            SubValShape::Tuple(shs) => SubValShape::OptTuple(shs),
+            _ => SubValShape::Plain,
+        },
+        KType::Tuple(first, rest) => {
+            let shs = List::map(List::concat([first], type_list_vec(rest)), |t| tape_sub_shape(t, env));
+            if List::fold(shs, false, |tracked, sh| tracked || sh != SubValShape::Plain) {
+                SubValShape::Tuple(shs)
+            } else {
+                SubValShape::Plain
+            }
         },
         _ => SubValShape::Plain,
     }
@@ -5590,12 +5733,11 @@ partial fn check_hier_match_arms(arms: List<KMatchArm>, scr_var: Option<Str>, sc
     match arms {
         [] => Result::Ok(acc),
         [KMatchArm::Arm(pat, _, rhs), rest @ ..] => {
-            let v1 = bind_sub_pat(pat, scr_sh, vars);
-            let v2 = match (scr_var, scr_sh) {
-                (Option::Some(sv), SubValShape::Sub(_, _)) => Map::insert(v1, sv, narrow_shape(pat, scr_sh)),
-                _ => v1,
+            let narrowed = match (scr_var, scr_sh) {
+                (Option::Some(sv), SubValShape::Sub(_, _)) => Map::insert(vars, sv, narrow_shape(pat, scr_sh)),
+                _ => vars,
             };
-            let arm_sh = check_hier_expr(rhs, env, v2)?;
+            let arm_sh = check_hier_expr(rhs, env, bind_sub_pat(pat, scr_sh, narrowed))?;
             check_hier_match_arms(rest, scr_var, scr_sh, env, vars, union_shape(acc, arm_sh, env))
         },
     }
@@ -5663,28 +5805,22 @@ fn initial_sub_ts(tps: List<(Str, (Bool, KType))>, env: CheckEnv, acc: Map<Str, 
     }
 }
 
-fn init_rule_sub_vars(tps: List<(Str, (Bool, KType))>, diffs: List<KTapeDiff>, ts_in: Map<Str, List<Str>>, env: CheckEnv, acc: Map<Str, SubValShape>) -> Map<Str, SubValShape> {
-    match tps {
-        [] => acc,
-        [(tname, (_, ty)), rest @ ..] => {
-            let base_sh = match tape_sub_shape(ty, env) {
-                SubValShape::Sub(mty, all_sts) => SubValShape::Sub(mty, Map::get_or(ts_in, tname, all_sts)),
-                other => other,
-            };
-            let acc1 = match base_sh {
-                SubValShape::Plain => acc,
-                _ => Map::insert(acc, tname, base_sh),
-            };
-            let acc2 = List::fold(diffs, acc1, |a, d| match d {
-                KTapeDiff::Read(dn, p) | KTapeDiff::Write(dn, p, _) => if dn == tname {
-                    bind_sub_pat(KPat::At(tname, p), base_sh, a)
-                } else {
-                    a
-                },
-            });
-            init_rule_sub_vars(rest, diffs, ts_in, env, acc2)
-        },
-    }
+// `vars` extended with every tape, narrowed by its diff pattern, and then with the binders of every
+// diff pattern, so a binder shadows a tape of the same name whatever the order of the tapes.
+fn init_rule_sub_vars(tps: List<(Str, (Bool, KType))>, diffs: List<KTapeDiff>, ts_in: Map<Str, List<Str>>, env: CheckEnv, vars: Map<Str, SubValShape>) -> Map<Str, SubValShape> {
+    let shapes = List::fold(tps, Map::empty(), |acc, e| {
+        let (tname, (_, ty)) = e;
+        Map::insert(acc, tname, match tape_sub_shape(ty, env) {
+            SubValShape::Sub(mty, all_sts) => SubValShape::Sub(mty, Map::get_or(ts_in, tname, all_sts)),
+            other => other,
+        })
+    });
+    let pats = List::map(diffs, |d| match d {
+        KTapeDiff::Read(tname, p) | KTapeDiff::Write(tname, p, _) => (p, tname, Map::get_or(shapes, tname, SubValShape::Plain)),
+    });
+    let bound = List::fold(Map::entries(shapes), vars, |acc, e| Map::insert(acc, e.0, e.1));
+    let narrowed = List::fold(pats, bound, |acc, e| Map::insert(acc, e.1, narrow_shape(e.0, e.2)));
+    List::fold(pats, narrowed, |acc, e| bind_sub_pat(e.0, e.2, acc))
 }
 
 // `vars` extended with every rule parameter that holds a sub-machine, in any of its states.
@@ -6397,7 +6533,7 @@ fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv
             },
             KTopItem::Const(_, ty, value) => {
                 let _ = visible_types([ty], env)?;
-                let _ = check_expr_static(resolve_literals(value, Option::Some(ty)), env, true, false, false, Set::empty())?;
+                let _ = check_expr_static(resolve_literals(value, Option::Some(ty)), new CheckEnv { ..env, expected_ty: ty }, true, false, false, Set::empty())?;
                 let _ = check_body_resources([], KBlock::Tail(value), env)?;
                 let _ = check_expected(value, ty, env)?;
                 check_top_items_loop(rest, env)
@@ -8581,7 +8717,7 @@ fn check_observer(item: KTopItem, env: CheckEnv) -> Result<Unit, Str> {
         KTopItem::Query(_, ps, rt, body) => {
             let _ = visible_types([rt], env)?;
             let scope = param_scope(ps, env)?;
-            let _ = check_block_static(body, scope, false, false, false, Set::empty())?;
+            let _ = check_block_static(body, new CheckEnv { ..scope, expected_ty: rt }, false, false, false, Set::empty())?;
             let _ = check_body_resources(ps, body, env)?;
             check_expected(KExpr::Block(body), rt, scope)
         },
