@@ -2529,3 +2529,27 @@ source = "machine M { states { A, B { v: U8 } } tapes { n: U8 } rule go(v: U8): 
 [[case]]
 expect = "shadowed-tape"
 source = "machine M { tapes { x: U8 } rule go(x: U8) { x: _ => x } }"
+
+[[case]]
+expect = "ok"
+source = "linear struct Ticket { id: Int } machine M { tapes { a: Ticket, b: Ticket } rule go() { a: a => c, b: b => a } where { let c: Ticket = b; } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket { id: Int } machine M { tapes { a: Ticket, b: Ticket } rule go() { a: a => c, b: b => b } where { let c: Ticket = b; } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: Option<U8>, m: U8 } rule go() { n: x => x, m: _ => y } where { let y: U8 = x?; } }"
+
+[[case]]
+expect = "ok"
+source = "machine C { tapes { v: U8 } rule step() -> U8 { v: x => x } where { x } } machine P { tapes { c: C, n: U8 } rule go() { c: k => k2, n: _ => r } where { let (k2, r) = k.step(); } }"
+
+[[case]]
+expect = "ok"
+source = "machine C { tapes { v: U8 } rule step() -> U8 { v: x => x } where { x } } machine P { tapes { c: C, n: U8 } rule go() { c: k => k2, n: _ => r } where { let (k2, r): (C, U8) = k.step(); } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { n: U8 } rule go() { n: x => y } where { let y: U16 = x; } }"
