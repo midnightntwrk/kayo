@@ -16,6 +16,7 @@ pub mod hillclimb;
 pub mod itf_export;
 mod native_runner;
 pub mod prove;
+pub mod selftest_frontend;
 pub mod selftest_prims;
 
 use backend::lean::LeanBackend;

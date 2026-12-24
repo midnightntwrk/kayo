@@ -12,6 +12,7 @@
 
 pub mod adequacy_v2;
 pub mod buckets;
+pub mod cliffs;
 pub mod compiler_cases;
 pub use compiler_cases::CompilerCase;
 mod finalize;
@@ -27,7 +28,9 @@ pub mod html;
 mod law_antecedents;
 pub mod law_search;
 pub mod mutant_dominators;
+pub mod next_worklist;
 pub mod patterns;
+pub mod promote;
 mod plan;
 pub use plan::{Axis, EffectiveExecutionPlan, ManifestPlanInputs, PlanRequest, PlanSource};
 pub use patterns::{
