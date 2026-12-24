@@ -1080,6 +1080,108 @@ impl CompiledGrammarRuntime {
         (v != u16::MAX).then_some(usize::from(v))
     }
 
+    /// Returns `true` iff terminal `tid` either directly `Shift`s from the top of `state_stack`
+    /// or validly executes a `Reduce -> Goto -> ... -> Shift` chain on a cloned stack without
+    /// hitting `Error`, `Accept`, stack underflow, or a missing `Goto`.
+    #[must_use]
+    pub(crate) fn terminal_can_shift_from_stack(&self, state_stack: &[usize], tid: usize) -> bool {
+        const MAX_REDUCE_STEPS: usize = 64;
+        let Some(&top) = state_stack.last() else {
+            return false;
+        };
+        match self.action(top, tid) {
+            PackedAction::Shift(_) => return true,
+            PackedAction::Error | PackedAction::Accept => return false,
+            PackedAction::Reduce(_) => {}
+        }
+        let mut stack = state_stack.to_vec();
+        for _ in 0..MAX_REDUCE_STEPS {
+            let Some(&state) = stack.last() else {
+                return false;
+            };
+            match self.action(state, tid) {
+                PackedAction::Shift(_) => return true,
+                PackedAction::Reduce(prod_idx_u32) => {
+                    let prod = &self.table.cfg.prods[prod_idx_u32 as usize];
+                    if matches!(prod.action, CfgAction::Accept) {
+                        return false;
+                    }
+                    let pop_n = prod.rhs.len();
+                    if stack.len() <= pop_n {
+                        return false;
+                    }
+                    stack.truncate(stack.len() - pop_n);
+                    let Some(&below) = stack.last() else {
+                        return false;
+                    };
+                    let Some(next_state) = self.goto(below, prod.lhs) else {
+                        return false;
+                    };
+                    stack.push(next_state);
+                }
+                PackedAction::Accept | PackedAction::Error => return false,
+            }
+        }
+        false
+    }
+
+    /// Collects all non-`Eof`, non-internal (`!starts_with("__")`) terminal IDs in canonical
+    /// `0..self.num_terms` order that can validly shift from `state_stack` (directly or after
+    /// simulated reductions).
+    #[must_use]
+    pub(crate) fn valid_next_terminals(&self, state_stack: &[usize]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for tid in 0..self.num_terms {
+            let skip = match &self.table.cfg.terms[tid] {
+                CfgTerm::Eof => true,
+                CfgTerm::Lit(s) | CfgTerm::Tok(s) => s.is_empty() || s.starts_with("__"),
+            };
+            if skip {
+                continue;
+            }
+            if self.terminal_can_shift_from_stack(state_stack, tid) {
+                out.push(tid);
+            }
+        }
+        out
+    }
+
+    /// Collects all literal terminal strings declared in this grammar.
+    #[must_use]
+    pub(crate) fn all_grammar_literals(&self) -> BTreeSet<String> {
+        let mut lits = BTreeSet::new();
+        for term in &self.table.cfg.terms {
+            if let CfgTerm::Lit(lit) = term
+                && !lit.is_empty()
+            {
+                lits.insert(lit.clone());
+            }
+        }
+        lits
+    }
+
+    /// Synthesizes a short, DFA-valid token string for `tid` (avoiding collisions with
+    /// `forbidden_lits` for lexical token classes).
+    #[must_use]
+    pub(crate) fn synthesize_terminal_text(
+        &self,
+        tid: usize,
+        forbidden_lits: &BTreeSet<String>,
+    ) -> Option<String> {
+        match self.table.cfg.terms.get(tid)? {
+            CfgTerm::Eof => None,
+            CfgTerm::Lit(lit) => (!lit.is_empty()).then(|| lit.clone()),
+            CfgTerm::Tok(_) => {
+                let td = self
+                    .tok_dfas
+                    .iter()
+                    .find(|td| usize::from(td.tid) == tid)?;
+                let text = td.dfa.find_shortest_accepted(forbidden_lits)?;
+                self.token_val_is_valid(tid, &text).then_some(text)
+            }
+        }
+    }
+
     /// Zero-allocation fast trivia skipper honoring `g.tokens` `#[skip]` specs.
     #[inline]
     pub(crate) fn skip_trivia_fast(&self, src: &str, pos: usize) -> usize {

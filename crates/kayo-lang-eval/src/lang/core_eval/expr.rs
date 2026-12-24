@@ -926,11 +926,17 @@ pub(super) fn eval_call_expr(
                             for (local_id, node) in tree.nodes {
                                 let remapped_children =
                                     node.children.into_iter().map(|c| offset + c).collect();
+                                let remapped_fields = node
+                                    .fields
+                                    .into_iter()
+                                    .map(|(k, c)| (k, offset + c))
+                                    .collect();
                                 cst_map.insert(
                                     offset + local_id,
                                     crate::lang::cst::CstSpanNode {
                                         span: node.span,
                                         children: remapped_children,
+                                        fields: remapped_fields,
                                     },
                                 );
                             }
@@ -939,6 +945,7 @@ pub(super) fn eval_call_expr(
                                 crate::lang::cst::CstSpanNode {
                                     span: tree.root_span,
                                     children: vec![offset + tree.root_id],
+                                    fields: BTreeMap::new(),
                                 },
                             );
                         }
