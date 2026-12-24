@@ -1,0 +1,4 @@
+// 351: `Option::<U8>::Some` wraps one value.
+test t {
+    Option::<U8>::Some(1, 2)
+}

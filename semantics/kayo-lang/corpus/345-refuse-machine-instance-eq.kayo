@@ -1,0 +1,10 @@
+// 345: instances of a generic machine with different arguments have different types.
+machine Cell<const N: Nat> {
+    tapes {
+        n: U8,
+    }
+}
+
+test t {
+    Cell::<4>::init({ n: 1 }) == Cell::<5>::init({ n: 1 })
+}

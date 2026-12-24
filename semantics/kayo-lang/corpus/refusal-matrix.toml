@@ -2365,3 +2365,83 @@ source = "machine Cell<const N: Nat> { tapes { n: U8 } rule step() { n: x => x }
 [[case]]
 expect = "type-mismatch"
 source = "machine Cell<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } }\nlaw keeps: forall [s, t] in Cell::<4>::steps. s.tapes.n == t.tapes.n;"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine Cell<const N: Nat> { tapes { n: U8 } }\ntest t { Cell::<4>::init({ n: 1 }) == Cell::<5>::init({ n: 1 }) }"
+
+[[case]]
+expect = "ok"
+source = "machine Cell<const N: Nat> { tapes { n: U8 } }\ntest t { Cell::<4>::init({ n: 1 }) == Cell::<2 + 2>::init({ n: 1 }) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine G<T> { tapes { v: T } }\ntest t { G::<U8>::init({ v: 1 }) == G::<Bool>::init({ v: true }) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine Cell<const N: Nat> { tapes { n: U8 } }\ntest t { let c = 1 == 1; let m = if c { Cell::<4>::init({ n: 1 }) } else { Cell::<5>::init({ n: 1 }) }; 1 }"
+
+[[case]]
+expect = "ok"
+source = "machine Cell<const N: Nat> { tapes { n: U8 } }\ntest t { let c = Cell::<4>::init({ n: 1 }); c.last.tapes.n }"
+
+[[case]]
+expect = "ok"
+source = "machine G<T> { tapes { v: T } }\ntest t { G::<U8>::init({ v: 3 }).last.tapes.v + 100 }"
+
+[[case]]
+expect = "ok"
+source = "struct W<const N: Nat> { b: U8 }\nfn mk<const N: Nat>() -> W<N> { new W { b: 3 } }\nfn tail_word<const N: Nat>(w: W<N>) -> U8 { w.b }\nfn f() -> U8 { let w = mk(); tail_word(w) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct W<const N: Nat> { b: U8 }\nfn k<const N: Nat>(a: W<N>, b: W<N>) -> U8 { a.b }\nfn f(a: W<1>, b: W<2>) -> U8 { let z = k(a, b); z }"
+
+[[case]]
+expect = "parse-error"
+source = "fn f<const N: Nat >= 9223372036854775808>() -> U8 { 1 }"
+
+[[case]]
+expect = "ok"
+source = "fn f<const N: Nat >= 9223372036854775807>() -> U8 { 1 }"
+
+[[case]]
+expect = "parse-error"
+source = "fn f<const N: Nat >= 0x2>() -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> U8 { undef::<Bool>(\"lbl\") }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { assert::<U8>(true) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { Int::<U8>::abs(3) }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "test t { Option::<U8>::None() }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "test t { Option::<U8>::Some(1, 2) }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "test t { Option::<U8>::Some }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "fn f<T, T, Nat>(x: T) -> T { x }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<T, Nat, T>(x: T) -> T { x }"
+
+[[case]]
+expect = "invalid-law-domain"
+source = "machine Cell<const N: Nat> { tapes { n: U8 } }\nlaw l: forall [s, t] in Cell::<4>::zork. s.tapes.n == s.tapes.n;"

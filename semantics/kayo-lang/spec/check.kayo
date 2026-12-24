@@ -74,10 +74,12 @@ import helpers::{
     field_pat_list_unpack,
     hex_integer,
     id_list_vec,
+    inst_operands,
     list_contains_str,
     list_pat_elem_list_vec,
     pat_list_vec,
     resolve_literals,
+    resolve_operands,
     resolve_return,
     rule_body_diffs,
     rule_body_trans,
@@ -1664,15 +1666,11 @@ partial fn check_shape(p: KPat, ty: Option<KType>, env: CheckEnv, locals: Map<St
             }
         },
         KPat::AnonStruct(fs) => match ty {
-            Option::Some(KType::MachineTapes(KType::Named(m))) => match Map::get(env.machines, m) {
-                Option::Some(cm) => {
-                    let (fields, _) = field_pat_list_unpack(fs);
-                    let ds = List::map(Map::entries(cm.tps), |entry| match entry {
-                        (tn, (_, tt)) => KFieldDecl::Field(tn, tt),
-                    });
-                    shape_fields(fields, ds, env, locals)
-                },
-                Option::None => Result::Err("unknown-struct-pattern"),
+            Option::Some(KType::MachineTapes(m)) => if Map::contains(env.machines, machine_name(m)) {
+                let (fields, _) = field_pat_list_unpack(fs);
+                shape_fields(fields, instance_tape_fields(m, env), env, locals)
+            } else {
+                Result::Err("unknown-struct-pattern")
             },
             _ => match Map::get(env.struct_fields, known) {
                 Option::Some(ds) => {
@@ -1772,10 +1770,16 @@ fn bind_names(names: List<Str>, env: CheckEnv) -> CheckEnv {
 
 // Arguments of the generic declaration with parameters `ps`, each of the kind of its parameter. A
 // const `Nat` is at least the least value of its parameter for all values of the parameters in scope.
+// An argument that nothing determines has either kind.
 partial fn visible_args(ps: List<KGenericParam>, args: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
     match (ps, args) {
         ([p, pr @ ..], [a, ar @ ..]) => {
             let _ = (match (v2_param_min(p), v2_is_nat_form(a, env.nat_bounds)) {
+                (Option::Some(_), false) => if a == KType::Any {
+                    Result::Ok(())
+                } else {
+                    Result::Err("type-mismatch")
+                },
                 (Option::Some(min), true) => if !v2_is_nat_arg(a, env.nat_bounds) {
                     Result::Err("type-mismatch")
                 } else if env.any_nat || v2_nat_in_range(a, min, env.nat_bounds) {
@@ -2017,16 +2021,13 @@ fn param_scope(ps: List<KParam>, env: CheckEnv) -> Result<CheckEnv, Str> {
     }
 }
 
-// The inferred type `t` without the traces of generic machines, whose type does not name the instance.
-partial fn without_generic_traces(t: KType, env: CheckEnv) -> KType {
+// The inferred type `t` with the type of each generic machine instance in place of its traces, which
+// have no spelling.
+partial fn without_generic_traces(t: KType) -> KType {
     match t {
-        KType::Generic("Trace", KTypeList::Single(KType::Named(n))) => if Map::contains(env.type_params, n) {
-            KType::Unit
-        } else {
-            t
-        },
-        KType::Generic(n, ts) => KType::Generic(n, inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x, env)))),
-        KType::Tuple(a, ts) => KType::Tuple(without_generic_traces(a, env), inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x, env)))),
+        KType::Generic("Trace", KTypeList::Single(KType::Generic(n, ts))) => KType::Generic(n, ts),
+        KType::Generic(n, ts) => KType::Generic(n, inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x)))),
+        KType::Tuple(a, ts) => KType::Tuple(without_generic_traces(a), inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x)))),
         _ => t,
     }
 }
@@ -2034,7 +2035,7 @@ partial fn without_generic_traces(t: KType, env: CheckEnv) -> KType {
 fn pattern_scope(p: KPat, ty: Option<KType>, env: CheckEnv) -> Result<CheckEnv, Str> {
     let _ = (match ty {
         Option::None => Result::Ok(()),
-        Option::Some(t) => visible_types([without_generic_traces(t, env)], env),
+        Option::Some(t) => visible_types([without_generic_traces(t)], env),
     })?;
     shape_scope(p, ty, env)
 }
@@ -2543,20 +2544,38 @@ fn method_params(name: Str, method: Str, env: CheckEnv) -> Option<(Bool, List<KT
     }
 }
 
-// The machine that `a` holds, or an empty name, and whether `a` is a `Trace` of it.
-fn receiver_machine(a: KExpr, env: CheckEnv) -> (Str, Bool) {
-    match infer_simple_expr_type(a, env, env.local_types, Map::empty()) {
-        Option::Some(KType::Generic("Trace", KTypeList::Single(KType::Named(n)))) => (n, true),
-        Option::Some(KType::Named(n)) => (n, false),
-        _ => ("", false),
+// The name that the machine type `m` applies, or an empty name.
+fn machine_name(m: KType) -> Str {
+    match m {
+        KType::Named(n) | KType::Generic(n, _) => n,
+        _ => "",
     }
 }
 
+// The type of the machine instance that `a` holds, and whether `a` is a `Trace` of it.
+fn receiver_machine(a: KExpr, env: CheckEnv) -> (KType, Bool) {
+    match component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty())) {
+        KType::Generic("Trace", KTypeList::Single(m)) => (m, true),
+        m => (m, false),
+    }
+}
+
+// Whether rule `method` of the machine instance `m` has a parameter list, and the types in it.
+fn instance_method_params(m: KType, method: Str, env: CheckEnv) -> Option<(Bool, List<KType>)> {
+    let (has_params, types) = method_params(machine_name(m), method, env)?;
+    Option::Some((has_params, List::map(types, |t| substitute_type(t, member_bindings(Option::Some(m), env)))))
+}
+
 fn receiver_params(a: KExpr, method: Str, env: CheckEnv) -> List<KType> {
-    match method_params(receiver_machine(a, env).0, method, env) {
+    match instance_method_params(receiver_machine(a, env).0, method, env) {
         Option::Some((_, types)) => types,
         Option::None => [],
     }
+}
+
+// The tapes of the machine instance `m` as field declarations.
+fn instance_tape_fields(m: KType, env: CheckEnv) -> List<KFieldDecl> {
+    member_fields(machine_tape_fields(machine_name(m), env), member_bindings(Option::Some(m), env))
 }
 
 // The tapes of machine `n` as field declarations.
@@ -2571,13 +2590,13 @@ fn machine_tape_fields(n: Str, env: CheckEnv) -> List<KFieldDecl> {
 }
 
 fn check_receiver(a: KExpr, method: Str, args: List<KExpr>, env: CheckEnv) -> Result<Unit, Str> {
-    let (name, trace) = receiver_machine(a, env);
-    if !Set::contains(env.declared_machines, name) {
+    let (m, trace) = receiver_machine(a, env);
+    if !Set::contains(env.declared_machines, machine_name(m)) {
         Result::Err("type-mismatch")
     } else if trace && method == "resume" && List::len(args) == 0 {
         Result::Ok(())
     } else {
-        match method_params(name, method, env) {
+        match instance_method_params(m, method, env) {
             Option::Some((has_params, types)) => if trace && !has_params {
                 Result::Err("type-mismatch")
             } else {
@@ -3191,6 +3210,7 @@ partial fn infer_inst(ts: List<KType>, target: KExpr, env: CheckEnv, ls: Map<Str
         } else {
             infer_simple_expr_type(target, env, ls, cur_tapes)
         },
+        KExpr::MachineInit(_, _) | KExpr::MachineRun(_, _) => Option::Some(container_type("Trace", whole)),
         _ => infer_simple_expr_type(target, env, ls, cur_tapes),
     }
 }
@@ -3206,6 +3226,21 @@ fn check_spreads(fs: List<KFieldInit>, whole: KType, env: CheckEnv) -> Result<Un
     })
 }
 
+// A constructor of `Option` or `Result` with explicit generic arguments has the values that it wraps.
+fn check_inst_ctor_arity(target: KExpr) -> Result<Unit, Str> {
+    let arity = match target {
+        KExpr::QualCall("Option", "None", _) => false,
+        KExpr::QualCall("Option", "Some", es) | KExpr::QualCall("Result", "Ok" | "Err", es) => List::len(es) == 1,
+        KExpr::QualPath("Option", "Some") | KExpr::QualPath("Result", "Ok" | "Err") => false,
+        _ => true,
+    };
+    if arity {
+        Result::Ok(())
+    } else {
+        Result::Err("ctor-arity-mismatch")
+    }
+}
+
 // `target` with the explicit generic arguments `ts`; `outer` has the expected type of the expression.
 partial fn check_inst_static(ts: List<KType>, target: KExpr, outer: CheckEnv, in_world1: Bool, in_rule: Bool, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
     let env = new CheckEnv { ..outer, expected_ty: KType::Any };
@@ -3219,6 +3254,7 @@ partial fn check_inst_static(ts: List<KType>, target: KExpr, outer: CheckEnv, in
         Option::None => Result::Ok(()),
     })?;
     let _ = check_inst_args(ts, target, env)?;
+    let _ = check_inst_ctor_arity(target)?;
     let whole = inst_type(n, ts);
     let builtin = List::len(builtin_generics(n)) > 0;
     let operands = match target {
@@ -3408,15 +3444,15 @@ pub partial fn merge_components(a: KType, b: KType) -> KType {
         (KType::Any, t) | (t, KType::Any) => t,
         (KType::MachineStep(x), KType::MachineStep(y)) => KType::MachineStep(merge_components(x, y)),
         (KType::MachineTapes(x), KType::MachineTapes(y)) => KType::MachineTapes(merge_components(x, y)),
-        (KType::Generic("Trace", KTypeList::Single(KType::Named(m))), KType::Named(n)) | (KType::Named(m), KType::Generic("Trace", KTypeList::Single(KType::Named(n)))) => if m == n {
-            KType::Named(m)
-        } else {
-            KType::Conflict
-        },
+        (KType::Generic("Trace", KTypeList::Single(m)), KType::Named(n)) | (KType::Named(n), KType::Generic("Trace", KTypeList::Single(m))) => merge_components(m, KType::Named(n)),
         (KType::Generic(n, xs), KType::Generic(m, ys)) => if n == m && List::len(type_list_vec(xs)) == List::len(type_list_vec(ys)) {
             KType::Generic(n, merge_type_lists(xs, ys))
         } else {
-            KType::Conflict
+            match (a, b) {
+                (KType::Generic("Trace", KTypeList::Single(KType::Generic(x, us))), _) => merge_components(KType::Generic(x, us), b),
+                (_, KType::Generic("Trace", KTypeList::Single(KType::Generic(x, us)))) => merge_components(a, KType::Generic(x, us)),
+                _ => KType::Conflict,
+            }
         },
         (KType::Tuple(x, xs), KType::Tuple(y, ys)) => if List::len(type_list_vec(xs)) == List::len(type_list_vec(ys)) {
             KType::Tuple(merge_components(x, y), merge_type_lists(xs, ys))
@@ -3527,19 +3563,10 @@ fn infer_field(ty: Option<KType>, field: Str, env: CheckEnv) -> Option<KType> {
         Option::Some(KType::Generic("Trace", KTypeList::Single(m))) => Option::Some(KType::MachineStep(m)),
         Option::Some(KType::MachineStep(m)) => match (field, m) {
             ("tapes", _) => Option::Some(KType::MachineTapes(m)),
-            ("event", KType::Named(n)) => Option::Some(container_type("Option", Map::get_or(env.local_types, "#event:" ++ n, KType::Any))),
+            ("event", KType::Named(n) | KType::Generic(n, _)) => Option::Some(container_type("Option", Map::get_or(env.local_types, "#event:" ++ n, KType::Any))),
             _ => Option::None,
         },
-        Option::Some(KType::MachineTapes(KType::Named(n))) => {
-            let tps = match Map::get(env.machines, n) {
-                Option::Some(cm) => cm.tps,
-                Option::None => Map::empty(),
-            };
-            match Map::get(tps, field) {
-                Option::Some((_, t)) => Option::Some(t),
-                Option::None => Option::None,
-            }
-        },
+        Option::Some(KType::MachineTapes(m)) => field_type(instance_tape_fields(m, env), field),
         Option::Some(KType::Generic(n, _)) => field_type(member_fields(Map::get_or(env.struct_fields, n, []), member_bindings(ty, env)), field),
         _ => Option::None,
     }
@@ -4243,15 +4270,15 @@ pub partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str,
         },
         KExpr::MethodCall(base, mname, _) => match infer_simple_expr_type(base, env, var_tys, cur_tapes) {
             Option::Some(KType::Generic("Trace", ts)) => Option::Some(KType::Generic("Trace", ts)),
-            Option::Some(KType::Named(mty)) => match Map::get(env.machines, mty) {
+            Option::Some(m) => match Map::get(env.machines, machine_name(m)) {
                 Option::Some(cm) => if mname == "run" {
-                    Option::Some(KType::Named(mty))
+                    Option::Some(m)
                 } else {
                     match Map::get(cm.rules, mname) {
                         Option::Some(cr) => {
                             let inner = match cr.ret_ty {
-                                Option::Some(rt) => KType::Tuple(KType::Named(mty), KTypeList::Single(rt)),
-                                Option::None => KType::Named(mty),
+                                Option::Some(rt) => KType::Tuple(m, KTypeList::Single(substitute_type(rt, member_bindings(Option::Some(m), env)))),
+                                Option::None => m,
                             };
                             if cr.is_guarded {
                                 Option::Some(KType::Generic("Option", KTypeList::Single(inner)))
@@ -4273,14 +4300,14 @@ pub partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str,
             });
             match inner {
                 KExpr::MethodCall(base, mname, _) => match infer_simple_expr_type(base, env, var_tys, cur_tapes) {
-                    Option::Some(KType::Named(mty)) => match Map::get(env.machines, mty) {
+                    Option::Some(m) => match Map::get(env.machines, machine_name(m)) {
                         Option::Some(cm) => match Map::get(cm.rules, mname) {
                             Option::Some(cr) => {
                                 let parts = match cr.ret_ty {
-                                    Option::Some(rt) => List::concat(h_tys, [rt]),
+                                    Option::Some(rt) => List::concat(h_tys, [substitute_type(rt, member_bindings(Option::Some(m), env))]),
                                     Option::None => h_tys,
                                 };
-                                let tup = KType::Tuple(KType::Named(mty), inferred_types(parts));
+                                let tup = KType::Tuple(m, inferred_types(parts));
                                 if cr.is_guarded {
                                     Option::Some(KType::Generic("Option", KTypeList::Single(tup)))
                                 } else {
@@ -5498,12 +5525,16 @@ enum SubValShape {
     PoolOf(Str),
 }
 
+fn machine_sub_shape(mty: Str, env: CheckEnv) -> SubValShape {
+    match Map::get(env.machines, mty) {
+        Option::Some(cm) => SubValShape::Sub(mty, cm.sts),
+        Option::None => SubValShape::Plain,
+    }
+}
+
 partial fn tape_sub_shape(ty: KType, env: CheckEnv) -> SubValShape {
     match ty {
-        KType::Named(mty) => match Map::get(env.machines, mty) {
-            Option::Some(cm) => SubValShape::Sub(mty, cm.sts),
-            Option::None => SubValShape::Plain,
-        },
+        KType::Named(mty) => machine_sub_shape(mty, env),
         KType::Generic("Pool", ts_l) => match type_list_vec(ts_l) {
             [KType::Named(mty)] => if Map::contains(env.machines, mty) {
                 SubValShape::PoolOf(mty)
@@ -5513,8 +5544,8 @@ partial fn tape_sub_shape(ty: KType, env: CheckEnv) -> SubValShape {
             _ => SubValShape::Plain,
         },
         KType::Generic("Map", ts_l) => match type_list_vec(ts_l) {
-            [_, KType::Named(mty)] => if Map::contains(env.machines, mty) {
-                SubValShape::MapOf(mty)
+            [_, m] => if Map::contains(env.machines, machine_name(m)) {
+                SubValShape::MapOf(machine_name(m))
             } else {
                 SubValShape::Plain
             },
@@ -5525,6 +5556,7 @@ partial fn tape_sub_shape(ty: KType, env: CheckEnv) -> SubValShape {
             SubValShape::Tuple(shs) => SubValShape::OptTuple(shs),
             _ => SubValShape::Plain,
         },
+        KType::Generic(n, _) => machine_sub_shape(n, env),
         KType::Tuple(first, rest) => {
             let shs = List::map(List::concat([first], type_list_vec(rest)), |t| tape_sub_shape(t, env));
             if List::fold(shs, false, |tracked, sh| tracked || sh != SubValShape::Plain) {
@@ -6090,8 +6122,8 @@ fn check_hier_where_bind(b: KBlock, env: CheckEnv, vars: Map<Str, SubValShape>) 
 fn initial_sub_ts(tps: List<(Str, (Bool, KType))>, env: CheckEnv, acc: Map<Str, List<Str>>) -> Map<Str, List<Str>> {
     match tps {
         [] => acc,
-        [(tname, (_, KType::Named(mty))), rest @ ..] => {
-            let acc2 = match Map::get(env.machines, mty) {
+        [(tname, (_, ty)), rest @ ..] => {
+            let acc2 = match Map::get(env.machines, machine_name(ty)) {
                 Option::Some(cm) => match cm.sts {
                     [init_st, ..] => Map::insert(acc, tname, [init_st]),
                     [] => acc,
@@ -6100,7 +6132,6 @@ fn initial_sub_ts(tps: List<(Str, (Bool, KType))>, env: CheckEnv, acc: Map<Str, 
             };
             initial_sub_ts(rest, env, acc2)
         },
-        [_, rest @ ..] => initial_sub_ts(rest, env, acc),
     }
 }
 
@@ -8003,7 +8034,7 @@ fn v2_param_names(ps: List<KGenericParam>) -> List<Str> {
 }
 
 // Least value of the const `Nat` parameter `p`; `None` for a parameter that takes a type.
-fn v2_param_min(p: KGenericParam) -> Option<Int> {
+pub fn v2_param_min(p: KGenericParam) -> Option<Int> {
     match p {
         KGenericParam::ConstNat(_) => Option::Some(0),
         KGenericParam::ConstNatGe(_, min) => Option::Some(min),
@@ -9837,13 +9868,6 @@ fn check_try_targets(prog: KProgram) -> Result<Unit, Str> {
     }
 }
 
-fn has_duplicate_name(xs: List<Str>) -> Bool {
-    match xs {
-        [] => false,
-        [x, rest @ ..] => list_contains_str(rest, x) || has_duplicate_name(rest),
-    }
-}
-
 fn top_item_generics(item: KTopItem) -> List<KGenericParam> {
     match item {
         KTopItem::Pub(inner) => top_item_generics(inner),
@@ -9855,19 +9879,27 @@ fn top_item_generics(item: KTopItem) -> List<KGenericParam> {
     }
 }
 
-// The parameters of a header have distinct names, none of which is the reserved `Nat`.
+// The parameters of a header have distinct names, none of which is the reserved `Nat`. The first
+// parameter at fault decides the refusal.
 fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
         [it, rest @ ..] => {
-            let names = v2_param_names(top_item_generics(it));
-            if list_contains_str(names, "Nat") {
-                Result::Err("duplicate-declaration")
-            } else if has_duplicate_name(names) {
-                Result::Err("duplicate-type-param")
-            } else {
-                check_param_names(rest)
-            }
+            let _ = check_header_names(v2_param_names(top_item_generics(it)), Set::empty())?;
+            check_param_names(rest)
+        },
+    }
+}
+
+fn check_header_names(names: List<Str>, seen: Set<Str>) -> Result<Unit, Str> {
+    match names {
+        [] => Result::Ok(()),
+        [n, rest @ ..] => if n == "Nat" {
+            Result::Err("duplicate-declaration")
+        } else if Set::contains(seen, n) {
+            Result::Err("duplicate-type-param")
+        } else {
+            check_header_names(rest, Set::insert(seen, n))
         },
     }
 }
@@ -9875,6 +9907,20 @@ fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
 fn check_type_params_unique(prog: KProgram) -> Result<Unit, Str> {
     match prog {
         KProgram::Program(items, _) => check_param_names(items),
+    }
+}
+
+// The least value of every const `Nat` parameter is a signed 64-bit integer.
+fn check_param_minimums(prog: KProgram) -> Result<Unit, Str> {
+    let KProgram::Program(items, _) = prog;
+    let fits = List::fold(items, true, |ok, it| List::fold(top_item_generics(it), ok, |acc, p| acc && (match v2_param_min(p) {
+        Option::Some(min) => min <= 9223372036854775807,
+        Option::None => true,
+    })));
+    if fits {
+        Result::Ok(())
+    } else {
+        Result::Err("parse-error")
     }
 }
 
@@ -9966,6 +10012,7 @@ fn check_recovering(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> 
 
 // `const-nat-out-of-range` is refused last: a program with any other error is refused for that error.
 fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
+    let _ = check_param_minimums(prog)?;
     let prog = desugar_program_pipes(prog)?;
     let _ = check_type_params_unique(prog)?;
     let _ = check_try_targets(prog)?;
@@ -10107,12 +10154,10 @@ partial fn resolve_expr_typed(e: KExpr, expected: Option<KType>, env: CheckEnv) 
                 (KExpr::QualCall(n, op, es), KExpr::QualCall(m, _, _)) => {
                     let tys = if List::len(builtin_generics(n)) == 0 {
                         type_list_vec(variant_tuple_types(Map::get_or(scope.variants, m, []), op))
-                    } else if op == "get_or" || op == "map" || op == "filter_map" || op == "fold" {
-                        []
                     } else {
-                        qual_expected_args(n, op, inst_type(n, ts), env)
+                        inst_operands(n, op, ts, List::len(es))
                     };
-                    KExpr::QualCall(n, op, resolve_args_with_types(es, tys, env))
+                    KExpr::QualCall(n, op, resolve_args_with_types(resolve_operands(es, tys), tys, env))
                 },
                 (KExpr::QualStruct(n, tag, fs), KExpr::QualStruct(m, _, _)) => KExpr::QualStruct(n, tag, resolve_field_inits_typed(fs, struct_field_type_map(variant_struct_fields(Map::get_or(scope.variants, m, []), tag)), env)),
                 _ => match inst_target(target) {
@@ -10276,7 +10321,98 @@ partial fn resolve_expr_typed(e: KExpr, expected: Option<KType>, env: CheckEnv) 
             KExpr::MachineRun(mn, resolve_field_inits_typed(fs, ftys, env))
         },
         KExpr::Tuple(a, rest_l) => KExpr::Tuple(resolve_expr_typed(a, Option::None, env), List::map(rest_l, |x| resolve_expr_typed(x, Option::None, env))),
+        KExpr::List(xs) => KExpr::List(List::map(xs, |x| match x {
+            KListElem::Expr(y) => KListElem::Expr(resolve_expr_typed(y, Option::None, env)),
+            KListElem::Spread(y) => KListElem::Spread(resolve_expr_typed(y, Option::None, env)),
+        })),
+        KExpr::MethodCall(recv, m, es) => KExpr::MethodCall(resolve_expr_typed(recv, Option::None, env), m, resolve_args_with_types(es, receiver_params(recv, m, env), env)),
+        KExpr::Handle(x, arms) => KExpr::Handle(resolve_expr_typed(x, Option::None, env), arms),
+        KExpr::HandleEffect(x, bs) => KExpr::HandleEffect(resolve_expr_typed(x, Option::None, env), bs),
         _ => e,
+    }
+}
+
+// The types in scope after the statements of `b`.
+partial fn block_local_types(b: KBlock, env: CheckEnv) -> CheckEnv {
+    match b {
+        KBlock::StmtSeq(KStmt::Let(p, ty, val), rest) => {
+            let t = match ty {
+                Option::Some(_) => ty,
+                Option::None => infer_simple_expr_type(val, env, env.local_types, Map::empty()),
+            };
+            block_local_types(rest, new CheckEnv { ..env, local_types: inferred_locals(p, t, env, env.local_types) })
+        },
+        KBlock::StmtSeq(_, rest) | KBlock::ExprSeq(_, rest) => block_local_types(rest, env),
+        _ => env,
+    }
+}
+
+// `e` written to the tape `n`, whose type is in `tys`.
+fn resolve_write_typed(n: Str, e: KExpr, tys: Map<Str, KType>, env: CheckEnv) -> KExpr {
+    resolve_expr_typed(e, literal_target_opt(Map::get_or(tys, n, KType::Any)), env)
+}
+
+fn resolve_diffs_typed(ds: List<KTapeDiff>, tys: Map<Str, KType>, env: CheckEnv) -> List<KTapeDiff> {
+    List::map(ds, |d| match d {
+        KTapeDiff::Write(n, p, e) => KTapeDiff::Write(n, p, resolve_write_typed(n, e, tys, env)),
+        _ => d,
+    })
+}
+
+// `rd` of a machine whose tapes have the types `tys`. A write sees the bindings of the `where` block.
+fn resolve_rule_literals(rd: KRuleDecl, tys: Map<Str, KType>, env: CheckEnv) -> KRuleDecl {
+    let KRuleDecl::Rule(n, ps, rt, body, wh) = rd;
+    let params = match ps {
+        Option::Some(KOptRuleParams::Params(xs)) => xs,
+        Option::None => [],
+    };
+    let scope = List::fold(params, List::fold(Map::entries(tys), env.local_types, |ls, t| Map::insert(ls, t.0, t.1)), |ls, p| match p {
+        KParam::Param(pn, pt) => Map::insert(ls, pn, pt),
+    });
+    let locals = List::fold(rule_body_diffs(body), scope, |ls, d| match d {
+        KTapeDiff::Read(t, p) | KTapeDiff::Write(t, p, _) => inferred_locals(p, Map::get(tys, t), env, ls),
+    });
+    let inner = new CheckEnv { ..env, local_types: locals };
+    let ret = match rt {
+        Option::Some(t) => literal_target_opt(t),
+        Option::None => Option::None,
+    };
+    let (wh2, outer) = match wh {
+        Option::Some(b) => (Option::Some(resolve_block_typed(b, ret, inner)), block_local_types(b, inner)),
+        Option::None => (Option::None, inner),
+    };
+    let body2 = match body {
+        KRuleBody::Plain(ds) => KRuleBody::Plain(resolve_diffs_typed(ds, tys, outer)),
+        KRuleBody::TransTuple(from, to, es, ds) => KRuleBody::TransTuple(from, to, es, resolve_diffs_typed(ds, tys, outer)),
+        KRuleBody::TransIf(from, c, a, b, ds) => KRuleBody::TransIf(from, c, a, b, resolve_diffs_typed(ds, tys, outer)),
+        KRuleBody::TransMatch(from, c, arms, ds) => KRuleBody::TransMatch(from, c, arms, resolve_diffs_typed(ds, tys, outer)),
+        KRuleBody::TransBrace(from, to, xs, KRuleSecondBrace::Diffs(ds)) => KRuleBody::TransBrace(from, to, xs, KRuleSecondBrace::Diffs(resolve_diffs_typed(ds, tys, outer))),
+        KRuleBody::TransBrace(from, to, xs, KRuleSecondBrace::None) => KRuleBody::TransBrace(from, to, List::map(xs, |x| match x {
+            KTapeOrInit::WriteExpr(t, lhs, e) => KTapeOrInit::WriteExpr(t, lhs, resolve_write_typed(t, e, tys, outer)),
+            KTapeOrInit::WriteWild(t, e) => KTapeOrInit::WriteWild(t, resolve_write_typed(t, e, tys, outer)),
+            _ => x,
+        }), KRuleSecondBrace::None),
+    };
+    KRuleDecl::Rule(n, ps, rt, body2, wh2)
+}
+
+fn resolve_machine_items(items: List<KMachineItem>, tys: Map<Str, KType>, env: CheckEnv) -> List<KMachineItem> {
+    List::map(items, |it| match it {
+        KMachineItem::Rule(rd) => KMachineItem::Rule(resolve_rule_literals(rd, tys, env)),
+        _ => it,
+    })
+}
+
+fn resolve_machine_literals(md: KMachineDecl, env: CheckEnv) -> KMachineDecl {
+    let name = v2_machine_name(md);
+    let tys = match Map::get(env.machines, name) {
+        Option::Some(cm) => machine_tape_type_map(cm.tps),
+        Option::None => Map::empty(),
+    };
+    let scope = with_generics(v2_machine_sig(md).0, env);
+    match md {
+        KMachineDecl::Machine(a, n, h, e, items) => KMachineDecl::Machine(a, n, h, e, resolve_machine_items(items, tys, scope)),
+        KMachineDecl::Typed(a, n, sig, h, e, items) => KMachineDecl::Typed(a, n, sig, h, e, resolve_machine_items(items, tys, scope)),
     }
 }
 
@@ -10336,6 +10472,7 @@ fn resolve_item_literals(item: KTopItem, env: CheckEnv) -> KTopItem {
             let env2 = new CheckEnv { ..env, local_types: scope };
             KTopItem::Query(n, ps, rt, resolve_block_typed(body, literal_target_opt(rt), env2))
         },
+        KTopItem::Machine(md) => KTopItem::Machine(resolve_machine_literals(md, env)),
         _ => item,
     }
 }

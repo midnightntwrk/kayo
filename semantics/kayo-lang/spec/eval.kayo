@@ -52,6 +52,7 @@ import helpers::{
     field_pat_list_unpack,
     format_val,
     hex_integer,
+    inst_operands,
     list_pat_elem_list_vec,
     ordered_entries,
     parse_float_lit_val,
@@ -1807,33 +1808,30 @@ partial fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow
     res
 }
 
-// `v`, the value of `target` at the explicit generic arguments `ts`, with the integer widths that they
-// give the builtin container it builds.
-fn coerce_inst(ts: List<KType>, target: KExpr, v: KVal) -> KVal {
-    match (target, ts) {
-        (KExpr::QualCall("Option", "Some", _), [t]) => coerce_val_type(container_ktype("Option", [t]), v),
-        (KExpr::QualCall("Result", "Ok" | "Err", _), [t, e]) => coerce_val_type(container_ktype("Result", [t, e]), v),
-        (KExpr::QualCall("List", "push" | "set" | "concat", _), [t]) => coerce_val_type(container_ktype("List", [t]), v),
-        (KExpr::QualCall("Set", "insert", _), [t]) => coerce_val_type(container_ktype("Set", [t]), v),
-        (KExpr::QualCall("Map", "insert" | "reduce_by_key", _), [k, x]) => coerce_val_type(container_ktype("Map", [k, x]), v),
-        _ => v,
+// `target` with each operand of a builtin at the type that the explicit generic arguments `ts` give it.
+partial fn inst_typed_operands(ts: List<KType>, target: KExpr) -> KExpr {
+    match target {
+        KExpr::QualCall(n, op, es) => if n == "List" || n == "Set" || n == "Map" || n == "Option" || n == "Result" {
+            KExpr::QualCall(n, op, typed_operands(es, inst_operands(n, op, ts, List::len(es))))
+        } else {
+            target
+        },
+        _ => target,
     }
 }
 
-fn container_ktype(n: Str, ts: List<KType>) -> KType {
-    KType::Generic(n, List::fold(List::reverse(ts), KTypeList::Nil, |rest, t| KTypeList::Cons(t, rest)))
+// Each expression of `es` bound at the matching type in `tys`. No program names the binder.
+partial fn typed_operands(es: List<KExpr>, tys: List<KType>) -> List<KExpr> {
+    match (es, tys) {
+        ([e, er @ ..], [t, tr @ ..]) => List::concat([KExpr::Let(KPat::Var("#operand"), Option::Some(t), e, KExpr::Var("#operand"))], typed_operands(er, tr)),
+        _ => es,
+    }
 }
 
 partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match expr {
         KExpr::Unconstrained(_) => (EvalFlow::Refused("unconstrained"), effs),
-        KExpr::Inst(ts, target) => {
-            let (res, effs1) = eval_expr_eff(target, w, env, effs);
-            (match res {
-                EvalFlow::Ok(v) => EvalFlow::Ok(coerce_inst(ts, target, v)),
-                other => other,
-            }, effs1)
-        },
+        KExpr::Inst(ts, target) => eval_expr_eff(inst_typed_operands(ts, target), w, env, effs),
         KExpr::Turbofish(n, ts, tail) => eval_expr_eff(turbofish_inst(n, ts, tail), w, env, effs),
         KExpr::Unit => (EvalFlow::Ok(KVal::Unit), effs),
         KExpr::IntLit(n) => (EvalFlow::Ok(decimal_value(n, KWidth::Int)), effs),

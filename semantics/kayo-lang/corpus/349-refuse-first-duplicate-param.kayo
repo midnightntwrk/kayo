@@ -1,0 +1,8 @@
+// 349: the first parameter at fault decides the refusal, so the repeated `T` comes before the reserved `Nat`.
+fn f<T, T, Nat>(x: T) -> T {
+    x
+}
+
+test t {
+    1
+}

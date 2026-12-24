@@ -1,0 +1,16 @@
+// 346: the branches of an `if` cannot be different instances of a generic machine.
+machine Cell<const N: Nat> {
+    tapes {
+        n: U8,
+    }
+}
+
+test t {
+    let c = 1 == 1;
+    let m = if c {
+        Cell::<4>::init({ n: 1 })
+    } else {
+        Cell::<5>::init({ n: 1 })
+    };
+    1
+}
