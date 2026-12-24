@@ -8,8 +8,10 @@
 pub use kayo_lang_eval::lang::reduce::{reduce_trace, reduce_val};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use kayo_cas_core::fs::{ReplaceSpec, atomic_replace};
 use kayo_lang_verify::lang::adapter_proto::{Blame, Finding};
 use serde::{Deserialize, Serialize};
 
@@ -167,17 +169,22 @@ fn io_error(context: &Path, detail: &dyn ToString) -> LangError {
     }
 }
 
-/// Replaces `path` with `text` without exposing a partial file.
+/// Replaces `path` with `text` through a uniquely named temporary file in the same directory.
 fn write_atomic(path: &Path, text: &str) -> Result<(), LangError> {
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(".kayo-tmp");
-    let staged = PathBuf::from(staged);
-    std::fs::write(&staged, text)
-        .and_then(|()| std::fs::rename(&staged, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&staged);
-            io_error(path, &e)
-        })
+    atomic_replace(ReplaceSpec::new(path), text.as_bytes())
+        .map(|_| ())
+        .map_err(|e| io_error(path, &e))
+}
+
+/// Holds an exclusive lock on the directory of `path` until the result is dropped.
+fn lock_directory(path: &Path) -> Result<File, LangError> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    File::open(dir)
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|e| io_error(dir, &e))
 }
 
 /// Writes `finding` to `<dir>/<id>.json` and returns the path.
@@ -453,6 +460,7 @@ fn reference_outcome(manifest: &Path, finding: &FuzzFinding) -> Result<(String, 
 ///
 /// Existing bytes of the manifest stay unchanged. The entries are evaluated before they are kept,
 /// and every changed file is restored when a step fails.
+/// Concurrent promotions into manifests of one directory run one after another.
 ///
 /// # Errors
 /// Returns [`LangError`] for a finding without a specification or implementation difference, a
@@ -463,6 +471,7 @@ pub fn promote_finding(
     finding: &FuzzFinding,
 ) -> Result<Promotion, LangError> {
     check_promotable(finding)?;
+    let _lock = lock_directory(manifest_path)?;
     let manifest = KayoFlowManifest::load(manifest_path)?;
     let original =
         std::fs::read_to_string(manifest_path).map_err(|e| io_error(manifest_path, &e))?;
@@ -757,6 +766,55 @@ file = \"empty\"
                 fs::read_to_string(dir.path().join("main.kayo")).expect("spec"),
                 SPEC
             );
+        }
+    }
+
+    #[test]
+    fn promote_concurrent_writes_use_distinct_temporary_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hillclimb.toml");
+        let texts: Vec<String> = (0..8).map(|i| format!("{i}").repeat(100_000)).collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                let (path, texts) = (&path, &texts);
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        write_atomic(path, text).expect("write");
+                        let read = fs::read_to_string(path).expect("read");
+                        assert!(texts.contains(&read), "partial or mixed file");
+                    }
+                });
+            }
+        });
+        let files = fs::read_dir(dir.path()).expect("dir").count();
+        assert_eq!(files, 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn promote_keeps_every_concurrent_promotion() {
+        let (dir, manifest) = flow();
+        let ids: Vec<String> = (1..=4).map(|i| format!("fuzz_put_{i}")).collect();
+        std::thread::scope(|scope| {
+            for id in &ids {
+                let manifest = &manifest;
+                scope.spawn(move || {
+                    let mut f = finding();
+                    f.source = f.source.replace(&f.id, id);
+                    f.id.clone_from(id);
+                    promote_finding(manifest, &f).expect("promote");
+                });
+            }
+        });
+        let spec = fs::read_to_string(dir.path().join("main.kayo")).expect("spec");
+        let (parsed, _, report) =
+            run_kayo_flow(&manifest, Some(&[CompareLeg::CoreEval]), None).expect("flow");
+        assert!(report.is_clean(), "{}", report.render_text());
+        for id in &ids {
+            assert!(
+                parsed.cases.iter().any(|c| c.id == *id),
+                "{id} lost its case"
+            );
+            assert!(spec.contains(&format!("test {id} ")), "{id} lost its test");
         }
     }
 

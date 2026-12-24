@@ -47,18 +47,19 @@ use kayo_check::{
     resolve_profile_case, resolve_worker_count, run_flow_gate, run_flow_mutations,
 };
 use kayo_dsl::lang::compare::{
-    AdapterFrameRequest, CanonicalOutcome, CompareLeg, compare_cases,
-    compare_core_all_tests_with_hooks, handle_adapter_request, load_kayo_cases,
+    CanonicalOutcome, CompareLeg, compare_cases, compare_core_all_tests_with_hooks, load_kayo_cases,
 };
+use kayo_dsl::lang::core_eval::EvalOutcome;
 use kayo_dsl::lang::flow::{
     KayoFlowMutationInput, has_kayo_spec_entry, is_kayo_flow_manifest, load_manifest_toml,
     resolve_hillclimb_manifest, resolve_spec_root_dir, run_kayo_flow, run_kayo_flow_mutations,
 };
 use kayo_dsl::lang::hillclimb::{
-    DifferentialMutantReport, HillclimbReport, MutationKillReport, generate_core_mutants,
-    run_core_ir_mutations, run_differential_mutants, run_metamorphic_properties,
+    DifferentialMutantReport, HillclimbReport, MutationKillReport, eval_outcome_to_canonical,
+    generate_core_mutants, run_core_ir_mutations, run_differential_mutants,
+    run_metamorphic_properties,
 };
-use kayo_dsl::lang::project::load_project;
+use kayo_dsl::lang::project::{HookReplayError, load_project};
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
 use kayo_dsl::lang::{
     LangError, build_spec_component_bytes, elaborate_project_or_path,
@@ -401,11 +402,17 @@ pub enum DslAction {
         /// Path to a `.kayo` file, `kayo.toml`, or project directory.
         target: PathBuf,
     },
-    /// Run a persistent `kayo-adapter/1` JSONL stdio evaluator leg for `kayo-lang`.
+    /// Serve one evaluator leg as a `kayo-adapter/1` JSONL stdio adapter (`echo`, `step`, `run`).
     Adapter {
         /// Leg name (`core-eval`, `symbolic`, `native`, `lean`, `tooling`).
         #[arg(long)]
         leg: String,
+        /// Specification whose machine `step` runs: a manifest, package or `.kayo` file.
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        /// Machine that `step` runs, if the specification has several.
+        #[arg(long, requires = "spec")]
+        machine: Option<String>,
     },
 }
 
@@ -648,6 +655,14 @@ pub struct HillclimbArgs {
     /// Port for `--serve` (default `7420`).
     #[arg(long, default_value_t = 7420)]
     pub port: u16,
+    /// Check that the one `law` of a file holds on the specification and fails on a mutant of it,
+    /// instead of running the audit.
+    #[arg(
+        long,
+        value_name = "LAW_KAYO",
+        conflicts_with_all = ["next", "prune", "prune_domain", "gate", "html", "serve"]
+    )]
+    pub check_law: Option<PathBuf>,
 }
 
 /// Command-line arguments for `kayo review`.
@@ -670,8 +685,8 @@ pub struct KoreArgs {
 
 /// Command-line arguments for `kayo run`.
 ///
-/// Every flag applies only to compiled bundle and `.kore` targets; a `.kayo` or `kayo.toml`
-/// target rejects them.
+/// The tape flags apply only to a `kayo.toml` project, and every other flag only to compiled
+/// bundle and `.kore` targets.
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// Path to a compiled bundle directory, textual `.kore` definition, `.kayo` spec, or
@@ -702,9 +717,22 @@ pub struct RunArgs {
     /// Attach an external WebAssembly hook plugin (`NAME=PATH.wasm[:ENTRY]`, repeatable).
     #[arg(long = "wasm-hook", value_name = "NAME=PATH.wasm[:ENTRY]")]
     pub wasm_hooks: Vec<String>,
+    /// Record every hook call of the project's tests to tapes in this directory.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["replay_tape", "rerun_hook"])]
+    pub record_tape: Option<PathBuf>,
+    /// Answer the hook calls of the project's tests from the tapes in this directory.
+    #[arg(long, value_name = "DIR", conflicts_with = "rerun_hook")]
+    pub replay_tape: Option<PathBuf>,
+    /// Run the one hook call of a repro file that `--record-tape` wrote.
+    #[arg(long, num_args = 2, value_names = ["HOOK", "FILE"])]
+    pub rerun_hook: Vec<String>,
 }
 
 impl RunArgs {
+    const fn uses_tapes(&self) -> bool {
+        self.record_tape.is_some() || self.replay_tape.is_some() || !self.rerun_hook.is_empty()
+    }
+
     fn kore_only_flags(&self) -> Vec<&'static str> {
         [
             ("--module", self.module.is_some()),
@@ -838,7 +866,8 @@ pub enum Command {
     Dsl(Box<DslArgs>),
     /// Maintain the content-addressed cache (`gc`, `verify`, `stats`).
     Cache(cache_adapter::CacheArgs),
-    /// Built-in self tests (`prims`: 8-leg guarded-primitive parity).
+    /// Built-in self tests (`prims`: 8-leg guarded-primitive parity; `frontend`: generated
+    /// programs).
     #[command(subcommand)]
     Selftest(selftest_cmd::SelftestCommand),
     /// Diff imported names only and classify each as `DropIn`, `Recheck`, or `Breaking`.
@@ -1036,6 +1065,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per top-level command")]
 fn dispatch(cli: &Cli) -> Result<bool, CliError> {
     match &cli.command {
         Command::Core(CoreCommand::Dump { file }) => {
@@ -1067,6 +1097,7 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
                 html_out: args.html.as_deref(),
                 serve: args.serve,
                 port: args.port,
+                check_law: args.check_law.as_deref(),
                 json_output: cli.json,
             })?;
             print!("{rendered}");
@@ -1264,7 +1295,9 @@ fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError
             json_output,
         ),
         DslAction::Prove { target } => run_dsl_prove(target, json_output),
-        DslAction::Adapter { leg } => run_dsl_adapter(leg),
+        DslAction::Adapter { leg, spec, machine } => {
+            run_dsl_adapter(leg, spec.as_deref(), machine.as_deref())
+        }
     }
 }
 
@@ -1931,23 +1964,18 @@ fn run_dsl_prove(target: &Path, json_output: bool) -> Result<(bool, String), Cli
     Ok((clean, report.render_text()))
 }
 
-fn run_dsl_adapter(leg_name: &str) -> Result<(bool, String), CliError> {
-    use std::io::{BufRead as _, Write as _};
+fn run_dsl_adapter(
+    leg_name: &str,
+    spec: Option<&Path>,
+    machine: Option<&str>,
+) -> Result<(bool, String), CliError> {
     let leg = CompareLeg::parse_name(leg_name).map_err(CliError::InvalidArgument)?;
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let raw = line?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let req: AdapterFrameRequest = serde_json::from_str(trimmed)?;
-        let resp = handle_adapter_request(leg, &req);
-        let encoded = serde_json::to_string(&resp)?;
-        writeln!(stdout, "{encoded}")?;
-        stdout.flush()?;
-    }
+    let mut endpoint = fuzz_cmd::leg_endpoint(leg, spec, machine)?;
+    kayo_lang_verify::lang::adapter_proto::serve_jsonl(
+        &mut *endpoint,
+        io::stdin().lock(),
+        io::stdout().lock(),
+    )?;
     Ok((true, String::new()))
 }
 
@@ -2616,6 +2644,12 @@ fn execute_native_pattern(
 /// instead of silently ignoring it; any other target runs natively as a KORE bundle.
 fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliError> {
     if !is_kayo_spec_target(&args.bundle) {
+        if args.uses_tapes() {
+            return Err(CliError::InvalidArgument(
+                "--record-tape, --replay-tape and --rerun-hook need a `kayo.toml` project"
+                    .to_owned(),
+            ));
+        }
         return run_symbolic(args, json_output);
     }
     let unsupported = args.kore_only_flags();
@@ -2627,7 +2661,86 @@ fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliE
             unsupported.join(", ")
         )));
     }
+    if args.uses_tapes() {
+        return run_hook_tapes(args, json_output);
+    }
     run_dsl_run(&args.bundle, "core-eval", json_output)
+}
+
+/// Records, replays or reruns the hook calls of a project. A run is clean when every test finishes.
+fn run_hook_tapes(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    use serde_json::json;
+
+    let target = &args.bundle;
+    let is_project = target.join("kayo.toml").is_file()
+        || target.file_name().is_some_and(|name| name == "kayo.toml");
+    if !is_project {
+        return Err(CliError::InvalidArgument(format!(
+            "{}: --record-tape, --replay-tape and --rerun-hook need a `kayo.toml` project",
+            target.display()
+        )));
+    }
+    let project = load_project(target)?;
+    if project.load_wasm_hooks()?.is_empty() {
+        return Err(CliError::InvalidArgument(format!(
+            "{}: no `[hooks]` entry has a compiled `.wasm` module",
+            target.display()
+        )));
+    }
+    let replayed = |e: HookReplayError| match e {
+        HookReplayError::Lang(e) => CliError::from(e),
+        e => CliError::PolicyViolation(e.to_string()),
+    };
+    if let [hook, file] = &args.rerun_hook[..] {
+        project
+            .rerun_hook_call(hook, Path::new(file))
+            .map_err(replayed)?;
+        return Ok((
+            true,
+            if json_output {
+                format!(
+                    "{:#}\n",
+                    json!({ "mode": "rerun", "hook": hook, "reproduced": true })
+                )
+            } else {
+                format!("hook `{hook}`: {file} reproduces\n")
+            },
+        ));
+    }
+    let (mode, dir, outcomes) = if let Some(dir) = &args.record_tape {
+        ("record", dir, project.record_hook_tapes(dir)?)
+    } else if let Some(dir) = &args.replay_tape {
+        (
+            "replay",
+            dir,
+            project.replay_hook_tapes(dir).map_err(replayed)?,
+        )
+    } else {
+        return Err(CliError::InvalidArgument(
+            "--rerun-hook needs HOOK and FILE".to_owned(),
+        ));
+    };
+    let clean = !outcomes.is_empty()
+        && outcomes
+            .iter()
+            .all(|(_, o)| matches!(o, EvalOutcome::Finished(_)));
+    let tests: Vec<(String, CanonicalOutcome)> = outcomes
+        .into_iter()
+        .map(|(name, outcome)| (name, eval_outcome_to_canonical(outcome)))
+        .collect();
+    if json_output {
+        let tests: Vec<_> = tests
+            .iter()
+            .map(|(name, outcome)| json!({ "test": name, "outcome": outcome }))
+            .collect();
+        let report = json!({ "mode": mode, "tapes": dir, "clean": clean, "tests": tests });
+        return Ok((clean, format!("{report:#}\n")));
+    }
+    let mut out = format!("{mode} {}: {} test(s)\n", dir.display(), tests.len());
+    for (name, outcome) in &tests {
+        let _ = writeln!(out, "  {name}: {outcome:?}");
+    }
+    Ok((clean, out))
 }
 
 /// A native run is clean only when it reached a normal form with at least one result state;
@@ -3565,7 +3678,7 @@ fn aggregate_lock_assumptions(lock: &Lockfile) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use clap::Parser;
@@ -4030,6 +4143,9 @@ mod tests {
                 timeout: None,
                 coverage: true,
                 wasm_hooks: Vec::new(),
+                record_tape: None,
+                replay_tape: None,
+                rerun_hook: Vec::new(),
             },
             true,
         )
@@ -4060,6 +4176,9 @@ mod tests {
                 timeout: None,
                 coverage: false,
                 wasm_hooks: Vec::new(),
+                record_tape: None,
+                replay_tape: None,
+                rerun_hook: Vec::new(),
             },
             false,
         )
@@ -4110,6 +4229,9 @@ mod tests {
             timeout: None,
             coverage: false,
             wasm_hooks: Vec::new(),
+            record_tape: None,
+            replay_tape: None,
+            rerun_hook: Vec::new(),
         };
         let (clean, _) = run_command(&load_only, false).expect("bundle load succeeds");
         assert!(clean, "loading a bundle without a pattern exits zero");
@@ -4179,6 +4301,153 @@ mod tests {
 
         let (clean, _) = run_command(&parse_run(&[]), false).expect("plain Kayo run succeeds");
         assert!(clean);
+    }
+
+    fn parse_tape_run(target: &Path, extra: &[&str]) -> Result<RunArgs, clap::Error> {
+        let base = ["kayo", "run", target.to_str().expect("utf-8 tempdir")];
+        let cli = Cli::try_parse_from(base.into_iter().chain(extra.iter().copied()))?;
+        match cli.command {
+            Command::Run(args) => Ok(*args),
+            other => panic!("expected Command::Run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_tape_flags_need_a_project_with_a_compiled_hook() {
+        let dir = tempdir().expect("create tempdir");
+        let spec = dir.path().join("main.kayo");
+        fs::write(&spec, "test t { 1 }\n").expect("write spec");
+        fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"plain\"\nentry = \"main.kayo\"\n",
+        )
+        .expect("write project");
+        let conflict = ["--record-tape", "a", "--replay-tape", "b"];
+        assert!(parse_tape_run(dir.path(), &conflict).is_err());
+        assert!(parse_tape_run(dir.path(), &["--rerun-hook", "H"]).is_err());
+        for flags in [
+            &["--record-tape", "tapes"][..],
+            &["--replay-tape", "tapes"],
+            &["--rerun-hook", "H", "H.0.kayocall"],
+        ] {
+            for (target, text) in [
+                (Path::new("build/bundle"), "need a `kayo.toml` project"),
+                (&spec, "need a `kayo.toml` project"),
+                (dir.path(), "no `[hooks]` entry"),
+            ] {
+                let args = parse_tape_run(target, flags).expect("parse");
+                let err = run_command(&args, false).expect_err("rejected").to_string();
+                assert!(err.contains(text), "{err}");
+            }
+        }
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn run_records_replays_and_reruns_hook_calls() {
+        let dir = tempdir().expect("create tempdir");
+        let write = |name: &str, bytes: &[u8]| {
+            fs::write(dir.path().join(name), bytes).expect("write project file");
+        };
+        write(
+            "kayo.toml",
+            b"[package]\nname = \"sensor\"\nentry = \"main.kayo\"\n\n[hooks.Sensor]\nwasm = \"sensor.wasm\"\n",
+        );
+        let effect = "effect Sensor { fn read(n: Int) -> Int; fn crash(n: Int) -> Int; }\n";
+        write(
+            "main.kayo",
+            format!("{effect}test t {{ Sensor::read(1) }}\n").as_bytes(),
+        );
+        write("sensor.wasm", &sensor_wasm());
+        let tapes = dir.path().join("tapes");
+        let tapes = tapes.to_str().expect("utf-8 tempdir");
+        let run = |flags: &[&str], json: bool| {
+            run_command(&parse_tape_run(dir.path(), flags).expect("parse"), json)
+        };
+        let (clean, out) = run(&["--record-tape", tapes], true).expect("record");
+        assert!(clean && out.contains("int(42)"), "{out}");
+        assert!(Path::new(tapes).join("Sensor.kayotape").is_file());
+        let (clean, out) = run(&["--replay-tape", tapes], false).expect("replay");
+        assert!(clean && out.contains("int(42)"), "{out}");
+
+        write(
+            "main.kayo",
+            format!("{effect}test t {{ Sensor::read(2) }}\n").as_bytes(),
+        );
+        let err = run(&["--replay-tape", tapes], false).expect_err("different call");
+        assert!(matches!(err, CliError::PolicyViolation(_)), "{err}");
+
+        write(
+            "main.kayo",
+            format!("{effect}test t {{ Sensor::crash(3) }}\n").as_bytes(),
+        );
+        let (clean, out) = run(&["--record-tape", tapes], false).expect("record");
+        assert!(!clean, "a refused test is not clean: {out}");
+        let repro = Path::new(tapes).join("Sensor.0.kayocall");
+        let repro = repro.to_str().expect("utf-8 tempdir");
+        let (clean, out) = run(&["--rerun-hook", "Sensor", repro], false).expect("rerun");
+        assert!(clean && out.contains("reproduces"), "{out}");
+        assert!(run(&["--rerun-hook", "Missing", repro], false).is_err());
+    }
+
+    /// Core-module guest: entry 0 answers `Int(42)` and entry 1 traps.
+    #[cfg(feature = "wasm-hooks")]
+    fn sensor_wasm() -> Vec<u8> {
+        let sections: [(u8, &[u8]); 7] = [
+            (
+                1,
+                &[
+                    2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7e,
+                ],
+            ),
+            (3, &[2, 0, 1]),
+            (5, &[1, 0, 1]),
+            (6, &[1, 0x7f, 1, 0x41, 0x80, 0x08, 0x0b]),
+            (
+                7,
+                b"\x03\x06memory\x02\x00\x0akayo_alloc\x00\x00\x0ekayo_hook_call\x00\x01",
+            ),
+            (
+                10,
+                &[
+                    2, 15, 1, 1, 0x7f, 0x23, 0, 0x22, 1, 0x20, 0, 0x6a, 0x24, 0, 0x20, 1, 0x0b, 18,
+                    0, 0x20, 0, 0x41, 1, 0x46, 0x04, 0x40, 0x00, 0x0b, 0x42, 0x89, 0x80, 0x80,
+                    0x80, 0x80, 0x08, 0x0b,
+                ],
+            ),
+            (
+                11,
+                &[
+                    1, 0, 0x41, 0xc0, 0, 0x0b, 9, 1, 1, 1, 2, 0, 0, 0, b'4', b'2',
+                ],
+            ),
+        ];
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        for (id, body) in sections {
+            wasm.push(id);
+            wasm.push(u8::try_from(body.len()).expect("short section"));
+            wasm.extend(body);
+        }
+        wasm
+    }
+
+    #[test]
+    fn hillclimb_check_law_replaces_the_audit() {
+        let parse = |extra: &[&str]| {
+            let argv = [
+                "kayo",
+                "hillclimb",
+                "--check-law",
+                "law.kayo",
+                "hillclimb.toml",
+            ];
+            Cli::try_parse_from(argv.into_iter().chain(extra.iter().copied()))
+        };
+        let Command::Hillclimb(args) = parse(&[]).expect("parse").command else {
+            panic!("expected Command::Hillclimb");
+        };
+        assert_eq!(args.check_law.as_deref(), Some(Path::new("law.kayo")));
+        assert!(parse(&["--gate"]).is_err());
     }
 
     fn build_cli_test_oracle_wasm() -> Vec<u8> {
@@ -4293,6 +4562,9 @@ endmodule []
             timeout: None,
             coverage: false,
             wasm_hooks: vec![format!("WASM.oracle={}:0", wasm_path.display())],
+            record_tape: None,
+            replay_tape: None,
+            rerun_hook: Vec::new(),
         };
 
         let result = run_symbolic(&run_args, true);
