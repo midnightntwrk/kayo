@@ -15,6 +15,9 @@ mod type_gen;
 mod wasm_hooks;
 
 pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};
+pub use machine::{
+    INIT_RULE_NAME, MachineTraceRecorder, StepTraceEntry, TraceAction, TraceEnd,
+};
 pub use type_gen::{GuardDict, TypeGen};
 
 #[doc(hidden)]
