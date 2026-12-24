@@ -210,6 +210,26 @@ def kayoCheckUnsigned (x upper : Int) : KayoRes Int :=
 -- Compatibility name for proofs unfolding the checked arithmetic instance.
 def kayoCheckInt (x : Int) : KayoRes Int := .ok x
 
+def kayoNatAndNot (m n : Nat) : Nat := m ^^^ (m &&& n)
+
+def kayoIntAnd : Int → Int → Int
+  | .ofNat m, .ofNat n => .ofNat (m &&& n)
+  | .ofNat m, .negSucc n => .ofNat (kayoNatAndNot m n)
+  | .negSucc m, .ofNat n => .ofNat (kayoNatAndNot n m)
+  | .negSucc m, .negSucc n => .negSucc (m ||| n)
+
+def kayoIntOr : Int → Int → Int
+  | .ofNat m, .ofNat n => .ofNat (m ||| n)
+  | .ofNat m, .negSucc n => .negSucc (kayoNatAndNot n m)
+  | .negSucc m, .ofNat n => .negSucc (kayoNatAndNot m n)
+  | .negSucc m, .negSucc n => .negSucc (m &&& n)
+
+def kayoIntXor : Int → Int → Int
+  | .ofNat m, .ofNat n => .ofNat (m ^^^ n)
+  | .ofNat m, .negSucc n => .negSucc (m ^^^ n)
+  | .negSucc m, .ofNat n => .negSucc (m ^^^ n)
+  | .negSucc m, .negSucc n => .ofNat (m ^^^ n)
+
 instance : KayoInt Int where
   kAdd a b := kayoCheckInt (a + b)
   kSub a b := kayoCheckInt (a - b)
@@ -219,11 +239,11 @@ instance : KayoInt Int where
   kTruncDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a.tdiv b)
   kTruncRem a b := if b == 0 then .refused "div-by-zero" else .ok (a.tmod b)
   kNeg a := .ok (-a)
-  kBitAnd a b := (BitVec.ofInt 64 a &&& BitVec.ofInt 64 b).toInt
-  kBitOr a b := (BitVec.ofInt 64 a ||| BitVec.ofInt 64 b).toInt
-  kBitXor a b := (BitVec.ofInt 64 a ^^^ BitVec.ofInt 64 b).toInt
-  kShl a sh := (BitVec.ofInt 64 a <<< kayoHostShift sh).toInt
-  kShr a sh := a >>> kayoHostShift sh
+  kBitAnd := kayoIntAnd
+  kBitOr := kayoIntOr
+  kBitXor := kayoIntXor
+  kShl a sh := a <<< sh
+  kShr a sh := a >>> sh
   kToNat a := a.toNat
   kOfNat n := Int.ofNat n
 
