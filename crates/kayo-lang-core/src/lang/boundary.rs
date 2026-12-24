@@ -152,6 +152,11 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         }
     }
     for t in &program.tests {
+        for hb in &t.hook_binds {
+            for e in hb.args.iter().chain([&hb.result]) {
+                check_expr(e, Boundary::Test)?;
+            }
+        }
         check_expr(&t.body, Boundary::Test)?;
     }
     Ok(())
@@ -348,5 +353,17 @@ mod tests {
     fn try_in_fn_body_accepted() {
         let src = "fn f(x: Option<Int>) -> Option<Int> { Option::Some(x? + 1) }";
         assert_ne!(refused_code(src), Some("try-without-target"));
+    }
+
+    #[test]
+    fn try_in_test_hook_bind_refused() {
+        for bind in ["H::op(Option::Some(1)?) => 1", "H::op(1) => Option::Some(1)?"] {
+            let src = format!(
+                "effect H {{ fn op(x: Int) -> Int; }} test t with {{ {bind} }} {{ 1 == 1 }}"
+            );
+            assert_eq!(refused_code(&src), Some("try-without-target"), "{src}");
+        }
+        let src = "effect H { fn op(x: Int) -> Int; } test t with { H::op(1) => 1 } { 1 == 1 }";
+        assert_eq!(elaborate_spec(src).err(), None);
     }
 }

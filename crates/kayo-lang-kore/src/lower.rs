@@ -1206,7 +1206,7 @@ impl<'a> Lowerer<'a> {
         let (caps, r) = match rest {
             Some(r) => (
                 Self::caps(cx, &Self::mention_set(&[r]), &[]),
-                self.ex(r, cx),
+                self.ex(r, &cx.non_tail()),
             ),
             None => (Vec::new(), "VUnit()".to_owned()),
         };
@@ -1224,9 +1224,11 @@ impl<'a> Lowerer<'a> {
     }
 
     fn plain_ctor(&self, ns: &str, op: &str) -> bool {
-        !STDLIB_NS.contains(&ns)
-            && !self.hook_ns.contains(ns)
-            && !self.hook_pairs.contains(&(ns.to_owned(), op.to_owned()))
+        !STDLIB_NS.contains(&ns) && !self.is_hook(ns, op)
+    }
+
+    fn is_hook(&self, ns: &str, op: &str) -> bool {
+        self.hook_ns.contains(ns) || self.hook_pairs.contains(&(ns.to_owned(), op.to_owned()))
     }
 
     fn qual_call(
@@ -1237,13 +1239,10 @@ impl<'a> Lowerer<'a> {
         numeric: bool,
         cx: &Cx,
     ) -> String {
-        let Some(args) = args else {
-            if STDLIB_NS.contains(&ns) {
-                return rf("unknown-qual-call");
-            }
-            return format!("VCtor({}, {}, LNil())", lit_str(self.ctor_enum(ns)), lit_str(op));
-        };
-
+        if args.is_none() && STDLIB_NS.contains(&ns) && !self.is_hook(ns, op) {
+            return rf("unknown-qual-call");
+        }
+        let args = args.unwrap_or_default();
         let items: Vec<String> = args
             .iter()
             .map(|a| {
@@ -3002,5 +3001,66 @@ impl<'a> Lowerer<'a> {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::prelude::prelude_unit;
+    use super::{Cx, KoreProfile, Lowerer};
+    use kayo_lang_core::lang::core_ir::{CoreTy, Expr, QualTarget};
+    use kayo_lang_core::lang::elaborate_spec;
+
+    #[test]
+    fn nullary_qualified_calls_distinguish_hooks_from_constructors() {
+        let core = elaborate_spec(
+            "effect Io { fn read() -> Int; } enum E { A, B } test t { E::A == E::A }",
+        )
+        .expect("elaborates");
+        let prelude = prelude_unit().expect("prelude");
+        let mut lw = Lowerer::new(&core, &prelude, KoreProfile::Default);
+        let cx = Cx::new(2);
+        let hook = |args| Expr::QualCall {
+            ns: "Io".into(),
+            op: "read".into(),
+            owner: None,
+            builtin: None,
+            target: QualTarget::Hook {
+                effect: "Io".into(),
+                op: "read".into(),
+            },
+            args,
+            result_ty: CoreTy::Unit,
+        };
+        let bare = lw.ex(&hook(None), &cx);
+        assert_eq!(bare, lw.ex(&hook(Some(Vec::new())), &cx));
+        assert!(bare.starts_with("QC("), "{bare}");
+        assert!(lw.qual_call("E", "A", None, false, &cx).starts_with("VCtor("));
+        assert!(
+            lw.qual_call("Map", "nope", None, false, &cx)
+                .contains("unknown-qual-call")
+        );
+    }
+
+    #[test]
+    fn self_call_after_assert_counts_depth() {
+        let depth_args = |body: &str| {
+            let core = elaborate_spec(&format!("partial fn go(n: Int) -> Int {{ {body} }}"))
+                .expect("elaborates");
+            let prelude = prelude_unit().expect("prelude");
+            let mut lw = Lowerer::new(&core, &prelude, KoreProfile::Default);
+            lw.lower_fn(&core.fns[0]);
+            assert_eq!(lw.error(), None);
+            let equations: Vec<String> = lw
+                .u
+                .test_equation_heads()
+                .into_iter()
+                .flat_map(|h| lw.u.test_equations(h))
+                .map(|(_, rhs, ..)| format!("{rhs:?}"))
+                .collect();
+            equations.join("\n").contains("IntAdd")
+        };
+        assert!(depth_args("assert(n > 0); go(n)"));
+        assert!(!depth_args("if (n > 0) { go(n) } else { n }"));
     }
 }

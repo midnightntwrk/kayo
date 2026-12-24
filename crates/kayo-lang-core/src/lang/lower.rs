@@ -2381,11 +2381,7 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
     }
     for t in tests {
         let empty = BTreeSet::new();
-        for h in &t.hook_binds {
-            for e in h.args.iter().chain([&h.result]) {
-                verify_expr(e, &[], &empty, &ctx)?;
-            }
-        }
+        verify_hook_binds(&t.hook_binds, &[], &empty, &ctx)?;
         verify_expr(&t.body, &[], &empty, &ctx)?;
     }
     verify_core_v2(core, &ctx)?;
@@ -2494,11 +2490,7 @@ pub fn verify_tests_against_sealed(
     let ctx = sealed_verify_ctx(program);
     let empty = BTreeSet::new();
     for t in tests {
-        for h in &t.hook_binds {
-            for e in h.args.iter().chain([&h.result]) {
-                verify_expr(e, &[], &empty, &ctx)?;
-            }
-        }
+        verify_hook_binds(&t.hook_binds, &[], &empty, &ctx)?;
         verify_expr(&t.body, &[], &empty, &ctx)?;
     }
     Ok(())
@@ -2891,15 +2883,39 @@ fn verify_hook_target(
         };
     }
     match target {
-        QualTarget::Hook { effect, op }
-            if ctx.hook_ops.get(&(effect.as_str(), op.as_str())) != Some(&argc) =>
-        {
-            Err(invalid(&format!(
-                "unknown hook `{effect}::{op}` or wrong arity"
-            )))
-        }
+        QualTarget::Hook { effect, op } => verify_hook_op(effect, op, argc, ctx),
         _ => Ok(()),
     }
+}
+
+fn verify_hook_op(
+    effect: &str,
+    op: &str,
+    argc: usize,
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    if ctx.hook_ops.get(&(effect, op)) == Some(&argc) {
+        Ok(())
+    } else {
+        Err(invalid(&format!(
+            "unknown hook `{effect}::{op}` or wrong arity"
+        )))
+    }
+}
+
+fn verify_hook_binds(
+    binds: &[HookBind],
+    params: &[String],
+    scope: &BTreeSet<u32>,
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    for hb in binds {
+        verify_hook_op(&hb.hook, &hb.op, hb.args.len(), ctx)?;
+        for e in hb.args.iter().chain([&hb.result]) {
+            verify_expr(e, params, scope, ctx)?;
+        }
+    }
+    Ok(())
 }
 
 #[expect(
@@ -3204,6 +3220,14 @@ fn verify_expr(
             verify_expr(then_br, params, &inner, ctx)?;
             return verify_expr(else_br, params, scope, ctx);
         }
+        Expr::MachineInit {
+            fields, hook_binds, ..
+        } => {
+            for (_, v) in fields {
+                verify_expr(v, params, scope, ctx)?;
+            }
+            return verify_hook_binds(hook_binds, params, scope, ctx);
+        }
         Expr::MachineRun {
             fields,
             handle_arms,
@@ -3220,13 +3244,7 @@ fn verify_expr(
                 inner.extend(group);
                 verify_expr(&arm.arg, params, &inner, ctx)?;
             }
-            for hb in hook_binds {
-                for a in &hb.args {
-                    verify_expr(a, params, scope, ctx)?;
-                }
-                verify_expr(&hb.result, params, scope, ctx)?;
-            }
-            return Ok(());
+            return verify_hook_binds(hook_binds, params, scope, ctx);
         }
         Expr::IsPat { expr, pat, .. } => {
             verify_expr(expr, params, scope, ctx)?;
@@ -3401,5 +3419,46 @@ mod tests {
             panic!("the diff must constrain the state binder")
         };
         assert_eq!(v.id, w.id);
+    }
+
+    #[test]
+    fn dangling_hook_bind_targets_are_refused() {
+        let core = crate::lang::elaborate_spec(
+            "effect H { fn op(x: Int) -> Int; }
+             machine M { tapes { x: Int, } rule go() { x: n => n + 1, } }
+             test on_test with { H::op(1) => 2 } { 1 == 1 }
+             test on_init { M::init({ x: 1 }) with { H::op(1) => 2 } }
+             test on_run { M::run({ x: 1 }) with { H::op(1) => 2 } }",
+        )
+        .expect("elaborate");
+        assert_eq!(verify_tests_against_sealed(&core, &core.tests), Ok(()));
+        let edits: [fn(&mut HookBind); 4] = [
+            |h| h.hook = "Missing".into(),
+            |h| h.op = "missing".into(),
+            |h| h.args.clear(),
+            |h| h.args.push(Expr::Int(1, T::Int(IntWidth::Int))),
+        ];
+        for t in &core.tests {
+            for edit in edits {
+                let mut bad = t.clone();
+                let binds = match &mut bad.body {
+                    Expr::MachineInit { hook_binds, .. } | Expr::MachineRun { hook_binds, .. } => {
+                        hook_binds
+                    }
+                    _ => &mut bad.hook_binds,
+                };
+                edit(&mut binds[0]);
+                let tests = [bad];
+                let fast = verify_tests_against_sealed(&core, &tests).map_err(|e| e.to_string());
+                let full = verify_core_with_tests(&core, &tests).map_err(|e| e.to_string());
+                assert_eq!(fast, full, "{}", t.name);
+                assert!(
+                    fast.is_err_and(|e| e.contains("unknown hook")),
+                    "{}: {:?}",
+                    t.name,
+                    tests[0]
+                );
+            }
+        }
     }
 }

@@ -4163,10 +4163,16 @@ mod v2 {
             let Some(declared) = decls.tapes.get(&(imp, c.tape.as_str())) else {
                 return Err(bad_tape(format!("machine `{imp}` has no tape `{}`", c.tape)));
             };
+            let from_imp_param = matches!(declared, TypeExpr::Named(n, _)
+                if decls
+                    .machine_generics
+                    .get(imp)
+                    .is_some_and(|ps| ps.iter().any(|p| p.name() == n)));
             let (machine, args) = match instantiate(declared, imp, imp_args)? {
                 TypeExpr::Named(n, args)
                     if decls.machines.contains(n.as_str())
-                        && !r.generic_params.iter().any(|p| p.name() == n) =>
+                        && !(from_imp_param
+                            && r.generic_params.iter().any(|p| p.name() == n)) =>
                 {
                     (n, args)
                 }
@@ -5500,6 +5506,22 @@ machine Holder<T> { tapes { slot: Slot<T>, raw: T } rule nop() { raw: r => r } }
             refusal(crash("Holder<U8>", "persist = slot.lose; reboot = Scan;")),
             "crash-invalid-reboot"
         );
+    }
+
+    #[test]
+    fn crash_tape_machine_is_not_captured_by_refinement_generics() {
+        let generic = |imp: &str, body: &str| {
+            elaborate(&format!(
+                "{CRASH}refinement R<Disk> : {imp} => Kv {{ crash = {{ {body} }}; }}\n"
+            ))
+        };
+        let core = generic("Wal", "persist = disk.power_loss;").expect("concrete tape machine");
+        assert!(core.refinements.iter().any(|r| r.crash.is_some()));
+        assert_eq!(
+            refusal(generic("Holder<Disk>", "persist = raw.power_loss;")),
+            "crash-invalid-tape"
+        );
+        crash("Holder<Disk>", "persist = raw.power_loss;").expect("machine-valued argument");
     }
 
     #[test]

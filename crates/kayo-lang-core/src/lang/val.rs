@@ -188,7 +188,8 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
                 .structs
                 .iter()
                 .find(|s| s.name == x.name)
-                .map(|s| s.fields.iter().map(|f| f.name.as_str()).collect());
+                .map(|s| s.fields.iter().map(|f| f.name.as_str()).collect())
+                .or_else(|| (x.name == "Span").then(|| vec!["start", "end", "line", "col"]));
             cmp_fields(order, &x.fields, &y.fields)
         }),
         (Val::Ctor(x), Val::Ctor(y)) => {
@@ -1777,6 +1778,36 @@ mod deep_value_tests {
         assert_eq!(
             cmp_val_decl_order(&ctor("Red"), &ctor("Blue"), &core),
             Ordering::Less
+        );
+    }
+
+    #[test]
+    fn builtin_span_orders_by_start_end_line_col() {
+        let builtin = crate::lang::elaborate_spec("test ok { 1 == 1 }").expect("valid spec");
+        let declared = crate::lang::elaborate_spec(
+            "struct Span { col: Int, line: Int, end: Int, start: Int }\ntest ok { 1 == 1 }",
+        );
+        let span = |start: i128, end: i128, line: i128, col: i128| {
+            Val::structure(
+                "Span",
+                [("start", start), ("end", end), ("line", line), ("col", col)]
+                    .map(|(k, v)| (k.to_owned(), Val::Z(v.into())))
+                    .into(),
+            )
+        };
+        for (lo, hi) in [
+            (span(1, 9, 9, 9), span(2, 0, 0, 0)),
+            (span(1, 1, 9, 9), span(1, 2, 0, 0)),
+            (span(1, 1, 1, 9), span(1, 1, 2, 0)),
+            (span(1, 1, 1, 1), span(1, 1, 1, 2)),
+        ] {
+            assert_eq!(cmp_val_decl_order(&lo, &hi, &builtin), Ordering::Less);
+            assert_eq!(cmp_val_decl_order(&hi, &lo, &builtin), Ordering::Greater);
+        }
+        let declared = declared.expect("user-declared Span");
+        assert_eq!(
+            cmp_val_decl_order(&span(1, 9, 9, 9), &span(2, 0, 0, 0), &declared),
+            Ordering::Greater
         );
     }
 }
