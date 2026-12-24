@@ -721,8 +721,9 @@ fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
     let _ = writeln!(out, "pub const SEMANTIC_DIGEST: &str = \"{digest}\";\n");
     let _ = writeln!(
         out,
-        "const __KAYO_MAX_BYTES_ALLOC: u64 = {};\nconst __KAYO_BYTES_ALLOC_LIMIT: &str = \"__kayo_incomplete:{}\";\n",
+        "const __KAYO_MAX_BYTES_ALLOC: u64 = {};\nconst __KAYO_MAX_LIST_ALLOC: u64 = {};\nconst __KAYO_BYTES_ALLOC_LIMIT: &str = \"__kayo_incomplete:{}\";\n",
         crate::lang::stdlib_pure::MAX_BYTES_ALLOC,
+        crate::lang::stdlib_pure::MAX_LIST_ALLOC,
         crate::lang::stdlib_pure::BYTES_ALLOC_LIMIT_REASON,
     );
     out.push_str(PRELUDE_CANON_AND_MEASURE);
@@ -1601,9 +1602,15 @@ fn __kayo_list_set<T>(mut v: Vec<T>, idx: u64, val: T) -> Vec<T> { if let Ok(i) 
 fn __kayo_list_take<T: Clone>(v: Vec<T>, n: u64) -> Vec<T> { let k = usize::try_from(n).unwrap_or(usize::MAX); v.into_iter().take(k).collect() }
 fn __kayo_list_drop<T: Clone>(v: Vec<T>, n: u64) -> Vec<T> { let k = usize::try_from(n).unwrap_or(usize::MAX); v.into_iter().skip(k).collect() }
 fn __kayo_list_reverse<T>(mut v: Vec<T>) -> Vec<T> { v.reverse(); v }
-fn __kayo_list_concat<T>(mut a: Vec<T>, mut b: Vec<T>) -> Vec<T> { a.append(&mut b); a }
+fn __kayo_concat_cap(a: usize, b: usize, cap: u64) -> Result<(), &'static str> {
+    match a.checked_add(b).and_then(|len| u64::try_from(len).ok()) {
+        Some(len) if len <= cap => Ok(()),
+        _ => Err(__KAYO_BYTES_ALLOC_LIMIT),
+    }
+}
+fn __kayo_list_concat<T>(mut a: Vec<T>, mut b: Vec<T>) -> Result<Vec<T>, &'static str> { __kayo_concat_cap(a.len(), b.len(), __KAYO_MAX_LIST_ALLOC)?; a.append(&mut b); Ok(a) }
 fn __kayo_to_str<T: core::fmt::Display>(v: T) -> String { format!("{v}") }
-fn __kayo_str_concat(mut a: String, b: String) -> String { a.push_str(&b); a }
+fn __kayo_str_concat(mut a: String, b: String) -> Result<String, &'static str> { __kayo_concat_cap(a.len(), b.len(), __KAYO_MAX_BYTES_ALLOC)?; a.push_str(&b); Ok(a) }
 fn __kayo_str_starts_with(a: &str, b: &str) -> bool { a.starts_with(b) }
 fn __kayo_str_ends_with(a: &str, b: &str) -> bool { a.ends_with(b) }
 fn __kayo_str_strip_prefix(a: &str, b: &str) -> Option<String> { a.strip_prefix(b).map(String::from) }
@@ -1642,7 +1649,7 @@ fn __kayo_bytes_slice(b: &KayoBytes, off: u64, len: u64) -> KayoBytes {
     let e = s.saturating_add(l).min(b.0.len());
     KayoBytes(b.0[s..e].to_vec())
 }
-fn __kayo_bytes_concat(mut a: KayoBytes, mut b: KayoBytes) -> KayoBytes { a.0.append(&mut b.0); a }
+fn __kayo_bytes_concat(mut a: KayoBytes, mut b: KayoBytes) -> Result<KayoBytes, &'static str> { __kayo_concat_cap(a.0.len(), b.0.len(), __KAYO_MAX_BYTES_ALLOC)?; a.0.append(&mut b.0); Ok(a) }
 fn __kayo_bytes_get(b: &KayoBytes, idx: u64) -> Option<u8> { usize::try_from(idx).ok().and_then(|i| b.0.get(i).copied()) }
 fn __kayo_bytes_get_or(b: &KayoBytes, idx: u64, def: u8) -> u8 { __kayo_bytes_get(b, idx).unwrap_or(def) }
 fn __kayo_bytes_zeros(n: u64) -> Result<KayoBytes, &'static str> {
@@ -1955,7 +1962,7 @@ fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
 fn emit_enum_json(out: &mut String, e: &EnumDecl, tps: &str, tps_json: &str) {
     let _ = writeln!(
         out,
-        "impl{tps_json} KayoJson for {}{tps} {{\n    fn kayo_json(&self, out: &mut alloc::string::String) {{\n        match self {{",
+        "impl{tps_json} KayoJson for {}{tps} {{\n    fn kayo_json(&self, __kayo_out: &mut alloc::string::String) {{\n        match self {{",
         e.name
     );
     for v in &e.variants {
@@ -1963,7 +1970,7 @@ fn emit_enum_json(out: &mut String, e: &EnumDecl, tps: &str, tps_json: &str) {
             VariantKind::Unit => {
                 let _ = writeln!(
                     out,
-                    "            Self::{} => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push('}}');\n            }}",
+                    "            Self::{} => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push('}}');\n            }}",
                     v.name, e.name, v.name
                 );
             }
@@ -1971,23 +1978,23 @@ fn emit_enum_json(out: &mut String, e: &EnumDecl, tps: &str, tps_json: &str) {
                 let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{}({}) => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);",
+                    "            Self::{}({}) => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);",
                     v.name,
                     vars.join(", "),
                     e.name,
                     v.name
                 );
                 if !vars.is_empty() {
-                    out.push_str("                out.push_str(\",\\\"args\\\":[\");\n");
+                    out.push_str("                __kayo_out.push_str(\",\\\"args\\\":[\");\n");
                     for (i, var) in vars.iter().enumerate() {
                         if i != 0 {
-                            out.push_str("                out.push(',');\n");
+                            out.push_str("                __kayo_out.push(',');\n");
                         }
-                        let _ = writeln!(out, "                {var}.kayo_json(out);");
+                        let _ = writeln!(out, "                {var}.kayo_json(__kayo_out);");
                     }
-                    out.push_str("                out.push(']');\n");
+                    out.push_str("                __kayo_out.push(']');\n");
                 }
-                out.push_str("                out.push('}');\n            }\n");
+                out.push_str("                __kayo_out.push('}');\n            }\n");
             }
             VariantKind::Struct(fs) => {
                 let mut sorted: Vec<&crate::lang::core_ir::FieldDecl> = fs.iter().collect();
@@ -1995,7 +2002,7 @@ fn emit_enum_json(out: &mut String, e: &EnumDecl, tps: &str, tps_json: &str) {
                 let pats: Vec<String> = sorted.iter().map(|f| bare_ident(&f.name)).collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{} {{ {} }} => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push_str(\",\\\"fields\\\":{{\");",
+                    "            Self::{} {{ {} }} => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"fields\\\":{{\");",
                     v.name,
                     pats.join(", "),
                     e.name,
@@ -2003,16 +2010,16 @@ fn emit_enum_json(out: &mut String, e: &EnumDecl, tps: &str, tps_json: &str) {
                 );
                 for (i, f) in sorted.iter().enumerate() {
                     if i != 0 {
-                        out.push_str("                out.push(',');\n");
+                        out.push_str("                __kayo_out.push(',');\n");
                     }
                     let _ = writeln!(
                         out,
-                        "                __kayo_json_escape_str({:?}, out);\n                out.push(':');\n                {}.kayo_json(out);",
+                        "                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push(':');\n                {}.kayo_json(__kayo_out);",
                         f.name,
                         bare_ident(&f.name)
                     );
                 }
-                out.push_str("                out.push_str(\"}}\");\n            }\n");
+                out.push_str("                __kayo_out.push_str(\"}}\");\n            }\n");
             }
         }
     }
@@ -2278,11 +2285,11 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
             "    let mut __cov_tail = false;\n"
         };
         format!(
-            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{tail_flag}    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{tail_cov}{extra_body}    break {TAIL_LABEL} ({body});\n    }};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
+            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{tail_flag}    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{tail_cov}{extra_body}    break {TAIL_LABEL} ({body});\n    }};\n    core::mem::drop(__kayo_depth);\n    Ok(__kayo_ret)"
         )
     } else {
         format!(
-            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{extra_body}    let __kayo_ret: {ret} = {body};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
+            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{extra_body}    let __kayo_ret: {ret} = {body};\n    core::mem::drop(__kayo_depth);\n    Ok(__kayo_ret)"
         )
     }
 }
@@ -2762,6 +2769,9 @@ mod tests {
     use super::{
         NATIVE_LIB_HEADER, TypeCtx, emit_batch_native_lib, emit_law, emit_lib_rs, emit_shard_lib,
     };
+    use crate::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks};
+    use crate::lang::stdlib_pure::{BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, MAX_LIST_ALLOC};
+    use std::collections::BTreeMap;
 
     #[test]
     fn shard_hoists_crate_attributes_and_keeps_the_stub_gates_per_module() {
@@ -2897,7 +2907,7 @@ mod tests {
                 "__v1_acc = __kayo_list_push(__v1_acc, ((*__v2_x)).clone());",
                 "fn __kayo_fn_extend(mut __v0_th: Theory, __v1_xs: &Vec<KayoInt>, ",
                 "let __t0_field = __kayo_list_push(__v2_acc.rules, ((*__v3_x)).clone()); Theory { rules: __t0_field, ..__v2_acc }",
-                "{ __v1_acc } else { __kayo_list_concat((__v1_acc).clone(), __v1_acc) }",
+                "{ __v1_acc } else { __kayo_list_concat((__v1_acc).clone(), __v1_acc)? }",
             ],
         );
     }
@@ -2984,5 +2994,145 @@ mod tests {
         assert!(out.contains("pub enum SubState"), "{out}");
         assert!(!out.contains("pub type SubState ="), "{out}");
         assert!(out.contains("pub fn resume("), "{out}");
+    }
+
+    fn outcomes(src: &str, leg: CompareLeg) -> Vec<CanonicalOutcome> {
+        let core = crate::lang::elaborate_spec(src).expect("valid spec");
+        let tests: Vec<_> = core.tests.iter().collect();
+        evaluate_core_leg_batch_with_hooks(leg, &core, &tests, &BTreeMap::new())
+    }
+
+    fn assert_parity(src: &str, expected: &[&str]) {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|value| CanonicalOutcome::Finished {
+                value: (*value).to_owned(),
+            })
+            .collect();
+        assert_eq!(outcomes(src, CompareLeg::CoreEval), expected, "CoreEval");
+        assert_eq!(outcomes(src, CompareLeg::Native), expected, "Native");
+    }
+
+    #[test]
+    fn variant_fields_named_out_do_not_shadow_the_json_buffer() {
+        assert_parity(
+            "enum E { V { out: U64 } }
+             fn get(e: E) -> U64 { match e { E::V { out } => out } }
+             test t { get(E::V { out: 7 }) }",
+            &["int(7)"],
+        );
+    }
+
+    #[test]
+    fn state_fields_named_out_do_not_shadow_the_json_buffer() {
+        assert_parity(
+            "machine M {
+                 states { Idle, Busy { out: U8 } }
+                 tapes { n: U8 }
+                 rule go: Idle -> Busy { out: 3 } { n: x => x + 1 }
+             }
+             test t { M::init({ n: 1 }).last.tapes.n }",
+            &["int(1)"],
+        );
+    }
+
+    #[test]
+    fn user_fn_named_drop_does_not_capture_the_depth_guard_release() {
+        assert_parity(
+            "#[decreases(n)] fn count(n: Int, acc: Int) -> Int { if n > 0 { count(n - 1, acc + 1) } else { acc } }
+             fn drop(x: U64) -> U64 { x + 1 }
+             test plain { drop(1) }
+             test tail { count(3, 0) }",
+            &["int(2)", "int(3)"],
+        );
+    }
+
+    #[test]
+    fn trace_operands_concatenate_as_step_lists() {
+        assert_parity(
+            "machine C { tapes { n: U64 } rule tick { n: x => x + 1 } where { requires x < 2; } }
+             query both(a: Trace<C>, b: Trace<C>) -> U64 { List::len(a ++ b) }
+             query twice(a: Trace<C>) -> U64 { List::len(a ++ a ++ a) }
+             query qualified(a: Trace<C>, b: Trace<C>) -> U64 { List::len(List::concat(a, b)) }
+             test t { both(C::run({ n: 0 }), C::init({ n: 0 })) }
+             test u { twice(C::run({ n: 0 })) }
+             test v { List::len(C::run({ n: 0 }) ++ C::run({ n: 1 })) }
+             test w { qualified(C::run({ n: 0 }), C::init({ n: 0 })) }",
+            &["int(4)", "int(9)", "int(5)", "int(4)"],
+        );
+    }
+
+    #[test]
+    fn tuple_state_patterns_type_their_integer_literals() {
+        assert_parity(
+            "machine M {
+                 states { Start, Ready(U8) }
+                 tapes { n: U8 }
+                 rule go: Start -> Ready(3) { n: x => x + 1 }
+             }
+             query at(t: Trace<M>) -> U8 {
+                 match t.last.state { M::Ready(2) => 20, M::Ready(3) => 30, _ => 0 }
+             }
+             test t { at(M::run({ n: 1 })) }",
+            &["int(30)"],
+        );
+    }
+
+    #[test]
+    fn trace_equality_ignores_the_installed_hooks() {
+        assert_parity(
+            "effect Crypto { fn hash(x: U64) -> U64; }
+             machine C [Crypto] { tapes { h: U64 } rule mix() { h: x => Crypto::hash(x) } }
+             query same(a: Trace<C>, b: Trace<C>) -> Bool { a == b }
+             test hooks {
+                 same(C::init({ h: 1 }) with { Crypto::hash(1) => 20 }, C::init({ h: 1 }) with { Crypto::hash(1) => 30 })
+             }
+             test steps { same(C::init({ h: 1 }), C::init({ h: 2 })) }",
+            &["bool(true)", "bool(false)"],
+        );
+    }
+
+    #[test]
+    fn concatenation_over_the_allocation_cap_is_incomplete() {
+        let over = CanonicalOutcome::Incomplete {
+            reason: BYTES_ALLOC_LIMIT_REASON.to_owned(),
+        };
+        let cap = MAX_BYTES_ALLOC;
+        let doublings = |cap: usize| (cap + 1).next_power_of_two().ilog2();
+        let bytes = doublings(cap);
+        let src = format!(
+            r#"#[decreases(n)] fn dbl(n: Int, s: Str) -> Str requires n >= 0 {{ if n == 0 {{ s }} else {{ dbl(n - 1, s ++ s) }} }}
+             #[decreases(n)] fn qdbl(n: Int, s: Str) -> Str requires n >= 0 {{ if n == 0 {{ s }} else {{ qdbl(n - 1, Str::concat(s, s)) }} }}
+             fn half() -> Bytes {{ Bytes::zeros({half}) }}
+             test bytes_at_cap {{ Bytes::len(half() ++ half()) }}
+             test bytes_op {{ Bytes::len(half() ++ half() ++ Bytes::zeros(1)) }}
+             test bytes_fn {{ Bytes::len(Bytes::concat(Bytes::zeros({cap}), Bytes::zeros(1))) }}
+             test str_at_cap {{ Str::len(dbl({at}, "a")) }}
+             test str_op {{ Str::len(dbl({bytes}, "a")) }}
+             test str_fn {{ Str::len(qdbl({bytes}, "a")) }}"#,
+            half = cap / 2,
+            at = bytes - 1,
+        );
+        let at_cap = CanonicalOutcome::Finished {
+            value: format!("int({cap})"),
+        };
+        let expected = [&at_cap, &over, &over, &at_cap, &over, &over].map(Clone::clone);
+        assert_eq!(outcomes(&src, CompareLeg::CoreEval), expected);
+        assert_eq!(outcomes(&src, CompareLeg::Native), expected);
+
+        let lists = doublings(MAX_LIST_ALLOC);
+        let src = format!(
+            "#[decreases(n)] fn dbl(n: Int, s: List<Bool>) -> List<Bool> requires n >= 0 {{ if n == 0 {{ s }} else {{ dbl(n - 1, s ++ s) }} }}
+             #[decreases(n)] fn qdbl(n: Int, s: List<Bool>) -> List<Bool> requires n >= 0 {{ if n == 0 {{ s }} else {{ qdbl(n - 1, List::concat(s, s)) }} }}
+             test small {{ List::len(dbl(3, [true])) }}
+             test op {{ List::len(dbl({lists}, [true])) }}
+             test qualified {{ List::len(qdbl({lists}, [true])) }}"
+        );
+        let small = CanonicalOutcome::Finished {
+            value: "int(8)".to_owned(),
+        };
+        let expected = [&small, &over, &over].map(Clone::clone);
+        assert_eq!(outcomes(&src, CompareLeg::CoreEval), expected);
+        assert_eq!(outcomes(&src, CompareLeg::Native), expected);
     }
 }

@@ -169,14 +169,14 @@ fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
 fn emit_state_json(out: &mut String, mn: &str, states: &[VariantDecl]) {
     let _ = writeln!(
         out,
-        "impl KayoJson for {mn}State {{\n    fn kayo_json(&self, out: &mut alloc::string::String) {{\n        match self {{"
+        "impl KayoJson for {mn}State {{\n    fn kayo_json(&self, __kayo_out: &mut alloc::string::String) {{\n        match self {{"
     );
     for s in states {
         match &s.kind {
             VariantKind::Unit => {
                 let _ = writeln!(
                     out,
-                    "            Self::{} => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push('}}');\n            }}",
+                    "            Self::{} => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push('}}');\n            }}",
                     s.name, s.name
                 );
             }
@@ -184,22 +184,22 @@ fn emit_state_json(out: &mut String, mn: &str, states: &[VariantDecl]) {
                 let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{}({}) => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);",
+                    "            Self::{}({}) => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);",
                     s.name,
                     vars.join(", "),
                     s.name
                 );
                 if !vars.is_empty() {
-                    out.push_str("                out.push_str(\",\\\"args\\\":[\");\n");
+                    out.push_str("                __kayo_out.push_str(\",\\\"args\\\":[\");\n");
                     for (i, var) in vars.iter().enumerate() {
                         if i != 0 {
-                            out.push_str("                out.push(',');\n");
+                            out.push_str("                __kayo_out.push(',');\n");
                         }
-                        let _ = writeln!(out, "                {var}.kayo_json(out);");
+                        let _ = writeln!(out, "                {var}.kayo_json(__kayo_out);");
                     }
-                    out.push_str("                out.push(']');\n");
+                    out.push_str("                __kayo_out.push(']');\n");
                 }
-                out.push_str("                out.push('}');\n            }\n");
+                out.push_str("                __kayo_out.push('}');\n            }\n");
             }
             VariantKind::Struct(fs) => {
                 let mut sorted: Vec<&crate::lang::core_ir::FieldDecl> = fs.iter().collect();
@@ -207,23 +207,23 @@ fn emit_state_json(out: &mut String, mn: &str, states: &[VariantDecl]) {
                 let pats: Vec<String> = sorted.iter().map(|f| rust_ident(&f.name)).collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{} {{ {} }} => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push_str(\",\\\"fields\\\":{{\");",
+                    "            Self::{} {{ {} }} => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"fields\\\":{{\");",
                     s.name,
                     pats.join(", "),
                     s.name
                 );
                 for (i, f) in sorted.iter().enumerate() {
                     if i != 0 {
-                        out.push_str("                out.push(',');\n");
+                        out.push_str("                __kayo_out.push(',');\n");
                     }
                     let _ = writeln!(
                         out,
-                        "                __kayo_json_escape_str({:?}, out);\n                out.push(':');\n                {}.kayo_json(out);",
+                        "                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push(':');\n                {}.kayo_json(__kayo_out);",
                         f.name,
                         rust_ident(&f.name)
                     );
                 }
-                out.push_str("                out.push_str(\"}}\");\n            }\n");
+                out.push_str("                __kayo_out.push_str(\"}}\");\n            }\n");
             }
         }
     }
@@ -669,11 +669,15 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     };
     let ev_ty = m.emits.as_ref().map_or_else(|| "()".to_owned(), rust_type);
 
-    out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
+    out.push_str("#[derive(Debug, Clone)]\n");
     let _ = writeln!(out, "pub struct {mn}Trace {{");
     let _ = writeln!(out, "    steps: Vec<{mn}Step>,");
     out.push_str("    hooks: __KayoHooks,\n");
     out.push_str("}\n");
+    let _ = writeln!(
+        out,
+        "impl PartialEq for {mn}Trace {{ fn eq(&self, rhs: &Self) -> bool {{ self.steps == rhs.steps }} }}\nimpl Eq for {mn}Trace {{}}\nimpl PartialOrd for {mn}Trace {{ fn partial_cmp(&self, rhs: &Self) -> Option<core::cmp::Ordering> {{ Some(self.cmp(rhs)) }} }}\nimpl Ord for {mn}Trace {{ fn cmp(&self, rhs: &Self) -> core::cmp::Ordering {{ self.steps.cmp(&rhs.steps) }} }}"
+    );
     let _ = writeln!(out, "impl KayoCanon for {mn}Trace {{");
     super::emit_field_order(out, std::iter::once("steps".to_owned()));
     out.push_str("    fn kayo_canon(&self) -> String { self.steps.kayo_canon() }\n}\n");
