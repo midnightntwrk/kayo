@@ -2,7 +2,7 @@
 //! Index casts, reserved names and refusals of const-generic programs, built with Lean.
 
 use super::v2::{V2Options, V2Package, emit_v2_package, lint_v2_source};
-use super::{LeanBackend, TOOLCHAIN, emit_lean_spec};
+use super::{LeanBackend, TOOLCHAIN, batch_source, emit_lean_spec, lean_exec_program};
 use crate::lang::backend::Backend;
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
@@ -436,4 +436,100 @@ fn const_generic_programs_build_in_lean_v2() {
     build_v2(&core(&[WORD, TAPE, RELATION]), "");
     build_v2(&core(&[WORD, UNPINNED]), "");
     build_v2(&core(&[WORD, LOWERCASE]), "");
+}
+
+/// Functions that read a const parameter as an `Int`.
+const READABLE: &str = "pub fn width<const N: Nat >= 1>() -> Int { N }
+pub fn sum_n<const A: Nat, const B: Nat>(w: Word<A + B>) -> Int { A + B + 1 }
+pub fn word_len<const N: Nat>(w: Word<N>) -> Int { N }
+";
+
+/// Recursive const-generic functions, which are members of a fuel group.
+const RECURSIVE: &str = "pub partial fn countdown<const N: Nat>(k: Int) -> Int { if (k <= 0) { N } else { countdown::<N>(k - 1) } }
+pub partial fn swap_sum<const A: Nat, const B: Nat>(k: Int) -> Int { if (k <= 0) { A } else { B + swap_sum::<B, A>(k - 1) } }
+";
+
+const CLOSED_TESTS: &str = "test width8 { width::<8>() }
+test countdown4 { countdown::<4>(3) }
+test word7 { let w = new Word::<7> { bits: [true] }; word_len(w) }
+test swap25 { swap_sum::<2, 5>(3) }
+test sum34 { sum_n::<3, 4>(new Word::<7> { bits: [] }) }
+";
+
+const READABLE_PROOFS: &str = "
+open KayoSpec Fix
+
+theorem width_pos (N : Nat) (h : 1 ≤ N) : __kayo_fn_width N h ≥ 1 := by
+  simp only [__kayo_fn_width]
+  omega
+
+theorem sum_n_eq (A B : Nat) (w : Word (A + B)) :
+    __kayo_checked_sum_n A B w = .ok (A + B + 1) := by
+  simp [__kayo_checked_sum_n, KayoInt.kAdd, kayoCheckInt]
+";
+
+/// Standard output of the program `source`.
+fn run_v1(source: &str) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("Probe.lean");
+    std::fs::write(&path, source).expect("write");
+    let result = kayo_process::ProcessSpec::new("lean")
+        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+        .env("LEAN_NUM_THREADS", "1")
+        .arg("--run")
+        .arg(path)
+        .run()
+        .expect("lean");
+    built(&result, source)
+}
+
+#[test]
+fn readable_const_parameter_is_an_int_coercion() {
+    let program = core(&[WORD, READABLE]);
+    let spec = v1(&program);
+    assert_eq!(definition(&spec, "width").trim(), "((N : Int))");
+    assert_eq!(definition(&spec, "word_len").trim(), "((N : Int))");
+    let sum = definition(&spec, "sum_n");
+    assert!(sum.contains("((A : Int))") && sum.contains("((B : Int))"), "{sum}");
+    for (path, src) in v2(&program).iter().filter(|(path, _)| is_lean(path)) {
+        assert_eq!(lint_v2_source(path, src), Vec::<String>::new());
+        for name in ["N", "A", "B"] {
+            assert!(!src.contains(&format!("Int.ofNat {name}")), "{path}\n{src}");
+        }
+    }
+}
+
+#[test]
+fn readable_const_parameter_builds_in_lean_v2() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    build_v2(&core(&[WORD, READABLE]), READABLE_PROOFS);
+}
+
+#[test]
+fn lean_v1_executes_the_closed_program() {
+    let open = core(&[WORD, READABLE, RECURSIVE, CLOSED_TESTS]);
+    assert!(refusal(&open).starts_with("const-generic-fuel-fn: const-generic fn `countdown`"));
+    let closed = lean_exec_program(&open).expect("closes");
+    assert!(closed.fns.iter().all(|f| f.generic_params.is_empty()));
+    let single = emit_lean_spec(&closed).expect("v1");
+    let tests: Vec<_> = open.tests.iter().collect();
+    let bare = open.with_tests(Vec::new()).expect("no tests");
+    let (batch, _) = batch_source(&bare, &tests).expect("batch");
+    for source in [&single, &batch] {
+        assert!(!source.contains("(N : Nat)"), "{source}");
+    }
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    let single = format!("{single}\ndef main : IO Unit := IO.println KayoSpec.__kayo_test_main\n");
+    assert!(run_v1(&single).ends_with("finished:int(8)\n"));
+    let batch = run_v1(&batch);
+    let results: Vec<&str> = batch.lines().filter(|l| l.starts_with("finished:")).collect();
+    assert_eq!(
+        results,
+        ["finished:int(8)", "finished:int(4)", "finished:int(7)", "finished:int(17)", "finished:int(8)"],
+        "{batch}"
+    );
 }

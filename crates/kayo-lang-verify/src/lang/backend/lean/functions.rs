@@ -876,12 +876,9 @@ pub(super) fn emit_function(
     if entry_fuel {
         ident.push_str("_fuel (__kayo_fuel : Nat)");
     }
-    // A bound hypothesis is part of the signature even when the body never refers to it.
-    if f
-        .generic_params
-        .iter()
-        .any(|p| matches!(p, CoreGenericParam::ConstNat { min: 1.., .. }))
-    {
+    // A bound hypothesis, or a parameter that only pins an index, is part of the signature even
+    // when the body never refers to it.
+    if is_const_generic(f) {
         out.push_str("set_option linter.unusedVariables false in\n");
     }
     if core.pub_decls.contains(&(Ns::Value, name.clone())) || name == "malt" {
