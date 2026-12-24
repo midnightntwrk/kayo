@@ -753,7 +753,7 @@ mod tests {
         reason = "verifies schemata kill parity across kayo-lang-ir and kayo-lang specs"
     )]
     fn mutant_schemata_exact_kill_parity() {
-        for (spec, count, supported) in [("kayo-lang-ir", 33, 33), ("kayo-lang", 123, 123)] {
+        for (spec, count, supported) in [("kayo-lang-ir", 33, 33), ("kayo-lang", 129, 129)] {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../semantics")
                 .join(spec);
