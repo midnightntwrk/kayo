@@ -1,0 +1,22 @@
+// A scanner rule that lexes with its own grammar restarts the scanner forever (`non-terminating-recursion`).
+enum Tok {
+    A,
+}
+
+enum Ast {
+    A,
+}
+
+machine Scan {
+    tapes { src: Str, pos: U64, tokens: List<Tok>, }
+    states { Run, terminal Eof }
+    rule stop: Run -> Eof {
+        tokens: ts => List::push(ts, Tok::A),
+    } where { requires List::len(G_lex("1")) == 1; }
+}
+
+grammar G: Scan <-> Ast {
+    Tok::A <-> Ast::A;
+}
+
+test t { List::len(G_lex("1")) }

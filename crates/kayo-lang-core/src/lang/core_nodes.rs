@@ -709,6 +709,32 @@ impl CoreRule {
     pub fn family(&self) -> &str {
         self.else_of.as_ref().map_or(self.name.as_str(), |o| o.rule.as_str())
     }
+
+    /// Whether the machine takes this rule on its own, without a host input.
+    #[must_use]
+    pub const fn is_autonomous(&self) -> bool {
+        !self.has_input_parens && self.input.is_none()
+    }
+
+    /// Visits every expression in the tape updates, `where` clauses, state target and result.
+    pub fn for_each_expr<'a>(&'a self, mut f: impl FnMut(&'a Expr)) {
+        for d in &self.diffs {
+            if let Some(after) = &d.after {
+                f(after);
+            }
+        }
+        for clause in &self.where_clauses {
+            match clause {
+                WhereClause::Requires(e) | WhereClause::Let(_, e) | WhereClause::Emit(e) => f(e),
+            }
+        }
+        if let Some(st) = &self.state_trans {
+            f(&st.to);
+        }
+        if let Some(out) = &self.ret_expr {
+            f(out);
+        }
+    }
 }
 
 /// Downstream World-2 `query` declaration.

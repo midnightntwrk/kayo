@@ -1,0 +1,14 @@
+// A `requires` clause runs on every call, so a self-call in it needs a checked decrease (`non-terminating-recursion`).
+enum Tree {
+    Leaf,
+    Node(Tree, Tree),
+}
+
+fn depth(t: Tree) -> Int requires depth(t) == 0 {
+    match t {
+        Tree::Leaf => 0,
+        Tree::Node(l, _) => depth(l),
+    }
+}
+
+test t { depth(Tree::Leaf) }

@@ -1,4 +1,4 @@
-// 236 (Refusal): a transparent body is part of the reviewed interface and must terminate, so
+// 236 (Refusal): a transparent body is part of the reviewed interface that proofs may unfold, so
 // `pub transparent partial fn` is refused (`transparent-partial-fn`).
 pub transparent partial fn countdown(n: U8) -> U8 {
     if n == 0 { 0 } else { countdown(n - 1) }

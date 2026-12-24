@@ -392,9 +392,13 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .expect("checks axis");
     let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow.join("hillclimb.toml"))
         .expect("manifest");
-    assert_eq!(checks.passed, manifest.cases.len());
-    assert_eq!(checks.failed, 0);
-    assert_eq!(checks.status, AxisStatus::Pass);
+    let gaps = manifest.cases.iter().filter(|c| c.gap.is_some()).count();
+    assert_eq!(checks.passed, manifest.cases.len() - gaps);
+    assert_eq!((checks.failed, checks.gaps), (0, gaps));
+    assert_eq!(
+        checks.status,
+        if gaps == 0 { AxisStatus::Pass } else { AxisStatus::Warn }
+    );
 
     // Keep the diagnostic and proven-safe counts that distinguish a real witness
     // from a missing proof or an unrelated counterexample.

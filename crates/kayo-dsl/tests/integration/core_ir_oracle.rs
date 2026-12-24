@@ -171,8 +171,28 @@ fn native_matches_core_and_oracle_on_all_source_projections_and_dumps() {
         let checks = if spec == "kayo-lang" { singles } else { 0 };
         assert_eq!(report.total, singles + checks + modules);
         assert_eq!(report.waived, 0);
+        let gaps: Vec<_> = manifest
+            .cases
+            .iter()
+            .filter(|c| c.gap.is_some())
+            .map(|c| c.id.as_str())
+            .collect();
+        let expected_gaps: &[&str] = match spec {
+            "kayo-lang" => &[
+                "gap-non-terminating-recursion",
+                "gap-recursion-through-partial",
+                "gap-recursion-in-contract",
+                "gap-recursion-through-grammar",
+            ],
+            _ => &[],
+        };
+        assert_eq!(gaps, expected_gaps);
         for case in &report.cases {
-            assert!(case.holds, "{}: {:?}", case.id, case.detail);
+            assert!(case.holds || case.gap, "{}: {:?}", case.id, case.detail);
+            if case.gap {
+                assert_eq!(case.legs["core-eval"], case.legs["native"], "{}", case.id);
+                continue;
+            }
             let oracle = case.oracle.as_ref().expect("oracle or pinned expectation");
             assert_eq!(&case.legs["core-eval"], oracle, "{}", case.id);
             assert_eq!(&case.legs["native"], oracle, "{}", case.id);

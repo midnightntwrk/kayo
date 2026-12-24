@@ -5,8 +5,9 @@
 use crate::lang::core_ir::DeclNamespace as Ns;
 use crate::lang::core_ir::{BinOp, Expr, FieldPat, FnDecl, Pat, TypeExpr, UnOp};
 use crate::lang::core_ir::{BitField, QueryClause, StatePat};
+use crate::lang::core_ir::{CalleeTarget, GrammarItem, GrammarOp, MappingDir};
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
-use crate::lang::core_ir::{CoreProgramData, FnEffects, RecursionClass};
+use crate::lang::core_ir::{CoreProgramData, FnEffects, FnOrigin, RecursionClass};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Populate `fn_effects`, `fn_recursion`, and per-module BLAKE3 digests on `core`.
@@ -15,30 +16,41 @@ pub fn analyze_core_program(core: &mut CoreProgramData) {
     analyze_core_program_with_table(core, &table);
 }
 
-pub(crate) fn compute_effects_and_recursion(
-    core: &CoreProgramData,
-) -> (
-    BTreeMap<String, FnEffects>,
-    BTreeMap<String, RecursionClass>,
-) {
+pub(crate) struct EffectsAndRecursion {
+    pub(crate) fn_effects: BTreeMap<String, FnEffects>,
+    pub(crate) fn_recursion: BTreeMap<String, RecursionClass>,
+    /// Grammars on an evaluation cycle that enters no function of the source, so that nothing on
+    /// the cycle can declare a decrease or `partial`.
+    pub(crate) cyclic_grammars: BTreeSet<String>,
+}
+
+pub(crate) fn compute_effects_and_recursion(core: &CoreProgramData) -> EffectsAndRecursion {
     let hook_names: BTreeSet<&str> = core.hooks.iter().map(|h| h.name.as_str()).collect();
-    let fn_names: BTreeSet<&str> = core.fns.iter().map(|f| f.name.as_str()).collect();
     let fn_map: BTreeMap<&str, &FnDecl> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
     let enum_names: BTreeSet<&str> = core.enums.iter().map(|e| e.name.as_str()).collect();
 
-    let call_graph = build_call_graph(core, &fn_names);
+    let graph = build_eval_graph(core);
+    let call_graph = core
+        .fns
+        .iter()
+        .map(|f| {
+            let callees = graph[&EvalNode::Fn(f.name.clone())].iter().filter_map(EvalNode::as_fn);
+            (f.name.clone(), callees.map(str::to_owned).collect())
+        })
+        .collect();
     let fn_effects = compute_fn_effects(core, &hook_names, &call_graph);
-    let fn_recursion = classify_fn_recursion(core, &fn_map, &enum_names, &call_graph);
-    (fn_effects, fn_recursion)
+    let (fn_recursion, cyclic_grammars) =
+        classify_fn_recursion(core, &fn_map, &enum_names, &graph);
+    EffectsAndRecursion { fn_effects, fn_recursion, cyclic_grammars }
 }
 
 pub(crate) fn analyze_core_program_with_table(
     core: &mut CoreProgramData,
     table: &crate::lang::core_hash::CoreDigestTable,
 ) {
-    let (fn_effects, fn_recursion) = compute_effects_and_recursion(core);
-    core.fn_effects = fn_effects;
-    core.fn_recursion = fn_recursion;
+    let analysis = compute_effects_and_recursion(core);
+    core.fn_effects = analysis.fn_effects;
+    core.fn_recursion = analysis.fn_recursion;
     compute_module_digests_with_table(core, table);
 }
 
@@ -89,23 +101,133 @@ pub fn world2_order(core: &CoreProgramData) -> Result<Vec<String>, super::LangEr
     Ok(order)
 }
 
-pub(crate) fn build_call_graph(
+/// A declaration whose expressions the evaluator can enter from a World-1 expression.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum EvalNode {
+    Fn(String),
+    Const(String),
+    /// Parsing or unparsing with a grammar: its guards, item expressions, mappings and scanner.
+    Grammar(String),
+    /// The scanner `machine` that lexes for a grammar.
+    Scanner(String),
+}
+
+impl EvalNode {
+    fn as_fn(&self) -> Option<&str> {
+        match self {
+            Self::Fn(name) => Some(name),
+            Self::Const(_) | Self::Grammar(_) | Self::Scanner(_) => None,
+        }
+    }
+
+    /// The declaration that evaluating `expr` itself, apart from its children, enters.
+    ///
+    /// Hook operations run guest code, which cannot call back. Machine construction, runs and
+    /// steps, queries and laws are World-2, which every evaluator refuses inside a function.
+    fn entered_by(expr: &Expr) -> Option<Self> {
+        match expr {
+            Expr::Const(name, _) => Some(Self::Const(name.clone())),
+            Expr::Call { target, callee, .. } => match target {
+                CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => Some(Self::Fn(callee.clone())),
+                CalleeTarget::Grammar { grammar, op } => match op {
+                    GrammarOp::Parse
+                    | GrammarOp::ParseStr
+                    | GrammarOp::ParseBytes
+                    | GrammarOp::ParseCst
+                    | GrammarOp::Unparse
+                    | GrammarOp::UnparseBytes => Some(Self::Grammar(grammar.clone())),
+                    GrammarOp::Lex => Some(Self::Scanner(grammar.clone())),
+                    GrammarOp::UnparseCst | GrammarOp::Highlight => None,
+                },
+                CalleeTarget::Query(_) | CalleeTarget::Law(_) | CalleeTarget::Builtin(_) => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Every expression that a call to `f` evaluates, in evaluation order.
+fn evaluated_exprs(f: &FnDecl) -> impl Iterator<Item = &Expr> {
+    f.requires.iter().chain(&f.decreases).chain([&f.body])
+}
+
+/// Which declarations evaluating each function, constant and grammar enters directly.
+pub(crate) fn build_eval_graph(
     core: &CoreProgramData,
-    fn_names: &BTreeSet<&str>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> BTreeMap<EvalNode, BTreeSet<EvalNode>> {
+    fn enter(expr: &Expr, out: &mut BTreeSet<EvalNode>) {
+        out.extend(EvalNode::entered_by(expr));
+        super::core_ir::for_each_child(expr, &mut |child| enter(child, out));
+    }
+
     let mut graph = BTreeMap::new();
     for f in &core.fns {
-        let mut callees = BTreeSet::new();
-        if let Some(req) = &f.requires {
-            collect_callees(req, fn_names, &mut callees);
+        let mut out = BTreeSet::new();
+        evaluated_exprs(f).for_each(|e| enter(e, &mut out));
+        graph.insert(EvalNode::Fn(f.name.clone()), out);
+    }
+    for c in &core.consts {
+        let mut out = BTreeSet::new();
+        enter(&c.value, &mut out);
+        graph.insert(EvalNode::Const(c.name.clone()), out);
+    }
+    for g in &core.grammars {
+        let mut out = BTreeSet::from([EvalNode::Scanner(g.name.clone())]);
+        for rule in g.all_rules() {
+            rule.for_each_expr(|e| enter(e, &mut out));
+            for item in &rule.items {
+                if let GrammarItem::TypedNonTerm { nonterm, .. } = item
+                    && core.mappings.iter().any(|m| m.name == *nonterm)
+                {
+                    for dir in [MappingDir::Encode, MappingDir::Decode] {
+                        out.insert(EvalNode::Fn(format!("{nonterm}{}", dir.suffix())));
+                    }
+                }
+            }
         }
-        if let Some(dec) = &f.decreases {
-            collect_callees(dec, fn_names, &mut callees);
+        graph.insert(EvalNode::Grammar(g.name.clone()), out);
+
+        let mut out = BTreeSet::new();
+        if let Some(m) = g
+            .scanner_machine()
+            .and_then(|name| core.machines.iter().find(|m| m.name == name))
+        {
+            out.insert(EvalNode::Fn(format!("{}_init", m.name)));
+            for rule in m.rules.iter().filter(|r| r.is_autonomous()) {
+                rule.for_each_expr(|e| enter(e, &mut out));
+            }
         }
-        collect_callees(&f.body, fn_names, &mut callees);
-        graph.insert(f.name.clone(), callees);
+        graph.insert(EvalNode::Scanner(g.name.clone()), out);
+    }
+    let nodes: BTreeSet<EvalNode> = graph.keys().cloned().collect();
+    for out in graph.values_mut() {
+        out.retain(|n| nodes.contains(n));
     }
     graph
+}
+
+/// Constants that evaluating each constant reads, directly or through the declarations it enters.
+pub(crate) fn const_dependencies(core: &CoreProgramData) -> BTreeMap<String, BTreeSet<String>> {
+    if core.consts.is_empty() {
+        return BTreeMap::new();
+    }
+    let graph = build_eval_graph(core);
+    core.consts
+        .iter()
+        .map(|c| {
+            let mut consts = BTreeSet::new();
+            let mut seen = BTreeSet::new();
+            let mut todo: Vec<&EvalNode> = graph[&EvalNode::Const(c.name.clone())].iter().collect();
+            while let Some(node) = todo.pop() {
+                if let EvalNode::Const(name) = node {
+                    consts.insert(name.clone());
+                } else if seen.insert(node) {
+                    todo.extend(&graph[node]);
+                }
+            }
+            (c.name.clone(), consts)
+        })
+        .collect()
 }
 
 fn collect_callees(expr: &Expr, fn_names: &BTreeSet<&str>, out: &mut BTreeSet<String>) {
@@ -134,7 +256,7 @@ fn compute_fn_effects(
             ef.may_refuse = true;
             ef.refusal_codes.insert("fn-requires-failed".to_owned());
         }
-        for expr in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+        for expr in evaluated_exprs(f) {
             scan_direct_effects(expr, hook_names, &variants, &mut ef);
         }
         effects.insert(f.name.clone(), ef);
@@ -337,61 +459,55 @@ fn classify_fn_recursion(
     core: &CoreProgramData,
     fn_map: &BTreeMap<&str, &FnDecl>,
     enum_names: &BTreeSet<&str>,
-    call_graph: &BTreeMap<String, BTreeSet<String>>,
-) -> BTreeMap<String, RecursionClass> {
-    let nodes: Vec<String> = core.fns.iter().map(|f| f.name.clone()).collect();
-    let sccs = tarjan_scc(&nodes, call_graph);
-    let mut out = BTreeMap::new();
-
-    let struct_names: BTreeSet<&str> = core.structs.iter().map(|s| s.name.as_str()).collect();
+    graph: &BTreeMap<EvalNode, BTreeSet<EvalNode>>,
+) -> (BTreeMap<String, RecursionClass>, BTreeSet<String>) {
+    let nodes: Vec<EvalNode> = graph.keys().cloned().collect();
     let mut inductive_names = enum_names.clone();
-    inductive_names.extend(struct_names);
+    inductive_names.extend(core.structs.iter().map(|s| s.name.as_str()));
 
-    for scc in sccs {
-        if scc.len() == 1 {
-            let name = &scc[0];
-            let Some(&f) = fn_map.get(name.as_str()) else {
-                continue;
-            };
-            let self_rec = call_graph.get(name).is_some_and(|cs| cs.contains(name));
-            let cls = if f.is_partial {
+    let mut out = BTreeMap::new();
+    let mut cyclic_grammars = BTreeSet::new();
+    for scc in tarjan_scc(&nodes, graph) {
+        let recursive = scc.len() > 1 || graph[&scc[0]].contains(&scc[0]);
+        let cycle = Cycle {
+            graph,
+            fns: scc
+                .iter()
+                .filter_map(EvalNode::as_fn)
+                .map(|n| (n, fn_map[n]))
+                .collect(),
+            nodes: scc.iter().collect(),
+        };
+        let decreasing = if recursive {
+            cycle.structural_params(&inductive_names)
+        } else {
+            BTreeMap::new()
+        };
+        if recursive && cycle.fns.values().all(|f| f.origin == FnOrigin::Synthesized) {
+            cyclic_grammars.extend(scc.iter().filter_map(|node| match node {
+                EvalNode::Grammar(name) | EvalNode::Scanner(name) => Some(name.clone()),
+                EvalNode::Fn(_) | EvalNode::Const(_) => None,
+            }));
+        }
+        for (&name, &f) in &cycle.fns {
+            let class = if f.is_partial {
                 RecursionClass::DeclaredPartial
-            } else if !self_rec {
+            } else if !recursive {
                 RecursionClass::NonRec
-            } else if f.decreases.is_some() {
+            } else if cycle.measure_is_checked(f) {
                 RecursionClass::Measure
-            } else if let Some((idx, pname)) = find_structural_param(f, &inductive_names) {
+            } else if let Some(&param_index) = decreasing.get(name) {
                 RecursionClass::Structural {
-                    param_index: idx,
-                    param_name: pname,
+                    param_index,
+                    param_name: f.params[param_index].name.clone(),
                 }
             } else {
                 RecursionClass::Divergent
             };
-            out.insert(name.clone(), cls);
-        } else {
-            let mutual_structural = find_scc_structural_params(&scc, fn_map, &inductive_names);
-            for name in scc {
-                let Some(&f) = fn_map.get(name.as_str()) else {
-                    continue;
-                };
-                let cls = if f.is_partial {
-                    RecursionClass::DeclaredPartial
-                } else if f.decreases.is_some() {
-                    RecursionClass::Measure
-                } else if let Some((idx, pname)) = mutual_structural.get(&name) {
-                    RecursionClass::Structural {
-                        param_index: *idx,
-                        param_name: pname.clone(),
-                    }
-                } else {
-                    RecursionClass::Divergent
-                };
-                out.insert(name, cls);
-            }
+            out.insert(name.to_owned(), class);
         }
     }
-    out
+    (out, cyclic_grammars)
 }
 
 fn is_structural_type(ty: &TypeExpr, inductive_names: &BTreeSet<&str>) -> bool {
@@ -404,163 +520,135 @@ fn is_structural_type(ty: &TypeExpr, inductive_names: &BTreeSet<&str>) -> bool {
     }
 }
 
-fn find_structural_param(f: &FnDecl, inductive_names: &BTreeSet<&str>) -> Option<(usize, String)> {
-    for (idx, param) in f.params.iter().enumerate() {
-        if !is_structural_type(&param.ty, inductive_names) {
-            continue;
-        }
-        let mut scc_params = BTreeMap::new();
-        scc_params.insert(f.name.as_str(), idx);
-        let mut saw_call = false;
-        let ok = check_structural_calls(
-            &f.body,
-            &scc_params,
-            param.id,
-            &StrictSet::new(),
-            &mut saw_call,
-        );
-        if ok && saw_call {
-            return Some((idx, param.name.clone()));
-        }
-    }
-    None
+/// The members of one strongly connected component of the evaluation graph.
+struct Cycle<'a> {
+    graph: &'a BTreeMap<EvalNode, BTreeSet<EvalNode>>,
+    nodes: BTreeSet<&'a EvalNode>,
+    fns: BTreeMap<&'a str, &'a FnDecl>,
 }
 
-fn find_scc_structural_params(
-    scc: &[String],
-    fn_map: &BTreeMap<&str, &FnDecl>,
-    inductive_names: &BTreeSet<&str>,
-) -> BTreeMap<String, (usize, String)> {
-    // Candidate inductive parameter indices per function in the SCC.
-    let mut candidates: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for name in scc {
-        let Some(&f) = fn_map.get(name.as_str()) else {
-            return BTreeMap::new();
-        };
-        if f.is_partial || f.decreases.is_some() {
-            continue;
+impl Cycle<'_> {
+    /// Whether every way back to `f` is a self-call in its body, where evaluation compares the
+    /// `#[decreases]` measure with the caller's. The precondition and the measure are evaluated
+    /// before a measure is recorded, and other declarations do not carry one.
+    fn measure_is_checked(&self, f: &FnDecl) -> bool {
+        fn calls(expr: &Expr, name: &str) -> bool {
+            let mut found = EvalNode::entered_by(expr).is_some_and(|n| n.as_fn() == Some(name));
+            super::core_ir::for_each_child(expr, &mut |child| found = found || calls(child, name));
+            found
         }
-        let idxs: Vec<usize> = f
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| is_structural_type(&p.ty, inductive_names))
-            .map(|(i, _)| i)
-            .collect();
-        if idxs.is_empty() {
-            return BTreeMap::new();
-        }
-        candidates.insert(name.as_str(), idxs);
+        self.nodes.len() == 1
+            && f.decreases.is_some()
+            && !f.requires.iter().chain(&f.decreases).any(|e| calls(e, &f.name))
     }
 
-    // Iteratively prune any parameter index `idx` of `f` if `f`'s body makes an SCC call
-    // `g(args)` where NO remaining candidate index of `g` receives a strict subterm of `f.params[idx]`.
-    // For single-candidate-per-fn verification we then verify the chosen tuple directly.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let snapshot = candidates.clone();
-        for (&fname, idxs) in &mut candidates {
-            let f = fn_map[fname];
-            let before = idxs.len();
-            idxs.retain(|&idx| {
-                check_scc_calls_any(&f.body, &snapshot, f.params[idx].id, &StrictSet::new())
-            });
-            if idxs.is_empty() {
+    /// One inductive parameter per function such that every call inside the cycle passes a strict
+    /// subterm of the caller's parameter as the callee's, or an empty map.
+    fn structural_params(&self, inductive_names: &BTreeSet<&str>) -> BTreeMap<String, usize> {
+        let mut candidates: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (&name, &f) in &self.fns {
+            if f.is_partial || f.decreases.is_some() {
                 return BTreeMap::new();
             }
-            if idxs.len() != before {
-                changed = true;
-            }
+            let idxs = f
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| is_structural_type(&p.ty, inductive_names))
+                .map(|(i, _)| i)
+                .collect();
+            candidates.insert(name, idxs);
         }
+
+        let Some((&root, root_idxs)) = candidates.first_key_value() else {
+            return BTreeMap::new();
+        };
+        root_idxs
+            .iter()
+            .find_map(|&idx| {
+                let mut chosen = candidates.clone();
+                chosen.insert(root, vec![idx]);
+                self.assignment(chosen)
+            })
+            .unwrap_or_default()
     }
 
-    // Pick the first surviving candidate for each function and verify the exact assignment.
-    let scc_params: BTreeMap<&str, usize> = candidates
-        .iter()
-        .map(|(&name, idxs)| (name, idxs[0]))
-        .collect();
-    let mut chosen = BTreeMap::new();
-    for (&name, &idx) in &scc_params {
-        let f = fn_map[name];
-        let param = &f.params[idx];
-        let mut saw_call = false;
-        if !check_structural_calls(
-            &f.body,
-            &scc_params,
-            param.id,
-            &StrictSet::new(),
-            &mut saw_call,
-        ) {
-            return BTreeMap::new();
+    /// Prunes `candidates` to parameters from which each call decreases into a surviving one,
+    /// and returns the first survivors if they decrease into each other.
+    fn assignment(&self, mut candidates: BTreeMap<&str, Vec<usize>>) -> Option<BTreeMap<String, usize>> {
+        loop {
+            let snapshot = candidates.clone();
+            for (&name, idxs) in &mut candidates {
+                idxs.retain(|&idx| self.decreases_from(name, idx, &snapshot));
+            }
+            if candidates == snapshot {
+                break;
+            }
         }
-        chosen.insert(name.to_owned(), (idx, param.name.clone()));
+        for idxs in candidates.values_mut() {
+            idxs.truncate(1);
+        }
+        let decreases = |(&n, idxs): (&&str, &Vec<usize>)| {
+            idxs.first().is_some_and(|&i| self.decreases_from(n, i, &candidates))
+        };
+        candidates
+            .iter()
+            .all(decreases)
+            .then(|| candidates.iter().map(|(&n, idxs)| (n.to_owned(), idxs[0])).collect())
     }
-    chosen
+
+    /// Whether each entry into the cycle from any expression of `name` is a call that passes a
+    /// strict subterm of parameter `idx` in one of the callee's `targets`. An entry that the
+    /// evaluation graph records and the walk does not reach is not a decrease.
+    fn decreases_from(&self, name: &str, idx: usize, targets: &BTreeMap<&str, Vec<usize>>) -> bool {
+        let f = self.fns[name];
+        let param = f.params[idx].id;
+        let mut entered = BTreeSet::new();
+        let mut on_enter = |node: EvalNode, args: &[Expr], scope: &StrictSet| {
+            if !self.nodes.contains(&node) {
+                return true;
+            }
+            let decreases = node.as_fn().and_then(|n| targets.get(n)).is_some_and(|idxs| {
+                idxs.iter().any(|&i| {
+                    args.get(i).is_some_and(|a| is_strict_subterm_expr(a, param, scope))
+                })
+            });
+            entered.insert(node);
+            decreases
+        };
+        evaluated_exprs(f).all(|e| walk_structural(e, param, &StrictSet::new(), &mut on_enter))
+            && self.graph[&EvalNode::Fn(name.to_owned())]
+                .iter()
+                .filter(|n| self.nodes.contains(n))
+                .eq(&entered)
+    }
 }
 
 /// Binder identities ([`VarId::id`](crate::lang::core_ir::VarId)) known to denote strict
 /// subterms of the decreasing parameter. Termination decisions never read `name_hint`.
 type StrictSet = BTreeSet<u32>;
 
-fn check_scc_calls_any(
-    expr: &Expr,
-    candidates: &BTreeMap<&str, Vec<usize>>,
-    param: u32,
-    strict: &StrictSet,
-) -> bool {
-    let mut on_call = |callee: &str, args: &[Expr], scope: &StrictSet| {
-        candidates.get(callee).is_none_or(|target_idxs| {
-            target_idxs.iter().any(|&ti| {
-                args.get(ti)
-                    .is_some_and(|a| is_strict_subterm_expr(a, param, scope))
-            })
-        })
-    };
-    walk_structural(expr, param, strict, &mut on_call)
-}
-
-fn check_structural_calls(
-    expr: &Expr,
-    scc_params: &BTreeMap<&str, usize>,
-    param: u32,
-    strict: &StrictSet,
-    saw_call: &mut bool,
-) -> bool {
-    let mut on_call = |callee: &str, args: &[Expr], scope: &StrictSet| {
-        let Some(&target_idx) = scc_params.get(callee) else {
-            return true;
-        };
-        *saw_call = true;
-        args.get(target_idx)
-            .is_some_and(|a| is_strict_subterm_expr(a, param, scope))
-    };
-    walk_structural(expr, param, strict, &mut on_call)
-}
-
-/// Walk `expr`, threading the strict-subterm set through every binder, and consult `on_call`
-/// at each plain call with the set in scope at that call.
+/// Walk `expr`, threading the strict-subterm set through every binder, and consult `on_enter`
+/// at each expression that enters a declaration with the set in scope there.
 #[expect(clippy::too_many_lines, reason = "exhaustive Expr AST walk threading VarId-keyed strict-subterm sets")]
-fn walk_structural<F>(expr: &Expr, param: u32, strict: &StrictSet, on_call: &mut F) -> bool
+fn walk_structural<F>(expr: &Expr, param: u32, strict: &StrictSet, on_enter: &mut F) -> bool
 where
-    F: FnMut(&str, &[Expr], &StrictSet) -> bool,
+    F: FnMut(EvalNode, &[Expr], &StrictSet) -> bool,
 {
-    match expr {
-        Expr::Call { callee, args, .. } => {
-            if !on_call(callee, args, strict) {
-                return false;
-            }
-            for a in args {
-                if !walk_structural(a, param, strict, on_call) {
-                    return false;
-                }
-            }
-            true
+    if let Some(node) = EvalNode::entered_by(expr) {
+        let args = match expr {
+            Expr::Call { args, .. } => args.as_slice(),
+            _ => &[],
+        };
+        if !on_enter(node, args, strict) {
+            return false;
         }
+    }
+    match expr {
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            if !walk_structural(scrutinee, param, strict, on_call) {
+            if !walk_structural(scrutinee, param, strict, on_enter) {
                 return false;
             }
             let matching_target = is_target_var(scrutinee, param, strict)
@@ -570,7 +658,7 @@ where
                 let Some(arm_sub) = pattern_scope(pat, param, strict, destructures) else {
                     return false;
                 };
-                if !walk_structural(body, param, &arm_sub, on_call) {
+                if !walk_structural(body, param, &arm_sub, on_enter) {
                     return false;
                 }
             }
@@ -579,7 +667,7 @@ where
         Expr::Let {
             pat, value, body, ..
         } => {
-            if !walk_structural(value, param, strict, on_call) {
+            if !walk_structural(value, param, strict, on_enter) {
                 return false;
             }
             let destructures = (is_target_var(value, param, strict) && pat_destructures_strict(pat))
@@ -587,7 +675,7 @@ where
             let Some(body_sub) = pattern_scope(pat, param, strict, destructures) else {
                 return false;
             };
-            walk_structural(body, param, &body_sub, on_call)
+            walk_structural(body, param, &body_sub, on_enter)
         }
         Expr::ListFold {
             list,
@@ -597,8 +685,8 @@ where
             body,
             ..
         } => {
-            if !walk_structural(list, param, strict, on_call)
-                || !walk_structural(init, param, strict, on_call)
+            if !walk_structural(list, param, strict, on_enter)
+                || !walk_structural(init, param, strict, on_enter)
             {
                 return false;
             }
@@ -611,7 +699,7 @@ where
             if is_target_var(list, param, strict) || is_strict_subterm_expr(list, param, strict) {
                 body_sub.insert(elem_var.id);
             }
-            walk_structural(body, param, &body_sub, on_call)
+            walk_structural(body, param, &body_sub, on_enter)
         }
         Expr::Quantifier { var, pred, .. } => {
             if var.id == param {
@@ -619,7 +707,7 @@ where
             }
             let mut pred_sub = strict.clone();
             pred_sub.remove(&var.id);
-            walk_structural(pred, param, &pred_sub, on_call)
+            walk_structural(pred, param, &pred_sub, on_enter)
         }
         Expr::TemporalMatch {
             trace,
@@ -631,7 +719,7 @@ where
             else_br,
             ..
         } => {
-            if !walk_structural(trace, param, strict, on_call) {
+            if !walk_structural(trace, param, strict, on_enter) {
                 return false;
             }
             let mut inner = strict.clone();
@@ -662,7 +750,7 @@ where
                 QueryClause::RequiresForall { pred, .. } => pred,
             });
             for x in clause_exprs.chain([then_br.as_ref(), else_br.as_ref()]) {
-                if !walk_structural(x, param, &inner, on_call) {
+                if !walk_structural(x, param, &inner, on_enter) {
                     return false;
                 }
             }
@@ -675,7 +763,7 @@ where
             ..
         } => {
             for (_, x) in fields {
-                if !walk_structural(x, param, strict, on_call) {
+                if !walk_structural(x, param, strict, on_enter) {
                     return false;
                 }
             }
@@ -684,13 +772,13 @@ where
                 if drop_state_binders(&arm.state_pat, param, &mut arm_sub) {
                     return false;
                 }
-                if !walk_structural(&arm.arg, param, &arm_sub, on_call) {
+                if !walk_structural(&arm.arg, param, &arm_sub, on_enter) {
                     return false;
                 }
             }
             for hb in hook_binds {
                 for a in hb.args.iter().chain(std::iter::once(&hb.result)) {
-                    if !walk_structural(a, param, strict, on_call) {
+                    if !walk_structural(a, param, strict, on_enter) {
                         return false;
                     }
                 }
@@ -701,7 +789,7 @@ where
             let mut ok = true;
             super::core_ir::for_each_child(expr, &mut |child| {
                 if ok {
-                    ok = walk_structural(child, param, strict, on_call);
+                    ok = walk_structural(child, param, strict, on_enter);
                 }
             });
             ok
@@ -884,23 +972,23 @@ fn is_strict_subterm_expr(expr: &Expr, param: u32, strict: &StrictSet) -> bool {
 
 #[doc(hidden)]
 #[must_use]
-pub fn tarjan_scc(
-    nodes: &[String],
-    graph: &BTreeMap<String, BTreeSet<String>>,
-) -> Vec<Vec<String>> {
-    struct State<'a> {
+pub fn tarjan_scc<N: Ord + Clone>(
+    nodes: &[N],
+    graph: &BTreeMap<N, BTreeSet<N>>,
+) -> Vec<Vec<N>> {
+    struct State<'a, N> {
         index: usize,
-        indices: BTreeMap<&'a str, usize>,
-        lowlink: BTreeMap<&'a str, usize>,
-        on_stack: BTreeSet<&'a str>,
-        stack: Vec<&'a str>,
-        sccs: Vec<Vec<String>>,
+        indices: BTreeMap<&'a N, usize>,
+        lowlink: BTreeMap<&'a N, usize>,
+        on_stack: BTreeSet<&'a N>,
+        stack: Vec<&'a N>,
+        sccs: Vec<Vec<N>>,
     }
 
-    fn strongconnect<'a>(
-        v: &'a str,
-        graph: &'a BTreeMap<String, BTreeSet<String>>,
-        st: &mut State<'a>,
+    fn strongconnect<'a, N: Ord + Clone>(
+        v: &'a N,
+        graph: &'a BTreeMap<N, BTreeSet<N>>,
+        st: &mut State<'a, N>,
     ) {
         st.indices.insert(v, st.index);
         st.lowlink.insert(v, st.index);
@@ -909,8 +997,7 @@ pub fn tarjan_scc(
         st.on_stack.insert(v);
 
         if let Some(neighbors) = graph.get(v) {
-            for w in neighbors {
-                let ws = w.as_str();
+            for ws in neighbors {
                 if !st.indices.contains_key(ws) {
                     strongconnect(ws, graph, st);
                     let lw = st.lowlink[ws];
@@ -928,7 +1015,7 @@ pub fn tarjan_scc(
             let mut scc = Vec::new();
             while let Some(w) = st.stack.pop() {
                 st.on_stack.remove(w);
-                scc.push(w.to_owned());
+                scc.push(w.clone());
                 if w == v {
                     break;
                 }
@@ -946,8 +1033,8 @@ pub fn tarjan_scc(
         sccs: Vec::new(),
     };
     for n in nodes {
-        if !st.indices.contains_key(n.as_str()) {
-            strongconnect(n.as_str(), graph, &mut st);
+        if !st.indices.contains_key(n) {
+            strongconnect(n, graph, &mut st);
         }
     }
     st.sccs
@@ -1129,6 +1216,130 @@ mod termination_ids {
             "fn even(l: List<U8>) -> Bool { let l = [1, l @ ..]; match l { [] => true, [_, t @ ..] => odd(t) } }
              fn odd(l: List<U8>) -> Bool { match l { [] => false, [_, t @ ..] => even(t) } }",
         );
+    }
+
+    #[test]
+    fn cycle_through_partial_refused() {
+        for fns in [
+            "fn a(t: Tree) -> Int { p(t) } partial fn p(t: Tree) -> Int { a(t) }",
+            "fn a(t: Tree) -> Int { match t { Tree::Leaf => 0, Tree::Node(l, _) => p(l) } }
+             partial fn p(t: Tree) -> Int { a(Tree::Node(t, t)) }",
+            "fn a(t: Tree) -> Int { b(t) } fn b(t: Tree) -> Int { p(t) } partial fn p(t: Tree) -> Int { a(t) }",
+        ] {
+            assert_refused(&format!("{TREE}{fns}"));
+        }
+    }
+
+    const TREE: &str = "enum Tree { Leaf, Node(Tree, Tree) }\n";
+
+    #[test]
+    fn every_parameter_assignment_is_tried() {
+        let swapped = |g_args: &str| {
+            format!(
+                "{TREE}
+                 fn f(a: Tree, b: Tree) -> Int {{ match a {{ Tree::Leaf => 0, Tree::Node(x, _) => match b {{ Tree::Leaf => 0, Tree::Node(y, _) => g(y, x) }} }} }}
+                 fn g(a: Tree, b: Tree) -> Int {{ match a {{ Tree::Leaf => 0, Tree::Node(x, _) => match b {{ Tree::Leaf => 0, Tree::Node(y, _) => f({g_args}) }} }} }}"
+            )
+        };
+        let core = crate::lang::elaborate_spec(&swapped("y, x")).expect("f on `a`, g on `b`");
+        let index = |name: &str| match &core.fn_recursion[name] {
+            RecursionClass::Structural { param_index, .. } => *param_index,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_ne!(index("f"), index("g"));
+        assert_refused(&swapped("b, a"));
+        assert_refused(&swapped("a, b"));
+    }
+
+    #[test]
+    fn contracts_are_on_the_cycle() {
+        for fns in [
+            "fn f(t: Tree) -> Int requires f(t) == 0 { match t { Tree::Leaf => 0, Tree::Node(l, _) => f(l) } }",
+            "fn f(t: Tree) -> Int requires g(t) == 0 { match t { Tree::Leaf => 0, Tree::Node(l, _) => g(l) } }
+             fn g(t: Tree) -> Int { match t { Tree::Leaf => 0, Tree::Node(l, _) => f(l) } }",
+            "#[decreases(n)] fn f(n: U64) -> U64 requires f(n) == 0 { if n == 0 { 0 } else { f(n - 1) } }",
+            "#[decreases(f(n))] fn f(n: U64) -> U64 { if n == 0 { 0 } else { f(n - 1) } }",
+            "#[decreases(f(n))] fn f(n: U64) -> U64 { n }",
+        ] {
+            assert_refused(&format!("{TREE}{fns}"));
+        }
+        let core = crate::lang::elaborate_spec(&format!(
+            "{TREE}
+             fn size(t: Tree) -> U64 {{ match t {{ Tree::Leaf => 0, Tree::Node(l, r) => 1 + size(l) + size(r) }} }}
+             fn small(t: Tree) -> Bool requires size(t) < 9 {{ true }}
+             #[decreases(size(t))] fn spine(t: Tree) -> Tree requires small(t) {{ match t {{ Tree::Leaf => t, Tree::Node(l, _) => spine(l) }} }}
+             fn full(t: Tree) -> Bool requires match t {{ Tree::Leaf => true, Tree::Node(l, _) => full(l) }} {{ true }}"
+        ))
+        .expect("contracts that decrease or leave the cycle");
+        assert_eq!(core.fn_recursion["spine"], RecursionClass::Measure);
+        assert!(matches!(core.fn_recursion["full"], RecursionClass::Structural { .. }));
+    }
+
+    #[test]
+    fn grammars_and_scanners_are_on_the_cycle() {
+        const GUARDED: &str = "enum E { Num(Int) }
+             grammar G : Str <-> E { token Num : Int = \"[0-9]+\"; Num(n) <-> E::Num(n) where { requires f(n) == 0; }; }\n";
+        for fns in [
+            "fn f(n: Int) -> Int { match G_parse_str(\"1\") { Option::Some(_) => 0, Option::None => n } }",
+            "#[decreases(n)] fn f(n: Int) -> Int { match G_parse_str(\"1\") { Option::Some(_) => 0, Option::None => n } }",
+            "fn f(n: Int) -> Int { match G_unparse(E::Num(n)) == \"1\" { true => 0, false => n } }",
+        ] {
+            assert_refused(&format!("{GUARDED}{fns}"));
+        }
+        for fns in [
+            "partial fn f(n: Int) -> Int { match G_parse_str(\"1\") { Option::Some(_) => 0, Option::None => n } }",
+            "fn f(n: Int) -> Int { n }
+             fn parses(s: Str) -> Bool { match G_parse_str(s) { Option::Some(_) => true, Option::None => false } }",
+            "fn f(n: Int) -> Int { if List::len(G_lex(\"1\")) == 1 { 0 } else { n } }",
+        ] {
+            crate::lang::elaborate_spec(&format!("{GUARDED}{fns}")).expect(fns);
+        }
+
+        let scanned = |guard: &str, user: &str| {
+            format!(
+                "enum Tok {{ A }} enum Ast {{ A }}
+                 machine Scan {{
+                     tapes {{ src: Str, pos: U64, tokens: List<Tok>, }}
+                     states {{ Run, terminal Eof }}
+                     rule stop: Run -> Eof {{ tokens: ts => List::push(ts, Tok::A), }} where {{ requires {guard}; }}
+                 }}
+                 grammar G : Scan <-> Ast {{ Tok::A <-> Ast::A; }}
+                 fn f(n: Int) -> Int {{ {user} }}"
+            )
+        };
+        let lexes = "if List::len(G_lex(\"1\")) == 1 { 0 } else { n }";
+        crate::lang::elaborate_spec(&scanned("f(0) == 0", "n")).expect("acyclic scanner");
+        crate::lang::elaborate_spec(&scanned("true", lexes)).expect("acyclic lexer call");
+        assert_refused(&scanned("f(0) == 0", lexes));
+    }
+
+    #[test]
+    fn constants_are_on_the_cycle() {
+        for (src, code) in [
+            ("const C: U64 = f(1);\n#[decreases(C)] fn f(n: U64) -> U64 { if n == 0 { 0 } else { f(n - 1) } }", "cyclic-const"),
+            ("const C: U64 = f(1);\nfn f(n: U64) -> U64 { if n == 0 { 0 } else { C } }", "cyclic-const"),
+        ] {
+            let err = crate::lang::elaborate_spec(src).expect_err(src);
+            assert_eq!(err.refusal_code(), Some(code), "{src}");
+        }
+        crate::lang::elaborate_spec("const C: U64 = f(1);\nfn f(n: U64) -> U64 { n }\nfn g(n: U64) -> U64 { f(n) + C }")
+            .expect("acyclic constant");
+    }
+
+    #[test]
+    fn total_functions_may_call_partial_ones_outside_a_cycle() {
+        let core = crate::lang::elaborate_spec(
+            "enum Tree { Leaf, Node(Tree, Tree) }
+             partial fn p(t: Tree) -> Int { q(t) }
+             partial fn q(t: Tree) -> Int { p(t) }
+             fn a(t: Tree) -> Int { p(t) }
+             fn even(t: Tree) -> Bool { match t { Tree::Leaf => a(t) == 0, Tree::Node(l, _) => odd(l) } }
+             fn odd(t: Tree) -> Bool { match t { Tree::Leaf => false, Tree::Node(_, r) => even(r) } }",
+        )
+        .expect("partial callees outside the cycle");
+        assert_eq!(core.fn_recursion["a"], RecursionClass::NonRec);
+        assert_eq!(core.fn_recursion["p"], RecursionClass::DeclaredPartial);
+        assert!(matches!(core.fn_recursion["even"], RecursionClass::Structural { .. }));
     }
 
     #[test]

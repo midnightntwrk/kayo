@@ -279,7 +279,7 @@ partial fn fc_holds(th: Theory, us: Map<Str, List<KorePattern>>, pos: Bool, path
     }
 }
 
-fn fc_meets(th: Theory, us: Map<Str, List<KorePattern>>, pos: Bool, path: Str, p: KorePattern, xs: List<KorePattern>) -> Fm {
+partial fn fc_meets(th: Theory, us: Map<Str, List<KorePattern>>, pos: Bool, path: Str, p: KorePattern, xs: List<KorePattern>) -> Fm {
     match List::filter(xs, |x| fc_term(x) && fc_one(th, x)) {
         [x, ..] => {
             let (out, _, _) = List::fold(xs, ([], path, false), |(acc, step, done), y| if !done && y == x {

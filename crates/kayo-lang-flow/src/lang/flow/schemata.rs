@@ -764,7 +764,7 @@ mod tests {
             let failing: Vec<_> = baseline
                 .cases
                 .iter()
-                .filter(|c| !c.holds)
+                .filter(|c| !(c.holds || c.gap))
                 .map(|c| (&c.id, &c.detail))
                 .collect();
             assert!(failing.is_empty(), "{spec} baseline does not hold: {failing:?}");

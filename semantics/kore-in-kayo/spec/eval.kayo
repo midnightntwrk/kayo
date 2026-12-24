@@ -2153,7 +2153,7 @@ pub partial fn step_needing(th: Theory, fuel: Int, state: KorePattern) -> (StepO
     }
 }
 
-fn may_be_empty(th: Theory, fuel: Int, env: Env, p: KorePattern) -> Bool {
+partial fn may_be_empty(th: Theory, fuel: Int, env: Env, p: KorePattern) -> Bool {
     match norm(th, fuel, instantiate(env, p)) {
         (Ev::Val(v), _) => held(th, v),
         _ => false,

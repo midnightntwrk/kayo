@@ -1,5 +1,21 @@
 [[case]]
 expect = "ok"
+source = "enum Tree { Leaf, Node(Tree, Tree) } partial fn loops(t: Tree) -> Int { loops(t) } fn total(t: Tree) -> Int { match t { Tree::Leaf => loops(t), Tree::Node(l, _) => total(l) } }"
+
+[[case]]
+expect = "ok"
+source = "enum Tree { Leaf, Node(Tree, Tree) } fn full(t: Tree) -> Bool requires (match t { Tree::Leaf => true, Tree::Node(l, _) => full(l) }) { true }"
+
+[[case]]
+expect = "ok"
+source = "enum Tree { Leaf, Node(Tree, Tree) } fn size(t: Tree) -> U64 { match t { Tree::Leaf => 0, Tree::Node(l, r) => 1 + size(l) + size(r) } } #[decreases(size(t))] fn spine(t: Tree) -> Tree requires size(t) < 9 { match t { Tree::Leaf => t, Tree::Node(l, _) => spine(l) } }"
+
+[[case]]
+expect = "ok"
+source = "enum E { Num(Int) } grammar G : Str <-> E { token Num : Int = \"[0-9]+\"; Num(n) <-> E::Num(n) where { requires f(n) == 0; }; } fn f(n: Int) -> Int { n } fn parses(s: Str) -> Bool { match G_parse_str(s) { Option::Some(_) => true, Option::None => false } }"
+
+[[case]]
+expect = "ok"
 source = "affine struct Pass { id: Int, }\n        machine Passes { tapes { a: Pass, b: Pass, } rule change(p: Pass) { a: a => p, b: b => b, } where { discard(a); } }"
 
 [[case]]

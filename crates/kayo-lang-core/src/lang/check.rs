@@ -2656,7 +2656,7 @@ mod v2 {
                     "transparent-partial-fn",
                     f.span,
                     format!(
-                        "`transparent fn {}` cannot be `partial`: a transparent body is part of the reviewed interface and must terminate",
+                        "`transparent fn {}` cannot be `partial`: a transparent body is part of the reviewed interface that proofs may unfold",
                         f.name
                     ),
                 ));

@@ -2473,6 +2473,16 @@ pub fn pick(x: U16) -> Str { match (x) { 700 => "a", _ => "unguarded" } }
     }
 
     #[test]
+    fn a_transparent_body_never_reaches_a_partial_fn() {
+        let core = crate::lang::elaborate_spec(
+            "pub partial fn spin(x: U8) -> U8 { spin(x) }\npub transparent fn view(x: U8) -> U8 { spin(x) }",
+        )
+        .expect("elaborate");
+        let err = V2Package::from_core(&core, "Pkg").expect_err("partial callee in the interface");
+        assert!(err.to_string().contains("does not lower fuel-bounded functions"), "{err}");
+    }
+
+    #[test]
     fn meta_refinement_emits_challenge_and_scaffold() {
         use crate::lang::backend::lean::{MetaConfig, MetaKind, MetaVerdict, emit_meta_module};
         let core = crate::lang::elaborate_spec(SOURCE).expect("elaborate");

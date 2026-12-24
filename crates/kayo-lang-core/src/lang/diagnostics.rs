@@ -190,8 +190,8 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
         summary: "A recursive function lacks structural recursion, `#[decreases(...)]`, or `partial fn`",
-        explanation: "Every recursive function must either recurse structurally on an inductive parameter, declare an explicit `#[decreases(...)]` termination measure, or opt into fuel-indexed evaluation via `partial fn`.",
-        how_to_fix: "Add `#[decreases(measure)]`, restructure recursion on an inductive parameter, or mark the function `partial fn`.",
+        explanation: "Every recursive function must either recurse structurally on an inductive parameter, declare an explicit `#[decreases(...)]` termination measure, or opt into fuel-indexed evaluation via `partial fn`. A grammar must not parse, unparse, or lex with itself through its own guards, item expressions, or scanner rules.",
+        how_to_fix: "Add `#[decreases(measure)]`, restructure recursion on an inductive parameter, or mark the function `partial fn`. Remove the self-reference from a cyclic grammar.",
     },
     // --- Patterns, Types & Mappings ---
     DiagnosticDoc {
@@ -652,8 +652,8 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::LawsAndIsolation,
         summary: "A `transparent fn` is also declared `partial`",
-        explanation: "A transparent body is part of the reviewed interface that callers and proofs may unfold, so it must terminate; `transparent partial fn` (including `pub transparent partial fn`) is rejected.",
-        how_to_fix: "Drop `partial` and give the function a terminating body (adding `#[decreases(...)]` if it recurses), or drop `transparent` to keep the body opaque.",
+        explanation: "A transparent body is part of the reviewed interface that callers and proofs may unfold, and a `partial` body has no definition without fuel, so `transparent partial fn` (including `pub transparent partial fn`) is rejected. A transparent body that calls a `partial fn` terminates only if that call does, and Lean v2 packages refuse such a body because they lower no fuel-bounded function.",
+        how_to_fix: "Drop `partial` and make any recursion structural or measured with `#[decreases(...)]`, or drop `transparent` to keep the body opaque.",
     },
     DiagnosticDoc {
         code: "transparent-private-ref",

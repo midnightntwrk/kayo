@@ -351,6 +351,28 @@ pub struct CoreGrammarRule {
     pub guard: Option<Expr>,
 }
 
+impl CoreGrammarRule {
+    /// Visits the guard and every item expression.
+    pub fn for_each_expr<'a>(&'a self, mut f: impl FnMut(&'a Expr)) {
+        if let Some(guard) = &self.guard {
+            f(guard);
+        }
+        for item in &self.items {
+            match item {
+                GrammarItem::ByteRead {
+                    len_expr: Some(e), ..
+                } => f(e),
+                GrammarItem::TypedNonTerm { args, .. } => args.iter().for_each(&mut f),
+                GrammarItem::Lit(_)
+                | GrammarItem::TokCap { .. }
+                | GrammarItem::TokVariant { .. }
+                | GrammarItem::NonTerm(_)
+                | GrammarItem::ByteRead { len_expr: None, .. } => {}
+            }
+        }
+    }
+}
+
 /// Sealed nonterminal production group inside a [`CoreGrammar`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreNonTerm {
@@ -845,7 +867,6 @@ impl CoreProgramData {
     /// preconditions/measures/bodies, hook laws, grammar guards and item expressions, machine
     /// rule diffs/where-clauses/state-transitions/return-expressions, laws, queries, and tests
     /// including mock hook bindings).
-    #[expect(clippy::too_many_lines, reason = "exhaustive destructure over every CoreProgramData root Expr")]
     pub fn for_each_expr(&self, mut f: impl FnMut(&Expr)) {
         fn visit_law(body: &LawBody, f: &mut impl FnMut(&Expr)) {
             match body {
@@ -902,48 +923,12 @@ impl CoreProgramData {
         }
         for g in grammars {
             for r in g.all_rules() {
-                if let Some(guard) = &r.guard {
-                    f(guard);
-                }
-                for item in &r.items {
-                    match item {
-                        GrammarItem::ByteRead {
-                            len_expr: Some(e), ..
-                        } => f(e),
-                        GrammarItem::TypedNonTerm { args, .. } => {
-                            for a in args {
-                                f(a);
-                            }
-                        }
-                        GrammarItem::Lit(_)
-                        | GrammarItem::TokCap { .. }
-                        | GrammarItem::TokVariant { .. }
-                        | GrammarItem::NonTerm(_)
-                        | GrammarItem::ByteRead { len_expr: None, .. } => {}
-                    }
-                }
+                r.for_each_expr(&mut f);
             }
         }
         for m in machines {
             for r in &m.rules {
-                for d in &r.diffs {
-                    if let Some(after) = &d.after {
-                        f(after);
-                    }
-                }
-                for wc in &r.where_clauses {
-                    match wc {
-                        WhereClause::Requires(e)
-                        | WhereClause::Let(_, e)
-                        | WhereClause::Emit(e) => f(e),
-                    }
-                }
-                if let Some(st) = &r.state_trans {
-                    f(&st.to);
-                }
-                if let Some(out) = &r.ret_expr {
-                    f(out);
-                }
+                r.for_each_expr(&mut f);
             }
         }
         for l in laws.iter().chain(law_groups.iter().flat_map(|g| &g.laws)) {
@@ -1022,7 +1007,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         super::lower::order_and_check_const_cycles(&mut data)?;
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
-        let (verify_res, (table, (fn_effects, fn_recursion))) = kayo_par::join(
+        let (verify_res, (table, analysis)) = kayo_par::join(
             || -> Result<(), super::LangError> {
                 super::core_hash::verify_owned(&data)?;
                 super::lower::verify_core(&data)?;
@@ -1042,8 +1027,8 @@ impl CoreProgram {
         );
         verify_res?;
         data.semantic_digest = table.world1_digest.to_string();
-        data.fn_effects = fn_effects;
-        data.fn_recursion = fn_recursion;
+        data.fn_effects = analysis.fn_effects;
+        data.fn_recursion = analysis.fn_recursion;
         super::analyze::compute_module_digests_with_table(&mut data, &table);
         let mut sealed = Self {
             data,
@@ -1069,6 +1054,16 @@ impl CoreProgram {
                 format!(
                     "recursive function(s) {} require `partial fn`, `#[decreases(...)]`, or structural recursion",
                     divergent.join(", ")
+                ),
+            ));
+        }
+        if !analysis.cyclic_grammars.is_empty() {
+            return Err(super::LangError::refusal(
+                "non-terminating-recursion",
+                super::Span::default(),
+                format!(
+                    "grammar(s) {} evaluate themselves through their own guards, item expressions, or scanner rules",
+                    Vec::from_iter(analysis.cyclic_grammars).join(", ")
                 ),
             ));
         }

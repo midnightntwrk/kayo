@@ -2685,6 +2685,35 @@ id = "refusal-unsupported-token-type"
 file = "corpus/compiler/refusal-unsupported-token-type.kayo"
 expect = "refused:type-mismatch"
 
+# `spec/check.kayo` has no termination checker: these pins fail as XPass once it refuses them.
+[[case]]
+id = "gap-non-terminating-recursion"
+files = ["corpus/compiler/non-terminating-recursion.kayo"]
+entry = "non-terminating-recursion.kayo"
+expect = "refused:non-terminating-recursion"
+gap = "ok:ok"
+
+[[case]]
+id = "gap-recursion-through-partial"
+files = ["corpus/compiler/refusal-recursion-through-partial.kayo"]
+entry = "refusal-recursion-through-partial.kayo"
+expect = "refused:non-terminating-recursion"
+gap = "ok:ok"
+
+[[case]]
+id = "gap-recursion-in-contract"
+files = ["corpus/compiler/refusal-recursion-in-contract.kayo"]
+entry = "refusal-recursion-in-contract.kayo"
+expect = "refused:non-terminating-recursion"
+gap = "ok:ok"
+
+[[case]]
+id = "gap-recursion-through-grammar"
+files = ["corpus/compiler/refusal-recursion-through-grammar.kayo"]
+entry = "refusal-recursion-through-grammar.kayo"
+expect = "refused:non-terminating-recursion"
+gap = "ok:ok"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -2765,6 +2794,12 @@ compiler_cases = [
     { file = "corpus/compiler/cyclic-const.kayo", expect = "cyclic-const" },
     { file = "corpus/compiler/const-eval-refused.kayo", expect = "const-eval-refused" },
     { file = "corpus/compiler/non-terminating-recursion.kayo", expect = "non-terminating-recursion" },
+    { file = "corpus/compiler/refusal-recursion-through-partial.kayo", expect = "non-terminating-recursion" },
+    { file = "corpus/compiler/refusal-recursion-in-contract.kayo", expect = "non-terminating-recursion" },
+    { file = "corpus/compiler/refusal-recursion-through-grammar.kayo", expect = "non-terminating-recursion" },
+    { file = "corpus/compiler/refusal-grammar-parses-itself.kayo", expect = "non-terminating-recursion" },
+    { file = "corpus/compiler/refusal-grammars-parse-each-other.kayo", expect = "non-terminating-recursion" },
+    { file = "corpus/compiler/refusal-scanner-lexes-itself.kayo", expect = "non-terminating-recursion" },
     { file = "corpus/compiler/syntax-refusal-double-comma.kayo", action = "parse_error", expect = "parse-error" },
     { file = "corpus/compiler/syntax-refusal-unclosed-paren.kayo", action = "parse_error", expect = "parse-error" },
     { file = "corpus/compiler/syntax-refusal-missing-rhs.kayo", action = "parse_error", expect = "parse-error" },
