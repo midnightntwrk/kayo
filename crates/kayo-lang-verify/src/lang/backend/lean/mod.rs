@@ -249,33 +249,28 @@ pub fn emit_batch_lean_spec(
     batch_source(core, tests).map(|(source, _)| source)
 }
 
+/// The closed program that Lean v1 executes.
+///
+/// # Errors
+/// Returns the [`LangError`] of [`CoreProgram::executable`].
 pub(crate) fn lean_exec_program(
     core: &CoreProgram,
 ) -> Result<std::borrow::Cow<'_, CoreProgram>, LangError> {
-    use crate::lang::instantiate::{InstantiationSpec, has_index_params};
-    if !core.machines.iter().any(|m| !m.generic_params.is_empty()) {
-        return Ok(std::borrow::Cow::Borrowed(core));
-    }
-    let uses = InstantiationSpec::closed_uses(core);
-    if uses.is_empty() && !has_index_params(core) {
-        return Ok(std::borrow::Cow::Borrowed(core));
-    }
-    Ok(std::borrow::Cow::Owned(core.instantiate(&uses)?))
+    core.executable().map(std::borrow::Cow::Borrowed)
 }
 
 pub(crate) fn batch_source(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<(String, usize), LangError> {
-    let mono;
+    let with_tests;
     let (core, batch_tests): (&CoreProgram, Vec<&crate::lang::core_ir::TestDecl>) =
-        if core.machines.iter().any(|m| !m.generic_params.is_empty()) {
-            let with_tests = core.with_tests(tests.iter().copied().cloned().collect())?;
-            mono = lean_exec_program(&with_tests)?.into_owned();
-            let refs = mono.tests.iter().collect();
-            (&mono, refs)
-        } else {
+        if core.executable().is_ok_and(|closed| std::ptr::eq(closed, core)) {
             (core, tests.to_vec())
+        } else {
+            with_tests = core.with_tests(tests.iter().copied().cloned().collect())?;
+            let closed = with_tests.executable()?;
+            (closed, closed.tests.iter().collect())
         };
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);

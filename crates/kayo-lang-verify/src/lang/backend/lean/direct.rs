@@ -42,6 +42,7 @@ impl Direct<'_> {
             Expr::Unit(_) => "()".into(),
             Expr::Var(n, _) => lean_ident(n),
             Expr::Const(n, _) => lean_ident(n),
+            Expr::ConstParam { name, .. } => format!("(({} : Int))", lean_ident(name)),
             Expr::Int(n, ty) => super::expr::lean_int_lit(*n, ty.repr().as_ref()),
             Expr::BigInt(n, _) if self.arithmetic => format!("(({n}) : Int)"),
             Expr::Bool(b, _) => b.to_string(),
