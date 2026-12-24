@@ -24,7 +24,7 @@
 use super::functions::{TypeCtx, emit_function};
 use super::project::{Project, TOOLCHAIN, backend_error};
 use super::{
-    TopoValueItem, collect_expr_callees, collect_expr_vars, deferred_lean_consts,
+    TopoValueItem, collect_expr_callees, collect_expr_consts, deferred_lean_consts,
     emit_data_decls_topo, emit_lean_const, emit_lean_consts_filtered, emit_lean_hooks,
     emit_lean_law, lean_const_nat, lean_ident, lean_type, order_fns_and_deferred_consts,
 };
@@ -32,7 +32,7 @@ use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::{BackendOutput, EmittedFile};
 use crate::lang::core_eval::GuardDict;
 use crate::lang::core_ir::{
-    CoreGenericParam, CoreProgram, IfaceKind, IntWidth, LawDecl,
+    CoreGenericParam, CoreProgram, IfaceKind, IntWidth, LawBody, LawDecl,
 };
 use crate::lang::span::LangError;
 use serde::{Deserialize, Serialize};
@@ -1885,6 +1885,7 @@ impl V2Package {
         pkg.spec.extend(abi_decls(core));
         let by_name: BTreeMap<&str, _> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
         let type_used = core.type_index_consts();
+        let mut impl_consts: BTreeSet<&str> = BTreeSet::new();
         let emit_v2_fn = |pkg: &mut Self, f: &crate::lang::core_ir::FnDecl| {
             let mut src = String::new();
             emit_function(&mut src, core, &planned, f, false);
@@ -1913,7 +1914,6 @@ impl V2Package {
                 emit_v2_fn(&mut pkg, f);
             }
         } else {
-            let mut impl_consts: BTreeSet<&str> = BTreeSet::new();
             for item in order_fns_and_deferred_consts(core, &planned.groups, &deferred_consts) {
                 match item {
                     TopoValueItem::FnGroup(i) => {
@@ -1932,7 +1932,7 @@ impl V2Package {
                         let mut calls = BTreeSet::new();
                         let mut vars = BTreeSet::new();
                         collect_expr_callees(&c.value, &mut calls);
-                        collect_expr_vars(&c.value, &mut vars);
+                        collect_expr_consts(&c.value, &mut vars);
                         let needs_impl = calls.iter().any(|callee| {
                             by_name
                                 .get(callee.as_str())
@@ -1954,7 +1954,7 @@ impl V2Package {
                 }
             }
         }
-        check_transparent_refs(core)?;
+        check_transparent_refs(core, &impl_consts)?;
         for law in &core.laws {
             pkg.laws.push(V2Law {
                 name: law.name.clone(),
@@ -2046,7 +2046,10 @@ fn abi_decls(core: &CoreProgram) -> Vec<V2Decl> {
     decls
 }
 
-fn check_transparent_refs(core: &CoreProgram) -> Result<(), LangError> {
+fn check_transparent_refs(
+    core: &CoreProgram,
+    impl_consts: &BTreeSet<&str>,
+) -> Result<(), LangError> {
     let spec_names: BTreeSet<&str> = core
         .fns
         .iter()
@@ -2065,6 +2068,42 @@ fn check_transparent_refs(core: &CoreProgram) -> Result<(), LangError> {
                     f.name
                 )));
             }
+        }
+        let mut consts = BTreeSet::new();
+        for e in f
+            .requires
+            .iter()
+            .chain(&f.decreases)
+            .chain(std::iter::once(&f.body))
+        {
+            collect_expr_consts(e, &mut consts);
+        }
+        if let Some(c) = consts.iter().find(|c| impl_consts.contains(c.as_str())) {
+            return Err(error(format!(
+                "transparent fn `{}` refers to hidden Subject const `{c}`, which reaches a non-transparent fn (E-transparent-private-ref)",
+                f.name
+            )));
+        }
+    }
+    if impl_consts.is_empty() {
+        return Ok(());
+    }
+    for law in core
+        .laws
+        .iter()
+        .chain(core.law_groups.iter().flat_map(|g| &g.laws))
+    {
+        let (LawBody::Expr(body)
+        | LawBody::ForallVal { body, .. }
+        | LawBody::Steps { body, .. }
+        | LawBody::Runs { body, .. }) = &law.body;
+        let mut consts = BTreeSet::new();
+        collect_expr_consts(body, &mut consts);
+        if let Some(c) = consts.iter().find(|c| impl_consts.contains(c.as_str())) {
+            return Err(error(format!(
+                "law `{}` refers to hidden Subject const `{c}`, which reaches a non-transparent fn (E-transparent-private-ref)",
+                law.name
+            )));
         }
     }
     Ok(())

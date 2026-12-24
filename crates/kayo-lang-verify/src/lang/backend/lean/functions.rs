@@ -830,7 +830,7 @@ pub(super) fn emit_lean_fns_topo(
                     emit_fn_group(project, core, t, &math, &by_name, &t.groups[i]);
                 }
                 TopoValueItem::Const(c) => {
-                    emit_lean_const(project.source(Ns::Value, &c.name), core, t, c, &type_used);
+                    emit_lean_const(project.source(Ns::Constant, &c.name), core, t, c, &type_used);
                 }
             }
         }

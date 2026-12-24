@@ -797,7 +797,7 @@ fn deferred_lean_consts(core: &CoreProgram) -> BTreeSet<&str> {
                 continue;
             }
             let mut refs = BTreeSet::new();
-            collect_expr_vars(&c.value, &mut refs);
+            collect_expr_consts(&c.value, &mut refs);
             if refs.iter().any(|r| deferred.contains(r.as_str())) {
                 deferred.insert(c.name.as_str());
                 changed = true;
@@ -844,7 +844,7 @@ impl<'a> TopoValueCtx<'a> {
                     .chain(std::iter::once(&f.body))
                 {
                     collect_expr_callees(e, &mut calls);
-                    collect_expr_vars(e, &mut vars);
+                    collect_expr_consts(e, &mut vars);
                 }
                 for callee in calls {
                     if let Some(&j) = self.fn_to_group.get(callee.as_str())
@@ -879,7 +879,7 @@ impl<'a> TopoValueCtx<'a> {
         let mut calls = BTreeSet::new();
         let mut vars = BTreeSet::new();
         collect_expr_callees(&c.value, &mut calls);
-        collect_expr_vars(&c.value, &mut vars);
+        collect_expr_consts(&c.value, &mut vars);
         let dep_groups: Vec<usize> = calls
             .iter()
             .filter_map(|callee| self.fn_to_group.get(callee.as_str()).copied())
@@ -994,7 +994,7 @@ fn visit_const_topo<'a>(
     }
     if let Some(&c) = by_name.get(name) {
         let mut refs = BTreeSet::new();
-        collect_expr_vars(&c.value, &mut refs);
+        collect_expr_consts(&c.value, &mut refs);
         for r in refs {
             if r != name
                 && let Some(&k) = by_name.keys().find(|&&k| k == r)
@@ -1264,11 +1264,11 @@ fn visit_machine_topo<'a>(
     }
 }
 
-fn collect_expr_vars(expr: &crate::lang::core_ir::Expr, out: &mut BTreeSet<String>) {
-    if let Some(name) = expr.reference() {
-        out.insert(name.to_owned());
+fn collect_expr_consts(expr: &crate::lang::core_ir::Expr, out: &mut BTreeSet<String>) {
+    if let crate::lang::core_ir::Expr::Const(name, _) = expr {
+        out.insert(name.clone());
     }
-    crate::lang::core_ir::for_each_child(expr, &mut |child| collect_expr_vars(child, out));
+    crate::lang::core_ir::for_each_child(expr, &mut |child| collect_expr_consts(child, out));
 }
 
 fn collect_expr_callees(expr: &crate::lang::core_ir::Expr, out: &mut BTreeSet<String>) {

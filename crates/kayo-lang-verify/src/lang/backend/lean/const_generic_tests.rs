@@ -185,6 +185,10 @@ fn build_v1(core: &CoreProgram) {
 }
 
 fn build_v2(core: &CoreProgram, proofs: &str) -> tempfile::TempDir {
+    build_v2_targets(core, proofs, &["Fix.Spec", "Fix.Impl", "Fix.Proofs"])
+}
+
+fn build_v2_targets(core: &CoreProgram, proofs: &str, targets: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut sources = String::new();
     for (path, contents) in v2(core) {
@@ -207,7 +211,8 @@ fn build_v2(core: &CoreProgram, proofs: &str) -> tempfile::TempDir {
         .env("ELAN_TOOLCHAIN", TOOLCHAIN)
         .env("LEAN_NUM_THREADS", "1")
         .current_dir(dir.path())
-        .args(["build", "Fix.Spec", "Fix.Impl", "Fix.Proofs"])
+        .arg("build")
+        .args(targets)
         .run()
         .expect("lake");
     let stdout = built(&result, &sources);
@@ -873,4 +878,202 @@ fn bridge_theorems_rewrite_a_proof_in_lean_v2() {
         .run()
         .expect("lake");
     assert_standard_axioms(&built(&result, &probe), BRIDGES.len() + 3);
+}
+
+/// Deferred consts `X`, `Y` and `Z`, each named like a local binder of the fn its initializer
+/// calls: a parameter, a `let` and a fold accumulator.
+const DEFERRED_BINDERS: &str = "pub fn f(X: Int) -> Int { X + 1 }
+pub const X: Int = f(1);
+pub fn g() -> Int { X }
+pub fn h(n: Int) -> Int { let Y = n + 1; Y }
+pub const Y: Int = h(2);
+pub fn s(n: Int) -> Int { List::fold([n], 0, |Z, e| Z + e) }
+pub const Z: Int = s(3);
+pub fn total() -> Int { X + Y + Z }
+";
+
+/// `H` calls a hidden fn. `S` calls only a transparent fn, and its fold accumulator is named
+/// like `H`.
+const DEFERRED_SIDES: &str = "pub fn hidden(n: Int) -> Int { n + 1 }
+pub transparent fn shown(n: Int) -> Int { n + 2 }
+pub const H: Int = hidden(1);
+pub const S: Int = shown(List::fold([1], 0, |H, e| H + e));
+pub fn read_h() -> Int { H }
+pub transparent fn t() -> Int { S + 1 }
+pub law t_comm: forall n: Int. t() + n == n + S + 1;
+";
+
+fn decl_names(decls: &[super::v2::V2Decl]) -> Vec<&str> {
+    decls.iter().map(|d| d.name.as_str()).collect()
+}
+
+fn decl_at(side: &[&str], name: &str) -> usize {
+    side.iter()
+        .position(|n| *n == name)
+        .unwrap_or_else(|| panic!("no `{name}` in {side:?}"))
+}
+
+/// Position of the declaration of fn `name`, whose identifier depends on whether it can refuse.
+fn fn_at(side: &[&str], name: &str) -> usize {
+    side.iter()
+        .position(|n| {
+            n.strip_prefix("__kayo_fn_")
+                .or_else(|| n.strip_prefix("__kayo_checked_"))
+                == Some(name)
+        })
+        .unwrap_or_else(|| panic!("no fn `{name}` in {side:?}"))
+}
+
+fn assert_before(source: &str, first: &str, second: &str) {
+    let at = |needle: &str| {
+        source
+            .find(needle)
+            .unwrap_or_else(|| panic!("no `{needle}`\n{source}"))
+    };
+    assert!(at(first) < at(second), "`{first}` must precede `{second}`\n{source}");
+}
+
+#[test]
+fn deferred_const_follows_the_fn_whose_binder_has_its_name() {
+    let program = core(&[DEFERRED_BINDERS]);
+    let spec = v1(&program);
+    for (callee, name, reader) in [("f", "X", "g"), ("h", "Y", "total"), ("s", "Z", "total")] {
+        let def = format!("def {name} : Int :=");
+        assert_before(&spec, &format!("def __kayo_fn_{callee} "), &def);
+        assert_before(&spec, &def, &format!("def __kayo_fn_{reader} "));
+    }
+    let pkg = V2Package::from_core(&program, "Fix").expect("lower");
+    let subject = decl_names(&pkg.impl_subject);
+    for (callee, name) in [("f", "X"), ("h", "Y"), ("s", "Z")] {
+        assert!(fn_at(&subject, callee) < decl_at(&subject, name), "{subject:?}");
+        assert!(decl_at(&subject, name) < fn_at(&subject, "total"), "{subject:?}");
+    }
+}
+
+#[test]
+fn deferred_const_named_like_a_binder_builds_in_lean() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    build_v1(&core(&[DEFERRED_BINDERS]));
+    build_v2(&core(&[DEFERRED_BINDERS]), "");
+}
+
+#[test]
+fn deferred_const_is_emitted_in_its_declaring_module() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    std::fs::create_dir(&src).expect("mkdir");
+    for (name, contents) in [
+        (
+            "kayo.toml",
+            "[package]\nname = \"deferred-const\"\nversion = \"0.1.0\"\nedition = \"kayo-2026\"\nentry = \"main.kayo\"\n",
+        ),
+        (
+            "lib.kayo",
+            "pub fn f(n: Int) -> Int { n + 1 }\npub const C: Int = f(1);\npub fn usec() -> Int { C + 1 }\n",
+        ),
+        (
+            "mid.kayo",
+            "import lib::{f, C};\npub const M: Int = f(C);\npub fn usem() -> Int { M }\n",
+        ),
+        (
+            "main.kayo",
+            "import lib::{C, usec};\nimport mid::{M, usem};\npub fn both() -> Int { C + M + usec() + usem() }\ntest t { both() }\n",
+        ),
+    ] {
+        std::fs::write(src.join(name), contents).expect("write");
+    }
+    let program = crate::lang::elaborate_project_or_path(&src).expect("project");
+    let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
+    let output = LeanBackend::emit_modular(&program, &prelude).expect("emit");
+    let files: BTreeMap<&str, &str> = output
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.contents.as_str()))
+        .collect();
+    for (module, name, callee, reader) in [
+        ("Spec/Lib.lean", "C", None, "usec"),
+        ("Spec/Mid.lean", "M", None, "usem"),
+        ("Spec/Lib.lean", "C", Some("f"), "usec"),
+    ] {
+        let def = format!("def {name} : Int :=");
+        for (path, contents) in &files {
+            assert_eq!(contents.contains(&def), *path == module, "{name} in {path}\n{contents}");
+        }
+        assert_before(files[module], &def, &format!("def __kayo_fn_{reader} "));
+        if let Some(callee) = callee {
+            assert_before(files[module], &format!("def __kayo_fn_{callee} "), &def);
+        }
+    }
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    let out = dir.path().join("lean");
+    let mut sources = String::new();
+    for (path, contents) in &files {
+        let _ = writeln!(sources, "-- {path}\n{contents}");
+        let path = out.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, contents).expect("write");
+    }
+    let result = kayo_process::ProcessSpec::new("lake")
+        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+        .env("LEAN_NUM_THREADS", "1")
+        .current_dir(&out)
+        .arg("build")
+        .run()
+        .expect("lake");
+    built(&result, &sources);
+}
+
+#[test]
+fn deferred_const_takes_the_side_of_the_fns_it_calls() {
+    let pkg = V2Package::from_core(&core(&[DEFERRED_SIDES]), "Fix").expect("lower");
+    let (spec, subject) = (decl_names(&pkg.spec), decl_names(&pkg.impl_subject));
+    assert!(fn_at(&spec, "shown") < decl_at(&spec, "S"), "{spec:?}");
+    assert!(decl_at(&spec, "S") < fn_at(&spec, "t"), "{spec:?}");
+    assert!(fn_at(&subject, "hidden") < decl_at(&subject, "H"), "{subject:?}");
+    assert!(decl_at(&subject, "H") < fn_at(&subject, "read_h"), "{subject:?}");
+    assert!(!spec.contains(&"H") && !subject.contains(&"S"));
+}
+
+#[test]
+fn spec_reader_of_a_hidden_deferred_const_is_refused_in_lean_v2() {
+    let hidden = "hidden Subject const `H`, which reaches a non-transparent fn (E-transparent-private-ref)";
+    for (reader, who) in [
+        ("pub transparent fn bad() -> Int { H + 1 }\n", "transparent fn `bad`"),
+        ("pub transparent fn bad(n: Int) -> Int requires n < H { n }\n", "transparent fn `bad`"),
+        ("pub law bad: forall n: Int. n + H == H + n;\n", "law `bad`"),
+        ("pub law bad: H == 2;\n", "law `bad`"),
+        (
+            "law_group G@\"1\" { law bad: forall n: Int. n + H == H + n; }\n",
+            "law `bad`",
+        ),
+    ] {
+        let program = core(&[DEFERRED_SIDES, reader]);
+        assert_eq!(
+            v2_refusal(&program),
+            format!("{who} refers to {hidden}"),
+            "{reader}"
+        );
+        LeanBackend.emit(&program).expect("v1 has one module");
+    }
+    let chained = core(&[
+        DEFERRED_SIDES,
+        "pub const H2: Int = H + 1;\npub transparent fn bad() -> Int { H2 }\n",
+    ]);
+    assert_eq!(
+        v2_refusal(&chained),
+        "transparent fn `bad` refers to hidden Subject const `H2`, which reaches a non-transparent fn (E-transparent-private-ref)"
+    );
+}
+
+#[test]
+fn deferred_const_of_a_transparent_fn_builds_in_lean_v2_spec() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    build_v1(&core(&[DEFERRED_SIDES]));
+    build_v2_targets(&core(&[DEFERRED_SIDES]), "", &["Fix.Spec", "Fix.Impl"]);
 }
