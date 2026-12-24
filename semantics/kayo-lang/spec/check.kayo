@@ -3479,9 +3479,17 @@ fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: L
     }
 }
 
-// The const `Nat` equations of a call to generic `fn f` have a solution, and only one.
+// The const `Nat` equations of a call to generic `fn f` have a solution, and only one. A const `Nat`
+// expression of the return type that neither the arguments nor `expected` determine is refused.
 fn check_call_equations(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
-    check_equations(names, List::push(formals, Map::get_or(env.fns_ret, f, KType::Any)), es, expected, env)
+    let ret = Map::get_or(env.fns_ret, f, KType::Any);
+    let _ = check_equations(names, List::push(formals, ret), es, expected, env)?;
+    let subst = generic_call_subst(f, names, formals, es, expected, env);
+    if List::fold(nat_equations([ret], [expected]), false, |open, e| open || substitute_type(e.0, subst) == KType::Any) {
+        Result::Err("type-mismatch")
+    } else {
+        Result::Ok(())
+    }
 }
 
 // `check_call_equations` for the constructor of generic declaration `n` with fields of types `formals`.
@@ -4810,11 +4818,16 @@ fn tape_scope(tps: Map<Str, (Bool, KType)>, env: CheckEnv) -> CheckEnv {
     new CheckEnv { ..bind_names(names, env), local_types: locals }
 }
 
-partial fn diff_scope(ds: List<KTapeDiff>, env: CheckEnv) -> Result<CheckEnv, Str> {
-    match ds {
-        [] => Result::Ok(env),
-        [KTapeDiff::Read(n, p), rest @ ..] | [KTapeDiff::Write(n, p, _), rest @ ..] => diff_scope(rest, pattern_scope(p, Map::get(env.local_types, n), env)?),
-    }
+// `env` extended with the binders of every diff pattern. Each pattern is typed by the declared type
+// of its tape, which a binder of the same name does not change.
+fn diff_scope(ds: List<KTapeDiff>, tps: Map<Str, (Bool, KType)>, env: CheckEnv) -> Result<CheckEnv, Str> {
+    let typed = List::map(ds, |d| match d {
+        KTapeDiff::Read(n, p) | KTapeDiff::Write(n, p, _) => (p, match Map::get(tps, n) {
+            Option::Some((_, ty)) => Option::Some(ty),
+            Option::None => Option::None,
+        }),
+    });
+    List::fold(typed, Result::Ok(env), |prev, e| pattern_scope(e.0, e.1, prev?))
 }
 
 fn check_rule_diffs(ds: List<KTapeDiff>, tps: Map<Str, (Bool, KType)>, env: CheckEnv, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
@@ -5081,7 +5094,7 @@ fn check_machine_rules(
                     } else {
                         Result::Ok(())
                     })?;
-                    let scope = diff_scope(diffs, state_env)?;
+                    let scope = diff_scope(diffs, tps, state_env)?;
                     let where_scope = match opt_wh {
                         Option::Some(wb) => check_block_static_env(wb, scope, true, true, has_emits, allowed_hooks)?,
                         Option::None => scope,
@@ -5977,8 +5990,26 @@ fn hier_fuel(tps: Map<Str, (Bool, KType)>, sts: List<Str>, env: CheckEnv) -> Int
     parents * subs + parents + 1
 }
 
+// `true` when `t` is a machine of `env` or has one as a type argument or component at any depth.
+partial fn holds_submachine(t: KType, env: CheckEnv) -> Bool {
+    match t {
+        KType::Named(n) => Map::contains(env.machines, n),
+        KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |held, x| held || holds_submachine(x, env)),
+        KType::Tuple(a, ts) => List::fold(type_list_vec(ts), holds_submachine(a, env), |held, x| held || holds_submachine(x, env)),
+        _ => false,
+    }
+}
+
+fn has_submachine_rule_params(rls: List<KRuleDecl>, env: CheckEnv) -> Bool {
+    List::fold(rls, false, |held, rd| match rd {
+        KRuleDecl::Rule(_, ops, _, _, _) => List::fold(rule_params_vec(ops), held, |found, p| found || match p {
+            KParam::Param(_, ty) => holds_submachine(ty, env),
+        }),
+    })
+}
+
 fn check_hier_machine(tps: Map<Str, (Bool, KType)>, sts: List<Str>, rls: List<KRuleDecl>, env: CheckEnv) -> Result<Unit, Str> {
-    if !has_submachine_tapes(Map::entries(tps), env) {
+    if !has_submachine_tapes(Map::entries(tps), env) && !has_submachine_rule_params(rls, env) {
         Result::Ok(())
     } else {
         let ts0 = initial_sub_ts(Map::entries(tps), env, Map::empty());
