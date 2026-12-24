@@ -1,6 +1,6 @@
 //! Semantics-preserving KORE equivalence transforms for differential and invariance testing.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::ControlFlow;
 use std::str::FromStr;
@@ -8,9 +8,14 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use kayo_kore::ast::{
-    Attributes, Definition, Identifier, KoreError, Module, Pattern, Sentence, Sort, VariableKind,
+    Attributes, Definition, Identifier, KoreError, Module, Pattern, Sentence, Sort, Variable,
+    VariableKind,
 };
-use kayo_kore::parser::{parse_definition, parse_pattern};
+use kayo_kore::digest::{
+    ContentDigest, digest_bytes, digest_definition, digest_pattern_alpha_invariant, digest_sentence,
+};
+use kayo_kore::parser::{parse_definition, parse_pattern, parse_sort};
+use kayo_kore::validate::validate_definition;
 use kayo_kore::walk::{visit_pattern, visit_pattern_sorts, visit_sort};
 
 /// Default number of unused sort/symbol declaration pairs inserted by
@@ -3875,18 +3880,411 @@ fn rewrite_pattern_sorts(root: &mut Pattern, renaming: &BTreeMap<String, String>
     }
 }
 
+// -------------------------------------------------------------------------------------------------
+// Transform oracle: digest relations and rulings
+// -------------------------------------------------------------------------------------------------
+
+/// Relation between the `kayo-kore` digests of a reference definition and its transformed twin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DigestRelation {
+    /// Definition digests are equal.
+    Equal,
+    /// Sentence digests are equal in order when axiom and claim variables are compared by position.
+    EqualModuloVariableNames,
+    /// Each module has the same multiset of sentence digests.
+    EqualModuloSentenceOrder,
+    /// Each module keeps every reference sentence in order and adds at least one sentence overall.
+    AddsSentences,
+    /// Definition digests are equal after the sort renaming of the pair is inverted.
+    EqualModuloSortNames,
+    /// Definition digests differ.
+    Different,
+}
+
+impl KoreTransform {
+    /// Returns the digest relation that every output of this transform must satisfy.
+    #[must_use]
+    pub const fn digest_relation(self) -> DigestRelation {
+        match self {
+            Self::Reprint => DigestRelation::Equal,
+            Self::AlphaRename => DigestRelation::EqualModuloVariableNames,
+            Self::ReorderSentences => DigestRelation::EqualModuloSentenceOrder,
+            Self::InsertIrrelevantAxiom | Self::InsertUnusedDeclarations => {
+                DigestRelation::AddsSentences
+            }
+            Self::RenameSorts => DigestRelation::EqualModuloSortNames,
+            Self::ReorderAssociativeCommutative
+            | Self::CommuteSymmetricPredicates
+            | Self::DuplicateOperand
+            | Self::AlphaEqualCopy
+            | Self::Reassociate
+            | Self::InertAttribute => DigestRelation::Different,
+        }
+    }
+}
+
+/// Ruling of a KORE evaluator on one definition and start pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KoreRuling {
+    /// Final patterns of the run, compared as a set modulo bound variable names.
+    Finals(Vec<Pattern>),
+    /// A value of `sort` that the named entry leaves without a spelling.
+    Unwritable {
+        /// Sort of the value.
+        sort: Sort,
+        /// Entry that leaves the value without a spelling.
+        entry: String,
+    },
+    /// Ticket of a case that the evaluator does not decide.
+    Unsupported(String),
+    /// Any other end, compared by text.
+    Other(String),
+    /// Static or dynamic refusal code.
+    Refused(String),
+}
+
+impl KoreRuling {
+    /// Parses the `Result<Str, Str>` answer of the `eval_kore_source` entrypoint of `kore-in-kayo`.
+    ///
+    /// # Errors
+    /// Returns [`KoreError`] if a final pattern or a sort in the answer is not KORE.
+    pub fn from_end(end: Result<&str, &str>) -> Result<Self, KoreError> {
+        let text = match end {
+            Ok(text) => text,
+            Err(code) => return Ok(Self::Refused(code.to_owned())),
+        };
+        if let Some(finals) = text
+            .strip_prefix("finals:[")
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            let mut list = parse_pattern(&format!("\\and{{SortFinals{{}}}}({finals})"))?;
+            if let Pattern::And { args, .. } = &mut list {
+                return Ok(Self::Finals(std::mem::take(args).into_vec()));
+            }
+        }
+        if let Some((sort, entry)) = text
+            .strip_prefix("unwritable:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            return Ok(Self::Unwritable {
+                sort: parse_sort(sort)?,
+                entry: entry.to_owned(),
+            });
+        }
+        if let Some(ticket) = text.strip_prefix("unsupported:") {
+            return Ok(Self::Unsupported(ticket.to_owned()));
+        }
+        Ok(Self::Other(text.to_owned()))
+    }
+
+    /// Returns `true` if both rulings state the same end.
+    #[must_use]
+    pub fn agrees_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Finals(left), Self::Finals(right)) => {
+                let digests = |finals: &[Pattern]| -> BTreeSet<ContentDigest> {
+                    finals.iter().map(digest_pattern_alpha_invariant).collect()
+                };
+                digests(left) == digests(right)
+            }
+            _ => self == other,
+        }
+    }
+
+    fn rename_sorts(&mut self, renaming: &BTreeMap<String, String>) {
+        match self {
+            Self::Finals(finals) => {
+                for pattern in finals {
+                    rewrite_pattern_sorts(pattern, renaming);
+                }
+            }
+            Self::Unwritable { sort, .. } => rewrite_sort(sort, renaming),
+            Self::Unsupported(_) | Self::Other(_) | Self::Refused(_) => {}
+        }
+    }
+}
+
+/// Outcome of [`check_pair_rulings`] on a pair without a violation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairRuling {
+    /// Both definitions have this ruling.
+    Same(KoreRuling),
+    /// The evaluator does not decide at least one definition, so the rulings are not compared.
+    Undecided {
+        /// Ruling on the reference definition.
+        reference: KoreRuling,
+        /// Ruling on the transformed definition, with the sort renaming inverted.
+        transformed: KoreRuling,
+    },
+}
+
+/// Violation found by [`check_pair_digests`] or [`check_pair_rulings`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransformViolation {
+    /// `kayo-kore` rejects a definition of the pair.
+    Kore(KoreError),
+    /// The digests do not satisfy the relation declared by the transform.
+    Digest {
+        /// Transform that produced the pair.
+        transform: KoreTransform,
+        /// Relation that does not hold.
+        expected: DigestRelation,
+    },
+    /// The evaluator rules differently on the two definitions.
+    Ruling {
+        /// Transform that produced the pair.
+        transform: KoreTransform,
+        /// Ruling on the reference definition.
+        reference: Box<KoreRuling>,
+        /// Ruling on the transformed definition, with the sort renaming inverted.
+        transformed: Box<KoreRuling>,
+    },
+}
+
+impl From<KoreError> for TransformViolation {
+    fn from(error: KoreError) -> Self {
+        Self::Kore(error)
+    }
+}
+
+impl fmt::Display for TransformViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kore(error) => write!(f, "kayo-kore rejects a transformed definition: {error}"),
+            Self::Digest {
+                transform,
+                expected,
+            } => write!(f, "`{transform}` violates digest relation {expected:?}"),
+            Self::Ruling {
+                transform,
+                reference,
+                transformed,
+            } => write!(
+                f,
+                "`{transform}` changes the ruling from {reference:?} to {transformed:?}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TransformViolation {}
+
+/// Checks that `pair` validates in `kayo-kore` and satisfies
+/// [`KoreTransform::digest_relation`] against its reference definition.
+///
+/// `source` is the definition text the pair was made from.
+/// The reference is `pair.reference_kore_text` when present, and `source` otherwise.
+///
+/// # Errors
+/// Returns [`TransformViolation::Kore`] or [`TransformViolation::Digest`].
+pub fn check_pair_digests(source: &str, pair: &TransformedPair) -> Result<(), TransformViolation> {
+    let reference = parse_definition(pair.reference_kore_text.as_deref().unwrap_or(source))?;
+    let mut transformed = parse_definition(&pair.transformed_kore_text)?;
+    validate_definition(&reference)?;
+    validate_definition(&transformed)?;
+
+    let expected = pair.transform.digest_relation();
+    let holds = match expected {
+        DigestRelation::Equal => digest_definition(&reference) == digest_definition(&transformed),
+        DigestRelation::Different => {
+            digest_definition(&reference) != digest_definition(&transformed)
+        }
+        DigestRelation::EqualModuloSortNames => {
+            rewrite_definition_sorts(&mut transformed, &invert_renaming(&pair.sort_renaming));
+            digest_definition(&reference) == digest_definition(&transformed)
+        }
+        DigestRelation::EqualModuloVariableNames => {
+            modules_agree(&reference, &transformed, |left, right| {
+                left.iter()
+                    .map(digest_sentence_modulo_variable_names)
+                    .eq(right.iter().map(digest_sentence_modulo_variable_names))
+            })
+        }
+        DigestRelation::EqualModuloSentenceOrder => {
+            modules_agree(&reference, &transformed, |left, right| {
+                let sorted = |sentences: &[Sentence]| {
+                    let mut digests: Vec<_> = sentences.iter().map(digest_sentence).collect();
+                    digests.sort_unstable();
+                    digests
+                };
+                sorted(left) == sorted(right)
+            })
+        }
+        DigestRelation::AddsSentences => {
+            let count = |def: &Definition| -> usize {
+                def.modules.iter().map(|m| m.sentences.len()).sum()
+            };
+            count(&transformed) > count(&reference)
+                && modules_agree(&reference, &transformed, |left, right| {
+                    let mut kept = right.iter().map(digest_sentence);
+                    left.iter()
+                        .map(digest_sentence)
+                        .all(|digest| kept.any(|next| next == digest))
+                })
+        }
+    };
+    if holds {
+        Ok(())
+    } else {
+        Err(TransformViolation::Digest {
+            transform: pair.transform,
+            expected,
+        })
+    }
+}
+
+/// Checks that `rule` gives the same ruling on both definitions of `pair`.
+///
+/// [`KoreRuling::Unsupported`] makes no claim about a definition, so it never violates the check.
+/// It is reported as [`PairRuling::Undecided`].
+///
+/// `rule` receives a definition text and the start pattern text.
+/// The sort renaming of the pair is inverted in the second ruling before the comparison.
+///
+/// # Errors
+/// Returns [`TransformViolation::Ruling`] if the rulings differ, and the errors of `rule`.
+pub fn check_pair_rulings(
+    source: &str,
+    start: &str,
+    pair: &TransformedPair,
+    mut rule: impl FnMut(&str, &str) -> Result<KoreRuling, KoreError>,
+) -> Result<PairRuling, TransformViolation> {
+    let reference = rule(pair.reference_kore_text.as_deref().unwrap_or(source), start)?;
+    let mut transformed = rule(
+        &pair.transformed_kore_text,
+        pair.transformed_start_kore.as_deref().unwrap_or(start),
+    )?;
+    transformed.rename_sorts(&invert_renaming(&pair.sort_renaming));
+    let undecided = [&reference, &transformed]
+        .iter()
+        .any(|ruling| matches!(ruling, KoreRuling::Unsupported(_)));
+    if undecided {
+        Ok(PairRuling::Undecided {
+            reference,
+            transformed,
+        })
+    } else if reference.agrees_with(&transformed) {
+        Ok(PairRuling::Same(reference))
+    } else {
+        Err(TransformViolation::Ruling {
+            transform: pair.transform,
+            reference: Box::new(reference),
+            transformed: Box::new(transformed),
+        })
+    }
+}
+
+fn invert_renaming(renaming: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    renaming
+        .iter()
+        .map(|(original, renamed)| (renamed.clone(), original.clone()))
+        .collect()
+}
+
+fn modules_agree(
+    reference: &Definition,
+    transformed: &Definition,
+    sentences_agree: impl Fn(&[Sentence], &[Sentence]) -> bool,
+) -> bool {
+    reference.attributes == transformed.attributes
+        && reference.modules.len() == transformed.modules.len()
+        && reference
+            .modules
+            .iter()
+            .zip(&transformed.modules)
+            .all(|(left, right)| {
+                left.name == right.name
+                    && left.attributes == right.attributes
+                    && sentences_agree(&left.sentences, &right.sentences)
+            })
+}
+
+/// Digests `sentence`, comparing the variables of an axiom or claim by position instead of name.
+///
+/// Free variables are bound in the order of their first free occurrence before the
+/// alpha-invariant pattern digest is taken.
+/// Every other sentence is digested exactly.
+#[must_use]
+pub fn digest_sentence_modulo_variable_names(sentence: &Sentence) -> ContentDigest {
+    let mut head = sentence.clone();
+    let (Sentence::Axiom { pattern, .. } | Sentence::Claim { pattern, .. }) = &mut head else {
+        return digest_sentence(sentence);
+    };
+    let sort = Sort::concrete("SortClosed");
+    let mut closed = std::mem::replace(pattern.as_mut(), Pattern::Top { sort: sort.clone() });
+    for variable in free_variables_by_occurrence(&closed).into_iter().rev() {
+        let (variable, body) = (Box::new(variable), Box::new(closed));
+        closed = match variable.kind {
+            VariableKind::Element => Pattern::Forall {
+                sort: sort.clone(),
+                variable,
+                body,
+            },
+            VariableKind::Set => Pattern::Mu { variable, body },
+        };
+    }
+    let mut bytes = digest_sentence(&head).as_bytes().to_vec();
+    bytes.extend_from_slice(digest_pattern_alpha_invariant(&closed).as_bytes());
+    digest_bytes(&bytes)
+}
+
+fn free_variables_by_occurrence(pattern: &Pattern) -> Vec<Variable> {
+    enum Step<'a> {
+        Enter(&'a Pattern),
+        Leave,
+    }
+    let mut free: Vec<Variable> = Vec::new();
+    let mut seen: HashSet<Variable> = HashSet::new();
+    let mut bound: Vec<&Variable> = Vec::new();
+    let mut work = vec![Step::Enter(pattern)];
+    let mut children = Vec::new();
+    while let Some(step) = work.pop() {
+        let Step::Enter(node) = step else {
+            bound.pop();
+            continue;
+        };
+        let occurrence = match node {
+            Pattern::ElementVariable { name, sort } => {
+                Some(Variable::element(name.clone(), sort.clone()))
+            }
+            Pattern::SetVariable { name, sort } => Some(Variable::set(name.clone(), sort.clone())),
+            Pattern::Exists { variable, .. }
+            | Pattern::Forall { variable, .. }
+            | Pattern::Mu { variable, .. }
+            | Pattern::Nu { variable, .. } => {
+                bound.push(variable);
+                work.push(Step::Leave);
+                None
+            }
+            _ => None,
+        };
+        if let Some(variable) = occurrence
+            && !bound.contains(&&variable)
+            && seen.insert(variable.clone())
+        {
+            free.push(variable);
+        }
+        children.clear();
+        node.direct_children(&mut children);
+        work.extend(children.iter().rev().map(|&child| Step::Enter(child)));
+    }
+    free
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        DEFAULT_UNUSED_DECL_COUNT, KoreTransform, KoreTransformConfig, all_kore_transforms,
-        apply_kore_transform, apply_kore_transform_pair, apply_kore_transform_pair_text,
-        apply_kore_transform_pair_with_config, apply_kore_transform_text, compose_sort_renamings,
+        DEFAULT_UNUSED_DECL_COUNT, DigestRelation, KoreRuling, KoreTransform, KoreTransformConfig,
+        PairRuling, TransformViolation, all_kore_transforms, apply_kore_transform,
+        apply_kore_transform_pair, apply_kore_transform_pair_text, apply_kore_transform_pair_with_config,
+        apply_kore_transform_text, check_pair_digests, check_pair_rulings, compose_sort_renamings,
+        digest_sentence_modulo_variable_names,
     };
     use kayo_kore::{
         Pattern, Sentence, digest_pattern_alpha_invariant, parse_definition, parse_pattern,
-        validate_definition,
+        parse_sentence, validate_definition,
     };
 
     const SAMPLE_SOURCE: &str = r#"
@@ -5546,5 +5944,144 @@ mod tests {
         }
         assert!(saw_dup_ens, "expected duplicate-operand to still transform inside t12 ensures");
         assert!(saw_dup_rw_inner, "expected duplicate-operand to still transform inside t02 req");
+    }
+
+    #[test]
+    fn transform_outputs_satisfy_their_digest_relation() {
+        let source = SAMPLE_SOURCE.replace("SortInt", "SortUser");
+        for &transform in all_kore_transforms() {
+            for seed in 0..8 {
+                let Some(pair) =
+                    apply_kore_transform_pair_text(&source, None, transform, seed)
+                        .expect("sample parses")
+                else {
+                    continue;
+                };
+                check_pair_digests(&source, &pair)
+                    .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            }
+        }
+    }
+
+    #[test]
+    fn transform_outputs_with_a_semantic_edit_violate_their_digest_relation() {
+        let source = SAMPLE_SOURCE.replace("SortInt", "SortUser");
+        for &transform in all_kore_transforms() {
+            if transform.digest_relation() == DigestRelation::Different {
+                continue;
+            }
+            let mut pair = apply_kore_transform_pair_text(&source, None, transform, 3)
+                .expect("sample parses")
+                .unwrap_or_else(|| panic!("{transform} applies to the sample"));
+            pair.transformed_kore_text =
+                pair.transformed_kore_text.replacen("comm{}()", "idem{}()", 1);
+            assert_eq!(
+                check_pair_digests(&source, &pair),
+                Err(TransformViolation::Digest {
+                    transform,
+                    expected: transform.digest_relation(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn unchanged_or_invalid_output_violates_the_digest_check() {
+        let mut pair =
+            apply_kore_transform_pair_text(SAMPLE_SOURCE, None, KoreTransform::Reassociate, 3)
+                .expect("sample parses")
+                .unwrap_or_else(|| {
+                    apply_kore_transform_pair_text(
+                        SAMPLE_SOURCE,
+                        None,
+                        KoreTransform::DuplicateOperand,
+                        3,
+                    )
+                    .expect("sample parses")
+                    .expect("sample has an operand")
+                });
+        SAMPLE_SOURCE.clone_into(&mut pair.transformed_kore_text);
+        assert!(matches!(
+            check_pair_digests(SAMPLE_SOURCE, &pair),
+            Err(TransformViolation::Digest { .. })
+        ));
+        pair.transformed_kore_text = "[] module".to_owned();
+        assert!(matches!(
+            check_pair_digests(SAMPLE_SOURCE, &pair),
+            Err(TransformViolation::Kore(_))
+        ));
+    }
+
+    #[test]
+    fn sentence_digest_ignores_free_and_bound_variable_names_but_not_links() {
+        let digest = |s: &str| {
+            digest_sentence_modulo_variable_names(&parse_sentence(s).expect("sentence"))
+        };
+        let base = digest(r"axiom{} f{}(B:S{}, A:S{}, \exists{S{}}(X:S{}, X:S{}), @Q:S{}) []");
+        assert_eq!(
+            base,
+            digest(r"axiom{} f{}(A:S{}, B:S{}, \exists{S{}}(A:S{}, A:S{}), @R:S{}) []")
+        );
+        for different in [
+            r"axiom{} f{}(A:S{}, A:S{}, \exists{S{}}(X:S{}, X:S{}), @Q:S{}) []",
+            r"axiom{} f{}(B:S{}, A:S{}, \exists{S{}}(X:S{}, A:S{}), @Q:S{}) []",
+            r"axiom{} f{}(B:T{}, A:S{}, \exists{S{}}(X:S{}, X:S{}), @Q:S{}) []",
+            r"axiom{} f{}(B:S{}, A:S{}, \exists{S{}}(X:S{}, X:S{}), @Q:S{}) [x{}()]",
+            r"claim{} f{}(B:S{}, A:S{}, \exists{S{}}(X:S{}, X:S{}), @Q:S{}) []",
+        ] {
+            assert_ne!(base, digest(different), "{different}");
+        }
+    }
+
+    #[test]
+    fn rulings_parse_and_compare_modulo_order_and_bound_names() {
+        let ruling = |end| KoreRuling::from_end(end).expect("ruling");
+        let left = ruling(Ok(r"finals:[a{}(),\exists{S{}}(X:S{},X:S{})]"));
+        assert!(left.agrees_with(&ruling(Ok(r"finals:[\exists{S{}}(Y:S{},Y:S{}),a{}()]"))));
+        assert!(!left.agrees_with(&ruling(Ok("finals:[a{}()]"))));
+        assert!(!ruling(Ok("finals:[]")).agrees_with(&ruling(Ok("nomodel:[]"))));
+        assert!(!ruling(Ok("code")).agrees_with(&ruling(Err("code"))));
+        assert!(matches!(
+            ruling(Ok("unwritable:S{}:kk:entry")),
+            KoreRuling::Unwritable { entry, .. } if entry == "kk:entry"
+        ));
+        assert!(KoreRuling::from_end(Ok("finals:[a{}(]")).is_err());
+    }
+
+    #[test]
+    fn ruling_check_inverts_sort_renaming_and_reports_changed_ends() {
+        let source = "[] module M sort SortUser{} [] symbol a{}() : SortUser{} [] endmodule []";
+        let start = "X:SortUser{}";
+        let pair = apply_kore_transform_pair_text(
+            source,
+            Some(start),
+            KoreTransform::RenameSorts,
+            5,
+        )
+        .expect("parses")
+        .expect("has a user sort");
+        let echo = |_: &str, start: &str| KoreRuling::from_end(Ok(&format!("finals:[{start}]")));
+        let ruling = check_pair_rulings(source, start, &pair, echo).expect("same ruling");
+        assert_eq!(ruling, PairRuling::Same(echo("", start).expect("ruling")));
+
+        let by_text = |definition: &str, _: &str| {
+            KoreRuling::from_end(Ok(if definition == source { "open:[p]" } else { "open:[q]" }))
+        };
+        assert!(matches!(
+            check_pair_rulings(source, start, &pair, by_text),
+            Err(TransformViolation::Ruling { .. })
+        ));
+
+        let gives_up = |definition: &str, _: &str| {
+            KoreRuling::from_end(Ok(if definition == source {
+                "open:[p]"
+            } else {
+                "unsupported:budget"
+            }))
+        };
+        assert!(matches!(
+            check_pair_rulings(source, start, &pair, gives_up),
+            Ok(PairRuling::Undecided { .. })
+        ));
     }
 }
