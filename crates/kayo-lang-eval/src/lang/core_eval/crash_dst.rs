@@ -759,70 +759,72 @@ impl<'a> Mutations<'a> {
             in_loop: bool,
             visiting_fns: &mut Vec<String>,
             memo: &mut HashMap<(String, bool), usize>,
-        ) -> (usize, bool) {
+        ) -> (usize, usize) {
             match e {
                 Expr::ListFold {
                     list, init, body, ..
                 } => {
-                    let (a, ca) = visit_expr(this, of, list, in_loop, visiting_fns, memo);
-                    let (b, cb) = visit_expr(this, of, init, in_loop, visiting_fns, memo);
-                    let (c, cc) = visit_expr(this, of, body, true, visiting_fns, memo);
-                    return (a + b + c, ca || cb || cc);
+                    let (a, la) = visit_expr(this, of, list, in_loop, visiting_fns, memo);
+                    let (b, lb) = visit_expr(this, of, init, in_loop, visiting_fns, memo);
+                    let (c, lc) = visit_expr(this, of, body, true, visiting_fns, memo);
+                    return (a + b + c, la.min(lb).min(lc));
                 }
                 Expr::Call { callee, args, .. } => {
                     let mut total = 0;
-                    let mut hit_cycle = false;
+                    let mut low = usize::MAX;
                     for arg in args {
-                        let (n, c) = visit_expr(this, of, arg, in_loop, visiting_fns, memo);
+                        let (n, l) = visit_expr(this, of, arg, in_loop, visiting_fns, memo);
                         total += n;
-                        hit_cycle |= c;
+                        low = low.min(l);
                     }
                     if let Some((machine, name)) = callee.split_once("__call_") {
                         if machine == of {
                             let n = this.changes(machine, name);
                             total += if in_loop && n > 0 { n.max(2) } else { n };
                         }
-                        return (total, hit_cycle);
+                        return (total, low);
                     }
                     if let Some((machine, name)) = parse_handle_specialization(callee)
                         && machine == of
                     {
                         let n = this.changes(machine, name);
                         total += if in_loop && n > 0 { n.max(2) } else { n };
-                        return (total, hit_cycle);
+                        return (total, low);
                     }
                     if let Some(f) = this.program.fns.iter().find(|f| f.name == *callee) {
-                        if visiting_fns.iter().any(|name| name == callee) {
+                        if let Some(pos) = visiting_fns.iter().position(|name| name == callee) {
                             if f.params.iter().any(|p| instance_machine(&p.ty) == Some(of)) {
                                 total += 2;
                             }
-                            hit_cycle = true;
+                            low = low.min(pos);
                         } else if let Some(&cached) = memo.get(&(callee.clone(), in_loop)) {
                             total += cached;
                         } else {
+                            let my_pos = visiting_fns.len();
                             visiting_fns.push(callee.clone());
-                            let (n, c) =
+                            let (n, l) =
                                 visit_expr(this, of, &f.body, in_loop, visiting_fns, memo);
                             visiting_fns.pop();
-                            if !c {
+                            if l >= my_pos {
                                 memo.insert((callee.clone(), in_loop), n);
+                            } else {
+                                low = low.min(l);
                             }
                             total += n;
-                            hit_cycle |= c;
                         }
                     }
-                    return (total, hit_cycle);
+                    return (total, low);
                 }
                 _ => {}
             }
             let mut total = 0;
-            let mut hit_cycle = false;
+            let mut low = usize::MAX;
             for_each_child(e, &mut |child| {
-                let (n, c) = visit_expr(this, of, child, in_loop, visiting_fns, memo);
+                let (n, l) = visit_expr(this, of, child, in_loop, visiting_fns, memo);
                 total += n;
-                hit_cycle |= c;
+                low = low.min(l);
             });
-            (total, hit_cycle)
+            (total, low)
         }
         let Some(of) = instance_machine(ty) else {
             return 0;
@@ -4103,5 +4105,42 @@ mod tests {
         );
         assert_passed(&exact_budget);
         assert_eq!(exact_budget.images_checked, report.images_checked);
+
+        // Deep shared-helper DAG above a self-recursive leaf stays O(N) via lowlink memoization.
+        let mut dag = String::from(
+            "#[decreases(n)] fn h0(n: U8) -> U8 { if n == 0 { 0 } else { h0(n - 1) } }\n",
+        );
+        for i in 1..=28 {
+            dag.push_str(&format!(
+                "fn h{i}(n: U8) -> U8 {{ if n == 0 {{ h{prev}(n) }} else {{ h{prev}(n) }} }}\n",
+                prev = i - 1
+            ));
+        }
+        dag.push_str(
+            "abi Port { rule put(v: U8); rule get() -> U8; }
+             machine One {
+                 tapes { a: U8, }
+                 rule wa(n: U8) { a: _ => n, }
+                 rule read() -> U8 { a: x, } where { x }
+                 rule cut() { a: x => x, }
+             }
+             machine Spec : Port {
+                 tapes { v: U8, }
+                 rule put(n: U8) { v: old => if n == 0 { old } else { n }, }
+                 rule get() -> U8 { v: a, } where { a }
+             }
+             machine Imp : Port {
+                 tapes { disk: One, }
+                 rule put(v: U8) { disk: d => match r { Result::Ok(e) => e, Result::Err(_) => d }, } where {
+                     let z = h28(v);
+                     let r = if v == 0 { Result::Err(1) } else { Result::Ok(d.wa(v + z)) };
+                 }
+                 rule get() -> U8 { disk: d => d1, } where { let (d1, r) = d.read(); r }
+             }
+             refinement R : Imp => Spec { observes = { put, get }; crash = { persist = disk.cut; }; }
+             test boot { Imp::init({ disk: One::init({ a: 3 }) }) }",
+        );
+        let program = crate::lang::elaborate_spec(&dag).expect("dag spec");
+        assert_passed(&check(&program, "R", 1));
     }
 }
