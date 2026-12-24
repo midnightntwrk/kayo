@@ -67,6 +67,9 @@ pub struct CliffConfig {
     pub seed: u64,
 }
 
+/// Default deterministic seed for complexity cliff search.
+pub const DEFAULT_CLIFFS_SEED: u64 = 0x5EED_CAFE_1234_5678;
+
 impl Default for CliffConfig {
     fn default() -> Self {
         Self {
@@ -83,7 +86,7 @@ impl Default for CliffConfig {
             },
             iterations: 256,
             max_input_size: 256,
-            seed: super::fuzz::DEFAULT_FUZZ_SEED,
+            seed: DEFAULT_CLIFFS_SEED,
         }
     }
 }
