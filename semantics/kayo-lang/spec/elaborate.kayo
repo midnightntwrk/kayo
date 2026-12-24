@@ -1,0 +1,2275 @@
+// Stage 1 of the static checker: type inference that writes its result into the program.
+//
+// `elaborate_program` unifies in the order of the Rust type checker and returns the program with a
+// `KExpr::Inst` wherever `verify.kayo` needs a type that the source leaves out. Nothing here is trusted:
+// `verify_elaborated` checks each result.
+//
+// A type variable is `KType::Named("?<n>")`, which no source name spells.
+
+import ast::{
+    KAbiItem,
+    KAttr,
+    KBitField,
+    KBlock,
+    KCondExpr,
+    KExpr,
+    KFieldDecl,
+    KFieldInit,
+    KFieldPat,
+    KFieldPatList,
+    KFnDecl,
+    KGenericParam,
+    KGrammarIdentTail,
+    KGrammarItemDecl,
+    KGrammarRhs,
+    KGrammarSym,
+    KHandleArm,
+    KHookBind,
+    KHookItem,
+    KLawBody,
+    KLawDecl,
+    KListElem,
+    KListPatElem,
+    KListPatElemList,
+    KMachineDecl,
+    KMachineItem,
+    KMatchArm,
+    KOptCallArgs,
+    KOptWith,
+    KPat,
+    KPatList,
+    KProgram,
+    KRuleBody,
+    KRuleDecl,
+    KRuleSecondBrace,
+    KStateExpr,
+    KStateMatchArm,
+    KStatePat,
+    KStmt,
+    KTapeDiff,
+    KTapeOrInit,
+    KTestDecl,
+    KTopItem,
+    KType,
+    KTypeList
+};
+import helpers::{effect_binds_vec, rule_body_diffs, rule_body_trans, rule_params_vec, type_list_vec, v2_generic_params};
+import tyforms::{
+    NatForm,
+    bind_args,
+    is_nat_type,
+    nat_form,
+    nat_ge,
+    nat_sub,
+    nat_type,
+    param_least,
+    param_name,
+    ty_applied,
+    ty_fn,
+    ty_generic,
+    ty_list,
+    ty_subst,
+    tys_subst,
+};
+import verify::{
+    BuiltinSig,
+    FnParts,
+    FnSig,
+    GrammarSigs,
+    Payload,
+    VerifyEnv,
+    bind_vars,
+    bit_type,
+    builtin_type,
+    built_type,
+    call_sig,
+    collection_sig,
+    decl_subst,
+    elem_type,
+    field_binds,
+    field_type,
+    fields_subst,
+    find_field,
+    find_variant,
+    float_suffix,
+    fn_parts,
+    grammar_sigs,
+    grammar_type,
+    handled_machine,
+    handled_type,
+    hook_binds,
+    ident_rule,
+    index_type,
+    is_float,
+    is_integer,
+    last_type,
+    law_parts,
+    law_pred,
+    law_with,
+    machine_generics,
+    machine_parts,
+    method_sig,
+    own_type,
+    param_binds,
+    payload_at,
+    plain_op_sig,
+    record_fields,
+    source_sigs,
+    stmts_block,
+    sym_binds,
+    ty_head,
+    unwrapped_pub,
+    verify_env,
+    with_params
+};
+
+// What a type variable can stand for. `Scalar` is an integer or a float.
+enum VarKind {
+    Any,
+    Nat,
+    Integer,
+    Float,
+    Scalar,
+}
+
+// `actual`, an argument of a const parameter, is at least `min` under `bounds`.
+struct NatFloor {
+    actual: KType,
+    min: Int,
+    bounds: Map<Str, Int>,
+}
+
+// The state of inference in one declaration.
+struct Elab {
+    next: Int,
+    kinds: Map<Str, VarKind>,
+    solved: Map<Str, KType>,
+    // The machine type of each `init`, whose type is the variable: the machine, or else the trace of its run.
+    inits: Map<Str, KType>,
+    // Differences of const `Nat` arguments that must be zero and have several free variables.
+    pending: List<NatForm>,
+    floors: List<NatFloor>,
+    // Types of the operands of `?` in the innermost callback.
+    tries: List<KType>,
+    bounds: Map<Str, Int>,
+}
+
+// While this holds, a type that nothing determines is accepted. The Rust type checker accepts the same programs.
+fn defer_general_ambiguity() -> Bool {
+    true
+}
+
+fn mismatch<T>() -> Result<T, Str> {
+    Result::Err("type-mismatch")
+}
+
+fn needed<T>(x: Option<T>) -> Result<T, Str> {
+    match x {
+        Option::Some(v) => Result::Ok(v),
+        Option::None => mismatch(),
+    }
+}
+
+fn new_elab(env: VerifyEnv) -> Elab {
+    new Elab { next: 1000000, kinds: Map::empty(), solved: Map::empty(), inits: Map::empty(), pending: [], floors: [], tries: [], bounds: env.bounds }
+}
+
+// ----- Unification -----
+
+fn var_name(t: KType) -> Option<Str> {
+    match t {
+        KType::Named(n) => if Str::starts_with(n, "?") {
+            Option::Some(n)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn fresh(kind: VarKind, s: Elab) -> (KType, Elab) {
+    let n = "?" ++ Int::to_str(s.next);
+    (KType::Named(n), new Elab { ..s, next: s.next + 1, kinds: Map::insert(s.kinds, n, kind) })
+}
+
+// One fresh variable for each generic parameter in `ps`.
+fn fresh_args(ps: List<KGenericParam>, s: Elab) -> (List<KType>, Elab) {
+    List::fold(ps, ([], s), |acc, p| match param_least(p) {
+        Option::Some(min) => {
+            let (t, s1) = fresh(VarKind::Nat, acc.1);
+            (acc.0 ++ [t], new Elab { ..s1, floors: s1.floors ++ [new NatFloor { actual: t, min: min, bounds: s1.bounds }] })
+        },
+        Option::None => {
+            let (t, s1) = fresh(VarKind::Any, acc.1);
+            (acc.0 ++ [t], s1)
+        },
+    })
+}
+
+fn normal_nat(t: KType) -> KType {
+    match nat_form(t) {
+        Option::Some(form) => nat_type(form),
+        Option::None => t,
+    }
+}
+
+partial fn resolve_in(t: KType, solved: Map<Str, KType>) -> KType {
+    match t {
+        KType::Named(n) => match Map::get(solved, n) {
+            Option::Some(u) => resolve_in(u, solved),
+            Option::None => t,
+        },
+        KType::Generic(n, ts) => KType::Generic(n, ty_list(List::map(type_list_vec(ts), |a| resolve_in(a, solved)))),
+        KType::Tuple(a, ts) => KType::Tuple(resolve_in(a, solved), ty_list(List::map(type_list_vec(ts), |b| resolve_in(b, solved)))),
+        KType::MachineStep(m) => KType::MachineStep(resolve_in(m, solved)),
+        KType::MachineTapes(m) => KType::MachineTapes(resolve_in(m, solved)),
+        KType::NatAdd(a, b) => normal_nat(KType::NatAdd(resolve_in(a, solved), resolve_in(b, solved))),
+        KType::NatSub(a, b) => normal_nat(KType::NatSub(resolve_in(a, solved), resolve_in(b, solved))),
+        KType::NatMul(a, b) => normal_nat(KType::NatMul(resolve_in(a, solved), resolve_in(b, solved))),
+        _ => t,
+    }
+}
+
+fn resolve(t: KType, s: Elab) -> KType {
+    resolve_in(t, s.solved)
+}
+
+fn resolve_opt(t: Option<KType>, s: Elab) -> Option<KType> {
+    match t {
+        Option::Some(u) => Option::Some(resolve(u, s)),
+        Option::None => Option::None,
+    }
+}
+
+partial fn occurs(n: Str, t: KType) -> Bool {
+    match t {
+        KType::Named(m) => m == n,
+        KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |acc, a| acc || occurs(n, a)),
+        KType::Tuple(a, ts) => occurs(n, a) || List::fold(type_list_vec(ts), false, |acc, b| acc || occurs(n, b)),
+        KType::MachineStep(m) | KType::MachineTapes(m) => occurs(n, m),
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => occurs(n, a) || occurs(n, b),
+        _ => false,
+    }
+}
+
+fn joined_kind(a: VarKind, b: VarKind) -> Option<VarKind> {
+    match (a, b) {
+        (VarKind::Any, _) => Option::Some(b),
+        (_, VarKind::Any) => Option::Some(a),
+        (VarKind::Scalar, VarKind::Integer | VarKind::Float) => Option::Some(b),
+        (VarKind::Integer | VarKind::Float, VarKind::Scalar) => Option::Some(a),
+        _ => if a == b {
+            Option::Some(a)
+        } else {
+            Option::None
+        },
+    }
+}
+
+fn kind_admits(k: VarKind, t: KType) -> Bool {
+    match k {
+        VarKind::Any | VarKind::Nat => true,
+        VarKind::Integer => is_integer(t),
+        VarKind::Float => is_float(t),
+        VarKind::Scalar => is_integer(t) || is_float(t),
+    }
+}
+
+// Binds the variable `n` to `t` and retries every pending equation.
+partial fn bind(n: Str, t: KType, s: Elab) -> Result<Elab, Str> {
+    let bound = new Elab { ..s, solved: Map::insert(s.solved, n, t), pending: [] };
+    List::fold(s.pending, Result::Ok(bound), |acc, form| solve(form, acc?))
+}
+
+// The quotient of `form` by `-k` if it is exact.
+fn negated_quotient(form: NatForm, k: Int) -> Option<NatForm> {
+    let exact = List::fold(form.terms, Int::trunc_rem(form.constant, k) == 0, |ok, t| ok && Int::trunc_rem(t.1, k) == 0);
+    if exact {
+        Option::Some(new NatForm { constant: 0 - Int::trunc_div(form.constant, k), terms: List::map(form.terms, |t| (t.0, 0 - Int::trunc_div(t.1, k))) })
+    } else {
+        Option::None
+    }
+}
+
+fn without_term(form: NatForm, n: Str) -> NatForm {
+    new NatForm { ..form, terms: List::filter(form.terms, |t| t.0 != n) }
+}
+
+// Solves `form = 0`.
+partial fn solve(form: NatForm, s: Elab) -> Result<Elab, Str> {
+    let now = needed(nat_form(resolve(nat_type(form), s)))?;
+    let vars = List::filter(now.terms, |t| Str::starts_with(t.0, "?"));
+    let solution = List::fold(vars, Option::None, |acc, v| match acc {
+        Option::Some(_) => acc,
+        Option::None => match negated_quotient(without_term(now, v.0), v.1) {
+            Option::Some(value) => if value.constant >= 0 && List::fold(value.terms, true, |ok, t| ok && t.1 >= 0) {
+                Option::Some((v.0, value))
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        },
+    });
+    match (solution, vars) {
+        (Option::Some((n, value)), _) => bind(n, nat_type(value), s),
+        (Option::None, []) => if now.constant == 0 && now.terms == [] {
+            Result::Ok(s)
+        } else {
+            mismatch()
+        },
+        (Option::None, [(n, k)]) => {
+            let value = needed(negated_quotient(without_term(now, n), k))?;
+            if nat_ge(value, 0, s.bounds) {
+                bind(n, nat_type(value), s)
+            } else {
+                mismatch()
+            }
+        },
+        _ => Result::Ok(new Elab { ..s, pending: s.pending ++ [now] }),
+    }
+}
+
+fn bind_var(n: Str, t: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    let kind = Map::get_or(s.kinds, n, VarKind::Any);
+    let s1 = match var_name(t) {
+        Option::Some(m) => {
+            let joined = needed(joined_kind(kind, Map::get_or(s.kinds, m, VarKind::Any)))?;
+            new Elab { ..s, kinds: Map::insert(s.kinds, m, joined) }
+        },
+        Option::None => if kind_admits(kind, t) {
+            s
+        } else {
+            mismatch()?
+        },
+    };
+    if occurs(n, t) {
+        mismatch()
+    } else {
+        Result::Ok((t, bind(n, t, s1)?))
+    }
+}
+
+fn compound_nat(t: KType) -> Bool {
+    match t {
+        KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => true,
+        _ => false,
+    }
+}
+
+// Whether `a` is a variable that can be bound to `b`.
+fn takes(a: KType, b: KType) -> Bool {
+    match var_name(a) {
+        Option::Some(n) => !occurs(n, b),
+        Option::None => false,
+    }
+}
+
+// Makes the actual type `a0` a use of the expected type `b0`, and returns the type of the use. It is `b0`,
+// except that a callback of `map_step` keeps its own form of the result.
+partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    let a = resolve(a0, s);
+    let b = resolve(b0, s);
+    if a == b {
+        Result::Ok((a, s))
+    } else if (compound_nat(a) || compound_nat(b)) && !takes(a, b) && !takes(b, a) {
+        let s1 = solve(nat_sub(needed(nat_form(a))?, needed(nat_form(b))?), s)?;
+        Result::Ok((resolve(b, s1), s1))
+    } else {
+        match (var_name(a), var_name(b)) {
+            (Option::Some(n), _) => bind_var(n, b, s),
+            (_, Option::Some(n)) => bind_var(n, a, s),
+            _ => unify_formers(a, b, s),
+        }
+    }
+}
+
+partial fn unify_formers(a: KType, b: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    match (a, b) {
+        (KType::Generic("Trace", KTypeList::Single(m)), KType::Generic("List", KTypeList::Single(e))) => {
+            let (step, s1) = unify(KType::MachineStep(m), e, s)?;
+            Result::Ok((ty_generic("List", [step]), s1))
+        },
+        (KType::Generic("->", ts), KType::Generic("->", us)) => {
+            let (ps, r) = needed(last_type(type_list_vec(ts)))?;
+            let (qs, q) = needed(last_type(type_list_vec(us)))?;
+            let (params, s1) = unify_all(qs, ps, s)?;
+            let (ret, s2) = unify(r, q, s1)?;
+            Result::Ok((ty_fn(params, ret), s2))
+        },
+        (KType::Tuple(_, _), KType::Generic("#update", KTypeList::Cons(v, rest))) => unify(a, KType::Tuple(v, rest), s),
+        (_, KType::Generic("#update", KTypeList::Cons(v, KTypeList::Single(o)))) => {
+            let (_, s1) = unify(a, v, s)?;
+            let (_, s2) = unify(KType::Unit, o, s1)?;
+            Result::Ok((a, s2))
+        },
+        (KType::Generic(n, ts), KType::Generic(m, us)) => if n == m {
+            let (args, s1) = unify_all(type_list_vec(ts), type_list_vec(us), s)?;
+            Result::Ok((ty_generic(n, args), s1))
+        } else {
+            mismatch()
+        },
+        (KType::Tuple(x, ts), KType::Tuple(y, us)) => {
+            let (z, s1) = unify(x, y, s)?;
+            let (args, s2) = unify_all(type_list_vec(ts), type_list_vec(us), s1)?;
+            Result::Ok((KType::Tuple(z, ty_list(args)), s2))
+        },
+        (KType::MachineStep(m), KType::MachineStep(n)) => {
+            let (t, s1) = unify(m, n, s)?;
+            Result::Ok((KType::MachineStep(t), s1))
+        },
+        (KType::MachineTapes(m), KType::MachineTapes(n)) => {
+            let (t, s1) = unify(m, n, s)?;
+            Result::Ok((KType::MachineTapes(t), s1))
+        },
+        _ => mismatch(),
+    }
+}
+
+partial fn unify_all(ts: List<KType>, us: List<KType>, s: Elab) -> Result<(List<KType>, Elab), Str> {
+    match (ts, us) {
+        ([], []) => Result::Ok(([], s)),
+        ([t, tr @ ..], [u, ur @ ..]) => {
+            let (v, s1) = unify(t, u, s)?;
+            let (vs, s2) = unify_all(tr, ur, s1)?;
+            Result::Ok(([v] ++ vs, s2))
+        },
+        _ => mismatch(),
+    }
+}
+
+// `t`, or the trace of a machine literal that nothing made a machine.
+fn traced(t: KType, s: Elab) -> (KType, Elab) {
+    let r = resolve(t, s);
+    match var_name(r) {
+        Option::Some(n) => {
+            let owner = List::fold(Map::entries(s.inits), Option::None, |acc, e| if acc == Option::None && resolve(KType::Named(e.0), s) == r {
+                Option::Some(e.1)
+            } else {
+                acc
+            });
+            match owner {
+                Option::Some(m) => {
+                    let u = ty_generic("Trace", [m]);
+                    (u, new Elab { ..s, solved: Map::insert(s.solved, n, u) })
+                },
+                Option::None => (r, s),
+            }
+        },
+        Option::None => (r, s),
+    }
+}
+
+// The type of an element of `t`, which is a trace or becomes a list.
+fn element(t: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    let r = resolve(t, s);
+    match elem_type(r) {
+        Option::Some(a) => Result::Ok((a, s)),
+        Option::None => {
+            let (a, s1) = fresh(VarKind::Any, s);
+            let (_, s2) = unify(r, ty_generic("List", [a]), s1)?;
+            Result::Ok((a, s2))
+        },
+    }
+}
+
+// ----- Patterns -----
+
+fn bind_name(x: Str, t: KType, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    match Map::get(acc, x) {
+        Option::Some(prev) => {
+            let (_, s1) = unify(prev, t, s)?;
+            Result::Ok((acc, s1))
+        },
+        Option::None => Result::Ok((Map::insert(acc, x, t), s)),
+    }
+}
+
+fn join_binds(xs: Map<Str, KType>, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    List::fold(Map::entries(xs), Result::Ok((acc, s)), |prev, e| {
+        let (out, s1) = prev?;
+        bind_name(e.0, e.1, out, s1)
+    })
+}
+
+// The arguments of the declaration `n` in the type `t` of a value that a pattern of `n` matches.
+fn matched_args(env: VerifyEnv, n: Str, t: KType, s: Elab) -> Result<(List<KType>, Elab), Str> {
+    let r = resolve(t, s);
+    let (m, ts) = ty_head(r);
+    if m == n && Map::contains(env.machines, n) {
+        Result::Ok((ts, s))
+    } else {
+        let gps = match n {
+            "Option" => [KGenericParam::Type("T")],
+            "Result" => [KGenericParam::Type("T"), KGenericParam::Type("E")],
+            _ => Map::get_or(env.generics, n, []),
+        };
+        let (args, s1) = fresh_args(gps, s);
+        let (_, s2) = unify(r, built_type(env, n, args), s1)?;
+        Result::Ok((args, s2))
+    }
+}
+
+fn matched_payload(env: VerifyEnv, n: Str, tag: Str, t: KType, s: Elab) -> Result<(Payload, Elab), Str> {
+    let (args, s1) = matched_args(env, n, t, s)?;
+    Result::Ok((needed(payload_at(env, ty_applied(n, args), n, tag))?, s1))
+}
+
+fn matched_kind(t: KType, kind: VarKind, s: Elab) -> Result<Elab, Str> {
+    let (v, s1) = fresh(kind, s);
+    let (_, s2) = unify(t, v, s1)?;
+    Result::Ok(s2)
+}
+
+fn matched_type(t: KType, u: KType, s: Elab) -> Result<Elab, Str> {
+    let (_, s1) = unify(t, u, s)?;
+    Result::Ok(s1)
+}
+
+partial fn pattern(env: VerifyEnv, p: KPat, t: KType, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    match p {
+        KPat::Wild => Result::Ok((acc, s)),
+        KPat::Var(x) => bind_name(x, t, acc, s),
+        KPat::At(x, q) => {
+            let (binds, s1) = bind_name(x, t, acc, s)?;
+            pattern(env, q, t, binds, s1)
+        },
+        KPat::Or(a, b) => {
+            let (xs, s1) = pattern(env, a, t, Map::empty(), s)?;
+            let (ys, s2) = pattern(env, b, t, Map::empty(), s1)?;
+            let (binds, s3) = join_binds(xs, acc, s2)?;
+            join_binds(ys, binds, s3)
+        },
+        KPat::IntLit(_) | KPat::DecLit(_) | KPat::HexLit(_) | KPat::NegDecLit(_) | KPat::NegHexLit(_) => Result::Ok((acc, matched_kind(t, VarKind::Integer, s)?)),
+        KPat::FloatLit(text) | KPat::NegFloatLit(text) => Result::Ok((acc, match float_suffix(text) {
+            Option::Some(w) => matched_type(t, w, s)?,
+            Option::None => matched_kind(t, VarKind::Float, s)?,
+        })),
+        KPat::BoolTrue | KPat::BoolFalse => Result::Ok((acc, matched_type(t, KType::Bool, s)?)),
+        KPat::StrLit(_) => Result::Ok((acc, matched_type(t, KType::Str, s)?)),
+        KPat::Unit => Result::Ok((acc, matched_type(t, KType::Unit, s)?)),
+        KPat::Bits(bs) => List::fold(bs, Result::Ok((acc, matched_kind(t, VarKind::Integer, s)?)), |prev, b| {
+            let (binds, s1) = prev?;
+            match b {
+                KBitField::Var(x, w) => bind_name(x, bit_type(w), binds, s1),
+                _ => Result::Ok((binds, s1)),
+            }
+        }),
+        KPat::Tuple(q, qs) => {
+            let ps = [q] ++ pat_items(qs);
+            match resolve(t, s) {
+                KType::Tuple(a, ts) => patterns(env, ps, [a] ++ type_list_vec(ts), acc, s),
+                other => {
+                    let (ts, s1) = List::fold(ps, ([], s), |prev, _| {
+                        let (v, s2) = fresh(VarKind::Any, prev.1);
+                        (prev.0 ++ [v], s2)
+                    });
+                    let s3 = matched_type(other, tuple_of(ts), s1)?;
+                    patterns(env, ps, ts, acc, s3)
+                },
+            }
+        },
+        KPat::List(es) => {
+            let (a, s1) = element(t, s)?;
+            elem_patterns(env, es, a, t, acc, s1)
+        },
+        KPat::CtorUnit(n, tag) => {
+            let (_, s1) = matched_payload(env, n, tag, t, s)?;
+            Result::Ok((acc, s1))
+        },
+        KPat::CtorTuple(n, tag, qs) => match matched_payload(env, n, tag, t, s)? {
+            (Payload::Tuple(ts), s1) => patterns(env, pat_items(qs), ts, acc, s1),
+            _ => mismatch(),
+        },
+        KPat::CtorStruct(n, tag, fs) => match matched_payload(env, n, tag, t, s)? {
+            (Payload::Record(ds), s1) => field_patterns(env, fs, ds, acc, s1),
+            _ => mismatch(),
+        },
+        KPat::Struct(n, fs) => {
+            let (args, s1) = matched_args(env, n, t, s)?;
+            field_patterns(env, fs, needed(record_fields(env, ty_applied(n, args)))?, acc, s1)
+        },
+        KPat::AnonStruct(fs) => field_patterns(env, fs, needed(record_fields(env, resolve(t, s)))?, acc, s),
+    }
+}
+
+fn tuple_of(ts: List<KType>) -> KType {
+    match ts {
+        [a, rest @ ..] => KType::Tuple(a, ty_list(rest)),
+        [] => KType::Unit,
+    }
+}
+
+partial fn pat_items(ps: KPatList) -> List<KPat> {
+    match ps {
+        KPatList::Nil => [],
+        KPatList::Single(p) => [p],
+        KPatList::Cons(p, rest) => [p] ++ pat_items(rest),
+    }
+}
+
+partial fn patterns(env: VerifyEnv, ps: List<KPat>, ts: List<KType>, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    match (ps, ts) {
+        ([], []) => Result::Ok((acc, s)),
+        ([p, pr @ ..], [t, tr @ ..]) => {
+            let (binds, s1) = pattern(env, p, t, acc, s)?;
+            patterns(env, pr, tr, binds, s1)
+        },
+        _ => mismatch(),
+    }
+}
+
+partial fn elem_patterns(env: VerifyEnv, es: KListPatElemList, a: KType, whole: KType, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    match es {
+        KListPatElemList::Nil => Result::Ok((acc, s)),
+        KListPatElemList::Single(e) => elem_pattern(env, e, a, whole, acc, s),
+        KListPatElemList::Cons(e, rest) => {
+            let (binds, s1) = elem_pattern(env, e, a, whole, acc, s)?;
+            elem_patterns(env, rest, a, whole, binds, s1)
+        },
+    }
+}
+
+partial fn elem_pattern(env: VerifyEnv, e: KListPatElem, a: KType, whole: KType, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    match e {
+        KListPatElem::Elem(p) => pattern(env, p, a, acc, s),
+        KListPatElem::RestWild => Result::Ok((acc, s)),
+        KListPatElem::RestBind(x) => bind_name(x, whole, acc, s),
+    }
+}
+
+partial fn field_patterns(env: VerifyEnv, fs: KFieldPatList, ds: List<KFieldDecl>, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    match fs {
+        KFieldPatList::Nil | KFieldPatList::Rest => Result::Ok((acc, s)),
+        KFieldPatList::Single(f) => field_pattern(env, f, ds, acc, s),
+        KFieldPatList::Cons(f, rest) => {
+            let (binds, s1) = field_pattern(env, f, ds, acc, s)?;
+            field_patterns(env, rest, ds, binds, s1)
+        },
+    }
+}
+
+partial fn field_pattern(env: VerifyEnv, f: KFieldPat, ds: List<KFieldDecl>, acc: Map<Str, KType>, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    match f {
+        KFieldPat::Shorthand(n) => bind_name(n, needed(find_field(ds, n))?, acc, s),
+        KFieldPat::Field(n, p) => pattern(env, p, needed(find_field(ds, n))?, acc, s),
+    }
+}
+
+fn scope_of(env: VerifyEnv, p: KPat, t: KType, s: Elab) -> Result<(VerifyEnv, Elab), Str> {
+    let (binds, s1) = pattern(env, p, t, Map::empty(), s)?;
+    Result::Ok((bind_vars(env, binds), s1))
+}
+
+// The names that the state pattern `p` binds in a state of the machine type `m`.
+fn state_scope(env: VerifyEnv, p: KStatePat, m: KType, s: Elab) -> Result<(Map<Str, KType>, Elab), Str> {
+    let n = ty_head(m).0;
+    pattern(env, match p {
+        KStatePat::Unit(tag) => KPat::CtorUnit(n, tag),
+        KStatePat::Tuple(tag, ps) => KPat::CtorTuple(n, tag, ps),
+        KStatePat::Struct(tag, fs) => KPat::CtorStruct(n, tag, fs),
+    }, m, Map::empty(), s)
+}
+
+// ----- Expressions -----
+
+// `x` with the arguments `ts`, if it takes any.
+fn applied(ts: List<KType>, x: KExpr) -> KExpr {
+    match ts {
+        [] => x,
+        _ => KExpr::Inst(ts, x),
+    }
+}
+
+// `x` of type `t`, read as the list of its steps if it is a trace.
+fn as_list(x: KExpr, t: KType, s: Elab) -> (KExpr, KType) {
+    match resolve(t, s) {
+        KType::Generic("Trace", KTypeList::Single(m)) => {
+            let steps = ty_generic("List", [KType::MachineStep(m)]);
+            (KExpr::Inst([steps], x), steps)
+        },
+        u => (x, u),
+    }
+}
+
+// `x` of type `t` at the type `u` that a unification gave the two.
+fn read_at(x: KExpr, t: KType, u: KType, s: Elab) -> KExpr {
+    match (resolve(t, s), resolve(u, s)) {
+        (KType::Generic("Trace", _), KType::Generic("List", _)) => KExpr::Inst([u], x),
+        _ => x,
+    }
+}
+
+// The arguments `ts`, after the first of them are unified with those that the source gives.
+fn seeded(ts: List<KType>, given: List<KType>, s: Elab) -> Result<Elab, Str> {
+    if List::len(given) > List::len(ts) {
+        mismatch()
+    } else {
+        let (_, s1) = unify_all(List::take(ts, List::len(given)), given, s)?;
+        Result::Ok(s1)
+    }
+}
+
+fn wanted(t: KType, want: Option<KType>, s: Elab) -> Result<Elab, Str> {
+    match want {
+        Option::Some(w) => matched_type(t, w, s),
+        Option::None => Result::Ok(s),
+    }
+}
+
+// Elaborates `e` for a use of type `want`.
+partial fn elab(env: VerifyEnv, e: KExpr, want: Option<KType>, s: Elab) -> Result<(KExpr, KType, Elab), Str> {
+    let (x, t, s1) = synth(env, e, [], resolve_opt(want, s), s)?;
+    match want {
+        Option::Some(w) => {
+            let actual = resolve(t, s1);
+            let (u, s2) = unify(actual, w, s1)?;
+            Result::Ok((read_at(x, actual, u, s2), u, s2))
+        },
+        Option::None => Result::Ok((x, t, s1)),
+    }
+}
+
+// Elaborates `e`, to which the source gives the arguments `given`. `want` guides inference, and the caller
+// unifies the result with it.
+partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KType>, s: Elab) -> Result<(KExpr, KType, Elab), Str> {
+    match e {
+        KExpr::Inst(ts, x) => synth(env, x, ts, want, s),
+        KExpr::Unconstrained(t) => Result::Ok((e, t, s)),
+        KExpr::Unit => Result::Ok((e, KType::Unit, s)),
+        KExpr::BoolTrue | KExpr::BoolFalse => Result::Ok((e, KType::Bool, s)),
+        KExpr::StrLit(_) => Result::Ok((e, KType::Str, s)),
+        KExpr::Var(x) => Result::Ok((e, needed(Map::get(env.vars, x))?, s)),
+        KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::Neg(KExpr::IntLit(_)) | KExpr::Neg(KExpr::HexLit(_)) => {
+            let (t, s1) = fresh(VarKind::Integer, s);
+            Result::Ok((KExpr::Inst([t], e), t, s1))
+        },
+        KExpr::FloatLit(text) | KExpr::Neg(KExpr::FloatLit(text)) => {
+            let (t, s1) = match float_suffix(text) {
+                Option::Some(w) => (w, s),
+                Option::None => fresh(VarKind::Float, s),
+            };
+            Result::Ok((KExpr::Inst([t], e), t, s1))
+        },
+        KExpr::Block(b) => {
+            let (x, t, s1) = elab_block(env, b, want, s)?;
+            Result::Ok((KExpr::Block(x), t, s1))
+        },
+        KExpr::Tuple(a, es) => {
+            let wants = match want {
+                Option::Some(KType::Tuple(t, ts)) => List::map([t] ++ type_list_vec(ts), |u| Option::Some(u)),
+                _ => [],
+            };
+            let (xs, ts, s1) = elab_each(env, [a] ++ es, wants, s)?;
+            match xs {
+                [x, rest @ ..] => Result::Ok((KExpr::Tuple(x, rest), tuple_of(ts), s1)),
+                [] => mismatch(),
+            }
+        },
+        KExpr::List(es) => {
+            let (a, s1) = match want {
+                Option::Some(KType::Generic("List", KTypeList::Single(u))) => (u, s),
+                _ => fresh(VarKind::Any, s),
+            };
+            let (xs, t, s2) = elab_elems(env, es, a, s1)?;
+            Result::Ok((KExpr::Inst([t], KExpr::List(xs)), ty_generic("List", [t]), s2))
+        },
+        KExpr::StructLit(n, fs) => {
+            let (ts, s1) = fresh_args(Map::get_or(env.generics, n, []), s);
+            let whole = ty_applied(n, ts);
+            let s2 = wanted(whole, want, seeded(ts, given, s1)?)?;
+            let ds = fields_subst(needed(Map::get(env.structs, n))?, decl_subst(env, n, ts));
+            let (gs, s3) = elab_inits(env, fs, ds, whole, s2)?;
+            Result::Ok((applied(ts, KExpr::StructLit(n, gs)), whole, s3))
+        },
+        KExpr::QualStruct(n, tag, fs) => {
+            let (ts, s1) = fresh_args(Map::get_or(env.generics, n, []), s);
+            let whole = ty_applied(n, ts);
+            let s2 = seeded(ts, given, s1)?;
+            match needed(payload_at(env, whole, n, tag))? {
+                Payload::Record(ds) => {
+                    let (gs, s3) = elab_inits(env, fs, ds, whole, s2)?;
+                    Result::Ok((applied(ts, KExpr::QualStruct(n, tag, gs)), built_type(env, n, ts), s3))
+                },
+                _ => mismatch(),
+            }
+        },
+        KExpr::MachineInit(n, fs) => {
+            let (m, gs, s1) = elab_machine(env, n, given, fs, s)?;
+            let x = applied(given, KExpr::MachineInit(n, gs));
+            if env.in_rule || wants_machine(env, want) {
+                Result::Ok((KExpr::Inst([m], x), m, s1))
+            } else {
+                let (t, s2) = fresh(VarKind::Any, s1);
+                let n1 = needed(var_name(t))?;
+                Result::Ok((KExpr::Inst([t], x), t, new Elab { ..s2, inits: Map::insert(s2.inits, n1, m) }))
+            }
+        },
+        KExpr::MachineRun(n, fs) => {
+            let (m, gs, s1) = elab_machine(env, n, given, fs, s)?;
+            let t = if env.in_rule || wants_machine(env, want) {
+                m
+            } else {
+                ty_generic("Trace", [m])
+            };
+            Result::Ok((KExpr::Inst([t], applied(given, KExpr::MachineRun(n, gs))), t, s1))
+        },
+        KExpr::Call("undef", _) => {
+            let (t, s1) = fresh(VarKind::Any, s);
+            Result::Ok((KExpr::Inst([t], e), t, s1))
+        },
+        KExpr::Call(f, es) => {
+            let sig = needed(call_sig(env, f))?;
+            let (ts, s1) = fresh_args(sig.generics, s);
+            let (xs, t, s2) = elab_call(env, sig, ts, given, es, want, s1)?;
+            Result::Ok((applied(ts, KExpr::Call(f, xs)), t, s2))
+        },
+        KExpr::QualPath(n, op) => {
+            let (sig, ts, s1) = qualified(env, n, op, 0, s)?;
+            let (_, t, s2) = elab_call(env, sig, ts, given, [], want, s1)?;
+            Result::Ok((applied(ts, e), t, s2))
+        },
+        KExpr::QualCall(n, op, es) => {
+            let (sig, ts, s1) = qualified(env, n, op, List::len(es), s)?;
+            let (xs, t, s2) = elab_call(env, sig, ts, given, es, want, s1)?;
+            Result::Ok((applied(ts, KExpr::QualCall(n, op, xs)), t, s2))
+        },
+        KExpr::Field(a, f) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let (u, s2) = traced(t, s1);
+            Result::Ok((KExpr::Field(x, f), needed(field_type(env, u, f))?, s2))
+        },
+        KExpr::Index(a, i) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            Result::Ok((KExpr::Index(x, i), needed(index_type(resolve(t, s1), i))?, s1))
+        },
+        KExpr::MethodCall(a, r, es) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let (u, s2) = traced(t, s1);
+            let (ps, ret) = needed(method_sig(env, u, r, List::len(es)))?;
+            let (xs, s3) = elab_args(env, es, ps, s2)?;
+            Result::Ok((KExpr::MethodCall(x, r, xs), ret, s3))
+        },
+        KExpr::Handle(a, arms) => {
+            let (x, t, s1) = synth(env, a, [], want, s)?;
+            let (bs, s2) = elab_handlers(env, arms, handled_machine(resolve(t, s1))?, s1)?;
+            Result::Ok((KExpr::Handle(x, bs), t, s2))
+        },
+        KExpr::HandleEffect(a, bs) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let hs = List::filter_map(effect_binds_vec(bs), |b| Map::get(env.vars, b.1));
+            Result::Ok((KExpr::HandleEffect(x, bs), handled_type(resolve(t, s1), hs), s1))
+        },
+        KExpr::IsPat(a, p) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let (_, s2) = pattern(env, p, t, Map::empty(), s1)?;
+            Result::Ok((KExpr::IsPat(x, p), KType::Bool, s2))
+        },
+        KExpr::Try(a) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let (u, s2) = try_operand(env, resolve(t, s1), s1)?;
+            Result::Ok((KExpr::Inst([t], KExpr::Try(x)), u, s2))
+        },
+        KExpr::Neg(a) => {
+            let (v, s1) = fresh(VarKind::Scalar, s);
+            let (x, t, s2) = elab(env, a, Option::Some(v), s1)?;
+            Result::Ok((KExpr::Neg(x), t, s2))
+        },
+        KExpr::Not(a) => {
+            let (x, _, s1) = elab(env, a, Option::Some(KType::Bool), s)?;
+            Result::Ok((KExpr::Not(x), KType::Bool, s1))
+        },
+        KExpr::Mul(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Mul(x, y), t, s1))
+        },
+        KExpr::Div(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Div(x, y), t, s1))
+        },
+        KExpr::Rem(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Rem(x, y), t, s1))
+        },
+        KExpr::Add(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Add(x, y), t, s1))
+        },
+        KExpr::Sub(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Sub(x, y), t, s1))
+        },
+        KExpr::Shl(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Integer), s)?;
+            Result::Ok((KExpr::Shl(x, y), t, s1))
+        },
+        KExpr::Shr(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Integer), s)?;
+            Result::Ok((KExpr::Shr(x, y), t, s1))
+        },
+        KExpr::BitAnd(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Integer), s)?;
+            Result::Ok((KExpr::BitAnd(x, y), t, s1))
+        },
+        KExpr::BitXor(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Integer), s)?;
+            Result::Ok((KExpr::BitXor(x, y), t, s1))
+        },
+        KExpr::BitOr(a, b) => {
+            let (x, y, t, s1) = elab_pair(env, a, b, Option::Some(VarKind::Integer), s)?;
+            Result::Ok((KExpr::BitOr(x, y), t, s1))
+        },
+        KExpr::Eq(a, b) => {
+            let (x, y, _, s1) = elab_pair(env, a, b, Option::None, s)?;
+            Result::Ok((KExpr::Eq(x, y), KType::Bool, s1))
+        },
+        KExpr::Ne(a, b) => {
+            let (x, y, _, s1) = elab_pair(env, a, b, Option::None, s)?;
+            Result::Ok((KExpr::Ne(x, y), KType::Bool, s1))
+        },
+        KExpr::Lt(a, b) => {
+            let (x, y, _, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Lt(x, y), KType::Bool, s1))
+        },
+        KExpr::Le(a, b) => {
+            let (x, y, _, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Le(x, y), KType::Bool, s1))
+        },
+        KExpr::Gt(a, b) => {
+            let (x, y, _, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Gt(x, y), KType::Bool, s1))
+        },
+        KExpr::Ge(a, b) => {
+            let (x, y, _, s1) = elab_pair(env, a, b, Option::Some(VarKind::Scalar), s)?;
+            Result::Ok((KExpr::Ge(x, y), KType::Bool, s1))
+        },
+        KExpr::And(a, b) => {
+            let (x, y, s1) = elab_bools(env, a, b, s)?;
+            Result::Ok((KExpr::And(x, y), KType::Bool, s1))
+        },
+        KExpr::Or(a, b) => {
+            let (x, y, s1) = elab_bools(env, a, b, s)?;
+            Result::Ok((KExpr::Or(x, y), KType::Bool, s1))
+        },
+        KExpr::Implies(a, b) => {
+            let (x, y, s1) = elab_bools(env, a, b, s)?;
+            Result::Ok((KExpr::Implies(x, y), KType::Bool, s1))
+        },
+        KExpr::Concat(a, b) => {
+            let (x0, t0, s1) = elab(env, a, Option::None, s)?;
+            let (y0, u0, s2) = elab(env, b, Option::None, s1)?;
+            let (x, t) = as_list(x0, t0, s2);
+            let (y, u) = as_list(y0, u0, s2);
+            let (v, s3) = unify(t, u, s2)?;
+            Result::Ok((KExpr::Inst([v], KExpr::Concat(x, y)), v, s3))
+        },
+        KExpr::If(KCondExpr::Wrap(c), b, el) => {
+            let (d, _, s1) = elab(env, c, Option::Some(KType::Bool), s)?;
+            match el {
+                Option::Some(a) => {
+                    let (x, t, s2) = elab_block(env, b, want, s1)?;
+                    let (y, u, s3) = elab(env, a, Option::Some(t), s2)?;
+                    Result::Ok((KExpr::If(KCondExpr::Wrap(d), x, Option::Some(y)), u, s3))
+                },
+                Option::None => {
+                    let (x, _, s2) = elab_block(env, b, Option::Some(KType::Unit), s1)?;
+                    Result::Ok((KExpr::If(KCondExpr::Wrap(d), x, Option::None), KType::Unit, s2))
+                },
+            }
+        },
+        KExpr::Match(KCondExpr::Wrap(a), arms) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let (bs, u, s2) = elab_arms(env, arms, t, want, s1)?;
+            Result::Ok((KExpr::Match(KCondExpr::Wrap(x), bs), needed(u)?, s2))
+        },
+        KExpr::Lambda(ps, b) => elab_lambda(env, ps, b, want, s),
+        KExpr::Forall(x, xs, p) => {
+            let (q, s1) = elab_quantified(env, x, xs, p, s)?;
+            Result::Ok((KExpr::Forall(x, xs, q), KType::Bool, s1))
+        },
+        KExpr::Exists(x, xs, p) => {
+            let (q, s1) = elab_quantified(env, x, xs, p, s)?;
+            Result::Ok((KExpr::Exists(x, xs, q), KType::Bool, s1))
+        },
+        KExpr::Let(p, ann, a, b) => {
+            let (x, t, s1) = elab(env, a, ann, s)?;
+            let (scope, s2) = scope_of(env, p, t, s1)?;
+            let (y, u, s3) = elab(scope, b, want, s2)?;
+            Result::Ok((KExpr::Let(p, ann, x, y), u, s3))
+        },
+        _ => mismatch(),
+    }
+}
+
+fn wants_machine(env: VerifyEnv, want: Option<KType>) -> Bool {
+    match want {
+        Option::Some(w) => Map::contains(env.machines, ty_head(w).0),
+        Option::None => false,
+    }
+}
+
+// The machine type of an initializer of `n`, and its fields.
+partial fn elab_machine(env: VerifyEnv, n: Str, ts: List<KType>, fs: List<KFieldInit>, s: Elab) -> Result<(KType, List<KFieldInit>, Elab), Str> {
+    let m = ty_applied(n, ts);
+    let ds = fields_subst(needed(Map::get(env.machines, n))?, decl_subst(env, n, ts));
+    let (gs, s1) = elab_inits(env, fs, ds, m, s)?;
+    Result::Ok((m, gs, s1))
+}
+
+// The signature of `n::op` over fresh arguments.
+fn qualified(env: VerifyEnv, n: Str, op: Str, arity: U64, s: Elab) -> Result<(FnSig, List<KType>, Elab), Str> {
+    let builtin = if builtin_type(n) {
+        collection_sig(n, op, arity)
+    } else {
+        Option::None
+    };
+    match builtin {
+        Option::Some(b) => {
+            let gps = List::map(b.vars, |v| KGenericParam::Type(v));
+            let (ts, s1) = fresh_args(gps, s);
+            Result::Ok((new FnSig { generics: gps, params: b.params, ret: b.ret, is_fn: false }, ts, s1))
+        },
+        Option::None => match plain_op_sig(env, n, op) {
+            Option::Some(sig) => Result::Ok((sig, [], s)),
+            Option::None => {
+                let gps = Map::get_or(env.generics, n, []);
+                let own = List::map(gps, |p| KType::Named(param_name(p)));
+                let (ts, s1) = fresh_args(gps, s);
+                match needed(find_variant(Map::get_or(env.variants, n, []), op))? {
+                    Payload::Tuple(ps) => Result::Ok((new FnSig { generics: gps, params: ps, ret: built_type(env, n, own), is_fn: false }, ts, s1)),
+                    _ => mismatch(),
+                }
+            },
+        },
+    }
+}
+
+// The operands and the type of a call of `sig` at the arguments `ts`.
+partial fn elab_call(env: VerifyEnv, sig: FnSig, ts: List<KType>, given: List<KType>, es: List<KExpr>, want: Option<KType>, s: Elab) -> Result<(List<KExpr>, KType, Elab), Str> {
+    let subst = bind_args(sig.generics, ts, Map::empty());
+    let ret = ty_subst(sig.ret, subst);
+    let s1 = wanted(ret, want, seeded(ts, given, s)?)?;
+    let (xs, s2) = elab_args(env, es, tys_subst(sig.params, subst), s1)?;
+    Result::Ok((xs, resolve(ret, s2), s2))
+}
+
+partial fn elab_args(env: VerifyEnv, es: List<KExpr>, ps: List<KType>, s: Elab) -> Result<(List<KExpr>, Elab), Str> {
+    match (es, ps) {
+        ([], []) => Result::Ok(([], s)),
+        ([e, er @ ..], [p, pr @ ..]) => {
+            let (x, _, s1) = elab(env, e, Option::Some(p), s)?;
+            let (xs, s2) = elab_args(env, er, pr, s1)?;
+            Result::Ok(([x] ++ xs, s2))
+        },
+        _ => mismatch(),
+    }
+}
+
+// Elaborates each of `es` for the type at its position in `wants`, if any.
+partial fn elab_each(env: VerifyEnv, es: List<KExpr>, wants: List<Option<KType>>, s: Elab) -> Result<(List<KExpr>, List<KType>, Elab), Str> {
+    match es {
+        [] => Result::Ok(([], [], s)),
+        [e, rest @ ..] => {
+            let (x, t, s1) = elab(env, e, List::get_or(wants, 0, Option::None), s)?;
+            let (xs, ts, s2) = elab_each(env, rest, List::drop(wants, 1), s1)?;
+            Result::Ok(([x] ++ xs, [t] ++ ts, s2))
+        },
+    }
+}
+
+partial fn elab_elems(env: VerifyEnv, es: List<KListElem>, a: KType, s: Elab) -> Result<(List<KListElem>, KType, Elab), Str> {
+    match es {
+        [] => Result::Ok(([], a, s)),
+        [KListElem::Expr(e), rest @ ..] => {
+            let (x, t, s1) = elab(env, e, Option::Some(a), s)?;
+            let (xs, u, s2) = elab_elems(env, rest, t, s1)?;
+            Result::Ok(([KListElem::Expr(x)] ++ xs, u, s2))
+        },
+        [KListElem::Spread(e), rest @ ..] => {
+            let (x, _, s1) = elab(env, e, Option::Some(ty_generic("List", [a])), s)?;
+            let (xs, u, s2) = elab_elems(env, rest, a, s1)?;
+            Result::Ok(([KListElem::Spread(x)] ++ xs, u, s2))
+        },
+    }
+}
+
+partial fn elab_inits(env: VerifyEnv, fs: List<KFieldInit>, ds: List<KFieldDecl>, whole: KType, s: Elab) -> Result<(List<KFieldInit>, Elab), Str> {
+    match fs {
+        [] => Result::Ok(([], s)),
+        [f, rest @ ..] => {
+            let (g, s1) = match f {
+                KFieldInit::Shorthand(n) => match elab(env, KExpr::Var(n), Option::Some(needed(find_field(ds, n))?), s)? {
+                    (KExpr::Var(_), _, s2) => (f, s2),
+                    (x, _, s2) => (KFieldInit::Init(n, x), s2),
+                },
+                KFieldInit::Init(n, e) => {
+                    let (x, _, s2) = elab(env, e, Option::Some(needed(find_field(ds, n))?), s)?;
+                    (KFieldInit::Init(n, x), s2)
+                },
+                KFieldInit::Spread(e) => {
+                    let (x, _, s2) = elab(env, e, Option::Some(whole), s)?;
+                    (KFieldInit::Spread(x), s2)
+                },
+            };
+            let (gs, s3) = elab_inits(env, rest, ds, whole, s1)?;
+            Result::Ok(([g] ++ gs, s3))
+        },
+    }
+}
+
+// The operands of a binary operator, and the type that they share. With a `kind`, the operands are numbers.
+partial fn elab_pair(env: VerifyEnv, a: KExpr, b: KExpr, kind: Option<VarKind>, s: Elab) -> Result<(KExpr, KExpr, KType, Elab), Str> {
+    let (want, s1) = match kind {
+        Option::Some(k) => {
+            let (v, s2) = fresh(k, s);
+            (Option::Some(v), s2)
+        },
+        Option::None => (Option::None, s),
+    };
+    let (x, t, s3) = elab(env, a, want, s1)?;
+    let (y, u, s4) = elab(env, b, want, s3)?;
+    let (v, s5) = unify(t, u, s4)?;
+    Result::Ok((read_at(x, t, v, s5), y, v, s5))
+}
+
+partial fn elab_bools(env: VerifyEnv, a: KExpr, b: KExpr, s: Elab) -> Result<(KExpr, KExpr, Elab), Str> {
+    let (x, _, s1) = elab(env, a, Option::Some(KType::Bool), s)?;
+    let (y, _, s2) = elab(env, b, Option::Some(KType::Bool), s1)?;
+    Result::Ok((x, y, s2))
+}
+
+partial fn elab_quantified(env: VerifyEnv, x: Str, xs: Str, p: KExpr, s: Elab) -> Result<(KExpr, Elab), Str> {
+    let (a, s1) = element(needed(Map::get(env.vars, xs))?, s)?;
+    let scope = new VerifyEnv { ..env, vars: Map::insert(env.vars, x, a) };
+    let (q, _, s2) = elab(scope, p, Option::Some(KType::Bool), s1)?;
+    Result::Ok((q, s2))
+}
+
+partial fn elab_arms(env: VerifyEnv, arms: List<KMatchArm>, t: KType, want: Option<KType>, s: Elab) -> Result<(List<KMatchArm>, Option<KType>, Elab), Str> {
+    match arms {
+        [] => Result::Ok(([], want, s)),
+        [KMatchArm::Arm(p, wh, e), rest @ ..] => {
+            let (scope, s1) = scope_of(env, p, t, s)?;
+            let (wx, inner, s2) = elab_opt_where(scope, wh, Option::None, s1)?;
+            let (x, u, s3) = elab(inner, e, want, s2)?;
+            let (xs, v, s4) = elab_arms(env, rest, t, Option::Some(u), s3)?;
+            Result::Ok(([KMatchArm::Arm(p, wx, x)] ++ xs, v, s4))
+        },
+    }
+}
+
+partial fn elab_handlers(env: VerifyEnv, arms: List<KHandleArm>, m: KType, s: Elab) -> Result<(List<KHandleArm>, Elab), Str> {
+    match arms {
+        [] => Result::Ok(([], s)),
+        [KHandleArm::Arm(p, KExpr::Call(r, es)), rest @ ..] => {
+            let (binds, s1) = state_scope(env, p, m, s)?;
+            let (ps, _) = needed(method_sig(env, ty_generic("Trace", [m]), r, 1))?;
+            let (xs, s2) = elab_args(bind_vars(env, binds), es, ps, s1)?;
+            let (bs, s3) = elab_handlers(env, rest, m, s2)?;
+            Result::Ok(([KHandleArm::Arm(p, KExpr::Call(r, xs))] ++ bs, s3))
+        },
+        _ => mismatch(),
+    }
+}
+
+partial fn elab_lambda(env: VerifyEnv, ps: KPatList, b: KExpr, want: Option<KType>, s: Elab) -> Result<(KExpr, KType, Elab), Str> {
+    let pats = pat_items(ps);
+    let (ts, ret, s1) = match want {
+        Option::Some(KType::Generic("->", us)) => {
+            let (qs, r) = needed(last_type(type_list_vec(us)))?;
+            (qs, Option::Some(r), s)
+        },
+        _ => {
+            let (qs, s2) = List::fold(pats, ([], s), |acc, _| {
+                let (v, s3) = fresh(VarKind::Any, acc.1);
+                (acc.0 ++ [v], s3)
+            });
+            (qs, Option::None, s2)
+        },
+    };
+    let (binds, s4) = patterns(env, pats, ts, Map::empty(), s1)?;
+    // The result type is not known before the body, so its `?`s are checked after it. The marker below only
+    // tells that a callback encloses them.
+    let scope = new VerifyEnv { ..bind_vars(env, binds), callback_ret: Option::Some(KType::Unit) };
+    let (x, t, s5) = elab(scope, b, ret, new Elab { ..s4, tries: [] })?;
+    let s6 = List::fold(s5.tries, Result::Ok(new Elab { ..s5, tries: s4.tries }), |acc, u| callback_try(env, u, t, acc?))?;
+    Result::Ok((KExpr::Inst(ts ++ [t], KExpr::Lambda(ps, x)), ty_fn(ts, t), s6))
+}
+
+// The type of `?` on an operand of type `t`. In a callback, the operand is checked after the body.
+fn try_operand(env: VerifyEnv, t: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    match env.callback_ret {
+        Option::None => try_target(env, t, s),
+        Option::Some(_) => {
+            let (u, s1) = match t {
+                KType::Generic("Option", KTypeList::Single(a)) | KType::Generic("Result", KTypeList::Cons(a, _)) => (a, s),
+                _ => try_target(env, t, s)?,
+            };
+            Result::Ok((u, new Elab { ..s1, tries: s1.tries ++ [t] }))
+        },
+    }
+}
+
+fn try_option(t: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    let (a, s1) = fresh(VarKind::Any, s);
+    let (_, s2) = unify(t, ty_generic("Option", [a]), s1)?;
+    Result::Ok((resolve(a, s2), s2))
+}
+
+fn try_result(t: KType, e: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    let (a, s1) = fresh(VarKind::Any, s);
+    let (_, s2) = unify(t, ty_generic("Result", [a, e]), s1)?;
+    Result::Ok((resolve(a, s2), s2))
+}
+
+// Checks `?` on an operand of type `t` against the enclosing declaration, and returns the type of the value.
+fn try_target(env: VerifyEnv, t: KType, s: Elab) -> Result<(KType, Elab), Str> {
+    match (env.fn_ret, t) {
+        (Option::Some(KType::Generic("Option", _)), _) => try_option(t, s),
+        (Option::Some(KType::Generic("Result", KTypeList::Cons(_, KTypeList::Single(e)))), _) => try_result(t, e, s),
+        (Option::Some(_), _) => mismatch(),
+        (Option::None, KType::Generic("Result", KTypeList::Cons(a, _))) => if env.in_rule {
+            Result::Err("result-try-in-rule")
+        } else {
+            Result::Ok((a, s))
+        },
+        (Option::None, _) => try_option(t, s),
+    }
+}
+
+// Checks `?` on an operand of type `t` in a callback that returns `ret`.
+fn callback_try(env: VerifyEnv, t: KType, ret: KType, s: Elab) -> Result<Elab, Str> {
+    let s1 = match resolve(t, s) {
+        KType::Generic("Result", KTypeList::Cons(_, KTypeList::Single(e))) => try_result(resolve(ret, s), e, s)?.1,
+        _ => try_option(resolve(ret, s), s)?.1,
+    };
+    let (_, s2) = try_target(env, resolve(t, s1), s1)?;
+    Result::Ok(s2)
+}
+
+partial fn elab_block(env: VerifyEnv, b: KBlock, want: Option<KType>, s: Elab) -> Result<(KBlock, KType, Elab), Str> {
+    match b {
+        KBlock::Empty => Result::Ok((b, KType::Unit, wanted(KType::Unit, want, s)?)),
+        KBlock::Tail(e) => {
+            let (x, t, s1) = elab(env, e, want, s)?;
+            Result::Ok((KBlock::Tail(x), t, s1))
+        },
+        KBlock::ExprSeq(e, rest) => {
+            let (x, _, s1) = elab(env, e, Option::None, s)?;
+            let (c, t, s2) = elab_block(env, rest, want, s1)?;
+            Result::Ok((KBlock::ExprSeq(x, c), t, s2))
+        },
+        KBlock::StmtSeq(st, rest) => {
+            let (su, scope, s1) = elab_stmt(env, st, s)?;
+            let (c, t, s2) = elab_block(scope, rest, want, s1)?;
+            Result::Ok((KBlock::StmtSeq(su, c), t, s2))
+        },
+    }
+}
+
+// The statement `st`, and the scope after it.
+partial fn elab_stmt(env: VerifyEnv, st: KStmt, s: Elab) -> Result<(KStmt, VerifyEnv, Elab), Str> {
+    match st {
+        KStmt::Let(p, ann, e) => {
+            let (x, t, s1) = elab(env, e, ann, s)?;
+            let (scope, s2) = scope_of(env, p, t, s1)?;
+            Result::Ok((KStmt::Let(p, ann, x), scope, s2))
+        },
+        KStmt::Requires(e) => {
+            let (x, _, s1) = elab(env, e, Option::Some(KType::Bool), s)?;
+            Result::Ok((KStmt::Requires(x), env, s1))
+        },
+        KStmt::Emit(e) => {
+            let (x, _, s1) = elab(env, e, Map::get(env.events, env.machine), s)?;
+            Result::Ok((KStmt::Emit(x), env, s1))
+        },
+        KStmt::Discard(e) => {
+            let (x, _, s1) = elab(env, e, Option::None, s)?;
+            Result::Ok((KStmt::Discard(x), env, s1))
+        },
+        KStmt::Expr(e) => {
+            let (x, _, s1) = elab(env, e, Option::None, s)?;
+            Result::Ok((KStmt::Expr(x), env, s1))
+        },
+    }
+}
+
+// The `where` block `b`, whose result expression has the type `ret`, and the scope after its clauses.
+partial fn elab_where(env: VerifyEnv, b: KBlock, ret: Option<KType>, s: Elab) -> Result<(KBlock, VerifyEnv, Elab), Str> {
+    match b {
+        KBlock::Empty => Result::Ok((b, env, s)),
+        KBlock::Tail(e) => {
+            let (x, _, s1) = elab(env, e, ret, s)?;
+            Result::Ok((KBlock::Tail(x), env, s1))
+        },
+        KBlock::ExprSeq(e, rest) => {
+            let (c, scope, s1) = elab_where(env, rest, ret, s)?;
+            let (x, _, s2) = elab(scope, e, ret, s1)?;
+            Result::Ok((KBlock::ExprSeq(x, c), scope, s2))
+        },
+        KBlock::StmtSeq(st, rest) => {
+            let (su, scope, s1) = elab_stmt(env, st, s)?;
+            let (c, inner, s2) = elab_where(scope, rest, ret, s1)?;
+            Result::Ok((KBlock::StmtSeq(su, c), inner, s2))
+        },
+    }
+}
+
+partial fn elab_opt_where(env: VerifyEnv, b: Option<KBlock>, ret: Option<KType>, s: Elab) -> Result<(Option<KBlock>, VerifyEnv, Elab), Str> {
+    match b {
+        Option::Some(c) => {
+            let (d, scope, s1) = elab_where(env, c, ret, s)?;
+            Result::Ok((Option::Some(d), scope, s1))
+        },
+        Option::None => Result::Ok((Option::None, env, s)),
+    }
+}
+
+// ----- Defaults -----
+
+fn unsolved(s: Elab) -> List<(Str, VarKind)> {
+    List::filter(Map::entries(s.kinds), |e| !Map::contains(s.solved, e.0))
+}
+
+// Raises the first variable of `floor` so that the least values of the variables in `least` reach it.
+fn raised(floor: NatFloor, form: NatForm, least: Map<Str, Int>) -> Map<Str, Int> {
+    let value = List::fold(form.terms, form.constant, |acc, t| acc + t.1 * Map::get_or(least, t.0, Map::get_or(floor.bounds, t.0, 0)));
+    let missing = floor.min - value;
+    match List::filter(form.terms, |t| Str::starts_with(t.0, "?")) {
+        [(n, k), ..] => if missing > 0 && k > 0 {
+            Map::insert(least, n, Map::get_or(least, n, 0) + (missing + k - 1) / k)
+        } else {
+            least
+        },
+        [] => least,
+    }
+}
+
+fn shares(form: NatForm) -> Bool {
+    List::len(List::filter(form.terms, |t| Str::starts_with(t.0, "?"))) > 1
+}
+
+// Gives each const argument that nothing determines the least value that every floor accepts.
+fn least_nats(s: Elab) -> Map<Str, Int> {
+    let forms = List::filter_map(s.floors, |f| match nat_form(resolve(f.actual, s)) {
+        Option::Some(form) => Option::Some((f, form)),
+        Option::None => Option::None,
+    });
+    let single = List::fold(List::filter(forms, |f| !shares(f.1)), Map::empty(), |acc, f| raised(f.0, f.1, acc));
+    List::fold(List::filter(forms, |f| shares(f.1)), single, |acc, f| raised(f.0, f.1, acc))
+}
+
+// Solves every variable that inference left open.
+fn finished(s: Elab) -> Result<Elab, Str> {
+    let numbers = List::fold(unsolved(s), s, |acc, e| match e.1 {
+        VarKind::Integer | VarKind::Scalar => new Elab { ..acc, solved: Map::insert(acc.solved, e.0, KType::Int) },
+        VarKind::Float => new Elab { ..acc, solved: Map::insert(acc.solved, e.0, KType::F64) },
+        _ => acc,
+    });
+    let machines = List::fold(Map::entries(s.inits), numbers, |acc, e| traced(KType::Named(e.0), acc).1);
+    if machines.pending != [] {
+        mismatch()
+    } else {
+        let least = least_nats(machines);
+        List::fold(unsolved(machines), Result::Ok(machines), |acc, e| {
+            let s1 = acc?;
+            match e.1 {
+                VarKind::Nat => Result::Ok(new Elab { ..s1, solved: Map::insert(s1.solved, e.0, KType::NatLit(Map::get_or(least, e.0, 0))) }),
+                _ => if defer_general_ambiguity() {
+                    Result::Ok(new Elab { ..s1, solved: Map::insert(s1.solved, e.0, KType::Unit) })
+                } else {
+                    Result::Err("ambiguous-type-argument")
+                },
+            }
+        })
+    }
+}
+
+fn plain_types(ts: List<KType>) -> List<KType> {
+    List::map(ts, |t| plain_type(t))
+}
+
+// `t` as a program can spell it: a `map_step` callback returns a pair.
+partial fn plain_type(t: KType) -> KType {
+    match t {
+        KType::Generic("#update", KTypeList::Cons(v, rest)) => plain_type(KType::Tuple(v, rest)),
+        KType::Generic(n, ts) => KType::Generic(n, ty_list(List::map(type_list_vec(ts), |a| plain_type(a)))),
+        KType::Tuple(a, ts) => KType::Tuple(plain_type(a), ty_list(List::map(type_list_vec(ts), |b| plain_type(b)))),
+        _ => t,
+    }
+}
+
+// ----- Write-back -----
+
+// `e` with every type that inference wrote into it replaced by its solution.
+partial fn settle(e: KExpr, s: Elab) -> KExpr {
+    match e {
+        KExpr::Inst(ts, x) => KExpr::Inst(List::map(ts, |t| plain_type(resolve(t, s))), settle(x, s)),
+        KExpr::Block(b) => KExpr::Block(settle_block(b, s)),
+        KExpr::Tuple(a, es) => KExpr::Tuple(settle(a, s), settle_all(es, s)),
+        KExpr::List(es) => KExpr::List(List::map(es, |x| match x {
+            KListElem::Expr(a) => KListElem::Expr(settle(a, s)),
+            KListElem::Spread(a) => KListElem::Spread(settle(a, s)),
+        })),
+        KExpr::StructLit(n, fs) => KExpr::StructLit(n, settle_inits(fs, s)),
+        KExpr::QualStruct(n, tag, fs) => KExpr::QualStruct(n, tag, settle_inits(fs, s)),
+        KExpr::MachineInit(n, fs) => KExpr::MachineInit(n, settle_inits(fs, s)),
+        KExpr::MachineRun(n, fs) => KExpr::MachineRun(n, settle_inits(fs, s)),
+        KExpr::Call(f, es) => KExpr::Call(f, settle_all(es, s)),
+        KExpr::QualCall(n, op, es) => KExpr::QualCall(n, op, settle_all(es, s)),
+        KExpr::Field(a, f) => KExpr::Field(settle(a, s), f),
+        KExpr::Index(a, i) => KExpr::Index(settle(a, s), i),
+        KExpr::MethodCall(a, r, es) => KExpr::MethodCall(settle(a, s), r, settle_all(es, s)),
+        KExpr::Try(a) => KExpr::Try(settle(a, s)),
+        KExpr::Handle(a, arms) => KExpr::Handle(settle(a, s), List::map(arms, |arm| match arm {
+            KHandleArm::Arm(p, x) => KHandleArm::Arm(p, settle(x, s)),
+        })),
+        KExpr::HandleEffect(a, bs) => KExpr::HandleEffect(settle(a, s), bs),
+        KExpr::IsPat(a, p) => KExpr::IsPat(settle(a, s), p),
+        KExpr::Neg(a) => KExpr::Neg(settle(a, s)),
+        KExpr::Not(a) => KExpr::Not(settle(a, s)),
+        KExpr::Mul(a, b) => KExpr::Mul(settle(a, s), settle(b, s)),
+        KExpr::Div(a, b) => KExpr::Div(settle(a, s), settle(b, s)),
+        KExpr::Rem(a, b) => KExpr::Rem(settle(a, s), settle(b, s)),
+        KExpr::Add(a, b) => KExpr::Add(settle(a, s), settle(b, s)),
+        KExpr::Sub(a, b) => KExpr::Sub(settle(a, s), settle(b, s)),
+        KExpr::Concat(a, b) => KExpr::Concat(settle(a, s), settle(b, s)),
+        KExpr::Shl(a, b) => KExpr::Shl(settle(a, s), settle(b, s)),
+        KExpr::Shr(a, b) => KExpr::Shr(settle(a, s), settle(b, s)),
+        KExpr::BitAnd(a, b) => KExpr::BitAnd(settle(a, s), settle(b, s)),
+        KExpr::BitXor(a, b) => KExpr::BitXor(settle(a, s), settle(b, s)),
+        KExpr::BitOr(a, b) => KExpr::BitOr(settle(a, s), settle(b, s)),
+        KExpr::Eq(a, b) => KExpr::Eq(settle(a, s), settle(b, s)),
+        KExpr::Ne(a, b) => KExpr::Ne(settle(a, s), settle(b, s)),
+        KExpr::Lt(a, b) => KExpr::Lt(settle(a, s), settle(b, s)),
+        KExpr::Le(a, b) => KExpr::Le(settle(a, s), settle(b, s)),
+        KExpr::Gt(a, b) => KExpr::Gt(settle(a, s), settle(b, s)),
+        KExpr::Ge(a, b) => KExpr::Ge(settle(a, s), settle(b, s)),
+        KExpr::And(a, b) => KExpr::And(settle(a, s), settle(b, s)),
+        KExpr::Or(a, b) => KExpr::Or(settle(a, s), settle(b, s)),
+        KExpr::Implies(a, b) => KExpr::Implies(settle(a, s), settle(b, s)),
+        KExpr::If(KCondExpr::Wrap(c), b, el) => KExpr::If(KCondExpr::Wrap(settle(c, s)), settle_block(b, s), settle_opt(el, s)),
+        KExpr::Match(KCondExpr::Wrap(a), arms) => KExpr::Match(KCondExpr::Wrap(settle(a, s)), List::map(arms, |arm| match arm {
+            KMatchArm::Arm(p, wh, x) => KMatchArm::Arm(p, settle_opt_block(wh, s), settle(x, s)),
+        })),
+        KExpr::Lambda(ps, b) => KExpr::Lambda(ps, settle(b, s)),
+        KExpr::Forall(x, xs, p) => KExpr::Forall(x, xs, settle(p, s)),
+        KExpr::Exists(x, xs, p) => KExpr::Exists(x, xs, settle(p, s)),
+        KExpr::Let(p, t, a, b) => KExpr::Let(p, t, settle(a, s), settle(b, s)),
+        _ => e,
+    }
+}
+
+partial fn settle_all(es: List<KExpr>, s: Elab) -> List<KExpr> {
+    List::map(es, |x| settle(x, s))
+}
+
+partial fn settle_opt(e: Option<KExpr>, s: Elab) -> Option<KExpr> {
+    match e {
+        Option::Some(x) => Option::Some(settle(x, s)),
+        Option::None => Option::None,
+    }
+}
+
+partial fn settle_inits(fs: List<KFieldInit>, s: Elab) -> List<KFieldInit> {
+    List::map(fs, |f| match f {
+        KFieldInit::Shorthand(_) => f,
+        KFieldInit::Init(n, x) => KFieldInit::Init(n, settle(x, s)),
+        KFieldInit::Spread(x) => KFieldInit::Spread(settle(x, s)),
+    })
+}
+
+partial fn settle_block(b: KBlock, s: Elab) -> KBlock {
+    match b {
+        KBlock::Empty => b,
+        KBlock::Tail(e) => KBlock::Tail(settle(e, s)),
+        KBlock::ExprSeq(e, rest) => KBlock::ExprSeq(settle(e, s), settle_block(rest, s)),
+        KBlock::StmtSeq(st, rest) => KBlock::StmtSeq(settle_stmt(st, s), settle_block(rest, s)),
+    }
+}
+
+partial fn settle_stmt(st: KStmt, s: Elab) -> KStmt {
+    match st {
+        KStmt::Let(p, t, e) => KStmt::Let(p, t, settle(e, s)),
+        KStmt::Requires(e) => KStmt::Requires(settle(e, s)),
+        KStmt::Emit(e) => KStmt::Emit(settle(e, s)),
+        KStmt::Discard(e) => KStmt::Discard(settle(e, s)),
+        KStmt::Expr(e) => KStmt::Expr(settle(e, s)),
+    }
+}
+
+partial fn settle_opt_block(b: Option<KBlock>, s: Elab) -> Option<KBlock> {
+    match b {
+        Option::Some(c) => Option::Some(settle_block(c, s)),
+        Option::None => Option::None,
+    }
+}
+
+partial fn settle_state(st: KStateExpr, s: Elab) -> KStateExpr {
+    match st {
+        KStateExpr::Unit(_) => st,
+        KStateExpr::Tuple(tag, es) => KStateExpr::Tuple(tag, settle_all(es, s)),
+        KStateExpr::Struct(tag, fs) => KStateExpr::Struct(tag, settle_inits(fs, s)),
+        KStateExpr::If(KCondExpr::Wrap(c), a, b) => KStateExpr::If(KCondExpr::Wrap(settle(c, s)), settle_state(a, s), settle_state(b, s)),
+        KStateExpr::Match(KCondExpr::Wrap(x), arms) => KStateExpr::Match(KCondExpr::Wrap(settle(x, s)), List::map(arms, |arm| match arm {
+            KStateMatchArm::Arm(p, t) => KStateMatchArm::Arm(p, settle_state(t, s)),
+        })),
+    }
+}
+
+partial fn settle_diffs(ds: List<KTapeDiff>, s: Elab) -> List<KTapeDiff> {
+    List::map(ds, |d| match d {
+        KTapeDiff::Read(_, _) => d,
+        KTapeDiff::Write(n, p, e) => KTapeDiff::Write(n, p, settle(e, s)),
+    })
+}
+
+partial fn settle_entries(xs: List<KTapeOrInit>, s: Elab) -> List<KTapeOrInit> {
+    List::map(xs, |x| match x {
+        KTapeOrInit::ReadOrInit(n, e) => KTapeOrInit::ReadOrInit(n, settle(e, s)),
+        KTapeOrInit::ReadWild(_) => x,
+        KTapeOrInit::WriteExpr(n, p, e) => KTapeOrInit::WriteExpr(n, p, settle(e, s)),
+        KTapeOrInit::WriteWild(n, e) => KTapeOrInit::WriteWild(n, settle(e, s)),
+    })
+}
+
+partial fn settle_body(b: KRuleBody, s: Elab) -> KRuleBody {
+    match b {
+        KRuleBody::Plain(ds) => KRuleBody::Plain(settle_diffs(ds, s)),
+        KRuleBody::TransTuple(p, n, es, ds) => KRuleBody::TransTuple(p, n, settle_all(es, s), settle_diffs(ds, s)),
+        KRuleBody::TransIf(p, KCondExpr::Wrap(c), x, y, ds) => KRuleBody::TransIf(p, KCondExpr::Wrap(settle(c, s)), settle_state(x, s), settle_state(y, s), settle_diffs(ds, s)),
+        KRuleBody::TransMatch(p, c, arms, ds) => match settle_state(KStateExpr::Match(c, arms), s) {
+            KStateExpr::Match(d, others) => KRuleBody::TransMatch(p, d, others, settle_diffs(ds, s)),
+            _ => b,
+        },
+        KRuleBody::TransBrace(p, n, xs, KRuleSecondBrace::None) => KRuleBody::TransBrace(p, n, settle_entries(xs, s), KRuleSecondBrace::None),
+        KRuleBody::TransBrace(p, n, xs, KRuleSecondBrace::Diffs(ds)) => KRuleBody::TransBrace(p, n, settle_entries(xs, s), KRuleSecondBrace::Diffs(settle_diffs(ds, s))),
+    }
+}
+
+partial fn settle_attrs(xs: List<KAttr>, s: Elab) -> List<KAttr> {
+    List::map(xs, |x| match x {
+        KAttr::Decreases(e) => KAttr::Decreases(settle(e, s)),
+        _ => x,
+    })
+}
+
+partial fn settle_syms(ss: List<KGrammarSym>, s: Elab) -> List<KGrammarSym> {
+    List::map(ss, |x| match x {
+        KGrammarSym::TypedCall(v, nt, es) => KGrammarSym::TypedCall(v, nt, settle_all(es, s)),
+        KGrammarSym::ByteRead(v, b, op, KOptCallArgs::Some(es)) => KGrammarSym::ByteRead(v, b, op, KOptCallArgs::Some(settle_all(es, s))),
+        _ => x,
+    })
+}
+
+partial fn settle_rhs(r: KGrammarRhs, s: Elab) -> KGrammarRhs {
+    match r {
+        KGrammarRhs::Guarded(inner, ss) => KGrammarRhs::Guarded(settle_rhs(inner, s), List::map(ss, |st| settle_stmt(st, s))),
+        _ => r,
+    }
+}
+
+// ----- Items -----
+
+// Elaborates `e` alone for the type `want`.
+fn elab_closed(env: VerifyEnv, e: KExpr, want: Option<KType>) -> Result<KExpr, Str> {
+    let (x, _, s) = elab(env, e, want, new_elab(env))?;
+    Result::Ok(settle(x, finished(s)?))
+}
+
+partial fn elab_attrs(env: VerifyEnv, xs: List<KAttr>, s: Elab) -> Result<(List<KAttr>, Elab), Str> {
+    match xs {
+        [] => Result::Ok(([], s)),
+        [KAttr::Decreases(e), rest @ ..] => {
+            let (x, t, s1) = elab(env, e, Option::None, s)?;
+            let s2 = match var_name(resolve(t, s1)) {
+                Option::Some(_) => matched_kind(t, VarKind::Integer, s1)?,
+                Option::None => s1,
+            };
+            let (ys, s3) = elab_attrs(env, rest, s2)?;
+            Result::Ok(([KAttr::Decreases(x)] ++ ys, s3))
+        },
+        [x, rest @ ..] => {
+            let (ys, s1) = elab_attrs(env, rest, s)?;
+            Result::Ok(([x] ++ ys, s1))
+        },
+    }
+}
+
+// `f` with the other expressions of `p`.
+fn fn_with(f: KFnDecl, p: FnParts) -> KFnDecl {
+    match f {
+        KFnDecl::Fn(_, n, g, ps, r, _, _) => KFnDecl::Fn(p.attrs, n, g, ps, r, p.guard, p.body),
+        KFnDecl::PartialFn(_, n, g, ps, r, _, _) => KFnDecl::PartialFn(p.attrs, n, g, ps, r, p.guard, p.body),
+        KFnDecl::TransparentFn(_, n, g, ps, r, _, _) => KFnDecl::TransparentFn(p.attrs, n, g, ps, r, p.guard, p.body),
+        KFnDecl::TransparentPartialFn(_, n, g, ps, r, _, _) => KFnDecl::TransparentPartialFn(p.attrs, n, g, ps, r, p.guard, p.body),
+    }
+}
+
+fn elab_fn(env: VerifyEnv, f: KFnDecl) -> Result<KFnDecl, Str> {
+    let p = fn_parts(f);
+    let scope = bind_vars(with_params(env, v2_generic_params(p.generics)), param_binds(p.params));
+    let (guard, s1) = match p.guard {
+        Option::Some(e) => {
+            let (x, _, s) = elab(scope, e, Option::Some(KType::Bool), new_elab(scope))?;
+            (Option::Some(x), s)
+        },
+        Option::None => (Option::None, new_elab(scope)),
+    };
+    let (attrs, s2) = elab_attrs(scope, p.attrs, s1)?;
+    let (body, _, s3) = elab_block(new VerifyEnv { ..scope, fn_ret: Option::Some(p.ret) }, p.body, Option::Some(p.ret), s2)?;
+    let s4 = finished(s3)?;
+    Result::Ok(fn_with(f, new FnParts { ..p, attrs: settle_attrs(attrs, s4), guard: settle_opt(guard, s4), body: settle_block(body, s4) }))
+}
+
+fn elab_law(env: VerifyEnv, l: KLawDecl) -> Result<KLawDecl, Str> {
+    let (_, body) = law_parts(l);
+    let scope = match body {
+        KLawBody::Expr(_) => env,
+        KLawBody::ForallVals(ps, _) => bind_vars(env, param_binds(ps)),
+        KLawBody::ForallSlice(es, m, _, _) | KLawBody::ForallSliceInst(es, m, _, _, _) => {
+            let gps = Map::get_or(env.generics, m, []);
+            let whole = own_type(m, gps);
+            let binds = elem_patterns(env, es, KType::MachineStep(whole), ty_generic("Trace", [whole]), Map::empty(), new_elab(env))?.0;
+            bind_vars(with_params(env, List::filter(gps, |p| param_least(p) != Option::None)), binds)
+        },
+    };
+    Result::Ok(law_with(l, elab_closed(scope, law_pred(body), Option::Some(KType::Bool))?))
+}
+
+fn elab_laws(env: VerifyEnv, ls: List<KLawDecl>) -> Result<List<KLawDecl>, Str> {
+    List::fold(ls, Result::Ok([]), |acc, l| {
+        let out = acc?;
+        Result::Ok(out ++ [elab_law(env, l)?])
+    })
+}
+
+partial fn elab_state(env: VerifyEnv, m: KType, st: KStateExpr, s: Elab) -> Result<(KStateExpr, Elab), Str> {
+    match st {
+        KStateExpr::Unit(_) => Result::Ok((st, s)),
+        KStateExpr::Tuple(tag, es) => match needed(payload_at(env, m, ty_head(m).0, tag))? {
+            Payload::Tuple(ts) => {
+                let (xs, s1) = elab_args(env, es, ts, s)?;
+                Result::Ok((KStateExpr::Tuple(tag, xs), s1))
+            },
+            _ => mismatch(),
+        },
+        KStateExpr::Struct(tag, fs) => match needed(payload_at(env, m, ty_head(m).0, tag))? {
+            Payload::Record(ds) => {
+                let (gs, s1) = elab_inits(env, fs, ds, m, s)?;
+                Result::Ok((KStateExpr::Struct(tag, gs), s1))
+            },
+            _ => mismatch(),
+        },
+        KStateExpr::If(KCondExpr::Wrap(c), a, b) => {
+            let (d, _, s1) = elab(env, c, Option::Some(KType::Bool), s)?;
+            let (x, s2) = elab_state(env, m, a, s1)?;
+            let (y, s3) = elab_state(env, m, b, s2)?;
+            Result::Ok((KStateExpr::If(KCondExpr::Wrap(d), x, y), s3))
+        },
+        KStateExpr::Match(KCondExpr::Wrap(a), arms) => {
+            let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let (bs, s2) = elab_state_arms(env, m, arms, t, s1)?;
+            Result::Ok((KStateExpr::Match(KCondExpr::Wrap(x), bs), s2))
+        },
+    }
+}
+
+partial fn elab_state_arms(env: VerifyEnv, m: KType, arms: List<KStateMatchArm>, t: KType, s: Elab) -> Result<(List<KStateMatchArm>, Elab), Str> {
+    match arms {
+        [] => Result::Ok(([], s)),
+        [KStateMatchArm::Arm(p, st), rest @ ..] => {
+            let (scope, s1) = scope_of(env, p, t, s)?;
+            let (x, s2) = elab_state(scope, m, st, s1)?;
+            let (xs, s3) = elab_state_arms(env, m, rest, t, s2)?;
+            Result::Ok(([KStateMatchArm::Arm(p, x)] ++ xs, s3))
+        },
+    }
+}
+
+partial fn elab_diffs(env: VerifyEnv, ds: List<KTapeDiff>, decls: List<KFieldDecl>, s: Elab) -> Result<(List<KTapeDiff>, Elab), Str> {
+    match ds {
+        [] => Result::Ok(([], s)),
+        [KTapeDiff::Write(n, p, e), rest @ ..] => {
+            let (x, _, s1) = elab(env, e, find_field(decls, n), s)?;
+            let (xs, s2) = elab_diffs(env, rest, decls, s1)?;
+            Result::Ok(([KTapeDiff::Write(n, p, x)] ++ xs, s2))
+        },
+        [d, rest @ ..] => {
+            let (xs, s1) = elab_diffs(env, rest, decls, s)?;
+            Result::Ok(([d] ++ xs, s1))
+        },
+    }
+}
+
+// Elaborates the values in `xs`: those of `decls` that a rule writes, or if `init` holds, those that it initializes.
+partial fn elab_entries(env: VerifyEnv, init: Bool, xs: List<KTapeOrInit>, decls: List<KFieldDecl>, s: Elab) -> Result<(List<KTapeOrInit>, Elab), Str> {
+    match xs {
+        [] => Result::Ok(([], s)),
+        [x, rest @ ..] => {
+            let (y, s1) = match x {
+                KTapeOrInit::ReadOrInit(n, e) => if init {
+                    let (z, _, s2) = elab(env, e, Option::Some(needed(find_field(decls, n))?), s)?;
+                    (KTapeOrInit::ReadOrInit(n, z), s2)
+                } else {
+                    (x, s)
+                },
+                KTapeOrInit::ReadWild(_) => (x, s),
+                KTapeOrInit::WriteExpr(n, p, e) => {
+                    let (z, _, s2) = elab(env, e, find_field(decls, n), s)?;
+                    (KTapeOrInit::WriteExpr(n, p, z), s2)
+                },
+                KTapeOrInit::WriteWild(n, e) => {
+                    let (z, _, s2) = elab(env, e, find_field(decls, n), s)?;
+                    (KTapeOrInit::WriteWild(n, z), s2)
+                },
+            };
+            let (ys, s3) = elab_entries(env, init, rest, decls, s1)?;
+            Result::Ok(([y] ++ ys, s3))
+        },
+    }
+}
+
+fn state_fields(env: VerifyEnv, m: KType, tag: Str) -> List<KFieldDecl> {
+    match payload_at(env, m, ty_head(m).0, tag) {
+        Option::Some(Payload::Record(ds)) => ds,
+        _ => [],
+    }
+}
+
+fn elab_body(env: VerifyEnv, m: KType, decls: List<KFieldDecl>, b: KRuleBody, s: Elab) -> Result<(KRuleBody, Elab), Str> {
+    match b {
+        KRuleBody::Plain(ds) => {
+            let (xs, s1) = elab_diffs(env, ds, decls, s)?;
+            Result::Ok((KRuleBody::Plain(xs), s1))
+        },
+        KRuleBody::TransTuple(p, n, es, ds) => {
+            let (xs, s1) = elab_diffs(env, ds, decls, s)?;
+            match elab_state(env, m, KStateExpr::Tuple(n, es), s1)? {
+                (KStateExpr::Tuple(_, ys), s2) => Result::Ok((KRuleBody::TransTuple(p, n, ys, xs), s2)),
+                _ => mismatch(),
+            }
+        },
+        KRuleBody::TransIf(p, c, x, y, ds) => {
+            let (xs, s1) = elab_diffs(env, ds, decls, s)?;
+            match elab_state(env, m, KStateExpr::If(c, x, y), s1)? {
+                (KStateExpr::If(d, v, w), s2) => Result::Ok((KRuleBody::TransIf(p, d, v, w, xs), s2)),
+                _ => mismatch(),
+            }
+        },
+        KRuleBody::TransMatch(p, c, arms, ds) => {
+            let (xs, s1) = elab_diffs(env, ds, decls, s)?;
+            match elab_state(env, m, KStateExpr::Match(c, arms), s1)? {
+                (KStateExpr::Match(d, others), s2) => Result::Ok((KRuleBody::TransMatch(p, d, others, xs), s2)),
+                _ => mismatch(),
+            }
+        },
+        KRuleBody::TransBrace(p, n, xs, KRuleSecondBrace::None) => {
+            let (ys, s1) = elab_entries(env, false, xs, decls, s)?;
+            Result::Ok((KRuleBody::TransBrace(p, n, ys, KRuleSecondBrace::None), s1))
+        },
+        KRuleBody::TransBrace(p, n, xs, KRuleSecondBrace::Diffs(ds)) => {
+            let (es, s1) = elab_diffs(env, ds, decls, s)?;
+            let (ys, s2) = elab_entries(env, true, xs, state_fields(env, m, n), s1)?;
+            Result::Ok((KRuleBody::TransBrace(p, n, ys, KRuleSecondBrace::Diffs(es)), s2))
+        },
+    }
+}
+
+fn elab_rule(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<KRuleDecl, Str> {
+    let KRuleDecl::Rule(n, ps, rt, body, wh) = rd;
+    let decls = Map::get_or(env.machines, ty_head(m).0, []);
+    let from = match rule_body_trans(body) {
+        Option::Some((p, _)) => state_scope(env, p, m, new_elab(env))?,
+        Option::None => (Map::empty(), new_elab(env)),
+    };
+    let (head, s1) = List::fold(rule_body_diffs(body), Result::Ok(from), |acc, d| {
+        let (binds, s) = acc?;
+        let (tape, p) = match d {
+            KTapeDiff::Read(t, p) | KTapeDiff::Write(t, p, _) => (t, p),
+        };
+        let (own, s2) = pattern(env, p, needed(find_field(decls, tape))?, Map::empty(), s)?;
+        join_binds(own, binds, s2)
+    })?;
+    let scope = bind_vars(bind_vars(bind_vars(env, field_binds(decls)), head), param_binds(rule_params_vec(ps)));
+    let (clauses, inner, s3) = elab_opt_where(scope, wh, rt, s1)?;
+    let (out, s4) = elab_body(inner, m, decls, body, s3)?;
+    let s5 = finished(s4)?;
+    Result::Ok(KRuleDecl::Rule(n, ps, rt, settle_body(out, s5), settle_opt_block(clauses, s5)))
+}
+
+fn elab_machine_items(env: VerifyEnv, m: KType, items: List<KMachineItem>) -> Result<List<KMachineItem>, Str> {
+    List::fold(items, Result::Ok([]), |acc, it| {
+        let out = acc?;
+        match it {
+            KMachineItem::Rule(rd) => Result::Ok(out ++ [KMachineItem::Rule(elab_rule(env, m, rd)?)]),
+            _ => Result::Ok(out ++ [it]),
+        }
+    })
+}
+
+partial fn elab_syms(env: VerifyEnv, sigs: GrammarSigs, cur: KType, ss: List<KGrammarSym>, s: Elab) -> Result<(List<KGrammarSym>, VerifyEnv, Elab), Str> {
+    match ss {
+        [] => Result::Ok(([], env, s)),
+        [x, rest @ ..] => {
+            let (y, s1) = match x {
+                KGrammarSym::TypedCall(v, nt, es) => {
+                    let (xs, s2) = match Map::get(sigs.params, nt) {
+                        Option::Some(ps) => elab_args(env, es, ps, s)?,
+                        Option::None => {
+                            let (zs, _, s3) = elab_each(env, es, [], s)?;
+                            (zs, s3)
+                        },
+                    };
+                    (KGrammarSym::TypedCall(v, nt, xs), s2)
+                },
+                KGrammarSym::ByteRead(v, b, op, KOptCallArgs::Some(es)) => {
+                    let (ps, s2) = List::fold(es, ([], s), |acc, _| {
+                        let (t, s3) = fresh(VarKind::Integer, acc.1);
+                        (acc.0 ++ [t], s3)
+                    });
+                    let (xs, s4) = elab_args(env, es, ps, s2)?;
+                    (KGrammarSym::ByteRead(v, b, op, KOptCallArgs::Some(xs)), s4)
+                },
+                _ => (x, s),
+            };
+            let scope = new VerifyEnv { ..env, vars: List::fold(sym_binds(env, sigs, cur, x), env.vars, |acc, b| Map::insert(acc, b.0, b.1)) };
+            let (ys, inner, s5) = elab_syms(scope, sigs, cur, rest, s1)?;
+            Result::Ok(([y] ++ ys, inner, s5))
+        },
+    }
+}
+
+partial fn block_stmts(b: KBlock) -> List<KStmt> {
+    match b {
+        KBlock::StmtSeq(st, rest) => [st] ++ block_stmts(rest),
+        _ => [],
+    }
+}
+
+partial fn elab_guard(env: VerifyEnv, r: KGrammarRhs, s: Elab) -> Result<(KGrammarRhs, Elab), Str> {
+    match r {
+        KGrammarRhs::Guarded(inner, ss) => {
+            let (b, _, s1) = elab_where(env, stmts_block(ss), Option::None, s)?;
+            let (x, s2) = elab_guard(env, inner, s1)?;
+            Result::Ok((KGrammarRhs::Guarded(x, block_stmts(b)), s2))
+        },
+        _ => Result::Ok((r, s)),
+    }
+}
+
+fn elab_production(env: VerifyEnv, sigs: GrammarSigs, cur: KType, ss: List<KGrammarSym>, r: KGrammarRhs) -> Result<(List<KGrammarSym>, KGrammarRhs), Str> {
+    let (xs, scope, s1) = elab_syms(env, sigs, cur, ss, new_elab(env))?;
+    let (x, s2) = elab_guard(scope, r, s1)?;
+    let s3 = finished(s2)?;
+    Result::Ok((settle_syms(xs, s3), settle_rhs(x, s3)))
+}
+
+// `tail` with the operands of `lead`, the other symbols `ss` and the result `r`.
+fn tail_with(tail: KGrammarIdentTail, lead: KGrammarSym, ss: List<KGrammarSym>, r: KGrammarRhs) -> KGrammarIdentTail {
+    match tail {
+        KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_) | KGrammarIdentTail::ParamNonTermBlock(_, _, _) => tail,
+        KGrammarIdentTail::TokCapRule(v, _, _) => KGrammarIdentTail::TokCapRule(v, ss, r),
+        KGrammarIdentTail::TokVariantRule(tag, vs, _, _) => KGrammarIdentTail::TokVariantRule(tag, vs, ss, r),
+        KGrammarIdentTail::TypedOneRule(nt, _, _) => KGrammarIdentTail::TypedOneRule(nt, ss, r),
+        KGrammarIdentTail::TypedOptRule(nt, _, _) => KGrammarIdentTail::TypedOptRule(nt, ss, r),
+        KGrammarIdentTail::TypedMany0Rule(nt, _, _) => KGrammarIdentTail::TypedMany0Rule(nt, ss, r),
+        KGrammarIdentTail::TypedMany1Rule(nt, _, _) => KGrammarIdentTail::TypedMany1Rule(nt, ss, r),
+        KGrammarIdentTail::TypedSep0Rule(nt, sep, _, _) => KGrammarIdentTail::TypedSep0Rule(nt, sep, ss, r),
+        KGrammarIdentTail::TypedSep1Rule(nt, sep, _, _) => KGrammarIdentTail::TypedSep1Rule(nt, sep, ss, r),
+        KGrammarIdentTail::TypedSep0TrailingRule(nt, sep, _, _) => KGrammarIdentTail::TypedSep0TrailingRule(nt, sep, ss, r),
+        KGrammarIdentTail::TypedSep1TrailingRule(nt, sep, _, _) => KGrammarIdentTail::TypedSep1TrailingRule(nt, sep, ss, r),
+        KGrammarIdentTail::TypedCallRule(nt, es, _, _) => match lead {
+            KGrammarSym::TypedCall(_, _, xs) => KGrammarIdentTail::TypedCallRule(nt, xs, ss, r),
+            _ => KGrammarIdentTail::TypedCallRule(nt, es, ss, r),
+        },
+        KGrammarIdentTail::ByteReadRule(b, op, es, _, _) => match lead {
+            KGrammarSym::ByteRead(_, _, _, xs) => KGrammarIdentTail::ByteReadRule(b, op, xs, ss, r),
+            _ => KGrammarIdentTail::ByteReadRule(b, op, es, ss, r),
+        },
+        KGrammarIdentTail::NonTermRule(_, _) => KGrammarIdentTail::NonTermRule(ss, r),
+    }
+}
+
+partial fn elab_grammar(env: VerifyEnv, sigs: GrammarSigs, cur: KType, ds: List<KGrammarItemDecl>) -> Result<List<KGrammarItemDecl>, Str> {
+    List::fold(ds, Result::Ok([]), |acc, d| {
+        let out = acc?;
+        Result::Ok(out ++ [elab_grammar_item(env, sigs, cur, d)?])
+    })
+}
+
+partial fn elab_grammar_item(env: VerifyEnv, sigs: GrammarSigs, cur: KType, d: KGrammarItemDecl) -> Result<KGrammarItemDecl, Str> {
+    match d {
+        KGrammarItemDecl::RuleEmpty(r) => Result::Ok(KGrammarItemDecl::RuleEmpty(elab_production(env, sigs, cur, [], r)?.1)),
+        KGrammarItemDecl::RuleLead(x, ss, r) => match elab_production(env, sigs, cur, [x] ++ ss, r)? {
+            ([y, ys @ ..], q) => Result::Ok(KGrammarItemDecl::RuleLead(y, ys, q)),
+            _ => mismatch(),
+        },
+        KGrammarItemDecl::IdentRule(id, tail) => match tail {
+            KGrammarIdentTail::NonTermBlock(ast, es) => Result::Ok(KGrammarItemDecl::IdentRule(id, KGrammarIdentTail::NonTermBlock(ast, elab_grammar(env, sigs, grammar_type(ast), es)?))),
+            KGrammarIdentTail::NonTermBlockSelf(es) => Result::Ok(KGrammarItemDecl::IdentRule(id, KGrammarIdentTail::NonTermBlockSelf(elab_grammar(env, sigs, grammar_type(id), es)?))),
+            KGrammarIdentTail::ParamNonTermBlock(ps, ast, es) => Result::Ok(KGrammarItemDecl::IdentRule(id, KGrammarIdentTail::ParamNonTermBlock(ps, ast, elab_grammar(bind_vars(env, param_binds(ps)), sigs, grammar_type(ast), es)?))),
+            _ => {
+                let (x, ss, r) = needed(ident_rule(id, tail))?;
+                match elab_production(env, sigs, cur, [x] ++ ss, r)? {
+                    ([y, ys @ ..], q) => Result::Ok(KGrammarItemDecl::IdentRule(id, tail_with(tail, y, ys, q))),
+                    _ => mismatch(),
+                }
+            },
+        },
+        _ => Result::Ok(d),
+    }
+}
+
+partial fn elab_item(env: VerifyEnv, it: KTopItem) -> Result<KTopItem, Str> {
+    match it {
+        KTopItem::Pub(d) => Result::Ok(KTopItem::Pub(elab_item(env, d)?)),
+        KTopItem::Const(n, t, e) => Result::Ok(KTopItem::Const(n, t, elab_closed(env, e, Option::Some(t))?)),
+        KTopItem::Fn(f) => Result::Ok(KTopItem::Fn(elab_fn(env, f)?)),
+        KTopItem::Query(n, ps, ret, b) => {
+            let scope = new VerifyEnv { ..bind_vars(env, param_binds(ps)), fn_ret: Option::Some(ret) };
+            let (x, _, s) = elab_block(scope, b, Option::Some(ret), new_elab(scope))?;
+            Result::Ok(KTopItem::Query(n, ps, ret, settle_block(x, finished(s)?)))
+        },
+        KTopItem::Machine(md) => {
+            let gps = machine_generics(md);
+            let (n, _, _) = machine_parts(md);
+            let scope = new VerifyEnv { ..with_params(env, gps), in_rule: true, machine: n };
+            Result::Ok(KTopItem::Machine(match md {
+                KMachineDecl::Machine(at, m, sees, ev, items) => KMachineDecl::Machine(at, m, sees, ev, elab_machine_items(scope, own_type(n, gps), items)?),
+                KMachineDecl::Typed(at, m, sg, sees, ev, items) => KMachineDecl::Typed(at, m, sg, sees, ev, elab_machine_items(scope, own_type(n, gps), items)?),
+            }))
+        },
+        KTopItem::Effect(n, hs) => {
+            let scope = new VerifyEnv { ..env, effect_scope: n };
+            Result::Ok(KTopItem::Effect(n, List::fold(hs, Result::Ok([]), |acc, h| {
+                let out = acc?;
+                match h {
+                    KHookItem::Law(l) => Result::Ok(out ++ [KHookItem::Law(elab_law(scope, l)?)]),
+                    _ => Result::Ok(out ++ [h]),
+                }
+            })?))
+        },
+        KTopItem::Law(l) => Result::Ok(KTopItem::Law(elab_law(env, l)?)),
+        KTopItem::LawGroup(n, d, ls) => Result::Ok(KTopItem::LawGroup(n, d, elab_laws(env, ls)?)),
+        KTopItem::Abi(n, gps, ds) => Result::Ok(KTopItem::Abi(n, gps, List::fold(ds, Result::Ok([]), |acc, d| {
+            let out = acc?;
+            match d {
+                KAbiItem::Law(l) => Result::Ok(out ++ [KAbiItem::Law(elab_law(env, l)?)]),
+                _ => Result::Ok(out ++ [d]),
+            }
+        })?)),
+        KTopItem::Grammar(n, source, ast, ds) => Result::Ok(KTopItem::Grammar(n, source, ast, elab_grammar(env, grammar_sigs(ds, source_sigs(env, source)), grammar_type(ast), ds)?)),
+        _ => Result::Ok(it),
+    }
+}
+
+partial fn elab_binds(env: VerifyEnv, bs: List<KHookBind>, s: Elab) -> Result<(List<KHookBind>, Elab), Str> {
+    match bs {
+        [] => Result::Ok(([], s)),
+        [KHookBind::Bind(h, op, es, r), rest @ ..] => {
+            let sig = needed(Map::get(env.ops, h ++ "::" ++ op))?;
+            let (xs, s1) = elab_args(env, es, sig.params, s)?;
+            let (x, _, s2) = elab(env, r, Option::Some(sig.ret), s1)?;
+            let (cs, s3) = elab_binds(env, rest, s2)?;
+            Result::Ok(([KHookBind::Bind(h, op, xs, x)] ++ cs, s3))
+        },
+    }
+}
+
+fn elab_test(env: VerifyEnv, t: KTestDecl) -> Result<KTestDecl, Str> {
+    let KTestDecl::Test(n, wh, b) = t;
+    let (bs, s1) = elab_binds(env, hook_binds(wh), new_elab(env))?;
+    let (x, _, s2) = elab_block(env, b, Option::None, s1)?;
+    let s3 = finished(s2)?;
+    let hooks = List::map(bs, |h| match h {
+        KHookBind::Bind(e, op, es, r) => KHookBind::Bind(e, op, settle_all(es, s3), settle(r, s3)),
+    });
+    Result::Ok(KTestDecl::Test(n, match wh {
+        Option::Some(_) => Option::Some(KOptWith::With(hooks)),
+        Option::None => Option::None,
+    }, settle_block(x, s3)))
+}
+
+// `p` with the type arguments, literal types and carriers that inference gives it, where `decls` declares the
+// names in scope.
+pub fn elaborate_program(decls: List<KTopItem>, p: KProgram) -> Result<KProgram, Str> {
+    let KProgram::Program(items, tests) = p;
+    let env = verify_env(decls);
+    let xs = List::fold(items, Result::Ok([]), |acc, it| {
+        let out = acc?;
+        Result::Ok(out ++ [elab_item(env, it)?])
+    })?;
+    let ts = List::fold(tests, Result::Ok([]), |acc, t| {
+        let out = acc?;
+        Result::Ok(out ++ [elab_test(env, t)?])
+    })?;
+    Result::Ok(KProgram::Program(xs, ts))
+}
+
+// ----- Calls of generic declarations -----
+
+// The arguments of one call of the generic `callee` in the declaration `decl`.
+pub struct ElabCall {
+    decl: Str,
+    callee: Str,
+    args: List<KType>,
+}
+
+fn stmt_expr(st: KStmt) -> KExpr {
+    match st {
+        KStmt::Let(_, _, e) | KStmt::Requires(e) | KStmt::Emit(e) | KStmt::Discard(e) | KStmt::Expr(e) => e,
+    }
+}
+
+partial fn block_parts(b: KBlock) -> List<KExpr> {
+    match b {
+        KBlock::Empty => [],
+        KBlock::Tail(e) => [e],
+        KBlock::ExprSeq(e, rest) => [e] ++ block_parts(rest),
+        KBlock::StmtSeq(st, rest) => [stmt_expr(st)] ++ block_parts(rest),
+    }
+}
+
+fn opt_block_parts(b: Option<KBlock>) -> List<KExpr> {
+    match b {
+        Option::Some(c) => block_parts(c),
+        Option::None => [],
+    }
+}
+
+fn init_parts(fs: List<KFieldInit>) -> List<KExpr> {
+    List::filter_map(fs, |f| match f {
+        KFieldInit::Shorthand(_) => Option::None,
+        KFieldInit::Init(_, e) | KFieldInit::Spread(e) => Option::Some(e),
+    })
+}
+
+fn parts(e: KExpr) -> List<KExpr> {
+    match e {
+        KExpr::Block(b) => block_parts(b),
+        KExpr::Tuple(a, es) => [a] ++ es,
+        KExpr::List(es) => List::map(es, |x| match x {
+            KListElem::Expr(a) | KListElem::Spread(a) => a,
+        }),
+        KExpr::StructLit(_, fs) | KExpr::QualStruct(_, _, fs) | KExpr::MachineInit(_, fs) | KExpr::MachineRun(_, fs) => init_parts(fs),
+        KExpr::Call(_, es) | KExpr::QualCall(_, _, es) => es,
+        KExpr::Inst(_, a) | KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Try(a) | KExpr::HandleEffect(a, _) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) | KExpr::Lambda(_, a) | KExpr::Forall(_, _, a) | KExpr::Exists(_, _, a) => [a],
+        KExpr::MethodCall(a, _, es) => [a] ++ es,
+        KExpr::Handle(a, arms) => [a] ++ List::map(arms, |arm| match arm {
+            KHandleArm::Arm(_, KExpr::Call(_, [x])) | KHandleArm::Arm(_, x) => x,
+        }),
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => [a, b],
+        KExpr::If(KCondExpr::Wrap(c), b, el) => [c] ++ block_parts(b) ++ (match el {
+            Option::Some(x) => [x],
+            Option::None => [],
+        }),
+        KExpr::Match(KCondExpr::Wrap(a), arms) => List::fold(arms, [a], |acc, arm| match arm {
+            KMatchArm::Arm(_, wh, x) => acc ++ opt_block_parts(wh) ++ [x],
+        }),
+        KExpr::Let(_, _, a, b) => [a, b],
+        _ => [],
+    }
+}
+
+// The generic calls in `e`, outer calls first.
+partial fn calls_in(env: VerifyEnv, decl: Str, e: KExpr) -> List<ElabCall> {
+    let own = match e {
+        KExpr::Inst(ts, KExpr::Call(f, _)) => match Map::get(env.fns, f) {
+            Option::Some(sig) => if sig.is_fn && sig.generics != [] {
+                [new ElabCall { decl: decl, callee: f, args: ts }]
+            } else {
+                []
+            },
+            Option::None => [],
+        },
+        KExpr::Inst(ts, KExpr::MachineInit(n, _) | KExpr::MachineRun(n, _)) => if Map::get_or(env.generics, n, []) != [] {
+            [new ElabCall { decl: decl, callee: n, args: ts }]
+        } else {
+            []
+        },
+        _ => [],
+    };
+    own ++ calls_of(env, decl, parts(e))
+}
+
+partial fn calls_of(env: VerifyEnv, decl: Str, es: List<KExpr>) -> List<ElabCall> {
+    List::fold(es, [], |acc, e| acc ++ calls_in(env, decl, e))
+}
+
+partial fn state_parts(st: KStateExpr) -> List<KExpr> {
+    match st {
+        KStateExpr::Unit(_) => [],
+        KStateExpr::Tuple(_, es) => es,
+        KStateExpr::Struct(_, fs) => init_parts(fs),
+        KStateExpr::If(KCondExpr::Wrap(c), a, b) => [c] ++ state_parts(a) ++ state_parts(b),
+        KStateExpr::Match(KCondExpr::Wrap(x), arms) => List::fold(arms, [x], |acc, arm| match arm {
+            KStateMatchArm::Arm(_, t) => acc ++ state_parts(t),
+        }),
+    }
+}
+
+// The result expression of the `where` block of a rule, and the expressions of its other clauses.
+fn rule_result(b: KBlock) -> (List<KExpr>, List<KExpr>) {
+    match b {
+        KBlock::ExprSeq(e, rest) => ([e], block_parts(rest)),
+        KBlock::Tail(e) => ([e], []),
+        KBlock::StmtSeq(st, rest) => {
+            let (ret, clauses) = rule_result(rest);
+            (ret, [stmt_expr(st)] ++ clauses)
+        },
+        KBlock::Empty => ([], []),
+    }
+}
+
+fn rule_parts(rd: KRuleDecl) -> List<KExpr> {
+    let KRuleDecl::Rule(_, _, _, body, wh) = rd;
+    let writes = List::filter_map(rule_body_diffs(body), |d| match d {
+        KTapeDiff::Write(_, _, e) => Option::Some(e),
+        KTapeDiff::Read(_, _) => Option::None,
+    });
+    let (ret, clauses) = match wh {
+        Option::Some(b) => rule_result(b),
+        Option::None => ([], []),
+    };
+    writes ++ clauses ++ (match rule_body_trans(body) {
+        Option::Some((_, to)) => state_parts(to),
+        Option::None => [],
+    }) ++ ret
+}
+
+fn sym_parts(ss: List<KGrammarSym>) -> List<KExpr> {
+    List::fold(ss, [], |acc, x| match x {
+        KGrammarSym::TypedCall(_, _, es) | KGrammarSym::ByteRead(_, _, _, KOptCallArgs::Some(es)) => acc ++ es,
+        _ => acc,
+    })
+}
+
+partial fn rhs_parts(r: KGrammarRhs) -> List<KExpr> {
+    match r {
+        KGrammarRhs::Guarded(inner, ss) => List::map(ss, |st| stmt_expr(st)) ++ rhs_parts(inner),
+        _ => [],
+    }
+}
+
+partial fn grammar_parts(ds: List<KGrammarItemDecl>) -> List<KExpr> {
+    List::fold(ds, [], |acc, d| acc ++ (match d {
+        KGrammarItemDecl::RuleEmpty(r) => rhs_parts(r),
+        KGrammarItemDecl::RuleLead(x, ss, r) => sym_parts([x] ++ ss) ++ rhs_parts(r),
+        KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, es) | KGrammarIdentTail::NonTermBlockSelf(es) | KGrammarIdentTail::ParamNonTermBlock(_, _, es)) => grammar_parts(es),
+        KGrammarItemDecl::IdentRule(id, tail) => match ident_rule(id, tail) {
+            Option::Some((x, ss, r)) => sym_parts([x] ++ ss) ++ rhs_parts(r),
+            Option::None => [],
+        },
+        _ => [],
+    }))
+}
+
+// The expressions of `it` with the name of the declaration that each group belongs to.
+fn item_parts(it: KTopItem) -> List<(Str, List<KExpr>)> {
+    match unwrapped_pub(it) {
+        KTopItem::Const(n, _, e) => [(n, [e])],
+        KTopItem::Fn(f) => {
+            let p = fn_parts(f);
+            let guard = match p.guard {
+                Option::Some(e) => [e],
+                Option::None => [],
+            };
+            let measure = List::filter_map(p.attrs, |a| match a {
+                KAttr::Decreases(e) => Option::Some(e),
+                _ => Option::None,
+            });
+            [(p.name, guard ++ measure ++ block_parts(p.body))]
+        },
+        KTopItem::Query(n, _, _, b) => [(n, block_parts(b))],
+        KTopItem::Machine(md) => {
+            let (n, _, items) = machine_parts(md);
+            List::filter_map(items, |i| match i {
+                KMachineItem::Rule(KRuleDecl::Rule(r, ps, rt, b, wh)) => Option::Some((n ++ "::" ++ r, rule_parts(KRuleDecl::Rule(r, ps, rt, b, wh)))),
+                _ => Option::None,
+            })
+        },
+        KTopItem::Effect(n, hs) => List::filter_map(hs, |h| match h {
+            KHookItem::Law(l) => Option::Some(law_group_parts(n, l)),
+            _ => Option::None,
+        }),
+        KTopItem::Abi(n, _, ds) => List::filter_map(ds, |d| match d {
+            KAbiItem::Law(l) => Option::Some(law_group_parts(n, l)),
+            _ => Option::None,
+        }),
+        KTopItem::LawGroup(n, _, ls) => List::map(ls, |l| law_group_parts(n, l)),
+        KTopItem::Law(l) => [(law_parts(l).0, [law_pred(law_parts(l).1)])],
+        KTopItem::Grammar(n, _, _, ds) => [(n, grammar_parts(ds))],
+        _ => [],
+    }
+}
+
+fn law_group_parts(n: Str, l: KLawDecl) -> (Str, List<KExpr>) {
+    (n ++ "::" ++ law_parts(l).0, [law_pred(law_parts(l).1)])
+}
+
+fn test_parts(t: KTestDecl) -> (Str, List<KExpr>) {
+    let KTestDecl::Test(n, wh, b) = t;
+    let hooks = List::fold(hook_binds(wh), [], |acc, h| match h {
+        KHookBind::Bind(_, _, es, r) => acc ++ es ++ [r],
+    });
+    ("test " ++ n, hooks ++ block_parts(b))
+}
+
+// The generic calls of the elaborated program `p`, in the order of its source.
+pub fn elab_calls(p: KProgram) -> List<ElabCall> {
+    let KProgram::Program(items, tests) = p;
+    let env = verify_env(items);
+    let groups = List::fold(items, [], |acc, it| acc ++ item_parts(it)) ++ List::map(tests, |t| test_parts(t));
+    List::fold(groups, [], |acc, d| acc ++ calls_of(env, d.0, d.1))
+}
+
+partial fn type_text(t: KType) -> Str {
+    match t {
+        KType::Unit => "Unit",
+        KType::Bool => "Bool",
+        KType::Str => "Str",
+        KType::Bytes => "Bytes",
+        KType::U8 => "U8",
+        KType::U16 => "U16",
+        KType::U32 => "U32",
+        KType::U64 => "U64",
+        KType::I64 => "I64",
+        KType::U256 => "U256",
+        KType::Int => "Int",
+        KType::F32 => "F32",
+        KType::F64 => "F64",
+        KType::Named(n) => n,
+        KType::Generic("#state", KTypeList::Single(m)) => type_text(m),
+        KType::Generic(n, ts) => n ++ "<" ++ types_text(type_list_vec(ts)) ++ ">",
+        KType::Tuple(a, KTypeList::Cons(b, rest)) => "(" ++ type_text(a) ++ "," ++ type_text(KType::Tuple(b, rest)) ++ ")",
+        KType::Tuple(a, ts) => "(" ++ types_text([a] ++ type_list_vec(ts)) ++ ")",
+        KType::MachineStep(m) => "Step<" ++ type_text(m) ++ ">",
+        KType::MachineTapes(m) => "Tapes<" ++ type_text(m) ++ ">",
+        _ => match nat_form(t) {
+            Option::Some(form) => nat_text(form),
+            Option::None => "?",
+        },
+    }
+}
+
+fn nat_text(form: NatForm) -> Str {
+    List::fold(form.terms, Int::to_str(form.constant), |acc, t| acc ++ "+" ++ Int::to_str(t.1) ++ "*" ++ t.0)
+}
+
+partial fn types_text(ts: List<KType>) -> Str {
+    match ts {
+        [] => "",
+        [t] => type_text(t),
+        [t, rest @ ..] => type_text(t) ++ "," ++ types_text(rest),
+    }
+}
+
+// One line `decl#callee#ordinal<args>` for each call, where `ordinal` counts the calls of `callee` in `decl`.
+// The lines are in the order of `decl#callee`, then of `ordinal`.
+pub fn elab_calls_text(cs: List<ElabCall>) -> Str {
+    let calls = List::fold(cs, Map::empty(), |acc, c| {
+        let key = c.decl ++ "#" ++ c.callee;
+        Map::insert(acc, key, Map::get_or(acc, key, []) ++ ["<" ++ types_text(c.args) ++ ">\n"])
+    });
+    List::fold(Map::entries(calls), "", |acc, group| List::fold(group.1, (acc, 0), |line, args| (line.0 ++ group.0 ++ "#" ++ Int::to_str(line.1) ++ args, line.1 + 1)).0)
+}

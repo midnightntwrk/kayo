@@ -312,7 +312,7 @@ source = "test t { match (match true { true => 1, false => false }) { _ => 0 } }
 
 [[case]]
 expect = "ok"
-source = "test t { match List::get([],0) { Option::Some(_)=>1,Option::None=>0 } }"
+source = "test t { let xs: List<U8> = []; match List::get(xs,0) { Option::Some(_)=>1,Option::None=>0 } }"
 
 [[case]]
 expect = "affine-unconsumed"
@@ -1712,7 +1712,7 @@ source = "fn f(b: Bool) -> U8 { if b { 7 } else { undef(\"neg_index\") } }"
 
 [[case]]
 expect = "ok"
-source = "test t { let _ = undef(\"a\"); 1 }"
+source = "test t { let _: U8 = undef(\"a\"); 1 }"
 
 [[case]]
 expect = "type-mismatch"
@@ -3289,3 +3289,55 @@ source = "struct Word<const N: Nat> { v: Int } const A: Int = g(); fn g() -> Int
 [[case]]
 expect = "cyclic-const"
 source = "const A: Int = g(A); fn g(x: Int) -> Int { x } fn h() -> Int { \"x\" }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Int { let a: Result<Int, Str> = Result::Ok(1); 1 }"
+
+[[case]]
+expect = "ok"
+source = "fn none<T>() -> Option<T> { Option::None } fn size<T>() -> Int { 1 } fn f() -> Option<U8> { none() }"
+
+[[case]]
+expect = "ok"
+source = "fn none<T>() -> Option<T> { Option::None } fn size<T>() -> Int { 1 } fn f() -> Int { size::<List<U8>>() }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> List<U8> { let a = []; a }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Int { let a = Set::empty(); let b = Set::insert(a, 1); 1 }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Result<Int, Str> { let a = Result::Ok(1)?; Result::Ok(a) }"
+
+[[case]]
+expect = "ok"
+source = "enum Opt<T> { No, Yes(T) } struct Box<T> { v: Opt<T> } fn f() -> Box<U8> { new Box { v: Opt::No } }"
+
+[[case]]
+expect = "ok"
+source = "fn f(xs: List<U8>) -> List<(U8, List<Int>)> { List::map(xs, |x| (x, [])) }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<const N: Nat> { v: Int } fn wide<const N: Nat >= 2>(w: Word<N>) -> Word<2 * N + 1> { new Word { v: w.v } } fn f<const K: Nat>(w: Word<K + 2>) -> Word<5 + K + K> { wide(w) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<const N: Nat> { v: Int } fn wide<const N: Nat >= 2>(w: Word<N>) -> Word<2 * N + 1> { new Word { v: w.v } } fn f<const K: Nat>(w: Word<K + 2>) -> Word<4 + K + K> { wide(w) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn none<T>() -> Option<T> { Option::None } fn size<T>() -> Int { 1 } fn f() -> Option<U8> { none::<Bool>() }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn none<T>() -> Option<T> { Option::None } fn size<T>() -> Int { 1 } fn f() -> Int { size() } fn g() -> Int { \"x\" }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "fn none<T>() -> Option<T> { Option::None } fn size<T>() -> Int { 1 } fn f() -> Int { size() } fn g(b: Bool) -> Int { match b { true => 1 } }"

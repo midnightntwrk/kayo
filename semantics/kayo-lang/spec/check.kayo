@@ -65,6 +65,7 @@ import ast::{
     KUsingGroup,
     KVariantDecl
 };
+import elaborate::{elaborate_program};
 import eval_base::{is_ident_str};
 import kayo_regex::regex::{re_is_valid_token_regex};
 import helpers::{
@@ -93,6 +94,7 @@ import helpers::{
     v2_param_min,
     v2_param_name
 };
+import verify::{verify_elaborated};
 
 pub struct CheckedRule {
     has_params: Bool,
@@ -7664,7 +7666,22 @@ fn check_resolved_modules(mods: List<(Str, KProgram)>, written: List<(Str, KProg
     })?;
     let checked = check_module_imports_from(mods, mods);
     let _ = check_const_cycles(checked, decls)?;
-    v2_check_nat_ranges(decls)
+    let _ = v2_check_nat_ranges(decls)?;
+    List::fold(mods, Result::Ok(()), |prev, m| {
+        let _ = prev?;
+        let _ = elaborated_module(module_scope(m.0, strip_pub(program_items(m.1)), decls), m.1)?;
+        Result::Ok(())
+    })
+}
+
+// The declarations that module `name` with the items `own` can name. A later one hides an earlier one.
+fn module_scope(name: Str, own: List<KTopItem>, decls: List<(Str, List<KTopItem>)>) -> List<KTopItem> {
+    let others = List::fold(decls, [], |acc, m| if m.0 == name {
+        acc
+    } else {
+        List::concat(acc, m.1)
+    });
+    others ++ v2_shadowed_decls(name, own, decls) ++ v2_imported_resolved(name, own, decls) ++ own
 }
 
 fn collect_imported_seen(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
@@ -7919,18 +7936,44 @@ fn check_const_cycles<T>(checked: Result<T, Str>, decls: List<(Str, List<KTopIte
 }
 
 pub fn check_program_typed(prog: KProgram) -> Result<KChecked, Str> {
+    let (checked, _) = check_program_elaborated(prog)?;
+    Result::Ok(checked)
+}
+
+// `prog` with its names resolved and its surface forms desugared.
+fn resolved_program(prog: KProgram) -> Result<KProgram, Str> {
+    Result::Ok(List::fold(resolve_modules([("", prog)])?, prog, |_, m| m.1))
+}
+
+// Outcome of Stage 2 on `elab` as an elaboration of `src`, whatever Stage 1 infers for `src`.
+pub fn check_verified_corrupted(elab: KProgram, src: KProgram) -> Result<Unit, Str> {
+    let elab = resolved_program(elab)?;
+    verify_elaborated(strip_pub(program_items(elab)), elab, resolved_program(src)?)
+}
+
+// `prog` as the checker accepts it, and its elaboration.
+pub fn check_program_elaborated(prog: KProgram) -> Result<(KChecked, KProgram), Str> {
     let _ = check_parse_parity(prog)?;
     let written = program_items(prog);
     let _ = check_imports_visible(written, [])?;
     let _ = check_param_minimums(prog)?;
-    let prog = List::fold(resolve_modules([("", prog)])?, prog, |_, m| m.1);
+    let prog = resolved_program(prog)?;
     let items = strip_pub(program_items(prog));
     let _ = check_callable_names(items)?;
     let _ = v2_check_recursion([("", items)])?;
     let _ = check_v2_module("", prog, written, items, [])?;
     let checked = check_const_cycles(check_in_scope(prog, empty_check_env()), [("", items)])?;
     let _ = v2_check_nat_ranges([("", items)])?;
-    Result::Ok(checked)
+    let elab = elaborated_module(items, prog)?;
+    Result::Ok((checked, elab))
+}
+
+// `prog` with the types that Stage 1 infers, where `decls` declares the names in scope. Stage 2 accepts the
+// result as an elaboration of `prog`.
+fn elaborated_module(decls: List<KTopItem>, prog: KProgram) -> Result<KProgram, Str> {
+    let elab = elaborate_program(decls, prog)?;
+    let _ = verify_elaborated(decls, elab, prog)?;
+    Result::Ok(elab)
 }
 
 pub fn check_program(prog: KProgram) -> Result<KProgram, Str> {

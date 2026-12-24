@@ -6,6 +6,11 @@ use super::{
     load_program_with_overrides, parse_program, query_timeout,
 };
 use crate::lang::audit::review::{ensure_confined, resolve_confined_path};
+use crate::lang::ast::ConstNatExpr;
+use crate::lang::core_ir::{
+    CoreGenericArg, CoreProgram, CoreTy, Expr, FloatWidth, IntWidth, LawBody, LawDecl, MachineRef,
+    for_each_child,
+};
 use crate::lang::manifest::KayoWorkspace;
 use std::collections::BTreeSet;
 
@@ -327,6 +332,174 @@ fn checked<T>(result: Result<T, LangError>) -> (Option<String>, Option<RefusalPh
     }
 }
 
+fn nat_text(n: &ConstNatExpr) -> String {
+    let terms = n.terms();
+    if n.constant() == 0
+        && let Some((name, 1)) = terms.first_key_value()
+        && terms.len() == 1
+    {
+        return name.clone();
+    }
+    terms.iter().fold(n.constant().to_string(), |acc, (name, k)| format!("{acc}+{k}*{name}"))
+}
+
+fn applied(name: &str, args: &[String]) -> String {
+    if args.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}<{}>", args.join(","))
+    }
+}
+
+fn arg_text(arg: &CoreGenericArg) -> String {
+    match arg {
+        CoreGenericArg::Type(t) => ty_text(t),
+        CoreGenericArg::Nat(n) => nat_text(n),
+    }
+}
+
+fn machine_text(m: &MachineRef) -> String {
+    applied(&m.name, &m.args.iter().map(arg_text).collect::<Vec<_>>())
+}
+
+fn ty_text(ty: &CoreTy) -> String {
+    let generic = |name: &str, args: &[&CoreTy]| {
+        applied(name, &args.iter().map(|t| ty_text(t)).collect::<Vec<_>>())
+    };
+    match ty {
+        CoreTy::Unit => "Unit".into(),
+        CoreTy::Bool => "Bool".into(),
+        CoreTy::Str => "Str".into(),
+        CoreTy::Bytes => "Bytes".into(),
+        CoreTy::Int(w) => match w {
+            IntWidth::U8 => "U8",
+            IntWidth::U16 => "U16",
+            IntWidth::U32 => "U32",
+            IntWidth::U64 => "U64",
+            IntWidth::I64 => "I64",
+            IntWidth::U256 => "U256",
+            IntWidth::Int => "Int",
+        }
+        .into(),
+        CoreTy::Float(FloatWidth::F32) => "F32".into(),
+        CoreTy::Float(FloatWidth::F64) => "F64".into(),
+        CoreTy::Pair(a, b) => format!("({},{})", ty_text(a), ty_text(b)),
+        CoreTy::List(t) => generic("List", &[t]),
+        CoreTy::Option(t) => generic("Option", &[t]),
+        CoreTy::Result(t, e) => generic("Result", &[t, e]),
+        CoreTy::Map(k, v) => generic("Map", &[k, v]),
+        CoreTy::Set(t) => generic("Set", &[t]),
+        CoreTy::Struct(n, ts) | CoreTy::Enum(n, ts) => generic(n, &ts.iter().collect::<Vec<_>>()),
+        CoreTy::MachineState(m) => machine_text(m),
+        CoreTy::Trace(m) => format!("Trace<{}>", machine_text(m)),
+        CoreTy::Step(m) => format!("Step<{}>", machine_text(m)),
+        CoreTy::Tapes(m) => format!("Tapes<{}>", machine_text(m)),
+        CoreTy::TypeParam(n) => n.clone(),
+        CoreTy::Nat(n) => nat_text(n),
+    }
+}
+
+/// Machine and generic arguments of the record `M__A__B__Inst`, to which Core lowers the initializer of a
+/// sub-machine `M<A, B>`. An argument that is itself generic is not recovered.
+fn submachine_args(record: &str) -> Option<(&str, String)> {
+    let (machine, args) = record.strip_suffix("__Inst")?.split_once("__")?;
+    Some((machine, args.replace("__", ",")))
+}
+
+/// Generic arguments of the calls in a program, in source order for each `decl#callee`.
+#[derive(Default)]
+struct ElabCalls(BTreeMap<String, Vec<String>>);
+
+impl ElabCalls {
+    fn push(&mut self, decl: &str, callee: &str, args: String) {
+        self.0.entry(format!("{decl}#{callee}")).or_default().push(args);
+    }
+
+    fn visit(&mut self, decl: &str, e: &Expr) {
+        if let Expr::Call { callee: name, generic_args, .. }
+        | Expr::MachineInit { machine: name, generic_args, .. }
+        | Expr::MachineRun { machine: name, generic_args, .. } = e
+            && !generic_args.is_empty()
+        {
+            let args: Vec<_> = generic_args.iter().map(arg_text).collect();
+            self.push(decl, name, args.join(","));
+        } else if let Expr::StructLit { name, base: None, .. } = e
+            && let Some((machine, args)) = submachine_args(name)
+        {
+            self.push(decl, machine, args);
+        }
+        for_each_child(e, &mut |child| self.visit(decl, child));
+    }
+
+    fn visit_law(&mut self, prefix: &str, law: &LawDecl) {
+        let (LawBody::Expr(e)
+        | LawBody::ForallVal { body: e, .. }
+        | LawBody::Steps { body: e, .. }
+        | LawBody::Runs { body: e, .. }) = &law.body;
+        self.visit(&format!("{prefix}{}", law.name), e);
+    }
+}
+
+/// One line `decl#callee#ordinal<args>` for each call of a generic `fn` or machine in `core`.
+fn elab_calls(core: &CoreProgram) -> String {
+    let mut calls = ElabCalls::default();
+    for c in &core.consts {
+        calls.visit(&c.name, &c.value);
+    }
+    for iface in core.hooks.iter().chain(&core.abis) {
+        for law in &iface.laws {
+            calls.visit_law(&format!("{}::", iface.name), law);
+        }
+    }
+    for f in &core.fns {
+        for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+            calls.visit(&f.name, e);
+        }
+    }
+    for g in &core.grammars {
+        for r in g.all_rules() {
+            r.for_each_expr(|e| calls.visit(&g.name, e));
+        }
+    }
+    for m in &core.machines {
+        for r in &m.rules {
+            r.for_each_expr(|e| calls.visit(&format!("{}::{}", m.name, r.name), e));
+        }
+    }
+    for law in &core.laws {
+        calls.visit_law("", law);
+    }
+    for group in &core.law_groups {
+        for law in &group.laws {
+            calls.visit_law(&format!("{}::", group.name), law);
+        }
+    }
+    for q in &core.queries {
+        calls.visit(&q.name, &q.body);
+    }
+    for t in &core.tests {
+        let decl = format!("test {}", t.name);
+        for h in &t.hook_binds {
+            for e in h.args.iter().chain([&h.result]) {
+                calls.visit(&decl, e);
+            }
+        }
+        calls.visit(&decl, &t.body);
+    }
+    let lines = calls.0.iter().flat_map(|(key, args)| {
+        args.iter().enumerate().map(move |(i, args)| format!("{key}#{i}<{args}>\n"))
+    });
+    lines.collect()
+}
+
+/// Outcome of the Rust checker on `src`: the [`elab_calls`] of the program, or its refusal.
+fn elab_calls_oracle(src: &str) -> (Option<String>, Option<RefusalPhase>) {
+    match parse_program(src).and_then(|prog| check_and_elaborate(&prog)) {
+        Ok(core) => (Some(format!("ok:{}", elab_calls(&core))), None),
+        refused => checked(refused),
+    }
+}
+
 pub(super) fn prepare(
     manifest: &KayoFlowManifest,
     entry: &KayoFlowCaseEntry,
@@ -403,6 +576,7 @@ pub(super) fn prepare(
                 "kayo-dsl-check" if !entry.modules() => {
                     checked(parse_program(src).and_then(|prog| check_and_elaborate(&prog)))
                 }
+                "kayo-dsl-elab" if !entry.modules() => elab_calls_oracle(src),
                 "kayo-dsl-modules" if entry.modules() => checked(
                     load_program_with_overrides(&root, &sources)
                         .and_then(|prog| check_and_elaborate(&prog)),
@@ -426,4 +600,71 @@ pub(super) fn prepare(
         return Err(error(format!("no projection for {}", entry.id)));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::core_eval::{EvalOutcome, eval_fn_with_coverage};
+    use crate::lang::val::Val;
+
+    fn text(v: &Val) -> &str {
+        let Val::Str(s) = v else {
+            panic!("expected text, found {v:?}");
+        };
+        s
+    }
+
+    fn elab_calls_of_spec(spec: &CoreProgram, src: &str) -> String {
+        let args = vec![Val::Str(src.to_owned())];
+        let (out, _, _) = eval_fn_with_coverage(spec, "elab_calls_kayo_source", args, &BTreeMap::new());
+        match out {
+            EvalOutcome::Finished(Val::Ok(v)) => format!("ok:{}", text(&v)),
+            EvalOutcome::Finished(Val::Err(v)) => format!("refused:{}", text(&v)),
+            other @ (EvalOutcome::Finished(_) | EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. }) => {
+                format!("{other:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn self_hosted_elaboration_infers_the_type_arguments_of_the_rust_checker() {
+        #[derive(Deserialize)]
+        struct Matrix {
+            case: Vec<Row>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            source: String,
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang");
+        let (_, spec) = crate::lang::load_and_elaborate_with_overrides(
+            &dir.join("spec/main.kayo"),
+            &BTreeMap::new(),
+        )
+        .expect("spec");
+        let matrix = fs::read_to_string(dir.join("corpus/refusal-matrix.toml")).expect("matrix");
+        let matrix: Matrix = toml::from_str(&matrix).expect("matrix rows");
+        let mut sources: Vec<_> = (matrix.case.into_iter().enumerate())
+            .map(|(i, row)| (format!("matrix row {i}"), row.source))
+            .collect();
+        for file in fs::read_dir(dir.join("corpus")).expect("corpus") {
+            let path = file.expect("corpus entry").path();
+            if path.extension().is_some_and(|e| e == "kayo") {
+                sources.push((path.display().to_string(), fs::read_to_string(&path).expect("source")));
+            }
+        }
+        let mut lines = 0;
+        let mut differ = Vec::new();
+        for (name, src) in &sources {
+            let rust = elab_calls_oracle(src).0.expect("outcome");
+            let hosted = elab_calls_of_spec(&spec, src);
+            lines += rust.lines().filter(|l| l.contains('#')).count();
+            if rust != hosted {
+                differ.push(format!("{name}\n  rust: {rust}\n  spec: {hosted}"));
+            }
+        }
+        assert!(differ.is_empty(), "{} of {}:\n{}", differ.len(), sources.len(), differ.join("\n"));
+        assert!(lines > 100, "only {lines} generic calls");
+    }
 }
