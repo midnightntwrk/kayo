@@ -25,8 +25,10 @@ open KayoPlausible
 #eval falsify { seed := 42 } (fun n : Int => n.tmod 256 ≥ 0)
 ```
 
-A pass counts at least one successful trial and gives no proof of the law.
-A run with no successful trial gives up, including a run configured with `tests := 0`.
+A pass counts exactly `tests` successful trials, with `tests` greater than zero, and gives no proof of the law.
+`check_passed` proves this property of `check`.
+A run that reaches `maxDiscards` before `tests` successful trials gives up and reports both the successful and the discarded trial counts.
+A run configured with `tests := 0` gives up.
 A false guard discards the trial.
 Replay a failure with the same configuration and generator definitions.
 The shrinker accepts the first failing candidate at each step and stops at a local minimum or the configured limit.
@@ -68,3 +70,16 @@ A terminal initial state has no edge and is discarded.
 Each shrink replays the machine with a smaller depth or a smaller initial state.
 Use `ArbitrarySuchThat` to generate and shrink initial states with a proof of a precondition, as in `KayoPlausible/Examples.lean`.
 Its generator returns `none` when it cannot satisfy the precondition.
+
+## Three-valued results
+
+`NotFalsified r` holds an `Option Bool` check result, where `none` means that the check ran out of fuel or did not apply.
+`NotFalsified` has no `Decidable` instance, so `kayo_plausible` refuses a goal that places it under a connective other than `∀`, `→`, `∧`, and `∨`.
+`∧` and `∨` combine results with Kleene logic: an unknown operand makes the trial a discard unless the other operand decides the result.
+
+## Crash simulation
+
+`ExecCrashModel.enabled` decides whether a state can step or terminate, and it has no default.
+`CrashSimCheck.crash` requires the specification state to be enabled, as `CrashSim.crash_sim` does.
+`CrashSimCheck.run` requires the specification recovery state to be able to step or finish before a crash during recovery, as `CrashSim.recover_crash_sim` does.
+`CrashSimCheck.crash_sound` and `CrashSimCheck.recover_sound` relate a `some true` result to `Sem.withCrash` for models that satisfy `ExecCrashModel.Sound`.

@@ -23,12 +23,20 @@ open KayoPlausible
 #guard (shrink [some (4 : Nat), none]).contains [some 2, none]
 #guard (shrink (some (2 : Nat), true)).contains (none, true)
 #guard (shrink (some (2 : Nat), true)).contains (some 2, false)
-#guard check {maxDiscards := 4} (∀ x : Nat, x < 0 → x = 1) == .gaveUp 4
-#guard check {tests := 0} (∀ x : Nat, x = x) == .gaveUp 0
-#guard check {tests := 0} false == .gaveUp 0
+#guard check {maxDiscards := 4} (∀ x : Nat, x < 0 → x = 1) == .gaveUp 0 4
+#guard check {tests := 0} (∀ x : Nat, x = x) == .gaveUp 0 0
+#guard check {tests := 0} false == .gaveUp 0 0
 #guard check {tests := 1} (∀ x : Nat, x = x) == .passed 1
 #guard (List.range 64).all fun n =>
-  !(check {tests := n % 8, maxDiscards := n / 8} (∀ x : Nat, x % 2 = 0 → x = x) matches .passed 0)
+  match check {tests := n % 8, maxDiscards := n / 8} (∀ x : Nat, x % 2 = 0 → x = x) with
+  | .passed k => k == n % 8 && k != 0
+  | .gaveUp k _ => k < n % 8 || n % 8 == 0
+  | .falsified .. => false
+#guard check {tests := 100, maxDiscards := 10} (∀ x : Nat, x = 123456789 → x = x) == .gaveUp 0 10
+#guard
+  match check {tests := 100} (∀ x : Nat, x = 0 → x = x) with
+  | .gaveUp k 1000 => 0 < k && k < 100
+  | _ => false
 #guard check {} (∀ x : UInt8, x + 1 > x) == .falsified "255" 0 42
 #guard
   match falsify {} (fun n : Int => n.tmod 256 ≥ 0) with
@@ -96,7 +104,7 @@ private def countdown : Nat → Option Nat
   | _ => false
 #guard
   let g : StepGen Nat countdown := ⟨pure none, shrink⟩
-  check {maxDiscards := 4} (g.onReachable (fun _ _ => true) (fun _ _ => "")) == .gaveUp 4
+  check {maxDiscards := 4} (g.onReachable (fun _ _ => true) (fun _ _ => "")) == .gaveUp 0 4
 #guard
   let g : StepGen Nat countdown := ⟨pure none, shrink⟩
   (g.paths.run 8 ⟨0⟩).1.isNone && (g.reachable.run 8 ⟨0⟩).1.isNone && (g.adjacent.run 8 ⟨0⟩).1.isNone
@@ -141,13 +149,14 @@ private meta def silent : ExecSem Nat Nat Bool := { step := fun n => some ([], n
 private meta def replay (clearLog : Bool) :
     CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × Nat) × Bool) Nat Nat where
   impl := {
+    enabled := fun _ => true
     crash := fun s => some (s, 0)
     recoverStart := fun d => some (d, false)
     recoverStep := fun r =>
       if r.2 then none else some ([], ((r.1.1 + r.1.2, if clearLog then 0 else r.1.2), true))
     recoverCrash := fun r => some r.1
     recoverDone := fun r => if r.2 then some ([1], r.1.1) else none }
-  spec := .atomic some fun d => some ([1], d)
+  spec := .atomic (fun _ => true) some fun d => some ([1], d)
   rel := (· == ·)
   relDisk := fun d1 d2 => d1.1 + d1.2 == d2
   relRec := fun r1 r2 => (if r1.2 then r1.1.1 else r1.1.1 + r1.1.2) == r2
@@ -173,6 +182,20 @@ private meta def uncrashable : CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × N
 #guard (replay true).recover 6 [1] (2, 3) 5 == some true
 #guard uncrashable.recover 16 [] (2, 3) 5 == some true
 #guard uncrashable.recover 16 [1] (2, 3) 5 == some false
+#guard ({ replay true with spec := .atomic (fun _ => false) some fun d => some ([1], d) }).crash 4 4
+  == some false
+#guard ({ replay true with impl := { (replay true).impl with enabled := fun _ => false } }).crash 4 4
+  == none
+#guard ({ replay true with spec := .atomic (fun _ => true) some fun _ => none }).recover 16 [1] (2, 3) 5
+  == some false
+#guard kleeneAnd none none == none && kleeneAnd (some true) none == none
+  && kleeneAnd none (some false) == some false && kleeneAnd (some true) (some true) == some true
+#guard kleeneOr none none == none && kleeneOr (some false) none == none
+  && kleeneOr none (some true) == some true && kleeneOr (some false) (some false) == some false
+#guard (Witnessed.report (∀ _ : Nat, NotFalsified none ∧ NotFalsified none) 100).getArgs[0]!.getAtomVal
+  == "gaveUp"
+#guard (Witnessed.report (∀ _ : Nat, NotFalsified none ∨ NotFalsified none) 100).getArgs[0]!.getAtomVal
+  == "gaveUp"
 #guard ({ replay true with measure := fun _ => 0 }).recover 16 [] (2, 3) 5 == some false
 #guard (Witnessed.report (∀ (d : Nat × Nat) (crashes : List Nat),
     NotFalsified ((replay true).recover 16 crashes d (d.1 + d.2))) 100).getArgs[0]!.getAtomVal
@@ -189,6 +212,9 @@ private meta def uncrashable : CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × N
 #guard (List.range 64).all fun n =>
   (Witnessed.report (∀ x : Nat, x % 2 = 0 → x = x) (n % 8)).getArgs[0]!.getAtomVal != "passed"
     || n % 8 != 0
+#guard
+  let report := (Witnessed.report (∀ x : Nat, (x == 0) → True) 100).getArgs.map (·.getAtomVal)
+  report[0]! == "gaveUp" && report[1]! != "100" && report[2]! == "1000"
 
 end
 
