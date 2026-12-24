@@ -4,22 +4,26 @@ import IrSpec.EvalCore
 open KayoSpec (Outcome)
 namespace KayoLangProofs.CoreIr
 
-mutual
-def ty : KayoSpec.CoreTy → KayoSpec.IrSpec.CoreTy
-  | .Atom a => .Atom a
-  | .App a b => .App a (tys b)
-
-def tys : List KayoSpec.CoreTy → List KayoSpec.IrSpec.CoreTy
-  | [] => []
-  | x :: xs => ty x :: tys xs
-end
-
 def varId : KayoSpec.VarId → KayoSpec.IrSpec.VarId
   | .Id a => .Id a
 
 def signed : KayoSpec.Signed → KayoSpec.IrSpec.Signed
   | .Positive a => .Positive a
   | .Negative a => .Negative a
+
+def natTerm : KayoSpec.NatTerm → KayoSpec.IrSpec.NatTerm
+  | .Term a b => .Term a (signed b)
+
+mutual
+def ty : KayoSpec.CoreTy → KayoSpec.IrSpec.CoreTy
+  | .Atom a => .Atom a
+  | .App a b => .App a (tys b)
+  | .Nat a b => .Nat (signed a) (b.map natTerm)
+
+def tys : List KayoSpec.CoreTy → List KayoSpec.IrSpec.CoreTy
+  | [] => []
+  | x :: xs => ty x :: tys xs
+end
 
 def bitPart : KayoSpec.BitPart → KayoSpec.IrSpec.BitPart
   | .Lit a b => .Lit a b
@@ -191,6 +195,7 @@ def node : KayoSpec.Node → KayoSpec.IrSpec.Node
   | .Quant a b c d => .Quant a (varId b) (varId c) (expr d)
   | .Builtin a b => .Builtin (builtin a) (exprs b)
   | .Call a b => .Call a (exprs b)
+  | .CallInst a b c d => .CallInst a (ty b) (tys c) (exprs d)
   | .Ctor a b c => .Ctor a b (exprs c)
   | .Variant a b c => .Variant a b (fieldExprs c)
   | .Record a b c => .Record a (maybeExpr b) (fieldExprs c)
@@ -220,6 +225,8 @@ end
 
 def paramName : KayoSpec.ParamName → KayoSpec.IrSpec.ParamName
   | .Name a => .Name a
+  | .ConstNat a => .ConstNat a
+  | .ConstNatMin a b => .ConstNatMin a b
 
 def param : KayoSpec.Param → KayoSpec.IrSpec.Param
   | .Arg a b => .Arg (varId a) (ty b)

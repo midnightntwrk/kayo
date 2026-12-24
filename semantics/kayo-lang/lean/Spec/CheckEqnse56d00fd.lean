@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem without_generic_traces_zero (t : KType) :
+    __kayo_fn_without_generic_traces_fuel 0 t = .timeout := rfl
+
+theorem without_generic_traces_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_without_generic_traces_step (__k + 1) (.call_without_generic_traces t) =
+      tagOutcome kayo_without_generic_tracesOut.ret_without_generic_traces (KayoProg.run (__kayo_body_without_generic_traces t) (runFuel kayo_without_generic_traces_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_without_generic_traces t) (runFuel kayo_without_generic_traces_step __k) kayo_without_generic_tracesOut.ret_without_generic_traces
+
+theorem without_generic_traces_succ (__k : Nat) (t : KType) :
+    __kayo_fn_without_generic_traces_fuel (__k + 1) t = KayoProg.run (__kayo_body_without_generic_traces t) (runFuel kayo_without_generic_traces_step __k) := by
+  unfold __kayo_fn_without_generic_traces_fuel
+  rw [without_generic_traces_raw_succ]
+  cases KayoProg.run (__kayo_body_without_generic_traces t) (runFuel kayo_without_generic_traces_step __k) <;> rfl
+
+theorem without_generic_traces_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_without_generic_traces_step __k (.call_without_generic_traces t) = tagOutcome kayo_without_generic_tracesOut.ret_without_generic_traces (__kayo_fn_without_generic_traces_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [without_generic_traces_raw_succ, without_generic_traces_succ]
+
+theorem without_generic_traces_return_tag (__k : Nat) (t : KType) (__out : kayo_without_generic_tracesOut)
+    (__h : runFuel kayo_without_generic_traces_step __k (.call_without_generic_traces t) = .ok __out) :
+    ∃ __v : KType, __out = .ret_without_generic_traces __v ∧ __kayo_fn_without_generic_traces_fuel __k t = .ok __v := by
+  rw [without_generic_traces_dispatch] at __h
+  cases __r : __kayo_fn_without_generic_traces_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem without_generic_traces_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_without_generic_traces (ε := ε) t) (runFuel kayo_without_generic_traces_step __k) =
+      match __kayo_fn_without_generic_traces_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_without_generic_traces KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, without_generic_traces_dispatch]
+  cases __kayo_fn_without_generic_traces_fuel __k t <;> rfl
+
+theorem without_generic_traces_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_without_generic_traces (ε := Empty) t) (runFuel kayo_without_generic_traces_step __k) = __kayo_fn_without_generic_traces_fuel __k t := by
+  unfold KayoProg.run
+  rw [without_generic_traces_request_eval]
+  cases __kayo_fn_without_generic_traces_fuel __k t <;> rfl
+
+
 theorem v2_is_nat_form_zero (t : KType) (consts : (KayoMap String Int)) :
     __kayo_fn_v2_is_nat_form_fuel 0 t consts = .timeout := rfl
 

@@ -362,7 +362,7 @@ theorem lower_let_head_inv {l : Nat} {p : KPat} {ty : KType} {rhs : KExpr} {ctx 
     (h : __kayo_fn_lower_let_head_fuel l p (some ty) rhs ctx = .ok (.ok out)) :
     ∃ l', l = l' + 1 ∧
       __kayo_fn_lower_expr_fuel l' rhs (__kayo_fn_expecting ctx (some ty)) = .ok (.ok out.2.2.1) ∧
-      __kayo_fn_sig_ty ty = .ok out.2.1 ∧
+      __kayo_fn_sig_ty ty ctx.env.nat_bounds = .ok out.2.1 ∧
       __kayo_fn_lower_pattern p (some ty) ctx = .ok (.ok (out.1, out.2.2.2)) := by
   cases l with
   | zero => cases h
@@ -373,7 +373,7 @@ theorem lower_let_head_inv {l : Nat} {p : KPat} {ty : KType} {rhs : KExpr} {ctx 
       KayoProg.eval_err, KayoProg.eval_pure, lower_expr_request_eval, KayoBody.lift,
       KayoProg.eval_lift] at h
     ocases hr : __kayo_fn_lower_expr_fuel l' rhs (__kayo_fn_expecting ctx (some ty)) at h
-    ocases1 hs : __kayo_fn_sig_ty ty at h
+    ocases1 hs : __kayo_fn_sig_ty ty ctx.env.nat_bounds at h
     ocases hp : __kayo_fn_lower_pattern p (some ty) ctx at h
     cases h
     exact ⟨l', rfl, hr, rfl, rfl⟩
@@ -401,8 +401,8 @@ theorem lower_pattern_var {x : String} {ty : Option KType} {ctx : LowerCtx}
   cases h
   exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem sig_ty_simple {ty : KType} (simple : simpleTy ty) :
-    ∃ atom, __kayo_fn_sig_ty ty = .ok (.Atom atom) ∧
+theorem sig_ty_simple {ty : KType} (nats : KayoMap String Int) (simple : simpleTy ty) :
+    ∃ atom, __kayo_fn_sig_ty ty nats = .ok (.Atom atom) ∧
       (atom = "Int" ∨ atom = "Bool" ∨ atom = "Str" ∨ atom = "Unit") := by
   rcases simple with rfl | rfl | rfl | rfl
   · exact ⟨"Int", rfl, by simp⟩
@@ -1022,7 +1022,7 @@ theorem let_ok (ih : ExprOk k) {x : String} {ty : KType} {rhs : KExpr} {body : K
   cases hl
   obtain ⟨l', _, hr, hsig, hpat⟩ := lower_let_head_inv hh
   obtain ⟨hp, hvars, hnext, hconsts⟩ := lower_pattern_var hpat
-  obtain ⟨atom, hatom, atoms⟩ := sig_ty_simple simple
+  obtain ⟨atom, hatom, atoms⟩ := sig_ty_simple ctx.env.nat_bounds simple
   dsimp only at hr hsig hp hvars hnext hconsts
   rw [hatom] at hsig
   cases hsig
@@ -1069,7 +1069,7 @@ theorem let_stmt_ok (ih : ExprOk k) (ihb : BlockOk k) {x : String} {ty : KType} 
   cases hl
   obtain ⟨l', _, hr, hsig, hpat⟩ := lower_let_head_inv hh
   obtain ⟨hp, hvars, hnext, hconsts⟩ := lower_pattern_var hpat
-  obtain ⟨atom, hatom, atoms⟩ := sig_ty_simple simple
+  obtain ⟨atom, hatom, atoms⟩ := sig_ty_simple ctx.env.nat_bounds simple
   dsimp only at hr hsig hp hvars hnext hconsts
   rw [hatom] at hsig
   cases hsig

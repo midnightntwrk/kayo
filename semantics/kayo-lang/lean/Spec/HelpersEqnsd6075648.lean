@@ -142,6 +142,50 @@ theorem resolve_literals_request_run (__k : Nat) (e : KExpr) (expected : (Option
   cases __kayo_fn_resolve_literals_fuel __k e expected <;> rfl
 
 
+theorem resolve_operands_zero (es : (List KExpr)) (tys : (List KType)) :
+    __kayo_fn_resolve_operands_fuel 0 es tys = .timeout := rfl
+
+theorem resolve_operands_raw_succ (__k : Nat) (es : (List KExpr)) (tys : (List KType)) :
+    runFuel kayo_fixed_literals_step (__k + 1) (.call_resolve_operands es tys) =
+      tagOutcome kayo_fixed_literalsOut.ret_resolve_operands (KayoProg.run (__kayo_body_resolve_operands es tys) (runFuel kayo_fixed_literals_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_operands es tys) (runFuel kayo_fixed_literals_step __k) kayo_fixed_literalsOut.ret_resolve_operands
+
+theorem resolve_operands_succ (__k : Nat) (es : (List KExpr)) (tys : (List KType)) :
+    __kayo_fn_resolve_operands_fuel (__k + 1) es tys = KayoProg.run (__kayo_body_resolve_operands es tys) (runFuel kayo_fixed_literals_step __k) := by
+  unfold __kayo_fn_resolve_operands_fuel
+  rw [resolve_operands_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_operands es tys) (runFuel kayo_fixed_literals_step __k) <;> rfl
+
+theorem resolve_operands_dispatch (__k : Nat) (es : (List KExpr)) (tys : (List KType)) :
+    runFuel kayo_fixed_literals_step __k (.call_resolve_operands es tys) = tagOutcome kayo_fixed_literalsOut.ret_resolve_operands (__kayo_fn_resolve_operands_fuel __k es tys) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_operands_raw_succ, resolve_operands_succ]
+
+theorem resolve_operands_return_tag (__k : Nat) (es : (List KExpr)) (tys : (List KType)) (__out : kayo_fixed_literalsOut)
+    (__h : runFuel kayo_fixed_literals_step __k (.call_resolve_operands es tys) = .ok __out) :
+    ∃ __v : (List KExpr), __out = .ret_resolve_operands __v ∧ __kayo_fn_resolve_operands_fuel __k es tys = .ok __v := by
+  rw [resolve_operands_dispatch] at __h
+  cases __r : __kayo_fn_resolve_operands_fuel __k es tys <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_operands_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (tys : (List KType)) :
+    KayoProg.eval (__kayo_req_resolve_operands (ε := ε) es tys) (runFuel kayo_fixed_literals_step __k) =
+      match __kayo_fn_resolve_operands_fuel __k es tys with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_operands KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_operands_dispatch]
+  cases __kayo_fn_resolve_operands_fuel __k es tys <;> rfl
+
+theorem resolve_operands_request_run (__k : Nat) (es : (List KExpr)) (tys : (List KType)) :
+    KayoProg.run (__kayo_req_resolve_operands (ε := Empty) es tys) (runFuel kayo_fixed_literals_step __k) = __kayo_fn_resolve_operands_fuel __k es tys := by
+  unfold KayoProg.run
+  rw [resolve_operands_request_eval]
+  cases __kayo_fn_resolve_operands_fuel __k es tys <;> rfl
+
+
 theorem resolve_return_zero (b : KBlock) (ty : KType) :
     __kayo_fn_resolve_return_fuel 0 b ty = .timeout := rfl
 

@@ -98,4 +98,48 @@ theorem width_hint_request_run (__k : Nat) (e : KExpr) (scope : (KayoMap String 
   cases __kayo_fn_width_hint_fuel __k e scope <;> rfl
 
 
+theorem escape_canon_str_loop_zero (s : String) (start : UInt64) (idx : UInt64) :
+    __kayo_fn_escape_canon_str_loop_fuel 0 s start idx = .timeout := rfl
+
+theorem escape_canon_str_loop_raw_succ (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    runFuel kayo_escape_canon_str_loop_step (__k + 1) (.call_escape_canon_str_loop s start idx) =
+      tagOutcome kayo_escape_canon_str_loopOut.ret_escape_canon_str_loop (KayoProg.run (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k) kayo_escape_canon_str_loopOut.ret_escape_canon_str_loop
+
+theorem escape_canon_str_loop_succ (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    __kayo_fn_escape_canon_str_loop_fuel (__k + 1) s start idx = KayoProg.run (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k) := by
+  unfold __kayo_fn_escape_canon_str_loop_fuel
+  rw [escape_canon_str_loop_raw_succ]
+  cases KayoProg.run (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k) <;> rfl
+
+theorem escape_canon_str_loop_dispatch (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    runFuel kayo_escape_canon_str_loop_step __k (.call_escape_canon_str_loop s start idx) = tagOutcome kayo_escape_canon_str_loopOut.ret_escape_canon_str_loop (__kayo_fn_escape_canon_str_loop_fuel __k s start idx) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [escape_canon_str_loop_raw_succ, escape_canon_str_loop_succ]
+
+theorem escape_canon_str_loop_return_tag (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) (__out : kayo_escape_canon_str_loopOut)
+    (__h : runFuel kayo_escape_canon_str_loop_step __k (.call_escape_canon_str_loop s start idx) = .ok __out) :
+    ∃ __v : String, __out = .ret_escape_canon_str_loop __v ∧ __kayo_fn_escape_canon_str_loop_fuel __k s start idx = .ok __v := by
+  rw [escape_canon_str_loop_dispatch] at __h
+  cases __r : __kayo_fn_escape_canon_str_loop_fuel __k s start idx <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem escape_canon_str_loop_request_eval {ε : Type} (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    KayoProg.eval (__kayo_req_escape_canon_str_loop (ε := ε) s start idx) (runFuel kayo_escape_canon_str_loop_step __k) =
+      match __kayo_fn_escape_canon_str_loop_fuel __k s start idx with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_escape_canon_str_loop KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, escape_canon_str_loop_dispatch]
+  cases __kayo_fn_escape_canon_str_loop_fuel __k s start idx <;> rfl
+
+theorem escape_canon_str_loop_request_run (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    KayoProg.run (__kayo_req_escape_canon_str_loop (ε := Empty) s start idx) (runFuel kayo_escape_canon_str_loop_step __k) = __kayo_fn_escape_canon_str_loop_fuel __k s start idx := by
+  unfold KayoProg.run
+  rw [escape_canon_str_loop_request_eval]
+  cases __kayo_fn_escape_canon_str_loop_fuel __k s start idx <;> rfl
+
+
 end KayoSpec
