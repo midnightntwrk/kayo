@@ -1074,10 +1074,10 @@ pub fn validate_obligation_query_for_driver(
 fn bind_query_args(binding: QueryHarnessBinding, case: &CaseAuditEntry) -> Vec<Val> {
     match binding {
         QueryHarnessBinding::Nullary => Vec::new(),
-        QueryHarnessBinding::Source => vec![Val::Str(case.source.clone())],
+        QueryHarnessBinding::Source => vec![Val::str(case.source.clone())],
         QueryHarnessBinding::SourceAndOutcome => vec![
-            Val::Str(case.source.clone()),
-            Val::Str(case.outcome_summary.clone()),
+            Val::str(case.source.clone()),
+            Val::str(case.outcome_summary.clone()),
         ],
     }
 }

@@ -1281,7 +1281,7 @@ pub const fn token_decoder_for_type(ty: &TypeExpr) -> TokenDecoder {
 pub fn parse_token_val_for_type(ty: &TypeExpr, text: &str) -> Option<crate::lang::val::Val> {
     use crate::lang::val::Val;
     match token_decoder_for_type(ty) {
-        TokenDecoder::Str => Some(Val::Str(text.to_owned())),
+        TokenDecoder::Str => Some(Val::str(text)),
         TokenDecoder::Bool => match text {
             "true" => Some(Val::Bool(true)),
             "false" => Some(Val::Bool(false)),

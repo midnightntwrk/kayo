@@ -426,12 +426,12 @@ fn hosted_probe(hosted: &CoreProgram, w: &str, op: &str, args: &[&str]) -> Strin
     let out = eval_fn_with_coverage(
         hosted,
         "eval_fixed_width_probe",
-        vec![Val::Str(w.to_owned()), Val::Str(op.to_owned()), Val::List(list.into())],
+        vec![Val::str(w), Val::str(op), Val::List(list.into())],
         &BTreeMap::new(),
     )
     .0;
     match out {
-        EvalOutcome::Finished(Val::Str(s)) => s,
+        EvalOutcome::Finished(Val::Str(s)) => s.to_string(),
         other => format!("host:{other:?}"),
     }
 }
@@ -575,7 +575,7 @@ fn fixed_width_self_hosted_source_evaluation_matches_core_eval() {
     let got = match eval_fn_with_coverage(
         &hosted,
         "eval_kayo_source",
-        vec![Val::Str(BOUNDARY_SPEC.to_owned())],
+        vec![Val::str(BOUNDARY_SPEC)],
         &BTreeMap::new(),
     )
     .0

@@ -102,7 +102,7 @@ impl SelfHosted {
         items
             .iter()
             .filter_map(|item| match item {
-                Val::Ctor(_, v, args) if v == "Fn" => Some(&args[0]),
+                Val::Ctor(cv) if cv.variant == "Fn" => Some(&cv.args[0]),
                 _ => None,
             })
             .map(|decl| {
@@ -115,9 +115,9 @@ impl SelfHosted {
 
     /// `ok` or the static refusal code of a whole program.
     fn check(&self, src: &str) -> String {
-        match self.call("check_kayo_source", vec![Val::Str(src.to_owned())]) {
+        match self.call("check_kayo_source", vec![Val::str(src)]) {
             Val::Ok(v) | Val::Err(v) => match *v {
-                Val::Str(s) => s,
+                Val::Str(s) => s.to_string(),
                 other => panic!("{other:?}"),
             },
             other => panic!("{other:?}"),
@@ -127,7 +127,7 @@ impl SelfHosted {
 
 fn fields<'v>(v: &'v Val, variant: &str) -> &'v [Val] {
     match v {
-        Val::Ctor(_, got, args) if got == variant => args,
+        Val::Ctor(cv) if cv.variant == variant => &cv.args,
         other => panic!("expected {variant}, got {other:?}"),
     }
 }
@@ -575,8 +575,8 @@ fn rule_where_blocks_parse_check_and_evaluate_equally() {
             continue;
         }
         if code == "ok" {
-            let want = Val::Ok(Box::new(Val::Str(value.to_owned())));
-            let hosted = spec.call("eval_kayo_source", vec![Val::Str(src.clone())]);
+            let want = Val::Ok(Box::new(Val::str(value)));
+            let hosted = spec.call("eval_kayo_source", vec![Val::str(src.clone())]);
             let core = evaluate_leg(CompareLeg::CoreEval, &src);
             let finished = CanonicalOutcome::Finished {
                 value: value.to_owned(),

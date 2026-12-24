@@ -260,7 +260,8 @@ pub fn collect_q0_observations(
             .collect();
     let render = |name: &str, project_event: bool| -> Result<String, GateFailure> {
         match outcomes.get(name) {
-            Some(EvalOutcome::Finished(Val::Step { event, .. })) if project_event => {
+            Some(EvalOutcome::Finished(Val::Step(step))) if project_event => {
+                let event = &step.event;
                 Ok(format!("{event:?}"))
             }
             Some(EvalOutcome::Finished(v)) => Ok(format!("{v:?}")),
@@ -1139,7 +1140,7 @@ fn secret_sensitivity(core: &CoreProgram, claim: &CtClaim) -> Option<Result<usiz
             };
             fields.insert(fd.name.clone(), scalar_val(&fd.ty, n)?);
         }
-        Some(Val::Struct(sname.clone(), fields))
+        Some(Val::structure(sname.clone(), fields))
     };
     let mut outcomes: BTreeMap<String, u8> = BTreeMap::new();
     for variant in [0u8, 1, 2, 7] {

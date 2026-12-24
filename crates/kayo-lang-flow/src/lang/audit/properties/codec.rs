@@ -143,7 +143,7 @@ fn literal_domain(m: &MappingDecl) -> Option<Vec<Val>> {
     let mut raws = vec![];
     for arm in &m.arms {
         match &arm.lhs {
-            Pat::Str(s) => raws.push(Val::Str(s.clone())),
+            Pat::Str(s) => raws.push(Val::str(s.clone())),
             Pat::Int(n) if width == IntWidth::Int => raws.push(Val::Z((*n).into())),
             Pat::Int(n) if width == IntWidth::U256 => {
                 raws.push(Val::U256(crate::lang::u256::KayoU256::from_i128(*n)?));

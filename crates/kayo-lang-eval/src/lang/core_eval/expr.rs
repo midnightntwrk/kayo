@@ -10,6 +10,7 @@ use super::stdlib::{apply_binop, checked_int, coerce_type, eval_qual_call};
 use super::{
     CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, with_hooks, with_mode,
 };
+use crate::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal};
 use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause,
     StatePat, TypeExpr, UnOp, VarId,
@@ -19,6 +20,7 @@ use crate::lang::grammar_lr::lex_grammar_source;
 use crate::lang::val::ListVal;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[expect(clippy::too_many_lines, reason = "exhaustive core expression dispatch")]
 pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
@@ -67,7 +69,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         }
         Expr::Str(s, _) => {
             w.last_node_id.set(None);
-            EvalFlow::Ok(Val::Str(s.clone()))
+            EvalFlow::Ok(Val::str(s.clone()))
         }
         Expr::Const(n, _) => {
             w.last_node_id.set(None);
@@ -413,12 +415,12 @@ pub(super) fn eval_machine_init(
     let init_st = init_machine_state(m, &w.program.machines);
     w.last_node_id.set(None);
     EvalFlow::Ok(Val::List(
-        vec![Val::Step {
+        vec![Val::step(StepVal {
             machine: m.name.clone(),
             tapes: init_tapes,
-            state: Box::new(init_st),
-            event: Box::new(Val::None),
-        }]
+            state: init_st,
+            event: Val::None,
+        })]
         .into(),
     ))
 }
@@ -475,12 +477,12 @@ pub(super) fn eval_machine_run_last(
         last_event = step.event;
     }
     w.last_node_id.set(None);
-    EvalFlow::Ok(Val::Step {
+    EvalFlow::Ok(Val::step(StepVal {
         machine: m.name.clone(),
         tapes,
-        state: Box::new(cur_st),
-        event: Box::new(last_event),
-    })
+        state: cur_st,
+        event: last_event,
+    }))
 }
 
 pub(super) fn eval_machine_run(
@@ -507,12 +509,12 @@ pub(super) fn eval_machine_run(
         Err(flow) => return flow,
     };
     let init_st = init_machine_state(m, &w.program.machines);
-    let trace = ListVal::from(vec![Val::Step {
+    let trace = ListVal::from(vec![Val::step(StepVal {
         machine: m.name.clone(),
         tapes: init_tapes.clone(),
-        state: Box::new(init_st.clone()),
-        event: Box::new(Val::None),
-    }]);
+        state: init_st.clone(),
+        event: Val::None,
+    })]);
     let res = run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, &w2);
     w.last_node_id.set(None);
     res
@@ -542,31 +544,26 @@ pub(super) fn eval_method_call(
     let Val::List(mut trace) = base_v else {
         return EvalFlow::Refused("invalid-trace-method".to_owned());
     };
-    let Some(Val::Step {
-        machine,
-        tapes,
-        state,
-        ..
-    }) = trace.last().cloned()
-    else {
+    let Some(Val::Step(last)) = trace.last().cloned() else {
         return EvalFlow::Refused("invalid-trace-method".to_owned());
     };
-    let Some(&m) = w.machines.get(&machine) else {
+    let StepVal { machine, tapes, state, .. } = &*last;
+    let Some(&m) = w.machines.get(machine) else {
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
     if method == "resume" && arg_vals.is_empty() {
-        let res = run_machine_loop(m, tapes, *state, &[], env, trace, w);
+        let res = run_machine_loop(m, tapes.clone(), state.clone(), &[], env, trace, w);
         w.last_node_id.set(None);
         return res;
     }
-    match invoke_input_rule(m, method, arg_vals, &tapes, &state, w) {
+    match invoke_input_rule(m, method, arg_vals, tapes, state, w) {
         StepFlow::Stepped(step) => {
-            trace.push(Val::Step {
+            trace.push(Val::step(StepVal {
                 machine: m.name.clone(),
                 tapes: step.tapes,
-                state: Box::new(step.state),
-                event: Box::new(step.event),
-            });
+                state: step.state,
+                event: step.event,
+            }));
             w.last_node_id.set(None);
             EvalFlow::Ok(Val::List(trace))
         }
@@ -674,7 +671,7 @@ pub(super) fn eval_qual_call_expr(
         return match target {
             crate::lang::core_ir::QualTarget::Ctor {
                 enum_name, variant, ..
-            } => EvalFlow::Ok(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())),
+            } => EvalFlow::Ok(Val::ctor(enum_name.clone(), variant.clone(), Vec::new())),
             crate::lang::core_ir::QualTarget::Builtin(_)
             | crate::lang::core_ir::QualTarget::Hook { .. } => {
                 EvalFlow::Refused("unknown-qual-call".to_owned())
@@ -763,9 +760,9 @@ pub(super) fn eval_ctor_struct(
         ));
         w.last_node_id.set(Some(syn_id));
     }
-    EvalFlow::Ok(Val::CtorStruct(
-        enum_name.to_owned(),
-        variant.to_owned(),
+    EvalFlow::Ok(Val::ctor_struct(
+        enum_name,
+        variant,
         map,
     ))
 }
@@ -787,13 +784,13 @@ pub(super) fn eval_struct_lit(
     let mut map = if let Some(b) = base {
         w.last_node_id.set(None);
         match eval_expr(b, w, env) {
-            EvalFlow::Ok(Val::Struct(_, bm)) => {
+            EvalFlow::Ok(Val::Struct(sv)) => {
                 if let Some(base_nid) = w.last_node_id.get()
                     && let Some(node) = w.cst_nodes.borrow().get(&base_nid)
                 {
                     field_nids.clone_from(&node.fields);
                 }
-                bm
+                Arc::unwrap_or_clone(sv).fields
             }
             EvalFlow::Ok(_) => return EvalFlow::Refused("update-non-struct".to_owned()),
             other => return other,
@@ -829,7 +826,7 @@ pub(super) fn eval_struct_lit(
         ));
         w.last_node_id.set(Some(syn_id));
     }
-    EvalFlow::Ok(Val::Struct(name.to_owned(), map))
+    EvalFlow::Ok(Val::structure(name, map))
 }
 
 pub(super) fn eval_list_lit(es: &[Expr], w: &World<'_>, env: &mut Env) -> EvalFlow {
@@ -936,7 +933,8 @@ fn borrow_field<'e>(
     match (base, field) {
         (Val::Tuple(a, _), "0") => Some((&**a, w.child_node_id(base_nid, 0))),
         (Val::Tuple(_, b), "1") => Some((&**b, w.child_node_id(base_nid, 1))),
-        (Val::Struct(name, m), _) => {
+        (Val::Struct(sv), _) => {
+            let StructVal { name, fields: m } = &**sv;
             let nid = if name == "Cst" && field == "ast" {
                 base_nid
             } else {
@@ -944,9 +942,12 @@ fn borrow_field<'e>(
             };
             Some((m.get(field)?, nid))
         }
-        (Val::CtorStruct(_, _, m), _) => Some((m.get(field)?, w.field_node_id(base_nid, field))),
-        (Val::Step { state, .. }, "state") => Some((&**state, None)),
-        (Val::Step { event, .. }, "event") => Some((&**event, None)),
+        (Val::CtorStruct(csv), _) => {
+            let m = &csv.fields;
+            Some((m.get(field)?, w.field_node_id(base_nid, field)))
+        }
+        (Val::Step(step), "state") => Some((&step.state, None)),
+        (Val::Step(step), "event") => Some((&step.event, None)),
         (Val::List(vs), "last") => {
             Some((vs.last()?, w.child_node_id(base_nid, vs.len() - 1)))
         }
@@ -985,7 +986,8 @@ pub(super) fn eval_field(base: &Expr, field: &str, w: &World<'_>, env: &mut Env)
             w.last_node_id.set(w.child_node_id(base_nid, 1));
             EvalFlow::Ok(*b)
         }
-        EvalFlow::Ok(Val::Struct(sn, m)) => {
+        EvalFlow::Ok(Val::Struct(sv)) => {
+            let StructVal { name: sn, fields: m } = &*sv;
             if sn == "Cst" && field == "ast" {
                 w.last_node_id.set(base_nid);
             } else {
@@ -996,24 +998,20 @@ pub(super) fn eval_field(base: &Expr, field: &str, w: &World<'_>, env: &mut Env)
                 EvalFlow::Ok,
             )
         }
-        EvalFlow::Ok(Val::CtorStruct(_, _, m)) => {
+        EvalFlow::Ok(Val::CtorStruct(csv)) => {
+            let m = &csv.fields;
             w.last_node_id.set(w.field_node_id(base_nid, field));
             m.get(field).cloned().map_or_else(
                 || EvalFlow::Refused("missing-field".to_owned()),
                 EvalFlow::Ok,
             )
         }
-        EvalFlow::Ok(Val::Step {
-            tapes,
-            state,
-            event,
-            ..
-        }) => {
+        EvalFlow::Ok(Val::Step(step)) => {
             w.last_node_id.set(None);
             match field {
-                "tapes" => EvalFlow::Ok(Val::Struct("Tapes".to_owned(), tapes)),
-                "state" => EvalFlow::Ok(*state),
-                "event" => EvalFlow::Ok(*event),
+                "tapes" => EvalFlow::Ok(Val::structure("Tapes", step.tapes.clone())),
+                "state" => EvalFlow::Ok(step.state.clone()),
+                "event" => EvalFlow::Ok(step.event.clone()),
                 _ => EvalFlow::Refused("missing-field".to_owned()),
             }
         }
@@ -1215,10 +1213,13 @@ pub(super) fn eval_call_expr(
     w.last_node_id.set(None);
     match target {
         CalleeTarget::Builtin(BuiltinOp::SpanOf) => match vals.as_slice() {
-            [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("span") {
-                Some(sp) => EvalFlow::Ok(sp.clone()),
-                None => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
-            },
+            [Val::Struct(sv)] if sv.name == "Cst" => {
+                let fields = &sv.fields;
+                match fields.get("span") {
+                    Some(sp) => EvalFlow::Ok(sp.clone()),
+                    None => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
+                }
+            }
             [_] => {
                 let found = arg_nids
                     .first()
@@ -1299,16 +1300,19 @@ pub(super) fn eval_call_expr(
                         let mut fields = BTreeMap::new();
                         fields.insert("ast".to_owned(), tree.ast);
                         fields.insert("span".to_owned(), tree.root_span.to_val());
-                        fields.insert("text".to_owned(), Val::Str(text));
-                        EvalFlow::Ok(Val::Some(Box::new(Val::Struct("Cst".to_owned(), fields))))
+                        fields.insert("text".to_owned(), Val::str(text));
+                        EvalFlow::Ok(Val::Some(Box::new(Val::structure("Cst", fields))))
                     }
                     _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
                 },
                 GrammarOp::UnparseCst => match vals.as_slice() {
-                    [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("text") {
-                        Some(v @ Val::Str(_)) => EvalFlow::Ok(v.clone()),
-                        _ => EvalFlow::Refused("missing-field".to_owned()),
-                    },
+                    [Val::Struct(sv)] if sv.name == "Cst" => {
+                        let fields = &sv.fields;
+                        match fields.get("text") {
+                            Some(v @ Val::Str(_)) => EvalFlow::Ok(v.clone()),
+                            _ => EvalFlow::Refused("missing-field".to_owned()),
+                        }
+                    }
                     _ => EvalFlow::Refused("missing-field".to_owned()),
                 },
                 GrammarOp::ParseBytes => match vals.as_slice() {
@@ -1339,12 +1343,12 @@ pub(super) fn eval_call_expr(
                             }
                         } else if g.is_data_dependent() {
                             match super::grammar_ddg::unparse_ddg_str(g, ast_val, w) {
-                                Some(s) => EvalFlow::Ok(Val::Str(s)),
+                                Some(s) => EvalFlow::Ok(Val::str(s)),
                                 None => EvalFlow::Refused("unparse-failed".to_owned()),
                             }
                         } else {
                             match crate::lang::cst::unparse_ast(g, ast_val) {
-                                Some(s) => EvalFlow::Ok(Val::Str(s)),
+                                Some(s) => EvalFlow::Ok(Val::str(s)),
                                 None => EvalFlow::Refused("unparse-failed".to_owned()),
                             }
                         };
@@ -1366,7 +1370,7 @@ pub(super) fn eval_call_expr(
                         } else {
                             let lexed = lex_grammar_source(g, src)
                                 .into_iter()
-                                .map(Val::Str)
+                                .map(Val::str)
                                 .collect();
                             EvalFlow::Ok(Val::List(lexed))
                         }
@@ -1545,13 +1549,15 @@ fn record_ast_unparse_hits(
     cov: &mut crate::lang::coverage::RichCoverageCollector,
 ) {
     match val {
-        Val::Ctor(en, vn, args) => {
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: en, variant: vn, args } = &**cv;
             cov.record_grammar_unparse(&format!("{grammar}::{en}::{vn}"));
             for a in args {
                 record_ast_unparse_hits(grammar, a, cov);
             }
         }
-        Val::CtorStruct(en, vn, fields) => {
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: en, variant: vn, fields } = &**csv;
             cov.record_grammar_unparse(&format!("{grammar}::{en}::{vn}"));
             for v in fields.values() {
                 record_ast_unparse_hits(grammar, v, cov);

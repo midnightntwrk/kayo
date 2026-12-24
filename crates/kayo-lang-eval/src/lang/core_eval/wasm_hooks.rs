@@ -3,6 +3,7 @@
 
 use super::stdlib::{coerce_type, mask_width};
 use super::{EvalFlow, Val};
+use crate::lang::val::CtorVal;
 use crate::lang::core_ir::IntWidth;
 use crate::lang::core_ir::TypeExpr;
 use crate::lang::u256::KayoU256;
@@ -143,7 +144,7 @@ pub fn val_to_component_val(
         (Val::Bool(b), _) => Ok(ComponentVal::Bool(*b)),
         (Val::F32(x), _) => Ok(ComponentVal::F32(x.to_bits())),
         (Val::F64(x), _) => Ok(ComponentVal::F64(x.to_bits())),
-        (Val::Str(s), _) => Ok(ComponentVal::String(s.clone())),
+        (Val::Str(s), _) => Ok(ComponentVal::String(String::clone(s))),
         (Val::Bytes(bs), _) => Ok(ComponentVal::Bytes((**bs).clone())),
         (Val::U256(u), _) => Ok(ComponentVal::U256(u.0)),
         (Val::Int(_, n), Some(TypeExpr::U256)) => {
@@ -224,14 +225,18 @@ pub fn val_to_component_val(
             flatten_tuple_to_component(snd, tb, &mut items)?;
             Ok(ComponentVal::Tuple(items))
         }
-        (Val::Struct(_, fields), _) => {
+        (Val::Struct(sv), _) => {
+            let fields = &sv.fields;
             let mut out = Vec::with_capacity(fields.len());
             for (k, fv) in fields {
                 out.push((k.clone(), val_to_component_val(fv, None)?));
             }
             Ok(ComponentVal::Record(out))
         }
-        (Val::Ctor(_, variant, args), _) => val_ctor_to_component(variant, args),
+        (Val::Ctor(cv), _) => {
+            let CtorVal { variant, args, .. } = &**cv;
+            val_ctor_to_component(variant, args)
+        }
         _ => Err("wasm-component-unsupported-arg".to_owned()),
     }
 }
@@ -307,7 +312,7 @@ pub fn component_val_to_val(cv: &ComponentVal, ret_ty: &TypeExpr) -> Result<Val,
                 .parse::<kayo_native_rt::KayoInt>()
                 .map(|n| coerce_type(ret_ty, Val::Z(n)))
                 .map_err(|()| "wasm-component-bad-int".to_owned()),
-            _ => Ok(Val::Str(s.clone())),
+            _ => Ok(Val::str(s.clone())),
         },
         ComponentVal::Option(opt) => match opt {
             None => Ok(Val::None),
@@ -359,14 +364,14 @@ pub fn component_val_to_val(cv: &ComponentVal, ret_ty: &TypeExpr) -> Result<Val,
                 Some(inner) => vec![component_val_to_val(inner, &TypeExpr::Int)?],
                 None => Vec::new(),
             };
-            Ok(Val::Ctor(enum_name, tag.clone(), args))
+            Ok(Val::ctor(enum_name, tag.clone(), args))
         }
         ComponentVal::Enum(tag) => {
             let enum_name = match ret_ty {
                 TypeExpr::Named(n, _) => n.clone(),
                 _ => "Enum".to_owned(),
             };
-            Ok(Val::Ctor(enum_name, tag.clone(), Vec::new()))
+            Ok(Val::ctor(enum_name, tag.clone(), Vec::new()))
         }
     }
 }
@@ -409,7 +414,7 @@ pub(super) fn component_record_to_val(
             component_val_to_val(fv, &TypeExpr::Int)?,
         );
     }
-    Ok(Val::Struct(name, map))
+    Ok(Val::structure(name, map))
 }
 
 pub(super) fn unflatten_component_tuple(xs: &[ComponentVal], ty: &TypeExpr) -> Result<Val, String> {
@@ -485,7 +490,7 @@ pub(super) fn decode_wasm_guest_resp(out: &[u8], ret_ty: &TypeExpr) -> EvalFlow 
                 return EvalFlow::Refused("wasm-hook-truncated-str".to_owned());
             }
             match std::str::from_utf8(&out[7..7 + slen]) {
-                Ok(s) => EvalFlow::Ok(Val::Str(s.to_owned())),
+                Ok(s) => EvalFlow::Ok(Val::str(s)),
                 Err(_) => EvalFlow::Refused("wasm-hook-bad-str-utf8".to_owned()),
             }
         }

@@ -9,6 +9,7 @@ use kayo_dsl::lang::audit::grammar_analysis::{
 };
 use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_fn_with_coverage};
+use kayo_dsl::lang::val::CtorVal;
 use kayo_dsl::lang::project::load_project_with_overrides;
 
 fn repo_root() -> PathBuf {
@@ -84,7 +85,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
             .expect("filename")
             .to_string_lossy()
             .into_owned();
-        let (out, _, _) = eval_fn_with_coverage(&core, "parse_kayo_ok", vec![Val::Str(src.clone())], &BTreeMap::new());
+        let (out, _, _) = eval_fn_with_coverage(&core, "parse_kayo_ok", vec![Val::str(src.clone())], &BTreeMap::new());
         if matches!(out, EvalOutcome::Finished(Val::Bool(true))) {
             parsed_ok += 1;
         } else {
@@ -94,7 +95,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
             let mut first_line = 1usize;
             for (li, line) in src.lines().enumerate() {
                 if (line.starts_with("fn ") || line.starts_with("struct ") || line.starts_with("enum ")) && !cur.trim().is_empty() {
-                    let (r, _, _) = eval_fn_with_coverage(&core, "parse_kayo_ok", vec![Val::Str(cur.clone())], &BTreeMap::new());
+                    let (r, _, _) = eval_fn_with_coverage(&core, "parse_kayo_ok", vec![Val::str(cur.clone())], &BTreeMap::new());
                     if !matches!(r, EvalOutcome::Finished(Val::Bool(true))) {
                         detail = format!("{out:?} (first failing item at line {first_line}: {})", cur.lines().next().unwrap_or(""));
                         break;
@@ -157,9 +158,9 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
             Some(tree2) if tree2.ast == tree.ast => ast_rt_ok += 1,
             Some(tree2) => {
                 let mut detail = format!("{name}: AST mismatch after parse(unparse(ast))");
-                if let (Val::Ctor(_, _, args1), Val::Ctor(_, _, args2)) = (&tree.ast, &tree2.ast)
+                if let (Val::Ctor(cv), Val::Ctor(cv2)) = (&tree.ast, &tree2.ast)
                     && let (Some(Val::List(i1)), Some(Val::List(i2))) =
-                        (args1.first(), args2.first())
+                        (cv.args.first(), cv2.args.first())
                 {
                     for (idx, (a, b)) in i1.iter().zip(i2.iter()).enumerate() {
                         if a != b {
@@ -177,13 +178,13 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
                     "{name}: parse_cst_lr(unparse(ast)) returned None (len={})",
                     unparsed.len()
                 );
-                if let Val::Ctor(_, _, ref args) = tree.ast
-                    && let Some(Val::List(items)) = args.first()
+                if let Val::Ctor(cv) = tree.ast
+                    && let Some(Val::List(items)) = cv.args.first()
                 {
                     for (idx, it) in items.iter().enumerate() {
-                        let single = Val::Ctor(
-                            "KProgram".to_owned(),
-                            "Program".to_owned(),
+                        let single = Val::ctor(
+                            "KProgram",
+                            "Program",
                             vec![Val::List(vec![it.clone()].into()), Val::List(Vec::new().into())],
                         );
                         if let Some(u) = kayo_dsl::lang::cst::unparse_ast(g, &single)
@@ -246,11 +247,11 @@ fn self_hosted_static_checker_matches_rust_oracle_on_all_corpus_files() {
             Err(LangError::Refusal { code, .. }) => Some(code.to_owned()),
             Err(e) => Some(format!("other:{e}")),
         };
-        let (out, _, _) = eval_fn_with_coverage(&core, "check_kayo_source", vec![Val::Str(src)], &BTreeMap::new());
+        let (out, _, _) = eval_fn_with_coverage(&core, "check_kayo_source", vec![Val::str(src)], &BTreeMap::new());
         let got_static: Option<String> = match out {
             EvalOutcome::Finished(Val::Ok(_)) => None,
             EvalOutcome::Finished(Val::Err(b)) => match *b {
-                Val::Str(s) => Some(s),
+                Val::Str(s) => Some(s.to_string()),
                 other => Some(format!("{other:?}")),
             },
             other => Some(format!("eval-err:{other:?}")),
@@ -300,13 +301,13 @@ test t {{ Parse_parse([{tokens}]) is Option::Some(_) }}"#
         let got = eval_fn_with_coverage(
             &hosted,
             "eval_kayo_source",
-            vec![Val::Str(src.clone())],
+            vec![Val::str(src.clone())],
             &BTreeMap::new(),
         )
         .0;
         assert_eq!(
             got,
-            EvalOutcome::Finished(Val::Ok(Box::new(Val::Str(format!("bool({expected})"))))),
+            EvalOutcome::Finished(Val::Ok(Box::new(Val::str(format!("bool({expected})"))))),
             "{src}"
         );
     }
@@ -329,11 +330,11 @@ test t { pick(false) }"#;
     let got = eval_fn_with_coverage(
         &hosted,
         "eval_kayo_source",
-        vec![Val::Str(src.to_owned())],
+        vec![Val::str(src)],
         &BTreeMap::new(),
     )
     .0;
-    assert_eq!(got, EvalOutcome::Finished(Val::Err(Box::new(Val::Str(refusal)))));
+    assert_eq!(got, EvalOutcome::Finished(Val::Err(Box::new(Val::str(refusal)))));
 }
 
 #[test]
@@ -404,14 +405,14 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
             Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
             Err(e) => format!("err:{e}"),
         };
-        let (out, _, _) = eval_fn_with_coverage(&core, "eval_kayo_source", vec![Val::Str(src)], &BTreeMap::new());
+        let (out, _, _) = eval_fn_with_coverage(&core, "eval_kayo_source", vec![Val::str(src)], &BTreeMap::new());
         let got: String = match out {
             EvalOutcome::Finished(Val::Ok(b)) => match *b {
                 Val::Str(s) => format!("ok:{s}"),
                 other => format!("ok-raw:{other:?}"),
             },
             EvalOutcome::Finished(Val::Err(b)) => match *b {
-                Val::Str(s) if s.starts_with("incomplete:") => s,
+                Val::Str(s) if s.starts_with("incomplete:") => s.to_string(),
                 Val::Str(s) => format!("refused:{s}"),
                 other => format!("err-raw:{other:?}"),
             },
@@ -724,7 +725,7 @@ test antimirov_parity {
     let (out, _, _) = eval_fn_with_coverage(
         &core,
         "eval_kayo_source",
-        vec![Val::Str(sample.to_owned())],
+        vec![Val::str(sample)],
         &BTreeMap::new(),
     );
     let got = match out {
@@ -876,7 +877,7 @@ test antimirov_parity {
         let (out, _, _) = eval_fn_with_coverage(
             &core,
             "re_matches_exact",
-            vec![Val::Str(pat.to_owned()), Val::Str(tok.to_owned())],
+            vec![Val::str(pat), Val::str(tok)],
             &BTreeMap::new(),
         );
         assert_eq!(
@@ -958,12 +959,12 @@ test antimirov_parity {
         let (spec_out, _, _) = eval_fn_with_coverage(
             &core,
             "check_kayo_source",
-            vec![Val::Str(prog.to_owned())],
+            vec![Val::str(prog)],
             &BTreeMap::new(),
         );
         assert_eq!(
             spec_out,
-            EvalOutcome::Finished(Val::Err(Box::new(Val::Str(want_code.to_owned())))),
+            EvalOutcome::Finished(Val::Err(Box::new(Val::str(want_code)))),
             "self-hosted check_kayo_source mismatch on `{prog}`"
         );
     }
@@ -1035,21 +1036,22 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
         let (doc_out, _, _) = eval_fn_with_coverage(
             &regex_core,
             "eval_regex_case",
-            vec![Val::Str(src.clone())],
+            vec![Val::str(src.clone())],
             &BTreeMap::new(),
         );
         let Some(tree) = kayo_dsl::lang::cst::parse_cst_lr(&regex_core.grammars[0], &src) else {
             assert_eq!(
                 doc_out,
-                EvalOutcome::Finished(Val::Err(Box::new(Val::Str("parse-error".to_owned())))),
+                EvalOutcome::Finished(Val::Err(Box::new(Val::str("parse-error")))),
                 "{name}: unparseable .rxcase must return Err(\"parse-error\")"
             );
             syntax_refusals += 1;
             continue;
         };
-        let Val::Ctor(_, _, doc_args) = tree.ast else {
+        let Val::Ctor(cv) = tree.ast else {
             panic!("{name}: expected RegexDoc::Doc");
         };
+        let doc_args = &cv.args;
         let Some(Val::List(stmts)) = doc_args.first() else {
             panic!("{name}: expected statement list");
         };
@@ -1057,9 +1059,10 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
         let mut expected_bits = String::new();
         let mut first_err: Option<String> = None;
         for stmt in stmts {
-            let Val::Ctor(_, variant, args) = stmt else {
+            let Val::Ctor(cv) = stmt else {
                 panic!("{name}: expected RegexStmt variant");
             };
+            let CtorVal { variant, args, .. } = &**cv;
             let (Some(Val::Str(pat_lit)), Some(Val::Str(tok_lit))) = (args.first(), args.get(1))
             else {
                 panic!("{name}: expected two string literals in RegexStmt::{variant}");
@@ -1072,7 +1075,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                 let (rx_out, _, _) = eval_fn_with_coverage(
                     &regex_core,
                     "re_longest_prefix",
-                    vec![Val::Str(pat.clone()), Val::Str(tok.clone())],
+                    vec![Val::str(pat.clone()), Val::str(tok.clone())],
                     &BTreeMap::new(),
                 );
                 let rx_res: Result<u64, String> = match rx_out {
@@ -1081,7 +1084,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                         other => panic!("{name}: unexpected kayo-regex prefix Ok({other:?})"),
                     },
                     EvalOutcome::Finished(Val::Err(e)) => match *e {
-                        Val::Str(s) => Err(s),
+                        Val::Str(s) => Err(s.to_string()),
                         other => panic!("{name}: unexpected kayo-regex prefix Err({other:?})"),
                     },
                     other => panic!("{name}: unexpected kayo-regex prefix outcome {other:?}"),
@@ -1094,7 +1097,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                 let (lang_compiled, _, _) = eval_fn_with_coverage(
                     &lang_core,
                     "re_compile",
-                    vec![Val::Str(pat.clone())],
+                    vec![Val::str(pat.clone())],
                     &BTreeMap::new(),
                 );
                 let lang_res: Result<u64, String> = match lang_compiled {
@@ -1105,7 +1108,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                             "re_longest_prefix_at",
                             vec![
                                 compiled,
-                                Val::Str(tok.clone()),
+                                Val::str(tok.clone()),
                                 Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, 0),
                                 Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, tok.len() as i128),
                             ],
@@ -1143,7 +1146,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
             let (rx_out, _, _) = eval_fn_with_coverage(
                 &regex_core,
                 "re_parse_and_match",
-                vec![Val::Str(pat.clone()), Val::Str(tok.clone())],
+                vec![Val::str(pat.clone()), Val::str(tok.clone())],
                 &BTreeMap::new(),
             );
             let rx_res: Result<bool, String> = match rx_out {
@@ -1152,7 +1155,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                     other => panic!("{name}: unexpected kayo-regex Ok({other:?})"),
                 },
                 EvalOutcome::Finished(Val::Err(e)) => match *e {
-                    Val::Str(s) => Err(s),
+                    Val::Str(s) => Err(s.to_string()),
                     other => panic!("{name}: unexpected kayo-regex Err({other:?})"),
                 },
                 other => panic!("{name}: unexpected kayo-regex outcome {other:?}"),
@@ -1192,7 +1195,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
             let (lang_valid, _, _) = eval_fn_with_coverage(
                 &lang_core,
                 "re_is_valid_token_regex",
-                vec![Val::Str(pat.clone())],
+                vec![Val::str(pat.clone())],
                 &BTreeMap::new(),
             );
             let lang_res: Result<bool, String> = match lang_valid {
@@ -1201,7 +1204,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                     let (m, _, _) = eval_fn_with_coverage(
                         &lang_core,
                         "re_matches_exact",
-                        vec![Val::Str(pat.clone()), Val::Str(tok.clone())],
+                        vec![Val::str(pat.clone()), Val::str(tok.clone())],
                         &BTreeMap::new(),
                     );
                     match m {
@@ -1230,8 +1233,8 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
         }
 
         let want_doc = match first_err {
-            Some(code) => EvalOutcome::Finished(Val::Err(Box::new(Val::Str(code)))),
-            None => EvalOutcome::Finished(Val::Ok(Box::new(Val::Str(expected_bits)))),
+            Some(code) => EvalOutcome::Finished(Val::Err(Box::new(Val::str(code)))),
+            None => EvalOutcome::Finished(Val::Ok(Box::new(Val::str(expected_bits)))),
         };
         assert_eq!(doc_out, want_doc, "{name}: eval_regex_case aggregate mismatch");
     }
@@ -1260,7 +1263,7 @@ fn spec_refusal(entry: &str, arg: Val) -> Option<String> {
     match eval_fn_with_coverage(hosted_spec(), entry, vec![arg], &BTreeMap::new()).0 {
         EvalOutcome::Finished(Val::Ok(_)) => None,
         EvalOutcome::Finished(Val::Err(code)) => match *code {
-            Val::Str(code) => Some(code),
+            Val::Str(code) => Some(code.to_string()),
             other => panic!("{other:?}"),
         },
         other => panic!("{entry}: {other:?}"),
@@ -1283,8 +1286,8 @@ fn module_refusals(modules: &[(&str, &str)]) -> (Option<String>, Option<String>)
         .iter()
         .map(|(n, s)| {
             Val::Tuple(
-                Box::new(Val::Str((*n).to_owned())),
-                Box::new(Val::Str((*s).to_owned())),
+                Box::new(Val::str((*n).to_owned())),
+                Box::new(Val::str((*s).to_owned())),
             )
         })
         .collect::<Vec<_>>();
@@ -1523,7 +1526,7 @@ fn self_hosted_spec_refuses_private_types_and_data_recursion_like_rust() {
         let rust = kayo_dsl::lang::elaborate_spec(src)
             .err()
             .map(|e| e.refusal_code().unwrap_or("non-refusal").to_owned());
-        let spec = spec_refusal("check_kayo_source", Val::Str(src.to_owned()));
+        let spec = spec_refusal("check_kayo_source", Val::str(src));
         let expected = expected.map(str::to_owned);
         assert_eq!((rust, spec), (expected.clone(), expected), "{src}");
     }
@@ -1565,12 +1568,12 @@ fn generic_argument_parse_error_matches_rust_and_self_hosted_checker() {
         let (out, _, _) = eval_fn_with_coverage(
             &core,
             "check_kayo_source",
-            vec![Val::Str(src.to_owned())],
+            vec![Val::str(src)],
             &BTreeMap::new(),
         );
         assert_eq!(
             out,
-            EvalOutcome::Finished(Val::Err(Box::new(Val::Str("parse-error".to_owned())))),
+            EvalOutcome::Finished(Val::Err(Box::new(Val::str("parse-error")))),
             "check_kayo_source must agree with Rust parse-error on `{src}`"
         );
     }
@@ -1623,7 +1626,7 @@ fn ddg_depth_limit_memo_never_reuses_shallow_entry_past_256() {
     let lr300_core = check_and_elaborate(&parse_program(lr300_src).expect("parse")).expect("elab");
     let chain300 = format!("1{}", " - 1".repeat(299));
     let (lr_out, _, _) =
-        eval_fn_with_coverage(&lr300_core, "run", vec![Val::Str(chain300)], &BTreeMap::new());
+        eval_fn_with_coverage(&lr300_core, "run", vec![Val::str(chain300)], &BTreeMap::new());
     assert_eq!(lr_out, EvalOutcome::Finished(Val::Bool(true)));
 
     // 3. Ambiguous binary left-rec (`a "-" b`): 140 operands finishes fast (`Finished(true)`),
@@ -1635,11 +1638,11 @@ fn ddg_depth_limit_memo_never_reuses_shallow_entry_past_256() {
     let ambig_core = check_and_elaborate(&parse_program(ambig_src).expect("parse")).expect("elab");
     let chain140 = format!("1{}", " - 1".repeat(139));
     let (a140, _, _) =
-        eval_fn_with_coverage(&ambig_core, "run", vec![Val::Str(chain140)], &BTreeMap::new());
+        eval_fn_with_coverage(&ambig_core, "run", vec![Val::str(chain140)], &BTreeMap::new());
     assert_eq!(a140, EvalOutcome::Finished(Val::Bool(true)));
     let chain300 = format!("1{}", " - 1".repeat(299));
     let (a300, _, _) =
-        eval_fn_with_coverage(&ambig_core, "run", vec![Val::Str(chain300)], &BTreeMap::new());
+        eval_fn_with_coverage(&ambig_core, "run", vec![Val::str(chain300)], &BTreeMap::new());
     assert!(
         matches!(
             &a300,

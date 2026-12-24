@@ -240,7 +240,7 @@ impl NativeIdeProvider {
             AnalyzeInputMode::DocText => {
                 let mut out = Vec::new();
                 for (uri, text) in target_docs(docs, focus_uri) {
-                    let args = [Val::Str(text.to_owned())];
+                    let args = [Val::str(text)];
                     let val =
                         self.invoke_native_hook(session, hook, &args, cancel, expected_gen)?;
                     out.push((Some(uri.to_owned()), val));
@@ -250,7 +250,7 @@ impl NativeIdeProvider {
             AnalyzeInputMode::UriAndText => {
                 let mut out = Vec::new();
                 for (uri, text) in target_docs(docs, focus_uri) {
-                    let args = [Val::Str(uri.to_owned()), Val::Str(text.to_owned())];
+                    let args = [Val::str(uri), Val::str(text)];
                     let val =
                         self.invoke_native_hook(session, hook, &args, cancel, expected_gen)?;
                     out.push((Some(uri.to_owned()), val));
@@ -281,7 +281,7 @@ impl NativeIdeProvider {
             {
                 Some(vec![
                     docs_to_val(docs),
-                    Val::Str(uri.to_owned()),
+                    Val::str(uri),
                     int_val_for_type(offset_u64, &p2.ty),
                 ])
             }
@@ -293,20 +293,20 @@ impl NativeIdeProvider {
             {
                 Some(vec![
                     docs_to_val(docs),
-                    Val::Str(uri.to_owned()),
+                    Val::str(uri),
                     int_val_for_type(u64::from(line), &p2.ty),
                     int_val_for_type(u64::from(col), &p3.ty),
                 ])
             }
             [p0, p1] if matches!(p0.ty, TypeExpr::Str) && is_int_type(&p1.ty) => Some(vec![
-                Val::Str(text.to_owned()),
+                Val::str(text),
                 int_val_for_type(offset_u64, &p1.ty),
             ]),
             [p0, p1, p2]
                 if matches!(p0.ty, TypeExpr::Str) && is_int_type(&p1.ty) && is_int_type(&p2.ty) =>
             {
                 Some(vec![
-                    Val::Str(text.to_owned()),
+                    Val::str(text),
                     int_val_for_type(u64::from(line), &p1.ty),
                     int_val_for_type(u64::from(col), &p2.ty),
                 ])
@@ -316,8 +316,8 @@ impl NativeIdeProvider {
                     && is_int_type(&p2.ty) =>
             {
                 Some(vec![
-                    Val::Str(uri.to_owned()),
-                    Val::Str(text.to_owned()),
+                    Val::str(uri),
+                    Val::str(text),
                     int_val_for_type(offset_u64, &p2.ty),
                 ])
             }
@@ -327,8 +327,8 @@ impl NativeIdeProvider {
                     && is_int_type(&p3.ty) =>
             {
                 Some(vec![
-                    Val::Str(uri.to_owned()),
-                    Val::Str(text.to_owned()),
+                    Val::str(uri),
+                    Val::str(text),
                     int_val_for_type(u64::from(line), &p2.ty),
                     int_val_for_type(u64::from(col), &p3.ty),
                 ])
@@ -757,8 +757,8 @@ fn docs_to_val(docs: &BTreeMap<String, String>) -> Val {
         .iter()
         .map(|(uri, text)| {
             Val::Tuple(
-                Box::new(Val::Str(uri.clone())),
-                Box::new(Val::Str(text.clone())),
+                Box::new(Val::str(uri.clone())),
+                Box::new(Val::str(text.clone())),
             )
         })
         .collect();
@@ -869,7 +869,7 @@ pub fn echo_payload(s: Str) -> JsonPayload {
         let outcome = session
             .invoke_fn_json(
                 "echo_payload",
-                &[Val::Str(tricky.to_owned())],
+                &[Val::str(tricky)],
                 NormativeLimits::DEFAULT,
             )
             .expect("invoke echo_payload");

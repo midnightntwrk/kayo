@@ -92,7 +92,7 @@ impl NodeSpan {
             "col".to_owned(),
             Val::Int(IntWidth::U64, i128::try_from(self.col).unwrap_or(1)),
         );
-        Val::Struct("Span".to_owned(), fields)
+        Val::structure("Span", fields)
     }
 }
 
@@ -210,12 +210,12 @@ pub fn unparse_cst(cst: &CstTree) -> String {
 fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
     match &table.cfg.terms[tid] {
         CfgTerm::Eof => Some(Val::Unit),
-        CfgTerm::Lit(_) => Some(Val::Str(text.to_owned())),
+        CfgTerm::Lit(_) => Some(Val::str(text)),
         CfgTerm::Tok(tname) => {
             if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname) {
                 return crate::lang::grammar_lr::parse_token_val_for_type(&spec.ty, text);
             }
-            Some(Val::Str(text.to_owned()))
+            Some(Val::str(text))
         }
     }
 }
@@ -413,7 +413,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                                 (v, cids, flds)
                             }
                             GrammarRhs::UnitCtor { enum_name, variant } => (
-                                Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()),
+                                Val::ctor(enum_name.clone(), variant.clone(), Vec::new()),
                                 Vec::new(),
                                 BTreeMap::new(),
                             ),
@@ -434,7 +434,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                                     }
                                 }
                                 (
-                                    Val::Ctor(enum_name.clone(), variant.clone(), args),
+                                    Val::ctor(enum_name.clone(), variant.clone(), args),
                                     cids,
                                     flds,
                                 )
@@ -832,8 +832,8 @@ fn unparse_nt<'a>(
     // 1. Try direct constructor rules (`Ctor` / `UnitCtor`) in this nonterminal first.
     for rule in &nt.rules {
         let bindings = match (&rule.rhs, val) {
-            (GrammarRhs::UnitCtor { enum_name, variant }, Val::Ctor(ve, vv, vargs))
-                if ve == enum_name && vv == variant && vargs.is_empty() =>
+            (GrammarRhs::UnitCtor { enum_name, variant }, Val::Ctor(cv))
+                if &cv.enum_name == enum_name && &cv.variant == variant && cv.args.is_empty() =>
             {
                 BTreeMap::new()
             }
@@ -843,8 +843,9 @@ fn unparse_nt<'a>(
                     variant,
                     args,
                 },
-                Val::Ctor(ve, vv, vargs),
-            ) if ve == enum_name && vv == variant && args.len() == vargs.len() => {
+                Val::Ctor(cv),
+            ) if &cv.enum_name == enum_name && &cv.variant == variant && args.len() == cv.args.len() => {
+                let vargs = &cv.args;
                 let mut map = BTreeMap::new();
                 for (aname, aval) in args.iter().zip(vargs.iter()) {
                     map.insert(aname.as_str(), aval);
@@ -1442,7 +1443,7 @@ pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<S
         }
         (Val::U256(u), None) => u.to_string(),
         (Val::Bool(b), _) => (if *b { "true" } else { "false" }).to_owned(),
-        (Val::Str(s), _) => s.clone(),
+        (Val::Str(s), _) => String::clone(s),
         _ => return None,
     };
     if !token_text_matches_dfa(g, spec, tok_name, &formatted) {
@@ -2098,7 +2099,7 @@ fn reduce_cfg_action_val(action: &CfgAction, children: Vec<Val>) -> Option<Val> 
         CfgAction::UserRule { rhs, arg_slots } => match rhs {
             GrammarRhs::BracketVar(_) => children.get(*arg_slots.first()?).cloned(),
             GrammarRhs::UnitCtor { enum_name, variant } => {
-                Some(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()))
+                Some(Val::ctor(enum_name.clone(), variant.clone(), Vec::new()))
             }
             GrammarRhs::Ctor {
                 enum_name, variant, ..
@@ -2107,7 +2108,7 @@ fn reduce_cfg_action_val(action: &CfgAction, children: Vec<Val>) -> Option<Val> 
                 for &slot in arg_slots {
                     args.push(children.get(slot)?.clone());
                 }
-                Some(Val::Ctor(enum_name.clone(), variant.clone(), args))
+                Some(Val::ctor(enum_name.clone(), variant.clone(), args))
             }
         },
     }
@@ -2339,7 +2340,7 @@ impl GreenCstBuilder<'_> {
                         (v, cids, flds)
                     }
                     GrammarRhs::UnitCtor { enum_name, variant } => (
-                        Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()),
+                        Val::ctor(enum_name.clone(), variant.clone(), Vec::new()),
                         Vec::new(),
                         BTreeMap::new(),
                     ),
@@ -2360,7 +2361,7 @@ impl GreenCstBuilder<'_> {
                             }
                         }
                         (
-                            Val::Ctor(enum_name.clone(), variant.clone(), args),
+                            Val::ctor(enum_name.clone(), variant.clone(), args),
                             cids,
                             flds,
                         )

@@ -1,7 +1,7 @@
 //! One-way Apalache ITF JSON trace exporter (ADR-015).
 
 use super::core_eval::{MachineTraceRecorder, StepTraceEntry, TraceEnd};
-use super::val::Val;
+use super::val::{CtorStructVal, CtorVal, StepVal, Val};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -70,11 +70,14 @@ fn itf_end(end: &TraceEnd) -> Value {
 
 fn state_vars(state_after: &Val) -> Vec<(&str, &Val)> {
     match state_after {
-        Val::Step { tapes, state, .. } => tapes
-            .iter()
-            .map(|(name, v)| (name.as_str(), v))
-            .chain((**state != Val::Unit).then_some((STATE_VAR, &**state)))
-            .collect(),
+        Val::Step(step) => {
+            let StepVal { tapes, state, .. } = &**step;
+            tapes
+                .iter()
+                .map(|(name, v)| (name.as_str(), v))
+                .chain((*state != Val::Unit).then_some((STATE_VAR, state)))
+                .collect()
+        }
         other => vec![(STATE_VAR, other)],
     }
 }
@@ -145,7 +148,7 @@ fn itf_value(value: &Val) -> Value {
         Val::F32(x) => json!({ "tag": "F32", "bits": format!("{:#010x}", x.to_bits()) }),
         Val::F64(x) => json!({ "tag": "F64", "bits": format!("{:#018x}", x.to_bits()) }),
         Val::Bytes(bytes) => itf_variant("Bytes", Value::String(lowercase_hex(bytes))),
-        Val::Str(s) => json!(s),
+        Val::Str(s) => json!(s.as_str()),
         Val::Some(v) => itf_variant("Some", itf_value(v)),
         Val::None => itf_variant("None", itf_tuple([])),
         Val::Ok(v) => itf_variant("Ok", itf_value(v)),
@@ -156,27 +159,31 @@ fn itf_value(value: &Val) -> Value {
             let pairs: Vec<Value> = entries.iter().map(|(k, v)| itf_array([k, v])).collect();
             json!({ "#map": pairs })
         }
-        Val::Set(xs) => json!({ "#set": itf_array(xs) }),
-        Val::Struct(_, fields) => itf_record(fields),
-        Val::Ctor(_, variant, args) => itf_variant(
-            variant,
-            match args.as_slice() {
-                [arg] => itf_value(arg),
-                args => itf_tuple(args),
-            },
-        ),
-        Val::CtorStruct(_, variant, fields) => itf_variant(variant, itf_record(fields)),
-        Val::Step {
-            machine,
-            tapes,
-            state,
-            event,
-        } => json!({
-            "machine": machine,
-            "tapes": itf_record(tapes),
-            "state": itf_value(state),
-            "event": itf_value(event),
-        }),
+        Val::Set(xs) => json!({ "#set": itf_array(xs.iter()) }),
+        Val::Struct(sv) => itf_record(&sv.fields),
+        Val::Ctor(cv) => {
+            let CtorVal { variant, args, .. } = &**cv;
+            itf_variant(
+                variant,
+                match args.as_slice() {
+                    [arg] => itf_value(arg),
+                    args => itf_tuple(args),
+                },
+            )
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { variant, fields, .. } = &**csv;
+            itf_variant(variant, itf_record(fields))
+        }
+        Val::Step(step) => {
+            let StepVal { machine, tapes, state, event } = &**step;
+            json!({
+                "machine": machine,
+                "tapes": itf_record(tapes),
+                "state": itf_value(state),
+                "event": itf_value(event),
+            })
+        }
     }
 }
 
@@ -407,32 +414,32 @@ mod tests {
     fn structured_values_use_the_itf_forms() {
         let one = || json!({ "#bigint": "1" });
         let two = || json!({ "#bigint": "2" });
-        let ctor = |variant: &str, args| Val::Ctor("E".into(), variant.into(), args);
+        let ctor = |variant: &str, args| Val::ctor("E", variant, args);
         let fields = || BTreeMap::from([("a".to_owned(), int(1)), ("b".to_owned(), Val::Bool(true))]);
         for (value, expected) in [
             (Val::Unit, json!({ "#tup": [] })),
-            (Val::Str("0a".into()), json!("0a")),
+            (Val::str("0a"), json!("0a")),
             (
                 Val::Bytes(Arc::new(vec![0x00, 0x0a, 0xff])),
                 json!({ "tag": "Bytes", "value": "000aff" }),
             ),
             (Val::List(vec![int(2), int(1)].into()), json!([two(), one()])),
             (
-                Val::Tuple(Box::new(int(1)), Box::new(Val::Str("s".into()))),
+                Val::Tuple(Box::new(int(1)), Box::new(Val::str("s"))),
                 json!({ "#tup": [one(), "s"] }),
             ),
             (
-                Val::Set(BTreeSet::from([int(2), int(1)])),
+                Val::set(BTreeSet::from([int(2), int(1)])),
                 json!({ "#set": [one(), two()] }),
             ),
             (
                 Val::Map(Arc::new(BTreeMap::from([
-                    (int(1), Val::Str("x".into())),
-                    (int(2), Val::Str("y".into())),
+                    (int(1), Val::str("x")),
+                    (int(2), Val::str("y")),
                 ]))),
                 json!({ "#map": [[one(), "x"], [two(), "y"]] }),
             ),
-            (Val::Struct("S".into(), fields()), json!({ "a": one(), "b": true })),
+            (Val::structure("S", fields()), json!({ "a": one(), "b": true })),
             (ctor("A", vec![]), json!({ "tag": "A", "value": { "#tup": [] } })),
             (ctor("B", vec![int(1)]), json!({ "tag": "B", "value": one() })),
             (
@@ -440,7 +447,7 @@ mod tests {
                 json!({ "tag": "C", "value": { "#tup": [one(), two()] } }),
             ),
             (
-                Val::CtorStruct("E".into(), "D".into(), fields()),
+                Val::ctor_struct("E", "D", fields()),
                 json!({ "tag": "D", "value": { "a": one(), "b": true } }),
             ),
             (Val::Some(Box::new(int(1))), json!({ "tag": "Some", "value": one() })),

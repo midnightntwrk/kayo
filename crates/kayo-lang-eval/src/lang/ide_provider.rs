@@ -20,7 +20,7 @@ use kayo_lang_core::lang::ide_contract::{
 };
 use kayo_lang_core::lang::manifest::IdeManifestSpec;
 use kayo_lang_core::lang::u256::KayoU256;
-use kayo_lang_core::lang::val::{EvalOutcome, Val, mask_width};
+use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StepVal, StructVal, Val, mask_width};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
 use crate::lang::core_eval::{
@@ -239,7 +239,7 @@ pub fn val_to_json(val: &Val) -> JsonValue {
                 .map_or_else(|| JsonValue::String(format!("{v}")), JsonValue::Number)
         }
         Val::Bytes(bs) => JsonValue::Array(bs.iter().map(|&b| JsonValue::Number(b.into())).collect()),
-        Val::Str(s) => JsonValue::String(s.clone()),
+        Val::Str(s) => JsonValue::String(String::clone(s)),
         Val::Some(inner) => val_to_json(inner),
         Val::Ok(v) => {
             let mut m = JsonMap::new();
@@ -260,7 +260,7 @@ pub fn val_to_json(val: &Val) -> JsonValue {
                 let mut m = JsonMap::new();
                 for (k, v) in entries.as_ref() {
                     if let Val::Str(ks) = k {
-                        m.insert(ks.clone(), val_to_json(v));
+                        m.insert(String::clone(ks), val_to_json(v));
                     }
                 }
                 JsonValue::Object(m)
@@ -273,14 +273,16 @@ pub fn val_to_json(val: &Val) -> JsonValue {
                 )
             }
         }
-        Val::Struct(_, fields) => {
+        Val::Struct(sv) => {
+            let fields = &sv.fields;
             let mut m = JsonMap::new();
             for (k, v) in fields {
                 m.insert(k.clone(), val_to_json(v));
             }
             JsonValue::Object(m)
         }
-        Val::Ctor(enum_name, variant, args) => {
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name, variant, args } = &**cv;
             let mut m = JsonMap::new();
             m.insert("enum".to_owned(), JsonValue::String(enum_name.clone()));
             m.insert("variant".to_owned(), JsonValue::String(variant.clone()));
@@ -292,7 +294,8 @@ pub fn val_to_json(val: &Val) -> JsonValue {
             }
             JsonValue::Object(m)
         }
-        Val::CtorStruct(enum_name, variant, fields) => {
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name, variant, fields } = &**csv;
             let mut m = JsonMap::new();
             m.insert("enum".to_owned(), JsonValue::String(enum_name.clone()));
             m.insert("variant".to_owned(), JsonValue::String(variant.clone()));
@@ -303,12 +306,8 @@ pub fn val_to_json(val: &Val) -> JsonValue {
             m.insert("fields".to_owned(), JsonValue::Object(fm));
             JsonValue::Object(m)
         }
-        Val::Step {
-            machine,
-            tapes,
-            state,
-            event,
-        } => {
+        Val::Step(step) => {
+            let StepVal { machine, tapes, state, event } = &**step;
             let mut m = JsonMap::new();
             m.insert("machine".to_owned(), JsonValue::String(machine.clone()));
             let mut tm = JsonMap::new();
@@ -1214,7 +1213,7 @@ impl CoreEvalIdeProvider {
                     }
                     let val = self.eval_hook_direct(
                         hook,
-                        vec![Val::Str(text.to_owned())],
+                        vec![Val::str(text)],
                         cancel,
                         expected_gen,
                     )?;
@@ -1230,7 +1229,7 @@ impl CoreEvalIdeProvider {
                     }
                     let val = self.eval_hook_direct(
                         hook,
-                        vec![Val::Str(uri.to_owned()), Val::Str(text.to_owned())],
+                        vec![Val::str(uri), Val::str(text)],
                         cancel,
                         expected_gen,
                     )?;
@@ -1267,7 +1266,7 @@ impl CoreEvalIdeProvider {
             {
                 vec![
                     docs_to_val(req.docs),
-                    Val::Str(req.uri.to_owned()),
+                    Val::str(req.uri.to_owned()),
                     int_val_for_type(offset_u64, &p2.ty),
                 ]
             }
@@ -1279,20 +1278,20 @@ impl CoreEvalIdeProvider {
             {
                 vec![
                     docs_to_val(req.docs),
-                    Val::Str(req.uri.to_owned()),
+                    Val::str(req.uri.to_owned()),
                     int_val_for_type(u64::from(req.line), &p2.ty),
                     int_val_for_type(u64::from(req.col), &p3.ty),
                 ]
             }
             [p0, p1] if matches!(p0.ty, TypeExpr::Str) && is_int_type(&p1.ty) => vec![
-                Val::Str(req.text.to_owned()),
+                Val::str(req.text.to_owned()),
                 int_val_for_type(offset_u64, &p1.ty),
             ],
             [p0, p1, p2]
                 if matches!(p0.ty, TypeExpr::Str) && is_int_type(&p1.ty) && is_int_type(&p2.ty) =>
             {
                 vec![
-                    Val::Str(req.text.to_owned()),
+                    Val::str(req.text.to_owned()),
                     int_val_for_type(u64::from(req.line), &p1.ty),
                     int_val_for_type(u64::from(req.col), &p2.ty),
                 ]
@@ -1302,8 +1301,8 @@ impl CoreEvalIdeProvider {
                     && is_int_type(&p2.ty) =>
             {
                 vec![
-                    Val::Str(req.uri.to_owned()),
-                    Val::Str(req.text.to_owned()),
+                    Val::str(req.uri.to_owned()),
+                    Val::str(req.text.to_owned()),
                     int_val_for_type(offset_u64, &p2.ty),
                 ]
             }
@@ -1313,8 +1312,8 @@ impl CoreEvalIdeProvider {
                     && is_int_type(&p3.ty) =>
             {
                 vec![
-                    Val::Str(req.uri.to_owned()),
-                    Val::Str(req.text.to_owned()),
+                    Val::str(req.uri.to_owned()),
+                    Val::str(req.text.to_owned()),
                     int_val_for_type(u64::from(req.line), &p2.ty),
                     int_val_for_type(u64::from(req.col), &p3.ty),
                 ]
@@ -1809,8 +1808,8 @@ fn docs_to_val(docs: &BTreeMap<String, String>) -> Val {
         .iter()
         .map(|(uri, text)| {
             Val::Tuple(
-                Box::new(Val::Str(uri.clone())),
-                Box::new(Val::Str(text.clone())),
+                Box::new(Val::str(uri.clone())),
+                Box::new(Val::str(text.clone())),
             )
         })
         .collect();
@@ -2082,7 +2081,7 @@ pub fn json_to_val_for_type(
             .ok_or_else(|| bad("boolean")),
         TypeExpr::Str => value
             .as_str()
-            .map(|s| Val::Str(s.to_owned()))
+            .map(Val::str)
             .ok_or_else(|| bad("string")),
         TypeExpr::Bytes => match value {
             JsonValue::Array(items) => {
@@ -2183,14 +2182,14 @@ pub fn json_to_val_for_type(
             for item in arr {
                 set.insert(json_to_val_for_type(core, elem_ty, item)?);
             }
-            Ok(Val::Set(set))
+            Ok(Val::set(set))
         }
         TypeExpr::Map(k_ty, v_ty) => {
             let mut map = BTreeMap::new();
             match value {
                 JsonValue::Object(obj) if matches!(k_ty.as_ref(), TypeExpr::Str) => {
                     for (k, v) in obj {
-                        map.insert(Val::Str(k.clone()), json_to_val_for_type(core, v_ty, v)?);
+                        map.insert(Val::str(k.clone()), json_to_val_for_type(core, v_ty, v)?);
                     }
                 }
                 JsonValue::Array(pairs) => {
@@ -2235,7 +2234,7 @@ pub fn json_to_val_for_type(
                     let fv = obj.get(&f.name).unwrap_or(&JsonValue::Null);
                     fields.insert(f.name.clone(), json_to_val_for_type(core, &f.ty, fv)?);
                 }
-                return Ok(Val::Struct(sd.name.clone(), fields));
+                return Ok(Val::structure(sd.name.clone(), fields));
             }
             if name == "Span" {
                 let obj = value.as_object().ok_or_else(|| bad("Span object"))?;
@@ -2247,7 +2246,7 @@ pub fn json_to_val_for_type(
                         .unwrap_or(0);
                     fields.insert(field.to_owned(), Val::Int(IntWidth::U64, i128::from(n)));
                 }
-                return Ok(Val::Struct("Span".to_owned(), fields));
+                return Ok(Val::structure("Span", fields));
             }
             if let Some(ed) = core.enums.iter().find(|e| e.name == *name) {
                 return json_to_enum_val(core, ed, value);
@@ -2278,7 +2277,7 @@ fn json_to_enum_val(
                 IdeProviderError::SpecError(format!("unknown variant `{vname}` of `{}`", ed.name))
             })?;
         if matches!(variant.kind, VariantKind::Unit) {
-            return Ok(Val::Ctor(ed.name.clone(), variant.name.clone(), Vec::new()));
+            return Ok(Val::ctor(ed.name.clone(), variant.name.clone(), Vec::new()));
         }
         return Err(IdeProviderError::SpecError(format!(
             "variant `{}::{}` requires payload",
@@ -2302,7 +2301,7 @@ fn json_to_enum_val(
             IdeProviderError::SpecError(format!("unknown variant `{vname}` of `{}`", ed.name))
         })?;
     match &variant.kind {
-        VariantKind::Unit => Ok(Val::Ctor(ed.name.clone(), variant.name.clone(), Vec::new())),
+        VariantKind::Unit => Ok(Val::ctor(ed.name.clone(), variant.name.clone(), Vec::new())),
         VariantKind::Tuple(tys) => {
             let raw_args = obj
                 .get("args")
@@ -2323,7 +2322,7 @@ fn json_to_enum_val(
             for (t, a) in tys.iter().zip(raw_args) {
                 args.push(json_to_val_for_type(core, t, a)?);
             }
-            Ok(Val::Ctor(ed.name.clone(), variant.name.clone(), args))
+            Ok(Val::ctor(ed.name.clone(), variant.name.clone(), args))
         }
         VariantKind::Struct(fdefs) => {
             let raw_fields = obj
@@ -2335,7 +2334,7 @@ fn json_to_enum_val(
                 let fv = raw_fields.get(&fd.name).unwrap_or(&JsonValue::Null);
                 fields.insert(fd.name.clone(), json_to_val_for_type(core, &fd.ty, fv)?);
             }
-            Ok(Val::CtorStruct(ed.name.clone(), variant.name.clone(), fields))
+            Ok(Val::ctor_struct(ed.name.clone(), variant.name.clone(), fields))
         }
     }
 }
@@ -2377,7 +2376,7 @@ fn val_to_core_expr(core: &CoreProgram, val: &Val, ty: &CoreTy) -> Result<Expr, 
     match val {
         Val::Unit => Ok(Expr::Unit(CoreTy::Unit)),
         Val::Bool(b) => Ok(Expr::Bool(*b, CoreTy::Bool)),
-        Val::Str(s) => Ok(Expr::Str(s.clone(), CoreTy::Str)),
+        Val::Str(s) => Ok(Expr::Str(String::clone(s), CoreTy::Str)),
         Val::Int(w, n) => Ok(Expr::Int(*n, CoreTy::Int(*w))),
         Val::Z(n) => {
             if let Ok(small) = n.to_string().parse::<i128>() {
@@ -2433,7 +2432,8 @@ fn val_to_core_expr(core: &CoreProgram, val: &Val, ty: &CoreTy) -> Result<Expr, 
             }
             Ok(Expr::List(items, ty.clone()))
         }
-        Val::Struct(name, fields) => {
+        Val::Struct(sv) => {
+            let StructVal { name, fields } = &**sv;
             let mut out = Vec::with_capacity(fields.len());
             let decl = core.structs.iter().find(|s| s.name == *name);
             for (k, v) in fields {
@@ -2483,8 +2483,8 @@ mod tests {
             "let x = 1;\nlet x = 2;\neval y;\n".to_owned(),
         )]);
 
-        let span1 = Val::Struct(
-            "Span".to_owned(),
+        let span1 = Val::structure(
+            "Span",
             BTreeMap::from([
                 ("start".to_owned(), Val::Int(IntWidth::U64, 0)),
                 ("end".to_owned(), Val::Int(IntWidth::U64, 10)),
@@ -2492,8 +2492,8 @@ mod tests {
                 ("col".to_owned(), Val::Int(IntWidth::U64, 1)),
             ]),
         );
-        let span2 = Val::Struct(
-            "Span".to_owned(),
+        let span2 = Val::structure(
+            "Span",
             BTreeMap::from([
                 ("start".to_owned(), Val::Int(IntWidth::U64, 11)),
                 ("end".to_owned(), Val::Int(IntWidth::U64, 21)),
@@ -2502,22 +2502,22 @@ mod tests {
             ]),
         );
         let diag_val = Val::List(
-            vec![Val::Struct(
-                "TotallyCustomDiag".to_owned(),
+            vec![Val::structure(
+                "TotallyCustomDiag",
                 BTreeMap::from([
                     ("span".to_owned(), span2),
-                    ("message".to_owned(), Val::Str("dup x".to_owned())),
-                    ("severity".to_owned(), Val::Str("warning".to_owned())),
-                    ("code".to_owned(), Val::Some(Box::new(Val::Str("D001".to_owned())))),
+                    ("message".to_owned(), Val::str("dup x")),
+                    ("severity".to_owned(), Val::str("warning")),
+                    ("code".to_owned(), Val::Some(Box::new(Val::str("D001")))),
                     ("hint".to_owned(), Val::None),
                     (
                         "related".to_owned(),
                         Val::List(
-                            vec![Val::Struct(
-                                "CustomRel".to_owned(),
+                            vec![Val::structure(
+                                "CustomRel",
                                 BTreeMap::from([
                                     ("span".to_owned(), span1),
-                                    ("message".to_owned(), Val::Str("first here".to_owned())),
+                                    ("message".to_owned(), Val::str("first here")),
                                 ]),
                             )]
                             .into(),

@@ -12,6 +12,7 @@ use kayo_dsl::lang::{
     core_ir::CoreProgram,
     project::load_project,
 };
+use kayo_dsl::lang::val::CtorVal;
 use kayo_hooks::{HookError, mint::MAX_MINT_WIDTH, mint::MIntValue};
 use kayo_kore::{
     Attributes, Definition, Identifier, KoreError, Module, Pattern, Sentence, Sort, Variable,
@@ -39,7 +40,7 @@ fn spec_dir() -> PathBuf {
 }
 
 fn call(program: &CoreProgram, function: &str, source: &str) -> Val {
-    let args = vec![Val::Str(source.to_owned())];
+    let args = vec![Val::str(source)];
     match eval_fn_with_coverage(program, function, args, &BTreeMap::new()).0 {
         EvalOutcome::Finished(value) => value,
         other => panic!("{function}: {other:?} on\n{source}"),
@@ -101,7 +102,10 @@ fn list(value: &Val) -> &[Val] {
 
 fn node(value: &Val) -> (&str, &[Val]) {
     match value {
-        Val::Ctor(_, variant, args) => (variant, args),
+        Val::Ctor(cv) => {
+            let CtorVal { variant, args, .. } = &**cv;
+            (variant, args)
+        }
         other => panic!("expected an enum value, got {other:?}"),
     }
 }

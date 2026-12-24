@@ -11,6 +11,7 @@ use super::{
 };
 use crate::lang::LangError;
 use crate::lang::core_eval::{EvalOutcome, Val, eval_program};
+use crate::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal};
 use crate::lang::core_ir::{
     CoreMachine, CoreProgram, FieldDecl, IntWidth, TypeExpr, VariantDecl, VariantKind,
 };
@@ -181,12 +182,13 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
         }
         (Val::Set(elems), TypeExpr::Set(elem_ty)) => {
             let mut out = format!("(KayoSet.empty : {})", lean_type(ty));
-            for elem in elems {
+            for elem in elems.iter() {
                 out = format!("(KayoSet.insert {out} {})", encode_val_lean(core, elem, elem_ty)?);
             }
             Some(out)
         }
-        (Val::Struct(name, fields), TypeExpr::Named(n, args)) if name == n => {
+        (Val::Struct(sv), TypeExpr::Named(n, args)) if &sv.name == n => {
+            let StructVal { name, fields } = &**sv;
             let decl = core.structs.iter().find(|s| s.name == *name)?;
             let parts = encode_fields(core, &decl.fields, fields, &decl.type_params, args)?;
             let assigns: Vec<String> = decl
@@ -197,17 +199,18 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
                 .collect();
             Some(format!("({{ {} }} : {})", assigns.join(", "), lean_type(ty)))
         }
-        (Val::Ctor(enum_name, variant, vals), TypeExpr::Named(n, args)) if enum_name == n => {
+        (Val::Ctor(cv), TypeExpr::Named(n, args)) if &cv.enum_name == n => {
+            let CtorVal { enum_name, variant, args: vals } = &**cv;
             encode_enum(core, enum_name, variant, &Payload::Args(vals), args)
         }
-        (Val::CtorStruct(enum_name, variant, fields), TypeExpr::Named(n, args))
-            if enum_name == n =>
-        {
+        (Val::CtorStruct(csv), TypeExpr::Named(n, args)) if &csv.enum_name == n => {
+            let CtorStructVal { enum_name, variant, fields } = &**csv;
             encode_enum(core, enum_name, variant, &Payload::Fields(fields), args)
         }
-        (Val::Step { machine, .. }, TypeExpr::Named(n, _))
-            if n.strip_suffix("__Step") == Some(machine.as_str()) =>
+        (Val::Step(step), TypeExpr::Named(n, _))
+            if n.strip_suffix("__Step") == Some(step.machine.as_str()) =>
         {
+            let machine = &step.machine;
             let m = core.machines.iter().find(|m| m.name == *machine)?;
             let (_, _, rec) = encode_step_rec(core, m, val)?;
             Some(format!("({rec} : {})", lean_type(ty)))
@@ -221,8 +224,14 @@ fn encode_state_lean(core: &CoreProgram, m: &CoreMachine, state: &Val) -> Option
         return Some("()".to_owned());
     }
     let (owner, variant, payload) = match state {
-        Val::Ctor(owner, variant, vals) => (owner, variant, Payload::Args(vals)),
-        Val::CtorStruct(owner, variant, fields) => (owner, variant, Payload::Fields(fields)),
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: owner, variant, args: vals } = &**cv;
+            (owner, variant, Payload::Args(vals))
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: owner, variant, fields } = &**csv;
+            (owner, variant, Payload::Fields(fields))
+        }
         _ => return None,
     };
     let variant = m.states.iter().find(|s| s.name == *variant)?;
@@ -234,15 +243,10 @@ fn encode_step_rec(
     m: &CoreMachine,
     step: &Val,
 ) -> Option<(String, String, String)> {
-    let Val::Step {
-        tapes,
-        state,
-        event,
-        ..
-    } = step
-    else {
+    let Val::Step(step) = step else {
         return None;
     };
+    let StepVal { tapes, state, event, .. } = &**step;
     let mut tape_fields = Vec::with_capacity(m.tapes.len());
     for t in &m.tapes {
         let v = tapes.get(&t.name)?;
@@ -251,7 +255,7 @@ fn encode_step_rec(
     }
     let st_enc = encode_state_lean(core, m, state)?;
     let ev_ty = m.emits.clone().unwrap_or(TypeExpr::Unit);
-    let ev_enc = match event.as_ref() {
+    let ev_enc = match event {
         Val::None => "Option.none".to_owned(),
         Val::Some(ev) => format!("(Option.some {})", encode_val_lean(core, ev, &ev_ty)?),
         _ => return None,
@@ -279,9 +283,10 @@ pub fn emit_trace_validation_module(core: &CoreProgram) -> Result<(String, Strin
             &"trace translation validation requires a test returning a concrete machine trace",
         ));
     };
-    let Some(Val::Step { machine, .. }) = steps.first() else {
+    let Some(Val::Step(step)) = steps.first() else {
         return Err(backend_error(&"empty or non-trace list"));
     };
+    let machine = &step.machine;
     let machine = machine.clone();
     let m = core
         .machines
@@ -466,8 +471,8 @@ mod tests {
     }
 
     fn point(x: i128, y: i128) -> Val {
-        Val::Struct(
-            "Point".to_owned(),
+        Val::structure(
+            "Point",
             fields(&[("x", u8v(x)), ("y", Val::Z(KayoInt::from_i128(y)))]),
         )
     }
@@ -500,7 +505,7 @@ mod tests {
             &TypeExpr::I64,
             "(Int64.ofInt (-9223372036854775808))",
         );
-        assert_enc(&Val::Str("a\"b".to_owned()), &TypeExpr::Str, "\"a\\\"b\"");
+        assert_enc(&Val::str("a\"b"), &TypeExpr::Str, "\"a\\\"b\"");
     }
 
     #[test]
@@ -581,7 +586,7 @@ mod tests {
             "(Except.ok (3 : UInt8) : (Except String UInt8))",
         );
         assert_enc(
-            &Val::Err(Box::new(Val::Str("no".to_owned()))),
+            &Val::Err(Box::new(Val::str("no"))),
             &res,
             "(Except.error \"no\" : (Except String UInt8))",
         );
@@ -620,8 +625,8 @@ mod tests {
             "(KayoMap.empty : (KayoMap UInt8 String))",
         );
         let map = BTreeMap::from([
-            (u8v(2), Val::Str("b".to_owned())),
-            (u8v(1), Val::Str("a".to_owned())),
+            (u8v(2), Val::str("b")),
+            (u8v(1), Val::str("a")),
         ]);
         assert_enc(
             &Val::Map(Arc::new(map)),
@@ -631,12 +636,12 @@ mod tests {
         );
         let set_ty = TypeExpr::Set(Box::new(named("Point", Vec::new())));
         assert_enc(
-            &Val::Set(BTreeSet::new()),
+            &Val::set(BTreeSet::new()),
             &set_ty,
             "(KayoSet.empty : (KayoSet Point))",
         );
         assert_enc(
-            &Val::Set(BTreeSet::from([point(1, -1)])),
+            &Val::set(BTreeSet::from([point(1, -1)])),
             &set_ty,
             "(KayoSet.insert (KayoSet.empty : (KayoSet Point)) \
              ({ x := (1 : UInt8), y := (-1 : Int) } : Point))",
@@ -644,8 +649,8 @@ mod tests {
         let nested = TypeExpr::Map(Box::new(TypeExpr::Str), Box::new(set_ty));
         assert_enc(
             &Val::Map(Arc::new(BTreeMap::from([(
-                Val::Str("k".to_owned()),
-                Val::Set(BTreeSet::new()),
+                Val::str("k"),
+                Val::set(BTreeSet::new()),
             )]))),
             &nested,
             "(KayoMap.insert (KayoMap.empty : (KayoMap String (KayoSet Point))) \"k\" \
@@ -661,12 +666,12 @@ mod tests {
             "({ x := (1 : UInt8), y := (2 : Int) } : Point)",
         );
         assert_enc(
-            &Val::Struct("Empty".to_owned(), BTreeMap::new()),
+            &Val::structure("Empty", BTreeMap::new()),
             &named("Empty", Vec::new()),
             "({  } : Empty)",
         );
-        let pair = Val::Struct(
-            "Pair".to_owned(),
+        let pair = Val::structure(
+            "Pair",
             fields(&[("right", point(3, 4)), ("left", Val::Bool(true))]),
         );
         assert_enc(
@@ -681,7 +686,7 @@ mod tests {
     fn encodes_enum_constructors_with_arguments() {
         let shape = named("Shape", Vec::new());
         let ctor = |variant: &str, args: Vec<Val>| {
-            Val::Ctor("Shape".to_owned(), variant.to_owned(), args)
+            Val::ctor("Shape", variant, args)
         };
         assert_enc(&ctor("Dot", Vec::new()), &shape, "Shape.Dot");
         assert_enc(
@@ -691,18 +696,18 @@ mod tests {
         );
         let u32v = |n| Val::Int(IntWidth::U32, n);
         assert_enc(
-            &Val::CtorStruct(
-                "Shape".to_owned(),
-                "Rect".to_owned(),
+            &Val::ctor_struct(
+                "Shape",
+                "Rect",
                 fields(&[("h", u32v(2)), ("w", u32v(1))]),
             ),
             &shape,
             "(Shape.Rect (1 : UInt32) (2 : UInt32))",
         );
         let wrap = named("Wrap", vec![shape]);
-        let held = Val::Ctor(
-            "Wrap".to_owned(),
-            "Held".to_owned(),
+        let held = Val::ctor(
+            "Wrap",
+            "Held",
             vec![ctor("Circle", vec![point(0, 0), Val::Int(IntWidth::U16, 1)]), Val::Bool(false)],
         );
         assert_enc(
@@ -712,32 +717,32 @@ mod tests {
              (1 : UInt16)) false)",
         );
         assert_enc(
-            &Val::CtorStruct(
-                "Wrap".to_owned(),
-                "Record".to_owned(),
+            &Val::ctor_struct(
+                "Wrap",
+                "Record",
                 fields(&[("value", ctor("Dot", Vec::new()))]),
             ),
             &wrap,
             "(Wrap.Record Shape.Dot)",
         );
         assert_enc(
-            &Val::Ctor("Wrap".to_owned(), "Bare".to_owned(), Vec::new()),
+            &Val::ctor("Wrap", "Bare", Vec::new()),
             &wrap,
             "Wrap.Bare",
         );
     }
 
     fn step(state: Val, event: Val) -> Val {
-        Val::Step {
+        Val::step(StepVal {
             machine: "Job".to_owned(),
             tapes: fields(&[("n", Val::Z(KayoInt::from_i128(1))), ("at", point(5, 6))]),
-            state: Box::new(state),
-            event: Box::new(event),
-        }
+            state,
+            event,
+        })
     }
 
     fn job_state(variant: &str, args: Vec<Val>) -> Val {
-        Val::Ctor("Job".to_owned(), variant.to_owned(), args)
+        Val::ctor("Job", variant, args)
     }
 
     #[test]
@@ -750,11 +755,11 @@ mod tests {
             state(&job_state("Step", vec![Val::Z(KayoInt::from_i128(4))])).as_deref(),
             Some("(JobState.Step (4 : Int))")
         );
-        let done = Val::CtorStruct(
-            "Job".to_owned(),
-            "Done".to_owned(),
+        let done = Val::ctor_struct(
+            "Job",
+            "Done",
             fields(&[
-                ("shape", Val::Ctor("Shape".to_owned(), "Dot".to_owned(), Vec::new())),
+                ("shape", Val::ctor("Shape", "Dot", Vec::new())),
                 ("code", Val::Z(KayoInt::from_i128(-1))),
             ]),
         );
@@ -797,8 +802,8 @@ mod tests {
         let (_, ev, _) = encode_step_rec(&core, m, &emitted).expect("event encodes");
         assert_eq!(ev, "(Option.some ())");
         let mut missing_tape = first;
-        if let Val::Step { tapes, .. } = &mut missing_tape {
-            tapes.remove("at");
+        if let Val::Step(step) = &mut missing_tape {
+            Arc::make_mut(step).tapes.remove("at");
         }
         assert_eq!(encode_step_rec(&core, m, &missing_tape), None);
     }
@@ -811,16 +816,16 @@ mod tests {
         assert_eq!(enc(&Val::F32(KayoF32::ZERO), &TypeExpr::F64), None);
         assert_eq!(enc(&point(1, 2), &named("Empty", Vec::new())), None);
         assert_eq!(enc(&point(1, 2), &named("Missing", Vec::new())), None);
-        let short = Val::Struct("Point".to_owned(), fields(&[("x", u8v(1))]));
+        let short = Val::structure("Point", fields(&[("x", u8v(1))]));
         assert_eq!(enc(&short, &named("Point", Vec::new())), None);
-        let wrong_field = Val::Struct(
-            "Point".to_owned(),
+        let wrong_field = Val::structure(
+            "Point",
             fields(&[("x", u8v(1)), ("z", Val::Z(KayoInt::from_i128(0)))]),
         );
         assert_eq!(enc(&wrong_field, &named("Point", Vec::new())), None);
         let shape = named("Shape", Vec::new());
         let ctor = |variant: &str, args: Vec<Val>| {
-            Val::Ctor("Shape".to_owned(), variant.to_owned(), args)
+            Val::ctor("Shape", variant, args)
         };
         assert_eq!(enc(&ctor("Circle", vec![point(1, 2)]), &shape), None);
         assert_eq!(enc(&ctor("Circle", vec![u8v(1), u8v(2)]), &shape), None);

@@ -12,6 +12,7 @@ use super::{
     Boundary, Env, EvalFlow, EvalOutcome, HookScope, NormativeLimits, StepResult, Val, World,
     eval_hook_binds, function_world_with_limits, outcome_at, with_hooks, with_mode,
 };
+use crate::lang::val::StepVal;
 use crate::lang::core_ir::{CoreMachine, CoreProgram, Expr, HandleArm, TestDecl};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -141,12 +142,12 @@ impl<'p> MachineSession<'p> {
         self.step_count += 1;
         self.tapes = step.tapes;
         self.state = step.state;
-        SessionStep::Stepped(Val::Step {
+        SessionStep::Stepped(Val::step(StepVal {
             machine: self.machine.name.clone(),
             tapes: self.tapes.clone(),
-            state: Box::new(self.state.clone()),
-            event: Box::new(step.event),
-        })
+            state: self.state.clone(),
+            event: step.event,
+        }))
     }
 
     /// Steps until the run ends.
@@ -545,9 +546,10 @@ mod tests {
             panic!("expected a trace: {:?}", before[1]);
         };
         assert_eq!(trace[1..], full.steps);
-        let Some(Val::Step { tapes, .. }) = trace.last() else {
+        let Some(Val::Step(step)) = trace.last() else {
             panic!("expected a step");
         };
+        let tapes = &step.tapes;
         assert_eq!(tapes["x"], Val::Int(IntWidth::U8, 4));
     }
 

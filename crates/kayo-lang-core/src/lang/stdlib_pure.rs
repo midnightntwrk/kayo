@@ -4,7 +4,7 @@
 
 use crate::lang::core_ir::{BinOp, BuiltinOp as B, CoreProgram, IntWidth, IntWidth as W, TypeExpr};
 use crate::lang::u256::KayoU256;
-use crate::lang::val::{EvalFlow, FixedIntTag, ListVal, Val};
+use crate::lang::val::{CtorStructVal, CtorVal, EvalFlow, FixedIntTag, ListVal, StructVal, Val};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -133,6 +133,13 @@ pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> E
             out.concat_val(b);
             EvalFlow::Ok(Val::List(out))
         }
+        (B::SetInsert, [Val::Set(s), v]) => {
+            let mut out = std::mem::take(s);
+            if !out.contains(v) {
+                Arc::make_mut(&mut out).insert(std::mem::replace(v, Val::Unit));
+            }
+            EvalFlow::Ok(Val::Set(out))
+        }
         _ => eval_builtin_qual(op, &args, program),
     }
 }
@@ -167,10 +174,12 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
                 .collect();
             EvalFlow::Ok(Val::List(entries))
         }
-        (B::SetEmpty, []) => EvalFlow::Ok(Val::Set(BTreeSet::new())),
+        (B::SetEmpty, []) => EvalFlow::Ok(Val::set(BTreeSet::new())),
         (B::SetInsert, [Val::Set(s), v]) => {
-            let mut s2 = s.clone();
-            s2.insert(v.clone());
+            let mut s2 = Arc::clone(s);
+            if !s2.contains(v) {
+                Arc::make_mut(&mut s2).insert(v.clone());
+            }
             EvalFlow::Ok(Val::Set(s2))
         }
         (B::SetContains, [Val::Set(s), v]) => EvalFlow::Ok(Val::Bool(s.contains(v))),
@@ -236,7 +245,7 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
             let mut out = String::with_capacity(a.len() + b.len());
             out.push_str(a);
             out.push_str(b);
-            EvalFlow::Ok(Val::Str(out))
+            EvalFlow::Ok(Val::str(out))
         }
         (B::StrStartsWith, [Val::Str(a), Val::Str(b)]) => {
             EvalFlow::Ok(Val::Bool(a.starts_with(b.as_str())))
@@ -246,17 +255,17 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
         }
         (B::StrStripPrefix, [Val::Str(a), Val::Str(b)]) => EvalFlow::Ok(
             a.strip_prefix(b.as_str())
-                .map_or(Val::None, |r| Val::Some(Box::new(Val::Str(r.to_owned())))),
+                .map_or(Val::None, |r| Val::Some(Box::new(Val::str(r)))),
         ),
         (B::StrStripSuffix, [Val::Str(a), Val::Str(b)]) => EvalFlow::Ok(
             a.strip_suffix(b.as_str())
-                .map_or(Val::None, |r| Val::Some(Box::new(Val::Str(r.to_owned())))),
+                .map_or(Val::None, |r| Val::Some(Box::new(Val::str(r)))),
         ),
         (B::StrSlice, [Val::Str(s), start, end]) => {
             let a = val_as_usize(start)?.min(s.len());
             let b = val_as_usize(end)?.min(s.len()).max(a);
             let slice = s.get(a..b).unwrap_or("");
-            EvalFlow::Ok(Val::Str(slice.to_owned()))
+            EvalFlow::Ok(Val::str(slice))
         }
         (B::StrByteAt, [Val::Str(s), idx]) => {
             let i = val_as_usize(idx)?;
@@ -288,12 +297,12 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
                     out.push(ch);
                 }
             }
-            EvalFlow::Ok(Val::Str(out))
+            EvalFlow::Ok(Val::str(out))
         }
-        (B::IntToStr(_), [Val::Z(n)]) => EvalFlow::Ok(Val::Str(n.to_string())),
-        (B::IntToStr(_), [Val::Int(_, n)]) => EvalFlow::Ok(Val::Str(n.to_string())),
-        (B::IntToStr(W::U256), [v]) => EvalFlow::Ok(Val::Str(val_as_u256(v)?.to_dec_string())),
-        (B::U256ToHex, [v]) => EvalFlow::Ok(Val::Str(val_as_u256(v)?.to_hex_string())),
+        (B::IntToStr(_), [Val::Z(n)]) => EvalFlow::Ok(Val::str(n.to_string())),
+        (B::IntToStr(_), [Val::Int(_, n)]) => EvalFlow::Ok(Val::str(n.to_string())),
+        (B::IntToStr(W::U256), [v]) => EvalFlow::Ok(Val::str(val_as_u256(v)?.to_dec_string())),
+        (B::U256ToHex, [v]) => EvalFlow::Ok(Val::str(val_as_u256(v)?.to_hex_string())),
         (B::U256FromHex, [Val::Str(s)]) => {
             let clean = s
                 .strip_prefix("0x")
@@ -1015,7 +1024,7 @@ pub fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
             if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_BYTES_ALLOC) {
                 return over;
             }
-            a.push_str(&b);
+            Arc::make_mut(&mut a).push_str(&b);
             EvalFlow::Ok(Val::Str(a))
         }
         (BinOp::Eq, a, b) => EvalFlow::Ok(Val::Bool(val_eq(&a, &b))),
@@ -1107,13 +1116,17 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
         (Val::List(xs), Val::List(ys)) => {
             xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| val_eq(x, y))
         }
-        (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) => {
+        (Val::Ctor(cv), Val::Ctor(cv2)) => {
+            let CtorVal { enum_name: e1, variant: v1, args: a1 } = &**cv;
+            let CtorVal { enum_name: e2, variant: v2, args: a2 } = &**cv2;
             e1 == e2
                 && v1 == v2
                 && a1.len() == a2.len()
                 && a1.iter().zip(a2).all(|(x, y)| val_eq(x, y))
         }
-        (Val::CtorStruct(e1, v1, m1), Val::CtorStruct(e2, v2, m2)) => {
+        (Val::CtorStruct(csv), Val::CtorStruct(csv2)) => {
+            let CtorStructVal { enum_name: e1, variant: v1, fields: m1 } = &**csv;
+            let CtorStructVal { enum_name: e2, variant: v2, fields: m2 } = &**csv2;
             e1 == e2
                 && v1 == v2
                 && m1.len() == m2.len()
@@ -1121,7 +1134,9 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
                     .iter()
                     .all(|(k, x)| m2.get(k).is_some_and(|y| val_eq(x, y)))
         }
-        (Val::Struct(s1, m1), Val::Struct(s2, m2)) => {
+        (Val::Struct(sv), Val::Struct(sv2)) => {
+            let StructVal { name: s1, fields: m1 } = &**sv;
+            let StructVal { name: s2, fields: m2 } = &**sv2;
             s1 == s2
                 && m1.len() == m2.len()
                 && m1
@@ -1142,6 +1157,7 @@ mod tests {
     use crate::lang::u256::KayoU256;
     use crate::lang::val::{EvalFlow, FixedIntTag, ListVal, Val};
     use kayo_native_rt::KayoInt;
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     fn is_alloc_limit(flow: Option<&EvalFlow>) -> bool {
@@ -1162,11 +1178,11 @@ mod tests {
         let bs = Val::Bytes(Arc::new(vec![0; half]));
         assert!(is_alloc_limit(Some(&apply_binop(
             BinOp::Concat,
-            Val::Str(s.clone()),
-            Val::Str(s.clone()),
+            Val::str(s.clone()),
+            Val::str(s.clone()),
         ))));
         assert!(is_alloc_limit(
-            eval_str_and_num_qual(B::StrConcat, &[Val::Str(s.clone()), Val::Str(s)]).as_ref()
+            eval_str_and_num_qual(B::StrConcat, &[Val::str(s.clone()), Val::str(s)]).as_ref()
         ));
         assert!(is_alloc_limit(Some(&apply_binop(
             BinOp::Concat,
@@ -1181,8 +1197,8 @@ mod tests {
     #[test]
     fn concat_within_the_cap_is_unchanged() {
         assert!(matches!(
-            apply_binop(BinOp::Concat, Val::Str("ab".into()), Val::Str("cd".into())),
-            EvalFlow::Ok(Val::Str(ref s)) if s == "abcd"
+            apply_binop(BinOp::Concat, Val::str("ab"), Val::str("cd")),
+            EvalFlow::Ok(Val::Str(ref s)) if **s == "abcd"
         ));
         let ab = Val::Bytes(Arc::new(vec![1, 2]));
         assert!(matches!(
@@ -1251,6 +1267,30 @@ mod tests {
         let named = list_ty(TypeExpr::Named("T".into(), Vec::new()));
         let same = list(coerce_type(&named, Val::List(nested.clone())));
         assert_eq!(same.as_ptr(), nested.as_ptr());
+    }
+
+    #[test]
+    fn set_insert_mutates_a_unique_set_in_place_and_copies_a_shared_one() {
+        let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+        let int = |n| Val::Int(IntWidth::U8, n);
+        let insert = |s: Arc<BTreeSet<Val>>, v: Val| {
+            match eval_builtin_owned(B::SetInsert, vec![Val::Set(s), v], &program) {
+                EvalFlow::Ok(Val::Set(s)) => s,
+                _ => panic!("builtin refused"),
+            }
+        };
+        let base = Arc::new(BTreeSet::from([int(1)]));
+        let addr = Arc::as_ptr(&base);
+        let grown = insert(base, int(2));
+        assert_eq!(Arc::as_ptr(&grown), addr);
+        assert_eq!(*grown, BTreeSet::from([int(1), int(2)]));
+        let copied = insert(Arc::clone(&grown), int(3));
+        assert!(!Arc::ptr_eq(&copied, &grown));
+        assert_eq!(grown.len(), 2);
+        assert_eq!(copied.len(), 3);
+        assert!(Arc::ptr_eq(&insert(Arc::clone(&grown), int(1)), &grown));
+        let borrowed = eval_builtin_qual(B::SetInsert, &[Val::Set(grown), int(3)], &program);
+        assert!(matches!(borrowed, EvalFlow::Ok(Val::Set(s)) if s == copied));
     }
 
     #[test]

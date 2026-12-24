@@ -36,7 +36,7 @@ use kayo_lang_core::lang::ide_contract::{
 use kayo_lang_core::lang::ide_contract::{IdeRef, IdeRelatedInfo};
 use kayo_lang_core::lang::manifest::IdeManifestSpec;
 #[cfg(feature = "wasm-hooks")]
-use kayo_lang_core::lang::val::Val;
+use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val};
 use kayo_lang_eval::lang::ide_provider::{CoreEvalIdeProvider, ide_hooks_use_span_of};
 #[cfg(feature = "wasm-hooks")]
 use kayo_lang_eval::lang::ide_provider::{DocLineTable, json_to_val_for_type};
@@ -3711,7 +3711,7 @@ fn encode_tagged_node(value: &Val) -> JsonValue {
             }
             node("bytes", vec![text(hex)])
         }
-        Val::Str(s) => node("str", vec![text(s.clone())]),
+        Val::Str(s) => node("str", vec![text(String::clone(s))]),
         Val::Some(v) => node("some", vec![encode_tagged_node(v)]),
         Val::None => node("none", Vec::new()),
         Val::Ok(v) => node("ok", vec![encode_tagged_node(v)]),
@@ -3726,27 +3726,26 @@ fn encode_tagged_node(value: &Val) -> JsonValue {
                 .map(|(k, v)| JsonValue::Array(vec![encode_tagged_node(k), encode_tagged_node(v)]))
                 .collect(),
         ),
-        Val::Struct(name, values) => {
+        Val::Struct(sv) => {
+            let StructVal { name, fields: values } = &**sv;
             let mut items = vec![text(name.clone())];
             items.extend(fields(values));
             node("struct", items)
         }
-        Val::Ctor(owner, variant, args) => {
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: owner, variant, args } = &**cv;
             let mut items = vec![text(owner.clone()), text(variant.clone())];
             items.extend(args.iter().map(encode_tagged_node));
             node("ctor", items)
         }
-        Val::CtorStruct(owner, variant, values) => {
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: owner, variant, fields: values } = &**csv;
             let mut items = vec![text(owner.clone()), text(variant.clone())];
             items.extend(fields(values));
             node("ctor_struct", items)
         }
-        Val::Step {
-            machine,
-            tapes,
-            state,
-            event,
-        } => {
+        Val::Step(step) => {
+            let StepVal { machine, tapes, state, event } = &**step;
             let mut tape_items = vec![text("Tapes".to_owned())];
             tape_items.extend(fields(tapes));
             node(

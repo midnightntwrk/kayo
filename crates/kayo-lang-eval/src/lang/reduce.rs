@@ -14,7 +14,7 @@ use crate::lang::core_ir::{
     WhereClause, for_each_child, for_each_child_mut,
 };
 use crate::lang::u256::KayoU256;
-use crate::lang::val::{Val, mask_width};
+use crate::lang::val::{CtorStructVal, CtorVal, StructVal, Val, mask_width};
 
 /// Shrinks `val` while `predicate` holds, keeping its type.
 ///
@@ -100,7 +100,7 @@ type Test<'a> = &'a mut dyn FnMut(Val) -> bool;
 )]
 fn shrink(core: Option<&CoreProgram>, val: &Val, test: Test<'_>) -> Val {
     match val {
-        Val::Unit | Val::None | Val::Bool(false) | Val::Step { .. } => val.clone(),
+        Val::Unit | Val::None | Val::Bool(false) | Val::Step(_) => val.clone(),
         Val::Bool(true) => first(val, [Val::Bool(false)], test),
         Val::Z(n) => shrink_big_int(n, test),
         Val::Int(w, n) => {
@@ -139,7 +139,7 @@ fn shrink(core: Option<&CoreProgram>, val: &Val, test: Test<'_>) -> Val {
             build(&shrink_items(bytes.to_vec(), &build, &one, test))
         }
         Val::Str(s) => {
-            let build = |chars: &[char]| Val::Str(chars.iter().collect());
+            let build = |chars: &[char]| Val::str(chars.iter().collect::<String>());
             let one = |c: &char, keep: &mut dyn FnMut(char) -> bool| {
                 if *c != 'a' && keep('a') { 'a' } else { *c }
             };
@@ -163,7 +163,7 @@ fn shrink(core: Option<&CoreProgram>, val: &Val, test: Test<'_>) -> Val {
             build(&shrink_items(xs.to_vec(), &build, &one, test))
         }
         Val::Set(xs) => {
-            let build = |xs: &[Val]| Val::Set(xs.iter().cloned().collect());
+            let build = |xs: &[Val]| Val::set(xs.iter().cloned().collect());
             let one = |x: &Val, keep: Test<'_>| shrink(core, x, keep);
             build(&shrink_items(xs.iter().cloned().collect(), &build, &one, test))
         }
@@ -177,26 +177,29 @@ fn shrink(core: Option<&CoreProgram>, val: &Val, test: Test<'_>) -> Val {
             let entries = m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             build(&shrink_items(entries, &build, &one, test))
         }
-        Val::Struct(name, fields) => {
+        Val::Struct(sv) => {
+            let StructVal { name, fields } = &**sv;
             let build = |vals: &[Val]| {
-                Val::Struct(name.clone(), fields.keys().cloned().zip(vals.iter().cloned()).collect())
+                Val::structure(name.clone(), fields.keys().cloned().zip(vals.iter().cloned()).collect())
             };
             build(&shrink_members(core, fields.values().cloned().collect(), &build, test))
         }
-        Val::Ctor(name, variant, args) => {
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: name, variant, args } = &**cv;
             if let Some(smaller) = simpler_enum_value(core, name, val, test) {
                 return smaller;
             }
-            let build = |vals: &[Val]| Val::Ctor(name.clone(), variant.clone(), vals.to_vec());
+            let build = |vals: &[Val]| Val::ctor(name.clone(), variant.clone(), vals.to_vec());
             build(&shrink_members(core, args.clone(), &build, test))
         }
-        Val::CtorStruct(name, variant, fields) => {
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: name, variant, fields } = &**csv;
             if let Some(smaller) = simpler_enum_value(core, name, val, test) {
                 return smaller;
             }
             let build = |vals: &[Val]| {
                 let fields = fields.keys().cloned().zip(vals.iter().cloned()).collect();
-                Val::CtorStruct(name.clone(), variant.clone(), fields)
+                Val::ctor_struct(name.clone(), variant.clone(), fields)
             };
             build(&shrink_members(core, fields.values().cloned().collect(), &build, test))
         }
@@ -349,7 +352,10 @@ fn simpler_enum_value(
             .position(|v| v.name == variant && matches!(v.kind, VariantKind::Unit))
     };
     let current = match val {
-        Val::Ctor(_, variant, _) => is_unit(variant),
+        Val::Ctor(cv) => {
+            let variant = &cv.variant;
+            is_unit(variant)
+        }
         _ => None,
     };
     let units = decl
@@ -357,7 +363,7 @@ fn simpler_enum_value(
         .iter()
         .take(current.unwrap_or(decl.variants.len()))
         .filter(|v| matches!(v.kind, VariantKind::Unit))
-        .map(|v| Val::Ctor(name.to_owned(), v.name.clone(), Vec::new()));
+        .map(|v| Val::ctor(name, v.name.clone(), Vec::new()));
     let mut nested = Vec::new();
     for child in children(val) {
         same_enum(name, child, &mut nested);
@@ -367,7 +373,7 @@ fn simpler_enum_value(
 
 fn same_enum<'v>(name: &str, val: &'v Val, out: &mut Vec<&'v Val>) {
     match val {
-        Val::Ctor(n, _, _) | Val::CtorStruct(n, _, _) if n == name => out.push(val),
+        _ if val.variant_path().is_some_and(|(n, _)| n == name) => out.push(val),
         _ => {
             for child in children(val) {
                 same_enum(name, child, out);
@@ -383,8 +389,9 @@ fn children(val: &Val) -> Vec<&Val> {
         Val::List(xs) => xs.iter().collect(),
         Val::Set(xs) => xs.iter().collect(),
         Val::Map(m) => m.iter().flat_map(|(k, v)| [k, v]).collect(),
-        Val::Struct(_, fields) | Val::CtorStruct(_, _, fields) => fields.values().collect(),
-        Val::Ctor(_, _, args) => args.iter().collect(),
+        Val::Struct(sv) => sv.fields.values().collect(),
+        Val::CtorStruct(csv) => csv.fields.values().collect(),
+        Val::Ctor(cv) => cv.args.iter().collect(),
         Val::Unit
         | Val::Bool(_)
         | Val::Z(_)
@@ -395,7 +402,7 @@ fn children(val: &Val) -> Vec<&Val> {
         | Val::Bytes(_)
         | Val::Str(_)
         | Val::None
-        | Val::Step { .. } => vec![],
+        | Val::Step(_) => vec![],
     }
 }
 
@@ -815,8 +822,8 @@ mod tests {
     #[test]
     fn nested_values_shrink_and_keep_their_types() {
         let point = |x: i64, ys: Vec<Val>| {
-            Val::Struct(
-                "Point".to_owned(),
+            Val::structure(
+                "Point",
                 BTreeMap::from([("x".to_owned(), z(x)), ("ys".to_owned(), list(ys))]),
             )
         };
@@ -827,7 +834,8 @@ mod tests {
         ]);
         let has_large = |v: &Val| match v {
             Val::List(points) => points.iter().any(|p| match p {
-                Val::Struct(_, f) => {
+                Val::Struct(sv) => {
+                    let f = &sv.fields;
                     matches!(&f["ys"], Val::List(ys) if ys.iter().any(|y| *y > z(100)))
                 }
                 _ => panic!("{p:?} is not a struct"),
@@ -856,9 +864,9 @@ mod tests {
 
     #[test]
     fn collections_shrink_items_and_elements() {
-        let text = Val::Str("hello xworld".to_owned());
+        let text = Val::str("hello xworld");
         let has_x = |v: &Val| matches!(v, Val::Str(s) if s.len() > 1 && s.contains('x'));
-        assert_eq!(reduce_val(&text, has_x), Val::Str("xa".to_owned()));
+        assert_eq!(reduce_val(&text, has_x), Val::str("xa"));
         let bytes = Val::Bytes(Arc::new(vec![1, 200, 3]));
         let high = |v: &Val| matches!(v, Val::Bytes(b) if b.iter().any(|b| *b >= 0x80));
         assert_eq!(reduce_val(&bytes, high), Val::Bytes(Arc::new(vec![0x80])));
@@ -866,9 +874,9 @@ mod tests {
         let two = |v: &Val| matches!(v, Val::Map(m) if m.len() >= 2);
         let small = Val::Map(Arc::new(BTreeMap::from([(z(0), z(0)), (z(1), z(0))])));
         assert_eq!(reduce_val(&map, two), small);
-        let set = Val::Set((1..9).map(z).collect());
+        let set = Val::set((1..9).map(z).collect());
         let kept = |v: &Val| matches!(v, Val::Set(s) if s.contains(&z(5)));
-        assert_eq!(reduce_val(&set, kept), Val::Set(BTreeSet::from([z(5)])));
+        assert_eq!(reduce_val(&set, kept), Val::set(BTreeSet::from([z(5)])));
         let some = Val::Some(Box::new(z(8)));
         assert_eq!(reduce_val(&some, |_| true), Val::None);
         assert_eq!(reduce_val(&some, |v| *v != Val::None), Val::Some(Box::new(z(0))));
@@ -882,12 +890,12 @@ mod tests {
              fn unwrap(w: Wrap<Int>) -> Int { match w { Wrap::Wrap(x) => x } }",
         )
         .expect("spec");
-        let leaf = |n| Val::Ctor("Tree".to_owned(), "Leaf".to_owned(), vec![z(n)]);
-        let node = |a, b| Val::Ctor("Tree".to_owned(), "Node".to_owned(), vec![a, b]);
+        let leaf = |n| Val::ctor("Tree", "Leaf", vec![z(n)]);
+        let node = |a, b| Val::ctor("Tree", "Node", vec![a, b]);
         let tree = node(node(leaf(1), leaf(9)), leaf(4));
         assert_eq!(reduce_val_in(&core, &tree, |_| true), leaf(0));
         assert_eq!(reduce_val(&tree, |_| true), node(node(leaf(0), leaf(0)), leaf(0)));
-        let wrap = |v| Val::Ctor("Wrap".to_owned(), "Wrap".to_owned(), vec![v]);
+        let wrap = |v| Val::ctor("Wrap", "Wrap", vec![v]);
         assert_eq!(reduce_val_in(&core, &wrap(wrap(z(3))), |_| true), wrap(wrap(z(0))));
     }
 

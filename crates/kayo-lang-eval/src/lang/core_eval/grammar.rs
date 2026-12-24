@@ -71,7 +71,7 @@ pub(super) fn classify_lr_token(
     if let Some(&tid) = table.cfg.lit_to_term.get(tok)
         && state_acts.contains_key(&tid)
     {
-        return Some((tid, Val::Str(tok.to_owned())));
+        return Some((tid, Val::str(tok)));
     }
     // 2. Try declared lexical tokens in declaration order (contextual keywords allowed when
     //    their literal terminal is NOT active in the current LR state!).
@@ -123,12 +123,12 @@ pub(super) fn match_token_spec_contextual(
 fn token_val_for_term(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
     match &table.cfg.terms[tid] {
         CfgTerm::Eof => Some(Val::Unit),
-        CfgTerm::Lit(_) => Some(Val::Str(text.to_owned())),
+        CfgTerm::Lit(_) => Some(Val::str(text)),
         CfgTerm::Tok(tname) => {
             if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname) {
                 return match_token_spec_contextual(g, spec, text, false);
             }
-            Some(Val::Str(text.to_owned()))
+            Some(Val::str(text))
         }
     }
 }
@@ -303,7 +303,7 @@ pub(super) fn reduce_lr_prod(
                         let parent_key = format!("{}::{enum_name}::{variant}", g.name);
                         rc.borrow_mut().record_grammar_parse(&parent_key);
                     }
-                    Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())
+                    Val::ctor(enum_name.clone(), variant.clone(), Vec::new())
                 }
                 GrammarRhs::Ctor {
                     enum_name, variant, ..
@@ -337,20 +337,19 @@ pub(super) fn reduce_lr_prod(
                                 }
                             };
                             match arg {
-                                Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) => {
-                                    record_child(ce, cv);
+                                Val::Ctor(_) | Val::CtorStruct(_) => {
+                                    if let Some((ce, cv)) = arg.variant_path() {
+                                        record_child(ce, cv);
+                                    }
                                 }
                                 Val::Some(inner) => {
-                                    if let Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) =
-                                        inner.as_ref()
-                                    {
+                                    if let Some((ce, cv)) = inner.variant_path() {
                                         record_child(ce, cv);
                                     }
                                 }
                                 Val::List(vs) => {
                                     for v in vs {
-                                        if let Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) = v
-                                        {
+                                        if let Some((ce, cv)) = v.variant_path() {
                                             record_child(ce, cv);
                                         }
                                     }
@@ -359,7 +358,7 @@ pub(super) fn reduce_lr_prod(
                             }
                         }
                     }
-                    Val::Ctor(enum_name.clone(), variant.clone(), args)
+                    Val::ctor(enum_name.clone(), variant.clone(), args)
                 }
             }
         }
@@ -506,8 +505,8 @@ pub(super) fn grammar_highlight(g: &CoreGrammar, toks: &[Val]) -> Vec<Val> {
             Val::Str(s) => {
                 let scope = classify_token_with_classes(g, &lit_classes, s);
                 Some(Val::Tuple(
-                    Box::new(Val::Str(s.clone())),
-                    Box::new(Val::Str(scope)),
+                    Box::new(v.clone()),
+                    Box::new(Val::str(scope)),
                 ))
             }
             _ => None,

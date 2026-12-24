@@ -56,7 +56,7 @@ use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::stdlib_pure::eval_float_qual;
 use kayo_dsl::lang::token::{TokenKind, lex};
 use kayo_dsl::lang::u256::KayoU256;
-use kayo_dsl::lang::val::{EvalFlow, Val};
+use kayo_dsl::lang::val::{CtorStructVal, CtorVal, EvalFlow, StepVal, StructVal, Val};
 use kayo_lang_verify::lang::adapter_proto::{
     ActionPayload, AdapterEndpoint, AdapterServer, AdapterTransport, DifferentialCase, Finding,
     InProcessTransport, JsonlTransport, StepAdapter, StepEffect, StepObservation, StepOutcome,
@@ -238,7 +238,7 @@ impl ReusePool {
                 }
             }
             (TypeExpr::Set(t), Val::Set(xs)) => {
-                for x in xs {
+                for x in xs.iter() {
                     self.observe(core, t, x);
                 }
             }
@@ -248,7 +248,8 @@ impl ReusePool {
                     self.observe(core, v, y);
                 }
             }
-            (TypeExpr::Named(name, args), Val::Struct(_, fields)) if args.is_empty() => {
+            (TypeExpr::Named(name, args), Val::Struct(sv)) if args.is_empty() => {
+                let fields = &sv.fields;
                 let decl = core.structs.iter().find(|s| &s.name == name);
                 for f in decl.into_iter().flat_map(|s| &s.fields) {
                     if let Some(v) = fields.get(&f.name) {
@@ -390,10 +391,22 @@ fn literal(val: &Val) -> Option<String> {
         Val::Set(xs) => xs.iter().try_fold("Set::empty()".to_owned(), |set, x| {
             Some(format!("Set::insert({set}, {})", literal(x)?))
         })?,
-        Val::Struct(name, fs) => format!("new {name} {{ {} }}", fields(fs)?),
-        Val::Ctor(ty, variant, args) if args.is_empty() => format!("{ty}::{variant}"),
-        Val::Ctor(ty, variant, args) => format!("{ty}::{variant}({})", all(args)?),
-        Val::CtorStruct(ty, variant, fs) => format!("{ty}::{variant} {{ {} }}", fields(fs)?),
+        Val::Struct(sv) => {
+            let StructVal { name, fields: fs } = &**sv;
+            format!("new {name} {{ {} }}", fields(fs)?)
+        }
+        Val::Ctor(cv) if cv.args.is_empty() => {
+            let CtorVal { enum_name: ty, variant, .. } = &**cv;
+            format!("{ty}::{variant}")
+        }
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: ty, variant, args } = &**cv;
+            format!("{ty}::{variant}({})", all(args)?)
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: ty, variant, fields: fs } = &**csv;
+            format!("{ty}::{variant} {{ {} }}", fields(fs)?)
+        }
         Val::Unit => "()".to_owned(),
         Val::F32(x) => format!("F32::from_bits({})", x.to_bits()),
         Val::F64(x) => format!("F64::from_bits({})", x.to_bits()),
@@ -402,7 +415,7 @@ fn literal(val: &Val) -> Option<String> {
             let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();
             format!("Bytes::from_list([{}])", bytes.join(", "))
         }
-        Val::Step { .. } => return None,
+        Val::Step(_) => return None,
     })
 }
 
@@ -624,7 +637,7 @@ fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, Strin
             float(FloatWidth::F32, bits.into())?
         }
         TypeExpr::F64 => float(FloatWidth::F64, bits()?)?,
-        TypeExpr::Str => Val::Str(value.as_str().ok_or_else(mismatch)?.to_owned()),
+        TypeExpr::Str => Val::str(value.as_str().ok_or_else(mismatch)?.to_owned()),
         TypeExpr::Bytes => {
             let digits = value["value"].as_str().ok_or_else(mismatch)?;
             if !is_hex(digits) || !digits.len().is_multiple_of(2) {
@@ -656,7 +669,7 @@ fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, Strin
         }
         TypeExpr::Set(t) => {
             let items = array(&value["#set"])?;
-            Val::Set(
+            Val::set(
                 items
                     .iter()
                     .map(|v| decode(core, t, v))
@@ -679,7 +692,7 @@ fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, Strin
                     .fields
                     .iter()
                     .map(|f| Ok((f.name.clone(), field(&f.name, &f.ty)?)));
-                return Ok(Val::Struct(
+                return Ok(Val::structure(
                     name.clone(),
                     fields.collect::<Result<_, String>>()?,
                 ));
@@ -710,7 +723,7 @@ fn decode_variant(
     let member = |ty: &TypeExpr, v: &Value| decode(core, &member_type(ty, params, args), v);
     let (owner, name, payload) = (owner.to_owned(), variant.name.clone(), &value["value"]);
     Ok(match &variant.kind {
-        VariantKind::Unit => Val::Ctor(owner, name, Vec::new()),
+        VariantKind::Unit => Val::ctor(owner, name, Vec::new()),
         VariantKind::Tuple(tys) => {
             let items = match (&tys[..], payload["#tup"].as_array()) {
                 ([ty], _) => vec![member(ty, payload)?],
@@ -721,13 +734,13 @@ fn decode_variant(
                     .collect::<Result<_, _>>()?,
                 _ => return Err(mismatch()),
             };
-            Val::Ctor(owner, name, items)
+            Val::ctor(owner, name, items)
         }
         VariantKind::Struct(fields) => {
             let fields = fields
                 .iter()
                 .map(|f| Ok((f.name.clone(), member(&f.ty, &payload[&f.name])?)));
-            Val::CtorStruct(owner, name, fields.collect::<Result<_, String>>()?)
+            Val::ctor_struct(owner, name, fields.collect::<Result<_, String>>()?)
         }
     })
 }
@@ -1305,7 +1318,7 @@ impl Spec {
                         returned: value
                             .split(|c: char| !c.is_ascii_alphanumeric())
                             .filter(|word| word.contains(|c: char| c.is_ascii_digit()))
-                            .map(|word| (TypeExpr::Str, Val::Str(word.to_owned())))
+                            .map(|word| (TypeExpr::Str, Val::str(word)))
                             .collect(),
                     }),
                     Some(CanonicalOutcome::Refused { .. }) => Ok(Last::Refused),
@@ -1484,7 +1497,7 @@ fn source_trace<'a>(lines: impl IntoIterator<Item = &'a str>) -> Trace {
             .into_iter()
             .map(|line| Step {
                 rule: APPEND.to_owned(),
-                args: vec![Val::Str(line.to_owned())],
+                args: vec![Val::str(line)],
             })
             .collect(),
     }
@@ -1911,7 +1924,7 @@ impl<'a> Generator<'a> {
                 }
                 for slot in out.templates.iter().flat_map(|t| &t.slots) {
                     let values = out.fresh.entry(slot_type(slot.quoted)).or_default();
-                    ReusePool::push(values, &Val::Str(slot.text.clone()));
+                    ReusePool::push(values, &Val::str(slot.text.clone()));
                 }
             }
         }
@@ -1948,12 +1961,12 @@ impl<'a> Generator<'a> {
             let name = format!("{}{i}", template.text[0].trim());
             let val = pool.draw(rng, &name, &ty, &self.fresh[&ty])?;
             let Val::Str(text) = &val else { return None };
-            slots.push(text.clone());
+            slots.push(String::clone(text));
             used.push((name, ty, val));
         }
         let step = Step {
             rule: APPEND.to_owned(),
-            args: vec![Val::Str(template.render(&slots))],
+            args: vec![Val::str(template.render(&slots))],
         };
         Some((step, used))
     }
@@ -3238,7 +3251,8 @@ fn runs_machine(
 fn writer_traces<'a>(val: &Val, names: &BTreeSet<&'a str>, out: &mut Vec<(&'a str, Vec<Val>)>) {
     match val {
         Val::List(items) => {
-            if let Some(Val::Step { machine, .. }) = items.iter().next() {
+            if let Some(Val::Step(step)) = items.iter().next() {
+                let machine = &step.machine;
                 if let Some(name) = names.get(machine.as_str()) {
                     out.push((name, items.iter().cloned().collect()));
                 }
@@ -3253,13 +3267,19 @@ fn writer_traces<'a>(val: &Val, names: &BTreeSet<&'a str>, out: &mut Vec<(&'a st
             writer_traces(b, names, out);
         }
         Val::Some(v) | Val::Ok(v) | Val::Err(v) => writer_traces(v, names, out),
-        Val::Ctor(_, _, args) => {
+        Val::Ctor(cv) => {
+            let args = &cv.args;
             for v in args {
                 writer_traces(v, names, out);
             }
         }
-        Val::Struct(_, fields) | Val::CtorStruct(_, _, fields) => {
-            for v in fields.values() {
+        Val::Struct(sv) => {
+            for v in sv.fields.values() {
+                writer_traces(v, names, out);
+            }
+        }
+        Val::CtorStruct(csv) => {
+            for v in csv.fields.values() {
                 writer_traces(v, names, out);
             }
         }
@@ -3697,9 +3717,10 @@ impl Spec {
         if leg == CompareLeg::CoreEval {
             return match (run.end(), run.steps().last()) {
                 (TraceEnd::Ok, Some(step)) => {
-                    let Val::Step { tapes, state, .. } = &step.state_after else {
+                    let Val::Step(after) = &step.state_after else {
                         return Err("the step has no state".to_owned());
                     };
+                    let StepVal { tapes, state, .. } = &**after;
                     let mut events = step.emitted_events.clone();
                     if let Subject::Machine { returning, .. } = &self.subject {
                         let returned = self.record(&self.core_from(start, returning)?, trace);
@@ -3710,7 +3731,7 @@ impl Spec {
                         events,
                         outcome: StepOutcome::Stepped,
                     };
-                    Ok((effect, Some((tapes.clone(), (**state).clone()))))
+                    Ok((effect, Some((tapes.clone(), state.clone()))))
                 }
                 (TraceEnd::Refused(code), _) => ended(StepOutcome::Refused { code: code.clone() }),
                 (end, _) => ended(StepOutcome::Incomplete {
@@ -3774,7 +3795,8 @@ impl StepAdapter for KayoStepAdapter {
         };
         let (tapes, typestate) = spec.decode_state(state)?;
         let start = match &typestate {
-            Val::Ctor(_, name, args) if args.is_empty() => {
+            Val::Ctor(cv) if cv.args.is_empty() => {
+                let name = &cv.variant;
                 let machine = spec.machine()?;
                 machine.states.iter().position(|s| s.name == *name)
             }

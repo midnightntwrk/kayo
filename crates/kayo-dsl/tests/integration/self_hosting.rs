@@ -69,11 +69,11 @@ fn stage2_k_in_kayo_emits_valid_executable_kore_and_agrees_across_all_legs() {
     };
     assert_eq!(
         *pos_val,
-        Val::Str(r#"\dv{SortInt{}}("1234567890123456789012345")"#.to_owned())
+        Val::str(r#"\dv{SortInt{}}("1234567890123456789012345")"#)
     );
     assert_eq!(
         *neg_val,
-        Val::Str(r#"\dv{SortInt{}}("-987654321098765432109876")"#.to_owned())
+        Val::str(r#"\dv{SortInt{}}("-987654321098765432109876")"#)
     );
 
     // 3. Execute the self-compiled `COUNTER` KORE definition live in `NativeSymbolicEngine`:

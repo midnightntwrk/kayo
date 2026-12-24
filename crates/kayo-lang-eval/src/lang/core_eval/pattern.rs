@@ -7,6 +7,7 @@
 use super::expr::{eval_expr, resolve_quantified_list};
 use super::stdlib::val_eq;
 use super::{Env, EvalFlow, Val, World};
+use crate::lang::val::StructVal;
 use crate::lang::core_ir::IntWidth;
 use crate::lang::core_ir::{BitField, FieldPat, Pat, QueryClause};
 use crate::lang::u256::KayoU256;
@@ -135,7 +136,7 @@ fn match_rec(
             x.to_bits() == *bits
         }
         (Pat::Bool(b1), Val::Bool(b2)) => *b1 == *b2,
-        (Pat::Str(s1), Val::Str(s2)) => s1 == s2,
+        (Pat::Str(s1), Val::Str(s2)) => *s1 == **s2,
         (Pat::Bind(x), v) => {
             scope.bind(env, x.id, v.clone(), node_id);
             true
@@ -166,12 +167,15 @@ fn match_rec(
                 args: ps,
                 ..
             },
-            Val::Ctor(e2, v2, vs),
-        ) if e1 == e2 && v1 == v2 && ps.len() == vs.len() => ps
-            .iter()
-            .zip(vs)
-            .enumerate()
-            .all(|(idx, (p, v))| match_rec(p, v, env, scope, child_node(w, node_id, idx), w)),
+            Val::Ctor(cv),
+        ) if e1 == &cv.enum_name && v1 == &cv.variant && ps.len() == cv.args.len() => {
+            let vs = &cv.args;
+            ps
+                .iter()
+                .zip(vs)
+                .enumerate()
+                .all(|(idx, (p, v))| match_rec(p, v, env, scope, child_node(w, node_id, idx), w))
+        }
         (
             Pat::CtorStruct {
                 enum_name: e1,
@@ -179,8 +183,9 @@ fn match_rec(
                 fields: fps,
                 ..
             },
-            Val::CtorStruct(e2, v2, map),
-        ) if e1 == e2 && v1 == v2 => {
+            Val::CtorStruct(csv),
+        ) if e1 == &csv.enum_name && v1 == &csv.variant => {
+            let map = &csv.fields;
             match_field_pats_with_origin(fps, map, env, scope, node_id, w, None)
         }
         (
@@ -189,8 +194,9 @@ fn match_rec(
                 fields: fps,
                 ..
             },
-            Val::Struct(s2, map),
-        ) if opt_name.as_deref().is_none_or(|n| n == s2) => {
+            Val::Struct(sv),
+        ) if opt_name.as_deref().is_none_or(|n| *n == sv.name) => {
+            let StructVal { name: s2, fields: map } = &**sv;
             match_field_pats_with_origin(fps, map, env, scope, node_id, w, Some(s2.as_str()))
         }
         (Pat::Bits(bfs), v @ (Val::Int(..) | Val::U256(_))) => match_bits_pat(bfs, v, env, scope),
@@ -596,7 +602,7 @@ mod tests {
         let mut env = Env::new();
         assert!(match_into(
             &struct_pat,
-            &Val::Struct("Pair".to_owned(), val_map.clone()),
+            &Val::structure("Pair", val_map.clone()),
             &mut env,
             Scope::All,
             Some(parent_id),
@@ -619,7 +625,7 @@ mod tests {
         };
         assert!(match_into(
             &ctor_pat,
-            &Val::CtorStruct("E".to_owned(), "Pair".to_owned(), val_map),
+            &Val::ctor_struct("E", "Pair", val_map),
             &mut env,
             Scope::All,
             Some(parent_id),

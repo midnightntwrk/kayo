@@ -8,6 +8,7 @@
 
 use super::machine::{MachineTraceRecorder, TraceAction, TraceEnd};
 use super::{EvalOutcome, NormativeLimits, Val, eval_fn_with_coverage};
+use crate::lang::val::CtorStructVal;
 use crate::lang::core_ir::{CoreProgram, IntWidth};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -415,7 +416,7 @@ pub fn crash_image_args(image: &CrashImage) -> [Val; 2] {
     let disk = image
         .contents
         .iter()
-        .map(|(key, bytes)| (Val::Str(key.clone()), Val::Bytes(Arc::new(bytes.clone()))))
+        .map(|(key, bytes)| (Val::str(key.clone()), Val::Bytes(Arc::new(bytes.clone()))))
         .collect();
     let acked: Vec<Val> = image
         .acked
@@ -464,14 +465,12 @@ pub fn core_eval_check<'a>(
                 );
                 let last = run.steps().last().map(|step| &step.state_after);
                 match (run.end(), last) {
-                    (TraceEnd::Ok, Some(Val::Step { state, .. })) => match state.as_ref() {
-                        Val::Ctor(_, state, _) | Val::CtorStruct(_, state, _)
-                            if state == accept_state =>
-                        {
-                            Ok(())
+                    (TraceEnd::Ok, Some(Val::Step(step))) => {
+                        match step.state.variant_path() {
+                            Some((_, state)) if state == accept_state => Ok(()),
+                            _ => Err(format!("{name}: quiescent in {:?}", step.state)),
                         }
-                        state => Err(format!("{name}: quiescent in {state:?}")),
-                    },
+                    }
                     (end, _) => Err(format!("{name}: {end:?}")),
                 }
             }
@@ -524,10 +523,11 @@ fn validate_target(program: &CoreProgram, target: &RecoveryTarget) -> Result<(),
 pub fn disk_ops_from_trace(trace: &[Val]) -> Result<Vec<DiskOp>, CrashDstError> {
     let mut log = Vec::new();
     for step in trace {
-        let Val::Step { event, .. } = step else {
+        let Val::Step(step) = step else {
             return Err(CrashDstError::InvalidEvent(format!("{step:?}")));
         };
-        if let Val::Some(event) = event.as_ref() {
+        let event = &step.event;
+        if let Val::Some(event) = event {
             log.push(
                 decode_disk_op(event)
                     .ok_or_else(|| CrashDstError::InvalidEvent(format!("{event:?}")))?,
@@ -538,9 +538,10 @@ pub fn disk_ops_from_trace(trace: &[Val]) -> Result<Vec<DiskOp>, CrashDstError> 
 }
 
 fn decode_disk_op(event: &Val) -> Option<DiskOp> {
-    let Val::CtorStruct(enum_name, variant, fields) = event else {
+    let Val::CtorStruct(csv) = event else {
         return None;
     };
+    let CtorStructVal { enum_name, variant, fields } = &**csv;
     if enum_name != DISK_OP {
         return None;
     }
@@ -552,7 +553,7 @@ fn decode_disk_op(event: &Val) -> Option<DiskOp> {
         "Write" => match (fields.get("key")?, fields.get("bytes")?) {
             (Val::Str(key), Val::Bytes(bytes)) => Some(DiskOp::Write {
                 id: id("id")?,
-                key: key.clone(),
+                key: String::clone(key),
                 bytes: bytes.to_vec(),
             }),
             _ => None,

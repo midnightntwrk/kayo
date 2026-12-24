@@ -9,6 +9,7 @@ use super::expr;
 use super::grammar::{get_or_build_lr_table, match_token_spec_contextual, reduce_lr_prod};
 use super::machine::{init_machine_state, try_auto_rules};
 use super::{Env, EvalFlow, StepFlow, Val, World};
+use crate::lang::val::{CtorVal, StepVal};
 use crate::lang::core_ir::{
     BinOp, ByteReadKind, Expr, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr,
 };
@@ -39,10 +40,7 @@ pub(super) fn run_world1_scanner(mname: &str, src: &str, w: &World<'_>) -> Optio
     let m = *w.machines.get(mname)?;
     let (mut cur_tapes, mut cur_st) = init_scanner_step(m, src, w);
     for _ in 0..=w.limits.machine_steps {
-        let state_variant = match &cur_st {
-            Val::Ctor(_, v, _) | Val::CtorStruct(_, v, _) => Some(v.as_str()),
-            _ => None,
-        };
+        let state_variant = cur_st.variant_path().map(|(_, v)| v);
         if state_variant == Some("Eof") {
             return match cur_tapes.get("tokens") {
                 Some(Val::List(ts)) => Some(ts.to_vec()),
@@ -74,15 +72,16 @@ fn init_scanner_step(m: &CoreMachine, src: &str, w: &World<'_>) -> (BTreeMap<Str
     // 1. Prefer explicit `<Scanner>_init(src: Str) -> <Scanner>` helper if declared
     let init_fn_name = format!("{}_init", m.name);
     if let Some(&f) = w.fns.get(&init_fn_name)
-        && let EvalFlow::Ok(v) = eval_call_fn(f, vec![Val::Str(src.to_owned())], &Env::new(), w)
+        && let EvalFlow::Ok(v) = eval_call_fn(f, vec![Val::str(src)], &Env::new(), w)
     {
         let last = match v {
             Val::List(steps) => steps.into_iter().last(),
-            step @ Val::Step { .. } => Some(step),
+            step @ Val::Step(_) => Some(step),
             _ => None,
         };
-        if let Some(Val::Step { tapes, state, .. }) = last {
-            return (tapes, *state);
+        if let Some(Val::Step(step)) = last {
+            let StepVal { tapes, state, .. } = Arc::unwrap_or_clone(step);
+            return (tapes, state);
         }
     }
 
@@ -90,7 +89,7 @@ fn init_scanner_step(m: &CoreMachine, src: &str, w: &World<'_>) -> (BTreeMap<Str
     let mut tapes = BTreeMap::new();
     for t in &m.tapes {
         let val = if t.name == "src" && matches!(t.ty, TypeExpr::Str) {
-            Val::Str(src.to_owned())
+            Val::str(src)
         } else if t.name == "indents"
             && let TypeExpr::List(item) = &t.ty
         {
@@ -112,7 +111,7 @@ fn default_tape_val(ty: &TypeExpr) -> Val {
             Val::Int(IntWidth::from_type(ty), 0)
         }
         TypeExpr::Int => Val::Z(0.into()),
-        TypeExpr::Str => Val::Str(String::new()),
+        TypeExpr::Str => Val::str(String::new()),
         TypeExpr::Bytes => Val::Bytes(Arc::new(Vec::new())),
         TypeExpr::List(_) => Val::List(ListVal::default()),
         TypeExpr::Map(_, _) => Val::Map(Arc::new(BTreeMap::new())),
@@ -143,15 +142,16 @@ pub(super) fn parse_val_tokens_lr(g: &CoreGrammar, toks: &[Val], w: &World<'_>) 
         let state = *state_stack.last()?;
         let (lookahead_tid, lookahead_val) = if pos < toks.len() {
             match &toks[pos] {
-                Val::Ctor(en, vn, args) => {
+                Val::Ctor(cv) => {
+                    let CtorVal { enum_name: en, variant: vn, args } = &**cv;
                     let key = format!("{en}::{vn}");
                     let tid = *table.cfg.tok_to_term.get(&key)?;
                     let payload = args.first().cloned().unwrap_or(Val::Unit);
                     (tid, payload)
                 }
                 Val::Str(s) => {
-                    let tid = *table.cfg.lit_to_term.get(s)?;
-                    (tid, Val::Str(s.clone()))
+                    let tid = *table.cfg.lit_to_term.get(s.as_str())?;
+                    (tid, toks[pos].clone())
                 }
                 _ => return None,
             }
@@ -1123,9 +1123,9 @@ fn build_rhs_val(rhs: &GrammarRhs, env: &Captures) -> Option<Val> {
         GrammarRhs::BracketVar(v) => env.get(v).cloned(),
         GrammarRhs::UnitCtor { enum_name, variant } => {
             if enum_name == "Str" && variant == "empty" {
-                return Some(Val::Str(String::new()));
+                return Some(Val::str(String::new()));
             }
-            Some(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()))
+            Some(Val::ctor(enum_name.clone(), variant.clone(), Vec::new()))
         }
         GrammarRhs::Ctor {
             enum_name,
@@ -1133,19 +1133,19 @@ fn build_rhs_val(rhs: &GrammarRhs, env: &Captures) -> Option<Val> {
             args,
         } => {
             if enum_name == "Str" && variant == "empty" && args.is_empty() {
-                return Some(Val::Str(String::new()));
+                return Some(Val::str(String::new()));
             }
             if enum_name == "Str" && variant == "concat" && args.len() == 2 {
                 let (Val::Str(a), Val::Str(b)) = (env.get(&args[0])?, env.get(&args[1])?) else {
                     return None;
                 };
-                return Some(Val::Str(format!("{a}{b}")));
+                return Some(Val::str(format!("{a}{b}")));
             }
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
                 vals.push(env.get(a)?.clone());
             }
-            Some(Val::Ctor(enum_name.clone(), variant.clone(), vals))
+            Some(Val::ctor(enum_name.clone(), variant.clone(), vals))
         }
     }
 }
@@ -1485,8 +1485,8 @@ fn unparse_ddg_str_nt(
 
 fn match_rule_rhs_bindings(rhs: &GrammarRhs, val: &Val) -> Option<Captures> {
     match (rhs, val) {
-        (GrammarRhs::UnitCtor { enum_name, variant }, Val::Ctor(ve, vv, vargs))
-            if ve == enum_name && vv == variant && vargs.is_empty() =>
+        (GrammarRhs::UnitCtor { enum_name, variant }, Val::Ctor(cv))
+            if &cv.enum_name == enum_name && &cv.variant == variant && cv.args.is_empty() =>
         {
             Some(Captures::new())
         }
@@ -1496,8 +1496,9 @@ fn match_rule_rhs_bindings(rhs: &GrammarRhs, val: &Val) -> Option<Captures> {
                 variant,
                 args,
             },
-            Val::Ctor(ve, vv, vargs),
-        ) if ve == enum_name && vv == variant && args.len() == vargs.len() => {
+            Val::Ctor(cv),
+        ) if &cv.enum_name == enum_name && &cv.variant == variant && args.len() == cv.args.len() => {
+            let vargs = &cv.args;
             let mut env = Captures::new();
             for (a, v) in args.iter().zip(vargs.iter()) {
                 env.insert(a.clone(), v.clone());

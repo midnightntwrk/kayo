@@ -56,6 +56,6 @@ pub(super) fn eval_qual_call(target: &QualTarget, args: Vec<Val>, w: &World<'_>)
         }
         QualTarget::Ctor {
             enum_name, variant, ..
-        } => EvalFlow::Ok(Val::Ctor(enum_name.clone(), variant.clone(), args)),
+        } => EvalFlow::Ok(Val::ctor(enum_name.clone(), variant.clone(), args)),
     }
 }

@@ -134,13 +134,13 @@ fn self_hosted_regressions(p: &Project, core: &CoreProgram) {
         let got = eval_fn_with_coverage(
             core,
             "check_kayo_source",
-            vec![Val::Str(src.into())],
+            vec![Val::str(src)],
             &BTreeMap::new(),
         )
         .0;
         assert_eq!(
             got,
-            EvalOutcome::Finished(Val::Err(Box::new(Val::Str(code.into())))),
+            EvalOutcome::Finished(Val::Err(Box::new(Val::str(code)))),
             "{src}"
         );
         writeln!(

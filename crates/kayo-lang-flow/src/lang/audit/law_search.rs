@@ -27,7 +27,7 @@ use crate::lang::core_ir::{
 use crate::lang::prove::z3_program;
 use crate::lang::slice::SliceProfile;
 use crate::lang::u256::KayoU256;
-use crate::lang::val::{EvalOutcome, Val, mask_width};
+use crate::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StructVal, Val, mask_width};
 
 /// Trials that must hold before a law with an unbounded domain counts as passed.
 const TRIALS: usize = 500;
@@ -323,10 +323,14 @@ impl Rng {
                 Val::Int(w, mask_width(w, if self.below(2) == 0 { a + b } else { a - b }))
             }
             (Val::U256(KayoU256(a)), Val::U256(b)) => Val::U256(KayoU256(a).wrapping_add(b)),
-            (Val::Str(a), Val::Str(b)) => Val::Str(a + &b),
+            (Val::Str(a), Val::Str(b)) => Val::str(Arc::unwrap_or_clone(a) + &b),
             (Val::Bytes(a), Val::Bytes(b)) => Val::Bytes(Arc::new([&a[..], &b[..]].concat())),
             (Val::List(a), Val::List(b)) => Val::List([&a[..], &b[..]].concat().into()),
-            (Val::Set(a), Val::Set(b)) => Val::Set(a.into_iter().chain(b).collect()),
+            (Val::Set(a), Val::Set(b)) => {
+                let mut set = Arc::unwrap_or_clone(a);
+                set.extend(Arc::unwrap_or_clone(b));
+                Val::set(set)
+            }
             (Val::Map(a), Val::Map(b)) => {
                 let mut map = Arc::unwrap_or_clone(a);
                 map.extend(Arc::unwrap_or_clone(b));
@@ -338,13 +342,21 @@ impl Rng {
             (Val::Tuple(a, c), Val::Tuple(b, d)) => {
                 Val::Tuple(Box::new(self.combine(*a, *b)), Box::new(self.combine(*c, *d)))
             }
-            (Val::Struct(name, a), Val::Struct(_, b)) => Val::Struct(name, self.fields(a, b)),
-            (Val::Ctor(name, variant, a), Val::Ctor(_, v, b)) if variant == v => {
-                let args = a.into_iter().zip(b).map(|(a, b)| self.combine(a, b)).collect();
-                Val::Ctor(name, variant, args)
+            (Val::Struct(sv), Val::Struct(sv2)) => {
+                let StructVal { name, fields: a } = Arc::unwrap_or_clone(sv);
+                let b = Arc::unwrap_or_clone(sv2).fields;
+                Val::structure(name, self.fields(a, b))
             }
-            (Val::CtorStruct(name, variant, a), Val::CtorStruct(_, v, b)) if variant == v => {
-                Val::CtorStruct(name, variant, self.fields(a, b))
+            (Val::Ctor(cv), Val::Ctor(cv2)) if cv.variant == cv2.variant => {
+                let CtorVal { enum_name: name, variant, args: a } = Arc::unwrap_or_clone(cv);
+                let b = Arc::unwrap_or_clone(cv2).args;
+                let args = a.into_iter().zip(b).map(|(a, b)| self.combine(a, b)).collect();
+                Val::ctor(name, variant, args)
+            }
+            (Val::CtorStruct(csv), Val::CtorStruct(csv2)) if csv.variant == csv2.variant => {
+                let CtorStructVal { enum_name: name, variant, fields: a } = Arc::unwrap_or_clone(csv);
+                let b = Arc::unwrap_or_clone(csv2).fields;
+                Val::ctor_struct(name, variant, self.fields(a, b))
             }
             (a, b) => {
                 if self.below(2) == 0 {
@@ -547,8 +559,8 @@ impl Search<'_> {
         if steps.len() < 2 && domain.kind != TraceKind::Any {
             return None;
         }
-        if let Some(Val::Step { event, .. }) = steps.first_mut() {
-            **event = run.event.clone();
+        if let Some(Val::Step(step)) = steps.first_mut() {
+            Arc::make_mut(step).event = run.event.clone();
         }
         Some(Val::List(steps.into()))
     }
@@ -720,18 +732,28 @@ fn show_val(v: &Val) -> String {
         Val::Err(x) => format!("Result::Err({})", show_val(x)),
         Val::Tuple(a, b) => format!("({}, {})", show_val(a), show_val(b)),
         Val::List(xs) => format!("[{}]", show_vals(xs)),
-        Val::Set(xs) => format!("{{{}}}", show_vals(xs)),
+        Val::Set(xs) => format!("{{{}}}", show_vals(xs.iter())),
         Val::Map(m) => {
             let entries = m.iter().map(|(k, v)| format!("{} => {}", show_val(k), show_val(v)));
             format!("{{{}}}", entries.collect::<Vec<_>>().join(", "))
         }
-        Val::Struct(name, fields) => format!("new {name} {{ {} }}", show_fields(fields)),
-        Val::Ctor(name, variant, args) if args.is_empty() => format!("{name}::{variant}"),
-        Val::Ctor(name, variant, args) => format!("{name}::{variant}({})", show_vals(args)),
-        Val::CtorStruct(name, variant, fields) => {
+        Val::Struct(sv) => {
+            let StructVal { name, fields } = &**sv;
+            format!("new {name} {{ {} }}", show_fields(fields))
+        }
+        Val::Ctor(cv) if cv.args.is_empty() => {
+            let CtorVal { enum_name: name, variant, .. } = &**cv;
+            format!("{name}::{variant}")
+        }
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: name, variant, args } = &**cv;
+            format!("{name}::{variant}({})", show_vals(args))
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: name, variant, fields } = &**csv;
             format!("{name}::{variant} {{ {} }}", show_fields(fields))
         }
-        Val::F32(_) | Val::F64(_) | Val::Step { .. } => canonicalize_val(v),
+        Val::F32(_) | Val::F64(_) | Val::Step(_) => canonicalize_val(v),
     }
 }
 

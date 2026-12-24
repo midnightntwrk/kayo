@@ -339,8 +339,8 @@ fn collect_writer_traces<'a>(
 ) {
     match val {
         Val::List(items) => {
-            if let Some(Val::Step { machine, .. }) = items.iter().next()
-                && let Some(name) = writers.get(machine.as_str())
+            if let Some(Val::Step(step)) = items.iter().next()
+                && let Some(name) = writers.get(step.machine.as_str())
             {
                 out.push((name, items.iter().cloned().collect()));
                 return;
@@ -356,13 +356,19 @@ fn collect_writer_traces<'a>(
         Val::Some(v) | Val::Ok(v) | Val::Err(v) => {
             collect_writer_traces(v, writers, out);
         }
-        Val::Ctor(_, _, args) => {
+        Val::Ctor(cv) => {
+            let args = &cv.args;
             for v in args {
                 collect_writer_traces(v, writers, out);
             }
         }
-        Val::Struct(_, fields) | Val::CtorStruct(_, _, fields) => {
-            for v in fields.values() {
+        Val::Struct(sv) => {
+            for v in sv.fields.values() {
+                collect_writer_traces(v, writers, out);
+            }
+        }
+        Val::CtorStruct(csv) => {
+            for v in csv.fields.values() {
                 collect_writer_traces(v, writers, out);
             }
         }

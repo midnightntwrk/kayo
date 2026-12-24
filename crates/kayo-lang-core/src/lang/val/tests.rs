@@ -7,7 +7,7 @@ fn sample_vals() -> Vec<Val> {
         Val::Bool(true),
         Val::Int(IntWidth::U8, 7),
         Val::Z(kayo_native_rt::KayoInt::from(-3_i64)),
-        Val::Str("a".into()),
+        Val::str("a"),
         Val::List(vec![Val::Int(IntWidth::U8, 1), Val::Int(IntWidth::U8, 2)].into()),
         Val::Tuple(Box::new(Val::None), Box::new(Val::Bool(false))),
     ]
@@ -268,4 +268,85 @@ fn frame_len_covers_every_local_and_stays_dense() {
         assert!(n < 16, "{}: frame {n} for {} locals", f.name, ids.len());
     }
     assert_eq!(frame_len_of(std::iter::empty(), std::iter::empty()), 0);
+}
+
+fn heap_payload_samples() -> Vec<Val> {
+    let fields = || {
+        BTreeMap::from([
+            ("a".to_owned(), Val::Int(IntWidth::U8, 7)),
+            ("b".to_owned(), Val::str("x\"y\n")),
+        ])
+    };
+    let set = || Val::set(BTreeSet::from([Val::Bool(true), Val::None, Val::str("k")]));
+    vec![
+        Val::str(String::new()),
+        Val::str("a\tb"),
+        Val::str("b"),
+        Val::set(BTreeSet::new()),
+        set(),
+        Val::structure("S", BTreeMap::new()),
+        Val::structure("S", fields()),
+        Val::structure("T", BTreeMap::new()),
+        Val::ctor("E", "A", Vec::new()),
+        Val::ctor("E", "A", vec![Val::Unit, set()]),
+        Val::ctor("E", "B", Vec::new()),
+        Val::ctor_struct("E", "A", fields()),
+        Val::ctor_struct("E", "C", BTreeMap::new()),
+        Val::step(StepVal {
+            machine: "M".into(),
+            tapes: fields(),
+            state: Val::Unit,
+            event: Val::None,
+        }),
+        Val::step(StepVal {
+            machine: "M".into(),
+            tapes: fields(),
+            state: Val::ctor("M", "Go", Vec::new()),
+            event: Val::Some(Box::new(Val::str("e"))),
+        }),
+    ]
+}
+
+#[test]
+fn heap_payload_observations_are_stable() {
+    use std::fmt::Write as _;
+    let vals = heap_payload_samples();
+    let mut got = String::new();
+    for v in &vals {
+        let _ = writeln!(got, "{v:?}");
+        let _ = writeln!(got, "{v:#?}");
+        let _ = writeln!(got, "{}", crate::lang::canonical::canonicalize_val(v));
+        let _ = writeln!(got, "{}", crate::lang::canonical::canonicalize_val_typed(v));
+        let _ = writeln!(got, "{:016x}", fixed_hash(v));
+    }
+    for x in &vals {
+        for y in &vals {
+            let c = match x.cmp(y) {
+                std::cmp::Ordering::Less => '<',
+                std::cmp::Ordering::Equal => '=',
+                std::cmp::Ordering::Greater => '>',
+            };
+            assert_eq!(x == y, c == '=');
+            got.push(c);
+        }
+        got.push('\n');
+    }
+    assert_eq!(got, include_str!("heap_payload_golden.txt"));
+}
+
+#[test]
+fn val_stays_small_and_payload_clones_share() {
+    assert_eq!(size_of::<Val>(), 48);
+    for v in heap_payload_samples() {
+        let c = v.clone();
+        assert!(match (&v, &c) {
+            (Val::Str(a), Val::Str(b)) => Arc::ptr_eq(a, b),
+            (Val::Set(a), Val::Set(b)) => Arc::ptr_eq(a, b),
+            (Val::Struct(a), Val::Struct(b)) => Arc::ptr_eq(a, b),
+            (Val::Ctor(a), Val::Ctor(b)) => Arc::ptr_eq(a, b),
+            (Val::CtorStruct(a), Val::CtorStruct(b)) => Arc::ptr_eq(a, b),
+            (Val::Step(a), Val::Step(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        });
+    }
 }

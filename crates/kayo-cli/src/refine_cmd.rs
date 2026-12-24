@@ -41,7 +41,7 @@ use kayo_dsl::lang::core_ir::{
 };
 use kayo_dsl::lang::instantiate::InstantiationSpec;
 use kayo_dsl::lang::slice::SliceProfile;
-use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, Val};
+use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, StepVal, Val};
 use kayo_lang_verify::lang::backend::lean::meta::Reachability;
 use kayo_lang_verify::lang::funnel_v2::{
     BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, OracleRow,
@@ -691,10 +691,10 @@ impl<'a> Side<'a> {
         let steps = self.trace(c).unwrap_or_default();
         let mut out = Vec::new();
         for (step, (rule, _)) in steps.iter().skip(1).zip(&c.script).skip(from) {
-            let Val::Step { event, .. } = step else {
+            let Val::Step(step) = step else {
                 continue;
             };
-            let Val::Some(event) = &**event else {
+            let Val::Some(event) = &step.event else {
                 continue;
             };
             if self.rule(rule).is_some_and(returns_value) {
@@ -704,15 +704,11 @@ impl<'a> Side<'a> {
                 continue;
             }
             match &**event {
-                Val::Ctor(_, variant, args) if events.contains(variant.as_str()) => {
-                    out.push(Val::Ctor(String::new(), variant.clone(), args.clone()));
+                Val::Ctor(cv) if events.contains(cv.variant.as_str()) => {
+                    out.push(Val::ctor("", cv.variant.clone(), cv.args.clone()));
                 }
-                Val::CtorStruct(_, variant, fields) if events.contains(variant.as_str()) => {
-                    out.push(Val::CtorStruct(
-                        String::new(),
-                        variant.clone(),
-                        fields.clone(),
-                    ));
+                Val::CtorStruct(csv) if events.contains(csv.variant.as_str()) => {
+                    out.push(Val::ctor_struct("", csv.variant.clone(), csv.fields.clone()));
                 }
                 _ => {}
             }
@@ -723,10 +719,10 @@ impl<'a> Side<'a> {
     /// Name of the typestate that `c` ends in.
     fn typestate(&self, c: &Config) -> String {
         match self.trace(c).ok().and_then(|steps| steps.last().cloned()) {
-            Some(Val::Step { state, .. }) => match *state {
-                Val::Ctor(_, name, _) | Val::CtorStruct(_, name, _) => name,
-                _ => String::new(),
-            },
+            Some(Val::Step(step)) => step
+                .state
+                .variant_path()
+                .map_or_else(String::new, |(_, name)| name.to_owned()),
             _ => String::new(),
         }
     }
@@ -743,11 +739,11 @@ impl<'a> Side<'a> {
     }
 
     fn show(&self, c: &Config) -> String {
-        let Some(Val::Step { tapes, state, .. }) =
-            self.trace(c).ok().and_then(|steps| steps.last().cloned())
+        let Some(Val::Step(step)) = self.trace(c).ok().and_then(|steps| steps.last().cloned())
         else {
             return self.machine.name.clone();
         };
+        let StepVal { tapes, state, .. } = &*step;
         let calls: Vec<&str> = c.script.iter().map(|(r, _)| r.as_str()).collect();
         format!(
             "{} {tapes:?} in {state:?} after {calls:?}",
@@ -761,14 +757,15 @@ impl<'a> Side<'a> {
         if matches!(ty, TypeExpr::Trace(_)) {
             return Some(Val::List(steps.into_iter().collect()));
         }
-        let Some(Val::Step { tapes, state, .. }) = steps.last() else {
+        let Some(Val::Step(step)) = steps.last() else {
             return None;
         };
+        let StepVal { tapes, state, .. } = &**step;
         let mut fields = tapes.clone();
         if !self.machine.states.is_empty() {
-            fields.insert("__state".to_owned(), (**state).clone());
+            fields.insert("__state".to_owned(), state.clone());
         }
-        Some(Val::Struct(format!("{}__Inst", self.machine.name), fields))
+        Some(Val::structure(format!("{}__Inst", self.machine.name), fields))
     }
 
     fn sampled(&self, types: &TypeGen<'_>) -> Vec<Tapes> {
@@ -967,10 +964,7 @@ impl Stutter<'_> {
                     .spec
                     .observed(&s, spec.script.len(), false, &self.events)
                     .into_iter()
-                    .filter_map(|event| match event {
-                        Val::Ctor(_, variant, _) | Val::CtorStruct(_, variant, _) => Some(variant),
-                        _ => None,
-                    })
+                    .filter_map(|event| Some(event.variant_path()?.1.to_owned()))
                     .filter(|variant| self.spec.rule(variant).is_none())
                     .collect();
                 let have = match self.search(&i, &s, first, |c| shown_by_imp(c) == shown) {
@@ -1443,9 +1437,10 @@ pub(crate) fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config
         let Some(Val::List(steps)) = evaluate(init) else {
             continue;
         };
-        let Some(Val::Step { tapes, .. }) = steps.first() else {
+        let Some(Val::Step(step)) = steps.first() else {
             continue;
         };
+        let tapes = &step.tapes;
         let script = calls
             .into_iter()
             .rev()

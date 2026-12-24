@@ -543,7 +543,7 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
         },
         CoreTy::Set(elem) => match val {
             Val::Set(xs) => {
-                for x in xs {
+                for x in xs.iter() {
                     check_val_against_ty(x, elem)?;
                 }
                 Ok(())
@@ -551,21 +551,23 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
             _ => Err(format!("expected Set, got {}", canonicalize_val_typed(val))),
         },
         CoreTy::Struct(name, _) => match val {
-            Val::Struct(n, _) if n == name || name == "Tapes" => Ok(()),
+            Val::Struct(sv) if &sv.name == name || name == "Tapes" => {
+                Ok(())
+            }
             _ => Err(format!(
                 "expected Struct({name}), got {}",
                 canonicalize_val_typed(val)
             )),
         },
         CoreTy::Tapes(_) => match val {
-            Val::Struct(_, _) => Ok(()),
+            Val::Struct(_) => Ok(()),
             _ => Err(format!(
                 "expected Tapes struct, got {}",
                 canonicalize_val_typed(val)
             )),
         },
         CoreTy::Enum(name, _) => match val {
-            Val::Ctor(e, _, _) | Val::CtorStruct(e, _, _) if e == name => Ok(()),
+            _ if val.variant_path().is_some_and(|(e, _)| e == name) => Ok(()),
             _ => Err(format!(
                 "expected Enum({name}), got {}",
                 canonicalize_val_typed(val)
@@ -573,8 +575,9 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
         },
         CoreTy::MachineState(m) => match val {
             Val::Unit => Ok(()),
-            Val::Ctor(e, _, _) | Val::CtorStruct(e, _, _)
-                if e == m || e == &format!("{m}__State") =>
+            _ if val
+                .variant_path()
+                .is_some_and(|(e, _)| e == m || e == format!("{m}__State")) =>
             {
                 Ok(())
             }
@@ -597,7 +600,9 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
             )),
         },
         CoreTy::Step(m) => match val {
-            Val::Step { machine, .. } if machine == m => Ok(()),
+            Val::Step(step) if &step.machine == m => {
+                Ok(())
+            }
             _ => Err(format!(
                 "expected Step<{m}>, got {}",
                 canonicalize_val_typed(val)
@@ -3192,10 +3197,10 @@ fn parse_wire_val(raw: &str, ty: &TypeExpr) -> Option<Val> {
             let n = raw.parse::<i128>().ok()?;
             Some(Val::Int(IntWidth::from_type(ty), n))
         }
-        TypeExpr::Str => Some(Val::Str(raw.to_owned())),
+        TypeExpr::Str => Some(Val::str(raw)),
         TypeExpr::Bytes => decode_hex_bytes(raw).map(|bs| Val::Bytes(Arc::new(bs))),
         TypeExpr::Named(enum_name, args) if args.is_empty() => {
-            Some(Val::Ctor(enum_name.clone(), raw.to_owned(), Vec::new()))
+            Some(Val::ctor(enum_name.clone(), raw, Vec::new()))
         }
         _ => None,
     }
@@ -3207,7 +3212,7 @@ fn format_wire_val(v: &Val) -> String {
         Val::Z(n) => n.to_string(),
         Val::Int(_, n) => n.to_string(),
         Val::U256(u) => u.to_dec_string(),
-        Val::Str(s) => s.clone(),
+        Val::Str(s) => String::clone(s),
         Val::Bytes(bs) => encode_hex_bytes(bs),
         _ => String::new(),
     }
@@ -3246,7 +3251,7 @@ fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
 fn symbolic_hook_result(res: Val) -> Result<Option<ExternalHookValue>, String> {
     let ext_res = match res {
         Val::Bool(b) => ExternalHookValue::Bool(b),
-        Val::Str(s) => ExternalHookValue::String(s),
+        Val::Str(s) => ExternalHookValue::String(Arc::unwrap_or_clone(s)),
         Val::U256(u) => {
             let dec = u.to_dec_string();
             let si = SmallInt::parse_radix(&dec, 10)
@@ -3298,11 +3303,11 @@ fn build_symbolic_external_hooks(
                 for (ea, pty) in ext_args.iter().zip(&param_tys) {
                     let v = match (ea, pty) {
                         (ExternalHookValue::Bool(b), TypeExpr::Bool) => Val::Bool(*b),
-                        (ExternalHookValue::String(s), TypeExpr::Str) => Val::Str(s.clone()),
+                        (ExternalHookValue::String(s), TypeExpr::Str) => Val::str(s.clone()),
                         (ExternalHookValue::String(variant), TypeExpr::Named(ename, args))
                             if args.is_empty() =>
                         {
-                            Val::Ctor(ename.clone(), variant.clone(), Vec::new())
+                            Val::ctor(ename.clone(), variant.clone(), Vec::new())
                         }
                         (ExternalHookValue::String(hex), TypeExpr::Bytes) => {
                             let Some(bs) = decode_hex_bytes(hex) else {

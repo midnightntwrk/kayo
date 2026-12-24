@@ -73,10 +73,10 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
             Val::List(_) => 12,
             Val::Map(_) => 13,
             Val::Set(_) => 14,
-            Val::Struct(_, _) => 15,
-            Val::Ctor(_, _, _) => 16,
-            Val::CtorStruct(_, _, _) => 17,
-            Val::Step { .. } => 18,
+            Val::Struct(_) => 15,
+            Val::Ctor(_) => 16,
+            Val::CtorStruct(_) => 17,
+            Val::Step(_) => 18,
         }
     };
     let cmp_slice = |xs: &[Val], ys: &[Val]| -> Ordering {
@@ -116,7 +116,11 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
         }
         m1.len().cmp(&m2.len())
     };
-    let rank_of = |en: &str, vn: &str| variant_rank(program, en, vn);
+    let cmp_variant = |e1: &str, v1: &str, e2: &str, v2: &str| -> Ordering {
+        e1.cmp(e2)
+            .then_with(|| variant_rank(program, e1, v1).cmp(&variant_rank(program, e2, v2)))
+            .then_with(|| v1.cmp(v2))
+    };
     let variant_field_order = |en: &str, vn: &str| -> Option<Vec<&str>> {
         let kind = program
             .enums
@@ -179,59 +183,46 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
             }
             e1.len().cmp(&e2.len())
         }
-        (Val::Struct(s1, f1), Val::Struct(s2, f2)) => s1.cmp(s2).then_with(|| {
+        (Val::Struct(x), Val::Struct(y)) => x.name.cmp(&y.name).then_with(|| {
             let order = program
                 .structs
                 .iter()
-                .find(|s| s.name == *s1)
+                .find(|s| s.name == x.name)
                 .map(|s| s.fields.iter().map(|f| f.name.as_str()).collect());
-            cmp_fields(order, f1, f2)
+            cmp_fields(order, &x.fields, &y.fields)
         }),
-        (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then_with(|| cmp_slice(a1, a2)),
-        (Val::CtorStruct(e1, v1, f1), Val::CtorStruct(e2, v2, f2)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then_with(|| cmp_fields(variant_field_order(e1, v1), f1, f2)),
-        (Val::Ctor(e1, v1, _), Val::CtorStruct(e2, v2, _)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then(Ordering::Less),
-        (Val::CtorStruct(e1, v1, _), Val::Ctor(e2, v2, _)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then(Ordering::Greater),
-        (
-            Val::Step {
-                machine: m1,
-                tapes: t1,
-                state: s1,
-                event: ev1,
-            },
-            Val::Step {
-                machine: m2,
-                tapes: t2,
-                state: s2,
-                event: ev2,
-            },
-        ) => m1
-            .cmp(m2)
+        (Val::Ctor(x), Val::Ctor(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant)
+                .then_with(|| cmp_slice(&x.args, &y.args))
+        }
+        (Val::CtorStruct(x), Val::CtorStruct(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant).then_with(|| {
+                cmp_fields(
+                    variant_field_order(&x.enum_name, &x.variant),
+                    &x.fields,
+                    &y.fields,
+                )
+            })
+        }
+        (Val::Ctor(x), Val::CtorStruct(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant).then(Ordering::Less)
+        }
+        (Val::CtorStruct(x), Val::Ctor(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant).then(Ordering::Greater)
+        }
+        (Val::Step(x), Val::Step(y)) => x
+            .machine
+            .cmp(&y.machine)
             .then_with(|| {
                 let order = program
                     .machines
                     .iter()
-                    .find(|m| m.name == *m1)
+                    .find(|m| m.name == x.machine)
                     .map(|m| m.tapes.iter().map(|t| t.name.as_str()).collect());
-                cmp_fields(order, t1, t2)
+                cmp_fields(order, &x.tapes, &y.tapes)
             })
-            .then_with(|| cmp_val_decl_order(s1, s2, program))
-            .then_with(|| cmp_val_decl_order(ev1, ev2, program)),
+            .then_with(|| cmp_val_decl_order(&x.state, &y.state, program))
+            .then_with(|| cmp_val_decl_order(&x.event, &y.event, program)),
         _ => rank(a).cmp(&rank(b)),
     }
 }
@@ -261,8 +252,17 @@ impl Val {
     /// Declaration rank of a constructor value ([`variant_rank`]); `None` for other values.
     #[must_use]
     pub fn variant_rank(&self, program: &CoreProgram) -> Option<usize> {
+        let (enum_name, variant) = self.variant_path()?;
+        variant_rank(program, enum_name, variant)
+    }
+
+    /// Enum (or machine state enum) name and variant name of a constructor value;
+    /// `None` for other values.
+    #[must_use]
+    pub fn variant_path(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Ctor(en, vn, _) | Self::CtorStruct(en, vn, _) => variant_rank(program, en, vn),
+            Self::Ctor(c) => Some((&c.enum_name, &c.variant)),
+            Self::CtorStruct(c) => Some((&c.enum_name, &c.variant)),
             Self::Unit
             | Self::Bool(_)
             | Self::Z(_)
@@ -280,9 +280,64 @@ impl Val {
             | Self::List(_)
             | Self::Map(_)
             | Self::Set(_)
-            | Self::Struct(..)
-            | Self::Step { .. } => None,
+            | Self::Struct(_)
+            | Self::Step(_) => None,
         }
+    }
+
+    /// `Str` value holding `s`.
+    #[must_use]
+    pub fn str(s: impl Into<String>) -> Self {
+        Self::Str(Arc::new(s.into()))
+    }
+
+    /// `Set` value holding `elems`.
+    #[must_use]
+    pub fn set(elems: BTreeSet<Self>) -> Self {
+        Self::Set(Arc::new(elems))
+    }
+
+    /// `Struct` value `name { fields }`.
+    #[must_use]
+    pub fn structure(name: impl Into<String>, fields: BTreeMap<String, Self>) -> Self {
+        Self::Struct(Arc::new(StructVal {
+            name: name.into(),
+            fields,
+        }))
+    }
+
+    /// `Ctor` value `enum_name::variant(args)`.
+    #[must_use]
+    pub fn ctor(
+        enum_name: impl Into<String>,
+        variant: impl Into<String>,
+        args: Vec<Self>,
+    ) -> Self {
+        Self::Ctor(Arc::new(CtorVal {
+            enum_name: enum_name.into(),
+            variant: variant.into(),
+            args,
+        }))
+    }
+
+    /// `CtorStruct` value `enum_name::variant { fields }`.
+    #[must_use]
+    pub fn ctor_struct(
+        enum_name: impl Into<String>,
+        variant: impl Into<String>,
+        fields: BTreeMap<String, Self>,
+    ) -> Self {
+        Self::CtorStruct(Arc::new(CtorStructVal {
+            enum_name: enum_name.into(),
+            variant: variant.into(),
+            fields,
+        }))
+    }
+
+    /// `Step` value holding `step`.
+    #[must_use]
+    pub fn step(step: StepVal) -> Self {
+        Self::Step(Arc::new(step))
     }
 
     /// Whether this value nests more than `limit` levels deep (a scalar is one level).
@@ -323,31 +378,31 @@ impl Val {
                 }
             }
             Self::Set(s) => {
-                for x in s {
+                for x in &**s {
                     f(x);
                 }
             }
-            Self::Struct(_, fs) | Self::CtorStruct(_, _, fs) => {
-                for x in fs.values() {
+            Self::Struct(s) => {
+                for x in s.fields.values() {
                     f(x);
                 }
             }
-            Self::Ctor(_, _, args) => {
-                for x in args {
+            Self::Ctor(c) => {
+                for x in &c.args {
                     f(x);
                 }
             }
-            Self::Step {
-                tapes,
-                state,
-                event,
-                ..
-            } => {
-                for x in tapes.values() {
+            Self::CtorStruct(c) => {
+                for x in c.fields.values() {
                     f(x);
                 }
-                f(state);
-                f(event);
+            }
+            Self::Step(s) => {
+                for x in s.tapes.values() {
+                    f(x);
+                }
+                f(&s.state);
+                f(&s.event);
             }
             Self::Unit
             | Self::Bool(_)
@@ -367,7 +422,9 @@ impl Val {
     /// The derived drop glue recurses once per nesting level,
     /// so a value built by a long loop (a deep `Option::Some` or cons chain) can overflow it.
     /// This moves every uniquely owned child onto a worklist instead;
-    /// shared `List` and `Map` buffers only release their reference.
+    /// a shared `Arc` payload only releases its reference.
+    /// [`Arc::into_inner`] hands the payload to exactly one of several concurrent releasers,
+    /// so none of them falls back to the recursive glue.
     pub fn drop_iteratively(self) {
         let mut pending = vec![self];
         while let Some(v) = pending.pop() {
@@ -383,27 +440,39 @@ impl Val {
                     }
                 }
                 Self::Map(m) => {
-                    if let Ok(entries) = Arc::try_unwrap(m) {
+                    if let Some(entries) = Arc::into_inner(m) {
                         for (key, value) in entries {
                             pending.push(key);
                             pending.push(value);
                         }
                     }
                 }
-                Self::Set(s) => pending.extend(s),
-                Self::Struct(_, fs) | Self::CtorStruct(_, _, fs) => {
-                    pending.extend(fs.into_values());
+                Self::Set(s) => {
+                    if let Some(elems) = Arc::into_inner(s) {
+                        pending.extend(elems);
+                    }
                 }
-                Self::Ctor(_, _, args) => pending.extend(args),
-                Self::Step {
-                    tapes,
-                    state,
-                    event,
-                    ..
-                } => {
-                    pending.extend(tapes.into_values());
-                    pending.push(*state);
-                    pending.push(*event);
+                Self::Struct(s) => {
+                    if let Some(s) = Arc::into_inner(s) {
+                        pending.extend(s.fields.into_values());
+                    }
+                }
+                Self::Ctor(c) => {
+                    if let Some(c) = Arc::into_inner(c) {
+                        pending.extend(c.args);
+                    }
+                }
+                Self::CtorStruct(c) => {
+                    if let Some(c) = Arc::into_inner(c) {
+                        pending.extend(c.fields.into_values());
+                    }
+                }
+                Self::Step(s) => {
+                    if let Some(s) = Arc::into_inner(s) {
+                        pending.extend(s.tapes.into_values());
+                        pending.push(s.state);
+                        pending.push(s.event);
+                    }
                 }
                 Self::Unit
                 | Self::Bool(_)
@@ -806,7 +875,7 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for SharedSlice<T>
 }
 
 /// Runtime value in `kayo-lang` evaluators and CST/unparse bridges.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Val {
     /// `()`
     Unit,
@@ -824,8 +893,8 @@ pub enum Val {
     F64(kayo_native_rt::KayoF64),
     /// Byte vector (`Bytes`), copy-on-write via `Arc` for O(1) tape snapshots.
     Bytes(Arc<Vec<u8>>),
-    /// `Str`
-    Str(String),
+    /// `Str`, copy-on-write via `Arc`; a unique string appends in place.
+    Str(Arc<String>),
     /// `Option::Some(v)`
     Some(Box<Self>),
     /// `Option::None`
@@ -840,25 +909,109 @@ pub enum Val {
     List(ListVal),
     /// `Map<K, V>`, copy-on-write via `Arc` for O(1) store snapshots.
     Map(Arc<BTreeMap<Self, Self>>),
-    /// `Set<T>`
-    Set(BTreeSet<Self>),
+    /// `Set<T>`, copy-on-write via `Arc`; a unique set mutates in place.
+    Set(Arc<BTreeSet<Self>>),
     /// `struct S { ... }` or `Tapes { ... }`
-    Struct(String, BTreeMap<String, Self>),
+    Struct(Arc<StructVal>),
     /// `Enum::Variant` or `Enum::Variant(args...)`
-    Ctor(String, String, Vec<Self>),
+    Ctor(Arc<CtorVal>),
     /// `Enum::Variant { fields... }`
-    CtorStruct(String, String, BTreeMap<String, Self>),
+    CtorStruct(Arc<CtorStructVal>),
     /// Trace step `{ machine, tapes, state, event }`.
-    Step {
-        /// Machine name.
-        machine: String,
-        /// Tape values.
-        tapes: BTreeMap<String, Self>,
-        /// Current machine state value (`Unit` if stateless).
-        state: Box<Self>,
-        /// Optional emitted event (`Option::Some(...)` or `Option::None`).
-        event: Box<Self>,
-    },
+    Step(Arc<StepVal>),
+}
+
+/// Shared payload of [`Val::Struct`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StructVal {
+    /// Struct name.
+    pub name: String,
+    /// Field values.
+    pub fields: BTreeMap<String, Val>,
+}
+
+/// Shared payload of [`Val::Ctor`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CtorVal {
+    /// Enum name.
+    pub enum_name: String,
+    /// Variant name.
+    pub variant: String,
+    /// Positional arguments; empty for a unit variant.
+    pub args: Vec<Val>,
+}
+
+/// Shared payload of [`Val::CtorStruct`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CtorStructVal {
+    /// Enum name.
+    pub enum_name: String,
+    /// Variant name.
+    pub variant: String,
+    /// Field values.
+    pub fields: BTreeMap<String, Val>,
+}
+
+/// Shared payload of [`Val::Step`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StepVal {
+    /// Machine name.
+    pub machine: String,
+    /// Tape values.
+    pub tapes: BTreeMap<String, Val>,
+    /// Current machine state value (`Unit` if stateless).
+    pub state: Val,
+    /// Optional emitted event (`Option::Some(...)` or `Option::None`).
+    pub event: Val,
+}
+
+/// Prints payload fields inline in their variant, without the shared payload structs.
+impl std::fmt::Debug for Val {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unit => f.write_str("Unit"),
+            Self::Bool(x) => f.debug_tuple("Bool").field(x).finish(),
+            Self::Z(x) => f.debug_tuple("Z").field(x).finish(),
+            Self::Int(w, x) => f.debug_tuple("Int").field(w).field(x).finish(),
+            Self::U256(x) => f.debug_tuple("U256").field(x).finish(),
+            Self::F32(x) => f.debug_tuple("F32").field(x).finish(),
+            Self::F64(x) => f.debug_tuple("F64").field(x).finish(),
+            Self::Bytes(x) => f.debug_tuple("Bytes").field(x).finish(),
+            Self::Str(x) => f.debug_tuple("Str").field(x).finish(),
+            Self::Some(x) => f.debug_tuple("Some").field(x).finish(),
+            Self::None => f.write_str("None"),
+            Self::Ok(x) => f.debug_tuple("Ok").field(x).finish(),
+            Self::Err(x) => f.debug_tuple("Err").field(x).finish(),
+            Self::Tuple(a, b) => f.debug_tuple("Tuple").field(a).field(b).finish(),
+            Self::List(x) => f.debug_tuple("List").field(x).finish(),
+            Self::Map(x) => f.debug_tuple("Map").field(x).finish(),
+            Self::Set(x) => f.debug_tuple("Set").field(x).finish(),
+            Self::Struct(s) => f
+                .debug_tuple("Struct")
+                .field(&s.name)
+                .field(&s.fields)
+                .finish(),
+            Self::Ctor(c) => f
+                .debug_tuple("Ctor")
+                .field(&c.enum_name)
+                .field(&c.variant)
+                .field(&c.args)
+                .finish(),
+            Self::CtorStruct(c) => f
+                .debug_tuple("CtorStruct")
+                .field(&c.enum_name)
+                .field(&c.variant)
+                .field(&c.fields)
+                .finish(),
+            Self::Step(s) => f
+                .debug_struct("Step")
+                .field("machine", &s.machine)
+                .field("tapes", &s.tapes)
+                .field("state", &s.state)
+                .field("event", &s.event)
+                .finish(),
+        }
+    }
 }
 
 /// Terminal outcome of evaluating a `kayo-lang` test.
@@ -1477,7 +1630,7 @@ fn frame_pat(p: &crate::lang::core_ir::Pat, note: &mut dyn FnMut(u32)) {
 
 #[cfg(test)]
 mod deep_value_tests {
-    use super::{BTreeMap, Val, cmp_val_decl_order, variant_rank};
+    use super::{BTreeMap, BTreeSet, StepVal, Val, cmp_val_decl_order, variant_rank};
     use std::cmp::Ordering;
 
     fn some_chain(levels: usize) -> Val {
@@ -1498,14 +1651,82 @@ mod deep_value_tests {
         let mut mixed = Val::Unit;
         for i in 0..200_000 {
             mixed = match i % 4 {
-                0 => Val::Ctor("E".into(), "V".into(), vec![mixed]),
+                0 => Val::ctor("E", "V", vec![mixed]),
                 1 => Val::Tuple(Box::new(Val::Unit), Box::new(mixed)),
                 2 => Val::List(vec![mixed].into()),
-                _ => Val::Struct("S".into(), BTreeMap::from([("f".to_owned(), mixed)])),
+                _ => Val::structure("S", BTreeMap::from([("f".to_owned(), mixed)])),
             };
         }
         assert!(mixed.depth_exceeds(199_999));
         mixed.drop_iteratively();
+    }
+
+    fn nest(levels: usize, wrap: impl Fn(Val) -> Val) -> Val {
+        (0..levels).fold(Val::Unit, |v, _| wrap(v))
+    }
+
+    fn field(v: Val) -> BTreeMap<String, Val> {
+        BTreeMap::from([("f".to_owned(), v)])
+    }
+
+    fn step(tapes: BTreeMap<String, Val>, state: Val, event: Val) -> Val {
+        Val::step(StepVal {
+            machine: "M".to_owned(),
+            tapes,
+            state,
+            event,
+        })
+    }
+
+    #[test]
+    fn deep_shared_payload_chains_drop_on_a_small_stack() {
+        const LEVELS: usize = 50_000;
+        type Wrap = fn(Val) -> Val;
+        let wraps: [(&str, Wrap); 7] = [
+            ("ctor", |v| Val::ctor("E", "V", vec![v])),
+            ("struct", |v| Val::structure("S", field(v))),
+            ("ctor_struct", |v| Val::ctor_struct("E", "V", field(v))),
+            ("step_tapes", |v| step(field(v), Val::Unit, Val::None)),
+            ("step_state", |v| step(BTreeMap::new(), v, Val::None)),
+            ("step_event", |v| step(BTreeMap::new(), Val::Unit, v)),
+            ("set", |v| Val::set(BTreeSet::from([v]))),
+        ];
+        for (name, wrap) in wraps {
+            std::thread::Builder::new()
+                .name(name.to_owned())
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || {
+                    let deep = nest(LEVELS, wrap);
+                    assert!(deep.depth_exceeds(LEVELS));
+                    let shared = deep.clone();
+                    deep.drop_iteratively();
+                    assert!(shared.depth_exceeds(LEVELS));
+                    shared.drop_iteratively();
+                })
+                .expect("spawn")
+                .join()
+                .expect("deep drop");
+        }
+    }
+
+    #[test]
+    fn concurrent_iterative_drops_of_one_chain_stay_flat() {
+        for _ in 0..20 {
+            let deep = nest(50_000, |v| Val::ctor("E", "V", vec![v]));
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for v in [deep.clone(), deep] {
+                    let barrier = &barrier;
+                    std::thread::Builder::new()
+                        .stack_size(2 * 1024 * 1024)
+                        .spawn_scoped(s, move || {
+                            barrier.wait();
+                            v.drop_iteratively();
+                        })
+                        .expect("spawn");
+                }
+            });
+        }
     }
 
     #[test]
@@ -1522,7 +1743,7 @@ mod deep_value_tests {
             "enum Color { Red, Green, Blue }\ntest ok { Color::Red == Color::Red }\n",
         )
         .expect("valid spec");
-        let ctor = |v: &str| Val::Ctor("Color".into(), v.into(), Vec::new());
+        let ctor = |v: &str| Val::ctor("Color", v, Vec::new());
         assert_eq!(variant_rank(&core, "Color", "Blue"), Some(2));
         assert_eq!(ctor("Green").variant_rank(&core), Some(1));
         assert_eq!(variant_rank(&core, "Color", "Purple"), None);

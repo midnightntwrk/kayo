@@ -1376,7 +1376,7 @@ impl CompiledGrammarRuntime {
     pub(crate) fn token_val(&self, tid: usize, text: &str) -> Option<Val> {
         match self.token_val_kinds.get(tid)? {
             TokenValKind::Eof => Some(Val::Unit),
-            TokenValKind::Str => Some(Val::Str(text.to_owned())),
+            TokenValKind::Str => Some(Val::str(text)),
             TokenValKind::Bool => match text {
                 "true" => Some(Val::Bool(true)),
                 "false" => Some(Val::Bool(false)),

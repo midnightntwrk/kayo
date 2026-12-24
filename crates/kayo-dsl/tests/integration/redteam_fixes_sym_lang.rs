@@ -31,7 +31,7 @@ fn self_check(name: &str, arg: Val) -> Option<String> {
     match eval_fn_with_coverage(spec(), name, vec![arg], &BTreeMap::new()).0 {
         EvalOutcome::Finished(Val::Ok(_)) => None,
         EvalOutcome::Finished(Val::Err(v)) => match *v {
-            Val::Str(code) => Some(code),
+            Val::Str(code) => Some(code.to_string()),
             other => panic!("{other:?}"),
         },
         other => panic!("{other:?}"),
@@ -47,7 +47,7 @@ fn refusal(result: Result<CoreProgram, LangError>) -> Option<&'static str> {
 }
 
 fn both_check(src: &str, expected: Option<&str>) {
-    let got = self_check("check_kayo_source", Val::Str(src.into()));
+    let got = self_check("check_kayo_source", Val::str(src));
     assert_eq!(
         (refusal(elaborate_spec(src)), got.as_deref()),
         (expected, expected),
@@ -414,15 +414,15 @@ fn state_payload_preserves_runtime_width() {
     let EvalOutcome::Finished(Val::List(trace)) = eval_spec(&src).expect("trace") else {
         panic!("expected trace")
     };
-    let Some(Val::Step { state, .. }) = trace.last() else {
+    let Some(Val::Step(step)) = trace.last() else {
         panic!("expected step")
     };
-    let Val::CtorStruct(_, name, fields) = state.as_ref() else {
+    let Val::CtorStruct(ready) = &step.state else {
         panic!("expected Ready")
     };
-    assert_eq!(name, "Ready");
+    assert_eq!(ready.variant, "Ready");
     assert_eq!(
-        fields["v"],
+        ready.fields["v"],
         Val::Int(kayo_dsl::lang::core_ir::IntWidth::U8, 255)
     );
 }
