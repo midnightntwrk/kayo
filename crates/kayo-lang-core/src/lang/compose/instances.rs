@@ -28,17 +28,22 @@ impl Templates {
     }
 
     /// The instances that `m` holds and `known` lacks, each after the ones it holds itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns `instantiate-name-collision` when a held instance has a name in `declared`.
     pub(crate) fn held_by(
         &self,
         decl: &MachineDecl,
         m: &CoreMachine,
         types: &TypeTable,
+        declared: &BTreeSet<String>,
         known: &BTreeMap<String, CoreMachine>,
     ) -> Result<Vec<CoreMachine>, LangError> {
         let mut out = Vec::new();
         if !self.0.is_empty() {
             let mut seen = known.keys().cloned().collect();
-            self.collect(m, &parameter_names(decl), types, &mut seen, &mut out)?;
+            self.collect(m, decl, types, declared, &mut seen, &mut out)?;
         }
         Ok(out)
     }
@@ -46,19 +51,28 @@ impl Templates {
     fn collect(
         &self,
         m: &CoreMachine,
-        params: &[String],
+        holder: &MachineDecl,
         types: &TypeTable,
+        declared: &BTreeSet<String>,
         seen: &mut BTreeSet<String>,
         out: &mut Vec<CoreMachine>,
     ) -> Result<(), LangError> {
+        let params = parameter_names(holder);
         for (name, args) in held_machines(m, types) {
             let Some((own, template)) = self.0.get(&name) else {
                 continue;
             };
-            if own.len() != args.len() || !args.iter().all(|a| is_closed(a, params)) {
+            if own.len() != args.len() || !args.iter().all(|a| is_closed(a, &params)) {
                 continue;
             }
             let instance = instance_name(&name, &args);
+            if declared.contains(&instance) {
+                return Err(LangError::refusal(
+                    "instantiate-name-collision",
+                    holder.span,
+                    format!("the instance `{instance}` is also declared as `machine {instance}`"),
+                ));
+            }
             if !seen.insert(instance.clone()) {
                 continue;
             }
@@ -71,7 +85,8 @@ impl Templates {
             }
             let mut machine = apply(template, own, &args)?;
             machine.name = instance;
-            self.collect(&machine, params, types, seen, out)?;
+            machine.template = Some(name);
+            self.collect(&machine, holder, types, declared, seen, out)?;
             out.push(machine);
         }
         Ok(())
@@ -133,6 +148,16 @@ fn instance_name(machine: &str, args: &[TypeExpr]) -> String {
     InstantiationSpec::machine(machine, args.to_vec()).mangled_name()
 }
 
+/// `true` when `owner` is the source name of the sub-machine `mname`: its template if it is an
+/// instance.
+pub(super) fn is_source_name(
+    owner: &str,
+    mname: &str,
+    machines: &BTreeMap<String, CoreMachine>,
+) -> bool {
+    owner == machines.get(mname).and_then(|m| m.template.as_deref()).unwrap_or(mname)
+}
+
 /// Name of the sub-machine that the type `machine<args>` names, if it is one.
 pub(super) fn submachine(
     machine: &str,
@@ -144,7 +169,8 @@ pub(super) fn submachine(
     } else {
         instance_name(machine, args)
     };
-    machines.contains_key(&name).then_some(name)
+    let m = machines.get(&name)?;
+    (args.is_empty() || m.template.as_deref() == Some(machine)).then_some(name)
 }
 
 /// Name of the sub-machine that the initializer `init` of `machine` creates.

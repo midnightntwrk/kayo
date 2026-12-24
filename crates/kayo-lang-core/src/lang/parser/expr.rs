@@ -143,6 +143,18 @@ impl Parser {
                         value: disc,
                     });
                 }
+                TokenKind::KwAssert => {
+                    let call = self.parse_bp(1)?;
+                    if !self.eat(&TokenKind::Semi) {
+                        break call;
+                    }
+                    self.charge_statement()?;
+                    frames.push(StmtFrame {
+                        sp,
+                        binding: Some((Pat::Wild(call.span()), None)),
+                        value: call,
+                    });
+                }
                 _ => break self.parse_bp(1)?,
             }
         };

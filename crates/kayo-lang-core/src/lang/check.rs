@@ -362,14 +362,13 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             {
                 let PendingMachine { index, decl, sealed, .. } = pending.remove(at);
                 templates.record(decl, &sealed);
-                let mut held = templates.held_by(decl, &sealed, typed.types(), &machine_map)?;
-                if let Some(m) = held.iter().find(|m| pre.machine_names.contains(&m.name)) {
-                    return Err(LangError::refusal(
-                        "instantiate-name-collision",
-                        decl.span,
-                        format!("the instance `{0}` is also declared as `machine {0}`", m.name),
-                    ));
-                }
+                let mut held = templates.held_by(
+                    decl,
+                    &sealed,
+                    typed.types(),
+                    &pre.machine_names,
+                    &machine_map,
+                )?;
                 held.push(sealed);
                 for mut sealed in held {
                     let prev_structs = structs.len();
@@ -1877,6 +1876,7 @@ fn seal_machine(
 
     Ok(CoreMachine {
         name: m.name.clone(),
+        template: None,
         hooks,
         emits,
         tapes,
@@ -5770,14 +5770,104 @@ mod elaboration_tests {
                 ("fn f() -> U8 { undef::<Bool>(\"lbl\") }", "type-mismatch"),
                 ("fn f() -> U8 { undef(\"lbl\") }", "ok"),
                 ("test t { assert::<U8>(true) }", "type-mismatch"),
+                ("test t { assert::<U8>(true); 1 }", "type-mismatch"),
                 ("test t { assert(true); 1 }", "ok"),
                 ("test t { Option::<U8>::None() }", "ctor-arity-mismatch"),
+                ("test t { Option::<U8, U8>::None() }", "type-mismatch"),
+                ("test t { Option::<U8, U8>::None }", "type-mismatch"),
+                ("test t { Option::<Nope>::None() }", "type-mismatch"),
                 ("test t { Option::<U8>::None }", "ok"),
                 ("test t { Option::<U8>::Some(1, 2) }", "ctor-arity-mismatch"),
                 ("test t { Option::<U8>::Some }", "ctor-arity-mismatch"),
                 ("test t { Int::<U8>::abs(3) }", "type-mismatch"),
                 ("test t { U8::<U8>::add_wrapping(1, 2) }", "type-mismatch"),
                 ("test t { U8::add_wrapping(1, 2) }", "unknown-width-op"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_held_instance_never_takes_the_name_of_a_declared_machine() {
+        let const_c = "machine C<const N: Nat> { tapes { n: U8 } rule get() -> U8 { n: x => x } where { 1 } }\n";
+        let type_c = "machine C<T> { tapes { n: U8 } rule get() -> U8 { n: x => x } where { 1 } }\n";
+        for (template, arg, name) in [(const_c, "4", "C__4"), (type_c, "U8", "C__U8")] {
+            let user = |name: &str| {
+                format!("machine {name} {{ tapes {{ n: U8 }} rule get() -> U8 {{ n: x => x }} where {{ 2 }} }}\n")
+            };
+            for tape in [format!("C<{arg}>"), format!("Map<U8, C<{arg}>>")] {
+                let holder = format!("machine P {{ tapes {{ m: {tape}, k: U8 }} }}\n");
+                let clash = user(name);
+                for src in [
+                    format!("{template}{clash}{holder}"),
+                    format!("{template}{holder}{clash}"),
+                    format!("{clash}{holder}{template}"),
+                    format!("{holder}{clash}{template}"),
+                ] {
+                    assert_eq!(outcome(&src), "instantiate-name-collision", "{src}");
+                }
+                let src = format!("{template}{}{holder}", user("C__9"));
+                assert_eq!(outcome(&src), "ok", "{src}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_nested_held_instance_never_takes_the_name_of_a_declared_machine() {
+        let src = "machine C__4 { tapes { n: U8 } }
+machine C<const N: Nat> { tapes { n: U8 } }
+machine D<const N: Nat> { tapes { c: C<N> } }
+machine P { tapes { d: D<4>, k: U8 } }";
+        assert_eq!(outcome(src), "instantiate-name-collision");
+    }
+
+    #[test]
+    fn states_of_a_generic_sub_machine_are_matched_by_its_source_name() {
+        let generic = "machine L<const N: Nat> {
+    tapes { n: U8 }
+    states { Off, On, terminal Done(U8) }
+    rule on(): Off -> On { n: x => x }
+    rule off(): On -> Off { n: x => x }
+}
+";
+        let plain = generic.replace("<const N: Nat>", "");
+        let cases = [
+            ("machine P { tapes { m: L<4>, k: U8 } rule go { m: c => match (c) { L::Off => c.on(), L::On => c, L::Done(_) => c }, k: x => x } }", "ok"),
+            ("machine P { tapes { m: L<4>, k: U8 } rule go { m: c => match (c) { L::Off => c.off(), _ => c }, k: x => x } }", "wrong-submachine-state"),
+            ("machine P { tapes { m: L<4>, k: U8 } rule go { m: c => match (c) { L::Off | L::On => c, d @ L::Done(_) => d }, k: x => x } }", "ok"),
+            ("machine P { tapes { m: L<4>, k: U8 } rule go { m: c => c, k: x => x } where { requires c is L::Off; } }", "ok"),
+            ("machine P { tapes { m: L<4>, k: U8 } rule go { m: L::Off => m.on(), k: x => x } }", "ok"),
+            ("machine P { tapes { m: L<4>, k: U8 } rule go { m: c @ L::Off => c.on(), k: x => x } }", "ok"),
+            ("machine P { tapes { ms: Map<U8, L<4>>, k: U8 } rule go { ms: xs => ys, k: x => x } where { let (ys, _) = Map::map_step(xs, |i, c| match (c) { L::Off => (c.on(), 1), L::On => (c.off(), 2), L::Done(_) => (c, 3) }); } }", "ok"),
+        ];
+        for (src, expected) in cases {
+            let twin = format!("{plain}{}", src.replace("L<4>", "L"));
+            assert_eq!(outcome(&twin), expected, "{twin}");
+            assert_eq!(outcome(&format!("{generic}{src}")), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn undetermined_const_arguments_satisfy_linked_bounds() {
+        outcomes(
+            "struct W<const N: Nat> { b: U8 }
+fn mk<const N: Nat >= 2>() -> W<N> { new W { b: 1 } }
+fn mk0<const N: Nat>() -> W<N> { new W { b: 1 } }
+fn rd<const N: Nat>(w: W<N + 1>) -> U8 { w.b }
+fn rd2<const N: Nat>(w: W<2 * N + 1>) -> U8 { w.b }
+fn sum<const A: Nat, const B: Nat>(w: W<A + B>) -> U8 { w.b }
+fn at<const N: Nat>(w: W<N>, v: W<N + 1>) -> U8 { w.b }
+fn outer<const M: Nat>(w: W<M>) -> U8 { rd(mk()) }
+",
+            &[
+                ("test t { rd(mk()) }", "ok"),
+                ("test t { rd::<1>(mk()) }", "ok"),
+                ("test t { rd::<0>(mk()) }", "const-nat-out-of-range"),
+                ("test t { rd2(mk()) }", "ok"),
+                ("test t { rd2::<0>(mk()) }", "const-nat-out-of-range"),
+                ("test t { sum(mk()) }", "ok"),
+                ("test t { sum::<0, 1>(mk()) }", "const-nat-out-of-range"),
+                ("test t { at(mk0(), mk()) }", "ok"),
+                ("test t { at(mk(), mk()) }", "ok"),
             ],
         );
     }

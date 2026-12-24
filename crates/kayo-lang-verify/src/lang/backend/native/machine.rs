@@ -67,7 +67,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
             emit_state_variant(out, s);
         }
         out.push_str("}\n");
-        emit_state_canon(out, mn, &m.states);
+        emit_state_canon(out, m);
     }
 }
 
@@ -95,7 +95,8 @@ fn emit_state_variant(out: &mut String, v: &VariantDecl) {
     }
 }
 
-fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
+fn emit_state_canon(out: &mut String, m: &CoreMachine) {
+    let (mn, shown, states) = (&m.name, m.source_name(), &m.states);
     let _ = writeln!(out, "impl KayoCanon for {mn}State {{");
     super::emit_variant_order(out, states);
     out.push_str("    fn kayo_canon(&self) -> String {\n        match self {\n");
@@ -104,7 +105,7 @@ fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
             VariantKind::Unit => {
                 let _ = writeln!(
                     out,
-                    "            Self::{} => String::from(\"ctor({mn}::{})\"),",
+                    "            Self::{} => String::from(\"ctor({shown}::{})\"),",
                     s.name, s.name
                 );
             }
@@ -114,7 +115,7 @@ fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
                     vars.iter().map(|v| format!("{v}.kayo_canon()")).collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{}({}) => format!(\"ctor({mn}::{}({{}}))\", [{}].join(\", \")),",
+                    "            Self::{}({}) => format!(\"ctor({shown}::{}({{}}))\", [{}].join(\", \")),",
                     s.name,
                     vars.join(", "),
                     s.name,
@@ -137,7 +138,7 @@ fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
                     .collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{} {{ {} }} => format!(\"ctor_struct({mn}::{}{{{{{{}}}}}})\", [{}].join(\", \")),",
+                    "            Self::{} {{ {} }} => format!(\"ctor_struct({shown}::{}{{{{{{}}}}}})\", [{}].join(\", \")),",
                     s.name,
                     pats.join(", "),
                     s.name,
@@ -183,7 +184,8 @@ fn emit_step_struct(out: &mut String, m: &CoreMachine) {
         .collect();
     let _ = writeln!(
         out,
-        "        format!(\"step({mn}, state={{}}, tapes={{{{{{}}}}}}, event={{}})\", self.state.kayo_canon(), [{}].join(\", \"), self.event.kayo_canon())",
+        "        format!(\"step({}, state={{}}, tapes={{{{{{}}}}}}, event={{}})\", self.state.kayo_canon(), [{}].join(\", \"), self.event.kayo_canon())",
+        m.source_name(),
         parts.join(", ")
     );
     out.push_str("    }\n}\n\n");

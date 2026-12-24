@@ -137,6 +137,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         && b_machines.iter().zip(o_machines).all(|(a, b)| {
             let CoreMachine {
                 name: a_name,
+                template: a_template,
                 generic_params: a_generic_params,
                 abi: a_abi,
                 hooks: a_hooks,
@@ -147,6 +148,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
             } = a;
             let CoreMachine {
                 name: b_name,
+                template: b_template,
                 generic_params: b_generic_params,
                 abi: b_abi,
                 hooks: b_hooks,
@@ -156,6 +158,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 rules: b_rules,
             } = b;
             a_name == b_name
+                && a_template == b_template
                 && a_generic_params == b_generic_params
                 && a_abi == b_abi
                 && a_hooks == b_hooks

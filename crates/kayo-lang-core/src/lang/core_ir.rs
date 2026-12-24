@@ -303,6 +303,10 @@ pub struct CoreTape {
 pub struct CoreMachine {
     /// Machine name.
     pub name: String,
+    /// Generic machine that [`CoreProgram::instantiate`] made this instance from. Values of the
+    /// instance print this name.
+    #[serde(skip)]
+    pub template: Option<String>,
     /// Generic parameters `<S: StepAbi, const N: Nat>`.
     pub generic_params: Vec<CoreGenericParam>,
     /// Optional implemented `abi` (`: Abi`).
@@ -1198,6 +1202,12 @@ impl CoreProgram {
 }
 
 impl CoreMachine {
+    /// Name of the machine in source: its template if it is an instance.
+    #[must_use]
+    pub fn source_name(&self) -> &str {
+        self.template.as_deref().unwrap_or(&self.name)
+    }
+
     /// Name of the machine that owns this machine's state enum: the machine itself, since every
     /// machine declares its own `states` block. `machines` is accepted for call-site stability.
     #[must_use]

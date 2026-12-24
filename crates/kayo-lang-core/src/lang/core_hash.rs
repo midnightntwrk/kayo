@@ -2669,6 +2669,7 @@ fn encode_rule_interface(sink: &mut CanonSink, r: &RuleDecl, ty_params: &TypePar
 fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
     let CoreMachine {
         name,
+        template: _,
         generic_params,
         abi,
         hooks,

@@ -738,14 +738,14 @@ pub fn evaluate_native_coverage_with_limits(
     let core = &*program;
     let mono = super::backend::native::native_batch(core, tests).map_err(|e| e.to_string())?;
     let mono_tests: Vec<&TestDecl>;
-    let (core, tests) = match &mono {
+    let (core, lowered_tests) = match &mono {
         Some(program) => {
             mono_tests = program.tests.iter().collect();
             (program, mono_tests.as_slice())
         }
         None => (core, tests),
     };
-    let Some(calls) = limited_requests(core, tests, limits) else {
+    let Some(calls) = limited_requests(core, lowered_tests, limits) else {
         return Ok(None);
     };
     if calls.is_empty() {

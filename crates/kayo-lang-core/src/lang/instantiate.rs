@@ -1257,6 +1257,7 @@ fn instantiate_machine(
     }
     queue.extend(rewriter.finish()?);
     m.name = mangled;
+    m.template = Some(template.name.clone());
     m.generic_params.clear();
     Ok(m)
 }

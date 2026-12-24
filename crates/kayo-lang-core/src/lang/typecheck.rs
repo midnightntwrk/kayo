@@ -862,18 +862,29 @@ fn undetermined(t: &Ty) -> bool {
     }
 }
 
-/// Gives every undetermined const argument the least value that its parameters accept.
+/// Gives every undetermined const argument the least value that all obligations accept.
+///
+/// An argument has no negative coefficient, so raising a variable for one obligation never breaks
+/// another one, and one pass suffices. Obligations on a single variable come first: a sum such as
+/// `A + B` has no unique least solution, and only what they leave missing raises its first variable.
 fn default_nats(u: &mut Unifier, obligations: &[NatObligation]) {
-    let mut least: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut least = BTreeMap::new();
+    let mut sums = Vec::new();
     for o in obligations {
-        if let Ty::Var(i) = u.resolve(o.actual.clone()) {
-            let slot = least.entry(i).or_default();
-            *slot = o.min.max(*slot);
+        let Some(term) = NatTerm::from_ty(&u.resolve(o.actual.clone())) else {
+            continue;
+        };
+        if term.vars().nth(1).is_none() {
+            term.raise_to(o.min, &o.bounds, &mut least);
+        } else {
+            sums.push((term, o));
         }
     }
-    for (i, min) in least {
-        let value = ConstNatExpr::lit(min).map(|e| NatTerm::from_expr(&e, |_| None));
-        u.vars[i] = Some(Ty::Nat(value.unwrap_or_default()));
+    for (term, o) in sums {
+        term.raise_to(o.min, &o.bounds, &mut least);
+    }
+    for (i, value) in least {
+        u.vars[i] = Some(Ty::Nat(NatTerm::constant(value)));
     }
 }
 
@@ -3516,6 +3527,7 @@ impl<'a> TypeChecker<'a, '_> {
                 if args.is_none() && signature(ns, op, 0).is_some() {
                     return Err(mismatch(sp, format!("expected arguments for {ns}::{op}")));
                 }
+                let sig = self.qualified(ns, op, es.len(), explicit_type_args, sp)?;
                 if (ns.as_str(), op.as_str()) == ("Option", "None")
                     && !explicit_type_args.is_empty()
                     && args.is_some()
@@ -3526,7 +3538,6 @@ impl<'a> TypeChecker<'a, '_> {
                         "unit constructor `Option::None` takes no argument list",
                     ));
                 }
-                let sig = self.qualified(ns, op, es.len(), explicit_type_args, sp)?;
                 self.apply(sig, es, scope, expected, sp)?
             }
             Expr::Unconstrained(ty, _) => {

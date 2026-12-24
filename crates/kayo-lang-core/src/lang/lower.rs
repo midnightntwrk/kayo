@@ -1965,6 +1965,7 @@ pub(super) fn lower_to_core(
             I::Machine(m) => {
                 let mut out = CoreMachine {
                     name: m.name.clone(),
+                    template: None,
                     generic_params: m
                         .generic_params
                         .iter()

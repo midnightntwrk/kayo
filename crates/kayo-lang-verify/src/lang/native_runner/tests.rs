@@ -1898,3 +1898,63 @@ fn explicit_fold_element_type_runs_natively() {
     let src = "test t { List::<U8>::fold([1, 2], 0, |a, x| a + x) }";
     assert_eq!(agreed(src), [finished("int(3)")]);
 }
+
+#[test]
+fn returned_generic_machine_values_print_their_source_name() {
+    let light = "machine L<const N: Nat> {
+    tapes { n: U8 }
+    states { Off, On(U8), terminal Done { v: U8 } }
+    rule on: Off -> On(x) { n: x => x }
+    rule done: On(y) -> Done { v: y } { n: x => x }
+}
+";
+    let tests = "
+test trace { Cell::<4>::init({ n: 1 }) }
+test run { Cell::<4>::run({ n: 1 }) }
+test step { Cell::<4>::init({ n: 1 }).last }
+test in_list { [Cell::<4>::init({ n: 1 })] }
+test in_option { Option::Some(Cell::<4>::init({ n: 1 })) }
+test in_tuple { (Cell::<4>::init({ n: 1 }), Cell::<5>::init({ n: 2 })) }
+test by_if { if 1 == 1 { Cell::<4>::init({ n: 1 }) } else { Cell::<4>::init({ n: 2 }) } }
+test unit_state { L::<4>::init({ n: 1 }).last.state }
+test state { L::<4>::run({ n: 1 }).last.state }
+test all_steps { L::<4>::run({ n: 1 }) }
+";
+    let generic = format!("{CELL}{light}{tests}");
+    let plain = ["<const N: Nat>", "::<4>", "::<5>"]
+        .iter()
+        .fold(generic.clone(), |src, args| src.replace(args, ""));
+    let rows = agreed(&generic);
+    assert_eq!(rows, agreed(&plain));
+    assert_eq!(rows[7], finished("ctor(L::Off)"));
+    assert!(rows.iter().all(|r| matches!(r, CanonicalOutcome::Finished { .. })), "{rows:?}");
+}
+
+#[test]
+fn states_of_a_generic_sub_machine_match_natively() {
+    let src = "machine L<const N: Nat> {
+    tapes { n: U8 }
+    states { Off, On }
+    rule on(): Off -> On { n: x => x + 1 }
+}
+machine P {
+    tapes { m: L<4>, ms: Map<U8, L<4>>, k: U8 }
+    rule go {
+        m: c => match (c) { L::Off => c.on(), L::On => c },
+        ms: xs => ys,
+        k: x => x + 1
+    } where { requires x < 2; requires c is L::Off || x == 1;
+        let (ys, _) = Map::map_step(xs, |i, e| match (e) { L::Off => (e.on(), 1), L::On => (e, 2) });
+    }
+}
+test t {
+    let s = P::run({
+        m: L::<4>::init({ n: 7 }),
+        ms: Map::insert(Map::empty(), 1, L::<4>::init({ n: 3 })),
+        k: 0,
+    }).last.tapes;
+    (s.m.n, s.k, match Map::get(s.ms, 1) { Option::Some(e) => e.n, Option::None => 0 })
+}
+";
+    assert_eq!(agreed(src), [finished("tuple(int(8), tuple(int(2), int(4)))")]);
+}

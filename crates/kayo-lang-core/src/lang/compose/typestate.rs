@@ -4,7 +4,7 @@
 //! (`wrong-submachine-state`), pure sub-machine calls, one-shot `effect` `handle`, and
 //! `Pool<M>` / `Map<K, M>` pure combinator lowering.
 
-use super::instances::{initialized, submachine};
+use super::instances::{initialized, is_source_name, submachine};
 use super::synth::{
     classify_and_synthesize_tape, ensure_effect_handled_rule_synthesized,
     ensure_machine_synthesized, ensure_pool_synthesized,
@@ -572,7 +572,7 @@ fn try_lower_submachine_diff_pat(
             variant,
             args,
             span,
-        } if enum_name == mname => {
+        } if is_source_name(enum_name, mname, ctx.machines) => {
             let mut s = BTreeSet::new();
             s.insert(variant.clone());
             let inner = Pat::Ctor {
@@ -593,7 +593,7 @@ fn try_lower_submachine_diff_pat(
             variant,
             fields,
             span,
-        } if enum_name == mname => {
+        } if is_source_name(enum_name, mname, ctx.machines) => {
             let mut s = BTreeSet::new();
             s.insert(variant.clone());
             let inner = Pat::CtorStruct {
@@ -2414,7 +2414,7 @@ fn rewrite_submachine_state_pat(
             variant,
             args,
             span,
-        } if enum_name == mname => Some(Pat::Ctor {
+        } if is_source_name(enum_name, mname, machines) => Some(Pat::Ctor {
             enum_name: state_enum,
             variant: variant.clone(),
             args: args.clone(),
@@ -2425,7 +2425,7 @@ fn rewrite_submachine_state_pat(
             variant,
             fields,
             span,
-        } if enum_name == mname => Some(Pat::CtorStruct {
+        } if is_source_name(enum_name, mname, machines) => Some(Pat::CtorStruct {
             enum_name: state_enum,
             variant: variant.clone(),
             fields: fields.clone(),

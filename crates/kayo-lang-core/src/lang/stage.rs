@@ -5,6 +5,8 @@ use serde::Serialize;
 pub struct StageMachine {
     /// Machine name.
     pub name: String,
+    /// Generic machine that this machine is a closed instance of.
+    pub template: Option<String>,
     /// Allowed `extern hook` namespaces.
     pub hooks: Vec<String>,
     /// Optional emitted event type.

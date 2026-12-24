@@ -3,7 +3,7 @@
 
 use super::ast::{ConstNatExpr, Expr, Pat, Program, TypeExpr, fmt_linear};
 use super::core_ir::{FloatWidth, IntWidth};
-use super::resolve::{Declarations, NameTable};
+use super::resolve::{Declarations, NameTable, NatBounds};
 use super::usefulness::{EnumSigs, analyze_typed_pats};
 use super::{LangError, Span};
 use kayo_native_rt::KayoInt;
@@ -79,6 +79,41 @@ impl NatTerm {
         Self {
             constant: KayoInt::default(),
             terms: BTreeMap::from([(a, KayoInt::from(1_i64))]),
+        }
+    }
+
+    pub(crate) fn constant(value: KayoInt) -> Self {
+        Self { constant: value, terms: BTreeMap::new() }
+    }
+
+    /// Raises the first variable in `least`, the least value of each variable, until this form is
+    /// at least `min` for all values of its parameters that `bounds` allows.
+    pub(crate) fn raise_to(
+        &self,
+        min: u64,
+        bounds: &NatBounds,
+        least: &mut BTreeMap<usize, KayoInt>,
+    ) {
+        let mut missing = KayoInt::from(min) - self.constant.clone();
+        for (atom, coeff) in &self.terms {
+            let value = match atom {
+                NatAtom::Var(i) => least.entry(*i).or_default().clone(),
+                NatAtom::Param(p) => bounds.get(p).copied().unwrap_or(0).into(),
+                NatAtom::Type(_) => KayoInt::default(),
+            };
+            missing = missing - coeff.clone() * value;
+        }
+        let one = KayoInt::from(1_i64);
+        if missing < one {
+            return;
+        }
+        if let Some(i) = self.vars().next()
+            && let Some(coeff) = self.terms.get(&NatAtom::Var(i))
+            && *coeff >= one
+            && let Some(raise) = (missing + coeff.clone() - one).trunc_div(coeff.clone())
+        {
+            let slot = least.entry(i).or_default();
+            *slot = std::mem::take(slot) + raise;
         }
     }
 
