@@ -205,6 +205,83 @@ theorem SimDownCheck.ends_sound [BEq (End E F)] [LawfulBEq (End E F)]
 
 end Sound
 
+structure ExecCrashModel (St Disk Rec Ev : Type) where
+  crash : St → Option Disk
+  recoverStart : Disk → Option Rec
+  recoverStep : Rec → Option (List Ev × Rec) := fun _ => none
+  recoverCrash : Rec → Option Disk
+  recoverDone : Rec → Option (List Ev × St)
+
+def ExecCrashModel.atomic {St Disk Ev : Type} (crash : St → Option Disk)
+    (recover : Disk → Option (List Ev × St)) : ExecCrashModel St Disk Disk Ev where
+  crash := crash
+  recoverStart := some
+  recoverCrash := some
+  recoverDone := recover
+
+structure CrashSimCheck (I S Di Ds Ri Rs Ev : Type) where
+  impl : ExecCrashModel I Di Ri Ev
+  spec : ExecCrashModel S Ds Rs Ev
+  rel : I → S → Bool
+  relDisk : Di → Ds → Bool
+  relRec : Ri → Rs → Bool
+  measure : Ri → Nat := fun _ => 0
+
+namespace CrashSimCheck
+
+variable {Di Ds Ri Rs : Type}
+
+def crash (c : CrashSimCheck I S Di Ds Ri Rs Ev) (s1 : I) (s2 : S) : Option Bool :=
+  if !c.rel s1 s2 then none else
+    match c.impl.crash s1 with
+    | none => none
+    | some d1 =>
+      match c.spec.crash s2 with
+      | none => some false
+      | some d2 => some (c.relDisk d1 d2)
+
+def run (c : CrashSimCheck I S Di Ds Ri Rs Ev) :
+    Nat → List Nat → (Di × Ds) ⊕ (Ri × Rs) → Option Bool
+  | 0, _, _ => none
+  | fuel + 1, crashes, .inl (d1, d2) =>
+    match c.impl.recoverStart d1 with
+    | none => none
+    | some r1 =>
+      match c.spec.recoverStart d2 with
+      | none => some false
+      | some r2 => if c.relRec r1 r2 then c.run fuel crashes (.inr (r1, r2)) else some false
+  | fuel + 1, 0 :: crashes, .inr (r1, r2) =>
+    match c.impl.recoverCrash r1 with
+    | none => none
+    | some d1 =>
+      match c.spec.recoverCrash r2 with
+      | none => some false
+      | some d2 => if c.relDisk d1 d2 then c.run fuel crashes (.inl (d1, d2)) else some false
+  | fuel + 1, crashes, .inr (r1, r2) =>
+    match c.impl.recoverDone r1 with
+    | some (es, s1) =>
+      match c.spec.recoverDone r2 with
+      | none => some false
+      | some (es2, s2) => some (es == es2 && c.rel s1 s2)
+    | none =>
+      match c.impl.recoverStep r1 with
+      | none => none
+      | some (es, r1') =>
+        let rest := crashes.modifyHead (· - 1)
+        if es.isEmpty && c.measure r1' < c.measure r1 && c.relRec r1' r2 then
+          c.run fuel rest (.inr (r1', r2))
+        else
+          match c.spec.recoverStep r2 with
+          | none => some false
+          | some (es2, r2') =>
+            if es == es2 && c.relRec r1' r2' then c.run fuel rest (.inr (r1', r2')) else some false
+
+def recover (c : CrashSimCheck I S Di Ds Ri Rs Ev) (fuel : Nat) (crashes : List Nat)
+    (d1 : Di) (d2 : Ds) : Option Bool :=
+  if !c.relDisk d1 d2 then none else c.run fuel crashes (.inl (d1, d2))
+
+end CrashSimCheck
+
 def NotFalsified (r : Option Bool) : Prop := r ≠ some false
 
 instance (r : Option Bool) : Decidable (NotFalsified r) :=
@@ -322,6 +399,21 @@ def up (skip : Nat) : SimUpCheck Nat Nat Nat Bool :=
 def down (skip : Nat) : SimDownCheck Nat Nat Nat Bool :=
   { impl := countdown skip, spec := countdown 0, rel := (· == ·) }
 
+def replay (clearLog : Bool) :
+    CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × Nat) × Bool) Nat Nat where
+  impl := {
+    crash := fun s => some (s, 0)
+    recoverStart := fun d => some (d, false)
+    recoverStep := fun r =>
+      if r.2 then none else some ([], ((r.1.1 + r.1.2, if clearLog then 0 else r.1.2), true))
+    recoverCrash := fun r => some r.1
+    recoverDone := fun r => if r.2 then some ([1], r.1.1) else none }
+  spec := .atomic some fun d => some ([1], d)
+  rel := (· == ·)
+  relDisk := fun d1 d2 => d1.1 + d1.2 == d2
+  relRec := fun r1 r2 => (if r1.2 then r1.1.1 else r1.1.1 + r1.1.2) == r2
+  measure := fun r => if r.2 then 0 else 1
+
 local elab "#within_ms " limit:num " in " cmd:command : command => do
   let start ← IO.monoMsNow
   Command.elabCommand cmd
@@ -393,6 +485,25 @@ example : ∀ s : Nat, NotFalsified ((up 0).step 8 s s) := by
 #guard_msgs in
 #within_ms 1000 in
 example : ∀ s : Nat, s < 4 → NotFalsified ((down 0).ends 200 s s) := by
+  kayo_plausible
+  decide
+
+/--
+error: kayo_plausible falsified the goal on trial 2 after 1 shrinks
+  d := (0, 1)
+  crashes := [1]
+false instance:
+  NotFalsified ((replay false).recover 16 [1] (0, 1) ((0, 1).fst + (0, 1).snd))
+-/
+#guard_msgs in
+#within_ms 1000 in
+example : ∀ (d : Nat × Nat) (crashes : List Nat),
+    NotFalsified ((replay false).recover 16 crashes d (d.1 + d.2)) := by
+  kayo_plausible
+
+#guard_msgs in
+#within_ms 1000 in
+example : ∀ k : Nat, k < 4 → NotFalsified ((replay true).recover 16 [k, k] (2, 3) 5) := by
   kayo_plausible
   decide
 

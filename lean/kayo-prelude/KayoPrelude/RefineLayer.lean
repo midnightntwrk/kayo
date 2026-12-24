@@ -575,23 +575,47 @@ theorem Refines.layer {E M F : Iface} {Ev : Type} {hi1 hi2 : Sem M F Ev} {lo1 lo
 
 structure CrashModel (St Ev : Type) where
   Disk : Type
+  Rec : Type
   crash : St → Disk → Prop
-  recover : Disk → List Ev → St → Prop
+  recoverStart : Disk → Rec → Prop
+  recoverStep : Rec → List Ev → Rec → Prop
+  recoverCrash : Rec → Disk → Prop
+  recoverDone : Rec → List Ev → St → Prop
 
-inductive CrashSt (St Disk : Type) where
-  | up : St → CrashSt St Disk
-  | down : Disk → CrashSt St Disk
+def CrashModel.RecEnabled {St Ev : Type} (C : CrashModel St Ev) (r : C.Rec) : Prop :=
+  (∃ es r', C.recoverStep r es r') ∨ (∃ es s, C.recoverDone r es s)
+
+def CrashModel.atomic {St Ev : Type} (Disk : Type) (crash : St → Disk → Prop)
+    (recover : Disk → List Ev → St → Prop) : CrashModel St Ev where
+  Disk := Disk
+  Rec := Disk
+  crash := crash
+  recoverStart d r := r = d
+  recoverStep _ _ _ := False
+  recoverCrash r d := d = r
+  recoverDone := recover
+
+inductive CrashSt (St Disk Rec : Type) where
+  | up : St → CrashSt St Disk Rec
+  | down : Disk → CrashSt St Disk Rec
+  | recovering : Rec → CrashSt St Disk Rec
 
 namespace Crash
 
 variable {E F : Iface} {Ev : Type} (S : Sem E F Ev) (C : CrashModel S.St Ev)
 
-abbrev St : Type := CrashSt S.St C.Disk
+abbrev St : Type := CrashSt S.St C.Disk C.Rec
 
 inductive Step : St S C → List Ev → St S C → Prop where
   | run {s s' : S.St} {es : List Ev} : S.step s es s' → Step (.up s) es (.up s')
   | crash {s : S.St} {d : C.Disk} : S.Enabled s → C.crash s d → Step (.up s) [] (.down d)
-  | recover {d : C.Disk} {es : List Ev} {s : S.St} : C.recover d es s → Step (.down d) es (.up s)
+  | recoverStart {d : C.Disk} {r : C.Rec} : C.recoverStart d r → Step (.down d) [] (.recovering r)
+  | recoverStep {r r' : C.Rec} {es : List Ev} :
+      C.recoverStep r es r' → Step (.recovering r) es (.recovering r')
+  | recoverCrash {r : C.Rec} {d : C.Disk} :
+      C.RecEnabled r → C.recoverCrash r d → Step (.recovering r) [] (.down d)
+  | recoverDone {r : C.Rec} {es : List Ev} {s : S.St} :
+      C.recoverDone r es s → Step (.recovering r) es (.up s)
 
 inductive Ret (q : F.Q) : St S C → List Ev → Out (F.R q) → Prop where
   | mk {s : S.St} {es : List Ev} {o : Out (F.R q)} : S.ret q s es o → Ret q (.up s) es o
@@ -638,16 +662,50 @@ theorem plus_up {s s' : S.St} {es : List Ev} (hs : S.Plus s es s') :
 inductive Inv (S : Sem E F Ev) (C : CrashModel S.St Ev) : St S C → Prop where
   | up {s : S.St} : S.Reach s → Inv S C (.up s)
   | down (d : C.Disk) : Inv S C (.down d)
+  | recovering (r : C.Rec) : Inv S C (.recovering r)
 
 end Crash
 
 structure CrashSim {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev} (sim : SimUp impl spec)
     (Ci : CrashModel impl.St Ev) (Cs : CrashModel spec.St Ev) where
   D : Ci.Disk → Cs.Disk → Prop
+  Rr : Ci.Rec → Cs.Rec → Prop
+  measure : Ci.Rec → Nat := fun _ => 0
   crash_sim : ∀ i s1 s2 d1, sim.R i s1 s2 → impl.Enabled s1 → Ci.crash s1 d1 →
     ∃ d2, spec.Enabled s2 ∧ Cs.crash s2 d2 ∧ D d1 d2
-  recover_sim : ∀ d1 d2 es s1, D d1 d2 → Ci.recover d1 es s1 →
-    ∃ i s2, Cs.recover d2 es s2 ∧ sim.R i s1 s2
+  recover_start_sim : ∀ d1 d2 r1, D d1 d2 → Ci.recoverStart d1 r1 →
+    ∃ r2, Cs.recoverStart d2 r2 ∧ Rr r1 r2
+  recover_step_sim : ∀ r1 r2 es r1', Rr r1 r2 → Ci.recoverStep r1 es r1' →
+    (∃ r2', Cs.recoverStep r2 es r2' ∧ Rr r1' r2') ∨
+    (es = [] ∧ measure r1' < measure r1 ∧ Rr r1' r2)
+  recover_crash_sim : ∀ r1 r2 d1, Rr r1 r2 → Ci.RecEnabled r1 → Ci.recoverCrash r1 d1 →
+    ∃ d2, Cs.RecEnabled r2 ∧ Cs.recoverCrash r2 d2 ∧ D d1 d2
+  recover_done_sim : ∀ r1 r2 es s1, Rr r1 r2 → Ci.recoverDone r1 es s1 →
+    ∃ i s2, Cs.recoverDone r2 es s2 ∧ sim.R i s1 s2
+
+def CrashSim.atomic {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev} {sim : SimUp impl spec}
+    {Di Ds : Type} {crashI : impl.St → Di → Prop} {crashS : spec.St → Ds → Prop}
+    {recoverI : Di → List Ev → impl.St → Prop} {recoverS : Ds → List Ev → spec.St → Prop}
+    (D : Di → Ds → Prop)
+    (crash_sim : ∀ i s1 s2 d1, sim.R i s1 s2 → impl.Enabled s1 → crashI s1 d1 →
+      ∃ d2, spec.Enabled s2 ∧ crashS s2 d2 ∧ D d1 d2)
+    (recover_sim : ∀ d1 d2 es s1, D d1 d2 → recoverI d1 es s1 →
+      ∃ i s2, recoverS d2 es s2 ∧ sim.R i s1 s2) :
+    CrashSim sim (.atomic Di crashI recoverI) (.atomic Ds crashS recoverS) where
+  D := D
+  Rr := D
+  crash_sim := crash_sim
+  recover_start_sim d1 d2 r1 hD hs := by
+    cases hs
+    exact ⟨d2, rfl, hD⟩
+  recover_step_sim _ _ _ _ _ hs := hs.elim
+  recover_crash_sim r1 r2 d1 hD hen hc := by
+    cases hc
+    rcases hen with ⟨_, _, h⟩ | ⟨es, s1, h⟩
+    · exact h.elim
+    · obtain ⟨_, s2, h2, _⟩ := recover_sim _ _ _ _ hD h
+      exact ⟨r2, .inr ⟨es, s2, h2⟩, rfl, hD⟩
+  recover_done_sim := recover_sim
 
 section CrashSimulation
 
@@ -655,11 +713,13 @@ variable {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
 variable {Ci : CrashModel impl.St Ev} {Cs : CrashModel spec.St Ev}
 
 inductive CrashR (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs) :
-    sim.Idx ⊕ Unit → Crash.St impl Ci → Crash.St spec Cs → Prop where
+    sim.Idx ⊕ Nat → Crash.St impl Ci → Crash.St spec Cs → Prop where
   | up {i : sim.Idx} {s1 : impl.St} {s2 : spec.St} :
       sim.R i s1 s2 → CrashR sim cs (.inl i) (.up s1) (.up s2)
   | down {d1 : Ci.Disk} {d2 : Cs.Disk} :
-      cs.D d1 d2 → CrashR sim cs (.inr ()) (.down d1) (.down d2)
+      cs.D d1 d2 → CrashR sim cs (.inr 0) (.down d1) (.down d2)
+  | recovering {r1 : Ci.Rec} {r2 : Cs.Rec} :
+      cs.Rr r1 r2 → CrashR sim cs (.inr (cs.measure r1)) (.recovering r1) (.recovering r2)
 
 inductive CrashRc (sim : SimUp impl spec) (Ci : CrashModel impl.St Ev)
     (Cs : CrashModel spec.St Ev) : E.Q → Crash.St impl Ci → Crash.St spec Cs → Prop where
@@ -668,9 +728,9 @@ inductive CrashRc (sim : SimUp impl spec) (Ci : CrashModel impl.St Ev)
 
 def SimUp.withCrash (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs) :
     SimUp (impl.withCrash Ci) (spec.withCrash Cs) where
-  Idx := sim.Idx ⊕ Unit
-  ord := SumOrd sim.ord noOrd
-  wf := SumOrd.wf sim.wf noOrd.wf
+  Idx := sim.Idx ⊕ Nat
+  ord := SumOrd sim.ord (· < ·)
+  wf := SumOrd.wf sim.wf Nat.lt_wfRel.wf
   R := CrashR sim cs
   Rc := CrashRc sim Ci Cs
   init_sim q s1 hinit := by
@@ -689,14 +749,33 @@ def SimUp.withCrash (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs) :
       cases hR with
       | up hR =>
         obtain ⟨d2, hen2, hcr2, hD⟩ := cs.crash_sim _ _ _ _ hR hen hcr
-        exact .inl ⟨.inr (), .down d2,
+        exact .inl ⟨.inr 0, .down d2,
           .single (S := spec.withCrash Cs) (Crash.Step.crash hen2 hcr2), .down hD⟩
-    | recover hrec =>
+    | recoverStart hstart =>
       cases hR with
       | down hD =>
-        obtain ⟨i, b, hrec2, hR'⟩ := cs.recover_sim _ _ _ _ hD hrec
+        obtain ⟨r2, hstart2, hRr⟩ := cs.recover_start_sim _ _ _ hD hstart
+        exact .inl ⟨_, .recovering r2,
+          .single (S := spec.withCrash Cs) (Crash.Step.recoverStart hstart2), .recovering hRr⟩
+    | recoverStep hstep =>
+      cases hR with
+      | recovering hRr =>
+        rcases cs.recover_step_sim _ _ _ _ hRr hstep with ⟨r2', hstep2, hRr'⟩ | ⟨he, hlt, hRr'⟩
+        · exact .inl ⟨_, .recovering r2',
+            .single (S := spec.withCrash Cs) (Crash.Step.recoverStep hstep2), .recovering hRr'⟩
+        · exact .inr ⟨he, _, .inr hlt, .recovering hRr'⟩
+    | recoverCrash hen hcr =>
+      cases hR with
+      | recovering hRr =>
+        obtain ⟨d2, hen2, hcr2, hD⟩ := cs.recover_crash_sim _ _ _ hRr hen hcr
+        exact .inl ⟨.inr 0, .down d2,
+          .single (S := spec.withCrash Cs) (Crash.Step.recoverCrash hen2 hcr2), .down hD⟩
+    | recoverDone hdone =>
+      cases hR with
+      | recovering hRr =>
+        obtain ⟨i, b, hdone2, hR'⟩ := cs.recover_done_sim _ _ _ _ hRr hdone
         exact .inl ⟨.inl i, .up b,
-          .single (S := spec.withCrash Cs) (Crash.Step.recover hrec2), .up hR'⟩
+          .single (S := spec.withCrash Cs) (Crash.Step.recoverDone hdone2), .up hR'⟩
   ends_sim idx s1 es k s1' s2 hR ht := by
     cases ht with
     | ret hret =>
@@ -749,7 +828,7 @@ namespace Sem
 
 variable {E F : Iface} {Ev : Type} {S : Sem E F Ev} {C : CrashModel S.St Ev}
 
-theorem withCrash_inv (hrec : ∀ d es s, C.recover d es s → S.Reach s)
+theorem withCrash_inv (hrec : ∀ r es s, C.recoverDone r es s → S.Reach s)
     {s : (S.withCrash C).St} (h : (S.withCrash C).Reach s) : Crash.Inv S C s := by
   induction h with
   | init hacc hinit =>
@@ -759,7 +838,10 @@ theorem withCrash_inv (hrec : ∀ d es s, C.recover d es s → S.Reach s)
     cases hstep with
     | run h => cases ih with | up hr => exact .up (.step hr h)
     | crash _ _ => exact .down _
-    | recover h => exact .up (hrec _ _ _ h)
+    | recoverStart _ => exact .recovering _
+    | recoverStep _ => exact .recovering _
+    | recoverCrash _ _ => exact .down _
+    | recoverDone h => exact .up (hrec _ _ _ h)
   | afterCall _ hcall hafter ih =>
     cases hcall with
     | mk h1 =>
@@ -767,7 +849,8 @@ theorem withCrash_inv (hrec : ∀ d es s, C.recover d es s → S.Reach s)
       | mk h2 => cases ih with | up hr => exact .up (.afterCall hr h1 h2)
 
 theorem withCrash_total (hS : S.Total)
-    (hlive : ∀ d, ∃ es s, C.recover d es s) (hrec : ∀ d es s, C.recover d es s → S.Reach s) :
+    (hstart : ∀ d, ∃ r, C.recoverStart d r) (hlive : ∀ r, C.RecEnabled r)
+    (hrec : ∀ r es s, C.recoverDone r es s → S.Reach s) :
     (S.withCrash C).Total where
   init_total q hacc := by
     obtain ⟨s, hinit⟩ := hS.init_total q hacc
@@ -782,8 +865,12 @@ theorem withCrash_total (hS : S.Total)
         | abort hab => exact .inr ⟨es, .abort _, _, .abort (Crash.Abort.mk hab)⟩
         | call hcall => exact .inr ⟨es, .call _, _, .call (Crash.Call.mk hcall)⟩
     | down d =>
-      obtain ⟨es, s, hr⟩ := hlive d
-      exact .inl ⟨es, .up s, Crash.Step.recover hr⟩
+      obtain ⟨r, hr⟩ := hstart d
+      exact .inl ⟨[], .recovering r, Crash.Step.recoverStart hr⟩
+    | recovering r =>
+      rcases hlive r with ⟨es, r', hstep⟩ | ⟨es, s, hdone⟩
+      · exact .inl ⟨es, .recovering r', Crash.Step.recoverStep hstep⟩
+      · exact .inl ⟨es, .up s, Crash.Step.recoverDone hdone⟩
   receptive s es e sc hreach hcall r := by
     cases hcall with
     | mk h =>
@@ -803,15 +890,39 @@ theorem withCrash_up_enabled {s : S.St} (hT : (S.withCrash C).Total)
     | abort h => cases h with | mk h => exact .inr ⟨_, _, _, .abort h⟩
     | call h => cases h with | mk h => exact .inr ⟨_, _, _, .call h⟩
 
+theorem withCrash_recovering_enabled {r : C.Rec} (hT : (S.withCrash C).Total)
+    (hreach : (S.withCrash C).Reach (.recovering r)) : C.RecEnabled r := by
+  rcases hT.progress _ hreach with ⟨es, s', hstep⟩ | ⟨es, k, s', hterm⟩
+  · cases hstep with
+    | recoverStep h => exact .inl ⟨_, _, h⟩
+    | recoverCrash hen _ => exact hen
+    | recoverDone h => exact .inr ⟨_, _, h⟩
+  · cases hterm with
+    | ret h => cases h
+    | abort h => cases h
+    | call h => cases h
+
 end Sem
 
 theorem Refines.withCrash {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
     {Ci : CrashModel impl.St Ev} {Cs : CrashModel spec.St Ev}
     (ht : impl.Total) (hacc : ∀ q, spec.accepts q → impl.accepts q)
     (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs)
-    (hlive : ∀ d, ∃ es s, Ci.recover d es s)
-    (hrec : ∀ d es s, Ci.recover d es s → impl.Reach s) :
+    (hstart : ∀ d, ∃ r, Ci.recoverStart d r) (hlive : ∀ r, Ci.RecEnabled r)
+    (hrec : ∀ r es s, Ci.recoverDone r es s → impl.Reach s) :
     Refines (impl.withCrash Ci) (spec.withCrash Cs) :=
-  ⟨Sem.withCrash_total ht hlive hrec, hacc, ⟨sim.withCrash cs⟩⟩
+  ⟨Sem.withCrash_total ht hstart hlive hrec, hacc, ⟨sim.withCrash cs⟩⟩
+
+/-- info: 'KayoPrelude.SimUp.withCrash' does not depend on any axioms -/
+#guard_msgs in
+#print axioms SimUp.withCrash
+
+/-- info: 'KayoPrelude.Sem.withCrash_total' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Sem.withCrash_total
+
+/-- info: 'KayoPrelude.Refines.withCrash' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Refines.withCrash
 
 end KayoPrelude

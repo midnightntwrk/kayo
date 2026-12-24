@@ -141,48 +141,144 @@ def store : Store where
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
 
-def walCrash : CrashModel store.St Obs where
-  Disk := Nat
-  crash s d := d = s.1
-  recover d es s := es = [.e1] ∧ s = (d, 0)
+def walCrash : CrashModel store.St Obs :=
+  .atomic Nat (fun s d => d = s.1) (fun d es s => es = [.e1] ∧ s = (d, 0))
 
 theorem store_total : store.Total where
   init_total _ _ := ⟨(0, 0), rfl⟩
   progress s _ := .inl ⟨[], (s.1, s.2 + 1), .inl ⟨rfl, rfl⟩⟩
   receptive _ _ q := q.elim
 
-def walCrashSim : CrashSim (SimUp.refl store) walCrash walCrash where
-  D d1 d2 := d2 = d1
-  crash_sim _ s1 s2 d1 hR hen hc := by
-    subst hR
-    exact ⟨d1, hen, hc, rfl⟩
-  recover_sim d1 d2 es s1 hD hr := by
-    subst hD
-    exact ⟨(), s1, hr, rfl⟩
+def walCrashSim : CrashSim (SimUp.refl store) walCrash walCrash :=
+  .atomic (fun d1 d2 => d2 = d1)
+    (fun _ s1 s2 d1 hR hen hc => by
+      subst hR
+      exact ⟨d1, hen, hc, rfl⟩)
+    (fun d1 d2 es s1 hD hr => by
+      subst hD
+      exact ⟨(), s1, hr, rfl⟩)
 
-theorem walCrash_live (d : walCrash.Disk) : ∃ es s, walCrash.recover d es s :=
-  ⟨[.e1], (d, 0), rfl, rfl⟩
+theorem walCrash_start (d : walCrash.Disk) : ∃ r, walCrash.recoverStart d r := ⟨d, rfl⟩
 
-theorem walCrash_reach (d : walCrash.Disk) (es : List Obs) (s : store.St)
-    (h : walCrash.recover d es s) : store.Reach s := by
+theorem walCrash_live (r : walCrash.Rec) : walCrash.RecEnabled r :=
+  .inr ⟨[.e1], (r, 0), rfl, rfl⟩
+
+theorem walCrash_reach (r : walCrash.Rec) (es : List Obs) (s : store.St)
+    (h : walCrash.recoverDone r es s) : store.Reach s := by
   obtain ⟨_, hs⟩ := h
   subst hs
   exact .init (q := ()) True.intro rfl
 
 theorem store_withCrash_total : (store.withCrash walCrash).Total :=
-  Sem.withCrash_total store_total walCrash_live walCrash_reach
+  Sem.withCrash_total store_total walCrash_start walCrash_live walCrash_reach
 
 theorem store_crash_refines : Refines (store.withCrash walCrash) (store.withCrash walCrash) :=
-  Refines.withCrash store_total (fun _ h => h) (SimUp.refl store) walCrashSim walCrash_live
-    walCrash_reach
+  Refines.withCrash store_total (fun _ h => h) (SimUp.refl store) walCrashSim walCrash_start
+    walCrash_live walCrash_reach
 
 theorem volatile_lost_on_crash :
     (store.withCrash walCrash).Steps (.up ((5 : Nat), (3 : Nat))) [.e1] (.up ((5 : Nat), (0 : Nat))) :=
   .cons (S := store.withCrash walCrash) (s2 := .down (5 : Nat)) (es1 := []) (es2 := [.e1])
     (Crash.Step.crash (S := store) (C := walCrash) (s := ((5 : Nat), (3 : Nat)))
       (.inl ⟨[], ((5 : Nat), (4 : Nat)), .inl ⟨rfl, rfl⟩⟩) rfl)
-    (.single (S := store.withCrash walCrash)
-      (Crash.Step.recover (S := store) (C := walCrash) ⟨rfl, rfl⟩)) rfl
+    (.cons (S := store.withCrash walCrash) (s2 := .recovering (5 : Nat)) (es1 := []) (es2 := [.e1])
+      (Crash.Step.recoverStart (S := store) (C := walCrash) rfl)
+      (.single (S := store.withCrash walCrash)
+        (Crash.Step.recoverDone (S := store) (C := walCrash) ⟨rfl, rfl⟩)) rfl) rfl
+
+def replayCrash : CrashModel store.St Obs where
+  Disk := Nat × Nat
+  Rec := (Nat × Nat) × Bool
+  crash s d := d.1 + d.2 = s.1
+  recoverStart d r := r = (d, false)
+  recoverStep r es r' := r.2 = false ∧ es = [] ∧ r' = ((r.1.1 + r.1.2, 0), true)
+  recoverCrash r d := d = r.1
+  recoverDone r es s := r.2 = true ∧ es = [.e1] ∧ s = (r.1.1, 0)
+
+theorem replayCrash_live (r : replayCrash.Rec) : replayCrash.RecEnabled r := by
+  obtain ⟨d, _ | _⟩ := r
+  · exact .inl ⟨[], ((d.1 + d.2, 0), true), rfl, rfl, rfl⟩
+  · exact .inr ⟨[.e1], (d.1, 0), rfl, rfl, rfl⟩
+
+def replayCrashSim : CrashSim (SimUp.refl store) replayCrash walCrash where
+  D d1 d2 := d2 = d1.1 + d1.2
+  Rr r1 r2 := r2 = r1.1.1 + r1.1.2 ∧ (r1.2 = true → r1.1.2 = 0)
+  measure r := if r.2 then 0 else 1
+  crash_sim _ s1 s2 d1 hR hen hc := by
+    subst hR
+    exact ⟨d1.1 + d1.2, hen, hc, rfl⟩
+  recover_start_sim d1 d2 r1 hD hs := by
+    subst hD hs
+    exact ⟨d1.1 + d1.2, rfl, rfl, fun h => by cases h⟩
+  recover_step_sim r1 r2 es r1' hR hs := by
+    obtain ⟨hp, he, hr⟩ := hs
+    obtain ⟨hR, _⟩ := hR
+    subst hR hr
+    exact .inr ⟨he, by simp [hp], rfl, fun _ => rfl⟩
+  recover_crash_sim r1 r2 d1 hR _ hc := by
+    obtain ⟨hR, _⟩ := hR
+    subst hR hc
+    exact ⟨r1.1.1 + r1.1.2, walCrash_live _, rfl, rfl⟩
+  recover_done_sim r1 r2 es s1 hR hd := by
+    obtain ⟨hp, he, hs⟩ := hd
+    obtain ⟨hR, hlog⟩ := hR
+    subst hR he hs
+    exact ⟨(), (r1.1.1 + r1.1.2, 0), ⟨rfl, rfl⟩, by rw [hlog hp]; rfl⟩
+
+theorem replay_crash_refines :
+    Refines (store.withCrash replayCrash) (store.withCrash walCrash) :=
+  Refines.withCrash store_total (fun _ h => h) (SimUp.refl store) replayCrashSim
+    (fun d => ⟨(d, false), rfl⟩) replayCrash_live
+    (fun r _ s h => by
+      obtain ⟨_, _, hs⟩ := h
+      subst hs
+      exact .init (q := ()) True.intro rfl)
+
+theorem replay_crash_during_recovery :
+    (store.withCrash replayCrash).Steps (.down ((2 : Nat), (3 : Nat))) [.e1]
+      (.up ((5 : Nat), (0 : Nat))) :=
+  .cons (S := store.withCrash replayCrash) (s2 := .recovering (((2 : Nat), (3 : Nat)), false))
+    (es1 := []) (es2 := [.e1])
+    (Crash.Step.recoverStart (S := store) (C := replayCrash) rfl)
+    (.cons (S := store.withCrash replayCrash) (s2 := .recovering (((5 : Nat), (0 : Nat)), true))
+      (es1 := []) (es2 := [.e1])
+      (Crash.Step.recoverStep (S := store) (C := replayCrash) ⟨rfl, rfl, rfl⟩)
+      (.cons (S := store.withCrash replayCrash) (s2 := .down ((5 : Nat), (0 : Nat)))
+        (es1 := []) (es2 := [.e1])
+        (Crash.Step.recoverCrash (S := store) (C := replayCrash) (replayCrash_live _) rfl)
+        (.cons (S := store.withCrash replayCrash)
+          (s2 := .recovering (((5 : Nat), (0 : Nat)), false)) (es1 := []) (es2 := [.e1])
+          (Crash.Step.recoverStart (S := store) (C := replayCrash) rfl)
+          (.cons (S := store.withCrash replayCrash)
+            (s2 := .recovering (((5 : Nat), (0 : Nat)), true)) (es1 := []) (es2 := [.e1])
+            (Crash.Step.recoverStep (S := store) (C := replayCrash) ⟨rfl, rfl, rfl⟩)
+            (.single (S := store.withCrash replayCrash)
+              (Crash.Step.recoverDone (S := store) (C := replayCrash) ⟨rfl, rfl, rfl⟩))
+            rfl) rfl) rfl) rfl) rfl
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.replay_crash_refines' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms replay_crash_refines
+
+def stuckRecovery : CrashModel store.St Obs where
+  Disk := Unit
+  Rec := Unit
+  crash _ _ := True
+  recoverStart _ _ := True
+  recoverStep _ _ _ := False
+  recoverCrash _ _ := True
+  recoverDone _ _ _ := False
+
+theorem stuck_recovery_not_refined (spec : Sem Iface.empty unitIface Obs) :
+    ¬ Refines (store.withCrash stuckRecovery) spec := fun h => by
+  have hreach : (store.withCrash stuckRecovery).Reach (.recovering ()) :=
+    .step (.step (.init (q := ()) True.intro ⟨(0, 0), rfl, rfl⟩)
+      (Crash.Step.crash (S := store) (C := stuckRecovery) (d := ())
+        (store_total.progress _ (.init (q := ()) True.intro rfl)) True.intro))
+      (Crash.Step.recoverStart (S := store) (C := stuckRecovery) (r := ()) True.intro)
+  rcases Sem.withCrash_recovering_enabled h.total hreach with ⟨_, _, h⟩ | ⟨_, _, h⟩ <;> exact h
 
 def stuckSem : Sem Iface.empty unitIface Obs where
   St := Unit
@@ -193,10 +289,8 @@ def stuckSem : Sem Iface.empty unitIface Obs where
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
 
-def trivCrash : CrashModel stuckSem.St Obs where
-  Disk := Unit
-  crash _ _ := True
-  recover _ es _ := es = []
+def trivCrash : CrashModel stuckSem.St Obs :=
+  .atomic Unit (fun _ _ => True) (fun _ es _ => es = [])
 
 theorem stuckSem_not_enabled : ¬ stuckSem.Enabled () := by
   rintro (⟨_, _, h⟩ | ⟨_, _, _, h⟩)
