@@ -24,8 +24,9 @@
 use super::functions::{TypeCtx, emit_function};
 use super::project::{Project, TOOLCHAIN, backend_error};
 use super::{
-    emit_data_decls_topo, emit_lean_consts, emit_lean_hooks, emit_lean_law, lean_const_nat,
-    lean_ident, lean_type,
+    TopoValueItem, collect_expr_callees, collect_expr_vars, deferred_lean_consts,
+    emit_data_decls_topo, emit_lean_const, emit_lean_consts_filtered, emit_lean_hooks,
+    emit_lean_law, lean_const_nat, lean_ident, lean_type, order_fns_and_deferred_consts,
 };
 use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::{BackendOutput, EmittedFile};
@@ -1870,7 +1871,8 @@ impl V2Package {
         }
         project.flush_shared_types();
         emit_lean_hooks(&mut project.shared, core);
-        emit_lean_consts(&mut project.shared, core, &planned);
+        let deferred_consts = deferred_lean_consts(core);
+        emit_lean_consts_filtered(&mut project.shared, core, &planned, &deferred_consts);
         let mut pkg = Self {
             name: name.to_owned(),
             v1_helpers: true,
@@ -1882,16 +1884,8 @@ impl V2Package {
         });
         pkg.spec.extend(abi_decls(core));
         let by_name: BTreeMap<&str, _> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-        for group in &planned.groups {
-            if planned.fuel.contains_key(&group[0]) || group.len() > 1 {
-                return Err(error(format!(
-                    "kayo2lean v2 does not lower recursive group `{}` yet",
-                    group.join(", ")
-                )));
-            }
-            let Some(f) = by_name.get(group[0].as_str()) else {
-                continue;
-            };
+        let type_used = core.type_index_consts();
+        let emit_v2_fn = |pkg: &mut Self, f: &crate::lang::core_ir::FnDecl| {
             let mut src = String::new();
             emit_function(&mut src, core, &planned, f, false);
             let src = strip_expose_attrs(&src);
@@ -1903,6 +1897,61 @@ impl V2Package {
                 pkg.spec.push(decl);
             } else {
                 pkg.impl_subject.push(decl);
+            }
+        };
+        if deferred_consts.is_empty() {
+            for group in &planned.groups {
+                if planned.fuel.contains_key(&group[0]) || group.len() > 1 {
+                    return Err(error(format!(
+                        "kayo2lean v2 does not lower recursive group `{}` yet",
+                        group.join(", ")
+                    )));
+                }
+                let Some(f) = by_name.get(group[0].as_str()) else {
+                    continue;
+                };
+                emit_v2_fn(&mut pkg, f);
+            }
+        } else {
+            let mut impl_consts: BTreeSet<&str> = BTreeSet::new();
+            for item in order_fns_and_deferred_consts(core, &planned.groups, &deferred_consts) {
+                match item {
+                    TopoValueItem::FnGroup(i) => {
+                        let group = &planned.groups[i];
+                        if planned.fuel.contains_key(&group[0]) || group.len() > 1 {
+                            return Err(error(format!(
+                                "kayo2lean v2 does not lower recursive group `{}` yet",
+                                group.join(", ")
+                            )));
+                        }
+                        if let Some(f) = by_name.get(group[0].as_str()) {
+                            emit_v2_fn(&mut pkg, f);
+                        }
+                    }
+                    TopoValueItem::Const(c) => {
+                        let mut calls = BTreeSet::new();
+                        let mut vars = BTreeSet::new();
+                        collect_expr_callees(&c.value, &mut calls);
+                        collect_expr_vars(&c.value, &mut vars);
+                        let needs_impl = calls.iter().any(|callee| {
+                            by_name
+                                .get(callee.as_str())
+                                .is_some_and(|f| !f.is_transparent)
+                        }) || vars.iter().any(|v| impl_consts.contains(v.as_str()));
+                        let mut src = String::new();
+                        emit_lean_const(&mut src, core, &planned, c, &type_used);
+                        let decl = V2Decl {
+                            name: lean_ident(&c.name),
+                            source: strip_expose_attrs(&src),
+                        };
+                        if needs_impl {
+                            impl_consts.insert(c.name.as_str());
+                            pkg.impl_subject.push(decl);
+                        } else {
+                            pkg.spec.push(decl);
+                        }
+                    }
+                }
             }
         }
         check_transparent_refs(core)?;

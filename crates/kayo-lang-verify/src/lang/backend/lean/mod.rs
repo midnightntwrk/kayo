@@ -163,7 +163,8 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     if !core.consts.is_empty() {
         crate::lang::core_eval::check_constants(core).map_err(|e| project::backend_error(&e))?;
     }
-    emit_lean_consts(&mut project.shared, core, types);
+    let deferred_consts = deferred_lean_consts(core);
+    emit_lean_consts_filtered(&mut project.shared, core, types, &deferred_consts);
     crate::lang::backend::check_tier_a_explicit_grammars(core, "lean", "LeanBackend")?;
     crate::lang::backend::check_backend_call_targets(core, "lean", false)?;
     for g in &core.grammars {
@@ -174,7 +175,7 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
         })?;
         emit_grammar_sections(project.source(Ns::Grammar, &g.name), &grammar);
     }
-    emit_lean_fns_topo(project, core, types);
+    emit_lean_fns_topo(project, core, types, &deferred_consts);
     for m in &core.mappings {
         mapping::emit(project.source(Ns::Mapping, &m.name), types, m);
     }
@@ -760,32 +761,225 @@ fn lean_hook_key_expr(arity: usize) -> String {
     }
 }
 
-fn emit_lean_consts(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
+fn expr_calls_non_builtin(e: &crate::lang::core_ir::Expr) -> bool {
+    if let crate::lang::core_ir::Expr::Call { target, .. } = e
+        && !matches!(target, crate::lang::core_ir::CalleeTarget::Builtin(_))
+    {
+        return true;
+    }
+    let mut found = false;
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        if !found && expr_calls_non_builtin(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Names of `const` items whose initializers transitively call a user `fn`, `grammar`,
+/// or other non-builtin declaration and therefore must be emitted after the declarations
+/// they invoke (interleaved topologically with functions) rather than in the early shared
+/// preamble.
+fn deferred_lean_consts(core: &CoreProgram) -> BTreeSet<&str> {
+    let mut deferred: BTreeSet<&str> = core
+        .consts
+        .iter()
+        .filter(|c| expr_calls_non_builtin(&c.value))
+        .map(|c| c.name.as_str())
+        .collect();
+    if deferred.is_empty() {
+        return deferred;
+    }
+    loop {
+        let mut changed = false;
+        for c in &core.consts {
+            if deferred.contains(c.name.as_str()) {
+                continue;
+            }
+            let mut refs = BTreeSet::new();
+            collect_expr_vars(&c.value, &mut refs);
+            if refs.iter().any(|r| deferred.contains(r.as_str())) {
+                deferred.insert(c.name.as_str());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    deferred
+}
+
+enum TopoValueItem<'a> {
+    FnGroup(usize),
+    Const(&'a CoreConst),
+}
+
+struct TopoValueCtx<'a> {
+    groups: &'a [Vec<String>],
+    fn_by_name: BTreeMap<&'a str, &'a FnDecl>,
+    fn_to_group: BTreeMap<&'a str, usize>,
+    const_by_name: BTreeMap<&'a str, &'a CoreConst>,
+    visited_groups: Vec<bool>,
+    visited_consts: BTreeSet<&'a str>,
+    ordered: Vec<TopoValueItem<'a>>,
+}
+
+impl<'a> TopoValueCtx<'a> {
+    fn visit_group(&mut self, idx: usize) {
+        if self.visited_groups[idx] {
+            return;
+        }
+        self.visited_groups[idx] = true;
+        let mut dep_groups = Vec::new();
+        let mut dep_consts = Vec::new();
+        for fn_name in &self.groups[idx] {
+            if let Some(&f) = self.fn_by_name.get(fn_name.as_str()) {
+                let mut calls = BTreeSet::new();
+                let mut vars = BTreeSet::new();
+                for e in f
+                    .requires
+                    .iter()
+                    .chain(&f.decreases)
+                    .chain(std::iter::once(&f.body))
+                {
+                    collect_expr_callees(e, &mut calls);
+                    collect_expr_vars(e, &mut vars);
+                }
+                for callee in calls {
+                    if let Some(&j) = self.fn_to_group.get(callee.as_str())
+                        && j != idx
+                    {
+                        dep_groups.push(j);
+                    }
+                }
+                for var in vars {
+                    if let Some((&cname, _)) = self.const_by_name.get_key_value(var.as_str()) {
+                        dep_consts.push(cname);
+                    }
+                }
+            }
+        }
+        for j in dep_groups {
+            self.visit_group(j);
+        }
+        for cname in dep_consts {
+            self.visit_const(cname);
+        }
+        self.ordered.push(TopoValueItem::FnGroup(idx));
+    }
+
+    fn visit_const(&mut self, cname: &'a str) {
+        if !self.visited_consts.insert(cname) {
+            return;
+        }
+        let Some(&c) = self.const_by_name.get(cname) else {
+            return;
+        };
+        let mut calls = BTreeSet::new();
+        let mut vars = BTreeSet::new();
+        collect_expr_callees(&c.value, &mut calls);
+        collect_expr_vars(&c.value, &mut vars);
+        let dep_groups: Vec<usize> = calls
+            .iter()
+            .filter_map(|callee| self.fn_to_group.get(callee.as_str()).copied())
+            .collect();
+        let dep_consts: Vec<&'a str> = vars
+            .iter()
+            .filter(|v| v.as_str() != cname)
+            .filter_map(|v| self.const_by_name.get_key_value(v.as_str()).map(|(&k, _)| k))
+            .collect();
+        for j in dep_groups {
+            self.visit_group(j);
+        }
+        for dep in dep_consts {
+            self.visit_const(dep);
+        }
+        self.ordered.push(TopoValueItem::Const(c));
+    }
+}
+
+fn order_fns_and_deferred_consts<'a>(
+    core: &'a CoreProgram,
+    groups: &'a [Vec<String>],
+    deferred: &BTreeSet<&str>,
+) -> Vec<TopoValueItem<'a>> {
+    let mut ctx = TopoValueCtx {
+        groups,
+        fn_by_name: core.fns.iter().map(|f| (f.name.as_str(), f)).collect(),
+        fn_to_group: groups
+            .iter()
+            .enumerate()
+            .flat_map(|(i, g)| g.iter().map(move |n| (n.as_str(), i)))
+            .collect(),
+        const_by_name: core
+            .consts
+            .iter()
+            .filter(|c| deferred.contains(c.name.as_str()))
+            .map(|c| (c.name.as_str(), c))
+            .collect(),
+        visited_groups: vec![false; groups.len()],
+        visited_consts: BTreeSet::new(),
+        ordered: Vec::with_capacity(groups.len() + deferred.len()),
+    };
+    for i in 0..groups.len() {
+        ctx.visit_group(i);
+    }
+    for c in &core.consts {
+        if deferred.contains(c.name.as_str()) {
+            ctx.visit_const(c.name.as_str());
+        }
+    }
+    ctx.ordered
+}
+
+fn emit_lean_const(
+    out: &mut String,
+    core: &CoreProgram,
+    types: &TypeCtx,
+    c: &CoreConst,
+    type_used: &BTreeSet<&str>,
+) {
+    let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
+    let ty_s = lean_type(&c.ty);
+    let rhs = ectx.emit_expr(&c.value, Some(&c.ty));
+    let _ = writeln!(
+        out,
+        "def {} : {ty_s} :=\n  let __kayo_hooks := __KayoHooks.empty\n  match ({rhs} : KayoRes {ty_s}) with\n  | .ok v => v\n  | .refused _ => default\n",
+        lean_ident(&c.name)
+    );
+    if let Some(k) = c.nat_value.filter(|_| type_used.contains(c.name.as_str())) {
+        let _ = writeln!(
+            out,
+            "theorem __kayo_const_{}_eq : {} = ({k} : {ty_s}) := by first | decide +kernel | rfl\n",
+            c.name,
+            lean_ident(&c.name)
+        );
+    }
+}
+
+fn emit_lean_consts_filtered(
+    out: &mut String,
+    core: &CoreProgram,
+    types: &TypeCtx,
+    exclude: &BTreeSet<&str>,
+) {
     let mut sorted: Vec<&CoreConst> = Vec::with_capacity(core.consts.len());
     let mut visited = BTreeSet::new();
-    let by_name: BTreeMap<&str, &CoreConst> =
-        core.consts.iter().map(|c| (c.name.as_str(), c)).collect();
+    let by_name: BTreeMap<&str, &CoreConst> = core
+        .consts
+        .iter()
+        .filter(|c| !exclude.contains(c.name.as_str()))
+        .map(|c| (c.name.as_str(), c))
+        .collect();
     for c in &core.consts {
-        visit_const_topo(c.name.as_str(), &by_name, &mut visited, &mut sorted);
+        if !exclude.contains(c.name.as_str()) {
+            visit_const_topo(c.name.as_str(), &by_name, &mut visited, &mut sorted);
+        }
     }
     let type_used = core.type_index_consts();
     for c in sorted {
-        let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
-        let ty_s = lean_type(&c.ty);
-        let rhs = ectx.emit_expr(&c.value, Some(&c.ty));
-        let _ = writeln!(
-            out,
-            "def {} : {ty_s} :=\n  let __kayo_hooks := __KayoHooks.empty\n  match ({rhs} : KayoRes {ty_s}) with\n  | .ok v => v\n  | .refused _ => default\n",
-            lean_ident(&c.name)
-        );
-        if let Some(k) = c.nat_value.filter(|_| type_used.contains(c.name.as_str())) {
-            let _ = writeln!(
-                out,
-                "theorem __kayo_const_{}_eq : {} = ({k} : {ty_s}) := by first | decide +kernel | rfl\n",
-                c.name,
-                lean_ident(&c.name)
-            );
-        }
+        emit_lean_const(out, core, types, c, &type_used);
     }
 }
 

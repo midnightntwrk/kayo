@@ -2,8 +2,9 @@
 //! propagates to callers independently of the ordinary refusal effects.
 
 use super::{
-    CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, Project, TypeExpr, collect_expr_callees,
-    lean_fn_type_params, lean_ident, lean_type, tarjan_scc,
+    CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, Project, TopoValueItem, TypeExpr,
+    collect_expr_callees, emit_lean_const, lean_fn_type_params, lean_ident, lean_type,
+    order_fns_and_deferred_consts, tarjan_scc,
 };
 use crate::lang::core_ir::{
     BinOp, BuiltinOp as B, CoreGenericParam, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp,
@@ -774,7 +775,41 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
     }
 }
 
-pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &TypeCtx) {
+fn emit_fn_group(
+    project: &mut Project,
+    core: &CoreProgram,
+    t: &TypeCtx,
+    math: &TypeCtx,
+    by_name: &BTreeMap<&String, &FnDecl>,
+    group: &[String],
+) {
+    let name = &group[0];
+    let out = project.source(Ns::Value, name);
+    if let Some(tag) = t.fuel.get(name) {
+        let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
+        emit_group(out, core, t, tag, &fs);
+        let eqns = project.equation_group(name);
+        for f in &fs {
+            emit_dispatch_equations(eqns, t, tag, f);
+        }
+        return;
+    }
+    let f = by_name[name];
+    if t.math_pure.contains(name) && !t.pure.contains(name) {
+        emit_function(out, core, math, f, false);
+    }
+    emit_function(out, core, t, f, false);
+    if t.timeout.contains(name) && t.entry_functions.contains(name) {
+        emit_function(out, core, t, f, true);
+    }
+}
+
+pub(super) fn emit_lean_fns_topo(
+    project: &mut Project,
+    core: &CoreProgram,
+    t: &TypeCtx,
+    deferred_consts: &BTreeSet<&str>,
+) {
     let by_name = core
         .fns
         .iter()
@@ -783,25 +818,21 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
     let mut math = t.clone();
     math.mathematical = true;
     math.pure.clone_from(&t.math_pure);
-    for group in &t.groups {
-        let name = &group[0];
-        let out = project.source(Ns::Value, name);
-        if let Some(tag) = t.fuel.get(name) {
-            let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
-            emit_group(out, core, t, tag, &fs);
-            let eqns = project.equation_group(name);
-            for f in &fs {
-                emit_dispatch_equations(eqns, t, tag, f);
+    if deferred_consts.is_empty() {
+        for group in &t.groups {
+            emit_fn_group(project, core, t, &math, &by_name, group);
+        }
+    } else {
+        let type_used = core.type_index_consts();
+        for item in order_fns_and_deferred_consts(core, &t.groups, deferred_consts) {
+            match item {
+                TopoValueItem::FnGroup(i) => {
+                    emit_fn_group(project, core, t, &math, &by_name, &t.groups[i]);
+                }
+                TopoValueItem::Const(c) => {
+                    emit_lean_const(project.source(Ns::Value, &c.name), core, t, c, &type_used);
+                }
             }
-            continue;
-        }
-        let f = by_name[name];
-        if t.math_pure.contains(name) && !t.pure.contains(name) {
-            emit_function(out, core, &math, f, false);
-        }
-        emit_function(out, core, t, f, false);
-        if t.timeout.contains(name) && t.entry_functions.contains(name) {
-            emit_function(out, core, t, f, true);
         }
     }
     if project.is_modular() {

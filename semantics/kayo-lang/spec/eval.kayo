@@ -1512,24 +1512,21 @@ partial fn enter_fn_measure(sf: SealedFn, caller: Option<FnMeasure>, w: EvalWorl
 }
 
 partial fn run_fn_body(sf: SealedFn, w: EvalWorld, fenv: Map<Str, KVal>) -> EvalFlow {
-    match w.const_steps {
-        Option::Some(n) => if n < 0 {
-            EvalFlow::Incomplete("const-steps")
-        } else {
-            eval_fn_body(sf, w, fenv)
-        },
-        Option::None => eval_fn_body(sf, w, fenv),
-    }
-}
-
-partial fn eval_fn_body(sf: SealedFn, w: EvalWorld, fenv: Map<Str, KVal>) -> EvalFlow {
-    match eval_block(resolve_return(sf.body, sf.ret_ty), w, fenv) {
-        EvalFlow::Ok(v) => EvalFlow::Ok(coerce_val_type(sf.ret_ty, v)),
-        EvalFlow::PropNone => EvalFlow::Ok(KVal::NoneVal),
-        EvalFlow::PropErr(e) => EvalFlow::Ok(KVal::ErrVal(e)),
-        EvalFlow::SelfTail(next_args) => EvalFlow::SelfTail(next_args),
-        EvalFlow::Refused(c) => EvalFlow::Refused(c),
-        EvalFlow::Incomplete(c) => EvalFlow::Incomplete(c),
+    let exhausted = match w.const_steps {
+        Option::Some(n) => n < 0,
+        Option::None => false,
+    };
+    if exhausted {
+        EvalFlow::Incomplete("const-steps")
+    } else {
+        match eval_block(resolve_return(sf.body, sf.ret_ty), w, fenv) {
+            EvalFlow::Ok(v) => EvalFlow::Ok(coerce_val_type(sf.ret_ty, v)),
+            EvalFlow::PropNone => EvalFlow::Ok(KVal::NoneVal),
+            EvalFlow::PropErr(e) => EvalFlow::Ok(KVal::ErrVal(e)),
+            EvalFlow::SelfTail(next_args) => EvalFlow::SelfTail(next_args),
+            EvalFlow::Refused(c) => EvalFlow::Refused(c),
+            EvalFlow::Incomplete(c) => EvalFlow::Incomplete(c),
+        }
     }
 }
 

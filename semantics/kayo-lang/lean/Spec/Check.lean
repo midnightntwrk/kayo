@@ -5824,652 +5824,8 @@ def __kayo_fn_check_try_targets (prog : KProgram) : Outcome (Except String Unit)
   ((match prog with | (KProgram.Program items tests) => (do let __k_if_1 ← (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_try_ok_top_items items)); if __k_sc_0 then (KayoBody.lift (__kayo_fn_try_ok_tests tests)) else pure false); if __k_if_1 then (pure (Except.ok ())) else (pure (Except.error "try-without-target")))) : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
 def __kayo_fn_check_type_params_unique (prog : KProgram) : KayoRes (Except String Unit) :=
   (match prog with | (KProgram.Program items _) => (KayoLift.kLift (__kayo_fn_check_generic_names items)))
-@[expose] section
-inductive kayo_desugar_block_pipesIn where
-  | call_desugar_block_pipes (b : KBlock)
-  | call_desugar_expr_list_pipes (es : (List KExpr))
-  | call_desugar_expr_pipes (e : KExpr)
-  | call_desugar_field_inits_pipes (fs : (List KFieldInit))
-  | call_desugar_handle_arms_pipes (arms : (List KHandleArm))
-  | call_desugar_list_elems_pipes (es : (List KListElem))
-  | call_desugar_match_arms_pipes (arms : (List KMatchArm))
-  | call_desugar_pipe_target (lhs : KExpr) (rhs : KExpr)
-inductive kayo_desugar_block_pipesOut where
-  | ret_desugar_block_pipes : (Except String KBlock) → kayo_desugar_block_pipesOut
-  | ret_desugar_expr_list_pipes : (Except String (List KExpr)) → kayo_desugar_block_pipesOut
-  | ret_desugar_expr_pipes : (Except String KExpr) → kayo_desugar_block_pipesOut
-  | ret_desugar_field_inits_pipes : (Except String (List KFieldInit)) → kayo_desugar_block_pipesOut
-  | ret_desugar_handle_arms_pipes : (Except String (List KHandleArm)) → kayo_desugar_block_pipesOut
-  | ret_desugar_list_elems_pipes : (Except String (List KListElem)) → kayo_desugar_block_pipesOut
-  | ret_desugar_match_arms_pipes : (Except String (List KMatchArm)) → kayo_desugar_block_pipesOut
-  | ret_desugar_pipe_target : (Except String KExpr) → kayo_desugar_block_pipesOut
-abbrev __kayo_req_desugar_block_pipes {ε : Type} (b : KBlock) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String KBlock) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_block_pipes b)) fun
-    | .ret_desugar_block_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_expr_list_pipes {ε : Type} (es : (List KExpr)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KExpr)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_expr_list_pipes es)) fun
-    | .ret_desugar_expr_list_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_expr_pipes {ε : Type} (e : KExpr) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String KExpr) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_expr_pipes e)) fun
-    | .ret_desugar_expr_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_field_inits_pipes {ε : Type} (fs : (List KFieldInit)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KFieldInit)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_field_inits_pipes fs)) fun
-    | .ret_desugar_field_inits_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_handle_arms_pipes {ε : Type} (arms : (List KHandleArm)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KHandleArm)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_handle_arms_pipes arms)) fun
-    | .ret_desugar_handle_arms_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_list_elems_pipes {ε : Type} (es : (List KListElem)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KListElem)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_list_elems_pipes es)) fun
-    | .ret_desugar_list_elems_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_match_arms_pipes {ε : Type} (arms : (List KMatchArm)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KMatchArm)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_match_arms_pipes arms)) fun
-    | .ret_desugar_match_arms_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_pipe_target {ε : Type} (lhs : KExpr) (rhs : KExpr) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String KExpr) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_pipe_target lhs rhs)) fun
-    | .ret_desugar_pipe_target v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_block_pipes (b : KBlock) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String KBlock) :=
-  KayoBody.finish ((match b with | (KBlock.Empty ) => (pure (Except.ok KBlock.Empty)) | (KBlock.Tail e) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_0); pure (KBlock.Tail __k_ca_1)); pure (Except.ok __k_arg_2)) | (KBlock.ExprSeq e rest) => (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_3); (let e2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_block_pipes rest)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok (KBlock.ExprSeq e2 r2))))))) | (KBlock.StmtSeq s rest) => (do let __k_lv_17 ← (match s with | (KStmt.Let p ty val) => (do let __k_ca_8 ← (do let __k_tr_7 ← ((__kayo_req_desugar_expr_pipes val)); KayoBody.err __k_tr_7); pure (KStmt.Let p ty __k_ca_8)) | (KStmt.Requires e) => (do let __k_ca_10 ← (do let __k_tr_9 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_9); pure (KStmt.Requires __k_ca_10)) | (KStmt.Emit e) => (do let __k_ca_12 ← (do let __k_tr_11 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_11); pure (KStmt.Emit __k_ca_12)) | (KStmt.Discard e) => (do let __k_ca_14 ← (do let __k_tr_13 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_13); pure (KStmt.Discard __k_ca_14)) | (KStmt.Expr e) => (do let __k_ca_16 ← (do let __k_tr_15 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_15); pure (KStmt.Expr __k_ca_16))); (let s2 := __k_lv_17; (do let __k_lv_19 ← (do let __k_tr_18 ← ((__kayo_req_desugar_block_pipes rest)); KayoBody.err __k_tr_18); (let r2 := __k_lv_19; (pure (Except.ok (KBlock.StmtSeq s2 r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String KBlock)) Except.error
-def __kayo_body_desugar_expr_list_pipes (es : (List KExpr)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KExpr)) :=
-  KayoBody.finish ((match es with | [] => (pure (Except.ok ([] : List KExpr))) | (e :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_0); (let e2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_expr_list_pipes rest)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([e2] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KExpr))) Except.error
-def __kayo_body_desugar_expr_pipes (e : KExpr) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String KExpr) :=
-  KayoBody.finish ((match e with | (KExpr.Pipe lhs rhs) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes lhs)); KayoBody.err __k_tr_0); (let l2 := __k_lv_1; ((__kayo_req_desugar_pipe_target l2 rhs)))) | (KExpr.Inst ts target) => (do let __k_arg_4 ← (do let __k_ca_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_expr_pipes target)); KayoBody.err __k_tr_2); pure (KExpr.Inst ts __k_ca_3)); pure (Except.ok __k_arg_4)) | (KExpr.Turbofish n ts tail) => ((__kayo_req_desugar_expr_pipes (__kayo_fn_turbofish_inst n ts tail))) | (KExpr.Block b) => (do let __k_arg_7 ← (do let __k_ca_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_block_pipes b)); KayoBody.err __k_tr_5); pure (KExpr.Block __k_ca_6)); pure (Except.ok __k_arg_7)) | (KExpr.Tuple a rest) => (do let __k_arg_12 ← (do let __k_ca_9 ← (do let __k_tr_8 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_8); let __k_ca_11 ← (do let __k_tr_10 ← ((__kayo_req_desugar_expr_list_pipes rest)); KayoBody.err __k_tr_10); pure (KExpr.Tuple __k_ca_9 __k_ca_11)); pure (Except.ok __k_arg_12)) | (KExpr.List es) => (do let __k_arg_15 ← (do let __k_ca_14 ← (do let __k_tr_13 ← ((__kayo_req_desugar_list_elems_pipes es)); KayoBody.err __k_tr_13); pure (KExpr.List __k_ca_14)); pure (Except.ok __k_arg_15)) | (KExpr.StructLit s fs) => (do let __k_arg_18 ← (do let __k_ca_17 ← (do let __k_tr_16 ← ((__kayo_req_desugar_field_inits_pipes fs)); KayoBody.err __k_tr_16); pure (KExpr.StructLit s __k_ca_17)); pure (Except.ok __k_arg_18)) | (KExpr.Call f args) => (do let __k_arg_21 ← (do let __k_ca_20 ← (do let __k_tr_19 ← ((__kayo_req_desugar_expr_list_pipes args)); KayoBody.err __k_tr_19); pure (KExpr.Call f __k_ca_20)); pure (Except.ok __k_arg_21)) | (KExpr.QualCall ns op args) => (do let __k_arg_24 ← (do let __k_ca_23 ← (do let __k_tr_22 ← ((__kayo_req_desugar_expr_list_pipes args)); KayoBody.err __k_tr_22); pure (KExpr.QualCall ns op __k_ca_23)); pure (Except.ok __k_arg_24)) | (KExpr.QualStruct ns v fs) => (do let __k_arg_27 ← (do let __k_ca_26 ← (do let __k_tr_25 ← ((__kayo_req_desugar_field_inits_pipes fs)); KayoBody.err __k_tr_25); pure (KExpr.QualStruct ns v __k_ca_26)); pure (Except.ok __k_arg_27)) | (KExpr.MachineInit m fs) => (do let __k_arg_30 ← (do let __k_ca_29 ← (do let __k_tr_28 ← ((__kayo_req_desugar_field_inits_pipes fs)); KayoBody.err __k_tr_28); pure (KExpr.MachineInit m __k_ca_29)); pure (Except.ok __k_arg_30)) | (KExpr.MachineRun m fs) => (do let __k_arg_33 ← (do let __k_ca_32 ← (do let __k_tr_31 ← ((__kayo_req_desugar_field_inits_pipes fs)); KayoBody.err __k_tr_31); pure (KExpr.MachineRun m __k_ca_32)); pure (Except.ok __k_arg_33)) | (KExpr.Field a f) => (do let __k_arg_36 ← (do let __k_ca_35 ← (do let __k_tr_34 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_34); pure (KExpr.Field __k_ca_35 f)); pure (Except.ok __k_arg_36)) | (KExpr.Index a i) => (do let __k_arg_39 ← (do let __k_ca_38 ← (do let __k_tr_37 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_37); pure (KExpr.Index __k_ca_38 i)); pure (Except.ok __k_arg_39)) | (KExpr.MethodCall a m args) => (do let __k_arg_44 ← (do let __k_ca_41 ← (do let __k_tr_40 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_40); let __k_ca_43 ← (do let __k_tr_42 ← ((__kayo_req_desugar_expr_list_pipes args)); KayoBody.err __k_tr_42); pure (KExpr.MethodCall __k_ca_41 m __k_ca_43)); pure (Except.ok __k_arg_44)) | (KExpr.Try a) => (do let __k_arg_47 ← (do let __k_ca_46 ← (do let __k_tr_45 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_45); pure (KExpr.Try __k_ca_46)); pure (Except.ok __k_arg_47)) | (KExpr.Handle a arms) => (do let __k_arg_52 ← (do let __k_ca_49 ← (do let __k_tr_48 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_48); let __k_ca_51 ← (do let __k_tr_50 ← ((__kayo_req_desugar_handle_arms_pipes arms)); KayoBody.err __k_tr_50); pure (KExpr.Handle __k_ca_49 __k_ca_51)); pure (Except.ok __k_arg_52)) | (KExpr.HandleEffect a bs) => (do let __k_arg_55 ← (do let __k_ca_54 ← (do let __k_tr_53 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_53); pure (KExpr.HandleEffect __k_ca_54 bs)); pure (Except.ok __k_arg_55)) | (KExpr.IsPat a p) => (do let __k_arg_58 ← (do let __k_ca_57 ← (do let __k_tr_56 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_56); pure (KExpr.IsPat __k_ca_57 p)); pure (Except.ok __k_arg_58)) | (KExpr.Neg a) => (do let __k_arg_61 ← (do let __k_ca_60 ← (do let __k_tr_59 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_59); pure (KExpr.Neg __k_ca_60)); pure (Except.ok __k_arg_61)) | (KExpr.Not a) => (do let __k_arg_64 ← (do let __k_ca_63 ← (do let __k_tr_62 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_62); pure (KExpr.Not __k_ca_63)); pure (Except.ok __k_arg_64)) | (KExpr.Mul a b) => (do let __k_arg_69 ← (do let __k_ca_66 ← (do let __k_tr_65 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_65); let __k_ca_68 ← (do let __k_tr_67 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_67); pure (KExpr.Mul __k_ca_66 __k_ca_68)); pure (Except.ok __k_arg_69)) | (KExpr.Div a b) => (do let __k_arg_74 ← (do let __k_ca_71 ← (do let __k_tr_70 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_70); let __k_ca_73 ← (do let __k_tr_72 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_72); pure (KExpr.Div __k_ca_71 __k_ca_73)); pure (Except.ok __k_arg_74)) | (KExpr.Rem a b) => (do let __k_arg_79 ← (do let __k_ca_76 ← (do let __k_tr_75 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_75); let __k_ca_78 ← (do let __k_tr_77 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_77); pure (KExpr.Rem __k_ca_76 __k_ca_78)); pure (Except.ok __k_arg_79)) | (KExpr.Add a b) => (do let __k_arg_84 ← (do let __k_ca_81 ← (do let __k_tr_80 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_80); let __k_ca_83 ← (do let __k_tr_82 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_82); pure (KExpr.Add __k_ca_81 __k_ca_83)); pure (Except.ok __k_arg_84)) | (KExpr.Sub a b) => (do let __k_arg_89 ← (do let __k_ca_86 ← (do let __k_tr_85 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_85); let __k_ca_88 ← (do let __k_tr_87 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_87); pure (KExpr.Sub __k_ca_86 __k_ca_88)); pure (Except.ok __k_arg_89)) | (KExpr.Concat a b) => (do let __k_arg_94 ← (do let __k_ca_91 ← (do let __k_tr_90 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_90); let __k_ca_93 ← (do let __k_tr_92 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_92); pure (KExpr.Concat __k_ca_91 __k_ca_93)); pure (Except.ok __k_arg_94)) | (KExpr.Shl a b) => (do let __k_arg_99 ← (do let __k_ca_96 ← (do let __k_tr_95 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_95); let __k_ca_98 ← (do let __k_tr_97 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_97); pure (KExpr.Shl __k_ca_96 __k_ca_98)); pure (Except.ok __k_arg_99)) | (KExpr.Shr a b) => (do let __k_arg_104 ← (do let __k_ca_101 ← (do let __k_tr_100 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_100); let __k_ca_103 ← (do let __k_tr_102 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_102); pure (KExpr.Shr __k_ca_101 __k_ca_103)); pure (Except.ok __k_arg_104)) | (KExpr.BitAnd a b) => (do let __k_arg_109 ← (do let __k_ca_106 ← (do let __k_tr_105 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_105); let __k_ca_108 ← (do let __k_tr_107 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_107); pure (KExpr.BitAnd __k_ca_106 __k_ca_108)); pure (Except.ok __k_arg_109)) | (KExpr.BitXor a b) => (do let __k_arg_114 ← (do let __k_ca_111 ← (do let __k_tr_110 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_110); let __k_ca_113 ← (do let __k_tr_112 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_112); pure (KExpr.BitXor __k_ca_111 __k_ca_113)); pure (Except.ok __k_arg_114)) | (KExpr.BitOr a b) => (do let __k_arg_119 ← (do let __k_ca_116 ← (do let __k_tr_115 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_115); let __k_ca_118 ← (do let __k_tr_117 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_117); pure (KExpr.BitOr __k_ca_116 __k_ca_118)); pure (Except.ok __k_arg_119)) | (KExpr.Eq a b) => (do let __k_arg_124 ← (do let __k_ca_121 ← (do let __k_tr_120 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_120); let __k_ca_123 ← (do let __k_tr_122 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_122); pure (KExpr.Eq __k_ca_121 __k_ca_123)); pure (Except.ok __k_arg_124)) | (KExpr.Ne a b) => (do let __k_arg_129 ← (do let __k_ca_126 ← (do let __k_tr_125 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_125); let __k_ca_128 ← (do let __k_tr_127 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_127); pure (KExpr.Ne __k_ca_126 __k_ca_128)); pure (Except.ok __k_arg_129)) | (KExpr.Lt a b) => (do let __k_arg_134 ← (do let __k_ca_131 ← (do let __k_tr_130 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_130); let __k_ca_133 ← (do let __k_tr_132 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_132); pure (KExpr.Lt __k_ca_131 __k_ca_133)); pure (Except.ok __k_arg_134)) | (KExpr.Le a b) => (do let __k_arg_139 ← (do let __k_ca_136 ← (do let __k_tr_135 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_135); let __k_ca_138 ← (do let __k_tr_137 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_137); pure (KExpr.Le __k_ca_136 __k_ca_138)); pure (Except.ok __k_arg_139)) | (KExpr.Gt a b) => (do let __k_arg_144 ← (do let __k_ca_141 ← (do let __k_tr_140 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_140); let __k_ca_143 ← (do let __k_tr_142 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_142); pure (KExpr.Gt __k_ca_141 __k_ca_143)); pure (Except.ok __k_arg_144)) | (KExpr.Ge a b) => (do let __k_arg_149 ← (do let __k_ca_146 ← (do let __k_tr_145 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_145); let __k_ca_148 ← (do let __k_tr_147 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_147); pure (KExpr.Ge __k_ca_146 __k_ca_148)); pure (Except.ok __k_arg_149)) | (KExpr.And a b) => (do let __k_arg_154 ← (do let __k_ca_151 ← (do let __k_tr_150 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_150); let __k_ca_153 ← (do let __k_tr_152 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_152); pure (KExpr.And __k_ca_151 __k_ca_153)); pure (Except.ok __k_arg_154)) | (KExpr.Or a b) => (do let __k_arg_159 ← (do let __k_ca_156 ← (do let __k_tr_155 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_155); let __k_ca_158 ← (do let __k_tr_157 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_157); pure (KExpr.Or __k_ca_156 __k_ca_158)); pure (Except.ok __k_arg_159)) | (KExpr.Implies a b) => (do let __k_arg_164 ← (do let __k_ca_161 ← (do let __k_tr_160 ← ((__kayo_req_desugar_expr_pipes a)); KayoBody.err __k_tr_160); let __k_ca_163 ← (do let __k_tr_162 ← ((__kayo_req_desugar_expr_pipes b)); KayoBody.err __k_tr_162); pure (KExpr.Implies __k_ca_161 __k_ca_163)); pure (Except.ok __k_arg_164)) | (KExpr.If (KCondExpr.Wrap c) t el) => (do let __k_lv_166 ← (do let __k_tr_165 ← ((__kayo_req_desugar_expr_pipes c)); KayoBody.err __k_tr_165); (let c2 := __k_lv_166; (do let __k_lv_168 ← (do let __k_tr_167 ← ((__kayo_req_desugar_block_pipes t)); KayoBody.err __k_tr_167); (let t2 := __k_lv_168; (do let __k_lv_171 ← (match el with | (Option.some ee) => (do let __k_arg_170 ← (do let __k_tr_169 ← ((__kayo_req_desugar_expr_pipes ee)); KayoBody.err __k_tr_169); pure (Option.some __k_arg_170)) | Option.none => (pure Option.none)); (let el2 := __k_lv_171; (pure (Except.ok (KExpr.If (KCondExpr.Wrap c2) t2 el2))))))))) | (KExpr.Match (KCondExpr.Wrap scr) arms) => (do let __k_arg_177 ← (do let __k_ca_174 ← (do let __k_ca_173 ← (do let __k_tr_172 ← ((__kayo_req_desugar_expr_pipes scr)); KayoBody.err __k_tr_172); pure (KCondExpr.Wrap __k_ca_173)); let __k_ca_176 ← (do let __k_tr_175 ← ((__kayo_req_desugar_match_arms_pipes arms)); KayoBody.err __k_tr_175); pure (KExpr.Match __k_ca_174 __k_ca_176)); pure (Except.ok __k_arg_177)) | (KExpr.Lambda ps body) => (do let __k_arg_180 ← (do let __k_ca_179 ← (do let __k_tr_178 ← ((__kayo_req_desugar_expr_pipes body)); KayoBody.err __k_tr_178); pure (KExpr.Lambda ps __k_ca_179)); pure (Except.ok __k_arg_180)) | (KExpr.Forall x dom body) => (do let __k_arg_183 ← (do let __k_ca_182 ← (do let __k_tr_181 ← ((__kayo_req_desugar_expr_pipes body)); KayoBody.err __k_tr_181); pure (KExpr.Forall x dom __k_ca_182)); pure (Except.ok __k_arg_183)) | (KExpr.Exists x dom body) => (do let __k_arg_186 ← (do let __k_ca_185 ← (do let __k_tr_184 ← ((__kayo_req_desugar_expr_pipes body)); KayoBody.err __k_tr_184); pure (KExpr.Exists x dom __k_ca_185)); pure (Except.ok __k_arg_186)) | (KExpr.Let p ty val body) => (do let __k_arg_191 ← (do let __k_ca_188 ← (do let __k_tr_187 ← ((__kayo_req_desugar_expr_pipes val)); KayoBody.err __k_tr_187); let __k_ca_190 ← (do let __k_tr_189 ← ((__kayo_req_desugar_expr_pipes body)); KayoBody.err __k_tr_189); pure (KExpr.Let p ty __k_ca_188 __k_ca_190)); pure (Except.ok __k_arg_191)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String KExpr)) Except.error
-def __kayo_body_desugar_field_inits_pipes (fs : (List KFieldInit)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KFieldInit)) :=
-  KayoBody.finish ((match fs with | [] => (pure (Except.ok ([] : List KFieldInit))) | (f :: rest) => (do let __k_lv_4 ← (match f with | (KFieldInit.Shorthand n) => (pure (KFieldInit.Shorthand n)) | (KFieldInit.Init n e) => (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_0); pure (KFieldInit.Init n __k_ca_1)) | (KFieldInit.Spread e) => (do let __k_ca_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_2); pure (KFieldInit.Spread __k_ca_3))); (let f2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_field_inits_pipes rest)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([f2] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KFieldInit))) Except.error
-def __kayo_body_desugar_handle_arms_pipes (arms : (List KHandleArm)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KHandleArm)) :=
-  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List KHandleArm))) | ((KHandleArm.Arm sp rhs) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes rhs)); KayoBody.err __k_tr_0); (let rhs2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_handle_arms_pipes rest)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([(KHandleArm.Arm sp rhs2)] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KHandleArm))) Except.error
-def __kayo_body_desugar_list_elems_pipes (es : (List KListElem)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KListElem)) :=
-  KayoBody.finish ((match es with | [] => (pure (Except.ok ([] : List KListElem))) | (el :: rest) => (do let __k_lv_4 ← (match el with | (KListElem.Expr e) => (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_0); pure (KListElem.Expr __k_ca_1)) | (KListElem.Spread e) => (do let __k_ca_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_expr_pipes e)); KayoBody.err __k_tr_2); pure (KListElem.Spread __k_ca_3))); (let el2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_list_elems_pipes rest)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([el2] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KListElem))) Except.error
-def __kayo_body_desugar_match_arms_pipes (arms : (List KMatchArm)) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KMatchArm)) :=
-  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List KMatchArm))) | ((KMatchArm.Arm p wh rhs) :: rest) => (do let __k_lv_2 ← (match wh with | (Option.some b) => (do let __k_arg_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_block_pipes b)); KayoBody.err __k_tr_0); pure (Option.some __k_arg_1)) | Option.none => (pure Option.none)); (let wh2 := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_expr_pipes rhs)); KayoBody.err __k_tr_3); (let rhs2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_match_arms_pipes rest)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([(KMatchArm.Arm p wh2 rhs2)] ++ r2)))))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KMatchArm))) Except.error
-def __kayo_body_desugar_pipe_target (lhs : KExpr) (rhs : KExpr) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String KExpr) :=
-  KayoBody.finish ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_unwrap_trivial_block rhs)); (match __k_scrut_0 with | (KExpr.Call f args) => (do let __k_arg_4 ← (do let __k_ca_3 ← (do let __k_b_2 ← (do let __k_tr_1 ← ((__kayo_req_desugar_expr_list_pipes args)); KayoBody.err __k_tr_1); pure ([lhs] ++ __k_b_2)); pure (KExpr.Call f __k_ca_3)); pure (Except.ok __k_arg_4)) | (KExpr.QualCall ns op args) => (do let __k_arg_8 ← (do let __k_ca_7 ← (do let __k_b_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_expr_list_pipes args)); KayoBody.err __k_tr_5); pure ([lhs] ++ __k_b_6)); pure (KExpr.QualCall ns op __k_ca_7)); pure (Except.ok __k_arg_8)) | (KExpr.Var f) => (pure (Except.ok (KExpr.Call f [lhs]))) | (KExpr.QualPath ns op) => (pure (Except.ok (KExpr.QualCall ns op [lhs]))) | (KExpr.Inst ts target) => (do let __k_arg_11 ← (do let __k_ca_10 ← (do let __k_tr_9 ← ((__kayo_req_desugar_pipe_target lhs target)); KayoBody.err __k_tr_9); pure (KExpr.Inst ts __k_ca_10)); pure (Except.ok __k_arg_11)) | (KExpr.Turbofish n ts tail) => ((__kayo_req_desugar_pipe_target lhs (__kayo_fn_turbofish_inst n ts tail))) | _ => (pure (Except.error "parse-error")))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String KExpr)) Except.error
-def kayo_desugar_block_pipes_body : kayo_desugar_block_pipesIn → KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty kayo_desugar_block_pipesOut
-  | .call_desugar_block_pipes b => do let v ← __kayo_body_desugar_block_pipes b; pure (.ret_desugar_block_pipes v)
-  | .call_desugar_expr_list_pipes es => do let v ← __kayo_body_desugar_expr_list_pipes es; pure (.ret_desugar_expr_list_pipes v)
-  | .call_desugar_expr_pipes e => do let v ← __kayo_body_desugar_expr_pipes e; pure (.ret_desugar_expr_pipes v)
-  | .call_desugar_field_inits_pipes fs => do let v ← __kayo_body_desugar_field_inits_pipes fs; pure (.ret_desugar_field_inits_pipes v)
-  | .call_desugar_handle_arms_pipes arms => do let v ← __kayo_body_desugar_handle_arms_pipes arms; pure (.ret_desugar_handle_arms_pipes v)
-  | .call_desugar_list_elems_pipes es => do let v ← __kayo_body_desugar_list_elems_pipes es; pure (.ret_desugar_list_elems_pipes v)
-  | .call_desugar_match_arms_pipes arms => do let v ← __kayo_body_desugar_match_arms_pipes arms; pure (.ret_desugar_match_arms_pipes v)
-  | .call_desugar_pipe_target lhs rhs => do let v ← __kayo_body_desugar_pipe_target lhs rhs; pure (.ret_desugar_pipe_target v)
-def kayo_desugar_block_pipes_step (r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (s : kayo_desugar_block_pipesIn) := (kayo_desugar_block_pipes_body s).run r
-theorem kayo_desugar_block_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_block_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_block_pipes_body)
-theorem kayo_desugar_block_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (b : KBlock) :
-    kayo_desugar_block_pipes_step __r (.call_desugar_block_pipes b) =
-      KayoProg.run (do let v ← __kayo_body_desugar_block_pipes b; pure (.ret_desugar_block_pipes v)) __r := rfl
-abbrev kayo_desugar_expr_list_pipesIn := kayo_desugar_block_pipesIn
-abbrev kayo_desugar_expr_list_pipesOut := kayo_desugar_block_pipesOut
-abbrev kayo_desugar_expr_list_pipes_step := kayo_desugar_block_pipes_step
-theorem kayo_desugar_expr_list_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_expr_list_pipes_step) := kayo_desugar_block_pipes_fuel_mono
-theorem kayo_desugar_expr_list_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (es : (List KExpr)) :
-    kayo_desugar_expr_list_pipes_step __r (.call_desugar_expr_list_pipes es) =
-      KayoProg.run (do let v ← __kayo_body_desugar_expr_list_pipes es; pure (.ret_desugar_expr_list_pipes v)) __r := rfl
-abbrev kayo_desugar_expr_pipesIn := kayo_desugar_block_pipesIn
-abbrev kayo_desugar_expr_pipesOut := kayo_desugar_block_pipesOut
-abbrev kayo_desugar_expr_pipes_step := kayo_desugar_block_pipes_step
-theorem kayo_desugar_expr_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_expr_pipes_step) := kayo_desugar_block_pipes_fuel_mono
-theorem kayo_desugar_expr_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (e : KExpr) :
-    kayo_desugar_expr_pipes_step __r (.call_desugar_expr_pipes e) =
-      KayoProg.run (do let v ← __kayo_body_desugar_expr_pipes e; pure (.ret_desugar_expr_pipes v)) __r := rfl
-abbrev kayo_desugar_field_inits_pipesIn := kayo_desugar_block_pipesIn
-abbrev kayo_desugar_field_inits_pipesOut := kayo_desugar_block_pipesOut
-abbrev kayo_desugar_field_inits_pipes_step := kayo_desugar_block_pipes_step
-theorem kayo_desugar_field_inits_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_field_inits_pipes_step) := kayo_desugar_block_pipes_fuel_mono
-theorem kayo_desugar_field_inits_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (fs : (List KFieldInit)) :
-    kayo_desugar_field_inits_pipes_step __r (.call_desugar_field_inits_pipes fs) =
-      KayoProg.run (do let v ← __kayo_body_desugar_field_inits_pipes fs; pure (.ret_desugar_field_inits_pipes v)) __r := rfl
-abbrev kayo_desugar_handle_arms_pipesIn := kayo_desugar_block_pipesIn
-abbrev kayo_desugar_handle_arms_pipesOut := kayo_desugar_block_pipesOut
-abbrev kayo_desugar_handle_arms_pipes_step := kayo_desugar_block_pipes_step
-theorem kayo_desugar_handle_arms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_handle_arms_pipes_step) := kayo_desugar_block_pipes_fuel_mono
-theorem kayo_desugar_handle_arms_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (arms : (List KHandleArm)) :
-    kayo_desugar_handle_arms_pipes_step __r (.call_desugar_handle_arms_pipes arms) =
-      KayoProg.run (do let v ← __kayo_body_desugar_handle_arms_pipes arms; pure (.ret_desugar_handle_arms_pipes v)) __r := rfl
-abbrev kayo_desugar_list_elems_pipesIn := kayo_desugar_block_pipesIn
-abbrev kayo_desugar_list_elems_pipesOut := kayo_desugar_block_pipesOut
-abbrev kayo_desugar_list_elems_pipes_step := kayo_desugar_block_pipes_step
-theorem kayo_desugar_list_elems_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_list_elems_pipes_step) := kayo_desugar_block_pipes_fuel_mono
-theorem kayo_desugar_list_elems_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (es : (List KListElem)) :
-    kayo_desugar_list_elems_pipes_step __r (.call_desugar_list_elems_pipes es) =
-      KayoProg.run (do let v ← __kayo_body_desugar_list_elems_pipes es; pure (.ret_desugar_list_elems_pipes v)) __r := rfl
-abbrev kayo_desugar_match_arms_pipesIn := kayo_desugar_block_pipesIn
-abbrev kayo_desugar_match_arms_pipesOut := kayo_desugar_block_pipesOut
-abbrev kayo_desugar_match_arms_pipes_step := kayo_desugar_block_pipes_step
-theorem kayo_desugar_match_arms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_match_arms_pipes_step) := kayo_desugar_block_pipes_fuel_mono
-theorem kayo_desugar_match_arms_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (arms : (List KMatchArm)) :
-    kayo_desugar_match_arms_pipes_step __r (.call_desugar_match_arms_pipes arms) =
-      KayoProg.run (do let v ← __kayo_body_desugar_match_arms_pipes arms; pure (.ret_desugar_match_arms_pipes v)) __r := rfl
-abbrev kayo_desugar_pipe_targetIn := kayo_desugar_block_pipesIn
-abbrev kayo_desugar_pipe_targetOut := kayo_desugar_block_pipesOut
-abbrev kayo_desugar_pipe_target_step := kayo_desugar_block_pipes_step
-theorem kayo_desugar_pipe_target_fuel_mono : FuelMono (runFuel kayo_desugar_pipe_target_step) := kayo_desugar_block_pipes_fuel_mono
-theorem kayo_desugar_pipe_target_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (lhs : KExpr) (rhs : KExpr) :
-    kayo_desugar_pipe_target_step __r (.call_desugar_pipe_target lhs rhs) =
-      KayoProg.run (do let v ← __kayo_body_desugar_pipe_target lhs rhs; pure (.ret_desugar_pipe_target v)) __r := rfl
-def __kayo_fn_desugar_block_pipes_fuel (fuel : Nat) (b : KBlock) : Outcome (Except String KBlock) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_block_pipes b) with
-  | .ret_desugar_block_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_block_pipes := @__kayo_fn_desugar_block_pipes_fuel
-def __kayo_fn_desugar_block_pipes (b : KBlock) : Outcome (Except String KBlock) := __kayo_fn_desugar_block_pipes_fuel defaultFuel b
-def __kayo_fn_desugar_expr_list_pipes_fuel (fuel : Nat) (es : (List KExpr)) : Outcome (Except String (List KExpr)) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_expr_list_pipes es) with
-  | .ret_desugar_expr_list_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_expr_list_pipes := @__kayo_fn_desugar_expr_list_pipes_fuel
-def __kayo_fn_desugar_expr_list_pipes (es : (List KExpr)) : Outcome (Except String (List KExpr)) := __kayo_fn_desugar_expr_list_pipes_fuel defaultFuel es
-def __kayo_fn_desugar_expr_pipes_fuel (fuel : Nat) (e : KExpr) : Outcome (Except String KExpr) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_expr_pipes e) with
-  | .ret_desugar_expr_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_expr_pipes := @__kayo_fn_desugar_expr_pipes_fuel
-def __kayo_fn_desugar_expr_pipes (e : KExpr) : Outcome (Except String KExpr) := __kayo_fn_desugar_expr_pipes_fuel defaultFuel e
-def __kayo_fn_desugar_field_inits_pipes_fuel (fuel : Nat) (fs : (List KFieldInit)) : Outcome (Except String (List KFieldInit)) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_field_inits_pipes fs) with
-  | .ret_desugar_field_inits_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_field_inits_pipes := @__kayo_fn_desugar_field_inits_pipes_fuel
-def __kayo_fn_desugar_field_inits_pipes (fs : (List KFieldInit)) : Outcome (Except String (List KFieldInit)) := __kayo_fn_desugar_field_inits_pipes_fuel defaultFuel fs
-def __kayo_fn_desugar_handle_arms_pipes_fuel (fuel : Nat) (arms : (List KHandleArm)) : Outcome (Except String (List KHandleArm)) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_handle_arms_pipes arms) with
-  | .ret_desugar_handle_arms_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_handle_arms_pipes := @__kayo_fn_desugar_handle_arms_pipes_fuel
-def __kayo_fn_desugar_handle_arms_pipes (arms : (List KHandleArm)) : Outcome (Except String (List KHandleArm)) := __kayo_fn_desugar_handle_arms_pipes_fuel defaultFuel arms
-def __kayo_fn_desugar_list_elems_pipes_fuel (fuel : Nat) (es : (List KListElem)) : Outcome (Except String (List KListElem)) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_list_elems_pipes es) with
-  | .ret_desugar_list_elems_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_list_elems_pipes := @__kayo_fn_desugar_list_elems_pipes_fuel
-def __kayo_fn_desugar_list_elems_pipes (es : (List KListElem)) : Outcome (Except String (List KListElem)) := __kayo_fn_desugar_list_elems_pipes_fuel defaultFuel es
-def __kayo_fn_desugar_match_arms_pipes_fuel (fuel : Nat) (arms : (List KMatchArm)) : Outcome (Except String (List KMatchArm)) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_match_arms_pipes arms) with
-  | .ret_desugar_match_arms_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_match_arms_pipes := @__kayo_fn_desugar_match_arms_pipes_fuel
-def __kayo_fn_desugar_match_arms_pipes (arms : (List KMatchArm)) : Outcome (Except String (List KMatchArm)) := __kayo_fn_desugar_match_arms_pipes_fuel defaultFuel arms
-def __kayo_fn_desugar_pipe_target_fuel (fuel : Nat) (lhs : KExpr) (rhs : KExpr) : Outcome (Except String KExpr) := do
-  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_pipe_target lhs rhs) with
-  | .ret_desugar_pipe_target v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_pipe_target := @__kayo_fn_desugar_pipe_target_fuel
-def __kayo_fn_desugar_pipe_target (lhs : KExpr) (rhs : KExpr) : Outcome (Except String KExpr) := __kayo_fn_desugar_pipe_target_fuel defaultFuel lhs rhs
-end
-@[expose] section
-inductive kayo_desugar_hook_binds_pipesIn where
-  | call_desugar_hook_binds_pipes (hbs : (List KHookBind))
-inductive kayo_desugar_hook_binds_pipesOut where
-  | ret_desugar_hook_binds_pipes : (Except String (List KHookBind)) → kayo_desugar_hook_binds_pipesOut
-abbrev __kayo_req_desugar_hook_binds_pipes {ε : Type} (hbs : (List KHookBind)) : KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut ε (Except String (List KHookBind)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_hook_binds_pipes hbs)) fun
-    | .ret_desugar_hook_binds_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_hook_binds_pipes (hbs : (List KHookBind)) : KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut Empty (Except String (List KHookBind)) :=
-  KayoBody.finish ((match hbs with | [] => (pure (Except.ok ([] : List KHookBind))) | ((KHookBind.Bind e f args ret) :: rest) => (do let __k_lv_4 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args)); KayoBody.err __k_tr_0); let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes ret)); KayoBody.err __k_tr_2); pure (KHookBind.Bind e f __k_ca_1 __k_ca_3)); (let b2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_hook_binds_pipes rest)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([b2] ++ r2)))))))) : KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut String (Except String (List KHookBind))) Except.error
-def kayo_desugar_hook_binds_pipes_body : kayo_desugar_hook_binds_pipesIn → KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut Empty kayo_desugar_hook_binds_pipesOut
-  | .call_desugar_hook_binds_pipes hbs => do let v ← __kayo_body_desugar_hook_binds_pipes hbs; pure (.ret_desugar_hook_binds_pipes v)
-def kayo_desugar_hook_binds_pipes_step (r : kayo_desugar_hook_binds_pipesIn → Outcome kayo_desugar_hook_binds_pipesOut) (s : kayo_desugar_hook_binds_pipesIn) := (kayo_desugar_hook_binds_pipes_body s).run r
-theorem kayo_desugar_hook_binds_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_hook_binds_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_hook_binds_pipes_body)
-def __kayo_fn_desugar_hook_binds_pipes_fuel (fuel : Nat) (hbs : (List KHookBind)) : Outcome (Except String (List KHookBind)) := do
-  match ← runFuel kayo_desugar_hook_binds_pipes_step fuel (.call_desugar_hook_binds_pipes hbs) with
-  | .ret_desugar_hook_binds_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_hook_binds_pipes := @__kayo_fn_desugar_hook_binds_pipes_fuel
-def __kayo_fn_desugar_hook_binds_pipes (hbs : (List KHookBind)) : Outcome (Except String (List KHookBind)) := __kayo_fn_desugar_hook_binds_pipes_fuel defaultFuel hbs
-end
-@[expose] section
-inductive kayo_desugar_tests_pipesIn where
-  | call_desugar_tests_pipes (tests : (List KTestDecl))
-inductive kayo_desugar_tests_pipesOut where
-  | ret_desugar_tests_pipes : (Except String (List KTestDecl)) → kayo_desugar_tests_pipesOut
-abbrev __kayo_req_desugar_tests_pipes {ε : Type} (tests : (List KTestDecl)) : KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut ε (Except String (List KTestDecl)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_tests_pipes tests)) fun
-    | .ret_desugar_tests_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_tests_pipes (tests : (List KTestDecl)) : KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut Empty (Except String (List KTestDecl)) :=
-  KayoBody.finish ((match tests with | [] => (pure (Except.ok ([] : List KTestDecl))) | ((KTestDecl.Test n opt_with body) :: rest) => (do let __k_lv_3 ← (match opt_with with | (Option.some (KOptWith.With hbs)) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_hook_binds_pipes hbs)); KayoBody.err __k_tr_0); pure (KOptWith.With __k_ca_1)); pure (Option.some __k_arg_2)) | Option.none => (pure Option.none)); (let ow2 := __k_lv_3; (do let __k_lv_6 ← (do let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body)); KayoBody.err __k_tr_4); pure (KTestDecl.Test n ow2 __k_ca_5)); (let t2 := __k_lv_6; (do let __k_lv_8 ← (do let __k_tr_7 ← ((__kayo_req_desugar_tests_pipes rest)); KayoBody.err __k_tr_7); (let r2 := __k_lv_8; (pure (Except.ok ([t2] ++ r2)))))))))) : KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut String (Except String (List KTestDecl))) Except.error
-def kayo_desugar_tests_pipes_body : kayo_desugar_tests_pipesIn → KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut Empty kayo_desugar_tests_pipesOut
-  | .call_desugar_tests_pipes tests => do let v ← __kayo_body_desugar_tests_pipes tests; pure (.ret_desugar_tests_pipes v)
-def kayo_desugar_tests_pipes_step (r : kayo_desugar_tests_pipesIn → Outcome kayo_desugar_tests_pipesOut) (s : kayo_desugar_tests_pipesIn) := (kayo_desugar_tests_pipes_body s).run r
-theorem kayo_desugar_tests_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_tests_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_tests_pipes_body)
-def __kayo_fn_desugar_tests_pipes_fuel (fuel : Nat) (tests : (List KTestDecl)) : Outcome (Except String (List KTestDecl)) := do
-  match ← runFuel kayo_desugar_tests_pipes_step fuel (.call_desugar_tests_pipes tests) with
-  | .ret_desugar_tests_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_tests_pipes := @__kayo_fn_desugar_tests_pipes_fuel
-def __kayo_fn_desugar_tests_pipes (tests : (List KTestDecl)) : Outcome (Except String (List KTestDecl)) := __kayo_fn_desugar_tests_pipes_fuel defaultFuel tests
-end
-@[expose] section
-inductive kayo_desugar_attrs_pipesIn where
-  | call_desugar_attrs_pipes (attrs : (List KAttr))
-inductive kayo_desugar_attrs_pipesOut where
-  | ret_desugar_attrs_pipes : (Except String (List KAttr)) → kayo_desugar_attrs_pipesOut
-abbrev __kayo_req_desugar_attrs_pipes {ε : Type} (attrs : (List KAttr)) : KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut ε (Except String (List KAttr)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_attrs_pipes attrs)) fun
-    | .ret_desugar_attrs_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_attrs_pipes (attrs : (List KAttr)) : KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut Empty (Except String (List KAttr)) :=
-  KayoBody.finish ((match attrs with | [] => (pure (Except.ok ([] : List KAttr))) | (a :: rest) => (do let __k_lv_2 ← (match a with | (KAttr.Decreases e) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_0); pure (KAttr.Decreases __k_ca_1)) | other => (pure other)); (let a2 := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_attrs_pipes rest)); KayoBody.err __k_tr_3); (let r2 := __k_lv_4; (pure (Except.ok ([a2] ++ r2)))))))) : KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut String (Except String (List KAttr))) Except.error
-def kayo_desugar_attrs_pipes_body : kayo_desugar_attrs_pipesIn → KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut Empty kayo_desugar_attrs_pipesOut
-  | .call_desugar_attrs_pipes attrs => do let v ← __kayo_body_desugar_attrs_pipes attrs; pure (.ret_desugar_attrs_pipes v)
-def kayo_desugar_attrs_pipes_step (r : kayo_desugar_attrs_pipesIn → Outcome kayo_desugar_attrs_pipesOut) (s : kayo_desugar_attrs_pipesIn) := (kayo_desugar_attrs_pipes_body s).run r
-theorem kayo_desugar_attrs_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_attrs_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_attrs_pipes_body)
-def __kayo_fn_desugar_attrs_pipes_fuel (fuel : Nat) (attrs : (List KAttr)) : Outcome (Except String (List KAttr)) := do
-  match ← runFuel kayo_desugar_attrs_pipes_step fuel (.call_desugar_attrs_pipes attrs) with
-  | .ret_desugar_attrs_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_attrs_pipes := @__kayo_fn_desugar_attrs_pipes_fuel
-def __kayo_fn_desugar_attrs_pipes (attrs : (List KAttr)) : Outcome (Except String (List KAttr)) := __kayo_fn_desugar_attrs_pipes_fuel defaultFuel attrs
-end
-@[expose] section
-inductive kayo_desugar_stmts_pipesIn where
-  | call_desugar_stmts_pipes (stmts : (List KStmt))
-inductive kayo_desugar_stmts_pipesOut where
-  | ret_desugar_stmts_pipes : (Except String (List KStmt)) → kayo_desugar_stmts_pipesOut
-abbrev __kayo_req_desugar_stmts_pipes {ε : Type} (stmts : (List KStmt)) : KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut ε (Except String (List KStmt)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_stmts_pipes stmts)) fun
-    | .ret_desugar_stmts_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_stmts_pipes (stmts : (List KStmt)) : KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut Empty (Except String (List KStmt)) :=
-  KayoBody.finish ((match stmts with | [] => (pure (Except.ok ([] : List KStmt))) | (s :: rest) => (do let __k_lv_10 ← (match s with | (KStmt.Let p ty val) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes val)); KayoBody.err __k_tr_0); pure (KStmt.Let p ty __k_ca_1)) | (KStmt.Requires e) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_2); pure (KStmt.Requires __k_ca_3)) | (KStmt.Emit e) => (do let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_4); pure (KStmt.Emit __k_ca_5)) | (KStmt.Discard e) => (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_6); pure (KStmt.Discard __k_ca_7)) | (KStmt.Expr e) => (do let __k_ca_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_8); pure (KStmt.Expr __k_ca_9))); (let s2 := __k_lv_10; (do let __k_lv_12 ← (do let __k_tr_11 ← ((__kayo_req_desugar_stmts_pipes rest)); KayoBody.err __k_tr_11); (let r2 := __k_lv_12; (pure (Except.ok ([s2] ++ r2)))))))) : KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut String (Except String (List KStmt))) Except.error
-def kayo_desugar_stmts_pipes_body : kayo_desugar_stmts_pipesIn → KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut Empty kayo_desugar_stmts_pipesOut
-  | .call_desugar_stmts_pipes stmts => do let v ← __kayo_body_desugar_stmts_pipes stmts; pure (.ret_desugar_stmts_pipes v)
-def kayo_desugar_stmts_pipes_step (r : kayo_desugar_stmts_pipesIn → Outcome kayo_desugar_stmts_pipesOut) (s : kayo_desugar_stmts_pipesIn) := (kayo_desugar_stmts_pipes_body s).run r
-theorem kayo_desugar_stmts_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_stmts_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_stmts_pipes_body)
-def __kayo_fn_desugar_stmts_pipes_fuel (fuel : Nat) (stmts : (List KStmt)) : Outcome (Except String (List KStmt)) := do
-  match ← runFuel kayo_desugar_stmts_pipes_step fuel (.call_desugar_stmts_pipes stmts) with
-  | .ret_desugar_stmts_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_stmts_pipes := @__kayo_fn_desugar_stmts_pipes_fuel
-def __kayo_fn_desugar_stmts_pipes (stmts : (List KStmt)) : Outcome (Except String (List KStmt)) := __kayo_fn_desugar_stmts_pipes_fuel defaultFuel stmts
-end
-@[expose] section
-inductive kayo_desugar_grammar_rhs_pipesIn where
-  | call_desugar_grammar_rhs_pipes (rhs : KGrammarRhs)
-inductive kayo_desugar_grammar_rhs_pipesOut where
-  | ret_desugar_grammar_rhs_pipes : (Except String KGrammarRhs) → kayo_desugar_grammar_rhs_pipesOut
-abbrev __kayo_req_desugar_grammar_rhs_pipes {ε : Type} (rhs : KGrammarRhs) : KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut ε (Except String KGrammarRhs) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_grammar_rhs_pipes rhs)) fun
-    | .ret_desugar_grammar_rhs_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_grammar_rhs_pipes (rhs : KGrammarRhs) : KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut Empty (Except String KGrammarRhs) :=
-  KayoBody.finish ((match rhs with | (KGrammarRhs.Guarded inner stmts) => (do let __k_arg_4 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_grammar_rhs_pipes inner)); KayoBody.err __k_tr_0); let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_stmts_pipes stmts)); KayoBody.err __k_tr_2); pure (KGrammarRhs.Guarded __k_ca_1 __k_ca_3)); pure (Except.ok __k_arg_4)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut String (Except String KGrammarRhs)) Except.error
-def kayo_desugar_grammar_rhs_pipes_body : kayo_desugar_grammar_rhs_pipesIn → KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut Empty kayo_desugar_grammar_rhs_pipesOut
-  | .call_desugar_grammar_rhs_pipes rhs => do let v ← __kayo_body_desugar_grammar_rhs_pipes rhs; pure (.ret_desugar_grammar_rhs_pipes v)
-def kayo_desugar_grammar_rhs_pipes_step (r : kayo_desugar_grammar_rhs_pipesIn → Outcome kayo_desugar_grammar_rhs_pipesOut) (s : kayo_desugar_grammar_rhs_pipesIn) := (kayo_desugar_grammar_rhs_pipes_body s).run r
-theorem kayo_desugar_grammar_rhs_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_rhs_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_rhs_pipes_body)
-def __kayo_fn_desugar_grammar_rhs_pipes_fuel (fuel : Nat) (rhs : KGrammarRhs) : Outcome (Except String KGrammarRhs) := do
-  match ← runFuel kayo_desugar_grammar_rhs_pipes_step fuel (.call_desugar_grammar_rhs_pipes rhs) with
-  | .ret_desugar_grammar_rhs_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_grammar_rhs_pipes := @__kayo_fn_desugar_grammar_rhs_pipes_fuel
-def __kayo_fn_desugar_grammar_rhs_pipes (rhs : KGrammarRhs) : Outcome (Except String KGrammarRhs) := __kayo_fn_desugar_grammar_rhs_pipes_fuel defaultFuel rhs
-end
-@[expose] section
-inductive kayo_desugar_opt_call_args_pipesIn where
-  | call_desugar_opt_call_args_pipes (oa : KOptCallArgs)
-inductive kayo_desugar_opt_call_args_pipesOut where
-  | ret_desugar_opt_call_args_pipes : (Except String KOptCallArgs) → kayo_desugar_opt_call_args_pipesOut
-abbrev __kayo_req_desugar_opt_call_args_pipes {ε : Type} (oa : KOptCallArgs) : KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut ε (Except String KOptCallArgs) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_opt_call_args_pipes oa)) fun
-    | .ret_desugar_opt_call_args_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_opt_call_args_pipes (oa : KOptCallArgs) : KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut Empty (Except String KOptCallArgs) :=
-  KayoBody.finish ((match oa with | (KOptCallArgs.None ) => (pure (Except.ok KOptCallArgs.None)) | (KOptCallArgs.Some es) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes es)); KayoBody.err __k_tr_0); pure (KOptCallArgs.Some __k_ca_1)); pure (Except.ok __k_arg_2))) : KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut String (Except String KOptCallArgs)) Except.error
-def kayo_desugar_opt_call_args_pipes_body : kayo_desugar_opt_call_args_pipesIn → KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut Empty kayo_desugar_opt_call_args_pipesOut
-  | .call_desugar_opt_call_args_pipes oa => do let v ← __kayo_body_desugar_opt_call_args_pipes oa; pure (.ret_desugar_opt_call_args_pipes v)
-def kayo_desugar_opt_call_args_pipes_step (r : kayo_desugar_opt_call_args_pipesIn → Outcome kayo_desugar_opt_call_args_pipesOut) (s : kayo_desugar_opt_call_args_pipesIn) := (kayo_desugar_opt_call_args_pipes_body s).run r
-theorem kayo_desugar_opt_call_args_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_opt_call_args_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_opt_call_args_pipes_body)
-def __kayo_fn_desugar_opt_call_args_pipes_fuel (fuel : Nat) (oa : KOptCallArgs) : Outcome (Except String KOptCallArgs) := do
-  match ← runFuel kayo_desugar_opt_call_args_pipes_step fuel (.call_desugar_opt_call_args_pipes oa) with
-  | .ret_desugar_opt_call_args_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_opt_call_args_pipes := @__kayo_fn_desugar_opt_call_args_pipes_fuel
-def __kayo_fn_desugar_opt_call_args_pipes (oa : KOptCallArgs) : Outcome (Except String KOptCallArgs) := __kayo_fn_desugar_opt_call_args_pipes_fuel defaultFuel oa
-end
-@[expose] section
-inductive kayo_desugar_grammar_sym_pipesIn where
-  | call_desugar_grammar_sym_pipes (sym : KGrammarSym)
-inductive kayo_desugar_grammar_sym_pipesOut where
-  | ret_desugar_grammar_sym_pipes : (Except String KGrammarSym) → kayo_desugar_grammar_sym_pipesOut
-abbrev __kayo_req_desugar_grammar_sym_pipes {ε : Type} (sym : KGrammarSym) : KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut ε (Except String KGrammarSym) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_grammar_sym_pipes sym)) fun
-    | .ret_desugar_grammar_sym_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_grammar_sym_pipes (sym : KGrammarSym) : KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut Empty (Except String KGrammarSym) :=
-  KayoBody.finish ((match sym with | (KGrammarSym.TypedCall a b args) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args)); KayoBody.err __k_tr_0); pure (KGrammarSym.TypedCall a b __k_ca_1)); pure (Except.ok __k_arg_2)) | (KGrammarSym.ByteRead a b c oa) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_opt_call_args_pipes oa)); KayoBody.err __k_tr_3); pure (KGrammarSym.ByteRead a b c __k_ca_4)); pure (Except.ok __k_arg_5)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut String (Except String KGrammarSym)) Except.error
-def kayo_desugar_grammar_sym_pipes_body : kayo_desugar_grammar_sym_pipesIn → KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut Empty kayo_desugar_grammar_sym_pipesOut
-  | .call_desugar_grammar_sym_pipes sym => do let v ← __kayo_body_desugar_grammar_sym_pipes sym; pure (.ret_desugar_grammar_sym_pipes v)
-def kayo_desugar_grammar_sym_pipes_step (r : kayo_desugar_grammar_sym_pipesIn → Outcome kayo_desugar_grammar_sym_pipesOut) (s : kayo_desugar_grammar_sym_pipesIn) := (kayo_desugar_grammar_sym_pipes_body s).run r
-theorem kayo_desugar_grammar_sym_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_sym_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_sym_pipes_body)
-def __kayo_fn_desugar_grammar_sym_pipes_fuel (fuel : Nat) (sym : KGrammarSym) : Outcome (Except String KGrammarSym) := do
-  match ← runFuel kayo_desugar_grammar_sym_pipes_step fuel (.call_desugar_grammar_sym_pipes sym) with
-  | .ret_desugar_grammar_sym_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_grammar_sym_pipes := @__kayo_fn_desugar_grammar_sym_pipes_fuel
-def __kayo_fn_desugar_grammar_sym_pipes (sym : KGrammarSym) : Outcome (Except String KGrammarSym) := __kayo_fn_desugar_grammar_sym_pipes_fuel defaultFuel sym
-end
-@[expose] section
-inductive kayo_desugar_grammar_syms_pipesIn where
-  | call_desugar_grammar_syms_pipes (syms : (List KGrammarSym))
-inductive kayo_desugar_grammar_syms_pipesOut where
-  | ret_desugar_grammar_syms_pipes : (Except String (List KGrammarSym)) → kayo_desugar_grammar_syms_pipesOut
-abbrev __kayo_req_desugar_grammar_syms_pipes {ε : Type} (syms : (List KGrammarSym)) : KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut ε (Except String (List KGrammarSym)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_grammar_syms_pipes syms)) fun
-    | .ret_desugar_grammar_syms_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_grammar_syms_pipes (syms : (List KGrammarSym)) : KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut Empty (Except String (List KGrammarSym)) :=
-  KayoBody.finish ((match syms with | [] => (pure (Except.ok ([] : List KGrammarSym))) | (s :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_grammar_sym_pipes s)); KayoBody.err __k_tr_0); (let s2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_grammar_syms_pipes rest)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([s2] ++ r2)))))))) : KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut String (Except String (List KGrammarSym))) Except.error
-def kayo_desugar_grammar_syms_pipes_body : kayo_desugar_grammar_syms_pipesIn → KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut Empty kayo_desugar_grammar_syms_pipesOut
-  | .call_desugar_grammar_syms_pipes syms => do let v ← __kayo_body_desugar_grammar_syms_pipes syms; pure (.ret_desugar_grammar_syms_pipes v)
-def kayo_desugar_grammar_syms_pipes_step (r : kayo_desugar_grammar_syms_pipesIn → Outcome kayo_desugar_grammar_syms_pipesOut) (s : kayo_desugar_grammar_syms_pipesIn) := (kayo_desugar_grammar_syms_pipes_body s).run r
-theorem kayo_desugar_grammar_syms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_syms_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_syms_pipes_body)
-def __kayo_fn_desugar_grammar_syms_pipes_fuel (fuel : Nat) (syms : (List KGrammarSym)) : Outcome (Except String (List KGrammarSym)) := do
-  match ← runFuel kayo_desugar_grammar_syms_pipes_step fuel (.call_desugar_grammar_syms_pipes syms) with
-  | .ret_desugar_grammar_syms_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_grammar_syms_pipes := @__kayo_fn_desugar_grammar_syms_pipes_fuel
-def __kayo_fn_desugar_grammar_syms_pipes (syms : (List KGrammarSym)) : Outcome (Except String (List KGrammarSym)) := __kayo_fn_desugar_grammar_syms_pipes_fuel defaultFuel syms
-end
-@[expose] section
-inductive kayo_desugar_grammar_items_pipesIn where
-  | call_desugar_grammar_items_pipes (items : (List KGrammarItemDecl))
-inductive kayo_desugar_grammar_items_pipesOut where
-  | ret_desugar_grammar_items_pipes : (Except String (List KGrammarItemDecl)) → kayo_desugar_grammar_items_pipesOut
-abbrev __kayo_req_desugar_grammar_items_pipes {ε : Type} (items : (List KGrammarItemDecl)) : KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut ε (Except String (List KGrammarItemDecl)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_grammar_items_pipes items)) fun
-    | .ret_desugar_grammar_items_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_grammar_items_pipes (items : (List KGrammarItemDecl)) : KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut Empty (Except String (List KGrammarItemDecl)) :=
-  KayoBody.finish ((match items with | [] => (pure (Except.ok ([] : List KGrammarItemDecl))) | (item :: rest) => (do let __k_lv_71 ← (match item with | (KGrammarItemDecl.RuleEmpty rhs) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_0); pure (KGrammarItemDecl.RuleEmpty __k_ca_1)) | (KGrammarItemDecl.RuleLead s syms rhs) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_grammar_sym_pipes s)); KayoBody.err __k_tr_2); let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_4); let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_6); pure (KGrammarItemDecl.RuleLead __k_ca_3 __k_ca_5 __k_ca_7)) | (KGrammarItemDecl.IdentRule n tail) => (do let __k_ca_70 ← (match tail with | (KGrammarIdentTail.NonTermBlock t sub) => (do let __k_ca_9 ← (do let __k_tr_8 ← ((__kayo_req_desugar_grammar_items_pipes sub)); KayoBody.err __k_tr_8); pure (KGrammarIdentTail.NonTermBlock t __k_ca_9)) | (KGrammarIdentTail.NonTermBlockSelf sub) => (do let __k_ca_11 ← (do let __k_tr_10 ← ((__kayo_req_desugar_grammar_items_pipes sub)); KayoBody.err __k_tr_10); pure (KGrammarIdentTail.NonTermBlockSelf __k_ca_11)) | (KGrammarIdentTail.ParamNonTermBlock ps t sub) => (do let __k_ca_13 ← (do let __k_tr_12 ← ((__kayo_req_desugar_grammar_items_pipes sub)); KayoBody.err __k_tr_12); pure (KGrammarIdentTail.ParamNonTermBlock ps t __k_ca_13)) | (KGrammarIdentTail.TokCapRule a syms rhs) => (do let __k_ca_15 ← (do let __k_tr_14 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_14); let __k_ca_17 ← (do let __k_tr_16 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_16); pure (KGrammarIdentTail.TokCapRule a __k_ca_15 __k_ca_17)) | (KGrammarIdentTail.TokVariantRule a ids syms rhs) => (do let __k_ca_19 ← (do let __k_tr_18 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_18); let __k_ca_21 ← (do let __k_tr_20 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_20); pure (KGrammarIdentTail.TokVariantRule a ids __k_ca_19 __k_ca_21)) | (KGrammarIdentTail.TypedOneRule a syms rhs) => (do let __k_ca_23 ← (do let __k_tr_22 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_22); let __k_ca_25 ← (do let __k_tr_24 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_24); pure (KGrammarIdentTail.TypedOneRule a __k_ca_23 __k_ca_25)) | (KGrammarIdentTail.TypedOptRule a syms rhs) => (do let __k_ca_27 ← (do let __k_tr_26 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_26); let __k_ca_29 ← (do let __k_tr_28 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_28); pure (KGrammarIdentTail.TypedOptRule a __k_ca_27 __k_ca_29)) | (KGrammarIdentTail.TypedMany0Rule a syms rhs) => (do let __k_ca_31 ← (do let __k_tr_30 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_30); let __k_ca_33 ← (do let __k_tr_32 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_32); pure (KGrammarIdentTail.TypedMany0Rule a __k_ca_31 __k_ca_33)) | (KGrammarIdentTail.TypedMany1Rule a syms rhs) => (do let __k_ca_35 ← (do let __k_tr_34 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_34); let __k_ca_37 ← (do let __k_tr_36 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_36); pure (KGrammarIdentTail.TypedMany1Rule a __k_ca_35 __k_ca_37)) | (KGrammarIdentTail.TypedSep0Rule a b syms rhs) => (do let __k_ca_39 ← (do let __k_tr_38 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_38); let __k_ca_41 ← (do let __k_tr_40 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_40); pure (KGrammarIdentTail.TypedSep0Rule a b __k_ca_39 __k_ca_41)) | (KGrammarIdentTail.TypedSep1Rule a b syms rhs) => (do let __k_ca_43 ← (do let __k_tr_42 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_42); let __k_ca_45 ← (do let __k_tr_44 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_44); pure (KGrammarIdentTail.TypedSep1Rule a b __k_ca_43 __k_ca_45)) | (KGrammarIdentTail.TypedSep0TrailingRule a b syms rhs) => (do let __k_ca_47 ← (do let __k_tr_46 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_46); let __k_ca_49 ← (do let __k_tr_48 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_48); pure (KGrammarIdentTail.TypedSep0TrailingRule a b __k_ca_47 __k_ca_49)) | (KGrammarIdentTail.TypedSep1TrailingRule a b syms rhs) => (do let __k_ca_51 ← (do let __k_tr_50 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_50); let __k_ca_53 ← (do let __k_tr_52 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_52); pure (KGrammarIdentTail.TypedSep1TrailingRule a b __k_ca_51 __k_ca_53)) | (KGrammarIdentTail.TypedCallRule a args syms rhs) => (do let __k_ca_55 ← (do let __k_tr_54 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args)); KayoBody.err __k_tr_54); let __k_ca_57 ← (do let __k_tr_56 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_56); let __k_ca_59 ← (do let __k_tr_58 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_58); pure (KGrammarIdentTail.TypedCallRule a __k_ca_55 __k_ca_57 __k_ca_59)) | (KGrammarIdentTail.ByteReadRule a b oa syms rhs) => (do let __k_ca_61 ← (do let __k_tr_60 ← (KayoBody.lift (__kayo_fn_desugar_opt_call_args_pipes oa)); KayoBody.err __k_tr_60); let __k_ca_63 ← (do let __k_tr_62 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_62); let __k_ca_65 ← (do let __k_tr_64 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_64); pure (KGrammarIdentTail.ByteReadRule a b __k_ca_61 __k_ca_63 __k_ca_65)) | (KGrammarIdentTail.NonTermRule syms rhs) => (do let __k_ca_67 ← (do let __k_tr_66 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms)); KayoBody.err __k_tr_66); let __k_ca_69 ← (do let __k_tr_68 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs)); KayoBody.err __k_tr_68); pure (KGrammarIdentTail.NonTermRule __k_ca_67 __k_ca_69))); pure (KGrammarItemDecl.IdentRule n __k_ca_70)) | other => (pure other)); (let item2 := __k_lv_71; (do let __k_lv_73 ← (do let __k_tr_72 ← ((__kayo_req_desugar_grammar_items_pipes rest)); KayoBody.err __k_tr_72); (let r2 := __k_lv_73; (pure (Except.ok ([item2] ++ r2)))))))) : KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut String (Except String (List KGrammarItemDecl))) Except.error
-def kayo_desugar_grammar_items_pipes_body : kayo_desugar_grammar_items_pipesIn → KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut Empty kayo_desugar_grammar_items_pipesOut
-  | .call_desugar_grammar_items_pipes items => do let v ← __kayo_body_desugar_grammar_items_pipes items; pure (.ret_desugar_grammar_items_pipes v)
-def kayo_desugar_grammar_items_pipes_step (r : kayo_desugar_grammar_items_pipesIn → Outcome kayo_desugar_grammar_items_pipesOut) (s : kayo_desugar_grammar_items_pipesIn) := (kayo_desugar_grammar_items_pipes_body s).run r
-theorem kayo_desugar_grammar_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_items_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_items_pipes_body)
-def __kayo_fn_desugar_grammar_items_pipes_fuel (fuel : Nat) (items : (List KGrammarItemDecl)) : Outcome (Except String (List KGrammarItemDecl)) := do
-  match ← runFuel kayo_desugar_grammar_items_pipes_step fuel (.call_desugar_grammar_items_pipes items) with
-  | .ret_desugar_grammar_items_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_grammar_items_pipes := @__kayo_fn_desugar_grammar_items_pipes_fuel
-def __kayo_fn_desugar_grammar_items_pipes (items : (List KGrammarItemDecl)) : Outcome (Except String (List KGrammarItemDecl)) := __kayo_fn_desugar_grammar_items_pipes_fuel defaultFuel items
-end
-@[expose] section
-inductive kayo_desugar_law_body_pipesIn where
-  | call_desugar_law_body_pipes (body : KLawBody)
-inductive kayo_desugar_law_body_pipesOut where
-  | ret_desugar_law_body_pipes : (Except String KLawBody) → kayo_desugar_law_body_pipesOut
-abbrev __kayo_req_desugar_law_body_pipes {ε : Type} (body : KLawBody) : KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut ε (Except String KLawBody) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_law_body_pipes body)) fun
-    | .ret_desugar_law_body_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_law_body_pipes (body : KLawBody) : KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut Empty (Except String KLawBody) :=
-  KayoBody.finish ((match body with | (KLawBody.Expr e) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_0); pure (KLawBody.Expr __k_ca_1)); pure (Except.ok __k_arg_2)) | (KLawBody.ForallSlice ps m s e) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_3); pure (KLawBody.ForallSlice ps m s __k_ca_4)); pure (Except.ok __k_arg_5)) | (KLawBody.ForallSliceInst ps m ts s e) => (do let __k_arg_8 ← (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_6); pure (KLawBody.ForallSliceInst ps m ts s __k_ca_7)); pure (Except.ok __k_arg_8)) | (KLawBody.ForallVals ps e) => (do let __k_arg_11 ← (do let __k_ca_10 ← (do let __k_tr_9 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_9); pure (KLawBody.ForallVals ps __k_ca_10)); pure (Except.ok __k_arg_11))) : KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut String (Except String KLawBody)) Except.error
-def kayo_desugar_law_body_pipes_body : kayo_desugar_law_body_pipesIn → KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut Empty kayo_desugar_law_body_pipesOut
-  | .call_desugar_law_body_pipes body => do let v ← __kayo_body_desugar_law_body_pipes body; pure (.ret_desugar_law_body_pipes v)
-def kayo_desugar_law_body_pipes_step (r : kayo_desugar_law_body_pipesIn → Outcome kayo_desugar_law_body_pipesOut) (s : kayo_desugar_law_body_pipesIn) := (kayo_desugar_law_body_pipes_body s).run r
-theorem kayo_desugar_law_body_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_law_body_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_law_body_pipes_body)
-def __kayo_fn_desugar_law_body_pipes_fuel (fuel : Nat) (body : KLawBody) : Outcome (Except String KLawBody) := do
-  match ← runFuel kayo_desugar_law_body_pipes_step fuel (.call_desugar_law_body_pipes body) with
-  | .ret_desugar_law_body_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_law_body_pipes := @__kayo_fn_desugar_law_body_pipes_fuel
-def __kayo_fn_desugar_law_body_pipes (body : KLawBody) : Outcome (Except String KLawBody) := __kayo_fn_desugar_law_body_pipes_fuel defaultFuel body
-end
-@[expose] section
-inductive kayo_desugar_law_pipesIn where
-  | call_desugar_law_pipes (decl : KLawDecl)
-inductive kayo_desugar_law_pipesOut where
-  | ret_desugar_law_pipes : (Except String KLawDecl) → kayo_desugar_law_pipesOut
-abbrev __kayo_req_desugar_law_pipes {ε : Type} (decl : KLawDecl) : KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut ε (Except String KLawDecl) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_law_pipes decl)) fun
-    | .ret_desugar_law_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_law_pipes (decl : KLawDecl) : KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut Empty (Except String KLawDecl) :=
-  KayoBody.finish ((match decl with | (KLawDecl.Law n b) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_law_body_pipes b)); KayoBody.err __k_tr_0); pure (KLawDecl.Law n __k_ca_1)); pure (Except.ok __k_arg_2)) | (KLawDecl.LawUsing n b us) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_law_body_pipes b)); KayoBody.err __k_tr_3); pure (KLawDecl.LawUsing n __k_ca_4 us)); pure (Except.ok __k_arg_5)) | (KLawDecl.Premise n b us) => (do let __k_arg_8 ← (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_law_body_pipes b)); KayoBody.err __k_tr_6); pure (KLawDecl.Premise n __k_ca_7 us)); pure (Except.ok __k_arg_8))) : KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut String (Except String KLawDecl)) Except.error
-def kayo_desugar_law_pipes_body : kayo_desugar_law_pipesIn → KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut Empty kayo_desugar_law_pipesOut
-  | .call_desugar_law_pipes decl => do let v ← __kayo_body_desugar_law_pipes decl; pure (.ret_desugar_law_pipes v)
-def kayo_desugar_law_pipes_step (r : kayo_desugar_law_pipesIn → Outcome kayo_desugar_law_pipesOut) (s : kayo_desugar_law_pipesIn) := (kayo_desugar_law_pipes_body s).run r
-theorem kayo_desugar_law_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_law_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_law_pipes_body)
-def __kayo_fn_desugar_law_pipes_fuel (fuel : Nat) (decl : KLawDecl) : Outcome (Except String KLawDecl) := do
-  match ← runFuel kayo_desugar_law_pipes_step fuel (.call_desugar_law_pipes decl) with
-  | .ret_desugar_law_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_law_pipes := @__kayo_fn_desugar_law_pipes_fuel
-def __kayo_fn_desugar_law_pipes (decl : KLawDecl) : Outcome (Except String KLawDecl) := __kayo_fn_desugar_law_pipes_fuel defaultFuel decl
-end
-@[expose] section
-inductive kayo_desugar_hook_items_pipesIn where
-  | call_desugar_hook_items_pipes (hs : (List KHookItem))
-inductive kayo_desugar_hook_items_pipesOut where
-  | ret_desugar_hook_items_pipes : (Except String (List KHookItem)) → kayo_desugar_hook_items_pipesOut
-abbrev __kayo_req_desugar_hook_items_pipes {ε : Type} (hs : (List KHookItem)) : KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut ε (Except String (List KHookItem)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_hook_items_pipes hs)) fun
-    | .ret_desugar_hook_items_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_hook_items_pipes (hs : (List KHookItem)) : KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut Empty (Except String (List KHookItem)) :=
-  KayoBody.finish ((match hs with | [] => (pure (Except.ok ([] : List KHookItem))) | (h :: rest) => (do let __k_lv_4 ← (match h with | (KHookItem.FnSig attrs n ps rt) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs)); KayoBody.err __k_tr_0); pure (KHookItem.FnSig __k_ca_1 n ps rt)) | (KHookItem.Law l) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_law_pipes l)); KayoBody.err __k_tr_2); pure (KHookItem.Law __k_ca_3))); (let h2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_hook_items_pipes rest)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([h2] ++ r2)))))))) : KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut String (Except String (List KHookItem))) Except.error
-def kayo_desugar_hook_items_pipes_body : kayo_desugar_hook_items_pipesIn → KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut Empty kayo_desugar_hook_items_pipesOut
-  | .call_desugar_hook_items_pipes hs => do let v ← __kayo_body_desugar_hook_items_pipes hs; pure (.ret_desugar_hook_items_pipes v)
-def kayo_desugar_hook_items_pipes_step (r : kayo_desugar_hook_items_pipesIn → Outcome kayo_desugar_hook_items_pipesOut) (s : kayo_desugar_hook_items_pipesIn) := (kayo_desugar_hook_items_pipes_body s).run r
-theorem kayo_desugar_hook_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_hook_items_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_hook_items_pipes_body)
-def __kayo_fn_desugar_hook_items_pipes_fuel (fuel : Nat) (hs : (List KHookItem)) : Outcome (Except String (List KHookItem)) := do
-  match ← runFuel kayo_desugar_hook_items_pipes_step fuel (.call_desugar_hook_items_pipes hs) with
-  | .ret_desugar_hook_items_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_hook_items_pipes := @__kayo_fn_desugar_hook_items_pipes_fuel
-def __kayo_fn_desugar_hook_items_pipes (hs : (List KHookItem)) : Outcome (Except String (List KHookItem)) := __kayo_fn_desugar_hook_items_pipes_fuel defaultFuel hs
-end
-@[expose] section
-inductive kayo_desugar_state_expr_pipesIn where
-  | call_desugar_state_expr_pipes (se : KStateExpr)
-  | call_desugar_state_match_arms_pipes (arms : (List KStateMatchArm))
-inductive kayo_desugar_state_expr_pipesOut where
-  | ret_desugar_state_expr_pipes : (Except String KStateExpr) → kayo_desugar_state_expr_pipesOut
-  | ret_desugar_state_match_arms_pipes : (Except String (List KStateMatchArm)) → kayo_desugar_state_expr_pipesOut
-abbrev __kayo_req_desugar_state_expr_pipes {ε : Type} (se : KStateExpr) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut ε (Except String KStateExpr) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_state_expr_pipes se)) fun
-    | .ret_desugar_state_expr_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_desugar_state_match_arms_pipes {ε : Type} (arms : (List KStateMatchArm)) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut ε (Except String (List KStateMatchArm)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_state_match_arms_pipes arms)) fun
-    | .ret_desugar_state_match_arms_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_state_expr_pipes (se : KStateExpr) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut Empty (Except String KStateExpr) :=
-  KayoBody.finish ((match se with | (KStateExpr.Unit n) => (pure (Except.ok (KStateExpr.Unit n))) | (KStateExpr.Tuple n args) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args)); KayoBody.err __k_tr_0); pure (KStateExpr.Tuple n __k_ca_1)); pure (Except.ok __k_arg_2)) | (KStateExpr.Struct n fs) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_field_inits_pipes fs)); KayoBody.err __k_tr_3); pure (KStateExpr.Struct n __k_ca_4)); pure (Except.ok __k_arg_5)) | (KStateExpr.If (KCondExpr.Wrap c) t e) => (do let __k_arg_13 ← (do let __k_ca_8 ← (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c)); KayoBody.err __k_tr_6); pure (KCondExpr.Wrap __k_ca_7)); let __k_ca_10 ← (do let __k_tr_9 ← ((__kayo_req_desugar_state_expr_pipes t)); KayoBody.err __k_tr_9); let __k_ca_12 ← (do let __k_tr_11 ← ((__kayo_req_desugar_state_expr_pipes e)); KayoBody.err __k_tr_11); pure (KStateExpr.If __k_ca_8 __k_ca_10 __k_ca_12)); pure (Except.ok __k_arg_13)) | (KStateExpr.Match (KCondExpr.Wrap c) arms) => (do let __k_arg_19 ← (do let __k_ca_16 ← (do let __k_ca_15 ← (do let __k_tr_14 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c)); KayoBody.err __k_tr_14); pure (KCondExpr.Wrap __k_ca_15)); let __k_ca_18 ← (do let __k_tr_17 ← ((__kayo_req_desugar_state_match_arms_pipes arms)); KayoBody.err __k_tr_17); pure (KStateExpr.Match __k_ca_16 __k_ca_18)); pure (Except.ok __k_arg_19))) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut String (Except String KStateExpr)) Except.error
-def __kayo_body_desugar_state_match_arms_pipes (arms : (List KStateMatchArm)) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut Empty (Except String (List KStateMatchArm)) :=
-  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List KStateMatchArm))) | ((KStateMatchArm.Arm p se) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_state_expr_pipes se)); KayoBody.err __k_tr_0); (let se2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_state_match_arms_pipes rest)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([(KStateMatchArm.Arm p se2)] ++ r2)))))))) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut String (Except String (List KStateMatchArm))) Except.error
-def kayo_desugar_state_expr_pipes_body : kayo_desugar_state_expr_pipesIn → KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut Empty kayo_desugar_state_expr_pipesOut
-  | .call_desugar_state_expr_pipes se => do let v ← __kayo_body_desugar_state_expr_pipes se; pure (.ret_desugar_state_expr_pipes v)
-  | .call_desugar_state_match_arms_pipes arms => do let v ← __kayo_body_desugar_state_match_arms_pipes arms; pure (.ret_desugar_state_match_arms_pipes v)
-def kayo_desugar_state_expr_pipes_step (r : kayo_desugar_state_expr_pipesIn → Outcome kayo_desugar_state_expr_pipesOut) (s : kayo_desugar_state_expr_pipesIn) := (kayo_desugar_state_expr_pipes_body s).run r
-theorem kayo_desugar_state_expr_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_state_expr_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_state_expr_pipes_body)
-theorem kayo_desugar_state_expr_pipes_step_eq (__r : kayo_desugar_state_expr_pipesIn → Outcome kayo_desugar_state_expr_pipesOut) (se : KStateExpr) :
-    kayo_desugar_state_expr_pipes_step __r (.call_desugar_state_expr_pipes se) =
-      KayoProg.run (do let v ← __kayo_body_desugar_state_expr_pipes se; pure (.ret_desugar_state_expr_pipes v)) __r := rfl
-abbrev kayo_desugar_state_match_arms_pipesIn := kayo_desugar_state_expr_pipesIn
-abbrev kayo_desugar_state_match_arms_pipesOut := kayo_desugar_state_expr_pipesOut
-abbrev kayo_desugar_state_match_arms_pipes_step := kayo_desugar_state_expr_pipes_step
-theorem kayo_desugar_state_match_arms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_state_match_arms_pipes_step) := kayo_desugar_state_expr_pipes_fuel_mono
-theorem kayo_desugar_state_match_arms_pipes_step_eq (__r : kayo_desugar_state_expr_pipesIn → Outcome kayo_desugar_state_expr_pipesOut) (arms : (List KStateMatchArm)) :
-    kayo_desugar_state_match_arms_pipes_step __r (.call_desugar_state_match_arms_pipes arms) =
-      KayoProg.run (do let v ← __kayo_body_desugar_state_match_arms_pipes arms; pure (.ret_desugar_state_match_arms_pipes v)) __r := rfl
-def __kayo_fn_desugar_state_expr_pipes_fuel (fuel : Nat) (se : KStateExpr) : Outcome (Except String KStateExpr) := do
-  match ← runFuel kayo_desugar_state_expr_pipes_step fuel (.call_desugar_state_expr_pipes se) with
-  | .ret_desugar_state_expr_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_state_expr_pipes := @__kayo_fn_desugar_state_expr_pipes_fuel
-def __kayo_fn_desugar_state_expr_pipes (se : KStateExpr) : Outcome (Except String KStateExpr) := __kayo_fn_desugar_state_expr_pipes_fuel defaultFuel se
-def __kayo_fn_desugar_state_match_arms_pipes_fuel (fuel : Nat) (arms : (List KStateMatchArm)) : Outcome (Except String (List KStateMatchArm)) := do
-  match ← runFuel kayo_desugar_state_expr_pipes_step fuel (.call_desugar_state_match_arms_pipes arms) with
-  | .ret_desugar_state_match_arms_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_state_match_arms_pipes := @__kayo_fn_desugar_state_match_arms_pipes_fuel
-def __kayo_fn_desugar_state_match_arms_pipes (arms : (List KStateMatchArm)) : Outcome (Except String (List KStateMatchArm)) := __kayo_fn_desugar_state_match_arms_pipes_fuel defaultFuel arms
-end
-@[expose] section
-inductive kayo_desugar_tape_diffs_pipesIn where
-  | call_desugar_tape_diffs_pipes (ds : (List KTapeDiff))
-inductive kayo_desugar_tape_diffs_pipesOut where
-  | ret_desugar_tape_diffs_pipes : (Except String (List KTapeDiff)) → kayo_desugar_tape_diffs_pipesOut
-abbrev __kayo_req_desugar_tape_diffs_pipes {ε : Type} (ds : (List KTapeDiff)) : KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut ε (Except String (List KTapeDiff)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_tape_diffs_pipes ds)) fun
-    | .ret_desugar_tape_diffs_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_tape_diffs_pipes (ds : (List KTapeDiff)) : KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut Empty (Except String (List KTapeDiff)) :=
-  KayoBody.finish ((match ds with | [] => (pure (Except.ok ([] : List KTapeDiff))) | (d :: rest) => (do let __k_lv_2 ← (match d with | (KTapeDiff.Read n p) => (pure (KTapeDiff.Read n p)) | (KTapeDiff.Write n p e) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_0); pure (KTapeDiff.Write n p __k_ca_1))); (let d2 := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_tape_diffs_pipes rest)); KayoBody.err __k_tr_3); (let r2 := __k_lv_4; (pure (Except.ok ([d2] ++ r2)))))))) : KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut String (Except String (List KTapeDiff))) Except.error
-def kayo_desugar_tape_diffs_pipes_body : kayo_desugar_tape_diffs_pipesIn → KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut Empty kayo_desugar_tape_diffs_pipesOut
-  | .call_desugar_tape_diffs_pipes ds => do let v ← __kayo_body_desugar_tape_diffs_pipes ds; pure (.ret_desugar_tape_diffs_pipes v)
-def kayo_desugar_tape_diffs_pipes_step (r : kayo_desugar_tape_diffs_pipesIn → Outcome kayo_desugar_tape_diffs_pipesOut) (s : kayo_desugar_tape_diffs_pipesIn) := (kayo_desugar_tape_diffs_pipes_body s).run r
-theorem kayo_desugar_tape_diffs_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_tape_diffs_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_tape_diffs_pipes_body)
-def __kayo_fn_desugar_tape_diffs_pipes_fuel (fuel : Nat) (ds : (List KTapeDiff)) : Outcome (Except String (List KTapeDiff)) := do
-  match ← runFuel kayo_desugar_tape_diffs_pipes_step fuel (.call_desugar_tape_diffs_pipes ds) with
-  | .ret_desugar_tape_diffs_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_tape_diffs_pipes := @__kayo_fn_desugar_tape_diffs_pipes_fuel
-def __kayo_fn_desugar_tape_diffs_pipes (ds : (List KTapeDiff)) : Outcome (Except String (List KTapeDiff)) := __kayo_fn_desugar_tape_diffs_pipes_fuel defaultFuel ds
-end
-@[expose] section
-inductive kayo_desugar_tape_or_inits_pipesIn where
-  | call_desugar_tape_or_inits_pipes (xs : (List KTapeOrInit))
-inductive kayo_desugar_tape_or_inits_pipesOut where
-  | ret_desugar_tape_or_inits_pipes : (Except String (List KTapeOrInit)) → kayo_desugar_tape_or_inits_pipesOut
-abbrev __kayo_req_desugar_tape_or_inits_pipes {ε : Type} (xs : (List KTapeOrInit)) : KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut ε (Except String (List KTapeOrInit)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_tape_or_inits_pipes xs)) fun
-    | .ret_desugar_tape_or_inits_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_tape_or_inits_pipes (xs : (List KTapeOrInit)) : KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut Empty (Except String (List KTapeOrInit)) :=
-  KayoBody.finish ((match xs with | [] => (pure (Except.ok ([] : List KTapeOrInit))) | (x :: rest) => (do let __k_lv_8 ← (match x with | (KTapeOrInit.ReadOrInit n e) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_0); pure (KTapeOrInit.ReadOrInit n __k_ca_1)) | (KTapeOrInit.ReadWild n) => (pure (KTapeOrInit.ReadWild n)) | (KTapeOrInit.WriteExpr n a b) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes a)); KayoBody.err __k_tr_2); let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes b)); KayoBody.err __k_tr_4); pure (KTapeOrInit.WriteExpr n __k_ca_3 __k_ca_5)) | (KTapeOrInit.WriteWild n b) => (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes b)); KayoBody.err __k_tr_6); pure (KTapeOrInit.WriteWild n __k_ca_7))); (let x2 := __k_lv_8; (do let __k_lv_10 ← (do let __k_tr_9 ← ((__kayo_req_desugar_tape_or_inits_pipes rest)); KayoBody.err __k_tr_9); (let r2 := __k_lv_10; (pure (Except.ok ([x2] ++ r2)))))))) : KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut String (Except String (List KTapeOrInit))) Except.error
-def kayo_desugar_tape_or_inits_pipes_body : kayo_desugar_tape_or_inits_pipesIn → KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut Empty kayo_desugar_tape_or_inits_pipesOut
-  | .call_desugar_tape_or_inits_pipes xs => do let v ← __kayo_body_desugar_tape_or_inits_pipes xs; pure (.ret_desugar_tape_or_inits_pipes v)
-def kayo_desugar_tape_or_inits_pipes_step (r : kayo_desugar_tape_or_inits_pipesIn → Outcome kayo_desugar_tape_or_inits_pipesOut) (s : kayo_desugar_tape_or_inits_pipesIn) := (kayo_desugar_tape_or_inits_pipes_body s).run r
-theorem kayo_desugar_tape_or_inits_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_tape_or_inits_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_tape_or_inits_pipes_body)
-def __kayo_fn_desugar_tape_or_inits_pipes_fuel (fuel : Nat) (xs : (List KTapeOrInit)) : Outcome (Except String (List KTapeOrInit)) := do
-  match ← runFuel kayo_desugar_tape_or_inits_pipes_step fuel (.call_desugar_tape_or_inits_pipes xs) with
-  | .ret_desugar_tape_or_inits_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_tape_or_inits_pipes := @__kayo_fn_desugar_tape_or_inits_pipes_fuel
-def __kayo_fn_desugar_tape_or_inits_pipes (xs : (List KTapeOrInit)) : Outcome (Except String (List KTapeOrInit)) := __kayo_fn_desugar_tape_or_inits_pipes_fuel defaultFuel xs
-end
-@[expose] section
-inductive kayo_desugar_rule_body_pipesIn where
-  | call_desugar_rule_body_pipes (body : KRuleBody)
-inductive kayo_desugar_rule_body_pipesOut where
-  | ret_desugar_rule_body_pipes : (Except String KRuleBody) → kayo_desugar_rule_body_pipesOut
-abbrev __kayo_req_desugar_rule_body_pipes {ε : Type} (body : KRuleBody) : KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut ε (Except String KRuleBody) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_rule_body_pipes body)) fun
-    | .ret_desugar_rule_body_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_rule_body_pipes (body : KRuleBody) : KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut Empty (Except String KRuleBody) :=
-  KayoBody.finish ((match body with | (KRuleBody.Plain ds) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds)); KayoBody.err __k_tr_0); pure (KRuleBody.Plain __k_ca_1)); pure (Except.ok __k_arg_2)) | (KRuleBody.TransTuple sp st args ds) => (do let __k_arg_7 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args)); KayoBody.err __k_tr_3); let __k_ca_6 ← (do let __k_tr_5 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds)); KayoBody.err __k_tr_5); pure (KRuleBody.TransTuple sp st __k_ca_4 __k_ca_6)); pure (Except.ok __k_arg_7)) | (KRuleBody.TransIf sp (KCondExpr.Wrap c) s1 s2 ds) => (do let __k_arg_17 ← (do let __k_ca_10 ← (do let __k_ca_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c)); KayoBody.err __k_tr_8); pure (KCondExpr.Wrap __k_ca_9)); let __k_ca_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_desugar_state_expr_pipes s1)); KayoBody.err __k_tr_11); let __k_ca_14 ← (do let __k_tr_13 ← (KayoBody.lift (__kayo_fn_desugar_state_expr_pipes s2)); KayoBody.err __k_tr_13); let __k_ca_16 ← (do let __k_tr_15 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds)); KayoBody.err __k_tr_15); pure (KRuleBody.TransIf sp __k_ca_10 __k_ca_12 __k_ca_14 __k_ca_16)); pure (Except.ok __k_arg_17)) | (KRuleBody.TransMatch sp (KCondExpr.Wrap c) arms ds) => (do let __k_arg_25 ← (do let __k_ca_20 ← (do let __k_ca_19 ← (do let __k_tr_18 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c)); KayoBody.err __k_tr_18); pure (KCondExpr.Wrap __k_ca_19)); let __k_ca_22 ← (do let __k_tr_21 ← (KayoBody.lift (__kayo_fn_desugar_state_match_arms_pipes arms)); KayoBody.err __k_tr_21); let __k_ca_24 ← (do let __k_tr_23 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds)); KayoBody.err __k_tr_23); pure (KRuleBody.TransMatch sp __k_ca_20 __k_ca_22 __k_ca_24)); pure (Except.ok __k_arg_25)) | (KRuleBody.TransBrace sp st xs second) => (do let __k_lv_27 ← (do let __k_tr_26 ← (KayoBody.lift (__kayo_fn_desugar_tape_or_inits_pipes xs)); KayoBody.err __k_tr_26); (let xs2 := __k_lv_27; (do let __k_lv_30 ← (match second with | (KRuleSecondBrace.None ) => (pure KRuleSecondBrace.None) | (KRuleSecondBrace.Diffs ds) => (do let __k_ca_29 ← (do let __k_tr_28 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds)); KayoBody.err __k_tr_28); pure (KRuleSecondBrace.Diffs __k_ca_29))); (let sec2 := __k_lv_30; (pure (Except.ok (KRuleBody.TransBrace sp st xs2 sec2)))))))) : KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut String (Except String KRuleBody)) Except.error
-def kayo_desugar_rule_body_pipes_body : kayo_desugar_rule_body_pipesIn → KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut Empty kayo_desugar_rule_body_pipesOut
-  | .call_desugar_rule_body_pipes body => do let v ← __kayo_body_desugar_rule_body_pipes body; pure (.ret_desugar_rule_body_pipes v)
-def kayo_desugar_rule_body_pipes_step (r : kayo_desugar_rule_body_pipesIn → Outcome kayo_desugar_rule_body_pipesOut) (s : kayo_desugar_rule_body_pipesIn) := (kayo_desugar_rule_body_pipes_body s).run r
-theorem kayo_desugar_rule_body_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_rule_body_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_rule_body_pipes_body)
-def __kayo_fn_desugar_rule_body_pipes_fuel (fuel : Nat) (body : KRuleBody) : Outcome (Except String KRuleBody) := do
-  match ← runFuel kayo_desugar_rule_body_pipes_step fuel (.call_desugar_rule_body_pipes body) with
-  | .ret_desugar_rule_body_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_rule_body_pipes := @__kayo_fn_desugar_rule_body_pipes_fuel
-def __kayo_fn_desugar_rule_body_pipes (body : KRuleBody) : Outcome (Except String KRuleBody) := __kayo_fn_desugar_rule_body_pipes_fuel defaultFuel body
-end
-@[expose] section
-inductive kayo_desugar_machine_items_pipesIn where
-  | call_desugar_machine_items_pipes (items : (List KMachineItem))
-inductive kayo_desugar_machine_items_pipesOut where
-  | ret_desugar_machine_items_pipes : (Except String (List KMachineItem)) → kayo_desugar_machine_items_pipesOut
-abbrev __kayo_req_desugar_machine_items_pipes {ε : Type} (items : (List KMachineItem)) : KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut ε (Except String (List KMachineItem)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_machine_items_pipes items)) fun
-    | .ret_desugar_machine_items_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_machine_items_pipes (items : (List KMachineItem)) : KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut Empty (Except String (List KMachineItem)) :=
-  KayoBody.finish ((match items with | [] => (pure (Except.ok ([] : List KMachineItem))) | (item :: rest) => (do let __k_lv_5 ← (match item with | (KMachineItem.Rule (KRuleDecl.Rule n ps rt body guard)) => (do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_rule_body_pipes body)); KayoBody.err __k_tr_0); (let body2 := __k_lv_1; (do let __k_lv_4 ← (match guard with | (Option.some b) => (do let __k_arg_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes b)); KayoBody.err __k_tr_2); pure (Option.some __k_arg_3)) | Option.none => (pure Option.none)); (let g2 := __k_lv_4; (pure (KMachineItem.Rule (KRuleDecl.Rule n ps rt body2 g2))))))) | other => (pure other)); (let item2 := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← ((__kayo_req_desugar_machine_items_pipes rest)); KayoBody.err __k_tr_6); (let r2 := __k_lv_7; (pure (Except.ok ([item2] ++ r2)))))))) : KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut String (Except String (List KMachineItem))) Except.error
-def kayo_desugar_machine_items_pipes_body : kayo_desugar_machine_items_pipesIn → KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut Empty kayo_desugar_machine_items_pipesOut
-  | .call_desugar_machine_items_pipes items => do let v ← __kayo_body_desugar_machine_items_pipes items; pure (.ret_desugar_machine_items_pipes v)
-def kayo_desugar_machine_items_pipes_step (r : kayo_desugar_machine_items_pipesIn → Outcome kayo_desugar_machine_items_pipesOut) (s : kayo_desugar_machine_items_pipesIn) := (kayo_desugar_machine_items_pipes_body s).run r
-theorem kayo_desugar_machine_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_machine_items_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_machine_items_pipes_body)
-def __kayo_fn_desugar_machine_items_pipes_fuel (fuel : Nat) (items : (List KMachineItem)) : Outcome (Except String (List KMachineItem)) := do
-  match ← runFuel kayo_desugar_machine_items_pipes_step fuel (.call_desugar_machine_items_pipes items) with
-  | .ret_desugar_machine_items_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_machine_items_pipes := @__kayo_fn_desugar_machine_items_pipes_fuel
-def __kayo_fn_desugar_machine_items_pipes (items : (List KMachineItem)) : Outcome (Except String (List KMachineItem)) := __kayo_fn_desugar_machine_items_pipes_fuel defaultFuel items
-end
-@[expose] section
-inductive kayo_desugar_top_item_pipesIn where
-  | call_desugar_top_item_pipes (item : KTopItem)
-inductive kayo_desugar_top_item_pipesOut where
-  | ret_desugar_top_item_pipes : (Except String KTopItem) → kayo_desugar_top_item_pipesOut
-abbrev __kayo_req_desugar_top_item_pipes {ε : Type} (item : KTopItem) : KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut ε (Except String KTopItem) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_top_item_pipes item)) fun
-    | .ret_desugar_top_item_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_top_item_pipes (item : KTopItem) : KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut Empty (Except String KTopItem) :=
-  KayoBody.finish ((match item with | (KTopItem.Pub inner) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_top_item_pipes inner)); KayoBody.err __k_tr_0); pure (KTopItem.Pub __k_ca_1)); pure (Except.ok __k_arg_2)) | (KTopItem.Const n ty e) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e)); KayoBody.err __k_tr_3); pure (KTopItem.Const n ty __k_ca_4)); pure (Except.ok __k_arg_5)) | (KTopItem.Fn (KFnDecl.Fn attrs n tps ps rt req body)) => (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs)); KayoBody.err __k_tr_6); (let attrs2 := __k_lv_7; (do let __k_lv_10 ← (match req with | (Option.some r) => (do let __k_arg_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r)); KayoBody.err __k_tr_8); pure (Option.some __k_arg_9)) | Option.none => (pure Option.none)); (let req2 := __k_lv_10; (do let __k_arg_14 ← (do let __k_ca_13 ← (do let __k_ca_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body)); KayoBody.err __k_tr_11); pure (KFnDecl.Fn attrs2 n tps ps rt req2 __k_ca_12)); pure (KTopItem.Fn __k_ca_13)); pure (Except.ok __k_arg_14)))))) | (KTopItem.Fn (KFnDecl.PartialFn attrs n tps ps rt req body)) => (do let __k_lv_16 ← (do let __k_tr_15 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs)); KayoBody.err __k_tr_15); (let attrs2 := __k_lv_16; (do let __k_lv_19 ← (match req with | (Option.some r) => (do let __k_arg_18 ← (do let __k_tr_17 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r)); KayoBody.err __k_tr_17); pure (Option.some __k_arg_18)) | Option.none => (pure Option.none)); (let req2 := __k_lv_19; (do let __k_arg_23 ← (do let __k_ca_22 ← (do let __k_ca_21 ← (do let __k_tr_20 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body)); KayoBody.err __k_tr_20); pure (KFnDecl.PartialFn attrs2 n tps ps rt req2 __k_ca_21)); pure (KTopItem.Fn __k_ca_22)); pure (Except.ok __k_arg_23)))))) | (KTopItem.Fn (KFnDecl.TransparentFn attrs n tps ps rt req body)) => (do let __k_lv_25 ← (do let __k_tr_24 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs)); KayoBody.err __k_tr_24); (let attrs2 := __k_lv_25; (do let __k_lv_28 ← (match req with | (Option.some r) => (do let __k_arg_27 ← (do let __k_tr_26 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r)); KayoBody.err __k_tr_26); pure (Option.some __k_arg_27)) | Option.none => (pure Option.none)); (let req2 := __k_lv_28; (do let __k_arg_32 ← (do let __k_ca_31 ← (do let __k_ca_30 ← (do let __k_tr_29 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body)); KayoBody.err __k_tr_29); pure (KFnDecl.TransparentFn attrs2 n tps ps rt req2 __k_ca_30)); pure (KTopItem.Fn __k_ca_31)); pure (Except.ok __k_arg_32)))))) | (KTopItem.Fn (KFnDecl.TransparentPartialFn attrs n tps ps rt req body)) => (do let __k_lv_34 ← (do let __k_tr_33 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs)); KayoBody.err __k_tr_33); (let attrs2 := __k_lv_34; (do let __k_lv_37 ← (match req with | (Option.some r) => (do let __k_arg_36 ← (do let __k_tr_35 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r)); KayoBody.err __k_tr_35); pure (Option.some __k_arg_36)) | Option.none => (pure Option.none)); (let req2 := __k_lv_37; (do let __k_arg_41 ← (do let __k_ca_40 ← (do let __k_ca_39 ← (do let __k_tr_38 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body)); KayoBody.err __k_tr_38); pure (KFnDecl.TransparentPartialFn attrs2 n tps ps rt req2 __k_ca_39)); pure (KTopItem.Fn __k_ca_40)); pure (Except.ok __k_arg_41)))))) | (KTopItem.Machine (KMachineDecl.Machine attrs n tps uses items)) => (do let __k_arg_47 ← (do let __k_ca_46 ← (do let __k_ca_43 ← (do let __k_tr_42 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs)); KayoBody.err __k_tr_42); let __k_ca_45 ← (do let __k_tr_44 ← (KayoBody.lift (__kayo_fn_desugar_machine_items_pipes items)); KayoBody.err __k_tr_44); pure (KMachineDecl.Machine __k_ca_43 n tps uses __k_ca_45)); pure (KTopItem.Machine __k_ca_46)); pure (Except.ok __k_arg_47)) | (KTopItem.Machine (KMachineDecl.Typed attrs n sig tps uses items)) => (do let __k_arg_53 ← (do let __k_ca_52 ← (do let __k_ca_49 ← (do let __k_tr_48 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs)); KayoBody.err __k_tr_48); let __k_ca_51 ← (do let __k_tr_50 ← (KayoBody.lift (__kayo_fn_desugar_machine_items_pipes items)); KayoBody.err __k_tr_50); pure (KMachineDecl.Typed __k_ca_49 n sig tps uses __k_ca_51)); pure (KTopItem.Machine __k_ca_52)); pure (Except.ok __k_arg_53)) | (KTopItem.Effect n hs) => (do let __k_arg_56 ← (do let __k_ca_55 ← (do let __k_tr_54 ← (KayoBody.lift (__kayo_fn_desugar_hook_items_pipes hs)); KayoBody.err __k_tr_54); pure (KTopItem.Effect n __k_ca_55)); pure (Except.ok __k_arg_56)) | (KTopItem.Law l) => (do let __k_arg_59 ← (do let __k_ca_58 ← (do let __k_tr_57 ← (KayoBody.lift (__kayo_fn_desugar_law_pipes l)); KayoBody.err __k_tr_57); pure (KTopItem.Law __k_ca_58)); pure (Except.ok __k_arg_59)) | (KTopItem.Grammar n s t items) => (do let __k_arg_62 ← (do let __k_ca_61 ← (do let __k_tr_60 ← (KayoBody.lift (__kayo_fn_desugar_grammar_items_pipes items)); KayoBody.err __k_tr_60); pure (KTopItem.Grammar n s t __k_ca_61)); pure (Except.ok __k_arg_62)) | (KTopItem.Query n ps rt b) => (do let __k_arg_65 ← (do let __k_ca_64 ← (do let __k_tr_63 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes b)); KayoBody.err __k_tr_63); pure (KTopItem.Query n ps rt __k_ca_64)); pure (Except.ok __k_arg_65)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut String (Except String KTopItem)) Except.error
-def kayo_desugar_top_item_pipes_body : kayo_desugar_top_item_pipesIn → KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut Empty kayo_desugar_top_item_pipesOut
-  | .call_desugar_top_item_pipes item => do let v ← __kayo_body_desugar_top_item_pipes item; pure (.ret_desugar_top_item_pipes v)
-def kayo_desugar_top_item_pipes_step (r : kayo_desugar_top_item_pipesIn → Outcome kayo_desugar_top_item_pipesOut) (s : kayo_desugar_top_item_pipesIn) := (kayo_desugar_top_item_pipes_body s).run r
-theorem kayo_desugar_top_item_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_top_item_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_top_item_pipes_body)
-def __kayo_fn_desugar_top_item_pipes_fuel (fuel : Nat) (item : KTopItem) : Outcome (Except String KTopItem) := do
-  match ← runFuel kayo_desugar_top_item_pipes_step fuel (.call_desugar_top_item_pipes item) with
-  | .ret_desugar_top_item_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_top_item_pipes := @__kayo_fn_desugar_top_item_pipes_fuel
-def __kayo_fn_desugar_top_item_pipes (item : KTopItem) : Outcome (Except String KTopItem) := __kayo_fn_desugar_top_item_pipes_fuel defaultFuel item
-end
-@[expose] section
-inductive kayo_desugar_top_items_pipesIn where
-  | call_desugar_top_items_pipes (items : (List KTopItem))
-inductive kayo_desugar_top_items_pipesOut where
-  | ret_desugar_top_items_pipes : (Except String (List KTopItem)) → kayo_desugar_top_items_pipesOut
-abbrev __kayo_req_desugar_top_items_pipes {ε : Type} (items : (List KTopItem)) : KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut ε (Except String (List KTopItem)) :=
-  KayoBody.bind (KayoBody.request (.call_desugar_top_items_pipes items)) fun
-    | .ret_desugar_top_items_pipes v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_desugar_top_items_pipes (items : (List KTopItem)) : KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut Empty (Except String (List KTopItem)) :=
-  KayoBody.finish ((match items with | [] => (pure (Except.ok ([] : List KTopItem))) | (it :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_top_item_pipes it)); KayoBody.err __k_tr_0); (let it2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_top_items_pipes rest)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([it2] ++ r2)))))))) : KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut String (Except String (List KTopItem))) Except.error
-def kayo_desugar_top_items_pipes_body : kayo_desugar_top_items_pipesIn → KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut Empty kayo_desugar_top_items_pipesOut
-  | .call_desugar_top_items_pipes items => do let v ← __kayo_body_desugar_top_items_pipes items; pure (.ret_desugar_top_items_pipes v)
-def kayo_desugar_top_items_pipes_step (r : kayo_desugar_top_items_pipesIn → Outcome kayo_desugar_top_items_pipesOut) (s : kayo_desugar_top_items_pipesIn) := (kayo_desugar_top_items_pipes_body s).run r
-theorem kayo_desugar_top_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_top_items_pipes_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_top_items_pipes_body)
-def __kayo_fn_desugar_top_items_pipes_fuel (fuel : Nat) (items : (List KTopItem)) : Outcome (Except String (List KTopItem)) := do
-  match ← runFuel kayo_desugar_top_items_pipes_step fuel (.call_desugar_top_items_pipes items) with
-  | .ret_desugar_top_items_pipes v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_desugar_top_items_pipes := @__kayo_fn_desugar_top_items_pipes_fuel
-def __kayo_fn_desugar_top_items_pipes (items : (List KTopItem)) : Outcome (Except String (List KTopItem)) := __kayo_fn_desugar_top_items_pipes_fuel defaultFuel items
-end
-def __kayo_fn_desugar_program_pipes (prog : KProgram) : Outcome (Except String KProgram) :=
-  (KayoBody.finish ((match prog with | (KProgram.Program items tests) => (do let __k_arg_4 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_top_items_pipes items)); KayoBody.err __k_tr_0); let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_tests_pipes tests)); KayoBody.err __k_tr_2); pure (KProgram.Program __k_ca_1 __k_ca_3)); pure (Except.ok __k_arg_4))) : KayoBody Unit Unit String (Except String KProgram)) Except.error : KayoBody Unit Unit Empty (Except String KProgram)).run (fun _ => .timeout)
 def __kayo_fn_check_in_scope (prog : KProgram) (initial : CheckEnv) : Outcome (Except String KChecked) :=
-  (KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← (KayoLift.kLift (__kayo_fn_check_param_minimums prog)); KayoBody.err __k_tr_0); (do let __k_lv_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_program_pipes prog)); KayoBody.err __k_tr_2); (let prog := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← (KayoLift.kLift (__kayo_fn_check_type_params_unique prog)); KayoBody.err __k_tr_4); (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_check_try_targets prog)); KayoBody.err __k_tr_6); (do let __k_lv_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_check_mutual_recursion_measures prog)); KayoBody.err __k_tr_8); (do let __k_scrut_10 ← (KayoBody.lift (__kayo_fn_check_recovering prog initial)); (match __k_scrut_10 with | (Except.error "const-nat-out-of-range") => (do let __k_lv_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_check_recovering prog ({ initial with any_nat := true } : CheckEnv))); KayoBody.err __k_tr_11); (pure (Except.error "const-nat-out-of-range"))) | other => (pure other))))))))) : KayoBody Unit Unit String (Except String KChecked)) Except.error : KayoBody Unit Unit Empty (Except String KChecked)).run (fun _ => .timeout)
+  (KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← (KayoLift.kLift (__kayo_fn_check_param_minimums prog)); KayoBody.err __k_tr_0); (do let __k_lv_3 ← (do let __k_tr_2 ← (KayoLift.kLift (__kayo_fn_check_type_params_unique prog)); KayoBody.err __k_tr_2); (do let __k_lv_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_check_try_targets prog)); KayoBody.err __k_tr_4); (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_check_mutual_recursion_measures prog)); KayoBody.err __k_tr_6); (do let __k_scrut_8 ← (KayoBody.lift (__kayo_fn_check_recovering prog initial)); (match __k_scrut_8 with | (Except.error "const-nat-out-of-range") => (do let __k_lv_10 ← (do let __k_tr_9 ← (KayoBody.lift (__kayo_fn_check_recovering prog ({ initial with any_nat := true } : CheckEnv))); KayoBody.err __k_tr_9); (pure (Except.error "const-nat-out-of-range"))) | other => (pure other))))))) : KayoBody Unit Unit String (Except String KChecked)) Except.error : KayoBody Unit Unit Empty (Except String KChecked)).run (fun _ => .timeout)
 def __kayo_fn_collect_imported_seen (items : (List KTopItem)) (env : CheckEnv) : KayoRes CheckEnv :=
   (match items with | [] => (pure env) | ((KTopItem.TapesGroup n _) :: rest) => (KayoLift.kLift (__kayo_fn_collect_imported_seen rest ({ env with seen_tapes_groups := (KayoSet.insert (env).seen_tapes_groups n) } : CheckEnv))) | ((KTopItem.TokensGroup n _) :: rest) => (KayoLift.kLift (__kayo_fn_collect_imported_seen rest ({ env with seen_tokens_groups := (KayoSet.insert (env).seen_tokens_groups n) } : CheckEnv))) | (_ :: rest) => (KayoLift.kLift (__kayo_fn_collect_imported_seen rest env)))
 def __kayo_fn_empty_check_env : CheckEnv :=
@@ -6681,6 +6037,8 @@ def __kayo_fn_v2_subject (t : KType) (gps : (List KGenericParam)) (d : V2Decls) 
   (let __k_scrut_0 := (__kayo_fn_v2_type_head t); (match __k_scrut_0 with | Option.none => (pure (Except.error "refinement-invalid-subject")) | (Option.some (x, args)) => (do let __k_scrut_1 ← (KayoLift.kLift (__kayo_fn_v2_find_param gps x)); (match __k_scrut_1 with | (Option.some (KGenericParam.Type _)) => (if ((UInt64.ofNat (args).length) == (0 : UInt64)) then (pure (Except.ok (true, (x, (args, Option.none))))) else (pure (Except.error "refinement-invalid-subject"))) | (Option.some (KGenericParam.Bound _ b)) => (if ((UInt64.ofNat (args).length) == (0 : UInt64)) then (pure (Except.ok (true, (x, (args, (Option.some b)))))) else (pure (Except.error "refinement-invalid-subject"))) | (Option.some _) => (pure (Except.error "refinement-invalid-subject")) | Option.none => (let __k_scrut_2 := (KayoMap.get (d).machines x); (match __k_scrut_2 with | (Option.some md) => (do let __k_if_6 ← (do let __k_cmp_5 ← (do let __k_l_4 ← (do let __k_fb_3 ← (KayoLift.kLift (__kayo_fn_v2_machine_sig md)); pure (__k_fb_3).fst); pure (UInt64.ofNat (__k_l_4).length)); pure (__k_cmp_5 == (UInt64.ofNat (args).length))); if __k_if_6 then (pure (Except.ok (false, (x, (args, Option.none))))) else (pure (Except.error "refinement-invalid-subject"))) | Option.none => (do let __k_if_8 ← (do let __k_sc_7 ← (if (KayoSet.contains (d).kinds x) then pure true else (pure (KayoMap.contains (d).abis x))); if __k_sc_7 then pure true else (KayoLift.kLift (__kayo_fn_list_contains_str ["Option", "Result", "List", "Map", "Set", "Pool", "Trace", "Cst", "Span"] x))); if __k_if_8 then (pure (Except.error "refinement-invalid-subject")) else (pure (Except.error "type-mismatch")))))))))
 def __kayo_fn_v2_check_refinement (g : KGenericParams) (imp_ty : KType) (spec_ty : KType) (fs : (List KRefineField)) (d : V2Decls) : Outcome (Except String Unit) :=
   (KayoBody.finish ((let gps := (__kayo_fn_v2_generic_params g); (do let __k_lv_10 ← (do let __k_tr_1 ← (do let __k_fl_2 ← (pure gps); let __k_fi_3 ← (pure (Except.ok ())); __k_fl_2.foldlM (fun prev p => (do let __k_lv_5 ← (do let __k_tr_4 ← (pure prev); KayoBody.err __k_tr_4); (match p with | (KGenericParam.RefBound _ i s) => (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoLift.kLift (__kayo_fn_v2_subject i gps d)); KayoBody.err __k_tr_6); (do let __k_lv_9 ← (do let __k_tr_8 ← (KayoLift.kLift (__kayo_fn_v2_subject s gps d)); KayoBody.err __k_tr_8); (pure (Except.ok ())))) | _ => (KayoBody.lift (__kayo_fn_v2_check_bound p gps d))))) __k_fi_3); KayoBody.err __k_tr_1); (do let __k_lv_12 ← (do let __k_tr_11 ← (KayoLift.kLift (__kayo_fn_v2_subject imp_ty gps d)); KayoBody.err __k_tr_11); (let imp := __k_lv_12; (do let __k_lv_14 ← (do let __k_tr_13 ← (KayoLift.kLift (__kayo_fn_v2_subject spec_ty gps d)); KayoBody.err __k_tr_13); (let spec := __k_lv_14; (do let __k_lv_17 ← (do let __k_a_15 ← (KayoLift.kLift (__kayo_fn_v2_observable imp d)); let __k_b_16 ← (KayoLift.kLift (__kayo_fn_v2_observable spec d)); pure (__k_a_15 ++ __k_b_16)); (let valid := __k_lv_17; (do let __k_lv_20 ← (do let __k_fl_18 ← (pure fs); let __k_fi_19 ← (pure ([] : List String)); __k_fl_18.foldlM (fun acc f => (match f with | (KRefineField.Observes ids) => (pure (acc ++ (__kayo_fn_id_list_vec ids))) | _ => (pure acc))) __k_fi_19); (let observes := __k_lv_20; (do let __k_lv_23 ← (do let __k_fl_21 ← (pure fs); let __k_fi_22 ← (pure ([] : List String)); __k_fl_21.foldlM (fun acc f => (match f with | (KRefineField.AllowUndef ids) => (pure (acc ++ (__kayo_fn_id_list_vec ids))) | _ => (pure acc))) __k_fi_22); (let undefs := __k_lv_23; (do let __k_if_28 ← (do let __k_sc_24 ← (KayoLift.kLift (__kayo_fn_has_dup_str observes (KayoSet.empty : KayoSet String))); if __k_sc_24 then pure true else (do let __k_fl_25 ← (pure observes); let __k_fi_26 ← (pure false); __k_fl_25.foldlM (fun bad o => (if bad then pure true else (do let __k_nb_27 ← (KayoLift.kLift (__kayo_fn_list_contains_str valid o)); pure (!__k_nb_27)))) __k_fi_26)); if __k_if_28 then (pure (Except.error "refinement-invalid-observes")) else (do let __k_if_29 ← (KayoLift.kLift (__kayo_fn_has_dup_str undefs (KayoSet.empty : KayoSet String))); if __k_if_29 then (pure (Except.error "refinement-invalid-allow-undef")) else (do let __k_fl_30 ← (pure fs); let __k_fi_31 ← (pure (Except.ok ())); __k_fl_30.foldlM (fun prev f => (do let __k_lv_33 ← (do let __k_tr_32 ← (pure prev); KayoBody.err __k_tr_32); (match f with | (KRefineField.Map e) => (KayoBody.lift (__kayo_fn_v2_check_map e imp spec d)) | _ => (pure (Except.ok ()))))) __k_fi_31))))))))))))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
+def __kayo_fn_v2_free_name (n : String) (kind : String) (bound : (KayoSet String)) (acc : (KayoSet String)) : (KayoSet String) :=
+  Id.run ((if (KayoSet.contains bound n) then (pure acc) else (pure (KayoSet.insert (KayoSet.insert acc n) (KayoConcat.kConcat kind n)))) : Id (KayoSet String))
 @[expose] section
 inductive kayo_v2_block_namesIn where
   | call_v2_block_names (b : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String))
@@ -6719,7 +6077,7 @@ def __kayo_body_v2_block_names (b : KBlock) (bound : (KayoSet String)) (acc : (K
 def __kayo_body_v2_block_scope (b : KBlock) (bound : (KayoSet String)) (acc : (KayoSet String)) : KayoBody kayo_v2_block_namesIn kayo_v2_block_namesOut Empty ((KayoSet String) × (KayoSet String)) :=
   (match b with | (KBlock.Empty ) => (pure (bound, acc)) | (KBlock.Tail e) => (do let __k_t2_0 ← ((__kayo_req_v2_expr_names e bound acc)); pure (bound, __k_t2_0)) | (KBlock.ExprSeq e rest) => (do let __k_arg_1 ← ((__kayo_req_v2_expr_names e bound acc)); (__kayo_req_v2_block_scope rest bound __k_arg_1)) | (KBlock.StmtSeq (KStmt.Let p t v) rest) => (do let __k_lv_2 ← (match t with | (Option.some ty) => (KayoBody.lift (__kayo_fn_v2_type_names ty acc)) | Option.none => (pure acc)); (let typed := __k_lv_2; (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_bind_pat_names_set p bound)); let __k_arg_4 ← ((__kayo_req_v2_expr_names v bound typed)); (__kayo_req_v2_block_scope rest __k_arg_3 __k_arg_4)))) | (KBlock.StmtSeq (KStmt.Requires v) rest) | (KBlock.StmtSeq (KStmt.Emit v) rest) | (KBlock.StmtSeq (KStmt.Discard v) rest) | (KBlock.StmtSeq (KStmt.Expr v) rest) => (do let __k_arg_5 ← ((__kayo_req_v2_expr_names v bound acc)); (__kayo_req_v2_block_scope rest bound __k_arg_5)))
 def __kayo_body_v2_expr_names (e : KExpr) (bound : (KayoSet String)) (acc : (KayoSet String)) : KayoBody kayo_v2_block_namesIn kayo_v2_block_namesOut Empty (KayoSet String) :=
-  (match e with | (KExpr.Var n) => (if (KayoSet.contains bound n) then (pure acc) else (pure (KayoSet.insert acc n))) | (KExpr.Unconstrained t) => (KayoBody.lift (__kayo_fn_v2_type_names t acc)) | (KExpr.Inst ts target) => (do let __k_arg_2 ← (do let __k_fl_0 ← (pure ts); let __k_fi_1 ← (pure acc); __k_fl_0.foldlM (fun s t => (KayoBody.lift (__kayo_fn_v2_type_names t s))) __k_fi_1); (__kayo_req_v2_expr_names target bound __k_arg_2)) | (KExpr.Turbofish n ts tail) => ((__kayo_req_v2_expr_names (__kayo_fn_turbofish_inst n ts tail) bound acc)) | (KExpr.Block b) => ((__kayo_req_v2_block_names b bound acc)) | (KExpr.Tuple a rest) => (do let __k_arg_3 ← ((__kayo_req_v2_expr_names a bound acc)); (__kayo_req_v2_exprs_names rest bound __k_arg_3)) | (KExpr.List es) => (do let __k_fl_4 ← (pure es); let __k_fi_5 ← (pure acc); __k_fl_4.foldlM (fun s el => (match el with | (KListElem.Expr x) | (KListElem.Spread x) => ((__kayo_req_v2_expr_names x bound s)))) __k_fi_5) | (KExpr.StructLit n fs) | (KExpr.QualStruct n _ fs) | (KExpr.MachineInit n fs) | (KExpr.MachineRun n fs) => ((__kayo_req_v2_inits_names fs bound (KayoSet.insert acc n))) | (KExpr.Call n args) | (KExpr.QualCall n _ args) => (do let __k_arg_6 ← ((__kayo_req_v2_expr_names (KExpr.Var n) bound acc)); (__kayo_req_v2_exprs_names args bound __k_arg_6)) | (KExpr.QualPath n _) => (pure (KayoSet.insert acc n)) | (KExpr.MethodCall b _ args) => (do let __k_arg_7 ← ((__kayo_req_v2_expr_names b bound acc)); (__kayo_req_v2_exprs_names args bound __k_arg_7)) | (KExpr.Field a _) | (KExpr.Index a _) | (KExpr.Try a) | (KExpr.IsPat a _) | (KExpr.Neg a) | (KExpr.Not a) => ((__kayo_req_v2_expr_names a bound acc)) | (KExpr.Handle a arms) => (do let __k_fl_8 ← (pure arms); let __k_fi_9 ← ((__kayo_req_v2_expr_names a bound acc)); __k_fl_8.foldlM (fun s arm => (match arm with | (KHandleArm.Arm sp rhs) => (do let __k_arg_10 ← (KayoBody.lift (__kayo_fn_bind_state_pat_names_set sp bound)); (__kayo_req_v2_expr_names rhs __k_arg_10 s)))) __k_fi_9) | (KExpr.HandleEffect a binds) => (do let __k_fl_11 ← (KayoLift.kLift (__kayo_fn_effect_binds_vec binds)); let __k_fi_12 ← ((__kayo_req_v2_expr_names a bound acc)); __k_fl_11.foldlM (fun s b => ((__kayo_req_v2_expr_names (KExpr.Var (b).snd) bound s))) __k_fi_12) | (KExpr.Mul a b) | (KExpr.Div a b) | (KExpr.Rem a b) | (KExpr.Add a b) | (KExpr.Sub a b) | (KExpr.Concat a b) | (KExpr.Shl a b) | (KExpr.Shr a b) | (KExpr.BitAnd a b) | (KExpr.BitXor a b) | (KExpr.BitOr a b) | (KExpr.Eq a b) | (KExpr.Ne a b) | (KExpr.Lt a b) | (KExpr.Le a b) | (KExpr.Gt a b) | (KExpr.Ge a b) | (KExpr.And a b) | (KExpr.Or a b) | (KExpr.Implies a b) | (KExpr.Pipe a b) => (do let __k_arg_13 ← ((__kayo_req_v2_expr_names a bound acc)); (__kayo_req_v2_expr_names b bound __k_arg_13)) | (KExpr.If (KCondExpr.Wrap c) tb el) => (do let __k_lv_15 ← (do let __k_arg_14 ← ((__kayo_req_v2_expr_names c bound acc)); (__kayo_req_v2_block_names tb bound __k_arg_14)); (let s1 := __k_lv_15; (match el with | (Option.some x) => ((__kayo_req_v2_expr_names x bound s1)) | Option.none => (pure s1)))) | (KExpr.Match (KCondExpr.Wrap scr) arms) => (do let __k_fl_16 ← (pure arms); let __k_fi_17 ← ((__kayo_req_v2_expr_names scr bound acc)); __k_fl_16.foldlM (fun s arm => (match arm with | (KMatchArm.Arm p wh rhs) => (do let __k_lv_20 ← (match wh with | (Option.some wb) => (do let __k_arg_18 ← (KayoBody.lift (__kayo_fn_bind_pat_names_set p bound)); (__kayo_req_v2_block_scope wb __k_arg_18 s)) | Option.none => (do let __k_t1_19 ← (KayoBody.lift (__kayo_fn_bind_pat_names_set p bound)); pure (__k_t1_19, s))); (let __k_p1_21 := (__k_lv_20).1; let __k_p2_22 := (__k_lv_20).2; (let b2 := __k_p1_21; (let s2 := __k_p2_22; ((__kayo_req_v2_expr_names rhs b2 s2)))))))) __k_fi_17) | (KExpr.Lambda ps body) => (do let __k_arg_23 ← (KayoBody.lift (__kayo_fn_bind_pats_names_set (__kayo_fn_pat_list_vec ps) bound)); (__kayo_req_v2_expr_names body __k_arg_23 acc)) | (KExpr.Forall x dom body) | (KExpr.Exists x dom body) => (do let __k_arg_24 ← ((__kayo_req_v2_expr_names (KExpr.Var dom) bound acc)); (__kayo_req_v2_expr_names body (KayoSet.insert bound x) __k_arg_24)) | (KExpr.Let p t v body) => (do let __k_lv_25 ← (match t with | (Option.some ty) => (KayoBody.lift (__kayo_fn_v2_type_names ty acc)) | Option.none => (pure acc)); (let typed := __k_lv_25; (do let __k_arg_26 ← (KayoBody.lift (__kayo_fn_bind_pat_names_set p bound)); let __k_arg_27 ← ((__kayo_req_v2_expr_names v bound typed)); (__kayo_req_v2_expr_names body __k_arg_26 __k_arg_27)))) | _ => (pure acc))
+  (match e with | (KExpr.Var n) => (pure (__kayo_fn_v2_free_name n "value:" bound acc)) | (KExpr.Unconstrained t) => (KayoBody.lift (__kayo_fn_v2_type_names t acc)) | (KExpr.Inst ts target) => (do let __k_arg_2 ← (do let __k_fl_0 ← (pure ts); let __k_fi_1 ← (pure acc); __k_fl_0.foldlM (fun s t => (KayoBody.lift (__kayo_fn_v2_type_names t s))) __k_fi_1); (__kayo_req_v2_expr_names target bound __k_arg_2)) | (KExpr.Turbofish n ts tail) => ((__kayo_req_v2_expr_names (__kayo_fn_turbofish_inst n ts tail) bound acc)) | (KExpr.Block b) => ((__kayo_req_v2_block_names b bound acc)) | (KExpr.Tuple a rest) => (do let __k_arg_3 ← ((__kayo_req_v2_expr_names a bound acc)); (__kayo_req_v2_exprs_names rest bound __k_arg_3)) | (KExpr.List es) => (do let __k_fl_4 ← (pure es); let __k_fi_5 ← (pure acc); __k_fl_4.foldlM (fun s el => (match el with | (KListElem.Expr x) | (KListElem.Spread x) => ((__kayo_req_v2_expr_names x bound s)))) __k_fi_5) | (KExpr.StructLit n fs) | (KExpr.QualStruct n _ fs) | (KExpr.MachineInit n fs) | (KExpr.MachineRun n fs) => ((__kayo_req_v2_inits_names fs bound (KayoSet.insert acc n))) | (KExpr.Call n args) | (KExpr.QualCall n _ args) => ((__kayo_req_v2_exprs_names args bound (__kayo_fn_v2_free_name n "call:" bound acc))) | (KExpr.QualPath n _) => (pure (KayoSet.insert acc n)) | (KExpr.MethodCall b _ args) => (do let __k_arg_6 ← ((__kayo_req_v2_expr_names b bound acc)); (__kayo_req_v2_exprs_names args bound __k_arg_6)) | (KExpr.Field a _) | (KExpr.Index a _) | (KExpr.Try a) | (KExpr.IsPat a _) | (KExpr.Neg a) | (KExpr.Not a) => ((__kayo_req_v2_expr_names a bound acc)) | (KExpr.Handle a arms) => (do let __k_fl_7 ← (pure arms); let __k_fi_8 ← ((__kayo_req_v2_expr_names a bound acc)); __k_fl_7.foldlM (fun s arm => (match arm with | (KHandleArm.Arm sp rhs) => (do let __k_arg_9 ← (KayoBody.lift (__kayo_fn_bind_state_pat_names_set sp bound)); (__kayo_req_v2_expr_names rhs __k_arg_9 s)))) __k_fi_8) | (KExpr.HandleEffect a binds) => (do let __k_fl_10 ← (KayoLift.kLift (__kayo_fn_effect_binds_vec binds)); let __k_fi_11 ← ((__kayo_req_v2_expr_names a bound acc)); __k_fl_10.foldlM (fun s b => ((__kayo_req_v2_expr_names (KExpr.Var (b).snd) bound s))) __k_fi_11) | (KExpr.Mul a b) | (KExpr.Div a b) | (KExpr.Rem a b) | (KExpr.Add a b) | (KExpr.Sub a b) | (KExpr.Concat a b) | (KExpr.Shl a b) | (KExpr.Shr a b) | (KExpr.BitAnd a b) | (KExpr.BitXor a b) | (KExpr.BitOr a b) | (KExpr.Eq a b) | (KExpr.Ne a b) | (KExpr.Lt a b) | (KExpr.Le a b) | (KExpr.Gt a b) | (KExpr.Ge a b) | (KExpr.And a b) | (KExpr.Or a b) | (KExpr.Implies a b) | (KExpr.Pipe a b) => (do let __k_arg_12 ← ((__kayo_req_v2_expr_names a bound acc)); (__kayo_req_v2_expr_names b bound __k_arg_12)) | (KExpr.If (KCondExpr.Wrap c) tb el) => (do let __k_lv_14 ← (do let __k_arg_13 ← ((__kayo_req_v2_expr_names c bound acc)); (__kayo_req_v2_block_names tb bound __k_arg_13)); (let s1 := __k_lv_14; (match el with | (Option.some x) => ((__kayo_req_v2_expr_names x bound s1)) | Option.none => (pure s1)))) | (KExpr.Match (KCondExpr.Wrap scr) arms) => (do let __k_fl_15 ← (pure arms); let __k_fi_16 ← ((__kayo_req_v2_expr_names scr bound acc)); __k_fl_15.foldlM (fun s arm => (match arm with | (KMatchArm.Arm p wh rhs) => (do let __k_lv_19 ← (match wh with | (Option.some wb) => (do let __k_arg_17 ← (KayoBody.lift (__kayo_fn_bind_pat_names_set p bound)); (__kayo_req_v2_block_scope wb __k_arg_17 s)) | Option.none => (do let __k_t1_18 ← (KayoBody.lift (__kayo_fn_bind_pat_names_set p bound)); pure (__k_t1_18, s))); (let __k_p1_20 := (__k_lv_19).1; let __k_p2_21 := (__k_lv_19).2; (let b2 := __k_p1_20; (let s2 := __k_p2_21; ((__kayo_req_v2_expr_names rhs b2 s2)))))))) __k_fi_16) | (KExpr.Lambda ps body) => (do let __k_arg_22 ← (KayoBody.lift (__kayo_fn_bind_pats_names_set (__kayo_fn_pat_list_vec ps) bound)); (__kayo_req_v2_expr_names body __k_arg_22 acc)) | (KExpr.Forall x dom body) | (KExpr.Exists x dom body) => (do let __k_arg_23 ← ((__kayo_req_v2_expr_names (KExpr.Var dom) bound acc)); (__kayo_req_v2_expr_names body (KayoSet.insert bound x) __k_arg_23)) | (KExpr.Let p t v body) => (do let __k_lv_24 ← (match t with | (Option.some ty) => (KayoBody.lift (__kayo_fn_v2_type_names ty acc)) | Option.none => (pure acc)); (let typed := __k_lv_24; (do let __k_arg_25 ← (KayoBody.lift (__kayo_fn_bind_pat_names_set p bound)); let __k_arg_26 ← ((__kayo_req_v2_expr_names v bound typed)); (__kayo_req_v2_expr_names body __k_arg_25 __k_arg_26)))) | _ => (pure acc))
 def __kayo_body_v2_exprs_names (es : (List KExpr)) (bound : (KayoSet String)) (acc : (KayoSet String)) : KayoBody kayo_v2_block_namesIn kayo_v2_block_namesOut Empty (KayoSet String) :=
   (do let __k_fl_0 ← (pure es); let __k_fi_1 ← (pure acc); __k_fl_0.foldlM (fun s e => ((__kayo_req_v2_expr_names e bound s))) __k_fi_1)
 def __kayo_body_v2_inits_names (fs : (List KFieldInit)) (bound : (KayoSet String)) (acc : (KayoSet String)) : KayoBody kayo_v2_block_namesIn kayo_v2_block_namesOut Empty (KayoSet String) :=
@@ -7101,8 +6459,8 @@ def __kayo_fn_v2_relational (laws : (List (String × (KayoSet String)))) (rels :
 end
 def __kayo_fn_v2_tape_groups (items : (List KTopItem)) : (KayoMap String (List KTapeDecl)) :=
   Id.run ((do let __k_fl_0 ← (pure items); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String (List KTapeDecl))); __k_fl_0.foldlM (fun g it => (match it with | (KTopItem.TapesGroup n ts) => (pure (KayoMap.insert g n ts)) | _ => (pure g))) __k_fi_1) : Id (KayoMap String (List KTapeDecl)))
-def __kayo_fn_check_v2_module (name : String) (prog : KProgram) (all : (List KTopItem)) (mods : (List (String × KProgram))) : Outcome (Except String Unit) :=
-  (KayoBody.finish ((do let __k_lv_0 ← (pure prog); (match __k_lv_0 with | KProgram.Program __k_cv_51 __k_cv_52 => (let pub_items := __k_cv_51; (let tests := __k_cv_52; (do let __k_lv_1 ← (KayoLift.kLift (__kayo_fn_strip_pub pub_items)); (let own := __k_lv_1; (do let __k_lv_7 ← (do let __k_tr_2 ← (do let __k_arg_6 ← (do let __k_arg_5 ← (do let __k_a_4 ← (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_v2_module_decls mods)); KayoLift.kLift (__kayo_fn_v2_imported own __k_arg_3)); pure (__k_a_4 ++ own)); pure (__kayo_fn_v2_tape_groups __k_arg_5)); KayoBody.lift (__kayo_fn_v2_check_public pub_items __k_arg_6)); KayoBody.err __k_tr_2); (if (!(__kayo_fn_v2_present all)) then (pure (Except.ok ())) else (do let __k_lv_8 ← (KayoLift.kLift (__kayo_fn_strip_pub pub_items)); (let items := __k_lv_8; (do let __k_lv_9 ← (KayoLift.kLift (__kayo_fn_v2_decls all)); (let d := __k_lv_9; (do let __k_lv_11 ← (do let __k_tr_10 ← (KayoBody.lift (__kayo_fn_v2_check_transparent pub_items)); KayoBody.err __k_tr_10); (do let __k_lv_21 ← (do let __k_tr_12 ← (do let __k_arg_20 ← (if ((UInt64.ofNat ((d).rel_flags).length) == (0 : UInt64)) then (pure ([] : List (String × Bool))) else (do let __k_arg_19 ← (do let __k_fl_13 ← (pure (__kayo_fn_v2_all_laws all)); let __k_fi_14 ← (pure ([] : List (String × (KayoSet String)))); __k_fl_13.foldlM (fun __fold_acc_0 __fold_el_1 => (let l := __fold_el_1; (do let __k_e_18 ← (do let __k_t1_16 ← (KayoLift.kLift (__kayo_fn_v2_law_name l)); let __k_t2_17 ← (KayoBody.lift (__kayo_fn_v2_law_names l)); pure (__k_t1_16, __k_t2_17)); pure (__fold_acc_0 ++ [__k_e_18])))) __k_fi_14); KayoBody.lift (__kayo_fn_v2_relational __k_arg_19 (d).rel_flags))); KayoBody.lift (__kayo_fn_v2_check_relations items tests __k_arg_20)); KayoBody.err __k_tr_12); (do let __k_lv_31 ← (do let __k_tr_22 ← (do let __k_fl_23 ← (pure items); let __k_fi_24 ← (pure (Except.ok ())); __k_fl_23.foldlM (fun prev it => (do let __k_lv_26 ← (do let __k_tr_25 ← (pure prev); KayoBody.err __k_tr_25); (match it with | (KTopItem.Machine md) => (do let __k_lv_30 ← (do let __k_tr_27 ← (do let __k_arg_29 ← (do let __k_fb_28 ← (KayoLift.kLift (__kayo_fn_v2_machine_sig md)); pure (__k_fb_28).fst); KayoBody.lift (__kayo_fn_v2_check_bounds __k_arg_29 d)); KayoBody.err __k_tr_27); (KayoBody.lift (__kayo_fn_v2_check_machine_abi md d))) | (KTopItem.Abi _ g _) => (KayoBody.lift (__kayo_fn_v2_check_bounds (__kayo_fn_v2_generic_params g) d)) | (KTopItem.Fn (KFnDecl.Fn _ _ g _ _ _ _)) | (KTopItem.Fn (KFnDecl.TransparentFn _ _ g _ _ _ _)) | (KTopItem.Fn (KFnDecl.PartialFn _ _ g _ _ _ _)) | (KTopItem.Fn (KFnDecl.TransparentPartialFn _ _ g _ _ _ _)) => (KayoBody.lift (__kayo_fn_v2_check_bounds (__kayo_fn_v2_generic_params g) d)) | _ => (pure (Except.ok ()))))) __k_fi_24); KayoBody.err __k_tr_22); (do let __k_lv_33 ← (do let __k_tr_32 ← (KayoLift.kLift (__kayo_fn_v2_law_group_scope name pub_items mods)); KayoBody.err __k_tr_32); (let scope := __k_lv_33; (do let __k_fl_34 ← (pure items); let __k_fi_35 ← (pure (Except.ok ())); __k_fl_34.foldlM (fun prev it => (do let __k_lv_37 ← (do let __k_tr_36 ← (pure prev); KayoBody.err __k_tr_36); (match it with | (KTopItem.Law l) => (do let __k_arg_38 ← (KayoLift.kLift (__kayo_fn_v2_law_using l)); KayoLift.kLift (__kayo_fn_v2_check_using __k_arg_38 scope)) | (KTopItem.LawGroup _ _ ls) => (KayoLift.kLift (__kayo_fn_v2_check_laws ls scope)) | (KTopItem.Abi _ _ its) => (do let __k_arg_43 ← (do let __k_fl_39 ← (pure its); let __k_fi_40 ← (pure ([] : List KLawDecl)); __k_fl_39.foldlM (fun __fold_acc_2 __fold_el_3 => (let ai := __fold_el_3; (do let __k_scrut_42 ← (match ai with | (KAbiItem.Law l) => (pure (Option.some l)) | _ => (pure Option.none)); (match __k_scrut_42 with | (Option.some __fm_val_4) => (pure (__fold_acc_2 ++ [__fm_val_4])) | Option.none => (pure __fold_acc_2))))) __k_fi_40); KayoLift.kLift (__kayo_fn_v2_check_laws __k_arg_43 scope)) | (KTopItem.Effect _ hs) => (do let __k_arg_48 ← (do let __k_fl_44 ← (pure hs); let __k_fi_45 ← (pure ([] : List KLawDecl)); __k_fl_44.foldlM (fun __fold_acc_5 __fold_el_6 => (let h := __fold_el_6; (do let __k_scrut_47 ← (match h with | (KHookItem.Law l) => (pure (Option.some l)) | _ => (pure Option.none)); (match __k_scrut_47 with | (Option.some __fm_val_7) => (pure (__fold_acc_5 ++ [__fm_val_7])) | Option.none => (pure __fold_acc_5))))) __k_fi_45); KayoLift.kLift (__kayo_fn_v2_check_laws __k_arg_48 scope)) | (KTopItem.Refinement _ g imp spec fs us) => (do let __k_lv_50 ← (do let __k_tr_49 ← (KayoBody.lift (__kayo_fn_v2_check_refinement g imp spec fs d)); KayoBody.err __k_tr_49); (KayoLift.kLift (__kayo_fn_v2_check_using us scope))) | _ => (pure (Except.ok ()))))) __k_fi_35)))))))))))))))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
+def __kayo_fn_check_v2_module (name : String) (prog : KProgram) (written : (List KTopItem)) (all : (List KTopItem)) (mods : (List (String × KProgram))) : Outcome (Except String Unit) :=
+  (KayoBody.finish ((do let __k_lv_0 ← (pure prog); (match __k_lv_0 with | KProgram.Program __k_cv_51 __k_cv_52 => (let pub_items := __k_cv_51; (let tests := __k_cv_52; (do let __k_lv_1 ← (KayoLift.kLift (__kayo_fn_strip_pub pub_items)); (let own := __k_lv_1; (do let __k_lv_7 ← (do let __k_tr_2 ← (do let __k_arg_6 ← (do let __k_arg_5 ← (do let __k_a_4 ← (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_v2_module_decls mods)); KayoLift.kLift (__kayo_fn_v2_imported own __k_arg_3)); pure (__k_a_4 ++ own)); pure (__kayo_fn_v2_tape_groups __k_arg_5)); KayoBody.lift (__kayo_fn_v2_check_public pub_items __k_arg_6)); KayoBody.err __k_tr_2); (if (!(__kayo_fn_v2_present all)) then (pure (Except.ok ())) else (do let __k_lv_8 ← (KayoLift.kLift (__kayo_fn_strip_pub pub_items)); (let items := __k_lv_8; (do let __k_lv_9 ← (KayoLift.kLift (__kayo_fn_v2_decls all)); (let d := __k_lv_9; (do let __k_lv_11 ← (do let __k_tr_10 ← (KayoBody.lift (__kayo_fn_v2_check_transparent written)); KayoBody.err __k_tr_10); (do let __k_lv_21 ← (do let __k_tr_12 ← (do let __k_arg_20 ← (if ((UInt64.ofNat ((d).rel_flags).length) == (0 : UInt64)) then (pure ([] : List (String × Bool))) else (do let __k_arg_19 ← (do let __k_fl_13 ← (pure (__kayo_fn_v2_all_laws all)); let __k_fi_14 ← (pure ([] : List (String × (KayoSet String)))); __k_fl_13.foldlM (fun __fold_acc_0 __fold_el_1 => (let l := __fold_el_1; (do let __k_e_18 ← (do let __k_t1_16 ← (KayoLift.kLift (__kayo_fn_v2_law_name l)); let __k_t2_17 ← (KayoBody.lift (__kayo_fn_v2_law_names l)); pure (__k_t1_16, __k_t2_17)); pure (__fold_acc_0 ++ [__k_e_18])))) __k_fi_14); KayoBody.lift (__kayo_fn_v2_relational __k_arg_19 (d).rel_flags))); KayoBody.lift (__kayo_fn_v2_check_relations items tests __k_arg_20)); KayoBody.err __k_tr_12); (do let __k_lv_31 ← (do let __k_tr_22 ← (do let __k_fl_23 ← (pure items); let __k_fi_24 ← (pure (Except.ok ())); __k_fl_23.foldlM (fun prev it => (do let __k_lv_26 ← (do let __k_tr_25 ← (pure prev); KayoBody.err __k_tr_25); (match it with | (KTopItem.Machine md) => (do let __k_lv_30 ← (do let __k_tr_27 ← (do let __k_arg_29 ← (do let __k_fb_28 ← (KayoLift.kLift (__kayo_fn_v2_machine_sig md)); pure (__k_fb_28).fst); KayoBody.lift (__kayo_fn_v2_check_bounds __k_arg_29 d)); KayoBody.err __k_tr_27); (KayoBody.lift (__kayo_fn_v2_check_machine_abi md d))) | (KTopItem.Abi _ g _) => (KayoBody.lift (__kayo_fn_v2_check_bounds (__kayo_fn_v2_generic_params g) d)) | (KTopItem.Fn (KFnDecl.Fn _ _ g _ _ _ _)) | (KTopItem.Fn (KFnDecl.TransparentFn _ _ g _ _ _ _)) | (KTopItem.Fn (KFnDecl.PartialFn _ _ g _ _ _ _)) | (KTopItem.Fn (KFnDecl.TransparentPartialFn _ _ g _ _ _ _)) => (KayoBody.lift (__kayo_fn_v2_check_bounds (__kayo_fn_v2_generic_params g) d)) | _ => (pure (Except.ok ()))))) __k_fi_24); KayoBody.err __k_tr_22); (do let __k_lv_33 ← (do let __k_tr_32 ← (KayoLift.kLift (__kayo_fn_v2_law_group_scope name pub_items mods)); KayoBody.err __k_tr_32); (let scope := __k_lv_33; (do let __k_fl_34 ← (pure items); let __k_fi_35 ← (pure (Except.ok ())); __k_fl_34.foldlM (fun prev it => (do let __k_lv_37 ← (do let __k_tr_36 ← (pure prev); KayoBody.err __k_tr_36); (match it with | (KTopItem.Law l) => (do let __k_arg_38 ← (KayoLift.kLift (__kayo_fn_v2_law_using l)); KayoLift.kLift (__kayo_fn_v2_check_using __k_arg_38 scope)) | (KTopItem.LawGroup _ _ ls) => (KayoLift.kLift (__kayo_fn_v2_check_laws ls scope)) | (KTopItem.Abi _ _ its) => (do let __k_arg_43 ← (do let __k_fl_39 ← (pure its); let __k_fi_40 ← (pure ([] : List KLawDecl)); __k_fl_39.foldlM (fun __fold_acc_2 __fold_el_3 => (let ai := __fold_el_3; (do let __k_scrut_42 ← (match ai with | (KAbiItem.Law l) => (pure (Option.some l)) | _ => (pure Option.none)); (match __k_scrut_42 with | (Option.some __fm_val_4) => (pure (__fold_acc_2 ++ [__fm_val_4])) | Option.none => (pure __fold_acc_2))))) __k_fi_40); KayoLift.kLift (__kayo_fn_v2_check_laws __k_arg_43 scope)) | (KTopItem.Effect _ hs) => (do let __k_arg_48 ← (do let __k_fl_44 ← (pure hs); let __k_fi_45 ← (pure ([] : List KLawDecl)); __k_fl_44.foldlM (fun __fold_acc_5 __fold_el_6 => (let h := __fold_el_6; (do let __k_scrut_47 ← (match h with | (KHookItem.Law l) => (pure (Option.some l)) | _ => (pure Option.none)); (match __k_scrut_47 with | (Option.some __fm_val_7) => (pure (__fold_acc_5 ++ [__fm_val_7])) | Option.none => (pure __fold_acc_5))))) __k_fi_45); KayoLift.kLift (__kayo_fn_v2_check_laws __k_arg_48 scope)) | (KTopItem.Refinement _ g imp spec fs us) => (do let __k_lv_50 ← (do let __k_tr_49 ← (KayoBody.lift (__kayo_fn_v2_check_refinement g imp spec fs d)); KayoBody.err __k_tr_49); (KayoLift.kLift (__kayo_fn_v2_check_using us scope))) | _ => (pure (Except.ok ()))))) __k_fi_35)))))))))))))))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
 @[expose] section
 inductive kayo_v2_args_at_leastIn where
   | call_v2_args_at_least (ps : (List KGenericParam)) (args : (List KType)) (bounds : (KayoMap String Int))
@@ -7234,8 +6592,8 @@ def __kayo_fn_v2_reach (todo : (List String)) (g : (KayoMap String (Bool × ((Li
 end
 def __kayo_fn_v2_check_recursion (mods : (List (String × (List KTopItem)))) : Outcome (Except String Unit) :=
   (KayoBody.finish ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_v2_inst_graph mods)); (let g := __k_lv_0; (do let __k_lv_4 ← (do let __k_fl_1 ← (pure (g).entries); let __k_fi_2 ← (pure ([] : List String)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let e := __fold_el_1; (pure (__fold_acc_0 ++ [(e).fst])))) __k_fi_2); (let names := __k_lv_4; (do let __k_lv_8 ← (do let __k_fl_5 ← (pure names); let __k_fi_6 ← (pure (KayoMap.empty : KayoMap String (KayoSet String))); __k_fl_5.foldlM (fun m n => (do let __k_v_7 ← (KayoBody.lift (__kayo_fn_v2_reach [n] g (KayoSet.empty : KayoSet String))); pure (KayoMap.insert m n __k_v_7))) __k_fi_6); (let reach := __k_lv_8; (do let __k_fl_9 ← (pure names); let __k_fi_10 ← (pure (Except.ok ())); __k_fl_9.foldlM (fun prev a => (do let __k_lv_12 ← (do let __k_tr_11 ← (pure prev); KayoBody.err __k_tr_11); (do let __k_lv_13 ← (pure (KayoMap.getOr g a (false, (([] : List KGenericParam), ([] : List (String × (List KType))))))); (let __k_p1_20 := (__k_lv_13).1; let __k_p2_21 := (__k_lv_13).2; (let __k_p1_22 := (__k_p2_21).1; let __k_p2_23 := (__k_p2_21).2; (let gps := __k_p1_22; (let edges := __k_p2_23; (do let __k_lv_14 ← (KayoLift.kLift (__kayo_fn_v2_param_names gps)); (let params := __k_lv_14; (do let __k_lv_19 ← (do let __k_fl_15 ← (pure edges); let __k_fi_16 ← (pure false); __k_fl_15.foldlM (fun bad e => (if bad then pure true else (if (__kayo_fn_v2_mutual reach a (e).fst) then (do let __k_fl_17 ← (pure (e).snd); let __k_fi_18 ← (pure false); __k_fl_17.foldlM (fun b2 arg => (if b2 then pure true else (KayoBody.lift (__kayo_fn_v2_grows arg params)))) __k_fi_18) else pure false))) __k_fi_16); (let grows := __k_lv_19; (if grows then (pure (Except.error "polymorphic-recursion")) else (pure (Except.ok ())))))))))))))) __k_fi_10))))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
-def __kayo_fn_check_resolved_modules (mods : (List (String × KProgram))) : Outcome (Except String Unit) :=
-  (KayoBody.finish ((do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_v2_module_decls mods)); (let decls := __k_lv_0; (do let __k_lv_8 ← (do let __k_tr_1 ← (do let __k_fl_2 ← (pure decls); let __k_fi_3 ← (pure (Except.ok ())); __k_fl_2.foldlM (fun prev m => (do let __k_lv_5 ← (do let __k_tr_4 ← (pure prev); KayoBody.err __k_tr_4); (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoLift.kLift (__kayo_fn_check_callable_names (m).snd)); KayoBody.err __k_tr_6); (KayoLift.kLift (__kayo_fn_check_scope_slots (m).fst (m).snd mods))))) __k_fi_3); KayoBody.err __k_tr_1); (do let __k_lv_10 ← (do let __k_tr_9 ← (KayoBody.lift (__kayo_fn_v2_check_recursion decls)); KayoBody.err __k_tr_9); (do let __k_lv_13 ← (do let __k_fl_11 ← (pure decls); let __k_fi_12 ← (pure ([] : List KTopItem)); __k_fl_11.foldlM (fun acc m => (pure (acc ++ (m).snd))) __k_fi_12); (let items := __k_lv_13; (do let __k_lv_19 ← (do let __k_tr_14 ← (do let __k_fl_15 ← (pure mods); let __k_fi_16 ← (pure (Except.ok ())); __k_fl_15.foldlM (fun prev m => (do let __k_lv_18 ← (do let __k_tr_17 ← (pure prev); KayoBody.err __k_tr_17); (KayoBody.lift (__kayo_fn_check_v2_module (m).fst (m).snd items mods)))) __k_fi_16); KayoBody.err __k_tr_14); (do let __k_lv_21 ← (do let __k_tr_20 ← (KayoBody.lift (__kayo_fn_check_module_imports_from mods mods)); KayoBody.err __k_tr_20); (KayoBody.lift (__kayo_fn_v2_check_nat_ranges decls)))))))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
+def __kayo_fn_check_resolved_modules (mods : (List (String × KProgram))) (written : (List (String × KProgram))) : Outcome (Except String Unit) :=
+  (KayoBody.finish ((do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_v2_module_decls mods)); (let decls := __k_lv_0; (do let __k_lv_8 ← (do let __k_tr_1 ← (do let __k_fl_2 ← (pure decls); let __k_fi_3 ← (pure (Except.ok ())); __k_fl_2.foldlM (fun prev m => (do let __k_lv_5 ← (do let __k_tr_4 ← (pure prev); KayoBody.err __k_tr_4); (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoLift.kLift (__kayo_fn_check_callable_names (m).snd)); KayoBody.err __k_tr_6); (KayoLift.kLift (__kayo_fn_check_scope_slots (m).fst (m).snd mods))))) __k_fi_3); KayoBody.err __k_tr_1); (do let __k_lv_10 ← (do let __k_tr_9 ← (KayoBody.lift (__kayo_fn_v2_check_recursion decls)); KayoBody.err __k_tr_9); (do let __k_lv_13 ← (do let __k_fl_11 ← (pure decls); let __k_fi_12 ← (pure ([] : List KTopItem)); __k_fl_11.foldlM (fun acc m => (pure (acc ++ (m).snd))) __k_fi_12); (let items := __k_lv_13; (do let __k_lv_20 ← (do let __k_tr_14 ← (do let __k_fl_15 ← (pure mods); let __k_fi_16 ← (pure (Except.ok ())); __k_fl_15.foldlM (fun prev m => (do let __k_lv_18 ← (do let __k_tr_17 ← (pure prev); KayoBody.err __k_tr_17); (do let __k_arg_19 ← (KayoLift.kLift (__kayo_fn_module_items (m).fst written)); KayoBody.lift (__kayo_fn_check_v2_module (m).fst (m).snd __k_arg_19 items mods)))) __k_fi_16); KayoBody.err __k_tr_14); (do let __k_lv_22 ← (do let __k_tr_21 ← (KayoBody.lift (__kayo_fn_check_module_imports_from mods mods)); KayoBody.err __k_tr_21); (KayoBody.lift (__kayo_fn_v2_check_nat_ranges decls)))))))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
 @[expose] section
 inductive kayo_qualify_importIn where
   | call_qualify_import («prefix» : String) (it : KTopItem)
@@ -7261,6 +6619,1235 @@ def __kayo_fn_qualify_import («prefix» : String) (it : KTopItem) : Outcome KTo
 end
 def __kayo_fn_qualify_module (m : (String × KProgram)) : Outcome (String × KProgram) :=
   ((do let __k_lv_0 ← (pure m); (let __k_p1_9 := (__k_lv_0).1; let __k_p2_10 := (__k_lv_0).2; (let name := __k_p1_9; (let prog := __k_p2_10; (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_ctor_enum_name name (0 : UInt64) (UInt64.ofNat (name).utf8ByteSize))); (let package := __k_lv_1; (do let __k_lv_2 ← (if (package == "") then (pure "") else (pure (KayoConcat.kConcat package "::"))); (let «prefix» := __k_lv_2; (match prog with | (KProgram.Program items tests) => (do let __k_t2_8 ← (do let __k_ca_7 ← (do let __k_fl_3 ← (pure items); let __k_fi_4 ← (pure ([] : List KTopItem)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let it := __fold_el_1; (do let __k_e_6 ← (KayoBody.lift (__kayo_fn_qualify_import «prefix» it)); pure (__fold_acc_0 ++ [__k_e_6])))) __k_fi_4); pure (KProgram.Program __k_ca_7 tests)); pure (name, __k_t2_8))))))))))) : KayoBody Unit Unit Empty (String × KProgram)).run (fun _ => .timeout)
+def __kayo_fn_hide_consts (cs : NatScope) (names : (List String)) : NatScope :=
+  Id.run ((do let __k_sf_2 ← (do let __k_fl_0 ← (pure names); let __k_fi_1 ← (pure (cs).consts); __k_fl_0.foldlM (fun acc n => (pure (KayoMap.remove acc n))) __k_fi_1); pure ({ cs with consts := __k_sf_2 } : NatScope)) : Id NatScope)
+@[expose] section
+inductive kayo_resolve_argsIn where
+  | call_resolve_args (ts : (List KType)) (ps : (List KGenericParam)) (cs : NatScope)
+  | call_resolve_nat (t : KType) (cs : NatScope)
+  | call_resolve_type (t : KType) (cs : NatScope)
+  | call_resolve_type_args (ts : KTypeList) (ps : (List KGenericParam)) (cs : NatScope)
+inductive kayo_resolve_argsOut where
+  | ret_resolve_args : (Except String (List KType)) → kayo_resolve_argsOut
+  | ret_resolve_nat : (Except String KType) → kayo_resolve_argsOut
+  | ret_resolve_type : (Except String KType) → kayo_resolve_argsOut
+  | ret_resolve_type_args : (Except String KTypeList) → kayo_resolve_argsOut
+abbrev __kayo_req_resolve_args {ε : Type} (ts : (List KType)) (ps : (List KGenericParam)) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut ε (Except String (List KType)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_args ts ps cs)) fun
+    | .ret_resolve_args v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_resolve_nat {ε : Type} (t : KType) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut ε (Except String KType) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_nat t cs)) fun
+    | .ret_resolve_nat v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_resolve_type {ε : Type} (t : KType) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut ε (Except String KType) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_type t cs)) fun
+    | .ret_resolve_type v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_resolve_type_args {ε : Type} (ts : KTypeList) (ps : (List KGenericParam)) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut ε (Except String KTypeList) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_type_args ts ps cs)) fun
+    | .ret_resolve_type_args v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_args (ts : (List KType)) (ps : (List KGenericParam)) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut Empty (Except String (List KType)) :=
+  KayoBody.finish ((let __k_scrut_0 := (ts, ps); (match __k_scrut_0 with | ([], _) => (pure (Except.ok ([] : List KType))) | ((t :: rest), []) => (do let __k_arg_6 ← (do let __k_a_3 ← (do let __k_el_2 ← (do let __k_tr_1 ← ((__kayo_req_resolve_type t cs)); KayoBody.err __k_tr_1); pure [__k_el_2]); let __k_b_5 ← (do let __k_tr_4 ← ((__kayo_req_resolve_args rest ([] : List KGenericParam) cs)); KayoBody.err __k_tr_4); pure (__k_a_3 ++ __k_b_5)); pure (Except.ok __k_arg_6)) | ((t :: rest), (p :: more)) => (do let __k_lv_11 ← (do let __k_if_8 ← (do let __k_cmp_7 ← (KayoLift.kLift (__kayo_fn_v2_param_min p)); pure (__k_cmp_7 == Option.none)); if __k_if_8 then (do let __k_tr_9 ← ((__kayo_req_resolve_type t cs)); KayoBody.err __k_tr_9) else (do let __k_tr_10 ← ((__kayo_req_resolve_nat t cs)); KayoBody.err __k_tr_10)); (let arg := __k_lv_11; (do let __k_arg_14 ← (do let __k_b_13 ← (do let __k_tr_12 ← ((__kayo_req_resolve_args rest more cs)); KayoBody.err __k_tr_12); pure ([arg] ++ __k_b_13)); pure (Except.ok __k_arg_14)))))) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut String (Except String (List KType))) Except.error
+def __kayo_body_resolve_nat (t : KType) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut Empty (Except String KType) :=
+  KayoBody.finish ((match t with | (KType.Named x) => (let __k_scrut_0 := (KayoMap.get (cs).consts x); (match __k_scrut_0 with | Option.none => (pure (Except.ok t)) | (Option.some (NamedConst.Unfit )) => (pure (Except.error "type-mismatch")) | (Option.some (NamedConst.Linear v «private»)) => (do let __k_if_1 ← (if (decide (v < (0 : Int))) then pure true else (pure (decide (v > (9223372036854775807 : Int))))); if __k_if_1 then (pure (Except.error "const-nat-out-of-range")) else (do let __k_if_2 ← (if «private» then (pure (cs).exported) else pure false); if __k_if_2 then (pure (Except.error "private-in-public")) else (pure (Except.ok (KType.NatLit v))))))) | (KType.NatAdd a b) => (do let __k_arg_7 ← (do let __k_ca_4 ← (do let __k_tr_3 ← ((__kayo_req_resolve_nat a cs)); KayoBody.err __k_tr_3); let __k_ca_6 ← (do let __k_tr_5 ← ((__kayo_req_resolve_nat b cs)); KayoBody.err __k_tr_5); pure (KType.NatAdd __k_ca_4 __k_ca_6)); pure (Except.ok __k_arg_7)) | (KType.NatSub a b) => (do let __k_arg_12 ← (do let __k_ca_9 ← (do let __k_tr_8 ← ((__kayo_req_resolve_nat a cs)); KayoBody.err __k_tr_8); let __k_ca_11 ← (do let __k_tr_10 ← ((__kayo_req_resolve_nat b cs)); KayoBody.err __k_tr_10); pure (KType.NatSub __k_ca_9 __k_ca_11)); pure (Except.ok __k_arg_12)) | (KType.NatMul a b) => (do let __k_arg_17 ← (do let __k_ca_14 ← (do let __k_tr_13 ← ((__kayo_req_resolve_nat a cs)); KayoBody.err __k_tr_13); let __k_ca_16 ← (do let __k_tr_15 ← ((__kayo_req_resolve_nat b cs)); KayoBody.err __k_tr_15); pure (KType.NatMul __k_ca_14 __k_ca_16)); pure (Except.ok __k_arg_17)) | _ => ((__kayo_req_resolve_type t cs))) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut String (Except String KType)) Except.error
+def __kayo_body_resolve_type (t : KType) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut Empty (Except String KType) :=
+  KayoBody.finish ((match t with | (KType.Generic n ts) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_resolve_type_args ts (KayoMap.getOr (cs).types n ([] : List KGenericParam)) cs)); KayoBody.err __k_tr_0); pure (KType.Generic n __k_ca_1)); pure (Except.ok __k_arg_2)) | (KType.Tuple a ts) => (do let __k_arg_7 ← (do let __k_ca_4 ← (do let __k_tr_3 ← ((__kayo_req_resolve_type a cs)); KayoBody.err __k_tr_3); let __k_ca_6 ← (do let __k_tr_5 ← ((__kayo_req_resolve_type_args ts ([] : List KGenericParam) cs)); KayoBody.err __k_tr_5); pure (KType.Tuple __k_ca_4 __k_ca_6)); pure (Except.ok __k_arg_7)) | (KType.MachineStep a) => (do let __k_arg_10 ← (do let __k_ca_9 ← (do let __k_tr_8 ← ((__kayo_req_resolve_type a cs)); KayoBody.err __k_tr_8); pure (KType.MachineStep __k_ca_9)); pure (Except.ok __k_arg_10)) | (KType.MachineTapes a) => (do let __k_arg_13 ← (do let __k_ca_12 ← (do let __k_tr_11 ← ((__kayo_req_resolve_type a cs)); KayoBody.err __k_tr_11); pure (KType.MachineTapes __k_ca_12)); pure (Except.ok __k_arg_13)) | (KType.NatAdd _ _) | (KType.NatSub _ _) | (KType.NatMul _ _) => ((__kayo_req_resolve_nat t cs)) | _ => (pure (Except.ok t))) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut String (Except String KType)) Except.error
+def __kayo_body_resolve_type_args (ts : KTypeList) (ps : (List KGenericParam)) (cs : NatScope) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut Empty (Except String KTypeList) :=
+  KayoBody.finish ((do let __k_arg_2 ← (do let __k_arg_1 ← (do let __k_tr_0 ← ((__kayo_req_resolve_args (__kayo_fn_type_list_vec ts) ps cs)); KayoBody.err __k_tr_0); KayoLift.kLift (__kayo_fn_inferred_types __k_arg_1)); pure (Except.ok __k_arg_2)) : KayoBody kayo_resolve_argsIn kayo_resolve_argsOut String (Except String KTypeList)) Except.error
+def kayo_resolve_args_body : kayo_resolve_argsIn → KayoBody kayo_resolve_argsIn kayo_resolve_argsOut Empty kayo_resolve_argsOut
+  | .call_resolve_args ts ps cs => do let v ← __kayo_body_resolve_args ts ps cs; pure (.ret_resolve_args v)
+  | .call_resolve_nat t cs => do let v ← __kayo_body_resolve_nat t cs; pure (.ret_resolve_nat v)
+  | .call_resolve_type t cs => do let v ← __kayo_body_resolve_type t cs; pure (.ret_resolve_type v)
+  | .call_resolve_type_args ts ps cs => do let v ← __kayo_body_resolve_type_args ts ps cs; pure (.ret_resolve_type_args v)
+def kayo_resolve_args_step (r : kayo_resolve_argsIn → Outcome kayo_resolve_argsOut) (s : kayo_resolve_argsIn) := (kayo_resolve_args_body s).run r
+theorem kayo_resolve_args_fuel_mono : FuelMono (runFuel kayo_resolve_args_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_args_body)
+theorem kayo_resolve_args_step_eq (__r : kayo_resolve_argsIn → Outcome kayo_resolve_argsOut) (ts : (List KType)) (ps : (List KGenericParam)) (cs : NatScope) :
+    kayo_resolve_args_step __r (.call_resolve_args ts ps cs) =
+      KayoProg.run (do let v ← __kayo_body_resolve_args ts ps cs; pure (.ret_resolve_args v)) __r := rfl
+abbrev kayo_resolve_natIn := kayo_resolve_argsIn
+abbrev kayo_resolve_natOut := kayo_resolve_argsOut
+abbrev kayo_resolve_nat_step := kayo_resolve_args_step
+theorem kayo_resolve_nat_fuel_mono : FuelMono (runFuel kayo_resolve_nat_step) := kayo_resolve_args_fuel_mono
+theorem kayo_resolve_nat_step_eq (__r : kayo_resolve_argsIn → Outcome kayo_resolve_argsOut) (t : KType) (cs : NatScope) :
+    kayo_resolve_nat_step __r (.call_resolve_nat t cs) =
+      KayoProg.run (do let v ← __kayo_body_resolve_nat t cs; pure (.ret_resolve_nat v)) __r := rfl
+abbrev kayo_resolve_typeIn := kayo_resolve_argsIn
+abbrev kayo_resolve_typeOut := kayo_resolve_argsOut
+abbrev kayo_resolve_type_step := kayo_resolve_args_step
+theorem kayo_resolve_type_fuel_mono : FuelMono (runFuel kayo_resolve_type_step) := kayo_resolve_args_fuel_mono
+theorem kayo_resolve_type_step_eq (__r : kayo_resolve_argsIn → Outcome kayo_resolve_argsOut) (t : KType) (cs : NatScope) :
+    kayo_resolve_type_step __r (.call_resolve_type t cs) =
+      KayoProg.run (do let v ← __kayo_body_resolve_type t cs; pure (.ret_resolve_type v)) __r := rfl
+abbrev kayo_resolve_type_argsIn := kayo_resolve_argsIn
+abbrev kayo_resolve_type_argsOut := kayo_resolve_argsOut
+abbrev kayo_resolve_type_args_step := kayo_resolve_args_step
+theorem kayo_resolve_type_args_fuel_mono : FuelMono (runFuel kayo_resolve_type_args_step) := kayo_resolve_args_fuel_mono
+theorem kayo_resolve_type_args_step_eq (__r : kayo_resolve_argsIn → Outcome kayo_resolve_argsOut) (ts : KTypeList) (ps : (List KGenericParam)) (cs : NatScope) :
+    kayo_resolve_type_args_step __r (.call_resolve_type_args ts ps cs) =
+      KayoProg.run (do let v ← __kayo_body_resolve_type_args ts ps cs; pure (.ret_resolve_type_args v)) __r := rfl
+def __kayo_fn_resolve_args_fuel (fuel : Nat) (ts : (List KType)) (ps : (List KGenericParam)) (cs : NatScope) : Outcome (Except String (List KType)) := do
+  match ← runFuel kayo_resolve_args_step fuel (.call_resolve_args ts ps cs) with
+  | .ret_resolve_args v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_args := @__kayo_fn_resolve_args_fuel
+def __kayo_fn_resolve_args (ts : (List KType)) (ps : (List KGenericParam)) (cs : NatScope) : Outcome (Except String (List KType)) := __kayo_fn_resolve_args_fuel defaultFuel ts ps cs
+def __kayo_fn_resolve_nat_fuel (fuel : Nat) (t : KType) (cs : NatScope) : Outcome (Except String KType) := do
+  match ← runFuel kayo_resolve_args_step fuel (.call_resolve_nat t cs) with
+  | .ret_resolve_nat v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_nat := @__kayo_fn_resolve_nat_fuel
+def __kayo_fn_resolve_nat (t : KType) (cs : NatScope) : Outcome (Except String KType) := __kayo_fn_resolve_nat_fuel defaultFuel t cs
+def __kayo_fn_resolve_type_fuel (fuel : Nat) (t : KType) (cs : NatScope) : Outcome (Except String KType) := do
+  match ← runFuel kayo_resolve_args_step fuel (.call_resolve_type t cs) with
+  | .ret_resolve_type v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_type := @__kayo_fn_resolve_type_fuel
+def __kayo_fn_resolve_type (t : KType) (cs : NatScope) : Outcome (Except String KType) := __kayo_fn_resolve_type_fuel defaultFuel t cs
+def __kayo_fn_resolve_type_args_fuel (fuel : Nat) (ts : KTypeList) (ps : (List KGenericParam)) (cs : NatScope) : Outcome (Except String KTypeList) := do
+  match ← runFuel kayo_resolve_args_step fuel (.call_resolve_type_args ts ps cs) with
+  | .ret_resolve_type_args v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_type_args := @__kayo_fn_resolve_type_args_fuel
+def __kayo_fn_resolve_type_args (ts : KTypeList) (ps : (List KGenericParam)) (cs : NatScope) : Outcome (Except String KTypeList) := __kayo_fn_resolve_type_args_fuel defaultFuel ts ps cs
+end
+@[expose] section
+inductive kayo_check_public_constsIn where
+  | call_check_public_consts (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope)
+inductive kayo_check_public_constsOut where
+  | ret_check_public_consts : (Except String Unit) → kayo_check_public_constsOut
+abbrev __kayo_req_check_public_consts {ε : Type} (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) : KayoBody kayo_check_public_constsIn kayo_check_public_constsOut ε (Except String Unit) :=
+  KayoBody.bind (KayoBody.request (.call_check_public_consts pub_items groups cs)) fun
+    | .ret_check_public_consts v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_check_public_consts (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) : KayoBody kayo_check_public_constsIn kayo_check_public_constsOut Empty (Except String Unit) :=
+  KayoBody.finish ((do let __k_fl_0 ← (pure pub_items); let __k_fi_1 ← (pure (Except.ok ())); __k_fl_0.foldlM (fun prev it => (do let __k_lv_3 ← (do let __k_tr_2 ← (pure prev); KayoBody.err __k_tr_2); (match it with | (KTopItem.Pub inner) => (do let __k_lv_4 ← (KayoBody.lift (__kayo_fn_v2_interface inner groups)); (let __k_p1_10 := (__k_lv_4).1; let __k_p2_11 := (__k_lv_4).2; (let generics := __k_p1_10; (let types := __k_p2_11; (do let __k_lv_9 ← (do let __k_tr_5 ← (do let __k_arg_8 ← (do let __k_sb_7 ← (do let __k_arg_6 ← (KayoLift.kLift (__kayo_fn_v2_param_names generics)); pure (__kayo_fn_hide_consts cs __k_arg_6)); pure ({ __k_sb_7 with exported := true } : NatScope)); KayoBody.lift (__kayo_fn_resolve_args types ([] : List KGenericParam) __k_arg_8)); KayoBody.err __k_tr_5); (pure (Except.ok ()))))))) | _ => (pure (Except.ok ()))))) __k_fi_1) : KayoBody kayo_check_public_constsIn kayo_check_public_constsOut String (Except String Unit)) Except.error
+def kayo_check_public_consts_body : kayo_check_public_constsIn → KayoBody kayo_check_public_constsIn kayo_check_public_constsOut Empty kayo_check_public_constsOut
+  | .call_check_public_consts pub_items groups cs => do let v ← __kayo_body_check_public_consts pub_items groups cs; pure (.ret_check_public_consts v)
+def kayo_check_public_consts_step (r : kayo_check_public_constsIn → Outcome kayo_check_public_constsOut) (s : kayo_check_public_constsIn) := (kayo_check_public_consts_body s).run r
+theorem kayo_check_public_consts_fuel_mono : FuelMono (runFuel kayo_check_public_consts_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_check_public_consts_body)
+def __kayo_fn_check_public_consts_fuel (fuel : Nat) (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) : Outcome (Except String Unit) := do
+  match ← runFuel kayo_check_public_consts_step fuel (.call_check_public_consts pub_items groups cs) with
+  | .ret_check_public_consts v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_check_public_consts := @__kayo_fn_check_public_consts_fuel
+def __kayo_fn_check_public_consts (pub_items : (List KTopItem)) (groups : (KayoMap String (List KTapeDecl))) (cs : NatScope) : Outcome (Except String Unit) := __kayo_fn_check_public_consts_fuel defaultFuel pub_items groups cs
+end
+@[expose] section
+inductive kayo_resolve_inst_argsIn where
+  | call_resolve_inst_args (ts : (List KType)) (target : KExpr) (cs : NatScope)
+inductive kayo_resolve_inst_argsOut where
+  | ret_resolve_inst_args : (Except String (List KType)) → kayo_resolve_inst_argsOut
+abbrev __kayo_req_resolve_inst_args {ε : Type} (ts : (List KType)) (target : KExpr) (cs : NatScope) : KayoBody kayo_resolve_inst_argsIn kayo_resolve_inst_argsOut ε (Except String (List KType)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_inst_args ts target cs)) fun
+    | .ret_resolve_inst_args v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_inst_args (ts : (List KType)) (target : KExpr) (cs : NatScope) : KayoBody kayo_resolve_inst_argsIn kayo_resolve_inst_argsOut Empty (Except String (List KType)) :=
+  (do let __k_lv_0 ← (pure (__kayo_fn_inst_target target)); (let __k_p1_2 := (__k_lv_0).1; let __k_p2_3 := (__k_lv_0).2; (let callee := __k_p1_2; (let n := __k_p2_3; (do let __k_arg_1 ← (match callee with | (Option.some f) => (pure (KayoMap.getOr (cs).fns f ([] : List KGenericParam))) | Option.none => (pure (KayoMap.getOr (cs).types n ([] : List KGenericParam)))); KayoBody.lift (__kayo_fn_resolve_args ts __k_arg_1 cs))))))
+def kayo_resolve_inst_args_body : kayo_resolve_inst_argsIn → KayoBody kayo_resolve_inst_argsIn kayo_resolve_inst_argsOut Empty kayo_resolve_inst_argsOut
+  | .call_resolve_inst_args ts target cs => do let v ← __kayo_body_resolve_inst_args ts target cs; pure (.ret_resolve_inst_args v)
+def kayo_resolve_inst_args_step (r : kayo_resolve_inst_argsIn → Outcome kayo_resolve_inst_argsOut) (s : kayo_resolve_inst_argsIn) := (kayo_resolve_inst_args_body s).run r
+theorem kayo_resolve_inst_args_fuel_mono : FuelMono (runFuel kayo_resolve_inst_args_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_inst_args_body)
+def __kayo_fn_resolve_inst_args_fuel (fuel : Nat) (ts : (List KType)) (target : KExpr) (cs : NatScope) : Outcome (Except String (List KType)) := do
+  match ← runFuel kayo_resolve_inst_args_step fuel (.call_resolve_inst_args ts target cs) with
+  | .ret_resolve_inst_args v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_inst_args := @__kayo_fn_resolve_inst_args_fuel
+def __kayo_fn_resolve_inst_args (ts : (List KType)) (target : KExpr) (cs : NatScope) : Outcome (Except String (List KType)) := __kayo_fn_resolve_inst_args_fuel defaultFuel ts target cs
+end
+@[expose] section
+inductive kayo_resolve_opt_typeIn where
+  | call_resolve_opt_type (t : (Option KType)) (cs : NatScope)
+inductive kayo_resolve_opt_typeOut where
+  | ret_resolve_opt_type : (Except String (Option KType)) → kayo_resolve_opt_typeOut
+abbrev __kayo_req_resolve_opt_type {ε : Type} (t : (Option KType)) (cs : NatScope) : KayoBody kayo_resolve_opt_typeIn kayo_resolve_opt_typeOut ε (Except String (Option KType)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_opt_type t cs)) fun
+    | .ret_resolve_opt_type v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_opt_type (t : (Option KType)) (cs : NatScope) : KayoBody kayo_resolve_opt_typeIn kayo_resolve_opt_typeOut Empty (Except String (Option KType)) :=
+  KayoBody.finish ((match t with | (Option.some x) => (do let __k_arg_2 ← (do let __k_arg_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_type x cs)); KayoBody.err __k_tr_0); pure (Option.some __k_arg_1)); pure (Except.ok __k_arg_2)) | Option.none => (pure (Except.ok Option.none))) : KayoBody kayo_resolve_opt_typeIn kayo_resolve_opt_typeOut String (Except String (Option KType))) Except.error
+def kayo_resolve_opt_type_body : kayo_resolve_opt_typeIn → KayoBody kayo_resolve_opt_typeIn kayo_resolve_opt_typeOut Empty kayo_resolve_opt_typeOut
+  | .call_resolve_opt_type t cs => do let v ← __kayo_body_resolve_opt_type t cs; pure (.ret_resolve_opt_type v)
+def kayo_resolve_opt_type_step (r : kayo_resolve_opt_typeIn → Outcome kayo_resolve_opt_typeOut) (s : kayo_resolve_opt_typeIn) := (kayo_resolve_opt_type_body s).run r
+theorem kayo_resolve_opt_type_fuel_mono : FuelMono (runFuel kayo_resolve_opt_type_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_opt_type_body)
+def __kayo_fn_resolve_opt_type_fuel (fuel : Nat) (t : (Option KType)) (cs : NatScope) : Outcome (Except String (Option KType)) := do
+  match ← runFuel kayo_resolve_opt_type_step fuel (.call_resolve_opt_type t cs) with
+  | .ret_resolve_opt_type v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_opt_type := @__kayo_fn_resolve_opt_type_fuel
+def __kayo_fn_resolve_opt_type (t : (Option KType)) (cs : NatScope) : Outcome (Except String (Option KType)) := __kayo_fn_resolve_opt_type_fuel defaultFuel t cs
+end
+@[expose] section
+inductive kayo_desugar_block_pipesIn where
+  | call_desugar_block_pipes (b : KBlock) (cs : NatScope)
+  | call_desugar_expr_list_pipes (es : (List KExpr)) (cs : NatScope)
+  | call_desugar_expr_pipes (e : KExpr) (cs : NatScope)
+  | call_desugar_field_inits_pipes (fs : (List KFieldInit)) (cs : NatScope)
+  | call_desugar_handle_arms_pipes (arms : (List KHandleArm)) (cs : NatScope)
+  | call_desugar_list_elems_pipes (es : (List KListElem)) (cs : NatScope)
+  | call_desugar_match_arms_pipes (arms : (List KMatchArm)) (cs : NatScope)
+  | call_desugar_pipe_target (lhs : KExpr) (rhs : KExpr) (cs : NatScope)
+inductive kayo_desugar_block_pipesOut where
+  | ret_desugar_block_pipes : (Except String KBlock) → kayo_desugar_block_pipesOut
+  | ret_desugar_expr_list_pipes : (Except String (List KExpr)) → kayo_desugar_block_pipesOut
+  | ret_desugar_expr_pipes : (Except String KExpr) → kayo_desugar_block_pipesOut
+  | ret_desugar_field_inits_pipes : (Except String (List KFieldInit)) → kayo_desugar_block_pipesOut
+  | ret_desugar_handle_arms_pipes : (Except String (List KHandleArm)) → kayo_desugar_block_pipesOut
+  | ret_desugar_list_elems_pipes : (Except String (List KListElem)) → kayo_desugar_block_pipesOut
+  | ret_desugar_match_arms_pipes : (Except String (List KMatchArm)) → kayo_desugar_block_pipesOut
+  | ret_desugar_pipe_target : (Except String KExpr) → kayo_desugar_block_pipesOut
+abbrev __kayo_req_desugar_block_pipes {ε : Type} (b : KBlock) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String KBlock) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_block_pipes b cs)) fun
+    | .ret_desugar_block_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_expr_list_pipes {ε : Type} (es : (List KExpr)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KExpr)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_expr_list_pipes es cs)) fun
+    | .ret_desugar_expr_list_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_expr_pipes {ε : Type} (e : KExpr) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String KExpr) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_expr_pipes e cs)) fun
+    | .ret_desugar_expr_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_field_inits_pipes {ε : Type} (fs : (List KFieldInit)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KFieldInit)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_field_inits_pipes fs cs)) fun
+    | .ret_desugar_field_inits_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_handle_arms_pipes {ε : Type} (arms : (List KHandleArm)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KHandleArm)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_handle_arms_pipes arms cs)) fun
+    | .ret_desugar_handle_arms_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_list_elems_pipes {ε : Type} (es : (List KListElem)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KListElem)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_list_elems_pipes es cs)) fun
+    | .ret_desugar_list_elems_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_match_arms_pipes {ε : Type} (arms : (List KMatchArm)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String (List KMatchArm)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_match_arms_pipes arms cs)) fun
+    | .ret_desugar_match_arms_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_pipe_target {ε : Type} (lhs : KExpr) (rhs : KExpr) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut ε (Except String KExpr) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_pipe_target lhs rhs cs)) fun
+    | .ret_desugar_pipe_target v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_block_pipes (b : KBlock) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String KBlock) :=
+  KayoBody.finish ((match b with | (KBlock.Empty ) => (pure (Except.ok KBlock.Empty)) | (KBlock.Tail e) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); pure (KBlock.Tail __k_ca_1)); pure (Except.ok __k_arg_2)) | (KBlock.ExprSeq e rest) => (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_3); (let e2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_block_pipes rest cs)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok (KBlock.ExprSeq e2 r2))))))) | (KBlock.StmtSeq s rest) => (do let __k_lv_19 ← (match s with | (KStmt.Let p ty val) => (do let __k_ca_8 ← (do let __k_tr_7 ← (KayoBody.lift (__kayo_fn_resolve_opt_type ty cs)); KayoBody.err __k_tr_7); let __k_ca_10 ← (do let __k_tr_9 ← ((__kayo_req_desugar_expr_pipes val cs)); KayoBody.err __k_tr_9); pure (KStmt.Let p __k_ca_8 __k_ca_10)) | (KStmt.Requires e) => (do let __k_ca_12 ← (do let __k_tr_11 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_11); pure (KStmt.Requires __k_ca_12)) | (KStmt.Emit e) => (do let __k_ca_14 ← (do let __k_tr_13 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_13); pure (KStmt.Emit __k_ca_14)) | (KStmt.Discard e) => (do let __k_ca_16 ← (do let __k_tr_15 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_15); pure (KStmt.Discard __k_ca_16)) | (KStmt.Expr e) => (do let __k_ca_18 ← (do let __k_tr_17 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_17); pure (KStmt.Expr __k_ca_18))); (let s2 := __k_lv_19; (do let __k_lv_21 ← (do let __k_tr_20 ← ((__kayo_req_desugar_block_pipes rest cs)); KayoBody.err __k_tr_20); (let r2 := __k_lv_21; (pure (Except.ok (KBlock.StmtSeq s2 r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String KBlock)) Except.error
+def __kayo_body_desugar_expr_list_pipes (es : (List KExpr)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KExpr)) :=
+  KayoBody.finish ((match es with | [] => (pure (Except.ok ([] : List KExpr))) | (e :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); (let e2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_expr_list_pipes rest cs)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([e2] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KExpr))) Except.error
+def __kayo_body_desugar_expr_pipes (e : KExpr) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String KExpr) :=
+  KayoBody.finish ((match e with | (KExpr.Pipe lhs rhs) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes lhs cs)); KayoBody.err __k_tr_0); (let l2 := __k_lv_1; ((__kayo_req_desugar_pipe_target l2 rhs cs)))) | (KExpr.Inst ts target) => (do let __k_arg_6 ← (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_resolve_inst_args ts target cs)); KayoBody.err __k_tr_2); let __k_ca_5 ← (do let __k_tr_4 ← ((__kayo_req_desugar_expr_pipes target cs)); KayoBody.err __k_tr_4); pure (KExpr.Inst __k_ca_3 __k_ca_5)); pure (Except.ok __k_arg_6)) | (KExpr.Turbofish n ts tail) => ((__kayo_req_desugar_expr_pipes (__kayo_fn_turbofish_inst n ts tail) cs)) | (KExpr.Unconstrained t) => (do let __k_arg_9 ← (do let __k_ca_8 ← (do let __k_tr_7 ← (KayoBody.lift (__kayo_fn_resolve_type t cs)); KayoBody.err __k_tr_7); pure (KExpr.Unconstrained __k_ca_8)); pure (Except.ok __k_arg_9)) | (KExpr.Block b) => (do let __k_arg_12 ← (do let __k_ca_11 ← (do let __k_tr_10 ← ((__kayo_req_desugar_block_pipes b cs)); KayoBody.err __k_tr_10); pure (KExpr.Block __k_ca_11)); pure (Except.ok __k_arg_12)) | (KExpr.Tuple a rest) => (do let __k_arg_17 ← (do let __k_ca_14 ← (do let __k_tr_13 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_13); let __k_ca_16 ← (do let __k_tr_15 ← ((__kayo_req_desugar_expr_list_pipes rest cs)); KayoBody.err __k_tr_15); pure (KExpr.Tuple __k_ca_14 __k_ca_16)); pure (Except.ok __k_arg_17)) | (KExpr.List es) => (do let __k_arg_20 ← (do let __k_ca_19 ← (do let __k_tr_18 ← ((__kayo_req_desugar_list_elems_pipes es cs)); KayoBody.err __k_tr_18); pure (KExpr.List __k_ca_19)); pure (Except.ok __k_arg_20)) | (KExpr.StructLit s fs) => (do let __k_arg_23 ← (do let __k_ca_22 ← (do let __k_tr_21 ← ((__kayo_req_desugar_field_inits_pipes fs cs)); KayoBody.err __k_tr_21); pure (KExpr.StructLit s __k_ca_22)); pure (Except.ok __k_arg_23)) | (KExpr.Call f args) => (do let __k_arg_26 ← (do let __k_ca_25 ← (do let __k_tr_24 ← ((__kayo_req_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_24); pure (KExpr.Call f __k_ca_25)); pure (Except.ok __k_arg_26)) | (KExpr.QualCall ns op args) => (do let __k_arg_29 ← (do let __k_ca_28 ← (do let __k_tr_27 ← ((__kayo_req_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_27); pure (KExpr.QualCall ns op __k_ca_28)); pure (Except.ok __k_arg_29)) | (KExpr.QualStruct ns v fs) => (do let __k_arg_32 ← (do let __k_ca_31 ← (do let __k_tr_30 ← ((__kayo_req_desugar_field_inits_pipes fs cs)); KayoBody.err __k_tr_30); pure (KExpr.QualStruct ns v __k_ca_31)); pure (Except.ok __k_arg_32)) | (KExpr.MachineInit m fs) => (do let __k_arg_35 ← (do let __k_ca_34 ← (do let __k_tr_33 ← ((__kayo_req_desugar_field_inits_pipes fs cs)); KayoBody.err __k_tr_33); pure (KExpr.MachineInit m __k_ca_34)); pure (Except.ok __k_arg_35)) | (KExpr.MachineRun m fs) => (do let __k_arg_38 ← (do let __k_ca_37 ← (do let __k_tr_36 ← ((__kayo_req_desugar_field_inits_pipes fs cs)); KayoBody.err __k_tr_36); pure (KExpr.MachineRun m __k_ca_37)); pure (Except.ok __k_arg_38)) | (KExpr.Field a f) => (do let __k_arg_41 ← (do let __k_ca_40 ← (do let __k_tr_39 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_39); pure (KExpr.Field __k_ca_40 f)); pure (Except.ok __k_arg_41)) | (KExpr.Index a i) => (do let __k_arg_44 ← (do let __k_ca_43 ← (do let __k_tr_42 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_42); pure (KExpr.Index __k_ca_43 i)); pure (Except.ok __k_arg_44)) | (KExpr.MethodCall a m args) => (do let __k_arg_49 ← (do let __k_ca_46 ← (do let __k_tr_45 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_45); let __k_ca_48 ← (do let __k_tr_47 ← ((__kayo_req_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_47); pure (KExpr.MethodCall __k_ca_46 m __k_ca_48)); pure (Except.ok __k_arg_49)) | (KExpr.Try a) => (do let __k_arg_52 ← (do let __k_ca_51 ← (do let __k_tr_50 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_50); pure (KExpr.Try __k_ca_51)); pure (Except.ok __k_arg_52)) | (KExpr.Handle a arms) => (do let __k_arg_57 ← (do let __k_ca_54 ← (do let __k_tr_53 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_53); let __k_ca_56 ← (do let __k_tr_55 ← ((__kayo_req_desugar_handle_arms_pipes arms cs)); KayoBody.err __k_tr_55); pure (KExpr.Handle __k_ca_54 __k_ca_56)); pure (Except.ok __k_arg_57)) | (KExpr.HandleEffect a bs) => (do let __k_arg_60 ← (do let __k_ca_59 ← (do let __k_tr_58 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_58); pure (KExpr.HandleEffect __k_ca_59 bs)); pure (Except.ok __k_arg_60)) | (KExpr.IsPat a p) => (do let __k_arg_63 ← (do let __k_ca_62 ← (do let __k_tr_61 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_61); pure (KExpr.IsPat __k_ca_62 p)); pure (Except.ok __k_arg_63)) | (KExpr.Neg a) => (do let __k_arg_66 ← (do let __k_ca_65 ← (do let __k_tr_64 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_64); pure (KExpr.Neg __k_ca_65)); pure (Except.ok __k_arg_66)) | (KExpr.Not a) => (do let __k_arg_69 ← (do let __k_ca_68 ← (do let __k_tr_67 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_67); pure (KExpr.Not __k_ca_68)); pure (Except.ok __k_arg_69)) | (KExpr.Mul a b) => (do let __k_arg_74 ← (do let __k_ca_71 ← (do let __k_tr_70 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_70); let __k_ca_73 ← (do let __k_tr_72 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_72); pure (KExpr.Mul __k_ca_71 __k_ca_73)); pure (Except.ok __k_arg_74)) | (KExpr.Div a b) => (do let __k_arg_79 ← (do let __k_ca_76 ← (do let __k_tr_75 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_75); let __k_ca_78 ← (do let __k_tr_77 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_77); pure (KExpr.Div __k_ca_76 __k_ca_78)); pure (Except.ok __k_arg_79)) | (KExpr.Rem a b) => (do let __k_arg_84 ← (do let __k_ca_81 ← (do let __k_tr_80 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_80); let __k_ca_83 ← (do let __k_tr_82 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_82); pure (KExpr.Rem __k_ca_81 __k_ca_83)); pure (Except.ok __k_arg_84)) | (KExpr.Add a b) => (do let __k_arg_89 ← (do let __k_ca_86 ← (do let __k_tr_85 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_85); let __k_ca_88 ← (do let __k_tr_87 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_87); pure (KExpr.Add __k_ca_86 __k_ca_88)); pure (Except.ok __k_arg_89)) | (KExpr.Sub a b) => (do let __k_arg_94 ← (do let __k_ca_91 ← (do let __k_tr_90 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_90); let __k_ca_93 ← (do let __k_tr_92 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_92); pure (KExpr.Sub __k_ca_91 __k_ca_93)); pure (Except.ok __k_arg_94)) | (KExpr.Concat a b) => (do let __k_arg_99 ← (do let __k_ca_96 ← (do let __k_tr_95 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_95); let __k_ca_98 ← (do let __k_tr_97 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_97); pure (KExpr.Concat __k_ca_96 __k_ca_98)); pure (Except.ok __k_arg_99)) | (KExpr.Shl a b) => (do let __k_arg_104 ← (do let __k_ca_101 ← (do let __k_tr_100 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_100); let __k_ca_103 ← (do let __k_tr_102 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_102); pure (KExpr.Shl __k_ca_101 __k_ca_103)); pure (Except.ok __k_arg_104)) | (KExpr.Shr a b) => (do let __k_arg_109 ← (do let __k_ca_106 ← (do let __k_tr_105 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_105); let __k_ca_108 ← (do let __k_tr_107 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_107); pure (KExpr.Shr __k_ca_106 __k_ca_108)); pure (Except.ok __k_arg_109)) | (KExpr.BitAnd a b) => (do let __k_arg_114 ← (do let __k_ca_111 ← (do let __k_tr_110 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_110); let __k_ca_113 ← (do let __k_tr_112 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_112); pure (KExpr.BitAnd __k_ca_111 __k_ca_113)); pure (Except.ok __k_arg_114)) | (KExpr.BitXor a b) => (do let __k_arg_119 ← (do let __k_ca_116 ← (do let __k_tr_115 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_115); let __k_ca_118 ← (do let __k_tr_117 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_117); pure (KExpr.BitXor __k_ca_116 __k_ca_118)); pure (Except.ok __k_arg_119)) | (KExpr.BitOr a b) => (do let __k_arg_124 ← (do let __k_ca_121 ← (do let __k_tr_120 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_120); let __k_ca_123 ← (do let __k_tr_122 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_122); pure (KExpr.BitOr __k_ca_121 __k_ca_123)); pure (Except.ok __k_arg_124)) | (KExpr.Eq a b) => (do let __k_arg_129 ← (do let __k_ca_126 ← (do let __k_tr_125 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_125); let __k_ca_128 ← (do let __k_tr_127 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_127); pure (KExpr.Eq __k_ca_126 __k_ca_128)); pure (Except.ok __k_arg_129)) | (KExpr.Ne a b) => (do let __k_arg_134 ← (do let __k_ca_131 ← (do let __k_tr_130 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_130); let __k_ca_133 ← (do let __k_tr_132 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_132); pure (KExpr.Ne __k_ca_131 __k_ca_133)); pure (Except.ok __k_arg_134)) | (KExpr.Lt a b) => (do let __k_arg_139 ← (do let __k_ca_136 ← (do let __k_tr_135 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_135); let __k_ca_138 ← (do let __k_tr_137 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_137); pure (KExpr.Lt __k_ca_136 __k_ca_138)); pure (Except.ok __k_arg_139)) | (KExpr.Le a b) => (do let __k_arg_144 ← (do let __k_ca_141 ← (do let __k_tr_140 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_140); let __k_ca_143 ← (do let __k_tr_142 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_142); pure (KExpr.Le __k_ca_141 __k_ca_143)); pure (Except.ok __k_arg_144)) | (KExpr.Gt a b) => (do let __k_arg_149 ← (do let __k_ca_146 ← (do let __k_tr_145 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_145); let __k_ca_148 ← (do let __k_tr_147 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_147); pure (KExpr.Gt __k_ca_146 __k_ca_148)); pure (Except.ok __k_arg_149)) | (KExpr.Ge a b) => (do let __k_arg_154 ← (do let __k_ca_151 ← (do let __k_tr_150 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_150); let __k_ca_153 ← (do let __k_tr_152 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_152); pure (KExpr.Ge __k_ca_151 __k_ca_153)); pure (Except.ok __k_arg_154)) | (KExpr.And a b) => (do let __k_arg_159 ← (do let __k_ca_156 ← (do let __k_tr_155 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_155); let __k_ca_158 ← (do let __k_tr_157 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_157); pure (KExpr.And __k_ca_156 __k_ca_158)); pure (Except.ok __k_arg_159)) | (KExpr.Or a b) => (do let __k_arg_164 ← (do let __k_ca_161 ← (do let __k_tr_160 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_160); let __k_ca_163 ← (do let __k_tr_162 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_162); pure (KExpr.Or __k_ca_161 __k_ca_163)); pure (Except.ok __k_arg_164)) | (KExpr.Implies a b) => (do let __k_arg_169 ← (do let __k_ca_166 ← (do let __k_tr_165 ← ((__kayo_req_desugar_expr_pipes a cs)); KayoBody.err __k_tr_165); let __k_ca_168 ← (do let __k_tr_167 ← ((__kayo_req_desugar_expr_pipes b cs)); KayoBody.err __k_tr_167); pure (KExpr.Implies __k_ca_166 __k_ca_168)); pure (Except.ok __k_arg_169)) | (KExpr.If (KCondExpr.Wrap c) t el) => (do let __k_lv_171 ← (do let __k_tr_170 ← ((__kayo_req_desugar_expr_pipes c cs)); KayoBody.err __k_tr_170); (let c2 := __k_lv_171; (do let __k_lv_173 ← (do let __k_tr_172 ← ((__kayo_req_desugar_block_pipes t cs)); KayoBody.err __k_tr_172); (let t2 := __k_lv_173; (do let __k_lv_176 ← (match el with | (Option.some ee) => (do let __k_arg_175 ← (do let __k_tr_174 ← ((__kayo_req_desugar_expr_pipes ee cs)); KayoBody.err __k_tr_174); pure (Option.some __k_arg_175)) | Option.none => (pure Option.none)); (let el2 := __k_lv_176; (pure (Except.ok (KExpr.If (KCondExpr.Wrap c2) t2 el2))))))))) | (KExpr.Match (KCondExpr.Wrap scr) arms) => (do let __k_arg_182 ← (do let __k_ca_179 ← (do let __k_ca_178 ← (do let __k_tr_177 ← ((__kayo_req_desugar_expr_pipes scr cs)); KayoBody.err __k_tr_177); pure (KCondExpr.Wrap __k_ca_178)); let __k_ca_181 ← (do let __k_tr_180 ← ((__kayo_req_desugar_match_arms_pipes arms cs)); KayoBody.err __k_tr_180); pure (KExpr.Match __k_ca_179 __k_ca_181)); pure (Except.ok __k_arg_182)) | (KExpr.Lambda ps body) => (do let __k_arg_185 ← (do let __k_ca_184 ← (do let __k_tr_183 ← ((__kayo_req_desugar_expr_pipes body cs)); KayoBody.err __k_tr_183); pure (KExpr.Lambda ps __k_ca_184)); pure (Except.ok __k_arg_185)) | (KExpr.Forall x dom body) => (do let __k_arg_188 ← (do let __k_ca_187 ← (do let __k_tr_186 ← ((__kayo_req_desugar_expr_pipes body cs)); KayoBody.err __k_tr_186); pure (KExpr.Forall x dom __k_ca_187)); pure (Except.ok __k_arg_188)) | (KExpr.Exists x dom body) => (do let __k_arg_191 ← (do let __k_ca_190 ← (do let __k_tr_189 ← ((__kayo_req_desugar_expr_pipes body cs)); KayoBody.err __k_tr_189); pure (KExpr.Exists x dom __k_ca_190)); pure (Except.ok __k_arg_191)) | (KExpr.Let p ty val body) => (do let __k_arg_198 ← (do let __k_ca_193 ← (do let __k_tr_192 ← (KayoBody.lift (__kayo_fn_resolve_opt_type ty cs)); KayoBody.err __k_tr_192); let __k_ca_195 ← (do let __k_tr_194 ← ((__kayo_req_desugar_expr_pipes val cs)); KayoBody.err __k_tr_194); let __k_ca_197 ← (do let __k_tr_196 ← ((__kayo_req_desugar_expr_pipes body cs)); KayoBody.err __k_tr_196); pure (KExpr.Let p __k_ca_193 __k_ca_195 __k_ca_197)); pure (Except.ok __k_arg_198)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String KExpr)) Except.error
+def __kayo_body_desugar_field_inits_pipes (fs : (List KFieldInit)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KFieldInit)) :=
+  KayoBody.finish ((match fs with | [] => (pure (Except.ok ([] : List KFieldInit))) | (f :: rest) => (do let __k_lv_4 ← (match f with | (KFieldInit.Shorthand n) => (pure (KFieldInit.Shorthand n)) | (KFieldInit.Init n e) => (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); pure (KFieldInit.Init n __k_ca_1)) | (KFieldInit.Spread e) => (do let __k_ca_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_2); pure (KFieldInit.Spread __k_ca_3))); (let f2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_field_inits_pipes rest cs)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([f2] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KFieldInit))) Except.error
+def __kayo_body_desugar_handle_arms_pipes (arms : (List KHandleArm)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KHandleArm)) :=
+  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List KHandleArm))) | ((KHandleArm.Arm sp rhs) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes rhs cs)); KayoBody.err __k_tr_0); (let rhs2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_handle_arms_pipes rest cs)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([(KHandleArm.Arm sp rhs2)] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KHandleArm))) Except.error
+def __kayo_body_desugar_list_elems_pipes (es : (List KListElem)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KListElem)) :=
+  KayoBody.finish ((match es with | [] => (pure (Except.ok ([] : List KListElem))) | (el :: rest) => (do let __k_lv_4 ← (match el with | (KListElem.Expr e) => (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); pure (KListElem.Expr __k_ca_1)) | (KListElem.Spread e) => (do let __k_ca_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_expr_pipes e cs)); KayoBody.err __k_tr_2); pure (KListElem.Spread __k_ca_3))); (let el2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_list_elems_pipes rest cs)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([el2] ++ r2)))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KListElem))) Except.error
+def __kayo_body_desugar_match_arms_pipes (arms : (List KMatchArm)) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String (List KMatchArm)) :=
+  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List KMatchArm))) | ((KMatchArm.Arm p wh rhs) :: rest) => (do let __k_lv_2 ← (match wh with | (Option.some b) => (do let __k_arg_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_block_pipes b cs)); KayoBody.err __k_tr_0); pure (Option.some __k_arg_1)) | Option.none => (pure Option.none)); (let wh2 := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_expr_pipes rhs cs)); KayoBody.err __k_tr_3); (let rhs2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_match_arms_pipes rest cs)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([(KMatchArm.Arm p wh2 rhs2)] ++ r2)))))))))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String (List KMatchArm))) Except.error
+def __kayo_body_desugar_pipe_target (lhs : KExpr) (rhs : KExpr) (cs : NatScope) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty (Except String KExpr) :=
+  KayoBody.finish ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_unwrap_trivial_block rhs)); (match __k_scrut_0 with | (KExpr.Call f args) => (do let __k_arg_4 ← (do let __k_ca_3 ← (do let __k_b_2 ← (do let __k_tr_1 ← ((__kayo_req_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_1); pure ([lhs] ++ __k_b_2)); pure (KExpr.Call f __k_ca_3)); pure (Except.ok __k_arg_4)) | (KExpr.QualCall ns op args) => (do let __k_arg_8 ← (do let __k_ca_7 ← (do let __k_b_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_5); pure ([lhs] ++ __k_b_6)); pure (KExpr.QualCall ns op __k_ca_7)); pure (Except.ok __k_arg_8)) | (KExpr.Var f) => (pure (Except.ok (KExpr.Call f [lhs]))) | (KExpr.QualPath ns op) => (pure (Except.ok (KExpr.QualCall ns op [lhs]))) | (KExpr.Inst ts target) => (do let __k_arg_13 ← (do let __k_ca_10 ← (do let __k_tr_9 ← (KayoBody.lift (__kayo_fn_resolve_inst_args ts target cs)); KayoBody.err __k_tr_9); let __k_ca_12 ← (do let __k_tr_11 ← ((__kayo_req_desugar_pipe_target lhs target cs)); KayoBody.err __k_tr_11); pure (KExpr.Inst __k_ca_10 __k_ca_12)); pure (Except.ok __k_arg_13)) | (KExpr.Turbofish n ts tail) => ((__kayo_req_desugar_pipe_target lhs (__kayo_fn_turbofish_inst n ts tail) cs)) | _ => (pure (Except.error "parse-error")))) : KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut String (Except String KExpr)) Except.error
+def kayo_desugar_block_pipes_body : kayo_desugar_block_pipesIn → KayoBody kayo_desugar_block_pipesIn kayo_desugar_block_pipesOut Empty kayo_desugar_block_pipesOut
+  | .call_desugar_block_pipes b cs => do let v ← __kayo_body_desugar_block_pipes b cs; pure (.ret_desugar_block_pipes v)
+  | .call_desugar_expr_list_pipes es cs => do let v ← __kayo_body_desugar_expr_list_pipes es cs; pure (.ret_desugar_expr_list_pipes v)
+  | .call_desugar_expr_pipes e cs => do let v ← __kayo_body_desugar_expr_pipes e cs; pure (.ret_desugar_expr_pipes v)
+  | .call_desugar_field_inits_pipes fs cs => do let v ← __kayo_body_desugar_field_inits_pipes fs cs; pure (.ret_desugar_field_inits_pipes v)
+  | .call_desugar_handle_arms_pipes arms cs => do let v ← __kayo_body_desugar_handle_arms_pipes arms cs; pure (.ret_desugar_handle_arms_pipes v)
+  | .call_desugar_list_elems_pipes es cs => do let v ← __kayo_body_desugar_list_elems_pipes es cs; pure (.ret_desugar_list_elems_pipes v)
+  | .call_desugar_match_arms_pipes arms cs => do let v ← __kayo_body_desugar_match_arms_pipes arms cs; pure (.ret_desugar_match_arms_pipes v)
+  | .call_desugar_pipe_target lhs rhs cs => do let v ← __kayo_body_desugar_pipe_target lhs rhs cs; pure (.ret_desugar_pipe_target v)
+def kayo_desugar_block_pipes_step (r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (s : kayo_desugar_block_pipesIn) := (kayo_desugar_block_pipes_body s).run r
+theorem kayo_desugar_block_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_block_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_block_pipes_body)
+theorem kayo_desugar_block_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (b : KBlock) (cs : NatScope) :
+    kayo_desugar_block_pipes_step __r (.call_desugar_block_pipes b cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_block_pipes b cs; pure (.ret_desugar_block_pipes v)) __r := rfl
+abbrev kayo_desugar_expr_list_pipesIn := kayo_desugar_block_pipesIn
+abbrev kayo_desugar_expr_list_pipesOut := kayo_desugar_block_pipesOut
+abbrev kayo_desugar_expr_list_pipes_step := kayo_desugar_block_pipes_step
+theorem kayo_desugar_expr_list_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_expr_list_pipes_step) := kayo_desugar_block_pipes_fuel_mono
+theorem kayo_desugar_expr_list_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (es : (List KExpr)) (cs : NatScope) :
+    kayo_desugar_expr_list_pipes_step __r (.call_desugar_expr_list_pipes es cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_expr_list_pipes es cs; pure (.ret_desugar_expr_list_pipes v)) __r := rfl
+abbrev kayo_desugar_expr_pipesIn := kayo_desugar_block_pipesIn
+abbrev kayo_desugar_expr_pipesOut := kayo_desugar_block_pipesOut
+abbrev kayo_desugar_expr_pipes_step := kayo_desugar_block_pipes_step
+theorem kayo_desugar_expr_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_expr_pipes_step) := kayo_desugar_block_pipes_fuel_mono
+theorem kayo_desugar_expr_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (e : KExpr) (cs : NatScope) :
+    kayo_desugar_expr_pipes_step __r (.call_desugar_expr_pipes e cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_expr_pipes e cs; pure (.ret_desugar_expr_pipes v)) __r := rfl
+abbrev kayo_desugar_field_inits_pipesIn := kayo_desugar_block_pipesIn
+abbrev kayo_desugar_field_inits_pipesOut := kayo_desugar_block_pipesOut
+abbrev kayo_desugar_field_inits_pipes_step := kayo_desugar_block_pipes_step
+theorem kayo_desugar_field_inits_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_field_inits_pipes_step) := kayo_desugar_block_pipes_fuel_mono
+theorem kayo_desugar_field_inits_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (fs : (List KFieldInit)) (cs : NatScope) :
+    kayo_desugar_field_inits_pipes_step __r (.call_desugar_field_inits_pipes fs cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_field_inits_pipes fs cs; pure (.ret_desugar_field_inits_pipes v)) __r := rfl
+abbrev kayo_desugar_handle_arms_pipesIn := kayo_desugar_block_pipesIn
+abbrev kayo_desugar_handle_arms_pipesOut := kayo_desugar_block_pipesOut
+abbrev kayo_desugar_handle_arms_pipes_step := kayo_desugar_block_pipes_step
+theorem kayo_desugar_handle_arms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_handle_arms_pipes_step) := kayo_desugar_block_pipes_fuel_mono
+theorem kayo_desugar_handle_arms_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (arms : (List KHandleArm)) (cs : NatScope) :
+    kayo_desugar_handle_arms_pipes_step __r (.call_desugar_handle_arms_pipes arms cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_handle_arms_pipes arms cs; pure (.ret_desugar_handle_arms_pipes v)) __r := rfl
+abbrev kayo_desugar_list_elems_pipesIn := kayo_desugar_block_pipesIn
+abbrev kayo_desugar_list_elems_pipesOut := kayo_desugar_block_pipesOut
+abbrev kayo_desugar_list_elems_pipes_step := kayo_desugar_block_pipes_step
+theorem kayo_desugar_list_elems_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_list_elems_pipes_step) := kayo_desugar_block_pipes_fuel_mono
+theorem kayo_desugar_list_elems_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (es : (List KListElem)) (cs : NatScope) :
+    kayo_desugar_list_elems_pipes_step __r (.call_desugar_list_elems_pipes es cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_list_elems_pipes es cs; pure (.ret_desugar_list_elems_pipes v)) __r := rfl
+abbrev kayo_desugar_match_arms_pipesIn := kayo_desugar_block_pipesIn
+abbrev kayo_desugar_match_arms_pipesOut := kayo_desugar_block_pipesOut
+abbrev kayo_desugar_match_arms_pipes_step := kayo_desugar_block_pipes_step
+theorem kayo_desugar_match_arms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_match_arms_pipes_step) := kayo_desugar_block_pipes_fuel_mono
+theorem kayo_desugar_match_arms_pipes_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (arms : (List KMatchArm)) (cs : NatScope) :
+    kayo_desugar_match_arms_pipes_step __r (.call_desugar_match_arms_pipes arms cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_match_arms_pipes arms cs; pure (.ret_desugar_match_arms_pipes v)) __r := rfl
+abbrev kayo_desugar_pipe_targetIn := kayo_desugar_block_pipesIn
+abbrev kayo_desugar_pipe_targetOut := kayo_desugar_block_pipesOut
+abbrev kayo_desugar_pipe_target_step := kayo_desugar_block_pipes_step
+theorem kayo_desugar_pipe_target_fuel_mono : FuelMono (runFuel kayo_desugar_pipe_target_step) := kayo_desugar_block_pipes_fuel_mono
+theorem kayo_desugar_pipe_target_step_eq (__r : kayo_desugar_block_pipesIn → Outcome kayo_desugar_block_pipesOut) (lhs : KExpr) (rhs : KExpr) (cs : NatScope) :
+    kayo_desugar_pipe_target_step __r (.call_desugar_pipe_target lhs rhs cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_pipe_target lhs rhs cs; pure (.ret_desugar_pipe_target v)) __r := rfl
+def __kayo_fn_desugar_block_pipes_fuel (fuel : Nat) (b : KBlock) (cs : NatScope) : Outcome (Except String KBlock) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_block_pipes b cs) with
+  | .ret_desugar_block_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_block_pipes := @__kayo_fn_desugar_block_pipes_fuel
+def __kayo_fn_desugar_block_pipes (b : KBlock) (cs : NatScope) : Outcome (Except String KBlock) := __kayo_fn_desugar_block_pipes_fuel defaultFuel b cs
+def __kayo_fn_desugar_expr_list_pipes_fuel (fuel : Nat) (es : (List KExpr)) (cs : NatScope) : Outcome (Except String (List KExpr)) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_expr_list_pipes es cs) with
+  | .ret_desugar_expr_list_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_expr_list_pipes := @__kayo_fn_desugar_expr_list_pipes_fuel
+def __kayo_fn_desugar_expr_list_pipes (es : (List KExpr)) (cs : NatScope) : Outcome (Except String (List KExpr)) := __kayo_fn_desugar_expr_list_pipes_fuel defaultFuel es cs
+def __kayo_fn_desugar_expr_pipes_fuel (fuel : Nat) (e : KExpr) (cs : NatScope) : Outcome (Except String KExpr) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_expr_pipes e cs) with
+  | .ret_desugar_expr_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_expr_pipes := @__kayo_fn_desugar_expr_pipes_fuel
+def __kayo_fn_desugar_expr_pipes (e : KExpr) (cs : NatScope) : Outcome (Except String KExpr) := __kayo_fn_desugar_expr_pipes_fuel defaultFuel e cs
+def __kayo_fn_desugar_field_inits_pipes_fuel (fuel : Nat) (fs : (List KFieldInit)) (cs : NatScope) : Outcome (Except String (List KFieldInit)) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_field_inits_pipes fs cs) with
+  | .ret_desugar_field_inits_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_field_inits_pipes := @__kayo_fn_desugar_field_inits_pipes_fuel
+def __kayo_fn_desugar_field_inits_pipes (fs : (List KFieldInit)) (cs : NatScope) : Outcome (Except String (List KFieldInit)) := __kayo_fn_desugar_field_inits_pipes_fuel defaultFuel fs cs
+def __kayo_fn_desugar_handle_arms_pipes_fuel (fuel : Nat) (arms : (List KHandleArm)) (cs : NatScope) : Outcome (Except String (List KHandleArm)) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_handle_arms_pipes arms cs) with
+  | .ret_desugar_handle_arms_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_handle_arms_pipes := @__kayo_fn_desugar_handle_arms_pipes_fuel
+def __kayo_fn_desugar_handle_arms_pipes (arms : (List KHandleArm)) (cs : NatScope) : Outcome (Except String (List KHandleArm)) := __kayo_fn_desugar_handle_arms_pipes_fuel defaultFuel arms cs
+def __kayo_fn_desugar_list_elems_pipes_fuel (fuel : Nat) (es : (List KListElem)) (cs : NatScope) : Outcome (Except String (List KListElem)) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_list_elems_pipes es cs) with
+  | .ret_desugar_list_elems_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_list_elems_pipes := @__kayo_fn_desugar_list_elems_pipes_fuel
+def __kayo_fn_desugar_list_elems_pipes (es : (List KListElem)) (cs : NatScope) : Outcome (Except String (List KListElem)) := __kayo_fn_desugar_list_elems_pipes_fuel defaultFuel es cs
+def __kayo_fn_desugar_match_arms_pipes_fuel (fuel : Nat) (arms : (List KMatchArm)) (cs : NatScope) : Outcome (Except String (List KMatchArm)) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_match_arms_pipes arms cs) with
+  | .ret_desugar_match_arms_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_match_arms_pipes := @__kayo_fn_desugar_match_arms_pipes_fuel
+def __kayo_fn_desugar_match_arms_pipes (arms : (List KMatchArm)) (cs : NatScope) : Outcome (Except String (List KMatchArm)) := __kayo_fn_desugar_match_arms_pipes_fuel defaultFuel arms cs
+def __kayo_fn_desugar_pipe_target_fuel (fuel : Nat) (lhs : KExpr) (rhs : KExpr) (cs : NatScope) : Outcome (Except String KExpr) := do
+  match ← runFuel kayo_desugar_block_pipes_step fuel (.call_desugar_pipe_target lhs rhs cs) with
+  | .ret_desugar_pipe_target v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_pipe_target := @__kayo_fn_desugar_pipe_target_fuel
+def __kayo_fn_desugar_pipe_target (lhs : KExpr) (rhs : KExpr) (cs : NatScope) : Outcome (Except String KExpr) := __kayo_fn_desugar_pipe_target_fuel defaultFuel lhs rhs cs
+end
+@[expose] section
+inductive kayo_desugar_hook_binds_pipesIn where
+  | call_desugar_hook_binds_pipes (hbs : (List KHookBind)) (cs : NatScope)
+inductive kayo_desugar_hook_binds_pipesOut where
+  | ret_desugar_hook_binds_pipes : (Except String (List KHookBind)) → kayo_desugar_hook_binds_pipesOut
+abbrev __kayo_req_desugar_hook_binds_pipes {ε : Type} (hbs : (List KHookBind)) (cs : NatScope) : KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut ε (Except String (List KHookBind)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_hook_binds_pipes hbs cs)) fun
+    | .ret_desugar_hook_binds_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_hook_binds_pipes (hbs : (List KHookBind)) (cs : NatScope) : KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut Empty (Except String (List KHookBind)) :=
+  KayoBody.finish ((match hbs with | [] => (pure (Except.ok ([] : List KHookBind))) | ((KHookBind.Bind e f args ret) :: rest) => (do let __k_lv_4 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_0); let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes ret cs)); KayoBody.err __k_tr_2); pure (KHookBind.Bind e f __k_ca_1 __k_ca_3)); (let b2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_hook_binds_pipes rest cs)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([b2] ++ r2)))))))) : KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut String (Except String (List KHookBind))) Except.error
+def kayo_desugar_hook_binds_pipes_body : kayo_desugar_hook_binds_pipesIn → KayoBody kayo_desugar_hook_binds_pipesIn kayo_desugar_hook_binds_pipesOut Empty kayo_desugar_hook_binds_pipesOut
+  | .call_desugar_hook_binds_pipes hbs cs => do let v ← __kayo_body_desugar_hook_binds_pipes hbs cs; pure (.ret_desugar_hook_binds_pipes v)
+def kayo_desugar_hook_binds_pipes_step (r : kayo_desugar_hook_binds_pipesIn → Outcome kayo_desugar_hook_binds_pipesOut) (s : kayo_desugar_hook_binds_pipesIn) := (kayo_desugar_hook_binds_pipes_body s).run r
+theorem kayo_desugar_hook_binds_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_hook_binds_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_hook_binds_pipes_body)
+def __kayo_fn_desugar_hook_binds_pipes_fuel (fuel : Nat) (hbs : (List KHookBind)) (cs : NatScope) : Outcome (Except String (List KHookBind)) := do
+  match ← runFuel kayo_desugar_hook_binds_pipes_step fuel (.call_desugar_hook_binds_pipes hbs cs) with
+  | .ret_desugar_hook_binds_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_hook_binds_pipes := @__kayo_fn_desugar_hook_binds_pipes_fuel
+def __kayo_fn_desugar_hook_binds_pipes (hbs : (List KHookBind)) (cs : NatScope) : Outcome (Except String (List KHookBind)) := __kayo_fn_desugar_hook_binds_pipes_fuel defaultFuel hbs cs
+end
+@[expose] section
+inductive kayo_desugar_tests_pipesIn where
+  | call_desugar_tests_pipes (tests : (List KTestDecl)) (cs : NatScope)
+inductive kayo_desugar_tests_pipesOut where
+  | ret_desugar_tests_pipes : (Except String (List KTestDecl)) → kayo_desugar_tests_pipesOut
+abbrev __kayo_req_desugar_tests_pipes {ε : Type} (tests : (List KTestDecl)) (cs : NatScope) : KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut ε (Except String (List KTestDecl)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_tests_pipes tests cs)) fun
+    | .ret_desugar_tests_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_tests_pipes (tests : (List KTestDecl)) (cs : NatScope) : KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut Empty (Except String (List KTestDecl)) :=
+  KayoBody.finish ((match tests with | [] => (pure (Except.ok ([] : List KTestDecl))) | ((KTestDecl.Test n opt_with body) :: rest) => (do let __k_lv_3 ← (match opt_with with | (Option.some (KOptWith.With hbs)) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_hook_binds_pipes hbs cs)); KayoBody.err __k_tr_0); pure (KOptWith.With __k_ca_1)); pure (Option.some __k_arg_2)) | Option.none => (pure Option.none)); (let ow2 := __k_lv_3; (do let __k_lv_6 ← (do let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body cs)); KayoBody.err __k_tr_4); pure (KTestDecl.Test n ow2 __k_ca_5)); (let t2 := __k_lv_6; (do let __k_lv_8 ← (do let __k_tr_7 ← ((__kayo_req_desugar_tests_pipes rest cs)); KayoBody.err __k_tr_7); (let r2 := __k_lv_8; (pure (Except.ok ([t2] ++ r2)))))))))) : KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut String (Except String (List KTestDecl))) Except.error
+def kayo_desugar_tests_pipes_body : kayo_desugar_tests_pipesIn → KayoBody kayo_desugar_tests_pipesIn kayo_desugar_tests_pipesOut Empty kayo_desugar_tests_pipesOut
+  | .call_desugar_tests_pipes tests cs => do let v ← __kayo_body_desugar_tests_pipes tests cs; pure (.ret_desugar_tests_pipes v)
+def kayo_desugar_tests_pipes_step (r : kayo_desugar_tests_pipesIn → Outcome kayo_desugar_tests_pipesOut) (s : kayo_desugar_tests_pipesIn) := (kayo_desugar_tests_pipes_body s).run r
+theorem kayo_desugar_tests_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_tests_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_tests_pipes_body)
+def __kayo_fn_desugar_tests_pipes_fuel (fuel : Nat) (tests : (List KTestDecl)) (cs : NatScope) : Outcome (Except String (List KTestDecl)) := do
+  match ← runFuel kayo_desugar_tests_pipes_step fuel (.call_desugar_tests_pipes tests cs) with
+  | .ret_desugar_tests_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_tests_pipes := @__kayo_fn_desugar_tests_pipes_fuel
+def __kayo_fn_desugar_tests_pipes (tests : (List KTestDecl)) (cs : NatScope) : Outcome (Except String (List KTestDecl)) := __kayo_fn_desugar_tests_pipes_fuel defaultFuel tests cs
+end
+@[expose] section
+inductive kayo_desugar_attrs_pipesIn where
+  | call_desugar_attrs_pipes (attrs : (List KAttr)) (cs : NatScope)
+inductive kayo_desugar_attrs_pipesOut where
+  | ret_desugar_attrs_pipes : (Except String (List KAttr)) → kayo_desugar_attrs_pipesOut
+abbrev __kayo_req_desugar_attrs_pipes {ε : Type} (attrs : (List KAttr)) (cs : NatScope) : KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut ε (Except String (List KAttr)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_attrs_pipes attrs cs)) fun
+    | .ret_desugar_attrs_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_attrs_pipes (attrs : (List KAttr)) (cs : NatScope) : KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut Empty (Except String (List KAttr)) :=
+  KayoBody.finish ((match attrs with | [] => (pure (Except.ok ([] : List KAttr))) | (a :: rest) => (do let __k_lv_2 ← (match a with | (KAttr.Decreases e) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); pure (KAttr.Decreases __k_ca_1)) | other => (pure other)); (let a2 := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_attrs_pipes rest cs)); KayoBody.err __k_tr_3); (let r2 := __k_lv_4; (pure (Except.ok ([a2] ++ r2)))))))) : KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut String (Except String (List KAttr))) Except.error
+def kayo_desugar_attrs_pipes_body : kayo_desugar_attrs_pipesIn → KayoBody kayo_desugar_attrs_pipesIn kayo_desugar_attrs_pipesOut Empty kayo_desugar_attrs_pipesOut
+  | .call_desugar_attrs_pipes attrs cs => do let v ← __kayo_body_desugar_attrs_pipes attrs cs; pure (.ret_desugar_attrs_pipes v)
+def kayo_desugar_attrs_pipes_step (r : kayo_desugar_attrs_pipesIn → Outcome kayo_desugar_attrs_pipesOut) (s : kayo_desugar_attrs_pipesIn) := (kayo_desugar_attrs_pipes_body s).run r
+theorem kayo_desugar_attrs_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_attrs_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_attrs_pipes_body)
+def __kayo_fn_desugar_attrs_pipes_fuel (fuel : Nat) (attrs : (List KAttr)) (cs : NatScope) : Outcome (Except String (List KAttr)) := do
+  match ← runFuel kayo_desugar_attrs_pipes_step fuel (.call_desugar_attrs_pipes attrs cs) with
+  | .ret_desugar_attrs_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_attrs_pipes := @__kayo_fn_desugar_attrs_pipes_fuel
+def __kayo_fn_desugar_attrs_pipes (attrs : (List KAttr)) (cs : NatScope) : Outcome (Except String (List KAttr)) := __kayo_fn_desugar_attrs_pipes_fuel defaultFuel attrs cs
+end
+@[expose] section
+inductive kayo_desugar_stmts_pipesIn where
+  | call_desugar_stmts_pipes (stmts : (List KStmt)) (cs : NatScope)
+inductive kayo_desugar_stmts_pipesOut where
+  | ret_desugar_stmts_pipes : (Except String (List KStmt)) → kayo_desugar_stmts_pipesOut
+abbrev __kayo_req_desugar_stmts_pipes {ε : Type} (stmts : (List KStmt)) (cs : NatScope) : KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut ε (Except String (List KStmt)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_stmts_pipes stmts cs)) fun
+    | .ret_desugar_stmts_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_stmts_pipes (stmts : (List KStmt)) (cs : NatScope) : KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut Empty (Except String (List KStmt)) :=
+  KayoBody.finish ((match stmts with | [] => (pure (Except.ok ([] : List KStmt))) | (s :: rest) => (do let __k_lv_12 ← (match s with | (KStmt.Let p ty val) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_opt_type ty cs)); KayoBody.err __k_tr_0); let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes val cs)); KayoBody.err __k_tr_2); pure (KStmt.Let p __k_ca_1 __k_ca_3)) | (KStmt.Requires e) => (do let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_4); pure (KStmt.Requires __k_ca_5)) | (KStmt.Emit e) => (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_6); pure (KStmt.Emit __k_ca_7)) | (KStmt.Discard e) => (do let __k_ca_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_8); pure (KStmt.Discard __k_ca_9)) | (KStmt.Expr e) => (do let __k_ca_11 ← (do let __k_tr_10 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_10); pure (KStmt.Expr __k_ca_11))); (let s2 := __k_lv_12; (do let __k_lv_14 ← (do let __k_tr_13 ← ((__kayo_req_desugar_stmts_pipes rest cs)); KayoBody.err __k_tr_13); (let r2 := __k_lv_14; (pure (Except.ok ([s2] ++ r2)))))))) : KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut String (Except String (List KStmt))) Except.error
+def kayo_desugar_stmts_pipes_body : kayo_desugar_stmts_pipesIn → KayoBody kayo_desugar_stmts_pipesIn kayo_desugar_stmts_pipesOut Empty kayo_desugar_stmts_pipesOut
+  | .call_desugar_stmts_pipes stmts cs => do let v ← __kayo_body_desugar_stmts_pipes stmts cs; pure (.ret_desugar_stmts_pipes v)
+def kayo_desugar_stmts_pipes_step (r : kayo_desugar_stmts_pipesIn → Outcome kayo_desugar_stmts_pipesOut) (s : kayo_desugar_stmts_pipesIn) := (kayo_desugar_stmts_pipes_body s).run r
+theorem kayo_desugar_stmts_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_stmts_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_stmts_pipes_body)
+def __kayo_fn_desugar_stmts_pipes_fuel (fuel : Nat) (stmts : (List KStmt)) (cs : NatScope) : Outcome (Except String (List KStmt)) := do
+  match ← runFuel kayo_desugar_stmts_pipes_step fuel (.call_desugar_stmts_pipes stmts cs) with
+  | .ret_desugar_stmts_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_stmts_pipes := @__kayo_fn_desugar_stmts_pipes_fuel
+def __kayo_fn_desugar_stmts_pipes (stmts : (List KStmt)) (cs : NatScope) : Outcome (Except String (List KStmt)) := __kayo_fn_desugar_stmts_pipes_fuel defaultFuel stmts cs
+end
+@[expose] section
+inductive kayo_desugar_grammar_rhs_pipesIn where
+  | call_desugar_grammar_rhs_pipes (rhs : KGrammarRhs) (cs : NatScope)
+inductive kayo_desugar_grammar_rhs_pipesOut where
+  | ret_desugar_grammar_rhs_pipes : (Except String KGrammarRhs) → kayo_desugar_grammar_rhs_pipesOut
+abbrev __kayo_req_desugar_grammar_rhs_pipes {ε : Type} (rhs : KGrammarRhs) (cs : NatScope) : KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut ε (Except String KGrammarRhs) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_grammar_rhs_pipes rhs cs)) fun
+    | .ret_desugar_grammar_rhs_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_grammar_rhs_pipes (rhs : KGrammarRhs) (cs : NatScope) : KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut Empty (Except String KGrammarRhs) :=
+  KayoBody.finish ((match rhs with | (KGrammarRhs.Guarded inner stmts) => (do let __k_arg_4 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_grammar_rhs_pipes inner cs)); KayoBody.err __k_tr_0); let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_stmts_pipes stmts cs)); KayoBody.err __k_tr_2); pure (KGrammarRhs.Guarded __k_ca_1 __k_ca_3)); pure (Except.ok __k_arg_4)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut String (Except String KGrammarRhs)) Except.error
+def kayo_desugar_grammar_rhs_pipes_body : kayo_desugar_grammar_rhs_pipesIn → KayoBody kayo_desugar_grammar_rhs_pipesIn kayo_desugar_grammar_rhs_pipesOut Empty kayo_desugar_grammar_rhs_pipesOut
+  | .call_desugar_grammar_rhs_pipes rhs cs => do let v ← __kayo_body_desugar_grammar_rhs_pipes rhs cs; pure (.ret_desugar_grammar_rhs_pipes v)
+def kayo_desugar_grammar_rhs_pipes_step (r : kayo_desugar_grammar_rhs_pipesIn → Outcome kayo_desugar_grammar_rhs_pipesOut) (s : kayo_desugar_grammar_rhs_pipesIn) := (kayo_desugar_grammar_rhs_pipes_body s).run r
+theorem kayo_desugar_grammar_rhs_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_rhs_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_rhs_pipes_body)
+def __kayo_fn_desugar_grammar_rhs_pipes_fuel (fuel : Nat) (rhs : KGrammarRhs) (cs : NatScope) : Outcome (Except String KGrammarRhs) := do
+  match ← runFuel kayo_desugar_grammar_rhs_pipes_step fuel (.call_desugar_grammar_rhs_pipes rhs cs) with
+  | .ret_desugar_grammar_rhs_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_grammar_rhs_pipes := @__kayo_fn_desugar_grammar_rhs_pipes_fuel
+def __kayo_fn_desugar_grammar_rhs_pipes (rhs : KGrammarRhs) (cs : NatScope) : Outcome (Except String KGrammarRhs) := __kayo_fn_desugar_grammar_rhs_pipes_fuel defaultFuel rhs cs
+end
+@[expose] section
+inductive kayo_desugar_opt_call_args_pipesIn where
+  | call_desugar_opt_call_args_pipes (oa : KOptCallArgs) (cs : NatScope)
+inductive kayo_desugar_opt_call_args_pipesOut where
+  | ret_desugar_opt_call_args_pipes : (Except String KOptCallArgs) → kayo_desugar_opt_call_args_pipesOut
+abbrev __kayo_req_desugar_opt_call_args_pipes {ε : Type} (oa : KOptCallArgs) (cs : NatScope) : KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut ε (Except String KOptCallArgs) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_opt_call_args_pipes oa cs)) fun
+    | .ret_desugar_opt_call_args_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_opt_call_args_pipes (oa : KOptCallArgs) (cs : NatScope) : KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut Empty (Except String KOptCallArgs) :=
+  KayoBody.finish ((match oa with | (KOptCallArgs.None ) => (pure (Except.ok KOptCallArgs.None)) | (KOptCallArgs.Some es) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes es cs)); KayoBody.err __k_tr_0); pure (KOptCallArgs.Some __k_ca_1)); pure (Except.ok __k_arg_2))) : KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut String (Except String KOptCallArgs)) Except.error
+def kayo_desugar_opt_call_args_pipes_body : kayo_desugar_opt_call_args_pipesIn → KayoBody kayo_desugar_opt_call_args_pipesIn kayo_desugar_opt_call_args_pipesOut Empty kayo_desugar_opt_call_args_pipesOut
+  | .call_desugar_opt_call_args_pipes oa cs => do let v ← __kayo_body_desugar_opt_call_args_pipes oa cs; pure (.ret_desugar_opt_call_args_pipes v)
+def kayo_desugar_opt_call_args_pipes_step (r : kayo_desugar_opt_call_args_pipesIn → Outcome kayo_desugar_opt_call_args_pipesOut) (s : kayo_desugar_opt_call_args_pipesIn) := (kayo_desugar_opt_call_args_pipes_body s).run r
+theorem kayo_desugar_opt_call_args_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_opt_call_args_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_opt_call_args_pipes_body)
+def __kayo_fn_desugar_opt_call_args_pipes_fuel (fuel : Nat) (oa : KOptCallArgs) (cs : NatScope) : Outcome (Except String KOptCallArgs) := do
+  match ← runFuel kayo_desugar_opt_call_args_pipes_step fuel (.call_desugar_opt_call_args_pipes oa cs) with
+  | .ret_desugar_opt_call_args_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_opt_call_args_pipes := @__kayo_fn_desugar_opt_call_args_pipes_fuel
+def __kayo_fn_desugar_opt_call_args_pipes (oa : KOptCallArgs) (cs : NatScope) : Outcome (Except String KOptCallArgs) := __kayo_fn_desugar_opt_call_args_pipes_fuel defaultFuel oa cs
+end
+@[expose] section
+inductive kayo_desugar_grammar_sym_pipesIn where
+  | call_desugar_grammar_sym_pipes (sym : KGrammarSym) (cs : NatScope)
+inductive kayo_desugar_grammar_sym_pipesOut where
+  | ret_desugar_grammar_sym_pipes : (Except String KGrammarSym) → kayo_desugar_grammar_sym_pipesOut
+abbrev __kayo_req_desugar_grammar_sym_pipes {ε : Type} (sym : KGrammarSym) (cs : NatScope) : KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut ε (Except String KGrammarSym) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_grammar_sym_pipes sym cs)) fun
+    | .ret_desugar_grammar_sym_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_grammar_sym_pipes (sym : KGrammarSym) (cs : NatScope) : KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut Empty (Except String KGrammarSym) :=
+  KayoBody.finish ((match sym with | (KGrammarSym.TypedCall a b args) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_0); pure (KGrammarSym.TypedCall a b __k_ca_1)); pure (Except.ok __k_arg_2)) | (KGrammarSym.ByteRead a b c oa) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_opt_call_args_pipes oa cs)); KayoBody.err __k_tr_3); pure (KGrammarSym.ByteRead a b c __k_ca_4)); pure (Except.ok __k_arg_5)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut String (Except String KGrammarSym)) Except.error
+def kayo_desugar_grammar_sym_pipes_body : kayo_desugar_grammar_sym_pipesIn → KayoBody kayo_desugar_grammar_sym_pipesIn kayo_desugar_grammar_sym_pipesOut Empty kayo_desugar_grammar_sym_pipesOut
+  | .call_desugar_grammar_sym_pipes sym cs => do let v ← __kayo_body_desugar_grammar_sym_pipes sym cs; pure (.ret_desugar_grammar_sym_pipes v)
+def kayo_desugar_grammar_sym_pipes_step (r : kayo_desugar_grammar_sym_pipesIn → Outcome kayo_desugar_grammar_sym_pipesOut) (s : kayo_desugar_grammar_sym_pipesIn) := (kayo_desugar_grammar_sym_pipes_body s).run r
+theorem kayo_desugar_grammar_sym_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_sym_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_sym_pipes_body)
+def __kayo_fn_desugar_grammar_sym_pipes_fuel (fuel : Nat) (sym : KGrammarSym) (cs : NatScope) : Outcome (Except String KGrammarSym) := do
+  match ← runFuel kayo_desugar_grammar_sym_pipes_step fuel (.call_desugar_grammar_sym_pipes sym cs) with
+  | .ret_desugar_grammar_sym_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_grammar_sym_pipes := @__kayo_fn_desugar_grammar_sym_pipes_fuel
+def __kayo_fn_desugar_grammar_sym_pipes (sym : KGrammarSym) (cs : NatScope) : Outcome (Except String KGrammarSym) := __kayo_fn_desugar_grammar_sym_pipes_fuel defaultFuel sym cs
+end
+@[expose] section
+inductive kayo_desugar_grammar_syms_pipesIn where
+  | call_desugar_grammar_syms_pipes (syms : (List KGrammarSym)) (cs : NatScope)
+inductive kayo_desugar_grammar_syms_pipesOut where
+  | ret_desugar_grammar_syms_pipes : (Except String (List KGrammarSym)) → kayo_desugar_grammar_syms_pipesOut
+abbrev __kayo_req_desugar_grammar_syms_pipes {ε : Type} (syms : (List KGrammarSym)) (cs : NatScope) : KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut ε (Except String (List KGrammarSym)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_grammar_syms_pipes syms cs)) fun
+    | .ret_desugar_grammar_syms_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_grammar_syms_pipes (syms : (List KGrammarSym)) (cs : NatScope) : KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut Empty (Except String (List KGrammarSym)) :=
+  KayoBody.finish ((match syms with | [] => (pure (Except.ok ([] : List KGrammarSym))) | (s :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_grammar_sym_pipes s cs)); KayoBody.err __k_tr_0); (let s2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_grammar_syms_pipes rest cs)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([s2] ++ r2)))))))) : KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut String (Except String (List KGrammarSym))) Except.error
+def kayo_desugar_grammar_syms_pipes_body : kayo_desugar_grammar_syms_pipesIn → KayoBody kayo_desugar_grammar_syms_pipesIn kayo_desugar_grammar_syms_pipesOut Empty kayo_desugar_grammar_syms_pipesOut
+  | .call_desugar_grammar_syms_pipes syms cs => do let v ← __kayo_body_desugar_grammar_syms_pipes syms cs; pure (.ret_desugar_grammar_syms_pipes v)
+def kayo_desugar_grammar_syms_pipes_step (r : kayo_desugar_grammar_syms_pipesIn → Outcome kayo_desugar_grammar_syms_pipesOut) (s : kayo_desugar_grammar_syms_pipesIn) := (kayo_desugar_grammar_syms_pipes_body s).run r
+theorem kayo_desugar_grammar_syms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_syms_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_syms_pipes_body)
+def __kayo_fn_desugar_grammar_syms_pipes_fuel (fuel : Nat) (syms : (List KGrammarSym)) (cs : NatScope) : Outcome (Except String (List KGrammarSym)) := do
+  match ← runFuel kayo_desugar_grammar_syms_pipes_step fuel (.call_desugar_grammar_syms_pipes syms cs) with
+  | .ret_desugar_grammar_syms_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_grammar_syms_pipes := @__kayo_fn_desugar_grammar_syms_pipes_fuel
+def __kayo_fn_desugar_grammar_syms_pipes (syms : (List KGrammarSym)) (cs : NatScope) : Outcome (Except String (List KGrammarSym)) := __kayo_fn_desugar_grammar_syms_pipes_fuel defaultFuel syms cs
+end
+@[expose] section
+inductive kayo_desugar_grammar_items_pipesIn where
+  | call_desugar_grammar_items_pipes (items : (List KGrammarItemDecl)) (cs : NatScope)
+inductive kayo_desugar_grammar_items_pipesOut where
+  | ret_desugar_grammar_items_pipes : (Except String (List KGrammarItemDecl)) → kayo_desugar_grammar_items_pipesOut
+abbrev __kayo_req_desugar_grammar_items_pipes {ε : Type} (items : (List KGrammarItemDecl)) (cs : NatScope) : KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut ε (Except String (List KGrammarItemDecl)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_grammar_items_pipes items cs)) fun
+    | .ret_desugar_grammar_items_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_grammar_items_pipes (items : (List KGrammarItemDecl)) (cs : NatScope) : KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut Empty (Except String (List KGrammarItemDecl)) :=
+  KayoBody.finish ((match items with | [] => (pure (Except.ok ([] : List KGrammarItemDecl))) | (item :: rest) => (do let __k_lv_71 ← (match item with | (KGrammarItemDecl.RuleEmpty rhs) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_0); pure (KGrammarItemDecl.RuleEmpty __k_ca_1)) | (KGrammarItemDecl.RuleLead s syms rhs) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_grammar_sym_pipes s cs)); KayoBody.err __k_tr_2); let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_4); let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_6); pure (KGrammarItemDecl.RuleLead __k_ca_3 __k_ca_5 __k_ca_7)) | (KGrammarItemDecl.IdentRule n tail) => (do let __k_ca_70 ← (match tail with | (KGrammarIdentTail.NonTermBlock t sub) => (do let __k_ca_9 ← (do let __k_tr_8 ← ((__kayo_req_desugar_grammar_items_pipes sub cs)); KayoBody.err __k_tr_8); pure (KGrammarIdentTail.NonTermBlock t __k_ca_9)) | (KGrammarIdentTail.NonTermBlockSelf sub) => (do let __k_ca_11 ← (do let __k_tr_10 ← ((__kayo_req_desugar_grammar_items_pipes sub cs)); KayoBody.err __k_tr_10); pure (KGrammarIdentTail.NonTermBlockSelf __k_ca_11)) | (KGrammarIdentTail.ParamNonTermBlock ps t sub) => (do let __k_ca_13 ← (do let __k_tr_12 ← ((__kayo_req_desugar_grammar_items_pipes sub cs)); KayoBody.err __k_tr_12); pure (KGrammarIdentTail.ParamNonTermBlock ps t __k_ca_13)) | (KGrammarIdentTail.TokCapRule a syms rhs) => (do let __k_ca_15 ← (do let __k_tr_14 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_14); let __k_ca_17 ← (do let __k_tr_16 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_16); pure (KGrammarIdentTail.TokCapRule a __k_ca_15 __k_ca_17)) | (KGrammarIdentTail.TokVariantRule a ids syms rhs) => (do let __k_ca_19 ← (do let __k_tr_18 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_18); let __k_ca_21 ← (do let __k_tr_20 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_20); pure (KGrammarIdentTail.TokVariantRule a ids __k_ca_19 __k_ca_21)) | (KGrammarIdentTail.TypedOneRule a syms rhs) => (do let __k_ca_23 ← (do let __k_tr_22 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_22); let __k_ca_25 ← (do let __k_tr_24 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_24); pure (KGrammarIdentTail.TypedOneRule a __k_ca_23 __k_ca_25)) | (KGrammarIdentTail.TypedOptRule a syms rhs) => (do let __k_ca_27 ← (do let __k_tr_26 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_26); let __k_ca_29 ← (do let __k_tr_28 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_28); pure (KGrammarIdentTail.TypedOptRule a __k_ca_27 __k_ca_29)) | (KGrammarIdentTail.TypedMany0Rule a syms rhs) => (do let __k_ca_31 ← (do let __k_tr_30 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_30); let __k_ca_33 ← (do let __k_tr_32 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_32); pure (KGrammarIdentTail.TypedMany0Rule a __k_ca_31 __k_ca_33)) | (KGrammarIdentTail.TypedMany1Rule a syms rhs) => (do let __k_ca_35 ← (do let __k_tr_34 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_34); let __k_ca_37 ← (do let __k_tr_36 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_36); pure (KGrammarIdentTail.TypedMany1Rule a __k_ca_35 __k_ca_37)) | (KGrammarIdentTail.TypedSep0Rule a b syms rhs) => (do let __k_ca_39 ← (do let __k_tr_38 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_38); let __k_ca_41 ← (do let __k_tr_40 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_40); pure (KGrammarIdentTail.TypedSep0Rule a b __k_ca_39 __k_ca_41)) | (KGrammarIdentTail.TypedSep1Rule a b syms rhs) => (do let __k_ca_43 ← (do let __k_tr_42 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_42); let __k_ca_45 ← (do let __k_tr_44 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_44); pure (KGrammarIdentTail.TypedSep1Rule a b __k_ca_43 __k_ca_45)) | (KGrammarIdentTail.TypedSep0TrailingRule a b syms rhs) => (do let __k_ca_47 ← (do let __k_tr_46 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_46); let __k_ca_49 ← (do let __k_tr_48 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_48); pure (KGrammarIdentTail.TypedSep0TrailingRule a b __k_ca_47 __k_ca_49)) | (KGrammarIdentTail.TypedSep1TrailingRule a b syms rhs) => (do let __k_ca_51 ← (do let __k_tr_50 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_50); let __k_ca_53 ← (do let __k_tr_52 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_52); pure (KGrammarIdentTail.TypedSep1TrailingRule a b __k_ca_51 __k_ca_53)) | (KGrammarIdentTail.TypedCallRule a args syms rhs) => (do let __k_ca_55 ← (do let __k_tr_54 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_54); let __k_ca_57 ← (do let __k_tr_56 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_56); let __k_ca_59 ← (do let __k_tr_58 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_58); pure (KGrammarIdentTail.TypedCallRule a __k_ca_55 __k_ca_57 __k_ca_59)) | (KGrammarIdentTail.ByteReadRule a b oa syms rhs) => (do let __k_ca_61 ← (do let __k_tr_60 ← (KayoBody.lift (__kayo_fn_desugar_opt_call_args_pipes oa cs)); KayoBody.err __k_tr_60); let __k_ca_63 ← (do let __k_tr_62 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_62); let __k_ca_65 ← (do let __k_tr_64 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_64); pure (KGrammarIdentTail.ByteReadRule a b __k_ca_61 __k_ca_63 __k_ca_65)) | (KGrammarIdentTail.NonTermRule syms rhs) => (do let __k_ca_67 ← (do let __k_tr_66 ← (KayoBody.lift (__kayo_fn_desugar_grammar_syms_pipes syms cs)); KayoBody.err __k_tr_66); let __k_ca_69 ← (do let __k_tr_68 ← (KayoBody.lift (__kayo_fn_desugar_grammar_rhs_pipes rhs cs)); KayoBody.err __k_tr_68); pure (KGrammarIdentTail.NonTermRule __k_ca_67 __k_ca_69))); pure (KGrammarItemDecl.IdentRule n __k_ca_70)) | other => (pure other)); (let item2 := __k_lv_71; (do let __k_lv_73 ← (do let __k_tr_72 ← ((__kayo_req_desugar_grammar_items_pipes rest cs)); KayoBody.err __k_tr_72); (let r2 := __k_lv_73; (pure (Except.ok ([item2] ++ r2)))))))) : KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut String (Except String (List KGrammarItemDecl))) Except.error
+def kayo_desugar_grammar_items_pipes_body : kayo_desugar_grammar_items_pipesIn → KayoBody kayo_desugar_grammar_items_pipesIn kayo_desugar_grammar_items_pipesOut Empty kayo_desugar_grammar_items_pipesOut
+  | .call_desugar_grammar_items_pipes items cs => do let v ← __kayo_body_desugar_grammar_items_pipes items cs; pure (.ret_desugar_grammar_items_pipes v)
+def kayo_desugar_grammar_items_pipes_step (r : kayo_desugar_grammar_items_pipesIn → Outcome kayo_desugar_grammar_items_pipesOut) (s : kayo_desugar_grammar_items_pipesIn) := (kayo_desugar_grammar_items_pipes_body s).run r
+theorem kayo_desugar_grammar_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_grammar_items_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_grammar_items_pipes_body)
+def __kayo_fn_desugar_grammar_items_pipes_fuel (fuel : Nat) (items : (List KGrammarItemDecl)) (cs : NatScope) : Outcome (Except String (List KGrammarItemDecl)) := do
+  match ← runFuel kayo_desugar_grammar_items_pipes_step fuel (.call_desugar_grammar_items_pipes items cs) with
+  | .ret_desugar_grammar_items_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_grammar_items_pipes := @__kayo_fn_desugar_grammar_items_pipes_fuel
+def __kayo_fn_desugar_grammar_items_pipes (items : (List KGrammarItemDecl)) (cs : NatScope) : Outcome (Except String (List KGrammarItemDecl)) := __kayo_fn_desugar_grammar_items_pipes_fuel defaultFuel items cs
+end
+@[expose] section
+inductive kayo_resolve_paramsIn where
+  | call_resolve_params (ps : (List KParam)) (cs : NatScope)
+inductive kayo_resolve_paramsOut where
+  | ret_resolve_params : (Except String (List KParam)) → kayo_resolve_paramsOut
+abbrev __kayo_req_resolve_params {ε : Type} (ps : (List KParam)) (cs : NatScope) : KayoBody kayo_resolve_paramsIn kayo_resolve_paramsOut ε (Except String (List KParam)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_params ps cs)) fun
+    | .ret_resolve_params v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_params (ps : (List KParam)) (cs : NatScope) : KayoBody kayo_resolve_paramsIn kayo_resolve_paramsOut Empty (Except String (List KParam)) :=
+  KayoBody.finish ((match ps with | [] => (pure (Except.ok ([] : List KParam))) | ((KParam.Param n t) :: rest) => (do let __k_arg_6 ← (do let __k_a_3 ← (do let __k_el_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_type t cs)); KayoBody.err __k_tr_0); pure (KParam.Param n __k_ca_1)); pure [__k_el_2]); let __k_b_5 ← (do let __k_tr_4 ← ((__kayo_req_resolve_params rest cs)); KayoBody.err __k_tr_4); pure (__k_a_3 ++ __k_b_5)); pure (Except.ok __k_arg_6))) : KayoBody kayo_resolve_paramsIn kayo_resolve_paramsOut String (Except String (List KParam))) Except.error
+def kayo_resolve_params_body : kayo_resolve_paramsIn → KayoBody kayo_resolve_paramsIn kayo_resolve_paramsOut Empty kayo_resolve_paramsOut
+  | .call_resolve_params ps cs => do let v ← __kayo_body_resolve_params ps cs; pure (.ret_resolve_params v)
+def kayo_resolve_params_step (r : kayo_resolve_paramsIn → Outcome kayo_resolve_paramsOut) (s : kayo_resolve_paramsIn) := (kayo_resolve_params_body s).run r
+theorem kayo_resolve_params_fuel_mono : FuelMono (runFuel kayo_resolve_params_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_params_body)
+def __kayo_fn_resolve_params_fuel (fuel : Nat) (ps : (List KParam)) (cs : NatScope) : Outcome (Except String (List KParam)) := do
+  match ← runFuel kayo_resolve_params_step fuel (.call_resolve_params ps cs) with
+  | .ret_resolve_params v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_params := @__kayo_fn_resolve_params_fuel
+def __kayo_fn_resolve_params (ps : (List KParam)) (cs : NatScope) : Outcome (Except String (List KParam)) := __kayo_fn_resolve_params_fuel defaultFuel ps cs
+end
+@[expose] section
+inductive kayo_desugar_law_body_pipesIn where
+  | call_desugar_law_body_pipes (body : KLawBody) (cs : NatScope)
+inductive kayo_desugar_law_body_pipesOut where
+  | ret_desugar_law_body_pipes : (Except String KLawBody) → kayo_desugar_law_body_pipesOut
+abbrev __kayo_req_desugar_law_body_pipes {ε : Type} (body : KLawBody) (cs : NatScope) : KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut ε (Except String KLawBody) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_law_body_pipes body cs)) fun
+    | .ret_desugar_law_body_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_law_body_pipes (body : KLawBody) (cs : NatScope) : KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut Empty (Except String KLawBody) :=
+  KayoBody.finish ((match body with | (KLawBody.Expr e) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); pure (KLawBody.Expr __k_ca_1)); pure (Except.ok __k_arg_2)) | (KLawBody.ForallSlice ps m s e) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_3); pure (KLawBody.ForallSlice ps m s __k_ca_4)); pure (Except.ok __k_arg_5)) | (KLawBody.ForallSliceInst ps m ts s e) => (do let __k_arg_10 ← (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_resolve_type_args ts (KayoMap.getOr (cs).types m ([] : List KGenericParam)) cs)); KayoBody.err __k_tr_6); let __k_ca_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_8); pure (KLawBody.ForallSliceInst ps m __k_ca_7 s __k_ca_9)); pure (Except.ok __k_arg_10)) | (KLawBody.ForallVals ps e) => (do let __k_arg_15 ← (do let __k_ca_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_11); let __k_ca_14 ← (do let __k_tr_13 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_13); pure (KLawBody.ForallVals __k_ca_12 __k_ca_14)); pure (Except.ok __k_arg_15))) : KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut String (Except String KLawBody)) Except.error
+def kayo_desugar_law_body_pipes_body : kayo_desugar_law_body_pipesIn → KayoBody kayo_desugar_law_body_pipesIn kayo_desugar_law_body_pipesOut Empty kayo_desugar_law_body_pipesOut
+  | .call_desugar_law_body_pipes body cs => do let v ← __kayo_body_desugar_law_body_pipes body cs; pure (.ret_desugar_law_body_pipes v)
+def kayo_desugar_law_body_pipes_step (r : kayo_desugar_law_body_pipesIn → Outcome kayo_desugar_law_body_pipesOut) (s : kayo_desugar_law_body_pipesIn) := (kayo_desugar_law_body_pipes_body s).run r
+theorem kayo_desugar_law_body_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_law_body_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_law_body_pipes_body)
+def __kayo_fn_desugar_law_body_pipes_fuel (fuel : Nat) (body : KLawBody) (cs : NatScope) : Outcome (Except String KLawBody) := do
+  match ← runFuel kayo_desugar_law_body_pipes_step fuel (.call_desugar_law_body_pipes body cs) with
+  | .ret_desugar_law_body_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_law_body_pipes := @__kayo_fn_desugar_law_body_pipes_fuel
+def __kayo_fn_desugar_law_body_pipes (body : KLawBody) (cs : NatScope) : Outcome (Except String KLawBody) := __kayo_fn_desugar_law_body_pipes_fuel defaultFuel body cs
+end
+@[expose] section
+inductive kayo_desugar_law_pipesIn where
+  | call_desugar_law_pipes (decl : KLawDecl) (cs : NatScope)
+inductive kayo_desugar_law_pipesOut where
+  | ret_desugar_law_pipes : (Except String KLawDecl) → kayo_desugar_law_pipesOut
+abbrev __kayo_req_desugar_law_pipes {ε : Type} (decl : KLawDecl) (cs : NatScope) : KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut ε (Except String KLawDecl) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_law_pipes decl cs)) fun
+    | .ret_desugar_law_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_law_pipes (decl : KLawDecl) (cs : NatScope) : KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut Empty (Except String KLawDecl) :=
+  KayoBody.finish ((match decl with | (KLawDecl.Law n b) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_law_body_pipes b cs)); KayoBody.err __k_tr_0); pure (KLawDecl.Law n __k_ca_1)); pure (Except.ok __k_arg_2)) | (KLawDecl.LawUsing n b us) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_law_body_pipes b cs)); KayoBody.err __k_tr_3); pure (KLawDecl.LawUsing n __k_ca_4 us)); pure (Except.ok __k_arg_5)) | (KLawDecl.Premise n b us) => (do let __k_arg_8 ← (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_law_body_pipes b cs)); KayoBody.err __k_tr_6); pure (KLawDecl.Premise n __k_ca_7 us)); pure (Except.ok __k_arg_8))) : KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut String (Except String KLawDecl)) Except.error
+def kayo_desugar_law_pipes_body : kayo_desugar_law_pipesIn → KayoBody kayo_desugar_law_pipesIn kayo_desugar_law_pipesOut Empty kayo_desugar_law_pipesOut
+  | .call_desugar_law_pipes decl cs => do let v ← __kayo_body_desugar_law_pipes decl cs; pure (.ret_desugar_law_pipes v)
+def kayo_desugar_law_pipes_step (r : kayo_desugar_law_pipesIn → Outcome kayo_desugar_law_pipesOut) (s : kayo_desugar_law_pipesIn) := (kayo_desugar_law_pipes_body s).run r
+theorem kayo_desugar_law_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_law_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_law_pipes_body)
+def __kayo_fn_desugar_law_pipes_fuel (fuel : Nat) (decl : KLawDecl) (cs : NatScope) : Outcome (Except String KLawDecl) := do
+  match ← runFuel kayo_desugar_law_pipes_step fuel (.call_desugar_law_pipes decl cs) with
+  | .ret_desugar_law_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_law_pipes := @__kayo_fn_desugar_law_pipes_fuel
+def __kayo_fn_desugar_law_pipes (decl : KLawDecl) (cs : NatScope) : Outcome (Except String KLawDecl) := __kayo_fn_desugar_law_pipes_fuel defaultFuel decl cs
+end
+@[expose] section
+inductive kayo_desugar_hook_items_pipesIn where
+  | call_desugar_hook_items_pipes (hs : (List KHookItem)) (cs : NatScope)
+inductive kayo_desugar_hook_items_pipesOut where
+  | ret_desugar_hook_items_pipes : (Except String (List KHookItem)) → kayo_desugar_hook_items_pipesOut
+abbrev __kayo_req_desugar_hook_items_pipes {ε : Type} (hs : (List KHookItem)) (cs : NatScope) : KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut ε (Except String (List KHookItem)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_hook_items_pipes hs cs)) fun
+    | .ret_desugar_hook_items_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_hook_items_pipes (hs : (List KHookItem)) (cs : NatScope) : KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut Empty (Except String (List KHookItem)) :=
+  KayoBody.finish ((match hs with | [] => (pure (Except.ok ([] : List KHookItem))) | (h :: rest) => (do let __k_lv_4 ← (match h with | (KHookItem.FnSig attrs n ps rt) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs cs)); KayoBody.err __k_tr_0); pure (KHookItem.FnSig __k_ca_1 n ps rt)) | (KHookItem.Law l) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_law_pipes l cs)); KayoBody.err __k_tr_2); pure (KHookItem.Law __k_ca_3))); (let h2 := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_desugar_hook_items_pipes rest cs)); KayoBody.err __k_tr_5); (let r2 := __k_lv_6; (pure (Except.ok ([h2] ++ r2)))))))) : KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut String (Except String (List KHookItem))) Except.error
+def kayo_desugar_hook_items_pipes_body : kayo_desugar_hook_items_pipesIn → KayoBody kayo_desugar_hook_items_pipesIn kayo_desugar_hook_items_pipesOut Empty kayo_desugar_hook_items_pipesOut
+  | .call_desugar_hook_items_pipes hs cs => do let v ← __kayo_body_desugar_hook_items_pipes hs cs; pure (.ret_desugar_hook_items_pipes v)
+def kayo_desugar_hook_items_pipes_step (r : kayo_desugar_hook_items_pipesIn → Outcome kayo_desugar_hook_items_pipesOut) (s : kayo_desugar_hook_items_pipesIn) := (kayo_desugar_hook_items_pipes_body s).run r
+theorem kayo_desugar_hook_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_hook_items_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_hook_items_pipes_body)
+def __kayo_fn_desugar_hook_items_pipes_fuel (fuel : Nat) (hs : (List KHookItem)) (cs : NatScope) : Outcome (Except String (List KHookItem)) := do
+  match ← runFuel kayo_desugar_hook_items_pipes_step fuel (.call_desugar_hook_items_pipes hs cs) with
+  | .ret_desugar_hook_items_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_hook_items_pipes := @__kayo_fn_desugar_hook_items_pipes_fuel
+def __kayo_fn_desugar_hook_items_pipes (hs : (List KHookItem)) (cs : NatScope) : Outcome (Except String (List KHookItem)) := __kayo_fn_desugar_hook_items_pipes_fuel defaultFuel hs cs
+end
+@[expose] section
+inductive kayo_desugar_state_expr_pipesIn where
+  | call_desugar_state_expr_pipes (se : KStateExpr) (cs : NatScope)
+  | call_desugar_state_match_arms_pipes (arms : (List KStateMatchArm)) (cs : NatScope)
+inductive kayo_desugar_state_expr_pipesOut where
+  | ret_desugar_state_expr_pipes : (Except String KStateExpr) → kayo_desugar_state_expr_pipesOut
+  | ret_desugar_state_match_arms_pipes : (Except String (List KStateMatchArm)) → kayo_desugar_state_expr_pipesOut
+abbrev __kayo_req_desugar_state_expr_pipes {ε : Type} (se : KStateExpr) (cs : NatScope) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut ε (Except String KStateExpr) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_state_expr_pipes se cs)) fun
+    | .ret_desugar_state_expr_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_desugar_state_match_arms_pipes {ε : Type} (arms : (List KStateMatchArm)) (cs : NatScope) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut ε (Except String (List KStateMatchArm)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_state_match_arms_pipes arms cs)) fun
+    | .ret_desugar_state_match_arms_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_state_expr_pipes (se : KStateExpr) (cs : NatScope) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut Empty (Except String KStateExpr) :=
+  KayoBody.finish ((match se with | (KStateExpr.Unit n) => (pure (Except.ok (KStateExpr.Unit n))) | (KStateExpr.Tuple n args) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_0); pure (KStateExpr.Tuple n __k_ca_1)); pure (Except.ok __k_arg_2)) | (KStateExpr.Struct n fs) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_field_inits_pipes fs cs)); KayoBody.err __k_tr_3); pure (KStateExpr.Struct n __k_ca_4)); pure (Except.ok __k_arg_5)) | (KStateExpr.If (KCondExpr.Wrap c) t e) => (do let __k_arg_13 ← (do let __k_ca_8 ← (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c cs)); KayoBody.err __k_tr_6); pure (KCondExpr.Wrap __k_ca_7)); let __k_ca_10 ← (do let __k_tr_9 ← ((__kayo_req_desugar_state_expr_pipes t cs)); KayoBody.err __k_tr_9); let __k_ca_12 ← (do let __k_tr_11 ← ((__kayo_req_desugar_state_expr_pipes e cs)); KayoBody.err __k_tr_11); pure (KStateExpr.If __k_ca_8 __k_ca_10 __k_ca_12)); pure (Except.ok __k_arg_13)) | (KStateExpr.Match (KCondExpr.Wrap c) arms) => (do let __k_arg_19 ← (do let __k_ca_16 ← (do let __k_ca_15 ← (do let __k_tr_14 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c cs)); KayoBody.err __k_tr_14); pure (KCondExpr.Wrap __k_ca_15)); let __k_ca_18 ← (do let __k_tr_17 ← ((__kayo_req_desugar_state_match_arms_pipes arms cs)); KayoBody.err __k_tr_17); pure (KStateExpr.Match __k_ca_16 __k_ca_18)); pure (Except.ok __k_arg_19))) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut String (Except String KStateExpr)) Except.error
+def __kayo_body_desugar_state_match_arms_pipes (arms : (List KStateMatchArm)) (cs : NatScope) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut Empty (Except String (List KStateMatchArm)) :=
+  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List KStateMatchArm))) | ((KStateMatchArm.Arm p se) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_state_expr_pipes se cs)); KayoBody.err __k_tr_0); (let se2 := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_desugar_state_match_arms_pipes rest cs)); KayoBody.err __k_tr_2); (let r2 := __k_lv_3; (pure (Except.ok ([(KStateMatchArm.Arm p se2)] ++ r2)))))))) : KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut String (Except String (List KStateMatchArm))) Except.error
+def kayo_desugar_state_expr_pipes_body : kayo_desugar_state_expr_pipesIn → KayoBody kayo_desugar_state_expr_pipesIn kayo_desugar_state_expr_pipesOut Empty kayo_desugar_state_expr_pipesOut
+  | .call_desugar_state_expr_pipes se cs => do let v ← __kayo_body_desugar_state_expr_pipes se cs; pure (.ret_desugar_state_expr_pipes v)
+  | .call_desugar_state_match_arms_pipes arms cs => do let v ← __kayo_body_desugar_state_match_arms_pipes arms cs; pure (.ret_desugar_state_match_arms_pipes v)
+def kayo_desugar_state_expr_pipes_step (r : kayo_desugar_state_expr_pipesIn → Outcome kayo_desugar_state_expr_pipesOut) (s : kayo_desugar_state_expr_pipesIn) := (kayo_desugar_state_expr_pipes_body s).run r
+theorem kayo_desugar_state_expr_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_state_expr_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_state_expr_pipes_body)
+theorem kayo_desugar_state_expr_pipes_step_eq (__r : kayo_desugar_state_expr_pipesIn → Outcome kayo_desugar_state_expr_pipesOut) (se : KStateExpr) (cs : NatScope) :
+    kayo_desugar_state_expr_pipes_step __r (.call_desugar_state_expr_pipes se cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_state_expr_pipes se cs; pure (.ret_desugar_state_expr_pipes v)) __r := rfl
+abbrev kayo_desugar_state_match_arms_pipesIn := kayo_desugar_state_expr_pipesIn
+abbrev kayo_desugar_state_match_arms_pipesOut := kayo_desugar_state_expr_pipesOut
+abbrev kayo_desugar_state_match_arms_pipes_step := kayo_desugar_state_expr_pipes_step
+theorem kayo_desugar_state_match_arms_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_state_match_arms_pipes_step) := kayo_desugar_state_expr_pipes_fuel_mono
+theorem kayo_desugar_state_match_arms_pipes_step_eq (__r : kayo_desugar_state_expr_pipesIn → Outcome kayo_desugar_state_expr_pipesOut) (arms : (List KStateMatchArm)) (cs : NatScope) :
+    kayo_desugar_state_match_arms_pipes_step __r (.call_desugar_state_match_arms_pipes arms cs) =
+      KayoProg.run (do let v ← __kayo_body_desugar_state_match_arms_pipes arms cs; pure (.ret_desugar_state_match_arms_pipes v)) __r := rfl
+def __kayo_fn_desugar_state_expr_pipes_fuel (fuel : Nat) (se : KStateExpr) (cs : NatScope) : Outcome (Except String KStateExpr) := do
+  match ← runFuel kayo_desugar_state_expr_pipes_step fuel (.call_desugar_state_expr_pipes se cs) with
+  | .ret_desugar_state_expr_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_state_expr_pipes := @__kayo_fn_desugar_state_expr_pipes_fuel
+def __kayo_fn_desugar_state_expr_pipes (se : KStateExpr) (cs : NatScope) : Outcome (Except String KStateExpr) := __kayo_fn_desugar_state_expr_pipes_fuel defaultFuel se cs
+def __kayo_fn_desugar_state_match_arms_pipes_fuel (fuel : Nat) (arms : (List KStateMatchArm)) (cs : NatScope) : Outcome (Except String (List KStateMatchArm)) := do
+  match ← runFuel kayo_desugar_state_expr_pipes_step fuel (.call_desugar_state_match_arms_pipes arms cs) with
+  | .ret_desugar_state_match_arms_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_state_match_arms_pipes := @__kayo_fn_desugar_state_match_arms_pipes_fuel
+def __kayo_fn_desugar_state_match_arms_pipes (arms : (List KStateMatchArm)) (cs : NatScope) : Outcome (Except String (List KStateMatchArm)) := __kayo_fn_desugar_state_match_arms_pipes_fuel defaultFuel arms cs
+end
+@[expose] section
+inductive kayo_desugar_tape_diffs_pipesIn where
+  | call_desugar_tape_diffs_pipes (ds : (List KTapeDiff)) (cs : NatScope)
+inductive kayo_desugar_tape_diffs_pipesOut where
+  | ret_desugar_tape_diffs_pipes : (Except String (List KTapeDiff)) → kayo_desugar_tape_diffs_pipesOut
+abbrev __kayo_req_desugar_tape_diffs_pipes {ε : Type} (ds : (List KTapeDiff)) (cs : NatScope) : KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut ε (Except String (List KTapeDiff)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_tape_diffs_pipes ds cs)) fun
+    | .ret_desugar_tape_diffs_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_tape_diffs_pipes (ds : (List KTapeDiff)) (cs : NatScope) : KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut Empty (Except String (List KTapeDiff)) :=
+  KayoBody.finish ((match ds with | [] => (pure (Except.ok ([] : List KTapeDiff))) | (d :: rest) => (do let __k_lv_2 ← (match d with | (KTapeDiff.Read n p) => (pure (KTapeDiff.Read n p)) | (KTapeDiff.Write n p e) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); pure (KTapeDiff.Write n p __k_ca_1))); (let d2 := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_desugar_tape_diffs_pipes rest cs)); KayoBody.err __k_tr_3); (let r2 := __k_lv_4; (pure (Except.ok ([d2] ++ r2)))))))) : KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut String (Except String (List KTapeDiff))) Except.error
+def kayo_desugar_tape_diffs_pipes_body : kayo_desugar_tape_diffs_pipesIn → KayoBody kayo_desugar_tape_diffs_pipesIn kayo_desugar_tape_diffs_pipesOut Empty kayo_desugar_tape_diffs_pipesOut
+  | .call_desugar_tape_diffs_pipes ds cs => do let v ← __kayo_body_desugar_tape_diffs_pipes ds cs; pure (.ret_desugar_tape_diffs_pipes v)
+def kayo_desugar_tape_diffs_pipes_step (r : kayo_desugar_tape_diffs_pipesIn → Outcome kayo_desugar_tape_diffs_pipesOut) (s : kayo_desugar_tape_diffs_pipesIn) := (kayo_desugar_tape_diffs_pipes_body s).run r
+theorem kayo_desugar_tape_diffs_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_tape_diffs_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_tape_diffs_pipes_body)
+def __kayo_fn_desugar_tape_diffs_pipes_fuel (fuel : Nat) (ds : (List KTapeDiff)) (cs : NatScope) : Outcome (Except String (List KTapeDiff)) := do
+  match ← runFuel kayo_desugar_tape_diffs_pipes_step fuel (.call_desugar_tape_diffs_pipes ds cs) with
+  | .ret_desugar_tape_diffs_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_tape_diffs_pipes := @__kayo_fn_desugar_tape_diffs_pipes_fuel
+def __kayo_fn_desugar_tape_diffs_pipes (ds : (List KTapeDiff)) (cs : NatScope) : Outcome (Except String (List KTapeDiff)) := __kayo_fn_desugar_tape_diffs_pipes_fuel defaultFuel ds cs
+end
+@[expose] section
+inductive kayo_desugar_tape_or_inits_pipesIn where
+  | call_desugar_tape_or_inits_pipes (xs : (List KTapeOrInit)) (cs : NatScope)
+inductive kayo_desugar_tape_or_inits_pipesOut where
+  | ret_desugar_tape_or_inits_pipes : (Except String (List KTapeOrInit)) → kayo_desugar_tape_or_inits_pipesOut
+abbrev __kayo_req_desugar_tape_or_inits_pipes {ε : Type} (xs : (List KTapeOrInit)) (cs : NatScope) : KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut ε (Except String (List KTapeOrInit)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_tape_or_inits_pipes xs cs)) fun
+    | .ret_desugar_tape_or_inits_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_tape_or_inits_pipes (xs : (List KTapeOrInit)) (cs : NatScope) : KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut Empty (Except String (List KTapeOrInit)) :=
+  KayoBody.finish ((match xs with | [] => (pure (Except.ok ([] : List KTapeOrInit))) | (x :: rest) => (do let __k_lv_8 ← (match x with | (KTapeOrInit.ReadOrInit n e) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_0); pure (KTapeOrInit.ReadOrInit n __k_ca_1)) | (KTapeOrInit.ReadWild n) => (pure (KTapeOrInit.ReadWild n)) | (KTapeOrInit.WriteExpr n a b) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes a cs)); KayoBody.err __k_tr_2); let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes b cs)); KayoBody.err __k_tr_4); pure (KTapeOrInit.WriteExpr n __k_ca_3 __k_ca_5)) | (KTapeOrInit.WriteWild n b) => (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes b cs)); KayoBody.err __k_tr_6); pure (KTapeOrInit.WriteWild n __k_ca_7))); (let x2 := __k_lv_8; (do let __k_lv_10 ← (do let __k_tr_9 ← ((__kayo_req_desugar_tape_or_inits_pipes rest cs)); KayoBody.err __k_tr_9); (let r2 := __k_lv_10; (pure (Except.ok ([x2] ++ r2)))))))) : KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut String (Except String (List KTapeOrInit))) Except.error
+def kayo_desugar_tape_or_inits_pipes_body : kayo_desugar_tape_or_inits_pipesIn → KayoBody kayo_desugar_tape_or_inits_pipesIn kayo_desugar_tape_or_inits_pipesOut Empty kayo_desugar_tape_or_inits_pipesOut
+  | .call_desugar_tape_or_inits_pipes xs cs => do let v ← __kayo_body_desugar_tape_or_inits_pipes xs cs; pure (.ret_desugar_tape_or_inits_pipes v)
+def kayo_desugar_tape_or_inits_pipes_step (r : kayo_desugar_tape_or_inits_pipesIn → Outcome kayo_desugar_tape_or_inits_pipesOut) (s : kayo_desugar_tape_or_inits_pipesIn) := (kayo_desugar_tape_or_inits_pipes_body s).run r
+theorem kayo_desugar_tape_or_inits_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_tape_or_inits_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_tape_or_inits_pipes_body)
+def __kayo_fn_desugar_tape_or_inits_pipes_fuel (fuel : Nat) (xs : (List KTapeOrInit)) (cs : NatScope) : Outcome (Except String (List KTapeOrInit)) := do
+  match ← runFuel kayo_desugar_tape_or_inits_pipes_step fuel (.call_desugar_tape_or_inits_pipes xs cs) with
+  | .ret_desugar_tape_or_inits_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_tape_or_inits_pipes := @__kayo_fn_desugar_tape_or_inits_pipes_fuel
+def __kayo_fn_desugar_tape_or_inits_pipes (xs : (List KTapeOrInit)) (cs : NatScope) : Outcome (Except String (List KTapeOrInit)) := __kayo_fn_desugar_tape_or_inits_pipes_fuel defaultFuel xs cs
+end
+@[expose] section
+inductive kayo_desugar_rule_body_pipesIn where
+  | call_desugar_rule_body_pipes (body : KRuleBody) (cs : NatScope)
+inductive kayo_desugar_rule_body_pipesOut where
+  | ret_desugar_rule_body_pipes : (Except String KRuleBody) → kayo_desugar_rule_body_pipesOut
+abbrev __kayo_req_desugar_rule_body_pipes {ε : Type} (body : KRuleBody) (cs : NatScope) : KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut ε (Except String KRuleBody) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_rule_body_pipes body cs)) fun
+    | .ret_desugar_rule_body_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_rule_body_pipes (body : KRuleBody) (cs : NatScope) : KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut Empty (Except String KRuleBody) :=
+  KayoBody.finish ((match body with | (KRuleBody.Plain ds) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds cs)); KayoBody.err __k_tr_0); pure (KRuleBody.Plain __k_ca_1)); pure (Except.ok __k_arg_2)) | (KRuleBody.TransTuple sp st args ds) => (do let __k_arg_7 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_expr_list_pipes args cs)); KayoBody.err __k_tr_3); let __k_ca_6 ← (do let __k_tr_5 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds cs)); KayoBody.err __k_tr_5); pure (KRuleBody.TransTuple sp st __k_ca_4 __k_ca_6)); pure (Except.ok __k_arg_7)) | (KRuleBody.TransIf sp (KCondExpr.Wrap c) s1 s2 ds) => (do let __k_arg_17 ← (do let __k_ca_10 ← (do let __k_ca_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c cs)); KayoBody.err __k_tr_8); pure (KCondExpr.Wrap __k_ca_9)); let __k_ca_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_desugar_state_expr_pipes s1 cs)); KayoBody.err __k_tr_11); let __k_ca_14 ← (do let __k_tr_13 ← (KayoBody.lift (__kayo_fn_desugar_state_expr_pipes s2 cs)); KayoBody.err __k_tr_13); let __k_ca_16 ← (do let __k_tr_15 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds cs)); KayoBody.err __k_tr_15); pure (KRuleBody.TransIf sp __k_ca_10 __k_ca_12 __k_ca_14 __k_ca_16)); pure (Except.ok __k_arg_17)) | (KRuleBody.TransMatch sp (KCondExpr.Wrap c) arms ds) => (do let __k_arg_25 ← (do let __k_ca_20 ← (do let __k_ca_19 ← (do let __k_tr_18 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes c cs)); KayoBody.err __k_tr_18); pure (KCondExpr.Wrap __k_ca_19)); let __k_ca_22 ← (do let __k_tr_21 ← (KayoBody.lift (__kayo_fn_desugar_state_match_arms_pipes arms cs)); KayoBody.err __k_tr_21); let __k_ca_24 ← (do let __k_tr_23 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds cs)); KayoBody.err __k_tr_23); pure (KRuleBody.TransMatch sp __k_ca_20 __k_ca_22 __k_ca_24)); pure (Except.ok __k_arg_25)) | (KRuleBody.TransBrace sp st xs second) => (do let __k_lv_27 ← (do let __k_tr_26 ← (KayoBody.lift (__kayo_fn_desugar_tape_or_inits_pipes xs cs)); KayoBody.err __k_tr_26); (let xs2 := __k_lv_27; (do let __k_lv_30 ← (match second with | (KRuleSecondBrace.None ) => (pure KRuleSecondBrace.None) | (KRuleSecondBrace.Diffs ds) => (do let __k_ca_29 ← (do let __k_tr_28 ← (KayoBody.lift (__kayo_fn_desugar_tape_diffs_pipes ds cs)); KayoBody.err __k_tr_28); pure (KRuleSecondBrace.Diffs __k_ca_29))); (let sec2 := __k_lv_30; (pure (Except.ok (KRuleBody.TransBrace sp st xs2 sec2)))))))) : KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut String (Except String KRuleBody)) Except.error
+def kayo_desugar_rule_body_pipes_body : kayo_desugar_rule_body_pipesIn → KayoBody kayo_desugar_rule_body_pipesIn kayo_desugar_rule_body_pipesOut Empty kayo_desugar_rule_body_pipesOut
+  | .call_desugar_rule_body_pipes body cs => do let v ← __kayo_body_desugar_rule_body_pipes body cs; pure (.ret_desugar_rule_body_pipes v)
+def kayo_desugar_rule_body_pipes_step (r : kayo_desugar_rule_body_pipesIn → Outcome kayo_desugar_rule_body_pipesOut) (s : kayo_desugar_rule_body_pipesIn) := (kayo_desugar_rule_body_pipes_body s).run r
+theorem kayo_desugar_rule_body_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_rule_body_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_rule_body_pipes_body)
+def __kayo_fn_desugar_rule_body_pipes_fuel (fuel : Nat) (body : KRuleBody) (cs : NatScope) : Outcome (Except String KRuleBody) := do
+  match ← runFuel kayo_desugar_rule_body_pipes_step fuel (.call_desugar_rule_body_pipes body cs) with
+  | .ret_desugar_rule_body_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_rule_body_pipes := @__kayo_fn_desugar_rule_body_pipes_fuel
+def __kayo_fn_desugar_rule_body_pipes (body : KRuleBody) (cs : NatScope) : Outcome (Except String KRuleBody) := __kayo_fn_desugar_rule_body_pipes_fuel defaultFuel body cs
+end
+@[expose] section
+inductive kayo_desugar_machine_items_pipesIn where
+  | call_desugar_machine_items_pipes (items : (List KMachineItem)) (cs : NatScope)
+inductive kayo_desugar_machine_items_pipesOut where
+  | ret_desugar_machine_items_pipes : (Except String (List KMachineItem)) → kayo_desugar_machine_items_pipesOut
+abbrev __kayo_req_desugar_machine_items_pipes {ε : Type} (items : (List KMachineItem)) (cs : NatScope) : KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut ε (Except String (List KMachineItem)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_machine_items_pipes items cs)) fun
+    | .ret_desugar_machine_items_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_machine_items_pipes (items : (List KMachineItem)) (cs : NatScope) : KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut Empty (Except String (List KMachineItem)) :=
+  KayoBody.finish ((match items with | [] => (pure (Except.ok ([] : List KMachineItem))) | (item :: rest) => (do let __k_lv_5 ← (match item with | (KMachineItem.Rule (KRuleDecl.Rule n ps rt body guard)) => (do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_rule_body_pipes body cs)); KayoBody.err __k_tr_0); (let body2 := __k_lv_1; (do let __k_lv_4 ← (match guard with | (Option.some b) => (do let __k_arg_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes b cs)); KayoBody.err __k_tr_2); pure (Option.some __k_arg_3)) | Option.none => (pure Option.none)); (let g2 := __k_lv_4; (pure (KMachineItem.Rule (KRuleDecl.Rule n ps rt body2 g2))))))) | other => (pure other)); (let item2 := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← ((__kayo_req_desugar_machine_items_pipes rest cs)); KayoBody.err __k_tr_6); (let r2 := __k_lv_7; (pure (Except.ok ([item2] ++ r2)))))))) : KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut String (Except String (List KMachineItem))) Except.error
+def kayo_desugar_machine_items_pipes_body : kayo_desugar_machine_items_pipesIn → KayoBody kayo_desugar_machine_items_pipesIn kayo_desugar_machine_items_pipesOut Empty kayo_desugar_machine_items_pipesOut
+  | .call_desugar_machine_items_pipes items cs => do let v ← __kayo_body_desugar_machine_items_pipes items cs; pure (.ret_desugar_machine_items_pipes v)
+def kayo_desugar_machine_items_pipes_step (r : kayo_desugar_machine_items_pipesIn → Outcome kayo_desugar_machine_items_pipesOut) (s : kayo_desugar_machine_items_pipesIn) := (kayo_desugar_machine_items_pipes_body s).run r
+theorem kayo_desugar_machine_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_machine_items_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_machine_items_pipes_body)
+def __kayo_fn_desugar_machine_items_pipes_fuel (fuel : Nat) (items : (List KMachineItem)) (cs : NatScope) : Outcome (Except String (List KMachineItem)) := do
+  match ← runFuel kayo_desugar_machine_items_pipes_step fuel (.call_desugar_machine_items_pipes items cs) with
+  | .ret_desugar_machine_items_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_machine_items_pipes := @__kayo_fn_desugar_machine_items_pipes_fuel
+def __kayo_fn_desugar_machine_items_pipes (items : (List KMachineItem)) (cs : NatScope) : Outcome (Except String (List KMachineItem)) := __kayo_fn_desugar_machine_items_pipes_fuel defaultFuel items cs
+end
+@[expose] section
+inductive kayo_desugar_top_item_pipesIn where
+  | call_desugar_top_item_pipes (item : KTopItem) (cs : NatScope)
+inductive kayo_desugar_top_item_pipesOut where
+  | ret_desugar_top_item_pipes : (Except String KTopItem) → kayo_desugar_top_item_pipesOut
+abbrev __kayo_req_desugar_top_item_pipes {ε : Type} (item : KTopItem) (cs : NatScope) : KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut ε (Except String KTopItem) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_top_item_pipes item cs)) fun
+    | .ret_desugar_top_item_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_top_item_pipes (item : KTopItem) (cs : NatScope) : KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut Empty (Except String KTopItem) :=
+  KayoBody.finish ((match item with | (KTopItem.Pub inner) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_desugar_top_item_pipes inner cs)); KayoBody.err __k_tr_0); pure (KTopItem.Pub __k_ca_1)); pure (Except.ok __k_arg_2)) | (KTopItem.Const n ty e) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_3); pure (KTopItem.Const n ty __k_ca_4)); pure (Except.ok __k_arg_5)) | (KTopItem.Fn (KFnDecl.Fn attrs n tps ps rt req body)) => (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs cs)); KayoBody.err __k_tr_6); (let attrs2 := __k_lv_7; (do let __k_lv_10 ← (match req with | (Option.some r) => (do let __k_arg_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r cs)); KayoBody.err __k_tr_8); pure (Option.some __k_arg_9)) | Option.none => (pure Option.none)); (let req2 := __k_lv_10; (do let __k_arg_14 ← (do let __k_ca_13 ← (do let __k_ca_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body cs)); KayoBody.err __k_tr_11); pure (KFnDecl.Fn attrs2 n tps ps rt req2 __k_ca_12)); pure (KTopItem.Fn __k_ca_13)); pure (Except.ok __k_arg_14)))))) | (KTopItem.Fn (KFnDecl.PartialFn attrs n tps ps rt req body)) => (do let __k_lv_16 ← (do let __k_tr_15 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs cs)); KayoBody.err __k_tr_15); (let attrs2 := __k_lv_16; (do let __k_lv_19 ← (match req with | (Option.some r) => (do let __k_arg_18 ← (do let __k_tr_17 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r cs)); KayoBody.err __k_tr_17); pure (Option.some __k_arg_18)) | Option.none => (pure Option.none)); (let req2 := __k_lv_19; (do let __k_arg_23 ← (do let __k_ca_22 ← (do let __k_ca_21 ← (do let __k_tr_20 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body cs)); KayoBody.err __k_tr_20); pure (KFnDecl.PartialFn attrs2 n tps ps rt req2 __k_ca_21)); pure (KTopItem.Fn __k_ca_22)); pure (Except.ok __k_arg_23)))))) | (KTopItem.Fn (KFnDecl.TransparentFn attrs n tps ps rt req body)) => (do let __k_lv_25 ← (do let __k_tr_24 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs cs)); KayoBody.err __k_tr_24); (let attrs2 := __k_lv_25; (do let __k_lv_28 ← (match req with | (Option.some r) => (do let __k_arg_27 ← (do let __k_tr_26 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r cs)); KayoBody.err __k_tr_26); pure (Option.some __k_arg_27)) | Option.none => (pure Option.none)); (let req2 := __k_lv_28; (do let __k_arg_32 ← (do let __k_ca_31 ← (do let __k_ca_30 ← (do let __k_tr_29 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body cs)); KayoBody.err __k_tr_29); pure (KFnDecl.TransparentFn attrs2 n tps ps rt req2 __k_ca_30)); pure (KTopItem.Fn __k_ca_31)); pure (Except.ok __k_arg_32)))))) | (KTopItem.Fn (KFnDecl.TransparentPartialFn attrs n tps ps rt req body)) => (do let __k_lv_34 ← (do let __k_tr_33 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs cs)); KayoBody.err __k_tr_33); (let attrs2 := __k_lv_34; (do let __k_lv_37 ← (match req with | (Option.some r) => (do let __k_arg_36 ← (do let __k_tr_35 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes r cs)); KayoBody.err __k_tr_35); pure (Option.some __k_arg_36)) | Option.none => (pure Option.none)); (let req2 := __k_lv_37; (do let __k_arg_41 ← (do let __k_ca_40 ← (do let __k_ca_39 ← (do let __k_tr_38 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes body cs)); KayoBody.err __k_tr_38); pure (KFnDecl.TransparentPartialFn attrs2 n tps ps rt req2 __k_ca_39)); pure (KTopItem.Fn __k_ca_40)); pure (Except.ok __k_arg_41)))))) | (KTopItem.Machine (KMachineDecl.Machine attrs n tps uses items)) => (do let __k_arg_47 ← (do let __k_ca_46 ← (do let __k_ca_43 ← (do let __k_tr_42 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs cs)); KayoBody.err __k_tr_42); let __k_ca_45 ← (do let __k_tr_44 ← (KayoBody.lift (__kayo_fn_desugar_machine_items_pipes items cs)); KayoBody.err __k_tr_44); pure (KMachineDecl.Machine __k_ca_43 n tps uses __k_ca_45)); pure (KTopItem.Machine __k_ca_46)); pure (Except.ok __k_arg_47)) | (KTopItem.Machine (KMachineDecl.Typed attrs n sig tps uses items)) => (do let __k_arg_53 ← (do let __k_ca_52 ← (do let __k_ca_49 ← (do let __k_tr_48 ← (KayoBody.lift (__kayo_fn_desugar_attrs_pipes attrs cs)); KayoBody.err __k_tr_48); let __k_ca_51 ← (do let __k_tr_50 ← (KayoBody.lift (__kayo_fn_desugar_machine_items_pipes items cs)); KayoBody.err __k_tr_50); pure (KMachineDecl.Typed __k_ca_49 n sig tps uses __k_ca_51)); pure (KTopItem.Machine __k_ca_52)); pure (Except.ok __k_arg_53)) | (KTopItem.Effect n hs) => (do let __k_arg_56 ← (do let __k_ca_55 ← (do let __k_tr_54 ← (KayoBody.lift (__kayo_fn_desugar_hook_items_pipes hs cs)); KayoBody.err __k_tr_54); pure (KTopItem.Effect n __k_ca_55)); pure (Except.ok __k_arg_56)) | (KTopItem.Law l) => (do let __k_arg_59 ← (do let __k_ca_58 ← (do let __k_tr_57 ← (KayoBody.lift (__kayo_fn_desugar_law_pipes l cs)); KayoBody.err __k_tr_57); pure (KTopItem.Law __k_ca_58)); pure (Except.ok __k_arg_59)) | (KTopItem.Grammar n s t items) => (do let __k_arg_62 ← (do let __k_ca_61 ← (do let __k_tr_60 ← (KayoBody.lift (__kayo_fn_desugar_grammar_items_pipes items cs)); KayoBody.err __k_tr_60); pure (KTopItem.Grammar n s t __k_ca_61)); pure (Except.ok __k_arg_62)) | (KTopItem.Query n ps rt b) => (do let __k_arg_65 ← (do let __k_ca_64 ← (do let __k_tr_63 ← (KayoBody.lift (__kayo_fn_desugar_block_pipes b cs)); KayoBody.err __k_tr_63); pure (KTopItem.Query n ps rt __k_ca_64)); pure (Except.ok __k_arg_65)) | (KTopItem.LawGroup n v ls) => (do let __k_arg_75 ← (do let __k_ca_74 ← (do let __k_tr_66 ← (do let __k_fl_67 ← (pure ls); let __k_fi_68 ← (pure (Except.ok ([] : List KLawDecl))); __k_fl_67.foldlM (fun acc l => (do let __k_arg_73 ← (do let __k_l_70 ← (do let __k_tr_69 ← (pure acc); KayoBody.err __k_tr_69); let __k_e_72 ← (do let __k_tr_71 ← (KayoBody.lift (__kayo_fn_desugar_law_pipes l cs)); KayoBody.err __k_tr_71); pure (__k_l_70 ++ [__k_e_72])); pure (Except.ok __k_arg_73))) __k_fi_68); KayoBody.err __k_tr_66); pure (KTopItem.LawGroup n v __k_ca_74)); pure (Except.ok __k_arg_75)) | (KTopItem.Abi n g its) => (do let __k_arg_86 ← (do let __k_ca_85 ← (do let __k_tr_76 ← (do let __k_fl_77 ← (pure its); let __k_fi_78 ← (pure (Except.ok ([] : List KAbiItem))); __k_fl_77.foldlM (fun acc it => (do let __k_arg_84 ← (do let __k_l_80 ← (do let __k_tr_79 ← (pure acc); KayoBody.err __k_tr_79); let __k_e_83 ← (match it with | (KAbiItem.Law l) => (do let __k_ca_82 ← (do let __k_tr_81 ← (KayoBody.lift (__kayo_fn_desugar_law_pipes l cs)); KayoBody.err __k_tr_81); pure (KAbiItem.Law __k_ca_82)) | _ => (pure it)); pure (__k_l_80 ++ [__k_e_83])); pure (Except.ok __k_arg_84))) __k_fi_78); KayoBody.err __k_tr_76); pure (KTopItem.Abi n g __k_ca_85)); pure (Except.ok __k_arg_86)) | (KTopItem.Refinement n g imp spec fs us) => (do let __k_arg_97 ← (do let __k_ca_96 ← (do let __k_tr_87 ← (do let __k_fl_88 ← (pure fs); let __k_fi_89 ← (pure (Except.ok ([] : List KRefineField))); __k_fl_88.foldlM (fun acc f => (do let __k_arg_95 ← (do let __k_l_91 ← (do let __k_tr_90 ← (pure acc); KayoBody.err __k_tr_90); let __k_e_94 ← (match f with | (KRefineField.Map e) => (do let __k_ca_93 ← (do let __k_tr_92 ← (KayoBody.lift (__kayo_fn_desugar_expr_pipes e cs)); KayoBody.err __k_tr_92); pure (KRefineField.Map __k_ca_93)) | _ => (pure f)); pure (__k_l_91 ++ [__k_e_94])); pure (Except.ok __k_arg_95))) __k_fi_89); KayoBody.err __k_tr_87); pure (KTopItem.Refinement n g imp spec __k_ca_96 us)); pure (Except.ok __k_arg_97)) | other => (pure (Except.ok other))) : KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut String (Except String KTopItem)) Except.error
+def kayo_desugar_top_item_pipes_body : kayo_desugar_top_item_pipesIn → KayoBody kayo_desugar_top_item_pipesIn kayo_desugar_top_item_pipesOut Empty kayo_desugar_top_item_pipesOut
+  | .call_desugar_top_item_pipes item cs => do let v ← __kayo_body_desugar_top_item_pipes item cs; pure (.ret_desugar_top_item_pipes v)
+def kayo_desugar_top_item_pipes_step (r : kayo_desugar_top_item_pipesIn → Outcome kayo_desugar_top_item_pipesOut) (s : kayo_desugar_top_item_pipesIn) := (kayo_desugar_top_item_pipes_body s).run r
+theorem kayo_desugar_top_item_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_top_item_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_top_item_pipes_body)
+def __kayo_fn_desugar_top_item_pipes_fuel (fuel : Nat) (item : KTopItem) (cs : NatScope) : Outcome (Except String KTopItem) := do
+  match ← runFuel kayo_desugar_top_item_pipes_step fuel (.call_desugar_top_item_pipes item cs) with
+  | .ret_desugar_top_item_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_top_item_pipes := @__kayo_fn_desugar_top_item_pipes_fuel
+def __kayo_fn_desugar_top_item_pipes (item : KTopItem) (cs : NatScope) : Outcome (Except String KTopItem) := __kayo_fn_desugar_top_item_pipes_fuel defaultFuel item cs
+end
+@[expose] section
+inductive kayo_resolve_fieldsIn where
+  | call_resolve_fields (fs : (List KFieldDecl)) (cs : NatScope)
+inductive kayo_resolve_fieldsOut where
+  | ret_resolve_fields : (Except String (List KFieldDecl)) → kayo_resolve_fieldsOut
+abbrev __kayo_req_resolve_fields {ε : Type} (fs : (List KFieldDecl)) (cs : NatScope) : KayoBody kayo_resolve_fieldsIn kayo_resolve_fieldsOut ε (Except String (List KFieldDecl)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_fields fs cs)) fun
+    | .ret_resolve_fields v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_fields (fs : (List KFieldDecl)) (cs : NatScope) : KayoBody kayo_resolve_fieldsIn kayo_resolve_fieldsOut Empty (Except String (List KFieldDecl)) :=
+  KayoBody.finish ((match fs with | [] => (pure (Except.ok ([] : List KFieldDecl))) | ((KFieldDecl.Field n t) :: rest) => (do let __k_arg_6 ← (do let __k_a_3 ← (do let __k_el_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_type t cs)); KayoBody.err __k_tr_0); pure (KFieldDecl.Field n __k_ca_1)); pure [__k_el_2]); let __k_b_5 ← (do let __k_tr_4 ← ((__kayo_req_resolve_fields rest cs)); KayoBody.err __k_tr_4); pure (__k_a_3 ++ __k_b_5)); pure (Except.ok __k_arg_6))) : KayoBody kayo_resolve_fieldsIn kayo_resolve_fieldsOut String (Except String (List KFieldDecl))) Except.error
+def kayo_resolve_fields_body : kayo_resolve_fieldsIn → KayoBody kayo_resolve_fieldsIn kayo_resolve_fieldsOut Empty kayo_resolve_fieldsOut
+  | .call_resolve_fields fs cs => do let v ← __kayo_body_resolve_fields fs cs; pure (.ret_resolve_fields v)
+def kayo_resolve_fields_step (r : kayo_resolve_fieldsIn → Outcome kayo_resolve_fieldsOut) (s : kayo_resolve_fieldsIn) := (kayo_resolve_fields_body s).run r
+theorem kayo_resolve_fields_fuel_mono : FuelMono (runFuel kayo_resolve_fields_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_fields_body)
+def __kayo_fn_resolve_fields_fuel (fuel : Nat) (fs : (List KFieldDecl)) (cs : NatScope) : Outcome (Except String (List KFieldDecl)) := do
+  match ← runFuel kayo_resolve_fields_step fuel (.call_resolve_fields fs cs) with
+  | .ret_resolve_fields v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_fields := @__kayo_fn_resolve_fields_fuel
+def __kayo_fn_resolve_fields (fs : (List KFieldDecl)) (cs : NatScope) : Outcome (Except String (List KFieldDecl)) := __kayo_fn_resolve_fields_fuel defaultFuel fs cs
+end
+@[expose] section
+inductive kayo_resolve_boundIn where
+  | call_resolve_bound (p : KGenericParam) (cs : NatScope)
+inductive kayo_resolve_boundOut where
+  | ret_resolve_bound : (Except String KGenericParam) → kayo_resolve_boundOut
+abbrev __kayo_req_resolve_bound {ε : Type} (p : KGenericParam) (cs : NatScope) : KayoBody kayo_resolve_boundIn kayo_resolve_boundOut ε (Except String KGenericParam) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_bound p cs)) fun
+    | .ret_resolve_bound v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_bound (p : KGenericParam) (cs : NatScope) : KayoBody kayo_resolve_boundIn kayo_resolve_boundOut Empty (Except String KGenericParam) :=
+  KayoBody.finish ((match p with | (KGenericParam.Bound n b) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_type b cs)); KayoBody.err __k_tr_0); pure (KGenericParam.Bound n __k_ca_1)); pure (Except.ok __k_arg_2)) | (KGenericParam.RefBound n i s) => (do let __k_arg_7 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_resolve_type i cs)); KayoBody.err __k_tr_3); let __k_ca_6 ← (do let __k_tr_5 ← (KayoBody.lift (__kayo_fn_resolve_type s cs)); KayoBody.err __k_tr_5); pure (KGenericParam.RefBound n __k_ca_4 __k_ca_6)); pure (Except.ok __k_arg_7)) | (KGenericParam.Type _) | (KGenericParam.ConstNat _) | (KGenericParam.ConstNatGe _ _) => (pure (Except.ok p))) : KayoBody kayo_resolve_boundIn kayo_resolve_boundOut String (Except String KGenericParam)) Except.error
+def kayo_resolve_bound_body : kayo_resolve_boundIn → KayoBody kayo_resolve_boundIn kayo_resolve_boundOut Empty kayo_resolve_boundOut
+  | .call_resolve_bound p cs => do let v ← __kayo_body_resolve_bound p cs; pure (.ret_resolve_bound v)
+def kayo_resolve_bound_step (r : kayo_resolve_boundIn → Outcome kayo_resolve_boundOut) (s : kayo_resolve_boundIn) := (kayo_resolve_bound_body s).run r
+theorem kayo_resolve_bound_fuel_mono : FuelMono (runFuel kayo_resolve_bound_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_bound_body)
+def __kayo_fn_resolve_bound_fuel (fuel : Nat) (p : KGenericParam) (cs : NatScope) : Outcome (Except String KGenericParam) := do
+  match ← runFuel kayo_resolve_bound_step fuel (.call_resolve_bound p cs) with
+  | .ret_resolve_bound v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_bound := @__kayo_fn_resolve_bound_fuel
+def __kayo_fn_resolve_bound (p : KGenericParam) (cs : NatScope) : Outcome (Except String KGenericParam) := __kayo_fn_resolve_bound_fuel defaultFuel p cs
+end
+@[expose] section
+inductive kayo_resolve_param_listIn where
+  | call_resolve_param_list (ps : KGenericParamList) (cs : NatScope)
+inductive kayo_resolve_param_listOut where
+  | ret_resolve_param_list : (Except String KGenericParamList) → kayo_resolve_param_listOut
+abbrev __kayo_req_resolve_param_list {ε : Type} (ps : KGenericParamList) (cs : NatScope) : KayoBody kayo_resolve_param_listIn kayo_resolve_param_listOut ε (Except String KGenericParamList) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_param_list ps cs)) fun
+    | .ret_resolve_param_list v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_param_list (ps : KGenericParamList) (cs : NatScope) : KayoBody kayo_resolve_param_listIn kayo_resolve_param_listOut Empty (Except String KGenericParamList) :=
+  KayoBody.finish ((match ps with | (KGenericParamList.Single p) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_bound p cs)); KayoBody.err __k_tr_0); pure (KGenericParamList.Single __k_ca_1)); pure (Except.ok __k_arg_2)) | (KGenericParamList.Cons p rest) => (do let __k_arg_7 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_resolve_bound p cs)); KayoBody.err __k_tr_3); let __k_ca_6 ← (do let __k_tr_5 ← ((__kayo_req_resolve_param_list rest cs)); KayoBody.err __k_tr_5); pure (KGenericParamList.Cons __k_ca_4 __k_ca_6)); pure (Except.ok __k_arg_7))) : KayoBody kayo_resolve_param_listIn kayo_resolve_param_listOut String (Except String KGenericParamList)) Except.error
+def kayo_resolve_param_list_body : kayo_resolve_param_listIn → KayoBody kayo_resolve_param_listIn kayo_resolve_param_listOut Empty kayo_resolve_param_listOut
+  | .call_resolve_param_list ps cs => do let v ← __kayo_body_resolve_param_list ps cs; pure (.ret_resolve_param_list v)
+def kayo_resolve_param_list_step (r : kayo_resolve_param_listIn → Outcome kayo_resolve_param_listOut) (s : kayo_resolve_param_listIn) := (kayo_resolve_param_list_body s).run r
+theorem kayo_resolve_param_list_fuel_mono : FuelMono (runFuel kayo_resolve_param_list_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_param_list_body)
+def __kayo_fn_resolve_param_list_fuel (fuel : Nat) (ps : KGenericParamList) (cs : NatScope) : Outcome (Except String KGenericParamList) := do
+  match ← runFuel kayo_resolve_param_list_step fuel (.call_resolve_param_list ps cs) with
+  | .ret_resolve_param_list v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_param_list := @__kayo_fn_resolve_param_list_fuel
+def __kayo_fn_resolve_param_list (ps : KGenericParamList) (cs : NatScope) : Outcome (Except String KGenericParamList) := __kayo_fn_resolve_param_list_fuel defaultFuel ps cs
+end
+@[expose] section
+inductive kayo_resolve_headerIn where
+  | call_resolve_header (g : KGenericParams) (cs : NatScope)
+inductive kayo_resolve_headerOut where
+  | ret_resolve_header : (Except String KGenericParams) → kayo_resolve_headerOut
+abbrev __kayo_req_resolve_header {ε : Type} (g : KGenericParams) (cs : NatScope) : KayoBody kayo_resolve_headerIn kayo_resolve_headerOut ε (Except String KGenericParams) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_header g cs)) fun
+    | .ret_resolve_header v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_header (g : KGenericParams) (cs : NatScope) : KayoBody kayo_resolve_headerIn kayo_resolve_headerOut Empty (Except String KGenericParams) :=
+  KayoBody.finish ((match g with | (KGenericParams.None ) => (pure (Except.ok g)) | (KGenericParams.Some ps) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_param_list ps cs)); KayoBody.err __k_tr_0); pure (KGenericParams.Some __k_ca_1)); pure (Except.ok __k_arg_2))) : KayoBody kayo_resolve_headerIn kayo_resolve_headerOut String (Except String KGenericParams)) Except.error
+def kayo_resolve_header_body : kayo_resolve_headerIn → KayoBody kayo_resolve_headerIn kayo_resolve_headerOut Empty kayo_resolve_headerOut
+  | .call_resolve_header g cs => do let v ← __kayo_body_resolve_header g cs; pure (.ret_resolve_header v)
+def kayo_resolve_header_step (r : kayo_resolve_headerIn → Outcome kayo_resolve_headerOut) (s : kayo_resolve_headerIn) := (kayo_resolve_header_body s).run r
+theorem kayo_resolve_header_fuel_mono : FuelMono (runFuel kayo_resolve_header_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_header_body)
+def __kayo_fn_resolve_header_fuel (fuel : Nat) (g : KGenericParams) (cs : NatScope) : Outcome (Except String KGenericParams) := do
+  match ← runFuel kayo_resolve_header_step fuel (.call_resolve_header g cs) with
+  | .ret_resolve_header v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_header := @__kayo_fn_resolve_header_fuel
+def __kayo_fn_resolve_header (g : KGenericParams) (cs : NatScope) : Outcome (Except String KGenericParams) := __kayo_fn_resolve_header_fuel defaultFuel g cs
+end
+@[expose] section
+inductive kayo_resolve_tapesIn where
+  | call_resolve_tapes (ts : (List KTapeDecl)) (cs : NatScope)
+inductive kayo_resolve_tapesOut where
+  | ret_resolve_tapes : (Except String (List KTapeDecl)) → kayo_resolve_tapesOut
+abbrev __kayo_req_resolve_tapes {ε : Type} (ts : (List KTapeDecl)) (cs : NatScope) : KayoBody kayo_resolve_tapesIn kayo_resolve_tapesOut ε (Except String (List KTapeDecl)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_tapes ts cs)) fun
+    | .ret_resolve_tapes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_tapes (ts : (List KTapeDecl)) (cs : NatScope) : KayoBody kayo_resolve_tapesIn kayo_resolve_tapesOut Empty (Except String (List KTapeDecl)) :=
+  KayoBody.finish ((match ts with | [] => (pure (Except.ok ([] : List KTapeDecl))) | (t :: rest) => (do let __k_lv_4 ← (match t with | (KTapeDecl.Rw n ty) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_type ty cs)); KayoBody.err __k_tr_0); pure (KTapeDecl.Rw n __k_ca_1)) | (KTapeDecl.Ro n ty) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_resolve_type ty cs)); KayoBody.err __k_tr_2); pure (KTapeDecl.Ro n __k_ca_3)) | (KTapeDecl.Spread _) => (pure t)); (let t2 := __k_lv_4; (do let __k_arg_7 ← (do let __k_b_6 ← (do let __k_tr_5 ← ((__kayo_req_resolve_tapes rest cs)); KayoBody.err __k_tr_5); pure ([t2] ++ __k_b_6)); pure (Except.ok __k_arg_7))))) : KayoBody kayo_resolve_tapesIn kayo_resolve_tapesOut String (Except String (List KTapeDecl))) Except.error
+def kayo_resolve_tapes_body : kayo_resolve_tapesIn → KayoBody kayo_resolve_tapesIn kayo_resolve_tapesOut Empty kayo_resolve_tapesOut
+  | .call_resolve_tapes ts cs => do let v ← __kayo_body_resolve_tapes ts cs; pure (.ret_resolve_tapes v)
+def kayo_resolve_tapes_step (r : kayo_resolve_tapesIn → Outcome kayo_resolve_tapesOut) (s : kayo_resolve_tapesIn) := (kayo_resolve_tapes_body s).run r
+theorem kayo_resolve_tapes_fuel_mono : FuelMono (runFuel kayo_resolve_tapes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_tapes_body)
+def __kayo_fn_resolve_tapes_fuel (fuel : Nat) (ts : (List KTapeDecl)) (cs : NatScope) : Outcome (Except String (List KTapeDecl)) := do
+  match ← runFuel kayo_resolve_tapes_step fuel (.call_resolve_tapes ts cs) with
+  | .ret_resolve_tapes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_tapes := @__kayo_fn_resolve_tapes_fuel
+def __kayo_fn_resolve_tapes (ts : (List KTapeDecl)) (cs : NatScope) : Outcome (Except String (List KTapeDecl)) := __kayo_fn_resolve_tapes_fuel defaultFuel ts cs
+end
+@[expose] section
+inductive kayo_resolve_variantsIn where
+  | call_resolve_variants (vs : (List KVariantDecl)) (cs : NatScope)
+inductive kayo_resolve_variantsOut where
+  | ret_resolve_variants : (Except String (List KVariantDecl)) → kayo_resolve_variantsOut
+abbrev __kayo_req_resolve_variants {ε : Type} (vs : (List KVariantDecl)) (cs : NatScope) : KayoBody kayo_resolve_variantsIn kayo_resolve_variantsOut ε (Except String (List KVariantDecl)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_variants vs cs)) fun
+    | .ret_resolve_variants v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_variants (vs : (List KVariantDecl)) (cs : NatScope) : KayoBody kayo_resolve_variantsIn kayo_resolve_variantsOut Empty (Except String (List KVariantDecl)) :=
+  KayoBody.finish ((match vs with | [] => (pure (Except.ok ([] : List KVariantDecl))) | (v :: rest) => (do let __k_lv_8 ← (match v with | (KVariantDecl.Tuple n ts) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_type_args ts ([] : List KGenericParam) cs)); KayoBody.err __k_tr_0); pure (KVariantDecl.Tuple n __k_ca_1)) | (KVariantDecl.TermTuple n ts) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_resolve_type_args ts ([] : List KGenericParam) cs)); KayoBody.err __k_tr_2); pure (KVariantDecl.TermTuple n __k_ca_3)) | (KVariantDecl.Struct n fs) => (do let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_resolve_fields fs cs)); KayoBody.err __k_tr_4); pure (KVariantDecl.Struct n __k_ca_5)) | (KVariantDecl.TermStruct n fs) => (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_resolve_fields fs cs)); KayoBody.err __k_tr_6); pure (KVariantDecl.TermStruct n __k_ca_7)) | (KVariantDecl.Unit _) | (KVariantDecl.TermUnit _) => (pure v)); (let v2 := __k_lv_8; (do let __k_arg_11 ← (do let __k_b_10 ← (do let __k_tr_9 ← ((__kayo_req_resolve_variants rest cs)); KayoBody.err __k_tr_9); pure ([v2] ++ __k_b_10)); pure (Except.ok __k_arg_11))))) : KayoBody kayo_resolve_variantsIn kayo_resolve_variantsOut String (Except String (List KVariantDecl))) Except.error
+def kayo_resolve_variants_body : kayo_resolve_variantsIn → KayoBody kayo_resolve_variantsIn kayo_resolve_variantsOut Empty kayo_resolve_variantsOut
+  | .call_resolve_variants vs cs => do let v ← __kayo_body_resolve_variants vs cs; pure (.ret_resolve_variants v)
+def kayo_resolve_variants_step (r : kayo_resolve_variantsIn → Outcome kayo_resolve_variantsOut) (s : kayo_resolve_variantsIn) := (kayo_resolve_variants_body s).run r
+theorem kayo_resolve_variants_fuel_mono : FuelMono (runFuel kayo_resolve_variants_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_variants_body)
+def __kayo_fn_resolve_variants_fuel (fuel : Nat) (vs : (List KVariantDecl)) (cs : NatScope) : Outcome (Except String (List KVariantDecl)) := do
+  match ← runFuel kayo_resolve_variants_step fuel (.call_resolve_variants vs cs) with
+  | .ret_resolve_variants v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_variants := @__kayo_fn_resolve_variants_fuel
+def __kayo_fn_resolve_variants (vs : (List KVariantDecl)) (cs : NatScope) : Outcome (Except String (List KVariantDecl)) := __kayo_fn_resolve_variants_fuel defaultFuel vs cs
+end
+@[expose] section
+inductive kayo_resolve_machine_typesIn where
+  | call_resolve_machine_types (mitems : (List KMachineItem)) (cs : NatScope)
+inductive kayo_resolve_machine_typesOut where
+  | ret_resolve_machine_types : (Except String (List KMachineItem)) → kayo_resolve_machine_typesOut
+abbrev __kayo_req_resolve_machine_types {ε : Type} (mitems : (List KMachineItem)) (cs : NatScope) : KayoBody kayo_resolve_machine_typesIn kayo_resolve_machine_typesOut ε (Except String (List KMachineItem)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_machine_types mitems cs)) fun
+    | .ret_resolve_machine_types v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_machine_types (mitems : (List KMachineItem)) (cs : NatScope) : KayoBody kayo_resolve_machine_typesIn kayo_resolve_machine_typesOut Empty (Except String (List KMachineItem)) :=
+  KayoBody.finish ((match mitems with | [] => (pure (Except.ok ([] : List KMachineItem))) | (mi :: rest) => (do let __k_lv_11 ← (match mi with | (KMachineItem.Tapes ts) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_tapes ts cs)); KayoBody.err __k_tr_0); pure (KMachineItem.Tapes __k_ca_1)) | (KMachineItem.States vs) => (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_resolve_variants vs cs)); KayoBody.err __k_tr_2); pure (KMachineItem.States __k_ca_3)) | (KMachineItem.Rule (KRuleDecl.Rule n ops oret body wh)) => (do let __k_lv_7 ← (match ops with | (Option.some (KOptRuleParams.Params xs)) => (do let __k_arg_6 ← (do let __k_ca_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_resolve_params xs cs)); KayoBody.err __k_tr_4); pure (KOptRuleParams.Params __k_ca_5)); pure (Option.some __k_arg_6)) | Option.none => (pure Option.none)); (let ps := __k_lv_7; (do let __k_ca_10 ← (do let __k_ca_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_resolve_opt_type oret cs)); KayoBody.err __k_tr_8); pure (KRuleDecl.Rule n ps __k_ca_9 body wh)); pure (KMachineItem.Rule __k_ca_10))))); (let mi2 := __k_lv_11; (do let __k_arg_14 ← (do let __k_b_13 ← (do let __k_tr_12 ← ((__kayo_req_resolve_machine_types rest cs)); KayoBody.err __k_tr_12); pure ([mi2] ++ __k_b_13)); pure (Except.ok __k_arg_14))))) : KayoBody kayo_resolve_machine_typesIn kayo_resolve_machine_typesOut String (Except String (List KMachineItem))) Except.error
+def kayo_resolve_machine_types_body : kayo_resolve_machine_typesIn → KayoBody kayo_resolve_machine_typesIn kayo_resolve_machine_typesOut Empty kayo_resolve_machine_typesOut
+  | .call_resolve_machine_types mitems cs => do let v ← __kayo_body_resolve_machine_types mitems cs; pure (.ret_resolve_machine_types v)
+def kayo_resolve_machine_types_step (r : kayo_resolve_machine_typesIn → Outcome kayo_resolve_machine_typesOut) (s : kayo_resolve_machine_typesIn) := (kayo_resolve_machine_types_body s).run r
+theorem kayo_resolve_machine_types_fuel_mono : FuelMono (runFuel kayo_resolve_machine_types_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_machine_types_body)
+def __kayo_fn_resolve_machine_types_fuel (fuel : Nat) (mitems : (List KMachineItem)) (cs : NatScope) : Outcome (Except String (List KMachineItem)) := do
+  match ← runFuel kayo_resolve_machine_types_step fuel (.call_resolve_machine_types mitems cs) with
+  | .ret_resolve_machine_types v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_machine_types := @__kayo_fn_resolve_machine_types_fuel
+def __kayo_fn_resolve_machine_types (mitems : (List KMachineItem)) (cs : NatScope) : Outcome (Except String (List KMachineItem)) := __kayo_fn_resolve_machine_types_fuel defaultFuel mitems cs
+end
+@[expose] section
+inductive kayo_resolve_token_typesIn where
+  | call_resolve_token_types (ds : (List KGrammarItemDecl)) (cs : NatScope)
+inductive kayo_resolve_token_typesOut where
+  | ret_resolve_token_types : (Except String (List KGrammarItemDecl)) → kayo_resolve_token_typesOut
+abbrev __kayo_req_resolve_token_types {ε : Type} (ds : (List KGrammarItemDecl)) (cs : NatScope) : KayoBody kayo_resolve_token_typesIn kayo_resolve_token_typesOut ε (Except String (List KGrammarItemDecl)) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_token_types ds cs)) fun
+    | .ret_resolve_token_types v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_token_types (ds : (List KGrammarItemDecl)) (cs : NatScope) : KayoBody kayo_resolve_token_typesIn kayo_resolve_token_typesOut Empty (Except String (List KGrammarItemDecl)) :=
+  KayoBody.finish ((match ds with | [] => (pure (Except.ok ([] : List KGrammarItemDecl))) | (d :: rest) => (do let __k_lv_5 ← (match d with | (KGrammarItemDecl.InlineToken attrs n ty re) => (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_resolve_opt_type ty cs)); KayoBody.err __k_tr_0); pure (KGrammarItemDecl.InlineToken attrs n __k_ca_1 re)) | (KGrammarItemDecl.IdentRule n (KGrammarIdentTail.ParamNonTermBlock ps ty sub)) => (do let __k_ca_4 ← (do let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_2); pure (KGrammarIdentTail.ParamNonTermBlock __k_ca_3 ty sub)); pure (KGrammarItemDecl.IdentRule n __k_ca_4)) | _ => (pure d)); (let d2 := __k_lv_5; (do let __k_arg_8 ← (do let __k_b_7 ← (do let __k_tr_6 ← ((__kayo_req_resolve_token_types rest cs)); KayoBody.err __k_tr_6); pure ([d2] ++ __k_b_7)); pure (Except.ok __k_arg_8))))) : KayoBody kayo_resolve_token_typesIn kayo_resolve_token_typesOut String (Except String (List KGrammarItemDecl))) Except.error
+def kayo_resolve_token_types_body : kayo_resolve_token_typesIn → KayoBody kayo_resolve_token_typesIn kayo_resolve_token_typesOut Empty kayo_resolve_token_typesOut
+  | .call_resolve_token_types ds cs => do let v ← __kayo_body_resolve_token_types ds cs; pure (.ret_resolve_token_types v)
+def kayo_resolve_token_types_step (r : kayo_resolve_token_typesIn → Outcome kayo_resolve_token_typesOut) (s : kayo_resolve_token_typesIn) := (kayo_resolve_token_types_body s).run r
+theorem kayo_resolve_token_types_fuel_mono : FuelMono (runFuel kayo_resolve_token_types_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_token_types_body)
+def __kayo_fn_resolve_token_types_fuel (fuel : Nat) (ds : (List KGrammarItemDecl)) (cs : NatScope) : Outcome (Except String (List KGrammarItemDecl)) := do
+  match ← runFuel kayo_resolve_token_types_step fuel (.call_resolve_token_types ds cs) with
+  | .ret_resolve_token_types v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_token_types := @__kayo_fn_resolve_token_types_fuel
+def __kayo_fn_resolve_token_types (ds : (List KGrammarItemDecl)) (cs : NatScope) : Outcome (Except String (List KGrammarItemDecl)) := __kayo_fn_resolve_token_types_fuel defaultFuel ds cs
+end
+@[expose] section
+inductive kayo_resolve_item_typesIn where
+  | call_resolve_item_types (it : KTopItem) (cs : NatScope)
+inductive kayo_resolve_item_typesOut where
+  | ret_resolve_item_types : (Except String KTopItem) → kayo_resolve_item_typesOut
+abbrev __kayo_req_resolve_item_types {ε : Type} (it : KTopItem) (cs : NatScope) : KayoBody kayo_resolve_item_typesIn kayo_resolve_item_typesOut ε (Except String KTopItem) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_item_types it cs)) fun
+    | .ret_resolve_item_types v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_item_types (it : KTopItem) (cs : NatScope) : KayoBody kayo_resolve_item_typesIn kayo_resolve_item_typesOut Empty (Except String KTopItem) :=
+  KayoBody.finish ((match it with | (KTopItem.Pub inner) => (do let __k_arg_2 ← (do let __k_ca_1 ← (do let __k_tr_0 ← ((__kayo_req_resolve_item_types inner cs)); KayoBody.err __k_tr_0); pure (KTopItem.Pub __k_ca_1)); pure (Except.ok __k_arg_2)) | (KTopItem.Const n t e) => (do let __k_arg_5 ← (do let __k_ca_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_resolve_type t cs)); KayoBody.err __k_tr_3); pure (KTopItem.Const n __k_ca_4 e)); pure (Except.ok __k_arg_5)) | (KTopItem.Struct n g fs) => (do let __k_arg_10 ← (do let __k_ca_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_6); let __k_ca_9 ← (do let __k_tr_8 ← (KayoBody.lift (__kayo_fn_resolve_fields fs cs)); KayoBody.err __k_tr_8); pure (KTopItem.Struct n __k_ca_7 __k_ca_9)); pure (Except.ok __k_arg_10)) | (KTopItem.LinearStruct n g fs) => (do let __k_arg_15 ← (do let __k_ca_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_11); let __k_ca_14 ← (do let __k_tr_13 ← (KayoBody.lift (__kayo_fn_resolve_fields fs cs)); KayoBody.err __k_tr_13); pure (KTopItem.LinearStruct n __k_ca_12 __k_ca_14)); pure (Except.ok __k_arg_15)) | (KTopItem.AffineStruct n g fs) => (do let __k_arg_20 ← (do let __k_ca_17 ← (do let __k_tr_16 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_16); let __k_ca_19 ← (do let __k_tr_18 ← (KayoBody.lift (__kayo_fn_resolve_fields fs cs)); KayoBody.err __k_tr_18); pure (KTopItem.AffineStruct n __k_ca_17 __k_ca_19)); pure (Except.ok __k_arg_20)) | (KTopItem.Enum n g vs) => (do let __k_arg_25 ← (do let __k_ca_22 ← (do let __k_tr_21 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_21); let __k_ca_24 ← (do let __k_tr_23 ← (KayoBody.lift (__kayo_fn_resolve_variants vs cs)); KayoBody.err __k_tr_23); pure (KTopItem.Enum n __k_ca_22 __k_ca_24)); pure (Except.ok __k_arg_25)) | (KTopItem.Fn (KFnDecl.Fn a n g ps rt req b)) => (do let __k_arg_33 ← (do let __k_ca_32 ← (do let __k_ca_27 ← (do let __k_tr_26 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_26); let __k_ca_29 ← (do let __k_tr_28 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_28); let __k_ca_31 ← (do let __k_tr_30 ← (KayoBody.lift (__kayo_fn_resolve_type rt cs)); KayoBody.err __k_tr_30); pure (KFnDecl.Fn a n __k_ca_27 __k_ca_29 __k_ca_31 req b)); pure (KTopItem.Fn __k_ca_32)); pure (Except.ok __k_arg_33)) | (KTopItem.Fn (KFnDecl.PartialFn a n g ps rt req b)) => (do let __k_arg_41 ← (do let __k_ca_40 ← (do let __k_ca_35 ← (do let __k_tr_34 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_34); let __k_ca_37 ← (do let __k_tr_36 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_36); let __k_ca_39 ← (do let __k_tr_38 ← (KayoBody.lift (__kayo_fn_resolve_type rt cs)); KayoBody.err __k_tr_38); pure (KFnDecl.PartialFn a n __k_ca_35 __k_ca_37 __k_ca_39 req b)); pure (KTopItem.Fn __k_ca_40)); pure (Except.ok __k_arg_41)) | (KTopItem.Fn (KFnDecl.TransparentFn a n g ps rt req b)) => (do let __k_arg_49 ← (do let __k_ca_48 ← (do let __k_ca_43 ← (do let __k_tr_42 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_42); let __k_ca_45 ← (do let __k_tr_44 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_44); let __k_ca_47 ← (do let __k_tr_46 ← (KayoBody.lift (__kayo_fn_resolve_type rt cs)); KayoBody.err __k_tr_46); pure (KFnDecl.TransparentFn a n __k_ca_43 __k_ca_45 __k_ca_47 req b)); pure (KTopItem.Fn __k_ca_48)); pure (Except.ok __k_arg_49)) | (KTopItem.Fn (KFnDecl.TransparentPartialFn a n g ps rt req b)) => (do let __k_arg_57 ← (do let __k_ca_56 ← (do let __k_ca_51 ← (do let __k_tr_50 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_50); let __k_ca_53 ← (do let __k_tr_52 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_52); let __k_ca_55 ← (do let __k_tr_54 ← (KayoBody.lift (__kayo_fn_resolve_type rt cs)); KayoBody.err __k_tr_54); pure (KFnDecl.TransparentPartialFn a n __k_ca_51 __k_ca_53 __k_ca_55 req b)); pure (KTopItem.Fn __k_ca_56)); pure (Except.ok __k_arg_57)) | (KTopItem.TapesGroup n ts) => (do let __k_arg_60 ← (do let __k_ca_59 ← (do let __k_tr_58 ← (KayoBody.lift (__kayo_fn_resolve_tapes ts cs)); KayoBody.err __k_tr_58); pure (KTopItem.TapesGroup n __k_ca_59)); pure (Except.ok __k_arg_60)) | (KTopItem.Machine (KMachineDecl.Machine a n h e mitems)) => (do let __k_arg_64 ← (do let __k_ca_63 ← (do let __k_ca_62 ← (do let __k_tr_61 ← (KayoBody.lift (__kayo_fn_resolve_machine_types mitems cs)); KayoBody.err __k_tr_61); pure (KMachineDecl.Machine a n h e __k_ca_62)); pure (KTopItem.Machine __k_ca_63)); pure (Except.ok __k_arg_64)) | (KTopItem.Machine (KMachineDecl.Typed a n sig h e mitems)) => (do let __k_lv_73 ← (match sig with | (KMachineSig.Generic ps) => (do let __k_ca_66 ← (do let __k_tr_65 ← (KayoBody.lift (__kayo_fn_resolve_param_list ps cs)); KayoBody.err __k_tr_65); pure (KMachineSig.Generic __k_ca_66)) | (KMachineSig.GenericAbi ps t) => (do let __k_ca_68 ← (do let __k_tr_67 ← (KayoBody.lift (__kayo_fn_resolve_param_list ps cs)); KayoBody.err __k_tr_67); let __k_ca_70 ← (do let __k_tr_69 ← (KayoBody.lift (__kayo_fn_resolve_type t cs)); KayoBody.err __k_tr_69); pure (KMachineSig.GenericAbi __k_ca_68 __k_ca_70)) | (KMachineSig.Abi t) => (do let __k_ca_72 ← (do let __k_tr_71 ← (KayoBody.lift (__kayo_fn_resolve_type t cs)); KayoBody.err __k_tr_71); pure (KMachineSig.Abi __k_ca_72))); (let sig2 := __k_lv_73; (do let __k_arg_77 ← (do let __k_ca_76 ← (do let __k_ca_75 ← (do let __k_tr_74 ← (KayoBody.lift (__kayo_fn_resolve_machine_types mitems cs)); KayoBody.err __k_tr_74); pure (KMachineDecl.Typed a n sig2 h e __k_ca_75)); pure (KTopItem.Machine __k_ca_76)); pure (Except.ok __k_arg_77)))) | (KTopItem.Effect n hs) => (do let __k_arg_90 ← (do let __k_ca_89 ← (do let __k_tr_78 ← (do let __k_fl_79 ← (pure hs); let __k_fi_80 ← (pure (Except.ok ([] : List KHookItem))); __k_fl_79.foldlM (fun acc h => (do let __k_arg_88 ← (do let __k_l_82 ← (do let __k_tr_81 ← (pure acc); KayoBody.err __k_tr_81); let __k_e_87 ← (match h with | (KHookItem.FnSig a op ps rt) => (do let __k_ca_84 ← (do let __k_tr_83 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_83); let __k_ca_86 ← (do let __k_tr_85 ← (KayoBody.lift (__kayo_fn_resolve_type rt cs)); KayoBody.err __k_tr_85); pure (KHookItem.FnSig a op __k_ca_84 __k_ca_86)) | (KHookItem.Law _) => (pure h)); pure (__k_l_82 ++ [__k_e_87])); pure (Except.ok __k_arg_88))) __k_fi_80); KayoBody.err __k_tr_78); pure (KTopItem.Effect n __k_ca_89)); pure (Except.ok __k_arg_90)) | (KTopItem.Mapping n x y arms) => (do let __k_arg_95 ← (do let __k_ca_92 ← (do let __k_tr_91 ← (KayoBody.lift (__kayo_fn_resolve_type x cs)); KayoBody.err __k_tr_91); let __k_ca_94 ← (do let __k_tr_93 ← (KayoBody.lift (__kayo_fn_resolve_type y cs)); KayoBody.err __k_tr_93); pure (KTopItem.Mapping n __k_ca_92 __k_ca_94 arms)); pure (Except.ok __k_arg_95)) | (KTopItem.TokensGroup n ts) => (do let __k_arg_106 ← (do let __k_ca_105 ← (do let __k_tr_96 ← (do let __k_fl_97 ← (pure ts); let __k_fi_98 ← (pure (Except.ok ([] : List KTokenDecl))); __k_fl_97.foldlM (fun acc t => (do let __k_arg_104 ← (do let __k_l_100 ← (do let __k_tr_99 ← (pure acc); KayoBody.err __k_tr_99); let __k_e_103 ← (match t with | (KTokenDecl.Token a tok ty re) => (do let __k_ca_102 ← (do let __k_tr_101 ← (KayoBody.lift (__kayo_fn_resolve_opt_type ty cs)); KayoBody.err __k_tr_101); pure (KTokenDecl.Token a tok __k_ca_102 re)) | (KTokenDecl.Spread _) => (pure t)); pure (__k_l_100 ++ [__k_e_103])); pure (Except.ok __k_arg_104))) __k_fi_98); KayoBody.err __k_tr_96); pure (KTopItem.TokensGroup n __k_ca_105)); pure (Except.ok __k_arg_106)) | (KTopItem.Grammar n s t ds) => (do let __k_arg_109 ← (do let __k_ca_108 ← (do let __k_tr_107 ← (KayoBody.lift (__kayo_fn_resolve_token_types ds cs)); KayoBody.err __k_tr_107); pure (KTopItem.Grammar n s t __k_ca_108)); pure (Except.ok __k_arg_109)) | (KTopItem.Query n ps rt b) => (do let __k_arg_114 ← (do let __k_ca_111 ← (do let __k_tr_110 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_110); let __k_ca_113 ← (do let __k_tr_112 ← (KayoBody.lift (__kayo_fn_resolve_type rt cs)); KayoBody.err __k_tr_112); pure (KTopItem.Query n __k_ca_111 __k_ca_113 b)); pure (Except.ok __k_arg_114)) | (KTopItem.Abi n g its) => (do let __k_arg_133 ← (do let __k_ca_116 ← (do let __k_tr_115 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_115); let __k_ca_132 ← (do let __k_tr_117 ← (do let __k_fl_118 ← (pure its); let __k_fi_119 ← (pure (Except.ok ([] : List KAbiItem))); __k_fl_118.foldlM (fun acc ai => (do let __k_arg_131 ← (do let __k_l_121 ← (do let __k_tr_120 ← (pure acc); KayoBody.err __k_tr_120); let __k_e_130 ← (match ai with | (KAbiItem.FnSig f ps rt) => (do let __k_ca_123 ← (do let __k_tr_122 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_122); let __k_ca_125 ← (do let __k_tr_124 ← (KayoBody.lift (__kayo_fn_resolve_type rt cs)); KayoBody.err __k_tr_124); pure (KAbiItem.FnSig f __k_ca_123 __k_ca_125)) | (KAbiItem.RuleSig r ps rt) => (do let __k_ca_127 ← (do let __k_tr_126 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_126); let __k_ca_129 ← (do let __k_tr_128 ← (KayoBody.lift (__kayo_fn_resolve_opt_type rt cs)); KayoBody.err __k_tr_128); pure (KAbiItem.RuleSig r __k_ca_127 __k_ca_129)) | (KAbiItem.Law _) => (pure ai)); pure (__k_l_121 ++ [__k_e_130])); pure (Except.ok __k_arg_131))) __k_fi_119); KayoBody.err __k_tr_117); pure (KTopItem.Abi n __k_ca_116 __k_ca_132)); pure (Except.ok __k_arg_133)) | (KTopItem.Refinement n g imp spec fs us) => (do let __k_arg_140 ← (do let __k_ca_135 ← (do let __k_tr_134 ← (KayoBody.lift (__kayo_fn_resolve_header g cs)); KayoBody.err __k_tr_134); let __k_ca_137 ← (do let __k_tr_136 ← (KayoBody.lift (__kayo_fn_resolve_type imp cs)); KayoBody.err __k_tr_136); let __k_ca_139 ← (do let __k_tr_138 ← (KayoBody.lift (__kayo_fn_resolve_type spec cs)); KayoBody.err __k_tr_138); pure (KTopItem.Refinement n __k_ca_135 __k_ca_137 __k_ca_139 fs us)); pure (Except.ok __k_arg_140)) | (KTopItem.Relation a n ps) => (do let __k_arg_143 ← (do let __k_ca_142 ← (do let __k_tr_141 ← (KayoBody.lift (__kayo_fn_resolve_params ps cs)); KayoBody.err __k_tr_141); pure (KTopItem.Relation a n __k_ca_142)); pure (Except.ok __k_arg_143)) | (KTopItem.Import _ _) | (KTopItem.ImportPkg _ _ _) | (KTopItem.UseLawGroup _ _) | (KTopItem.Law _) | (KTopItem.LawGroup _ _ _) => (pure (Except.ok it))) : KayoBody kayo_resolve_item_typesIn kayo_resolve_item_typesOut String (Except String KTopItem)) Except.error
+def kayo_resolve_item_types_body : kayo_resolve_item_typesIn → KayoBody kayo_resolve_item_typesIn kayo_resolve_item_typesOut Empty kayo_resolve_item_typesOut
+  | .call_resolve_item_types it cs => do let v ← __kayo_body_resolve_item_types it cs; pure (.ret_resolve_item_types v)
+def kayo_resolve_item_types_step (r : kayo_resolve_item_typesIn → Outcome kayo_resolve_item_typesOut) (s : kayo_resolve_item_typesIn) := (kayo_resolve_item_types_body s).run r
+theorem kayo_resolve_item_types_fuel_mono : FuelMono (runFuel kayo_resolve_item_types_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_item_types_body)
+def __kayo_fn_resolve_item_types_fuel (fuel : Nat) (it : KTopItem) (cs : NatScope) : Outcome (Except String KTopItem) := do
+  match ← runFuel kayo_resolve_item_types_step fuel (.call_resolve_item_types it cs) with
+  | .ret_resolve_item_types v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_item_types := @__kayo_fn_resolve_item_types_fuel
+def __kayo_fn_resolve_item_types (it : KTopItem) (cs : NatScope) : Outcome (Except String KTopItem) := __kayo_fn_resolve_item_types_fuel defaultFuel it cs
+end
+@[expose] section
+inductive kayo_desugar_top_items_pipesIn where
+  | call_desugar_top_items_pipes (items : (List KTopItem)) (cs : NatScope)
+inductive kayo_desugar_top_items_pipesOut where
+  | ret_desugar_top_items_pipes : (Except String (List KTopItem)) → kayo_desugar_top_items_pipesOut
+abbrev __kayo_req_desugar_top_items_pipes {ε : Type} (items : (List KTopItem)) (cs : NatScope) : KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut ε (Except String (List KTopItem)) :=
+  KayoBody.bind (KayoBody.request (.call_desugar_top_items_pipes items cs)) fun
+    | .ret_desugar_top_items_pipes v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_desugar_top_items_pipes (items : (List KTopItem)) (cs : NatScope) : KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut Empty (Except String (List KTopItem)) :=
+  KayoBody.finish ((match items with | [] => (pure (Except.ok ([] : List KTopItem))) | (it :: rest) => (do let __k_lv_2 ← (do let __k_arg_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_top_item_generics it)); KayoLift.kLift (__kayo_fn_v2_param_names __k_arg_0)); pure (__kayo_fn_hide_consts cs __k_arg_1)); (let own := __k_lv_2; (do let __k_lv_6 ← (do let __k_tr_3 ← (do let __k_arg_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_resolve_item_types it own)); KayoBody.err __k_tr_4); KayoBody.lift (__kayo_fn_desugar_top_item_pipes __k_arg_5 own)); KayoBody.err __k_tr_3); (let it2 := __k_lv_6; (do let __k_lv_8 ← (do let __k_tr_7 ← ((__kayo_req_desugar_top_items_pipes rest cs)); KayoBody.err __k_tr_7); (let r2 := __k_lv_8; (pure (Except.ok ([it2] ++ r2)))))))))) : KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut String (Except String (List KTopItem))) Except.error
+def kayo_desugar_top_items_pipes_body : kayo_desugar_top_items_pipesIn → KayoBody kayo_desugar_top_items_pipesIn kayo_desugar_top_items_pipesOut Empty kayo_desugar_top_items_pipesOut
+  | .call_desugar_top_items_pipes items cs => do let v ← __kayo_body_desugar_top_items_pipes items cs; pure (.ret_desugar_top_items_pipes v)
+def kayo_desugar_top_items_pipes_step (r : kayo_desugar_top_items_pipesIn → Outcome kayo_desugar_top_items_pipesOut) (s : kayo_desugar_top_items_pipesIn) := (kayo_desugar_top_items_pipes_body s).run r
+theorem kayo_desugar_top_items_pipes_fuel_mono : FuelMono (runFuel kayo_desugar_top_items_pipes_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_desugar_top_items_pipes_body)
+def __kayo_fn_desugar_top_items_pipes_fuel (fuel : Nat) (items : (List KTopItem)) (cs : NatScope) : Outcome (Except String (List KTopItem)) := do
+  match ← runFuel kayo_desugar_top_items_pipes_step fuel (.call_desugar_top_items_pipes items cs) with
+  | .ret_desugar_top_items_pipes v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_desugar_top_items_pipes := @__kayo_fn_desugar_top_items_pipes_fuel
+def __kayo_fn_desugar_top_items_pipes (items : (List KTopItem)) (cs : NatScope) : Outcome (Except String (List KTopItem)) := __kayo_fn_desugar_top_items_pipes_fuel defaultFuel items cs
+end
+def __kayo_fn_desugar_program_pipes (prog : KProgram) (cs : NatScope) : Outcome (Except String KProgram) :=
+  (KayoBody.finish ((match prog with | (KProgram.Program items tests) => (do let __k_arg_4 ← (do let __k_ca_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_desugar_top_items_pipes items cs)); KayoBody.err __k_tr_0); let __k_ca_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_desugar_tests_pipes tests cs)); KayoBody.err __k_tr_2); pure (KProgram.Program __k_ca_1 __k_ca_3)); pure (Except.ok __k_arg_4))) : KayoBody Unit Unit String (Except String KProgram)) Except.error : KayoBody Unit Unit Empty (Except String KProgram)).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_linear_valueIn where
+  | call_linear_value (e : KExpr) (scope : (KayoMap String String)) (values : (KayoMap String Int))
+inductive kayo_linear_valueOut where
+  | ret_linear_value : (Option Int) → kayo_linear_valueOut
+abbrev __kayo_req_linear_value {ε : Type} (e : KExpr) (scope : (KayoMap String String)) (values : (KayoMap String Int)) : KayoBody kayo_linear_valueIn kayo_linear_valueOut ε (Option Int) :=
+  KayoBody.bind (KayoBody.request (.call_linear_value e scope values)) fun
+    | .ret_linear_value v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_linear_value (e : KExpr) (scope : (KayoMap String String)) (values : (KayoMap String Int)) : KayoBody kayo_linear_valueIn kayo_linear_valueOut Empty (Option Int) :=
+  KayoBody.finish ((match e with | (KExpr.IntLit n) => (pure (Option.some n)) | (KExpr.HexLit text) => (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_hex_integer text)); pure (Option.some __k_arg_0)) | (KExpr.Var x) => (do let __k_k_2 ← (do let __k_tr_1 ← (pure (KayoMap.get scope (KayoConcat.kConcat "const:" x))); KayoBody.opt __k_tr_1); pure (KayoMap.get values __k_k_2)) | (KExpr.Neg a) => (do let __k_arg_5 ← (do let __k_b_4 ← (do let __k_tr_3 ← ((__kayo_req_linear_value a scope values)); KayoBody.opt __k_tr_3); KayoLift.kLift (KayoInt.kSub (0 : Int) __k_b_4)); pure (Option.some __k_arg_5)) | (KExpr.Add a b) => (do let __k_arg_10 ← (do let __k_a_7 ← (do let __k_tr_6 ← ((__kayo_req_linear_value a scope values)); KayoBody.opt __k_tr_6); let __k_b_9 ← (do let __k_tr_8 ← ((__kayo_req_linear_value b scope values)); KayoBody.opt __k_tr_8); KayoLift.kLift (KayoInt.kAdd __k_a_7 __k_b_9)); pure (Option.some __k_arg_10)) | (KExpr.Sub a b) => (do let __k_arg_15 ← (do let __k_a_12 ← (do let __k_tr_11 ← ((__kayo_req_linear_value a scope values)); KayoBody.opt __k_tr_11); let __k_b_14 ← (do let __k_tr_13 ← ((__kayo_req_linear_value b scope values)); KayoBody.opt __k_tr_13); KayoLift.kLift (KayoInt.kSub __k_a_12 __k_b_14)); pure (Option.some __k_arg_15)) | (KExpr.Mul a b) => (do let __k_arg_20 ← (do let __k_a_17 ← (do let __k_tr_16 ← ((__kayo_req_linear_value a scope values)); KayoBody.opt __k_tr_16); let __k_b_19 ← (do let __k_tr_18 ← ((__kayo_req_linear_value b scope values)); KayoBody.opt __k_tr_18); KayoLift.kLift (KayoInt.kMul __k_a_17 __k_b_19)); pure (Option.some __k_arg_20)) | _ => (pure Option.none)) : KayoBody kayo_linear_valueIn kayo_linear_valueOut Unit (Option Int)) (fun _ => none)
+def kayo_linear_value_body : kayo_linear_valueIn → KayoBody kayo_linear_valueIn kayo_linear_valueOut Empty kayo_linear_valueOut
+  | .call_linear_value e scope values => do let v ← __kayo_body_linear_value e scope values; pure (.ret_linear_value v)
+def kayo_linear_value_step (r : kayo_linear_valueIn → Outcome kayo_linear_valueOut) (s : kayo_linear_valueIn) := (kayo_linear_value_body s).run r
+theorem kayo_linear_value_fuel_mono : FuelMono (runFuel kayo_linear_value_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_linear_value_body)
+def __kayo_fn_linear_value_fuel (fuel : Nat) (e : KExpr) (scope : (KayoMap String String)) (values : (KayoMap String Int)) : Outcome (Option Int) := do
+  match ← runFuel kayo_linear_value_step fuel (.call_linear_value e scope values) with
+  | .ret_linear_value v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_linear_value := @__kayo_fn_linear_value_fuel
+def __kayo_fn_linear_value (e : KExpr) (scope : (KayoMap String String)) (values : (KayoMap String Int)) : Outcome (Option Int) := __kayo_fn_linear_value_fuel defaultFuel e scope values
+end
+def __kayo_fn_const_scope (name : String) (items : (List KTopItem)) (mods : (List (String × (List KTopItem)))) : KayoRes (KayoMap String String) :=
+  (do let __k_lv_6 ← (do let __k_fl_0 ← (pure items); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String String)); __k_fl_0.foldlM (fun acc it => (match it with | (KTopItem.Import m ids) => (do let __k_fl_2 ← (KayoLift.kLift (__kayo_fn_v2_imported [it] mods)); let __k_fi_3 ← (pure acc); __k_fl_2.foldlM (fun a d => (do let __k_fl_4 ← (KayoLift.kLift (__kayo_fn_private_keys d)); let __k_fi_5 ← (pure a); __k_fl_4.foldlM (fun b k => (pure (KayoMap.insert b k (KayoConcat.kConcat (KayoConcat.kConcat m "::") k)))) __k_fi_5)) __k_fi_3) | _ => (pure acc))) __k_fi_1); (let imported := __k_lv_6; (do let __k_fl_7 ← (pure items); let __k_fi_8 ← (pure imported); __k_fl_7.foldlM (fun acc it => (do let __k_fl_9 ← (KayoLift.kLift (__kayo_fn_private_keys it)); let __k_fi_10 ← (pure acc); __k_fl_9.foldlM (fun a k => (pure (KayoMap.insert a k (KayoConcat.kConcat (KayoConcat.kConcat name "::") k)))) __k_fi_10)) __k_fi_8)))
+def __kayo_fn_const_decls (mods : (List (String × (List KTopItem)))) : KayoRes (List (String × (KTopItem × (KayoMap String String)))) :=
+  (do let __k_fl_0 ← (pure mods); let __k_fi_1 ← (pure ([] : List (String × (KTopItem × (KayoMap String String))))); __k_fl_0.foldlM (fun acc m => (do let __k_lv_2 ← (KayoLift.kLift (__kayo_fn_const_scope (m).fst (m).snd mods)); (let scope := __k_lv_2; (do let __k_b_7 ← (do let __k_fl_3 ← (pure (m).snd); let __k_fi_4 ← (pure ([] : List (String × (KTopItem × (KayoMap String String))))); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let it := __fold_el_1; (do let __k_scrut_6 ← (match it with | (KTopItem.Const n _ _) => (pure (Option.some ((KayoConcat.kConcat (KayoConcat.kConcat (m).fst "::const:") n), (it, scope)))) | _ => (pure Option.none)); (match __k_scrut_6 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_4); pure (acc ++ __k_b_7))))) __k_fi_1)
+@[expose] section
+inductive kayo_evaluated_namesIn where
+  | call_evaluated_names (it : KTopItem)
+inductive kayo_evaluated_namesOut where
+  | ret_evaluated_names : (KayoSet String) → kayo_evaluated_namesOut
+abbrev __kayo_req_evaluated_names {ε : Type} (it : KTopItem) : KayoBody kayo_evaluated_namesIn kayo_evaluated_namesOut ε (KayoSet String) :=
+  KayoBody.bind (KayoBody.request (.call_evaluated_names it)) fun
+    | .ret_evaluated_names v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_evaluated_names (it : KTopItem) : KayoBody kayo_evaluated_namesIn kayo_evaluated_namesOut Empty (KayoSet String) :=
+  (match it with | (KTopItem.Const _ _ e) => (KayoBody.lift (__kayo_fn_v2_expr_names e (KayoSet.empty : KayoSet String) (KayoSet.empty : KayoSet String))) | (KTopItem.Fn (KFnDecl.Fn attrs _ g ps _ req body)) | (KTopItem.Fn (KFnDecl.TransparentFn attrs _ g ps _ req body)) | (KTopItem.Fn (KFnDecl.PartialFn attrs _ g ps _ req body)) | (KTopItem.Fn (KFnDecl.TransparentPartialFn attrs _ g ps _ req body)) => (do let __k_lv_2 ← (do let __k_fl_0 ← (KayoLift.kLift (__kayo_fn_v2_param_names (__kayo_fn_v2_generic_params g))); let __k_fi_1 ← (KayoLift.kLift (__kayo_fn_bind_params_names_set ps (KayoSet.empty : KayoSet String))); __k_fl_0.foldlM (fun s n => (pure (KayoSet.insert s n))) __k_fi_1); (let bound := __k_lv_2; (KayoBody.lift (__kayo_fn_v2_fn_names attrs req body bound (KayoSet.empty : KayoSet String))))) | (KTopItem.Grammar _ _ _ ds) => (KayoBody.lift (__kayo_fn_v2_grammar_names ds (KayoSet.empty : KayoSet String))) | _ => (pure (KayoSet.empty : KayoSet String)))
+def kayo_evaluated_names_body : kayo_evaluated_namesIn → KayoBody kayo_evaluated_namesIn kayo_evaluated_namesOut Empty kayo_evaluated_namesOut
+  | .call_evaluated_names it => do let v ← __kayo_body_evaluated_names it; pure (.ret_evaluated_names v)
+def kayo_evaluated_names_step (r : kayo_evaluated_namesIn → Outcome kayo_evaluated_namesOut) (s : kayo_evaluated_namesIn) := (kayo_evaluated_names_body s).run r
+theorem kayo_evaluated_names_fuel_mono : FuelMono (runFuel kayo_evaluated_names_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_evaluated_names_body)
+def __kayo_fn_evaluated_names_fuel (fuel : Nat) (it : KTopItem) : Outcome (KayoSet String) := do
+  match ← runFuel kayo_evaluated_names_step fuel (.call_evaluated_names it) with
+  | .ret_evaluated_names v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_evaluated_names := @__kayo_fn_evaluated_names_fuel
+def __kayo_fn_evaluated_names (it : KTopItem) : Outcome (KayoSet String) := __kayo_fn_evaluated_names_fuel defaultFuel it
+end
+@[expose] section
+inductive kayo_evaluation_graphIn where
+  | call_evaluation_graph (mods : (List (String × (List KTopItem))))
+inductive kayo_evaluation_graphOut where
+  | ret_evaluation_graph : (KayoMap String (List String)) → kayo_evaluation_graphOut
+abbrev __kayo_req_evaluation_graph {ε : Type} (mods : (List (String × (List KTopItem)))) : KayoBody kayo_evaluation_graphIn kayo_evaluation_graphOut ε (KayoMap String (List String)) :=
+  KayoBody.bind (KayoBody.request (.call_evaluation_graph mods)) fun
+    | .ret_evaluation_graph v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_evaluation_graph (mods : (List (String × (List KTopItem)))) : KayoBody kayo_evaluation_graphIn kayo_evaluation_graphOut Empty (KayoMap String (List String)) :=
+  (do let __k_fl_0 ← (pure mods); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String (List String))); __k_fl_0.foldlM (fun g0 m => (do let __k_lv_2 ← (KayoLift.kLift (__kayo_fn_const_scope (m).fst (m).snd mods)); (let scope := __k_lv_2; (let targets := (scope).entries; (do let __k_fl_4 ← (pure (m).snd); let __k_fi_5 ← (pure g0); __k_fl_4.foldlM (fun g it => (do let __k_lv_6 ← (KayoBody.lift (__kayo_fn_evaluated_names it)); (let names := __k_lv_6; (do let __k_lv_13 ← (do let __k_fl_7 ← (pure targets); let __k_fi_8 ← (pure ([] : List String)); __k_fl_7.foldlM (fun __fold_acc_0 __fold_el_1 => (let e := __fold_el_1; (do let __k_scrut_12 ← (do let __k_lv_11 ← (let __k_scrut_10 := ((kayoStrStripPrefix (e).fst "const:"), (kayoStrStripPrefix (e).fst "fn:")); (match __k_scrut_10 with | ((Option.some n), _) => (pure (KayoSet.contains names (KayoConcat.kConcat "value:" n))) | (_, (Option.some n)) => (if (KayoSet.contains names (KayoConcat.kConcat "call:" n)) then pure true else (if (KayoSet.contains names (KayoConcat.kConcat "value:" n)) then (pure (!(KayoMap.contains scope (KayoConcat.kConcat "const:" n)))) else pure false)) | _ => (pure false))); (let read := __k_lv_11; (if read then (pure (Option.some (e).snd)) else (pure Option.none)))); (match __k_scrut_12 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_8); (let reads := __k_lv_13; (do let __k_fl_14 ← (KayoLift.kLift (__kayo_fn_private_keys it)); let __k_fi_15 ← (pure g); __k_fl_14.foldlM (fun acc k => (pure (KayoMap.insert acc (KayoConcat.kConcat (KayoConcat.kConcat (m).fst "::") k) reads))) __k_fi_15)))))) __k_fi_5))))) __k_fi_1)
+def kayo_evaluation_graph_body : kayo_evaluation_graphIn → KayoBody kayo_evaluation_graphIn kayo_evaluation_graphOut Empty kayo_evaluation_graphOut
+  | .call_evaluation_graph mods => do let v ← __kayo_body_evaluation_graph mods; pure (.ret_evaluation_graph v)
+def kayo_evaluation_graph_step (r : kayo_evaluation_graphIn → Outcome kayo_evaluation_graphOut) (s : kayo_evaluation_graphIn) := (kayo_evaluation_graph_body s).run r
+theorem kayo_evaluation_graph_fuel_mono : FuelMono (runFuel kayo_evaluation_graph_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_evaluation_graph_body)
+def __kayo_fn_evaluation_graph_fuel (fuel : Nat) (mods : (List (String × (List KTopItem)))) : Outcome (KayoMap String (List String)) := do
+  match ← runFuel kayo_evaluation_graph_step fuel (.call_evaluation_graph mods) with
+  | .ret_evaluation_graph v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_evaluation_graph := @__kayo_fn_evaluation_graph_fuel
+def __kayo_fn_evaluation_graph (mods : (List (String × (List KTopItem)))) : Outcome (KayoMap String (List String)) := __kayo_fn_evaluation_graph_fuel defaultFuel mods
+end
+@[expose] section
+inductive kayo_read_constsIn where
+  | call_read_consts (todo : (List String)) (graph : (KayoMap String (List String))) (consts : (KayoSet String)) (seen : (KayoSet String)) (found : (List String))
+inductive kayo_read_constsOut where
+  | ret_read_consts : (List String) → kayo_read_constsOut
+abbrev __kayo_req_read_consts {ε : Type} (todo : (List String)) (graph : (KayoMap String (List String))) (consts : (KayoSet String)) (seen : (KayoSet String)) (found : (List String)) : KayoBody kayo_read_constsIn kayo_read_constsOut ε (List String) :=
+  KayoBody.bind (KayoBody.request (.call_read_consts todo graph consts seen found)) fun
+    | .ret_read_consts v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_read_consts (todo : (List String)) (graph : (KayoMap String (List String))) (consts : (KayoSet String)) (seen : (KayoSet String)) (found : (List String)) : KayoBody kayo_read_constsIn kayo_read_constsOut Empty (List String) :=
+  (match todo with | [] => (pure found) | (k :: rest) => (if (KayoSet.contains seen k) then ((__kayo_req_read_consts rest graph consts seen found)) else (if (KayoSet.contains consts k) then ((__kayo_req_read_consts rest graph consts (KayoSet.insert seen k) (found ++ [k]))) else ((__kayo_req_read_consts ((KayoMap.getOr graph k ([] : List String)) ++ rest) graph consts (KayoSet.insert seen k) found)))))
+def kayo_read_consts_body : kayo_read_constsIn → KayoBody kayo_read_constsIn kayo_read_constsOut Empty kayo_read_constsOut
+  | .call_read_consts todo graph consts seen found => do let v ← __kayo_body_read_consts todo graph consts seen found; pure (.ret_read_consts v)
+def kayo_read_consts_step (r : kayo_read_constsIn → Outcome kayo_read_constsOut) (s : kayo_read_constsIn) := (kayo_read_consts_body s).run r
+theorem kayo_read_consts_fuel_mono : FuelMono (runFuel kayo_read_consts_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_read_consts_body)
+def __kayo_fn_read_consts_fuel (fuel : Nat) (todo : (List String)) (graph : (KayoMap String (List String))) (consts : (KayoSet String)) (seen : (KayoSet String)) (found : (List String)) : Outcome (List String) := do
+  match ← runFuel kayo_read_consts_step fuel (.call_read_consts todo graph consts seen found) with
+  | .ret_read_consts v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_read_consts := @__kayo_fn_read_consts_fuel
+def __kayo_fn_read_consts (todo : (List String)) (graph : (KayoMap String (List String))) (consts : (KayoSet String)) (seen : (KayoSet String)) (found : (List String)) : Outcome (List String) := __kayo_fn_read_consts_fuel defaultFuel todo graph consts seen found
+end
+@[expose] section
+inductive kayo_visit_constIn where
+  | call_visit_const (key : String) (reads : (KayoMap String (List String))) (path : (KayoSet String)) (order : (List String))
+inductive kayo_visit_constOut where
+  | ret_visit_const : (Except String (List String)) → kayo_visit_constOut
+abbrev __kayo_req_visit_const {ε : Type} (key : String) (reads : (KayoMap String (List String))) (path : (KayoSet String)) (order : (List String)) : KayoBody kayo_visit_constIn kayo_visit_constOut ε (Except String (List String)) :=
+  KayoBody.bind (KayoBody.request (.call_visit_const key reads path order)) fun
+    | .ret_visit_const v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_visit_const (key : String) (reads : (KayoMap String (List String))) (path : (KayoSet String)) (order : (List String)) : KayoBody kayo_visit_constIn kayo_visit_constOut Empty (Except String (List String)) :=
+  KayoBody.finish ((do let __k_if_0 ← (KayoLift.kLift (__kayo_fn_list_contains_str order key)); if __k_if_0 then (pure (Except.ok order)) else (if (KayoSet.contains path key) then (pure (Except.error "cyclic-const")) else (let inner := (KayoSet.insert path key); (do let __k_lv_7 ← (do let __k_tr_2 ← (do let __k_fl_3 ← (pure (KayoMap.getOr reads key ([] : List String))); let __k_fi_4 ← (pure (Except.ok order)); __k_fl_3.foldlM (fun acc k => (do let __k_arg_6 ← (do let __k_tr_5 ← (pure acc); KayoBody.err __k_tr_5); (__kayo_req_visit_const k reads inner __k_arg_6))) __k_fi_4); KayoBody.err __k_tr_2); (let before := __k_lv_7; (pure (Except.ok (before ++ [key])))))))) : KayoBody kayo_visit_constIn kayo_visit_constOut String (Except String (List String))) Except.error
+def kayo_visit_const_body : kayo_visit_constIn → KayoBody kayo_visit_constIn kayo_visit_constOut Empty kayo_visit_constOut
+  | .call_visit_const key reads path order => do let v ← __kayo_body_visit_const key reads path order; pure (.ret_visit_const v)
+def kayo_visit_const_step (r : kayo_visit_constIn → Outcome kayo_visit_constOut) (s : kayo_visit_constIn) := (kayo_visit_const_body s).run r
+theorem kayo_visit_const_fuel_mono : FuelMono (runFuel kayo_visit_const_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_visit_const_body)
+def __kayo_fn_visit_const_fuel (fuel : Nat) (key : String) (reads : (KayoMap String (List String))) (path : (KayoSet String)) (order : (List String)) : Outcome (Except String (List String)) := do
+  match ← runFuel kayo_visit_const_step fuel (.call_visit_const key reads path order) with
+  | .ret_visit_const v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_visit_const := @__kayo_fn_visit_const_fuel
+def __kayo_fn_visit_const (key : String) (reads : (KayoMap String (List String))) (path : (KayoSet String)) (order : (List String)) : Outcome (Except String (List String)) := __kayo_fn_visit_const_fuel defaultFuel key reads path order
+end
+@[expose] section
+inductive kayo_ordered_constsIn where
+  | call_ordered_consts (mods : (List (String × (List KTopItem))))
+inductive kayo_ordered_constsOut where
+  | ret_ordered_consts : (Except String (List (String × (KTopItem × (KayoMap String String))))) → kayo_ordered_constsOut
+abbrev __kayo_req_ordered_consts {ε : Type} (mods : (List (String × (List KTopItem)))) : KayoBody kayo_ordered_constsIn kayo_ordered_constsOut ε (Except String (List (String × (KTopItem × (KayoMap String String))))) :=
+  KayoBody.bind (KayoBody.request (.call_ordered_consts mods)) fun
+    | .ret_ordered_consts v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_ordered_consts (mods : (List (String × (List KTopItem)))) : KayoBody kayo_ordered_constsIn kayo_ordered_constsOut Empty (Except String (List (String × (KTopItem × (KayoMap String String))))) :=
+  KayoBody.finish ((do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_const_decls mods)); (let decls := __k_lv_0; (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_evaluation_graph mods)); (let graph := __k_lv_1; (do let __k_lv_4 ← (do let __k_fl_2 ← (pure decls); let __k_fi_3 ← (pure (KayoSet.empty : KayoSet String)); __k_fl_2.foldlM (fun s d => (pure (KayoSet.insert s (d).fst))) __k_fi_3); (let consts := __k_lv_4; (do let __k_lv_8 ← (do let __k_fl_5 ← (pure decls); let __k_fi_6 ← (pure (KayoMap.empty : KayoMap String (List String))); __k_fl_5.foldlM (fun m d => (do let __k_v_7 ← (KayoBody.lift (__kayo_fn_read_consts (KayoMap.getOr graph (d).fst ([] : List String)) graph consts (KayoSet.empty : KayoSet String) ([] : List String))); pure (KayoMap.insert m (d).fst __k_v_7))) __k_fi_6); (let reads := __k_lv_8; (do let __k_lv_14 ← (do let __k_tr_9 ← (do let __k_fl_10 ← (pure decls); let __k_fi_11 ← (pure (Except.ok ([] : List String))); __k_fl_10.foldlM (fun acc d => (do let __k_arg_13 ← (do let __k_tr_12 ← (pure acc); KayoBody.err __k_tr_12); KayoBody.lift (__kayo_fn_visit_const (d).fst reads (KayoSet.empty : KayoSet String) __k_arg_13))) __k_fi_11); KayoBody.err __k_tr_9); (let order := __k_lv_14; (do let __k_lv_17 ← (do let __k_fl_15 ← (pure decls); let __k_fi_16 ← (pure (KayoMap.empty : KayoMap String (String × (KTopItem × (KayoMap String String))))); __k_fl_15.foldlM (fun m d => (pure (KayoMap.insert m (d).fst d))) __k_fi_16); (let by_key := __k_lv_17; (do let __k_arg_22 ← (do let __k_fl_18 ← (pure order); let __k_fi_19 ← (pure ([] : List (String × (KTopItem × (KayoMap String String))))); __k_fl_18.foldlM (fun __fold_acc_0 __fold_el_1 => (let k := __fold_el_1; (let __k_scrut_21 := (KayoMap.get by_key k); (match __k_scrut_21 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_19); pure (Except.ok __k_arg_22)))))))))))))) : KayoBody kayo_ordered_constsIn kayo_ordered_constsOut String (Except String (List (String × (KTopItem × (KayoMap String String)))))) Except.error
+def kayo_ordered_consts_body : kayo_ordered_constsIn → KayoBody kayo_ordered_constsIn kayo_ordered_constsOut Empty kayo_ordered_constsOut
+  | .call_ordered_consts mods => do let v ← __kayo_body_ordered_consts mods; pure (.ret_ordered_consts v)
+def kayo_ordered_consts_step (r : kayo_ordered_constsIn → Outcome kayo_ordered_constsOut) (s : kayo_ordered_constsIn) := (kayo_ordered_consts_body s).run r
+theorem kayo_ordered_consts_fuel_mono : FuelMono (runFuel kayo_ordered_consts_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_ordered_consts_body)
+def __kayo_fn_ordered_consts_fuel (fuel : Nat) (mods : (List (String × (List KTopItem)))) : Outcome (Except String (List (String × (KTopItem × (KayoMap String String))))) := do
+  match ← runFuel kayo_ordered_consts_step fuel (.call_ordered_consts mods) with
+  | .ret_ordered_consts v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_ordered_consts := @__kayo_fn_ordered_consts_fuel
+def __kayo_fn_ordered_consts (mods : (List (String × (List KTopItem)))) : Outcome (Except String (List (String × (KTopItem × (KayoMap String String))))) := __kayo_fn_ordered_consts_fuel defaultFuel mods
+end
+@[expose] section
+inductive kayo_linear_constsIn where
+  | call_linear_consts (mods : (List (String × (List KTopItem))))
+inductive kayo_linear_constsOut where
+  | ret_linear_consts : (Except String (KayoMap String Int)) → kayo_linear_constsOut
+abbrev __kayo_req_linear_consts {ε : Type} (mods : (List (String × (List KTopItem)))) : KayoBody kayo_linear_constsIn kayo_linear_constsOut ε (Except String (KayoMap String Int)) :=
+  KayoBody.bind (KayoBody.request (.call_linear_consts mods)) fun
+    | .ret_linear_consts v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_linear_consts (mods : (List (String × (List KTopItem)))) : KayoBody kayo_linear_constsIn kayo_linear_constsOut Empty (Except String (KayoMap String Int)) :=
+  KayoBody.finish ((do let __k_arg_5 ← (do let __k_fl_0 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_ordered_consts mods)); KayoBody.err __k_tr_2); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String Int)); __k_fl_0.foldlM (fun values d => (let __k_scrut_3 := ((d).snd).fst; (match __k_scrut_3 with | (KTopItem.Const _ (KType.Int ) e) => (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_linear_value e ((d).snd).snd values)); (match __k_scrut_4 with | (Option.some v) => (pure (KayoMap.insert values (d).fst v)) | Option.none => (pure values))) | _ => (pure values)))) __k_fi_1); pure (Except.ok __k_arg_5)) : KayoBody kayo_linear_constsIn kayo_linear_constsOut String (Except String (KayoMap String Int))) Except.error
+def kayo_linear_consts_body : kayo_linear_constsIn → KayoBody kayo_linear_constsIn kayo_linear_constsOut Empty kayo_linear_constsOut
+  | .call_linear_consts mods => do let v ← __kayo_body_linear_consts mods; pure (.ret_linear_consts v)
+def kayo_linear_consts_step (r : kayo_linear_constsIn → Outcome kayo_linear_constsOut) (s : kayo_linear_constsIn) := (kayo_linear_consts_body s).run r
+theorem kayo_linear_consts_fuel_mono : FuelMono (runFuel kayo_linear_consts_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_linear_consts_body)
+def __kayo_fn_linear_consts_fuel (fuel : Nat) (mods : (List (String × (List KTopItem)))) : Outcome (Except String (KayoMap String Int)) := do
+  match ← runFuel kayo_linear_consts_step fuel (.call_linear_consts mods) with
+  | .ret_linear_consts v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_linear_consts := @__kayo_fn_linear_consts_fuel
+def __kayo_fn_linear_consts (mods : (List (String × (List KTopItem)))) : Outcome (Except String (KayoMap String Int)) := __kayo_fn_linear_consts_fuel defaultFuel mods
+end
+def __kayo_fn_declared_generics (items : (List KTopItem)) (cs : NatScope) : KayoRes NatScope :=
+  (do let __k_fl_0 ← (pure items); let __k_fi_1 ← (pure cs); __k_fl_0.foldlM (fun acc it => (do let __k_scrut_5 ← (do let __k_t2_4 ← (do let __k_t1_2 ← (KayoLift.kLift (__kayo_fn_v2_inst_node it)); let __k_t2_3 ← (KayoLift.kLift (__kayo_fn_top_item_name it)); pure (__k_t1_2, __k_t2_3)); pure (it, __k_t2_4)); (match __k_scrut_5 with | (_, ((Option.some (n, _)), _)) => (do let __k_sf_7 ← (do let __k_v_6 ← (KayoLift.kLift (__kayo_fn_top_item_generics it)); pure (KayoMap.insert (acc).types n __k_v_6)); pure ({ acc with types := __k_sf_7 } : NatScope)) | ((KTopItem.Fn _), (_, (Option.some n))) => (do let __k_sf_9 ← (do let __k_v_8 ← (KayoLift.kLift (__kayo_fn_top_item_generics it)); pure (KayoMap.insert (acc).fns n __k_v_8)); pure ({ acc with fns := __k_sf_9 } : NatScope)) | _ => (pure acc)))) __k_fi_1)
+def __kayo_fn_nat_scope (name : String) (pub_items : (List KTopItem)) (mods : (List (String × (List KTopItem)))) (values : (KayoMap String Int)) : KayoRes NatScope :=
+  (do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_strip_pub pub_items)); (let own := __k_lv_0; (do let __k_lv_5 ← (do let __k_fl_1 ← (pure pub_items); let __k_fi_2 ← (pure ([] : List String)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let it := __fold_el_1; (do let __k_scrut_4 ← (match it with | (KTopItem.Const n _ _) => (pure (Option.some n)) | _ => (pure Option.none)); (match __k_scrut_4 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_2); (let «private» := __k_lv_5; (do let __k_lv_13 ← (do let __k_fl_6 ← (do let __k_m_8 ← (KayoLift.kLift (__kayo_fn_const_scope name own mods)); pure (__k_m_8).entries); let __k_fi_7 ← (pure (KayoMap.empty : KayoMap String NamedConst)); __k_fl_6.foldlM (fun acc e => (let __k_scrut_9 := (kayoStrStripPrefix (e).fst "const:"); (match __k_scrut_9 with | (Option.some n) => (do let __k_v_12 ← (let __k_scrut_10 := (KayoMap.get values (e).snd); (match __k_scrut_10 with | (Option.some v) => (do let __k_ca_11 ← (KayoLift.kLift (__kayo_fn_list_contains_str «private» n)); pure (NamedConst.Linear v __k_ca_11)) | Option.none => (pure NamedConst.Unfit))); pure (KayoMap.insert acc n __k_v_12)) | Option.none => (pure acc)))) __k_fi_7); (let consts := __k_lv_13; (do let __k_lv_16 ← (do let __k_fl_14 ← (pure mods); let __k_fi_15 ← (pure ({ consts := consts, types := (KayoMap.empty : KayoMap String (List KGenericParam)), fns := (KayoMap.empty : KayoMap String (List KGenericParam)), exported := false } : NatScope)); __k_fl_14.foldlM (fun acc m => (KayoLift.kLift (__kayo_fn_declared_generics (m).snd acc))) __k_fi_15); (let others := __k_lv_16; (do let __k_arg_18 ← (do let __k_arg_17 ← (KayoLift.kLift (__kayo_fn_v2_imported own mods)); KayoLift.kLift (__kayo_fn_declared_generics __k_arg_17 others)); KayoLift.kLift (__kayo_fn_declared_generics own __k_arg_18))))))))))
+@[expose] section
+inductive kayo_resolve_modulesIn where
+  | call_resolve_modules (mods : (List (String × KProgram)))
+inductive kayo_resolve_modulesOut where
+  | ret_resolve_modules : (Except String (List (String × KProgram))) → kayo_resolve_modulesOut
+abbrev __kayo_req_resolve_modules {ε : Type} (mods : (List (String × KProgram))) : KayoBody kayo_resolve_modulesIn kayo_resolve_modulesOut ε (Except String (List (String × KProgram))) :=
+  KayoBody.bind (KayoBody.request (.call_resolve_modules mods)) fun
+    | .ret_resolve_modules v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_resolve_modules (mods : (List (String × KProgram))) : KayoBody kayo_resolve_modulesIn kayo_resolve_modulesOut Empty (Except String (List (String × KProgram))) :=
+  KayoBody.finish ((do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_v2_module_decls mods)); (let decls := __k_lv_0; (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_linear_consts decls)); KayoBody.err __k_tr_1); (let values := __k_lv_2; (do let __k_lv_13 ← (do let __k_tr_3 ← (do let __k_fl_4 ← (pure mods); let __k_fi_5 ← (pure (Except.ok ([] : List (String × KProgram)))); __k_fl_4.foldlM (fun acc m => (do let __k_arg_12 ← (do let __k_l_7 ← (do let __k_tr_6 ← (pure acc); KayoBody.err __k_tr_6); let __k_e_11 ← (do let __k_t2_10 ← (do let __k_tr_8 ← (do let __k_arg_9 ← (KayoLift.kLift (__kayo_fn_nat_scope (m).fst (__kayo_fn_program_items (m).snd) decls values)); KayoBody.lift (__kayo_fn_desugar_program_pipes (m).snd __k_arg_9)); KayoBody.err __k_tr_8); pure ((m).fst, __k_t2_10)); pure (__k_l_7 ++ [__k_e_11])); pure (Except.ok __k_arg_12))) __k_fi_5); KayoBody.err __k_tr_3); (let resolved := __k_lv_13; (do let __k_lv_14 ← (KayoLift.kLift (__kayo_fn_v2_module_decls resolved)); (let resolved_decls := __k_lv_14; (do let __k_lv_26 ← (do let __k_tr_15 ← (do let __k_fl_16 ← (pure mods); let __k_fi_17 ← (pure (Except.ok ())); __k_fl_16.foldlM (fun prev m => (do let __k_lv_19 ← (do let __k_tr_18 ← (pure prev); KayoBody.err __k_tr_18); (let items := (__kayo_fn_program_items (m).snd); (do let __k_lv_21 ← (KayoLift.kLift (__kayo_fn_strip_pub items)); (let own := __k_lv_21; (do let __k_arg_24 ← (do let __k_arg_23 ← (do let __k_a_22 ← (KayoLift.kLift (__kayo_fn_v2_imported own resolved_decls)); pure (__k_a_22 ++ own)); pure (__kayo_fn_v2_tape_groups __k_arg_23)); let __k_arg_25 ← (KayoLift.kLift (__kayo_fn_nat_scope (m).fst items decls values)); KayoBody.lift (__kayo_fn_check_public_consts items __k_arg_24 __k_arg_25))))))) __k_fi_17); KayoBody.err __k_tr_15); (pure (Except.ok resolved))))))))))) : KayoBody kayo_resolve_modulesIn kayo_resolve_modulesOut String (Except String (List (String × KProgram)))) Except.error
+def kayo_resolve_modules_body : kayo_resolve_modulesIn → KayoBody kayo_resolve_modulesIn kayo_resolve_modulesOut Empty kayo_resolve_modulesOut
+  | .call_resolve_modules mods => do let v ← __kayo_body_resolve_modules mods; pure (.ret_resolve_modules v)
+def kayo_resolve_modules_step (r : kayo_resolve_modulesIn → Outcome kayo_resolve_modulesOut) (s : kayo_resolve_modulesIn) := (kayo_resolve_modules_body s).run r
+theorem kayo_resolve_modules_fuel_mono : FuelMono (runFuel kayo_resolve_modules_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_resolve_modules_body)
+def __kayo_fn_resolve_modules_fuel (fuel : Nat) (mods : (List (String × KProgram))) : Outcome (Except String (List (String × KProgram))) := do
+  match ← runFuel kayo_resolve_modules_step fuel (.call_resolve_modules mods) with
+  | .ret_resolve_modules v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_resolve_modules := @__kayo_fn_resolve_modules_fuel
+def __kayo_fn_resolve_modules (mods : (List (String × KProgram))) : Outcome (Except String (List (String × KProgram))) := __kayo_fn_resolve_modules_fuel defaultFuel mods
+end
 def __kayo_fn_reexport_source (items : (List KTopItem)) (n : String) : KayoRes (Option String) :=
   (do let __k_fl_0 ← (pure items); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun found it => (match found with | (Option.some _) => (pure found) | Option.none => (match it with | (KTopItem.Pub (KTopItem.Import m ids)) => (do let __k_if_2 ← (KayoLift.kLift (__kayo_fn_list_contains_str (__kayo_fn_id_list_vec ids) n)); if __k_if_2 then (pure (Option.some m)) else (pure Option.none)) | _ => (pure Option.none)))) __k_fi_1)
 def __kayo_fn_export_origin (m : String) (n : String) (mods : (List (String × KProgram))) (fuel : (List (String × KProgram))) : KayoRes String :=
@@ -7270,10 +7857,33 @@ def __kayo_fn_resolve_import (it : KTopItem) (mods : (List (String × KProgram))
 def __kayo_fn_resolve_reexports (mods : (List (String × KProgram))) : KayoRes (List (String × KProgram)) :=
   (do let __k_fl_0 ← (pure mods); let __k_fi_1 ← (pure ([] : List (String × KProgram))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let m := __fold_el_1; (do let __k_e_9 ← (let __k_scrut_3 := (m).snd; (match __k_scrut_3 with | (KProgram.Program items tests) => (do let __k_t2_8 ← (do let __k_ca_7 ← (do let __k_fl_4 ← (pure items); let __k_fi_5 ← (pure ([] : List KTopItem)); __k_fl_4.foldlM (fun acc it => (do let __k_b_6 ← (KayoLift.kLift (__kayo_fn_resolve_import it mods)); pure (acc ++ __k_b_6))) __k_fi_5); pure (KProgram.Program __k_ca_7 tests)); pure ((m).fst, __k_t2_8)))); pure (__fold_acc_0 ++ [__k_e_9])))) __k_fi_1)
 @[expose] def __kayo_fn_check_module_imports (unqualified : (List (String × KProgram))) : Outcome (Except String Unit) :=
-  (KayoBody.finish ((do let __k_lv_4 ← (do let __k_fl_0 ← (pure unqualified); let __k_fi_1 ← (pure ([] : List (String × KProgram))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let m := __fold_el_1; (do let __k_e_3 ← (KayoBody.lift (__kayo_fn_qualify_module m)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); (let srcs := __k_lv_4; (do let __k_lv_10 ← (do let __k_tr_5 ← (do let __k_fl_6 ← (pure srcs); let __k_fi_7 ← (pure (Except.ok ())); __k_fl_6.foldlM (fun prev m => (do let __k_lv_9 ← (do let __k_tr_8 ← (pure prev); KayoBody.err __k_tr_8); (KayoLift.kLift (__kayo_fn_check_imports_visible (__kayo_fn_program_items (m).snd) srcs)))) __k_fi_7); KayoBody.err __k_tr_5); (do let __k_arg_11 ← (KayoLift.kLift (__kayo_fn_resolve_reexports srcs)); KayoBody.lift (__kayo_fn_check_resolved_modules __k_arg_11))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
+  (KayoBody.finish ((do let __k_lv_4 ← (do let __k_fl_0 ← (pure unqualified); let __k_fi_1 ← (pure ([] : List (String × KProgram))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let m := __fold_el_1; (do let __k_e_3 ← (KayoBody.lift (__kayo_fn_qualify_module m)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); (let srcs := __k_lv_4; (do let __k_lv_10 ← (do let __k_tr_5 ← (do let __k_fl_6 ← (pure srcs); let __k_fi_7 ← (pure (Except.ok ())); __k_fl_6.foldlM (fun prev m => (do let __k_lv_9 ← (do let __k_tr_8 ← (pure prev); KayoBody.err __k_tr_8); (KayoLift.kLift (__kayo_fn_check_imports_visible (__kayo_fn_program_items (m).snd) srcs)))) __k_fi_7); KayoBody.err __k_tr_5); (do let __k_lv_11 ← (KayoLift.kLift (__kayo_fn_resolve_reexports srcs)); (let written := __k_lv_11; (do let __k_arg_13 ← (do let __k_tr_12 ← (KayoBody.lift (__kayo_fn_resolve_modules written)); KayoBody.err __k_tr_12); KayoBody.lift (__kayo_fn_check_resolved_modules __k_arg_13 written))))))) : KayoBody Unit Unit String (Except String Unit)) Except.error : KayoBody Unit Unit Empty (Except String Unit)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_check_program_typed (prog : KProgram) : Outcome (Except String KChecked) :=
-  (KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← (KayoLift.kLift (__kayo_fn_check_imports_visible (__kayo_fn_program_items prog) ([] : List (String × KProgram)))); KayoBody.err __k_tr_0); (do let __k_lv_2 ← (KayoLift.kLift (__kayo_fn_strip_pub (__kayo_fn_program_items prog))); (let items := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← (KayoLift.kLift (__kayo_fn_check_callable_names items)); KayoBody.err __k_tr_3); (do let __k_lv_6 ← (do let __k_tr_5 ← (KayoBody.lift (__kayo_fn_v2_check_recursion [("", items)])); KayoBody.err __k_tr_5); (do let __k_lv_8 ← (do let __k_tr_7 ← (KayoBody.lift (__kayo_fn_check_v2_module "" prog items ([] : List (String × KProgram)))); KayoBody.err __k_tr_7); (do let __k_lv_10 ← (do let __k_tr_9 ← (KayoBody.lift (__kayo_fn_check_in_scope prog (__kayo_fn_empty_check_env ))); KayoBody.err __k_tr_9); (let checked := __k_lv_10; (do let __k_lv_12 ← (do let __k_tr_11 ← (KayoBody.lift (__kayo_fn_v2_check_nat_ranges [("", items)])); KayoBody.err __k_tr_11); (pure (Except.ok checked))))))))))) : KayoBody Unit Unit String (Except String KChecked)) Except.error : KayoBody Unit Unit Empty (Except String KChecked)).run (fun _ => .timeout)
+  (KayoBody.finish ((let written := (__kayo_fn_program_items prog); (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoLift.kLift (__kayo_fn_check_imports_visible written ([] : List (String × KProgram)))); KayoBody.err __k_tr_1); (do let __k_lv_8 ← (do let __k_fl_3 ← (do let __k_tr_5 ← (KayoBody.lift (__kayo_fn_resolve_modules [("", prog)])); KayoBody.err __k_tr_5); let __k_fi_4 ← (pure prog); __k_fl_3.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_6 ← (pure __fold_acc); (let m := __fold_elem; (pure (m).snd)))) __k_fi_4); (let prog := __k_lv_8; (do let __k_lv_9 ← (KayoLift.kLift (__kayo_fn_strip_pub (__kayo_fn_program_items prog))); (let items := __k_lv_9; (do let __k_lv_11 ← (do let __k_tr_10 ← (KayoLift.kLift (__kayo_fn_check_callable_names items)); KayoBody.err __k_tr_10); (do let __k_lv_13 ← (do let __k_tr_12 ← (KayoBody.lift (__kayo_fn_v2_check_recursion [("", items)])); KayoBody.err __k_tr_12); (do let __k_lv_15 ← (do let __k_tr_14 ← (KayoBody.lift (__kayo_fn_check_v2_module "" prog written items ([] : List (String × KProgram)))); KayoBody.err __k_tr_14); (do let __k_lv_17 ← (do let __k_tr_16 ← (KayoBody.lift (__kayo_fn_check_in_scope prog (__kayo_fn_empty_check_env ))); KayoBody.err __k_tr_16); (let checked := __k_lv_17; (do let __k_lv_19 ← (do let __k_tr_18 ← (KayoBody.lift (__kayo_fn_v2_check_nat_ranges [("", items)])); KayoBody.err __k_tr_18); (pure (Except.ok checked)))))))))))))) : KayoBody Unit Unit String (Except String KChecked)) Except.error : KayoBody Unit Unit Empty (Except String KChecked)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_check_program (prog : KProgram) : Outcome (Except String KProgram) :=
   (KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_check_program_typed prog)); KayoBody.err __k_tr_0); (let checked := __k_lv_1; (pure (Except.ok (checked).prog)))) : KayoBody Unit Unit String (Except String KProgram)) Except.error : KayoBody Unit Unit Empty (Except String KProgram)).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_const_eval_orderIn where
+  | call_const_eval_order (items : (List KTopItem))
+inductive kayo_const_eval_orderOut where
+  | ret_const_eval_order : (Except String (List KTopItem)) → kayo_const_eval_orderOut
+abbrev __kayo_req_const_eval_order {ε : Type} (items : (List KTopItem)) : KayoBody kayo_const_eval_orderIn kayo_const_eval_orderOut ε (Except String (List KTopItem)) :=
+  KayoBody.bind (KayoBody.request (.call_const_eval_order items)) fun
+    | .ret_const_eval_order v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_const_eval_order (items : (List KTopItem)) : KayoBody kayo_const_eval_orderIn kayo_const_eval_orderOut Empty (Except String (List KTopItem)) :=
+  KayoBody.finish ((do let __k_arg_4 ← (do let __k_fl_0 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_ordered_consts [("", items)])); KayoBody.err __k_tr_2); let __k_fi_1 ← (pure ([] : List KTopItem)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let d := __fold_el_1; (pure (__fold_acc_0 ++ [((d).snd).fst])))) __k_fi_1); pure (Except.ok __k_arg_4)) : KayoBody kayo_const_eval_orderIn kayo_const_eval_orderOut String (Except String (List KTopItem))) Except.error
+def kayo_const_eval_order_body : kayo_const_eval_orderIn → KayoBody kayo_const_eval_orderIn kayo_const_eval_orderOut Empty kayo_const_eval_orderOut
+  | .call_const_eval_order items => do let v ← __kayo_body_const_eval_order items; pure (.ret_const_eval_order v)
+def kayo_const_eval_order_step (r : kayo_const_eval_orderIn → Outcome kayo_const_eval_orderOut) (s : kayo_const_eval_orderIn) := (kayo_const_eval_order_body s).run r
+theorem kayo_const_eval_order_fuel_mono : FuelMono (runFuel kayo_const_eval_order_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_const_eval_order_body)
+def __kayo_fn_const_eval_order_fuel (fuel : Nat) (items : (List KTopItem)) : Outcome (Except String (List KTopItem)) := do
+  match ← runFuel kayo_const_eval_order_step fuel (.call_const_eval_order items) with
+  | .ret_const_eval_order v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_const_eval_order := @__kayo_fn_const_eval_order_fuel
+def __kayo_fn_const_eval_order (items : (List KTopItem)) : Outcome (Except String (List KTopItem)) := __kayo_fn_const_eval_order_fuel defaultFuel items
+end
 
 end KayoSpec

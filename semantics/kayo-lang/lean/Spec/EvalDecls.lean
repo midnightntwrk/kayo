@@ -1,6 +1,7 @@
 module
 public import KayoPrelude
 public import Spec.AstDecls
+public import Spec.CheckDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
 public import Spec.KayoRegexAstDecls
@@ -78,6 +79,7 @@ structure EvalWorld where
   in_rule_mode : Bool
   limits : Limits
   depth : Int
+  const_steps : (Option Int)
   ord : DeclOrder
 structure GuardMemo where
   memo : (KayoMap (String × ((List KVal) × UInt64)) ((List (KVal × UInt64)) × UInt64))

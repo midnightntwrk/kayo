@@ -63,11 +63,22 @@ termination_by structural x
 end
 instance : KayoCanon MPat := ⟨__kayo_canon_MPat⟩
 instance : Repr MPat where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_NamedConst (x : NamedConst) : String :=
+  match x with
+  | .Linear a0 a1 => "ctor(NamedConst::Linear(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Unfit => "ctor(NamedConst::Unfit" ++ String.intercalate ", " [] ++ ")"
+instance : KayoCanon NamedConst := ⟨__kayo_canon_NamedConst⟩
+instance : Repr NamedConst where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_NatForm (x : NatForm) : String :=
   match x with
   | .mk a0 a1 => "struct(NatForm{" ++ String.intercalate ", " [("constant: " ++ (KayoCanon.kCanon a0)), ("terms: " ++ (KayoCanon.kCanon a1))] ++ "})"
 instance : KayoCanon NatForm := ⟨__kayo_canon_NatForm⟩
 instance : Repr NatForm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_NatScope (x : NatScope) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(NatScope{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("exported: " ++ (KayoCanon.kCanon a3)), ("fns: " ++ (KayoCanon.kCanon a2)), ("types: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon NatScope := ⟨__kayo_canon_NatScope⟩
+instance : Repr NatScope where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
 def __kayo_canon_SubValShape (x : SubValShape) : String :=
   match x with

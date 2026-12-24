@@ -1,6 +1,7 @@
 module
 public import Spec.EvalDecls
 public import Spec.AstCanon
+public import Spec.CheckCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
 public import Spec.KayoRegexAstCanon
@@ -57,7 +58,7 @@ instance : KayoCanon SealedMapping := ⟨__kayo_canon_SealedMapping⟩
 instance : Repr SealedMapping where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_EvalWorld (x : EvalWorld) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 => "struct(EvalWorld{" ++ String.intercalate ", " [("caller_measure: " ++ (KayoCanon.kCanon a13)), ("consts: " ++ (KayoCanon.kCanon a0)), ("depth: " ++ (KayoCanon.kCanon a17)), ("enums: " ++ (KayoCanon.kCanon a11)), ("fns: " ++ (KayoCanon.kCanon a1)), ("generic_args: " ++ (KayoCanon.kCanon a14)), ("grammars: " ++ (KayoCanon.kCanon a5)), ("hook_binds: " ++ (KayoCanon.kCanon a12)), ("hooks: " ++ (KayoCanon.kCanon a10)), ("in_rule_mode: " ++ (KayoCanon.kCanon a15)), ("laws: " ++ (KayoCanon.kCanon a3)), ("limits: " ++ (KayoCanon.kCanon a16)), ("machines: " ++ (KayoCanon.kCanon a6)), ("mappings: " ++ (KayoCanon.kCanon a4)), ("ord: " ++ (KayoCanon.kCanon a18)), ("queries: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a7)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_groups: " ++ (KayoCanon.kCanon a9))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 => "struct(EvalWorld{" ++ String.intercalate ", " [("caller_measure: " ++ (KayoCanon.kCanon a13)), ("const_steps: " ++ (KayoCanon.kCanon a18)), ("consts: " ++ (KayoCanon.kCanon a0)), ("depth: " ++ (KayoCanon.kCanon a17)), ("enums: " ++ (KayoCanon.kCanon a11)), ("fns: " ++ (KayoCanon.kCanon a1)), ("generic_args: " ++ (KayoCanon.kCanon a14)), ("grammars: " ++ (KayoCanon.kCanon a5)), ("hook_binds: " ++ (KayoCanon.kCanon a12)), ("hooks: " ++ (KayoCanon.kCanon a10)), ("in_rule_mode: " ++ (KayoCanon.kCanon a15)), ("laws: " ++ (KayoCanon.kCanon a3)), ("limits: " ++ (KayoCanon.kCanon a16)), ("machines: " ++ (KayoCanon.kCanon a6)), ("mappings: " ++ (KayoCanon.kCanon a4)), ("ord: " ++ (KayoCanon.kCanon a19)), ("queries: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a7)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_groups: " ++ (KayoCanon.kCanon a9))] ++ "})"
 instance : KayoCanon EvalWorld := ⟨__kayo_canon_EvalWorld⟩
 instance : Repr EvalWorld where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_GuardMemo (x : GuardMemo) : String :=
