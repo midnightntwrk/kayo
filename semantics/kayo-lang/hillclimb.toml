@@ -2820,6 +2820,21 @@ id = "refusal-unsupported-token-type"
 file = "corpus/compiler/refusal-unsupported-token-type.kayo"
 expect = "refused:type-mismatch"
 
+[[case]]
+id = "handle-arm-fallthrough-outer-binding"
+file = "corpus/compiler/handle-arm-fallthrough-outer-binding.kayo"
+expect = "ok:int(101)"
+
+[[case]]
+id = "enum-struct-variant-field-out"
+file = "corpus/compiler/enum-struct-variant-field-out.kayo"
+expect = "ok:ctor_struct(E::V{out: int(1)})"
+
+[[case]]
+id = "user-fn-named-drop"
+file = "corpus/compiler/user-fn-named-drop.kayo"
+expect = "ok:int(2)"
+
 # `spec/check.kayo` has no termination checker: these pins fail as XPass once it refuses them.
 [[case]]
 id = "gap-non-terminating-recursion"

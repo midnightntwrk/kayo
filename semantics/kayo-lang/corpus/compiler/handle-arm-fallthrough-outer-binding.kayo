@@ -1,0 +1,28 @@
+machine W {
+    tapes {
+        a: U8,
+    }
+
+    states {
+        Run,
+        Wait { k: U8, b: U8 },
+        terminal Done,
+    }
+
+    rule ask: Run -> Wait { k: 3, b: 0 } {
+        a: av => av,
+    }
+
+    rule feed(x: U8): Wait { k, b } -> Done {
+        a: av => av + x,
+    }
+}
+
+test handle_arm_fallthrough_keeps_outer_binding {
+    let k: U8 = 100;
+    let t = W::run({ a: 1 }) handle {
+        Wait { k, b: 3 } => feed(k),
+        Wait { k: _, b: _ } => feed(k),
+    };
+    t.last.tapes.a
+}
