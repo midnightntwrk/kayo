@@ -341,7 +341,7 @@ impl<'a> LeanEmitCtx<'a> {
             } => return self.emit_builtin(*code, args, expected),
             Expr::QualCall {
                 target, result_ty, ..
-            } if let Some(label) = crate::lang::resolve::undef_label(target) => {
+            } if let Some(code) = crate::lang::resolve::undef_refusal(target) => {
                 let result = result_ty
                     .repr()
                     .as_ref()
@@ -349,10 +349,7 @@ impl<'a> LeanEmitCtx<'a> {
                     .map_or_else(|| "_".to_owned(), lean_type);
                 format!(
                     "(KayoLift.kRefuse (α := {result}) {})",
-                    lean_str_lit(&format!(
-                        "{}{label}",
-                        crate::lang::val::UNDEF_REFUSAL_PREFIX
-                    ))
+                    lean_str_lit(&code)
                 )
             }
             Expr::QualCall { ns, op, args, .. } => {
@@ -2362,11 +2359,22 @@ impl<'a> LeanEmitCtx<'a> {
                 && self.types.fuel.get(here) == self.types.fuel.get(callee)
             {
                 if has_dec {
-                    vars.push(if here == callee && !self.in_contract {
-                        "(some __dec)".into()
-                    } else {
-                        "none".into()
-                    });
+                    let owner = |name: &str| {
+                        self.core
+                            .fns
+                            .iter()
+                            .find(|f| f.name == name)
+                            .map(crate::lang::core_ir::FnDecl::measure_owner)
+                    };
+                    vars.push(
+                        if owner(here).unwrap_or(here) == owner(callee).unwrap_or(callee)
+                            && !self.in_contract
+                        {
+                            "(some __dec)".into()
+                        } else {
+                            "none".into()
+                        },
+                    );
                 }
                 format!(
                     "(__kayo_req_{callee}{hooks} {})",
