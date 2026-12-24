@@ -1,4 +1,5 @@
 //! Kernel-checked composition and generated proofs in pinned Lake projects.
+use crate::support::cli;
 use kayo_dsl::lang::{
     backend::lean::{LeanBackend, MetaConfig, MetaKind, TOOLCHAIN, emit_meta},
     compile_project_or_path,
@@ -9,7 +10,6 @@ use kayo_process::{ProcessOutput, ProcessSpec};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 
 fn root() -> PathBuf {
@@ -23,27 +23,6 @@ fn checked(out: &ProcessOutput) -> String {
         "{log}"
     );
     log
-}
-
-fn cli() -> &'static Path {
-    static CLI: OnceLock<PathBuf> = OnceLock::new();
-    CLI.get_or_init(|| {
-        let build = kayo_process::run(
-            &ProcessSpec::new(env!("CARGO"))
-                .current_dir(root())
-                .args(["build", "-p", "kayo-cli", "--message-format=json"]),
-        )
-        .expect("build CLI");
-        checked(&build)
-            .lines()
-            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .find_map(|v| {
-                (v["target"]["name"] == "kayo")
-                    .then(|| v["executable"].as_str().map(PathBuf::from))
-                    .flatten()
-            })
-            .expect("CLI executable")
-    })
 }
 
 struct Package(PathBuf);

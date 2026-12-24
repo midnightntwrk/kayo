@@ -1,6 +1,7 @@
 //! Live trace certification against the pinned Lean kernel, `kore-lean --verify`,
 //! `KoreLean.CLI.evaluate_sound`, and the symbolic engine.
 
+use crate::support::cli;
 use kayo_dsl::lang::{
     backend::{
         Backend,
@@ -39,34 +40,6 @@ fn success(o: &ProcessOutput) -> String {
     let s = log(o);
     assert!(o.success(), "{s}");
     s
-}
-
-fn cli() -> &'static Path {
-    static CLI: OnceLock<PathBuf> = OnceLock::new();
-    CLI.get_or_init(|| {
-        let build = kayo_process::run(
-            &ProcessSpec::new(env!("CARGO")).current_dir(root()).args([
-                "build",
-                "-j",
-                "4",
-                "-p",
-                "kayo-cli",
-                "--message-format=json",
-            ]),
-        )
-        .expect("build CLI");
-        success(&build);
-        build
-            .stdout_lossy()
-            .lines()
-            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .find_map(|v| {
-                (v["target"]["name"] == "kayo")
-                    .then(|| v["executable"].as_str().map(PathBuf::from))
-                    .flatten()
-            })
-            .expect("kayo executable")
-    })
 }
 
 impl Project {
