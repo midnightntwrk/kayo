@@ -1,0 +1,4 @@
+// 344: the callback of `List::<U8>::map` adds at `U8`.
+test t {
+    List::<U8>::map([200], |x| x + 100)
+}

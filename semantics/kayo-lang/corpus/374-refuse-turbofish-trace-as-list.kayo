@@ -1,0 +1,10 @@
+// 374: a trace is not a `List<U8>`, also when nothing reads its elements.
+machine M {
+    tapes {
+        v: U8,
+    }
+}
+
+test t {
+    List::<U8>::len(M::init({ v: 2 }))
+}

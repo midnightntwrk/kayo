@@ -1,0 +1,4 @@
+// 338: `Nat` is the reserved kind of const parameters, so no declaration can take the name.
+struct Nat { x: U8 }
+
+test t { 1 }

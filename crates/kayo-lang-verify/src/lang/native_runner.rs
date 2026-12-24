@@ -317,9 +317,66 @@ fn lock_path(root: &Path, key: &str) -> PathBuf {
     root.join(format!("{key}.lock"))
 }
 
-/// Removes the least recently used entries of `root` until the rest fit in `max_bytes`, keeping
-/// entries used within `grace`. The modification time of an entry's lock file is its last use.
-fn evict(root: &Path, max_bytes: u64, grace: Duration) -> std::io::Result<()> {
+#[cfg(unix)]
+fn is_file_at(file: &fs::File, path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+    let held = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(named) => Ok((held.dev(), held.ino()) == (named.dev(), named.ino())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn is_file_at(_file: &fs::File, path: &Path) -> std::io::Result<bool> {
+    path.try_exists()
+}
+
+/// Opens the lock file of `key` and locks it with `lock`. [`evict`] removes lock files, so a lock
+/// on a removed file is dropped and the current file is locked instead.
+fn lock_entry(
+    root: &Path,
+    key: &str,
+    lock: fn(&fs::File) -> std::io::Result<()>,
+) -> std::io::Result<fs::File> {
+    let path = lock_path(root, key);
+    loop {
+        let file = fs::File::options().create(true).append(true).open(&path)?;
+        lock(&file)?;
+        if is_file_at(&file, &path)? {
+            return Ok(file);
+        }
+    }
+}
+
+/// One cache entry as seen by [`cache_entries`], ordered by last use.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CacheEntry {
+    used: SystemTime,
+    dir: PathBuf,
+    lock: PathBuf,
+}
+
+impl CacheEntry {
+    /// Removes the entry unless a process holds its lock or used it since it was listed.
+    fn remove(&self) -> std::io::Result<bool> {
+        let held = fs::File::options().create(true).append(true).open(&self.lock)?;
+        if held.try_lock().is_err()
+            || !is_file_at(&held, &self.lock)?
+            || held.metadata()?.modified()? != self.used
+        {
+            return Ok(false);
+        }
+        fs::remove_dir_all(&self.dir)?;
+        fs::remove_file(&self.lock)?;
+        Ok(true)
+    }
+}
+
+/// Entries of `root`, least recently used first. The modification time of an entry's lock file is
+/// its last use.
+fn cache_entries(root: &Path) -> std::io::Result<Vec<CacheEntry>> {
     let mut entries = Vec::new();
     for dir in fs::read_dir(root)?.flatten() {
         if !dir.file_type().is_ok_and(|t| t.is_dir()) {
@@ -335,23 +392,30 @@ fn evict(root: &Path, max_bytes: u64, grace: Duration) -> std::io::Result<()> {
         else {
             continue;
         };
-        entries.push((used, dir.path(), lock));
+        entries.push(CacheEntry {
+            used,
+            dir: dir.path(),
+            lock,
+        });
     }
     entries.sort();
-    let sizes: Vec<_> = entries.iter().map(|(_, dir, _)| tree_bytes(dir)).collect();
+    Ok(entries)
+}
+
+/// Removes the least recently used entries of `root` until the rest fit in `max_bytes`, keeping
+/// entries that are locked or were used within `grace`.
+fn evict(root: &Path, max_bytes: u64, grace: Duration) -> std::io::Result<()> {
+    let entries = cache_entries(root)?;
+    let sizes: Vec<_> = entries.iter().map(|entry| tree_bytes(&entry.dir)).collect();
     let mut total: u64 = sizes.iter().sum();
     let now = SystemTime::now();
-    for ((used, dir, lock), bytes) in entries.into_iter().zip(sizes) {
-        if total <= max_bytes || now.duration_since(used).is_ok_and(|age| age < grace) {
+    for (entry, bytes) in entries.iter().zip(sizes) {
+        if total <= max_bytes || now.duration_since(entry.used).is_ok_and(|age| age < grace) {
             break;
         }
-        let held = fs::File::options().create(true).append(true).open(&lock)?;
-        if held.try_lock().is_err() {
-            continue;
+        if entry.remove()? {
+            total -= bytes;
         }
-        fs::remove_dir_all(&dir)?;
-        fs::remove_file(&lock)?;
-        total -= bytes;
     }
     Ok(())
 }
@@ -678,26 +742,20 @@ fn cached_locked_artifact(
     build: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     let output = root.join(key).join(artifact);
-    let lock_path = lock_path(root, key);
     if output.is_file() {
-        let _ = fs::File::options()
-            .append(true)
-            .open(lock_path)
+        // A cache that cannot be locked, such as a read-only one, cannot be evicted either.
+        let touched = lock_entry(root, key, fs::File::lock_shared)
             .and_then(|lock| lock.set_modified(SystemTime::now()));
-        return Ok(output);
+        if touched.is_err() || output.is_file() {
+            return Ok(output);
+        }
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let lock = fs::File::options()
-        .create(true)
-        .append(true)
-        .open(lock_path)
-        .map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let lock = lock_entry(root, key, fs::File::lock).map_err(|e| e.to_string())?;
     let published = cached_artifact(root, key, artifact, build)?;
-    if let Err(e) = lock
-        .set_modified(SystemTime::now())
-        .and_then(|()| evict(root, MAX_CACHE_BYTES, EVICTION_GRACE))
-    {
+    let touched = lock.set_modified(SystemTime::now());
+    drop(lock);
+    if let Err(e) = touched.and_then(|()| evict(root, MAX_CACHE_BYTES, EVICTION_GRACE)) {
         eprintln!("native runner cache eviction failed: {e}");
     }
     Ok(published)
@@ -984,15 +1042,71 @@ impl MutantSchemata {
 mod runtime_cache_tests {
     use super::{
         COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, RUNTIME, RUNTIME_FLAGS, RUNTIME_RLIB,
-        build_runtime, cache_dir, cache_dir_from, compile, compile_with_runtime_root,
-        coverage_key, driver, driver_source, emit_coverage_lib, emit_runner_lib, evaluate_calls,
-        request, run, runtime_key, runtime_key_with, runtime_rlib_in,
+        build_runtime, cache_dir, cache_dir_from, cache_entries, cached_locked, compile,
+        compile_with_runtime_root, coverage_key, driver, driver_source, emit_coverage_lib,
+        emit_runner_lib, evaluate_calls, evict, lock_entry, lock_path, request, run, runtime_key, runtime_key_with, runtime_rlib_in,
     };
     use crate::lang::elaborate_spec;
     use std::cell::Cell;
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    /// A cache with one entry `k` that was last used two hours ago.
+    fn stale_entry() -> tempfile::TempDir {
+        let root = tempfile::tempdir().expect("root");
+        cached_locked(root.path(), "k", |dir| {
+            fs::write(dir.join("runner"), [0; 100]).map_err(|e| e.to_string())
+        })
+        .expect("publish");
+        fs::File::options()
+            .append(true)
+            .open(lock_path(root.path(), "k"))
+            .and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(7200)))
+            .expect("age");
+        root
+    }
+
+    #[test]
+    fn eviction_keeps_an_entry_used_after_it_was_listed() {
+        let root = stale_entry();
+        let listed = cache_entries(root.path()).expect("entries");
+        assert_eq!(listed.len(), 1);
+        let hit = cached_locked(root.path(), "k", |_| panic!("hit must not build")).expect("hit");
+        assert!(!listed[0].remove().expect("touched entry"));
+        assert!(hit.is_file());
+    }
+
+    #[test]
+    fn eviction_skips_a_locked_entry() {
+        let root = stale_entry();
+        let lock = lock_entry(root.path(), "k", fs::File::lock_shared).expect("lock");
+        evict(root.path(), 0, Duration::ZERO).expect("locked");
+        assert!(root.path().join("k").join("runner").is_file());
+        drop(lock);
+        evict(root.path(), 0, Duration::ZERO).expect("unlocked");
+        assert!(!root.path().join("k").exists());
+        assert!(!lock_path(root.path(), "k").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_on_a_removed_file_is_taken_again() {
+        thread_local!(static REMOVE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) });
+        let root = tempfile::tempdir().expect("root");
+        let path = lock_path(root.path(), "k");
+        REMOVE.set(Some(path.clone()));
+        let _held = lock_entry(root.path(), "k", |file| {
+            if let Some(path) = REMOVE.take() {
+                fs::remove_file(path)?;
+            }
+            file.lock()
+        })
+        .expect("lock");
+        let other = fs::File::options().append(true).open(&path).expect("lock file");
+        assert!(other.try_lock().is_err(), "the current lock file is locked");
+    }
 
     fn scratch() -> tempfile::TempDir {
         let root = cache_dir().expect("cache root");

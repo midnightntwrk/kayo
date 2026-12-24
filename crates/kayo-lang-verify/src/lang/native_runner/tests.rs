@@ -414,6 +414,124 @@ fn coverage_for_machine_rollbacks_effects_and_distinct_runs() {
 #[test]
 #[expect(
     clippy::too_many_lines,
+    reason = "verifies CoreEval and Native coverage parity across primitives and rule bodies"
+)]
+fn rule_bodies_and_primitives_have_equal_core_and_native_coverage() {
+    use crate::lang::coverage::{BranchKind, CoverageSchema, branch_records};
+    use std::collections::BTreeSet;
+
+    let cases = [
+        (6, 8, 1),
+        (1, 8, 2),
+        (2, 8, 3),
+        (2, 8, 9),
+        (0, 8, 101),
+        (5, 8, 1),
+        (1, 8, 0),
+    ];
+    let mut src = String::from(
+        "fn half(a: U8, b: U8) -> U8 { if b > 100 { 0 } else { a / b } }
+         machine M emits U8 {
+             tapes { x: U8, y: U8, }
+             states { Idle, Busy { n: U8 }, terminal Done, }
+             rule step(d: U8): Idle -> match d {
+                 9 => Done,
+                 _ => if d > 1 { Busy { n: d - 1 } } else { Idle },
+             } {
+                 x: n => if n == 2 { n << d } else {
+                     match U8::checked_div(n, d) { Option::Some(q) => q, Option::None => 0, }
+                 },
+                 y: m => half(m, d),
+             } where {
+                 let k = if n > 5 { n % 4 } else { n };
+                 requires 100 / (k + 1) > 25;
+                 emit (match k { 0 => 1, _ => k, });
+             }
+         }\n",
+    );
+    for (i, (x, y, d)) in cases.iter().enumerate() {
+        let _ = writeln!(src, "test t{i} {{ M::init({{ x: {x}, y: {y} }}).step({d}).last }}");
+    }
+    let core = elaborate_spec(&src).expect("machine");
+    let schema = std::sync::Arc::new(CoverageSchema::from_program(&core));
+    let expected: Vec<RichCaseCoverage> = core
+        .tests
+        .iter()
+        .map(|test| {
+            crate::lang::core_eval::eval_test_with_shared_schema(
+                &core,
+                test,
+                &schema,
+                &BTreeMap::new(),
+            )
+            .1
+        })
+        .collect();
+
+    let (lib, slots) = emit_coverage_lib(&core);
+    let root = scratch();
+    let driver = format!(
+        r#"
+        fn main() {{
+            for (x, y, d) in {cases:?} {{
+                let tapes = spec::MTapes {{ x: std::sync::Arc::new(x), y: std::sync::Arc::new(y) }};
+                let _ = spec::MTrace::init(tapes, spec::__KayoHooks::default()).__kayo_rule_step(d);
+                println!("C:");
+                for (i, n) in spec::__cov::take() {{ println!("H:[{{i}},{{n}}]"); }}
+                for (g, v) in spec::__cov::take_mcdc() {{ println!("M:[{{g}},{{v}}]"); }}
+            }}
+        }}
+    "#
+    );
+    compile(root.path(), &lib, &driver).expect("compile machine");
+    let out = ProcessSpec::new(root.path().join("runner"))
+        .run()
+        .expect("machine driver");
+    assert!(out.success(), "{}", out.stderr_lossy());
+    let mut rows = Vec::new();
+    for line in out.stdout_lossy().lines() {
+        if line == "C:" {
+            rows.push((Vec::new(), Vec::new()));
+            continue;
+        }
+        let (hits, mcdc) = rows.last_mut().expect("case");
+        if let Some(rest) = line.strip_prefix("H:") {
+            hits.push(serde_json::from_str(rest).expect("hit"));
+        } else if let Some(rest) = line.strip_prefix("M:") {
+            mcdc.push(serde_json::from_str(rest).expect("mcdc"));
+        }
+    }
+    let actual: Vec<RichCaseCoverage> = rows
+        .into_iter()
+        .map(|(hits, mcdc)| slots.decode(hits, mcdc).expect("slots"))
+        .collect();
+    assert_eq!(actual, expected);
+
+    let hits: BTreeSet<String> = expected
+        .iter()
+        .flat_map(|r| r.branch_hits.keys().cloned())
+        .collect();
+    let records: BTreeSet<String> = branch_records(&core)
+        .into_iter()
+        .filter(|b| !matches!(b.kind, BranchKind::RuleFire | BranchKind::RuleReject))
+        .map(|b| b.id)
+        .collect();
+    assert!(hits.is_subset(&records), "{hits:?}");
+    assert_eq!(
+        records.difference(&hits).map(String::as_str).collect::<Vec<_>>(),
+        [
+            "prim::rule::M::step#0::rem::trap",
+            "prim::rule::M::step#1::div::trap",
+        ],
+        "only the traps of non-zero divisors stay open"
+    );
+    assert!(!expected[6].rule_fired.contains_key("M::step"));
+    assert!(expected[6].branch_hits.contains_key("prim::fn::half#0::div::trap"));
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
     reason = "end-to-end CoreEval vs Native run_handled isolation for both MTrace::<input_rule> and typestate handle resume()"
 )]
 fn nested_trace_input_rule_preserves_enclosing_run_handled_rule_windows() {

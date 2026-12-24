@@ -1,0 +1,17 @@
+// 332 (Refusal): A rule returns a `U8` where it declares `-> Str` (`type-mismatch`).
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    rule go() -> Str {
+        n: x => x,
+    } where {
+        let y = x;
+        y
+    }
+}
+
+test refuse_rule_return_type {
+    M::init({ n: 1 }).go().last.tapes.n
+}

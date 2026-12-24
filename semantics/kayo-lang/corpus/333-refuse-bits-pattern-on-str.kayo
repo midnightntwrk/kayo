@@ -1,0 +1,11 @@
+// 333 (Refusal): A `bits!` pattern matches a `Str` (`invalid-ctor-pattern`).
+fn f(s: Str) -> U8 {
+    match s {
+        bits![a:4, b:4] => a,
+        _ => 0,
+    }
+}
+
+test refuse_bits_pattern_on_str {
+    f("a")
+}

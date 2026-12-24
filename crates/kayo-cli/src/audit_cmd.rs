@@ -1,15 +1,19 @@
 //! CLI implementation for `kayo hillclimb` (Lighthouse scorecard, `--next`, `--prune`, `--gate`, `--html`,
 //! `--serve`) and `kayo review` (`REVIEW.toml` content-hashed sign-off ledger).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
+use kayo_dsl::lang::ast::DeclModules;
 use kayo_dsl::lang::audit::html::{render_audit_html, render_audit_html_with_token};
-use kayo_dsl::lang::audit::next_worklist::NextWorklist;
+use kayo_dsl::lang::audit::next_worklist::{
+    LawGateVerdict, NextWorklist, elaborate_proposed_law, validate_proposed_law_against_mutants,
+};
 use kayo_dsl::lang::audit::review::{
     CaseReviewStatus, approve_entries_with_outcomes, approve_format_only_entries,
     approve_from_commit, find_git_root, git_rev_short, git_user_name, is_safe_git_rev,
@@ -21,12 +25,20 @@ use kayo_dsl::lang::audit::{
     render_summary_text, run_audit_with_objects,
 };
 use kayo_dsl::lang::compare::{CompareLeg, load_kayo_cases};
+use kayo_dsl::lang::core_ir::{CoreProgram, DeclNamespace, LawDecl};
 use kayo_dsl::lang::flow::{
     is_kayo_flow_manifest, prepare_kayo_flow, resolve_hillclimb_manifest, run_kayo_flow,
 };
-use serde::Deserialize;
+use kayo_dsl::lang::hillclimb::generate_core_mutants;
+use kayo_dsl::lang::slice::SliceProfile;
+use serde::{Deserialize, Serialize};
 
 use crate::CliError;
+use crate::fuzz_cmd::resolve_target;
+use crate::v2_pkg::load_package;
+
+/// Mutants on which `--check-law` checks a proposed law.
+const LAW_MUTANTS: usize = 64;
 
 /// Subcommands for `kayo review <FLOW.toml>`.
 #[derive(Debug, Subcommand)]
@@ -109,6 +121,8 @@ pub struct AuditCmdParams<'a> {
     pub serve: bool,
     /// Localhost TCP port for `--serve`.
     pub port: u16,
+    /// Check the one `law` of this file against the specification and its mutants, and stop.
+    pub check_law: Option<&'a Path>,
     /// Emit structured JSON output.
     pub json_output: bool,
 }
@@ -158,6 +172,9 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
 /// # Errors
 /// Returns [`CliError`] if manifest loading, audit evaluation, HTML writing, or `--serve` binding fails.
 pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError> {
+    if let Some(law) = p.check_law {
+        return check_law(p.target, law, p.json_output);
+    }
     let (legs, legs_source) = if p.fast {
         (vec![CompareLeg::CoreEval], LegsSource::Fast)
     } else if let Some(csv) = p.legs {
@@ -227,6 +244,95 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     Ok((ok, rendered))
 }
 
+/// Mutants of the declarations that `law` uses, or of every declaration if it uses none.
+fn law_mutants(core: &CoreProgram, law: &LawDecl) -> Result<Vec<(String, CoreProgram)>, CliError> {
+    let with_law = core.try_reseal(|draft| {
+        draft.laws.push(law.clone());
+        draft.decl_modules = DeclModules::default();
+    })?;
+    let used = with_law.slice_keys(
+        &[(DeclNamespace::Law, law.name.clone())],
+        SliceProfile::Eval,
+    );
+    let consts = core
+        .consts
+        .iter()
+        .map(|c| (DeclNamespace::Constant, &c.name));
+    let fns = core.fns.iter().map(|f| (DeclNamespace::Value, &f.name));
+    let machines = core
+        .machines
+        .iter()
+        .map(|m| (DeclNamespace::Machine, &m.name));
+    let unused: BTreeSet<_> = consts
+        .chain(fns)
+        .chain(machines)
+        .map(|(namespace, name)| (namespace, name.clone()))
+        .filter(|key| !used.contains(key))
+        .collect();
+    let mutants = generate_core_mutants(core, LAW_MUTANTS, &unused);
+    Ok(if mutants.is_empty() {
+        generate_core_mutants(core, LAW_MUTANTS, &BTreeSet::new())
+    } else {
+        mutants
+    })
+}
+
+/// Report of `kayo hillclimb --check-law`.
+#[derive(Serialize)]
+struct LawCheckView<'a> {
+    schema: &'static str,
+    law: &'a str,
+    #[serde(flatten)]
+    verdict: &'a LawGateVerdict,
+}
+
+/// Executes `kayo hillclimb --check-law`; only an accepted law exits cleanly.
+fn check_law(target: &Path, law: &Path, json: bool) -> Result<(bool, String), CliError> {
+    let source = std::fs::read_to_string(law).map_err(|e| {
+        CliError::InvalidArgument(format!("--check-law: cannot read {}: {e}", law.display()))
+    })?;
+    let package = load_package(&resolve_target(target)?.entry)?;
+    let mut spec = package.program;
+    spec.decl_modules = DeclModules::default();
+    let law = elaborate_proposed_law(&spec, &source)?;
+    let mutants = law_mutants(&package.core, &law)?;
+    let verdict = validate_proposed_law_against_mutants(&package.core, &law, &mutants)?;
+    let accepted = matches!(verdict, LawGateVerdict::Accepted { .. });
+    if json {
+        let mut out = serde_json::to_string_pretty(&LawCheckView {
+            schema: "kayo-check-law/1",
+            law: &law.name,
+            verdict: &verdict,
+        })?;
+        out.push('\n');
+        return Ok((accepted, out));
+    }
+    let mut out = format!("law `{}`: ", law.name);
+    let _ = match &verdict {
+        LawGateVerdict::Accepted {
+            mutants_tested,
+            mutants_killed,
+            killed,
+        } => writeln!(
+            out,
+            "Accepted\n  fails on {mutants_killed} of {mutants_tested} mutant(s): {}",
+            killed.join(", ")
+        ),
+        LawGateVerdict::RejectedVacuous { mutants_tested, .. } => writeln!(
+            out,
+            "RejectedVacuous\n  holds on all {mutants_tested} mutant(s)"
+        ),
+        LawGateVerdict::RejectedOnSpec { detail } => {
+            writeln!(
+                out,
+                "RejectedOnSpec\n  the specification falsifies it: {detail}"
+            )
+        }
+        LawGateVerdict::Inconclusive { detail } => writeln!(out, "Inconclusive\n  {detail}"),
+    };
+    Ok((accepted, out))
+}
+
 fn render_report(p: &AuditCmdParams<'_>, report: &AuditReport) -> Result<String, CliError> {
     if let Some(prune) = &report.prune {
         return Ok(if p.json_output {
@@ -244,7 +350,6 @@ fn render_report(p: &AuditCmdParams<'_>, report: &AuditReport) -> Result<String,
         (false, false) => {
             let mut s = render_summary_text(report);
             if let Some(hp) = p.html_out {
-                use std::fmt::Write as _;
                 let _ = writeln!(s, "\nWrote Lighthouse HTML report: {}", hp.display());
             }
             s
@@ -351,7 +456,6 @@ pub fn run_review(
                 stale
             );
             if !pending_ids.is_empty() {
-                use std::fmt::Write as _;
                 out.push_str("Pending review:\n");
                 for p in pending_ids {
                     let _ = writeln!(out, "  - {p}");
@@ -909,8 +1013,67 @@ mod tests {
             html_out: None,
             serve: false,
             port: 0,
+            check_law: None,
             json_output: true,
         }
+    }
+
+    #[test]
+    fn audit_cmd_check_law_prints_every_verdict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).expect("write");
+            path
+        };
+        write(
+            "main.kayo",
+            "fn abs(x: Int) -> Int { if x < 0 { 0 - x } else { x } }
+fn unrelated(x: Int) -> Int { x + 7 }
+test witness { (abs(-2), unrelated(1)) }
+",
+        );
+        let manifest = write(
+            "hillclimb.toml",
+            "[spec]
+entry = \"main.kayo\"
+
+[[subject]]
+kind = \"core-eval\"
+",
+        );
+        for (law, name, tag) in [
+            ("abs(x) >= 0", "Accepted", "accepted"),
+            ("x == x", "RejectedVacuous", "rejected_vacuous"),
+            ("abs(x) > 0", "RejectedOnSpec", "rejected_on_spec"),
+        ] {
+            let law = write("law.kayo", &format!("law l: forall x: Int. {law};"));
+            let mut params = json_params(&manifest, false);
+            params.check_law = Some(&law);
+            let (clean, out) = run_hillclimb(&params).expect("json");
+            let json: serde_json::Value = serde_json::from_str(&out).expect("json");
+            assert_eq!((clean, &json["verdict"]), (name == "Accepted", &tag.into()));
+            assert_eq!(json["law"], "l");
+            params.json_output = false;
+            let (_, text) = run_hillclimb(&params).expect("text");
+            assert!(text.starts_with(&format!("law `l`: {name}\n")), "{text}");
+            if name == "Accepted" {
+                assert!(!text.contains("unrelated"), "{text}");
+            }
+        }
+
+        // No declaration of the specification can be mutated.
+        let empty = write("empty.kayo", "test t { 1 }\n");
+        let law = write("law.kayo", "law l: forall x: Int. x == x;");
+        let mut params = json_params(&empty, false);
+        params.check_law = Some(&law);
+        params.json_output = false;
+        let (clean, text) = run_hillclimb(&params).expect("inconclusive");
+        assert!(!clean && text.contains("Inconclusive"), "{text}");
+
+        let two = write("two.kayo", "law a: true;\nlaw b: true;");
+        params.check_law = Some(&two);
+        assert!(run_hillclimb(&params).is_err());
     }
 
     #[test]

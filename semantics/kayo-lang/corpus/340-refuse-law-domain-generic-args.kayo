@@ -1,0 +1,9 @@
+// 340: a law over the steps of a generic machine ranges over every instance, so its domain cannot select one.
+machine Cell<const N: Nat> {
+    tapes { n: U8 }
+    rule step() { n: x => x }
+}
+
+law keeps: forall [s, t] in Cell::<4>::steps. s.tapes.n == t.tapes.n;
+
+test t { 1 }

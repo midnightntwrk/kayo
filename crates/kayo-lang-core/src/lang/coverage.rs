@@ -9,7 +9,7 @@
 //! - Per-invocation `rule_windows`: tracked via a local variable per machine loop, never by machine name.
 //! - Deterministic `BTreeMap`/`BTreeSet` outputs for order-independent parallel merging.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::ast::{BinOp, UnOp};
 use crate::lang::core_ir::{
-    BinaryMode, CalleeTarget, CoreMachine, CoreProgram, CovSite, Expr, FnOrigin, GrammarItem,
-    GrammarRhs, MappingDir, Pat, QualTarget, RuleDecl, StatePat, TypeExpr, WhereClause,
+    BinaryMode, BuiltinOp, CalleeTarget, CoreMachine, CoreProgram, CovSite, Expr, FnDecl, FnOrigin,
+    GrammarItem, GrammarRhs, MappingDir, Pat, QualTarget, RuleDecl, StatePat, TypeExpr, WhereClause,
     for_each_child,
 };
+use crate::lang::val::{EvalFlow, KayoOut, Val, prims};
 
 /// Declaration that owns a branch (`fn::<name>` or `rule::<M>::<r>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +59,7 @@ impl<'a> BranchOwner<'a> {
     }
 }
 
-/// Partial primitive whose precondition splits it into an `ok` and a `trap` outcome.
+/// Guarded primitive whose precondition splits it into an `ok` and a `trap` outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimOp {
     /// `/`.
@@ -69,10 +70,79 @@ pub enum PrimOp {
     Shl,
     /// `>>`.
     Shr,
+    /// `W::trunc_div`.
+    TruncDiv,
+    /// `W::trunc_rem`.
+    TruncRem,
+    /// `W::div_s`.
+    DivS,
+    /// `W::rem_s`.
+    RemS,
+    /// `W::checked_add`.
+    CheckedAdd,
+    /// `W::checked_sub`.
+    CheckedSub,
+    /// `W::checked_mul`.
+    CheckedMul,
+    /// `W::checked_div`.
+    CheckedDiv,
+    /// `W::checked_rem`.
+    CheckedRem,
+    /// `W::checked_div_s`.
+    CheckedDivS,
+    /// `W::checked_rem_s`.
+    CheckedRemS,
+    /// `W::saturating_add`.
+    SaturatingAdd,
+    /// `W::saturating_sub`.
+    SaturatingSub,
+    /// `W::saturating_mul`.
+    SaturatingMul,
+    /// `List::get`.
+    ListGet,
+    /// `Bytes::get`.
+    BytesGet,
+    /// `Str::byte_at`.
+    StrByteAt,
+}
+
+/// How a [`PrimOp`] reports that its precondition failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimSignal {
+    /// Evaluation refuses.
+    Refusal,
+    /// The result is `None`.
+    OptionNone,
+    /// The shift count is at least the width of the shifted operand.
+    ShiftCount,
+    /// The exact result is out of range, so the result is clamped.
+    Clamp,
 }
 
 impl PrimOp {
-    const ALL: [Self; 4] = [Self::Div, Self::Rem, Self::Shl, Self::Shr];
+    const ALL: [Self; 21] = [
+        Self::Div,
+        Self::Rem,
+        Self::Shl,
+        Self::Shr,
+        Self::TruncDiv,
+        Self::TruncRem,
+        Self::DivS,
+        Self::RemS,
+        Self::CheckedAdd,
+        Self::CheckedSub,
+        Self::CheckedMul,
+        Self::CheckedDiv,
+        Self::CheckedRem,
+        Self::CheckedDivS,
+        Self::CheckedRemS,
+        Self::SaturatingAdd,
+        Self::SaturatingSub,
+        Self::SaturatingMul,
+        Self::ListGet,
+        Self::BytesGet,
+        Self::StrByteAt,
+    ];
 
     const fn from_bin_op(op: BinOp) -> Option<Self> {
         match op {
@@ -84,19 +154,159 @@ impl PrimOp {
         }
     }
 
+    const fn from_builtin(op: BuiltinOp) -> Option<Self> {
+        Some(match op {
+            BuiltinOp::IntTruncDiv(_) => Self::TruncDiv,
+            BuiltinOp::IntTruncRem(_) => Self::TruncRem,
+            BuiltinOp::IntDivS(_) => Self::DivS,
+            BuiltinOp::IntRemS(_) => Self::RemS,
+            BuiltinOp::IntCheckedAdd(_) => Self::CheckedAdd,
+            BuiltinOp::IntCheckedSub(_) => Self::CheckedSub,
+            BuiltinOp::IntCheckedMul(_) => Self::CheckedMul,
+            BuiltinOp::IntCheckedDiv(_) => Self::CheckedDiv,
+            BuiltinOp::IntCheckedRem(_) => Self::CheckedRem,
+            BuiltinOp::IntCheckedDivS(_) => Self::CheckedDivS,
+            BuiltinOp::IntCheckedRemS(_) => Self::CheckedRemS,
+            BuiltinOp::IntSaturatingAdd(_) => Self::SaturatingAdd,
+            BuiltinOp::IntSaturatingSub(_) => Self::SaturatingSub,
+            BuiltinOp::IntSaturatingMul(_) => Self::SaturatingMul,
+            BuiltinOp::ListGet => Self::ListGet,
+            BuiltinOp::BytesGet => Self::BytesGet,
+            BuiltinOp::StrByteAt => Self::StrByteAt,
+            _ => return None,
+        })
+    }
+
+    /// The primitive that `e` applies and its second operand.
+    fn of_expr(e: &Expr) -> Option<(Self, &Expr)> {
+        match e {
+            Expr::Binary {
+                op,
+                mode: BinaryMode::Numeric(_),
+                rhs,
+                ..
+            } => Some((Self::from_bin_op(*op)?, rhs)),
+            Expr::QualCall {
+                target: QualTarget::Builtin(op),
+                args: Some(args),
+                ..
+            } => Some((Self::from_builtin(*op)?, args.get(1)?)),
+            _ => None,
+        }
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Self::Div => "div",
             Self::Rem => "rem",
             Self::Shl => "shl",
             Self::Shr => "shr",
+            Self::TruncDiv => "trunc_div",
+            Self::TruncRem => "trunc_rem",
+            Self::DivS => "div_s",
+            Self::RemS => "rem_s",
+            Self::CheckedAdd => "checked_add",
+            Self::CheckedSub => "checked_sub",
+            Self::CheckedMul => "checked_mul",
+            Self::CheckedDiv => "checked_div",
+            Self::CheckedRem => "checked_rem",
+            Self::CheckedDivS => "checked_div_s",
+            Self::CheckedRemS => "checked_rem_s",
+            Self::SaturatingAdd => "saturating_add",
+            Self::SaturatingSub => "saturating_sub",
+            Self::SaturatingMul => "saturating_mul",
+            Self::ListGet => "list_get",
+            Self::BytesGet => "bytes_get",
+            Self::StrByteAt => "str_byte_at",
         }
     }
 
     const fn trap_condition(self) -> &'static str {
         match self {
-            Self::Div | Self::Rem => "divisor == 0 || signed overflow",
+            Self::Div
+            | Self::Rem
+            | Self::TruncDiv
+            | Self::TruncRem
+            | Self::DivS
+            | Self::RemS
+            | Self::CheckedDiv
+            | Self::CheckedRem
+            | Self::CheckedDivS
+            | Self::CheckedRemS => "divisor == 0 || signed overflow",
             Self::Shl | Self::Shr => "shift >= width",
+            Self::CheckedAdd
+            | Self::CheckedSub
+            | Self::CheckedMul
+            | Self::SaturatingAdd
+            | Self::SaturatingSub
+            | Self::SaturatingMul => "result out of range",
+            Self::ListGet | Self::BytesGet | Self::StrByteAt => "index >= length",
+        }
+    }
+
+    /// How a failed precondition shows.
+    #[must_use]
+    pub const fn signal(self) -> PrimSignal {
+        match self {
+            Self::Div
+            | Self::Rem
+            | Self::TruncDiv
+            | Self::TruncRem
+            | Self::DivS
+            | Self::RemS => PrimSignal::Refusal,
+            Self::Shl | Self::Shr => PrimSignal::ShiftCount,
+            Self::CheckedAdd
+            | Self::CheckedSub
+            | Self::CheckedMul
+            | Self::CheckedDiv
+            | Self::CheckedRem
+            | Self::CheckedDivS
+            | Self::CheckedRemS
+            | Self::ListGet
+            | Self::BytesGet
+            | Self::StrByteAt => PrimSignal::OptionNone,
+            Self::SaturatingAdd | Self::SaturatingSub | Self::SaturatingMul => PrimSignal::Clamp,
+        }
+    }
+
+    /// Whether the operands alone decide that the precondition failed.
+    ///
+    /// `None` when the result decides, as [`PrimOp::result_traps`] reports.
+    #[must_use]
+    pub fn operands_trap(self, args: &[Val]) -> Option<bool> {
+        let [lhs, rhs] = args else { return None };
+        match self.signal() {
+            PrimSignal::Refusal | PrimSignal::OptionNone => None,
+            PrimSignal::ShiftCount => {
+                let bits = match lhs {
+                    Val::Int(w, _) => w.bit_width()?,
+                    Val::U256(_) => 256,
+                    _ => return None,
+                };
+                Some(match rhs {
+                    Val::Int(_, n) => *n >= i128::from(bits),
+                    Val::U256(n) => n.to_u128().is_none_or(|n| n >= u128::from(bits)),
+                    _ => return None,
+                })
+            }
+            PrimSignal::Clamp => {
+                let exact = match self {
+                    Self::SaturatingAdd => BinOp::Add,
+                    Self::SaturatingSub => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                Some(!matches!(prims::eval_binop(exact, lhs, rhs)?, KayoOut::Ok(_)))
+            }
+        }
+    }
+
+    /// Whether result `out` shows that the precondition failed.
+    #[must_use]
+    pub fn result_traps(self, out: &EvalFlow) -> bool {
+        match self.signal() {
+            PrimSignal::Refusal => matches!(out, EvalFlow::Refused(_)),
+            PrimSignal::OptionNone => matches!(out, EvalFlow::Ok(Val::None)),
+            PrimSignal::ShiftCount | PrimSignal::Clamp => false,
         }
     }
 }
@@ -194,11 +404,11 @@ pub enum ObligationId<'a> {
         /// `true` for the then-branch.
         then: bool,
     },
-    /// Partial primitive outcome (`prim::<owner>#<index>::<op>::ok|trap`).
+    /// Guarded primitive outcome (`prim::<owner>#<index>::<op>::ok|trap`).
     Prim {
         /// Owning declaration.
         owner: BranchOwner<'a>,
-        /// Index among the owner's partial primitives.
+        /// Index among the owner's guarded primitives.
         index: u32,
         /// Primitive.
         op: PrimOp,
@@ -816,9 +1026,9 @@ pub enum BranchKind {
     RuleFire,
     /// A rule matches but a `requires` guard rejects it.
     RuleReject,
-    /// A partial primitive's precondition holds.
+    /// A guarded primitive's precondition holds.
     PrimOk,
-    /// A partial primitive's precondition fails.
+    /// A guarded primitive's precondition fails.
     PrimTrap,
 }
 
@@ -1044,6 +1254,146 @@ fn clear_cov_sites(e: &mut Expr) {
     crate::lang::core_ir::for_each_child_mut(e, &mut clear_cov_sites);
 }
 
+/// Kind of a [`LocalSite`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalSiteKind {
+    /// `if` without a [`CovSite`]; outcomes are then, else.
+    If,
+    /// `match` without a [`CovSite`]; outcomes are its arms.
+    Match,
+    /// Guarded primitive; outcomes are ok, trap.
+    Prim(PrimOp),
+}
+
+/// Branch site that an owner numbers itself instead of through a [`CovSite`].
+///
+/// Outcome `k` has the ID `CoverageSchema::local_branches[first + k]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalSite {
+    /// Kind.
+    pub kind: LocalSiteKind,
+    /// Index of the first outcome in [`CoverageSchema::local_branches`].
+    pub first: u32,
+}
+
+impl LocalSite {
+    /// Branch index of outcome `k`.
+    #[must_use]
+    pub const fn outcome(self, k: u32) -> usize {
+        self.first as usize + k as usize
+    }
+}
+
+/// Local sites of one owner, keyed by [`expr_addr`].
+pub type LocalSites = HashMap<usize, LocalSite>;
+
+/// Identity of an expression node that stays borrowed.
+#[must_use]
+pub fn expr_addr(e: &Expr) -> usize {
+    std::ptr::from_ref(e).addr()
+}
+
+/// Visits the local sites under `e` in evaluation order: a site after its operands and before its
+/// branches.
+fn walk_local_sites(e: &Expr, f: &mut dyn FnMut(&Expr, LocalSiteKind)) {
+    match e {
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            site,
+            ..
+        } => {
+            walk_local_sites(cond, f);
+            if site.index().is_none() {
+                f(e, LocalSiteKind::If);
+            }
+            walk_local_sites(then_br, f);
+            walk_local_sites(else_br, f);
+        }
+        Expr::Match {
+            scrutinee,
+            arms,
+            site,
+            ..
+        } => {
+            walk_local_sites(scrutinee, f);
+            if site.index().is_none() {
+                f(e, LocalSiteKind::Match);
+            }
+            for (_, body) in arms {
+                walk_local_sites(body, f);
+            }
+        }
+        _ => {
+            for_each_child(e, &mut |c| walk_local_sites(c, f));
+            if let Some((op, _)) = PrimOp::of_expr(e) {
+                f(e, LocalSiteKind::Prim(op));
+            }
+        }
+    }
+}
+
+/// Expressions of a rule in the order that numbers their local sites.
+fn rule_roots(r: &RuleDecl) -> Vec<&Expr> {
+    let clauses = r.where_clauses.iter().map(|wc| match wc {
+        WhereClause::Requires(e) | WhereClause::Let(_, e) | WhereClause::Emit(e) => e,
+    });
+    let after = r.diffs.iter().filter_map(|d| d.after.as_ref());
+    let to = r.state_trans.iter().map(|st| &st.to);
+    clauses.chain(after).chain(to).chain(&r.ret_expr).collect()
+}
+
+/// Appends the branch IDs of the local sites under `roots` to `out`.
+fn push_local_branches(owner: BranchOwner<'_>, roots: &[&Expr], out: &mut Vec<String>) {
+    let (mut sites, mut prims) = (0u32, 0u32);
+    for root in roots {
+        walk_local_sites(root, &mut |e, kind| {
+            let counter = match kind {
+                LocalSiteKind::Prim(_) => &mut prims,
+                LocalSiteKind::If | LocalSiteKind::Match => &mut sites,
+            };
+            let index = *counter;
+            *counter += 1;
+            match kind {
+                LocalSiteKind::If => out.extend([true, false].map(|then| {
+                    ObligationId::If {
+                        owner,
+                        site: index,
+                        then,
+                    }
+                    .to_string()
+                })),
+                LocalSiteKind::Match => out.extend((0..local_outcomes(e)).map(|arm| {
+                    ObligationId::Arm {
+                        owner,
+                        site: index,
+                        arm,
+                    }
+                    .to_string()
+                })),
+                LocalSiteKind::Prim(op) => out.extend([false, true].map(|trap| {
+                    ObligationId::Prim {
+                        owner,
+                        index,
+                        op,
+                        trap,
+                    }
+                    .to_string()
+                })),
+            }
+        });
+    }
+}
+
+/// Number of outcomes of the local site `e`.
+fn local_outcomes(e: &Expr) -> u32 {
+    match e {
+        Expr::Match { arms, .. } => u32::try_from(arms.len()).unwrap_or(u32::MAX),
+        _ => 2,
+    }
+}
+
 /// Static World-1 coverage schema built once per sealed [`CoreProgram`].
 #[derive(Debug, Clone)]
 pub struct CoverageSchema {
@@ -1057,6 +1407,12 @@ pub struct CoverageSchema {
     pub fn_index: BTreeMap<String, u32>,
     /// Dense intra-function `match` arm and `if` branch obligations (skipping `?` and identity arms).
     pub branches: Vec<BranchSchemaEntry>,
+    /// Branch IDs of every [`LocalSite`], grouped by owner.
+    ///
+    /// They are recorded but are not obligations.
+    pub local_branches: Vec<String>,
+    /// [`BranchOwner`] string -> its first index in `local_branches`.
+    pub local_index: BTreeMap<String, u32>,
     /// Dense `effect` operations.
     pub effect_ops: Vec<EffectOpSchemaEntry>,
     /// `(effect, op)` -> dense `EffectOpId`.
@@ -1138,6 +1494,12 @@ impl DenseLayout {
         );
         slots.extend(
             schema
+                .local_branches
+                .iter()
+                .map(|id| (FAMILY_BRANCH, id.clone())),
+        );
+        slots.extend(
+            schema
                 .effect_ops
                 .iter()
                 .map(|e| (FAMILY_EFFECT_OP, e.obligation_id.clone())),
@@ -1195,7 +1557,7 @@ impl DenseLayout {
         );
         let mut index = vec![BTreeMap::new(); FAMILY_COUNT];
         let mut h = blake3::Hasher::new();
-        h.update(b"kayo-dense-case-coverage-v2");
+        h.update(b"kayo-dense-case-coverage-v3");
         for g in &schema.guards {
             h.update(b"guard:");
             h.update(&(g.key.len() as u64).to_le_bytes());
@@ -1221,7 +1583,7 @@ impl DenseLayout {
 /// Persisted per-case coverage: positional counters over a [`CoverageSchema`] universe.
 ///
 /// `counters` follow the schema layout
-/// `[rule_matched | rule_fired | fn | branch | effect_op | pool | bits | grammar_parse |
+/// `[rule_matched | rule_fired | fn | branch | local branch | effect_op | pool | bits | grammar_parse |
 /// grammar_unparse | static rule windows | static call edges | static effect edges |
 /// static syntax paths | static syntax slots | static grammar negatives | static lexer boundaries]`.
 /// `extra` holds `(family, key, count)` entries outside that universe
@@ -1351,6 +1713,26 @@ impl CoverageSchema {
             });
         }
         let site_digest = *site_hasher.finalize().as_bytes();
+
+        let mut local_branches = Vec::new();
+        let mut local_index = BTreeMap::new();
+        let mut add_owner = |owner: BranchOwner<'_>, roots: &[&Expr]| {
+            let first = u32::try_from(local_branches.len()).unwrap_or(u32::MAX);
+            local_index.insert(owner.to_string(), first);
+            push_local_branches(owner, roots, &mut local_branches);
+        };
+        for f in program.fns.iter().filter(|f| fn_has_cov_sites(f)) {
+            add_owner(BranchOwner::Fn { name: &f.name }, &[&f.body]);
+        }
+        for m in program.machines.iter().filter(|m| !m.name.contains("__")) {
+            for r in m.rules.iter().filter(|r| rule_has_obligation(r)) {
+                let owner = BranchOwner::Rule {
+                    machine: &m.name,
+                    rule: &r.name,
+                };
+                add_owner(owner, &rule_roots(r));
+            }
+        }
 
         let mut effect_ops = Vec::new();
         let mut effect_op_index = BTreeMap::new();
@@ -1704,6 +2086,8 @@ impl CoverageSchema {
             fns,
             fn_index,
             branches,
+            local_branches,
+            local_index,
             effect_ops,
             effect_op_index,
             pool_obligations,
@@ -1741,6 +2125,37 @@ impl CoverageSchema {
     #[must_use]
     pub fn matches_program(&self, program: &CoreProgram) -> bool {
         self.site_digest == program.cov_site_digest
+    }
+
+    fn local_sites(&self, owner: BranchOwner<'_>, roots: &[&Expr]) -> LocalSites {
+        let mut out = LocalSites::new();
+        let Some(&first) = self.local_index.get(&owner.to_string()) else {
+            return out;
+        };
+        let mut next = first;
+        for root in roots {
+            walk_local_sites(root, &mut |e, kind| {
+                out.insert(expr_addr(e), LocalSite { kind, first: next });
+                next = next.saturating_add(local_outcomes(e));
+            });
+        }
+        out
+    }
+
+    /// Local sites of `f`; empty when `f` owns no branches.
+    #[must_use]
+    pub fn fn_local_sites(&self, f: &FnDecl) -> LocalSites {
+        self.local_sites(BranchOwner::Fn { name: &f.name }, &[&f.body])
+    }
+
+    /// Local sites of rule `r` of `machine`; empty when `r` owns no branches.
+    #[must_use]
+    pub fn rule_local_sites(&self, machine: &str, r: &RuleDecl) -> LocalSites {
+        let owner = BranchOwner::Rule {
+            machine,
+            rule: &r.name,
+        };
+        self.local_sites(owner, &rule_roots(r))
     }
 
     /// Returns the then/else branch IDs of an `if` site.
@@ -2014,6 +2429,10 @@ pub struct RichCoverageCollector {
     pub(crate) rule_fired: Vec<u32>,
     pub(crate) fn_hits: Vec<u32>,
     pub(crate) branch_hits: Vec<u32>,
+    local_hits: Vec<u32>,
+    local_sites: LocalSites,
+    indexed_fns: BTreeSet<u32>,
+    indexed_rules: BTreeSet<u32>,
     pub(crate) effect_op_hits: Vec<u32>,
     pub(crate) pool_hits: BTreeSet<String>,
     pub(crate) bits_hits: BTreeSet<String>,
@@ -2044,6 +2463,7 @@ impl RichCoverageCollector {
         let nr = schema.rules.len();
         let nf = schema.fns.len();
         let nb = schema.branches.len();
+        let nl = schema.local_branches.len();
         let ne = schema.effect_ops.len();
         let ng = schema.guards.len();
         Self {
@@ -2052,6 +2472,10 @@ impl RichCoverageCollector {
             rule_fired: vec![0; nr],
             fn_hits: vec![0; nf],
             branch_hits: vec![0; nb],
+            local_hits: vec![0; nl],
+            local_sites: LocalSites::new(),
+            indexed_fns: BTreeSet::new(),
+            indexed_rules: BTreeSet::new(),
             effect_op_hits: vec![0; ne],
             pool_hits: BTreeSet::new(),
             bits_hits: BTreeSet::new(),
@@ -2151,23 +2575,75 @@ impl RichCoverageCollector {
         }
     }
 
-    /// Records an intra-function `if` branch execution at dense `site`.
-    pub fn record_if_branch(&mut self, site: CovSite, took_then: bool) {
-        if let Some((then_id, else_id)) = self.schema.if_site(site) {
-            let bid = if took_then { then_id } else { else_id };
-            self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
+    /// Makes the local sites of `f` recordable; `fid` is the result of [`Self::enter_fn`].
+    ///
+    /// `f` must stay borrowed while this collector records.
+    pub fn index_fn(&mut self, fid: Option<u32>, f: &FnDecl) {
+        if let Some(fid) = fid
+            && self.indexed_fns.insert(fid)
+        {
+            self.local_sites.extend(self.schema.fn_local_sites(f));
         }
     }
 
-    /// Records an intra-function `match` arm execution (skipping `?` / pure forwarding arms)
-    /// and any associated multi-field `Pat::Bits` (`bits::...`) obligation.
-    pub fn record_match_arm(&mut self, site: CovSite, arm_idx: usize) {
-        let (branch, bits) = self.schema.match_site(site, arm_idx);
+    /// Makes the local sites of `rule` recordable; `rid` is the result of
+    /// [`Self::begin_rule_match`].
+    ///
+    /// `rule` must stay borrowed while this collector records.
+    pub fn index_rule(&mut self, rid: Option<u32>, machine: &str, rule: &RuleDecl) {
+        if let Some(rid) = rid
+            && self.indexed_rules.insert(rid)
+        {
+            self.local_sites
+                .extend(self.schema.rule_local_sites(machine, rule));
+        }
+    }
+
+    fn record_local(&mut self, e: &Expr, outcome: u32) {
+        if let Some(site) = self.local_sites.get(&expr_addr(e)) {
+            let hits = &mut self.local_hits[site.outcome(outcome)];
+            *hits = hits.saturating_add(1);
+        }
+    }
+
+    /// The guarded primitive that `e` applies, when `e` is an indexed local site.
+    #[must_use]
+    pub fn prim_at(&self, e: &Expr) -> Option<PrimOp> {
+        match self.local_sites.get(&expr_addr(e))?.kind {
+            LocalSiteKind::Prim(op) => Some(op),
+            LocalSiteKind::If | LocalSiteKind::Match => None,
+        }
+    }
+
+    /// Records the outcome of the guarded primitive `e`.
+    pub fn record_prim(&mut self, e: &Expr, trap: bool) {
+        self.record_local(e, u32::from(trap));
+    }
+
+    /// Records the branch that the `if` expression `e` took.
+    pub fn record_if_branch(&mut self, e: &Expr, took_then: bool) {
+        if let Some((then_id, else_id)) = self.schema.if_site(e.cov_site()) {
+            let bid = if took_then { then_id } else { else_id };
+            self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
+        } else {
+            self.record_local(e, u32::from(!took_then));
+        }
+    }
+
+    /// Records the arm that the `match` expression `e` took and any associated multi-field
+    /// `Pat::Bits` (`bits::...`) obligation.
+    ///
+    /// Forwarding arms at a [`CovSite`] have no branch ID and are skipped.
+    pub fn record_match_arm(&mut self, e: &Expr, arm_idx: usize) {
+        let (branch, bits) = self.schema.match_site(e.cov_site(), arm_idx);
         if let Some(bid) = branch {
             self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
         }
         if let Some(bits_id) = bits {
             self.bits_hits.insert(bits_id.to_owned());
+        }
+        if let Ok(arm) = u32::try_from(arm_idx) {
+            self.record_local(e, arm);
         }
     }
 
@@ -2280,6 +2756,11 @@ impl RichCoverageCollector {
                 branch_hits.insert(entry.obligation_id.clone(), self.branch_hits[idx]);
             }
         }
+        for (id, &hits) in self.schema.local_branches.iter().zip(&self.local_hits) {
+            if hits > 0 {
+                branch_hits.insert(id.clone(), hits);
+            }
+        }
 
         let mut effect_op_hits = BTreeMap::new();
         for (idx, entry) in self.schema.effect_ops.iter().enumerate() {
@@ -2357,7 +2838,7 @@ pub struct RichCaseCoverage {
     /// World-1 function hits (`fn_name` -> count).
     #[serde(default)]
     pub fn_hits: BTreeMap<String, u32>,
-    /// Intra-function branch hits (`fn_arm::...` / `fn_if::...` -> count).
+    /// Branch hits (`fn_arm::...` / `fn_if::...` / `arm::...` / `if::...` / `prim::...` -> count).
     #[serde(default)]
     pub branch_hits: BTreeMap<String, u32>,
     /// Effect operation hits (`effect::Eff::op` -> count).
@@ -3094,18 +3575,16 @@ fn pat_label(p: &Pat) -> String {
 struct BranchWalker<'a> {
     schema: &'a CoverageSchema,
     owner: BranchOwner<'a>,
-    prim_index: u32,
-    site_index: u32,
+    local: LocalSites,
     path: Vec<String>,
     facts: Vec<PathFact>,
     out: Vec<BranchRecord>,
 }
 
 impl<'a> BranchWalker<'a> {
-    fn enter(&mut self, owner: BranchOwner<'a>) {
+    fn enter(&mut self, owner: BranchOwner<'a>, local: LocalSites) {
         self.owner = owner;
-        self.prim_index = 0;
-        self.site_index = 0;
+        self.local = local;
         self.path.clear();
         self.facts.clear();
     }
@@ -3125,30 +3604,23 @@ impl<'a> BranchWalker<'a> {
         self.facts.push(PathFact::Holds(guard.clone(), true));
     }
 
-    fn next_untracked_site(&mut self) -> u32 {
-        let site = self.site_index;
-        self.site_index += 1;
-        site
+    fn local_id(&self, e: &Expr, outcome: u32) -> Option<String> {
+        let site = self.local.get(&expr_addr(e))?;
+        Some(self.schema.local_branches[site.outcome(outcome)].clone())
     }
 
     fn if_expr(&mut self, e: &Expr, cond: &Expr, then_br: &Expr, else_br: &Expr) {
         self.expr(cond);
         let label = guard_label(cond);
-        let tracked = self.schema.if_site(e.cov_site());
-        let untracked = tracked.is_none().then(|| self.next_untracked_site());
         for (then, body) in [(true, then_br), (false, else_br)] {
-            let id = match (tracked, untracked) {
-                (Some((then_id, else_id)), _) => {
+            let id = self
+                .schema
+                .if_site(e.cov_site())
+                .map(|(then_id, else_id)| {
                     let bid = if then { then_id } else { else_id };
                     self.schema.branches[bid as usize].obligation_id.clone()
-                }
-                (None, site) => ObligationId::If {
-                    owner: self.owner,
-                    site: site.unwrap_or(u32::MAX),
-                    then,
-                }
-                .to_string(),
-            };
+                })
+                .or_else(|| self.local_id(e, u32::from(!then)));
             self.path.push(if then {
                 label.clone()
             } else {
@@ -3160,7 +3632,9 @@ impl<'a> BranchWalker<'a> {
             } else {
                 BranchKind::IfElse
             };
-            self.push(id, kind);
+            if let Some(id) = id {
+                self.push(id, kind);
+            }
             self.expr(body);
             self.facts.pop();
             self.path.pop();
@@ -3170,28 +3644,14 @@ impl<'a> BranchWalker<'a> {
     fn match_expr(&mut self, e: &Expr, scrutinee: &Expr, arms: &[(Pat, Expr)]) {
         self.expr(scrutinee);
         let label = guard_label(scrutinee);
-        let untracked = e
-            .cov_site()
-            .index()
-            .is_none()
-            .then(|| self.next_untracked_site());
         for (idx, (pat, body)) in arms.iter().enumerate() {
             self.path.push(format!("({label}) is {}", pat_label(pat)));
             self.facts
                 .push(PathFact::Matches(scrutinee.clone(), pat.clone()));
-            let id = if let Some(site) = untracked {
-                Some(
-                    ObligationId::Arm {
-                        owner: self.owner,
-                        site,
-                        arm: u32::try_from(idx).unwrap_or(u32::MAX),
-                    }
-                    .to_string(),
-                )
-            } else {
-                let (bid, _) = self.schema.match_site(e.cov_site(), idx);
-                bid.map(|b| self.schema.branches[b as usize].obligation_id.clone())
-            };
+            let (bid, _) = self.schema.match_site(e.cov_site(), idx);
+            let id = bid
+                .map(|b| self.schema.branches[b as usize].obligation_id.clone())
+                .or_else(|| self.local_id(e, u32::try_from(idx).ok()?));
             if let Some(id) = id {
                 self.push(id, BranchKind::MatchArm);
             }
@@ -3201,9 +3661,7 @@ impl<'a> BranchWalker<'a> {
         }
     }
 
-    fn prim(&mut self, op: PrimOp, rhs: &Expr) {
-        let index = self.prim_index;
-        self.prim_index += 1;
+    fn prim(&mut self, e: &Expr, op: PrimOp, rhs: &Expr) {
         let condition = op.trap_condition();
         let operand = guard_label(rhs);
         for (trap, kind) in [(false, BranchKind::PrimOk), (true, BranchKind::PrimTrap)] {
@@ -3212,13 +3670,9 @@ impl<'a> BranchWalker<'a> {
             } else {
                 format!("!({condition}) [rhs = {operand}]")
             });
-            let id = ObligationId::Prim {
-                owner: self.owner,
-                index,
-                op,
-                trap,
-            };
-            self.push(id.to_string(), kind);
+            if let Some(id) = self.local_id(e, u32::from(trap)) {
+                self.push(id, kind);
+            }
             self.path.pop();
         }
     }
@@ -3243,26 +3697,19 @@ impl<'a> BranchWalker<'a> {
             Expr::Match {
                 scrutinee, arms, ..
             } => self.match_expr(e, scrutinee, arms),
-            Expr::Binary {
-                op,
-                mode: BinaryMode::Numeric(_),
-                lhs,
-                rhs,
-                ..
-            } => {
-                self.expr(lhs);
-                self.expr(rhs);
-                if let Some(op) = PrimOp::from_bin_op(*op) {
-                    self.prim(op, rhs);
+            _ => {
+                for_each_child(e, &mut |c| self.expr(c));
+                if let Some((op, rhs)) = PrimOp::of_expr(e) {
+                    self.prim(e, op, rhs);
                 }
             }
-            _ => for_each_child(e, &mut |c| self.expr(c)),
         }
     }
 
     fn rule(&mut self, machine: &'a str, r: &'a RuleDecl) {
         let rule = r.name.as_str();
-        self.enter(BranchOwner::Rule { machine, rule });
+        let local = self.schema.rule_local_sites(machine, r);
+        self.enter(BranchOwner::Rule { machine, rule }, local);
         let mut guards = Vec::new();
         for wc in &r.where_clauses {
             match wc {
@@ -3311,21 +3758,20 @@ impl<'a> BranchWalker<'a> {
 }
 
 /// Every branch of `program` with its canonical ID, path condition, and path facts, sorted by ID:
-/// `if` / `match` branches, rule commits and rejects, and partial primitive outcomes.
+/// `if` / `match` branches, rule commits and rejects, and guarded primitive outcomes.
 #[must_use]
 pub fn branch_records(program: &CoreProgram) -> Vec<BranchRecord> {
     let schema = CoverageSchema::from_program(program);
     let mut w = BranchWalker {
         schema: &schema,
         owner: BranchOwner::Fn { name: "" },
-        prim_index: 0,
-        site_index: 0,
+        local: LocalSites::new(),
         path: Vec::new(),
         facts: Vec::new(),
         out: Vec::new(),
     };
     for f in program.fns.iter().filter(|f| fn_has_cov_sites(f)) {
-        w.enter(BranchOwner::Fn { name: &f.name });
+        w.enter(BranchOwner::Fn { name: &f.name }, schema.fn_local_sites(f));
         if let Some(req) = &f.requires {
             w.assume(req);
         }
@@ -3508,6 +3954,62 @@ pub machine Gas {
             let parsed = ObligationId::parse(&id).unwrap_or_else(|| panic!("{id} does not parse"));
             assert_eq!(parsed.to_string(), id);
         }
+    }
+
+    #[test]
+    fn local_branches_are_the_records_without_an_obligation() {
+        let (schema, records) = records();
+        let records: BTreeSet<&str> = records
+            .iter()
+            .filter(|b| !matches!(b.kind, BranchKind::RuleFire | BranchKind::RuleReject))
+            .map(|b| b.id.as_str())
+            .collect();
+        let schema_ids: BTreeSet<&str> = schema
+            .branches
+            .iter()
+            .map(|b| b.obligation_id.as_str())
+            .chain(schema.local_branches.iter().map(String::as_str))
+            .collect();
+        assert_eq!(records, schema_ids);
+        let obligations = schema.obligations_for_config(&CoverageConfig {
+            depth: 2,
+            ..CoverageConfig::default()
+        });
+        assert!(schema.local_branches.iter().all(|id| !obligations.contains(id)));
+    }
+
+    #[test]
+    fn collector_records_local_sites_under_record_ids() {
+        let core = crate::lang::elaborate_spec(SPEC).expect("elaborate");
+        let ids: BTreeSet<String> = branch_records(&core).into_iter().map(|b| b.id).collect();
+        let mut cov = RichCoverageCollector::new(CoverageSchema::from_program(&core));
+        let burn = core.machines[0]
+            .rules
+            .iter()
+            .find(|r| r.name == "burn")
+            .expect("burn");
+        let after = burn.diffs[0].after.as_ref().expect("after");
+        let Expr::If { then_br, .. } = after else {
+            panic!("{after:?}")
+        };
+        cov.record_if_branch(after, true);
+        assert!(cov.into_summary().branch_hits.is_empty());
+        let rid = cov.begin_rule_match("Gas", "burn");
+        cov.index_rule(rid, "Gas", burn);
+        assert_eq!(cov.prim_at(then_br), Some(PrimOp::Div));
+        cov.record_if_branch(after, true);
+        cov.record_prim(then_br, false);
+        cov.record_prim(then_br, true);
+        let hits = cov.into_summary().branch_hits;
+        assert_eq!(
+            hits.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "if::rule::Gas::burn#0::then",
+                "prim::rule::Gas::burn#0::div::ok",
+                "prim::rule::Gas::burn#0::div::trap",
+            ]
+        );
+        assert!(hits.keys().all(|id| ids.contains(id)));
     }
 
     #[test]

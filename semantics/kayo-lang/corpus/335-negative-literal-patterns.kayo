@@ -1,0 +1,42 @@
+// 335: Negative integer and float literal patterns.
+fn sign(x: I64) -> U8 {
+    match x {
+        -1 => 1,
+        -0x10 => 2,
+        -9223372036854775808 => 3,
+        _ => 0,
+    }
+}
+
+fn wide(x: Int) -> U8 {
+    match x {
+        -340282366920938463463374607431768211456 => 1,
+        -2 | -3 => 2,
+        -0 => 3,
+        _ => 0,
+    }
+}
+
+fn nested(p: (I64, Option<I64>)) -> I64 {
+    match p {
+        (-1, Option::Some(n @ -7)) => n,
+        (a, _) => a,
+    }
+}
+
+fn half(x: F64) -> Bool {
+    match x {
+        -0.5 => true,
+        _ => false,
+    }
+}
+
+test negative_literal_patterns {
+    (
+        [sign(-1), sign(-16), sign(-9223372036854775808), sign(1)],
+        [wide(-340282366920938463463374607431768211456), wide(-3), wide(0), wide(3)],
+        [nested((-1, Option::Some(-7))), nested((-1, Option::Some(7)))],
+        [half(-0.5), half(0.5)],
+        nested((-4, Option::None)) is -4,
+    )
+}

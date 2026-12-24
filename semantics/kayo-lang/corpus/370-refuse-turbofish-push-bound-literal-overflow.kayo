@@ -1,5 +1,0 @@
-// 370: an explicit generic argument of a builtin gives a variable bound to a literal its width.
-test t {
-    let n = 200;
-    List::map(List::<U8>::push([], n), |x| x + 100)
-}

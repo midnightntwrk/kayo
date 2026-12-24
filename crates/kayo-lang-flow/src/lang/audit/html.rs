@@ -1988,7 +1988,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             let stmt = law.rsplit("::").next().unwrap_or(law);
             let _ = write!(
                 out,
-                "<li><code>{}</code> · <code>Obligations.{}_stmt</code> · KayoPlausible {}</li>",
+                "<li><code>{}</code> · <code>Obligations.{}_stmt</code> · Rust law search {}</li>",
                 esc(law),
                 esc(stmt),
                 esc(&status)

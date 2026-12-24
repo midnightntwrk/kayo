@@ -1,0 +1,8 @@
+// 355: the least value of a const parameter is a signed 64-bit integer.
+fn f<const N: Nat >= 9223372036854775808>() -> U8 {
+    1
+}
+
+test t {
+    1
+}

@@ -105,6 +105,7 @@ import helpers::{
     list_pat_elem_list_vec,
     parse_float_lit_bits,
     pat_list_vec,
+    signed_pat,
     turbofish_inst,
     type_list_vec
 };
@@ -544,6 +545,7 @@ partial fn lower_pat_in(p: KPat, hint: Option<KType>, ps: PatScope) -> Result<(C
             let (w, bits) = float_parts(s, hint);
             Result::Ok((CorePat::Float(w, bits), ps))
         },
+        KPat::NegDecLit(_) | KPat::NegHexLit(_) | KPat::NegFloatLit(_) => lower_pat_in(signed_pat(p), hint, ps),
         KPat::BoolTrue => Result::Ok((CorePat::True, ps)),
         KPat::BoolFalse => Result::Ok((CorePat::False, ps)),
         KPat::StrLit(s) => Result::Ok((CorePat::Text(s), ps)),

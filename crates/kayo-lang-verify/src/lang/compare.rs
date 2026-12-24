@@ -2181,10 +2181,9 @@ fn compile_and_exec_native(
             message: format!("write spec.rs: {e}"),
         };
     }
-    let Ok(command) = native_rustc(dir) else {
-        return CanonicalOutcome::NotRun {
-            reason: missing_tool("rustc"),
-        };
+    let command = match native_rustc(dir) {
+        Ok(command) => command.timeout(COMPILER_TIMEOUT),
+        Err(message) => return CanonicalOutcome::Error { message },
     };
     let build_lib = command
         .args([
@@ -2204,10 +2203,9 @@ fn compile_and_exec_native(
         .arg(&rlib_path)
         .arg(&lib_path)
         .run();
-    let Ok(lib_out) = build_lib else {
-        return CanonicalOutcome::NotRun {
-            reason: missing_tool("rustc"),
-        };
+    let lib_out = match build_lib {
+        Ok(out) => out,
+        Err(err) => return tool_failure("rustc", &err),
     };
     if !lib_out.success() {
         return CanonicalOutcome::Error {
@@ -2224,10 +2222,9 @@ fn compile_and_exec_native(
             message: format!("write driver.rs: {e}"),
         };
     }
-    let Ok(command) = native_rustc(dir) else {
-        return CanonicalOutcome::NotRun {
-            reason: missing_tool("rustc"),
-        };
+    let command = match native_rustc(dir) {
+        Ok(command) => command.timeout(COMPILER_TIMEOUT),
+        Err(message) => return CanonicalOutcome::Error { message },
     };
     let build_bin = command
         .args([
@@ -2245,10 +2242,9 @@ fn compile_and_exec_native(
         .arg(format!("spec={}", rlib_path.display()))
         .arg(&driver_path)
         .run();
-    let Ok(bin_out) = build_bin else {
-        return CanonicalOutcome::NotRun {
-            reason: missing_tool("rustc"),
-        };
+    let bin_out = match build_bin {
+        Ok(out) => out,
+        Err(err) => return tool_failure("rustc", &err),
     };
     if !bin_out.success() {
         return CanonicalOutcome::Error {
@@ -2536,6 +2532,7 @@ fn compile_native_batch_binary(
     })?;
     let lib_out = native_rustc(dir)
         .map_err(|message| CanonicalOutcome::Error { message })?
+        .timeout(COMPILER_TIMEOUT)
         .args([
             "--edition=2024",
             "--crate-type=lib",
@@ -2553,9 +2550,7 @@ fn compile_native_batch_binary(
         .arg(&rlib_path)
         .arg(&lib_path)
         .run()
-        .map_err(|_| CanonicalOutcome::NotRun {
-            reason: missing_tool("rustc"),
-        })?;
+        .map_err(|err| tool_failure("rustc", &err))?;
     if !lib_out.success() {
         return Err(CanonicalOutcome::Error {
             message: format!("rustc batch lib failed: {}", lib_out.stderr_lossy().trim()),
@@ -2571,6 +2566,7 @@ fn compile_native_batch_binary(
     })?;
     let bin_out = native_rustc(dir)
         .map_err(|message| CanonicalOutcome::Error { message })?
+        .timeout(COMPILER_TIMEOUT)
         .args([
             "--edition=2024",
             "-C",
@@ -2586,9 +2582,7 @@ fn compile_native_batch_binary(
         .arg(format!("spec={}", rlib_path.display()))
         .arg(&driver_path)
         .run()
-        .map_err(|_| CanonicalOutcome::NotRun {
-            reason: missing_tool("rustc"),
-        })?;
+        .map_err(|err| tool_failure("rustc", &err))?;
     if !bin_out.success() {
         return Err(CanonicalOutcome::Error {
             message: format!(
@@ -2918,18 +2912,14 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
         .timeout(std::time::Duration::from_secs(300))
         .run();
     let _ = fs::remove_dir_all(&dir);
-    let Ok(out) = run else {
-        return vec![
-            CanonicalOutcome::NotRun {
-                reason: missing_tool("lean"),
-            };
-            count
-        ];
+    let out = match run {
+        Ok(out) => out,
+        Err(err) => return vec![tool_failure("lean", &err); count],
     };
     if !out.success() {
         return vec![
             CanonicalOutcome::Error {
-                message: format!("lean --run batch failed: {}", out.stderr_lossy().trim()),
+                message: format!("lean --run batch failed: {}", failure_detail(&out)),
             };
             count
         ];
@@ -3359,6 +3349,34 @@ fn missing_tool(tool: &str) -> NotRunReason {
     }
 }
 
+/// Wall-clock bound of one rustc run of the Native leg.
+const COMPILER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Outcome of a case whose `tool` process did not finish. Only an absent executable means that the
+/// case did not run.
+fn tool_failure(tool: &str, err: &kayo_process::ProcessError) -> CanonicalOutcome {
+    if err.is_not_found() {
+        CanonicalOutcome::NotRun {
+            reason: missing_tool(tool),
+        }
+    } else if err.is_timed_out() {
+        CanonicalOutcome::Incomplete {
+            reason: format!("{tool}-timeout"),
+        }
+    } else {
+        CanonicalOutcome::Error {
+            message: format!("{tool}: {err}"),
+        }
+    }
+}
+
+/// Non-empty output streams of a failed process. Lean reports elaboration errors on stdout.
+fn failure_detail(out: &kayo_process::ProcessOutput) -> String {
+    let streams = [out.stdout_lossy(), out.stderr_lossy()];
+    let parts: Vec<&str> = streams.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    parts.join("\n")
+}
+
 #[doc(hidden)]
 #[must_use]
 pub fn unavailable_reason(leg: CompareLeg) -> Option<NotRunReason> {
@@ -3470,26 +3488,18 @@ fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
             message: format!("write Driver.lean: {e}"),
         };
     }
-    let Ok(out) = command
+    let out = match command
         .arg("--run")
         .arg(&lean_path)
         .timeout(std::time::Duration::from_secs(300))
         .run()
-    else {
-        return CanonicalOutcome::NotRun {
-            reason: missing_tool("lean"),
-        };
+    {
+        Ok(out) => out,
+        Err(err) => return tool_failure("lean", &err),
     };
     if !out.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let detail = if stderr.trim().is_empty() {
-            stdout.trim()
-        } else {
-            stderr.trim()
-        };
         return CanonicalOutcome::Error {
-            message: format!("lean --run failed: {detail}"),
+            message: format!("lean --run failed: {}", failure_detail(&out)),
         };
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -4048,6 +4058,46 @@ fn native_forbid_unsafe_emitted() {
     let foreign = NativeEmitReport::of_emitted("#![no_std]\npub fn f() {}\n");
     assert!(!foreign.forbid_unsafe);
     assert!(validate_native_lib(&core, "#![no_std]\npub fn f() {}\n").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn only_an_absent_tool_is_not_run() {
+    use kayo_process::ProcessSpec;
+    let run = |spec: ProcessSpec| tool_failure("rustc", &spec.run().expect_err("failure"));
+    assert_eq!(
+        run(ProcessSpec::new("/nonexistent/rustc")),
+        CanonicalOutcome::NotRun {
+            reason: missing_tool("rustc")
+        }
+    );
+    let slow = ProcessSpec::new("sleep")
+        .arg("60")
+        .timeout(std::time::Duration::from_millis(50));
+    assert_eq!(
+        run(slow),
+        CanonicalOutcome::Incomplete {
+            reason: "rustc-timeout".to_owned()
+        }
+    );
+    let loud = ProcessSpec::new("sh").args(["-c", "echo output"]).max_capture_bytes(1);
+    let outcome = run(loud);
+    assert!(
+        matches!(&outcome, CanonicalOutcome::Error { message } if message.contains("capture limit")),
+        "{outcome:?}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn failure_detail_keeps_both_streams() {
+    let run = |script: &str| {
+        let spec = kayo_process::ProcessSpec::new("sh").args(["-c", script]);
+        failure_detail(&spec.run().expect("sh"))
+    };
+    assert_eq!(run("echo elab; echo warn >&2; exit 1"), "elab\nwarn");
+    assert_eq!(run("echo elab; exit 1"), "elab");
+    assert_eq!(run("echo warn >&2; exit 1"), "warn");
 }
 
 #[cfg(test)]

@@ -1,0 +1,4 @@
+// 345: the predicate of `List::<U8>::filter` adds at `U8`.
+test t {
+    List::<U8>::filter([200], |x| x + 100 > 0)
+}

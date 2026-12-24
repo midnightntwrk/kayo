@@ -3387,7 +3387,7 @@ mod tests {
     fn overlap_pairs_share_variant_keyed_state_payloads() {
         let core = elaborate(
             "machine P {
-                 states { Mid(U8), terminal Done }
+                 states { Start, Mid(U8), terminal Done }
                  tapes { x: U8 }
                  rule lo: Mid(k) -> Done { x: n => n } where { requires k == 0; }
                  rule hi: Mid(j) -> Done { x: n => n } where { requires j == 1; }

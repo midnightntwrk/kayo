@@ -1,9 +1,0 @@
-// 364: an explicit generic argument gives the elements of a bound list their width.
-fn id<T>(x: T) -> T {
-    x
-}
-
-test t {
-    let xs = [200];
-    List::map(id::<List<U8>>(xs), |x| x + 100)
-}

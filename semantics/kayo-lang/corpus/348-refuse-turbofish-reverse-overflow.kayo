@@ -1,0 +1,4 @@
+// 348: `List::<U8>::reverse` returns `U8` elements.
+test t {
+    List::map(List::<U8>::reverse([200]), |x| x + 100)
+}

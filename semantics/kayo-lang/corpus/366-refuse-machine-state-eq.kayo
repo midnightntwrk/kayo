@@ -1,0 +1,19 @@
+// 366: states of instances with different type arguments have different types.
+machine L<T> {
+    tapes {
+        n: T,
+    }
+
+    states {
+        Off,
+        On,
+    }
+
+    rule on: Off -> On {
+        n: x => x,
+    }
+}
+
+test t {
+    L::<U8>::init({ n: 1 }).last.state == L::<Bool>::init({ n: true }).last.state
+}

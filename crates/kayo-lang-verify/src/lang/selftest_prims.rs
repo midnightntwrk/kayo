@@ -15,6 +15,7 @@
 use super::compare::{CanonicalOutcome, CompareLeg, compare_core_all_tests};
 use super::core_eval::{EvalOutcome, NormativeLimits, eval_fn_with_coverage};
 use super::core_ir::{BuiltinOp, CoreProgram, Expr, IntWidth, TestDecl};
+use super::ide::{LawProofEntry, LawProofStatus};
 use super::smt_ir::prims as smt;
 use super::u256::KayoU256;
 use super::val::prims::{self, PrimOp};
@@ -262,10 +263,10 @@ pub struct ValueReport {
 /// Comparison of the reference float arithmetic with `mpmath` at high precision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MpmathStatus {
-    /// `python3` or `mpmath` is not installed.
-    Unavailable,
-    /// Every operation agreed.
-    Agreed(usize),
+    /// The comparison did not run, for this reason.
+    Unavailable(String),
+    /// `mpmath` ran and agreed on this number of operations.
+    Available(usize),
     /// A result differs, or the comparison did not finish.
     Failed(String),
 }
@@ -287,8 +288,8 @@ pub struct PrimsSelftestReport {
     pub divergences: Vec<Divergence>,
     /// Value checks, one per suite and enabled leg.
     pub values: Vec<ValueReport>,
-    /// Optional `mpmath` comparison.
-    pub mpmath: MpmathStatus,
+    /// Optional `mpmath` comparison. An unavailable `mpmath` does not fail the selftest.
+    pub mpmath_status: MpmathStatus,
 }
 
 /// Cap on [`PrimsSelftestReport::divergences`].
@@ -303,7 +304,7 @@ impl PrimsSelftestReport {
                 .values
                 .iter()
                 .all(|v| v.compared > 0 && v.divergences.is_empty())
-            && !matches!(self.mpmath, MpmathStatus::Failed(_))
+            && !matches!(self.mpmath_status, MpmathStatus::Failed(_))
             && self.legs.iter().all(|l| {
                 l.error.is_none() && l.exhausted == 0 && (l.compared > 0 || l.leg == Leg::Reference)
             })
@@ -361,7 +362,7 @@ impl PrimsSelftestReport {
                 let _ = writeln!(s, "    {d}");
             }
         }
-        let _ = writeln!(s, "  mpmath: {:?}", self.mpmath);
+        let _ = writeln!(s, "  mpmath: {:?}", self.mpmath_status);
         let _ = writeln!(
             s,
             "  verdict: {}",
@@ -490,7 +491,7 @@ impl PrimsSelftestReport {
         if let MpmathStatus::Failed(e) = &status {
             self.fail_leg(Leg::Reference, format!("mpmath: {e}"));
         }
-        self.mpmath = status;
+        self.mpmath_status = status;
     }
 }
 
@@ -1010,15 +1011,15 @@ fn run_mpmath(input: &str) -> MpmathStatus {
         .run()
     {
         Ok(out) => out,
-        Err(e) if e.is_not_found() => return MpmathStatus::Unavailable,
+        Err(e) if e.is_not_found() => return MpmathStatus::Unavailable(e.to_string()),
         Err(e) => return MpmathStatus::Failed(e.to_string()),
     };
     if out.status.code() == Some(3) {
-        return MpmathStatus::Unavailable;
+        return MpmathStatus::Unavailable("python3 has no `mpmath` module".to_owned());
     }
     let lines = input.lines().count();
     if out.success() && out.stdout_lossy().trim() == lines.to_string() {
-        MpmathStatus::Agreed(lines)
+        MpmathStatus::Available(lines)
     } else {
         MpmathStatus::Failed(format!("{}: {}", out.status, out.stderr_lossy().trim()))
     }
@@ -1038,7 +1039,7 @@ fn tally(
         divergence_count: 0,
         divergences: Vec::new(),
         values: Vec::new(),
-        mpmath: MpmathStatus::Unavailable,
+        mpmath_status: MpmathStatus::Unavailable("not run".to_owned()),
     };
     for r in reference {
         if let KayoRun::Done(o) = r {
@@ -1662,6 +1663,7 @@ struct EncoderLaw {
     text: String,
     holds: bool,
     decidable: bool,
+    symbolic: bool,
 }
 
 fn encoder_laws(cases: &[Case]) -> Vec<EncoderLaw> {
@@ -1677,6 +1679,7 @@ fn encoder_laws(cases: &[Case]) -> Vec<EncoderLaw> {
                 ),
                 holds: *holds,
                 decidable: false,
+                symbolic: true,
             });
         }
         let (lo, hi) = bounds(w).unwrap_or((0, 0));
@@ -1716,6 +1719,7 @@ fn encoder_laws(cases: &[Case]) -> Vec<EncoderLaw> {
                         ),
                         holds,
                         decidable,
+                        symbolic: false,
                     });
                 }
             }
@@ -1735,17 +1739,26 @@ fn prover_encoding_check(cases: &[Case]) -> Result<usize, String> {
     let core = super::elaborate_spec(&src).map_err(|e| format!("encoder laws: {e:?}"))?;
     let report = super::prove::prove_core_laws_with_z3(&core)
         .map_err(|e| format!("prover encoding: {e:?}"))?;
-    let status = |name: &str| report.laws.iter().find(|e| e.name == name);
-    for l in &laws {
-        let Some(entry) = status(&l.name) else {
+    check_encoder_answers(&laws, &report.laws)?;
+    Ok(laws.len())
+}
+
+/// Compares the prover's `answers` with the truth of `laws`. At least one symbolic law must be
+/// decided, because a prover that decides none of them has checked nothing.
+fn check_encoder_answers(laws: &[EncoderLaw], answers: &[LawProofEntry]) -> Result<(), String> {
+    let mut symbolic = 0_usize;
+    let mut decided = 0_usize;
+    for l in laws {
+        let Some(entry) = answers.iter().find(|e| e.name == l.name) else {
             return Err(format!("prover encoding skipped law `{}`", l.text));
         };
         let bad = match (&entry.status, l.holds, l.decidable) {
-            (super::ide::LawProofStatus::Proved, false, _) => Some("UNSOUND: proves a false law"),
-            (super::ide::LawProofStatus::Refuted, true, _) => Some("refutes a true law"),
-            (super::ide::LawProofStatus::Proved | super::ide::LawProofStatus::Refuted, _, _)
-            | (_, _, false) => None,
-            (_, _, true) => Some("leaves in-fragment arithmetic undecided"),
+            (LawProofStatus::ToolError, _, _) => Some("did not run"),
+            (LawProofStatus::Proved, false, _) => Some("UNSOUND: proves a false law"),
+            (LawProofStatus::Refuted, true, _) => Some("refutes a true law"),
+            (LawProofStatus::Proved | LawProofStatus::Refuted, _, _)
+            | (LawProofStatus::Unknown, _, false) => None,
+            (LawProofStatus::Unknown, _, true) => Some("leaves in-fragment arithmetic undecided"),
         };
         if let Some(bad) = bad {
             return Err(format!(
@@ -1755,8 +1768,15 @@ fn prover_encoding_check(cases: &[Case]) -> Result<usize, String> {
                 entry.detail.as_deref().unwrap_or("")
             ));
         }
+        if l.symbolic {
+            symbolic += 1;
+            decided += usize::from(entry.status != LawProofStatus::Unknown);
+        }
     }
-    Ok(laws.len())
+    if decided == 0 {
+        return Err(format!("prover encoding decides none of {symbolic} symbolic laws"));
+    }
+    Ok(())
 }
 
 fn z3_lia_leg(cases: &[Case]) -> Result<Vec<Cell>, String> {
@@ -1967,10 +1987,11 @@ mod tests {
     use super::{
         BOUNDARY, CanonicalOutcome, Case, Cell, CodeInterner, EvalOutcome, ExhaustReason, IntWidth,
         KayoOut, KayoRun, Leg, MpmathStatus, PrimOp, PrimsSelftestReport, Val, ValueSuite,
-        compare_values, decimal, encoder_laws, eval_fn_with_coverage, float_expected,
+        check_encoder_answers, compare_values, decimal, encoder_laws, eval_fn_with_coverage, float_expected,
         key_order_expected, matrix, mpmath_input, prover_encoding_check, reference_out, run_mpmath,
         run_prims_selftest, smt, tally,
     };
+    use super::{LawProofEntry, LawProofStatus};
     use crate::lang::val::prims::codes;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1987,6 +2008,46 @@ mod tests {
         let checked =
             prover_encoding_check(&cases).expect("prover encoding agrees with the reference");
         assert_eq!(checked, laws.len());
+    }
+
+    #[test]
+    fn symbolic_encoder_laws_must_not_all_be_unknown() {
+        let laws = encoder_laws(&matrix());
+        let answers = |symbolic: fn(bool) -> LawProofStatus| -> Vec<LawProofEntry> {
+            let truth = |holds| if holds { LawProofStatus::Proved } else { LawProofStatus::Refuted };
+            laws.iter()
+                .map(|l| LawProofEntry {
+                    name: l.name.clone(),
+                    status: if l.symbolic { symbolic(l.holds) } else { truth(l.holds) },
+                    detail: None,
+                })
+                .collect()
+        };
+        let check = |symbolic| check_encoder_answers(&laws, &answers(symbolic));
+        let err = check(|_| LawProofStatus::Unknown).expect_err("nothing decided");
+        assert!(err.contains("decides none"), "{err}");
+        assert_eq!(
+            check(|holds| if holds { LawProofStatus::Proved } else { LawProofStatus::Unknown }),
+            Ok(())
+        );
+        let err = check(|_| LawProofStatus::Proved).expect_err("false law");
+        assert!(err.contains("UNSOUND"), "{err}");
+        let err = check(|_| LawProofStatus::ToolError).expect_err("tool error");
+        assert!(err.contains("did not run"), "{err}");
+    }
+
+    #[test]
+    fn an_unavailable_mpmath_is_reported_with_its_reason() {
+        let mut report = tally(&[], &[], Vec::new(), &CodeInterner::new());
+        report.add_mpmath(MpmathStatus::Unavailable("no module".to_owned()));
+        assert_eq!(
+            report.mpmath_status,
+            MpmathStatus::Unavailable("no module".to_owned())
+        );
+        assert!(report.passed());
+        assert!(report.summary().contains("no module"), "{}", report.summary());
+        report.add_mpmath(MpmathStatus::Failed("wrong".to_owned()));
+        assert!(!report.passed());
     }
 
     #[test]
@@ -2115,10 +2176,11 @@ mod tests {
         let input = mpmath_input();
         let status = run_mpmath(&input);
         eprintln!("mpmath: {status:?}");
-        if status == MpmathStatus::Unavailable {
+        if let MpmathStatus::Unavailable(reason) = &status {
+            assert!(!reason.is_empty());
             return;
         }
-        assert_eq!(status, MpmathStatus::Agreed(input.lines().count()));
+        assert_eq!(status, MpmathStatus::Available(input.lines().count()));
         let one_plus_one_is_one = "32 add 1065353216 1065353216 1065353216";
         assert!(matches!(run_mpmath(one_plus_one_is_one), MpmathStatus::Failed(_)));
     }

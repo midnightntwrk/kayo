@@ -1,4 +1,0 @@
-// 342: `List::<U8>::drop` returns `U8` elements.
-test t {
-    List::map(List::<U8>::drop([1, 200], 1), |x| x + 100)
-}

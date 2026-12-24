@@ -536,6 +536,9 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         DecLit(n) <-> KPat::DecLit(n);
         HexLit(n) <-> KPat::HexLit(n);
         FloatLit(n) <-> KPat::FloatLit(n);
+        "-" DecLit(n) <-> KPat::NegDecLit(n);
+        "-" HexLit(n) <-> KPat::NegHexLit(n);
+        "-" FloatLit(n) <-> KPat::NegFloatLit(n);
         "true" <-> KPat::BoolTrue;
         "false" <-> KPat::BoolFalse;
         StrLit(s) <-> KPat::StrLit(s);
@@ -557,6 +560,9 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         DecLit(n) <-> KPat::DecLit(n);
         HexLit(n) <-> KPat::HexLit(n);
         FloatLit(n) <-> KPat::FloatLit(n);
+        "-" DecLit(n) <-> KPat::NegDecLit(n);
+        "-" HexLit(n) <-> KPat::NegHexLit(n);
+        "-" FloatLit(n) <-> KPat::NegFloatLit(n);
         "true" <-> KPat::BoolTrue;
         "false" <-> KPat::BoolFalse;
         StrLit(s) <-> KPat::StrLit(s);
@@ -861,7 +867,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
 
         tight KAttr::Flag, KAttr::Arg, KBitField::Lit, KBitField::HexLit, KBitField::Var;
 
-        in KExpr::Neg {
+        in KExpr::Neg, KPat::NegDecLit, KPat::NegHexLit, KPat::NegFloatLit {
             tight_after "-";
         }
         in KExpr::Not {

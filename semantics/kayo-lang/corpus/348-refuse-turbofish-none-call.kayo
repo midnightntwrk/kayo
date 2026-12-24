@@ -1,4 +1,0 @@
-// 348: `Option::<U8>::None` has no argument list.
-test t {
-    Option::<U8>::None()
-}

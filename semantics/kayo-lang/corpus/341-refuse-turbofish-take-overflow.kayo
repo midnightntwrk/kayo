@@ -1,4 +1,0 @@
-// 341: `List::<U8>::take` returns `U8` elements.
-test t {
-    List::map(List::<U8>::take([200], 1), |x| x + 100)
-}

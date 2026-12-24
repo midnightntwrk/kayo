@@ -1,12 +1,18 @@
 //! Pinned Lean 4.37 builds, `lake check` kernel audits, and `lake comparator` verification.
 
 use crate::CliError;
+use crate::adequacy_cmd::{INDUCTIVE_CEX, REACHABLE};
 use kayo_dsl::lang::backend::lean::audit::{self, Mode};
 use kayo_dsl::lang::backend::lean::{
     LeanBackend, MetaConfig, MetaKind, MetaVerdict, emit_meta_module,
 };
 use kayo_dsl::lang::elaborate_project_or_path;
-use std::{path::PathBuf, time::Instant};
+use kayo_lang_verify::lang::backend::lean::meta::Reachability;
+use serde::Serialize;
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 /// Machine property and proof package options.
 #[derive(Debug, clap::Args)]
@@ -43,6 +49,51 @@ pub struct MetaArgs {
     /// Build and audit via `lake check --json` and `leanexport`.
     #[arg(long)]
     audit: bool,
+    /// Print one JSON report instead of text. Lean output goes to stderr.
+    #[arg(long)]
+    json: bool,
+}
+
+/// `kayo lean meta --json` report.
+#[derive(Debug, Serialize)]
+struct MetaReport {
+    schema: &'static str,
+    machine: String,
+    kind: String,
+    /// Generated Lean module.
+    module: String,
+    path: PathBuf,
+    /// `proof`, `counterexample`, or `inconclusive`.
+    verdict: &'static str,
+    /// `reachable` or `inductive-cex` for an invariant or noninterference counterexample.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reachability: Option<&'static str>,
+    /// Whether Lean accepted the module, when `--build` or `--audit` ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked: Option<bool>,
+}
+
+const fn verdict_label(verdict: MetaVerdict) -> &'static str {
+    match verdict {
+        MetaVerdict::Proof => "proof",
+        MetaVerdict::Counterexample => "counterexample",
+        MetaVerdict::Inconclusive => "inconclusive",
+    }
+}
+
+const fn reachability_label(reachability: Reachability) -> &'static str {
+    match reachability {
+        Reachability::Reached => REACHABLE,
+        Reachability::Unreached => INDUCTIVE_CEX,
+    }
+}
+
+fn reachability_line(reachability: Reachability) -> String {
+    format!(
+        "Reachability: {} ({})",
+        reachability_label(reachability),
+        reachability.describe()
+    )
 }
 
 fn parse_kind(s: &str) -> Result<MetaKind, String> {
@@ -102,24 +153,57 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
             std::fs::write(&lakefile_path, lakefile)?;
         }
     }
-    println!("Wrote {}", path.display());
+    if !args.json {
+        println!("Wrote {}", path.display());
+        if let Some(r) = module.reachability {
+            println!("{}", reachability_line(r));
+        }
+    }
     if let Some(report) = verdict_report(args.kind, module.verdict) {
         eprintln!("{report}");
     }
-    let build_ok = if args.audit {
-        run(&LeanCommand::Audit {
-            dir: args.out.clone(),
-            paranoid: false,
-        })?
-    } else if args.build {
-        run(&LeanCommand::Build {
-            dir: args.out.clone(),
-            heartbeats: false,
-        })?
+    let mode = if args.audit {
+        Some(Mode::Audit { paranoid: false })
     } else {
-        true
+        args.build.then_some(Mode::Build(false))
     };
-    Ok(build_ok && module.verdict == MetaVerdict::Proof)
+    let checked = mode.map(|mode| lake_step(&args.out, mode, args.json));
+    if args.json {
+        let report = MetaReport {
+            schema: "kayo-lean-meta",
+            machine: args.machine.clone(),
+            kind: format!("{:?}", args.kind),
+            module: mod_name,
+            path,
+            verdict: verdict_label(module.verdict),
+            reachability: module.reachability.map(reachability_label),
+            checked,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+    Ok(checked != Some(false) && module.verdict == MetaVerdict::Proof)
+}
+
+/// Runs one Lake step and prints its log, on stderr when `quiet`.
+fn lake_step(dir: &Path, mode: Mode<'_>, quiet: bool) -> bool {
+    let start = Instant::now();
+    let result = audit::run(dir, mode);
+    let took = format!("Lake step took {:.3}s", start.elapsed().as_secs_f64());
+    let (log, ok) = match result {
+        Ok(log) => (log, true),
+        Err(e) => (e.to_string(), false),
+    };
+    if quiet {
+        eprintln!("{took}\n{log}");
+    } else {
+        println!("{took}");
+        if ok {
+            println!("{log}");
+        } else {
+            eprintln!("{log}");
+        }
+    }
+    ok
 }
 
 fn meta_module_name(machine: &str, kind: MetaKind, verdict: MetaVerdict) -> String {
@@ -166,6 +250,54 @@ mod tests {
         assert!(refuted.contains("refuted"), "{refuted}");
         let open = verdict_report(kind, MetaVerdict::Inconclusive).expect("inconclusive");
         assert!(open.contains("inconclusive") && !open.contains("refuted"), "{open}");
+    }
+
+    #[test]
+    fn json_is_accepted_before_and_after_the_subcommand() {
+        let tail = "lean meta a.kayo --machine M --kind invariant --out o";
+        for (line, want) in [
+            (format!("kayo {tail}"), false),
+            (format!("kayo {tail} --json"), true),
+            (format!("kayo --json {tail}"), true),
+        ] {
+            let cli = <crate::Cli as clap::Parser>::parse_from(line.split(' '));
+            let crate::Command::Lean(LeanCommand::Meta(args)) = cli.command else {
+                panic!("{line}");
+            };
+            assert_eq!(args.json, want, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_counterexample_is_labelled_with_its_reachability() {
+        let source = |test: &str| {
+            format!(
+                "machine Count {{\n    tapes {{ n: Int }}\n    rule inc {{ n: v => v + 1 }} where {{ requires v < 3; }}\n}}\n{test}"
+            )
+        };
+        let run = "test t { Count::init({ n: 0 }).resume() }";
+        for (test, invariant, want) in [
+            (run, "n <= 1", Some(REACHABLE)),
+            ("", "n <= 1", Some(INDUCTIVE_CEX)),
+            (run, "n <= 3", None),
+        ] {
+            let core = kayo_dsl::lang::elaborate_spec(&source(test)).expect("elaborate");
+            let cfg = MetaConfig {
+                invariant: Some(invariant.to_owned()),
+                ..MetaConfig::default()
+            };
+            let module = emit_meta_module(&core, "Count", MetaKind::InvariantProgress, &cfg)
+                .expect("module");
+            assert_eq!(
+                module.reachability.map(reachability_label),
+                want,
+                "{test} {invariant}"
+            );
+            if let (Some(r), Some(label)) = (module.reachability, want) {
+                let line = reachability_line(r);
+                assert!(line.starts_with(&format!("Reachability: {label} (")), "{line}");
+            }
+        }
     }
 }
 
@@ -266,17 +398,5 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
         },
         _ => unreachable!(),
     };
-    let start = Instant::now();
-    let result = audit::run(dir, mode);
-    println!("Lake step took {:.3}s", start.elapsed().as_secs_f64());
-    match result {
-        Ok(log) => {
-            println!("{log}");
-            Ok(true)
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            Ok(false)
-        }
-    }
+    Ok(lake_step(dir, mode, false))
 }

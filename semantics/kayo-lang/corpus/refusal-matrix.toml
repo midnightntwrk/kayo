@@ -2235,6 +2235,174 @@ expect = "ok"
 source = "machine Conn { states { Init, Open } tapes { x: U8 } rule open(): Init -> Open { x: a => a } }\nmachine Host { tapes { c: Conn } rule step() { c: q => match q { w @ Conn::Init => w.open(), w @ Conn::Open => w } } }"
 
 [[case]]
+expect = "duplicate-declaration"
+source = "query q(t: Trace<M>, t: Trace<M>) -> Bool { true } machine M { tapes { n: U8 } rule go { n: x => x } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "law l: forall a: Int, a: Int. a == a;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "law_group g@\"1.0.0\" { law l: forall a: Int, a: Int. a == a; }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "effect H { fn f(a: U8, a: U8) -> U8; }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "effect H { fn f(a: U8) -> U8; law l: forall a: Int, a: Int. a == a; }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "abi A { fn f(a: U8, a: U8) -> U8; }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "abi A { rule go(a: U8, a: U8); }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "#[proof_only] relation r(a: U8, a: U8);"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "partial fn f(a: U8, b: U8, a: U8) -> U8 { b }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "transparent fn f(a: U8, a: U8) -> U8 { a }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f(a: U8, a: Str) -> Missing { zz }"
+
+[[case]]
+expect = "ok"
+source = "fn f(a: U8, b: U8) -> U8 { a } fn g(a: U8, b: U8) -> U8 { b }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "machine M { states { A { v: U8 }, B } tapes { n: U8 } rule go: A { v } -> B { n: x => v } }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "machine M { states { terminal A(U8) } tapes { n: U8 } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { states { A, B(U8) } tapes { n: U8 } rule go: A -> B(x) { n: x => x } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct T { id: U64 } machine M { states { H(T), terminal Done } tapes { n: U8 } rule go: H(t) -> Done { n: x => x } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { 300 } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { let y = \"s\"; y } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { n: U8 } rule go(p: Str) -> U8 { n: x => x } where { p } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { n: U8 } rule go() -> Option<Str> { n: x => x } where { Option::Some(x) } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { requires x > 1; x == 1 } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { x == 1; } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: U8 } rule go() -> Option<U8> { n: x => x } where { let y = Option::None; y } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: U8 } rule go() -> (U8, List<Str>) { n: x => x } where { (1, []) } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { if x == 1 { 2 } else { x } } }"
+
+[[case]]
+expect = "ok"
+source = "machine C { tapes { v: U8 } rule get() -> U8 { v: x => x } where { x } } machine M { tapes { c: C, n: U8 } rule go(p: C) -> C { c: k => k, n: x => x } where { p } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: Bool) -> U8 { match x { bits![a:8] => a, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: F32) -> U8 { match x { bits![a:32] => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: (U8, U8)) -> U8 { match x { bits![a:8] => a, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: Option<Str>) -> U8 { match x { Option::Some(bits![a:8]) => a, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: Bytes) -> U8 { match x { bits![a:8] => a, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "enum E { A } fn f(x: E) -> U8 { match x { bits![a:8] => a, _ => 0 } }"
+
+[[case]]
+expect = "bits-width-mismatch"
+source = "fn f(x: Int) -> U8 { match x { bits![a:8] => a, _ => 0 } }"
+
+[[case]]
+expect = "bits-width-mismatch"
+source = "fn f(x: U16) -> U8 { match x { bits![a:8] => a, _ => 0 } }"
+
+[[case]]
+expect = "ok"
+source = "fn f(x: U256) -> U8 { match x { bits![a:8, b:248] => a, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: Str) -> U8 { match x { -1 => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: Bool) -> U8 { match x { -1.5 => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "fn f(x: I64) -> U8 { match x { -1.5 => 1, _ => 0 } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(x: I64) -> U8 { match x { -9223372036854775809 => 1, _ => 0 } }"
+
+[[case]]
+expect = "ok"
+source = "fn f(x: U8) -> U8 { match x { -0 => 1, _ => 0 } }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "fn f(x: I64) -> U8 { match x { -1 => 1 } }"
+
+[[case]]
+expect = "ok"
+source = "fn f(x: List<I64>) -> Bool { match x { [-1, ..] => true, [y] => y is -2, _ => false } }"
+
+[[case]]
 expect = "ok"
 source = "struct Word<const N: Nat> { bits: List<Bool> }\nfn tail_word<const N: Nat >= 1>(w: Word<N>) -> Word<N - 1> { new Word { bits: List::drop(w.bits, 1) } }\n"
 

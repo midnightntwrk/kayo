@@ -1,0 +1,10 @@
+// 364: a test returns a list that holds a trace of a generic machine instance.
+machine Cell<const N: Nat> {
+    tapes {
+        n: U8,
+    }
+}
+
+test t {
+    [Cell::<4>::init({ n: 1 })]
+}

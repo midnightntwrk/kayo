@@ -1873,6 +1873,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
     if let Some(slots) = &ctx.coverage
         && slots.schema.fn_index.contains_key(&f.name)
     {
+        ectx.local_sites = slots.schema.fn_local_sites(f);
         let id = slots.id(&format!("fn::{}", f.name));
         let _ = writeln!(outer_cov, "    let __cov_call = __cov::enter({id});");
         let _ = writeln!(

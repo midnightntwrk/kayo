@@ -423,7 +423,7 @@ fn const_generic_programs_build_in_lean_v1() {
     build_v1(&core(&[WORD, UNPINNED, UNPINNED_TEST]));
     build_v1(&core(&[WORD, LOWERCASE]));
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../semantics/kayo-lang/corpus/331-turbofish-forms.kayo");
+        .join("../../semantics/kayo-lang/corpus/339-turbofish-forms.kayo");
     build_v1(&core(&[&std::fs::read_to_string(corpus).expect("corpus")]));
 }
 

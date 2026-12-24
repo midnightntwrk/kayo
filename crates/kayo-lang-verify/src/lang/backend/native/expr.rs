@@ -11,6 +11,7 @@ use crate::lang::core_ir::{
     TypeExpr, UnOp, VarId,
 };
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
+use crate::lang::coverage::{LocalSite, LocalSiteKind, LocalSites, PrimSignal, expr_addr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -144,6 +145,8 @@ pub struct EmitCtx<'a> {
     scope_type_params: BTreeSet<String>,
     /// Final reads of owned locals, emitted as moves.
     moves: BTreeSet<*const Expr>,
+    /// Branch sites that the declaration being compiled numbers itself.
+    pub(super) local_sites: LocalSites,
 }
 
 fn wide_literal(n: &str, ty: Option<&TypeExpr>) -> String {
@@ -174,6 +177,7 @@ impl<'a> EmitCtx<'a> {
             ref_vars: BTreeSet::new(),
             scope_type_params: BTreeSet::new(),
             moves: BTreeSet::new(),
+            local_sites: LocalSites::new(),
         }
     }
 
@@ -182,6 +186,70 @@ impl<'a> EmitCtx<'a> {
         let id = self.next_id;
         self.next_id += 1;
         format!("__t{id}_{prefix}")
+    }
+
+    fn local_site(&self, site: &Expr) -> Option<LocalSite> {
+        self.local_sites.get(&expr_addr(site)).copied()
+    }
+
+    /// Statements that record the then and else branches of the `if` expression `site`.
+    pub(super) fn if_hits(&self, site: &Expr) -> [String; 2] {
+        let Some(slots) = &self.types.coverage else {
+            return Default::default();
+        };
+        let ids = slots
+            .schema
+            .if_site(site.cov_site())
+            .map(|(a, b)| [slots.branch(a), slots.branch(b)])
+            .or_else(|| {
+                let local = self.local_site(site)?;
+                Some([slots.local(local, 0), slots.local(local, 1)])
+            });
+        ids.map_or_else(Default::default, |ids| {
+            ids.map(|id| format!("__cov::hit({id}); "))
+        })
+    }
+
+    /// Statements that record arm `arm` of the `match` expression `site`.
+    pub(super) fn arm_hits(&self, site: &Expr, arm: usize) -> String {
+        let mut out = String::new();
+        let Some(slots) = &self.types.coverage else {
+            return out;
+        };
+        let (branch, bits) = slots.schema.match_site(site.cov_site(), arm);
+        let local = || {
+            let outcome = u32::try_from(arm).ok()?;
+            Some(slots.local(self.local_site(site)?, outcome))
+        };
+        if let Some(id) = branch.map(|id| slots.branch(id)).or_else(local) {
+            let _ = write!(out, "__cov::hit({id}); ");
+        }
+        if let Some(key) = bits {
+            let _ = write!(out, "__cov::mark({}); ", slots.id(key));
+        }
+        out
+    }
+
+    /// Counter slots of the ok and trap outcomes of the guarded primitive `site`.
+    fn prim_hits(&self, site: &Expr) -> Option<([usize; 2], PrimSignal)> {
+        let slots = self.types.coverage.as_ref()?;
+        let local = self.local_site(site)?;
+        let LocalSiteKind::Prim(op) = local.kind else {
+            return None;
+        };
+        Some(([slots.local(local, 0), slots.local(local, 1)], op.signal()))
+    }
+
+    /// `code` of the guarded primitive `site`, recording an outcome that its result decides.
+    fn cover_result(&self, site: &Expr, code: String) -> String {
+        match self.prim_hits(site) {
+            Some((ids, PrimSignal::Refusal)) => {
+                let call = code.strip_suffix('?').expect("a refusing primitive ends in `?`");
+                format!("__cov::fallible({ids:?}, {call})?")
+            }
+            Some((ids, PrimSignal::OptionNone)) => format!("__cov::optional({ids:?}, {code})"),
+            Some((_, PrimSignal::ShiftCount | PrimSignal::Clamp)) | None => code,
+        }
     }
 
     fn is_moved(&self, expr: &Expr) -> bool {
@@ -315,7 +383,10 @@ impl<'a> EmitCtx<'a> {
             Expr::List(es, _) => self.emit_list(es, expected),
             Expr::ListCons { head, tail, .. } => self.emit_list_cons(head, tail, expected),
             Expr::Unary { op, expr, .. } => self.emit_unary(*op, expr, expected),
-            Expr::Binary { op, lhs, rhs, .. } => self.emit_binary(*op, lhs, rhs, expected),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let code = self.emit_binary(expr, *op, lhs, rhs, expected);
+                self.cover_result(expr, code)
+            }
             Expr::Field { base, field, .. } => self.emit_field(expr, base, field),
             Expr::Try(e, _, _) => self.emit_try(e),
             Expr::Let {
@@ -372,12 +443,23 @@ impl<'a> EmitCtx<'a> {
                 )
             }
             Expr::QualCall {
+                op,
+                builtin: Some(code),
+                args: Some(args),
+                ..
+            } if let Some((ids, PrimSignal::Clamp)) = self.prim_hits(expr) => {
+                self.emit_covered_saturating(ids, *code, op, args)
+            }
+            Expr::QualCall {
                 ns,
                 op,
                 builtin,
                 args,
                 ..
-            } => self.emit_qual_call(ns, op, *builtin, args.as_deref(), expected),
+            } => {
+                let code = self.emit_qual_call(ns, op, *builtin, args.as_deref(), expected);
+                self.cover_result(expr, code)
+            }
             Expr::Call {
                 callee,
                 target: crate::lang::core_ir::CalleeTarget::Fn(_),
@@ -520,16 +602,8 @@ impl<'a> EmitCtx<'a> {
         let t = self.emit_expr(then_br, eff);
         self.in_tail = tail;
         let e = self.emit_expr(else_br, eff);
-        if let Some(slots) = &self.types.coverage
-            && let Some((a, b)) = slots.schema.if_site(site.cov_site())
-        {
-            return format!(
-                "if {c} {{ __cov::hit({}); {t} }} else {{ __cov::hit({}); {e} }}",
-                slots.branch(a),
-                slots.branch(b)
-            );
-        }
-        format!("if {c} {{ {t} }} else {{ {e} }}")
+        let [then_hit, else_hit] = self.if_hits(site);
+        format!("if {c} {{ {then_hit}{t} }} else {{ {else_hit}{e} }}")
     }
 
     fn emit_list(&mut self, es: &[Expr], expected: Option<&TypeExpr>) -> String {
@@ -576,8 +650,31 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
+    /// A saturating builtin that records whether the exact result is out of range.
+    fn emit_covered_saturating(
+        &mut self,
+        ids: [usize; 2],
+        code: B,
+        op: &str,
+        args: &[Expr],
+    ) -> String {
+        let (exact, width) = match code {
+            B::IntSaturatingAdd(w) => ("__kayo_add", w),
+            B::IntSaturatingSub(w) => ("__kayo_sub", w),
+            B::IntSaturatingMul(w) => ("__kayo_mul", w),
+            _ => unreachable!("only saturating builtins clamp"),
+        };
+        let wty = width.repr();
+        let rty = rust_type(&wty);
+        let a0 = self.emit_expr(&args[0], Some(&wty));
+        let a1 = self.emit_expr(&args[1], Some(&wty));
+        let op = bare_ident(op);
+        format!("__cov::saturating::<{rty}>({ids:?}, {a0}, {a1}, {exact}::<{rty}>, <{rty}>::{op})")
+    }
+
     fn emit_binary(
         &mut self,
+        site: &Expr,
         op: BinOp,
         lhs: &Expr,
         rhs: &Expr,
@@ -627,7 +724,10 @@ impl<'a> EmitCtx<'a> {
                 } else {
                     "__kayo_shr"
                 };
-                format!("{fname}({l}, {r})")
+                match self.prim_hits(site) {
+                    Some((ids, _)) => format!("__cov::shift({ids:?}, {l}, {r}, {fname})"),
+                    None => format!("{fname}({l}, {r})"),
+                }
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let (l, r) = self.comparison_operands(lhs, rhs);
@@ -897,15 +997,7 @@ impl<'a> EmitCtx<'a> {
                 &format!("break '{a_lbl}"),
             );
             self.in_tail = tail;
-            if let Some(slots) = &self.types.coverage {
-                let (branch, bits) = slots.schema.match_site(site.cov_site(), i);
-                if let Some(id) = branch {
-                    let _ = write!(pat_code, "__cov::hit({}); ", slots.branch(id));
-                }
-                if let Some(key) = bits {
-                    let _ = write!(pat_code, "__cov::mark({}); ", slots.id(key));
-                }
-            }
+            pat_code.push_str(&self.arm_hits(site, i));
             let b_expr = self.emit_expr(body, eff);
             self.locals = saved;
             let _ = write!(

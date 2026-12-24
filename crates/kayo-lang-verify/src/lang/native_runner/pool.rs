@@ -20,7 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Wall-clock bound of one case. The call fuel, depth and step limits stop ordinary cases long
-/// before it.
+/// before it. Host time spent on hook calls does not count; the hook fuel limit bounds it.
 const CASE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_WORKERS: usize = 8;
 const HOOK_UNBOUND: &str = "hook-unbound";
@@ -66,8 +66,12 @@ pub(super) struct Worker {
 
 impl Worker {
     fn spawn(path: &Path) -> Result<Self, String> {
+        Self::start(ProcessSpec::new(path))
+    }
+
+    fn start(spec: ProcessSpec) -> Result<Self, String> {
         // An idle worker must not hold a global subprocess permit; `MAX_WORKERS` bounds the pool.
-        let spec = ProcessSpec::new(path).without_concurrency_limit();
+        let spec = spec.without_concurrency_limit();
         let mut child = StreamingChild::spawn(&spec).map_err(|e| e.to_string())?;
         let stdin = child.take_stdin().ok_or("native worker has no stdin")?;
         let stdout = child.take_stdout().ok_or("native worker has no stdout")?;
@@ -126,17 +130,36 @@ impl Worker {
         hooks: Option<Hooks<'_>>,
         timeout: Duration,
     ) -> Result<T, Failure> {
+        let answer = |request: &[String]| hooks.map_or(HookReply::Unbound, |h| h.answer(request));
+        let (mut body, called_hook, hook_failure) = self.exchange::<T>(call, answer, timeout)?;
+        if let Some(hooks) = hooks {
+            settle_hooks(body.outcome_mut(), hooks, called_hook, hook_failure);
+        }
+        Ok(body)
+    }
+
+    /// Sends one case and answers its hook calls with `answer`. Returns the body, whether the
+    /// case called a hook, and the last hook failure.
+    ///
+    /// `timeout` bounds the time spent waiting for the worker, without the time in `answer`.
+    fn exchange<T: Reply>(
+        &mut self,
+        call: &Value,
+        answer: impl Fn(&[String]) -> HookReply,
+        timeout: Duration,
+    ) -> Result<(T, bool, Option<EvalFlow>), Failure> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!([id.to_string(), call]))
             .map_err(|_| Failure::NotStarted)?;
         let start = Instant::now();
+        let mut in_hooks = Duration::ZERO;
         let mut called_hook = false;
         let mut hook_failure = None;
         loop {
             let line = match self
                 .lines
-                .recv_timeout(timeout.saturating_sub(start.elapsed()))
+                .recv_timeout((timeout + in_hooks).saturating_sub(start.elapsed()))
             {
                 Ok(line) => line,
                 Err(RecvTimeoutError::Timeout) => {
@@ -155,15 +178,13 @@ impl Worker {
                 )));
             }
             match (frame.body, frame.hook) {
-                (Some(mut body), None) => {
-                    if let Some(hooks) = hooks {
-                        settle_hooks(body.outcome_mut(), hooks, called_hook, hook_failure);
-                    }
-                    return Ok(body);
-                }
+                (Some(body), None) => return Ok((body, called_hook, hook_failure)),
                 (None, Some(request)) => {
                     called_hook = true;
-                    let reply = match hooks.map_or(HookReply::Unbound, |h| h.answer(&request)) {
+                    let asked = Instant::now();
+                    let answered = answer(&request);
+                    in_hooks += asked.elapsed();
+                    let reply = match answered {
                         HookReply::Value(value) => json!(["ok", value]),
                         HookReply::Unbound => json!(["err"]),
                         HookReply::Failed(flow) => {
@@ -327,5 +348,52 @@ impl Pool {
                 Err(Failure::Case(message)) => return Ok(T::failed(message)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn worker(script: &str) -> Worker {
+        Worker::start(ProcessSpec::new("sh").args(["-c", script])).expect("sh")
+    }
+
+    fn message(result: Result<(CanonicalOutcome, bool, Option<EvalFlow>), Failure>) -> String {
+        match result {
+            Err(Failure::Case(message)) => message,
+            Err(Failure::NotStarted) => "not started".to_owned(),
+            Ok((outcome, ..)) => format!("{outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn host_hook_time_is_not_charged_to_the_worker() {
+        let body = json!({"id": 0, "body": CanonicalOutcome::Finished { value: "int(1)".into() }});
+        let mut worker = worker(&format!(
+            r#"read -r call; echo '{{"id":0,"hook":["H","op"]}}'; read -r reply; echo '{body}'"#
+        ));
+        let slow = |_: &[String]| {
+            std::thread::sleep(TIMEOUT + Duration::from_millis(500));
+            HookReply::Value("1".to_owned())
+        };
+        let result = worker.exchange(&json!([]), slow, TIMEOUT);
+        assert!(
+            matches!(&result, Ok((CanonicalOutcome::Finished { value }, true, None)) if value == "int(1)"),
+            "{}",
+            message(result)
+        );
+    }
+
+    #[test]
+    fn worker_time_after_a_hook_is_still_bounded() {
+        let mut worker = worker(
+            r#"read -r call; echo '{"id":0,"hook":["H","op"]}'; read -r reply; exec sleep 60"#,
+        );
+        let result = worker.exchange(&json!([]), |_| HookReply::Unbound, TIMEOUT);
+        let message = message(result);
+        assert!(message.contains("timed out"), "{message}");
     }
 }

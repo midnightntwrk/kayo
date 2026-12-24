@@ -44,20 +44,23 @@ def __kayo_tag_KPat : KPat → Nat
   | .DecLit _ => 3
   | .HexLit _ => 4
   | .FloatLit _ => 5
-  | .BoolTrue => 6
-  | .BoolFalse => 7
-  | .StrLit _ => 8
-  | .Unit => 9
-  | .Tuple _ _ => 10
-  | .List _ => 11
-  | .CtorTuple _ _ _ => 12
-  | .CtorStruct _ _ _ => 13
-  | .CtorUnit _ _ => 14
-  | .Struct _ _ => 15
-  | .AnonStruct _ => 16
-  | .Bits _ => 17
-  | .At _ _ => 18
-  | .Or _ _ => 19
+  | .NegDecLit _ => 6
+  | .NegHexLit _ => 7
+  | .NegFloatLit _ => 8
+  | .BoolTrue => 9
+  | .BoolFalse => 10
+  | .StrLit _ => 11
+  | .Unit => 12
+  | .Tuple _ _ => 13
+  | .List _ => 14
+  | .CtorTuple _ _ _ => 15
+  | .CtorStruct _ _ _ => 16
+  | .CtorUnit _ _ => 17
+  | .Struct _ _ => 18
+  | .AnonStruct _ => 19
+  | .Bits _ => 20
+  | .At _ _ => 21
+  | .Or _ _ => 22
 def __kayo_tag_KPatList : KPatList → Nat
   | .Nil => 0
   | .Single _ => 1
@@ -95,20 +98,23 @@ def __kayo_cmp_KPat (x y : KPat) : Ordering :=
   | .DecLit a0 => match y with | .DecLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_KPat y)
   | .HexLit a0 => match y with | .HexLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 4 (__kayo_tag_KPat y)
   | .FloatLit a0 => match y with | .FloatLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 5 (__kayo_tag_KPat y)
-  | .BoolTrue => match y with | .BoolTrue => Ordering.eq | _ => compare 6 (__kayo_tag_KPat y)
-  | .BoolFalse => match y with | .BoolFalse => Ordering.eq | _ => compare 7 (__kayo_tag_KPat y)
-  | .StrLit a0 => match y with | .StrLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 8 (__kayo_tag_KPat y)
-  | .Unit => match y with | .Unit => Ordering.eq | _ => compare 9 (__kayo_tag_KPat y)
-  | .Tuple a0 a1 => match y with | .Tuple b0 b1 => (match (__kayo_cmp_KPat a0 b0) with | .eq => (__kayo_cmp_KPatList a1 b1) | o => o) | _ => compare 10 (__kayo_tag_KPat y)
-  | .List a0 => match y with | .List b0 => (__kayo_cmp_KListPatElemList a0 b0) | _ => compare 11 (__kayo_tag_KPat y)
-  | .CtorTuple a0 a1 a2 => match y with | .CtorTuple b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_KPatList a2 b2) | o => o) | o => o) | _ => compare 12 (__kayo_tag_KPat y)
-  | .CtorStruct a0 a1 a2 => match y with | .CtorStruct b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_KFieldPatList a2 b2) | o => o) | o => o) | _ => compare 13 (__kayo_tag_KPat y)
-  | .CtorUnit a0 a1 => match y with | .CtorUnit b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 14 (__kayo_tag_KPat y)
-  | .Struct a0 a1 => match y with | .Struct b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KFieldPatList a1 b1) | o => o) | _ => compare 15 (__kayo_tag_KPat y)
-  | .AnonStruct a0 => match y with | .AnonStruct b0 => (__kayo_cmp_KFieldPatList a0 b0) | _ => compare 16 (__kayo_tag_KPat y)
-  | .Bits a0 => match y with | .Bits b0 => (KayoCmp.kCmp a0 b0) | _ => compare 17 (__kayo_tag_KPat y)
-  | .At a0 a1 => match y with | .At b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KPat a1 b1) | o => o) | _ => compare 18 (__kayo_tag_KPat y)
-  | .Or a0 a1 => match y with | .Or b0 b1 => (match (__kayo_cmp_KPat a0 b0) with | .eq => (__kayo_cmp_KPat a1 b1) | o => o) | _ => compare 19 (__kayo_tag_KPat y)
+  | .NegDecLit a0 => match y with | .NegDecLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 6 (__kayo_tag_KPat y)
+  | .NegHexLit a0 => match y with | .NegHexLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 7 (__kayo_tag_KPat y)
+  | .NegFloatLit a0 => match y with | .NegFloatLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 8 (__kayo_tag_KPat y)
+  | .BoolTrue => match y with | .BoolTrue => Ordering.eq | _ => compare 9 (__kayo_tag_KPat y)
+  | .BoolFalse => match y with | .BoolFalse => Ordering.eq | _ => compare 10 (__kayo_tag_KPat y)
+  | .StrLit a0 => match y with | .StrLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 11 (__kayo_tag_KPat y)
+  | .Unit => match y with | .Unit => Ordering.eq | _ => compare 12 (__kayo_tag_KPat y)
+  | .Tuple a0 a1 => match y with | .Tuple b0 b1 => (match (__kayo_cmp_KPat a0 b0) with | .eq => (__kayo_cmp_KPatList a1 b1) | o => o) | _ => compare 13 (__kayo_tag_KPat y)
+  | .List a0 => match y with | .List b0 => (__kayo_cmp_KListPatElemList a0 b0) | _ => compare 14 (__kayo_tag_KPat y)
+  | .CtorTuple a0 a1 a2 => match y with | .CtorTuple b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_KPatList a2 b2) | o => o) | o => o) | _ => compare 15 (__kayo_tag_KPat y)
+  | .CtorStruct a0 a1 a2 => match y with | .CtorStruct b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_KFieldPatList a2 b2) | o => o) | o => o) | _ => compare 16 (__kayo_tag_KPat y)
+  | .CtorUnit a0 a1 => match y with | .CtorUnit b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 17 (__kayo_tag_KPat y)
+  | .Struct a0 a1 => match y with | .Struct b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KFieldPatList a1 b1) | o => o) | _ => compare 18 (__kayo_tag_KPat y)
+  | .AnonStruct a0 => match y with | .AnonStruct b0 => (__kayo_cmp_KFieldPatList a0 b0) | _ => compare 19 (__kayo_tag_KPat y)
+  | .Bits a0 => match y with | .Bits b0 => (KayoCmp.kCmp a0 b0) | _ => compare 20 (__kayo_tag_KPat y)
+  | .At a0 a1 => match y with | .At b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KPat a1 b1) | o => o) | _ => compare 21 (__kayo_tag_KPat y)
+  | .Or a0 a1 => match y with | .Or b0 b1 => (match (__kayo_cmp_KPat a0 b0) with | .eq => (__kayo_cmp_KPat a1 b1) | o => o) | _ => compare 22 (__kayo_tag_KPat y)
 termination_by structural x
 def __kayo_cmp_KPatList (x y : KPatList) : Ordering :=
   match x with

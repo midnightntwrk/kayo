@@ -1,0 +1,10 @@
+// 337: `tail_word` declares `N >= 1`, so a call at `Word<0>` must be refused.
+struct Word<const N: Nat> { bits: List<Bool> }
+
+fn tail_word<const N: Nat >= 1>(w: Word<N>) -> Word<N - 1> {
+    new Word { bits: List::drop(w.bits, 1) }
+}
+
+fn bad(w: Word<0>) -> U64 { List::len(tail_word(w).bits) }
+
+test t { 1 }

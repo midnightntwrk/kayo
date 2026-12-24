@@ -19,14 +19,17 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Cases that exceed a normative limit, so that every executing leg stops before a result.
+const LIMIT_CASES: [&str; 1] = ["276-call-depth-limit"];
+
+fn case_ids(report: &CompareReport, leg: &str, want: impl Fn(&LegVerdict) -> bool) -> Vec<String> {
+    let cases = report.cases.iter();
+    cases.filter(|c| c.legs.get(leg).is_some_and(&want)).map(|c| c.id.clone()).collect()
+}
+
 fn assert_executing_legs(report: &CompareReport, runtime: usize, refused: usize) {
     for name in ["native", "symbolic"] {
-        let not_applicable: Vec<_> = report
-            .cases
-            .iter()
-            .filter(|c| matches!(c.legs.get(name), Some(LegVerdict::NotApplicable)))
-            .map(|c| c.id.as_str())
-            .collect();
+        let not_applicable = case_ids(report, name, |v| matches!(v, LegVerdict::NotApplicable));
         assert_eq!(not_applicable, TIER_BC_CASES, "{name}");
     }
 
@@ -34,13 +37,16 @@ fn assert_executing_legs(report: &CompareReport, runtime: usize, refused: usize)
         [("core-eval", 0), ("native", TIER_BC_CASES.len()), ("symbolic", TIER_BC_CASES.len())]
     {
         let counts = &report.summaries[name];
+        let incomplete = case_ids(report, name, |v| matches!(v, LegVerdict::Incomplete { .. }));
+        assert_eq!(incomplete, LIMIT_CASES, "{name}");
         assert_eq!(counts.not_applicable, not_applicable, "{name}");
-        assert_eq!(counts.runtime_agree, runtime - not_applicable, "{name}");
         assert_eq!(counts.runtime_total, runtime - not_applicable, "{name}");
+        assert_eq!(counts.runtime_agree, counts.runtime_total - LIMIT_CASES.len(), "{name}");
         assert_eq!(counts.static_refusal_agree, refused);
         assert_eq!(
             (counts.incomplete, counts.disagree, counts.error),
-            (0, 0, 0)
+            (LIMIT_CASES.len(), 0, 0),
+            "{name}"
         );
     }
 }

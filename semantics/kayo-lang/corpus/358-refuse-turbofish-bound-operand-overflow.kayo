@@ -1,0 +1,5 @@
+// 358: an operand bound by a `let` takes its width from the explicit generic argument.
+test t {
+    let a = 200;
+    List::<U8>::map([a], |x| x + x)
+}

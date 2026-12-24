@@ -16,5 +16,7 @@ let   total=xs
 |>List::map(|v|U8::wrapping_add(v,0x01))
 |>List::fold(0x00,|acc,v|U8::wrapping_add(acc,v));
 let   hd=first_val([Option::Some(total)]);
-(shifted,hd,nib_map_decode(0xA5))
+let   n:I64=-255;
+let   x:F64=-1.5;
+(shifted,hd,nib_map_decode(0xA5),n is   - 0xff,x is -  1.5)
 }

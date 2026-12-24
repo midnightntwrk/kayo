@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::finalize::finalize_audit_report;
+use super::grammar_fuzz::{GrammarFuzzSummary, GrammarFuzzVerdict};
 use super::law_antecedents::{LawAntecedentEval, evaluate_law_antecedent_obligations};
 use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
 use super::properties::Assertions;
@@ -39,8 +40,10 @@ use crate::lang::flow::{
 };
 use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::hillclimb::{MutationKillReport, mutate_program};
+use crate::lang::load_and_elaborate_with_overrides;
 use crate::lang::project::KayoManifest;
 use crate::lang::prove::z3_available;
+use crate::lang::transform::{Evaluation, EvaluationCache, SourceTransform, check_source_transforms};
 use kayo_verify::{
     Determination, Evidence, NotRunCause, ObligationLedger, Requirement, SealedLedger,
     ToolErrorKind,
@@ -2724,21 +2727,8 @@ impl AuditAxis for GrammarGenParityAxis {
             &ctx.loaded.wasm_hooks,
             ctx.outcomes,
         )?;
+        report.axes.push(grammar_parity_axis(&gf_summary));
         if gf_summary.total_probes > 0 {
-            report.axes.push(super::AxisScore::build(
-                "checks",
-                "grammar-gen-parity",
-                format!(
-                    "Grammar Cross-Leg Parity ({})",
-                    gf_summary.grammars_checked.join(", ")
-                ),
-                true,
-                gf_summary.passed,
-                gf_summary.failed,
-                0,
-                0,
-                "overview",
-            ));
             for fail in &gf_summary.failures {
                 ctx.soundness_failure(
                     report,
@@ -2754,8 +2744,65 @@ impl AuditAxis for GrammarGenParityAxis {
                 .misses
                 .load(std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some(summary) = grammar_parity_not_graded(&gf_summary) {
+            report.gaps.push(ctx.gap(
+                super::GapSeverity::Coverage,
+                "grammar-gen-parity",
+                "grammar-parity-not-graded".to_owned(),
+                summary,
+                "Enable a leg that can run the grammar probes, or cover the grammar with corpus cases"
+                    .to_owned(),
+            ));
+        }
         Ok(())
     }
+}
+
+/// Scores a grammar parity run. Skipped probes are uncovered, and so is a run without a probe.
+fn grammar_parity_axis(summary: &GrammarFuzzSummary) -> super::AxisScore {
+    let mut detail = vec![if summary.grammars_checked.is_empty() {
+        "no grammar probed".to_owned()
+    } else {
+        summary.grammars_checked.join(", ")
+    }];
+    if summary.verdict() == GrammarFuzzVerdict::Inconclusive {
+        detail.push("inconclusive".to_owned());
+    }
+    if let Some(rate) = summary.finished_rate() {
+        detail.push(format!("finished {:.1}%", rate * 100.0));
+    }
+    if summary.skipped_probes > 0 {
+        detail.push(format!("{} skipped", summary.skipped_probes));
+    }
+    super::AxisScore::build(
+        "checks",
+        "grammar-gen-parity",
+        format!("Grammar Cross-Leg Parity ({})", detail.join("; ")),
+        false,
+        summary.passed,
+        summary.failed,
+        0,
+        summary.skipped_probes + usize::from(summary.total_probes == 0),
+        "overview",
+    )
+}
+
+/// Describes the probes, grammars, and legs that a grammar parity run did not grade.
+fn grammar_parity_not_graded(summary: &GrammarFuzzSummary) -> Option<String> {
+    if summary.total_probes > 0 && summary.skipped_probes == 0 && summary.skipped.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "Grammar parity compared {} of {} probe(s), {} skipped",
+        summary.compared(),
+        summary.total_probes,
+        summary.skipped_probes
+    );
+    for reason in &summary.skipped {
+        text.push_str("; ");
+        text.push_str(reason);
+    }
+    Some(text)
 }
 
 /// Digest and blast-radius invariants over the sealed Core-IR and the valid corpus sources.
@@ -2781,6 +2828,7 @@ impl AuditAxis for TransformAxis {
         let transform_summary = audit_core_transforms(
             ctx.base_core,
             ctx.case_dep_sets,
+            &ctx.loaded.entry_path,
             ctx.spec_root,
             ctx.flow_meta.audit.require_fmt,
             &valid_corpus_sources,
@@ -3146,6 +3194,41 @@ fn fmt_metamorphic_row(
     }
 }
 
+/// Runs [`check_source_transforms`] on the entry module of the specification at `entry_path`.
+///
+/// Self-tests are removed, so only digests are compared: evaluating them again for each transform
+/// takes over 10 s on `kore-in-kayo`.
+fn check_entry_transforms(entry_path: &Path) -> Result<Vec<String>, LangError> {
+    let manifest = if entry_path.is_dir() {
+        entry_path.join("kayo.toml")
+    } else {
+        entry_path.to_path_buf()
+    };
+    let entry = if manifest.file_name().is_some_and(|n| n == "kayo.toml") && manifest.is_file() {
+        KayoManifest::load(&manifest)?.entry_path()
+    } else if entry_path.is_dir() {
+        entry_path.join("main.kayo")
+    } else {
+        entry_path.to_path_buf()
+    };
+    let src = std::fs::read_to_string(&entry).map_err(|e| LangError::Io {
+        context: entry.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    check_source_transforms(
+        &src,
+        &mut EvaluationCache::default(),
+        |src| {
+            let overrides = BTreeMap::from([(entry.clone(), src.to_owned())]);
+            load_and_elaborate_with_overrides(&entry, &overrides)?.1.with_tests(Vec::new())
+        },
+        |_, _| Evaluation {
+            outcome: (),
+            coverage: (),
+        },
+    )
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
@@ -3154,6 +3237,7 @@ fn fmt_metamorphic_row(
 fn audit_core_transforms(
     base_core: &crate::lang::core_ir::CoreProgram,
     case_depsets_recorded: usize,
+    entry_path: &Path,
     spec_root: &Path,
     require_fmt_fixed_point: bool,
     valid_corpus_sources: &[(String, String)],
@@ -3161,7 +3245,7 @@ fn audit_core_transforms(
     let base_table = base_core.digest_table();
     let mut failures = Vec::new();
     let mut passed = 0_usize;
-    let mut total = 4_usize;
+    let mut total = 1 + SourceTransform::ALL.len();
 
     // 1. World-1 digest matches sealed CoreDigestTable.
     if base_core.semantic_digest == base_table.world1_digest.to_string() {
@@ -3173,93 +3257,19 @@ fn audit_core_transforms(
         );
     }
 
-    // 2. World-2 test insertion leaves World-1 digests invariant.
-    let mut tests_w2 = base_core.tests.clone();
-    tests_w2.insert(
-        0,
-        crate::lang::core_ir::TestDecl {
-            name: "__query_dependency_probe".to_owned(),
-            hook_binds: Vec::new(),
-            body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
-        },
-    );
-    match base_core.with_tests(tests_w2) {
-        Ok(with_w2) if crate::lang::core_hash::compute_digest_table(&with_w2) == base_table => {
-            passed += 1;
+    // 2. The shared source transforms keep World-1 digests.
+    match check_entry_transforms(entry_path) {
+        Ok(broken) => {
+            passed += SourceTransform::ALL
+                .iter()
+                .filter(|t| !broken.iter().any(|f| f.starts_with(&format!("{t:?}:"))))
+                .count();
+            failures.extend(broken.into_iter().map(|f| format!("source-transform: {f}")));
         }
-        Ok(_) => failures.push(
-            "world2-isolation: inserting a World-2 test changed World-1 digests".to_owned(),
-        ),
-        Err(err) => failures.push(format!(
-            "world2-isolation: inserting a World-2 test was rejected: {err}"
-        )),
+        Err(err) => failures.push(format!("source-transform: {err}")),
     }
 
-    // 3. Reversing top-level `fns` order leaves every DefDigest and world1_digest invariant.
-    // With fewer than two fns the reversal is the identity and proves nothing.
-    if base_core.fns.len() < 2 {
-        total -= 1;
-    } else {
-        match base_core.try_reseal(|draft| draft.fns.reverse()) {
-            Ok(reversed)
-                if crate::lang::core_hash::compute_digest_table(&reversed) == base_table =>
-            {
-                passed += 1;
-            }
-            Ok(_) => failures.push(
-                "decl-order-invariance: reordering CoreProgram::fns changed digests".to_owned(),
-            ),
-            Err(err) => failures.push(format!(
-                "decl-order-invariance: resealing reordered CoreProgram::fns failed: {err}"
-            )),
-        }
-    }
-
-    // 4. Appending an isolated function has zero blast-radius leak onto pre-existing defs.
-    // Module ownership is registered only by the loader, so both sides of the comparison drop
-    // it: every declaration of either program is then owned by the implicit root module.
-    let unowned = |draft: &mut crate::lang::core_ir::CoreProgramData| {
-        draft.decl_modules = crate::lang::ast::DeclModules::default();
-    };
-    let probed = base_core.try_reseal(unowned).and_then(|unowned_base| {
-        let appended = unowned_base.try_reseal(|draft| {
-            draft.fns.push(crate::lang::core_ir::FnDecl {
-                name: "__isolated_rule_probe".to_owned(),
-                origin: crate::lang::core_ir::FnOrigin::Source,
-                generic_params: Vec::new(),
-                is_transparent: false,
-                is_partial: false,
-                decreases: None,
-                requires: None,
-                params: Vec::new(),
-                ret_ty: crate::lang::core_ir::TypeExpr::Unit,
-                body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
-            });
-        })?;
-        Ok((unowned_base, appended))
-    });
-    match probed {
-        Ok((unowned_base, appended)) => {
-            let before = crate::lang::core_hash::compute_digest_table(&unowned_base);
-            let report = crate::lang::transform::measure_blast_radius(
-                &before,
-                &crate::lang::core_hash::compute_digest_table(&appended),
-            );
-            if report.unchanged.len() == before.defs.len() {
-                passed += 1;
-            } else {
-                failures.push(format!(
-                    "blast-radius-leak: appending an isolated fn perturbed {} pre-existing defs",
-                    before.defs.len().saturating_sub(report.unchanged.len())
-                ));
-            }
-        }
-        Err(err) => failures.push(format!(
-            "blast-radius-leak: resealing with an appended isolated fn failed: {err}"
-        )),
-    }
-
-    // 5..7. Source-level whitespace, comment & `kayo fmt` invariance checks over `[spec]` files.
+    // 3..4. Source-level whitespace & `kayo fmt` invariance checks over `[spec]` files.
     let spec_kayo_files = match read_spec_kayo_files(spec_root) {
         Ok(files) => files,
         Err(err) => {
@@ -3269,30 +3279,7 @@ fn audit_core_transforms(
         }
     };
     if !spec_kayo_files.is_empty() {
-        // 5. `prepend_comment` leaves `canon_surface` bit-for-bit invariant.
-        total += 1;
-        let mut comment_inv_ok = true;
-        for (file, src) in &spec_kayo_files {
-            let commented = crate::lang::transform::prepend_comment(src, "ca-transform-probe");
-            match (
-                crate::lang::hash::canon_surface_source(src),
-                crate::lang::hash::canon_surface_source(&commented),
-            ) {
-                (Ok(a), Ok(b)) if a == b => {}
-                _ => {
-                    comment_inv_ok = false;
-                    failures.push(format!(
-                        "comment-invariance: prepending a comment altered canon_surface of `{}`",
-                        file.display()
-                    ));
-                }
-            }
-        }
-        if comment_inv_ok {
-            passed += 1;
-        }
-
-        // 6. Every `[spec]` file satisfies all 5 CST `kayo fmt` invariants (and canonical fixed
+        // 3. Every `[spec]` file satisfies all 5 CST `kayo fmt` invariants (and canonical fixed
         // point when `[hillclimb] require_fmt = true`).
         total += 1;
         let mut fmt_spec_ok = true;
@@ -3319,7 +3306,7 @@ fn audit_core_transforms(
             passed += 1;
         }
 
-        // 7. Full-corpus seeded whitespace + blank-line + comment-injection perturbation check:
+        // 4. Full-corpus seeded whitespace + blank-line + comment-injection perturbation check:
         // perturbing indentation, horizontal spacing, and blank lines across ALL `[spec]` files
         // AND ALL valid `.kayo` corpus cases preserves `canon_surface` AND converges to the exact
         // same `blake3(fmt(src))` (`FMT-2` Axis 5).
@@ -3551,7 +3538,7 @@ fn audit_core_transforms(
         }
     }
 
-    // 8. Digest-Sensitivity across World-1 (fn, const, grammar production & token) and World-2
+    // 5. Digest-Sensitivity across World-1 (fn, const, grammar production & token) and World-2
     //    (query & test): mutating any dependency MUST change its digest and invalidate CaseDepSet.
     total += 1;
     let mut sensitivity_ok = true;
@@ -3639,7 +3626,7 @@ fn audit_core_transforms(
         passed += 1;
     }
 
-    // 9. Spec-EMI & World-2 invalidation check: dead-branch edits hit CaseDepSet cache while
+    // 6. Spec-EMI & World-2 invalidation check: dead-branch edits hit CaseDepSet cache while
     //    hot-branch, grammar, and World-2 query/test edits invalidate it.
     total += 1;
     let mut emi_ok = true;
@@ -4615,6 +4602,96 @@ mod tests {
             },
             source: String::new(),
         }
+    }
+
+    #[test]
+    fn grammar_parity_without_a_probe_is_reported_as_inconclusive() {
+        let empty = GrammarFuzzSummary {
+            skipped: vec!["grammar `G` not probed: scanner-backed".to_owned()],
+            ..GrammarFuzzSummary::default()
+        };
+        let axis = grammar_parity_axis(&empty);
+        assert_eq!((axis.passed, axis.failed, axis.uncovered), (0, 0, 1));
+        assert_eq!(axis.status, super::super::AxisStatus::Warn);
+        assert!(axis.label.contains("inconclusive"), "{}", axis.label);
+        let text = grammar_parity_not_graded(&empty).expect("not graded");
+        assert!(text.contains("0 of 0") && text.contains("scanner-backed"), "{text}");
+    }
+
+    #[test]
+    fn grammar_parity_reports_the_finished_rate_and_skipped_probes() {
+        let mut summary = GrammarFuzzSummary {
+            total_probes: 8,
+            passed: 6,
+            finished_probes: 4,
+            skipped_probes: 2,
+            grammars_checked: vec!["G".to_owned()],
+            ..GrammarFuzzSummary::default()
+        };
+        let axis = grammar_parity_axis(&summary);
+        assert_eq!((axis.passed, axis.uncovered, axis.total), (6, 2, 8));
+        assert_eq!(axis.label, "Grammar Cross-Leg Parity (G; finished 50.0%; 2 skipped)");
+        assert!(grammar_parity_not_graded(&summary).is_some());
+
+        summary.passed = 8;
+        summary.skipped_probes = 0;
+        assert_eq!(grammar_parity_axis(&summary).status, super::super::AxisStatus::Pass);
+        assert_eq!(grammar_parity_not_graded(&summary), None);
+    }
+
+    #[test]
+    fn an_audit_whose_grammars_have_no_probe_reports_the_parity_axis() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.path().join(name), text).expect("write");
+        };
+        write(
+            "spec.kayo",
+            "tokens L { Num : Int = \"[0-9]+\", }\nenum E { Lit(Int) }\n\
+             grammar G : L <-> E { E { n:Num <-> E::Lit(n) where { requires true; }; } }\n\
+             fn run(s: Str) -> Str { s }\ntest t { run(\"1\") == \"1\" }\n",
+        );
+        write("a.txt", "1");
+        write(
+            "hillclimb.toml",
+            "[spec]\nentry = \"spec.kayo\"\ndriver = \"source\"\neval = \"run\"\n\
+             [[case]]\nid = \"a\"\nfile = \"a.txt\"\nexpect = \"ok:1\"\n",
+        );
+        let opts = AuditOptions {
+            legs: vec![CompareLeg::CoreEval, CompareLeg::Native],
+            legs_source: super::super::LegsSource::Cli,
+            run_mutations: false,
+            run_prove: false,
+            ..AuditOptions::default()
+        };
+        let report =
+            super::super::run_audit(&dir.path().join("hillclimb.toml"), &opts).expect("audit");
+        let axis = report.axes.iter().find(|a| a.key == "grammar-gen-parity").expect("axis");
+        assert_eq!((axis.passed, axis.uncovered), (0, 1), "{axis:?}");
+        assert!(report.gaps.iter().any(|g| g.id == "grammar-parity-not-graded"));
+    }
+
+    #[test]
+    fn audit_transforms_use_the_shared_checker_on_the_entry_module() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let entry = dir.path().join("main.kayo");
+        std::fs::write(dir.path().join("lib.kayo"), "pub fn inc(x: Int) -> Int { x + 1 }\n")
+            .expect("write");
+        let main = "import lib::{inc};\nfn two() -> Int { inc(1) }\ntest t { two() }\n";
+        std::fs::write(&entry, main).expect("write");
+        for path in [dir.path(), entry.as_path()] {
+            assert_eq!(check_entry_transforms(path).expect("spec"), Vec::<String>::new());
+        }
+        std::fs::write(&entry, main.replace("test t", "fn __kayo_transform_probe() -> Int { 1 }\ntest t"))
+            .expect("write");
+        let core = load_and_elaborate_with_overrides(&entry, &BTreeMap::new()).expect("spec").1;
+        let summary = audit_core_transforms(&core, 0, &entry, dir.path(), false, &[]);
+        assert!(
+            summary.failures.iter().any(|f| f.starts_with("source-transform: IndependentFn:")),
+            "{:?}",
+            summary.failures
+        );
+        assert_eq!(summary.checks_total - summary.checks_passed, 1, "{:?}", summary.failures);
     }
 
     #[test]

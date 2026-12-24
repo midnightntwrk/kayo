@@ -8,6 +8,7 @@ use super::{
     FlowAuditMetadata, FlowPropertyResult, GapItem, GapSeverity, LegCellStatus, LegHeader,
     LegRunStatus, ProofAuditSummary, SpecCoverageReport, SubjectRow,
 };
+use crate::lang::backend::lean::obligations::Check;
 use crate::lang::hillclimb::MutationKillReport;
 
 /// Disjoint per-determination counts whose sum is the corpus length.
@@ -691,10 +692,9 @@ pub(super) fn finalize_audit_report(
             for (law, status) in &proofs.lean_checks {
                 if matches!(
                     status,
-                    crate::lang::backend::lean::obligations::Check::Falsified { .. }
-                        | crate::lang::backend::lean::obligations::Check::Error { .. }
+                    Check::Falsified { .. } | Check::Error { .. }
                 ) {
-                    soundness_failures.push(format!("KayoPlausible {status} for {law}"));
+                    soundness_failures.push(format!("Rust law search {status} for {law}"));
                 }
             }
             if proofs.laws_refuted > 0 {
@@ -703,35 +703,7 @@ pub(super) fn finalize_audit_report(
                     proofs.laws_refuted
                 ));
             }
-            for row in &proofs.laws {
-                if row.status == "refuted" {
-                    gaps.push(GapItem {
-                        severity: GapSeverity::Soundness,
-                        axis: "z3-laws".to_owned(),
-                        id: format!("{}::{}", row.case_id, row.law_name),
-                        file: cases
-                            .iter()
-                            .find(|c| c.id == row.case_id)
-                            .map(|c| c.path.clone()),
-                        summary: format!("Z3 refuted law `{}`: {}", row.law_name, row.detail),
-                        action: "Fix law/rule counterexample exposed by Z3".to_owned(),
-                    });
-                } else if row.status == "unknown"
-                    && flow_meta.audit.laws != super::LawsRequirement::AllProved
-                {
-                    gaps.push(GapItem {
-                        severity: GapSeverity::Proof,
-                        axis: "z3-laws".to_owned(),
-                        id: format!("{}::{}", row.case_id, row.law_name),
-                        file: cases
-                            .iter()
-                            .find(|c| c.id == row.case_id)
-                            .map(|c| c.path.clone()),
-                        summary: format!("Z3 inconclusive on `{}`: {}", row.law_name, row.detail),
-                        action: "Discharge via Lean 4 or tighten SMT fragment".to_owned(),
-                    });
-                }
-            }
+            gaps.extend(law_gaps(&proofs, flow_meta.audit.laws, &cases));
         }
         let ov_total = proofs.overlaps_disjoint + proofs.overlaps_found + proofs.overlaps_unknown;
         if ov_total > 0 {
@@ -1121,6 +1093,85 @@ pub(super) fn finalize_audit_report(
     }
 }
 
+/// Gaps of every law that is false, not proved, or not checked because a tool failed.
+///
+/// A law with a counterexample has the ID prefix `falsified_law::`, and its action never asks for
+/// a proof.
+fn law_gaps(
+    proofs: &ProofAuditSummary,
+    requirement: super::LawsRequirement,
+    cases: &[CaseAuditEntry],
+) -> Vec<GapItem> {
+    let gap = |severity, law: &str, prefix: &str, summary: String, action: &str| GapItem {
+        severity,
+        axis: "z3-laws".to_owned(),
+        id: format!("{prefix}{law}"),
+        file: cases
+            .iter()
+            .filter(|c| law.strip_prefix(c.id.as_str()).is_some_and(|l| l.starts_with("::")))
+            .max_by_key(|c| c.id.len())
+            .map(|c| c.path.clone()),
+        summary,
+        action: action.to_owned(),
+    };
+    let mut gaps = Vec::new();
+    for (law, check) in &proofs.lean_checks {
+        match check {
+            Check::Falsified { witness, .. } => gaps.push(gap(
+                GapSeverity::Soundness,
+                law,
+                "falsified_law::",
+                format!("Law `{law}` is false; counterexample: {witness}"),
+                "Fix the law or the declarations it uses; a false law has no proof",
+            )),
+            Check::Error { message } => gaps.push(gap(
+                GapSeverity::Soundness,
+                law,
+                "",
+                format!("Rust law search failed on `{law}`: {message}"),
+                "Fix the law search error and rerun the audit",
+            )),
+            Check::Passed { .. } | Check::GaveUp { .. } => {}
+        }
+    }
+    for row in &proofs.laws {
+        let law = format!("{}::{}", row.case_id, row.law_name);
+        match row.status.as_str() {
+            "refuted" => gaps.push(gap(
+                GapSeverity::Soundness,
+                &law,
+                "falsified_law::",
+                format!("Z3 refuted law `{}`: {}", row.law_name, row.detail),
+                "Fix law/rule counterexample exposed by Z3",
+            )),
+            "tool-error" => gaps.push(gap(
+                GapSeverity::Proof,
+                &law,
+                "",
+                format!("Z3 failed on `{}`: {}", row.law_name, row.detail),
+                "Fix the Z3 error and rerun the audit",
+            )),
+            "unknown"
+                if requirement != super::LawsRequirement::AllProved
+                    && !matches!(
+                        proofs.lean_checks.get(&law),
+                        Some(Check::Falsified { .. } | Check::Error { .. })
+                    ) =>
+            {
+                gaps.push(gap(
+                    GapSeverity::Proof,
+                    &law,
+                    "",
+                    format!("Z3 inconclusive on `{}`: {}", row.law_name, row.detail),
+                    "Discharge via Lean 4 or tighten SMT fragment",
+                ));
+            }
+            _ => {}
+        }
+    }
+    gaps
+}
+
 /// Scores specification self-tests by leg. Every leg that ran without passing is a soundness
 /// failure, including an `Incomplete` leg.
 fn self_test_axis(
@@ -1241,7 +1292,9 @@ fn canonical_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::{CaseTally, self_test_axis};
+    use super::{CaseTally, Check, ProofAuditSummary, law_gaps, self_test_axis};
+    use crate::lang::audit::LawsRequirement;
+    use crate::lang::prove::ProofLawRow;
     use crate::lang::audit::review::{ReviewLedger, reconcile_case};
     use crate::lang::audit::{AxisStatus, CaseAuditEntry, CaseKind, GapSeverity, LegCell, LegCellStatus};
     use std::collections::BTreeMap;
@@ -1281,6 +1334,92 @@ mod tests {
             review: reconcile_case(id, Path::new(id), "", &ReviewLedger::default(), None),
             source: String::new(),
         }
+    }
+
+    #[test]
+    fn false_and_failed_laws_are_gaps_that_never_ask_for_a_proof() {
+        let row = |law_name: &str, status: &str| ProofLawRow {
+            case_id: "spec".to_owned(),
+            law_name: law_name.to_owned(),
+            status: status.to_owned(),
+            discharge: None,
+            detail: "detail".to_owned(),
+        };
+        let falsified = Check::Falsified {
+            witness: "[0, 0, 0]".to_owned(),
+            shrink_steps: 1,
+            seed: "7".to_owned(),
+        };
+        let error = Check::Error {
+            message: "no generated value".to_owned(),
+        };
+        let proofs = ProofAuditSummary {
+            laws: vec![
+                row("wrong", "unknown"),
+                row("broken", "unknown"),
+                row("open", "unknown"),
+                row("refuted", "refuted"),
+                row("crashed", "tool-error"),
+                row("proved", "proved"),
+            ],
+            lean_checks: BTreeMap::from([
+                ("spec::wrong".to_owned(), falsified),
+                ("spec::broken".to_owned(), error),
+                ("spec::open".to_owned(), Check::Passed { tests: 500 }),
+            ]),
+            ..ProofAuditSummary::default()
+        };
+        let cases = [case("spec", "finished", true, &[])];
+        for requirement in [LawsRequirement::default(), LawsRequirement::AllProved] {
+            let gaps = law_gaps(&proofs, requirement, &cases);
+            let mut expected = vec![
+                ("spec::broken", GapSeverity::Soundness),
+                ("falsified_law::spec::wrong", GapSeverity::Soundness),
+                ("spec::open", GapSeverity::Proof),
+                ("falsified_law::spec::refuted", GapSeverity::Soundness),
+                ("spec::crashed", GapSeverity::Proof),
+            ];
+            if requirement == LawsRequirement::AllProved {
+                expected.remove(2);
+            }
+            let found: Vec<_> = gaps.iter().map(|g| (g.id.as_str(), g.severity)).collect();
+            assert_eq!(found, expected);
+            for gap in &gaps {
+                assert_eq!(gap.file.as_deref(), Some("spec.kayo"));
+                assert_eq!(gap.action.contains("Lean"), gap.id == "spec::open", "{gap:?}");
+            }
+            assert!(gaps[1].summary.contains("counterexample: [0, 0, 0]"));
+        }
+    }
+
+    #[test]
+    fn next_lists_a_law_falsified_by_the_search_first() {
+        use crate::lang::audit::next_worklist::{NextWorklist, WorklistKind};
+        use crate::lang::audit::{AuditOptions, html::render_audit_html, run_audit};
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("laws.kayo");
+        let source = "law too_short: forall xs: List<Int>. List::len(xs) < 3;\ntest t { 1 }\n";
+        std::fs::write(&file, source).expect("write");
+        let report = run_audit(
+            &file,
+            &AuditOptions {
+                legs: vec![crate::lang::compare::CompareLeg::CoreEval],
+                run_mutations: false,
+                ..AuditOptions::default()
+            },
+        )
+        .expect("audit");
+        let next = NextWorklist::from_report(&report, 1);
+        assert_eq!(next.items[0].id, "falsified_law::laws::too_short");
+        assert_eq!(next.items[0].kind, WorklistKind::OpenLaw);
+        assert!(next.items[0].summary.contains("[0, 0, 0]"));
+        assert!(report.gaps.iter().all(|g| !g.action.contains("Discharge via Lean")));
+        let prefix = "Rust law search falsified [[0, 0, 0]]";
+        assert!(report.soundness_failures.iter().any(|f| f.starts_with(prefix)));
+        assert!(render_audit_html(&report, false).contains(prefix));
     }
 
     #[test]

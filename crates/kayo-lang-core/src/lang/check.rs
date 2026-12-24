@@ -11,7 +11,8 @@ use crate::lang::ast::{
     FormatTarget,
     GrammarDeclBlock, GrammarItemDecl, GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem,
     MappingArm, MappingDecl, Param, Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat,
-    StructDecl, TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, WhereClause,
+    StructDecl, TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, VariantKind,
+    WhereClause,
 };
 use crate::lang::compose::{
     SubmachineContext, check_fn_linearity, check_test_linearity, elaborate_hierarchical_machine,
@@ -302,6 +303,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     let max_ast_depth = kayo_budget::HostBudgetLimits::default().ast_depth;
     super::ast::check_ast_depth(program, max_ast_depth)?;
     check_const_nat_bounds_i64(program)?;
+    check_param_names(program)?;
     let desugared = super::desugar::desugar_program(program)?;
     let program = &desugared;
     super::ast::check_ast_depth(program, max_ast_depth)?;
@@ -798,11 +800,100 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
         Err(e) => return Err(e),
     };
     super::variant_cover::enforce_opted_in(program, &core)?;
+    check_initial_states(program)?;
     if let Some(error) = out_of_range {
         return Err(error);
     }
     v2::check_const_nat_ranges(program)?;
     Ok(core)
+}
+
+/// The parameters of one declaration have distinct names.
+fn check_param_names(program: &Program) -> Result<(), LangError> {
+    fn distinct<'p>(
+        owner: &str,
+        params: impl IntoIterator<Item = (&'p String, Span)>,
+    ) -> Result<(), LangError> {
+        let mut seen = BTreeSet::new();
+        for (name, span) in params {
+            if !seen.insert(name) {
+                return Err(LangError::refusal(
+                    "duplicate-declaration",
+                    span,
+                    format!("duplicate parameter `{name}` in `{owner}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn params(owner: &str, ps: &[Param]) -> Result<(), LangError> {
+        distinct(owner, ps.iter().map(|p| (&p.name, p.span)))
+    }
+    fn law(l: &LawDecl) -> Result<(), LangError> {
+        match &l.body {
+            LawBody::ForallVal { params: ps, .. } => params(&l.name, ps),
+            LawBody::Expr(_) | LawBody::Steps { .. } | LawBody::Runs { .. } => Ok(()),
+        }
+    }
+    for item in &program.items {
+        match item {
+            TopItem::Fn(f) => params(&f.name, &f.params)?,
+            TopItem::Query(q) => params(&q.name, &q.params)?,
+            TopItem::Relation(r) => params(&r.name, &r.params)?,
+            TopItem::Law(l) => law(l)?,
+            TopItem::LawGroup(g) => g.laws.iter().try_for_each(law)?,
+            TopItem::Effect(h) | TopItem::Abi(h) => {
+                h.fns.iter().try_for_each(|f| params(&f.name, &f.params))?;
+                h.rules
+                    .iter()
+                    .try_for_each(|r| params(&r.name, &r.params))?;
+                h.laws.iter().try_for_each(law)?;
+            }
+            TopItem::Grammar(g) => {
+                for d in &g.items {
+                    if let GrammarItemDecl::NonTermBlock {
+                        name, params: ps, ..
+                    } = d
+                    {
+                        params(name, ps)?;
+                    }
+                }
+            }
+            TopItem::Machine(m) => {
+                for mi in &m.items {
+                    if let MachineItem::Rule(r) = mi {
+                        let inputs = r.input.iter().chain(&r.extra_inputs);
+                        distinct(&r.name, inputs.map(|(n, _)| (n, r.span)))?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `init` builds the first state of a machine, so that state has no payload.
+fn check_initial_states(program: &Program) -> Result<(), LangError> {
+    for item in &program.items {
+        let TopItem::Machine(m) = item else { continue };
+        for mi in &m.items {
+            if let MachineItem::States(states, _) = mi
+                && let Some(first) = states.first()
+                && !matches!(first.kind, VariantKind::Unit)
+            {
+                return Err(LangError::refusal(
+                    "ctor-arity-mismatch",
+                    first.span,
+                    format!(
+                        "initial state `{}` of machine `{}` has a payload that `init` cannot supply",
+                        first.name, m.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn expand_tape_decls(
@@ -4804,6 +4895,32 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
                 assert_eq!(code(&src).as_deref(), want, "{src}");
             }
         }
+    }
+
+    #[test]
+    fn duplicate_parameter_names_are_refused() {
+        for src in [
+            "fn f(x: U8, x: U8) -> U8 { x }",
+            "query q(x: U8, x: U8) -> U8 { x }",
+            "#[proof_only] relation r(x: U8, x: U8);",
+            "law l: forall x: U8, x: U8. x == x;",
+            "effect H { fn f(x: U8, x: U8) -> U8; }",
+            "abi A { rule go(x: U8, x: U8); }",
+            "machine M { tapes { n: U8 } rule go(x: U8, x: U8) { n: _ => x } }",
+            "machine M { tapes { n: U8 } rule go(x: U8, y: U8, y: U8) { n: _ => x } }",
+        ] {
+            assert_eq!(refusal(elaborate(src)), "duplicate-declaration", "{src}");
+        }
+        elaborate("fn f(x: U8) -> U8 { x } fn g(x: U8, y: U8) -> U8 { y }").expect("distinct");
+    }
+
+    #[test]
+    fn initial_state_payloads_are_refused() {
+        for states in ["A(U8), B", "A { x: U8 }, B", "terminal A(U8)"] {
+            let src = format!("machine M {{ states {{ {states} }} tapes {{ n: U8 }} }}");
+            assert_eq!(refusal(elaborate(&src)), "ctor-arity-mismatch", "{src}");
+        }
+        elaborate("machine M { states { A, B(U8) } tapes { n: U8 } }").expect("a later payload");
     }
 
     #[test]

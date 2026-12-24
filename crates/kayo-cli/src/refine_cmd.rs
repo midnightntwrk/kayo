@@ -7,7 +7,11 @@
 //!
 //! Every root refinement with an executable `map` gets a `D0` stutter check: from related
 //! configurations, one abstract step must be matched by one implementation call and up to
-//! `--max-stutter` automatic implementation steps that restore the `map`.
+//! `--max-stutter` automatic implementation steps that restore the `map` and emit the same
+//! events of the variants in `observes`.
+//!
+//! The run is `inconclusive`, and does not exit cleanly, when `D0`, the constant-time check of
+//! `--secret`, or `--plausible-tactic` ends without a verdict.
 //!
 //! `--plausible-tactic` searches counterexamples of the frozen law goals with the Lean tactic
 //! `kayo_plausible` first; a counterexample rejects the package before any gate or kernel runs.
@@ -539,7 +543,8 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
     })
 }
 
-/// Related pairs whose steps are checked, per reachability class.
+/// Related pairs whose steps are checked, per reachability class, shared evenly by the initial
+/// typestates.
 const MAX_PAIRS: usize = 64;
 /// Sampled configurations of one machine per initial typestate.
 const CONFIG_ROWS: usize = 32;
@@ -680,11 +685,61 @@ impl<'a> Side<'a> {
         Err(stuck)
     }
 
-    fn event(&self, c: &Config) -> Val {
-        match self.trace(c).ok().and_then(|steps| steps.last().cloned()) {
-            Some(Val::Step { event, .. }) => *event,
-            _ => Val::None,
+    /// What the steps of `c` after its first `from` calls show: the return value of a call when
+    /// `returns`, and every event whose variant is in `events`.
+    fn observed(&self, c: &Config, from: usize, returns: bool, events: &BTreeSet<&str>) -> Vec<Val> {
+        let steps = self.trace(c).unwrap_or_default();
+        let mut out = Vec::new();
+        for (step, (rule, _)) in steps.iter().skip(1).zip(&c.script).skip(from) {
+            let Val::Step { event, .. } = step else {
+                continue;
+            };
+            let Val::Some(event) = &**event else {
+                continue;
+            };
+            if self.rule(rule).is_some_and(returns_value) {
+                if returns {
+                    out.push((**event).clone());
+                }
+                continue;
+            }
+            match &**event {
+                Val::Ctor(_, variant, args) if events.contains(variant.as_str()) => {
+                    out.push(Val::Ctor(String::new(), variant.clone(), args.clone()));
+                }
+                Val::CtorStruct(_, variant, fields) if events.contains(variant.as_str()) => {
+                    out.push(Val::CtorStruct(
+                        String::new(),
+                        variant.clone(),
+                        fields.clone(),
+                    ));
+                }
+                _ => {}
+            }
         }
+        out
+    }
+
+    /// Name of the typestate that `c` ends in.
+    fn typestate(&self, c: &Config) -> String {
+        match self.trace(c).ok().and_then(|steps| steps.last().cloned()) {
+            Some(Val::Step { state, .. }) => match *state {
+                Val::Ctor(_, name, _) | Val::CtorStruct(_, name, _) => name,
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    fn event_variants(&self, core: &'a CoreProgram) -> Vec<&'a str> {
+        let Some(TypeExpr::Named(name, _)) = &self.machine.emits else {
+            return Vec::new();
+        };
+        core.enums
+            .iter()
+            .filter(|e| &e.name == name)
+            .flat_map(|e| e.variants.iter().map(|v| v.name.as_str()))
+            .collect()
     }
 
     fn show(&self, c: &Config) -> String {
@@ -768,8 +823,12 @@ enum Label {
 
 /// Result of searching the schedules of one abstract step.
 enum Search {
-    /// The `map` holds again after this many automatic implementation steps.
+    /// The `map` holds again and the observations agree after this many automatic
+    /// implementation steps.
     Matched(usize, Config),
+    /// The `map` holds again, but no schedule shows the abstract observations. The configuration
+    /// is the first related one.
+    Diverged(Config),
     /// No schedule restores the `map`.
     Unmatched,
     /// An implementation step ended without a configuration.
@@ -781,6 +840,8 @@ struct Stutter<'a> {
     map: &'a FnDecl,
     imp: Side<'a>,
     spec: Side<'a>,
+    /// Event variants in `observes`.
+    events: BTreeSet<&'a str>,
     max: usize,
 }
 
@@ -791,6 +852,8 @@ struct StutterRun {
     failures: BTreeMap<String, (Reachability, String)>,
     interner: CodeInterner,
     pairs: [usize; 2],
+    /// Why an entry of `observes` was not compared.
+    unmatched: Vec<String>,
     refused: usize,
     schedules: BTreeMap<usize, usize>,
 }
@@ -811,12 +874,23 @@ impl Stutter<'_> {
         out == EvalOutcome::Finished(Val::Bool(true))
     }
 
-    /// Looks for a schedule of `first..=max` automatic steps from `imp` that relates it to `spec`.
-    fn search(&self, imp: &Config, spec: &Config, first: usize) -> Search {
+    /// Looks for a schedule of `first..=max` automatic steps from `imp` that relates it to `spec`
+    /// and is accepted by `agrees`.
+    fn search(
+        &self,
+        imp: &Config,
+        spec: &Config,
+        first: usize,
+        agrees: impl Fn(&Config) -> bool,
+    ) -> Search {
         let mut cur = imp.clone();
+        let mut diverged = None;
         for taken in 0..=self.max {
             if taken >= first && self.related(&cur, spec) {
-                return Search::Matched(taken, cur);
+                if agrees(&cur) {
+                    return Search::Matched(taken, cur);
+                }
+                diverged.get_or_insert_with(|| cur.clone());
             }
             if taken == self.max {
                 break;
@@ -824,10 +898,11 @@ impl Stutter<'_> {
             match self.imp.automatic(&cur) {
                 Ok(next) => cur = next,
                 Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => break,
+                Err(_) if diverged.is_some() => break,
                 Err(end) => return Search::Ended(end),
             }
         }
-        Search::Unmatched
+        diverged.map_or(Search::Unmatched, Search::Diverged)
     }
 
     /// Checks `label` from a related pair and returns the related pair after it.
@@ -857,34 +932,41 @@ impl Stutter<'_> {
             && [&self.spec, &self.imp]
                 .iter()
                 .all(|side| side.rule(name).is_some_and(returns_value));
-        let seen = |related: bool, value: Val| {
-            let value = if returns { value } else { Val::Unit };
-            EvalOutcome::Finished(Val::Tuple(Box::new(Val::Bool(related)), Box::new(value)))
+        let seen = |related: bool, shown: Vec<Val>| {
+            EvalOutcome::Finished(Val::Tuple(
+                Box::new(Val::Bool(related)),
+                Box::new(Val::List(shown.into())),
+            ))
         };
+        let shown_by_imp =
+            |c: &Config| self.imp.observed(c, imp.script.len(), returns, &self.events);
         let mut next = None;
         let (want, have) = match (after_spec, after_imp) {
             (Ok(s), Ok(i)) => {
-                let want = seen(true, self.spec.event(&s));
-                let returned = self.imp.event(&i);
-                let have = match self.search(&i, &s, first) {
+                let shown = self
+                    .spec
+                    .observed(&s, spec.script.len(), returns, &self.events);
+                let have = match self.search(&i, &s, first, |c| shown_by_imp(c) == shown) {
                     Search::Matched(taken, i) => {
                         *run.schedules.entry(taken).or_default() += 1;
+                        let have = seen(true, shown_by_imp(&i));
                         next = Some((i, s));
-                        seen(true, returned)
+                        have
                     }
-                    Search::Unmatched => seen(false, returned),
+                    Search::Diverged(i) => seen(true, shown_by_imp(&i)),
+                    Search::Unmatched => seen(false, shown_by_imp(&i)),
                     Search::Ended(end) => end,
                 };
-                (want, have)
+                (seen(true, shown), have)
             }
             (Err(s), Ok(i)) => {
                 let have = match label {
                     Label::Automatic => self.ending(&i),
-                    Label::Call(_) => seen(true, Val::Unit),
+                    Label::Call(_) => seen(true, Vec::new()),
                 };
                 (s, have)
             }
-            (Ok(_), Err(i)) => (seen(true, Val::Unit), i),
+            (Ok(_), Err(i)) => (seen(true, Vec::new()), i),
             (Err(s), Err(i)) => (s, i),
         };
         if want == have && matches!(want, EvalOutcome::Refused(_)) {
@@ -927,14 +1009,30 @@ impl Stutter<'_> {
         EvalOutcome::Finished(Val::Unit)
     }
 
-    fn labels(&self, observes: &[String], types: &TypeGen<'_>, tested: &[Call]) -> Vec<Label> {
+    /// Labels to check, and why each entry of `observes` without one is not compared.
+    fn labels(
+        &self,
+        observes: &[String],
+        types: &TypeGen<'_>,
+        tested: &[Call],
+    ) -> (Vec<Label>, Vec<String>) {
         let mut labels = Vec::new();
+        let mut unmatched = Vec::new();
         if self.imp.is_automatic() || self.spec.is_automatic() {
             labels.push(Label::Automatic);
         }
         for name in observes {
-            let (Some(i), Some(s)) = (self.imp.rule(name), self.spec.rule(name)) else {
-                continue;
+            let (i, s) = match (self.imp.rule(name), self.spec.rule(name)) {
+                (Some(i), Some(s)) => (i, s),
+                (None, None) if self.events.contains(name.as_str()) => continue,
+                (i, _) => {
+                    let side = if i.is_some() { &self.spec } else { &self.imp };
+                    unmatched.push(format!(
+                        "`{name}` is not a callable rule of `{}`",
+                        side.machine.name
+                    ));
+                    continue;
+                }
             };
             let params = |r: &RuleDecl| -> Vec<TypeExpr> {
                 r.input
@@ -944,7 +1042,18 @@ impl Stutter<'_> {
                     .collect()
             };
             if params(i) != params(s) {
+                unmatched.push(format!(
+                    "`{name}` takes different inputs in `{}` and `{}`",
+                    self.imp.machine.name, self.spec.machine.name
+                ));
                 continue;
+            }
+            if (i.ret_expr.is_some() || s.ret_expr.is_some())
+                && !(returns_value(i) && returns_value(s))
+            {
+                unmatched.push(format!(
+                    "the return value of `{name}` is hidden by an event or missing on one side"
+                ));
             }
             let columns: Vec<Vec<Val>> = params(s)
                 .iter()
@@ -960,13 +1069,17 @@ impl Stutter<'_> {
                     calls.push(call);
                 }
             }
+            if calls.is_empty() {
+                unmatched.push(format!("`{name}` has an input type without sampled values"));
+            }
             labels.extend(calls.into_iter().map(Label::Call));
         }
-        labels
+        (labels, unmatched)
     }
 
     /// Related start pairs that no run from a test is known to reach. A specification
     /// configuration also takes the values of the implementation tapes of the same name and type.
+    /// The initial typestates of the implementation take turns, so each gets a share of the cap.
     fn sampled_pairs(&self, types: &TypeGen<'_>) -> Vec<(Config, Config)> {
         let config = |start: usize, tapes: &Tapes| Config {
             start,
@@ -974,8 +1087,9 @@ impl Stutter<'_> {
             script: Vec::new(),
         };
         let spec_rows = self.spec.sampled(types);
-        let mut out = Vec::new();
+        let mut by_start: Vec<VecDeque<(Config, Config)>> = Vec::new();
         for imp_start in 0..self.imp.programs.len() {
+            let mut out = VecDeque::new();
             for i in self.imp.sampled(types) {
                 let shared: Vec<&str> = self
                     .spec
@@ -1006,16 +1120,61 @@ impl Stutter<'_> {
                     .filter(|spec| self.related(&imp, spec));
                 let nearest = partners.next();
                 let farthest = partners.next_back();
-                for spec in nearest.into_iter().chain(farthest) {
-                    out.push((imp.clone(), spec));
-                    if out.len() == MAX_PAIRS {
-                        return out;
-                    }
-                }
+                out.extend(
+                    nearest
+                        .into_iter()
+                        .chain(farthest)
+                        .map(|spec| (imp.clone(), spec)),
+                );
             }
+            by_start.push(out);
         }
-        out
+        take_turns(by_start, MAX_PAIRS)
     }
+}
+
+/// Related pairs to check, by the typestates of both sides.
+#[derive(Default)]
+struct Frontier(BTreeMap<[String; 2], Waiting>);
+
+/// Pairs of one combination of typestates, with the number taken so far.
+#[derive(Default)]
+struct Waiting {
+    taken: usize,
+    pairs: VecDeque<(Config, Config)>,
+}
+
+impl Frontier {
+    fn push(&mut self, stutter: &Stutter<'_>, pair: (Config, Config)) {
+        let key = [
+            stutter.imp.typestate(&pair.0),
+            stutter.spec.typestate(&pair.1),
+        ];
+        self.0.entry(key).or_default().pairs.push_back(pair);
+    }
+
+    /// The oldest pair of the typestates with the fewest pairs taken.
+    fn pop(&mut self) -> Option<(Config, Config)> {
+        let next = self
+            .0
+            .values_mut()
+            .filter(|w| !w.pairs.is_empty())
+            .min_by_key(|w| w.taken)?;
+        next.taken += 1;
+        next.pairs.pop_front()
+    }
+}
+
+/// Up to `cap` items, one from each queue in turn.
+fn take_turns<T>(mut queues: Vec<VecDeque<T>>, cap: usize) -> Vec<T> {
+    let mut out = Vec::new();
+    while out.len() < cap && queues.iter().any(|q| !q.is_empty()) {
+        for q in &mut queues {
+            out.extend(q.pop_front());
+        }
+    }
+    out.truncate(cap);
+    out
 }
 
 /// `D0` of `refinement`: every abstract step from a pair of configurations related by the
@@ -1049,11 +1208,19 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
     };
     let side =
         |m| Side::new(core, m).map_err(|e| fail(format!("D0 probe program does not seal: {e}")));
+    let (imp_side, spec_side) = (side(imp)?, side(spec)?);
+    let events = imp_side
+        .event_variants(core)
+        .into_iter()
+        .chain(spec_side.event_variants(core))
+        .filter(|v| r.observes.iter().any(|o| o == v))
+        .collect();
     let stutter = Stutter {
         core,
         map,
-        imp: side(imp)?,
-        spec: side(spec)?,
+        imp: imp_side,
+        spec: spec_side,
+        events,
         max,
     };
     let types = TypeGen::new(core);
@@ -1063,44 +1230,42 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
         .chain(&spec_runs)
         .flat_map(|c| c.script.iter().cloned())
         .collect();
-    let labels = stutter.labels(&r.observes, &types, &tested);
+    let (labels, unmatched) = stutter.labels(&r.observes, &types, &tested);
     let start = |c: &Config| Config {
         script: Vec::new(),
         ..c.clone()
     };
-    let mut reached: VecDeque<(Config, Config)> = VecDeque::new();
+    let mut reached = Frontier::default();
     for i in &imp_runs {
         for s in &spec_runs {
             let pair = (start(i), start(s));
             if stutter.related(&pair.0, &pair.1) {
-                reached.push_back(pair);
+                reached.push(&stutter, pair);
             }
         }
     }
-    let mut run = StutterRun::default();
+    let mut run = StutterRun {
+        unmatched,
+        ..StutterRun::default()
+    };
     let mut seen = BTreeSet::new();
-    while let Some(pair) = reached.pop_front() {
-        let key = format!(
-            "{:?}",
-            [
-                stutter
-                    .imp
-                    .trace(&pair.0)
-                    .ok()
-                    .and_then(|t| t.last().cloned()),
-                stutter
-                    .spec
-                    .trace(&pair.1)
-                    .ok()
-                    .and_then(|t| t.last().cloned()),
-            ]
-        );
-        if run.pairs[0] == MAX_PAIRS || !seen.insert(key) {
+    while run.pairs[0] < MAX_PAIRS {
+        let Some(pair) = reached.pop() else {
+            break;
+        };
+        let last = |steps: Result<Vec<Val>, EvalOutcome>| steps.ok().and_then(|mut t| t.pop());
+        let ends = [
+            last(stutter.imp.trace(&pair.0)),
+            last(stutter.spec.trace(&pair.1)),
+        ];
+        if !seen.insert(format!("{ends:?}")) {
             continue;
         }
         run.pairs[0] += 1;
         for label in &labels {
-            reached.extend(stutter.check(&mut run, &pair, label, Reachability::Reached));
+            if let Some(next) = stutter.check(&mut run, &pair, label, Reachability::Reached) {
+                reached.push(&stutter, next);
+            }
         }
     }
     for pair in stutter.sampled_pairs(&types) {
@@ -1120,6 +1285,15 @@ fn grade_stutter(run: &StutterRun, max: usize) -> GateResult {
         run.refused
     );
     match d0_diff_fuzz(&run.observations) {
+        Ok(StageOutcome::Passed { evidence }) if !run.unmatched.is_empty() => {
+            Err(GateFailure::inconclusive(
+                GateId::D0,
+                format!(
+                    "`observes` is not compared in full: {}; {evidence}; {probes}",
+                    run.unmatched.join("; ")
+                ),
+            ))
+        }
         Ok(StageOutcome::Passed { evidence }) => {
             let schedules: Vec<String> = run
                 .schedules
@@ -1136,6 +1310,9 @@ fn grade_stutter(run: &StutterRun, max: usize) -> GateResult {
         Ok(skipped @ StageOutcome::Skipped { .. }) => Ok(skipped),
         Err(mut f) if f.kind == FailureKind::Inconclusive => {
             f.detail = format!("{}; {probes}", f.detail);
+            if !run.unmatched.is_empty() {
+                f.detail = format!("{}; not compared: {}", f.detail, run.unmatched.join("; "));
+            }
             Err(f)
         }
         Err(f) => {
@@ -1464,7 +1641,8 @@ pub struct RefineReport {
     /// `package`, `gate`, or `package+gate`.
     pub mode: &'static str,
     /// `accepted` (a comparator gate or `--verify-lean` accepted, nothing rejected),
-    /// `rejected`, [`RECEIPT_STATUS`], or `elaborated` (nothing judged by Lean).
+    /// `rejected`, [`RECEIPT_STATUS`], `inconclusive` (a requested check has no verdict), or
+    /// `elaborated` (nothing judged by Lean).
     pub verdict: &'static str,
     /// Package section.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1868,6 +2046,32 @@ pub fn premise_views(subject: &Subject) -> Result<Vec<PremiseView>, CliError> {
     Ok(out)
 }
 
+/// Verdict of [`RefineReport`]. A rejection wins over a requested check without a verdict.
+fn verdict_of(
+    subject: &Subject,
+    lean: Option<&LeanVerifyView>,
+    plausible: Option<&PlausibleView>,
+) -> &'static str {
+    let gate = subject.comparator.as_deref();
+    let adequacy = &subject.adequacy;
+    if gate.is_some_and(|r| r.status == RECEIPT_STATUS) {
+        RECEIPT_STATUS
+    } else if gate.is_some_and(|r| !r.accepted)
+        || lean.is_some_and(|v| !v.accepted)
+        || adequacy.iter().any(|a| a.contract_violation)
+    {
+        "rejected"
+    } else if plausible.is_some_and(|p| p.status != "passed")
+        || adequacy.iter().any(|a| a.undecided().next().is_some())
+    {
+        "inconclusive"
+    } else if gate.is_some() || lean.is_some() {
+        "accepted"
+    } else {
+        "elaborated"
+    }
+}
+
 /// Builds the refine report.
 ///
 /// # Errors
@@ -1935,22 +2139,11 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
     };
     let premises = premise_views(&subject)?;
     let lean_verify = lean.as_ref().and_then(|l| l.verify.as_ref());
-    let lean_ok = lean_verify.is_none_or(|v| v.accepted);
-    let gate_ok = subject.comparator.as_deref().is_none_or(|r| r.accepted);
-    let adequacy_ok = subject.adequacy.iter().all(|a| !a.contract_violation);
-    let receipt = subject
-        .comparator
-        .as_ref()
-        .is_some_and(|r| r.status == RECEIPT_STATUS);
-    let verdict = if receipt {
-        RECEIPT_STATUS
-    } else if !(gate_ok && lean_ok && adequacy_ok) {
-        "rejected"
-    } else if subject.comparator.is_some() || lean_verify.is_some() {
-        "accepted"
-    } else {
-        "elaborated"
-    };
+    let verdict = verdict_of(
+        &subject,
+        lean_verify,
+        plausible.as_ref().map(|(_, view)| view),
+    );
     let mode = match (&subject.package, &subject.comparator) {
         (Some(_), Some(_)) => "package+gate",
         (Some(_), None) => "package",
@@ -2298,5 +2491,212 @@ test i {{ Impl::init({{ key: 1, guess: 7, ok: false }}).check() }}
         let (clean, text) = refine(&vault("k != g"), &[], false);
         assert!(!clean, "{text}");
         assert!(text.contains("D0: failed [reachable]"), "{text}");
+    }
+
+    /// `Till::pay` emits `Paid(spec)` in the specification and `Paid(imp)` in the implementation.
+    fn till(spec: &str, imp: &str, observes: &str) -> CoreProgram {
+        kayo_dsl::lang::elaborate_spec(&format!(
+            "pub enum TillEvent {{ Paid(U64), Idle }}
+pub abi TillAbi {{ rule pay(); }}
+pub machine Till : TillAbi emits TillEvent {{
+    tapes {{ n: U64 }}
+    rule pay() {{ n: v => U64::wrapping_add(v, 1) }} where {{ emit TillEvent::Paid({spec}); }}
+}}
+pub machine FastTill : TillAbi emits TillEvent {{
+    tapes {{ n: U64 }}
+    rule pay() {{ n: v => U64::wrapping_add(v, 1) }} where {{ emit TillEvent::Paid({imp}); }}
+}}
+fn agree(i: Trace<FastTill>, s: Trace<Till>) -> Bool {{ i.last.tapes.n == s.last.tapes.n }}
+refinement FastRefinesBase : FastTill => Till {{ map = agree; observes = {{ {observes} }}; }}
+test s {{ Till::init({{ n: 4 }}).pay() }}
+test i {{ FastTill::init({{ n: 4 }}).pay() }}
+"
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    #[test]
+    fn d0_compares_the_payload_of_an_observed_event() {
+        let f = d0(&till("1", "2", "pay, Paid"), 8).expect_err("Paid(1) vs Paid(2)");
+        assert_eq!(f.kind, FailureKind::Violation, "{f}");
+        assert!(
+            f.witness.as_ref().is_some_and(|w| w.contains("Paid")),
+            "{f}"
+        );
+        for (imp, observes) in [("1", "pay, Paid"), ("2", "pay")] {
+            let same = d0(&till("1", imp, observes), 8);
+            assert!(
+                matches!(same, Ok(StageOutcome::Passed { .. })),
+                "{imp} {observes}: {same:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn d0_accepts_an_observed_event_from_a_later_automatic_step() {
+        let core = |payload: &str| {
+            kayo_dsl::lang::elaborate_spec(&format!(
+                "pub enum TillEvent {{ Paid(U64), Idle }}
+pub abi TillAbi {{ rule pay(); }}
+pub machine Till : TillAbi emits TillEvent {{
+    tapes {{ n: U64 }}
+    rule pay() {{ n: v => U64::wrapping_add(v, 1) }} where {{ emit TillEvent::Paid(1); }}
+}}
+pub machine FastTill : TillAbi emits TillEvent {{
+    tapes {{ n: U64, due: Bool }}
+    rule pay() {{ n: v => U64::wrapping_add(v, 1), due: false => true }}
+    rule bill {{ due: true => false }} where {{ emit TillEvent::Paid({payload}); }}
+}}
+fn agree(i: Trace<FastTill>, s: Trace<Till>) -> Bool {{
+    i.last.tapes.n == s.last.tapes.n && !i.last.tapes.due
+}}
+refinement FastRefinesBase : FastTill => Till {{ map = agree; observes = {{ pay, Paid }}; }}
+"
+            ))
+            .unwrap_or_else(|e| panic!("{e:?}"))
+        };
+        assert!(d0(&core("1"), 8).is_ok(), "{:?}", d0(&core("1"), 8));
+        let f = d0(&core("2"), 8).expect_err("the later event has another payload");
+        assert_eq!(f.kind, FailureKind::Violation, "{f}");
+    }
+
+    #[test]
+    fn d0_with_an_unmatched_observes_entry_is_inconclusive() {
+        let core = kayo_dsl::lang::elaborate_spec(
+            "pub abi BaseAbi { rule bump(); rule extra(); }
+pub abi FastAbi { rule bump(); }
+pub machine Base : BaseAbi {
+    tapes { n: U64 }
+    rule bump() { n: v => U64::wrapping_add(v, 1) }
+    rule extra() { n: v => v }
+}
+pub machine Fast : FastAbi {
+    tapes { n: U64 }
+    rule bump() { n: v => U64::wrapping_add(v, 1) }
+}
+fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool { i.last.tapes.n == s.last.tapes.n }
+refinement FastRefinesBase : Fast => Base { map = agree; observes = { bump, extra }; }
+",
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let f = d0(&core, 8).expect_err("`extra` is not compared");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+        assert!(
+            f.detail
+                .contains("`extra` is not a callable rule of `Fast`"),
+            "{f}"
+        );
+    }
+
+    /// The implementation adds `on` in its second typestate. The unshared tape `log` gives every
+    /// implementation sample two partners, so the first typestate alone can use the whole cap.
+    fn switch(on: &str) -> CoreProgram {
+        kayo_dsl::lang::elaborate_spec(&format!(
+            "pub machine Base {{
+    tapes {{ a: U64, b: U64, c: U64, log: U64 }}
+    rule tick {{ a: v => U64::wrapping_add(v, 1) }}
+}}
+pub machine Fast {{
+    states {{ Off, On }}
+    tapes {{ a: U64, b: U64, c: U64 }}
+    rule tick_off: Off -> Off {{ a: v => U64::wrapping_add(v, 1) }}
+    rule tick_on: On -> On {{ a: v => U64::wrapping_add(v, {on}) }}
+}}
+fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool {{
+    i.last.tapes.a == s.last.tapes.a && i.last.tapes.b == s.last.tapes.b && i.last.tapes.c == s.last.tapes.c
+}}
+refinement FastRefinesBase : Fast => Base {{ map = agree; }}
+"
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    #[test]
+    fn d0_samples_every_typestate() {
+        let Ok(StageOutcome::Passed { evidence }) = d0(&switch("1"), 8) else {
+            panic!("{:?}", d0(&switch("1"), 8));
+        };
+        assert!(
+            evidence.contains(&format!("{MAX_PAIRS} sampled related pair(s)")),
+            "{evidence}"
+        );
+        let f = d0(&switch("3"), 8).expect_err("the second typestate steps by three");
+        assert_eq!(f.kind, FailureKind::Violation, "{f}");
+        assert!(f.witness.as_ref().is_some_and(|w| w.contains("\"On\"")), "{f}");
+    }
+
+    #[test]
+    fn take_turns_shares_the_cap() {
+        let queues = vec![(0..9).collect(), VecDeque::from([10]), (20..29).collect()];
+        assert_eq!(take_turns(queues, 6), [0, 10, 20, 1, 21, 2]);
+    }
+
+    /// A package that passes every gate a run without a comparator can decide.
+    fn negated(map: &str) -> String {
+        format!(
+            "pub struct Vault {{ x: Int, pin: Int }}
+pub fn disclosed(s: Vault) -> Int {{ s.pin }}
+pub abi CounterAbi {{ rule bump(); rule total() -> Int; }}
+pub machine Base : CounterAbi {{
+    tapes {{ x: Int }}
+    rule bump() {{ x: n => n + 1 }}
+    rule total() -> Int {{ x: n }} where {{ n }}
+}}
+machine Neg : CounterAbi {{
+    tapes {{ y: Int }}
+    rule bump() {{ y: n => n - 1 }}
+    rule total() -> Int {{ y: n }} where {{ 0 - n }}
+}}
+fn agree(i: Trace<Neg>, s: Trace<Base>) -> Bool {{ i.last.tapes.y + s.last.tapes.x == 0 }}
+refinement NegRefinesBase : Neg => Base {{ {map} observes = {{ total, bump }}; }}
+test b0 {{ Base::init({{ x: 0 }}).total() }}
+test b1 {{ Base::init({{ x: 0 }}).bump().total() }}
+test b2 {{ Base::init({{ x: 5 }}).bump().bump().total() }}
+test n0 {{ Neg::init({{ y: 0 }}).total() }}
+test n1 {{ Neg::init({{ y: 0 }}).bump().total() }}
+test n2 {{ Neg::init({{ y: 5 }}).bump().bump().total() }}
+test related {{ agree(Neg::init({{ y: 0 }}).bump(), Base::init({{ x: 0 }}).bump()) }}
+"
+        )
+    }
+
+    fn verdict(source: &str, extra: &[&str]) -> (bool, serde_json::Value) {
+        let (clean, out) = refine(source, extra, true);
+        (clean, serde_json::from_str(&out).expect("json"))
+    }
+
+    #[test]
+    fn a_requested_check_without_a_verdict_is_not_clean() {
+        let (clean, report) = verdict(&negated(""), &[]);
+        assert!(clean, "{report:#}");
+        assert_eq!(report["verdict"], "elaborated", "{report:#}");
+
+        let mapped = negated("map = agree;");
+        let (clean, report) = verdict(&mapped, &[]);
+        assert!(clean, "{report:#}");
+        let unmatched = mapped
+            .replace("machine Base : CounterAbi", "machine Base : BaseAbi")
+            .replace("{ x: n } where { n }", "{ x: n } where { n }\n    rule peek() { x: n }")
+            .replace("observes = { total, bump }", "observes = { total, bump, peek }")
+            + "pub abi BaseAbi { rule bump(); rule total() -> Int; rule peek(); }\ntest p { Base::init({ x: 0 }).peek() }\n";
+        for (what, source, extra) in [
+            ("Q6", negated(""), &["--secret", "y"][..]),
+            ("D0", unmatched, &[]),
+        ] {
+            let (clean, report) = verdict(&source, extra);
+            assert!(!clean, "{what}: {report:#}");
+            assert_eq!(report["verdict"], "inconclusive", "{what}: {report:#}");
+        }
+        let (clean, text) = refine(&negated(""), &["--secret", "y"], false);
+        assert!(!clean, "{text}");
+        assert!(text.starts_with("refine [package]: INCONCLUSIVE"), "{text}");
+    }
+
+    #[test]
+    fn an_inconclusive_plausible_search_is_not_clean() {
+        let (clean, report) = verdict(&negated(""), &["--plausible-tactic"]);
+        assert!(!clean, "{report:#}");
+        assert_eq!(report["plausible"]["status"], "inconclusive", "{report:#}");
+        assert_eq!(report["verdict"], "inconclusive", "{report:#}");
     }
 }

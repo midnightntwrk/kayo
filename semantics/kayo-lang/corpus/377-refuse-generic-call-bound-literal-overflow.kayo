@@ -1,0 +1,10 @@
+// 377: an explicit generic argument gives a variable bound to a literal its width.
+fn id<T>(x: T) -> T {
+    x
+}
+
+test t {
+    let n = 200;
+    let k = id::<U8>(n);
+    k + k
+}

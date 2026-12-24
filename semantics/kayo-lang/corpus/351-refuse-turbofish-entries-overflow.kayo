@@ -1,0 +1,6 @@
+// 351: `Map::<U8, U8>::entries` returns `U8` values.
+test t {
+    List::map(Map::<U8, U8>::entries(Map::insert(Map::empty(), 1, 200)), |e| match e {
+        (_, v) => v + 100,
+    })
+}

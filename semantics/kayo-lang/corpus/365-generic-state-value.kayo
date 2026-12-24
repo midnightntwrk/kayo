@@ -1,0 +1,21 @@
+// 365: a test returns the state of a generic machine instance.
+machine L<const N: Nat> {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Off,
+        On,
+    }
+
+    rule on: Off -> On {
+        n: x => x,
+    }
+}
+
+test t {
+    let s = L::<4>::init({ n: 1 }).last.state;
+    let same = s == L::<4>::init({ n: 2 }).last.state;
+    (s, (same, s is L::Off))
+}

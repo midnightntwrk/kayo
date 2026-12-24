@@ -84,6 +84,7 @@ import helpers::{
     rule_body_diffs,
     rule_body_trans,
     rule_params_vec,
+    signed_pat,
     strip_inst,
     turbofish_inst,
     type_list_vec
@@ -1010,7 +1011,8 @@ partial fn normalize_pat(p: KPat) -> List<(MPat, (List<Str>, Bool))> {
         KPat::Or(l, r) => List::concat(normalize_pat(l), normalize_pat(r)),
         KPat::IntLit(n) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(n), []), [], false)],
         KPat::DecLit(n) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(n), []), [], false)],
-        KPat::HexLit(h) => [malt(MPat::Ctor("#lit:h:" ++ h, []), [], false)],
+        KPat::HexLit(h) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(hex_integer(h)), []), [], false)],
+        KPat::NegDecLit(_) | KPat::NegHexLit(_) | KPat::NegFloatLit(_) => normalize_pat(signed_pat(p)),
         KPat::FloatLit(s) => [malt(MPat::Ctor("#lit:f:" ++ s, []), [], false)],
         KPat::StrLit(s) => [malt(MPat::Ctor("#lit:s:" ++ s, []), [], false)],
         KPat::BoolTrue => [malt(MPat::Ctor("true", []), [], false)],
@@ -1585,7 +1587,7 @@ partial fn check_shape(p: KPat, whole: Option<KType>, env: CheckEnv, locals: Map
         Option::Some(KType::Generic(n, _)) => n,
         Option::Some(_) => "#",
     };
-    let fits = match p {
+    let fits = match signed_pat(p) {
         KPat::IntLit(n) | KPat::DecLit(n) => literal_fits(n, component_type(ty)),
         KPat::HexLit(h) => literal_fits(hex_integer(h), component_type(ty)),
         _ => true,
@@ -1595,10 +1597,10 @@ partial fn check_shape(p: KPat, whole: Option<KType>, env: CheckEnv, locals: Map
     } else {
         Result::Err("type-mismatch")
     })?;
-    let compatible = match p {
+    let compatible = match signed_pat(p) {
         KPat::BoolTrue | KPat::BoolFalse => ty == Option::Some(KType::Bool),
         KPat::StrLit(_) => ty == Option::Some(KType::Str),
-        KPat::IntLit(_) | KPat::DecLit(_) | KPat::HexLit(_) => match component_type(ty) {
+        KPat::IntLit(_) | KPat::DecLit(_) | KPat::HexLit(_) | KPat::Bits(_) => match component_type(ty) {
             KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 | KType::LiteralRange(_, _) => true,
             _ => false,
         },
@@ -5355,6 +5357,26 @@ fn block_emit_count(b: Option<KBlock>) -> Int {
     }
 }
 
+// The return expression of a rule: the first bare expression of its `where` block.
+fn rule_return(b: KBlock) -> Option<KExpr> {
+    match b {
+        KBlock::Empty => Option::None,
+        KBlock::Tail(e) | KBlock::ExprSeq(e, _) => Option::Some(e),
+        KBlock::StmtSeq(_, rest) => rule_return(rest),
+    }
+}
+
+// The return expression has the declared return type. `env` holds the binders of the `where` block.
+fn check_rule_return(wh: Option<KBlock>, ret_ty: Option<KType>, env: CheckEnv) -> Result<Unit, Str> {
+    match (wh, ret_ty) {
+        (Option::Some(b), Option::Some(t)) => match rule_return(b) {
+            Option::Some(e) => check_expected(e, t, env),
+            Option::None => Result::Ok(()),
+        },
+        _ => Result::Ok(()),
+    }
+}
+
 fn check_machine_rules(
     machine_name: Str,
     items: List<KMachineItem>,
@@ -5423,10 +5445,11 @@ fn check_machine_rules(
                     })?;
                     let scope = diff_scope(diffs, tps, state_env)?;
                     let where_scope = match opt_wh {
-                        Option::Some(wb) => check_block_static_env(wb, scope, true, true, has_emits, allowed_hooks)?,
+                        Option::Some(wb) => new CheckEnv { ..check_block_static_env(wb, new CheckEnv { ..scope, expected_ty: component_type(ret_ty) }, true, true, has_emits, allowed_hooks)?, expected_ty: scope.expected_ty },
                         Option::None => scope,
                     };
                     let _ = check_rule_diffs(diffs, tps, where_scope, has_emits, allowed_hooks)?;
+                    let _ = check_rule_return(opt_wh, ret_ty, where_scope)?;
                     let _ = (if has_resources(env) && is_guarded && params_hold_resource(ps_vec, env) {
                         Result::Err("guarded-rule-owned-input")
                     } else if has_resources(env) {
@@ -7318,8 +7341,74 @@ fn prefixed_names(keys: List<Str>, a: Str, b: Str, c: Str) -> List<Str> {
     })
 }
 
+fn param_names_dup(ps: List<KParam>) -> Bool {
+    has_dup_str(List::map(ps, |p| match p {
+        KParam::Param(n, _) => n,
+    }), Set::empty())
+}
+
+// Every parameter list that `item` declares outside a law.
+fn item_param_lists(item: KTopItem) -> List<List<KParam>> {
+    match item {
+        KTopItem::Fn(KFnDecl::Fn(_, _, _, ps, _, _, _) | KFnDecl::TransparentFn(_, _, _, ps, _, _, _) | KFnDecl::PartialFn(_, _, _, ps, _, _, _) | KFnDecl::TransparentPartialFn(_, _, _, ps, _, _, _)) => [ps],
+        KTopItem::Query(_, ps, _, _) | KTopItem::Relation(_, _, ps) => [ps],
+        KTopItem::Machine(md) => List::filter_map(v2_machine_parts(md).1, |mi| match mi {
+            KMachineItem::Rule(KRuleDecl::Rule(_, ps, _, _, _)) => Option::Some(rule_params_vec(ps)),
+            _ => Option::None,
+        }),
+        KTopItem::Effect(_, hs) => List::filter_map(hs, |h| match h {
+            KHookItem::FnSig(_, _, ps, _) => Option::Some(ps),
+            _ => Option::None,
+        }),
+        KTopItem::Abi(_, _, xs) => List::filter_map(xs, |x| match x {
+            KAbiItem::FnSig(_, ps, _) | KAbiItem::RuleSig(_, ps, _) => Option::Some(ps),
+            _ => Option::None,
+        }),
+        KTopItem::Grammar(_, _, _, ds) => List::filter_map(ds, |d| match d {
+            KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::ParamNonTermBlock(ps, _, _)) => Option::Some(ps),
+            _ => Option::None,
+        }),
+        _ => [],
+    }
+}
+
+fn law_param_list(l: KLawDecl) -> List<KParam> {
+    match l {
+        KLawDecl::Law(_, KLawBody::ForallVals(ps, _)) | KLawDecl::LawUsing(_, KLawBody::ForallVals(ps, _), _) | KLawDecl::Premise(_, KLawBody::ForallVals(ps, _), _) => ps,
+        _ => [],
+    }
+}
+
+// The parameters of one declaration have distinct names.
+fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
+    let lists = List::concat(List::fold(items, [], |acc, it| List::concat(acc, item_param_lists(it))), List::map(v2_all_laws(items), |l| law_param_list(l)));
+    if List::fold(lists, false, |dup, ps| dup || param_names_dup(ps)) {
+        Result::Err("duplicate-declaration")
+    } else {
+        Result::Ok(())
+    }
+}
+
+// `init` builds the first state of a machine, so that state has no payload.
+fn check_initial_states(items: List<KTopItem>) -> Result<Unit, Str> {
+    let members = List::fold(items, [], |acc, it| match it {
+        KTopItem::Machine(md) => List::concat(acc, v2_machine_parts(md).1),
+        _ => acc,
+    });
+    if List::fold(members, false, |bad, mi| bad || (match mi {
+        KMachineItem::States([KVariantDecl::Unit(_) | KVariantDecl::TermUnit(_), ..]) | KMachineItem::States([]) => false,
+        KMachineItem::States(_) => true,
+        _ => false,
+    })) {
+        Result::Err("ctor-arity-mismatch")
+    } else {
+        Result::Ok(())
+    }
+}
+
 // Callables share one name space, as do types, machines and effects.
 fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
+    let _ = check_param_names(items)?;
     let keys = List::fold(items, [], |acc, item| List::concat(acc, private_keys(item)));
     let callables = List::concat(prefixed_names(keys, "fn:", "query:", "law:"), prefixed_names(keys, "relation:", "relation:", "relation:"));
     let type_like = List::concat(prefixed_names(keys, "type:", "machine:", "hook:"), prefixed_names(keys, "abi:", "abi:", "abi:"));
@@ -9953,12 +10042,12 @@ fn top_item_generics(item: KTopItem) -> List<KGenericParam> {
 
 // The parameters of a header have distinct names, none of which is the reserved `Nat`. The first
 // parameter at fault decides the refusal.
-fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
+fn check_generic_names(items: List<KTopItem>) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
         [it, rest @ ..] => {
             let _ = check_header_names(v2_param_names(top_item_generics(it)), Set::empty())?;
-            check_param_names(rest)
+            check_generic_names(rest)
         },
     }
 }
@@ -9978,7 +10067,7 @@ fn check_header_names(names: List<Str>, seen: Set<Str>) -> Result<Unit, Str> {
 
 fn check_type_params_unique(prog: KProgram) -> Result<Unit, Str> {
     match prog {
-        KProgram::Program(items, _) => check_param_names(items),
+        KProgram::Program(items, _) => check_generic_names(items),
     }
 }
 
@@ -11655,6 +11744,7 @@ fn check_items(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
             let _ = check_member_laws(items, env1)?;
             let _ = check_tests_static(tests, env1)?;
             let _ = check_structural_items(items, env1, initial.seen_tapes_groups, initial.seen_tokens_groups)?;
+            let _ = check_initial_states(items)?;
             Result::Ok(new KChecked { prog: resolve_program_literals(items, tests, env1), env: env1 })
         },
     }

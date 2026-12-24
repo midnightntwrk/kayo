@@ -1,5 +1,7 @@
 # `kayo-lang` Delivery Roadmap & Status
 
+IMPORTANT: the following is fully AI-generated, and therefore should not be considered the roadmap of kayo. It should be considered as just an artifacts random LLMs wrote to (or forgot to write/update) at various points which may or may not actually capture the roadmap.
+
 This roadmap tracks the implementation and verification of `kayo-lang` as specified in [dsl-design.md](dsl-design.md).
 
 ## Completed Milestones

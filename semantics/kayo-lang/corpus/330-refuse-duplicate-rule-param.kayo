@@ -1,0 +1,14 @@
+// 330 (Refusal): A machine rule declares two parameters with one name (`duplicate-declaration`).
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    rule set(p: U8, p: U8) {
+        n: _ => p,
+    }
+}
+
+test refuse_duplicate_rule_param {
+    M::init({ n: 1 }).set(3, 4).last.tapes.n
+}
