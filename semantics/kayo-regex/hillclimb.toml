@@ -14,6 +14,10 @@ kind = "native"
 kind = "symbolic"
 
 [[subject]]
+kind = "kore-lean"
+domain = { exclude_tags = ["kore-lean-slow"] }
+
+[[subject]]
 kind = "lean"
 
 [[subject]]
@@ -81,7 +85,13 @@ expect = "ok:TFFFFFFFFFTTTFTT"
 [[case]]
 id = "08-bounds-and-nesting"
 file = "corpus/08-bounds-and-nesting.rxcase"
-expect = "ok:TFTTTTTFTTTTTTFTTTTFTTTF"
+expect = "ok:TFTTTTTFTTTTTFTTTTFTTTF"
+
+[[case]]
+id = "08b-long-literal-stress"
+file = "corpus/08b-long-literal-stress.rxcase"
+expect = "ok:T"
+tags = ["kore-lean-slow"]
 
 [[case]]
 id = "09-longest-prefix-scan"
@@ -298,7 +308,7 @@ cases = ["07-escapes-and-punctuation"]
 id = "bounds-repeat-expansion-and-nesting"
 category = "Portable Regex Dialect"
 description = "Exact {256} repeat cap, cumulative quantifier-expansion budget (<= 2048), and 64-level nesting cap accept at the boundary and reject past it"
-cases = ["08-bounds-and-nesting"]
+cases = ["08-bounds-and-nesting", "08b-long-literal-stress"]
 
 [[obligation]]
 id = "refuse-non-portable-regex-dialect"
