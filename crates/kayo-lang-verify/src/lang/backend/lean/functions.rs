@@ -9,12 +9,17 @@ use super::{
 use crate::lang::core_ir::{
     BinOp, BuiltinOp as B, CoreGenericParam, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp,
 };
+use crate::lang::analyze::StructuralMatch;
 use crate::lang::span::LangError;
 use crate::lang::backend::native::types::TypeCtx as Types;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
 };
+
+#[cfg(test)]
+#[path = "structural_mutual_tests.rs"]
+mod structural_mutual_tests;
 
 #[derive(Clone)]
 pub(super) struct TypeCtx {
@@ -26,6 +31,8 @@ pub(super) struct TypeCtx {
     coerced: BTreeSet<String>,
     pub groups: Vec<Vec<String>>,
     pub fuel: BTreeMap<String, String>,
+    /// Each member of a structural `mutual` block, with the least member of its block.
+    pub structural: BTreeMap<String, String>,
     pub timeout: BTreeSet<String>,
     pub world_fuel: BTreeSet<String>,
     entry_functions: BTreeSet<String>,
@@ -74,13 +81,21 @@ impl TypeCtx {
         }
         let mut groups = vec![];
         let mut fuel = BTreeMap::new();
+        let mut structural = BTreeMap::new();
         let mut timeout = BTreeSet::new();
         let mut pure = BTreeSet::new();
         let mut hook_fns = BTreeSet::new();
+        let by_name: BTreeMap<&str, &FnDecl> =
+            core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
         for mut group in tarjan_scc(adj.keys().copied(), &adj) {
             group.sort_unstable();
             let first = group[0];
-            let recursive = group.len() > 1
+            let block = structural_block(core, &base, &by_name, &group)
+                && group.iter().all(|n| adj[n].iter().all(|c| !timeout.contains(*c)));
+            if block {
+                structural.extend(group.iter().map(|n| ((*n).to_owned(), first.to_owned())));
+            }
+            let recursive = (!block && group.len() > 1)
                 || recursive_contracts.contains(first)
                 || matches!(
                     core.fn_recursion.get(first),
@@ -145,6 +160,7 @@ impl TypeCtx {
                     .is_some_and(|m| m == "core_ast")
                 && fuel.contains_key("run_machine_loop"),
             fuel,
+            structural,
             timeout,
             world_fuel: BTreeSet::new(),
             entry_functions: BTreeSet::new(),
@@ -231,6 +247,58 @@ impl TypeCtx {
             }
         }
     }
+}
+
+/// Whether `group`, in name order, is emitted as one structural `mutual` block, apart from the
+/// rule that no member calls a fuel-bounded function.
+///
+/// The Core classification holds for the group, no member uses a hook or decreases on an indexed
+/// data type, and Lean 4 patterns express every arm pattern of each `match` on a variable that
+/// holds a call into the group.
+fn structural_block(
+    core: &CoreProgram,
+    base: &Types,
+    by_name: &BTreeMap<&str, &FnDecl>,
+    group: &[&str],
+) -> bool {
+    let Some(scc) = core
+        .lean_structural_sccs()
+        .iter()
+        .find(|scc| scc.members.iter().map(|(n, _)| n.as_str()).eq(group.iter().copied()))
+    else {
+        return false;
+    };
+    scc.members.iter().all(|(name, index)| {
+        let f = by_name[name.as_str()];
+        let param = &f.params[*index];
+        !core.fn_effects.get(name).is_some_and(|ef| ef.uses_hooks)
+            && !super::mentions_indexed_data(core, &param.ty)
+            && recursive_matches_are_native(base, &f.body, group)
+    })
+}
+
+fn recursive_matches_are_native(base: &Types, e: &Expr, group: &[&str]) -> bool {
+    if let Expr::Match { scrutinee, arms, .. } = e
+        && matches!(scrutinee.as_ref(), Expr::Var(..))
+    {
+        let mut callees = BTreeSet::new();
+        for (_, arm) in arms {
+            collect_expr_callees(arm, &mut callees);
+        }
+        let native = |pat: &Pat| {
+            crate::lang::core_ir::expand_or(pat)
+                .iter()
+                .all(|alt| LeanEmitCtx::native_pat(base, alt, &mut BTreeSet::new()).is_some())
+        };
+        if group.iter().any(|n| callees.contains(*n)) && !arms.iter().all(|(pat, _)| native(pat)) {
+            return false;
+        }
+    }
+    let mut ok = true;
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        ok = ok && recursive_matches_are_native(base, child, group);
+    });
+    ok
 }
 
 fn is_int_type(t: &TypeExpr) -> bool {
@@ -700,14 +768,7 @@ fn function_ctx<'a>(
 }
 
 fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String {
-    let ef = core.fn_effects.get(&f.name);
-    let monad = if ef.is_some_and(|e| e.propagates_opt) {
-        LeanMonad::Opt
-    } else if ef.is_some_and(|e| e.propagates_err) {
-        LeanMonad::Err
-    } else {
-        LeanMonad::Res
-    };
+    let monad = fn_monad(core, f);
     // The direct equations apply a callee to its value arguments only and cast no index.
     if t.pure.contains(&f.name)
         && !t.coerced.contains(&f.name)
@@ -764,15 +825,87 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
         } else {
             format!("({finished} : KayoBody Unit Unit Empty {ty}).run (fun _ => .timeout)")
         }
-    } else if t.pure.contains(&f.name) {
-        format!("Id.run ({term} : Id {ty})")
     } else {
-        match monad {
-            LeanMonad::Res => term,
-            LeanMonad::Opt => format!("kayoFinishOpt ({term} : KayoOpt {ty})"),
-            LeanMonad::Err => format!("kayoFinishErr ({term} : KayoErr {err} {ty})"),
+        finish(t, f, monad, term)
+    }
+}
+
+fn fn_monad(core: &CoreProgram, f: &FnDecl) -> LeanMonad {
+    let ef = core.fn_effects.get(&f.name);
+    if ef.is_some_and(|e| e.propagates_opt) {
+        LeanMonad::Opt
+    } else if ef.is_some_and(|e| e.propagates_err) {
+        LeanMonad::Err
+    } else {
+        LeanMonad::Res
+    }
+}
+
+/// Runs the body `term` of the fuel-free function `f` in its result type.
+fn finish(t: &TypeCtx, f: &FnDecl, monad: LeanMonad, term: String) -> String {
+    let ty = lean_type(&f.ret_ty);
+    if t.pure.contains(&f.name) {
+        return format!("Id.run ({term} : Id {ty})");
+    }
+    match monad {
+        LeanMonad::Res => term,
+        LeanMonad::Opt => format!("kayoFinishOpt ({term} : KayoOpt {ty})"),
+        LeanMonad::Err => {
+            let err = match &f.ret_ty {
+                TypeExpr::Result(_, e) => lean_type(e),
+                _ => "Unit".into(),
+            };
+            format!("kayoFinishErr ({term} : KayoErr {err} {ty})")
         }
     }
+}
+
+/// Emits `fs`, in name order, as one `mutual` block of structurally recursive definitions.
+///
+/// Each definition is a `match` on its decreasing parameter, so that Lean derives one case of
+/// `mutual_induct` per arm. The block is followed by an alias of `mutual_induct` per member and
+/// by checks that Lean derives `eq_def` and `mutual_induct`.
+fn emit_structural_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, fs: &[&FnDecl]) {
+    out.push_str("@[expose] section\nmutual\n");
+    for &f in fs {
+        let Some(RecursionClass::Structural { param_index, .. }) = core.fn_recursion.get(&f.name)
+        else {
+            continue;
+        };
+        let param = &f.params[*param_index];
+        let Some(shape) = StructuralMatch::of(&f.body, param.id) else {
+            continue;
+        };
+        let monad = fn_monad(core, f);
+        let term = function_ctx(core, t, f, monad).emit_hoisted_match(
+            &shape,
+            param,
+            &f.ret_ty,
+            &|term| finish(t, f, monad, term),
+        );
+        let (ps, _) = signature(f, t);
+        let wrap = if t.pure.contains(&f.name) { "" } else { "KayoRes " };
+        let _ = writeln!(
+            out,
+            "def {}{ps} : {wrap}{} :=\n  {term}\ntermination_by structural {}",
+            t.fn_ident(&f.name),
+            lean_type(&f.ret_ty),
+            lean_ident(&param.name)
+        );
+    }
+    out.push_str("end\n");
+    let first = t.fn_ident(&fs[0].name);
+    for f in fs {
+        let _ = writeln!(out, "abbrev kayo_{}_mutual_induct := @{first}.mutual_induct", f.name);
+    }
+    for f in fs {
+        let _ = writeln!(
+            out,
+            "example : True := by have := @{}.eq_def; trivial",
+            t.fn_ident(&f.name)
+        );
+    }
+    let _ = writeln!(out, "example : True := by have := @{first}.mutual_induct; trivial\nend");
 }
 
 fn emit_fn_group(
@@ -785,6 +918,11 @@ fn emit_fn_group(
 ) {
     let name = &group[0];
     let out = project.source(Ns::Value, name);
+    if t.structural.contains_key(name) {
+        let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
+        emit_structural_group(out, core, t, &fs);
+        return;
+    }
     if let Some(tag) = t.fuel.get(name) {
         let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
         emit_group(out, core, t, tag, &fs);
@@ -842,7 +980,6 @@ pub(super) fn emit_lean_fns_topo(
             .is_some_and(|m| m == "ast");
         for (name, equations) in [
             ("match_pat", PATTERN_EQNS),
-            ("check_expr_static", CHECK_EQNS),
             ("eval_expr_eff", EVAL_EQNS),
         ] {
             if language && t.fuel.contains_key(name) {
@@ -1235,43 +1372,6 @@ theorem match_tuple_pat_pair (k : Nat) (p q : KPat) (a b : KVal) (env : KayoMap 
       simp only [KayoBody.opt, KayoProg.eval_opt, match_tuple_pat_request_eval, Bind.bind, Outcome.bind]
       cases __kayo_fn_match_tuple_pat_fuel k [q] b e <;> rfl
   | _ => rfl
-";
-
-const CHECK_EQNS: &str = r"
-theorem check_expr_static_Unit (k : Nat) (env : CheckEnv) (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) .Unit env w r em hs = .ok (.ok ()) := by
-  rw [check_expr_static_succ]
-  rfl
-
-theorem check_expr_static_Block (k : Nat) (b : KBlock) (env : CheckEnv)
-    (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) (.Block b) env w r em hs =
-      __kayo_fn_check_block_static_fuel k b env w r em hs := by
-  rw [check_expr_static_succ]
-  simp only [__kayo_body_check_expr_static, KayoBody.finish, KayoProg.run_finish, check_block_static_request_eval]
-  cases __kayo_fn_check_block_static_fuel k b env w r em hs <;> rfl
-
-theorem check_expr_static_Unconstrained (k : Nat) (t : KType) (env : CheckEnv)
-    (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) (.Unconstrained t) env w r em hs =
-      __kayo_fn_visible_types [t] env := by
-  rw [check_expr_static_succ]
-  simp only [__kayo_body_check_expr_static]
-  cases __kayo_fn_visible_types [t] env <;> rfl
-
-theorem normalize_pat_Var (k : Nat) (x : String) :
-    __kayo_fn_normalize_pat_fuel (k + 1) (.Var x) = .ok [(.Wild, [x], false)] := by
-  rw [normalize_pat_succ]
-  rfl
-
-theorem normalize_pat_Or (k : Nat) (l r : KPat) :
-    __kayo_fn_normalize_pat_fuel (k + 1) (.Or l r) =
-      (do let xs ← __kayo_fn_normalize_pat_fuel k l
-          let ys ← __kayo_fn_normalize_pat_fuel k r
-          pure (xs ++ ys)) := by
-  rw [normalize_pat_succ]
-  simp only [__kayo_body_normalize_pat, KayoProg.run_bind, normalize_pat_request_run]
-  cases __kayo_fn_normalize_pat_fuel k l <;> cases __kayo_fn_normalize_pat_fuel k r <;> rfl
 ";
 
 const EVAL_EQNS: &str = r#"

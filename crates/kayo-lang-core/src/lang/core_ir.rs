@@ -1006,6 +1006,33 @@ pub struct CoreProgram {
     digests: Option<std::sync::Arc<super::core_hash::CoreDigestTable>>,
     #[serde(skip)]
     executable: ExecutableCache,
+    #[serde(skip)]
+    lean_structural: LeanStructuralCache,
+}
+
+/// A function component that Lean 4 defines as one `mutual` block by structural recursion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeanStructuralScc {
+    /// The member functions in name order, each with the index of its decreasing parameter.
+    pub members: Vec<(String, usize)>,
+}
+
+/// Lazily computed [`CoreProgram::lean_structural_sccs`].
+///
+/// It is derived data: a clone starts empty, and it never takes part in comparison or output.
+#[derive(Default)]
+struct LeanStructuralCache(std::sync::OnceLock<Vec<LeanStructuralScc>>);
+
+impl Clone for LeanStructuralCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for LeanStructuralCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LeanStructuralCache")
+    }
 }
 
 /// Lazily computed [`CoreProgram::executable`]; `None` when the program is its own closed form.
@@ -1101,6 +1128,16 @@ impl CoreProgram {
         }
     }
 
+    /// The multi-member function components that satisfy rules 1 to 6 of
+    /// [`classify_lean_structural_scc`](super::analyze::classify_lean_structural_scc), in
+    /// dependency order. It is computed once per program.
+    #[must_use]
+    pub fn lean_structural_sccs(&self) -> &[LeanStructuralScc] {
+        self.lean_structural
+            .0
+            .get_or_init(|| super::analyze::classify_lean_structural_sccs(&self.data))
+    }
+
     fn seal_with_table(
         mut data: CoreProgramData,
         build_smt_plan: bool,
@@ -1144,6 +1181,7 @@ impl CoreProgram {
             data,
             digests: Some(table),
             executable: ExecutableCache::default(),
+            lean_structural: LeanStructuralCache::default(),
         };
         let divergent: Vec<&str> = sealed
             .data
@@ -1302,6 +1340,7 @@ impl CoreProgram {
             data: draft,
             digests: self.digests.clone(),
             executable: ExecutableCache::default(),
+            lean_structural: LeanStructuralCache::default(),
         })
     }
 
