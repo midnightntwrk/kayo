@@ -746,16 +746,18 @@ impl<'a> LeanEmitCtx<'a> {
     /// Lean cannot solve an index of `T` from the type of a member such as `Word (?A + ?B)`.
     fn ascribe_indexed(&self, term: String, ty: Option<&TypeExpr>) -> String {
         match ty {
-            Some(ty @ TypeExpr::Named(name, _))
-                if data_generics(self.core, name)
-                    .iter()
-                    .any(|g| matches!(g, CoreGenericParam::ConstNat { .. }))
-                    && !type_has_int(ty) =>
-            {
-                format!("({term} : {})", lean_type(ty))
-            }
+            Some(ty) if self.is_indexed_instance(ty) => format!("({term} : {})", lean_type(ty)),
             _ => term,
         }
+    }
+
+    /// Whether `ty` is a resolved instance of a data type that has a const `Nat` parameter.
+    fn is_indexed_instance(&self, ty: &TypeExpr) -> bool {
+        matches!(ty, TypeExpr::Named(name, _)
+            if data_generics(self.core, name)
+                .iter()
+                .any(|g| matches!(g, CoreGenericParam::ConstNat { .. }))
+                && !type_has_int(ty))
     }
 
     /// Rebindings `(x, cast)` of the variables that `pat` binds at a Lean type which differs
@@ -1285,9 +1287,8 @@ impl<'a> LeanEmitCtx<'a> {
             indexed |= cast != fv;
             assigns.push(format!("{} := {cast}", lean_ident(k)));
         }
-        // Lean cannot solve the indices of the struct from the type of a cast field.
         let ty_annot = match ty {
-            Some(ty) if indexed => lean_type(ty),
+            Some(ty) if indexed || self.is_indexed_instance(ty) => lean_type(ty),
             _ if tparams.is_empty() => name.to_owned(),
             _ => format!("{name}{}", " _".repeat(tparams.len())),
         };
@@ -1330,7 +1331,7 @@ impl<'a> LeanEmitCtx<'a> {
             })
             .collect();
         let app = if args.is_empty() {
-            format!("{owner}.{variant}")
+            self.ascribe_indexed(format!("{owner}.{variant}"), ty)
         } else {
             self.ascribe_indexed(format!("({owner}.{variant} {})", args.join(" ")), ty)
         };
@@ -2040,7 +2041,7 @@ impl<'a> LeanEmitCtx<'a> {
             ns.to_owned()
         };
         if as_.is_empty() {
-            return Term::Value(format!("{owner}.{op}"));
+            return Term::Value(self.ascribe_indexed(format!("{owner}.{op}"), ty));
         }
         let mut lets = Vec::new();
         let mut vars = as_

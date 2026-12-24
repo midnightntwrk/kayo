@@ -135,6 +135,9 @@ pub(super) const CAST: &str = "__kayo_cast";
 /// Index transport `T.__kayo_castList` of a list of a const-generic type `T`.
 pub(super) const CAST_LIST: &str = "__kayo_castList";
 const EXT: &str = "__kayo_ext";
+const X: &str = "__kayo_x";
+const Y: &str = "__kayo_y";
+const XS: &str = "__kayo_xs";
 
 impl<'a> Cast<'a> {
     fn new(name: &'a str, item: &'a DataItem<'a>) -> Option<Self> {
@@ -256,11 +259,11 @@ impl<'a> Cast<'a> {
             let mut eqs = String::new();
             for (i, f) in s.fields.iter().enumerate() {
                 let field = lean_ident(&f.name);
-                let _ = write!(eqs, " (h{i} : x.{field} = y.{field})");
+                let _ = write!(eqs, " (__kayo_h{i} : {X}.{field} = {Y}.{field})");
             }
             let _ = writeln!(
                 out,
-                "@[scoped ext, scoped grind ext] theorem {EXT}{types}{nats0} {{x y : {app}}}{eqs} : x = y := by\n  cases x; cases y; simp_all"
+                "@[scoped ext, scoped grind ext] theorem {EXT}{types}{nats0} {{{X} {Y} : {app}}}{eqs} : {X} = {Y} := by\n  cases {X}; cases {Y}; simp_all"
             );
         }
         if self.fieldwise() {
@@ -272,16 +275,16 @@ impl<'a> Cast<'a> {
                 let _ = write!(anonymous, " (_ : {n} = {n}')");
             }
             let fields: Vec<String> =
-                s.fields.iter().map(|f| format!("x.{}", lean_ident(&f.name))).collect();
+                s.fields.iter().map(|f| format!("{X}.{}", lean_ident(&f.name))).collect();
             let _ = writeln!(
                 out,
-                "@[scoped simp, scoped grind =] def {CAST}{types}{nats1}{anonymous} (x : {app}) : {target} :=\n  ⟨{}⟩",
+                "@[scoped simp, scoped grind =] def {CAST}{types}{nats1}{anonymous} ({X} : {app}) : {target} :=\n  ⟨{}⟩",
                 fields.join(", ")
             );
         } else {
             let _ = writeln!(
                 out,
-                "def {CAST}{types}{nats1}{hyps} (x : {app}) : {target} := by\n  subst_vars; exact x"
+                "def {CAST}{types}{nats1}{hyps} ({X} : {app}) : {target} := by\n  subst_vars; exact {X}"
             );
         }
         let mut reflexive = String::new();
@@ -292,22 +295,22 @@ impl<'a> Cast<'a> {
         }
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem {CAST}_self{types}{nats0}{reflexive} (x : {app}) : x.{CAST}{args} = x := rfl"
+            "@[scoped simp] theorem {CAST}_self{types}{nats0}{reflexive} ({X} : {app}) : {X}.{CAST}{args} = {X} := rfl"
         );
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem {CAST}_cast{types}{}{hyps}{} (x : {app}) :\n    (x.{CAST}{args}).{CAST}{} = x.{CAST}{composed} := by\n  subst_vars; rfl",
+            "@[scoped simp] theorem {CAST}_cast{types}{}{hyps}{} ({X} : {app}) :\n    ({X}.{CAST}{args}).{CAST}{} = {X}.{CAST}{composed} := by\n  subst_vars; rfl",
             self.nat_binders(2),
             self.hyps(1),
             self.hyp_args(1)
         );
         let _ = writeln!(
             out,
-            "def {CAST_LIST}{types}{nats1}{hyps} (xs : List {app}) : List {target} := by\n  subst_vars; exact xs"
+            "def {CAST_LIST}{types}{nats1}{hyps} ({XS} : List {app}) : List {target} := by\n  subst_vars; exact {XS}"
         );
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem {CAST_LIST}_self{types}{nats0}{reflexive} (xs : List {app}) : {CAST_LIST}{args} xs = xs := rfl"
+            "@[scoped simp] theorem {CAST_LIST}_self{types}{nats0}{reflexive} ({XS} : List {app}) : {CAST_LIST}{args} {XS} = {XS} := rfl"
         );
         let _ = writeln!(
             out,
@@ -315,7 +318,7 @@ impl<'a> Cast<'a> {
         );
         let _ = writeln!(
             out,
-            "@[scoped simp] theorem {CAST_LIST}_cons{types}{nats1}{hyps} (x : {app}) (xs : List {app}) :\n    {CAST_LIST}{args} (x :: xs) = x.{CAST}{args} :: {CAST_LIST}{args} xs := by\n  subst_vars; rfl"
+            "@[scoped simp] theorem {CAST_LIST}_cons{types}{nats1}{hyps} ({X} : {app}) ({XS} : List {app}) :\n    {CAST_LIST}{args} ({X} :: {XS}) = {X}.{CAST}{args} :: {CAST_LIST}{args} {XS} := by\n  subst_vars; rfl"
         );
         let _ = writeln!(out, "end {name}");
     }
@@ -335,9 +338,9 @@ impl<'a> Cast<'a> {
             let mut given = String::new();
             let mut moved = String::new();
             for (i, (_, ty)) in fields.iter().enumerate() {
-                let _ = write!(binders, " (a{i} : {})", lean_type(ty));
-                let _ = write!(given, " a{i}");
-                let _ = write!(moved, " {}", self.transport(&format!("a{i}"), ty, items));
+                let _ = write!(binders, " (__kayo_a{i} : {})", lean_type(ty));
+                let _ = write!(given, " __kayo_a{i}");
+                let _ = write!(moved, " {}", self.transport(&format!("__kayo_a{i}"), ty, items));
             }
             let applied = format!("{name}.{}", lean_ident(ctor));
             let _ = writeln!(
@@ -348,10 +351,10 @@ impl<'a> Cast<'a> {
         if let DataItem::Struct(s) = self.item {
             for f in &s.fields {
                 let field = lean_ident(&f.name);
-                let moved = self.transport(&format!("x.{field}"), &f.ty, items);
+                let moved = self.transport(&format!("{X}.{field}"), &f.ty, items);
                 let _ = writeln!(
                     out,
-                    "@[scoped simp, scoped grind =] theorem {CAST}_proj_{}{types}{nats1}{hyps} (x : {app}) :\n    (x.{CAST}{args}).{field} = {moved} := by\n  subst_vars; rfl",
+                    "@[scoped simp, scoped grind =] theorem {CAST}_proj_{}{types}{nats1}{hyps} ({X} : {app}) :\n    ({X}.{CAST}{args}).{field} = {moved} := by\n  subst_vars; rfl",
                     f.name
                 );
             }
@@ -367,7 +370,7 @@ fn prime(name: &str, level: usize) -> String {
 
 /// Hypothesis that equates prime level `level` of `name` with the next level.
 fn hyp(name: &str, level: usize) -> String {
-    format!("h_{name}{}", "'".repeat(level))
+    format!("__kayo_h_{name}{}", "'".repeat(level))
 }
 
 /// Scoped index transport of every const-generic type of `scc`, in the namespace of the type so
@@ -376,8 +379,9 @@ fn hyp(name: &str, level: usize) -> String {
 /// list equations, and one equation `__kayo_cast_ctor_{C}` per constructor and
 /// `__kayo_cast_proj_{f}` per projection of a type whose fields depend on an index.
 ///
-/// Every generated name starts with the reserved `__kayo_` prefix, so that no field or variant
-/// name collides with one.
+/// Every generated declaration and binder name starts with the `__kayo_` prefix.
+/// The prefix is reserved by convention only: the frontend does not refuse a source identifier
+/// that starts with it, and such an identifier may collide with a generated name.
 fn emit_casts(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_>>) {
     let casts: Vec<Cast<'_>> =
         scc.iter().filter_map(|&name| Cast::new(name, &items[name])).collect();
@@ -425,7 +429,13 @@ pub(super) fn emit_traversal(
         scc,
         nested: vec![],
         kind,
+        subjects: if scc.iter().any(|&name| generics(&items[name]).iter().any(is_const_nat)) {
+            (X, Y)
+        } else {
+            ("x", "y")
+        },
     };
+    let (lhs, rhs) = gen_ctx.subjects;
     if recursive {
         out.push_str("mutual\n");
     }
@@ -444,14 +454,14 @@ pub(super) fn emit_traversal(
         {
             let _ = writeln!(
                 out,
-                "def __kayo_cmp_{name}{binders} (x y : {app}) : Ordering :=\n  compare (__kayo_tag_{name} x) (__kayo_tag_{name} y)"
+                "def __kayo_cmp_{name}{binders} ({lhs} {rhs} : {app}) : Ordering :=\n  compare (__kayo_tag_{name} {lhs}) (__kayo_tag_{name} {rhs})"
             );
             continue;
         }
         gen_ctx.header(out, name, &app, &binders, "String");
         gen_ctx.branches(out, name, item);
         if recursive {
-            out.push_str("termination_by structural x\n");
+            let _ = writeln!(out, "termination_by structural {lhs}");
         }
     }
     let mut i = 0;
@@ -505,10 +515,13 @@ struct Traversal<'a> {
     scc: &'a [&'a str],
     nested: Vec<TypeExpr>,
     kind: TraversalKind,
+    /// Names of the traversed values, reserved when a const `Nat` parameter may share a name.
+    subjects: (&'static str, &'static str),
 }
 
 impl Traversal<'_> {
     fn branches(&mut self, out: &mut String, name: &str, item: &DataItem<'_>) {
+        let (_, rhs) = self.subjects;
         let cases = constructors(item);
         let multi = cases.len() > 1;
         for (idx, (ctor, fields)) in cases.iter().enumerate() {
@@ -536,11 +549,11 @@ impl Traversal<'_> {
                     if multi {
                         let _ = write!(
                             out,
-                            " => match y with | .{ctor}{} => {expr} | _ => compare {idx} (__kayo_tag_{name} y)",
+                            " => match {rhs} with | .{ctor}{} => {expr} | _ => compare {idx} (__kayo_tag_{name} {rhs})",
                             args("b")
                         );
                     } else {
-                        let _ = write!(out, " => match y with | .{ctor}{} => {expr}", args("b"));
+                        let _ = write!(out, " => match {rhs} with | .{ctor}{} => {expr}", args("b"));
                     }
                 }
                 TraversalKind::Canon => {
@@ -596,17 +609,18 @@ impl Traversal<'_> {
     }
     fn header(&self, out: &mut String, name: &str, app: &str, binders: &str, ret: &str) {
         let fun = self.function(name);
+        let (lhs, rhs) = self.subjects;
         match self.kind {
             TraversalKind::Cmp => {
                 let _ = writeln!(
                     out,
-                    "def {fun}{binders} (x y : {app}) : Ordering :=\n  match x with"
+                    "def {fun}{binders} ({lhs} {rhs} : {app}) : Ordering :=\n  match {lhs} with"
                 );
             }
             TraversalKind::Canon => {
                 let _ = writeln!(
                     out,
-                    "def {fun}{binders} (x : {app}) : {ret} :=\n  match x with"
+                    "def {fun}{binders} ({lhs} : {app}) : {ret} :=\n  match {lhs} with"
                 );
             }
         }
@@ -647,11 +661,12 @@ impl Traversal<'_> {
         let func = self.function(&name);
         let binders = self.binders(ps);
         let ty = lean_type(t);
+        let (lhs, rhs) = self.subjects;
         match self.kind {
             TraversalKind::Cmp => {
                 let _ = writeln!(
                     out,
-                    "def {func}{binders} (x y : {ty}) : Ordering :=\n  match x, y with"
+                    "def {func}{binders} ({lhs} {rhs} : {ty}) : Ordering :=\n  match {lhs}, {rhs} with"
                 );
             }
             TraversalKind::Canon => {
@@ -662,7 +677,7 @@ impl Traversal<'_> {
                 };
                 let _ = writeln!(
                     out,
-                    "def {func}{binders} (x : {ty}) : {ret} :=\n  match x with"
+                    "def {func}{binders} ({lhs} : {ty}) : {ret} :=\n  match {lhs} with"
                 );
             }
         }
@@ -732,11 +747,11 @@ impl Traversal<'_> {
                     TraversalKind::Canon => {
                         let _ = writeln!(
                             out,
-                            "  | ⟨a⟩ => \"{kind}({{\" ++ String.intercalate \", \" ({func}_entries a) ++ \"}})\"\ntermination_by structural x"
+                            "  | ⟨a⟩ => \"{kind}({{\" ++ String.intercalate \", \" ({func}_entries a) ++ \"}})\"\ntermination_by structural {lhs}"
                         );
                         let _ = writeln!(
                             out,
-                            "def {func}_entries{binders} (x : List {}) : List String :=\n  match x with\n  | [] => []",
+                            "def {func}_entries{binders} ({lhs} : List {}) : List String :=\n  match {lhs} with\n  | [] => []",
                             lean_type(&elem)
                         );
                         let key = self.apply(l, "a", "");
@@ -754,6 +769,6 @@ impl Traversal<'_> {
             }
             _ => unreachable!(),
         }
-        out.push_str("termination_by structural x\n");
+        let _ = writeln!(out, "termination_by structural {lhs}");
     }
 }

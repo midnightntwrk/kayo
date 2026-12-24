@@ -63,6 +63,26 @@ const BOUNDS: &str = "pub fn tail_word<const N: Nat >= 1>(w: Word<N>) -> Word<N 
 pub fn shadow<const N: Nat >= 1>(h_N: Word<N>) -> Word<N - 1> { tail_word(h_N) }
 ";
 
+/// Literals and unit constructors whose index no surrounding type pins.
+const UNPINNED: &str = "pub enum Tag<const A: Nat, const B: Nat> { J(Word<A + B>, U8), K, S { n: U8 }, U {} }
+pub fn len3() -> U64 { let w = new Word::<3> { bits: [true] }; List::len(w.bits) }
+pub fn lenn<const N: Nat>(k: Word<N>) -> U64 { let w = new Word::<N + 1> { bits: [true] }; List::len(w.bits) + List::len(k.bits) }
+pub fn unit() -> U64 { let e = Tag::<1, 2>::K; match e { Tag::J(w, _) => List::len(w.bits), _ => 0 } }
+pub fn unit_open<const N: Nat>(k: Word<N>) -> U64 { let e = Tag::<N, 2>::K; match e { Tag::J(w, _) => List::len(w.bits), _ => List::len(k.bits) } }
+pub fn fields() -> U8 { let e = Tag::<1, 2>::S { n: 1 }; match e { Tag::S { n } => n, _ => 0 } }
+pub fn empty() -> U64 { let e = Tag::<1, 2>::U {}; match e { Tag::J(w, _) => List::len(w.bits), _ => 0 } }
+";
+
+const UNPINNED_TEST: &str = "test t { let w = new Word::<3> { bits: [true] }; List::len(w.bits) }\n";
+
+/// Const parameters named like the former binders `x`, `y`, `xs`, `a0` and `h0` of the transport.
+const LOWERCASE: &str = "pub struct Wx<const x: Nat> { bits: Word<x + 1> }
+pub struct Wy<const xs: Nat, const a0: Nat> { y: Word<xs + a0>, h0: List<Word<a0>> }
+pub struct Wh<const y: Nat, const h0: Nat> { x: Word<y>, xs: Word<h0> }
+pub enum Wz<const x: Nat, const a0: Nat> { c(Word<x + a0>, List<Word<x>>), d }
+pub fn fx<const x: Nat>(w: Wx<x + 1>) -> Word<x + 2> { w.bits }
+";
+
 const PROOFS: &str = "
 open Fix Fix.Word Fix.Pair Fix.E Fix.V Fix.En
 
@@ -290,28 +310,61 @@ fn generated_transport_has_reserved_scoped_names() {
     let files = v2(&core(&[WORD, NAMES]));
     let spec = &files["Fix/Spec.lean"];
     for decl in [
-        "namespace W\n@[scoped ext, scoped grind ext] theorem __kayo_ext {N : Nat} {x y : (W N)} (h0 : x.cast = y.cast) (h1 : x.ext = y.ext) : x = y := by",
-        "@[scoped simp, scoped grind =] def __kayo_cast {N N' : Nat} (_ : N = N') (x : (W N)) : (W N') :=\n  ⟨x.cast, x.ext⟩",
-        "theorem __kayo_cast_self {N : Nat} (h_N : N = N) (x : (W N)) : x.__kayo_cast h_N = x := rfl",
+        "namespace W\n@[scoped ext, scoped grind ext] theorem __kayo_ext {N : Nat} {__kayo_x __kayo_y : (W N)} (__kayo_h0 : __kayo_x.cast = __kayo_y.cast) (__kayo_h1 : __kayo_x.ext = __kayo_y.ext) : __kayo_x = __kayo_y := by",
+        "@[scoped simp, scoped grind =] def __kayo_cast {N N' : Nat} (_ : N = N') (__kayo_x : (W N)) : (W N') :=\n  ⟨__kayo_x.cast, __kayo_x.ext⟩",
+        "theorem __kayo_cast_self {N : Nat} (__kayo_h_N : N = N) (__kayo_x : (W N)) : __kayo_x.__kayo_cast __kayo_h_N = __kayo_x := rfl",
         "theorem __kayo_cast_cast {N N' N'' : Nat}",
-        "def __kayo_castList {N N' : Nat} (h_N : N = N') (xs : List (W N)) : List (W N') := by",
+        "def __kayo_castList {N N' : Nat} (__kayo_h_N : N = N') (__kayo_xs : List (W N)) : List (W N') := by",
         "theorem __kayo_cast_proj_hdr {N N' : Nat}",
-        "theorem __kayo_cast_proj_hdr_cast {N N' : Nat} (h_N : N = N') (x : (V N)) :\n    (x.__kayo_cast h_N).hdr_cast = (V.__kayo_castList (by subst_vars; rfl) x.hdr_cast) := by",
-        "theorem __kayo_cast_ctor_self {N N' : Nat} (h_N : N = N') (a0 : (V N)) :\n    (En.self a0 : (En N)).__kayo_cast h_N = En.self (a0.__kayo_cast (by subst_vars; rfl)) := by",
-        "theorem __kayo_cast_ctor_cast {N N' : Nat} (h_N : N = N') :\n    (En.cast : (En N)).__kayo_cast h_N = En.cast := by",
+        "theorem __kayo_cast_proj_hdr_cast {N N' : Nat} (__kayo_h_N : N = N') (__kayo_x : (V N)) :\n    (__kayo_x.__kayo_cast __kayo_h_N).hdr_cast = (V.__kayo_castList (by subst_vars; rfl) __kayo_x.hdr_cast) := by",
+        "theorem __kayo_cast_ctor_self {N N' : Nat} (__kayo_h_N : N = N') (__kayo_a0 : (V N)) :\n    (En.self __kayo_a0 : (En N)).__kayo_cast __kayo_h_N = En.self (__kayo_a0.__kayo_cast (by subst_vars; rfl)) := by",
+        "theorem __kayo_cast_ctor_cast {N N' : Nat} (__kayo_h_N : N = N') :\n    (En.cast : (En N)).__kayo_cast __kayo_h_N = En.cast := by",
     ] {
         assert!(spec.contains(decl), "{decl}\n{spec}");
     }
     for (path, src) in files.iter().filter(|(path, _)| is_lean(path)) {
         assert_eq!(lint_v2_source(path, src), Vec::<String>::new());
     }
-    let global = spec.replace("@[scoped ext, scoped grind ext]", "@[ext, scoped grind ext]");
-    assert!(
-        lint_v2_source("Fix/Spec.lean", &global)
-            .iter()
-            .any(|v| v.contains("global `@[ext, scoped grind ext]`")),
-        "the lint must reject a global `ext` attribute"
+    for attr in ["@[ext, scoped grind ext]", "@[ext(iff := false)]", "@[ext (iff := false)]"] {
+        let global = spec.replace("@[scoped ext, scoped grind ext]", attr);
+        assert!(
+            lint_v2_source("Fix/Spec.lean", &global)
+                .iter()
+                .any(|v| v.contains(&format!("global `{attr}`"))),
+            "the lint must reject the global attribute `{attr}`"
+        );
+    }
+    assert_eq!(
+        lint_v2_source("Fix/Spec.lean", &spec.replace("@[scoped ext,", "@[scoped ext(iff := false),")),
+        Vec::<String>::new()
     );
+}
+
+#[test]
+fn unpinned_literal_and_unit_constructor_are_ascribed() {
+    let spec = v1(&core(&[WORD, UNPINNED]));
+    for (name, term) in [
+        ("len3", "({ bits := [true] } : (Word 3))"),
+        ("lenn", "({ bits := [true] } : (Word (N + 1)))"),
+        ("unit", "(Tag.K : (Tag 1 2))"),
+        ("unit_open", "(Tag.K : (Tag N 2))"),
+        ("empty", "(Tag.U : (Tag 1 2))"),
+    ] {
+        assert!(definition(&spec, name).contains(term), "{}", definition(&spec, name));
+    }
+}
+
+#[test]
+fn transport_binders_do_not_capture_a_const_parameter() {
+    let spec = v1(&core(&[WORD, LOWERCASE]));
+    for decl in [
+        "theorem __kayo_ext {x : Nat} {__kayo_x __kayo_y : (Wx x)} (__kayo_h0 : __kayo_x.bits = __kayo_y.bits) : __kayo_x = __kayo_y := by",
+        "def __kayo_cast {x x' : Nat} (__kayo_h_x : x = x') (__kayo_x : (Wx x)) : (Wx x') := by",
+        "def __kayo_castList {xs xs' : Nat} {a0 a0' : Nat} (__kayo_h_xs : xs = xs') (__kayo_h_a0 : a0 = a0') (__kayo_xs : List (Wy xs a0)) : List (Wy xs' a0') := by",
+        "theorem __kayo_cast_ctor_c {x x' : Nat} {a0 a0' : Nat} (__kayo_h_x : x = x') (__kayo_h_a0 : a0 = a0') (__kayo_a0 : (Word (a0 + x))) (__kayo_a1 : (List (Word x))) :",
+    ] {
+        assert!(spec.contains(decl), "{decl}\n{spec}");
+    }
 }
 
 #[test]
@@ -367,6 +420,8 @@ fn const_generic_programs_build_in_lean_v1() {
     }
     build_v1(&everything());
     build_v1(&core(&[WORD, CELL]));
+    build_v1(&core(&[WORD, UNPINNED, UNPINNED_TEST]));
+    build_v1(&core(&[WORD, LOWERCASE]));
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../semantics/kayo-lang/corpus/331-turbofish-forms.kayo");
     build_v1(&core(&[&std::fs::read_to_string(corpus).expect("corpus")]));
@@ -379,4 +434,6 @@ fn const_generic_programs_build_in_lean_v2() {
     }
     build_v2(&everything(), PROOFS);
     build_v2(&core(&[WORD, TAPE, RELATION]), "");
+    build_v2(&core(&[WORD, UNPINNED]), "");
+    build_v2(&core(&[WORD, LOWERCASE]), "");
 }
