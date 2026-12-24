@@ -47,7 +47,7 @@ const LEAN_NAMES: &[&str] = &[
 /// Local binders that the emitted code introduces with a fixed spelling.
 const EMITTED_LOCALS: &[&str] = &[
     "__c", "__dec", "__f", "__g", "__h", "__k", "__lt", "__ok", "__out", "__prev", "__r", "__raw",
-    "__req", "__st", "__state", "__v", "__wf", "__why",
+    "__req", "__st", "__v", "__wf", "__why",
 ];
 
 /// Whether the emitted code generates the spelling `name`.
