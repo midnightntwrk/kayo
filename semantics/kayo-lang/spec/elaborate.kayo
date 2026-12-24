@@ -91,6 +91,7 @@ import verify::{
     call_sig,
     collection_sig,
     decl_subst,
+    declared_abi,
     elem_type,
     field_type,
     fields_subst,
@@ -177,11 +178,8 @@ struct Elab {
     uses: List<BoundUse>,
     // All states of every machine, in order.
     machines: Map<Str, List<Str>>,
-}
-
-// General undetermined type arguments are refused with `ambiguous-type-argument` on both Rust and spec.
-fn defer_general_ambiguity() -> Bool {
-    false
+    // Whether the types being unified are invariant arguments, which keep their states.
+    invariant: Bool,
 }
 
 fn mismatch<T>() -> Result<T, Str> {
@@ -204,7 +202,7 @@ fn needed<T>(x: Option<T>) -> Result<T, Str> {
 }
 
 fn new_elab(env: VerifyEnv) -> Elab {
-    new Elab { next: 1000000, kinds: Map::empty(), solved: Map::empty(), inits: Map::empty(), pending: [], floors: [], tries: [], bounds: env.bounds, uses: [], machines: env.machine_states }
+    new Elab { next: 1000000, kinds: Map::empty(), solved: Map::empty(), inits: Map::empty(), pending: [], floors: [], tries: [], bounds: env.bounds, uses: [], machines: env.machine_states, invariant: false }
 }
 
 // ----- Unification -----
@@ -307,6 +305,18 @@ partial fn occurs(n: Str, t: KType) -> Bool {
         KType::Tuple(a, ts) => occurs(n, a) || List::fold(type_list_vec(ts), false, |acc, b| acc || occurs(n, b)),
         KType::MachineStep(m) | KType::MachineTapes(m) | KType::MachineStates(m, _) => occurs(n, m),
         KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => occurs(n, a) || occurs(n, b),
+        _ => false,
+    }
+}
+
+// Whether `t` contains a variable.
+partial fn has_open(t: KType) -> Bool {
+    match t {
+        KType::Named(_) => var_name(t) != Option::None,
+        KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |acc, a| acc || has_open(a)),
+        KType::Tuple(a, ts) => has_open(a) || List::fold(type_list_vec(ts), false, |acc, b| acc || has_open(b)),
+        KType::MachineStep(m) | KType::MachineTapes(m) | KType::MachineStates(m, _) => has_open(m),
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => has_open(a) || has_open(b),
         _ => false,
     }
 }
@@ -444,11 +454,21 @@ fn takes(a: KType, b: KType) -> Bool {
     }
 }
 
-// `t` with each machine in any of its states.
+// Whether `t` is the result type of a `map_step` callback.
+fn is_update(t: KType) -> Bool {
+    ty_head(t).0 == "#update"
+}
+
+// `t` with each machine in any of its states, except in an invariant argument.
 partial fn widened(t: KType) -> KType {
     match t {
         KType::MachineStates(m, _) => m,
-        KType::Generic(n, ts) => KType::Generic(n, ty_list(List::map(type_list_vec(ts), |a| widened(a)))),
+        KType::Generic("Map", KTypeList::Cons(k, KTypeList::Single(v))) => KType::Generic("Map", KTypeList::Cons(k, KTypeList::Single(widened(v)))),
+        KType::Generic("->", ts) => match last_type(type_list_vec(ts)) {
+            Option::Some((ps, r)) => ty_fn(ps, widened(r)),
+            Option::None => t,
+        },
+        KType::Generic("Option" | "List" | "Result" | "Trace" | "#update", ts) => ty_generic(ty_head(t).0, List::map(type_list_vec(ts), |a| widened(a))),
         KType::Tuple(a, ts) => KType::Tuple(widened(a), ty_list(List::map(type_list_vec(ts), |b| widened(b)))),
         _ => t,
     }
@@ -456,7 +476,7 @@ partial fn widened(t: KType) -> KType {
 
 // Makes the actual type `a0` a use of the expected type `b0`, and returns the type of the use. It is `b0`,
 // except that a callback of `map_step` keeps its own form of the result. A variable that only an actual type
-// determines stands for its machines in any of their states.
+// determines stands for its machines in any of their states, unless the variable is an invariant argument.
 partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
     let a = resolve(a0, s);
     let b = resolve(b0, s);
@@ -479,7 +499,11 @@ partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
                     let t = init_type(m, a)?;
                     unify(a, t, bind(n, t, s)?)
                 },
-                Option::None => bind_var(n, widened(a), s),
+                Option::None => bind_var(n, if s.invariant {
+                    a
+                } else {
+                    widened(a)
+                }, s),
             },
             (Option::Some(n), Option::Some(m)) => {
                 let s1 = match (Map::get(s.inits, n), Map::get(s.inits, m)) {
@@ -488,7 +512,7 @@ partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
                 };
                 bind_var(n, b, s1)
             },
-            _ => if plain_machine(a) != a || plain_machine(b) != b {
+            _ => if !is_update(b) && (plain_machine(a) != a || plain_machine(b) != b) {
                 unify_machines(a, b, s)
             } else {
                 unify_formers(a, b, s)
@@ -509,8 +533,9 @@ partial fn unify_machines(a: KType, b: KType, s: Elab) -> Result<(KType, Elab), 
 
 // `unify` of arguments that have to be the same types.
 partial fn unify_same(ts: List<KType>, us: List<KType>, s: Elab) -> Result<(List<KType>, Elab), Str> {
-    let (_, s1) = unify_all(ts, us, s)?;
-    unify_all(us, ts, s1)
+    let (_, s1) = unify_all(ts, us, new Elab { ..s, invariant: true })?;
+    let (args, s2) = unify_all(us, ts, s1)?;
+    Result::Ok((args, new Elab { ..s2, invariant: s.invariant }))
 }
 
 // The arguments of a use of `n<ts>` as `n<us>`.
@@ -539,7 +564,8 @@ partial fn joined_all(ts: List<KType>, us: List<KType>, s: Elab) -> Result<(List
 }
 
 // The type of a value that has type `a0` on one branch and type `b0` on another. Where the two differ in more
-// than their states, `b0` is used as `a0`.
+// than their states, `b0` is used as `a0`. A variable can stand for a machine in any state, so a type that it
+// joins is widened.
 partial fn joined(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
     let a = resolve(a0, s);
     let b = resolve(b0, s);
@@ -554,6 +580,14 @@ partial fn joined(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
                 (true, "Option" | "List" | "Result" | "Trace") => {
                     let (args, s1) = joined_all(type_list_vec(ts), type_list_vec(us), s)?;
                     Result::Ok((ty_generic(n, args), s1))
+                },
+                (true, "Map") => match (type_list_vec(ts), type_list_vec(us)) {
+                    ([k, v], [j, w]) => {
+                        let (key, s1) = unify_same([j], [k], s)?;
+                        let (value, s2) = joined(v, w, s1)?;
+                        Result::Ok((ty_generic(n, key ++ [value]), s2))
+                    },
+                    _ => mismatch(),
                 },
                 _ => unify(b, a, s),
             },
@@ -572,7 +606,10 @@ partial fn joined(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
                         joined(a, t, bind(n, t, s)?)
                     },
                 },
-                _ => unify(b, a, s),
+                _ => match var_name(b) {
+                    Option::Some(_) => unify(b, widened(a), s),
+                    Option::None => unify(b, a, s),
+                },
             },
         },
     }
@@ -929,11 +966,29 @@ partial fn elab(env: VerifyEnv, e: KExpr, want: Option<KType>, s: Elab) -> Resul
     }
 }
 
+// Whether `t` contains the type of an open `init`.
+fn holds_init(t: KType, s: Elab) -> Bool {
+    List::fold(Map::entries(s.inits), false, |acc, e| acc || occurs(e.0, t))
+}
+
+// The type for which to elaborate each branch of an expression for a use of type `want`. The result of a
+// `map_step` callback keeps its own form, so its branches are joined instead.
+fn branch_want(want: Option<KType>) -> Option<KType> {
+    match want {
+        Option::Some(w) => if is_update(w) {
+            Option::None
+        } else {
+            want
+        },
+        Option::None => want,
+    }
+}
+
 // Elaborates `e` as another branch of an expression that has type `sofar` on its other branches.
 partial fn elab_branch(env: VerifyEnv, e: KExpr, want: Option<KType>, sofar: Option<KType>, s: Elab) -> Result<(KExpr, KType, Elab), Str> {
     match (want, resolve_opt(sofar, s)) {
         (Option::None, Option::Some(t)) => {
-            let guide = if widened(t) == t {
+            let guide = if widened(t) == t && !holds_init(t, s) {
                 Option::Some(t)
             } else {
                 Option::None
@@ -1006,11 +1061,15 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
             }
         },
         KExpr::List(es) => {
-            let (a, s1) = match want {
-                Option::Some(KType::Generic("List", KTypeList::Single(u))) => (u, s),
-                _ => fresh(VarKind::Any, s),
+            let inner = match want {
+                Option::Some(KType::Generic("List", KTypeList::Single(u))) => Option::Some(u),
+                _ => Option::None,
             };
-            let (xs, t, s2) = elab_elems(env, es, a, s1)?;
+            let (xs, a, s1) = elab_elems(env, es, inner, inner, s)?;
+            let (t, s2) = match a {
+                Option::Some(u) => (u, s1),
+                Option::None => fresh(VarKind::Any, s1),
+            };
             Result::Ok((KExpr::Inst([t], KExpr::List(xs)), ty_generic("List", [t]), s2))
         },
         KExpr::StructLit(n, fs) => {
@@ -1070,10 +1129,38 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
             let (_, t, s2) = elab_call(env, sig, ts, given, [], want, s1)?;
             Result::Ok((applied(ts, e), t, s2))
         },
-        KExpr::QualCall(n, op, es) => {
-            let (sig, ts, s1) = qualified(env, n, op, List::len(es), s)?;
-            let (xs, t, s2) = elab_call(env, sig, ts, given, es, want, s1)?;
-            Result::Ok((applied(ts, KExpr::QualCall(n, op, xs)), t, s2))
+        KExpr::QualCall(n, op, es) => match (n, op, es, given) {
+            ("Option", "Some", [a], []) => {
+                let inner = match want {
+                    Option::Some(KType::Generic("Option", KTypeList::Single(w))) => Option::Some(w),
+                    _ => Option::None,
+                };
+                let (x, t, s1) = elab(env, a, inner, s)?;
+                Result::Ok((KExpr::Inst([t], KExpr::QualCall(n, op, [x])), ty_generic(n, [t]), s1))
+            },
+            ("Result", "Ok" | "Err", [a], []) => {
+                let (ok, err) = match want {
+                    Option::Some(KType::Generic("Result", KTypeList::Cons(w, KTypeList::Single(f)))) => (Option::Some(w), Option::Some(f)),
+                    _ => (Option::None, Option::None),
+                };
+                let (other, s1) = fresh(VarKind::Any, s);
+                let (x, t, s2) = elab(env, a, if op == "Ok" {
+                    ok
+                } else {
+                    err
+                }, s1)?;
+                let ts = if op == "Ok" {
+                    [t, other]
+                } else {
+                    [other, t]
+                };
+                Result::Ok((KExpr::Inst(ts, KExpr::QualCall(n, op, [x])), ty_generic(n, ts), s2))
+            },
+            _ => {
+                let (sig, ts, s1) = qualified(env, n, op, List::len(es), s)?;
+                let (xs, t, s2) = elab_call(env, sig, ts, given, es, want, s1)?;
+                Result::Ok((applied(ts, KExpr::QualCall(n, op, xs)), t, s2))
+            },
         },
         KExpr::Field(a, f) => {
             let (x, t, s1) = elab(env, a, Option::None, s)?;
@@ -1209,8 +1296,8 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
             let (d, _, s1) = elab(env, c, Option::Some(KType::Bool), s)?;
             match el {
                 Option::Some(a) => {
-                    let (x, t, s2) = elab_block(env_where(env, d, true, s1), b, want, s1)?;
-                    let (y, u, s3) = elab_branch(env_where(env, d, false, s2), a, want, Option::Some(t), s2)?;
+                    let (x, t, s2) = elab_block(env_where(env, d, true, s1), b, branch_want(want), s1)?;
+                    let (y, u, s3) = elab_branch(env_where(env, d, false, s2), a, branch_want(want), Option::Some(t), s2)?;
                     Result::Ok((KExpr::If(KCondExpr::Wrap(d), x, Option::Some(y)), u, s3))
                 },
                 Option::None => {
@@ -1221,7 +1308,7 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
         },
         KExpr::Match(KCondExpr::Wrap(a), arms) => {
             let (x, t, s1) = elab(env, a, Option::None, s)?;
-            let (bs, u, s2) = elab_arms(env, arms, subject_name(a), t, want, want, s1)?;
+            let (bs, u, s2) = elab_arms(env, arms, subject_name(a), t, branch_want(want), branch_want(want), s1)?;
             Result::Ok((KExpr::Match(KCondExpr::Wrap(x), bs), needed(u)?, s2))
         },
         KExpr::Lambda(ps, b) => elab_lambda(env, ps, b, want, s),
@@ -1286,12 +1373,54 @@ fn qualified(env: VerifyEnv, n: Str, op: Str, arity: U64, s: Elab) -> Result<(Fn
     }
 }
 
-// The operands and the type of a call of `sig` at the arguments `ts`.
+// The `abi` that the type `t` declares, if it is the `abi` of `bound` at other arguments. An argument that
+// inference left open is not compared.
+fn other_abi(env: VerifyEnv, t: KType, bound: KType) -> Option<KType> {
+    let own = declared_abi(env, t)?;
+    if own == bound || ty_head(own).0 != ty_head(bound).0 || has_open(own) || has_open(bound) {
+        Option::None
+    } else {
+        Option::Some(own)
+    }
+}
+
+// The `abi` that the argument of each bounded parameter declares, with its bound, where the two differ.
+fn declared_abis(env: VerifyEnv, ps: List<KGenericParam>, subst: Map<Str, KType>, s: Elab) -> List<(KType, KType)> {
+    List::filter_map(ps, |p| match p {
+        KGenericParam::Bound(n, b) => {
+            let bound = ty_subst(b, subst);
+            match other_abi(env, resolve(Map::get_or(subst, n, KType::Unit), s), resolve(bound, s)) {
+                Option::Some(own) => Option::Some((own, bound)),
+                Option::None => Option::None,
+            }
+        },
+        _ => Option::None,
+    })
+}
+
+// The operands and the type of a call of `sig` at the arguments `ts`. An operand determines a type parameter with
+// its machines in any of their states. If a bound needs the parameter in the states that the `abi` of another
+// argument has, the call is elaborated again at those.
 partial fn elab_call(env: VerifyEnv, sig: FnSig, ts: List<KType>, given: List<KType>, es: List<KExpr>, want: Option<KType>, s: Elab) -> Result<(List<KExpr>, KType, Elab), Str> {
     let subst = bind_args(sig.generics, ts, Map::empty());
     let ret = ty_subst(sig.ret, subst);
-    let s1 = wanted(ret, want, seeded(ts, given, s)?)?;
-    let (xs, s2) = elab_args(env, es, tys_subst(sig.params, subst), s1)?;
+    let params = tys_subst(sig.params, subst);
+    let s1 = seeded(ts, given, s)?;
+    let (xs, s2) = elab_args(env, es, params, wanted(ret, want, s1)?)?;
+    let first = (xs, resolve(ret, s2), s2);
+    match declared_abis(env, sig.generics, subst, s2) {
+        [] => Result::Ok(first),
+        owns => match elab_at(env, es, params, ret, want, owns, s1) {
+            Result::Ok(again) => Result::Ok(again),
+            Result::Err(_) => Result::Ok(first),
+        },
+    }
+}
+
+// `elab_call` after the two types of each pair in `same` are unified.
+partial fn elab_at(env: VerifyEnv, es: List<KExpr>, params: List<KType>, ret: KType, want: Option<KType>, same: List<(KType, KType)>, s: Elab) -> Result<(List<KExpr>, KType, Elab), Str> {
+    let (_, s1) = unify_same(List::map(same, |p| p.0), List::map(same, |p| p.1), s)?;
+    let (xs, s2) = elab_args(env, es, params, wanted(ret, want, s1)?)?;
     Result::Ok((xs, resolve(ret, s2), s2))
 }
 
@@ -1319,18 +1448,29 @@ partial fn elab_each(env: VerifyEnv, es: List<KExpr>, wants: List<Option<KType>>
     }
 }
 
-partial fn elab_elems(env: VerifyEnv, es: List<KListElem>, a: KType, s: Elab) -> Result<(List<KListElem>, KType, Elab), Str> {
+fn list_of(t: Option<KType>) -> Option<KType> {
+    match t {
+        Option::Some(u) => Option::Some(ty_generic("List", [u])),
+        Option::None => Option::None,
+    }
+}
+
+// The elements of a list for a use of type `want`, and their type, where the elements before them have type
+// `sofar`.
+partial fn elab_elems(env: VerifyEnv, es: List<KListElem>, want: Option<KType>, sofar: Option<KType>, s: Elab) -> Result<(List<KListElem>, Option<KType>, Elab), Str> {
     match es {
-        [] => Result::Ok(([], a, s)),
+        [] => Result::Ok(([], sofar, s)),
         [KListElem::Expr(e), rest @ ..] => {
-            let (x, t, s1) = elab(env, e, Option::Some(a), s)?;
-            let (xs, u, s2) = elab_elems(env, rest, t, s1)?;
+            let (x, t, s1) = elab_branch(env, e, want, sofar, s)?;
+            let (xs, u, s2) = elab_elems(env, rest, want, Option::Some(t), s1)?;
             Result::Ok(([KListElem::Expr(x)] ++ xs, u, s2))
         },
         [KListElem::Spread(e), rest @ ..] => {
-            let (x, _, s1) = elab(env, e, Option::Some(ty_generic("List", [a])), s)?;
-            let (xs, u, s2) = elab_elems(env, rest, a, s1)?;
-            Result::Ok(([KListElem::Spread(x)] ++ xs, u, s2))
+            let (y, t, s1) = elab_branch(env, e, list_of(want), list_of(sofar), s)?;
+            let (x, steps) = as_list(y, t, s1);
+            let (a, s2) = element(steps, s1)?;
+            let (xs, u, s3) = elab_elems(env, rest, want, Option::Some(a), s2)?;
+            Result::Ok(([KListElem::Spread(x)] ++ xs, u, s3))
         },
     }
 }
@@ -1650,11 +1790,7 @@ fn solved_all(s: Elab) -> Result<Elab, Str> {
             let s1 = acc?;
             match e.1 {
                 VarKind::Nat => Result::Ok(new Elab { ..s1, solved: Map::insert(s1.solved, e.0, KType::NatLit(Map::get_or(least, e.0, 0))) }),
-                _ => if defer_general_ambiguity() {
-                    Result::Ok(new Elab { ..s1, solved: Map::insert(s1.solved, e.0, KType::Unit) })
-                } else {
-                    Result::Err("ambiguous-type-argument")
-                },
+                _ => Result::Err("ambiguous-type-argument"),
             }
         })
     }

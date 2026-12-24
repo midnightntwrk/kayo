@@ -3236,7 +3236,7 @@ partial fn eval_submachine_method_call(sub_val: KVal, rname: Str, args: List<KVa
                                         RuleFireResult::NotEnabled => if guarded {
                                             EvalFlow::Ok(KVal::NoneVal)
                                         } else {
-                                            EvalFlow::Refused("input-rule-not-enabled")
+                                            EvalFlow::Refused("assertion-failed")
                                         },
                                         RuleFireResult::Refused(c) => EvalFlow::Refused(c),
                                         RuleFireResult::Incomplete(c) => EvalFlow::Incomplete(c),

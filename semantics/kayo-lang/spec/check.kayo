@@ -6093,11 +6093,12 @@ fn rule_returns(cr: CheckedRule) -> Bool {
     cr.ret_ty != Option::None && cr.ret_ty != Option::Some(KType::Unit)
 }
 
-// The shape of the machine after rule `cr` runs from one of the states `cur`: the rule has to start in each of them.
+// The shape of the machine after rule `cr` runs from one of the states `cur`: the rule has to start in each of
+// them, and there has to be one.
 fn stepped_shape(mty: Str, cr: CheckedRule, cur: List<Str>) -> Result<SubValShape, Str> {
     match cr.from_state {
         Option::None => Result::Ok(SubValShape::Sub(mty, cur)),
-        Option::Some(from) => if all_listed(cur, [from]) {
+        Option::Some(from) => if cur != [] && all_listed(cur, [from]) {
             Result::Ok(SubValShape::Sub(mty, cr.to_states))
         } else {
             Result::Err("wrong-submachine-state")
@@ -8024,28 +8025,62 @@ fn v2_requal_machine_items(mitems: List<KMachineItem>, ren: Map<Str, Str>) -> Li
     })
 }
 
+// `ps` with every type name in `ren` in a bound spelled by its declaration key.
+fn v2_requal_param_list(ps: KGenericParamList, ren: Map<Str, Str>) -> KGenericParamList {
+    match ps {
+        KGenericParamList::Single(p) => KGenericParamList::Single(v2_requal_param(p, ren)),
+        KGenericParamList::Cons(p, rest) => KGenericParamList::Cons(v2_requal_param(p, ren), v2_requal_param_list(rest, ren)),
+    }
+}
+
+fn v2_requal_param(p: KGenericParam, ren: Map<Str, Str>) -> KGenericParam {
+    match p {
+        KGenericParam::Bound(n, b) => KGenericParam::Bound(n, v2_requal_type(b, ren)),
+        KGenericParam::RefBound(n, a, b) => KGenericParam::RefBound(n, v2_requal_type(a, ren), v2_requal_type(b, ren)),
+        _ => p,
+    }
+}
+
+fn v2_requal_generics(g: KGenericParams, ren: Map<Str, Str>) -> KGenericParams {
+    match g {
+        KGenericParams::Some(ps) => KGenericParams::Some(v2_requal_param_list(ps, v2_unbind(ren, v2_param_names(v2_param_list(ps))))),
+        KGenericParams::None => g,
+    }
+}
+
+fn v2_requal_sig(sig: KMachineSig, ren: Map<Str, Str>) -> KMachineSig {
+    match sig {
+        KMachineSig::Generic(ps) => KMachineSig::Generic(v2_requal_param_list(ps, v2_unbind(ren, v2_param_names(v2_param_list(ps))))),
+        KMachineSig::GenericAbi(ps, t) => {
+            let r = v2_unbind(ren, v2_param_names(v2_param_list(ps)));
+            KMachineSig::GenericAbi(v2_requal_param_list(ps, r), v2_requal_type(t, r))
+        },
+        KMachineSig::Abi(t) => KMachineSig::Abi(v2_requal_type(t, ren)),
+    }
+}
+
 // The signature of declaration `it` with every type name in `ren` spelled by its declaration key.
 fn v2_requal_item(it: KTopItem, ren: Map<Str, Str>) -> KTopItem {
     match it {
-        KTopItem::Struct(n, tps, fs) => KTopItem::Struct(n, tps, v2_requal_fields(fs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
-        KTopItem::LinearStruct(n, tps, fs) => KTopItem::LinearStruct(n, tps, v2_requal_fields(fs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
-        KTopItem::AffineStruct(n, tps, fs) => KTopItem::AffineStruct(n, tps, v2_requal_fields(fs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
-        KTopItem::Enum(n, tps, vs) => KTopItem::Enum(n, tps, v2_requal_variants(vs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
+        KTopItem::Struct(n, tps, fs) => KTopItem::Struct(n, v2_requal_generics(tps, ren), v2_requal_fields(fs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
+        KTopItem::LinearStruct(n, tps, fs) => KTopItem::LinearStruct(n, v2_requal_generics(tps, ren), v2_requal_fields(fs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
+        KTopItem::AffineStruct(n, tps, fs) => KTopItem::AffineStruct(n, v2_requal_generics(tps, ren), v2_requal_fields(fs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
+        KTopItem::Enum(n, tps, vs) => KTopItem::Enum(n, v2_requal_generics(tps, ren), v2_requal_variants(vs, v2_unbind(ren, v2_param_names(v2_generic_params(tps))))),
         KTopItem::Fn(KFnDecl::Fn(a, n, tps, ps, rt, req, b)) => {
             let r = v2_unbind(ren, v2_param_names(v2_generic_params(tps)));
-            KTopItem::Fn(KFnDecl::Fn(a, n, tps, v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
+            KTopItem::Fn(KFnDecl::Fn(a, n, v2_requal_generics(tps, ren), v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
         },
         KTopItem::Fn(KFnDecl::PartialFn(a, n, tps, ps, rt, req, b)) => {
             let r = v2_unbind(ren, v2_param_names(v2_generic_params(tps)));
-            KTopItem::Fn(KFnDecl::PartialFn(a, n, tps, v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
+            KTopItem::Fn(KFnDecl::PartialFn(a, n, v2_requal_generics(tps, ren), v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
         },
         KTopItem::Fn(KFnDecl::TransparentFn(a, n, tps, ps, rt, req, b)) => {
             let r = v2_unbind(ren, v2_param_names(v2_generic_params(tps)));
-            KTopItem::Fn(KFnDecl::TransparentFn(a, n, tps, v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
+            KTopItem::Fn(KFnDecl::TransparentFn(a, n, v2_requal_generics(tps, ren), v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
         },
         KTopItem::Fn(KFnDecl::TransparentPartialFn(a, n, tps, ps, rt, req, b)) => {
             let r = v2_unbind(ren, v2_param_names(v2_generic_params(tps)));
-            KTopItem::Fn(KFnDecl::TransparentPartialFn(a, n, tps, v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
+            KTopItem::Fn(KFnDecl::TransparentPartialFn(a, n, v2_requal_generics(tps, ren), v2_requal_params(ps, r), v2_requal_type(rt, r), req, b))
         },
         KTopItem::Const(n, t, e) => KTopItem::Const(n, v2_requal_type(t, ren), e),
         KTopItem::Query(n, ps, rt, b) => KTopItem::Query(n, v2_requal_params(ps, ren), v2_requal_type(rt, ren), b),
@@ -8058,7 +8093,16 @@ fn v2_requal_item(it: KTopItem, ren: Map<Str, Str>) -> KTopItem {
         KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, mitems)) => KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, v2_requal_machine_items(mitems, ren))),
         KTopItem::Machine(KMachineDecl::Typed(a, n, sig, h, e, mitems)) => {
             let r = v2_unbind(ren, List::map(v2_machine_sig(KMachineDecl::Typed(a, n, sig, h, e, mitems)).0, |p| v2_param_name(p)));
-            KTopItem::Machine(KMachineDecl::Typed(a, n, sig, h, e, v2_requal_machine_items(mitems, r)))
+            KTopItem::Machine(KMachineDecl::Typed(a, n, v2_requal_sig(sig, ren), h, e, v2_requal_machine_items(mitems, r)))
+        },
+        KTopItem::Abi(n, tps, its) => {
+            let r = v2_unbind(ren, v2_param_names(v2_generic_params(tps)));
+            KTopItem::Abi(n, v2_requal_generics(tps, ren), List::map(its, |ai| match ai {
+                KAbiItem::FnSig(f, ps, rt) => KAbiItem::FnSig(f, v2_requal_params(ps, r), v2_requal_type(rt, r)),
+                KAbiItem::RuleSig(f, ps, Option::Some(rt)) => KAbiItem::RuleSig(f, v2_requal_params(ps, r), Option::Some(v2_requal_type(rt, r))),
+                KAbiItem::RuleSig(f, ps, Option::None) => KAbiItem::RuleSig(f, v2_requal_params(ps, r), Option::None),
+                KAbiItem::Law(_) => ai,
+            }))
         },
         _ => it,
     }
@@ -8070,6 +8114,7 @@ fn v2_rename_type_decl(it: KTopItem, key: Str) -> KTopItem {
         KTopItem::LinearStruct(_, tps, fs) => KTopItem::LinearStruct(key, tps, fs),
         KTopItem::AffineStruct(_, tps, fs) => KTopItem::AffineStruct(key, tps, fs),
         KTopItem::Enum(_, tps, vs) => KTopItem::Enum(key, tps, vs),
+        KTopItem::Abi(_, tps, its) => KTopItem::Abi(key, tps, its),
         _ => it,
     }
 }
@@ -8081,7 +8126,7 @@ fn v2_declares_type(items: List<KTopItem>, n: Str) -> Bool {
     }))
 }
 
-// Struct and enum names module `name` binds, to the `module::name` key of the declaration each
+// Struct, enum and `abi` names module `name` binds, to the `module::name` key of the declaration each
 // denotes: its own declarations, then the ones its imports select.
 fn v2_type_scope(name: Str, items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>) -> Map<Str, Str> {
     let own = List::fold(items, Map::empty(), |acc, it| match v2_inst_node(it) {
@@ -8096,6 +8141,20 @@ fn v2_type_scope(name: Str, items: List<KTopItem>, mods: List<(Str, List<KTopIte
         }),
         _ => acc,
     })
+}
+
+// `v2_type_scope`, where a name that module `name` does not bind has the key of the declaration that
+// `module_scope` gives it: the last one of the other modules.
+fn v2_visible_scope(name: Str, items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>) -> Map<Str, Str> {
+    let others = List::fold(mods, Map::empty(), |acc, m| if m.0 == name {
+        acc
+    } else {
+        List::fold(m.1, acc, |a, it| match v2_inst_node(it) {
+            Option::Some((n, false)) => Map::insert(a, n, m.0 ++ "::" ++ n),
+            _ => a,
+        })
+    });
+    List::fold(Map::entries(v2_type_scope(name, items, mods)), others, |acc, e| Map::insert(acc, e.0, e.1))
 }
 
 // Type names a signature resolved in scope `src` denotes differently in scope `dst`, each spelled
@@ -8113,7 +8172,7 @@ fn v2_shadowed(src: Map<Str, Str>, dst: Map<Str, Str>) -> Map<Str, Str> {
 
 // Declarations module `name` imports, their signatures resolved in the declaring module's scope.
 fn v2_imported_resolved(name: Str, items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>) -> List<KTopItem> {
-    let dst = v2_type_scope(name, items, mods);
+    let dst = v2_visible_scope(name, items, mods);
     List::fold(items, [], |acc, it| match it {
         KTopItem::Import(m, ids) => {
             let src_items = v2_items_of(m, mods);
@@ -8131,10 +8190,10 @@ fn v2_imported_resolved(name: Str, items: List<KTopItem>, mods: List<(Str, List<
     })
 }
 
-// Structs and enums of other modules whose bare name module `name` binds to another declaration,
+// Structs, enums and `abi`s of other modules whose bare name denotes another declaration in module `name`,
 // declared under their `module::name` key with their own signatures resolved in their module.
 fn v2_shadowed_decls(name: Str, items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>) -> List<KTopItem> {
-    let dst = v2_type_scope(name, items, mods);
+    let dst = v2_visible_scope(name, items, mods);
     List::fold(mods, [], |acc, m| if m.0 == name {
         acc
     } else {
@@ -9862,7 +9921,7 @@ fn check_v2_module(name: Str, prog: KProgram, written: List<KTopItem>, all: List
         Result::Ok(())
     } else {
         let items = strip_pub(pub_items);
-        let d = v2_decls(all);
+        let d = new V2Decls { ..v2_decls(module_scope(name, own, v2_module_decls(mods))), rel_flags: v2_decls(all).rel_flags };
         let _ = v2_check_transparent(written)?;
         let _ = v2_check_relations(items, tests, if List::len(d.rel_flags) == 0 {
             []

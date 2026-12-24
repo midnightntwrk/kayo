@@ -37,6 +37,33 @@ fn bump_env(e: Env) -> Env {
     }
 }
 
+machine Conn {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Closed,
+        Open,
+        Dead,
+    }
+}
+
+fn one_state(c: Conn::{
+    Open,
+}) -> Conn::{
+    Open,
+} {
+    c
+}
+
+fn two_states(c: Conn::{
+    Open,
+    Closed,
+}) -> Conn {
+    c
+}
+
 test fmt_structs {
     let p = make_point();
     let e1 = make_env_trailing();
