@@ -323,8 +323,8 @@ id = "wrong-submachine-state-allowed"
 misunderstanding = "`compose` ignores sub-machine finite-state typestate checks"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "Option::Some(from) => if all_listed(cur, [from]) {"
-  replace = "Option::Some(from) => if true || all_listed(cur, [from]) {"
+  find = "Option::Some(from) => if cur != [] && all_listed(cur, [from]) {"
+  replace = "Option::Some(from) => if true || cur != [] && all_listed(cur, [from]) {"
 
 [[mutation]]
 id = "linear-cannot-discard-allowed"
@@ -1051,8 +1051,8 @@ id = "sh-check-container-literals-untyped"
 misunderstanding = "a generic argument gives a width to a lone literal but not to one inside a list"
   [[mutation.edit]]
   file = "elaborate.kayo"
-  find = "            let (x, t, s1) = elab(env, e, Option::Some(a), s)?;\n            let (xs, u, s2) = elab_elems(env, rest, t, s1)?;"
-  replace = "            let (x, _, s1) = elab(env, e, Option::None, s)?;\n            let (xs, u, s2) = elab_elems(env, rest, a, s1)?;"
+  find = "            let (x, t, s1) = elab_branch(env, e, want, sofar, s)?;\n            let (xs, u, s2) = elab_elems(env, rest, want, Option::Some(t), s1)?;"
+  replace = "            let (x, _, s1) = elab(env, e, Option::None, s)?;\n            let (xs, u, s2) = elab_elems(env, rest, want, sofar, s1)?;"
 
 [[mutation]]
 id = "sh-check-bound-literals-untyped"
@@ -1411,16 +1411,16 @@ id = "sh-metavar-keeps-actual-states"
 misunderstanding = "a type parameter that only an argument determines keeps the states of the argument"
   [[mutation.edit]]
   file = "elaborate.kayo"
-  find = "        KType::MachineStates(m, _) => m,\n        KType::Generic(n, ts) => KType::Generic(n, ty_list(List::map(type_list_vec(ts), |a| widened(a)))),"
-  replace = "        KType::MachineStates(m, _) => t,\n        KType::Generic(n, ts) => KType::Generic(n, ty_list(List::map(type_list_vec(ts), |a| widened(a)))),"
+  find = "        KType::MachineStates(m, _) => m,\n        KType::Generic(\"Map\","
+  replace = "        KType::MachineStates(m, _) => t,\n        KType::Generic(\"Map\","
 
 [[mutation]]
 id = "sh-abi-bound-generic-machine-refused"
 misunderstanding = "the `abi` that a generic machine declares keeps the parameters of the machine"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "ty_eq(ty_subst(own, decl_subst(env, n, ts)), bound),"
-  replace = "ty_eq(own, bound),"
+  find = "Option::Some(own) => Option::Some(ty_subst(own, decl_subst(env, n, ts))),"
+  replace = "Option::Some(own) => Option::Some(own),"
 
 [[mutation]]
 id = "sh-abi-bound-effects-swapped"

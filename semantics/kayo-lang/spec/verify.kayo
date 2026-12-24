@@ -1001,8 +1001,9 @@ pub fn method_sig(env: VerifyEnv, t: KType, r: Str, arity: U64) -> Option<(List<
 }
 
 // Whether the states of `t` let its method `r` be called: a machine has to be in the state that the rule starts
-// in, and the last state of a trace is unknown or can be that state. In a rule, the states of a machine depend
-// on the state of the machine that holds it, which `check_hier_rule` tracks.
+// in, so a machine that can be in no state is refused, and the last state of a trace is unknown or can be that
+// state. In a rule, the states of a machine depend on the state of the machine that holds it, which
+// `check_hier_rule` tracks.
 pub fn method_enabled(env: VerifyEnv, t: KType, r: Str) -> Bool {
     let (m, traced) = receiver_type(t);
     match Map::get(env.rules, ty_head(m).0 ++ "::" ++ r) {
@@ -1012,7 +1013,7 @@ pub fn method_enabled(env: VerifyEnv, t: KType, r: Str) -> Bool {
                 Option::Some(xs) => state_set_mem(s, xs),
                 Option::None => true,
             },
-            (Option::Some(s), false) => env.in_rule || state_set_sub(type_states(env.machine_states, m), type_states(env.machine_states, in_states(env, m, Option::Some([s])))),
+            (Option::Some(s), false) => env.in_rule || state_set_sub(type_states(env.machine_states, m), type_states(env.machine_states, in_states(env, m, Option::Some([s])))) && type_states(env.machine_states, m) != Option::Some([]),
         },
         Option::None => true,
     }
@@ -1051,19 +1052,30 @@ fn member_callable(env: VerifyEnv, n: Str, r: Str, live: List<Str>) -> Bool {
     }
 }
 
-// Whether the type `t` declares the `abi` `bound`: a parameter that `bound` bounds, or a machine that declares
-// `: bound`.
-fn declares_abi(env: VerifyEnv, t: KType, bound: KType) -> Bool {
+// The `abi` that the type `t` declares: the bound of a parameter, or the `abi` after the `:` of a machine.
+pub fn declared_abi(env: VerifyEnv, t: KType) -> Option<KType> {
     let (n, ts) = ty_head(t);
     match Map::get(env.param_abis, n) {
-        Option::Some(own) => ts == [] && ty_eq(own, bound),
-        Option::None => match Map::get(env.hosts, n) {
-            Option::Some(host) => match host.abi {
-                Option::Some(own) => ty_eq(ty_subst(own, decl_subst(env, n, ts)), bound),
-                Option::None => false,
-            },
-            Option::None => false,
+        Option::Some(own) => if ts == [] {
+            Option::Some(own)
+        } else {
+            Option::None
         },
+        Option::None => {
+            let host = Map::get(env.hosts, n)?;
+            match host.abi {
+                Option::Some(own) => Option::Some(ty_subst(own, decl_subst(env, n, ts))),
+                Option::None => Option::None,
+            }
+        },
+    }
+}
+
+// Whether the type `t` declares the `abi` `bound`.
+fn declares_abi(env: VerifyEnv, t: KType, bound: KType) -> Bool {
+    match declared_abi(env, t) {
+        Option::Some(own) => ty_eq(own, bound),
+        Option::None => false,
     }
 }
 
