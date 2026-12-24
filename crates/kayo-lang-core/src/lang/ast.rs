@@ -315,21 +315,32 @@ pub enum TypeExpr {
 /// subtraction whose result may be negative, such as `N - 1` in `N - 1 + 1`.
 /// The differences are an obligation of the checker, not a part of the value:
 /// equality, order, hashing and serialization ignore them.
+///
+/// The parser cannot store every written expression in `i64` parts, and normalization erases a name
+/// whose terms cancel. [`Self::written`] keeps such an expression until the const pass resolves its
+/// names and refuses a value that does not fit.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(from = "ConstNatExprRepr")]
 pub struct ConstNatExpr {
     constant: i64,
     terms: BTreeMap<String, i64>,
     #[serde(skip)]
-    differences: Vec<Self>,
+    notes: Option<Box<NatNotes>>,
+}
+
+/// What the normal form of a [`ConstNatExpr`] does not keep of the written expression.
+#[derive(Clone, Default)]
+struct NatNotes {
+    differences: Vec<ConstNatExpr>,
+    written: Option<WideNat>,
 }
 
 impl std::fmt::Debug for ConstNatExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut out = f.debug_struct("ConstNatExpr");
         out.field("constant", &self.constant).field("terms", &self.terms);
-        if !self.differences.is_empty() {
-            out.field("differences", &self.differences);
+        if let Some(notes) = &self.notes {
+            out.field("differences", &notes.differences).field("written", &notes.written);
         }
         out.finish()
     }
@@ -384,29 +395,34 @@ impl ConstNatExpr {
         Self {
             constant,
             terms,
-            differences: Vec::new(),
+            ..Self::default()
         }
     }
 
     /// Literal `n`; `None` when `n` exceeds `i64::MAX`.
     #[must_use]
     pub fn lit(n: u64) -> Option<Self> {
-        let constant = i64::try_from(n).ok()?;
-        Some(Self {
-            constant,
-            terms: BTreeMap::new(),
-            differences: Vec::new(),
-        })
+        Some(Self::from_parts(i64::try_from(n).ok()?, BTreeMap::new()))
     }
 
     /// Single const parameter reference `name` (coefficient `1`).
     #[must_use]
     pub fn var(name: String) -> Self {
-        Self {
-            constant: 0,
-            terms: BTreeMap::from([(name, 1)]),
-            differences: Vec::new(),
-        }
+        Self::from_parts(0, BTreeMap::from([(name, 1)]))
+    }
+
+    /// The written expression, when this form does not keep all of its names and numbers.
+    pub(crate) fn written(&self) -> Option<&WideNat> {
+        self.notes.as_ref()?.written.as_ref()
+    }
+
+    /// This form with unbounded numbers.
+    pub(crate) fn widen(&self) -> WideNat {
+        self.written().cloned().unwrap_or_else(|| WideNat {
+            constant: self.constant.into(),
+            terms: self.terms.iter().map(|(v, c)| (v.clone(), (*c).into())).collect(),
+            differences: self.differences().iter().map(Self::widen).collect(),
+        })
     }
 
     /// Constant part of the linear form.
@@ -424,7 +440,7 @@ impl ConstNatExpr {
     /// Subtractions in the written expression whose result may be negative, innermost first.
     #[must_use]
     pub fn differences(&self) -> &[Self] {
-        &self.differences
+        self.notes.as_ref().map_or(&[], |n| &n.differences)
     }
 
     /// `true` when the form is non-negative for every value of its parameters.
@@ -437,7 +453,7 @@ impl ConstNatExpr {
     /// expression itself.
     #[must_use]
     pub fn possibly_negative(&self) -> Option<&Self> {
-        self.differences
+        self.differences()
             .iter()
             .chain([self])
             .find(|e| !e.is_non_negative())
@@ -446,48 +462,19 @@ impl ConstNatExpr {
     /// `self + other`; `None` on `i64` overflow.
     #[must_use]
     pub fn add(&self, other: &Self) -> Option<Self> {
-        self.combine(other, 1)
+        self.widen().add(other.widen()).narrow()
     }
 
     /// `self - other`; `None` on `i64` overflow.
     #[must_use]
     pub fn sub(&self, other: &Self) -> Option<Self> {
-        let mut out = self.combine(other, -1)?;
-        if !out.is_non_negative() {
-            out.differences
-                .push(Self::from_parts(out.constant, out.terms.clone()));
-        }
-        Some(out)
+        self.widen().sub(other.widen()).narrow()
     }
 
     /// `k * self`; `None` on `i64` overflow.
     #[must_use]
     pub fn scale(&self, k: i64) -> Option<Self> {
-        let constant = self.constant.checked_mul(k)?;
-        let mut terms = BTreeMap::new();
-        for (name, coeff) in &self.terms {
-            terms.insert(name.clone(), coeff.checked_mul(k)?);
-        }
-        Some(Self {
-            differences: self.differences.clone(),
-            ..Self::from_parts(constant, terms)
-        })
-    }
-
-    fn combine(&self, other: &Self, sign: i64) -> Option<Self> {
-        let constant = self
-            .constant
-            .checked_add(other.constant.checked_mul(sign)?)?;
-        let mut terms = self.terms.clone();
-        for (name, coeff) in &other.terms {
-            let delta = coeff.checked_mul(sign)?;
-            let slot = terms.entry(name.clone()).or_insert(0);
-            *slot = slot.checked_add(delta)?;
-        }
-        Some(Self {
-            differences: [self.differences.as_slice(), &other.differences].concat(),
-            ..Self::from_parts(constant, terms)
-        })
+        self.widen().scale(&k.into()).narrow()
     }
 
     /// Evaluates under `env`; `None` when a parameter is unbound,
@@ -526,42 +513,7 @@ impl ConstNatExpr {
     /// replacements are kept.
     #[must_use]
     pub fn subst(&self, mut lookup: impl FnMut(&str) -> Option<Self>) -> Option<Self> {
-        let mut out = self.subst_form(&mut lookup)?;
-        for d in &self.differences {
-            let d = d.subst_form(&mut lookup)?;
-            if !d.is_non_negative() {
-                out.differences.push(Self::from_parts(d.constant, d.terms));
-            }
-        }
-        Some(out)
-    }
-
-    fn subst_form(&self, lookup: &mut dyn FnMut(&str) -> Option<Self>) -> Option<Self> {
-        let int = |n: i64| KayoInt::from_i128(n.into());
-        let narrow = |n: KayoInt| match n {
-            KayoInt::Small(n) => i64::try_from(n).ok(),
-            KayoInt::Big(_) => None,
-        };
-        let mut constant = int(self.constant);
-        let mut terms: BTreeMap<String, KayoInt> = BTreeMap::new();
-        let mut differences = Vec::new();
-        for (name, coeff) in &self.terms {
-            let replacement = lookup(name).unwrap_or_else(|| Self::var(name.clone()));
-            constant = constant + int(*coeff) * int(replacement.constant);
-            for (v, c) in replacement.terms {
-                let slot = terms.entry(v).or_default();
-                *slot = std::mem::take(slot) + int(*coeff) * int(c);
-            }
-            differences.extend(replacement.differences);
-        }
-        let terms = terms
-            .into_iter()
-            .map(|(v, c)| Some((v, narrow(c)?)))
-            .collect::<Option<_>>()?;
-        Some(Self {
-            differences,
-            ..Self::from_parts(narrow(constant)?, terms)
-        })
+        self.widen().subst(|name| lookup(name).map(|e| e.widen())).narrow()
     }
 
     /// `true` when the expression mentions no const parameter.
@@ -574,25 +526,179 @@ impl ConstNatExpr {
     /// `None` on `i64` overflow while merging.
     #[must_use]
     pub fn rename_vars(&self, mut rename: impl FnMut(&str) -> String) -> Option<Self> {
-        let mut out = self.rename_form(&mut rename)?;
+        let renamed = self.widen().subst(|name| Some(WideNat::var(rename(name))));
+        if self.written().is_some() {
+            Some(renamed.into_expr())
+        } else {
+            renamed.narrow()
+        }
+    }
+}
+
+/// [`ConstNatExpr`] with unbounded numbers.
+///
+/// A name whose terms cancel keeps the coefficient zero, so `terms` holds every written name.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WideNat {
+    constant: KayoInt,
+    terms: BTreeMap<String, KayoInt>,
+    differences: Vec<Self>,
+}
+
+impl WideNat {
+    pub(crate) fn lit(n: KayoInt) -> Self {
+        Self {
+            constant: n,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn var(name: String) -> Self {
+        Self {
+            terms: BTreeMap::from([(name, 1_i64.into())]),
+            ..Self::default()
+        }
+    }
+
+    /// Every written name, sorted.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.terms.keys().map(String::as_str)
+    }
+
+    /// Every written name whose terms cancel, sorted.
+    pub(crate) fn cancelled(&self) -> impl Iterator<Item = &str> {
+        self.terms
+            .iter()
+            .filter(|(_, c)| **c == KayoInt::default())
+            .map(|(v, _)| v.as_str())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.cancelled().count() == self.terms.len()
+    }
+
+    fn is_non_negative(&self) -> bool {
+        !self.constant.negative() && self.terms.values().all(|c| !c.negative())
+    }
+
+    pub(crate) fn add(mut self, other: Self) -> Self {
+        self.add_scaled(&1_i64.into(), other);
+        self
+    }
+
+    pub(crate) fn sub(mut self, other: Self) -> Self {
+        self.add_scaled(&(-1_i64).into(), other);
+        if !self.is_non_negative() {
+            self.differences.push(Self {
+                constant: self.constant.clone(),
+                terms: self.terms.clone(),
+                differences: Vec::new(),
+            });
+        }
+        self
+    }
+
+    /// `self * other`; `None` when both factors depend on a name.
+    pub(crate) fn mul(self, other: Self) -> Option<Self> {
+        let (k, mut e) = if self.is_closed() {
+            (self, other)
+        } else if other.is_closed() {
+            (other, self)
+        } else {
+            return None;
+        };
+        for name in k.terms.into_keys() {
+            e.terms.entry(name).or_default();
+        }
+        Some(e.scale(&k.constant))
+    }
+
+    fn scale(mut self, k: &KayoInt) -> Self {
+        self.constant = self.constant * k.clone();
+        for c in self.terms.values_mut() {
+            *c = std::mem::take(c) * k.clone();
+        }
+        self
+    }
+
+    /// `self += k * other`, with the differences of `other`.
+    fn add_scaled(&mut self, k: &KayoInt, other: Self) {
+        self.constant = std::mem::take(&mut self.constant) + k.clone() * other.constant;
+        for (name, c) in other.terms {
+            let slot = self.terms.entry(name).or_default();
+            *slot = std::mem::take(slot) + k.clone() * c;
+        }
+        self.differences.extend(other.differences);
+    }
+
+    /// Replaces each name for which `lookup` returns a form. A difference that is then non-negative
+    /// is dropped, and the differences of the replacements are kept.
+    pub(crate) fn subst(&self, mut lookup: impl FnMut(&str) -> Option<Self>) -> Self {
+        let mut out = self.subst_form(&mut lookup);
         for d in &self.differences {
-            out.differences.push(d.rename_form(&mut rename)?);
+            let mut d = d.subst_form(&mut lookup);
+            if !d.is_non_negative() {
+                d.differences.clear();
+                out.differences.push(d);
+            }
+        }
+        out
+    }
+
+    fn subst_form(&self, lookup: &mut dyn FnMut(&str) -> Option<Self>) -> Self {
+        let mut out = Self::lit(self.constant.clone());
+        for (name, k) in &self.terms {
+            out.add_scaled(k, lookup(name).unwrap_or_else(|| Self::var(name.clone())));
+        }
+        out
+    }
+
+    /// The normal form; `None` when a number of it or of a difference does not fit `i64`.
+    pub(crate) fn narrow(&self) -> Option<ConstNatExpr> {
+        let int = |n: &KayoInt| i64::try_from(n.clone()).ok();
+        let terms = self
+            .terms
+            .iter()
+            .map(|(v, c)| Some((v.clone(), int(c)?)))
+            .collect::<Option<_>>()?;
+        let differences: Vec<_> =
+            self.differences.iter().map(Self::narrow).collect::<Option<_>>()?;
+        let mut out = ConstNatExpr::from_parts(int(&self.constant)?, terms);
+        if !differences.is_empty() {
+            out.notes = Some(Box::new(NatNotes {
+                differences,
+                written: None,
+            }));
         }
         Some(out)
     }
 
-    fn rename_form(&self, rename: &mut dyn FnMut(&str) -> String) -> Option<Self> {
-        let mut terms: BTreeMap<String, i64> = BTreeMap::new();
-        for (name, coeff) in &self.terms {
-            let slot = terms.entry(rename(name)).or_insert(0);
-            *slot = slot.checked_add(*coeff)?;
+    /// The type argument that spells this expression, for the const pass to resolve.
+    pub(crate) fn into_expr(self) -> ConstNatExpr {
+        match self.narrow() {
+            Some(e) if self.cancelled().next().is_none() => e,
+            narrowed => {
+                let mut out = narrowed.unwrap_or_default();
+                out.notes.get_or_insert_default().written = Some(self);
+                out
+            }
         }
-        Some(Self::from_parts(self.constant, terms))
+    }
+}
+
+impl std::fmt::Display for WideNat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let zero = KayoInt::default();
+        let terms = self.terms.iter().filter(|(_, c)| **c != zero);
+        fmt_linear(f, &self.constant, terms.map(|(name, c)| (name, c.clone())))
     }
 }
 
 impl std::fmt::Display for ConstNatExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(written) = self.written() {
+            return written.fmt(f);
+        }
         fmt_linear(
             f,
             &self.constant.into(),

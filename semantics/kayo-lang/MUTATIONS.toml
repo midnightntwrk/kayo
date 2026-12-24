@@ -1079,8 +1079,8 @@ id = "sh-check-private-const-in-public-type"
 misunderstanding = "the interface of a `pub` declaration may name a private `const` in a const `Nat` argument"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "            } else if private && cs.exported {"
-  replace = "            } else if false && private && cs.exported {"
+  find = "    } else if c.private {"
+  replace = "    } else if false && c.private {"
 
 [[mutation]]
 id = "sh-eval-consts-source-order"

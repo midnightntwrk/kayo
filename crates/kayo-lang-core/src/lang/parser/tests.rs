@@ -505,10 +505,6 @@ fn v2_declaration_refusals() {
         ("fn f(x: BitVec<N * M>) -> U8 { 0 }", "literal factor"),
         ("fn f(x: BitVec<List<U8> + 1>) -> U8 { 0 }", "operand"),
         (
-            "fn f(x: BitVec<99999999999999999999>) -> U8 { 0 }",
-            "exceeds `i64::MAX`",
-        ),
-        (
             "#[proof_only] fn f() -> U8 { 0 }",
             "unknown function attribute",
         ),

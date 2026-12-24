@@ -7631,12 +7631,20 @@ fn qualify_module(m: (Str, KProgram)) -> (Str, KProgram) {
 
 // Imports and re-exports name exported items; re-exports are then resolved to the declaring module.
 pub fn check_module_imports(unqualified: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    let _ = List::fold(unqualified, Result::Ok(()), |prev, m| {
+        let _ = prev?;
+        check_parse_parity(m.1)
+    })?;
     let srcs = List::map(unqualified, |m| qualify_module(m));
     let _ = List::fold(srcs, Result::Ok(()), |prev, m| {
         let _ = prev?;
         check_imports_visible(program_items(m.1), srcs)
     })?;
     let written = resolve_reexports(srcs);
+    let _ = List::fold(written, Result::Ok(()), |prev, m| {
+        let _ = prev?;
+        check_param_minimums(m.1)
+    })?;
     check_resolved_modules(resolve_modules(written)?, written)
 }
 
@@ -7654,7 +7662,8 @@ fn check_resolved_modules(mods: List<(Str, KProgram)>, written: List<(Str, KProg
         let _ = prev?;
         check_v2_module(m.0, m.1, module_items(m.0, written), items, mods)
     })?;
-    let _ = check_module_imports_from(mods, mods)?;
+    let checked = check_module_imports_from(mods, mods);
+    let _ = check_const_cycles(checked, decls)?;
     v2_check_nat_ranges(decls)
 }
 
@@ -7899,15 +7908,27 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
     }
 }
 
+// `checked`, after a cycle of `const`s through a `fn` or a binding expression is refused. Only a
+// const `Nat` out of range is refused later than such a cycle.
+partial fn check_const_cycles<T>(checked: Result<T, Str>, decls: List<(Str, List<KTopItem>)>) -> Result<T, Str> {
+    let _ = (match checked {
+        Result::Ok(_) | Result::Err("const-nat-out-of-range") => Result::Ok(ordered_consts(decls)?),
+        Result::Err(code) => Result::Err(code),
+    })?;
+    checked
+}
+
 pub fn check_program_typed(prog: KProgram) -> Result<KChecked, Str> {
+    let _ = check_parse_parity(prog)?;
     let written = program_items(prog);
     let _ = check_imports_visible(written, [])?;
+    let _ = check_param_minimums(prog)?;
     let prog = List::fold(resolve_modules([("", prog)])?, prog, |_, m| m.1);
     let items = strip_pub(program_items(prog));
     let _ = check_callable_names(items)?;
     let _ = v2_check_recursion([("", items)])?;
     let _ = check_v2_module("", prog, written, items, [])?;
-    let checked = check_in_scope(prog, empty_check_env())?;
+    let checked = check_const_cycles(check_in_scope(prog, empty_check_env()), [("", items)])?;
     let _ = v2_check_nat_ranges([("", items)])?;
     Result::Ok(checked)
 }
@@ -9029,7 +9050,7 @@ fn v2_check_recursion(mods: List<(Str, List<KTopItem>)>) -> Result<Unit, Str> {
     })
 }
 
-// Coefficient in `t` of every const parameter it names, and the constant of `t` under the empty name;
+// Coefficient in `t` of every name written in it, zero where its terms cancel, and the constant of `t` under the empty name;
 // `None` for a type or a product of two parameters.
 partial fn v2_nat_terms(t: KType) -> Option<Map<Str, Int>> {
     match t {
@@ -9041,8 +9062,8 @@ partial fn v2_nat_terms(t: KType) -> Option<Map<Str, Int>> {
             let l = v2_nat_terms(a)?;
             let r = v2_nat_terms(b)?;
             match (v2_nat_constant(l), v2_nat_constant(r)) {
-                (Option::Some(k), _) => Option::Some(v2_nat_plus(Map::empty(), r, k)),
-                (_, Option::Some(k)) => Option::Some(v2_nat_plus(Map::empty(), l, k)),
+                (Option::Some(k), _) => Option::Some(v2_nat_plus(v2_nat_plus(Map::empty(), l, 0), r, k)),
+                (_, Option::Some(k)) => Option::Some(v2_nat_plus(v2_nat_plus(Map::empty(), r, 0), l, k)),
                 _ => Option::None,
             }
         },
@@ -9151,14 +9172,28 @@ fn v2_nat_form_at_least(form: NatForm, min: Int, bounds: Map<Str, Int>) -> Bool 
     List::fold(form.terms, min <= least && form.constant <= 9223372036854775807, |ok, e| ok && 0 <= e.1 && e.1 <= 9223372036854775807)
 }
 
-// `t` has a normal form of at least `min`, and its operands have normal forms in range. Each operand
-// is checked before terms cancel, so the value of `N - 1 + 1` at `N = 0` is refused.
+// The normal form of each subtraction written in `t`.
+partial fn v2_nat_differences(t: KType) -> List<NatForm> {
+    match t {
+        KType::NatAdd(a, b) | KType::NatMul(a, b) => List::concat(v2_nat_differences(a), v2_nat_differences(b)),
+        KType::NatSub(a, b) => List::concat(List::concat(v2_nat_differences(a), v2_nat_differences(b)), match v2_nat_form(t) {
+            Option::Some(form) => [form],
+            Option::None => [],
+        }),
+        _ => [],
+    }
+}
+
+// `form` is not negative for any values of its parameters, whose least values are `bounds`.
+fn v2_nat_not_negative(form: NatForm, bounds: Map<Str, Int>) -> Bool {
+    let least = List::fold(form.terms, form.constant, |sum, e| sum + e.1 * Map::get_or(bounds, e.0, 0));
+    List::fold(form.terms, 0 <= least, |ok, e| ok && 0 <= e.1)
+}
+
+// `t` has a normal form of at least `min`, and no subtraction in it is negative. Each subtraction is
+// checked before terms cancel, so the value of `N - 1 + 1` at `N = 0` is refused.
 partial fn v2_nat_in_range(t: KType, min: Int, bounds: Map<Str, Int>) -> Bool {
-    let operands = match t {
-        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_nat_in_range(a, 0, bounds) && v2_nat_in_range(b, 0, bounds),
-        _ => true,
-    };
-    operands && (match v2_nat_form(t) {
+    List::fold(v2_nat_differences(t), true, |ok, d| ok && v2_nat_not_negative(d, bounds)) && (match v2_nat_form(t) {
         Option::Some(form) => v2_nat_form_at_least(form, min, bounds),
         Option::None => false,
     })
@@ -9172,16 +9207,23 @@ fn v2_nat_constant(terms: Map<Str, Int>) -> Option<Int> {
     }
 }
 
-// `t` and its operands are linear, with every constant and coefficient a signed 64-bit integer.
+// The constant and every coefficient of `form` is a signed 64-bit integer.
+fn v2_nat_form_fits(form: NatForm) -> Bool {
+    List::fold(List::push(form.terms, ("", form.constant)), true, |fits, e| fits && 0 - 9223372036854775808 <= e.1 && e.1 <= 9223372036854775807)
+}
+
+// The subtractions written in `t` that are negative for some values of its parameters.
+partial fn v2_nat_negatives(t: KType) -> List<NatForm> {
+    List::filter(v2_nat_differences(t), |d| !v2_nat_not_negative(d, Map::empty()))
+}
+
+// `t` is linear, and it and each subtraction in it that can be negative fits signed 64-bit integers.
+// An intermediate sum or product has no upper bound.
 partial fn v2_nat_fits(t: KType) -> Bool {
-    let operands = match t {
-        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_nat_fits(a) && v2_nat_fits(b),
-        _ => true,
-    };
-    operands && (match v2_nat_terms(t) {
-        Option::Some(terms) => List::fold(Map::entries(terms), true, |fits, e| fits && 0 - 9223372036854775808 <= e.1 && e.1 <= 9223372036854775807),
+    match v2_nat_form(t) {
+        Option::Some(form) => List::fold(v2_nat_negatives(t), v2_nat_form_fits(form), |fits, d| fits && v2_nat_form_fits(d)),
         Option::None => false,
-    })
+    }
 }
 
 // Value of a const `Nat` argument; `None` for a type or an argument that depends on a parameter.
@@ -9421,43 +9463,95 @@ partial fn check_world2(todo: List<(Str, KTopItem)>, env: CheckEnv) -> Result<Un
 
 // ----- Named `const` items in const `Nat` arguments -----
 
-// A `const` that a const `Nat` argument names: the value of a linear `Int` initializer, and whether the
-// `const` is private to its module.
-enum NamedConst {
-    Linear(Int, Bool),
-    Unfit,
+// A `const` that a const `Nat` argument names: the value of a linear `Int` initializer, whether the
+// `const` is private to its module, and whether the module of the argument neither declares nor imports it.
+struct NamedConst {
+    value: Option<Int>,
+    private: Bool,
+    foreign: Bool,
 }
 
 // What the names in the types of one module denote. A generic parameter in scope hides its entry of `consts`.
+// `private_ref` is the refusal of a private `const` where an importer can read the type, and `leaky` holds
+// the `tapes` groups whose types name a private `const`.
 struct NatScope {
     consts: Map<Str, NamedConst>,
     types: Map<Str, List<KGenericParam>>,
     fns: Map<Str, List<KGenericParam>>,
-    exported: Bool,
+    private_ref: Option<Str>,
+    leaky: Set<Str>,
 }
 
 fn hide_consts(cs: NatScope, names: List<Str>) -> NatScope {
     new NatScope { ..cs, consts: List::fold(names, cs.consts, |acc, n| Map::remove(acc, n)) }
 }
 
-// The const `Nat` argument `t` with the value of every `const` that it names.
-partial fn resolve_nat(t: KType, cs: NatScope) -> Result<KType, Str> {
-    match t {
-        KType::Named(x) => match Map::get(cs.consts, x) {
-            Option::None => Result::Ok(t),
-            Option::Some(NamedConst::Unfit) => Result::Err("type-mismatch"),
-            Option::Some(NamedConst::Linear(v, private)) => if v < 0 || v > 9223372036854775807 {
-                Result::Err("const-nat-out-of-range")
-            } else if private && cs.exported {
-                Result::Err("private-in-public")
-            } else {
-                Result::Ok(KType::NatLit(v))
-            },
+fn shown_as(cs: NatScope, private_ref: Option<Str>) -> NatScope {
+    new NatScope { ..cs, private_ref: private_ref }
+}
+
+fn refuse_private_ref(cs: NatScope) -> Result<Unit, Str> {
+    match cs.private_ref {
+        Option::Some(code) => Result::Err(code),
+        Option::None => Result::Ok(()),
+    }
+}
+
+fn check_const_visible(c: NamedConst, cs: NatScope) -> Result<Unit, Str> {
+    if c.foreign {
+        Result::Err("private-import")
+    } else if c.private {
+        refuse_private_ref(cs)
+    } else {
+        Result::Ok(())
+    }
+}
+
+fn const_index_value(c: NamedConst) -> Result<KType, Str> {
+    match c.value {
+        Option::Some(v) => if v < 0 || v > 9223372036854775807 {
+            Result::Err("const-nat-out-of-range")
+        } else {
+            Result::Ok(KType::NatLit(v))
         },
-        KType::NatAdd(a, b) => Result::Ok(KType::NatAdd(resolve_nat(a, cs)?, resolve_nat(b, cs)?)),
-        KType::NatSub(a, b) => Result::Ok(KType::NatSub(resolve_nat(a, cs)?, resolve_nat(b, cs)?)),
-        KType::NatMul(a, b) => Result::Ok(KType::NatMul(resolve_nat(a, cs)?, resolve_nat(b, cs)?)),
-        _ => resolve_type(t, cs),
+        Option::None => Result::Err("type-mismatch"),
+    }
+}
+
+// The normal form of `t`, with the term `0 * x` for each name `x` whose terms cancel, because `x` has to be a
+// parameter in scope.
+partial fn nat_normal_form(t: KType) -> KType {
+    match v2_nat_terms(t) {
+        Option::Some(terms) => List::fold(List::filter(Map::entries(terms), |e| e.0 != "" && e.1 == 0), v2_normal_type(t), |acc, e| KType::NatAdd(acc, KType::NatMul(KType::NatLit(0), KType::Named(e.0)))),
+        Option::None => t,
+    }
+}
+
+// The const `Nat` argument `t` with the value of every `const` that it names. Every `const` is checked for
+// visibility before the value of any `const` is. An argument whose subtractions are never negative is resolved
+// to its normal form, because an operand of it may be greater than the greatest index.
+partial fn resolve_nat(t: KType, cs: NatScope) -> Result<KType, Str> {
+    match v2_nat_terms(t) {
+        Option::None => resolve_type(t, cs),
+        Option::Some(terms) => {
+            let named = List::filter_map(Map::entries(terms), |e| match Map::get(cs.consts, e.0) {
+                Option::Some(c) => Option::Some((e.0, c)),
+                Option::None => Option::None,
+            });
+            let _ = List::fold(named, Result::Ok(()), |prev, e| {
+                let _ = prev?;
+                check_const_visible(e.1, cs)
+            })?;
+            let values = List::fold(named, Result::Ok(Map::empty()), |acc, e| Result::Ok(Map::insert(acc?, e.0, const_index_value(e.1)?)))?;
+            let resolved = v2_subst(t, values);
+            if !v2_nat_fits(resolved) {
+                Result::Err("const-nat-out-of-range")
+            } else if List::len(v2_nat_negatives(resolved)) == 0 {
+                Result::Ok(nat_normal_form(resolved))
+            } else {
+                Result::Ok(resolved)
+            }
+        },
     }
 }
 
@@ -9467,7 +9561,7 @@ partial fn resolve_type(t: KType, cs: NatScope) -> Result<KType, Str> {
         KType::Tuple(a, ts) => Result::Ok(KType::Tuple(resolve_type(a, cs)?, resolve_type_args(ts, [], cs)?)),
         KType::MachineStep(a) => Result::Ok(KType::MachineStep(resolve_type(a, cs)?)),
         KType::MachineTapes(a) => Result::Ok(KType::MachineTapes(resolve_type(a, cs)?)),
-        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => resolve_nat(t, cs),
+        KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => resolve_nat(t, cs),
         _ => Result::Ok(t),
     }
 }
@@ -9545,7 +9639,14 @@ partial fn resolve_tapes(ts: List<KTapeDecl>, cs: NatScope) -> Result<List<KTape
             let t2 = match t {
                 KTapeDecl::Rw(n, ty) => KTapeDecl::Rw(n, resolve_type(ty, cs)?),
                 KTapeDecl::Ro(n, ty) => KTapeDecl::Ro(n, resolve_type(ty, cs)?),
-                KTapeDecl::Spread(_) => t,
+                KTapeDecl::Spread(g) => {
+                    let _ = (if Set::contains(cs.leaky, g) {
+                        refuse_private_ref(cs)
+                    } else {
+                        Result::Ok(())
+                    })?;
+                    t
+                },
             };
             Result::Ok(List::concat([t2], resolve_tapes(rest, cs)?))
         },
@@ -9600,7 +9701,7 @@ partial fn resolve_token_types(ds: List<KGrammarItemDecl>, cs: NatScope) -> Resu
         [d, rest @ ..] => {
             let d2 = match d {
                 KGrammarItemDecl::InlineToken(attrs, n, ty, re) => KGrammarItemDecl::InlineToken(attrs, n, resolve_opt_type(ty, cs)?, re),
-                KGrammarItemDecl::IdentRule(n, KGrammarIdentTail::ParamNonTermBlock(ps, ty, sub)) => KGrammarItemDecl::IdentRule(n, KGrammarIdentTail::ParamNonTermBlock(resolve_params(ps, cs)?, ty, sub)),
+                KGrammarItemDecl::IdentRule(n, KGrammarIdentTail::ParamNonTermBlock(ps, ty, sub)) => KGrammarItemDecl::IdentRule(n, KGrammarIdentTail::ParamNonTermBlock(resolve_params(ps, shown_as(cs, Option::None))?, ty, sub)),
                 _ => d,
             };
             Result::Ok(List::concat([d2], resolve_token_types(rest, cs)?))
@@ -9611,7 +9712,10 @@ partial fn resolve_token_types(ds: List<KGrammarItemDecl>, cs: NatScope) -> Resu
 // `it` with every type in its header and its interface resolved; expressions are left to the desugarer.
 partial fn resolve_item_types(it: KTopItem, cs: NatScope) -> Result<KTopItem, Str> {
     match it {
-        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(resolve_item_types(inner, cs)?)),
+        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(resolve_item_types(inner, shown_as(cs, match inner {
+            KTopItem::TapesGroup(_, _) | KTopItem::TokensGroup(_, _) => Option::None,
+            _ => Option::Some("private-in-public"),
+        }))?)),
         KTopItem::Const(n, t, e) => Result::Ok(KTopItem::Const(n, resolve_type(t, cs)?, e)),
         KTopItem::Struct(n, g, fs) => Result::Ok(KTopItem::Struct(n, resolve_header(g, cs)?, resolve_fields(fs, cs)?)),
         KTopItem::LinearStruct(n, g, fs) => Result::Ok(KTopItem::LinearStruct(n, resolve_header(g, cs)?, resolve_fields(fs, cs)?)),
@@ -9738,15 +9842,49 @@ partial fn visit_const(key: Str, reads: Map<Str, List<Str>>, path: Set<Str>, ord
     }
 }
 
+// `decls`, each `const` after every `const` that `reads` gives for it.
+partial fn consts_in_order(decls: List<(Str, KTopItem, Map<Str, Str>)>, reads: Map<Str, List<Str>>) -> Result<List<(Str, KTopItem, Map<Str, Str>)>, Str> {
+    let order = List::fold(decls, Result::Ok([]), |acc, d| visit_const(d.0, reads, Set::empty(), acc?))?;
+    let by_key = List::fold(decls, Map::empty(), |m, d| Map::insert(m, d.0, d));
+    Result::Ok(List::filter_map(order, |k| Map::get(by_key, k)))
+}
+
 // The `const`s of `mods`, each after every `const` that its evaluation reads.
 partial fn ordered_consts(mods: List<(Str, List<KTopItem>)>) -> Result<List<(Str, KTopItem, Map<Str, Str>)>, Str> {
     let decls = const_decls(mods);
     let graph = evaluation_graph(mods);
     let consts = List::fold(decls, Set::empty(), |s, d| Set::insert(s, d.0));
-    let reads = List::fold(decls, Map::empty(), |m, d| Map::insert(m, d.0, read_consts(Map::get_or(graph, d.0, []), graph, consts, Set::empty(), [])));
-    let order = List::fold(decls, Result::Ok([]), |acc, d| visit_const(d.0, reads, Set::empty(), acc?))?;
-    let by_key = List::fold(decls, Map::empty(), |m, d| Map::insert(m, d.0, d));
-    Result::Ok(List::filter_map(order, |k| Map::get(by_key, k)))
+    consts_in_order(decls, List::fold(decls, Map::empty(), |m, d| Map::insert(m, d.0, read_consts(Map::get_or(graph, d.0, []), graph, consts, Set::empty(), []))))
+}
+
+// The names that the evaluation of `e` reads outside of `fn` bodies and of expressions that can bind a name.
+partial fn direct_reads(e: KExpr) -> List<Str> {
+    match unwrap_trivial_block(e) {
+        KExpr::Var(x) => [x],
+        KExpr::Pipe(a, target) => List::concat(direct_reads(a), pipe_target_reads(target)),
+        KExpr::Inst(_, target) => direct_reads(target),
+        KExpr::Turbofish(n, ts, tail) => direct_reads(turbofish_inst(n, ts, tail)),
+        KExpr::Call(_, args) | KExpr::QualCall(_, _, args) => all_direct_reads(args),
+        KExpr::Tuple(a, rest) => List::concat(direct_reads(a), all_direct_reads(rest)),
+        KExpr::List(es) => all_direct_reads(list_elem_exprs(es)),
+        KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Neg(a) | KExpr::Not(a) => direct_reads(a),
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => List::concat(direct_reads(a), direct_reads(b)),
+        _ => [],
+    }
+}
+
+partial fn all_direct_reads(es: List<KExpr>) -> List<Str> {
+    List::fold(es, [], |acc, e| List::concat(acc, direct_reads(e)))
+}
+
+// The arguments written in a pipe target; the target itself is a callee.
+partial fn pipe_target_reads(target: KExpr) -> List<Str> {
+    match unwrap_trivial_block(target) {
+        KExpr::Var(_) => [],
+        KExpr::Inst(_, inner) => pipe_target_reads(inner),
+        KExpr::Turbofish(n, ts, tail) => pipe_target_reads(turbofish_inst(n, ts, tail)),
+        other => direct_reads(other),
+    }
 }
 
 // The `const` items of a program in the order that evaluates each one after the `const`s that it reads.
@@ -9764,13 +9902,19 @@ partial fn linear_value(e: KExpr, scope: Map<Str, Str>, values: Map<Str, Int>) -
         KExpr::Add(a, b) => Option::Some(linear_value(a, scope, values)? + linear_value(b, scope, values)?),
         KExpr::Sub(a, b) => Option::Some(linear_value(a, scope, values)? - linear_value(b, scope, values)?),
         KExpr::Mul(a, b) => Option::Some(linear_value(a, scope, values)? * linear_value(b, scope, values)?),
+        KExpr::Block(KBlock::Tail(a)) => linear_value(a, scope, values),
         _ => Option::None,
     }
 }
 
-// The value of every linear `Int` `const` of `mods`, by key.
+// The value of every linear `Int` `const` of `mods`, by key. Only a cycle of direct reads is refused here.
 partial fn linear_consts(mods: List<(Str, List<KTopItem>)>) -> Result<Map<Str, Int>, Str> {
-    Result::Ok(List::fold(ordered_consts(mods)?, Map::empty(), |values, d| match d.1 {
+    let decls = const_decls(mods);
+    let reads = List::fold(decls, Map::empty(), |m, d| Map::insert(m, d.0, match d.1 {
+        KTopItem::Const(_, _, e) => List::filter_map(direct_reads(e), |x| Map::get(d.2, "const:" ++ x)),
+        _ => [],
+    }));
+    Result::Ok(List::fold(consts_in_order(decls, reads)?, Map::empty(), |values, d| match d.1 {
         KTopItem::Const(_, KType::Int, e) => match linear_value(e, d.2, values) {
             Option::Some(v) => Map::insert(values, d.0, v),
             Option::None => values,
@@ -9787,51 +9931,88 @@ fn declared_generics(items: List<KTopItem>, cs: NatScope) -> NatScope {
     })
 }
 
+// Every `const` name that exactly one module of `mods` declares.
+fn foreign_consts(mods: List<(Str, List<KTopItem>)>) -> Map<Str, NamedConst> {
+    let names = List::filter_map(List::fold(mods, [], |acc, m| List::concat(acc, m.1)), |it| match it {
+        KTopItem::Const(n, _, _) => Option::Some(n),
+        _ => Option::None,
+    });
+    let counts = List::fold(names, Map::empty(), |acc, n| Map::insert(acc, n, Map::get_or(acc, n, 0) + 1));
+    List::fold(Map::entries(counts), Map::empty(), |acc, e| if e.1 == 1 {
+        Map::insert(acc, e.0, new NamedConst { value: Option::None, private: true, foreign: true })
+    } else {
+        acc
+    })
+}
+
 fn nat_scope(name: Str, pub_items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>, values: Map<Str, Int>) -> NatScope {
     let own = strip_pub(pub_items);
     let private = List::filter_map(pub_items, |it| match it {
         KTopItem::Const(n, _, _) => Option::Some(n),
         _ => Option::None,
     });
-    let consts = List::fold(Map::entries(const_scope(name, own, mods)), Map::empty(), |acc, e| match Str::strip_prefix(e.0, "const:") {
-        Option::Some(n) => Map::insert(acc, n, match Map::get(values, e.1) {
-            Option::Some(v) => NamedConst::Linear(v, list_contains_str(private, n)),
-            Option::None => NamedConst::Unfit,
-        }),
+    let consts = List::fold(Map::entries(const_scope(name, own, mods)), foreign_consts(mods), |acc, e| match Str::strip_prefix(e.0, "const:") {
+        Option::Some(n) => Map::insert(acc, n, new NamedConst { value: Map::get(values, e.1), private: list_contains_str(private, n), foreign: false }),
         Option::None => acc,
     });
-    let others = List::fold(mods, new NatScope { consts: consts, types: Map::empty(), fns: Map::empty(), exported: false }, |acc, m| declared_generics(m.1, acc));
+    let others = List::fold(mods, new NatScope { consts: consts, types: Map::empty(), fns: Map::empty(), private_ref: Option::None, leaky: Set::empty() }, |acc, m| declared_generics(m.1, acc));
     declared_generics(own, declared_generics(v2_imported(own, mods), others))
 }
 
-// Every `const` that the interface of a `pub` declaration names is `pub`; `groups` resolves `tapes` spreads.
-partial fn check_public_consts(pub_items: List<KTopItem>, groups: Map<Str, List<KTapeDecl>>, cs: NatScope) -> Result<Unit, Str> {
-    List::fold(pub_items, Result::Ok(()), |prev, it| {
-        let _ = prev?;
-        match it {
-            KTopItem::Pub(inner) => {
-                let (generics, types) = v2_interface(inner, groups);
-                let _ = resolve_args(types, [], new NatScope { ..hide_consts(cs, v2_param_names(generics)), exported: true })?;
-                Result::Ok(())
-            },
-            _ => Result::Ok(()),
-        }
-    })
+// `cs` after the declaration `it`: a `tapes` group is leaky when its types or the groups that it spreads name
+// a private `const`.
+partial fn note_tapes_group(cs: NatScope, it: KTopItem) -> NatScope {
+    match it {
+        KTopItem::Pub(inner) => note_tapes_group(cs, inner),
+        KTopItem::TapesGroup(n, ts) => {
+            let shown = shown_as(cs, Option::Some("private-in-public"));
+            if List::fold(ts, false, |leaks, t| leaks || resolve_tapes([t], shown) == Result::Err("private-in-public")) {
+                new NatScope { ..cs, leaky: Set::insert(cs.leaky, n) }
+            } else {
+                cs
+            }
+        },
+        _ => cs,
+    }
+}
+
+// The scope of module `name` in `scopes` with the leaky `tapes` groups that it imports; `path` stops an import cycle.
+partial fn import_scope(name: Str, scopes: Map<Str, NatScope>, mods: List<(Str, List<KTopItem>)>, path: Set<Str>) -> Option<NatScope> {
+    let cs = Map::get(scopes, name)?;
+    Option::Some(List::fold(v2_items_of(name, mods), cs, |acc, it| match it {
+        KTopItem::Import(m, _) => {
+            let groups = List::filter_map(v2_imported([it], mods), |d| match d {
+                KTopItem::TapesGroup(g, _) => Option::Some(g),
+                _ => Option::None,
+            });
+            if List::len(groups) == 0 || Set::contains(path, m) {
+                acc
+            } else {
+                match import_scope(m, scopes, mods, Set::insert(path, name)) {
+                    Option::Some(source) => {
+                        let leaky = List::fold(v2_items_of(m, mods), source, |s, d| note_tapes_group(s, d)).leaky;
+                        new NatScope { ..acc, leaky: List::fold(List::filter(groups, |g| Set::contains(leaky, g)), acc.leaky, |s, g| Set::insert(s, g)) }
+                    },
+                    Option::None => acc,
+                }
+            }
+        },
+        _ => acc,
+    }))
 }
 
 // Every module with its pipes desugared and with the value of each `const` that a const `Nat` argument names.
 partial fn resolve_modules(mods: List<(Str, KProgram)>) -> Result<List<(Str, KProgram)>, Str> {
     let decls = v2_module_decls(mods);
     let values = linear_consts(decls)?;
-    let resolved = List::fold(mods, Result::Ok([]), |acc, m| Result::Ok(List::push(acc?, (m.0, desugar_program_pipes(m.1, nat_scope(m.0, program_items(m.1), decls, values))?))))?;
-    let resolved_decls = v2_module_decls(resolved);
-    let _ = List::fold(mods, Result::Ok(()), |prev, m| {
-        let _ = prev?;
-        let items = program_items(m.1);
-        let own = strip_pub(items);
-        check_public_consts(items, v2_tape_groups(List::concat(v2_imported(own, resolved_decls), own)), nat_scope(m.0, items, decls, values))
-    })?;
-    Result::Ok(resolved)
+    let scopes = List::fold(mods, Map::empty(), |acc, m| Map::insert(acc, m.0, nat_scope(m.0, program_items(m.1), decls, values)));
+    List::fold(mods, Result::Ok([]), |acc, m| {
+        let done = acc?;
+        match import_scope(m.0, scopes, decls, Set::empty()) {
+            Option::Some(cs) => Result::Ok(List::push(done, (m.0, desugar_program_pipes(m.1, cs)?))),
+            Option::None => Result::Ok(done),
+        }
+    })
 }
 
 partial fn desugar_expr_list_pipes(es: List<KExpr>, cs: NatScope) -> Result<List<KExpr>, Str> {
@@ -10114,8 +10295,8 @@ partial fn desugar_machine_items_pipes(items: List<KMachineItem>, cs: NatScope) 
 partial fn desugar_law_body_pipes(body: KLawBody, cs: NatScope) -> Result<KLawBody, Str> {
     match body {
         KLawBody::Expr(e) => Result::Ok(KLawBody::Expr(desugar_expr_pipes(e, cs)?)),
-        KLawBody::ForallSlice(ps, m, s, e) => Result::Ok(KLawBody::ForallSlice(ps, m, s, desugar_expr_pipes(e, cs)?)),
-        KLawBody::ForallSliceInst(ps, m, ts, s, e) => Result::Ok(KLawBody::ForallSliceInst(ps, m, resolve_type_args(ts, Map::get_or(cs.types, m, []), cs)?, s, desugar_expr_pipes(e, cs)?)),
+        KLawBody::ForallSlice(ps, m, s, e) => Result::Ok(KLawBody::ForallSlice(ps, m, s, desugar_expr_pipes(e, hide_consts(cs, v2_param_names(Map::get_or(cs.types, m, []))))?)),
+        KLawBody::ForallSliceInst(ps, m, ts, s, e) => Result::Ok(KLawBody::ForallSliceInst(ps, m, resolve_type_args(ts, Map::get_or(cs.types, m, []), cs)?, s, desugar_expr_pipes(e, hide_consts(cs, v2_param_names(Map::get_or(cs.types, m, []))))?)),
         KLawBody::ForallVals(ps, e) => Result::Ok(KLawBody::ForallVals(resolve_params(ps, cs)?, desugar_expr_pipes(e, cs)?)),
     }
 }
@@ -10227,7 +10408,10 @@ partial fn desugar_grammar_items_pipes(items: List<KGrammarItemDecl>, cs: NatSco
 
 partial fn desugar_top_item_pipes(item: KTopItem, cs: NatScope) -> Result<KTopItem, Str> {
     match item {
-        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(desugar_top_item_pipes(inner, cs)?)),
+        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(desugar_top_item_pipes(inner, shown_as(cs, match inner {
+            KTopItem::Fn(KFnDecl::TransparentFn(_, _, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, _, _, _, _, _, _)) => Option::Some("transparent-private-ref"),
+            _ => Option::None,
+        }))?)),
         KTopItem::Const(n, ty, e) => Result::Ok(KTopItem::Const(n, ty, desugar_expr_pipes(e, cs)?)),
         KTopItem::Fn(KFnDecl::Fn(attrs, n, tps, ps, rt, req, body)) => {
             let attrs2 = desugar_attrs_pipes(attrs, cs)?;
@@ -10286,7 +10470,7 @@ partial fn desugar_top_items_pipes(items: List<KTopItem>, cs: NatScope) -> Resul
         [it, rest @ ..] => {
             let own = hide_consts(cs, v2_param_names(top_item_generics(it)));
             let it2 = desugar_top_item_pipes(resolve_item_types(it, own)?, own)?;
-            let r2 = desugar_top_items_pipes(rest, cs)?;
+            let r2 = desugar_top_items_pipes(rest, note_tapes_group(cs, it))?;
             Result::Ok(List::concat([it2], r2))
         },
     }
@@ -10718,7 +10902,6 @@ fn check_recovering(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> 
 
 // `const-nat-out-of-range` is refused last: a program with any other error is refused for that error.
 fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
-    let _ = check_param_minimums(prog)?;
     let _ = check_type_params_unique(prog)?;
     let _ = check_try_targets(prog)?;
     let _ = check_mutual_recursion_measures(prog)?;
@@ -12536,10 +12719,9 @@ partial fn check_builtin_type_arities(ts: List<KType>) -> Result<Unit, Str> {
                     }
                 },
                 KType::Tuple(a, args) => check_builtin_type_arities(List::concat([a], type_list_vec(args))),
-                KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => if v2_nat_fits(t) {
-                    Result::Ok(())
-                } else {
-                    Result::Err("parse-error")
+                KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => match v2_nat_terms(t) {
+                    Option::Some(_) => Result::Ok(()),
+                    Option::None => Result::Err("parse-error"),
                 },
                 _ => Result::Ok(()),
             })?;
@@ -12967,6 +13149,7 @@ fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
         [it, rest @ ..] => {
+            let _ = check_builtin_type_arities(v2_bound_types(top_item_generics(it)))?;
             let _ = (match it {
                 KTopItem::Const(_, ty, val) => {
                     let _ = check_builtin_type_arities([ty])?;
@@ -12985,7 +13168,10 @@ fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                     check_block_parity(body)
                 },
                 KTopItem::TapesGroup(_, ts) => check_tapes_arity(ts),
-                KTopItem::Machine(KMachineDecl::Machine(_, _, _, _, mitems) | KMachineDecl::Typed(_, _, _, _, _, mitems)) => check_machine_items_parity(mitems),
+                KTopItem::Machine(md) => {
+                    let _ = check_opt_type_arity(v2_machine_sig(md).1)?;
+                    check_machine_items_parity(v2_machine_parts(md).1)
+                },
                 KTopItem::Effect(_, hs) => check_hook_items_parity(hs),
                 KTopItem::Law(ld) => check_law_parity(ld),
                 KTopItem::Abi(_, _, xs) => check_abi_items_parity(xs),
@@ -13035,6 +13221,13 @@ fn check_tests_parity(tests: List<KTestDecl>) -> Result<Unit, Str> {
     }
 }
 
+// The checks of a parser that the grammar does not express.
+fn check_parse_parity(prog: KProgram) -> Result<Unit, Str> {
+    let KProgram::Program(items, tests) = prog;
+    let _ = check_top_items_parity(strip_pub(items))?;
+    check_tests_parity(tests)
+}
+
 // The laws of every `law_group` and `abi`. Parameters of the `abi` are not in scope.
 fn check_member_laws(items: List<KTopItem>, env: CheckEnv) -> Result<Unit, Str> {
     let laws = v2_all_laws(List::filter(items, |it| match it {
@@ -13051,8 +13244,6 @@ fn check_items(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
     match prog {
         KProgram::Program(pub_items, tests) => {
             let items = strip_pub(pub_items);
-            let _ = check_top_items_parity(items)?;
-            let _ = check_tests_parity(tests)?;
             let env0 = new CheckEnv { ..collect_decls(items, initial), fn_calls: fn_call_graph(items) };
             let mtapes = build_all_machine_tapes(items, initial);
             let _ = resolve_top_items_names(items, env0, mtapes)?;
