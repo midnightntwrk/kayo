@@ -43,7 +43,7 @@ use super::core_ir::{
     CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FloatWidth, IntWidth, LawBody, LawDecl, Pat,
     TestDecl, TypeExpr, VarId,
 };
-use super::instantiate::InstantiationSpec;
+use super::instantiate::{InstantiationSpec, has_index_params};
 use super::slice::SliceProfile;
 use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::span::LangError;
@@ -428,7 +428,7 @@ pub fn law_group_member_name(group: &str, law: &str) -> String {
 /// failures.
 pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError> {
     let uses = InstantiationSpec::closed_uses(core);
-    let program = if uses.is_empty() {
+    let program = if uses.is_empty() && !has_index_params(core) {
         Cow::Borrowed(core)
     } else {
         Cow::Owned(core.instantiate(&uses)?)
