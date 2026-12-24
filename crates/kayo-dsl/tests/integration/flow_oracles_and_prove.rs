@@ -141,36 +141,3 @@ test smoke {
     let def = parse_definition(&kore_file.contents).expect("parse emitted KORE");
     validate_definition(&def).expect("validate emitted KORE");
 }
-
-#[test]
-fn external_semantics_flow_manifests_hold() {
-    let Ok(ext_root) = std::env::var("KAYO_EXTERNAL_SEMANTICS_DIR") else {
-        return;
-    };
-    let sem_root = PathBuf::from(ext_root);
-    if !sem_root.exists() {
-        return;
-    }
-
-    kayo_flow_adapters::register_builtin_adapters();
-    for (spec, min_cases) in [
-        ("evm", 19_usize),
-        ("mir", 12_usize),
-        ("gameboy-mini", 1_usize),
-        ("wasm", 520_usize),
-    ] {
-        let flow = sem_root.join(spec).join("hillclimb.toml");
-        if !flow.exists() {
-            continue;
-        }
-        let (_, _, report) = run_kayo_flow(&flow, Some(&[CompareLeg::CoreEval]), None)
-            .unwrap_or_else(|e| panic!("run {}: {e}", flow.display()));
-        assert!(report.is_clean(), "{}", report.render_text());
-        assert!(
-            report.holds >= min_cases,
-            "{}: expected at least {min_cases} holds, got {}",
-            flow.display(),
-            report.holds
-        );
-    }
-}

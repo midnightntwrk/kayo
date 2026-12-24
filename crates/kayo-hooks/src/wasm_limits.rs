@@ -252,13 +252,31 @@ pub(crate) const CANONICAL_ABI_TRAPS: &[&str] = &[
     "invalid enum discriminant",
     "invalid option discriminant",
     "invalid result discriminant",
-    "invalid utf-8",
-    "invalid utf-16",
+    "invalid utf8 encoding",
+    "invalid utf16 encoding",
     "unknown handle index",
+    "is not a resource",
+    "used with the wrong type",
+    "cannot lift own resource from a borrow",
+    "cannot remove owned resource while borrowed",
+    "cannot remove borrowed resource while it is lent out",
+    "borrow handles still remain at the end of the call",
+    "pointer out of bounds of memory",
+    "list pointer is not aligned",
+    "map pointer is not aligned",
+    "map pointer/length out of bounds of memory",
+    "string pointer not aligned",
+    "invalid expected discriminant",
+    "out of range [0..",
 ];
 
-fn is_canonical_abi_trap(message: &str) -> bool {
-    CANONICAL_ABI_TRAPS.iter().any(|known| message.contains(known))
+/// Lifting a malformed `char` or `string` surfaces the standard library's decoding error.
+fn is_canonical_abi_trap(cause: &(dyn std::error::Error + 'static)) -> bool {
+    let message = cause.to_string();
+    cause.is::<std::char::CharTryFromError>()
+        || cause.is::<std::char::DecodeUtf16Error>()
+        || cause.is::<std::str::Utf8Error>()
+        || CANONICAL_ABI_TRAPS.iter().any(|known| message.contains(known))
 }
 
 /// Classifies a Wasmtime error.
@@ -266,7 +284,7 @@ fn is_canonical_abi_trap(message: &str) -> bool {
 /// - A [`HookError`] anywhere in the chain is returned unchanged.
 /// - Fuel, stack, interrupt, and allocation traps, and store limits, are
 ///   [`HookError::GuestResourceExhausted`].
-/// - Every other [`Trap`], and every [`CANONICAL_ABI_TRAPS`] message, is [`HookError::GuestTrap`].
+/// - Every other [`Trap`], and every canonical-ABI violation, is [`HookError::GuestTrap`].
 /// - Everything else (signature and type mismatches, linking, configuration) is
 ///   [`HookError::Host`].
 pub(crate) fn classify_wasmtime_error(err: &wasmtime::Error) -> HookError {
@@ -296,7 +314,7 @@ pub(crate) fn classify_wasmtime_error(err: &wasmtime::Error) -> HookError {
         if cause.is::<wasmtime::PoolConcurrencyLimitError>() {
             return HookError::GuestResourceExhausted(format!("{err:#}"));
         }
-        if is_canonical_abi_trap(&cause.to_string()) {
+        if is_canonical_abi_trap(cause) {
             return HookError::GuestTrap(format!("{err:#}"));
         }
     }

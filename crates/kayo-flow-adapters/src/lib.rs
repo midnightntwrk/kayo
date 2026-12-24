@@ -111,7 +111,6 @@ pub fn register_builtin_adapters() {
 mod tests {
     use super::*;
     use kayo_lang_flow::lang::flow::lookup_vector_driver;
-    use std::path::PathBuf;
 
     #[test]
     fn registers_all_three_independent_adapters() {
@@ -146,31 +145,6 @@ mod tests {
                 err.to_string().contains("wasm-hooks"),
                 "expected clear feature error, got: {err}"
             );
-        }
-    }
-
-    #[test]
-    fn external_evm_and_wasm_vectors_decode_independently() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let evm_vec = repo_root.join("semantics/evm/vectors/add_and_sstore.json");
-        if evm_vec.is_file() {
-            let vecs = evm_driver::prepare_evm_json_vectors("evm_canary", &evm_vec)
-                .expect("decode external evm vector");
-            assert!(!vecs.is_empty());
-        }
-        let wasm_vec = repo_root.join("semantics/wasm/vectors");
-        if wasm_vec.is_dir()
-            && let Some(first_wast) = std::fs::read_dir(&wasm_vec)
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("wast"))
-        {
-            let vecs = wasm_driver::prepare_wast_vectors("wasm_canary", &first_wast, false)
-                .expect("decode external wasm vector");
-            assert!(!vecs.is_empty());
         }
     }
 }

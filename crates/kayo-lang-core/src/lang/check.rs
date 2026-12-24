@@ -814,7 +814,7 @@ fn check_mutual_recursion_measures(fns: &[&FnDecl]) -> Result<(), LangError> {
                 "mutual-recursion-measure",
                 f.span,
                 format!(
-                    "`#[decreases]` on `{}` cannot be verified across the mutually recursive functions {}; recurse structurally or mark them `partial fn`",
+                    "`#[decreases]` on `{}` cannot be verified across the mutually recursive functions {}; remove the measures if every call passes a strict subterm of one fixed parameter per function, or mark every function in the cycle `partial fn`",
                     f.name,
                     names.join(", ")
                 ),
@@ -4939,6 +4939,39 @@ mod elaboration_tests {
             code(&pair("partial fn", "")),
             Some("mutual-recursion-measure")
         );
+        let tree = |list: &str, node: &str| {
+            format!(
+                "enum Tree {{ Leaf, Node(List<Tree>) }}
+                 {list} fn sizes(ts: List<Tree>, acc: U64) -> U64 {{
+                     match ts {{ [] => acc, [t, rest @ ..] => sizes(rest, acc + size(t)) }}
+                 }}
+                 {node} fn size(t: Tree) -> U64 {{
+                     match t {{ Tree::Leaf => 1, Tree::Node(ts) => sizes(ts, 1) }}
+                 }}"
+            )
+        };
+        assert_eq!(
+            code(&tree("#[decreases(ts)]", "#[decreases([t])]")),
+            Some("mutual-recursion-measure")
+        );
+        assert_eq!(code(&tree("", "")), None);
+        assert_eq!(
+            code(&tree("", "").replace("sizes(ts, 1)", "sizes([t], 1)")),
+            Some("non-terminating-recursion")
+        );
+        let alternating = |attr: &str| {
+            format!(
+                "enum N {{ Z, S(N) }}
+                 {attr} fn f(a: N, b: N) -> Int {{ match a {{ N::Z => 0, N::S(x) => g(x, b) }} }}
+                 {attr} fn g(a: N, b: N) -> Int {{ match b {{ N::Z => 0, N::S(x) => f(a, x) }} }}"
+            )
+        };
+        assert_eq!(code(&alternating("")), Some("non-terminating-recursion"));
+        assert_eq!(
+            code(&alternating("#[decreases(1)]")),
+            Some("mutual-recursion-measure")
+        );
+        assert_eq!(code(&alternating("partial")), None);
     }
 
     #[test]

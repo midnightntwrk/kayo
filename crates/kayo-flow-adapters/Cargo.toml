@@ -19,6 +19,7 @@ kayo-lang-verify = { workspace = true }
 kayo-process = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+syn = { workspace = true }
 tempfile = { workspace = true }
 wasmparser = { workspace = true }
 wast = { workspace = true }

@@ -967,6 +967,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn canonical_abi_violations_by_the_guest_are_traps() {
+        let lift = |body: &str, result: &str| {
+            format!(
+                r#"(component
+                    (type $r' (resource (rep i32)))
+                    (export $r "r" (type $r'))
+                    (core func $new (canon resource.new $r'))
+                    (core module $m
+                        (import "" "new" (func $new (param i32) (result i32)))
+                        (memory (export "mem") 1)
+                        (func (export "f") (result i32) {body}))
+                    (core instance $i (instantiate $m
+                        (with "" (instance (export "new" (func $new))))))
+                    (type $e' (enum "a" "b"))
+                    (export $e "e" (type $e'))
+                    (func (export "f") (result {result})
+                        (canon lift (core func $i "f") (memory (core memory $i "mem")))))
+                (assert_trap (invoke "f") "")"#
+            )
+        };
+        for (body, result) in [
+            ("i32.const 0xd800", "char"),
+            ("i32.const 0x110000", "char"),
+            ("i32.const 2", "$e"),
+            ("i32.const 9", "(own $r)"),
+            ("i32.const 2", "string"),
+            ("i32.const -4", "string"),
+            ("(i32.store8 (i32.const 0) (i32.const 0xff)) (i32.store (i32.const 8) (i32.const 1)) i32.const 4", "string"),
+            ("(i32.store8 (i32.const 4) (i32.const 7)) i32.const 4", "(result u8)"),
+            ("(i32.store8 (i32.const 4) (i32.const 7)) i32.const 4", "(option u8)"),
+            ("(i32.store (i32.const 0) (i32.const 1)) (i32.store (i32.const 4) (i32.const 1)) i32.const 0", "(list u32)"),
+        ] {
+            assert_eq!(
+                run_wast_script_oracle(&lift(body, result)).unwrap_or_else(|e| panic!("{body} as {result}: {e}")),
+                [WastActionOutcome::Trap],
+                "{body} as {result}"
+            );
+        }
+    }
+
     const U32_COMPONENT: &str = r#"
         (component
             (core module $m (func (export "f") (param i32)))

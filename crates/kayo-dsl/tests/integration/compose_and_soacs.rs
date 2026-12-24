@@ -89,11 +89,7 @@ fn corpus_69_z3_defers_hierarchical_transition_to_lean() {
     );
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "end-to-end internal Kayo Bus vs live Wasm Component BusMem swap test")]
-fn sm83_busmem_effect_swaps_between_internal_kayo_bus_and_live_wasm_hook() {
-    // Exact same `effect BusMem` + `machine Sm83 [BusMem]` as corpus 65:
-    let shared_cpu = r"
+const SM83_BUSMEM_CPU: &str = r"
 effect BusMem {
     fn read(addr: U16) -> U8;
 }
@@ -114,9 +110,31 @@ machine Sm83 [BusMem] {
 }
 ";
 
-    // 1. Handled internally by a pure Kayo `machine Bus`:
+fn sm83_with_unhandled_busmem() -> kayo_dsl::lang::core_ir::CoreProgram {
+    let external_src = format!(
+        "{SM83_BUSMEM_CPU}
+test run_external {{
+    let tr = Sm83::init({{ pc: 0, a: 0 }})
+        .step_instr()
+        .step_instr()
+        .step_instr()
+        .step_instr();
+    (tr.last.tapes.pc, tr.last.tapes.a)
+}}"
+    );
+    elaborate_spec(&external_src).expect("elaborate external Sm83")
+}
+
+fn sm83_busmem_outcome() -> CanonicalOutcome {
+    CanonicalOutcome::Finished {
+        value: "tuple(int(8), int(47))".to_owned(),
+    }
+}
+
+#[test]
+fn sm83_busmem_effect_is_handled_by_an_internal_kayo_bus_and_exported_to_wit() {
     let internal_src = format!(
-        "{shared_cpu}
+        "{SM83_BUSMEM_CPU}
 machine Bus {{
     tapes {{ rom: List<U8>, }}
     rule read(addr: U16) -> U8 {{ rom: r, }} where {{ List::get_or(r, U16::to_u64(addr), 0) }}
@@ -142,30 +160,11 @@ test run_internal {{
 }}"
     );
 
-    // 2. Unhandled `BusMem` compiled against a REAL live Wasm module (zero Kayo `Bus`, zero mocks!):
-    let external_src = format!(
-        "{shared_cpu}
-test run_external {{
-    let tr = Sm83::init({{ pc: 0, a: 0 }})
-        .step_instr()
-        .step_instr()
-        .step_instr()
-        .step_instr();
-    (tr.last.tapes.pc, tr.last.tapes.a)
-}}"
-    );
-
-    let expected = CanonicalOutcome::Finished {
-        value: "tuple(int(8), int(47))".to_owned(),
-    };
-
-    // Verify internal Kayo handler across all legs (CoreEval == Native == Symbolic == Lean)
     for leg in active_legs() {
-        assert_eq!(evaluate_leg(leg, &internal_src), expected, "internal BusMem on {leg:?}");
+        assert_eq!(evaluate_leg(leg, &internal_src), sm83_busmem_outcome(), "internal BusMem on {leg:?}");
     }
 
-    // Verify WIT generation emits `interface bus-mem` for the external effect
-    let ext_core = elaborate_spec(&external_src).expect("elaborate external Sm83");
+    let ext_core = sm83_with_unhandled_busmem();
     let tooling = ToolingBackend.emit(&ext_core).expect("tooling emit");
     let wit = tooling
         .files
@@ -181,8 +180,12 @@ test run_external {{
         "unexpected WIT:\n{}",
         wit.contents
     );
+}
 
-    // Compile a REAL WebAssembly Component implementing ROM `[1, 30, 1, 20, 2, 8, 1, 5]` via `wast`!
+#[test]
+#[cfg_attr(not(feature = "wasm-hooks"), ignore = "requires --features wasm-hooks")]
+fn sm83_busmem_effect_is_served_by_a_live_wasm_component() {
+    let ext_core = sm83_with_unhandled_busmem();
     let rom_component_wat = r#"
         (component
           (core module $m
@@ -209,11 +212,10 @@ test run_external {{
     let mut hooks = BTreeMap::new();
     hooks.insert("BusMem".to_owned(), dispatcher);
 
-    // Run the exact same `Sm83` with the live Wasm `BusMem` provider across CoreEval, Native & Symbolic!
     for leg in [CompareLeg::CoreEval, CompareLeg::Native, CompareLeg::Symbolic] {
         assert_eq!(
             evaluate_core_leg_with_hooks(leg, &ext_core, &hooks),
-            expected,
+            sm83_busmem_outcome(),
             "external live Wasm BusMem on {leg:?}"
         );
     }

@@ -917,6 +917,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kayo-external-tests"
+version = "0.1.0"
+dependencies = [
+ "kayo-dsl",
+ "kayo-flow-adapters",
+ "kayo-hooks",
+ "kayo-process",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "kayo-flow-adapters"
 version = "0.1.0"
 dependencies = [
@@ -927,6 +939,7 @@ dependencies = [
  "kayo-process",
  "serde",
  "serde_json",
+ "syn",
  "tempfile",
  "wasmparser",
  "wast",

@@ -80,6 +80,12 @@ impl U256 {
         Ok(v)
     }
 
+    /// Whether a fork up to Osaka assigns this address to a precompile, which has no code and may
+    /// have no account.
+    fn is_precompile(self) -> bool {
+        matches!(self.0, [0, 0, 0, 0x1..=0x11 | 0x100])
+    }
+
     /// Canonical `evm.kayo` literal: `0` or minimal lowercase hex.
     fn to_kayo(self) -> String {
         let Some(first) = self.0.iter().position(|&limb| limb != 0) else {
@@ -166,9 +172,12 @@ enum StatusCode {
     StackOverflow,
     InvalidJumpDest,
     InvalidInstruction,
+    InvalidMemoryAccess,
     StaticModeViolation,
-    CallDepthExceeded,
-    InsufficientBalance,
+    PrecompileFailure,
+    CreateCollision,
+    CodeSizeExceeded,
+    InvalidCodePrefix,
 }
 
 impl StatusCode {
@@ -181,9 +190,12 @@ impl StatusCode {
             Self::StackOverflow => "StackOverflow",
             Self::InvalidJumpDest => "InvalidJumpDest",
             Self::InvalidInstruction => "InvalidInstruction",
+            Self::InvalidMemoryAccess => "InvalidMemoryAccess",
             Self::StaticModeViolation => "StaticModeViolation",
-            Self::CallDepthExceeded => "CallDepthExceeded",
-            Self::InsufficientBalance => "InsufficientBalance",
+            Self::PrecompileFailure => "PrecompileFailure",
+            Self::CreateCollision => "CreateCollision",
+            Self::CodeSizeExceeded => "CodeSizeExceeded",
+            Self::InvalidCodePrefix => "InvalidCodePrefix",
         }
     }
 }
@@ -401,6 +413,7 @@ fn build_evm_test(base_id: &str, vec_file: EvmVectorFile) -> Result<String, Stri
         }
     }
     let target_code_bytes = target_code_bytes
+        .or_else(|| to_addr.is_precompile().then(Vec::new))
         .ok_or_else(|| format!("tx.to {to_addr} has no account in `pre`"))?;
 
     let _ = writeln!(s, "    let entry_code = {};", emit_bytes_expr(&target_code_bytes));
@@ -624,6 +637,17 @@ mod tests {
         assert!(src.contains("let entry_code = Bytes::from_list([0x60, 0x01"), "{src}");
         let err = build(&BASE.replace("\"to\": \"0x2222\"", "\"to\": \"0x3333\"")).expect_err("missing");
         assert!(err.contains("no account in `pre`"), "{err}");
+    }
+
+    #[test]
+    fn precompile_callees_need_no_account() {
+        for to in ["0x1", "0x11", "0x100"] {
+            let src = build(&BASE.replace("\"to\": \"0x2222\"", &format!("\"to\": \"{to}\""))).expect(to);
+            assert!(src.contains("let entry_code = Bytes::empty();"), "{src}");
+        }
+        for to in ["0x0", "0x12", "0x101"] {
+            assert!(build(&BASE.replace("\"to\": \"0x2222\"", &format!("\"to\": \"{to}\""))).is_err());
+        }
     }
 
     #[test]

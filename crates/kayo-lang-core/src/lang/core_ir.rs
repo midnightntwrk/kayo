@@ -1052,7 +1052,7 @@ impl CoreProgram {
                 "non-terminating-recursion",
                 super::Span::default(),
                 format!(
-                    "recursive function(s) {} require `partial fn`, `#[decreases(...)]`, or structural recursion",
+                    "recursive function(s) {} have no checked decrease: recurse structurally, use `#[decreases(...)]` on a function that only calls itself, or mark every function in the cycle `partial fn`",
                     divergent.join(", ")
                 ),
             ));

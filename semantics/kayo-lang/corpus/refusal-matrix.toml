@@ -1787,6 +1787,14 @@ expect = "ok"
 source = "partial fn even(n: U64) -> Bool { if n == 0 { true } else { odd(n - 1) } }\n            partial fn odd(n: U64) -> Bool { if n == 0 { false } else { even(n - 1) } }"
 
 [[case]]
+expect = "mutual-recursion-measure"
+source = "enum Tree { Leaf, Node(List<Tree>) }\n            #[decreases(ts)] fn sizes(ts: List<Tree>, acc: U64) -> U64 { match ts { [] => acc, [t, rest @ ..] => sizes(rest, acc + size(t)) } }\n            #[decreases([t])] fn size(t: Tree) -> U64 { match t { Tree::Leaf => 1, Tree::Node(ts) => sizes(ts, 1) } }"
+
+[[case]]
+expect = "ok"
+source = "enum Tree { Leaf, Node(List<Tree>) }\n            fn sizes(ts: List<Tree>, acc: U64) -> U64 { match ts { [] => acc, [t, rest @ ..] => sizes(rest, acc + size(t)) } }\n            fn size(t: Tree) -> U64 { match t { Tree::Leaf => 1, Tree::Node(ts) => sizes(ts, 1) } }"
+
+[[case]]
 expect = "multiple-emits-per-rule"
 source = "enum Ev { Tick }\n            machine M emits Ev { tapes { done: Bool } rule finish { done: false => true, } where { emit Ev::Tick; emit Ev::Tick; } }"
 

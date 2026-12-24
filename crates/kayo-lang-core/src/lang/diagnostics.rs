@@ -190,8 +190,8 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
         summary: "A recursive function lacks structural recursion, `#[decreases(...)]`, or `partial fn`",
-        explanation: "Every recursive function must either recurse structurally on an inductive parameter, declare an explicit `#[decreases(...)]` termination measure, or opt into fuel-indexed evaluation via `partial fn`. A grammar must not parse, unparse, or lex with itself through its own guards, item expressions, or scanner rules.",
-        how_to_fix: "Add `#[decreases(measure)]`, restructure recursion on an inductive parameter, or mark the function `partial fn`. Remove the self-reference from a cyclic grammar.",
+        explanation: "Every recursive function must either recurse structurally on one fixed inductive parameter, declare a `#[decreases(...)]` termination measure, or opt into fuel-indexed evaluation via `partial fn`. A measure is checked only on self-calls in the body, so it cannot justify a self-call in a `requires` clause or in the measure itself, or a cycle through another function or a grammar. A grammar must not parse, unparse, or lex with itself through its own guards, item expressions, or scanner rules.",
+        how_to_fix: "For a function that only calls itself, pass a strict subterm of the same inductive parameter in every recursive call, add `#[decreases(measure)]` if every self-call is in the body, or mark it `partial fn`. For functions that call each other in a cycle, restructure them so that each function has one fixed inductive parameter, and every call between the functions passes a strict subterm of the caller's fixed parameter as the callee's fixed parameter, merge them into one self-recursive function with a measure, or mark every function in the cycle `partial fn`. Remove the self-reference from a cyclic grammar.",
     },
     // --- Patterns, Types & Mappings ---
     DiagnosticDoc {
@@ -240,7 +240,7 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         category: DiagnosticCategory::PatternsAndTypes,
         summary: "Mutually recursive functions rely on `#[decreases]` measures that are not checked across the cycle",
         explanation: "A `#[decreases]` measure is verified only on direct self-calls. Functions that call each other in a cycle would be accepted as total without any proof that the cycle terminates.",
-        how_to_fix: "Merge the cycle into one self-recursive function with a single measure, or mark the functions in the cycle `partial fn`.",
+        how_to_fix: "Remove the `#[decreases]` attributes if each function has one fixed inductive parameter, and every call between the functions passes a strict subterm of the caller's fixed parameter as the callee's fixed parameter: this structural recursion is checked across the cycle. Otherwise merge the cycle into one self-recursive function with a single measure, or mark every function in the cycle `partial fn`.",
     },
     DiagnosticDoc {
         code: "duplicate-enum-variant",
