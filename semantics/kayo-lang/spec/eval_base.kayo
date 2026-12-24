@@ -36,6 +36,7 @@ import helpers::{
     ordered_entries,
     parse_float_lit_bits,
     pat_list_vec,
+    signed_pat,
     type_list_vec
 };
 import kayo_regex::regex::{
@@ -648,6 +649,7 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
             },
             _ => Option::None,
         },
+        KPat::NegDecLit(_) | KPat::NegHexLit(_) | KPat::NegFloatLit(_) => match_pat(signed_pat(pat), val, env),
         KPat::StrLit(s) => match val {
             KVal::Str(vs) => if vs == Str::unescape_lit(s) {
                 Option::Some(env)
@@ -848,6 +850,7 @@ partial fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<
         KPat::Var(x) => Map::get(env, x),
         KPat::IntLit(n) => Option::Some(KVal::Int(w, n)),
         KPat::DecLit(n) => Option::Some(decimal_value(n, w)),
+        KPat::NegDecLit(_) | KPat::NegHexLit(_) | KPat::NegFloatLit(_) => instantiate_pat(signed_pat(pat), env, w),
         KPat::BoolTrue => Option::Some(KVal::Bool(true)),
         KPat::BoolFalse => Option::Some(KVal::Bool(false)),
         KPat::StrLit(s) => Option::Some(KVal::Str(Str::unescape_lit(s))),

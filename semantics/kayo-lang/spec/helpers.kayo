@@ -678,7 +678,19 @@ partial fn round_pos_ratio_to_ieee_bits(num: Int, den: Int, prec: Int, emax: Int
     }
 }
 
+// The bits of a float literal. A leading `-` sets the sign bit.
 pub partial fn parse_float_lit_bits(text: Str, is_f32: Bool) -> Int {
+    match Str::strip_prefix(text, "-") {
+        Option::Some(magnitude) => parse_float_magnitude_bits(magnitude, is_f32) + (if is_f32 {
+            2147483648
+        } else {
+            9223372036854775808
+        }),
+        Option::None => parse_float_magnitude_bits(text, is_f32),
+    }
+}
+
+partial fn parse_float_magnitude_bits(text: Str, is_f32: Bool) -> Int {
     let body = match Str::strip_suffix(text, "f32") {
         Option::Some(b) => b,
         Option::None => match Str::strip_suffix(text, "f64") {
@@ -737,6 +749,16 @@ pub partial fn parse_float_lit_val(text: Str) -> KVal {
         KVal::F32Val(F32::from_bits(U64::to_u32(Int::to_u64(parse_float_lit_bits(text, true)))))
     } else {
         KVal::F64Val(F64::from_bits(Int::to_u64(parse_float_lit_bits(text, false))))
+    }
+}
+
+// A negative literal pattern as a decimal or float pattern with its signed value.
+pub fn signed_pat(p: KPat) -> KPat {
+    match p {
+        KPat::NegDecLit(n) => KPat::DecLit(-n),
+        KPat::NegHexLit(h) => KPat::DecLit(-hex_integer(h)),
+        KPat::NegFloatLit(s) => KPat::FloatLit("-" ++ s),
+        _ => p,
     }
 }
 

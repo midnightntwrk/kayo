@@ -1,0 +1,14 @@
+// 334: A decimal and a hexadecimal pattern of one value match the same input; the first arm wins.
+fn f(x: U8) -> U8 {
+    match x {
+        255 => 1,
+        0xff => 2,
+        0x0_A => 3,
+        10 => 4,
+        _ => 0,
+    }
+}
+
+test hex_and_decimal_literal_arms {
+    (f(255), f(10), f(7))
+}

@@ -1,0 +1,8 @@
+// 329 (Refusal): A `fn` declares two parameters with one name (`duplicate-declaration`).
+fn dup(x: Int, x: Int) -> Int {
+    x
+}
+
+test refuse_duplicate_fn_param {
+    dup(1, 2)
+}

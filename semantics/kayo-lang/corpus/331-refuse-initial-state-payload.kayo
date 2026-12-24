@@ -1,0 +1,19 @@
+// 331 (Refusal): The initial state has a payload that `init` cannot supply (`ctor-arity-mismatch`).
+machine M {
+    states {
+        A(U8),
+        B,
+    }
+
+    tapes {
+        n: U8,
+    }
+
+    rule go(): A(x) -> B {
+        n: _ => x,
+    }
+}
+
+test refuse_initial_state_payload {
+    M::init({ n: 1 }).last.tapes.n
+}

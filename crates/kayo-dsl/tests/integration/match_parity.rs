@@ -260,7 +260,7 @@ fn assert_program_parity(spec: &SelfHosted, cases: &[Case]) -> BTreeMap<String, 
 /// `(subject type, arms, exhaustive, redundant arms)`.
 type Pinned = (&'static str, &'static [&'static str], bool, &'static [usize]);
 
-const PINNED: [Pinned; 30] = [
+const PINNED: [Pinned; 34] = [
     ("Color", &["Color::Red", "Color::Green", "Color::Blue"], true, &[]),
     ("Color", &["Color::Red", "Color::Blue"], false, &[]),
     ("Color", &["Color::Red", "Color::Red", "_"], true, &[1]),
@@ -285,6 +285,10 @@ const PINNED: [Pinned; 30] = [
     ("List<Bool>", &["[]", "[true, ..]", "[_, true, ..]"], false, &[]),
     ("List<Bool>", &["_", "[]"], true, &[1]),
     ("U8", &["0", "1", "0"], false, &[2]),
+    ("U8", &["255", "0xff", "_"], true, &[1]),
+    ("I64", &["-1", "_"], true, &[]),
+    ("I64", &["-0x10", "-16", "0", "-0", "_"], true, &[1, 3]),
+    ("F64", &["-1.5", "1.5", "-1.5", "_"], true, &[2]),
     ("Str", &["\"a\"", "\"b\"", "\"a\"", "_"], true, &[2]),
     ("Color", &["c @ Color::Red", "Color::Red", "c @ _"], true, &[1]),
     ("(Bool, Bool)", &["(x, x)"], false, &[]),
@@ -508,6 +512,9 @@ fn a_where_guard_never_covers_a_value_in_the_self_hosted_checker() {
 
 /// Patterns that one parser accepts and the other refuses, so match parity cannot hold.
 ///
+/// `syntax.kayo` parses `where` guards on match arms and `..` at any position of a list pattern.
+/// The Rust parser has no match guards, and accepts `..` only after at least one element and last.
+///
 /// Remove an entry when the parsers agree on it.
 #[test]
 fn known_parser_differences_are_unchanged() {
@@ -516,23 +523,8 @@ fn known_parser_differences_are_unchanged() {
         ("Bool", ["true where { true }", "_"], "parse-error", "ok"),
         ("List<Bool>", ["[a, .., b]", "_"], "parse-error", "ok"),
         ("List<Bool>", ["[..]", "[]"], "parse-error", "ok"),
-        ("I64", ["-1", "_"], "ok", "parse-error"),
     ] {
         let src = source(&[Case::new(ty, &pats)]);
         assert_eq!((rust_check(&src).as_str(), spec.check(&src).as_str()), (rust, hosted), "{src}");
     }
-}
-
-/// `check.kayo` compares a hexadecimal literal by its text, so it misses the redundant arm.
-///
-/// Move the case to [`PINNED`] when it compares the value.
-#[test]
-fn known_hexadecimal_redundancy_difference_is_unchanged() {
-    let src = source(&[Case::new("U8", &["255", "0xff", "_"])]);
-    let coverage = |redundant: &[usize]| Coverage {
-        exhaustive: true,
-        redundant: redundant.to_vec(),
-    };
-    assert_eq!(rust_coverage(&src)[0].coverage, coverage(&[1]));
-    assert_eq!(SelfHosted::load().coverage(&src), [coverage(&[])]);
 }

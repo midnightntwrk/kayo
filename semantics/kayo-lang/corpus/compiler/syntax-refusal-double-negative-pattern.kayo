@@ -1,0 +1,11 @@
+// A literal pattern has two signs (`parse-error`).
+fn f(x: I64) -> U8 {
+    match x {
+        --1 => 1,
+        _ => 0,
+    }
+}
+
+test refuse_double_negative_pattern {
+    f(1)
+}

@@ -37,6 +37,9 @@ inductive KPat where
   | DecLit : Int → KPat
   | HexLit : String → KPat
   | FloatLit : String → KPat
+  | NegDecLit : Int → KPat
+  | NegHexLit : String → KPat
+  | NegFloatLit : String → KPat
   | BoolTrue : KPat
   | BoolFalse : KPat
   | StrLit : String → KPat

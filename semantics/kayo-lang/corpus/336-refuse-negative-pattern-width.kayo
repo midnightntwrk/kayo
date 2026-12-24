@@ -1,0 +1,11 @@
+// 336 (Refusal): A negative literal pattern is outside the range of `U8` (`type-mismatch`).
+fn f(x: U8) -> U8 {
+    match x {
+        -1 => 1,
+        _ => 0,
+    }
+}
+
+test refuse_negative_pattern_width {
+    f(1)
+}

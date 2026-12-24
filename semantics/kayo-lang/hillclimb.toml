@@ -1737,6 +1737,46 @@ file = "corpus/328-refuse-unknown-abi-bound.kayo"
 expect = "refused:unknown-abi"
 
 [[case]]
+id = "329-refuse-duplicate-fn-param"
+file = "corpus/329-refuse-duplicate-fn-param.kayo"
+expect = "refused:duplicate-declaration"
+
+[[case]]
+id = "330-refuse-duplicate-rule-param"
+file = "corpus/330-refuse-duplicate-rule-param.kayo"
+expect = "refused:duplicate-declaration"
+
+[[case]]
+id = "331-refuse-initial-state-payload"
+file = "corpus/331-refuse-initial-state-payload.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[case]]
+id = "332-refuse-rule-return-type"
+file = "corpus/332-refuse-rule-return-type.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "333-refuse-bits-pattern-on-str"
+file = "corpus/333-refuse-bits-pattern-on-str.kayo"
+expect = "refused:invalid-ctor-pattern"
+
+[[case]]
+id = "334-hex-and-decimal-literal-arms"
+file = "corpus/334-hex-and-decimal-literal-arms.kayo"
+expect = "ok:tuple(int(1), tuple(int(3), int(0)))"
+
+[[case]]
+id = "335-negative-literal-patterns"
+file = "corpus/335-negative-literal-patterns.kayo"
+expect = "ok:tuple(list([int(1), int(2), int(3), int(0)]), tuple(list([int(1), int(2), int(3), int(0)]), tuple(list([int(-7), int(-1)]), tuple(list([bool(true), bool(false)]), bool(true)))))"
+
+[[case]]
+id = "336-refuse-negative-pattern-width"
+file = "corpus/336-refuse-negative-pattern-width.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -2118,12 +2158,12 @@ expect = "refused:private-import"
 [[case]]
 id = "fmt-hex-and-pipes-in"
 file = "corpus/fmt/hex-and-pipes.in.kayo"
-expect = "ok:tuple(int(16), tuple(int(9), some(ctor(Nib::Val(int(5))))))"
+expect = "ok:tuple(int(16), tuple(int(9), tuple(some(ctor(Nib::Val(int(5)))), tuple(bool(true), bool(true)))))"
 
 [[case]]
 id = "fmt-hex-and-pipes-out"
 file = "corpus/fmt/hex-and-pipes.out.kayo"
-expect = "ok:tuple(int(16), tuple(int(9), some(ctor(Nib::Val(int(5))))))"
+expect = "ok:tuple(int(16), tuple(int(9), tuple(some(ctor(Nib::Val(int(5)))), tuple(bool(true), bool(true)))))"
 
 [[case]]
 id = "fmt-trailing-comma-structs-in"
@@ -2287,6 +2327,11 @@ expect = "refused:parse-error"
 [[case]]
 id = "syntax-refusal-double-comma"
 file = "corpus/compiler/syntax-refusal-double-comma.kayo"
+expect = "refused:parse-error"
+
+[[case]]
+id = "syntax-refusal-double-negative-pattern"
+file = "corpus/compiler/syntax-refusal-double-negative-pattern.kayo"
 expect = "refused:parse-error"
 
 [[case]]
