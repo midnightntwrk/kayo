@@ -1,0 +1,9 @@
+const P: Int = 4;
+
+pub struct Word<const N: Nat> {
+    v: U8,
+}
+
+pub fn f(w: Word<P>) -> U8 {
+    0
+}

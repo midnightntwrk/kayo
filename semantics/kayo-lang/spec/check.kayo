@@ -7636,11 +7636,12 @@ pub fn check_module_imports(unqualified: List<(Str, KProgram)>) -> Result<Unit, 
         let _ = prev?;
         check_imports_visible(program_items(m.1), srcs)
     })?;
-    check_resolved_modules(resolve_reexports(srcs))
+    let written = resolve_reexports(srcs);
+    check_resolved_modules(resolve_modules(written)?, written)
 }
 
 // Names are unique per `(module, class)`: two modules may declare the same name.
-fn check_resolved_modules(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+fn check_resolved_modules(mods: List<(Str, KProgram)>, written: List<(Str, KProgram)>) -> Result<Unit, Str> {
     let decls = v2_module_decls(mods);
     let _ = List::fold(decls, Result::Ok(()), |prev, m| {
         let _ = prev?;
@@ -7651,7 +7652,7 @@ fn check_resolved_modules(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     let items = List::fold(decls, [], |acc, m| List::concat(acc, m.1));
     let _ = List::fold(mods, Result::Ok(()), |prev, m| {
         let _ = prev?;
-        check_v2_module(m.0, m.1, items, mods)
+        check_v2_module(m.0, m.1, module_items(m.0, written), items, mods)
     })?;
     let _ = check_module_imports_from(mods, mods)?;
     v2_check_nat_ranges(decls)
@@ -7899,11 +7900,13 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
 }
 
 pub fn check_program_typed(prog: KProgram) -> Result<KChecked, Str> {
-    let _ = check_imports_visible(program_items(prog), [])?;
+    let written = program_items(prog);
+    let _ = check_imports_visible(written, [])?;
+    let prog = List::fold(resolve_modules([("", prog)])?, prog, |_, m| m.1);
     let items = strip_pub(program_items(prog));
     let _ = check_callable_names(items)?;
     let _ = v2_check_recursion([("", items)])?;
-    let _ = check_v2_module("", prog, items, [])?;
+    let _ = check_v2_module("", prog, written, items, [])?;
     let checked = check_in_scope(prog, empty_check_env())?;
     let _ = v2_check_nat_ranges([("", items)])?;
     Result::Ok(checked)
@@ -7942,6 +7945,15 @@ partial fn v2_type_names(t: KType, acc: Set<Str>) -> Set<Str> {
     }
 }
 
+// `acc` with `n`, plain and under `kind`, unless a binder in `bound` hides it.
+fn v2_free_name(n: Str, kind: Str, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
+    if Set::contains(bound, n) {
+        acc
+    } else {
+        Set::insert(Set::insert(acc, n), kind ++ n)
+    }
+}
+
 partial fn v2_exprs_names(es: List<KExpr>, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
     List::fold(es, acc, |s, e| v2_expr_names(e, bound, s))
 }
@@ -7975,11 +7987,7 @@ partial fn v2_block_names(b: KBlock, bound: Set<Str>, acc: Set<Str>) -> Set<Str>
 
 partial fn v2_expr_names(e: KExpr, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
     match e {
-        KExpr::Var(n) => if Set::contains(bound, n) {
-            acc
-        } else {
-            Set::insert(acc, n)
-        },
+        KExpr::Var(n) => v2_free_name(n, "value:", bound, acc),
         KExpr::Unconstrained(t) => v2_type_names(t, acc),
         KExpr::Inst(ts, target) => v2_expr_names(target, bound, List::fold(ts, acc, |s, t| v2_type_names(t, s))),
         KExpr::Turbofish(n, ts, tail) => v2_expr_names(turbofish_inst(n, ts, tail), bound, acc),
@@ -7989,7 +7997,7 @@ partial fn v2_expr_names(e: KExpr, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
             KListElem::Expr(x) | KListElem::Spread(x) => v2_expr_names(x, bound, s),
         }),
         KExpr::StructLit(n, fs) | KExpr::QualStruct(n, _, fs) | KExpr::MachineInit(n, fs) | KExpr::MachineRun(n, fs) => v2_inits_names(fs, bound, Set::insert(acc, n)),
-        KExpr::Call(n, args) | KExpr::QualCall(n, _, args) => v2_exprs_names(args, bound, v2_expr_names(KExpr::Var(n), bound, acc)),
+        KExpr::Call(n, args) | KExpr::QualCall(n, _, args) => v2_exprs_names(args, bound, v2_free_name(n, "call:", bound, acc)),
         KExpr::QualPath(n, _) => Set::insert(acc, n),
         KExpr::MethodCall(b, _, args) => v2_exprs_names(args, bound, v2_expr_names(b, bound, acc)),
         KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Try(a) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) => v2_expr_names(a, bound, acc),
@@ -9325,8 +9333,8 @@ fn v2_module_decls(mods: List<(Str, KProgram)>) -> List<(Str, List<KTopItem>)> {
     List::map(mods, |m| (m.0, strip_pub(program_items(m.1))))
 }
 
-// v2 checks of module `name`; `all` holds the declarations of every module and `mods` the modules.
-fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+// v2 checks of module `name`, whose source declares `written`; `all` holds the declarations of every module and `mods` the modules.
+fn check_v2_module(name: Str, prog: KProgram, written: List<KTopItem>, all: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     let KProgram::Program(pub_items, tests) = prog;
     let own = strip_pub(pub_items);
     let _ = v2_check_public(pub_items, v2_tape_groups(List::concat(v2_imported(own, v2_module_decls(mods)), own)))?;
@@ -9335,7 +9343,7 @@ fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(S
     } else {
         let items = strip_pub(pub_items);
         let d = v2_decls(all);
-        let _ = v2_check_transparent(pub_items)?;
+        let _ = v2_check_transparent(written)?;
         let _ = v2_check_relations(items, tests, if List::len(d.rel_flags) == 0 {
             []
         } else {
@@ -9411,90 +9419,505 @@ partial fn check_world2(todo: List<(Str, KTopItem)>, env: CheckEnv) -> Result<Un
     }
 }
 
-partial fn desugar_expr_list_pipes(es: List<KExpr>) -> Result<List<KExpr>, Str> {
+// ----- Named `const` items in const `Nat` arguments -----
+
+// A `const` that a const `Nat` argument names: the value of a linear `Int` initializer, and whether the
+// `const` is private to its module.
+enum NamedConst {
+    Linear(Int, Bool),
+    Unfit,
+}
+
+// What the names in the types of one module denote. A generic parameter in scope hides its entry of `consts`.
+struct NatScope {
+    consts: Map<Str, NamedConst>,
+    types: Map<Str, List<KGenericParam>>,
+    fns: Map<Str, List<KGenericParam>>,
+    exported: Bool,
+}
+
+fn hide_consts(cs: NatScope, names: List<Str>) -> NatScope {
+    new NatScope { ..cs, consts: List::fold(names, cs.consts, |acc, n| Map::remove(acc, n)) }
+}
+
+// The const `Nat` argument `t` with the value of every `const` that it names.
+partial fn resolve_nat(t: KType, cs: NatScope) -> Result<KType, Str> {
+    match t {
+        KType::Named(x) => match Map::get(cs.consts, x) {
+            Option::None => Result::Ok(t),
+            Option::Some(NamedConst::Unfit) => Result::Err("type-mismatch"),
+            Option::Some(NamedConst::Linear(v, private)) => if v < 0 || v > 9223372036854775807 {
+                Result::Err("const-nat-out-of-range")
+            } else if private && cs.exported {
+                Result::Err("private-in-public")
+            } else {
+                Result::Ok(KType::NatLit(v))
+            },
+        },
+        KType::NatAdd(a, b) => Result::Ok(KType::NatAdd(resolve_nat(a, cs)?, resolve_nat(b, cs)?)),
+        KType::NatSub(a, b) => Result::Ok(KType::NatSub(resolve_nat(a, cs)?, resolve_nat(b, cs)?)),
+        KType::NatMul(a, b) => Result::Ok(KType::NatMul(resolve_nat(a, cs)?, resolve_nat(b, cs)?)),
+        _ => resolve_type(t, cs),
+    }
+}
+
+partial fn resolve_type(t: KType, cs: NatScope) -> Result<KType, Str> {
+    match t {
+        KType::Generic(n, ts) => Result::Ok(KType::Generic(n, resolve_type_args(ts, Map::get_or(cs.types, n, []), cs)?)),
+        KType::Tuple(a, ts) => Result::Ok(KType::Tuple(resolve_type(a, cs)?, resolve_type_args(ts, [], cs)?)),
+        KType::MachineStep(a) => Result::Ok(KType::MachineStep(resolve_type(a, cs)?)),
+        KType::MachineTapes(a) => Result::Ok(KType::MachineTapes(resolve_type(a, cs)?)),
+        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => resolve_nat(t, cs),
+        _ => Result::Ok(t),
+    }
+}
+
+// The arguments `ts` of the parameters `ps`; only a const `Nat` parameter takes a `const`.
+partial fn resolve_args(ts: List<KType>, ps: List<KGenericParam>, cs: NatScope) -> Result<List<KType>, Str> {
+    match (ts, ps) {
+        ([], _) => Result::Ok([]),
+        ([t, rest @ ..], []) => Result::Ok(List::concat([resolve_type(t, cs)?], resolve_args(rest, [], cs)?)),
+        ([t, rest @ ..], [p, more @ ..]) => {
+            let arg = if v2_param_min(p) == Option::None {
+                resolve_type(t, cs)?
+            } else {
+                resolve_nat(t, cs)?
+            };
+            Result::Ok(List::concat([arg], resolve_args(rest, more, cs)?))
+        },
+    }
+}
+
+partial fn resolve_type_args(ts: KTypeList, ps: List<KGenericParam>, cs: NatScope) -> Result<KTypeList, Str> {
+    Result::Ok(inferred_types(resolve_args(type_list_vec(ts), ps, cs)?))
+}
+
+// The explicit generic arguments `ts` of the declaration that `target` applies.
+partial fn resolve_inst_args(ts: List<KType>, target: KExpr, cs: NatScope) -> Result<List<KType>, Str> {
+    let (callee, n) = inst_target(target);
+    resolve_args(ts, match callee {
+        Option::Some(f) => Map::get_or(cs.fns, f, []),
+        Option::None => Map::get_or(cs.types, n, []),
+    }, cs)
+}
+
+partial fn resolve_opt_type(t: Option<KType>, cs: NatScope) -> Result<Option<KType>, Str> {
+    match t {
+        Option::Some(x) => Result::Ok(Option::Some(resolve_type(x, cs)?)),
+        Option::None => Result::Ok(Option::None),
+    }
+}
+
+partial fn resolve_params(ps: List<KParam>, cs: NatScope) -> Result<List<KParam>, Str> {
+    match ps {
+        [] => Result::Ok([]),
+        [KParam::Param(n, t), rest @ ..] => Result::Ok(List::concat([KParam::Param(n, resolve_type(t, cs)?)], resolve_params(rest, cs)?)),
+    }
+}
+
+partial fn resolve_fields(fs: List<KFieldDecl>, cs: NatScope) -> Result<List<KFieldDecl>, Str> {
+    match fs {
+        [] => Result::Ok([]),
+        [KFieldDecl::Field(n, t), rest @ ..] => Result::Ok(List::concat([KFieldDecl::Field(n, resolve_type(t, cs)?)], resolve_fields(rest, cs)?)),
+    }
+}
+
+partial fn resolve_variants(vs: List<KVariantDecl>, cs: NatScope) -> Result<List<KVariantDecl>, Str> {
+    match vs {
+        [] => Result::Ok([]),
+        [v, rest @ ..] => {
+            let v2 = match v {
+                KVariantDecl::Tuple(n, ts) => KVariantDecl::Tuple(n, resolve_type_args(ts, [], cs)?),
+                KVariantDecl::TermTuple(n, ts) => KVariantDecl::TermTuple(n, resolve_type_args(ts, [], cs)?),
+                KVariantDecl::Struct(n, fs) => KVariantDecl::Struct(n, resolve_fields(fs, cs)?),
+                KVariantDecl::TermStruct(n, fs) => KVariantDecl::TermStruct(n, resolve_fields(fs, cs)?),
+                KVariantDecl::Unit(_) | KVariantDecl::TermUnit(_) => v,
+            };
+            Result::Ok(List::concat([v2], resolve_variants(rest, cs)?))
+        },
+    }
+}
+
+partial fn resolve_tapes(ts: List<KTapeDecl>, cs: NatScope) -> Result<List<KTapeDecl>, Str> {
+    match ts {
+        [] => Result::Ok([]),
+        [t, rest @ ..] => {
+            let t2 = match t {
+                KTapeDecl::Rw(n, ty) => KTapeDecl::Rw(n, resolve_type(ty, cs)?),
+                KTapeDecl::Ro(n, ty) => KTapeDecl::Ro(n, resolve_type(ty, cs)?),
+                KTapeDecl::Spread(_) => t,
+            };
+            Result::Ok(List::concat([t2], resolve_tapes(rest, cs)?))
+        },
+    }
+}
+
+partial fn resolve_machine_types(mitems: List<KMachineItem>, cs: NatScope) -> Result<List<KMachineItem>, Str> {
+    match mitems {
+        [] => Result::Ok([]),
+        [mi, rest @ ..] => {
+            let mi2 = match mi {
+                KMachineItem::Tapes(ts) => KMachineItem::Tapes(resolve_tapes(ts, cs)?),
+                KMachineItem::States(vs) => KMachineItem::States(resolve_variants(vs, cs)?),
+                KMachineItem::Rule(KRuleDecl::Rule(n, ops, oret, body, wh)) => {
+                    let ps = match ops {
+                        Option::Some(KOptRuleParams::Params(xs)) => Option::Some(KOptRuleParams::Params(resolve_params(xs, cs)?)),
+                        Option::None => Option::None,
+                    };
+                    KMachineItem::Rule(KRuleDecl::Rule(n, ps, resolve_opt_type(oret, cs)?, body, wh))
+                },
+            };
+            Result::Ok(List::concat([mi2], resolve_machine_types(rest, cs)?))
+        },
+    }
+}
+
+partial fn resolve_param_list(ps: KGenericParamList, cs: NatScope) -> Result<KGenericParamList, Str> {
+    match ps {
+        KGenericParamList::Single(p) => Result::Ok(KGenericParamList::Single(resolve_bound(p, cs)?)),
+        KGenericParamList::Cons(p, rest) => Result::Ok(KGenericParamList::Cons(resolve_bound(p, cs)?, resolve_param_list(rest, cs)?)),
+    }
+}
+
+partial fn resolve_bound(p: KGenericParam, cs: NatScope) -> Result<KGenericParam, Str> {
+    match p {
+        KGenericParam::Bound(n, b) => Result::Ok(KGenericParam::Bound(n, resolve_type(b, cs)?)),
+        KGenericParam::RefBound(n, i, s) => Result::Ok(KGenericParam::RefBound(n, resolve_type(i, cs)?, resolve_type(s, cs)?)),
+        KGenericParam::Type(_) | KGenericParam::ConstNat(_) | KGenericParam::ConstNatGe(_, _) => Result::Ok(p),
+    }
+}
+
+partial fn resolve_header(g: KGenericParams, cs: NatScope) -> Result<KGenericParams, Str> {
+    match g {
+        KGenericParams::None => Result::Ok(g),
+        KGenericParams::Some(ps) => Result::Ok(KGenericParams::Some(resolve_param_list(ps, cs)?)),
+    }
+}
+
+partial fn resolve_token_types(ds: List<KGrammarItemDecl>, cs: NatScope) -> Result<List<KGrammarItemDecl>, Str> {
+    match ds {
+        [] => Result::Ok([]),
+        [d, rest @ ..] => {
+            let d2 = match d {
+                KGrammarItemDecl::InlineToken(attrs, n, ty, re) => KGrammarItemDecl::InlineToken(attrs, n, resolve_opt_type(ty, cs)?, re),
+                KGrammarItemDecl::IdentRule(n, KGrammarIdentTail::ParamNonTermBlock(ps, ty, sub)) => KGrammarItemDecl::IdentRule(n, KGrammarIdentTail::ParamNonTermBlock(resolve_params(ps, cs)?, ty, sub)),
+                _ => d,
+            };
+            Result::Ok(List::concat([d2], resolve_token_types(rest, cs)?))
+        },
+    }
+}
+
+// `it` with every type in its header and its interface resolved; expressions are left to the desugarer.
+partial fn resolve_item_types(it: KTopItem, cs: NatScope) -> Result<KTopItem, Str> {
+    match it {
+        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(resolve_item_types(inner, cs)?)),
+        KTopItem::Const(n, t, e) => Result::Ok(KTopItem::Const(n, resolve_type(t, cs)?, e)),
+        KTopItem::Struct(n, g, fs) => Result::Ok(KTopItem::Struct(n, resolve_header(g, cs)?, resolve_fields(fs, cs)?)),
+        KTopItem::LinearStruct(n, g, fs) => Result::Ok(KTopItem::LinearStruct(n, resolve_header(g, cs)?, resolve_fields(fs, cs)?)),
+        KTopItem::AffineStruct(n, g, fs) => Result::Ok(KTopItem::AffineStruct(n, resolve_header(g, cs)?, resolve_fields(fs, cs)?)),
+        KTopItem::Enum(n, g, vs) => Result::Ok(KTopItem::Enum(n, resolve_header(g, cs)?, resolve_variants(vs, cs)?)),
+        KTopItem::Fn(KFnDecl::Fn(a, n, g, ps, rt, req, b)) => Result::Ok(KTopItem::Fn(KFnDecl::Fn(a, n, resolve_header(g, cs)?, resolve_params(ps, cs)?, resolve_type(rt, cs)?, req, b))),
+        KTopItem::Fn(KFnDecl::PartialFn(a, n, g, ps, rt, req, b)) => Result::Ok(KTopItem::Fn(KFnDecl::PartialFn(a, n, resolve_header(g, cs)?, resolve_params(ps, cs)?, resolve_type(rt, cs)?, req, b))),
+        KTopItem::Fn(KFnDecl::TransparentFn(a, n, g, ps, rt, req, b)) => Result::Ok(KTopItem::Fn(KFnDecl::TransparentFn(a, n, resolve_header(g, cs)?, resolve_params(ps, cs)?, resolve_type(rt, cs)?, req, b))),
+        KTopItem::Fn(KFnDecl::TransparentPartialFn(a, n, g, ps, rt, req, b)) => Result::Ok(KTopItem::Fn(KFnDecl::TransparentPartialFn(a, n, resolve_header(g, cs)?, resolve_params(ps, cs)?, resolve_type(rt, cs)?, req, b))),
+        KTopItem::TapesGroup(n, ts) => Result::Ok(KTopItem::TapesGroup(n, resolve_tapes(ts, cs)?)),
+        KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, mitems)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, resolve_machine_types(mitems, cs)?))),
+        KTopItem::Machine(KMachineDecl::Typed(a, n, sig, h, e, mitems)) => {
+            let sig2 = match sig {
+                KMachineSig::Generic(ps) => KMachineSig::Generic(resolve_param_list(ps, cs)?),
+                KMachineSig::GenericAbi(ps, t) => KMachineSig::GenericAbi(resolve_param_list(ps, cs)?, resolve_type(t, cs)?),
+                KMachineSig::Abi(t) => KMachineSig::Abi(resolve_type(t, cs)?),
+            };
+            Result::Ok(KTopItem::Machine(KMachineDecl::Typed(a, n, sig2, h, e, resolve_machine_types(mitems, cs)?)))
+        },
+        KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, List::fold(hs, Result::Ok([]), |acc, h| Result::Ok(List::push(acc?, match h {
+            KHookItem::FnSig(a, op, ps, rt) => KHookItem::FnSig(a, op, resolve_params(ps, cs)?, resolve_type(rt, cs)?),
+            KHookItem::Law(_) => h,
+        })))?)),
+        KTopItem::Mapping(n, x, y, arms) => Result::Ok(KTopItem::Mapping(n, resolve_type(x, cs)?, resolve_type(y, cs)?, arms)),
+        KTopItem::TokensGroup(n, ts) => Result::Ok(KTopItem::TokensGroup(n, List::fold(ts, Result::Ok([]), |acc, t| Result::Ok(List::push(acc?, match t {
+            KTokenDecl::Token(a, tok, ty, re) => KTokenDecl::Token(a, tok, resolve_opt_type(ty, cs)?, re),
+            KTokenDecl::Spread(_) => t,
+        })))?)),
+        KTopItem::Grammar(n, s, t, ds) => Result::Ok(KTopItem::Grammar(n, s, t, resolve_token_types(ds, cs)?)),
+        KTopItem::Query(n, ps, rt, b) => Result::Ok(KTopItem::Query(n, resolve_params(ps, cs)?, resolve_type(rt, cs)?, b)),
+        KTopItem::Abi(n, g, its) => Result::Ok(KTopItem::Abi(n, resolve_header(g, cs)?, List::fold(its, Result::Ok([]), |acc, ai| Result::Ok(List::push(acc?, match ai {
+            KAbiItem::FnSig(f, ps, rt) => KAbiItem::FnSig(f, resolve_params(ps, cs)?, resolve_type(rt, cs)?),
+            KAbiItem::RuleSig(r, ps, rt) => KAbiItem::RuleSig(r, resolve_params(ps, cs)?, resolve_opt_type(rt, cs)?),
+            KAbiItem::Law(_) => ai,
+        })))?)),
+        KTopItem::Refinement(n, g, imp, spec, fs, us) => Result::Ok(KTopItem::Refinement(n, resolve_header(g, cs)?, resolve_type(imp, cs)?, resolve_type(spec, cs)?, fs, us)),
+        KTopItem::Relation(a, n, ps) => Result::Ok(KTopItem::Relation(a, n, resolve_params(ps, cs)?)),
+        KTopItem::Import(_, _) | KTopItem::ImportPkg(_, _, _) | KTopItem::UseLawGroup(_, _) | KTopItem::Law(_) | KTopItem::LawGroup(_, _, _) => Result::Ok(it),
+    }
+}
+
+// Key `module::kind:name` of the declaration that each `kind:name` denotes in module `name`: its own
+// declaration, else the one that it imports.
+fn const_scope(name: Str, items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>) -> Map<Str, Str> {
+    let imported = List::fold(items, Map::empty(), |acc, it| match it {
+        KTopItem::Import(m, ids) => List::fold(v2_imported([it], mods), acc, |a, d| List::fold(private_keys(d), a, |b, k| Map::insert(b, k, m ++ "::" ++ k))),
+        _ => acc,
+    });
+    List::fold(items, imported, |acc, it| List::fold(private_keys(it), acc, |a, k| Map::insert(a, k, name ++ "::" ++ k)))
+}
+
+// The free names that the evaluation of `it` reads, where `value:` marks a value and `call:` a callee.
+partial fn evaluated_names(it: KTopItem) -> Set<Str> {
+    match it {
+        KTopItem::Const(_, _, e) => v2_expr_names(e, Set::empty(), Set::empty()),
+        KTopItem::Fn(KFnDecl::Fn(attrs, _, g, ps, _, req, body) | KFnDecl::TransparentFn(attrs, _, g, ps, _, req, body) | KFnDecl::PartialFn(attrs, _, g, ps, _, req, body) | KFnDecl::TransparentPartialFn(attrs, _, g, ps, _, req, body)) => {
+            let bound = List::fold(v2_param_names(v2_generic_params(g)), bind_params_names_set(ps, Set::empty()), |s, n| Set::insert(s, n));
+            v2_fn_names(attrs, req, body, bound, Set::empty())
+        },
+        KTopItem::Grammar(_, _, _, ds) => v2_grammar_names(ds, Set::empty()),
+        _ => Set::empty(),
+    }
+}
+
+// The declarations that the evaluation of each `const`, `fn` and `grammar` reads directly, by key.
+partial fn evaluation_graph(mods: List<(Str, List<KTopItem>)>) -> Map<Str, List<Str>> {
+    List::fold(mods, Map::empty(), |g0, m| {
+        let scope = const_scope(m.0, m.1, mods);
+        let targets = Map::entries(scope);
+        List::fold(m.1, g0, |g, it| {
+            let names = evaluated_names(it);
+            let reads = List::filter_map(targets, |e| {
+                let read = match (Str::strip_prefix(e.0, "const:"), Str::strip_prefix(e.0, "fn:")) {
+                    (Option::Some(n), _) => Set::contains(names, "value:" ++ n),
+                    (_, Option::Some(n)) => Set::contains(names, "call:" ++ n) || (Set::contains(names, "value:" ++ n) && !Map::contains(scope, "const:" ++ n)),
+                    _ => false,
+                };
+                if read {
+                    Option::Some(e.1)
+                } else {
+                    Option::None
+                }
+            });
+            List::fold(private_keys(it), g, |acc, k| Map::insert(acc, m.0 ++ "::" ++ k, reads))
+        })
+    })
+}
+
+// `(key, type, initializer, scope)` of every `const` in `mods`, in source order.
+fn const_decls(mods: List<(Str, List<KTopItem>)>) -> List<(Str, KTopItem, Map<Str, Str>)> {
+    List::fold(mods, [], |acc, m| {
+        let scope = const_scope(m.0, m.1, mods);
+        List::concat(acc, List::filter_map(m.1, |it| match it {
+            KTopItem::Const(n, _, _) => Option::Some((m.0 ++ "::const:" ++ n, it, scope)),
+            _ => Option::None,
+        }))
+    })
+}
+
+// Every `const` that the evaluation of `todo` reads, directly or through the `fn`s that it calls.
+partial fn read_consts(todo: List<Str>, graph: Map<Str, List<Str>>, consts: Set<Str>, seen: Set<Str>, found: List<Str>) -> List<Str> {
+    match todo {
+        [] => found,
+        [k, rest @ ..] => if Set::contains(seen, k) {
+            read_consts(rest, graph, consts, seen, found)
+        } else if Set::contains(consts, k) {
+            read_consts(rest, graph, consts, Set::insert(seen, k), List::push(found, k))
+        } else {
+            read_consts(List::concat(Map::get_or(graph, k, []), rest), graph, consts, Set::insert(seen, k), found)
+        },
+    }
+}
+
+// `order` extended with the `const` `key` after every `const` that it reads; `path` holds the readers of `key`.
+partial fn visit_const(key: Str, reads: Map<Str, List<Str>>, path: Set<Str>, order: List<Str>) -> Result<List<Str>, Str> {
+    if list_contains_str(order, key) {
+        Result::Ok(order)
+    } else if Set::contains(path, key) {
+        Result::Err("cyclic-const")
+    } else {
+        let inner = Set::insert(path, key);
+        let before = List::fold(Map::get_or(reads, key, []), Result::Ok(order), |acc, k| visit_const(k, reads, inner, acc?))?;
+        Result::Ok(List::push(before, key))
+    }
+}
+
+// The `const`s of `mods`, each after every `const` that its evaluation reads.
+partial fn ordered_consts(mods: List<(Str, List<KTopItem>)>) -> Result<List<(Str, KTopItem, Map<Str, Str>)>, Str> {
+    let decls = const_decls(mods);
+    let graph = evaluation_graph(mods);
+    let consts = List::fold(decls, Set::empty(), |s, d| Set::insert(s, d.0));
+    let reads = List::fold(decls, Map::empty(), |m, d| Map::insert(m, d.0, read_consts(Map::get_or(graph, d.0, []), graph, consts, Set::empty(), [])));
+    let order = List::fold(decls, Result::Ok([]), |acc, d| visit_const(d.0, reads, Set::empty(), acc?))?;
+    let by_key = List::fold(decls, Map::empty(), |m, d| Map::insert(m, d.0, d));
+    Result::Ok(List::filter_map(order, |k| Map::get(by_key, k)))
+}
+
+// The `const` items of a program in the order that evaluates each one after the `const`s that it reads.
+pub partial fn const_eval_order(items: List<KTopItem>) -> Result<List<KTopItem>, Str> {
+    Result::Ok(List::map(ordered_consts([("", items)])?, |d| d.1))
+}
+
+// The value of `e` when it is built from integer literals, `-`, `+`, `*` and `const`s in `values`.
+partial fn linear_value(e: KExpr, scope: Map<Str, Str>, values: Map<Str, Int>) -> Option<Int> {
+    match e {
+        KExpr::IntLit(n) => Option::Some(n),
+        KExpr::HexLit(text) => Option::Some(hex_integer(text)),
+        KExpr::Var(x) => Map::get(values, Map::get(scope, "const:" ++ x)?),
+        KExpr::Neg(a) => Option::Some(0 - linear_value(a, scope, values)?),
+        KExpr::Add(a, b) => Option::Some(linear_value(a, scope, values)? + linear_value(b, scope, values)?),
+        KExpr::Sub(a, b) => Option::Some(linear_value(a, scope, values)? - linear_value(b, scope, values)?),
+        KExpr::Mul(a, b) => Option::Some(linear_value(a, scope, values)? * linear_value(b, scope, values)?),
+        _ => Option::None,
+    }
+}
+
+// The value of every linear `Int` `const` of `mods`, by key.
+partial fn linear_consts(mods: List<(Str, List<KTopItem>)>) -> Result<Map<Str, Int>, Str> {
+    Result::Ok(List::fold(ordered_consts(mods)?, Map::empty(), |values, d| match d.1 {
+        KTopItem::Const(_, KType::Int, e) => match linear_value(e, d.2, values) {
+            Option::Some(v) => Map::insert(values, d.0, v),
+            Option::None => values,
+        },
+        _ => values,
+    }))
+}
+
+fn declared_generics(items: List<KTopItem>, cs: NatScope) -> NatScope {
+    List::fold(items, cs, |acc, it| match (it, v2_inst_node(it), top_item_name(it)) {
+        (_, Option::Some((n, _)), _) => new NatScope { ..acc, types: Map::insert(acc.types, n, top_item_generics(it)) },
+        (KTopItem::Fn(_), _, Option::Some(n)) => new NatScope { ..acc, fns: Map::insert(acc.fns, n, top_item_generics(it)) },
+        _ => acc,
+    })
+}
+
+fn nat_scope(name: Str, pub_items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>, values: Map<Str, Int>) -> NatScope {
+    let own = strip_pub(pub_items);
+    let private = List::filter_map(pub_items, |it| match it {
+        KTopItem::Const(n, _, _) => Option::Some(n),
+        _ => Option::None,
+    });
+    let consts = List::fold(Map::entries(const_scope(name, own, mods)), Map::empty(), |acc, e| match Str::strip_prefix(e.0, "const:") {
+        Option::Some(n) => Map::insert(acc, n, match Map::get(values, e.1) {
+            Option::Some(v) => NamedConst::Linear(v, list_contains_str(private, n)),
+            Option::None => NamedConst::Unfit,
+        }),
+        Option::None => acc,
+    });
+    let others = List::fold(mods, new NatScope { consts: consts, types: Map::empty(), fns: Map::empty(), exported: false }, |acc, m| declared_generics(m.1, acc));
+    declared_generics(own, declared_generics(v2_imported(own, mods), others))
+}
+
+// Every `const` that the interface of a `pub` declaration names is `pub`; `groups` resolves `tapes` spreads.
+partial fn check_public_consts(pub_items: List<KTopItem>, groups: Map<Str, List<KTapeDecl>>, cs: NatScope) -> Result<Unit, Str> {
+    List::fold(pub_items, Result::Ok(()), |prev, it| {
+        let _ = prev?;
+        match it {
+            KTopItem::Pub(inner) => {
+                let (generics, types) = v2_interface(inner, groups);
+                let _ = resolve_args(types, [], new NatScope { ..hide_consts(cs, v2_param_names(generics)), exported: true })?;
+                Result::Ok(())
+            },
+            _ => Result::Ok(()),
+        }
+    })
+}
+
+// Every module with its pipes desugared and with the value of each `const` that a const `Nat` argument names.
+partial fn resolve_modules(mods: List<(Str, KProgram)>) -> Result<List<(Str, KProgram)>, Str> {
+    let decls = v2_module_decls(mods);
+    let values = linear_consts(decls)?;
+    let resolved = List::fold(mods, Result::Ok([]), |acc, m| Result::Ok(List::push(acc?, (m.0, desugar_program_pipes(m.1, nat_scope(m.0, program_items(m.1), decls, values))?))))?;
+    let resolved_decls = v2_module_decls(resolved);
+    let _ = List::fold(mods, Result::Ok(()), |prev, m| {
+        let _ = prev?;
+        let items = program_items(m.1);
+        let own = strip_pub(items);
+        check_public_consts(items, v2_tape_groups(List::concat(v2_imported(own, resolved_decls), own)), nat_scope(m.0, items, decls, values))
+    })?;
+    Result::Ok(resolved)
+}
+
+partial fn desugar_expr_list_pipes(es: List<KExpr>, cs: NatScope) -> Result<List<KExpr>, Str> {
     match es {
         [] => Result::Ok([]),
         [e, rest @ ..] => {
-            let e2 = desugar_expr_pipes(e)?;
-            let r2 = desugar_expr_list_pipes(rest)?;
+            let e2 = desugar_expr_pipes(e, cs)?;
+            let r2 = desugar_expr_list_pipes(rest, cs)?;
             Result::Ok(List::concat([e2], r2))
         },
     }
 }
 
-partial fn desugar_field_inits_pipes(fs: List<KFieldInit>) -> Result<List<KFieldInit>, Str> {
+partial fn desugar_field_inits_pipes(fs: List<KFieldInit>, cs: NatScope) -> Result<List<KFieldInit>, Str> {
     match fs {
         [] => Result::Ok([]),
         [f, rest @ ..] => {
             let f2 = match f {
                 KFieldInit::Shorthand(n) => KFieldInit::Shorthand(n),
-                KFieldInit::Init(n, e) => KFieldInit::Init(n, desugar_expr_pipes(e)?),
-                KFieldInit::Spread(e) => KFieldInit::Spread(desugar_expr_pipes(e)?),
+                KFieldInit::Init(n, e) => KFieldInit::Init(n, desugar_expr_pipes(e, cs)?),
+                KFieldInit::Spread(e) => KFieldInit::Spread(desugar_expr_pipes(e, cs)?),
             };
-            let r2 = desugar_field_inits_pipes(rest)?;
+            let r2 = desugar_field_inits_pipes(rest, cs)?;
             Result::Ok(List::concat([f2], r2))
         },
     }
 }
 
-partial fn desugar_list_elems_pipes(es: List<KListElem>) -> Result<List<KListElem>, Str> {
+partial fn desugar_list_elems_pipes(es: List<KListElem>, cs: NatScope) -> Result<List<KListElem>, Str> {
     match es {
         [] => Result::Ok([]),
         [el, rest @ ..] => {
             let el2 = match el {
-                KListElem::Expr(e) => KListElem::Expr(desugar_expr_pipes(e)?),
-                KListElem::Spread(e) => KListElem::Spread(desugar_expr_pipes(e)?),
+                KListElem::Expr(e) => KListElem::Expr(desugar_expr_pipes(e, cs)?),
+                KListElem::Spread(e) => KListElem::Spread(desugar_expr_pipes(e, cs)?),
             };
-            let r2 = desugar_list_elems_pipes(rest)?;
+            let r2 = desugar_list_elems_pipes(rest, cs)?;
             Result::Ok(List::concat([el2], r2))
         },
     }
 }
 
-partial fn desugar_match_arms_pipes(arms: List<KMatchArm>) -> Result<List<KMatchArm>, Str> {
+partial fn desugar_match_arms_pipes(arms: List<KMatchArm>, cs: NatScope) -> Result<List<KMatchArm>, Str> {
     match arms {
         [] => Result::Ok([]),
         [KMatchArm::Arm(p, wh, rhs), rest @ ..] => {
             let wh2 = match wh {
-                Option::Some(b) => Option::Some(desugar_block_pipes(b)?),
+                Option::Some(b) => Option::Some(desugar_block_pipes(b, cs)?),
                 Option::None => Option::None,
             };
-            let rhs2 = desugar_expr_pipes(rhs)?;
-            let r2 = desugar_match_arms_pipes(rest)?;
+            let rhs2 = desugar_expr_pipes(rhs, cs)?;
+            let r2 = desugar_match_arms_pipes(rest, cs)?;
             Result::Ok(List::concat([KMatchArm::Arm(p, wh2, rhs2)], r2))
         },
     }
 }
 
-partial fn desugar_handle_arms_pipes(arms: List<KHandleArm>) -> Result<List<KHandleArm>, Str> {
+partial fn desugar_handle_arms_pipes(arms: List<KHandleArm>, cs: NatScope) -> Result<List<KHandleArm>, Str> {
     match arms {
         [] => Result::Ok([]),
         [KHandleArm::Arm(sp, rhs), rest @ ..] => {
-            let rhs2 = desugar_expr_pipes(rhs)?;
-            let r2 = desugar_handle_arms_pipes(rest)?;
+            let rhs2 = desugar_expr_pipes(rhs, cs)?;
+            let r2 = desugar_handle_arms_pipes(rest, cs)?;
             Result::Ok(List::concat([KHandleArm::Arm(sp, rhs2)], r2))
         },
     }
 }
 
-partial fn desugar_block_pipes(b: KBlock) -> Result<KBlock, Str> {
+partial fn desugar_block_pipes(b: KBlock, cs: NatScope) -> Result<KBlock, Str> {
     match b {
         KBlock::Empty => Result::Ok(KBlock::Empty),
-        KBlock::Tail(e) => Result::Ok(KBlock::Tail(desugar_expr_pipes(e)?)),
+        KBlock::Tail(e) => Result::Ok(KBlock::Tail(desugar_expr_pipes(e, cs)?)),
         KBlock::ExprSeq(e, rest) => {
-            let e2 = desugar_expr_pipes(e)?;
-            let r2 = desugar_block_pipes(rest)?;
+            let e2 = desugar_expr_pipes(e, cs)?;
+            let r2 = desugar_block_pipes(rest, cs)?;
             Result::Ok(KBlock::ExprSeq(e2, r2))
         },
         KBlock::StmtSeq(s, rest) => {
             let s2 = match s {
-                KStmt::Let(p, ty, val) => KStmt::Let(p, ty, desugar_expr_pipes(val)?),
-                KStmt::Requires(e) => KStmt::Requires(desugar_expr_pipes(e)?),
-                KStmt::Emit(e) => KStmt::Emit(desugar_expr_pipes(e)?),
-                KStmt::Discard(e) => KStmt::Discard(desugar_expr_pipes(e)?),
-                KStmt::Expr(e) => KStmt::Expr(desugar_expr_pipes(e)?),
+                KStmt::Let(p, ty, val) => KStmt::Let(p, resolve_opt_type(ty, cs)?, desugar_expr_pipes(val, cs)?),
+                KStmt::Requires(e) => KStmt::Requires(desugar_expr_pipes(e, cs)?),
+                KStmt::Emit(e) => KStmt::Emit(desugar_expr_pipes(e, cs)?),
+                KStmt::Discard(e) => KStmt::Discard(desugar_expr_pipes(e, cs)?),
+                KStmt::Expr(e) => KStmt::Expr(desugar_expr_pipes(e, cs)?),
             };
-            let r2 = desugar_block_pipes(rest)?;
+            let r2 = desugar_block_pipes(rest, cs)?;
             Result::Ok(KBlock::StmtSeq(s2, r2))
         },
     }
@@ -9508,385 +9931,396 @@ partial fn unwrap_trivial_block(e: KExpr) -> KExpr {
 }
 
 // The call that passes `lhs` as the first argument of the pipe target `rhs`.
-partial fn desugar_pipe_target(lhs: KExpr, rhs: KExpr) -> Result<KExpr, Str> {
+partial fn desugar_pipe_target(lhs: KExpr, rhs: KExpr, cs: NatScope) -> Result<KExpr, Str> {
     match unwrap_trivial_block(rhs) {
-        KExpr::Call(f, args) => Result::Ok(KExpr::Call(f, List::concat([lhs], desugar_expr_list_pipes(args)?))),
-        KExpr::QualCall(ns, op, args) => Result::Ok(KExpr::QualCall(ns, op, List::concat([lhs], desugar_expr_list_pipes(args)?))),
+        KExpr::Call(f, args) => Result::Ok(KExpr::Call(f, List::concat([lhs], desugar_expr_list_pipes(args, cs)?))),
+        KExpr::QualCall(ns, op, args) => Result::Ok(KExpr::QualCall(ns, op, List::concat([lhs], desugar_expr_list_pipes(args, cs)?))),
         KExpr::Var(f) => Result::Ok(KExpr::Call(f, [lhs])),
         KExpr::QualPath(ns, op) => Result::Ok(KExpr::QualCall(ns, op, [lhs])),
-        KExpr::Inst(ts, target) => Result::Ok(KExpr::Inst(ts, desugar_pipe_target(lhs, target)?)),
-        KExpr::Turbofish(n, ts, tail) => desugar_pipe_target(lhs, turbofish_inst(n, ts, tail)),
+        KExpr::Inst(ts, target) => Result::Ok(KExpr::Inst(resolve_inst_args(ts, target, cs)?, desugar_pipe_target(lhs, target, cs)?)),
+        KExpr::Turbofish(n, ts, tail) => desugar_pipe_target(lhs, turbofish_inst(n, ts, tail), cs),
         _ => Result::Err("parse-error"),
     }
 }
 
-partial fn desugar_expr_pipes(e: KExpr) -> Result<KExpr, Str> {
+partial fn desugar_expr_pipes(e: KExpr, cs: NatScope) -> Result<KExpr, Str> {
     match e {
         KExpr::Pipe(lhs, rhs) => {
-            let l2 = desugar_expr_pipes(lhs)?;
-            desugar_pipe_target(l2, rhs)
+            let l2 = desugar_expr_pipes(lhs, cs)?;
+            desugar_pipe_target(l2, rhs, cs)
         },
-        KExpr::Inst(ts, target) => Result::Ok(KExpr::Inst(ts, desugar_expr_pipes(target)?)),
-        KExpr::Turbofish(n, ts, tail) => desugar_expr_pipes(turbofish_inst(n, ts, tail)),
-        KExpr::Block(b) => Result::Ok(KExpr::Block(desugar_block_pipes(b)?)),
-        KExpr::Tuple(a, rest) => Result::Ok(KExpr::Tuple(desugar_expr_pipes(a)?, desugar_expr_list_pipes(rest)?)),
-        KExpr::List(es) => Result::Ok(KExpr::List(desugar_list_elems_pipes(es)?)),
-        KExpr::StructLit(s, fs) => Result::Ok(KExpr::StructLit(s, desugar_field_inits_pipes(fs)?)),
-        KExpr::Call(f, args) => Result::Ok(KExpr::Call(f, desugar_expr_list_pipes(args)?)),
-        KExpr::QualCall(ns, op, args) => Result::Ok(KExpr::QualCall(ns, op, desugar_expr_list_pipes(args)?)),
-        KExpr::QualStruct(ns, v, fs) => Result::Ok(KExpr::QualStruct(ns, v, desugar_field_inits_pipes(fs)?)),
-        KExpr::MachineInit(m, fs) => Result::Ok(KExpr::MachineInit(m, desugar_field_inits_pipes(fs)?)),
-        KExpr::MachineRun(m, fs) => Result::Ok(KExpr::MachineRun(m, desugar_field_inits_pipes(fs)?)),
-        KExpr::Field(a, f) => Result::Ok(KExpr::Field(desugar_expr_pipes(a)?, f)),
-        KExpr::Index(a, i) => Result::Ok(KExpr::Index(desugar_expr_pipes(a)?, i)),
-        KExpr::MethodCall(a, m, args) => Result::Ok(KExpr::MethodCall(desugar_expr_pipes(a)?, m, desugar_expr_list_pipes(args)?)),
-        KExpr::Try(a) => Result::Ok(KExpr::Try(desugar_expr_pipes(a)?)),
-        KExpr::Handle(a, arms) => Result::Ok(KExpr::Handle(desugar_expr_pipes(a)?, desugar_handle_arms_pipes(arms)?)),
-        KExpr::HandleEffect(a, bs) => Result::Ok(KExpr::HandleEffect(desugar_expr_pipes(a)?, bs)),
-        KExpr::IsPat(a, p) => Result::Ok(KExpr::IsPat(desugar_expr_pipes(a)?, p)),
-        KExpr::Neg(a) => Result::Ok(KExpr::Neg(desugar_expr_pipes(a)?)),
-        KExpr::Not(a) => Result::Ok(KExpr::Not(desugar_expr_pipes(a)?)),
-        KExpr::Mul(a, b) => Result::Ok(KExpr::Mul(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Div(a, b) => Result::Ok(KExpr::Div(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Rem(a, b) => Result::Ok(KExpr::Rem(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Add(a, b) => Result::Ok(KExpr::Add(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Sub(a, b) => Result::Ok(KExpr::Sub(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Concat(a, b) => Result::Ok(KExpr::Concat(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Shl(a, b) => Result::Ok(KExpr::Shl(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Shr(a, b) => Result::Ok(KExpr::Shr(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::BitAnd(a, b) => Result::Ok(KExpr::BitAnd(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::BitXor(a, b) => Result::Ok(KExpr::BitXor(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::BitOr(a, b) => Result::Ok(KExpr::BitOr(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Eq(a, b) => Result::Ok(KExpr::Eq(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Ne(a, b) => Result::Ok(KExpr::Ne(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Lt(a, b) => Result::Ok(KExpr::Lt(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Le(a, b) => Result::Ok(KExpr::Le(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Gt(a, b) => Result::Ok(KExpr::Gt(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Ge(a, b) => Result::Ok(KExpr::Ge(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::And(a, b) => Result::Ok(KExpr::And(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Or(a, b) => Result::Ok(KExpr::Or(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
-        KExpr::Implies(a, b) => Result::Ok(KExpr::Implies(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Inst(ts, target) => Result::Ok(KExpr::Inst(resolve_inst_args(ts, target, cs)?, desugar_expr_pipes(target, cs)?)),
+        KExpr::Turbofish(n, ts, tail) => desugar_expr_pipes(turbofish_inst(n, ts, tail), cs),
+        KExpr::Unconstrained(t) => Result::Ok(KExpr::Unconstrained(resolve_type(t, cs)?)),
+        KExpr::Block(b) => Result::Ok(KExpr::Block(desugar_block_pipes(b, cs)?)),
+        KExpr::Tuple(a, rest) => Result::Ok(KExpr::Tuple(desugar_expr_pipes(a, cs)?, desugar_expr_list_pipes(rest, cs)?)),
+        KExpr::List(es) => Result::Ok(KExpr::List(desugar_list_elems_pipes(es, cs)?)),
+        KExpr::StructLit(s, fs) => Result::Ok(KExpr::StructLit(s, desugar_field_inits_pipes(fs, cs)?)),
+        KExpr::Call(f, args) => Result::Ok(KExpr::Call(f, desugar_expr_list_pipes(args, cs)?)),
+        KExpr::QualCall(ns, op, args) => Result::Ok(KExpr::QualCall(ns, op, desugar_expr_list_pipes(args, cs)?)),
+        KExpr::QualStruct(ns, v, fs) => Result::Ok(KExpr::QualStruct(ns, v, desugar_field_inits_pipes(fs, cs)?)),
+        KExpr::MachineInit(m, fs) => Result::Ok(KExpr::MachineInit(m, desugar_field_inits_pipes(fs, cs)?)),
+        KExpr::MachineRun(m, fs) => Result::Ok(KExpr::MachineRun(m, desugar_field_inits_pipes(fs, cs)?)),
+        KExpr::Field(a, f) => Result::Ok(KExpr::Field(desugar_expr_pipes(a, cs)?, f)),
+        KExpr::Index(a, i) => Result::Ok(KExpr::Index(desugar_expr_pipes(a, cs)?, i)),
+        KExpr::MethodCall(a, m, args) => Result::Ok(KExpr::MethodCall(desugar_expr_pipes(a, cs)?, m, desugar_expr_list_pipes(args, cs)?)),
+        KExpr::Try(a) => Result::Ok(KExpr::Try(desugar_expr_pipes(a, cs)?)),
+        KExpr::Handle(a, arms) => Result::Ok(KExpr::Handle(desugar_expr_pipes(a, cs)?, desugar_handle_arms_pipes(arms, cs)?)),
+        KExpr::HandleEffect(a, bs) => Result::Ok(KExpr::HandleEffect(desugar_expr_pipes(a, cs)?, bs)),
+        KExpr::IsPat(a, p) => Result::Ok(KExpr::IsPat(desugar_expr_pipes(a, cs)?, p)),
+        KExpr::Neg(a) => Result::Ok(KExpr::Neg(desugar_expr_pipes(a, cs)?)),
+        KExpr::Not(a) => Result::Ok(KExpr::Not(desugar_expr_pipes(a, cs)?)),
+        KExpr::Mul(a, b) => Result::Ok(KExpr::Mul(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Div(a, b) => Result::Ok(KExpr::Div(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Rem(a, b) => Result::Ok(KExpr::Rem(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Add(a, b) => Result::Ok(KExpr::Add(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Sub(a, b) => Result::Ok(KExpr::Sub(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Concat(a, b) => Result::Ok(KExpr::Concat(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Shl(a, b) => Result::Ok(KExpr::Shl(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Shr(a, b) => Result::Ok(KExpr::Shr(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::BitAnd(a, b) => Result::Ok(KExpr::BitAnd(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::BitXor(a, b) => Result::Ok(KExpr::BitXor(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::BitOr(a, b) => Result::Ok(KExpr::BitOr(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Eq(a, b) => Result::Ok(KExpr::Eq(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Ne(a, b) => Result::Ok(KExpr::Ne(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Lt(a, b) => Result::Ok(KExpr::Lt(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Le(a, b) => Result::Ok(KExpr::Le(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Gt(a, b) => Result::Ok(KExpr::Gt(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Ge(a, b) => Result::Ok(KExpr::Ge(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::And(a, b) => Result::Ok(KExpr::And(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Or(a, b) => Result::Ok(KExpr::Or(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
+        KExpr::Implies(a, b) => Result::Ok(KExpr::Implies(desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?)),
         KExpr::If(KCondExpr::Wrap(c), t, el) => {
-            let c2 = desugar_expr_pipes(c)?;
-            let t2 = desugar_block_pipes(t)?;
+            let c2 = desugar_expr_pipes(c, cs)?;
+            let t2 = desugar_block_pipes(t, cs)?;
             let el2 = match el {
-                Option::Some(ee) => Option::Some(desugar_expr_pipes(ee)?),
+                Option::Some(ee) => Option::Some(desugar_expr_pipes(ee, cs)?),
                 Option::None => Option::None,
             };
             Result::Ok(KExpr::If(KCondExpr::Wrap(c2), t2, el2))
         },
-        KExpr::Match(KCondExpr::Wrap(scr), arms) => Result::Ok(KExpr::Match(KCondExpr::Wrap(desugar_expr_pipes(scr)?), desugar_match_arms_pipes(arms)?)),
-        KExpr::Lambda(ps, body) => Result::Ok(KExpr::Lambda(ps, desugar_expr_pipes(body)?)),
-        KExpr::Forall(x, dom, body) => Result::Ok(KExpr::Forall(x, dom, desugar_expr_pipes(body)?)),
-        KExpr::Exists(x, dom, body) => Result::Ok(KExpr::Exists(x, dom, desugar_expr_pipes(body)?)),
-        KExpr::Let(p, ty, val, body) => Result::Ok(KExpr::Let(p, ty, desugar_expr_pipes(val)?, desugar_expr_pipes(body)?)),
+        KExpr::Match(KCondExpr::Wrap(scr), arms) => Result::Ok(KExpr::Match(KCondExpr::Wrap(desugar_expr_pipes(scr, cs)?), desugar_match_arms_pipes(arms, cs)?)),
+        KExpr::Lambda(ps, body) => Result::Ok(KExpr::Lambda(ps, desugar_expr_pipes(body, cs)?)),
+        KExpr::Forall(x, dom, body) => Result::Ok(KExpr::Forall(x, dom, desugar_expr_pipes(body, cs)?)),
+        KExpr::Exists(x, dom, body) => Result::Ok(KExpr::Exists(x, dom, desugar_expr_pipes(body, cs)?)),
+        KExpr::Let(p, ty, val, body) => Result::Ok(KExpr::Let(p, resolve_opt_type(ty, cs)?, desugar_expr_pipes(val, cs)?, desugar_expr_pipes(body, cs)?)),
         other => Result::Ok(other),
     }
 }
 
-partial fn desugar_attrs_pipes(attrs: List<KAttr>) -> Result<List<KAttr>, Str> {
+partial fn desugar_attrs_pipes(attrs: List<KAttr>, cs: NatScope) -> Result<List<KAttr>, Str> {
     match attrs {
         [] => Result::Ok([]),
         [a, rest @ ..] => {
             let a2 = match a {
-                KAttr::Decreases(e) => KAttr::Decreases(desugar_expr_pipes(e)?),
+                KAttr::Decreases(e) => KAttr::Decreases(desugar_expr_pipes(e, cs)?),
                 other => other,
             };
-            let r2 = desugar_attrs_pipes(rest)?;
+            let r2 = desugar_attrs_pipes(rest, cs)?;
             Result::Ok(List::concat([a2], r2))
         },
     }
 }
 
-partial fn desugar_tape_diffs_pipes(ds: List<KTapeDiff>) -> Result<List<KTapeDiff>, Str> {
+partial fn desugar_tape_diffs_pipes(ds: List<KTapeDiff>, cs: NatScope) -> Result<List<KTapeDiff>, Str> {
     match ds {
         [] => Result::Ok([]),
         [d, rest @ ..] => {
             let d2 = match d {
                 KTapeDiff::Read(n, p) => KTapeDiff::Read(n, p),
-                KTapeDiff::Write(n, p, e) => KTapeDiff::Write(n, p, desugar_expr_pipes(e)?),
+                KTapeDiff::Write(n, p, e) => KTapeDiff::Write(n, p, desugar_expr_pipes(e, cs)?),
             };
-            let r2 = desugar_tape_diffs_pipes(rest)?;
+            let r2 = desugar_tape_diffs_pipes(rest, cs)?;
             Result::Ok(List::concat([d2], r2))
         },
     }
 }
 
-partial fn desugar_tape_or_inits_pipes(xs: List<KTapeOrInit>) -> Result<List<KTapeOrInit>, Str> {
+partial fn desugar_tape_or_inits_pipes(xs: List<KTapeOrInit>, cs: NatScope) -> Result<List<KTapeOrInit>, Str> {
     match xs {
         [] => Result::Ok([]),
         [x, rest @ ..] => {
             let x2 = match x {
-                KTapeOrInit::ReadOrInit(n, e) => KTapeOrInit::ReadOrInit(n, desugar_expr_pipes(e)?),
+                KTapeOrInit::ReadOrInit(n, e) => KTapeOrInit::ReadOrInit(n, desugar_expr_pipes(e, cs)?),
                 KTapeOrInit::ReadWild(n) => KTapeOrInit::ReadWild(n),
-                KTapeOrInit::WriteExpr(n, a, b) => KTapeOrInit::WriteExpr(n, desugar_expr_pipes(a)?, desugar_expr_pipes(b)?),
-                KTapeOrInit::WriteWild(n, b) => KTapeOrInit::WriteWild(n, desugar_expr_pipes(b)?),
+                KTapeOrInit::WriteExpr(n, a, b) => KTapeOrInit::WriteExpr(n, desugar_expr_pipes(a, cs)?, desugar_expr_pipes(b, cs)?),
+                KTapeOrInit::WriteWild(n, b) => KTapeOrInit::WriteWild(n, desugar_expr_pipes(b, cs)?),
             };
-            let r2 = desugar_tape_or_inits_pipes(rest)?;
+            let r2 = desugar_tape_or_inits_pipes(rest, cs)?;
             Result::Ok(List::concat([x2], r2))
         },
     }
 }
 
-partial fn desugar_state_match_arms_pipes(arms: List<KStateMatchArm>) -> Result<List<KStateMatchArm>, Str> {
+partial fn desugar_state_match_arms_pipes(arms: List<KStateMatchArm>, cs: NatScope) -> Result<List<KStateMatchArm>, Str> {
     match arms {
         [] => Result::Ok([]),
         [KStateMatchArm::Arm(p, se), rest @ ..] => {
-            let se2 = desugar_state_expr_pipes(se)?;
-            let r2 = desugar_state_match_arms_pipes(rest)?;
+            let se2 = desugar_state_expr_pipes(se, cs)?;
+            let r2 = desugar_state_match_arms_pipes(rest, cs)?;
             Result::Ok(List::concat([KStateMatchArm::Arm(p, se2)], r2))
         },
     }
 }
 
-partial fn desugar_state_expr_pipes(se: KStateExpr) -> Result<KStateExpr, Str> {
+partial fn desugar_state_expr_pipes(se: KStateExpr, cs: NatScope) -> Result<KStateExpr, Str> {
     match se {
         KStateExpr::Unit(n) => Result::Ok(KStateExpr::Unit(n)),
-        KStateExpr::Tuple(n, args) => Result::Ok(KStateExpr::Tuple(n, desugar_expr_list_pipes(args)?)),
-        KStateExpr::Struct(n, fs) => Result::Ok(KStateExpr::Struct(n, desugar_field_inits_pipes(fs)?)),
-        KStateExpr::If(KCondExpr::Wrap(c), t, e) => Result::Ok(KStateExpr::If(KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_expr_pipes(t)?, desugar_state_expr_pipes(e)?)),
-        KStateExpr::Match(KCondExpr::Wrap(c), arms) => Result::Ok(KStateExpr::Match(KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_match_arms_pipes(arms)?)),
+        KStateExpr::Tuple(n, args) => Result::Ok(KStateExpr::Tuple(n, desugar_expr_list_pipes(args, cs)?)),
+        KStateExpr::Struct(n, fs) => Result::Ok(KStateExpr::Struct(n, desugar_field_inits_pipes(fs, cs)?)),
+        KStateExpr::If(KCondExpr::Wrap(c), t, e) => Result::Ok(KStateExpr::If(KCondExpr::Wrap(desugar_expr_pipes(c, cs)?), desugar_state_expr_pipes(t, cs)?, desugar_state_expr_pipes(e, cs)?)),
+        KStateExpr::Match(KCondExpr::Wrap(c), arms) => Result::Ok(KStateExpr::Match(KCondExpr::Wrap(desugar_expr_pipes(c, cs)?), desugar_state_match_arms_pipes(arms, cs)?)),
     }
 }
 
-partial fn desugar_rule_body_pipes(body: KRuleBody) -> Result<KRuleBody, Str> {
+partial fn desugar_rule_body_pipes(body: KRuleBody, cs: NatScope) -> Result<KRuleBody, Str> {
     match body {
-        KRuleBody::Plain(ds) => Result::Ok(KRuleBody::Plain(desugar_tape_diffs_pipes(ds)?)),
-        KRuleBody::TransTuple(sp, st, args, ds) => Result::Ok(KRuleBody::TransTuple(sp, st, desugar_expr_list_pipes(args)?, desugar_tape_diffs_pipes(ds)?)),
-        KRuleBody::TransIf(sp, KCondExpr::Wrap(c), s1, s2, ds) => Result::Ok(KRuleBody::TransIf(sp, KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_expr_pipes(s1)?, desugar_state_expr_pipes(s2)?, desugar_tape_diffs_pipes(ds)?)),
-        KRuleBody::TransMatch(sp, KCondExpr::Wrap(c), arms, ds) => Result::Ok(KRuleBody::TransMatch(sp, KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_match_arms_pipes(arms)?, desugar_tape_diffs_pipes(ds)?)),
+        KRuleBody::Plain(ds) => Result::Ok(KRuleBody::Plain(desugar_tape_diffs_pipes(ds, cs)?)),
+        KRuleBody::TransTuple(sp, st, args, ds) => Result::Ok(KRuleBody::TransTuple(sp, st, desugar_expr_list_pipes(args, cs)?, desugar_tape_diffs_pipes(ds, cs)?)),
+        KRuleBody::TransIf(sp, KCondExpr::Wrap(c), s1, s2, ds) => Result::Ok(KRuleBody::TransIf(sp, KCondExpr::Wrap(desugar_expr_pipes(c, cs)?), desugar_state_expr_pipes(s1, cs)?, desugar_state_expr_pipes(s2, cs)?, desugar_tape_diffs_pipes(ds, cs)?)),
+        KRuleBody::TransMatch(sp, KCondExpr::Wrap(c), arms, ds) => Result::Ok(KRuleBody::TransMatch(sp, KCondExpr::Wrap(desugar_expr_pipes(c, cs)?), desugar_state_match_arms_pipes(arms, cs)?, desugar_tape_diffs_pipes(ds, cs)?)),
         KRuleBody::TransBrace(sp, st, xs, second) => {
-            let xs2 = desugar_tape_or_inits_pipes(xs)?;
+            let xs2 = desugar_tape_or_inits_pipes(xs, cs)?;
             let sec2 = match second {
                 KRuleSecondBrace::None => KRuleSecondBrace::None,
-                KRuleSecondBrace::Diffs(ds) => KRuleSecondBrace::Diffs(desugar_tape_diffs_pipes(ds)?),
+                KRuleSecondBrace::Diffs(ds) => KRuleSecondBrace::Diffs(desugar_tape_diffs_pipes(ds, cs)?),
             };
             Result::Ok(KRuleBody::TransBrace(sp, st, xs2, sec2))
         },
     }
 }
 
-partial fn desugar_machine_items_pipes(items: List<KMachineItem>) -> Result<List<KMachineItem>, Str> {
+partial fn desugar_machine_items_pipes(items: List<KMachineItem>, cs: NatScope) -> Result<List<KMachineItem>, Str> {
     match items {
         [] => Result::Ok([]),
         [item, rest @ ..] => {
             let item2 = match item {
                 KMachineItem::Rule(KRuleDecl::Rule(n, ps, rt, body, guard)) => {
-                    let body2 = desugar_rule_body_pipes(body)?;
+                    let body2 = desugar_rule_body_pipes(body, cs)?;
                     let g2 = match guard {
-                        Option::Some(b) => Option::Some(desugar_block_pipes(b)?),
+                        Option::Some(b) => Option::Some(desugar_block_pipes(b, cs)?),
                         Option::None => Option::None,
                     };
                     KMachineItem::Rule(KRuleDecl::Rule(n, ps, rt, body2, g2))
                 },
                 other => other,
             };
-            let r2 = desugar_machine_items_pipes(rest)?;
+            let r2 = desugar_machine_items_pipes(rest, cs)?;
             Result::Ok(List::concat([item2], r2))
         },
     }
 }
 
-partial fn desugar_law_body_pipes(body: KLawBody) -> Result<KLawBody, Str> {
+partial fn desugar_law_body_pipes(body: KLawBody, cs: NatScope) -> Result<KLawBody, Str> {
     match body {
-        KLawBody::Expr(e) => Result::Ok(KLawBody::Expr(desugar_expr_pipes(e)?)),
-        KLawBody::ForallSlice(ps, m, s, e) => Result::Ok(KLawBody::ForallSlice(ps, m, s, desugar_expr_pipes(e)?)),
-        KLawBody::ForallSliceInst(ps, m, ts, s, e) => Result::Ok(KLawBody::ForallSliceInst(ps, m, ts, s, desugar_expr_pipes(e)?)),
-        KLawBody::ForallVals(ps, e) => Result::Ok(KLawBody::ForallVals(ps, desugar_expr_pipes(e)?)),
+        KLawBody::Expr(e) => Result::Ok(KLawBody::Expr(desugar_expr_pipes(e, cs)?)),
+        KLawBody::ForallSlice(ps, m, s, e) => Result::Ok(KLawBody::ForallSlice(ps, m, s, desugar_expr_pipes(e, cs)?)),
+        KLawBody::ForallSliceInst(ps, m, ts, s, e) => Result::Ok(KLawBody::ForallSliceInst(ps, m, resolve_type_args(ts, Map::get_or(cs.types, m, []), cs)?, s, desugar_expr_pipes(e, cs)?)),
+        KLawBody::ForallVals(ps, e) => Result::Ok(KLawBody::ForallVals(resolve_params(ps, cs)?, desugar_expr_pipes(e, cs)?)),
     }
 }
 
-partial fn desugar_law_pipes(decl: KLawDecl) -> Result<KLawDecl, Str> {
+partial fn desugar_law_pipes(decl: KLawDecl, cs: NatScope) -> Result<KLawDecl, Str> {
     match decl {
-        KLawDecl::Law(n, b) => Result::Ok(KLawDecl::Law(n, desugar_law_body_pipes(b)?)),
-        KLawDecl::LawUsing(n, b, us) => Result::Ok(KLawDecl::LawUsing(n, desugar_law_body_pipes(b)?, us)),
-        KLawDecl::Premise(n, b, us) => Result::Ok(KLawDecl::Premise(n, desugar_law_body_pipes(b)?, us)),
+        KLawDecl::Law(n, b) => Result::Ok(KLawDecl::Law(n, desugar_law_body_pipes(b, cs)?)),
+        KLawDecl::LawUsing(n, b, us) => Result::Ok(KLawDecl::LawUsing(n, desugar_law_body_pipes(b, cs)?, us)),
+        KLawDecl::Premise(n, b, us) => Result::Ok(KLawDecl::Premise(n, desugar_law_body_pipes(b, cs)?, us)),
     }
 }
 
-partial fn desugar_hook_items_pipes(hs: List<KHookItem>) -> Result<List<KHookItem>, Str> {
+partial fn desugar_hook_items_pipes(hs: List<KHookItem>, cs: NatScope) -> Result<List<KHookItem>, Str> {
     match hs {
         [] => Result::Ok([]),
         [h, rest @ ..] => {
             let h2 = match h {
-                KHookItem::FnSig(attrs, n, ps, rt) => KHookItem::FnSig(desugar_attrs_pipes(attrs)?, n, ps, rt),
-                KHookItem::Law(l) => KHookItem::Law(desugar_law_pipes(l)?),
+                KHookItem::FnSig(attrs, n, ps, rt) => KHookItem::FnSig(desugar_attrs_pipes(attrs, cs)?, n, ps, rt),
+                KHookItem::Law(l) => KHookItem::Law(desugar_law_pipes(l, cs)?),
             };
-            let r2 = desugar_hook_items_pipes(rest)?;
+            let r2 = desugar_hook_items_pipes(rest, cs)?;
             Result::Ok(List::concat([h2], r2))
         },
     }
 }
 
-partial fn desugar_opt_call_args_pipes(oa: KOptCallArgs) -> Result<KOptCallArgs, Str> {
+partial fn desugar_opt_call_args_pipes(oa: KOptCallArgs, cs: NatScope) -> Result<KOptCallArgs, Str> {
     match oa {
         KOptCallArgs::None => Result::Ok(KOptCallArgs::None),
-        KOptCallArgs::Some(es) => Result::Ok(KOptCallArgs::Some(desugar_expr_list_pipes(es)?)),
+        KOptCallArgs::Some(es) => Result::Ok(KOptCallArgs::Some(desugar_expr_list_pipes(es, cs)?)),
     }
 }
 
-partial fn desugar_grammar_sym_pipes(sym: KGrammarSym) -> Result<KGrammarSym, Str> {
+partial fn desugar_grammar_sym_pipes(sym: KGrammarSym, cs: NatScope) -> Result<KGrammarSym, Str> {
     match sym {
-        KGrammarSym::TypedCall(a, b, args) => Result::Ok(KGrammarSym::TypedCall(a, b, desugar_expr_list_pipes(args)?)),
-        KGrammarSym::ByteRead(a, b, c, oa) => Result::Ok(KGrammarSym::ByteRead(a, b, c, desugar_opt_call_args_pipes(oa)?)),
+        KGrammarSym::TypedCall(a, b, args) => Result::Ok(KGrammarSym::TypedCall(a, b, desugar_expr_list_pipes(args, cs)?)),
+        KGrammarSym::ByteRead(a, b, c, oa) => Result::Ok(KGrammarSym::ByteRead(a, b, c, desugar_opt_call_args_pipes(oa, cs)?)),
         other => Result::Ok(other),
     }
 }
 
-partial fn desugar_grammar_syms_pipes(syms: List<KGrammarSym>) -> Result<List<KGrammarSym>, Str> {
+partial fn desugar_grammar_syms_pipes(syms: List<KGrammarSym>, cs: NatScope) -> Result<List<KGrammarSym>, Str> {
     match syms {
         [] => Result::Ok([]),
         [s, rest @ ..] => {
-            let s2 = desugar_grammar_sym_pipes(s)?;
-            let r2 = desugar_grammar_syms_pipes(rest)?;
+            let s2 = desugar_grammar_sym_pipes(s, cs)?;
+            let r2 = desugar_grammar_syms_pipes(rest, cs)?;
             Result::Ok(List::concat([s2], r2))
         },
     }
 }
 
-partial fn desugar_stmts_pipes(stmts: List<KStmt>) -> Result<List<KStmt>, Str> {
+partial fn desugar_stmts_pipes(stmts: List<KStmt>, cs: NatScope) -> Result<List<KStmt>, Str> {
     match stmts {
         [] => Result::Ok([]),
         [s, rest @ ..] => {
             let s2 = match s {
-                KStmt::Let(p, ty, val) => KStmt::Let(p, ty, desugar_expr_pipes(val)?),
-                KStmt::Requires(e) => KStmt::Requires(desugar_expr_pipes(e)?),
-                KStmt::Emit(e) => KStmt::Emit(desugar_expr_pipes(e)?),
-                KStmt::Discard(e) => KStmt::Discard(desugar_expr_pipes(e)?),
-                KStmt::Expr(e) => KStmt::Expr(desugar_expr_pipes(e)?),
+                KStmt::Let(p, ty, val) => KStmt::Let(p, resolve_opt_type(ty, cs)?, desugar_expr_pipes(val, cs)?),
+                KStmt::Requires(e) => KStmt::Requires(desugar_expr_pipes(e, cs)?),
+                KStmt::Emit(e) => KStmt::Emit(desugar_expr_pipes(e, cs)?),
+                KStmt::Discard(e) => KStmt::Discard(desugar_expr_pipes(e, cs)?),
+                KStmt::Expr(e) => KStmt::Expr(desugar_expr_pipes(e, cs)?),
             };
-            let r2 = desugar_stmts_pipes(rest)?;
+            let r2 = desugar_stmts_pipes(rest, cs)?;
             Result::Ok(List::concat([s2], r2))
         },
     }
 }
 
-partial fn desugar_grammar_rhs_pipes(rhs: KGrammarRhs) -> Result<KGrammarRhs, Str> {
+partial fn desugar_grammar_rhs_pipes(rhs: KGrammarRhs, cs: NatScope) -> Result<KGrammarRhs, Str> {
     match rhs {
-        KGrammarRhs::Guarded(inner, stmts) => Result::Ok(KGrammarRhs::Guarded(desugar_grammar_rhs_pipes(inner)?, desugar_stmts_pipes(stmts)?)),
+        KGrammarRhs::Guarded(inner, stmts) => Result::Ok(KGrammarRhs::Guarded(desugar_grammar_rhs_pipes(inner, cs)?, desugar_stmts_pipes(stmts, cs)?)),
         other => Result::Ok(other),
     }
 }
 
-partial fn desugar_grammar_items_pipes(items: List<KGrammarItemDecl>) -> Result<List<KGrammarItemDecl>, Str> {
+partial fn desugar_grammar_items_pipes(items: List<KGrammarItemDecl>, cs: NatScope) -> Result<List<KGrammarItemDecl>, Str> {
     match items {
         [] => Result::Ok([]),
         [item, rest @ ..] => {
             let item2 = match item {
-                KGrammarItemDecl::RuleEmpty(rhs) => KGrammarItemDecl::RuleEmpty(desugar_grammar_rhs_pipes(rhs)?),
-                KGrammarItemDecl::RuleLead(s, syms, rhs) => KGrammarItemDecl::RuleLead(desugar_grammar_sym_pipes(s)?, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
+                KGrammarItemDecl::RuleEmpty(rhs) => KGrammarItemDecl::RuleEmpty(desugar_grammar_rhs_pipes(rhs, cs)?),
+                KGrammarItemDecl::RuleLead(s, syms, rhs) => KGrammarItemDecl::RuleLead(desugar_grammar_sym_pipes(s, cs)?, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
                 KGrammarItemDecl::IdentRule(n, tail) => KGrammarItemDecl::IdentRule(n, match tail {
-                    KGrammarIdentTail::NonTermBlock(t, sub) => KGrammarIdentTail::NonTermBlock(t, desugar_grammar_items_pipes(sub)?),
-                    KGrammarIdentTail::NonTermBlockSelf(sub) => KGrammarIdentTail::NonTermBlockSelf(desugar_grammar_items_pipes(sub)?),
-                    KGrammarIdentTail::ParamNonTermBlock(ps, t, sub) => KGrammarIdentTail::ParamNonTermBlock(ps, t, desugar_grammar_items_pipes(sub)?),
-                    KGrammarIdentTail::TokCapRule(a, syms, rhs) => KGrammarIdentTail::TokCapRule(a, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TokVariantRule(a, ids, syms, rhs) => KGrammarIdentTail::TokVariantRule(a, ids, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedOneRule(a, syms, rhs) => KGrammarIdentTail::TypedOneRule(a, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedOptRule(a, syms, rhs) => KGrammarIdentTail::TypedOptRule(a, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedMany0Rule(a, syms, rhs) => KGrammarIdentTail::TypedMany0Rule(a, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedMany1Rule(a, syms, rhs) => KGrammarIdentTail::TypedMany1Rule(a, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedSep0Rule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep0Rule(a, b, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedSep1Rule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep1Rule(a, b, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedSep0TrailingRule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep0TrailingRule(a, b, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedSep1TrailingRule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep1TrailingRule(a, b, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::TypedCallRule(a, args, syms, rhs) => KGrammarIdentTail::TypedCallRule(a, desugar_expr_list_pipes(args)?, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::ByteReadRule(a, b, oa, syms, rhs) => KGrammarIdentTail::ByteReadRule(a, b, desugar_opt_call_args_pipes(oa)?, desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
-                    KGrammarIdentTail::NonTermRule(syms, rhs) => KGrammarIdentTail::NonTermRule(desugar_grammar_syms_pipes(syms)?, desugar_grammar_rhs_pipes(rhs)?),
+                    KGrammarIdentTail::NonTermBlock(t, sub) => KGrammarIdentTail::NonTermBlock(t, desugar_grammar_items_pipes(sub, cs)?),
+                    KGrammarIdentTail::NonTermBlockSelf(sub) => KGrammarIdentTail::NonTermBlockSelf(desugar_grammar_items_pipes(sub, cs)?),
+                    KGrammarIdentTail::ParamNonTermBlock(ps, t, sub) => KGrammarIdentTail::ParamNonTermBlock(ps, t, desugar_grammar_items_pipes(sub, cs)?),
+                    KGrammarIdentTail::TokCapRule(a, syms, rhs) => KGrammarIdentTail::TokCapRule(a, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TokVariantRule(a, ids, syms, rhs) => KGrammarIdentTail::TokVariantRule(a, ids, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedOneRule(a, syms, rhs) => KGrammarIdentTail::TypedOneRule(a, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedOptRule(a, syms, rhs) => KGrammarIdentTail::TypedOptRule(a, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedMany0Rule(a, syms, rhs) => KGrammarIdentTail::TypedMany0Rule(a, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedMany1Rule(a, syms, rhs) => KGrammarIdentTail::TypedMany1Rule(a, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedSep0Rule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep0Rule(a, b, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedSep1Rule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep1Rule(a, b, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedSep0TrailingRule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep0TrailingRule(a, b, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedSep1TrailingRule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep1TrailingRule(a, b, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::TypedCallRule(a, args, syms, rhs) => KGrammarIdentTail::TypedCallRule(a, desugar_expr_list_pipes(args, cs)?, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::ByteReadRule(a, b, oa, syms, rhs) => KGrammarIdentTail::ByteReadRule(a, b, desugar_opt_call_args_pipes(oa, cs)?, desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
+                    KGrammarIdentTail::NonTermRule(syms, rhs) => KGrammarIdentTail::NonTermRule(desugar_grammar_syms_pipes(syms, cs)?, desugar_grammar_rhs_pipes(rhs, cs)?),
                 }),
                 other => other,
             };
-            let r2 = desugar_grammar_items_pipes(rest)?;
+            let r2 = desugar_grammar_items_pipes(rest, cs)?;
             Result::Ok(List::concat([item2], r2))
         },
     }
 }
 
-partial fn desugar_top_item_pipes(item: KTopItem) -> Result<KTopItem, Str> {
+partial fn desugar_top_item_pipes(item: KTopItem, cs: NatScope) -> Result<KTopItem, Str> {
     match item {
-        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(desugar_top_item_pipes(inner)?)),
-        KTopItem::Const(n, ty, e) => Result::Ok(KTopItem::Const(n, ty, desugar_expr_pipes(e)?)),
+        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(desugar_top_item_pipes(inner, cs)?)),
+        KTopItem::Const(n, ty, e) => Result::Ok(KTopItem::Const(n, ty, desugar_expr_pipes(e, cs)?)),
         KTopItem::Fn(KFnDecl::Fn(attrs, n, tps, ps, rt, req, body)) => {
-            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let attrs2 = desugar_attrs_pipes(attrs, cs)?;
             let req2 = match req {
-                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r, cs)?),
                 Option::None => Option::None,
             };
-            Result::Ok(KTopItem::Fn(KFnDecl::Fn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+            Result::Ok(KTopItem::Fn(KFnDecl::Fn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body, cs)?)))
         },
         KTopItem::Fn(KFnDecl::PartialFn(attrs, n, tps, ps, rt, req, body)) => {
-            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let attrs2 = desugar_attrs_pipes(attrs, cs)?;
             let req2 = match req {
-                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r, cs)?),
                 Option::None => Option::None,
             };
-            Result::Ok(KTopItem::Fn(KFnDecl::PartialFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+            Result::Ok(KTopItem::Fn(KFnDecl::PartialFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body, cs)?)))
         },
         KTopItem::Fn(KFnDecl::TransparentFn(attrs, n, tps, ps, rt, req, body)) => {
-            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let attrs2 = desugar_attrs_pipes(attrs, cs)?;
             let req2 = match req {
-                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r, cs)?),
                 Option::None => Option::None,
             };
-            Result::Ok(KTopItem::Fn(KFnDecl::TransparentFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+            Result::Ok(KTopItem::Fn(KFnDecl::TransparentFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body, cs)?)))
         },
         KTopItem::Fn(KFnDecl::TransparentPartialFn(attrs, n, tps, ps, rt, req, body)) => {
-            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let attrs2 = desugar_attrs_pipes(attrs, cs)?;
             let req2 = match req {
-                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r, cs)?),
                 Option::None => Option::None,
             };
-            Result::Ok(KTopItem::Fn(KFnDecl::TransparentPartialFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+            Result::Ok(KTopItem::Fn(KFnDecl::TransparentPartialFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body, cs)?)))
         },
-        KTopItem::Machine(KMachineDecl::Machine(attrs, n, tps, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(desugar_attrs_pipes(attrs)?, n, tps, uses, desugar_machine_items_pipes(items)?))),
-        KTopItem::Machine(KMachineDecl::Typed(attrs, n, sig, tps, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Typed(desugar_attrs_pipes(attrs)?, n, sig, tps, uses, desugar_machine_items_pipes(items)?))),
-        KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, desugar_hook_items_pipes(hs)?)),
-        KTopItem::Law(l) => Result::Ok(KTopItem::Law(desugar_law_pipes(l)?)),
-        KTopItem::Grammar(n, s, t, items) => Result::Ok(KTopItem::Grammar(n, s, t, desugar_grammar_items_pipes(items)?)),
-        KTopItem::Query(n, ps, rt, b) => Result::Ok(KTopItem::Query(n, ps, rt, desugar_block_pipes(b)?)),
+        KTopItem::Machine(KMachineDecl::Machine(attrs, n, tps, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(desugar_attrs_pipes(attrs, cs)?, n, tps, uses, desugar_machine_items_pipes(items, cs)?))),
+        KTopItem::Machine(KMachineDecl::Typed(attrs, n, sig, tps, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Typed(desugar_attrs_pipes(attrs, cs)?, n, sig, tps, uses, desugar_machine_items_pipes(items, cs)?))),
+        KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, desugar_hook_items_pipes(hs, cs)?)),
+        KTopItem::Law(l) => Result::Ok(KTopItem::Law(desugar_law_pipes(l, cs)?)),
+        KTopItem::Grammar(n, s, t, items) => Result::Ok(KTopItem::Grammar(n, s, t, desugar_grammar_items_pipes(items, cs)?)),
+        KTopItem::Query(n, ps, rt, b) => Result::Ok(KTopItem::Query(n, ps, rt, desugar_block_pipes(b, cs)?)),
+        KTopItem::LawGroup(n, v, ls) => Result::Ok(KTopItem::LawGroup(n, v, List::fold(ls, Result::Ok([]), |acc, l| Result::Ok(List::push(acc?, desugar_law_pipes(l, cs)?)))?)),
+        KTopItem::Abi(n, g, its) => Result::Ok(KTopItem::Abi(n, g, List::fold(its, Result::Ok([]), |acc, it| Result::Ok(List::push(acc?, match it {
+            KAbiItem::Law(l) => KAbiItem::Law(desugar_law_pipes(l, cs)?),
+            _ => it,
+        })))?)),
+        KTopItem::Refinement(n, g, imp, spec, fs, us) => Result::Ok(KTopItem::Refinement(n, g, imp, spec, List::fold(fs, Result::Ok([]), |acc, f| Result::Ok(List::push(acc?, match f {
+            KRefineField::Map(e) => KRefineField::Map(desugar_expr_pipes(e, cs)?),
+            _ => f,
+        })))?, us)),
         other => Result::Ok(other),
     }
 }
 
-partial fn desugar_top_items_pipes(items: List<KTopItem>) -> Result<List<KTopItem>, Str> {
+partial fn desugar_top_items_pipes(items: List<KTopItem>, cs: NatScope) -> Result<List<KTopItem>, Str> {
     match items {
         [] => Result::Ok([]),
         [it, rest @ ..] => {
-            let it2 = desugar_top_item_pipes(it)?;
-            let r2 = desugar_top_items_pipes(rest)?;
+            let own = hide_consts(cs, v2_param_names(top_item_generics(it)));
+            let it2 = desugar_top_item_pipes(resolve_item_types(it, own)?, own)?;
+            let r2 = desugar_top_items_pipes(rest, cs)?;
             Result::Ok(List::concat([it2], r2))
         },
     }
 }
 
-partial fn desugar_hook_binds_pipes(hbs: List<KHookBind>) -> Result<List<KHookBind>, Str> {
+partial fn desugar_hook_binds_pipes(hbs: List<KHookBind>, cs: NatScope) -> Result<List<KHookBind>, Str> {
     match hbs {
         [] => Result::Ok([]),
         [KHookBind::Bind(e, f, args, ret), rest @ ..] => {
-            let b2 = KHookBind::Bind(e, f, desugar_expr_list_pipes(args)?, desugar_expr_pipes(ret)?);
-            let r2 = desugar_hook_binds_pipes(rest)?;
+            let b2 = KHookBind::Bind(e, f, desugar_expr_list_pipes(args, cs)?, desugar_expr_pipes(ret, cs)?);
+            let r2 = desugar_hook_binds_pipes(rest, cs)?;
             Result::Ok(List::concat([b2], r2))
         },
     }
 }
 
-partial fn desugar_tests_pipes(tests: List<KTestDecl>) -> Result<List<KTestDecl>, Str> {
+partial fn desugar_tests_pipes(tests: List<KTestDecl>, cs: NatScope) -> Result<List<KTestDecl>, Str> {
     match tests {
         [] => Result::Ok([]),
         [KTestDecl::Test(n, opt_with, body), rest @ ..] => {
             let ow2 = match opt_with {
-                Option::Some(KOptWith::With(hbs)) => Option::Some(KOptWith::With(desugar_hook_binds_pipes(hbs)?)),
+                Option::Some(KOptWith::With(hbs)) => Option::Some(KOptWith::With(desugar_hook_binds_pipes(hbs, cs)?)),
                 Option::None => Option::None,
             };
-            let t2 = KTestDecl::Test(n, ow2, desugar_block_pipes(body)?);
-            let r2 = desugar_tests_pipes(rest)?;
+            let t2 = KTestDecl::Test(n, ow2, desugar_block_pipes(body, cs)?);
+            let r2 = desugar_tests_pipes(rest, cs)?;
             Result::Ok(List::concat([t2], r2))
         },
     }
 }
 
-fn desugar_program_pipes(prog: KProgram) -> Result<KProgram, Str> {
+fn desugar_program_pipes(prog: KProgram, cs: NatScope) -> Result<KProgram, Str> {
     match prog {
-        KProgram::Program(items, tests) => Result::Ok(KProgram::Program(desugar_top_items_pipes(items)?, desugar_tests_pipes(tests)?)),
+        KProgram::Program(items, tests) => Result::Ok(KProgram::Program(desugar_top_items_pipes(items, cs)?, desugar_tests_pipes(tests, cs)?)),
     }
 }
 
@@ -10285,7 +10719,6 @@ fn check_recovering(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> 
 // `const-nat-out-of-range` is refused last: a program with any other error is refused for that error.
 fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
     let _ = check_param_minimums(prog)?;
-    let prog = desugar_program_pipes(prog)?;
     let _ = check_type_params_unique(prog)?;
     let _ = check_try_targets(prog)?;
     let _ = check_mutual_recursion_measures(prog)?;

@@ -2969,3 +2969,135 @@ source = "fn g<const N: Nat>() -> Int { N }\nfn f<const N: Nat>() -> Int { g::<N
 [[case]]
 expect = "polymorphic-recursion"
 source = "fn f<const N: Nat>() -> Int { if N <= 0 { 0 } else { f::<N - 1>() } }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 2 * 4; struct Word<const N: Nat> { v: U8 } fn f(w: Word<W>) -> U8 { 0 } test t { f(new Word::<8> { v: 0 }) }"
+
+[[case]]
+expect = "ok"
+source = "const A: Int = B + 1; const B: Int = 3; struct Word<const N: Nat> { v: U8 } fn f(w: Word<A>) -> U8 { 0 } test t { f(new Word::<4> { v: 0 }) }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 8; struct Word<const N: Nat> { v: U8 } fn f<const N: Nat>(w: Word<W + N>) -> Int { N } fn h(w: Word<2 * W - 1>) -> Int { f(w) }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 8; fn g<const N: Nat>() -> Int { N } test t { g::<W>() }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 8; machine Cell<const N: Nat> { tapes { n: Int } rule r { n: x => x + N } } test t { Cell::<W>::init({ n: 0 }) }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 4; abi A<const N: Nat> { rule load(w: U8); } machine Row : A<W> { tapes { n: U8 } rule load(w: U8) { n: a => a } }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 4; machine M<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } } machine S<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } } refinement R : M<W> => S<W> { }"
+
+[[case]]
+expect = "ok"
+source = "const NEG: Int = -1; const W: Int = NEG + 5; struct Word<const N: Nat> { v: U8 } fn f(w: Word<W>) -> U8 { 0 }"
+
+[[case]]
+expect = "ok"
+source = "const NEG: Int = -1; test t { NEG }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 9223372036854775807; struct Word<const N: Nat> { v: U8 } fn f(w: Word<W>) -> U8 { 0 }"
+
+[[case]]
+expect = "ok"
+source = "const W: Int = 99; struct Word<const N: Nat> { v: U8 } fn f<const W: Nat>(w: Word<W>) -> Int { W } test t { f(new Word::<4> { v: 0 }) }"
+
+[[case]]
+expect = "ok"
+source = "const T: U8 = 4; struct B<T> { v: T } fn f<T>(b: B<T>) -> Int { 0 }"
+
+[[case]]
+expect = "ok"
+source = "struct W { v: U8 } const W: Int = 4; struct B<T> { v: T } fn f(b: B<W>) -> U8 { b.v.v }"
+
+[[case]]
+expect = "ok"
+source = "const P: Int = 4; pub struct Word<const N: Nat> { v: U8 } pub fn f(w: Word<4>) -> U8 { let k: Word<P> = w; 0 }"
+
+[[case]]
+expect = "ok"
+source = "const P: Int = 4; pub struct Word<const N: Nat> { v: U8 } pub fn f<const P: Nat>(w: Word<P>) -> U8 { 0 }"
+
+[[case]]
+expect = "private-in-public"
+source = "const P: Int = 4; pub struct Word<const N: Nat> { v: U8 } pub fn f(w: Word<P>) -> U8 { 0 }"
+
+[[case]]
+expect = "private-in-public"
+source = "const P: Int = 4; pub struct Word<const N: Nat> { v: U8 } pub struct S { w: Word<P + 1> }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "const NEG: Int = -1; struct Word<const N: Nat> { v: U8 } fn f(w: Word<NEG>) -> U8 { 0 }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "const NEG: Int = -1; struct Word<const N: Nat> { v: U8 } fn f(w: Word<NEG + 5>) -> U8 { 0 }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "const NEG: Int = -1; fn g<const N: Nat>() -> Int { N } test t { g::<NEG>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "const BIG: Int = 9223372036854775807 + 1; struct Word<const N: Nat> { v: U8 } fn f(w: Word<BIG>) -> U8 { 0 }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "const W: Int = 1; struct Word<const N: Nat> { v: U8 } fn f(w: Word<W - 2>) -> U8 { 0 }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "const W: Int = 1; struct Big<const N: Nat >= 2> { v: U8 } fn f(b: Big<W>) -> U8 { 0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn h() -> Int { 4 } const X: Int = h(); struct Word<const N: Nat> { v: U8 } fn f(w: Word<X>) -> U8 { 0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const X: Int = if true { 1 } else { 2 }; struct Word<const N: Nat> { v: U8 } fn f(w: Word<X>) -> U8 { 0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const X: Int = 8 / 2; fn g<const N: Nat>() -> Int { N } test t { g::<X>() }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const U: U8 = 4; struct Word<const N: Nat> { v: U8 } fn f(w: Word<U>) -> U8 { 0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const S: Str = \"a\"; struct Word<const N: Nat> { v: U8 } fn f(w: Word<S>) -> U8 { 0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const B: Bool = true; struct Word<const N: Nat> { v: U8 } fn f(w: Word<B>) -> U8 { 0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const W: Int = 4; struct B<T> { v: T } fn f(b: B<W>) -> U8 { 0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const W: Int = 8; struct Word<const N: Nat> { v: U8 } fn f(w: Word<W>) -> U8 { 0 } test t { f(new Word::<9> { v: 0 }) }"
+
+[[case]]
+expect = "cyclic-const"
+source = "const A: Int = B + 1; const B: Int = A + 1; struct Word<const N: Nat> { v: U8 } fn f(w: Word<A>) -> U8 { 0 }"
+
+[[case]]
+expect = "cyclic-const"
+source = "const C: U64 = f(1); fn f(n: U64) -> U64 { if n == 0 { 0 } else { C } }"

@@ -1,0 +1,13 @@
+const W: Int = 99;
+
+struct Word<const N: Nat> {
+    v: U8,
+}
+
+fn f<const W: Nat>(w: Word<W>) -> Int {
+    W
+}
+
+test t {
+    f(new Word::<4> { v: 0 })
+}

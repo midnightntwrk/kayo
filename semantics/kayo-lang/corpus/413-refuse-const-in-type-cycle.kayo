@@ -1,0 +1,15 @@
+const A: Int = B + 1;
+
+const B: Int = A + 1;
+
+struct Word<const N: Nat> {
+    v: U8,
+}
+
+fn f(w: Word<A>) -> U8 {
+    0
+}
+
+test t {
+    1
+}

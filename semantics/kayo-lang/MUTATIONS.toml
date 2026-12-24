@@ -815,8 +815,8 @@ id = "sh-decreases-before-requires"
 misunderstanding = "the measure is checked before the precondition"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "    match check_fn_requires(sf, entry, fenv) {\n        Option::Some(stop) => stop,\n        Option::None => match enter_fn_measure(sf, caller_m, entry, fenv) {\n            Result::Err(stop) => stop,\n            Result::Ok(w2) => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),\n                other => other,\n            },\n        },\n    }"
-  replace = "    match enter_fn_measure(sf, caller_m, entry, fenv) {\n        Result::Err(stop) => stop,\n        Result::Ok(w2) => match check_fn_requires(sf, entry, fenv) {\n            Option::Some(stop) => stop,\n            Option::None => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),\n                other => other,\n            },\n        },\n    }"
+  find = "    match check_fn_requires(sf, entry, fenv) {\n        Option::Some(stop) => stop,\n        Option::None => match enter_fn_measure(sf, caller_m, entry, fenv) {\n            Result::Err(stop) => stop,\n            Result::Ok(w2) => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, const_step(entry)),\n                other => other,\n            },\n        },\n    }"
+  replace = "    match enter_fn_measure(sf, caller_m, entry, fenv) {\n        Result::Err(stop) => stop,\n        Result::Ok(w2) => match check_fn_requires(sf, entry, fenv) {\n            Option::Some(stop) => stop,\n            Option::None => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, const_step(entry)),\n                other => other,\n            },\n        },\n    }"
 
 [[mutation]]
 id = "sh-requires-refusal-rewritten"
@@ -1065,3 +1065,27 @@ misunderstanding = "a self-call in tail position keeps the const arguments of it
   file = "eval.kayo"
   find = "if tail && (!takes_const_nat(sf.generics) || inst == w.generic_args) {"
   replace = "if tail {"
+
+[[mutation]]
+id = "sh-check-const-hides-const-param"
+misunderstanding = "a const `Nat` argument reads the `const` of its name instead of the generic parameter in scope"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "            let own = hide_consts(cs, v2_param_names(top_item_generics(it)));"
+  replace = "            let own = cs;"
+
+[[mutation]]
+id = "sh-check-private-const-in-public-type"
+misunderstanding = "the interface of a `pub` declaration may name a private `const` in a const `Nat` argument"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "            } else if private && cs.exported {"
+  replace = "            } else if false && private && cs.exported {"
+
+[[mutation]]
+id = "sh-eval-consts-source-order"
+misunderstanding = "`const` initializers are evaluated in source order instead of dependency order"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "eval_consts(const_eval_order(items)?, w0)?"
+  replace = "eval_consts(List::filter(items, |it| it is KTopItem::Const(_, _, _)), w0)?"

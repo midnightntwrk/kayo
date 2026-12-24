@@ -1,0 +1,61 @@
+const W: Int = 2 * 4;
+
+const A: Int = B + 1;
+
+const B: Int = 3;
+
+const H: Int = -(-0x2) * (A - B);
+
+struct Word<const N: Nat> {
+    v: U64,
+}
+
+struct Pair<T, const N: Nat> {
+    a: T,
+    b: Word<N>,
+}
+
+abi Wide<const N: Nat> {
+    fn width(w: Word<N>) -> Int;
+}
+
+machine Cell<const N: Nat> {
+    tapes {
+        x: Int,
+    }
+
+    rule add(k: Word<W>) {
+        x: v => v + N,
+    }
+}
+
+fn f<const N: Nat>() -> Int {
+    N
+}
+
+fn width<const N: Nat>(w: Word<N>) -> Int {
+    N
+}
+
+fn grow<const N: Nat>(w: Word<N>) -> Word<W + N> {
+    new Word::<W + N> { v: w.v }
+}
+
+fn last(w: Word<2 * W - 1>) -> Int {
+    width(w)
+}
+
+fn both(p: Pair<Word<A>, H>) -> (Int, Int) {
+    (width(p.a), width(p.b))
+}
+
+fn total<S: Wide<W>>(w: Word<W>) -> Int {
+    let k: Word<W> = w;
+    width(k)
+}
+
+test t {
+    let w = new Word::<W> { v: 1 };
+    let c = Cell::<W>::init({ x: 1 }).add(w);
+    ((f::<W>(), f::<W + A>()), ((width(w), width(grow::<A>(new Word::<A> { v: 2 }))), (last(new Word { v: 3 }), (both(new Pair { a: new Word { v: 4 }, b: new Word { v: 5 } }), (c.last.tapes.x, (W, A))))))
+}

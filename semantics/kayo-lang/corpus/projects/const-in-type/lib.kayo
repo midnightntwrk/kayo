@@ -1,0 +1,12 @@
+pub const W: Int = 2 * 4;
+
+const P: Int = 4;
+
+pub struct Word<const N: Nat> {
+    v: U8,
+}
+
+pub fn low(w: Word<4>) -> Int {
+    let k: Word<P> = w;
+    P
+}
