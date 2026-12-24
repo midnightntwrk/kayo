@@ -55,8 +55,9 @@ import helpers::{
     empty_decl_order,
     field_pat_list_unpack,
     format_val,
+    held_instance,
     hex_integer,
-    inst_operands,
+    last_val,
     list_pat_elem_list_vec,
     ordered_entries,
     parse_float_lit_val,
@@ -93,12 +94,14 @@ import eval_base::{
     eval_mapping_decode,
     eval_mapping_encode,
     expand_token_decls,
+    mangle_type,
     mask_width,
     match_field_pats,
     match_obj_tok_by_name,
     match_pat,
     match_pat_list,
     merge_widths,
+    name_instance,
     narrow_u256,
     obj_grammar_has_guards,
     obj_highlight_tokens,
@@ -118,6 +121,7 @@ import eval_base::{
     width_from_type
 };
 import check::{const_eval_order};
+import verify::{rule_guarded};
 import limits::{Limits, call_depth_reason, incomplete_code, machine_fuel_reason, normative_limits};
 
 enum EvalFlow {
@@ -144,6 +148,7 @@ struct SealedRule {
     trans: Option<(KStatePat, KStateExpr)>,
     diffs: List<KTapeDiff>,
     wh: Option<KBlock>,
+    guarded: Bool,
 }
 
 struct SealedMachine {
@@ -337,7 +342,7 @@ fn seal_machine_items(
                     Option::Some(KOptRuleParams::Params(pl)) => (true, pl),
                     Option::None => (false, []),
                 };
-                let sr = new SealedRule { name: rn, has_params: has_ps, params: ps_vec, ret_ty: ret_ty, trans: rule_body_trans(rb), diffs: rule_body_diffs(rb), wh: wh };
+                let sr = new SealedRule { name: rn, has_params: has_ps, params: ps_vec, ret_ty: ret_ty, trans: rule_body_trans(rb), diffs: rule_body_diffs(rb), wh: wh, guarded: rule_guarded(rb, wh) };
                 seal_machine_items(rest, groups, tps, ro_tps, sts, terms, List::push(rls, sr))
             },
         },
@@ -1119,7 +1124,40 @@ partial fn key_like(k: KVal, sample: KVal) -> KVal {
     }
 }
 
-fn collection_key<V>(m: Map<KVal, V>, k: KVal) -> KVal {
+partial fn configs(m: Map<Str, KVal>) -> Map<Str, KVal> {
+    List::fold(Map::entries(m), m, |acc, e| Map::insert(acc, e.0, config(e.1)))
+}
+
+partial fn config_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
+    List::map(Map::entries(m), |e| (config(e.0), e.1))
+}
+
+// `v` with its final configuration in place of each machine value, so that values that `==` equates are the
+// same key.
+partial fn config(v: KVal) -> KVal {
+    match v {
+        KVal::SomeVal(x) => KVal::SomeVal(config(x)),
+        KVal::OkVal(x) => KVal::OkVal(config(x)),
+        KVal::ErrVal(x) => KVal::ErrVal(config(x)),
+        KVal::Tuple(a, b) => KVal::Tuple(config(a), config(b)),
+        KVal::NTuple(xs) => KVal::NTuple(List::map(xs, |x| config(x))),
+        KVal::List(xs) => match (held_instance(v), last_val(xs)) {
+            (Option::Some(_), Option::Some(KVal::Step(m, tps, st, _))) => KVal::List([KVal::Step(m, configs(tps), config(st), KVal::NoneVal)]),
+            _ => KVal::List(List::map(xs, |x| config(x))),
+        },
+        KVal::Step(m, tps, st, ev) => KVal::Step(m, configs(tps), config(st), config(ev)),
+        KVal::Struct(n, fs) => KVal::Struct(n, configs(fs)),
+        KVal::Ctor(n, tag, xs) => KVal::Ctor(n, tag, List::map(xs, |x| config(x))),
+        KVal::CtorStruct(n, tag, fs) => KVal::CtorStruct(n, tag, configs(fs)),
+        KVal::Map(m) => KVal::Map(List::fold(config_entries(m), Map::empty(), |acc, e| Map::insert(acc, e.0, config(e.1)))),
+        KVal::Set(m) => KVal::Set(List::fold(config_entries(m), Map::empty(), |acc, e| Map::insert(acc, e.0, e.1))),
+        KVal::Pool(m, n, items) => KVal::Pool(m, n, List::fold(Map::entries(items), items, |acc, e| Map::insert(acc, e.0, config(e.1)))),
+        _ => v,
+    }
+}
+
+fn collection_key<V>(m: Map<KVal, V>, key: KVal) -> KVal {
+    let k = config(key);
     if Map::contains(m, k) {
         k
     } else {
@@ -1135,7 +1173,7 @@ fn collection_key<V>(m: Map<KVal, V>, k: KVal) -> KVal {
 // An empty list or a different variant may supply only part of a key's type.
 fn collection_insert<V>(m: Map<KVal, V>, k: KVal, value: V) -> Map<KVal, V> {
     let entries = Map::entries(m);
-    let key = List::fold(entries, k, |x, p| key_like(x, p.0));
+    let key = List::fold(entries, config(k), |x, p| key_like(x, p.0));
     let refined = List::fold(entries, m, |acc, p| {
         let x = key_like(p.0, key);
         if x == p.0 {
@@ -1403,27 +1441,37 @@ fn const_param_values(args: Map<Str, KType>) -> Map<Str, KVal> {
     })
 }
 
-// A step holds the const `Nat` arguments of its machine under names that no tape has.
+// A step holds the arguments of its machine under names that no tape has: the value of a const `Nat`, and
+// the name in an instance of a type.
 fn const_arg_key() -> Str {
     "#const:"
 }
 
-fn with_const_args(tps: Map<Str, KVal>, args: Map<Str, KType>) -> Map<Str, KVal> {
-    List::fold(Map::entries(const_param_values(args)), tps, |acc, e| Map::insert(acc, const_arg_key() ++ e.0, e.1))
+fn type_arg_key() -> Str {
+    "#type:"
 }
 
-// The const `Nat` arguments of the machine whose step has the tapes `tps`.
-fn step_const_args(tps: Map<Str, KVal>) -> Map<Str, KType> {
-    List::fold(Map::entries(tps), Map::empty(), |acc, e| match (Str::strip_prefix(e.0, const_arg_key()), val_to_int(e.1)) {
-        (Option::Some(n), Option::Some(k)) => Map::insert(acc, n, KType::NatLit(k)),
+fn with_generic_args(tps: Map<Str, KVal>, args: Map<Str, KType>) -> Map<Str, KVal> {
+    let types = List::fold(Map::entries(args), tps, |acc, e| match e.1 {
+        KType::NatLit(_) => acc,
+        t => Map::insert(acc, type_arg_key() ++ e.0, KVal::Str(mangle_type(t))),
+    });
+    List::fold(Map::entries(const_param_values(args)), types, |acc, e| Map::insert(acc, const_arg_key() ++ e.0, e.1))
+}
+
+// The arguments of the machine whose step has the tapes `tps`.
+fn step_generic_args(tps: Map<Str, KVal>) -> Map<Str, KType> {
+    List::fold(Map::entries(tps), Map::empty(), |acc, e| match (Str::strip_prefix(e.0, const_arg_key()), Str::strip_prefix(e.0, type_arg_key()), e.1) {
+        (Option::Some(n), _, KVal::Int(_, k)) => Map::insert(acc, n, KType::NatLit(k)),
+        (_, Option::Some(n), KVal::Str(t)) => Map::insert(acc, n, KType::Named("#" ++ t)),
         _ => acc,
     })
 }
 
-// The const `Nat` arguments of the machine that `steps` ran.
-fn trace_const_args(steps: List<KVal>) -> Map<Str, KType> {
+// The arguments of the machine that `steps` ran.
+fn trace_generic_args(steps: List<KVal>) -> Map<Str, KType> {
     match steps {
-        [KVal::Step(_, tps, _, _), ..] => step_const_args(tps),
+        [KVal::Step(_, tps, _, _), ..] => step_generic_args(tps),
         _ => Map::empty(),
     }
 }
@@ -1731,7 +1779,7 @@ partial fn eval_law_call(lb: KLawBody, args: List<KVal>, w: EvalWorld) -> EvalFl
             eval_expr(pred, w, lenv)
         },
         (KLawBody::ForallSlice(es_l, _, "steps", pred), [KVal::List(steps)]) => {
-            let w = new EvalWorld { ..w, generic_args: trace_const_args(steps) };
+            let w = new EvalWorld { ..w, generic_args: trace_generic_args(steps) };
             let es = list_pat_elem_list_vec(es_l);
             match es {
                 [KListPatElem::Elem(KPat::Var(s1n)), KListPatElem::Elem(KPat::Var(s2n))] => eval_law_steps_pairs(steps, s1n, s2n, pred, w),
@@ -1749,7 +1797,7 @@ partial fn eval_law_runs(es_l: KListPatElemList, steps: List<KVal>, pred: KExpr,
     if n < 2 {
         EvalFlow::Ok(KVal::Bool(true))
     } else {
-        let w = new EvalWorld { ..w, generic_args: trace_const_args(steps) };
+        let w = new EvalWorld { ..w, generic_args: trace_generic_args(steps) };
         let consts = const_param_values(w.generic_args);
         let f = List::get_or(steps, 0, KVal::Unit);
         let l = List::get_or(steps, n - 1, KVal::Unit);
@@ -1991,23 +2039,41 @@ partial fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow
     res
 }
 
-// `target` with each operand of a builtin at the type that the explicit generic arguments `ts` give it.
-partial fn inst_typed_operands(ts: List<KType>, target: KExpr) -> KExpr {
-    match target {
-        KExpr::QualCall(n, op, es) => if n == "List" || n == "Set" || n == "Map" || n == "Option" || n == "Result" {
-            KExpr::QualCall(n, op, typed_operands(es, inst_operands(n, op, ts, List::len(es))))
-        } else {
-            target
-        },
-        _ => target,
+fn f32_literal(s: Str) -> KExpr {
+    KExpr::FloatLit(if Str::ends_with(s, "f32") {
+        s
+    } else {
+        s ++ "f32"
+    })
+}
+
+// `e`, a literal of type `t`, with its width.
+fn literal_at(t: KType, e: KExpr) -> KExpr {
+    match (t, e) {
+        (KType::F32, KExpr::FloatLit(s)) => f32_literal(s),
+        (KType::F32, KExpr::Neg(KExpr::FloatLit(s))) => KExpr::Neg(f32_literal(s)),
+        _ => resolve_literals(e, Option::Some(t)),
     }
 }
 
-// Each expression of `es` bound at the matching type in `tys`. No program names the binder.
-partial fn typed_operands(es: List<KExpr>, tys: List<KType>) -> List<KExpr> {
-    match (es, tys) {
-        ([e, er @ ..], [t, tr @ ..]) => List::concat([KExpr::Let(KPat::Var("#operand"), Option::Some(t), e, KExpr::Var("#operand"))], typed_operands(er, tr)),
-        _ => es,
+// The result `res` of an expression that is read at the type `ts`.
+fn read_as(ts: List<KType>, res: (EvalFlow, Map<Str, KVal>), w: EvalWorld) -> (EvalFlow, Map<Str, KVal>) {
+    match (ts, res) {
+        ([t], (EvalFlow::Ok(v), effs)) => (EvalFlow::Ok(name_instance(closed_arg(t, w.generic_args), v)), effs),
+        _ => res,
+    }
+}
+
+// The result `res` of a literal of the machine `m` under `KExpr::Inst(ts, _)`. Only a machine without
+// parameters leaves `ts` to be the type of the literal.
+fn read_literal(m: Str, ts: List<KType>, res: (EvalFlow, Map<Str, KVal>), w: EvalWorld) -> (EvalFlow, Map<Str, KVal>) {
+    match Map::get(w.machines, m) {
+        Option::Some(sm) => if sm.generics == [] {
+            read_as(ts, res, w)
+        } else {
+            res
+        },
+        Option::None => res,
     }
 }
 
@@ -2021,9 +2087,11 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
                 Result::Err(fl) => (fl, effs1),
             }
         },
-        KExpr::Inst(ts, KExpr::MachineInit(mname, fs)) => eval_machine_init_eff(mname, ts, fs, w, env, effs),
-        KExpr::Inst(ts, KExpr::MachineRun(mname, fs)) => eval_machine_run_eff(mname, ts, fs, [], w, env, effs),
-        KExpr::Inst(ts, target) => eval_expr_eff(inst_typed_operands(ts, target), w, env, effs),
+        KExpr::Inst(ts, KExpr::MachineInit(mname, fs)) => read_literal(mname, ts, eval_machine_init_eff(mname, ts, fs, w, env, effs), w),
+        KExpr::Inst(ts, KExpr::MachineRun(mname, fs)) => read_literal(mname, ts, eval_machine_run_eff(mname, ts, fs, [], w, env, effs), w),
+        KExpr::Inst(ts, KExpr::Inst(us, target)) => read_as(ts, eval_expr_eff(KExpr::Inst(us, target), w, env, effs), w),
+        KExpr::Inst([t], KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::FloatLit(_) | KExpr::Neg(KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::FloatLit(_))) => eval_expr_eff(literal_at(t, strip_inst(expr)), w, env, effs),
+        KExpr::Inst(_, target) => eval_expr_eff(target, w, env, effs),
         KExpr::Turbofish(n, ts, tail) => eval_expr_eff(turbofish_inst(n, ts, tail), w, env, effs),
         KExpr::Unit => (EvalFlow::Ok(KVal::Unit), effs),
         KExpr::IntLit(n) => (EvalFlow::Ok(decimal_value(n, KWidth::Int)), effs),
@@ -2108,8 +2176,8 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
         },
         KExpr::MachineInit(mname, fs) => eval_machine_init_eff(mname, [], fs, w, env, effs),
         KExpr::MachineRun(mname, fs) => eval_machine_run_eff(mname, [], fs, [], w, env, effs),
-        KExpr::Handle(KExpr::Inst(ts, KExpr::MachineRun(mname, fs)), arms_l) => eval_machine_run_eff(mname, ts, fs, arms_l, w, env, effs),
-        KExpr::Handle(KExpr::Inst(_, target), arms_l) => eval_expr_eff(KExpr::Handle(target, arms_l), w, env, effs),
+        KExpr::Handle(KExpr::Inst(ts, KExpr::MachineRun(mname, fs)), arms_l) => read_literal(mname, ts, eval_machine_run_eff(mname, ts, fs, arms_l, w, env, effs), w),
+        KExpr::Handle(KExpr::Inst(ts, target), arms_l) => read_as(ts, eval_expr_eff(KExpr::Handle(target, arms_l), w, env, effs), w),
         KExpr::Handle(KExpr::Turbofish(n, ts, tail), arms_l) => eval_expr_eff(KExpr::Handle(turbofish_inst(n, ts, tail), arms_l), w, env, effs),
         KExpr::Handle(KExpr::MachineRun(mname, fs), arms_l) => eval_machine_run_eff(mname, [], fs, arms_l, w, env, effs),
         KExpr::MethodCall(recv_e, mname, args_l) => {
@@ -2118,7 +2186,7 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
                 EvalFlow::Ok(rv) => {
                     let (rs, effs2) = eval_expr_list_eff(args_l, w, env, effs1);
                     match rs {
-                        Result::Ok(args) => (if w.in_rule_mode {
+                        Result::Ok(args) => (if w.in_rule_mode || held_instance(rv) != Option::None {
                             eval_submachine_method_call(rv, mname, args, w)
                         } else {
                             eval_trace_method_call(rv, mname, args, w)
@@ -2791,7 +2859,7 @@ partial fn eval_machine_run_eff(
 // The first step of the instance of `sm` that `ts` select.
 partial fn first_step(sm: SealedMachine, ts: List<KType>, fm: Map<Str, KVal>, w: EvalWorld) -> Result<KVal, Str> {
     let inst = select_instance(sm.generics, ts, w.generic_args)?;
-    Result::Ok(KVal::Step(sm.name, with_const_args(coerce_field_map(fm, sm.tps), inst), machine_init_state(sm), KVal::NoneVal))
+    Result::Ok(KVal::Step(sm.name, with_generic_args(coerce_field_map(fm, sm.tps), inst), machine_init_state(sm), KVal::NoneVal))
 }
 
 partial fn eval_machine_or_compose_init(mname: Str, ts: List<KType>, fm: Map<Str, KVal>, w: EvalWorld) -> EvalFlow {
@@ -3159,22 +3227,6 @@ fn compose_submachine_state(v: KVal) -> KVal {
     }
 }
 
-fn sub_is_guarded_rule(r: SealedRule) -> Bool {
-    match r.wh {
-        Option::Some(wb) => block_has_req_eval(wb),
-        Option::None => false,
-    }
-}
-
-fn block_has_req_eval(b: KBlock) -> Bool {
-    match b {
-        KBlock::Empty | KBlock::Tail(_) => false,
-        KBlock::ExprSeq(_, rest) => block_has_req_eval(rest),
-        KBlock::StmtSeq(KStmt::Requires(_), _) => true,
-        KBlock::StmtSeq(_, rest) => block_has_req_eval(rest),
-    }
-}
-
 partial fn eval_pool_map_step_pure(pm: Str, next_id: Int, entries: List<(Int, KVal)>, cl: KVal, w: EvalWorld, new_items: Map<Int, KVal>, outputs: List<KVal>) -> EvalFlow {
     match entries {
         [] => EvalFlow::Ok(KVal::Tuple(KVal::Pool(pm, next_id, new_items), KVal::List(outputs))),
@@ -3230,11 +3282,8 @@ partial fn eval_submachine_method_call(sub_val: KVal, rname: Str, args: List<KVa
                         } else {
                             match find_sealed_rule(sm.rls, rname) {
                                 Option::Some(r) => {
-                                    let guarded = sub_is_guarded_rule(r);
-                                    let has_ret = match r.ret_ty {
-                                        Option::Some(_) => true,
-                                        Option::None => false,
-                                    };
+                                    let guarded = r.guarded;
+                                    let has_ret = r.ret_ty != Option::None && r.ret_ty != Option::Some(KType::Unit);
                                     match try_fire_rule(sm, r, args, last_s, w) {
                                         RuleFireResult::Fired(ns, rv) => {
                                             let next_sub = KVal::List(List::push(steps, ns));
@@ -3534,7 +3583,7 @@ partial fn apply_rule_writes_eff(diffs: List<KTapeDiff>, tp_tys: Map<Str, KType>
 partial fn try_fire_rule_eff(sm: SealedMachine, r: SealedRule, args: List<KVal>, cur_step: KVal, w: EvalWorld, effs: Map<Str, KVal>) -> (RuleFireResult, Map<Str, KVal>) {
     match cur_step {
         KVal::Step(_, tps, cur_st, _) => {
-            let w = new EvalWorld { ..w, generic_args: step_const_args(tps) };
+            let w = new EvalWorld { ..w, generic_args: step_generic_args(tps) };
             let ro_env = bind_readonly_tapes(Map::entries(tps), sm.ro_tps, const_param_values(w.generic_args));
             let env0 = bind_fn_params(r.params, args, ro_env);
             let env1_opt = match r.trans {
@@ -3629,11 +3678,8 @@ partial fn eval_handle_effect_expr(inner: KExpr, binds: List<(Str, Str)>, w: Eva
                                 KVal::Step(mname, _, _, _) => match Map::get(w.machines, mname) {
                                     Option::Some(sm) => match find_sealed_rule(sm.rls, rname) {
                                         Option::Some(r) => {
-                                            let guarded = sub_is_guarded_rule(r);
-                                            let has_ret = match r.ret_ty {
-                                                Option::Some(_) => true,
-                                                Option::None => false,
-                                            };
+                                            let guarded = r.guarded;
+                                            let has_ret = r.ret_ty != Option::None && r.ret_ty != Option::Some(KType::Unit);
                                             let (fire_res, effs1) = try_fire_rule_eff(sm, r, args, last_s, w, effs0);
                                             match fire_res {
                                                 RuleFireResult::Fired(ns, rv) => {

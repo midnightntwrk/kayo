@@ -1015,20 +1015,21 @@ mod tests {
             "{WORD}const W: Int = 16;\nfn f(w: Word<W>) -> Word<W> {{ w }}\nfn g() -> Int {{ W }}\n\
              law l: forall w: Word<W>. f(w) == w;\n"
         ));
-        let (a, b, c) = (product.digest_table(), eight.digest_table(), sixteen.digest_table());
+        let (of_product, of_eight) = (product.digest_table(), eight.digest_table());
+        let of_sixteen = sixteen.digest_table();
         let w = key(Ns::Constant, "W");
         assert_eq!(nat_value(&product, "W"), Some(8));
-        assert_eq!(a.defs[&w].interface, b.defs[&w].interface);
-        assert_ne!(a.defs[&w].semantic, b.defs[&w].semantic);
-        assert_ne!(b.defs[&w].interface, c.defs[&w].interface);
+        assert_eq!(of_product.defs[&w].interface, of_eight.defs[&w].interface);
+        assert_ne!(of_product.defs[&w].semantic, of_eight.defs[&w].semantic);
+        assert_ne!(of_eight.defs[&w].interface, of_sixteen.defs[&w].interface);
         for user in [key(Ns::Value, "f"), key(Ns::Law, "l")] {
-            assert_eq!(a.defs[&user], b.defs[&user], "{user:?}");
-            assert_ne!(b.defs[&user].transitive, c.defs[&user].transitive, "{user:?}");
-            assert_eq!(a.edge(&user, &w), EdgeSet::IFACE, "{user:?}");
+            assert_eq!(of_product.defs[&user], of_eight.defs[&user], "{user:?}");
+            assert_ne!(of_eight.defs[&user].transitive, of_sixteen.defs[&user].transitive, "{user:?}");
+            assert_eq!(of_product.edge(&user, &w), EdgeSet::IFACE, "{user:?}");
         }
         let g = key(Ns::Value, "g");
-        assert_eq!(a.edge(&g, &w), EdgeSet::SEM);
-        assert_ne!(a.defs[&g].transitive, b.defs[&g].transitive);
+        assert_eq!(of_product.edge(&g, &w), EdgeSet::SEM);
+        assert_ne!(of_product.defs[&g].transitive, of_eight.defs[&g].transitive);
     }
 
     #[test]

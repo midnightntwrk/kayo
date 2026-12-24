@@ -144,7 +144,8 @@ struct Elab {
     next: Int,
     kinds: Map<Str, VarKind>,
     solved: Map<Str, KType>,
-    // The machine type of each `init`, whose type is the variable: the machine, or else the trace of its run.
+    // The machine of each open `init`, by the variable of its type: the machine, or else the trace of its run.
+    // A variable that is bound to another one passes its machine on.
     inits: Map<Str, KType>,
     // Differences of const `Nat` arguments that must be zero and have several free variables.
     pending: List<NatForm>,
@@ -329,12 +330,33 @@ partial fn solve(form: NatForm, s: Elab) -> Result<Elab, Str> {
     }
 }
 
-fn bind_var(n: Str, t: KType, s: Elab) -> Result<(KType, Elab), Str> {
+// `s` after the machine of the open `init` of type `n` is also the machine of the variable `m`.
+partial fn share_init(n: Str, m: Str, s: Elab) -> Result<Elab, Str> {
+    match (Map::get(s.inits, n), Map::get(s.inits, m)) {
+        (Option::Some(a), Option::Some(b)) => Result::Ok(unify(a, b, s)?.1),
+        (Option::Some(a), Option::None) => Result::Ok(new Elab { ..s, inits: Map::insert(s.inits, m, a) }),
+        _ => Result::Ok(s),
+    }
+}
+
+// The type of an open `init` of the machine `m` for a use of type `t`.
+fn init_type(m: KType, t: KType) -> Result<KType, Str> {
+    let head = ty_head(t).0;
+    if head == ty_head(m).0 {
+        Result::Ok(m)
+    } else if head == "Trace" {
+        Result::Ok(ty_generic("Trace", [m]))
+    } else {
+        mismatch()
+    }
+}
+
+partial fn bind_var(n: Str, t: KType, s: Elab) -> Result<(KType, Elab), Str> {
     let kind = Map::get_or(s.kinds, n, VarKind::Any);
     let s1 = match var_name(t) {
         Option::Some(m) => {
             let joined = needed(joined_kind(kind, Map::get_or(s.kinds, m, VarKind::Any)))?;
-            new Elab { ..s, kinds: Map::insert(s.kinds, m, joined) }
+            share_init(n, m, new Elab { ..s, kinds: Map::insert(s.kinds, m, joined) })?
         },
         Option::None => if kind_admits(kind, t) {
             s
@@ -376,8 +398,21 @@ partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
         Result::Ok((resolve(b, s1), s1))
     } else {
         match (var_name(a), var_name(b)) {
-            (Option::Some(n), _) => bind_var(n, b, s),
-            (_, Option::Some(n)) => bind_var(n, a, s),
+            (Option::Some(n), Option::None) => match Map::get(s.inits, n) {
+                Option::Some(m) => {
+                    let t = init_type(m, b)?;
+                    unify(t, b, bind(n, t, s)?)
+                },
+                Option::None => bind_var(n, b, s),
+            },
+            (Option::None, Option::Some(n)) => match Map::get(s.inits, n) {
+                Option::Some(m) => {
+                    let t = init_type(m, a)?;
+                    unify(a, t, bind(n, t, s)?)
+                },
+                Option::None => bind_var(n, a, s),
+            },
+            (Option::Some(n), Option::Some(_)) => bind_var(n, b, s),
             _ => unify_formers(a, b, s),
         }
     }
@@ -441,19 +476,12 @@ partial fn unify_all(ts: List<KType>, us: List<KType>, s: Elab) -> Result<(List<
 fn traced(t: KType, s: Elab) -> (KType, Elab) {
     let r = resolve(t, s);
     match var_name(r) {
-        Option::Some(n) => {
-            let owner = List::fold(Map::entries(s.inits), Option::None, |acc, e| if acc == Option::None && resolve(KType::Named(e.0), s) == r {
-                Option::Some(e.1)
-            } else {
-                acc
-            });
-            match owner {
-                Option::Some(m) => {
-                    let u = ty_generic("Trace", [m]);
-                    (u, new Elab { ..s, solved: Map::insert(s.solved, n, u) })
-                },
-                Option::None => (r, s),
-            }
+        Option::Some(n) => match Map::get(s.inits, n) {
+            Option::Some(m) => {
+                let u = ty_generic("Trace", [m]);
+                (u, new Elab { ..s, solved: Map::insert(s.solved, n, u) })
+            },
+            Option::None => (r, s),
         },
         Option::None => (r, s),
     }

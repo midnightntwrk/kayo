@@ -448,8 +448,6 @@ pub partial fn coerce_val_type(ty: KType, v: KVal) -> KVal {
             [et] => KVal::List(List::map(xs, |x| coerce_val_type(et, x))),
             _ => KVal::List(xs),
         },
-        (KType::Named(m), KVal::List(steps)) => name_instance(m, [], steps),
-        (KType::Generic(m, ts), KVal::List(steps)) => name_instance(m, type_list_vec(ts), steps),
         (KType::Tuple(t1, trest), KVal::Tuple(a, b)) => match type_list_vec(trest) {
             [t2] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(t2, b)),
             [t2, more @ ..] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(KType::Tuple(t2, vec_to_type_list(more)), b)),
@@ -469,96 +467,30 @@ partial fn coerce_val_list(ts: List<KType>, vs: List<KVal>) -> List<KVal> {
 
 // --- Names of machine instances (`Fifo<4>` is `Fifo__4`) ---
 
-// `steps` as a value of the machine type `m<args>`.
-fn name_instance(m: Str, args: List<KType>, steps: List<KVal>) -> KVal {
-    match (last_val(steps), held_instance(KVal::List(steps))) {
-        (Option::Some(KVal::Step(sm, tps, st, ev)), Option::None) => if sm == m {
-            match instance_name(m, args, step_const_values(tps)) {
-                Option::Some(inst) => {
-                    let named = KVal::Step(sm, Map::insert(tps, instance_key(), KVal::Str(inst)), st, ev);
-                    KVal::List(List::concat(List::take(steps, List::len(steps) - 1), [named]))
-                },
-                Option::None => KVal::List(steps),
-            }
-        } else {
-            KVal::List(steps)
-        },
-        _ => KVal::List(steps),
-    }
-}
-
-fn step_const_values(tps: Map<Str, KVal>) -> List<Int> {
-    List::filter_map(Map::entries(tps), |e| if Str::starts_with(e.0, "#const:") {
-        val_to_int(e.1)
-    } else {
-        Option::None
-    })
-}
-
-// The name of the instance `m<args>`, whose const `Nat` arguments have the values `nats` in some
-// order.
-// The arguments may mention parameters of the enclosing declaration: `Option::None` when `nats`
-// does not determine their values.
-fn instance_name(m: Str, args: List<KType>, nats: List<Int>) -> Option<Str> {
-    if List::len(args) == 0 {
-        Option::Some(m)
-    } else {
-        let free = List::fold(args, nats, |acc, a| match a {
-            KType::NatLit(n) => remove_one(acc, n),
-            _ => acc,
-        });
-        let forms = List::len(List::filter(args, |a| is_nat_form(a)));
-        let names = List::len(List::filter(args, |a| match a {
-            KType::Named(_) => true,
-            _ => false,
-        }));
-        let named_nats = List::len(free) - forms;
-        let known = match free {
-            [] => true,
-            [n, rest @ ..] => List::len(List::filter(rest, |k| k != n)) == 0,
-        };
-        if known && (named_nats == 0 || named_nats == names) {
-            let parts = List::map(args, |a| match a {
-                KType::Named(x) => if named_nats == 0 {
-                    mangle_name(x)
+// `v` as a value of the closed type `t`. The steps of a machine hold the name of its instance; those of a
+// trace do not.
+pub fn name_instance(t: KType, v: KVal) -> KVal {
+    let (m, args) = match t {
+        KType::Named(n) => (n, []),
+        KType::Generic(n, ts) => (n, type_list_vec(ts)),
+        _ => ("", []),
+    };
+    match v {
+        KVal::List(steps) => match last_val(steps) {
+            Option::Some(KVal::Step(sm, tps, st, ev)) => if sm == m {
+                let inst = List::fold(args, if args == [] {
+                    m
                 } else {
-                    mangle_nats(free)
-                },
-                _ => if is_nat_form(a) {
-                    mangle_nats(free)
-                } else {
-                    mangle_type(a)
-                },
-            });
-            Option::Some(List::fold(parts, mangle_name(m), |acc, p| acc ++ "__" ++ p))
-        } else {
-            Option::None
-        }
-    }
-}
-
-fn is_nat_form(t: KType) -> Bool {
-    match t {
-        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => true,
-        _ => false,
-    }
-}
-
-partial fn remove_one(xs: List<Int>, n: Int) -> List<Int> {
-    match xs {
-        [] => [],
-        [x, rest @ ..] => if x == n {
-            rest
-        } else {
-            List::concat([x], remove_one(rest, n))
+                    mangle_name(m)
+                }, |acc, a| acc ++ "__" ++ mangle_type(a));
+                let named = KVal::Step(sm, Map::insert(tps, instance_key(), KVal::Str(inst)), st, ev);
+                KVal::List(List::concat(List::take(steps, List::len(steps) - 1), [named]))
+            } else {
+                v
+            },
+            _ => v,
         },
-    }
-}
-
-fn mangle_nats(nats: List<Int>) -> Str {
-    match nats {
-        [n, ..] => Int::to_str(n),
-        [] => "",
+        _ => v,
     }
 }
 
@@ -575,7 +507,8 @@ partial fn mangle_name_from(x: Str, start: U64, pos: U64) -> Str {
     }
 }
 
-partial fn mangle_type(t: KType) -> Str {
+// `KType::Named("#" ++ n)` is the type whose name in an instance is `n`.
+pub partial fn mangle_type(t: KType) -> Str {
     match t {
         KType::Unit => "Unit",
         KType::Bool => "Bool",
@@ -591,7 +524,10 @@ partial fn mangle_type(t: KType) -> Str {
         KType::Str => "Str",
         KType::Bytes => "Bytes",
         KType::NatLit(n) => Int::to_str(n),
-        KType::Named(x) => mangle_name(x),
+        KType::Named(x) => match Str::strip_prefix(x, "#") {
+            Option::Some(n) => n,
+            Option::None => mangle_name(x),
+        },
         KType::Generic(x, ts) => mangle_applied(mangle_name(x), type_list_vec(ts)),
         KType::Tuple(t1, ts) => mangle_applied("Tuple", List::concat([t1], type_list_vec(ts))),
         _ => "Any",

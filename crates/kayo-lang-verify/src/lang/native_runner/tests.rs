@@ -1014,7 +1014,7 @@ fn native_undef_label_matches_core_eval() {
         test value { pick(true) }
         test direct { pick(false) }
         test nested { wrap(false) }
-        fn strict(x: U8) -> U8 { let _ = undef("unused"); x }
+        fn strict(x: U8) -> U8 { let _: U8 = undef("unused"); x }
         test strict { strict(1) }"#,
     )
     .expect("undef");

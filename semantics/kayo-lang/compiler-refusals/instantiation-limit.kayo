@@ -1,78 +1,24 @@
-relation observed(d: D0<1>);
-
-machine D0<const N: Nat> {
-    tapes {
-        n: U8,
-        t0: Option<D1<17 * N>>,
-        t1: Option<D1<17 * N + 1>>,
-        t2: Option<D1<17 * N + 2>>,
-        t3: Option<D1<17 * N + 3>>,
-        t4: Option<D1<17 * N + 4>>,
-        t5: Option<D1<17 * N + 5>>,
-        t6: Option<D1<17 * N + 6>>,
-        t7: Option<D1<17 * N + 7>>,
-        t8: Option<D1<17 * N + 8>>,
-        t9: Option<D1<17 * N + 9>>,
-        t10: Option<D1<17 * N + 10>>,
-        t11: Option<D1<17 * N + 11>>,
-        t12: Option<D1<17 * N + 12>>,
-        t13: Option<D1<17 * N + 13>>,
-        t14: Option<D1<17 * N + 14>>,
-        t15: Option<D1<17 * N + 15>>,
-        t16: Option<D1<17 * N + 16>>,
-    }
-    rule step() { n: x => x }
+fn f1<const N: Nat>() -> Int {
+    f2::<16 * N>() + f2::<16 * N + 1>() + f2::<16 * N + 2>() + f2::<16 * N + 3>()
+        + f2::<16 * N + 4>() + f2::<16 * N + 5>() + f2::<16 * N + 6>() + f2::<16 * N + 7>()
+        + f2::<16 * N + 8>() + f2::<16 * N + 9>() + f2::<16 * N + 10>() + f2::<16 * N + 11>()
+        + f2::<16 * N + 12>() + f2::<16 * N + 13>() + f2::<16 * N + 14>() + f2::<16 * N + 15>()
 }
 
-machine D1<const N: Nat> {
-    tapes {
-        n: U8,
-        t0: Option<D2<17 * N>>,
-        t1: Option<D2<17 * N + 1>>,
-        t2: Option<D2<17 * N + 2>>,
-        t3: Option<D2<17 * N + 3>>,
-        t4: Option<D2<17 * N + 4>>,
-        t5: Option<D2<17 * N + 5>>,
-        t6: Option<D2<17 * N + 6>>,
-        t7: Option<D2<17 * N + 7>>,
-        t8: Option<D2<17 * N + 8>>,
-        t9: Option<D2<17 * N + 9>>,
-        t10: Option<D2<17 * N + 10>>,
-        t11: Option<D2<17 * N + 11>>,
-        t12: Option<D2<17 * N + 12>>,
-        t13: Option<D2<17 * N + 13>>,
-        t14: Option<D2<17 * N + 14>>,
-        t15: Option<D2<17 * N + 15>>,
-        t16: Option<D2<17 * N + 16>>,
-    }
-    rule step() { n: x => x }
+fn f2<const N: Nat>() -> Int {
+    f3::<16 * N>() + f3::<16 * N + 1>() + f3::<16 * N + 2>() + f3::<16 * N + 3>()
+        + f3::<16 * N + 4>() + f3::<16 * N + 5>() + f3::<16 * N + 6>() + f3::<16 * N + 7>()
+        + f3::<16 * N + 8>() + f3::<16 * N + 9>() + f3::<16 * N + 10>() + f3::<16 * N + 11>()
+        + f3::<16 * N + 12>() + f3::<16 * N + 13>() + f3::<16 * N + 14>() + f3::<16 * N + 15>()
 }
 
-machine D2<const N: Nat> {
-    tapes {
-        n: U8,
-        t0: Option<D3<17 * N>>,
-        t1: Option<D3<17 * N + 1>>,
-        t2: Option<D3<17 * N + 2>>,
-        t3: Option<D3<17 * N + 3>>,
-        t4: Option<D3<17 * N + 4>>,
-        t5: Option<D3<17 * N + 5>>,
-        t6: Option<D3<17 * N + 6>>,
-        t7: Option<D3<17 * N + 7>>,
-        t8: Option<D3<17 * N + 8>>,
-        t9: Option<D3<17 * N + 9>>,
-        t10: Option<D3<17 * N + 10>>,
-        t11: Option<D3<17 * N + 11>>,
-        t12: Option<D3<17 * N + 12>>,
-        t13: Option<D3<17 * N + 13>>,
-        t14: Option<D3<17 * N + 14>>,
-        t15: Option<D3<17 * N + 15>>,
-        t16: Option<D3<17 * N + 16>>,
-    }
-    rule step() { n: x => x }
+fn f3<const N: Nat>() -> Int {
+    f4::<16 * N>() + f4::<16 * N + 1>() + f4::<16 * N + 2>() + f4::<16 * N + 3>()
+        + f4::<16 * N + 4>() + f4::<16 * N + 5>() + f4::<16 * N + 6>() + f4::<16 * N + 7>()
+        + f4::<16 * N + 8>() + f4::<16 * N + 9>() + f4::<16 * N + 10>() + f4::<16 * N + 11>()
+        + f4::<16 * N + 12>() + f4::<16 * N + 13>() + f4::<16 * N + 14>() + f4::<16 * N + 15>()
 }
 
-machine D3<const N: Nat> {
-    tapes { n: U8 }
-    rule step() { n: x => x }
-}
+fn f4<const N: Nat>() -> Int { N }
+
+test limit { f1::<1>() }
