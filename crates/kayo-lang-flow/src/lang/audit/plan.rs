@@ -110,8 +110,8 @@ pub struct EffectiveExecutionPlan {
     pub lean_live: Axis<bool>,
     /// Live Z3 laws, overlaps and bounds.
     pub z3_proofs: Axis<bool>,
-    /// `check-obligations` Lean pre-proof diagnostics.
-    pub lean_obligations: Axis<bool>,
+    /// In-process counterexample search for laws that Z3 leaves `unknown`.
+    pub law_search: Axis<bool>,
     /// Surface and Core-IR mutation campaigns.
     pub mutations: Axis<bool>,
     /// Manifest requirements switched off by the command line; each one fails the gate.
@@ -141,7 +141,7 @@ struct ResolvedAxes {
     fuzz_legs: Axis<Vec<CompareLeg>>,
     lean_live: Axis<bool>,
     z3_proofs: Axis<bool>,
-    lean_obligations: Axis<bool>,
+    law_search: Axis<bool>,
     mutations: Axis<bool>,
 }
 
@@ -173,7 +173,7 @@ fn resolve_axes(req: &PlanRequest, manifest: &ManifestPlanInputs<'_>) -> Resolve
         None if manifest.needs_proofs => Axis::new(true, PlanSource::Manifest),
         None => Axis::new(true, PlanSource::Default),
     };
-    let lean_obligations = z3_proofs.clone();
+    let law_search = z3_proofs.clone();
     let lean_live = Axis::new(
         z3_proofs.value && subject_legs.value.contains(&CompareLeg::Lean),
         if z3_proofs.value {
@@ -218,7 +218,7 @@ fn resolve_axes(req: &PlanRequest, manifest: &ManifestPlanInputs<'_>) -> Resolve
         fuzz_legs,
         lean_live,
         z3_proofs,
-        lean_obligations,
+        law_search,
         mutations,
     }
 }
@@ -286,7 +286,7 @@ impl EffectiveExecutionPlan {
             fuzz_legs: effective.fuzz_legs,
             lean_live: effective.lean_live,
             z3_proofs: effective.z3_proofs,
-            lean_obligations: effective.lean_obligations,
+            law_search: effective.law_search,
             mutations: effective.mutations,
             unmet_manifest_requirements,
         }
@@ -328,7 +328,7 @@ mod tests {
             },
         );
         assert_eq!(plan.z3_proofs, Axis::new(false, PlanSource::Cli));
-        assert!(!plan.lean_obligations.value);
+        assert!(!plan.law_search.value);
         assert!(!plan.lean_live.value);
         assert_eq!(plan.unmet_manifest_requirements, vec![UNMET_PROOFS.to_owned()]);
     }

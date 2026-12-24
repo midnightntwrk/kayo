@@ -8,6 +8,7 @@ use std::path::Path;
 use super::grammar_analysis::{
     GrammarClassRequirement, ScannerDisjointness, analyze_grammar, upgrade_scanner_row,
 };
+use super::law_search::search_laws;
 use super::{ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
 use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::{LeanBackend, obligations};
@@ -53,7 +54,7 @@ pub(super) fn collect_core_proofs(
                     Ok(laws) => laws.into_iter().map(|law| law.name.as_str()).collect(),
                     Err(err) => {
                         summary.lean_checks.insert(
-                            format!("{id}::<obligations>"),
+                            format!("{id}::<pending-laws>"),
                             crate::lang::backend::lean::obligations::Check::Error {
                                 message: err.to_string(),
                             },
@@ -62,10 +63,10 @@ pub(super) fn collect_core_proofs(
                     }
                 };
                 if !expected_unknown.is_empty() {
-                    let timer = crate::lang::Profile::start("proof.obligations");
-                    let checks = obligations::run_cached(core, &rep, cache);
+                    let timer = crate::lang::Profile::start("proof.law-search");
+                    let checks = search_laws(core, &expected_unknown);
                     drop(timer);
-                    record_obligation_checks(id, &expected_unknown, checks, summary);
+                    record_law_checks(id, &expected_unknown, checks, summary);
                 }
                 Z3Run::Ran { overlap_start }
             }
@@ -135,7 +136,7 @@ fn resolve_scanner_rows(
     }
 }
 
-fn record_obligation_checks(
+fn record_law_checks(
     id: &str,
     expected_unknown: &[&str],
     checks: Result<
@@ -158,7 +159,7 @@ fn record_obligation_checks(
                         format!("{id}::{expected}"),
                         Check::Error {
                             message: format!(
-                                "KayoPlausible runner omitted diagnostic for pending law `{expected}`"
+                                "law search omitted pending law `{expected}`"
                             ),
                         },
                     );
@@ -166,7 +167,7 @@ fn record_obligation_checks(
             }
         }
         Err(err) => {
-            let message = format!("KayoPlausible runner failed: {err}");
+            let message = format!("law search failed: {err}");
             for &expected in expected_unknown {
                 summary.lean_checks.insert(
                     format!("{id}::{expected}"),
@@ -491,9 +492,9 @@ mod tests {
     }
 
     #[test]
-    fn record_obligation_checks_fails_closed_on_runner_error_or_omitted_law() {
+    fn record_law_checks_fails_closed_on_runner_error_or_omitted_law() {
         let mut summary = ProofAuditSummary::default();
-        record_obligation_checks(
+        record_law_checks(
             "spec",
             &["law_a", "law_b"],
             Err(crate::lang::LangError::Backend {
@@ -514,14 +515,52 @@ mod tests {
         let mut summary2 = ProofAuditSummary::default();
         let mut partial = BTreeMap::new();
         partial.insert("law_a".to_owned(), Check::Passed { tests: 500 });
-        record_obligation_checks("spec", &["law_a", "law_b"], Ok(partial), &mut summary2);
+        record_law_checks("spec", &["law_a", "law_b"], Ok(partial), &mut summary2);
         assert_eq!(
             summary2.lean_checks.get("spec::law_a"),
             Some(&Check::Passed { tests: 500 })
         );
         assert!(matches!(
             summary2.lean_checks.get("spec::law_b"),
-            Some(Check::Error { message }) if message.contains("omitted diagnostic")
+            Some(Check::Error { message }) if message.contains("omitted pending law")
         ));
+    }
+    #[test]
+    fn unknown_laws_are_searched_in_process() {
+        if !z3_available() {
+            return;
+        }
+        let core = crate::lang::elaborate_spec(
+            "law too_short: forall xs: List<Int>. List::len(xs) < 3;
+             law same: forall xs: List<Int>. List::len(List::concat(xs, [])) == List::len(xs);
+             law known: forall x: Int. x == x;",
+        )
+        .expect("spec");
+        let summary = run_single_core_proof(
+            "spec",
+            &core,
+            false,
+            GrammarClassRequirement::default(),
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!((summary.laws_unknown, summary.laws_proved), (2, 1));
+        assert_eq!(summary.lean_checks.len(), 2);
+        assert!(matches!(
+            &summary.lean_checks["spec::too_short"],
+            Check::Falsified { witness, .. } if witness == "[0, 0, 0]"
+        ));
+        assert_eq!(
+            summary.lean_checks["spec::same"],
+            Check::Passed { tests: 500 }
+        );
+    }
+
+    #[test]
+    fn audit_sources_never_run_the_lean_obligations_package() {
+        let runner = ["obligations::", "run"].concat();
+        for source in [include_str!("proofs.rs"), include_str!("law_search.rs")] {
+            assert!(!source.contains(&runner));
+        }
     }
 }
