@@ -18,13 +18,13 @@ use kayo_dsl::lang::ide::{
 use kayo_dsl::lang::load_and_elaborate_with_overrides;
 use kayo_dsl::lang::manifest::IdeManifestSpec;
 use kayo_dsl::lang::resolve::ResolvedTarget;
-use kayo_lang_verify::lang::ide_native::NativeIdeProvider;
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 
 use crate::CliError;
 use crate::inspect_diff::{self, DiffSpecReport};
+use crate::lsp_cmd::{IdeSandbox, build_ide_semantic_provider, validate_ide_sandbox};
 
 /// Command-line arguments for `kayo inspect` (dual human/agent query CLI).
 #[derive(Debug, Clone, Default, Args)]
@@ -77,6 +77,15 @@ pub struct InspectArgs {
     /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
     #[arg(long)]
     pub grammar: Option<String>,
+    /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
+    #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
+    pub sandbox: IdeSandbox,
+    /// Optional per-call Wasmtime fuel ceiling when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_fuel: Option<u64>,
+    /// Optional per-call Wasmtime linear-memory cap in bytes when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_max_memory_bytes: Option<usize>,
 }
 
 /// Symbol-name addressing result returned by `--symbol <NAME>`.
@@ -127,8 +136,8 @@ enum InspectOutcome {
     Report(Box<InspectReport>),
 }
 
-/// Loaded `--spec` engine bundle combining [`GenericDslEngine`], [`NativeIdeProvider`], and
-/// [`CachedVerifyOverlayProvider`].
+/// Loaded `--spec` engine bundle combining [`GenericDslEngine`], the configured
+/// [`IdeSemanticProvider`], and [`CachedVerifyOverlayProvider`].
 pub(crate) struct LoadedSpecEngine {
     pub(crate) core: Arc<CoreProgram>,
     pub(crate) engine: GenericDslEngine,
@@ -169,6 +178,7 @@ pub fn run_inspect(args: &InspectArgs, json_output: bool) -> Result<(bool, Strin
 }
 
 fn execute_inspect(args: &InspectArgs) -> Result<(bool, InspectOutcome), CliError> {
+    validate_ide_sandbox(args.sandbox)?;
     kayo_dsl::lang::prove::register_ide_law_prover();
 
     if args.spec.is_none() && args.grammar.is_some() {
@@ -225,7 +235,7 @@ fn execute_inspect(args: &InspectArgs) -> Result<(bool, InspectOutcome), CliErro
 
 fn compute_capabilities(args: &InspectArgs) -> Result<IdeCapabilities, CliError> {
     if let Some(spec_path) = args.spec.as_deref() {
-        let loaded = load_spec_engine(spec_path, args.grammar.as_deref())?;
+        let loaded = load_spec_engine_for_args(spec_path, args)?;
         return Ok(loaded.engine.capabilities());
     }
     if let Some(file) = args.file.as_deref() {
@@ -295,7 +305,7 @@ fn execute_spec_inspect(
         ));
     }
 
-    let mut loaded = load_spec_engine(spec_path, args.grammar.as_deref())?;
+    let mut loaded = load_spec_engine_for_args(spec_path, args)?;
     let show_all = !args.symbols
         && !args.diagnostics
         && args.at.is_none()
@@ -500,10 +510,17 @@ fn eval_kayo_query_and_try_law(
                 .and_then(|s| s.to_str())
                 .unwrap_or("kayo")
                 .to_owned();
-            let provider = NativeIdeProvider::new(Arc::clone(&core_arc), None, spec_name);
+            let provider = build_ide_semantic_provider(
+                Arc::clone(&core_arc),
+                None,
+                spec_name,
+                args.sandbox,
+                args.wasm_fuel,
+                args.wasm_max_memory_bytes,
+            )?;
             Some(eval_query_on_provider(
                 &core_arc,
-                &provider,
+                provider.as_ref(),
                 expr,
                 Some((uri, src)),
             )?)
@@ -564,17 +581,42 @@ fn kayo_file_capabilities(file: &Path, core_opt: Option<&CoreProgram>) -> IdeCap
     }
 }
 
+fn load_spec_engine_for_args(
+    spec_path: &Path,
+    args: &InspectArgs,
+) -> Result<LoadedSpecEngine, CliError> {
+    load_spec_engine_with_sandbox(
+        spec_path,
+        args.grammar.as_deref(),
+        args.sandbox,
+        args.wasm_fuel,
+        args.wasm_max_memory_bytes,
+    )
+}
+
 /// Loads a `.kayo` file, `kayo.toml`, or project directory directly into a [`GenericDslEngine`]
-/// wired with [`NativeIdeProvider`] and [`CachedVerifyOverlayProvider`] (supporting grammar-backed
-/// Archetypes 1 & 2, grammarless Archetype 3, and `semantics/kayo-lang/spec/kayo.toml`).
-#[expect(
-    clippy::large_stack_frames,
-    reason = "loads and elaborates a user specification project once per inspect invocation"
-)]
+/// wired with the native semantic provider and [`CachedVerifyOverlayProvider`] (supporting
+/// grammar-backed Archetypes 1 & 2, grammarless Archetype 3, and
+/// `semantics/kayo-lang/spec/kayo.toml`).
 pub(crate) fn load_spec_engine(
     spec_path: &Path,
     grammar_name: Option<&str>,
 ) -> Result<LoadedSpecEngine, CliError> {
+    load_spec_engine_with_sandbox(spec_path, grammar_name, IdeSandbox::Native, None, None)
+}
+
+#[expect(
+    clippy::large_stack_frames,
+    reason = "loads and elaborates a user specification project once per inspect invocation"
+)]
+pub(crate) fn load_spec_engine_with_sandbox(
+    spec_path: &Path,
+    grammar_name: Option<&str>,
+    sandbox: IdeSandbox,
+    wasm_fuel: Option<u64>,
+    wasm_max_memory_bytes: Option<usize>,
+) -> Result<LoadedSpecEngine, CliError> {
+    validate_ide_sandbox(sandbox)?;
     let is_manifest = spec_path.is_dir()
         || spec_path
             .file_name()
@@ -626,11 +668,14 @@ pub(crate) fn load_spec_engine(
         }
     }
 
-    let semantic: Arc<dyn IdeSemanticProvider> = Arc::new(NativeIdeProvider::new(
+    let semantic = build_ide_semantic_provider(
         Arc::clone(&core),
         ide_spec,
         spec_name,
-    ));
+        sandbox,
+        wasm_fuel,
+        wasm_max_memory_bytes,
+    )?;
     let mut verify_provider = CachedVerifyOverlayProvider::new(Arc::clone(&core));
     if let Some(src) = spec_source {
         verify_provider = verify_provider.with_spec_source(src);

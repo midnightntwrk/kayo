@@ -30,10 +30,20 @@ const LSP_REQUEST_CANCELLED: i32 = -32800;
 /// Semantic provider execution backend for [`load_generic_engine_with_backend`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IdeProviderBackend {
-    /// Persistent `-O2` native runner with automatic `CoreEval` fallback.
-    Native,
     /// Direct `CoreEval` interpreter for sub-second `--watch-spec` hot-reloads.
     CoreEval,
+}
+
+/// Semantic provider sandbox backend for `kayo lsp` and `kayo inspect`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum IdeSandbox {
+    /// Persistent `-O2` native runner with automatic `CoreEval` fallback.
+    #[default]
+    Native,
+    /// Direct `CoreEval` interpreter without native or Wasm compilation.
+    Core,
+    /// Sandboxed Wasmtime WebAssembly Component (`kayo:ide-provider@0.1.0`).
+    Wasm,
 }
 
 /// Command-line arguments for `kayo lsp`.
@@ -51,20 +61,88 @@ pub struct LspArgs {
     /// Watch `--spec` files and hot-reload the generic DSL engine on changes.
     #[arg(long)]
     pub watch_spec: bool,
+    /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
+    #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
+    pub sandbox: IdeSandbox,
+    /// Optional per-call Wasmtime fuel ceiling when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_fuel: Option<u64>,
+    /// Optional per-call Wasmtime linear-memory cap in bytes when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_max_memory_bytes: Option<usize>,
+}
+
+/// Validates that the selected [`IdeSandbox`] is supported by the current build.
+pub(crate) fn validate_ide_sandbox(sandbox: IdeSandbox) -> Result<(), CliError> {
+    if cfg!(not(feature = "wasm-hooks")) && sandbox == IdeSandbox::Wasm {
+        return Err(CliError::InvalidArgument(
+            "`--sandbox wasm` requires building `kayo-cli` with `--features wasm-hooks`".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Builds an [`IdeSemanticProvider`] for the requested [`IdeSandbox`] and optional Wasm limits.
+pub(crate) fn build_ide_semantic_provider(
+    core: Arc<CoreProgram>,
+    ide_spec: Option<kayo_dsl::lang::manifest::IdeManifestSpec>,
+    spec_name: String,
+    sandbox: IdeSandbox,
+    wasm_fuel: Option<u64>,
+    wasm_max_memory_bytes: Option<usize>,
+) -> Result<Arc<dyn IdeSemanticProvider>, CliError> {
+    validate_ide_sandbox(sandbox)?;
+    match sandbox {
+        IdeSandbox::Native => Ok(Arc::new(NativeIdeProvider::new(core, ide_spec, spec_name))),
+        IdeSandbox::Core => Ok(Arc::new(CoreEvalIdeProvider::new(
+            core, ide_spec, spec_name,
+        ))),
+        IdeSandbox::Wasm => {
+            #[cfg(feature = "wasm-hooks")]
+            {
+                let mut provider = kayo_dsl::lang::ide_wasm::WasmComponentIdeProvider::new(
+                    core, ide_spec, spec_name,
+                );
+                if wasm_fuel.is_some() || wasm_max_memory_bytes.is_some() {
+                    let fuel = wasm_fuel
+                        .unwrap_or(kayo_dsl::lang::ide_wasm::DEFAULT_IDE_WASM_FUEL_PER_CALL);
+                    let max_memory_bytes = wasm_max_memory_bytes
+                        .unwrap_or(kayo_dsl::lang::ide_wasm::DEFAULT_IDE_WASM_MAX_MEMORY_BYTES);
+                    provider = provider.with_limits(fuel, max_memory_bytes);
+                }
+                Ok(Arc::new(provider))
+            }
+            #[cfg(not(feature = "wasm-hooks"))]
+            {
+                let _ = (core, ide_spec, spec_name, wasm_fuel, wasm_max_memory_bytes);
+                Err(CliError::InvalidArgument(
+                    "`--sandbox wasm` requires building `kayo-cli` with `--features wasm-hooks`"
+                        .to_owned(),
+                ))
+            }
+        }
+    }
 }
 
 /// Runs `kayo lsp --stdio` until the client sends `exit` or closes stdin.
 ///
 /// # Errors
-/// Returns [`CliError`] on invalid `--spec` / `--watch-spec` or fatal stdio errors.
+/// Returns [`CliError`] on invalid `--spec` / `--watch-spec` / `--sandbox` or fatal stdio errors.
 pub fn run_lsp(args: &LspArgs) -> Result<(), CliError> {
     if args.watch_spec && args.spec.is_none() {
         return Err(CliError::InvalidArgument(
             "`--watch-spec` requires `--spec <spec>`".to_owned(),
         ));
     }
+    validate_ide_sandbox(args.sandbox)?;
     kayo_dsl::lang::prove::register_ide_law_prover();
-    let generic = load_generic_engine(args.spec.as_deref(), args.grammar.as_deref())?;
+    let generic = load_generic_engine_with_sandbox(
+        args.spec.as_deref(),
+        args.grammar.as_deref(),
+        args.sandbox,
+        args.wasm_fuel,
+        args.wasm_max_memory_bytes,
+    )?;
     let watcher = if args.watch_spec {
         args.spec
             .as_ref()
@@ -78,22 +156,37 @@ pub fn run_lsp(args: &LspArgs) -> Result<(), CliError> {
     serve_lsp_loop_with_watcher(&mut reader, &mut writer, generic, watcher)
 }
 
+#[cfg(test)]
 pub(crate) fn load_generic_engine(
     spec: Option<&Path>,
     grammar_name: Option<&str>,
 ) -> Result<Option<GenericDslEngine>, CliError> {
-    load_generic_engine_with_backend(spec, grammar_name, IdeProviderBackend::Native)
+    load_generic_engine_with_sandbox(spec, grammar_name, IdeSandbox::Native, None, None)
+}
+
+pub(crate) fn load_generic_engine_with_backend(
+    spec: Option<&Path>,
+    grammar_name: Option<&str>,
+    backend: IdeProviderBackend,
+) -> Result<Option<GenericDslEngine>, CliError> {
+    let sandbox = match backend {
+        IdeProviderBackend::CoreEval => IdeSandbox::Core,
+    };
+    load_generic_engine_with_sandbox(spec, grammar_name, sandbox, None, None)
 }
 
 #[expect(
     clippy::large_stack_frames,
     reason = "loads and elaborates a user specification project into semantic + verify providers"
 )]
-pub(crate) fn load_generic_engine_with_backend(
+pub(crate) fn load_generic_engine_with_sandbox(
     spec: Option<&Path>,
     grammar_name: Option<&str>,
-    backend: IdeProviderBackend,
+    sandbox: IdeSandbox,
+    wasm_fuel: Option<u64>,
+    wasm_max_memory_bytes: Option<usize>,
 ) -> Result<Option<GenericDslEngine>, CliError> {
+    validate_ide_sandbox(sandbox)?;
     let Some(spec_path) = spec else {
         if grammar_name.is_some() {
             return Err(CliError::InvalidArgument(
@@ -153,14 +246,14 @@ pub(crate) fn load_generic_engine_with_backend(
     }
 
     let core = Arc::new(core);
-    let semantic: Arc<dyn IdeSemanticProvider> = match backend {
-        IdeProviderBackend::Native => {
-            Arc::new(NativeIdeProvider::new(Arc::clone(&core), ide_spec, spec_name))
-        }
-        IdeProviderBackend::CoreEval => {
-            Arc::new(CoreEvalIdeProvider::new(Arc::clone(&core), ide_spec, spec_name))
-        }
-    };
+    let semantic = build_ide_semantic_provider(
+        Arc::clone(&core),
+        ide_spec,
+        spec_name,
+        sandbox,
+        wasm_fuel,
+        wasm_max_memory_bytes,
+    )?;
     let mut verify = CachedVerifyOverlayProvider::new(Arc::clone(&core));
     if let Some(src) = spec_source {
         verify = verify.with_spec_source(src);
