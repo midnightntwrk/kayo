@@ -28,6 +28,7 @@ import ast::{
     KStmt,
     KTapeDiff,
     KTapeOrInit,
+    KTurbofishTail,
     KType,
     KTypeList
 };
@@ -45,6 +46,31 @@ pub fn type_list_vec(xs: KTypeList) -> List<KType> {
         KTypeList::Nil => [],
         KTypeList::Single(x) => [x],
         KTypeList::Cons(x, rest) => List::concat([x], type_list_vec(rest)),
+    }
+}
+
+// `n::<ts>` with `tail`, as the expression it instantiates under `KExpr::Inst`.
+pub fn turbofish_inst(n: Str, ts: KTypeList, tail: KTurbofishTail) -> KExpr {
+    KExpr::Inst(type_list_vec(ts), match tail {
+        KTurbofishTail::Call(es) => KExpr::Call(n, es),
+        KTurbofishTail::QualCall(op, es) => KExpr::QualCall(n, op, es),
+        KTurbofishTail::QualPath(op) => KExpr::QualPath(n, op),
+        KTurbofishTail::QualStruct(v, fs) => KExpr::QualStruct(n, v, fs),
+        KTurbofishTail::StructLit(fs) => KExpr::StructLit(n, fs),
+        KTurbofishTail::MachineInit(fs) => KExpr::MachineInit(n, fs),
+        KTurbofishTail::MachineRun(fs) => KExpr::MachineRun(n, fs),
+    })
+}
+
+// `e` without its explicit generic arguments.
+pub fn strip_inst(e: KExpr) -> KExpr {
+    match e {
+        KExpr::Inst(_, x) => x,
+        KExpr::Turbofish(n, ts, tail) => match turbofish_inst(n, ts, tail) {
+            KExpr::Inst(_, x) => x,
+            x => x,
+        },
+        _ => e,
     }
 }
 
@@ -865,6 +891,7 @@ pub partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
         Option::None => e,
         Option::Some(t) => match e {
             KExpr::Block(b) => KExpr::Block(resolve_return(b, t)),
+            KExpr::Inst(ts, target) => KExpr::Inst(ts, resolve_literals(target, expected)),
             KExpr::If(c, yes, no) => KExpr::If(c, resolve_return(yes, t), match no {
                 Option::Some(other) => Option::Some(resolve_literals(other, expected)),
                 Option::None => Option::None,

@@ -38,6 +38,7 @@ import ast::{
     KTestDecl,
     KTopItem,
     KType,
+    KTypeList,
     KVariantDecl
 };
 import helpers::{
@@ -58,6 +59,8 @@ import helpers::{
     resolve_binding,
     resolve_literals,
     resolve_return,
+    strip_inst,
+    turbofish_inst,
     rule_body_diffs,
     rule_body_trans,
     type_list_vec
@@ -1398,6 +1401,8 @@ partial fn mark_self_tail_expr(f: Str, e: KExpr) -> KExpr {
         KExpr::Match(c, arms) => KExpr::Match(c, List::map(arms, |arm| match arm {
             KMatchArm::Arm(p, wh, rhs) => KMatchArm::Arm(p, wh, mark_self_tail_expr(f, rhs)),
         })),
+        KExpr::Inst(ts, target) => KExpr::Inst(ts, mark_self_tail_expr(f, target)),
+        KExpr::Turbofish(n, ts, tail) => mark_self_tail_expr(f, turbofish_inst(n, ts, tail)),
         KExpr::Block(b) => KExpr::Block(mark_self_tail_block(f, b)),
         KExpr::Let(p, t, v, body) => KExpr::Let(p, t, v, mark_self_tail_expr(f, body)),
         _ => e,
@@ -1538,6 +1543,7 @@ partial fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalF
 
 partial fn eval_law_call(lb: KLawBody, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match (lb, args) {
+        (KLawBody::ForallSliceInst(es_l, m, _, dom, pred), _) => eval_law_call(KLawBody::ForallSlice(es_l, m, dom, pred), args, w),
         (KLawBody::Expr(pred), []) => eval_expr(pred, w, Map::empty()),
         (KLawBody::ForallVals(ps_l, pred), vs) => {
             let lenv = bind_fn_params(ps_l, vs, Map::empty());
@@ -1801,9 +1807,34 @@ partial fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow
     res
 }
 
+// `v`, the value of `target` at the explicit generic arguments `ts`, with the integer widths that they
+// give the builtin container it builds.
+fn coerce_inst(ts: List<KType>, target: KExpr, v: KVal) -> KVal {
+    match (target, ts) {
+        (KExpr::QualCall("Option", "Some", _), [t]) => coerce_val_type(container_ktype("Option", [t]), v),
+        (KExpr::QualCall("Result", "Ok" | "Err", _), [t, e]) => coerce_val_type(container_ktype("Result", [t, e]), v),
+        (KExpr::QualCall("List", "push" | "set" | "concat", _), [t]) => coerce_val_type(container_ktype("List", [t]), v),
+        (KExpr::QualCall("Set", "insert", _), [t]) => coerce_val_type(container_ktype("Set", [t]), v),
+        (KExpr::QualCall("Map", "insert" | "reduce_by_key", _), [k, x]) => coerce_val_type(container_ktype("Map", [k, x]), v),
+        _ => v,
+    }
+}
+
+fn container_ktype(n: Str, ts: List<KType>) -> KType {
+    KType::Generic(n, List::fold(List::reverse(ts), KTypeList::Nil, |rest, t| KTypeList::Cons(t, rest)))
+}
+
 partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match expr {
         KExpr::Unconstrained(_) => (EvalFlow::Refused("unconstrained"), effs),
+        KExpr::Inst(ts, target) => {
+            let (res, effs1) = eval_expr_eff(target, w, env, effs);
+            (match res {
+                EvalFlow::Ok(v) => EvalFlow::Ok(coerce_inst(ts, target, v)),
+                other => other,
+            }, effs1)
+        },
+        KExpr::Turbofish(n, ts, tail) => eval_expr_eff(turbofish_inst(n, ts, tail), w, env, effs),
         KExpr::Unit => (EvalFlow::Ok(KVal::Unit), effs),
         KExpr::IntLit(n) => (EvalFlow::Ok(decimal_value(n, KWidth::Int)), effs),
         KExpr::FixedLit(t, n) => (wrap_res_flow(checked_int(width_from_type(t), n)), effs),
@@ -1899,6 +1930,8 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
                 Result::Err(fl) => (fl, effs1),
             }
         },
+        KExpr::Handle(KExpr::Inst(_, target), arms_l) => eval_expr_eff(KExpr::Handle(target, arms_l), w, env, effs),
+        KExpr::Handle(KExpr::Turbofish(n, ts, tail), arms_l) => eval_expr_eff(KExpr::Handle(turbofish_inst(n, ts, tail), arms_l), w, env, effs),
         KExpr::Handle(KExpr::MachineRun(mname, fs), arms_l) => {
             let (rs, effs1) = eval_field_inits_eff(fs, w, env, Map::empty(), effs);
             match rs {
@@ -1990,6 +2023,8 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
             KExpr::QualCall(ns, op, args_l) => eval_expr_eff(KExpr::QualCall(ns, op, List::concat([lhs], args_l)), w, env, effs),
             KExpr::Var(f) => eval_expr_eff(KExpr::Call(f, [lhs]), w, env, effs),
             KExpr::QualPath(ns, op) => eval_expr_eff(KExpr::QualCall(ns, op, [lhs]), w, env, effs),
+            KExpr::Inst(ts, target) => eval_expr_eff(KExpr::Inst(ts, KExpr::Pipe(lhs, target)), w, env, effs),
+            KExpr::Turbofish(n, ts, tail) => eval_expr_eff(KExpr::Pipe(lhs, turbofish_inst(n, ts, tail)), w, env, effs),
             _ => (EvalFlow::Refused("type-mismatch-binop"), effs),
         },
         KExpr::And(a, b) => {
