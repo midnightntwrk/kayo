@@ -9,11 +9,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use kayo_lang_eval::lang::core_eval::{
-    INIT_RULE_NAME, MachineTraceRecorder, NormativeLimits, TraceAction, TraceEnd, TypeGen,
-    eval_query_by_name,
+    MachineSession, NormativeLimits, PreparedProgram, SessionStep, TypeGen,
 };
 use kayo_lang_eval::lang::reduce::{reduce_trace, reduce_val_in};
 
@@ -27,7 +25,7 @@ use crate::lang::core_ir::{
 use crate::lang::prove::z3_program;
 use crate::lang::slice::SliceProfile;
 use crate::lang::u256::KayoU256;
-use crate::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StructVal, Val, mask_width};
+use crate::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StepVal, StructVal, Val, mask_width};
 
 /// Trials that must hold before a law with an unbounded domain counts as passed.
 const TRIALS: usize = 500;
@@ -37,10 +35,12 @@ const MAX_DISCARDS: usize = 1000;
 const MAX_LIMITED: usize = 8;
 /// Law evaluations that shrinking one counterexample may use.
 const MAX_REDUCE_CALLS: usize = 4000;
-/// Trials that must hold before a law whose search ran out of time counts as passed.
+/// Trials that must hold before a law whose search ran out of fuel counts as passed.
 const MIN_TRIALS: usize = 8;
-/// Time after which no further trial of a law starts.
-const TIME_LIMIT: Duration = Duration::from_secs(2);
+/// Function calls and machine transitions after which no further trial of a law starts.
+///
+/// Counted rather than timed, so that a search ends at the same trial on every host.
+const FUEL_LIMIT: u64 = 4_000_000;
 /// Sampled values per input type.
 const POOL: usize = 64;
 /// Automatic transitions of one recorded run.
@@ -51,6 +51,7 @@ const QUERY: &str = "kayo::law";
 /// Searches a counterexample for each law of `core` in `names`.
 ///
 /// The result has one [`Check`] per name; a law that cannot be searched has a [`Check::Error`].
+/// Laws are searched in parallel; every result depends on `core` and the law alone.
 ///
 /// # Errors
 /// Returns the refusal of [`z3_program`], whose monomorphic machines the search runs.
@@ -59,16 +60,16 @@ pub fn search_laws(
     names: &[&str],
 ) -> Result<BTreeMap<String, Check>, LangError> {
     let program = z3_program(core)?;
-    Ok(names
-        .iter()
-        .map(|name| {
-            let check = search_law(&program, name).unwrap_or_else(|message| Check::Error { message });
-            ((*name).to_owned(), check)
-        })
-        .collect())
+    let checks = kayo_par::map_dynamic(names, |name| {
+        // One stack for the whole search: each evaluation would otherwise map its own.
+        let check = kayo_par::with_worker_stack(|| search_law(&program, name, FUEL_LIMIT))
+            .unwrap_or_else(|message| Check::Error { message });
+        ((*name).to_owned(), check)
+    });
+    Ok(checks.into_iter().collect())
 }
 
-fn search_law(core: &CoreProgram, name: &str) -> Result<Check, String> {
+fn search_law(core: &CoreProgram, name: &str, fuel_limit: u64) -> Result<Check, String> {
     let law = core
         .laws
         .iter()
@@ -76,13 +77,14 @@ fn search_law(core: &CoreProgram, name: &str) -> Result<Check, String> {
         .ok_or_else(|| format!("law `{name}` is not in the program"))?;
     let program = law_program(core, law).map_err(|e| e.to_string())?;
     let values = TypeGen::new(&program);
+    let prepared = PreparedProgram::new(&program);
     let search = Search {
-        core: &program,
+        prepared: &prepared,
         domains: domains(&program, &values, law)?,
     };
     Ok(match finite_inputs(&values, law) {
-        Some(inputs) => search.run(inputs.into_iter(), true, TIME_LIMIT),
-        None => search.run((0..).map(|trial| search.sample(trial)), false, TIME_LIMIT),
+        Some(inputs) => search.run(inputs.into_iter(), true, fuel_limit),
+        None => search.run((0..).map(|trial| search.sample(trial)), false, fuel_limit),
     })
 }
 
@@ -420,7 +422,7 @@ enum Verdict {
 }
 
 struct Search<'a> {
-    core: &'a CoreProgram,
+    prepared: &'a PreparedProgram<'a>,
     domains: Vec<Domain<'a>>,
 }
 
@@ -436,24 +438,26 @@ impl Search<'_> {
             .collect()
     }
 
-    /// Runs at least one trial and starts no further one after `time_limit`.
+    /// Runs at least one trial and starts no further one after using `fuel_limit`.
     /// A search cut short below [`MIN_TRIALS`] is inconclusive, which [`Check::GaveUp`] reports.
     fn run(
         &self,
         inputs: impl Iterator<Item = Vec<Input>>,
         exhaustive: bool,
-        time_limit: Duration,
+        fuel_limit: u64,
     ) -> Check {
-        let start = Instant::now();
+        let mut used = 0;
         let (mut tests, mut discards, mut limited) = (0, 0, 0);
         for (trial, input) in inputs.enumerate() {
-            if trial > 0 && start.elapsed() >= time_limit {
+            if trial > 0 && used >= fuel_limit {
                 if tests < MIN_TRIALS {
                     return Check::GaveUp { discards: discards + limited };
                 }
                 break;
             }
-            match self.verdict(&input) {
+            let (verdict, fuel) = self.verdict(&input);
+            used += fuel;
+            match verdict {
                 Verdict::Holds => tests += 1,
                 Verdict::Fails(code) => return self.falsified(trial, input, code.as_deref()),
                 Verdict::Discarded => discards += 1,
@@ -472,11 +476,14 @@ impl Search<'_> {
         Check::Passed { tests }
     }
 
-    fn verdict(&self, inputs: &[Input]) -> Verdict {
-        let Some(args) = self.arguments(inputs) else {
-            return Verdict::Discarded;
+    /// Evaluates the law on `inputs`; also returns the function calls and transitions used.
+    fn verdict(&self, inputs: &[Input]) -> (Verdict, u64) {
+        let mut used = 0;
+        let Some(args) = self.arguments(inputs, &mut used) else {
+            return (Verdict::Discarded, used);
         };
-        match eval_query_by_name(self.core, QUERY, args, &BTreeMap::new()) {
+        let (outcome, fuel) = self.prepared.eval_query(QUERY, args, NormativeLimits::DEFAULT);
+        let verdict = match outcome {
             EvalOutcome::Finished(Val::Bool(true)) => Verdict::Holds,
             EvalOutcome::Finished(Val::Bool(false)) => Verdict::Fails(None),
             EvalOutcome::Finished(_) => Verdict::Fails(Some("law-non-bool".to_owned())),
@@ -487,23 +494,26 @@ impl Search<'_> {
             }
             EvalOutcome::Refused(code) => Verdict::Fails(Some(code)),
             EvalOutcome::Incomplete { .. } => Verdict::Limited,
-        }
+        };
+        (verdict, used + fuel)
     }
 
-    fn arguments(&self, inputs: &[Input]) -> Option<Vec<Val>> {
+    fn arguments(&self, inputs: &[Input], used: &mut u64) -> Option<Vec<Val>> {
         inputs
             .iter()
             .zip(&self.domains)
             .map(|(input, domain)| match (input, domain) {
                 (Input::Value(v), _) => Some(v.clone()),
-                (Input::Run(run), Domain::Runs(domain)) => self.trace(run, domain),
+                (Input::Run(run), Domain::Runs(domain)) => self.trace(run, domain, used),
                 (Input::Run(_), Domain::Values(_)) => None,
             })
             .collect()
     }
 
     /// Records `run`, leaving out the input actions that the machine refuses.
-    fn trace(&self, run: &Run, domain: &RunDomain<'_>) -> Option<Val> {
+    ///
+    /// A refused action is tried on a discarded fork, so the trace equals a replay without it.
+    fn trace(&self, run: &Run, domain: &RunDomain<'_>, used: &mut u64) -> Option<Val> {
         let machine = domain.machine;
         let names = machine.tapes.iter().map(|t| t.name.clone());
         let tapes: BTreeMap<_, _> = names.zip(run.tapes.iter().cloned()).collect();
@@ -511,56 +521,49 @@ impl Search<'_> {
             machine_steps: RUN_STEPS,
             ..NormativeLimits::DEFAULT
         };
-        let mut actions: Vec<TraceAction<'_>> = run
-            .actions
-            .iter()
-            .map(|action| match action {
-                Action::Fire(rule, args) => TraceAction::Invoke {
-                    rule,
-                    args: args.clone(),
-                },
-                Action::Resume => TraceAction::Resume { handle_arms: &[] },
-            })
-            .collect();
-        let recorded = loop {
-            let recorded = MachineTraceRecorder::record(
-                self.core,
-                &machine.name,
-                tapes.clone(),
-                &actions,
-                &BTreeMap::new(),
-                limits,
-            );
-            if !matches!(recorded.end(), TraceEnd::Refused(_)) {
-                break recorded;
+        let mut session =
+            MachineSession::init(self.prepared, &machine.name, tapes, limits).ok()?;
+        let mut steps = vec![Val::step(StepVal {
+            machine: machine.name.clone(),
+            tapes: session.tapes().clone(),
+            state: session.state().clone(),
+            event: run.event.clone(),
+        })];
+        let mut quiescent = true;
+        for action in &run.actions {
+            match action {
+                Action::Fire(rule, args) => {
+                    let mut probe = session.fork();
+                    let fired = probe.fire(rule, args.clone());
+                    *used += session.remaining_call_fuel() - probe.remaining_call_fuel();
+                    match fired {
+                        Ok(fired) => {
+                            steps.push(fired.state_after);
+                            session = probe;
+                            continue;
+                        }
+                        Err(EvalOutcome::Refused(_)) => continue,
+                        Err(_) => quiescent = false,
+                    }
+                }
+                Action::Resume => {
+                    let fuel = session.remaining_call_fuel();
+                    let (taken, end) = session.resume();
+                    *used += fuel - session.remaining_call_fuel();
+                    steps.extend(taken);
+                    quiescent = end == SessionStep::Quiescent;
+                }
             }
-            let fired = recorded
-                .steps()
-                .iter()
-                .filter(|s| domain.inputs.iter().any(|(rule, _)| *rule == s.rule_name))
-                .count();
-            let refused = actions
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| matches!(a, TraceAction::Invoke { .. }))
-                .nth(fired)
-                .map(|(i, _)| i);
-            match refused {
-                Some(i) => drop(actions.remove(i)),
-                None => break recorded,
+            if !quiescent {
+                break;
             }
-        };
-        let quiescent = matches!(recorded.end(), TraceEnd::Ok);
+        }
+        *used += session.step_count();
         if domain.kind == TraceKind::Runs && domain.inputs.is_empty() && !quiescent {
             return None;
         }
-        let mut steps: Vec<Val> = recorded.steps().iter().map(|s| s.state_after.clone()).collect();
-        debug_assert!(recorded.steps().first().is_none_or(|s| s.rule_name == INIT_RULE_NAME));
         if steps.len() < 2 && domain.kind != TraceKind::Any {
             return None;
-        }
-        if let Some(Val::Step(step)) = steps.first_mut() {
-            Arc::make_mut(step).event = run.event.clone();
         }
         Some(Val::List(steps.into()))
     }
@@ -598,7 +601,7 @@ impl Search<'_> {
         if let [only] = &shown[..] {
             return only.clone();
         }
-        let query = self.core.queries.iter().find(|q| q.name == QUERY);
+        let query = self.prepared.program().queries.iter().find(|q| q.name == QUERY);
         let params = query.into_iter().flat_map(|q| &q.params);
         let shown: Vec<String> =
             params.zip(shown).map(|(p, v)| format!("{} = {v}", p.name)).collect();
@@ -657,7 +660,7 @@ impl Reducer<'_, '_> {
     }
 
     fn reduce_part(&mut self, i: usize, value: &Val, build: impl Fn(&Val) -> Input) {
-        let core = self.search.core;
+        let core = self.search.prepared.program();
         let _ = reduce_val_in(core, value, |v| self.fails(i, build(v)));
     }
 
@@ -668,7 +671,7 @@ impl Reducer<'_, '_> {
         self.calls += 1;
         let mut candidate = self.smallest.clone();
         candidate[i] = input;
-        let fails = matches!(self.search.verdict(&candidate), Verdict::Fails(code) if code.as_deref() == self.code);
+        let fails = matches!(self.search.verdict(&candidate).0, Verdict::Fails(code) if code.as_deref() == self.code);
         if fails && candidate != self.smallest {
             self.shrink_steps += 1;
             self.smallest = candidate;
@@ -761,6 +764,8 @@ fn show_val(v: &Val) -> String {
 mod tests {
     use super::*;
     use crate::lang::elaborate_spec;
+    use kayo_lang_eval::lang::core_eval::{MachineTraceRecorder, TraceAction, TraceEnd};
+    use std::time::{Duration, Instant};
     use crate::lang::prove::{LawProofStatus, prove_core_laws_with_z3, z3_available};
 
     fn check(source: &str, law: &str) -> Check {
@@ -848,30 +853,143 @@ law first_kept: forall tr: Trace<Ledger>. tr.first == tr.first;
     }
 
     #[test]
-    fn a_search_out_of_time_needs_the_minimum_trials_to_pass() {
+    fn a_search_out_of_fuel_needs_the_minimum_trials_to_pass() {
         let source = "
             law same: forall xs: List<Int>. xs == xs;
             law both: forall a: Bool, b: Bool. a == a && b == b;
             law wrong: forall b: U8. List::len([b]) == 2;";
         let spec = elaborate_spec(source).expect("spec");
         let core = z3_program(&spec).expect("program");
-        let run = |name: &str, time_limit| {
+        let run = |name: &str, fuel_limit| search_law(&core, name, fuel_limit).expect("search");
+        assert_eq!(run("same", 0), Check::GaveUp { discards: 0 });
+        assert_eq!(run("both", 0), Check::GaveUp { discards: 0 });
+        assert_eq!(run("both", FUEL_LIMIT), Check::Passed { tests: 4 });
+        assert!(matches!(run("wrong", 0), Check::Falsified { .. }));
+    }
+
+    #[test]
+    fn a_search_ends_at_the_same_trial_of_an_expensive_law_every_time() {
+        let source = "
+            partial fn count(n: Int) -> Int { if n < 1 { 0 } else { 1 + count(n - 1) } }
+            fn slow(x: Int) -> Int { List::fold([x, x, x, x, x, x, x, x], 0, |a, b| a + count(400)) }
+            law cheap: forall xs: List<Int>. xs == xs;
+            law dear: forall x: Int. slow(x) == 3200;
+            law wrong: forall x: Int. slow(x) == 3201 || x < 9;";
+        let core = elaborate_spec(source).expect("spec");
+        let names = ["dear", "cheap", "wrong", "absent"];
+        let together = search_laws(&core, &names).expect("search");
+        assert_eq!(together["cheap"], Check::Passed { tests: TRIALS });
+        assert!(matches!(together["wrong"], Check::Falsified { .. }));
+        for name in names {
+            let alone = search_laws(&core, &[name]).expect("search").remove(name);
+            assert_eq!(alone.as_ref(), together.get(name));
+        }
+        let program = z3_program(&core).expect("program");
+        let calls_per_trial = 8 * 401 + 1;
+        for trials in [MIN_TRIALS, 20] {
+            let fuel = calls_per_trial * trials as u64;
+            assert_eq!(
+                search_law(&program, "dear", fuel),
+                Ok(Check::Passed { tests: trials })
+            );
+        }
+        let short = calls_per_trial * (MIN_TRIALS as u64 - 1);
+        assert_eq!(
+            search_law(&program, "dear", short),
+            Ok(Check::GaveUp { discards: 0 })
+        );
+    }
+
+    /// The trace of `run` and whether it ended quiescent, by one full replay per refused action.
+    fn replayed(core: &CoreProgram, run: &Run, domain: &RunDomain<'_>) -> (Vec<Val>, bool) {
+        let names = domain.machine.tapes.iter().map(|t| t.name.clone());
+        let tapes: BTreeMap<_, _> = names.zip(run.tapes.iter().cloned()).collect();
+        let limits = NormativeLimits {
+            machine_steps: RUN_STEPS,
+            ..NormativeLimits::DEFAULT
+        };
+        let mut actions: Vec<TraceAction<'_>> = run
+            .actions
+            .iter()
+            .map(|action| match action {
+                Action::Fire(rule, args) => TraceAction::Invoke {
+                    rule,
+                    args: args.clone(),
+                },
+                Action::Resume => TraceAction::Resume { handle_arms: &[] },
+            })
+            .collect();
+        loop {
+            let recorded = MachineTraceRecorder::record(
+                core,
+                &domain.machine.name,
+                tapes.clone(),
+                &actions,
+                &BTreeMap::new(),
+                limits,
+            );
+            let fired = recorded
+                .steps()
+                .iter()
+                .filter(|s| domain.inputs.iter().any(|(rule, _)| *rule == s.rule_name))
+                .count();
+            let refused = actions
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| matches!(a, TraceAction::Invoke { .. }))
+                .nth(fired)
+                .map(|(i, _)| i);
+            match refused {
+                Some(i) if matches!(recorded.end(), TraceEnd::Refused(_)) => {
+                    actions.remove(i);
+                }
+                _ => {
+                    let steps = recorded.steps().iter().map(|s| s.state_after.clone()).collect();
+                    return (steps, *recorded.end() == TraceEnd::Ok);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sampled_traces_equal_full_replays_without_the_refused_actions() {
+        let mixed = "
+            fn twice(n: U8) -> U8 { n + n }
+            machine Mix {
+                tapes { x: U8, on: Bool, }
+                rule add(k: U8) { x: v => v + twice(k), on: false => true, }
+                    where { requires twice(k) > 2; }
+                rule step { x: v => v + 100, on: true => false, }
+                rule spin { x: 7 => 7, }
+            }
+            law mix: forall tr: Trace<Mix>. tr.first == tr.first;";
+        let (mut shorter, mut stopped) = (0, 0);
+        for (source, name) in [(LEDGER, "first_kept"), (mixed, "mix")] {
+            let spec = elaborate_spec(source).expect("spec");
+            let core = z3_program(&spec).expect("program");
             let law = core.laws.iter().find(|l| l.name == name).expect("law");
             let program = law_program(&core, law).expect("law program");
+            let prepared = PreparedProgram::new(&program);
             let values = TypeGen::new(&program);
             let search = Search {
-                core: &program,
+                prepared: &prepared,
                 domains: domains(&program, &values, law).expect("domains"),
             };
-            match finite_inputs(&values, law) {
-                Some(inputs) => search.run(inputs.into_iter(), true, time_limit),
-                None => search.run((0..).map(|t| search.sample(t)), false, time_limit),
+            for trial in 0..TRIALS {
+                let inputs = search.sample(trial);
+                let ([Input::Run(run)], [Domain::Runs(domain)]) =
+                    (&inputs[..], &search.domains[..])
+                else {
+                    panic!("one trace");
+                };
+                let (steps, quiescent) = replayed(&program, run, domain);
+                shorter += usize::from(steps.len() <= run.actions.len());
+                stopped += usize::from(!quiescent);
+                let trace = search.trace(run, domain, &mut 0);
+                assert_eq!(trace, Some(Val::List(steps.into())), "{name} trial {trial}");
             }
-        };
-        assert_eq!(run("same", Duration::ZERO), Check::GaveUp { discards: 0 });
-        assert_eq!(run("both", Duration::ZERO), Check::GaveUp { discards: 0 });
-        assert_eq!(run("both", TIME_LIMIT), Check::Passed { tests: 4 });
-        assert!(matches!(run("wrong", Duration::ZERO), Check::Falsified { .. }));
+        }
+        assert!(shorter > 0 && stopped > 0, "{shorter} {stopped}");
     }
 
     #[test]

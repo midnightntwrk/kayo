@@ -9,6 +9,7 @@
 //! `--cliffs` measures the cost growth of functions, and `--crash-dst` checks recovery code on the
 //! crash images of a disk log.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -37,9 +38,9 @@ use kayo_dsl::lang::compare::{
 };
 use kayo_dsl::lang::compose::rule_is_guarded;
 use kayo_dsl::lang::core_eval::{
-    CrashReport, CrashStatus, DiskOp, EvalOutcome, MachineTraceRecorder, NormativeLimits,
-    RecoveryTarget, TraceAction, TraceEnd, TypeGen, core_eval_check, disk_ops_from_trace,
-    eval_program_all_tests, run_crash_images, validate_log,
+    CrashReport, CrashStatus, DiskOp, EvalOutcome, FiredStep, MachineSession, MachineTraceRecorder,
+    NormativeLimits, PreparedProgram, RecoveryTarget, SavedSession, TraceAction, TraceEnd, TypeGen,
+    core_eval_check, disk_ops_from_trace, eval_program_all_tests, run_crash_images, validate_log,
 };
 use kayo_dsl::lang::core_ir::{
     CalleeTarget, CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl,
@@ -1273,58 +1274,33 @@ impl Spec {
         )
     }
 
-    /// Evaluates the last step of a trace whose earlier steps completed.
-    fn last(&self, trace: &Trace, rejected: Option<&CanonicalOutcome>) -> Result<Last, String> {
-        match &self.subject {
-            Subject::Machine {
-                machine, returning, ..
-            } => {
-                let run = self.record(&self.core, trace);
-                match run.end() {
-                    TraceEnd::Ok => {}
-                    TraceEnd::Refused(_) => return Ok(Last::Refused),
-                    TraceEnd::Timeout => return Err("timeout".to_owned()),
-                    TraceEnd::Incomplete(reason) => return Err(reason.clone()),
-                }
-                let events = |run: &MachineTraceRecorder| {
-                    let last = run.steps().last();
-                    last.map(|s| s.emitted_events.clone()).unwrap_or_default()
-                };
-                let mut returned: Vec<(TypeExpr, Val)> = machine
-                    .emits
-                    .iter()
-                    .flat_map(|ty| events(&run).into_iter().map(|v| (ty.clone(), v)))
-                    .collect();
-                if let Some(ty) = trace.steps.last().and_then(|s| self.returned(&s.rule)) {
-                    let values = events(&self.record(returning, trace));
-                    returned.extend(values.into_iter().map(|v| (ty.clone(), v)));
-                }
-                Ok(Last::Stepped { returned })
+    /// Evaluates the last line of a source trace, alone.
+    fn last_line(
+        &self,
+        trace: &Trace,
+        rejected: Option<&CanonicalOutcome>,
+    ) -> Result<Last, String> {
+        let line = trace.with_steps(trace.steps[trace.steps.len() - 1..].to_vec());
+        match self
+            .outcomes(&[CompareLeg::CoreEval], &[line])?
+            .concat()
+            .pop()
+        {
+            Some(out @ CanonicalOutcome::Finished { .. }) if Some(&out) == rejected => {
+                Ok(Last::Refused)
             }
-            Subject::Source { .. } => {
-                let line = trace.with_steps(trace.steps[trace.steps.len() - 1..].to_vec());
-                match self
-                    .outcomes(&[CompareLeg::CoreEval], &[line])?
-                    .concat()
-                    .pop()
-                {
-                    Some(out @ CanonicalOutcome::Finished { .. }) if Some(&out) == rejected => {
-                        Ok(Last::Refused)
-                    }
-                    Some(CanonicalOutcome::Finished { value }) if value.starts_with("err(") => {
-                        Ok(Last::Refused)
-                    }
-                    Some(CanonicalOutcome::Finished { value }) => Ok(Last::Stepped {
-                        returned: value
-                            .split(|c: char| !c.is_ascii_alphanumeric())
-                            .filter(|word| word.contains(|c: char| c.is_ascii_digit()))
-                            .map(|word| (TypeExpr::Str, Val::str(word)))
-                            .collect(),
-                    }),
-                    Some(CanonicalOutcome::Refused { .. }) => Ok(Last::Refused),
-                    other => Err(format!("{other:?}")),
-                }
+            Some(CanonicalOutcome::Finished { value }) if value.starts_with("err(") => {
+                Ok(Last::Refused)
             }
+            Some(CanonicalOutcome::Finished { value }) => Ok(Last::Stepped {
+                returned: value
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|word| word.contains(|c: char| c.is_ascii_digit()))
+                    .map(|word| (TypeExpr::Str, Val::str(word)))
+                    .collect(),
+            }),
+            Some(CanonicalOutcome::Refused { .. }) => Ok(Last::Refused),
+            other => Err(format!("{other:?}")),
         }
     }
 
@@ -1478,7 +1454,7 @@ impl Spec {
                         })
                         .collect(),
                 };
-                test_runs(&core, machine)
+                test_runs(&PreparedProgram::new(&core), machine)
                     .first()
                     .map(calls)
                     .ok_or_else(|| LangError::Backend {
@@ -1844,6 +1820,7 @@ struct Generated {
 /// Chooses actions of one subject.
 struct Generator<'a> {
     spec: &'a Spec,
+    prepared: PreparedProgram<'a>,
     /// Fresh values by type; for source lines, by [`slot_type`].
     fresh: HashMap<TypeExpr, Vec<Val>>,
     starts: Vec<Tapes>,
@@ -1860,6 +1837,7 @@ impl<'a> Generator<'a> {
     fn new(spec: &'a Spec) -> Result<Self, String> {
         let mut out = Self {
             spec,
+            prepared: PreparedProgram::new(&spec.core),
             fresh: HashMap::new(),
             starts: vec![Tapes::new()],
             templates: Vec::new(),
@@ -1876,7 +1854,7 @@ impl<'a> Generator<'a> {
                 for (_, ty) in machine.rules.iter().flat_map(parameters) {
                     out.fresh.entry(ty.clone()).or_insert_with(|| samples(ty));
                 }
-                out.starts = test_runs(&spec.core, machine)
+                out.starts = test_runs(&out.prepared, machine)
                     .into_iter()
                     .map(|c| c.tapes)
                     .collect();
@@ -1983,6 +1961,36 @@ impl<'a> Generator<'a> {
         }
     }
 
+    /// Takes the last step of `trace`, whose earlier steps completed on `session`.
+    ///
+    /// A failed step is discarded, so `session` equals a replay of the completed steps alone.
+    /// Source lines have no session, because each line is evaluated alone.
+    fn last(
+        &self,
+        trace: &Trace,
+        session: Option<&mut MachineSession<'_>>,
+    ) -> Result<Last, String> {
+        let (Subject::Machine { machine, .. }, Some(session), Some(step)) =
+            (&self.spec.subject, session, trace.steps.last())
+        else {
+            return self.spec.last_line(trace, self.rejected.as_ref());
+        };
+        match session.try_fire(&step.rule, step.args.clone()) {
+            Ok(fired) => {
+                let events = machine.emits.iter().flat_map(|ty| {
+                    let events = fired.events.iter().cloned();
+                    events.map(move |v| (ty.clone(), v))
+                });
+                let returned = self.spec.returned(&step.rule).cloned().zip(fired.returned);
+                Ok(Last::Stepped {
+                    returned: events.chain(returned).collect(),
+                })
+            }
+            Err(EvalOutcome::Incomplete { reason }) => Err(reason),
+            Err(_) => Ok(Last::Refused),
+        }
+    }
+
     fn trace(
         &self,
         rng: &mut Rng,
@@ -1995,12 +2003,20 @@ impl<'a> Generator<'a> {
             init: rng.pick(&self.starts)?.clone(),
             steps: Vec::new(),
         };
+        let mut session = None;
         if let Subject::Machine { machine, .. } = &self.spec.subject {
             for tape in &machine.tapes {
                 if let Some(v) = trace.init.get(&tape.name) {
                     pool.observe(core, &tape.ty, v);
                 }
             }
+            let start = MachineSession::init(
+                &self.prepared,
+                &machine.name,
+                trace.init.clone(),
+                NormativeLimits::DEFAULT,
+            );
+            session = Some(start.ok()?);
         }
         for _ in 0..len * ATTEMPTS_PER_STEP {
             if trace.steps.len() == len {
@@ -2014,7 +2030,7 @@ impl<'a> Generator<'a> {
                 continue;
             };
             trace.steps.push(step);
-            match self.spec.last(&trace, self.rejected.as_ref()) {
+            match self.last(&trace, session.as_mut()) {
                 Ok(Last::Stepped { returned }) => {
                     count.exercised += 1;
                     for (name, ty, val) in &used {
@@ -3606,7 +3622,12 @@ struct Session {
     /// Index of the initial typestate; `None` when that typestate has a payload.
     start: Option<usize>,
     trace: Trace,
+    /// Reference evaluation of `trace`; `None` before its first step.
+    reference: Option<Reference>,
 }
+
+/// Reference evaluation of a trace, or how it ended before the last step.
+type Reference = Result<SavedSession, TraceEnd>;
 
 /// `kayo-adapter/1` implementation that steps a machine of a specification on one Kayo leg.
 struct KayoStepAdapter {
@@ -3690,42 +3711,74 @@ impl Spec {
     }
 
     /// `core` with the typestate of index `start` of the machine as its initial one.
-    fn core_from(&self, start: usize, core: &CoreProgram) -> Result<CoreProgram, String> {
+    fn core_from<'c>(
+        &self,
+        start: usize,
+        core: &'c CoreProgram,
+    ) -> Result<Cow<'c, CoreProgram>, String> {
         if start == 0 {
-            return Ok(core.clone());
+            return Ok(Cow::Borrowed(core));
         }
         core.try_reseal(|d| {
             for m in d.machines.iter_mut().filter(|m| m.name == self.name()) {
                 m.states.swap(0, start);
             }
         })
+        .map(Cow::Owned)
         .map_err(|e| e.to_string())
     }
 
+    /// Steps the last action of `trace` on the reference, which evaluated the earlier ones.
+    fn step_reference(
+        &self,
+        start: usize,
+        trace: &Trace,
+        earlier: Option<&Reference>,
+    ) -> Result<(Reference, Option<FiredStep>), String> {
+        let step = trace.steps.last().ok_or("the trace has no step")?;
+        let core = self.core_from(start, &self.core)?;
+        let prepared = PreparedProgram::new(&core);
+        let limits = NormativeLimits::DEFAULT;
+        let session = match earlier {
+            Some(Err(end)) => return Ok((Err(end.clone()), None)),
+            Some(Ok(saved)) => MachineSession::restore(&prepared, self.name(), saved, limits),
+            None => MachineSession::init(&prepared, self.name(), trace.init.clone(), limits),
+        };
+        let fired = session.and_then(|mut session| {
+            let fired = session.fire(&step.rule, step.args.clone())?;
+            Ok((session.save(), fired))
+        });
+        Ok(match fired {
+            Ok((saved, fired)) => (Ok(saved), Some(fired)),
+            Err(end) => (Err(end.into()), None),
+        })
+    }
+
     /// Steps the last action of `trace` on `leg`; the state is `None` unless the step completed.
+    /// `reference` and `fired` are those of [`Self::step_reference`].
     fn step_on(
         &self,
         leg: CompareLeg,
         start: usize,
         trace: &Trace,
+        reference: &Reference,
+        fired: Option<FiredStep>,
     ) -> Result<(StepEffect<Val>, Option<MachineState>), String> {
         let ended = |outcome| {
             let events = Vec::new();
             Ok((StepEffect { events, outcome }, None))
         };
-        let run = self.record(&self.core_from(start, &self.core)?, trace);
         if leg == CompareLeg::CoreEval {
-            return match (run.end(), run.steps().last()) {
-                (TraceEnd::Ok, Some(step)) => {
-                    let Val::Step(after) = &step.state_after else {
+            return match (reference, fired) {
+                (Ok(_), Some(fired)) => {
+                    let Val::Step(after) = &fired.state_after else {
                         return Err("the step has no state".to_owned());
                     };
                     let StepVal { tapes, state, .. } = &**after;
-                    let mut events = step.emitted_events.clone();
-                    if let Subject::Machine { returning, .. } = &self.subject {
-                        let returned = self.record(&self.core_from(start, returning)?, trace);
-                        let returned = returned.steps().last();
-                        events.extend(returned.iter().flat_map(|s| s.emitted_events.clone()));
+                    let mut events = fired.events;
+                    let rule = trace.steps.last().map(|s| s.rule.as_str());
+                    if rule.is_some_and(|rule| self.returned(rule).is_some()) {
+                        events.extend(fired.returned);
                     }
                     let effect = StepEffect {
                         events,
@@ -3733,9 +3786,11 @@ impl Spec {
                     };
                     Ok((effect, Some((tapes.clone(), state.clone()))))
                 }
-                (TraceEnd::Refused(code), _) => ended(StepOutcome::Refused { code: code.clone() }),
+                (Err(TraceEnd::Refused(code)), _) => {
+                    ended(StepOutcome::Refused { code: code.clone() })
+                }
                 (end, _) => ended(StepOutcome::Incomplete {
-                    reason: format!("{end:?}"),
+                    reason: format!("{:?}", end.as_ref().err().unwrap_or(&TraceEnd::Ok)),
                 }),
             };
         }
@@ -3755,10 +3810,10 @@ impl Spec {
         let outcomes = self
             .outcomes_from(start, &legs, std::slice::from_ref(trace))?
             .concat();
-        let [reference, outcome] = &outcomes[..] else {
+        let [expected, outcome] = &outcomes[..] else {
             return Err("a leg returned no outcome".to_owned());
         };
-        match (outcome, run.end()) {
+        match (outcome, reference) {
             (CanonicalOutcome::Finished { value }, _) => {
                 let step = self
                     .last_step(trace, value)
@@ -3771,7 +3826,9 @@ impl Spec {
                 };
                 Ok((effect, Some(state)))
             }
-            (CanonicalOutcome::Refused { .. }, TraceEnd::Refused(code)) if outcome == reference => {
+            (CanonicalOutcome::Refused { .. }, Err(TraceEnd::Refused(code)))
+                if outcome == expected =>
+            {
                 ended(StepOutcome::Refused { code: code.clone() })
             }
             (CanonicalOutcome::Refused { code, .. }, _) => {
@@ -3811,6 +3868,7 @@ impl StepAdapter for KayoStepAdapter {
             tapes,
             state: typestate,
             start,
+            reference: None,
         }))
     }
 
@@ -3895,11 +3953,14 @@ impl StepAdapter for KayoStepAdapter {
             rule: rule.clone(),
             args: args.clone(),
         });
-        let (effect, next) = spec.step_on(self.leg, start, &trace)?;
+        let (reference, fired) =
+            spec.step_reference(start, &trace, session.reference.as_ref())?;
+        let (effect, next) = spec.step_on(self.leg, start, &trace, &reference, fired)?;
         if let Some((tapes, state)) = next {
             session.tapes = tapes;
             session.state = state;
             session.trace = trace;
+            session.reference = Some(reference);
         }
         Ok(StepEffect {
             events: effect.events.into_iter().map(Payload::Typed).collect(),
@@ -4707,6 +4768,81 @@ expect = \"ok:put 1\\nget 1\\n\"
         fs::write(dir.path().join("main.kayo"), source).expect("spec");
         args.target = dir.path().join("main.kayo");
         (dir, args)
+    }
+
+    /// `sell` calls a function before its guard, so a refused call uses fuel.
+    const TILL: &str = "partial fn count(n: U64) -> U64 { if n < 1 { 0 } else { 1 + count(n - 1) } }
+const STOCK: U64 = count(9);
+pub enum Sale { Sold(U64) }
+pub machine Till emits Sale {
+    tapes { left: U64, }
+    rule sell(n: U64) -> U64 { left: v => v - n, }
+        where { requires n < 200; requires count(n) <= v; emit Sale::Sold(n); v + STOCK }
+    rule fill(n: U64) { left: v => v + n, } where { requires n < 50; }
+}
+test t { Till::init({ left: 20 }).sell(3).fill(4) }
+";
+
+    #[test]
+    fn fuzz_generation_steps_like_a_full_replay_of_every_prefix() {
+        let (_dir, args) = spec_args(TILL);
+        let specs = load_specs(&args.target).unwrap().specs;
+        let [spec] = &specs[..] else {
+            panic!("one machine");
+        };
+        let Subject::Machine { machine, returning, .. } = &spec.subject else {
+            panic!("a machine");
+        };
+        let generator = Generator::new(spec).unwrap();
+        let (mut stepped, mut refused) = (0, 0);
+        for init in &generator.starts {
+            let mut session = MachineSession::init(
+                &generator.prepared,
+                &machine.name,
+                init.clone(),
+                NormativeLimits::DEFAULT,
+            )
+            .unwrap();
+            let mut trace = Trace {
+                init: init.clone(),
+                steps: Vec::new(),
+            };
+            let mut reference = None;
+            for (i, n) in [3, 500, 40, 4, 100, 9, 45, 60, 0, 30].into_iter().enumerate() {
+                trace.steps.push(Step {
+                    rule: ["sell", "fill"][i % 2].to_owned(),
+                    args: vec![Val::Int(IntWidth::U64, n)],
+                });
+                let last = generator.last(&trace, Some(&mut session)).unwrap();
+                let (next, fired) = spec.step_reference(0, &trace, reference.as_ref()).unwrap();
+                let run = spec.record(&spec.core, &trace);
+                match last {
+                    Last::Stepped { returned } => {
+                        stepped += 1;
+                        assert_eq!(run.end(), &TraceEnd::Ok);
+                        assert_eq!(
+                            fired.map(|f| f.state_after),
+                            run.steps().last().map(|s| s.state_after.clone())
+                        );
+                        assert_eq!(next.as_ref(), Ok(&session.save()));
+                        reference = Some(next);
+                        let shown = [run, spec.record(returning, &trace)]
+                            .iter()
+                            .flat_map(|r| r.steps().last().unwrap().emitted_events.clone())
+                            .collect::<Vec<_>>();
+                        let returned: Vec<Val> = returned.into_iter().map(|(_, v)| v).collect();
+                        assert_eq!(returned, shown);
+                    }
+                    Last::Refused => {
+                        refused += 1;
+                        assert_eq!(next.as_ref().err(), Some(run.end()));
+                        assert!(matches!(run.end(), TraceEnd::Refused(_)));
+                        trace.steps.pop();
+                    }
+                }
+            }
+        }
+        assert!(stepped > 0 && refused > 0, "{stepped} {refused}");
     }
 
     #[test]
