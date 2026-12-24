@@ -1,0 +1,24 @@
+// 404: a const `Nat` argument out of range is refused only where the call is evaluated.
+fn g<const N: Nat>() -> Int {
+    N
+}
+
+fn constant<const N: Nat>() -> Int {
+    if false {
+        g::<N * 4611686018427387904>()
+    } else {
+        7
+    }
+}
+
+fn dynamic<const N: Nat>(b: Bool) -> Int {
+    if b {
+        g::<N * 4611686018427387904>()
+    } else {
+        7
+    }
+}
+
+test t {
+    (constant::<4>(), dynamic::<4>(false))
+}

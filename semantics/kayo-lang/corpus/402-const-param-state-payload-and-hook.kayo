@@ -1,0 +1,55 @@
+// 402: a state payload and a hook bind have the declared types, which give a const `Nat` argument its value.
+struct W<const N: Nat> {
+    b: Int,
+}
+
+fn mk<const N: Nat>() -> W<N> {
+    new W { b: N }
+}
+
+effect E {
+    fn fa(w: W<4>) -> W<5>;
+}
+
+machine M {
+    tapes {
+        n: Int,
+    }
+
+    states {
+        I,
+        S(W<4>),
+        terminal T(W<5>),
+    }
+
+    rule go: I -> S(mk()) {
+        n: x => x,
+    }
+
+    rule en: S(_) -> T(mk()) {
+        n: x => x,
+    }
+}
+
+machine C {
+    tapes {
+        n: Int,
+    }
+
+    states {
+        I,
+        terminal T { w: W<7> },
+    }
+
+    rule go: I -> if n == 0 { T { w: z } } else { I } {
+        n: x => x,
+    } where {
+        let z = mk();
+    }
+}
+
+test t with {
+    E::fa(mk()) => mk(),
+} {
+    (M::run({ n: 0 }), C::run({ n: 0 }), E::fa(mk()))
+}

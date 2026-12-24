@@ -1583,7 +1583,11 @@ partial fn bind_fn_params(ps: List<KParam>, args: List<KVal>, acc: Map<Str, KVal
 
 partial fn eval_call_user_decl(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match Map::get(w.fns, callee) {
-        Option::Some(_) => eval_inst_call(callee, [], args, w),
+        Option::Some(sf) => if takes_const_nat(sf.generics) {
+            EvalFlow::Refused("unbound-const-param")
+        } else {
+            eval_fn_call(sf, Map::empty(), args, w, false)
+        },
         Option::None => match Map::get(w.queries, callee) {
             Option::Some((ps, ret_ty, qbody)) => {
                 let qenv = bind_fn_params(ps, args, Map::empty());

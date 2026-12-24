@@ -1,0 +1,91 @@
+// 401: a later use of a binding determines the const `Nat` argument of the call that made its value.
+struct W<const N: Nat> {
+    b: Int,
+}
+
+struct Held {
+    w: W<6>,
+}
+
+fn mk<const N: Nat>() -> W<N> {
+    new W { b: N }
+}
+
+fn next<const N: Nat>(a: W<N>, b: W<N + 1>) -> Int {
+    a.b * 10 + b.b
+}
+
+fn take(w: W<6>) -> Int {
+    w.b
+}
+
+fn six() -> W<6> {
+    mk()
+}
+
+fn returned() -> W<6> {
+    let z = mk();
+    z
+}
+
+fn compared() -> Bool {
+    let z = mk();
+    let x = six();
+    z == x
+}
+
+fn listed(ws: List<W<6>>) -> List<Int> {
+    List::map(ws, |w| w.b)
+}
+
+fn first(p: (W<6>, Int)) -> Int {
+    p.0.b
+}
+
+fn solved() -> Int {
+    let z = mk();
+    let y = mk();
+    let n = next(y, z);
+    n + take(z)
+}
+
+fn from_two<const N: Nat >= 2>() -> W<N> {
+    new W { b: N }
+}
+
+fn same<const N: Nat>(a: W<N>, b: W<N>) -> Int {
+    a.b * 10 + b.b
+}
+
+fn least() -> Int {
+    let z = mk();
+    let y = from_two();
+    same(z, y)
+}
+
+fn unused() -> Int {
+    let z = mk();
+    z.b
+}
+
+fn matched() -> Int {
+    match Option::Some(mk()) {
+        Option::Some(w) => take(w),
+        Option::None => 0,
+    }
+}
+
+fn folded() -> Int {
+    let z = mk();
+    List::fold([z], 0, |n, w| n + take(w))
+}
+
+test t {
+    let z = mk();
+    let h = new Held { w: z };
+    let y = mk();
+    let x = mk();
+    let operands = (take(z), h.w.b, listed([y]), first((x, 1)));
+    let scopes = (matched(), folded(), List::map([mk()], |w| take(w)));
+    (operands, scopes, returned().b, compared(), solved(), least(), unused())
+}
