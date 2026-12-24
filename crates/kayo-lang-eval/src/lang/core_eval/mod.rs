@@ -565,6 +565,25 @@ pub fn eval_test_with_limits(
     eval_test_in_world(test, &mut function_world_with_limits(program, wasm_hooks, limits))
 }
 
+/// Like [`eval_test_with_limits`], also returning the rule, function and grammar production hit
+/// counts of the evaluation.
+#[must_use]
+pub fn eval_test_with_coverage_and_limits(
+    program: &CoreProgram,
+    test: &crate::lang::core_ir::TestDecl,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> EvalCoverageResult {
+    let mut world = function_world_with_limits(program, wasm_hooks, limits);
+    let outcome = eval_test_in_world(test, &mut world);
+    (
+        outcome,
+        world.rule_hits.take(),
+        world.fn_hits.take(),
+        world.grammar_hits.take(),
+    )
+}
+
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] under explicit normative `limits`.
 #[must_use]
 pub fn eval_program_with_limits(

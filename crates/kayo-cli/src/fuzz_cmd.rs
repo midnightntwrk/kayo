@@ -9,6 +9,7 @@
 //! `--cliffs` measures the cost growth of functions, and `--crash-dst` checks recovery code on the
 //! crash images of a disk log.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::BufReader;
@@ -17,6 +18,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use clap::Args;
+use kayo_dsl::lang::LangError;
 use kayo_dsl::lang::ast::{self, Program, TopItem};
 use kayo_dsl::lang::audit::buckets::{BucketKey, FailureBucket, bucket_failures};
 use kayo_dsl::lang::audit::cliffs::{
@@ -30,7 +32,8 @@ use kayo_dsl::lang::audit::promote::{
 use kayo_dsl::lang::builtin::BuiltinOp;
 use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::compare::{
-    CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks, evaluate_leg,
+    CanonicalOutcome, CompareLeg, MutantSchemata, evaluate_core_leg_batch_with_hooks,
+    evaluate_core_test_with_limits, evaluate_leg, supports_native_request,
 };
 use kayo_dsl::lang::compose::rule_is_guarded;
 use kayo_dsl::lang::core_eval::{
@@ -41,7 +44,7 @@ use kayo_dsl::lang::core_eval::{
 use kayo_dsl::lang::core_ir::{
     CalleeTarget, CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl,
     FnOrigin, IntWidth, RuleDecl, StatePat, TestDecl, TypeExpr, VariantDecl, VariantKind,
-    WhereClause, for_each_child,
+    WhereClause, for_each_child, for_each_child_mut,
 };
 use kayo_dsl::lang::flow::{
     KayoFlowManifest, is_kayo_flow_manifest, resolve_hillclimb_manifest, run_kayo_flow,
@@ -49,17 +52,17 @@ use kayo_dsl::lang::flow::{
 use kayo_dsl::lang::hillclimb::is_root_package_decl;
 use kayo_dsl::lang::parser::parse_program;
 use kayo_dsl::lang::resolve::member_type;
+use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::stdlib_pure::eval_float_qual;
 use kayo_dsl::lang::token::{TokenKind, lex};
 use kayo_dsl::lang::u256::KayoU256;
 use kayo_dsl::lang::val::{EvalFlow, Val};
-use kayo_dsl::lang::{LangError, elaborate_spec};
 use kayo_lang_verify::lang::adapter_proto::{
     ActionPayload, AdapterEndpoint, AdapterServer, AdapterTransport, DifferentialCase, Finding,
     InProcessTransport, JsonlTransport, StepAdapter, StepEffect, StepObservation, StepOutcome,
     run_differential,
 };
-use kayo_lang_verify::lang::itf_export::export_trace_to_itf_json;
+use kayo_lang_verify::lang::itf_export::itf_values;
 use kayo_process::{ProcessSpec, StreamingChild};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -94,6 +97,12 @@ const EARLIER_VAR: &str = "kayo::earlier";
 const DISK_OP: &str = "DiskOp";
 /// Failing disk logs listed in text output.
 const MAX_SHOWN_LOGS: usize = 10;
+/// Bucket summaries and cliffs that a campaign receipt previews.
+const MAX_PREVIEW: usize = 5;
+/// Longest counterexample in a bucket summary, in characters.
+const MAX_PREVIEW_WITNESS: usize = 160;
+/// Text that the string literal of a [`SourceEngine`] template holds.
+const PLACEHOLDER: &str = "kayo::fuzz::line";
 /// Rule that adds one line to the input of a source specification.
 const APPEND: &str = "append";
 
@@ -137,7 +146,11 @@ pub struct FuzzArgs {
     /// Measure the cost growth of functions on inputs of size `n, 2n, 4n, 8n` instead of fuzzing.
     #[arg(long, conflicts_with_all = ["adapter", "promote", "replay", "export_debug_rust"])]
     pub cliffs: bool,
-    /// Function that `--cliffs` measures; without it, every function of the root package.
+    /// Let `--cliffs` measure private functions of the root package too, not only `pub` ones.
+    #[arg(long, requires = "cliffs", conflicts_with = "cliffs_entry")]
+    pub all_fns: bool,
+    /// Function that `--cliffs` measures, `pub` or private; without it, every `pub` function of
+    /// the root package.
     #[arg(long, value_name = "FN", requires = "cliffs")]
     pub cliffs_entry: Option<String>,
     /// Check recovery on every crash image of the disk logs that `DiskOp` machines emit, instead of
@@ -454,7 +467,7 @@ fn itf_variant(tag: &str, value: &Value) -> Value {
     json!({ "tag": tag.rsplit("::").next().unwrap_or(tag), "value": value })
 }
 
-/// Value in canonical `kayo-val/1` text, in the encoding of [`export_trace_to_itf_json`].
+/// Value in canonical `kayo-val/1` text, in the encoding of [`itf_values`].
 fn canonical_to_itf(text: &str) -> Option<Value> {
     match text {
         "unit" => return Some(json!({ "#tup": [] })),
@@ -573,7 +586,7 @@ fn is_hex(text: &str) -> bool {
     text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Reads a value of type `ty` back from the encoding of [`export_trace_to_itf_json`].
+/// Reads a value of type `ty` back from the encoding of [`itf_values`].
 #[expect(clippy::too_many_lines, reason = "one arm per type")]
 fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, String> {
     let mismatch = || format!("{value} is not a value of {ty:?}");
@@ -732,7 +745,106 @@ enum Subject {
         opaque: BTreeSet<String>,
     },
     /// Lines given to an evaluation function.
-    Source { eval: String, lines: Vec<String> },
+    Source {
+        eval: String,
+        lines: Vec<String>,
+        engine: Box<SourceEngine>,
+    },
+}
+
+/// Evaluation state that every candidate of one source subject shares.
+#[derive(Default)]
+struct SourceEngine {
+    /// Checked call of the evaluation function on [`PLACEHOLDER`].
+    template: OnceCell<Result<TestDecl, String>>,
+    /// Compiled specification with its worker processes; `None` when it cannot be compiled so.
+    native: OnceCell<Option<MutantSchemata>>,
+}
+
+impl SourceEngine {
+    /// The call of `eval` on `input`, without elaborating `program` again.
+    fn call(&self, program: &Program, eval: &str, input: &str) -> Result<TestDecl, String> {
+        fn fill(e: &mut Expr, input: &str) -> bool {
+            if let Expr::Str(value, _) = e
+                && value == PLACEHOLDER
+            {
+                input.clone_into(value);
+                return true;
+            }
+            let mut found = false;
+            for_each_child_mut(e, &mut |child| found |= fill(child, input));
+            found
+        }
+        let template = self.template.get_or_init(|| {
+            let literal = string_literal(PLACEHOLDER);
+            let source = format!("test fuzz_source {{ {eval}({literal}) }}");
+            let core = check_source(program, &source).map_err(|e| e.to_string())?;
+            let test = core.tests.first().cloned();
+            test.ok_or_else(|| format!("no call of `{eval}`"))
+        });
+        let mut test = template.clone()?;
+        if fill(&mut test.body, input) {
+            Ok(test)
+        } else {
+            Err(format!("the call of `{eval}` has no literal argument"))
+        }
+    }
+
+    /// Outcomes of the native leg on persistent workers; `None` when `tests` need a compilation of
+    /// their own.
+    ///
+    /// The baseline of a [`MutantSchemata`] is the unchanged specification, here without the
+    /// declarations that `eval` does not reach.
+    fn native(
+        &self,
+        core: &CoreProgram,
+        eval: &str,
+        tests: &[&TestDecl],
+    ) -> Option<Vec<CanonicalOutcome>> {
+        const BASELINE: usize = 0;
+        if !tests.iter().all(|t| supports_native_request(core, t)) {
+            return None;
+        }
+        let runner = self.native.get_or_init(|| {
+            let root = (DeclNamespace::Value, eval.to_owned());
+            core.try_slice(&[root], SliceProfile::Native)
+                .and_then(|sliced| MutantSchemata::build(&sliced, &[&sliced]))
+                .unwrap_or_else(|e| {
+                    let error = e.to_string();
+                    let error = error.lines().next().unwrap_or_default();
+                    eprintln!(
+                        "persistent native runner unavailable, starting one per batch: {error}"
+                    );
+                    None
+                })
+        });
+        let cases: Vec<_> = tests
+            .iter()
+            .map(|t| (BASELINE, *t, NormativeLimits::DEFAULT))
+            .collect();
+        runner.as_ref()?.batch(core, &cases).ok()
+    }
+
+    fn outcomes(
+        &self,
+        core: &CoreProgram,
+        eval: &str,
+        leg: CompareLeg,
+        tests: &[&TestDecl],
+    ) -> Result<Vec<CanonicalOutcome>, String> {
+        let hooks = BTreeMap::new();
+        if let (CompareLeg::CoreEval, [test]) = (leg, tests) {
+            return evaluate_core_test_with_limits(core, test, &hooks, NormativeLimits::DEFAULT)
+                .map(|outcome| vec![outcome])
+                .map_err(|e| e.to_string());
+        }
+        let persistent = match leg {
+            CompareLeg::Native => self.native(core, eval, tests),
+            _ => None,
+        };
+        Ok(persistent
+            .unwrap_or_else(|| evaluate_core_leg_batch_with_hooks(leg, core, tests, &hooks)))
+    }
 }
 
 /// Checked specification and one subject of it.
@@ -943,30 +1055,6 @@ fn parameters(rule: &RuleDecl) -> Vec<&(String, TypeExpr)> {
     rule.input.iter().chain(&rule.extra_inputs).collect()
 }
 
-/// Values in the encoding of [`export_trace_to_itf_json`].
-fn encode(vals: &[Val]) -> Result<Vec<Value>, String> {
-    let carrier =
-        elaborate_spec("machine Carrier { tapes { values: Bool } }").map_err(|e| e.to_string())?;
-    let run = MachineTraceRecorder::record(
-        &carrier,
-        "Carrier",
-        BTreeMap::from([(
-            "values".to_owned(),
-            Val::List(vals.iter().cloned().collect()),
-        )]),
-        &[],
-        &BTreeMap::new(),
-        NormativeLimits::DEFAULT,
-    );
-    match export_trace_to_itf_json(&run)
-        .pointer_mut("/states/0/values")
-        .map(Value::take)
-    {
-        Some(Value::Array(values)) => Ok(values),
-        other => Err(format!("cannot encode the arguments: {other:?}")),
-    }
-}
-
 impl Spec {
     fn name(&self) -> &str {
         match &self.subject {
@@ -1107,15 +1195,24 @@ impl Spec {
         legs: &[CompareLeg],
         traces: &[Trace],
     ) -> Result<Vec<Vec<CanonicalOutcome>>, String> {
+        if let Subject::Source { eval, engine, .. } = &self.subject {
+            let tests = traces
+                .iter()
+                .map(|trace| engine.call(&self.program, eval, &trace.text()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let tests: Vec<&TestDecl> = tests.iter().collect();
+            #[cfg_attr(not(test), expect(unused_mut, reason = "tests inject faults"))]
+            let mut outcomes = legs
+                .iter()
+                .map(|leg| engine.outcomes(&self.core, eval, *leg, &tests))
+                .collect::<Result<Vec<_>, _>>()?;
+            #[cfg(test)]
+            tests::inject_fault(legs, &mut outcomes);
+            return Ok(outcomes);
+        }
         let mut source = String::new();
         for (i, trace) in traces.iter().enumerate() {
-            let name = format!("fuzz_trace_{i}");
-            let text = match self.subject {
-                Subject::Machine { .. } => self.source(&name, trace),
-                Subject::Source { .. } => self
-                    .expression(trace)
-                    .map(|body| format!("test {name} {{ {body} }}")),
-            };
+            let text = self.source(&format!("fuzz_trace_{i}"), trace);
             let _ = writeln!(source, "{}", text.ok_or("a value has no Kayo literal")?);
         }
         let program = start_in(self.program.clone(), self.name(), start);
@@ -1262,7 +1359,7 @@ impl Spec {
         let mut case = self.completed_case(&completed, &self.record(&self.core, &completed))?;
         case.actions.push(ActionPayload {
             rule: last.rule.clone(),
-            inputs: encode(&last.args)?,
+            inputs: itf_values(&last.args),
         });
         let init = case.init.clone();
         let steps = case.kayo.entry(CompareLeg::CoreEval).or_default();
@@ -1327,7 +1424,7 @@ impl Spec {
                 .map(|s| {
                     Ok(ActionPayload {
                         rule: s.rule.clone(),
-                        inputs: encode(&s.args)?,
+                        inputs: itf_values(&s.args),
                     })
                 })
                 .collect::<Result<_, String>>()?,
@@ -2271,6 +2368,7 @@ fn load_specs(target: &Path) -> Result<Loaded, CliError> {
             "source" => Some(Subject::Source {
                 eval: manifest.primary_source_eval().to_owned(),
                 lines: corpus_lines(&base, manifest)?,
+                engine: Box::default(),
             }),
             "kayo-tests" => None,
             driver => {
@@ -2528,6 +2626,24 @@ fn reverify(
     }
 }
 
+/// One line with the shrunk counterexample of `bucket`.
+fn bucket_preview(subject: &str, bucket: &FailureBucket) -> String {
+    let key = &bucket.key;
+    let mut witness: String = bucket.witness.chars().take(MAX_PREVIEW_WITNESS).collect();
+    if witness.len() < bucket.witness.len() {
+        witness.push('…');
+    }
+    let at = if key.ast_head.is_empty() {
+        String::new()
+    } else {
+        format!(" at `{}`", key.ast_head)
+    };
+    format!(
+        "`{subject}`{at}: {} [{}], {} failure(s), shrunk to {witness}",
+        key.error_code, key.leg_pair, bucket.count
+    )
+}
+
 fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
     let Loaded {
         specs,
@@ -2594,13 +2710,13 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
         };
         let total_traces: usize = report.campaigns.iter().map(|c| c.traces).sum();
         let mut findings_preview: Vec<String> = report
-            .findings
+            .campaigns
             .iter()
-            .take(5)
-            .map(|p| format!("finding: {}", p.display()))
+            .flat_map(|c| c.buckets.iter().map(|b| bucket_preview(&c.subject, b)))
+            .take(MAX_PREVIEW)
             .collect();
         if findings_preview.is_empty() {
-            for (subj, reason) in report.skipped.iter().take(5) {
+            for (subj, reason) in report.skipped.iter().take(MAX_PREVIEW) {
                 findings_preview.push(format!("skipped `{subj}`: {reason}"));
             }
         }
@@ -2673,6 +2789,8 @@ fn replay_adapter(args: &FuzzArgs, finding: &FuzzFinding) -> Result<Adapter, Cli
 }
 
 const PASSED: &str = "passed";
+/// Hint of a `--cliffs` run on a package without a `pub` function.
+const NO_PUB_FNS: &str = "no pub functions; pass --all-fns or --cliffs-entry <fn>";
 
 /// Report of `kayo fuzz --cliffs`.
 #[derive(Debug, Serialize)]
@@ -2680,6 +2798,11 @@ struct CliffsSummary {
     schema: &'static str,
     /// `passed`, `failed` for a cliff, or `inconclusive`.
     verdict: &'static str,
+    /// `pub-fns`, `all-fns`, or the function that `--cliffs-entry` names.
+    scope: String,
+    /// How to select functions when the scope has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'static str>,
     entries: Vec<CliffsReport>,
     /// Functions that were not measured, with the reason.
     skipped: BTreeMap<String, String>,
@@ -2736,6 +2859,7 @@ fn unmeasurable(f: &FnDecl) -> Option<String> {
 
 fn measure_cliffs(args: &FuzzArgs) -> Result<CliffsSummary, CliError> {
     let core = load_package(&resolve_target(&args.target)?.entry)?.core;
+    let mut hint = None;
     let entries: Vec<&FnDecl> = if let Some(name) = &args.cliffs_entry {
         let entry = core.fns.iter().find(|f| f.name == *name).ok_or_else(|| {
             CliError::InvalidArgument(format!("--cliffs-entry: no function `{name}`"))
@@ -2747,14 +2871,23 @@ fn measure_cliffs(args: &FuzzArgs) -> Result<CliffsSummary, CliError> {
         }
         vec![entry]
     } else {
-        core.fns
+        let mut selected: Vec<&FnDecl> = core
+            .fns
             .iter()
             .filter(|f| {
                 f.origin == FnOrigin::Source
-                    && !f.params.is_empty()
                     && is_root_package_decl(&core.decl_modules, DeclNamespace::Value, &f.name)
+                    && (args.all_fns
+                        || core
+                            .pub_decls
+                            .contains(&(DeclNamespace::Value, f.name.clone())))
             })
-            .collect()
+            .collect();
+        if selected.is_empty() && !args.all_fns {
+            hint = Some(NO_PUB_FNS);
+        }
+        selected.retain(|f| !f.params.is_empty());
+        selected
     };
     let config = CliffConfig {
         seed: DEFAULT_CLIFFS_SEED ^ args.seed,
@@ -2763,6 +2896,12 @@ fn measure_cliffs(args: &FuzzArgs) -> Result<CliffsSummary, CliError> {
     let mut out = CliffsSummary {
         schema: "kayo-fuzz-cliffs/1",
         verdict: "inconclusive",
+        scope: match &args.cliffs_entry {
+            Some(name) => name.clone(),
+            None if args.all_fns => "all-fns".to_owned(),
+            None => "pub-fns".to_owned(),
+        },
+        hint,
         entries: Vec::new(),
         skipped: BTreeMap::new(),
     };
@@ -2796,6 +2935,30 @@ fn measure_cliffs(args: &FuzzArgs) -> Result<CliffsSummary, CliError> {
         .count();
     record_cliffs_receipt(args, &core.semantic_digest, &out, cliff_count);
     Ok(out)
+}
+
+/// One line with the growth, or the exhausted limit, that makes `report` a cliff.
+fn cliff_preview(report: &CliffsReport) -> String {
+    let mut causes: Vec<String> = report
+        .scaling
+        .cliffs()
+        .map(|t| {
+            let exponent = t.exponents.last().copied().unwrap_or_default();
+            format!(
+                "{:?} grows {:?}, exponent {exponent:.2}",
+                t.metric, t.growth
+            )
+        })
+        .collect();
+    if let Some(limit) = &report.scaling.exhausted {
+        causes.push(format!("size {} reaches {}", limit.size, limit.reason));
+    }
+    format!(
+        "CLIFF in `{}`: {} ({})",
+        report.entry,
+        causes.join("; "),
+        report.scaling.budget_snippet
+    )
 }
 
 fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cliff_count: usize) {
@@ -2835,22 +2998,20 @@ fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cli
         .entries
         .iter()
         .filter(|e| e.scaling.has_cliff())
-        .take(5)
-        .map(|e| format!("CLIFF in `{}` ({})", e.entry, e.scaling.budget_snippet))
+        .take(MAX_PREVIEW)
+        .map(cliff_preview)
         .collect();
-    if findings_preview.len() < 5 {
-        for (name, reason) in &out.skipped {
-            if findings_preview.len() >= 5 {
-                break;
-            }
-            findings_preview.push(format!("skipped `{name}`: {reason}"));
-        }
-    }
+    findings_preview.extend(out.hint.map(str::to_owned));
+    let skipped = out
+        .skipped
+        .iter()
+        .map(|(name, reason)| format!("skipped `{name}`: {reason}"));
+    findings_preview.extend(skipped.take(MAX_PREVIEW.saturating_sub(findings_preview.len())));
     let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::Cliffs,
         spec_world1_digest: digest.to_owned(),
-        subject_or_adapter: None,
+        subject_or_adapter: Some(out.scope.clone()),
         status,
         trials: None,
         steps: None,
@@ -2871,7 +3032,14 @@ fn record_cliffs_receipt(args: &FuzzArgs, digest: &str, out: &CliffsSummary, cli
 
 impl CliffsSummary {
     fn render(&self) -> String {
-        let mut out = format!("fuzz cliffs: {}\n", self.verdict.to_uppercase());
+        let mut out = format!(
+            "fuzz cliffs [{}]: {}\n",
+            self.scope,
+            self.verdict.to_uppercase()
+        );
+        if let Some(hint) = self.hint {
+            let _ = writeln!(out, "  {hint}");
+        }
         for e in &self.entries {
             let _ = writeln!(
                 out,
@@ -3497,7 +3665,7 @@ impl Spec {
             .iter()
             .chain(machine.rules.iter().filter_map(returned_type))
             .filter_map(|ty| decode(&self.core, ty, event).ok())
-            .find(|v| encode(std::slice::from_ref(v)).is_ok_and(|e| e[..] == [event.clone()]))
+            .find(|v| itf_values(std::slice::from_ref(v))[..] == [event.clone()])
             .ok_or_else(|| format!("{event} is not an event of `{}`", machine.name))
     }
 
@@ -3631,9 +3799,9 @@ impl StepAdapter for KayoStepAdapter {
         };
         let contents: Vec<Val> = session.tapes.values().cloned().collect();
         let names = session.tapes.keys().cloned();
-        let mut vars: Map<String, Value> = names.zip(encode(&contents)?).collect();
+        let mut vars: Map<String, Value> = names.zip(itf_values(&contents)).collect();
         if session.state != Val::Unit {
-            let state = encode(std::slice::from_ref(&session.state))?;
+            let state = itf_values(std::slice::from_ref(&session.state));
             vars.extend(state.into_iter().map(|v| (STATE_VAR.to_owned(), v)));
         }
         Ok(Value::Object(vars))
@@ -3667,7 +3835,7 @@ impl StepAdapter for KayoStepAdapter {
             rule: rule.clone(),
             inputs: match args {
                 Payload::Json(args) => args.as_array().cloned().unwrap_or_default(),
-                Payload::Typed(args) => encode(args)?,
+                Payload::Typed(args) => itf_values(args),
             },
         })
     }
@@ -3682,7 +3850,7 @@ impl StepAdapter for KayoStepAdapter {
     fn encode_event(&self, event: &Self::Event) -> Result<Value, String> {
         match event {
             Payload::Json(event) => Ok(event.clone()),
-            Payload::Typed(event) => encode(std::slice::from_ref(event))?
+            Payload::Typed(event) => itf_values(std::slice::from_ref(event))
                 .pop()
                 .ok_or_else(|| "the event has no encoding".to_owned()),
         }
@@ -3798,6 +3966,7 @@ pub fn run(args: &FuzzArgs, json: bool) -> Result<(bool, String), CliError> {
 mod tests {
     use super::*;
     use kayo_dsl::lang::audit::load_flow_audit_metadata;
+    use kayo_dsl::lang::elaborate_spec;
     use std::fs;
 
     const SPEC: &str = "machine Store {
@@ -3960,6 +4129,7 @@ file = \"empty\"
             allow_finding_adapter: false,
             export_debug_rust: false,
             cliffs: false,
+            all_fns: false,
             cliffs_entry: None,
             crash_dst: false,
             crash_recovery: None,
@@ -4717,10 +4887,105 @@ fn choose(x: Option<U64>) -> Bool { x == Option::None }
         assert!(clean && out.contains("PASSED"), "{out}");
         let (clean, out) = measure(Some("pairs")).expect("pairs");
         assert!(!clean && out.contains("CLIFF"), "{out}");
-        let (clean, out) = measure(None).expect("all");
-        assert!(!clean && out.contains("choose: skipped"), "{out}");
         assert!(measure(Some("absent")).is_err());
         assert!(measure(Some("choose")).is_err());
+        args.cliffs_entry = None;
+        args.all_fns = true;
+        let (clean, out) = run(&args, false).expect("all");
+        assert!(!clean && out.contains("choose: skipped"), "{out}");
+        assert!(out.contains("[all-fns]"), "{out}");
+    }
+
+    #[test]
+    fn fuzz_cliffs_measures_pub_functions_by_default() {
+        let source = "partial fn count(xs: List<U64>) -> U64 {
+    match xs { [] => 0, [_, rest @ ..] => 1 + count(rest) }
+}
+fn choose(x: Option<U64>) -> Bool { x == Option::None }
+pub fn size(xs: List<U64>) -> U64 { count(xs) }
+";
+        let (_dir, mut args) = spec_args(source);
+        args.cliffs = true;
+        let report = measure_cliffs(&args).expect("pub");
+        assert_eq!(report.verdict, PASSED, "{}", report.render());
+        assert_eq!((report.scope.as_str(), report.hint), ("pub-fns", None));
+        let measured: Vec<&str> = report.entries.iter().map(|e| e.entry.as_str()).collect();
+        assert_eq!(measured, ["size"]);
+        assert!(report.skipped.is_empty(), "{}", report.render());
+
+        args.cliffs_entry = Some("count".to_owned());
+        let report = measure_cliffs(&args).expect("private entry");
+        assert_eq!((report.scope.as_str(), report.verdict), ("count", PASSED));
+
+        let (_dir, mut args) = spec_args(&source.replace("pub fn", "fn"));
+        args.cliffs = true;
+        let report = measure_cliffs(&args).expect("no pub");
+        assert_eq!(report.verdict, "inconclusive");
+        assert!(report.entries.is_empty() && report.skipped.is_empty());
+        assert!(report.render().contains(NO_PUB_FNS), "{}", report.render());
+        args.all_fns = true;
+        let report = measure_cliffs(&args).expect("all");
+        assert_eq!((report.scope.as_str(), report.hint), ("all-fns", None));
+        assert!(report.skipped.contains_key("choose"));
+    }
+
+    #[test]
+    fn fuzz_bucket_preview_is_one_short_line() {
+        let bucket = FailureBucket {
+            key: BucketKey::new("step", ("core-eval", "native"), "state store", "get"),
+            count: 3,
+            witness: "é".repeat(MAX_PREVIEW_WITNESS + 1),
+        };
+        let preview = bucket_preview("Store", &bucket);
+        assert!(
+            preview.contains("`Store` at `get`: state store"),
+            "{preview}"
+        );
+        assert!(preview.ends_with('…'), "{preview}");
+        assert_eq!(preview.matches('é').count(), MAX_PREVIEW_WITNESS);
+    }
+
+    #[test]
+    fn fuzz_source_template_matches_an_elaborated_call() {
+        let (dir, mut args) = spec_args(
+            "fn eval_fn(s: Str) -> Result<Str, Str> { if s == \"bad\\n\" { Result::Err(s) } else { Result::Ok(s) } }
+query eval_query(s: Str) -> Result<Str, Str> { eval_fn(s) }
+",
+        );
+        fs::write(dir.path().join("a.txt"), "ok 1\n").expect("case");
+        for eval in ["eval_fn", "eval_query"] {
+            let manifest = format!(
+                "[spec]\nentry = \"main.kayo\"\ndriver = \"source\"\neval = \"{eval}\"\n
+[[case]]\nid = \"a\"\nfile = \"a.txt\"\nexpect = \"ok:ok 1\\n\"\n"
+            );
+            args.target = dir.path().join("hillclimb.toml");
+            fs::write(&args.target, manifest).expect("manifest");
+            let spec = load_specs(&args.target).expect("specs").specs.remove(0);
+            let Subject::Source { engine, .. } = &spec.subject else {
+                panic!("not a source subject");
+            };
+            let legs = [CompareLeg::CoreEval, CompareLeg::Native];
+            for lines in [&["ok 1"][..], &["bad"], &["a \"q\" \\ \t é", "b"]] {
+                let trace = source_trace(lines.iter().copied());
+                let body = spec.expression(&trace).expect("literal");
+                let core = spec
+                    .check_tests(&format!("test fuzz_source {{ {body} }}"))
+                    .expect("checked");
+                let test = engine
+                    .call(&spec.program, eval, &trace.text())
+                    .expect("template");
+                assert_eq!(test, core.tests[0]);
+                let outcomes = spec.outcomes(&legs, &[trace]).expect("outcomes");
+                for (leg, outcome) in legs.iter().zip(&outcomes) {
+                    let hooks = BTreeMap::new();
+                    let expected =
+                        evaluate_core_leg_batch_with_hooks(*leg, &core, &[&core.tests[0]], &hooks);
+                    assert_eq!(*outcome, expected, "{eval} {leg:?} {lines:?}");
+                }
+            }
+            let is_persistent = engine.native.get().is_some_and(Option::is_some);
+            assert_eq!(is_persistent, eval == "eval_fn");
+        }
     }
 
     #[test]

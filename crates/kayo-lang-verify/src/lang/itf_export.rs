@@ -129,6 +129,12 @@ fn lowercase_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Encodes each of `values` as [`export_trace_to_itf_json`] encodes a tape.
+#[must_use]
+pub fn itf_values(values: &[Val]) -> Vec<Value> {
+    kayo_par::with_worker_stack(|| values.iter().map(itf_value).collect())
+}
+
 fn itf_value(value: &Val) -> Value {
     match value {
         Val::Unit => itf_tuple([]),
@@ -285,6 +291,21 @@ mod tests {
         );
         let text = export_trace_to_itf_string(&trace).expect("serializable");
         assert_eq!(serde_json::from_str::<Value>(&text).expect("JSON"), itf);
+    }
+
+    #[test]
+    fn values_have_the_encoding_of_a_trace() {
+        let trace = record(COUNTER, 1, &[add(2)], NormativeLimits::DEFAULT);
+        let itf = export_trace_to_itf_json(&trace);
+        assert_eq!(json!(itf_values(&[int(2)])), itf["states"][1]["kayo::inputs"]);
+        let nested = Val::Some(Box::new(Val::List(vec![int(1), Val::Unit].into())));
+        assert_eq!(
+            itf_values(&[nested, Val::None]),
+            [
+                json!({ "tag": "Some", "value": [{ "#bigint": "1" }, { "#tup": [] }] }),
+                json!({ "tag": "None", "value": { "#tup": [] } }),
+            ]
+        );
     }
 
     #[test]
