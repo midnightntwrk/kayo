@@ -610,10 +610,13 @@ def point : Convention → Option Point
   | .constructorApart => some Point.constructorMeaning
   | _ => none
 
-def dropped (c : Convention) (f : Formula) : Bool :=
+def dropped (c : Convention) (sig : Signature) (f : Formula) : Bool :=
   match c with
   | .parametricVariant => Entry.variant f
-  | .setIdempotency => asserted f && bare f.attrs "idem"
+  | .setIdempotency => asserted f && bare f.attrs "idem" && !f.body.every fun
+    | .app h _ => !sig.declarations.any fun d =>
+      d.name == h.name && Builtin.hookStrings d.attrs == ["SET.concat"]
+    | _ => true
   | .totalValue => false
   | _ => c.marks.any (bare f.attrs)
 
@@ -625,12 +628,13 @@ def unmarked (c : Convention) (attrs : Attrs) : Attrs :=
 def rewritten (x : Request) (edit : Sentence → Option Sentence) : Request :=
   let modules := x.definition.modules.map fun m =>
     { m with sentences := m.sentences.filterMap edit }
-  { x with definition := { x.definition with modules := modules }, writtenCensus := [] }
+  { x with definition := { x.definition with modules := modules } }
 
 /-- The request whose text writes no sentence of the convention's law. -/
 def unwritten (c : Convention) (x : Request) : Request :=
+  let sig := x.signature
   rewritten x fun
-    | .ax f => if c.dropped f then none else some (.ax f)
+    | .ax f => if c.dropped sig f then none else some (.ax f)
     | s => some s
 
 /-- The request whose text and readings state nothing by the convention. -/
@@ -659,7 +663,7 @@ def reproduces (ctx : Context) : Cause → Bool
     law carries it where the text also writes that law. -/
 def restsOn (compile : HostCompiler) (x : Request) (r : Cause) (c : Convention) : Bool :=
   c.entry.bears x.signature && c.reads r && !reproduces (contextFor compile (c.without x)) r &&
-    (c.marks.isEmpty || !x.signature.axioms.any c.dropped ||
+    (c.marks.isEmpty || !x.signature.axioms.any (c.dropped x.signature) ||
       reproduces (contextFor compile (c.unwritten x)) r)
 
 /-- t396 supplies the same separation under every reading for ordinary

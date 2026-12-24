@@ -112,10 +112,11 @@ def Evaluation.unconditional (e : Evaluation) : Bool :=
   | _ => false
 
 private def evaluations (t : Text) (a : Reading) : List Evaluation :=
-  let collect := fun (anywhere : Bool) =>
+  let collect := fun (keyed : Bool) =>
     (equations a.ax.value.body).filterMap fun (lhs,rhs) => do
       let name ← head? lhs
-      guard (if anywhere then t.anywhere name else t.function name)
+      let anywhere := keyed && t.anywhere name
+      guard (anywhere || t.function name)
       return Evaluation.mk a.ax name rhs anywhere
   match a.kind with
   | .anywhere => collect true
@@ -184,7 +185,7 @@ def repairs (e : Evidence) : List Repair :=
       let scope := if key == CellErratum.entry then some CellCollection.scopeEntry else none
       some ⟨a.ax.site, key, scope⟩
     | .anywhere =>
-      if e.evals.any (fun v => v.ax.site == a.ax.site && v.repaired)
+      if e.evals.any (fun v => v.anywhere && v.ax.site == a.ax.site && v.repaired)
       then some ⟨a.ax.site, "t493-same-head-anywhere", none⟩ else none
     | _ => none
 
@@ -215,10 +216,11 @@ def marked (e : Evidence) (n : String) : Bool :=
 
 def equated (e : Evidence) (a : Reading) : List String :=
   let heads := fun p : Pat => match p with | Pat.app h _ => some h.name | _ => none
-  let observed := fun n => e.text.function n || (e.evalAt n && !e.marked n)
+  let keyed := fun n => e.evalAt n && !e.marked n
+  let observed := fun n => e.text.function n || keyed n
   (equations a.ax.value.body).flatMap fun (lhs, rhs) =>
     let ns := [lhs, rhs].filterMap heads
-    if ns.any observed then [] else ns
+    if ns.any observed || (head? lhs).any keyed then [] else ns
 
 def equatedMember (e : Evidence) (n : String) : Bool :=
   e.readings.any fun a => match a.kind with
@@ -232,9 +234,7 @@ def equationIssues (e : Evidence) (a : Reading) : List Reason :=
       [⟨a.ax.site, .overloadVsNoConfusion, [link.left, link.right]⟩]
     else []
   | .equation | .anywhere =>
-    let check := !a.anywhere || e.evals.any (fun v => v.ax.site == a.ax.site && e.marked v.name)
-    if check then ((e.equated a).filter e.marked).map fun n => ⟨a.ax.site, .equatedConstructor, [n]⟩
-    else []
+    ((e.equated a).filter e.marked).map fun n => ⟨a.ax.site, .equatedConstructor, [n]⟩
   | _ => []
 
 def rhsIssues (e : Evidence) : List Reason :=

@@ -2488,12 +2488,6 @@ def groundRounds (ctx : Context) (cap depth : Nat) : Nat → Pat → Pat
     let q := ctx.groundEval cap depth none {} p
     if q == p then p else ctx.groundRounds cap depth n q
 
-def groundRoundsChecked (ctx : Context) (cap depth : Nat) : Nat → Pat → Option Pat
-  | 0, _ => none
-  | n+1, p =>
-    let q := ctx.groundEval cap depth none {} p
-    if q == p then some p else ctx.groundRoundsChecked cap depth n q
-
 abbrev GroundRecur := GroundFrame → Pat → GroundM Pat
 
 def groundAllM (check : Pat → GroundM Pat) : Pat → GroundM Bool

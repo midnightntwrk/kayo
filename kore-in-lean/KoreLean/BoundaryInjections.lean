@@ -12,8 +12,7 @@ def noJunk (e : Evidence) (s : KSort) : Bool :=
 private def coverIssues (e : Evidence) (c : Cover) : List Reason := Id.run do
   let mut issues : List Reason := []
   let unlisted := (e.atSort c.sort).filterMap fun a =>
-    if hasAttr a.value.attrs "constructor" && !c.generators.contains (.symbol a.value.name) then
-      some a.value.name else none
+    if c.generators.contains (.symbol a.value.name) then none else some a.value.name
   if !unlisted.isEmpty then issues := [⟨c.site, .noJunkOmitsConstructor, unlisted⟩]
   let missing := (e.relation.below c.sort).filter fun sub =>
     sub != c.sort && !c.generators.any fun

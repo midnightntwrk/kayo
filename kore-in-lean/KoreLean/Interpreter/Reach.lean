@@ -288,7 +288,7 @@ private theorem bfsLoop_done {edges : List (α × α)} {s : α} :
           · exact ih hs' acc' next inv' (by omega)
 
 /-- Exact BFS reachability from `s` along reversed edges. -/
-def bfs (rev : Std.HashMap α (List α)) (edges : List (α × α)) (s : α) :
+private def bfs (rev : Std.HashMap α (List α)) (edges : List (α × α)) (s : α) :
     Std.HashSet α × List α :=
   let initSet : Std.HashSet α := ({} : Std.HashSet α).insert s
   let r := bfsLoop rev (edges.length + 2) initSet [s] [s]
