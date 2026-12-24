@@ -244,6 +244,7 @@ fn self_hosted_static_checker_matches_rust_oracle_on_all_corpus_files() {
         let expected_static: Option<String> = match parse_program(&src).and_then(|p| check_and_elaborate(&p)) {
             Ok(_) => None,
             Err(LangError::Refusal { code, .. }) => Some(code.to_owned()),
+            Err(LangError::Parse { .. }) => Some("parse-error".to_owned()),
             Err(e) => Some(format!("other:{e}")),
         };
         let (out, _, _) = eval_fn_with_coverage(&core, "check_kayo_source", vec![Val::Str(src)], &BTreeMap::new());
@@ -402,6 +403,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
                 EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             },
             Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
+            Err(LangError::Parse { .. }) => "refused:parse-error".to_owned(),
             Err(e) => format!("err:{e}"),
         };
         let (out, _, _) = eval_fn_with_coverage(&core, "eval_kayo_source", vec![Val::Str(src)], &BTreeMap::new());
@@ -635,6 +637,7 @@ fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on
                 EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             },
             Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
+            Err(LangError::Parse { .. }) => "refused:parse-error".to_owned(),
             Err(e) => format!("err:{e}"),
         };
         let got = got_map.get(&name).cloned().unwrap_or_default();

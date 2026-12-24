@@ -1,9 +1,10 @@
 //! Verified backend outcomes shared by source and specification audits.
 use crate::lang::LangError;
 use crate::lang::cache::{
-    ArtifactCache, CacheArtifactKind, CacheKey, OutcomeBatchKey, OutcomeVectorSharedKey,
-    PersistableOutcome, ToolchainId,
+    ArtifactCache, CacheArtifactKind, CacheKey, OutcomeBatchKey, PersistableOutcome, ToolchainId,
 };
+#[cfg(test)]
+use crate::lang::cache::OutcomeVectorSharedKey;
 use crate::lang::compare::CanonicalOutcome;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -152,6 +153,7 @@ impl<'a> Outcomes<'a> {
     ///
     /// # Errors
     /// Returns cache errors and a length mismatch between misses and outcomes.
+    #[cfg(test)]
     pub fn per_vector<F>(
         &self,
         shared: OutcomeVectorSharedKey<'_>,

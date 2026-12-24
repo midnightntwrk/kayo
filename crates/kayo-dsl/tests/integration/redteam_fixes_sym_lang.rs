@@ -42,6 +42,7 @@ fn refusal(result: Result<CoreProgram, LangError>) -> Option<&'static str> {
     match result {
         Ok(_) => None,
         Err(LangError::Refusal { code, .. }) => Some(code),
+        Err(LangError::Parse { .. }) => Some("parse-error"),
         Err(e) => panic!("{e}"),
     }
 }

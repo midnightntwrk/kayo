@@ -308,6 +308,7 @@ impl<'a> Probe<'a> {
                 builtin: None,
                 target: CalleeTarget::Fn(self.entry.to_owned()),
                 callee: self.entry.to_owned(),
+                generic_args: Vec::new(),
                 args: args.to_vec(),
                 result_ty: self.result_ty.clone(),
             },
