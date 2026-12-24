@@ -251,7 +251,7 @@ pub fn render_audit_html_with_token(
     );
     let _ = writeln!(
         out,
-        "  <button class=\"{}\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} Z3 · Lean {} · {}g</span></button>",
+        "  <button class=\"{}\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} laws · Lean {} · {}g</span></button>",
         tab_cls("proofs"),
         report.proofs.laws_total,
         if report.proofs.lean_status == LegRunStatus::Ran {
@@ -1215,13 +1215,26 @@ fn render_campaigns_strip(out: &mut String, report: &AuditReport) {
             format!("{}: {lbl}", row.kind.as_str())
         })
         .collect();
-    let tone = if report.campaigns.iter().any(|r| r.gated && !r.holds) {
+    let tone = if report.campaigns.iter().any(|r| {
+        (r.gated && !r.holds)
+            || (r.freshness == crate::lang::campaign::CampaignFreshness::Fresh
+                && matches!(
+                    r.receipt.as_ref().map(|rc| &rc.status),
+                    Some(
+                        crate::lang::campaign::CampaignStatus::Findings { .. }
+                            | crate::lang::campaign::CampaignStatus::Inconclusive
+                    )
+                ))
+    }) {
         FoldTone::Warn
-    } else if report
-        .campaigns
-        .iter()
-        .all(|r| r.freshness == crate::lang::campaign::CampaignFreshness::Fresh && r.holds)
-    {
+    } else if report.campaigns.iter().all(|r| {
+        r.freshness == crate::lang::campaign::CampaignFreshness::Fresh
+            && r.holds
+            && matches!(
+                r.receipt.as_ref().map(|rc| &rc.status),
+                Some(crate::lang::campaign::CampaignStatus::Clean)
+            )
+    }) {
         FoldTone::Ok
     } else {
         FoldTone::Info
@@ -3022,16 +3035,46 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     let case_hdr = if show_case { "<th>Case</th>" } else { "" };
 
     out.push_str("<div class=\"prover-grid\"><section class=\"prover z3\">\n");
-    // 1. Z3 Laws
+    // 1. Explicit Laws (Z3 + Lean 4 kernel discharges)
+    let is_lean_verified = |r: &super::ProofLawRow| {
+        r.status == "unknown"
+            && r.discharge
+                .as_deref()
+                .is_some_and(|d| d.starts_with("verified by "))
+    };
+    let lean_verified_count = report
+        .proofs
+        .laws
+        .iter()
+        .filter(|r| is_lean_verified(r))
+        .count();
+    let total_proved_laws = report.proofs.laws_proved + lean_verified_count;
+    let remaining_unknown_laws = report
+        .proofs
+        .laws_unknown
+        .saturating_sub(lean_verified_count);
+    let proved_breakdown = if lean_verified_count > 0 {
+        format!(
+            "{total_proved_laws} proved ({} Z3 · {lean_verified_count} Lean 4)",
+            report.proofs.laws_proved
+        )
+    } else {
+        format!("{} proved", report.proofs.laws_proved)
+    };
     let err_suffix = if report.proofs.laws_tool_error > 0 {
         format!(" · {} tool-error", report.proofs.laws_tool_error)
     } else {
         String::new()
     };
+    let laws_heading = if lean_verified_count > 0 {
+        "Explicit Formal Laws [Z3 / Lean 4]"
+    } else {
+        "Z3 Formal Laws"
+    };
     let _ = writeln!(
         out,
-        "  <h2 id=\"sec-z3-laws\">Z3 Formal Laws — {} proved · {} refuted · {} unknown{err_suffix}</h2>",
-        report.proofs.laws_proved, report.proofs.laws_refuted, report.proofs.laws_unknown
+        "  <h2 id=\"sec-z3-laws\">{laws_heading} — {proved_breakdown} · {} refuted · {remaining_unknown_laws} unknown{err_suffix}</h2>",
+        report.proofs.laws_refuted
     );
     if report.proofs.laws.is_empty() {
         out.push_str("  <p class=\"muted\">No explicit <code>law</code> declarations in this specification.</p>\n");
@@ -3040,13 +3083,13 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             .proofs
             .laws
             .iter()
-            .filter(|r| r.status != "proved")
+            .filter(|r| r.status != "proved" && !is_lean_verified(r))
             .collect();
         let ok_laws: Vec<_> = report
             .proofs
             .laws
             .iter()
-            .filter(|r| r.status == "proved")
+            .filter(|r| r.status == "proved" || is_lean_verified(r))
             .collect();
         if !bad_laws.is_empty() {
             let is_search_bad = |r: &&super::ProofLawRow| {
@@ -3105,21 +3148,32 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             );
             for row in &ok_laws {
                 let cell = optional_code_cell(show_case, &row.case_id);
+                let (st_lbl, detail_txt) = if is_lean_verified(row) {
+                    (
+                        "proved (Lean 4)",
+                        row.discharge.as_deref().unwrap_or(&row.detail),
+                    )
+                } else {
+                    ("proved (Z3)", row.detail.as_str())
+                };
                 let _ = writeln!(
                     tbl,
-                    "    <tr>{cell}<td><code>{}</code></td><td class=\"mono c-ok\">proved</td><td>{}</td></tr>",
+                    "    <tr>{cell}<td><code>{}</code></td><td class=\"mono c-ok\">{st_lbl}</td><td>{}</td></tr>",
                     esc(&row.law_name),
-                    esc(&row.detail)
+                    esc(detail_txt)
                 );
             }
             tbl.push_str("  </tbody></table>\n");
-            render_fold_bar(
-                out,
-                FoldTone::Ok,
-                ok_laws.len(),
-                &format!("Proved Z3 Laws ({} proved)", ok_laws.len()),
-                &tbl,
-            );
+            let fold_title = if lean_verified_count > 0 {
+                format!(
+                    "Proved Formal Laws ({} proved: {} Z3 · {lean_verified_count} Lean 4)",
+                    ok_laws.len(),
+                    report.proofs.laws_proved
+                )
+            } else {
+                format!("Proved Z3 Laws ({} proved)", ok_laws.len())
+            };
+            render_fold_bar(out, FoldTone::Ok, ok_laws.len(), &fold_title, &tbl);
         }
     }
 

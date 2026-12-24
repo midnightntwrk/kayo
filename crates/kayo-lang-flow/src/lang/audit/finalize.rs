@@ -678,15 +678,41 @@ pub(super) fn finalize_audit_report(
     }
     if plan.z3_proofs.value {
         if proofs.laws_total > 0 {
+            let lean_verified = proofs
+                .laws
+                .iter()
+                .filter(|r| {
+                    r.status == "unknown"
+                        && r.discharge
+                            .as_deref()
+                            .is_some_and(|d| d.starts_with("verified by "))
+                })
+                .count();
+            let waived_laws = proofs
+                .laws
+                .iter()
+                .filter(|r| {
+                    r.status == "unknown"
+                        && r.discharge
+                            .as_deref()
+                            .is_some_and(|d| d.starts_with("waived "))
+                })
+                .count();
+            let label = if lean_verified > 0 {
+                "Explicit Laws [Z3 / Lean 4]"
+            } else {
+                "Explicit Laws [Z3]"
+            };
             axes.push(AxisScore::build(
                 "proofs",
                 "z3-laws",
-                "Explicit Laws [Z3]",
+                label,
                 true,
-                proofs.laws_proved,
+                proofs.laws_proved + lean_verified,
                 proofs.laws_refuted,
-                0,
-                proofs.laws_unknown + proofs.laws_tool_error,
+                waived_laws,
+                (proofs.laws_unknown + proofs.laws_tool_error)
+                    .saturating_sub(lean_verified + waived_laws),
                 "proofs",
             ));
             for (law, status) in &proofs.lean_checks {
@@ -1505,5 +1531,77 @@ mod tests {
             .map(|c| c.id.as_str())
             .collect();
         assert_eq!(eligible, ["holds"]);
+    }
+
+    #[test]
+    fn explicit_laws_axis_credits_lean_kernel_verified_laws_and_separates_waivers() {
+        let mut proofs = ProofAuditSummary {
+            laws_total: 4,
+            laws_proved: 1,
+            laws_unknown: 3,
+            laws: vec![
+                ProofLawRow {
+                    case_id: "spec".to_owned(),
+                    law_name: "z3_ok".to_owned(),
+                    status: "proved".to_owned(),
+                    detail: String::new(),
+                    discharge: None,
+                },
+                ProofLawRow {
+                    case_id: "spec".to_owned(),
+                    law_name: "lean_ok".to_owned(),
+                    status: "unknown".to_owned(),
+                    detail: "outside typed SMT fragment".to_owned(),
+                    discharge: Some("verified by Proofs.law_lean_ok".to_owned()),
+                },
+                ProofLawRow {
+                    case_id: "spec".to_owned(),
+                    law_name: "waived_one".to_owned(),
+                    status: "unknown".to_owned(),
+                    detail: "outside typed SMT fragment".to_owned(),
+                    discharge: Some("waived (documented exception)".to_owned()),
+                },
+                ProofLawRow {
+                    case_id: "spec".to_owned(),
+                    law_name: "still_open".to_owned(),
+                    status: "unknown".to_owned(),
+                    detail: "outside typed SMT fragment".to_owned(),
+                    discharge: None,
+                },
+            ],
+            ..ProofAuditSummary::default()
+        };
+        let flow = super::FlowAuditMetadata::default();
+        let plan = super::EffectiveExecutionPlan::resolve(
+            &crate::audit::PlanRequest::default(),
+            &crate::audit::ManifestPlanInputs::default(),
+        );
+        let report = super::finalize_audit_report(
+            "t".to_owned(),
+            "t".to_owned(),
+            "REVIEW.toml".to_owned(),
+            "p".to_owned(),
+            "source".to_owned(),
+            None,
+            &flow,
+            &plan,
+            Vec::new(),
+            false,
+            1,
+            vec![case("c1", "finished", true, &[("core-eval", LegCellStatus::Agree)])],
+            super::SpecCoverageReport::default(),
+            super::MutationKillReport::default(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            std::mem::take(&mut proofs),
+        );
+        let ax = report
+            .axes
+            .iter()
+            .find(|a| a.key == "z3-laws")
+            .expect("z3-laws axis");
+        assert_eq!(ax.label, "Explicit Laws [Z3 / Lean 4]");
+        assert_eq!((ax.passed, ax.failed, ax.waived, ax.uncovered, ax.total), (2, 0, 1, 1, 4));
     }
 }
