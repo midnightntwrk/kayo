@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "wasm-hooks")]
 use std::borrow::Cow;
 #[cfg(feature = "wasm-hooks")]
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 #[cfg(feature = "wasm-hooks")]
 use std::fmt::Write as _;
 #[cfg(feature = "wasm-hooks")]
@@ -85,6 +85,7 @@ pub struct WasmComponentIdeProvider {
     core: Arc<CoreProgram>,
     ide: IdeManifestSpec,
     uses_span_of: bool,
+    strict_sandbox: bool,
     fuel_per_call: u64,
     max_memory_bytes: usize,
     ran_in_wasm: AtomicBool,
@@ -107,6 +108,7 @@ impl std::fmt::Debug for WasmComponentIdeProvider {
         f.debug_struct("WasmComponentIdeProvider")
             .field("world1_digest", &self.core.semantic_digest)
             .field("uses_span_of", &self.uses_span_of)
+            .field("strict_sandbox", &self.strict_sandbox)
             .field("fuel_per_call", &self.fuel_per_call)
             .field("max_memory_bytes", &self.max_memory_bytes)
             .field("ran_in_wasm", &self.ran_in_wasm())
@@ -154,6 +156,7 @@ impl WasmComponentIdeProvider {
             core,
             ide: ide_spec,
             uses_span_of,
+            strict_sandbox: false,
             fuel_per_call: DEFAULT_IDE_WASM_FUEL_PER_CALL,
             max_memory_bytes: DEFAULT_IDE_WASM_MAX_MEMORY_BYTES,
             ran_in_wasm: AtomicBool::new(false),
@@ -170,6 +173,23 @@ impl WasmComponentIdeProvider {
             #[cfg(feature = "wasm-hooks")]
             hover_hook,
         }
+    }
+
+    /// Configures strict fail-closed Wasm sandboxing.
+    ///
+    /// When `strict` is `true`, hooks requiring host CST `span_of` or unsupported hook input
+    /// shapes are refused with [`IdeProviderError::SpecError`] instead of running unsandboxed on
+    /// host [`CoreEvalIdeProvider`].
+    #[must_use]
+    pub const fn with_strict_sandbox(mut self, strict: bool) -> Self {
+        self.strict_sandbox = strict;
+        self
+    }
+
+    /// Returns `true` when strict fail-closed Wasm sandboxing is enabled.
+    #[must_use]
+    pub const fn strict_sandbox(&self) -> bool {
+        self.strict_sandbox
     }
 
     /// Overrides the per-call Wasmtime fuel ceiling and linear-memory byte cap.
@@ -351,6 +371,35 @@ impl WasmComponentIdeProvider {
         let payload = unwrap_wit_result(raw)?;
         decode_wit_semantic_output(&payload)
     }
+    fn refuse_or_fallback_span_of(&self) -> Result<(), IdeProviderError> {
+        if self.strict_sandbox {
+            Err(IdeProviderError::SpecError(
+                "wasm strict sandbox refuses hooks that require host CST `span_of`".to_owned(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn classify_direct_analyze_modes(&self) -> Option<[Option<AnalyzeInputMode>; 3]> {
+        let modes = [
+            self.diag_hook
+                .as_ref()
+                .map(|h| self.classify_analyze_input(h)),
+            self.symbols_hook
+                .as_ref()
+                .map(|h| self.classify_analyze_input(h)),
+            self.refs_hook
+                .as_ref()
+                .map(|h| self.classify_analyze_input(h)),
+        ];
+        modes
+            .into_iter()
+            .flatten()
+            .all(AnalyzeInputMode::is_direct)
+            .then_some(modes)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "combines multi-doc FilesList and per-doc hooks cleanly"
@@ -418,34 +467,23 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
         }
         let expected_gen = cancel.snapshot_gen();
         if self.uses_span_of {
+            self.refuse_or_fallback_span_of()?;
             return self.fallback.analyze(docs, focus_uri, cancel);
         }
 
-        let diag_mode = self
-            .diag_hook
-            .as_ref()
-            .map(|h| self.classify_analyze_input(h));
-        let sym_mode = self
-            .symbols_hook
-            .as_ref()
-            .map(|h| self.classify_analyze_input(h));
-        let ref_mode = self
-            .refs_hook
-            .as_ref()
-            .map(|h| self.classify_analyze_input(h));
-
-        let modes = [diag_mode, sym_mode, ref_mode];
-        if !modes
-            .into_iter()
-            .flatten()
-            .all(AnalyzeInputMode::is_direct)
-        {
-            return self.fallback.analyze(docs, focus_uri, cancel);
-        }
-
-        let Ok(dispatcher) = self.warm_dispatcher() else {
+        let Some(modes) = self.classify_direct_analyze_modes() else {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(
+                    "wasm strict sandbox refuses unsupported analyze hook input shape".to_owned(),
+                ));
+            }
             return self.fallback.analyze(docs, focus_uri, cancel);
         };
+        let [diag_mode, sym_mode, ref_mode] = modes;
+
+        let dispatcher = self
+            .warm_dispatcher()
+            .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
         check_cancel(cancel, expected_gen)?;
 
         let has_files_list = modes.contains(&Some(AnalyzeInputMode::FilesList));
@@ -532,6 +570,11 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
         }
         let expected_gen = cancel.snapshot_gen();
         if self.uses_span_of {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(
+                    "wasm strict sandbox refuses hooks that require host CST `span_of`".to_owned(),
+                ));
+            }
             return self.fallback.hover(docs, uri, line, col, cancel);
         }
         let Some(hook) = &self.hover_hook else {
@@ -541,18 +584,25 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             return Ok(None);
         }
         if classify_hover_shape(hook).is_none() {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(format!(
+                    "wasm strict sandbox refuses unsupported hover hook shape for `{}`",
+                    hook.canonical_name
+                )));
+            }
             return self.fallback.hover(docs, uri, line, col, cancel);
         }
-        let Ok(dispatcher) = self.warm_dispatcher() else {
-            return self.fallback.hover(docs, uri, line, col, cancel);
-        };
-        check_cancel(cancel, expected_gen)?;
-
         let table = DocLineTable::from_docs(docs);
-        let byte_offset = table
+        let Some(byte_offset) = table
             .byte_offset(uri, line, col)
             .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or(0);
+        else {
+            return Ok(None);
+        };
+        let dispatcher = self
+            .warm_dispatcher()
+            .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
+        check_cancel(cancel, expected_gen)?;
         let raw = invoke_with_cancel_bridge(
             dispatcher,
             "hover-at",
@@ -584,6 +634,11 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
         }
         let expected_gen = cancel.snapshot_gen();
         if self.uses_span_of {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(
+                    "wasm strict sandbox refuses hooks that require host CST `span_of`".to_owned(),
+                ));
+            }
             return self.fallback.eval_query(query_name, args, cancel);
         }
 
@@ -601,9 +656,22 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
         };
 
         let Some(hook) = resolve_hook(&self.core, effective_name) else {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(format!(
+                    "wasm strict sandbox refuses unknown query `{effective_name}`"
+                )));
+            }
             return self.fallback.eval_query(query_name, args, cancel);
         };
         if hook.params.len() != effective_args.len() {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(format!(
+                    "query `{}` expects {} argument(s), got {}",
+                    hook.canonical_name,
+                    hook.params.len(),
+                    effective_args.len()
+                )));
+            }
             return self.fallback.eval_query(query_name, args, cancel);
         }
         let has_grammar_str_arg = hook
@@ -612,33 +680,21 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             .zip(effective_args)
             .any(|(p, a)| a.is_string() && is_any_grammar_param(&self.core, &p.ty));
         if has_grammar_str_arg || !hook_is_wasm_entry(&self.core, &hook) {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(format!(
+                    "wasm strict sandbox refuses unsupported query `{}`",
+                    hook.canonical_name
+                )));
+            }
             return self.fallback.eval_query(query_name, args, cancel);
         }
 
-        let Ok(dispatcher) = self.warm_dispatcher() else {
-            return self.fallback.eval_query(query_name, args, cancel);
-        };
+        let dispatcher = self
+            .warm_dispatcher()
+            .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
         check_cancel(cancel, expected_gen)?;
 
-        let mut typed_args = Vec::with_capacity(effective_args.len());
-        for (param, arg) in hook.params.iter().zip(effective_args) {
-            typed_args.push(json_to_val_for_type(&self.core, &param.ty, arg)?);
-        }
-        let prefix = match hook.kind {
-            HookKind::Query => "query::",
-            HookKind::Fn => "fn::",
-        };
-        let mut envelope = Vec::with_capacity(1 + typed_args.len());
-        envelope.push(JsonValue::String(format!("{prefix}{}", hook.canonical_name)));
-        for val in &typed_args {
-            let encoded = encode_tagged_val(val).ok_or_else(|| {
-                IdeProviderError::SpecError("argument exceeds maximum nesting depth".to_owned())
-            })?;
-            envelope.push(encoded);
-        }
-        let expr_src = serde_json::to_string(&JsonValue::Array(envelope))
-            .map_err(|e| IdeProviderError::SpecError(format!("serialize query request: {e}")))?;
-
+        let expr_src = encode_query_envelope(&self.core, &hook, effective_args)?;
         let raw = invoke_with_cancel_bridge(
             dispatcher,
             "eval-query",
@@ -665,6 +721,48 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
 }
 
 #[cfg(feature = "wasm-hooks")]
+fn encode_query_envelope(
+    core: &CoreProgram,
+    hook: &ResolvedHook,
+    effective_args: &[JsonValue],
+) -> Result<String, IdeProviderError> {
+    let prefix = match hook.kind {
+        HookKind::Query => "query::",
+        HookKind::Fn => "fn::",
+    };
+    let mut envelope = Vec::with_capacity(1 + effective_args.len());
+    envelope.push(JsonValue::String(format!("{prefix}{}", hook.canonical_name)));
+    for (param, arg) in hook.params.iter().zip(effective_args) {
+        let val = json_to_val_for_type(core, &param.ty, arg)?;
+        let encoded = encode_tagged_val(&val).ok_or_else(|| {
+            IdeProviderError::SpecError("argument exceeds maximum nesting depth".to_owned())
+        })?;
+        envelope.push(encoded);
+    }
+    serde_json::to_string(&JsonValue::Array(envelope))
+        .map_err(|e| IdeProviderError::SpecError(format!("serialize query request: {e}")))
+}
+
+#[cfg(feature = "wasm-hooks")]
+struct WatcherGuard {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(feature = "wasm-hooks")]
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        if let Ok(mut finished) = self.done.0.lock() {
+            *finished = true;
+            self.done.1.notify_one();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
 fn invoke_with_cancel_bridge(
     dispatcher: &WasmComponentDispatcher,
     func: &str,
@@ -676,6 +774,8 @@ fn invoke_with_cancel_bridge(
 ) -> Result<ComponentVal, IdeProviderError> {
     check_cancel(cancel, expected_gen)?;
 
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_flag_bg = Arc::clone(&cancel_flag);
     let done = Arc::new((Mutex::new(false), Condvar::new()));
     let done_bg = Arc::clone(&done);
     let cancel_bg = cancel.clone();
@@ -687,6 +787,7 @@ fn invoke_with_cancel_bridge(
         };
         while !*finished {
             if cancel_bg.is_cancelled() || cancel_bg.is_stale(expected_gen) {
+                cancel_flag_bg.store(true, Ordering::Release);
                 epoch_handle.increment_epoch();
             }
             let Ok((guard, _)) = cvar.wait_timeout(finished, Duration::from_millis(1)) else {
@@ -695,20 +796,20 @@ fn invoke_with_cancel_bridge(
             finished = guard;
         }
     });
+    let watcher_guard = WatcherGuard {
+        done,
+        handle: Some(watcher),
+    };
 
-    let call_res = dispatcher.call_interface_func(
+    let call_res = dispatcher.call_interface_func_cancellable(
         IDE_PROVIDER_INTERFACE,
         func,
         args,
         fuel,
         max_memory_bytes,
+        Some(cancel_flag),
     );
-
-    if let Ok(mut finished) = done.0.lock() {
-        *finished = true;
-        done.1.notify_one();
-    }
-    let _ = watcher.join();
+    drop(watcher_guard);
 
     match call_res {
         Ok(val) => {
@@ -790,13 +891,50 @@ static TOOLCHAIN_CACHE: Mutex<Option<WasmToolchainCache>> = Mutex::new(None);
 type DispatcherCacheKey = ([u8; 32], usize);
 
 #[cfg(feature = "wasm-hooks")]
-static DISPATCHER_CACHE: OnceLock<Mutex<BTreeMap<DispatcherCacheKey, Arc<WasmComponentDispatcher>>>> =
-    OnceLock::new();
+const MAX_DISPATCHER_CACHE_ENTRIES: usize = 16;
 
 #[cfg(feature = "wasm-hooks")]
-fn dispatcher_cache() -> &'static Mutex<BTreeMap<DispatcherCacheKey, Arc<WasmComponentDispatcher>>>
-{
-    DISPATCHER_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+type DispatcherCacheEntries = VecDeque<(DispatcherCacheKey, Arc<WasmComponentDispatcher>)>;
+
+#[cfg(feature = "wasm-hooks")]
+static DISPATCHER_CACHE: OnceLock<Mutex<DispatcherCacheEntries>> = OnceLock::new();
+
+#[cfg(feature = "wasm-hooks")]
+fn dispatcher_cache() -> &'static Mutex<DispatcherCacheEntries> {
+    DISPATCHER_CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn dispatcher_cache_get(key: &DispatcherCacheKey) -> Option<Arc<WasmComponentDispatcher>> {
+    let mut guard = dispatcher_cache().lock().ok()?;
+    let pos = guard.iter().position(|(k, _)| k == key)?;
+    let entry = guard.remove(pos)?;
+    let disp = Arc::clone(&entry.1);
+    guard.push_back(entry);
+    drop(guard);
+    Some(disp)
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn dispatcher_cache_insert(
+    key: DispatcherCacheKey,
+    disp: Arc<WasmComponentDispatcher>,
+) -> Arc<WasmComponentDispatcher> {
+    let Ok(mut guard) = dispatcher_cache().lock() else {
+        return disp;
+    };
+    if let Some(pos) = guard.iter().position(|(k, _)| *k == key)
+        && let Some(entry) = guard.remove(pos)
+    {
+        let existing = Arc::clone(&entry.1);
+        guard.push_back(entry);
+        return existing;
+    }
+    while guard.len() >= MAX_DISPATCHER_CACHE_ENTRIES {
+        guard.pop_front();
+    }
+    guard.push_back((key, Arc::clone(&disp)));
+    disp
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -830,22 +968,19 @@ fn toolchain_cache_key(rustc_ver: &str) -> String {
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn component_cache_key(core: &CoreProgram, ide: &IdeManifestSpec, rustc_ver: &str) -> [u8; 32] {
+fn component_cache_key(lib_rs: &str, shim_rs: &str, rustc_ver: &str) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    kayo_cas_core::update_len_prefixed(&mut hasher, b"kayo-ide-wasm-component/1");
-    kayo_cas_core::update_len_prefixed(&mut hasher, core.semantic_digest.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut hasher, b"kayo-ide-wasm-component/2");
+    kayo_cas_core::update_len_prefixed(&mut hasher, lib_rs.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut hasher, shim_rs.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut hasher, RUNTIME.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut hasher, FLOAT.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, IDE_PROVIDER_WIT.as_bytes());
     kayo_cas_core::update_len_prefixed(
         &mut hasher,
         WasmProfile::IDE_COMPONENT.describe().as_bytes(),
     );
     kayo_cas_core::update_len_prefixed(&mut hasher, rustc_ver.as_bytes());
-    for hook in [&ide.diag, &ide.symbols, &ide.refs, &ide.hover] {
-        kayo_cas_core::update_len_prefixed(
-            &mut hasher,
-            hook.as_deref().unwrap_or("").as_bytes(),
-        );
-    }
     *hasher.finalize().as_bytes()
 }
 
@@ -1190,7 +1325,17 @@ fn build_or_load_component_bytes(
     ide: &IdeManifestSpec,
 ) -> Result<Vec<u8>, String> {
     let version = rustc_version().ok_or("rustc unavailable")?;
-    let cache_key = component_cache_key(core, ide, version);
+    let (lib_rs, shim_rs) = prepare_wasm_sources(core, ide)?;
+    let cache_key = component_cache_key(&lib_rs, &shim_rs, version);
+    build_or_load_component_bytes_with_sources(cache_key, &lib_rs, &shim_rs)
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn build_or_load_component_bytes_with_sources(
+    cache_key: [u8; 32],
+    lib_rs: &str,
+    shim_rs: &str,
+) -> Result<Vec<u8>, String> {
     let hex_key = blake3::Hash::from_bytes(cache_key).to_hex().to_string();
 
     let comp_dir = ide_wasm_cache_root().join("components");
@@ -1219,9 +1364,8 @@ fn build_or_load_component_bytes(
         return Ok(bytes);
     }
 
-    let (lib_rs, shim_rs) = prepare_wasm_sources(core, ide)?;
     let tmp = tempfile::tempdir_in(&comp_dir).map_err(|e| format!("create temp build dir: {e}"))?;
-    let component_bytes = compile_wasm_component_in_dir(&tc, tmp.path(), &lib_rs, &shim_rs)?;
+    let component_bytes = compile_wasm_component_in_dir(&tc, tmp.path(), lib_rs, shim_rs)?;
 
     // Step 2d: atomically publish `.wasm` component bytes to disk cache.
     let staged = tmp.path().join("component.wasm");
@@ -1244,17 +1388,16 @@ fn load_or_build_dispatcher(
     requested_max_memory: usize,
 ) -> Result<Arc<WasmComponentDispatcher>, String> {
     let version = rustc_version().ok_or("rustc unavailable")?;
-    let cache_key = component_cache_key(core, ide, version);
+    let (lib_rs, shim_rs) = prepare_wasm_sources(core, ide)?;
+    let cache_key = component_cache_key(&lib_rs, &shim_rs, version);
     let pool_cap = requested_max_memory.max(DEFAULT_MAX_MEMORY_BYTES);
     let key = (cache_key, pool_cap);
 
-    if let Ok(guard) = dispatcher_cache().lock()
-        && let Some(disp) = guard.get(&key)
-    {
-        return Ok(Arc::clone(disp));
+    if let Some(disp) = dispatcher_cache_get(&key) {
+        return Ok(disp);
     }
 
-    let bytes = build_or_load_component_bytes(core, ide)?;
+    let bytes = build_or_load_component_bytes_with_sources(cache_key, &lib_rs, &shim_rs)?;
     let pool = GuestPoolConfig {
         max_instances: 4,
         max_memory_bytes: pool_cap,
@@ -1270,10 +1413,7 @@ fn load_or_build_dispatcher(
         .map_err(|e| format!("load wasm IDE component dispatcher: {e}"))?,
     );
 
-    if let Ok(mut guard) = dispatcher_cache().lock() {
-        return Ok(Arc::clone(guard.entry(key).or_insert(disp)));
-    }
-    Ok(disp)
+    Ok(dispatcher_cache_insert(key, disp))
 }
 
 // ============================================================================
@@ -1458,7 +1598,7 @@ fn emit_ide_component_shim(core: &CoreProgram, ide: &IdeManifestSpec) -> String 
         out.push_str("        let mut raw = String::new();\n");
         out.push_str("        val.kayo_json(&mut raw);\n");
         out.push_str("        let jv = parse_jval(&raw).ok_or_else(|| String::from(\"invalid JSON from hover hook\"))?;\n");
-        out.push_str("        Ok(project_hover(&jv))\n");
+        out.push_str("        Ok(project_hover(&jv, &docs, Some(uri.as_str())))\n");
     } else {
         out.push_str("        let _ = (docs, uri, byte_offset);\n");
         out.push_str("        Ok(None)\n");
@@ -1530,6 +1670,7 @@ fn emit_analyze_hook_call(
     projector: &str,
 ) {
     let mode = classify_analyze_input_for(hook, |_| false, |_| false);
+    let err_msg = format!("invalid JSON from analyze hook `{}`", hook.canonical_name);
     match mode {
         AnalyzeInputMode::FilesList => {
             out.push_str("        {\n");
@@ -1544,9 +1685,11 @@ fn emit_analyze_hook_call(
             );
             out.push_str("            let mut raw = String::new();\n");
             out.push_str("            val.kayo_json(&mut raw);\n");
-            out.push_str("            if let Some(jv) = parse_jval(&raw) {\n");
-            let _ = writeln!(out, "                {target_vec}.extend({projector}(&jv));");
-            out.push_str("            }\n");
+            let _ = writeln!(
+                out,
+                "            let jv = parse_jval(&raw).ok_or_else(|| String::from({err_msg:?}))?;"
+            );
+            let _ = writeln!(out, "            {target_vec}.extend({projector}(&jv, &docs, None));");
             out.push_str("        }\n");
         }
         AnalyzeInputMode::DocText => {
@@ -1559,9 +1702,14 @@ fn emit_analyze_hook_call(
             );
             out.push_str("            let mut raw = String::new();\n");
             out.push_str("            val.kayo_json(&mut raw);\n");
-            out.push_str("            if let Some(jv) = parse_jval(&raw) {\n");
-            let _ = writeln!(out, "                {target_vec}.extend({projector}(&jv));");
-            out.push_str("            }\n");
+            let _ = writeln!(
+                out,
+                "            let jv = parse_jval(&raw).ok_or_else(|| String::from({err_msg:?}))?;"
+            );
+            let _ = writeln!(
+                out,
+                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str())));"
+            );
             out.push_str("        }\n");
         }
         AnalyzeInputMode::UriAndText => {
@@ -1574,9 +1722,14 @@ fn emit_analyze_hook_call(
             );
             out.push_str("            let mut raw = String::new();\n");
             out.push_str("            val.kayo_json(&mut raw);\n");
-            out.push_str("            if let Some(jv) = parse_jval(&raw) {\n");
-            let _ = writeln!(out, "                {target_vec}.extend({projector}(&jv));");
-            out.push_str("            }\n");
+            let _ = writeln!(
+                out,
+                "            let jv = parse_jval(&raw).ok_or_else(|| String::from({err_msg:?}))?;"
+            );
+            let _ = writeln!(
+                out,
+                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str())));"
+            );
             out.push_str("        }\n");
         }
         AnalyzeInputMode::GrammarAst
@@ -1817,18 +1970,110 @@ fn extract_opt_str(v: Option<&JVal>) -> Option<String> {
     unwrap_opt(v?)?.as_str().map(str::to_owned)
 }
 
-fn extract_span_val(v: &JVal) -> Option<ByteSpan> {
+fn byte_offset_at(src: &str, line: u32, col: u32) -> u32 {
+    let target_line = line.saturating_sub(1);
+    let mut cur_line: u32 = 0;
+    let mut line_start: usize = 0;
+    if target_line > 0 {
+        let mut found = false;
+        for (idx, b) in src.bytes().enumerate() {
+            if b == b'\n' {
+                cur_line += 1;
+                if cur_line == target_line {
+                    line_start = idx + 1;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if !found {
+            return u32::try_from(src.len()).unwrap_or(u32::MAX);
+        }
+    }
+    let line_end = src[line_start..]
+        .find('\n')
+        .map_or(src.len(), |rel| line_start + rel);
+    let steps = col.saturating_sub(1) as usize;
+    let byte_off = src[line_start..line_end]
+        .char_indices()
+        .nth(steps)
+        .map_or(line_end, |(rel, _)| line_start + rel);
+    u32::try_from(byte_off).unwrap_or(u32::MAX)
+}
+
+fn doc_text_for<'a>(
+    docs: &'a [DocInput],
+    uri: Option<&str>,
+    default_uri: Option<&str>,
+) -> Option<&'a str> {
+    if let Some(u) = uri
+        && let Some(d) = docs.iter().find(|d| d.uri == u)
+    {
+        return Some(d.text.as_str());
+    }
+    if let Some(u) = default_uri
+        && let Some(d) = docs.iter().find(|d| d.uri == u)
+    {
+        return Some(d.text.as_str());
+    }
+    if docs.len() == 1 {
+        return Some(docs[0].text.as_str());
+    }
+    None
+}
+
+fn extract_span_val(v: &JVal, doc_text: Option<&str>) -> Option<ByteSpan> {
     let v = unwrap_opt(v)?;
     match v {
         JVal::Obj(fs) => {
-            let start = obj_get(fs, "start")
+            if let (Some(sl), Some(sc), Some(el), Some(ec)) = (
+                obj_get(fs, "start_line").and_then(JVal::as_u32),
+                obj_get(fs, "start_col").and_then(JVal::as_u32),
+                obj_get(fs, "end_line").and_then(JVal::as_u32),
+                obj_get(fs, "end_col").and_then(JVal::as_u32),
+            ) {
+                let text = doc_text?;
+                let start = byte_offset_at(text, sl.max(1), sc.max(1));
+                let end = byte_offset_at(text, el.max(1), ec.max(1));
+                return Some(ByteSpan {
+                    start,
+                    end: end.max(start),
+                });
+            }
+            if let Some(start) = obj_get(fs, "start")
                 .or_else(|| obj_get(fs, "start_byte"))
-                .and_then(JVal::as_u32)?;
-            let end = obj_get(fs, "end")
-                .or_else(|| obj_get(fs, "end_byte"))
                 .and_then(JVal::as_u32)
-                .unwrap_or(start);
-            Some(ByteSpan { start, end: end.max(start) })
+            {
+                let end = obj_get(fs, "end")
+                    .or_else(|| obj_get(fs, "end_byte"))
+                    .and_then(JVal::as_u32)
+                    .unwrap_or(start);
+                if start == 0
+                    && end == 0
+                    && let Some(line) = obj_get(fs, "line").and_then(JVal::as_u32)
+                {
+                    let col = obj_get(fs, "col").and_then(JVal::as_u32).unwrap_or(1);
+                    if (line > 1 || col > 1)
+                        && let Some(text) = doc_text
+                    {
+                        let off = byte_offset_at(text, line.max(1), col.max(1));
+                        return Some(ByteSpan { start: off, end: off });
+                    }
+                }
+                return Some(ByteSpan {
+                    start,
+                    end: end.max(start),
+                });
+            }
+            if let Some(line) = obj_get(fs, "line").and_then(JVal::as_u32)
+                && line > 0
+                && let Some(text) = doc_text
+            {
+                let col = obj_get(fs, "col").and_then(JVal::as_u32).unwrap_or(1).max(1);
+                let off = byte_offset_at(text, line, col);
+                return Some(ByteSpan { start: off, end: off });
+            }
+            None
         }
         JVal::Arr(xs) if xs.len() >= 2 => {
             let start = xs[0].as_u32()?;
@@ -1839,17 +2084,55 @@ fn extract_span_val(v: &JVal) -> Option<ByteSpan> {
     }
 }
 
-fn extract_span_field(obj: &[(String, JVal)], field: &str) -> Option<ByteSpan> {
+fn extract_span_field(
+    obj: &[(String, JVal)],
+    field: &str,
+    doc_text: Option<&str>,
+) -> Option<ByteSpan> {
     if let Some(sv) = obj_get(obj, field)
-        && let Some(sp) = extract_span_val(sv)
+        && let Some(sp) = extract_span_val(sv, doc_text)
     {
         return Some(sp);
     }
-    if field == "span"
-        && let Some(start) = obj_get(obj, "start").and_then(JVal::as_u32)
-    {
-        let end = obj_get(obj, "end").and_then(JVal::as_u32).unwrap_or(start);
-        return Some(ByteSpan { start, end: end.max(start) });
+    if field == "span" {
+        if let (Some(sl), Some(sc), Some(el), Some(ec)) = (
+            obj_get(obj, "start_line").and_then(JVal::as_u32),
+            obj_get(obj, "start_col").and_then(JVal::as_u32),
+            obj_get(obj, "end_line").and_then(JVal::as_u32),
+            obj_get(obj, "end_col").and_then(JVal::as_u32),
+        ) && let Some(text) = doc_text
+        {
+            let start = byte_offset_at(text, sl.max(1), sc.max(1));
+            let end = byte_offset_at(text, el.max(1), ec.max(1));
+            return Some(ByteSpan {
+                start,
+                end: end.max(start),
+            });
+        }
+        if let Some(start) = obj_get(obj, "start").and_then(JVal::as_u32) {
+            let end = obj_get(obj, "end").and_then(JVal::as_u32).unwrap_or(start);
+            if start == 0
+                && end == 0
+                && let Some(line) = obj_get(obj, "line").and_then(JVal::as_u32)
+            {
+                let col = obj_get(obj, "col").and_then(JVal::as_u32).unwrap_or(1);
+                if (line > 1 || col > 1)
+                    && let Some(text) = doc_text
+                {
+                    let off = byte_offset_at(text, line.max(1), col.max(1));
+                    return Some(ByteSpan { start: off, end: off });
+                }
+            }
+            return Some(ByteSpan { start, end: end.max(start) });
+        }
+        if let Some(line) = obj_get(obj, "line").and_then(JVal::as_u32)
+            && line > 0
+            && let Some(text) = doc_text
+        {
+            let col = obj_get(obj, "col").and_then(JVal::as_u32).unwrap_or(1).max(1);
+            let off = byte_offset_at(text, line, col);
+            return Some(ByteSpan { start: off, end: off });
+        }
     }
     None
 }
@@ -1873,7 +2156,7 @@ fn extract_severity(v: Option<&JVal>) -> String {
     }
 }
 
-fn project_diags(v: &JVal) -> Vec<Diag> {
+fn project_diags(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<Diag> {
     let Some(items) = unwrap_opt(v).and_then(JVal::as_arr) else {
         return Vec::new();
     };
@@ -1886,7 +2169,8 @@ fn project_diags(v: &JVal) -> Vec<Diag> {
             continue;
         };
         let uri = extract_opt_str(obj_get(obj, "uri"));
-        let span = extract_span_field(obj, "span").unwrap_or(ByteSpan { start: 0, end: 0 });
+        let doc_text = doc_text_for(docs, uri.as_deref(), default_uri);
+        let span = extract_span_field(obj, "span", doc_text).unwrap_or(ByteSpan { start: 0, end: 0 });
         let severity = extract_severity(obj_get(obj, "severity"));
         let code = extract_opt_str(obj_get(obj, "code"));
         let hint = extract_opt_str(obj_get(obj, "hint"));
@@ -1900,8 +2184,13 @@ fn project_diags(v: &JVal) -> Vec<Diag> {
                         let robj = unwrap_opt(r)?.as_obj()?;
                         let rmsg = obj_get(robj, "message")?.as_str()?.to_owned();
                         let ruri = extract_opt_str(obj_get(robj, "uri"));
-                        let rspan =
-                            extract_span_field(robj, "span").unwrap_or(ByteSpan { start: 0, end: 0 });
+                        let rtext = doc_text_for(
+                            docs,
+                            ruri.as_deref().or(uri.as_deref()),
+                            default_uri,
+                        );
+                        let rspan = extract_span_field(robj, "span", rtext)
+                            .unwrap_or(ByteSpan { start: 0, end: 0 });
                         Some(RelatedInfo {
                             uri: ruri,
                             span: rspan,
@@ -1924,7 +2213,7 @@ fn project_diags(v: &JVal) -> Vec<Diag> {
     out
 }
 
-fn project_symbols(v: &JVal) -> Vec<Symbol> {
+fn project_symbols(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<Symbol> {
     let Some(items) = unwrap_opt(v).and_then(JVal::as_arr) else {
         return Vec::new();
     };
@@ -1937,12 +2226,13 @@ fn project_symbols(v: &JVal) -> Vec<Symbol> {
             continue;
         };
         let uri = extract_opt_str(obj_get(obj, "uri"));
+        let doc_text = doc_text_for(docs, uri.as_deref(), default_uri);
         let kind = obj_get(obj, "kind")
             .and_then(JVal::as_str)
             .unwrap_or("symbol")
             .to_owned();
-        let span = extract_span_field(obj, "span").unwrap_or(ByteSpan { start: 0, end: 0 });
-        let selection_span = extract_span_field(obj, "selection_span");
+        let span = extract_span_field(obj, "span", doc_text).unwrap_or(ByteSpan { start: 0, end: 0 });
+        let selection_span = extract_span_field(obj, "selection_span", doc_text);
         let detail = extract_opt_str(obj_get(obj, "detail"));
         let container = extract_opt_str(obj_get(obj, "container"));
         out.push(Symbol {
@@ -1958,7 +2248,7 @@ fn project_symbols(v: &JVal) -> Vec<Symbol> {
     out
 }
 
-fn project_refs(v: &JVal) -> Vec<SymRef> {
+fn project_refs(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Vec<SymRef> {
     let Some(items) = unwrap_opt(v).and_then(JVal::as_arr) else {
         return Vec::new();
     };
@@ -1967,16 +2257,24 @@ fn project_refs(v: &JVal) -> Vec<SymRef> {
         let Some(obj) = unwrap_opt(item).and_then(JVal::as_obj) else {
             continue;
         };
-        let Some(use_span) = extract_span_field(obj, "use_span") else {
+        let use_uri = extract_opt_str(obj_get(obj, "use_uri"));
+        let def_uri = extract_opt_str(obj_get(obj, "def_uri"));
+        let use_text = doc_text_for(docs, use_uri.as_deref(), default_uri);
+        let def_text = doc_text_for(
+            docs,
+            def_uri.as_deref().or(use_uri.as_deref()),
+            default_uri,
+        );
+        let Some(use_span) = extract_span_field(obj, "use_span", use_text) else {
             continue;
         };
-        let Some(def_span) = extract_span_field(obj, "def_span") else {
+        let Some(def_span) = extract_span_field(obj, "def_span", def_text) else {
             continue;
         };
         out.push(SymRef {
-            use_uri: extract_opt_str(obj_get(obj, "use_uri")),
+            use_uri,
             use_span,
-            def_uri: extract_opt_str(obj_get(obj, "def_uri")),
+            def_uri,
             def_span,
             name: extract_opt_str(obj_get(obj, "name")),
             kind: extract_opt_str(obj_get(obj, "kind")),
@@ -1985,11 +2283,12 @@ fn project_refs(v: &JVal) -> Vec<SymRef> {
     out
 }
 
-fn project_hover(v: &JVal) -> Option<Hover> {
+fn project_hover(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Option<Hover> {
     let obj = unwrap_opt(v)?.as_obj()?;
     let markdown = obj_get(obj, "markdown")?.as_str()?.to_owned();
     let uri = extract_opt_str(obj_get(obj, "uri"));
-    let span = extract_span_field(obj, "span");
+    let doc_text = doc_text_for(docs, uri.as_deref(), default_uri);
+    let span = extract_span_field(obj, "span", doc_text);
     Some(Hover {
         uri,
         span,
@@ -3091,6 +3390,31 @@ enum Data<'a> {
 }
 
 #[cfg(feature = "wasm-hooks")]
+fn builtin_span_fields() -> &'static [FieldDecl] {
+    static FIELDS: OnceLock<[FieldDecl; 4]> = OnceLock::new();
+    FIELDS.get_or_init(|| {
+        [
+            FieldDecl {
+                name: "start".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "end".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "line".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "col".to_owned(),
+                ty: TypeExpr::U64,
+            },
+        ]
+    })
+}
+
+#[cfg(feature = "wasm-hooks")]
 fn lookup_data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
     if let Some(s) = core.structs.iter().find(|s| s.name == name) {
         return Some(Data::Struct {
@@ -3121,6 +3445,12 @@ fn lookup_data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
     machine("Tapes")
         .map(Data::Tapes)
         .or_else(|| machine("__Step").map(Data::Step))
+        .or_else(|| {
+            (name == "Span").then(|| Data::Struct {
+                params: &[],
+                fields: builtin_span_fields(),
+            })
+        })
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -3832,5 +4162,247 @@ pub fn pure_hover(files: List<(Str, Str)>, uri: Str, offset: U64) -> Option<Pure
                 .expect("core_eval pure hover")
         );
         assert!(wasm.ran_in_wasm());
+
+        // Out-of-bounds hover coordinates must return Ok(None) instead of clamping to offset 0.
+        assert_eq!(
+            wasm.hover(&docs, "file:///a.pure", 99, 1, &cancel)
+                .expect("OOB line hover"),
+            None
+        );
+        assert_eq!(
+            wasm.hover(&docs, "file:///a.pure", 0, 0, &cancel)
+                .expect("zero line/col hover"),
+            None
+        );
+    }
+
+    #[test]
+    fn wasm_component_cache_invalidates_when_world2_query_body_changes() {
+        let spec_v1 = r#"
+pub struct QSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct QDiag {
+    span: QSpan,
+    message: Str,
+}
+
+query q_diag(text: Str) -> List<QDiag> {
+    let _ = text;
+    [new QDiag {
+        span: new QSpan { start: 0, end: 0 },
+        message: "v1-message",
+    }]
+}
+"#;
+        let spec_v2 = r#"
+pub struct QSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct QDiag {
+    span: QSpan,
+    message: Str,
+}
+
+query q_diag(text: Str) -> List<QDiag> {
+    let _ = text;
+    [new QDiag {
+        span: new QSpan { start: 0, end: 0 },
+        message: "v2-message-updated",
+    }]
+}
+"#;
+        let core_v1 = Arc::new(elaborate_spec(spec_v1).expect("elaborate v1"));
+        let core_v2 = Arc::new(elaborate_spec(spec_v2).expect("elaborate v2"));
+        assert_eq!(
+            core_v1.semantic_digest, core_v2.semantic_digest,
+            "World-2 query edit leaves World-1 semantic_digest unchanged"
+        );
+        let ide = IdeManifestSpec {
+            diag: Some("q_diag".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+
+        let ver = rustc_version().expect("rustc");
+        let (lib1, shim1) = prepare_wasm_sources(&core_v1, &ide).expect("sources v1");
+        let (lib2, shim2) = prepare_wasm_sources(&core_v2, &ide).expect("sources v2");
+        assert_ne!(
+            component_cache_key(&lib1, &shim1, ver),
+            component_cache_key(&lib2, &shim2, ver),
+            "component_cache_key MUST change when a World-2 query body is edited"
+        );
+
+        let docs = BTreeMap::from([("file:///doc.txt".to_owned(), "hello".to_owned())]);
+        let cancel = CancelToken::new();
+        let p1 = WasmComponentIdeProvider::new(core_v1, Some(ide.clone()), "q_v1".to_owned());
+        let p2 = WasmComponentIdeProvider::new(core_v2, Some(ide), "q_v2".to_owned());
+        let out1 = p1
+            .analyze(&docs, Some("file:///doc.txt"), &cancel)
+            .expect("v1 analyze");
+        let out2 = p2
+            .analyze(&docs, Some("file:///doc.txt"), &cancel)
+            .expect("v2 analyze");
+        assert!(p1.ran_in_wasm() && p2.ran_in_wasm());
+        assert_eq!(out1.diagnostics[0].message, "v1-message");
+        assert_eq!(out2.diagnostics[0].message, "v2-message-updated");
+    }
+
+    #[test]
+    fn wasm_strict_sandbox_refuses_span_of_and_compile_errors_never_fall_back() {
+        let cancel = CancelToken::new();
+        let (_ir_proj, _ir_eval, _ir_native, ir_wasm) = load_ide_fixture("toy_ir");
+        let strict_ir = ir_wasm.with_strict_sandbox(true);
+        assert!(strict_ir.strict_sandbox());
+        let ir_uri = "file:///entry.tir";
+        let ir_docs = BTreeMap::from([(ir_uri.to_owned(), "block entry { ret 1; }\n".to_owned())]);
+        let err = strict_ir
+            .analyze(&ir_docs, Some(ir_uri), &cancel)
+            .expect_err("strict sandbox must refuse uses_span_of");
+        assert!(matches!(err, IdeProviderError::SpecError(_)), "{err:?}");
+        let hover_err = strict_ir
+            .hover(&ir_docs, ir_uri, 1, 1, &cancel)
+            .expect_err("strict sandbox hover must refuse uses_span_of");
+        assert!(matches!(hover_err, IdeProviderError::SpecError(_)), "{hover_err:?}");
+        let query_err = strict_ir
+            .eval_query("check", &[json!("block entry {}")], &cancel)
+            .expect_err("strict sandbox eval_query must refuse uses_span_of");
+        assert!(matches!(query_err, IdeProviderError::SpecError(_)), "{query_err:?}");
+
+        // Even when strict_sandbox == false, a warm_dispatcher() compile failure must NEVER
+        // silently fall back to host CoreEval.
+        let grammar_src = r#"
+pub enum Tok {
+    Val(Str),
+}
+
+tokens GLex {
+    A: Str = "a",
+}
+
+pub grammar G: GLex <-> Tok {
+    Tok {
+        A(v) <-> Tok::Val(v);
+    }
+}
+
+pub fn direct_diag(src: Str) -> List<Str> {
+    let _ = src;
+    []
+}
+"#;
+        let broken_core = elaborate_spec(grammar_src)
+            .expect("elaborate")
+            .try_reseal(|draft| {
+                for g in &mut draft.grammars {
+                    g.token_dfas.clear();
+                }
+            })
+            .expect("reseal");
+        let ide = IdeManifestSpec {
+            diag: Some("direct_diag".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let non_strict =
+            WasmComponentIdeProvider::new(Arc::new(broken_core), Some(ide), "broken".to_owned());
+        assert!(!non_strict.strict_sandbox());
+        assert!(!non_strict.uses_span_of());
+        let docs = BTreeMap::from([("file:///a.txt".to_owned(), "a".to_owned())]);
+        let compile_err = non_strict
+            .analyze(&docs, Some("file:///a.txt"), &cancel)
+            .expect_err("warm_dispatcher failure must return SpecError even in non-strict mode");
+        assert!(
+            matches!(compile_err, IdeProviderError::SpecError(ref msg) if msg.contains("wasm sandbox unavailable")),
+            "unexpected error: {compile_err:?}"
+        );
+    }
+
+    #[test]
+    fn wasm_line_col_span_fallback_and_builtin_span_match_core_eval() {
+        let src = r#"
+pub struct LcRange {
+    start_line: U64,
+    start_col: U64,
+    end_line: U64,
+    end_col: U64,
+}
+
+pub struct LcDiag {
+    span: LcRange,
+    message: Str,
+}
+
+pub struct ZeroByteSpan {
+    start: U64,
+    end: U64,
+    line: U64,
+    col: U64,
+}
+
+pub struct ZeroByteSpanDiag {
+    span: ZeroByteSpan,
+    message: Str,
+}
+
+pub fn lc_diag(text: Str) -> List<LcDiag> {
+    let _ = text;
+    [new LcDiag {
+        span: new LcRange {
+            start_line: 2,
+            start_col: 2,
+            end_line: 2,
+            end_col: 4,
+        },
+        message: "line-col-range",
+    }]
+}
+
+pub fn zb_diag(text: Str) -> List<ZeroByteSpanDiag> {
+    let _ = text;
+    [new ZeroByteSpanDiag {
+        span: new ZeroByteSpan { start: 0, end: 0, line: 2, col: 3 },
+        message: "zero-byte-line-col",
+    }]
+}
+
+pub fn span_len(sp: Span) -> U64 {
+    sp.end - sp.start
+}
+"#;
+        let core = Arc::new(elaborate_spec(src).expect("elaborate line-col spec"));
+        let docs = BTreeMap::from([("file:///sample.txt".to_owned(), "ab\nλxyz\nef".to_owned())]);
+        let cancel = CancelToken::new();
+
+        for hook in ["lc_diag", "zb_diag"] {
+            let ide = IdeManifestSpec {
+                diag: Some(hook.to_owned()),
+                ..IdeManifestSpec::default()
+            };
+            let core_eval =
+                CoreEvalIdeProvider::new(Arc::clone(&core), Some(ide.clone()), hook.to_owned());
+            let wasm = WasmComponentIdeProvider::new(Arc::clone(&core), Some(ide), hook.to_owned())
+                .with_strict_sandbox(true);
+            let expected = core_eval
+                .analyze(&docs, Some("file:///sample.txt"), &cancel)
+                .expect("core_eval analyze");
+            let actual = wasm
+                .analyze(&docs, Some("file:///sample.txt"), &cancel)
+                .expect("wasm analyze");
+            assert!(wasm.ran_in_wasm());
+            assert_eq!(actual, expected, "span fallback parity mismatch for {hook}");
+        }
+
+        let wasm_span = WasmComponentIdeProvider::new(core, None, "span_q".to_owned())
+            .with_strict_sandbox(true);
+        let span_arg = json!({"start": 5, "end": 19, "line": 1, "col": 6});
+        assert_eq!(
+            wasm_span
+                .eval_query("span_len", &[span_arg], &cancel)
+                .expect("wasm span_len"),
+            json!(14)
+        );
     }
 }

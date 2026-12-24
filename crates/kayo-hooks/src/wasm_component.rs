@@ -18,7 +18,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker, Type, Val};
@@ -78,7 +78,7 @@ fn classify_component_error(err: &wasmtime::Error) -> HookError {
         matches!(
             cause.downcast_ref::<wasmtime::Trap>(),
             Some(wasmtime::Trap::Interrupt)
-        )
+        ) || cause.to_string() == EPOCH_INTERRUPTED_MSG
     }) {
         return HookError::GuestResourceExhausted(EPOCH_INTERRUPTED_MSG.to_owned());
     }
@@ -701,12 +701,46 @@ impl WasmComponentDispatcher {
         fuel: u64,
         max_memory_bytes: usize,
     ) -> Result<ComponentVal, HookError> {
+        self.call_interface_func_cancellable(iface, func, args, fuel, max_memory_bytes, None)
+    }
+
+    /// Invokes a function exported from `iface` with explicit per-call `fuel`, `max_memory_bytes`,
+    /// and an optional per-call `cancel_flag`.
+    ///
+    /// When `cancel_flag` is `Some(flag)` and [`WasmProfile::epoch_interruption`] is enabled, the
+    /// store's epoch deadline callback checks `flag` on every engine epoch tick: if `flag` is set,
+    /// the call aborts with [`EPOCH_INTERRUPTED_MSG`]; otherwise the deadline advances so
+    /// cancelling an unrelated concurrent call on the same shared [`Engine`] never aborts this
+    /// call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::UnknownHook`] if `iface#func` is not exported,
+    /// [`HookError::DomainError`] if `args` do not match the WIT parameter signature,
+    /// [`HookError::GuestResourceExhausted`] on fuel, memory, pool, or epoch-interrupt limits,
+    /// [`HookError::GuestTrap`] if the guest traps, or [`HookError::Host`] on host failure.
+    pub fn call_interface_func_cancellable(
+        &self,
+        iface: &str,
+        func: &str,
+        args: &[ComponentVal],
+        fuel: u64,
+        max_memory_bytes: usize,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<ComponentVal, HookError> {
         let target = self.resolve_or_unknown(Some(iface), func)?;
         let params = encode_params(target, args)?;
         let mut results = vec![Val::Bool(false); target.results.len()];
         let mut remaining_fuel = fuel;
         let account = CallAccount::new(max_memory_bytes, Arc::clone(&self.memory_pool));
-        self.invoke_resolved(target, &params, &mut results, &mut remaining_fuel, account)?;
+        self.invoke_resolved(
+            target,
+            &params,
+            &mut results,
+            &mut remaining_fuel,
+            account,
+            cancel_flag,
+        )?;
         let values = results
             .iter()
             .zip(&target.results)
@@ -746,6 +780,7 @@ impl WasmComponentDispatcher {
             &mut results,
             &mut fuel,
             self.new_call_account(),
+            None,
         );
         let result = called.and_then(|()| {
             let values = results
@@ -813,7 +848,7 @@ impl WasmComponentDispatcher {
             })
             .collect();
         let mut fuel = fuel_budget;
-        self.invoke_resolved(target, &params, results, &mut fuel, account)?;
+        self.invoke_resolved(target, &params, results, &mut fuel, account, None)?;
         results.iter_mut().for_each(canonicalize_val_nans);
         Ok(fuel)
     }
@@ -841,6 +876,7 @@ impl WasmComponentDispatcher {
         results: &mut [Val],
         fuel: &mut u64,
         account: Arc<CallAccount>,
+        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<(), HookError> {
         let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
         let _guard = ActiveCallGuard {
@@ -855,6 +891,15 @@ impl WasmComponentDispatcher {
         store.limiter(|state| &mut state.limits);
         if self.profile.epoch_interruption {
             store.set_epoch_deadline(1);
+            if let Some(flag) = cancel_flag {
+                store.epoch_deadline_callback(move |_| {
+                    if flag.load(Ordering::Acquire) {
+                        Err(wasmtime::Error::msg(EPOCH_INTERRUPTED_MSG))
+                    } else {
+                        Ok(wasmtime::UpdateDeadline::Continue(1))
+                    }
+                });
+            }
         }
         store
             .set_fuel(*fuel)
@@ -2796,6 +2841,104 @@ mod tests {
             matches!(fuel_err, HookError::GuestResourceExhausted(_))
                 && !super::is_epoch_interrupted(&fuel_err),
             "expected non-epoch GuestResourceExhausted, got: {fuel_err:?}"
+        );
+    }
+
+    #[test]
+    fn ide_profile_per_call_epoch_isolation_does_not_abort_sibling_call() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let comp = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "spin") (result i32)
+                        (loop $l (br $l))
+                        (i32.const 0)
+                    )
+                    (func (export "work") (param $n i32) (result i32)
+                        (local $i i32)
+                        (local $acc i32)
+                        (block $done
+                            (loop $l
+                                (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+                                (local.set $acc (i32.add (local.get $acc) (i32.const 1)))
+                                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                                (br $l)
+                            )
+                        )
+                        (local.get $acc)
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $spin (result u32) (canon lift (core func $i "spin")))
+                (func $work (param "n" u32) (result u32) (canon lift (core func $i "work")))
+                (instance $p
+                    (export "spin" (func $spin))
+                    (export "work" (func $work))
+                )
+                (export "kayo:ide-provider/test@0.1.0" (instance $p))
+            )"#,
+        );
+        let disp = Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes_with_profile(
+                &comp,
+                crate::WasmProfile::IDE_COMPONENT,
+                GuestPoolConfig {
+                    max_instances: 4,
+                    fuel_per_call: u64::MAX / 2,
+                    ..GuestPoolConfig::default()
+                },
+            )
+            .expect("IDE_COMPONENT compiles"),
+        );
+
+        let cancel_a = Arc::new(AtomicBool::new(false));
+        let cancel_b = Arc::new(AtomicBool::new(false));
+        let disp_a = Arc::clone(&disp);
+        let flag_a = Arc::clone(&cancel_a);
+        let handle_a = std::thread::spawn(move || {
+            disp_a.call_interface_func_cancellable(
+                "kayo:ide-provider/test@0.1.0",
+                "spin",
+                &[],
+                u64::MAX / 2,
+                4 * 1024 * 1024,
+                Some(flag_a),
+            )
+        });
+
+        let disp_b = Arc::clone(&disp);
+        let flag_b = Arc::clone(&cancel_b);
+        let handle_b = std::thread::spawn(move || {
+            disp_b.call_interface_func_cancellable(
+                "kayo:ide-provider/test@0.1.0",
+                "work",
+                &[ComponentVal::U32(5_000_000)],
+                u64::MAX / 2,
+                4 * 1024 * 1024,
+                Some(flag_b),
+            )
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cancel_a.store(true, Ordering::Release);
+        let epoch_handle = disp.epoch_handle();
+        for _ in 0..50 {
+            epoch_handle.increment_epoch();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let res_a = handle_a.join().expect("thread A panicked");
+        let res_b = handle_b.join().expect("thread B panicked");
+        let err_a = res_a.expect_err("cancelled call A must abort");
+        assert!(
+            super::is_epoch_interrupted(&err_a),
+            "expected epoch interrupt for call A, got: {err_a:?}"
+        );
+        assert_eq!(
+            res_b.expect("uncancelled sibling call B must succeed"),
+            ComponentVal::U32(5_000_000)
         );
     }
 }

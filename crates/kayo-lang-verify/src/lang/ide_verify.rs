@@ -3,11 +3,12 @@
 //! `try_law` probing for IDE and `kayo inspect` surfaces.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use super::ast::TopItem;
 use super::cache::{ArtifactCache, ToolchainId};
-use super::core_ir::CoreProgram;
+use super::core_ir::{CoreProgram, DeclNamespace};
 use super::ide::{IdeRange, LawProofEntry, LawProofStatus, LineIndex, LineText};
 use super::ide_contract::{
     CancelToken, IdeCodeLens, IdeInlayHint, IdeProviderError, IdeVerifyOverlayProvider,
@@ -15,6 +16,7 @@ use super::ide_contract::{
 };
 use super::parser::parse_program;
 use super::prove;
+use super::span::LangError;
 
 /// Verification-overlay provider serving cached Z3 proof verdicts and hillclimb surviving-mutant
 /// counts for `codeLens`/`inlayHint` without ever invoking Z3 or live mutation testing during
@@ -27,6 +29,7 @@ use super::prove;
 pub struct CachedVerifyOverlayProvider {
     core: Arc<CoreProgram>,
     spec_source: Option<String>,
+    entry_path: Option<PathBuf>,
     cache: Option<Arc<dyn ArtifactCache>>,
     toolchain: ToolchainId,
     cached_laws: RwLock<BTreeMap<String, LawProofEntry>>,
@@ -40,6 +43,7 @@ impl std::fmt::Debug for CachedVerifyOverlayProvider {
         f.debug_struct("CachedVerifyOverlayProvider")
             .field("world1_digest", &self.core.semantic_digest)
             .field("has_spec_source", &self.spec_source.is_some())
+            .field("entry_path", &self.entry_path)
             .field("has_artifact_cache", &self.cache.is_some())
             .field("cached_law_entries", &cached_count)
             .field("surviving_mutant_decls", &mutant_count)
@@ -55,6 +59,7 @@ impl CachedVerifyOverlayProvider {
         Self {
             core,
             spec_source: None,
+            entry_path: None,
             cache: None,
             toolchain: ToolchainId::current(),
             cached_laws: RwLock::new(BTreeMap::new()),
@@ -67,6 +72,15 @@ impl CachedVerifyOverlayProvider {
     #[must_use]
     pub fn with_spec_source(mut self, spec_source: impl Into<String>) -> Self {
         self.spec_source = Some(spec_source.into());
+        self
+    }
+
+    /// Attaches the entry `.kayo` module path so multi-file [`IdeVerifyOverlayProvider::try_law`]
+    /// elaborates against the full module graph via
+    /// [`crate::lang::load_and_elaborate_with_overrides`].
+    #[must_use]
+    pub fn with_entry_path(mut self, path: PathBuf) -> Self {
+        self.entry_path = Some(path);
         self
     }
 
@@ -124,44 +138,112 @@ impl CachedVerifyOverlayProvider {
 
     /// Looks up a cached [`LawProofEntry`] for `law_name` from the in-memory map or the optional
     /// [`ArtifactCache`] (strictly read-only; never spawns Z3).
+    ///
+    /// Matches both canonical (`mod__law`) and unqualified source names.
     #[must_use]
     pub fn cached_law_verdict(&self, law_name: &str) -> Option<LawProofEntry> {
         if let Ok(guard) = self.cached_laws.read()
-            && let Some(entry) = guard.get(law_name)
+            && let Some(entry) = self.lookup_decl_in_map(&guard, DeclNamespace::Law, law_name, None)
         {
             return Some(entry.clone());
         }
         let cache = self.cache.as_deref()?;
-        prove::lookup_cached_law_verdicts(&self.core, cache, &self.toolchain)
-            .remove(law_name)
+        let from_cas = prove::lookup_cached_law_verdicts(&self.core, cache, &self.toolchain);
+        self.lookup_decl_in_map(&from_cas, DeclNamespace::Law, law_name, None)
+            .cloned()
     }
 
     /// Runs live Z3 law verification for `self.core` (reusing and persisting to `self.cache`
     /// when configured), populates the in-memory cache, and returns the resulting verdicts.
     ///
-    /// Intended for explicit CLI flows (`kayo inspect --prove`) and asynchronous background tasks
-    /// in `kayo lsp` followed by `workspace/codeLens/refresh`.
-    #[must_use]
-    pub fn warm_prove_laws(&self, rlimit: Option<u32>) -> Vec<LawProofEntry> {
+    /// Propagates prover or sealing errors as [`LangError`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] if `self.core` is unsealed or Z3 fails to spawn/execute.
+    pub fn try_warm_prove_laws(&self, rlimit: Option<u32>) -> Result<Vec<LawProofEntry>, LangError> {
         let report = prove::prove_core_laws_with_z3_rlimit(
             &self.core,
             self.cache.as_deref(),
             Some(&self.toolchain),
             rlimit,
-        );
-        let laws = report.map_or_else(|_| Vec::new(), |r| r.laws);
-        self.set_cached_laws(laws.clone());
-        laws
+        )?;
+        self.set_cached_laws(report.laws.clone());
+        Ok(report.laws)
     }
 
-    fn resolve_cached_map(&self, needed_laws: &[LawAnchor]) -> BTreeMap<String, LawProofEntry> {
+    /// Compatibility wrapper around [`Self::try_warm_prove_laws`] that returns an empty vector on
+    /// prover failure. New callers should prefer [`Self::try_warm_prove_laws`].
+    #[must_use]
+    pub fn warm_prove_laws(&self, rlimit: Option<u32>) -> Vec<LawProofEntry> {
+        self.try_warm_prove_laws(rlimit).unwrap_or_default()
+    }
+
+    fn lookup_decl_in_map<'a, T>(
+        &self,
+        map: &'a BTreeMap<String, T>,
+        ns: DeclNamespace,
+        name: &str,
+        uri: Option<&str>,
+    ) -> Option<&'a T> {
+        if let Some(found) = map.get(name) {
+            return Some(found);
+        }
+        let matches: Vec<(&String, &T)> = map
+            .iter()
+            .filter(|(k, _)| {
+                self.core.decl_modules.source_name(k) == name
+                    || k.rsplit_once("__").is_some_and(|(_, local)| local == name)
+            })
+            .collect();
+        if matches.len() == 1 {
+            return Some(matches[0].1);
+        }
+        let uri_stem = uri.and_then(|u| {
+            let tail = u.rsplit('/').next().unwrap_or(u);
+            tail.strip_suffix(".kayo")
+        });
+        if let Some(stem) = uri_stem {
+            let suffix = format!("::{stem}");
+            let prefix = format!("{stem}__");
+            let mid = format!("__{stem}__");
+            if let Some((_, val)) = matches.iter().find(|(k, _)| {
+                self.core
+                    .decl_modules
+                    .get(ns, k)
+                    .is_some_and(|owner| owner == stem || owner.ends_with(&suffix))
+                    || k.starts_with(&prefix)
+                    || k.contains(&mid)
+            }) {
+                return Some(*val);
+            }
+        }
+        if let Some(root) = self.core.modules.last().map(|m| m.id.as_str())
+            && let Some((_, val)) = matches.iter().find(|(k, _)| {
+                self.core
+                    .decl_modules
+                    .get(ns, k)
+                    .is_some_and(|owner| owner == root)
+            })
+        {
+            return Some(*val);
+        }
+        matches.first().map(|(_, v)| *v)
+    }
+
+    fn resolve_cached_map(
+        &self,
+        needed_laws: &[LawAnchor],
+        uri: Option<&str>,
+    ) -> BTreeMap<String, LawProofEntry> {
         let mut resolved = self
             .cached_laws
             .read()
             .map_or_else(|_| BTreeMap::new(), |guard| guard.clone());
-        let any_missing = needed_laws
-            .iter()
-            .any(|anchor| !resolved.contains_key(&anchor.name));
+        let any_missing = needed_laws.iter().any(|anchor| {
+            self.lookup_decl_in_map(&resolved, DeclNamespace::Law, &anchor.name, uri)
+                .is_none()
+        });
         if any_missing && let Some(cache) = self.cache.as_deref() {
             let from_cas = prove::lookup_cached_law_verdicts(&self.core, cache, &self.toolchain);
             for (name, entry) in from_cas {
@@ -189,7 +271,7 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
             return Err(IdeProviderError::Cancelled);
         }
         let anchors = extract_decl_anchors(text);
-        let cached = self.resolve_cached_map(&anchors.laws);
+        let cached = self.resolve_cached_map(&anchors.laws, Some(uri));
         let mutants = self.surviving_mutants_snapshot();
         let mut lenses = Vec::with_capacity(anchors.laws.len());
 
@@ -197,8 +279,11 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
             if cancel.is_cancelled() {
                 return Err(IdeProviderError::Cancelled);
             }
-            let entry = cached.get(&law.name);
-            let surviving = mutants.get(&law.name).copied().filter(|&n| n > 0);
+            let entry = self.lookup_decl_in_map(&cached, DeclNamespace::Law, &law.name, Some(uri));
+            let surviving = self
+                .lookup_decl_in_map(&mutants, DeclNamespace::Law, &law.name, Some(uri))
+                .copied()
+                .filter(|&n| n > 0);
             let title = format_law_overlay_title(entry, surviving);
             let command = if entry.is_some() {
                 "kayo.showProof"
@@ -217,7 +302,8 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
             if cancel.is_cancelled() {
                 return Err(IdeProviderError::Cancelled);
             }
-            if let Some(&n) = mutants.get(&decl.name)
+            if let Some(&n) =
+                self.lookup_decl_in_map(&mutants, DeclNamespace::Value, &decl.name, Some(uri))
                 && n > 0
             {
                 lenses.push(IdeCodeLens {
@@ -234,7 +320,7 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
 
     fn inlay_hints(
         &self,
-        _uri: &str,
+        uri: &str,
         text: &str,
         cancel: &CancelToken,
     ) -> Result<Vec<IdeInlayHint>, IdeProviderError> {
@@ -242,7 +328,7 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
             return Err(IdeProviderError::Cancelled);
         }
         let anchors = extract_decl_anchors(text);
-        let cached = self.resolve_cached_map(&anchors.laws);
+        let cached = self.resolve_cached_map(&anchors.laws, Some(uri));
         let mutants = self.surviving_mutants_snapshot();
         let mut hints = Vec::with_capacity(anchors.laws.len());
 
@@ -250,8 +336,11 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
             if cancel.is_cancelled() {
                 return Err(IdeProviderError::Cancelled);
             }
-            let entry = cached.get(&law.name);
-            let surviving = mutants.get(&law.name).copied().filter(|&n| n > 0);
+            let entry = self.lookup_decl_in_map(&cached, DeclNamespace::Law, &law.name, Some(uri));
+            let surviving = self
+                .lookup_decl_in_map(&mutants, DeclNamespace::Law, &law.name, Some(uri))
+                .copied()
+                .filter(|&n| n > 0);
             let label = format_law_overlay_title(entry, surviving);
             hints.push(IdeInlayHint {
                 line: law.hint_line,
@@ -269,9 +358,10 @@ impl IdeVerifyOverlayProvider for CachedVerifyOverlayProvider {
         request: &TryLawRequest,
         cancel: &CancelToken,
     ) -> Result<TryLawVerdict, IdeProviderError> {
-        prove::try_law_on_core_with_source(
+        prove::try_law_on_core_with_context(
             &self.core,
             self.spec_source.as_deref(),
+            self.entry_path.as_deref(),
             request,
             cancel,
         )
@@ -648,5 +738,103 @@ law bad_gt: forall x: Int . x > 10;
         assert_eq!(lenses[0].title, "⏱ Z3 Unknown");
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].label, "⏱ Z3 Unknown");
+    }
+
+    #[test]
+    fn ide_verify_try_warm_prove_laws_propagates_errors_and_matches_canonical_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let helper_path = dir.path().join("helper.kayo");
+        let entry_path = dir.path().join("main.kayo");
+        let helper_src = "\
+pub fn triple(x: Int) -> Int {
+    x + x + x
+}
+
+pub law triple_eq: forall x: Int . triple(x) == x * 3;
+";
+        let entry_src = "\
+import helper::{triple};
+
+law entry_check: forall x: Int . triple(x) == x + x + x;
+";
+        std::fs::write(&helper_path, helper_src).expect("write helper.kayo");
+        std::fs::write(&entry_path, entry_src).expect("write main.kayo");
+
+        let (_, core) = crate::lang::load_and_elaborate_with_overrides(
+            &entry_path,
+            &BTreeMap::new(),
+        )
+        .expect("elaborate multi-file project");
+        let core = Arc::new(core);
+        let cache = Arc::new(MemoryCache::new());
+        let tc = ToolchainId::ephemeral();
+        let provider = CachedVerifyOverlayProvider::new(Arc::clone(&core))
+            .with_entry_path(entry_path)
+            .with_cache(Arc::clone(&cache) as Arc<dyn ArtifactCache>)
+            .with_toolchain(tc);
+        let cancel = CancelToken::new();
+
+        // Canonical `helper__triple_eq` must match unqualified `law triple_eq:` in `helper.kayo`.
+        provider.set_cached_laws(vec![
+            LawProofEntry {
+                name: "helper__triple_eq".to_owned(),
+                status: LawProofStatus::Proved,
+                detail: None,
+            },
+            LawProofEntry {
+                name: "entry_check".to_owned(),
+                status: LawProofStatus::Proved,
+                detail: None,
+            },
+        ]);
+        let helper_lenses = provider
+            .code_lenses("file:///helper.kayo", helper_src, &cancel)
+            .expect("helper code_lenses");
+        assert_eq!(helper_lenses.len(), 1);
+        assert_eq!(helper_lenses[0].title, "✓ Z3 Proved");
+        let helper_hints = provider
+            .inlay_hints("file:///helper.kayo", helper_src, &cancel)
+            .expect("helper inlay_hints");
+        assert_eq!(helper_hints.len(), 1);
+        assert_eq!(helper_hints[0].label, "✓ Z3 Proved");
+        assert_eq!(
+            provider
+                .cached_law_verdict("triple_eq")
+                .map(|e| e.status),
+            Some(LawProofStatus::Proved)
+        );
+
+        // Prover / Z3-lowering error MUST propagate from `try_warm_prove_laws` instead of
+        // being silently swallowed as an empty Vec.
+        let uninstantiated_generic = elaborate_spec(
+            "machine Box<T> {\n    tapes { x: T }\n}\n",
+        )
+        .expect("elaborate generic machine");
+        let bad_provider = CachedVerifyOverlayProvider::new(Arc::new(uninstantiated_generic));
+        assert!(
+            bad_provider.try_warm_prove_laws(None).is_err(),
+            "try_warm_prove_laws must propagate prover/lowering errors"
+        );
+
+        if !z3_available() {
+            return;
+        }
+
+        // Multi-file `try_law` via `with_entry_path` preserves imports (`triple`).
+        let warmed = provider
+            .try_warm_prove_laws(Some(250_000))
+            .expect("try_warm_prove_laws");
+        assert!(!warmed.is_empty());
+
+        let verdict = provider
+            .try_law(
+                &TryLawRequest {
+                    law_expr: "forall x: Int . triple(x) == 3 * x".to_owned(),
+                    rlimit: Some(250_000),
+                },
+                &cancel,
+            )
+            .expect("multi-file try_law");
+        assert_eq!(verdict.status, "proved", "{verdict:?}");
     }
 }

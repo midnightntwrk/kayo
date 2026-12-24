@@ -25,14 +25,15 @@ use serde_json::Value as JsonValue;
 use super::native_runner::{NativeJsonOutcome, NativeJsonSession};
 
 /// Persistent `-O2` native runner implementation of [`IdeSemanticProvider`] with automatic
-/// [`CoreEvalIdeProvider`] fallback when hooks rely on CST `span_of` or when native compilation
-/// or execution is unavailable.
+/// [`CoreEvalIdeProvider`] fallback when hooks rely on CST `span_of` or unsupported hook input
+/// shapes. Native compilation failures, worker crashes, and timeouts are surfaced directly as
+/// [`IdeProviderError`] rather than silently falling back to `CoreEval`.
 pub struct NativeIdeProvider {
     fallback: CoreEvalIdeProvider,
     core: Arc<CoreProgram>,
     ide: IdeManifestSpec,
     uses_span_of: bool,
-    session: OnceLock<Option<NativeJsonSession>>,
+    session: OnceLock<Result<NativeJsonSession, String>>,
     ran_natively: AtomicBool,
     limits: NormativeLimits,
     grammar: Option<String>,
@@ -130,10 +131,11 @@ impl NativeIdeProvider {
         &self.ide
     }
 
-    fn warm_session(&self) -> Option<&NativeJsonSession> {
+    fn warm_session(&self) -> Result<&NativeJsonSession, IdeProviderError> {
         self.session
-            .get_or_init(|| NativeJsonSession::compile(&self.core).ok())
+            .get_or_init(|| NativeJsonSession::compile(&self.core))
             .as_ref()
+            .map_err(|e| IdeProviderError::SpecError(format!("native sandbox unavailable: {e}")))
     }
 
     fn active_grammar(&self) -> Option<&CoreGrammar> {
@@ -187,20 +189,18 @@ impl NativeIdeProvider {
         args: &[Val],
         cancel: &CancelToken,
         expected_gen: u64,
-    ) -> Result<NativeDispatch, IdeProviderError> {
+    ) -> Result<JsonValue, IdeProviderError> {
         check_cancel(cancel, expected_gen)?;
-        let res = match hook.kind {
+        let outcome = match hook.kind {
             HookKind::Query => session.invoke_query_json(&hook.canonical_name, args, self.limits),
             HookKind::Fn => session.invoke_fn_json(&hook.canonical_name, args, self.limits),
-        };
-        let Ok(outcome) = res else {
-            return Ok(NativeDispatch::Fallback);
-        };
+        }
+        .map_err(map_native_worker_error)?;
         check_cancel(cancel, expected_gen)?;
         match outcome {
             NativeJsonOutcome::Finished { value } => {
                 self.ran_natively.store(true, Ordering::Release);
-                Ok(NativeDispatch::Value(value))
+                Ok(value)
             }
             NativeJsonOutcome::Refused { code, .. } => {
                 self.ran_natively.store(true, Ordering::Release);
@@ -210,7 +210,7 @@ impl NativeIdeProvider {
                 self.ran_natively.store(true, Ordering::Release);
                 Err(IdeProviderError::BudgetExceeded(reason))
             }
-            NativeJsonOutcome::Error { .. } => Ok(NativeDispatch::Fallback),
+            NativeJsonOutcome::Error { message } => Err(map_native_worker_error(message)),
         }
     }
 
@@ -234,19 +234,16 @@ impl NativeIdeProvider {
         match mode {
             AnalyzeInputMode::FilesList => {
                 let args = [docs_to_val(docs)];
-                match self.invoke_native_hook(session, hook, &args, cancel, expected_gen)? {
-                    NativeDispatch::Value(val) => Ok(Some(vec![(focus_uri.map(str::to_owned), val)])),
-                    NativeDispatch::Fallback => Ok(None),
-                }
+                let val = self.invoke_native_hook(session, hook, &args, cancel, expected_gen)?;
+                Ok(Some(vec![(focus_uri.map(str::to_owned), val)]))
             }
             AnalyzeInputMode::DocText => {
                 let mut out = Vec::new();
                 for (uri, text) in target_docs(docs, focus_uri) {
                     let args = [Val::Str(text.to_owned())];
-                    match self.invoke_native_hook(session, hook, &args, cancel, expected_gen)? {
-                        NativeDispatch::Value(val) => out.push((Some(uri.to_owned()), val)),
-                        NativeDispatch::Fallback => return Ok(None),
-                    }
+                    let val =
+                        self.invoke_native_hook(session, hook, &args, cancel, expected_gen)?;
+                    out.push((Some(uri.to_owned()), val));
                 }
                 Ok(Some(out))
             }
@@ -254,10 +251,9 @@ impl NativeIdeProvider {
                 let mut out = Vec::new();
                 for (uri, text) in target_docs(docs, focus_uri) {
                     let args = [Val::Str(uri.to_owned()), Val::Str(text.to_owned())];
-                    match self.invoke_native_hook(session, hook, &args, cancel, expected_gen)? {
-                        NativeDispatch::Value(val) => out.push((Some(uri.to_owned()), val)),
-                        NativeDispatch::Fallback => return Ok(None),
-                    }
+                    let val =
+                        self.invoke_native_hook(session, hook, &args, cancel, expected_gen)?;
+                    out.push((Some(uri.to_owned()), val));
                 }
                 Ok(Some(out))
             }
@@ -382,9 +378,7 @@ impl IdeSemanticProvider for NativeIdeProvider {
             return self.fallback.analyze(docs, focus_uri, cancel);
         }
 
-        let Some(session) = self.warm_session() else {
-            return self.fallback.analyze(docs, focus_uri, cancel);
-        };
+        let session = self.warm_session()?;
         check_cancel(cancel, expected_gen)?;
 
         let table = DocLineTable::from_docs(docs);
@@ -485,22 +479,20 @@ impl IdeSemanticProvider for NativeIdeProvider {
             return Ok(None);
         };
         let table = DocLineTable::from_docs(docs);
-        let byte_offset = table.byte_offset(uri, line, col).unwrap_or(0);
+        let Some(byte_offset) = table.byte_offset(uri, line, col) else {
+            return Ok(None);
+        };
         let Some(args) =
             Self::build_native_hover_args(hook, docs, uri, text, line, col, byte_offset)
         else {
             return self.fallback.hover(docs, uri, line, col, cancel);
         };
-        let Some(session) = self.warm_session() else {
-            return self.fallback.hover(docs, uri, line, col, cancel);
-        };
+        let session = self.warm_session()?;
         if !Self::hook_is_natively_supported(session, hook) {
             return self.fallback.hover(docs, uri, line, col, cancel);
         }
-        match self.invoke_native_hook(session, hook, &args, cancel, expected_gen)? {
-            NativeDispatch::Value(value) => Ok(project_hover_json(&value, docs, Some(uri))),
-            NativeDispatch::Fallback => self.fallback.hover(docs, uri, line, col, cancel),
-        }
+        let value = self.invoke_native_hook(session, hook, &args, cancel, expected_gen)?;
+        Ok(project_hover_json(&value, docs, Some(uri)))
     }
 
     fn eval_query(
@@ -545,9 +537,7 @@ impl IdeSemanticProvider for NativeIdeProvider {
             return self.fallback.eval_query(query_name, args, cancel);
         }
 
-        let Some(session) = self.warm_session() else {
-            return self.fallback.eval_query(query_name, args, cancel);
-        };
+        let session = self.warm_session()?;
         if !Self::hook_is_natively_supported(session, &hook) {
             return self.fallback.eval_query(query_name, args, cancel);
         }
@@ -556,18 +546,18 @@ impl IdeSemanticProvider for NativeIdeProvider {
         for (param, arg) in hook.params.iter().zip(effective_args) {
             typed_args.push(json_to_val_for_type(&self.core, &param.ty, arg)?);
         }
-        match self.invoke_native_hook(session, &hook, &typed_args, cancel, expected_gen)? {
-            NativeDispatch::Value(val) => Ok(val),
-            NativeDispatch::Fallback => self.fallback.eval_query(query_name, args, cancel),
-        }
+        self.invoke_native_hook(session, &hook, &typed_args, cancel, expected_gen)
     }
 }
 
 type HookRows = Vec<(Option<String>, JsonValue)>;
 
-enum NativeDispatch {
-    Value(JsonValue),
-    Fallback,
+fn map_native_worker_error(message: String) -> IdeProviderError {
+    if message.contains("timed out") {
+        IdeProviderError::BudgetExceeded(message)
+    } else {
+        IdeProviderError::SpecError(format!("native worker failed: {message}"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1160,5 +1150,125 @@ pub fn pure_hover(files: List<(Str, Str)>, uri: Str, offset: U64) -> Option<Pure
                 .expect("core_eval pure hover")
         );
         assert!(native.ran_natively());
+
+        // Out-of-bounds hover coordinates must return Ok(None) instead of clamping to offset 0.
+        assert_eq!(
+            native
+                .hover(&docs, "file:///a.pure", 99, 1, &cancel)
+                .expect("OOB line hover"),
+            None
+        );
+        assert_eq!(
+            native
+                .hover(&docs, "file:///a.pure", 0, 0, &cancel)
+                .expect("zero line/col hover"),
+            None
+        );
+    }
+
+    #[test]
+    fn kayo_json_matches_core_eval_for_floats_canonical_set_map_order_and_builtin_span() {
+        let src = r"
+pub struct FloatAndCollections {
+    whole_f64: F64,
+    whole_f32: F32,
+    opt_set: Set<Option<U64>>,
+    opt_map: Map<Option<U64>, Str>,
+}
+
+pub fn make_parity_payload() -> FloatAndCollections {
+    let s1 = Set::insert(Set::empty(), Option::None);
+    let s2 = Set::insert(s1, Option::Some(1));
+    let m1 = Map::insert(Map::empty(), Option::None, 'n');
+    let m2 = Map::insert(m1, Option::Some(1), 's');
+    new FloatAndCollections {
+        whole_f64: 1.0f64,
+        whole_f32: 2.0f32,
+        opt_set: s2,
+        opt_map: m2,
+    }
+}
+
+pub fn span_len(sp: Span) -> U64 {
+    sp.end - sp.start
+}
+"
+        .replace('\'', "\"");
+        let core = Arc::new(elaborate_spec(&src).expect("elaborate parity spec"));
+        let core_eval = CoreEvalIdeProvider::new(Arc::clone(&core), None, "parity".to_owned());
+        let native = NativeIdeProvider::new(core, None, "parity".to_owned());
+        let cancel = CancelToken::new();
+
+        let expected = core_eval
+            .eval_query("make_parity_payload", &[], &cancel)
+            .expect("core_eval payload");
+        let actual = native
+            .eval_query("make_parity_payload", &[], &cancel)
+            .expect("native payload");
+        assert!(native.ran_natively());
+        assert_eq!(
+            actual, expected,
+            "KayoJson float formatting and KayoCanon BTreeSet/BTreeMap ordering must match CoreEval"
+        );
+        assert!(actual["whole_f64"].is_f64(), "1.0f64 must serialize as JSON float");
+        assert!(actual["whole_f32"].is_f64(), "2.0f32 must serialize as JSON float");
+
+        // Built-in `Span` argument must be accepted natively without falling back.
+        let span_arg = json!({"start": 10, "end": 27, "line": 2, "col": 3});
+        let expected_len = core_eval
+            .eval_query("span_len", std::slice::from_ref(&span_arg), &cancel)
+            .expect("core_eval span_len");
+        let actual_len = native
+            .eval_query("span_len", &[span_arg], &cancel)
+            .expect("native span_len");
+        assert_eq!(actual_len, expected_len);
+        assert_eq!(actual_len, json!(17));
+    }
+
+    #[test]
+    fn native_ide_provider_surfaces_compile_failure_instead_of_falling_back() {
+        let src = r#"
+pub enum Tok {
+    Val(Str),
+}
+
+tokens GLex {
+    A: Str = "a",
+}
+
+pub grammar G: GLex <-> Tok {
+    Tok {
+        A(v) <-> Tok::Val(v);
+    }
+}
+
+pub fn direct_diag(src: Str) -> List<Str> {
+    let _ = src;
+    []
+}
+"#;
+        let mut core = elaborate_spec(src).expect("elaborate grammar spec");
+        // Strip compiled token DFAs to force NativeJsonSession::compile to fail on Tier-A check.
+        core = core
+            .try_reseal(|draft| {
+                for g in &mut draft.grammars {
+                    g.token_dfas.clear();
+                }
+            })
+            .expect("reseal without token DFAs");
+        let ide = IdeManifestSpec {
+            diag: Some("direct_diag".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let native = NativeIdeProvider::new(Arc::new(core), Some(ide), "fail_test".to_owned());
+        assert!(!native.uses_span_of());
+        let docs = BTreeMap::from([("file:///a.txt".to_owned(), "a".to_owned())]);
+        let err = native
+            .analyze(&docs, Some("file:///a.txt"), &CancelToken::new())
+            .expect_err("native compile failure must surface as SpecError, not silently fall back");
+        assert!(
+            matches!(err, IdeProviderError::SpecError(ref msg) if msg.contains("native sandbox unavailable")),
+            "unexpected error: {err:?}"
+        );
     }
 }

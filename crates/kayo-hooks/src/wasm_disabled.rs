@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::HookError;
 use crate::WasmProfile;
@@ -254,6 +255,22 @@ impl WasmComponentDispatcher {
         _args: &[ComponentVal],
         _fuel: u64,
         _max_memory_bytes: usize,
+    ) -> Result<ComponentVal, HookError> {
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
+    }
+
+    /// Rejects cancellable interface invocation when `wasm-components` is disabled.
+    ///
+    /// # Errors
+    /// Always returns [`HookError::Host`].
+    pub fn call_interface_func_cancellable(
+        &self,
+        _iface: &str,
+        _func: &str,
+        _args: &[ComponentVal],
+        _fuel: u64,
+        _max_memory_bytes: usize,
+        _cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<ComponentVal, HookError> {
         Err(HookError::Host(DISABLED_MSG.to_owned()))
     }

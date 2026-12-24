@@ -226,6 +226,30 @@ pub fn entry_non_vacuous(entry: &LawProofEntry) -> bool {
         || detail.starts_with(NON_VACUITY_UNVERIFIED))
 }
 
+fn fold_non_vacuity_entry(entry: &mut LawProofEntry, verdict: &NonVacuity) -> bool {
+    let (status, detail) = match (verdict, &entry.status) {
+        (NonVacuity::Vacuous(premise), LawProofStatus::Proved | LawProofStatus::Refuted) => (
+            LawProofStatus::Refuted,
+            format!(
+                "vacuous law: it still holds with literal occurrence #{premise} weakened \
+                 (an unsatisfiable guard, an unreachable branch, or a disjunct that \
+                 holds alone)"
+            ),
+        ),
+        (NonVacuity::Unverified(why), LawProofStatus::Proved) => (
+            LawProofStatus::Unknown,
+            format!("{NON_VACUITY_UNVERIFIED}: {why}"),
+        ),
+        _ => return false,
+    };
+    entry.detail = Some(match entry.detail.take() {
+        Some(old) if entry.status == LawProofStatus::Refuted => format!("{detail}; {old}"),
+        _ => detail,
+    });
+    entry.status = status;
+    true
+}
+
 impl ProveReport {
     /// Records [`Self::non_vacuous`] and demotes every law whose premises are not all witnessed.
     fn fold_non_vacuity(&mut self, verdicts: &BTreeMap<String, NonVacuity>) {
@@ -233,36 +257,20 @@ impl ProveReport {
             let verdict = verdicts.get(&entry.name).unwrap_or(&NonVacuity::Witnessed);
             self.non_vacuous
                 .insert(entry.name.clone(), *verdict == NonVacuity::Witnessed);
-            let (status, detail) = match (verdict, &entry.status) {
-                (NonVacuity::Vacuous(premise), LawProofStatus::Proved | LawProofStatus::Refuted) => (
-                    LawProofStatus::Refuted,
-                    format!(
-                        "vacuous law: it still holds with literal occurrence #{premise} weakened \
-                         (an unsatisfiable guard, an unreachable branch, or a disjunct that \
-                         holds alone)"
-                    ),
-                ),
-                (NonVacuity::Unverified(why), LawProofStatus::Proved) => (
-                    LawProofStatus::Unknown,
-                    format!("{NON_VACUITY_UNVERIFIED}: {why}"),
-                ),
-                _ => continue,
-            };
-            match entry.status {
+            let prev = entry.status.clone();
+            if !fold_non_vacuity_entry(entry, verdict) {
+                continue;
+            }
+            match prev {
                 LawProofStatus::Proved => self.proved -= 1,
                 LawProofStatus::Refuted => self.refuted -= 1,
                 LawProofStatus::Unknown | LawProofStatus::ToolError => {}
             }
-            if status == LawProofStatus::Refuted {
+            if entry.status == LawProofStatus::Refuted {
                 self.refuted += 1;
             } else {
                 self.unknown += 1;
             }
-            entry.detail = Some(match entry.detail.take() {
-                Some(old) if entry.status == LawProofStatus::Refuted => format!("{detail}; {old}"),
-                _ => detail,
-            });
-            entry.status = status;
         }
     }
 
@@ -750,7 +758,9 @@ pub const TRY_LAW_MAX_RLIMIT: u32 = 5_000_000;
 
 /// Pure CAS-read-only lookup of cached Z3 law verdicts for `core`.
 ///
-/// Never spawns a Z3 solver process; laws absent from `cache` are omitted from the returned map.
+/// Never spawns a Z3 solver process; laws absent from `cache`—or whose non-vacuity obligations
+/// are missing from `cache`—are omitted from the returned map so overlays never display a vacuous
+/// law as [`LawProofStatus::Proved`].
 #[must_use]
 pub fn lookup_cached_law_verdicts(
     core: &CoreProgram,
@@ -770,12 +780,129 @@ pub fn lookup_cached_law_verdicts(
         z3_identity: resolved_z3_identity(),
     };
     let assumed = assumed_premises(&program);
+    let non_vacuity = lookup_cached_non_vacuity(&ctx, &program, &assumed);
     let mut out = BTreeMap::new();
     for law in program.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
         let key = z3_law_cache_key(&ctx, law);
-        if let Ok(Some(entry)) = lookup_cached_law_verdict(cache, &key) {
-            out.insert(entry.name.clone(), entry);
+        let Ok(Some(mut entry)) = lookup_cached_law_verdict(cache, &key) else {
+            continue;
+        };
+        if let Some(cached_nv) = non_vacuity.get(&law.name) {
+            let Some(verdict) = cached_nv else {
+                // Non-vacuity obligation missing from CAS: fail closed by omitting this law.
+                continue;
+            };
+            fold_non_vacuity_entry(&mut entry, verdict);
         }
+        out.insert(entry.name.clone(), entry);
+    }
+    out
+}
+
+#[derive(Clone)]
+enum CachedMutant {
+    NotLowered,
+    Missing,
+    Verdict(NonVacuity),
+}
+
+fn cached_premise_verdict(ctx: &ProveCache<'_>, law: &Law, i: usize) -> Option<NonVacuity> {
+    let Some(cases) = &law.cases else {
+        return Some(NonVacuity::Unverified(format!(
+            "vacuity mutant #{i} is outside the typed SMT fragment"
+        )));
+    };
+    let mut missing = false;
+    for (_, query) in cases {
+        let raw = query.script();
+        let script = deterministic_script(&raw);
+        let key = z3_query_cache_key(ctx, Z3ObligationClass::Overlap, &script);
+        match lookup_cached_outcome(ctx.cache, &key) {
+            Some(Z3Outcome::Sat(_)) => return Some(NonVacuity::Witnessed),
+            Some(Z3Outcome::Unsat) => {}
+            Some(Z3Outcome::Unknown(msg) | Z3Outcome::ToolError(msg)) => {
+                return Some(NonVacuity::Unverified(format!("vacuity mutant #{i}: {msg}")));
+            }
+            None => missing = true,
+        }
+    }
+    if missing {
+        None
+    } else {
+        Some(NonVacuity::Vacuous(i))
+    }
+}
+
+/// Pure CAS-read-only non-vacuity lookup for laws with vacuity obligations.
+///
+/// Maps each law that needs non-vacuity to `Some(verdict)` when every mutant was settled from
+/// CAS (or static analysis), or `None` when a mutant query is missing from CAS.
+fn lookup_cached_non_vacuity(
+    ctx: &ProveCache<'_>,
+    core: &CoreProgram,
+    assumed: &BTreeSet<String>,
+) -> BTreeMap<String, Option<NonVacuity>> {
+    let WitnessPlan {
+        synthetic,
+        owners,
+        counts,
+        settled,
+    } = WitnessPlan::new(core, assumed);
+    let mut out: BTreeMap<String, Option<NonVacuity>> = settled
+        .into_iter()
+        .map(|(name, v)| (name, Some(v)))
+        .collect();
+    if synthetic.is_empty() {
+        return out;
+    }
+    let program = match reseal_scratch(core, |d| d.laws.extend(synthetic)) {
+        Ok(program) => program,
+        Err(e) => {
+            for name in counts.into_keys() {
+                out.insert(
+                    name,
+                    Some(NonVacuity::Unverified(format!(
+                        "vacuity mutants do not lower: {e}"
+                    ))),
+                );
+            }
+            return out;
+        }
+    };
+    let mut premises: BTreeMap<String, Vec<CachedMutant>> = counts
+        .iter()
+        .map(|(name, n)| (name.clone(), vec![CachedMutant::NotLowered; *n]))
+        .collect();
+    for law in &program.smt.laws {
+        if let Some((owner, i)) = owners.get(&law.name)
+            && let Some(slot) = premises.get_mut(owner).and_then(|v| v.get_mut(*i))
+        {
+            *slot = match cached_premise_verdict(ctx, law, *i) {
+                Some(verdict) => CachedMutant::Verdict(verdict),
+                None => CachedMutant::Missing,
+            };
+        }
+    }
+    for (name, mutants) in premises {
+        if let Some(vacuous) = mutants.iter().find_map(|m| match m {
+            CachedMutant::Verdict(v @ NonVacuity::Vacuous(_)) => Some(v.clone()),
+            _ => None,
+        }) {
+            out.insert(name, Some(vacuous));
+            continue;
+        }
+        if mutants.iter().any(|m| matches!(m, CachedMutant::Missing)) {
+            out.insert(name, None);
+            continue;
+        }
+        let settled_mutants: Vec<Option<NonVacuity>> = mutants
+            .into_iter()
+            .map(|m| match m {
+                CachedMutant::Verdict(v) => Some(v),
+                CachedMutant::NotLowered | CachedMutant::Missing => None,
+            })
+            .collect();
+        out.insert(name, Some(law_non_vacuity(settled_mutants)));
     }
     out
 }
@@ -3366,20 +3493,49 @@ pub fn try_law_on_core_with_source(
     req: &TryLawRequest,
     cancel: &CancelToken,
 ) -> Result<TryLawVerdict, IdeProviderError> {
+    try_law_on_core_with_context(core, spec_source, None, req, cancel)
+}
+
+/// Checks an ad-hoc `law` expression or declaration against `core` (with optional `spec_source`,
+/// multi-file `entry_path`, and cooperative [`CancelToken`]) using bounded live Z3.
+///
+/// When `entry_path` is provided, the transient law is appended to the entry module via
+/// [`crate::lang::load_and_elaborate_with_overrides`], preserving multi-file imports, premises,
+/// and machines.
+///
+/// # Errors
+///
+/// Returns [`IdeProviderError::Cancelled`] if cancelled or [`IdeProviderError::SpecError`] on
+/// malformed syntax or static type/elaboration refusal.
+pub fn try_law_on_core_with_context(
+    core: &CoreProgram,
+    spec_source: Option<&str>,
+    entry_path: Option<&std::path::Path>,
+    req: &TryLawRequest,
+    cancel: &CancelToken,
+) -> Result<TryLawVerdict, IdeProviderError> {
     if cancel.is_cancelled() {
         return Err(IdeProviderError::Cancelled);
     }
     let mut law_decl = parse_transient_law(&req.law_expr)?;
+    let original_name = law_decl.name.clone();
     let transient_name = fresh_try_law_name(core);
     law_decl.name.clone_from(&transient_name);
 
-    let combined = elaborate_transient_law(core, spec_source, law_decl)?;
+    let (combined, effective_name) = elaborate_transient_law(
+        core,
+        spec_source,
+        entry_path,
+        &req.law_expr,
+        &original_name,
+        law_decl,
+    )?;
     if cancel.is_cancelled() {
         return Err(IdeProviderError::Cancelled);
     }
 
     let program = z3_program(&combined).map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
-    let Some(smt_law) = program.smt.laws.iter().find(|l| l.name == transient_name) else {
+    let Some(smt_law) = program.smt.laws.iter().find(|l| l.name == effective_name) else {
         return Ok(TryLawVerdict {
             status: "unknown".to_owned(),
             detail: Some("law was not lowered to SMT".to_owned()),
@@ -3389,7 +3545,7 @@ pub fn try_law_on_core_with_source(
 
     if !z3_available() {
         return Ok(TryLawVerdict {
-            status: "error".to_owned(),
+            status: "tool_error".to_owned(),
             detail: Some("z3 binary not found on PATH".to_owned()),
             counterexample: None,
         });
@@ -3401,65 +3557,37 @@ pub fn try_law_on_core_with_source(
             .clamp(1, TRY_LAW_MAX_RLIMIT),
     );
     let mut session = Z3Session::new();
-    let (mut entry, mut witness) = match discharge_detailed(&mut session, &program, smt_law, Some(rlimit)) {
-        Ok(res) => res,
-        Err(err) => {
-            return Ok(TryLawVerdict {
-                status: "error".to_owned(),
-                detail: Some(err.to_string()),
-                counterexample: None,
-            });
-        }
-    };
-
-    if matches!(entry.status, LawProofStatus::Proved | LawProofStatus::Refuted) {
-        if cancel.is_cancelled() {
-            return Err(IdeProviderError::Cancelled);
-        }
-        let assumed_others: BTreeSet<String> = program
-            .smt
-            .laws
-            .iter()
-            .filter(|l| l.name != transient_name)
-            .map(|l| l.name.clone())
-            .collect();
-        if let Ok(verdicts) =
-            non_vacuity_with_rlimit(&mut session, None, &program, &assumed_others, Some(rlimit))
-            && let Some(verdict) = verdicts.get(&transient_name)
-        {
-            match (verdict, &entry.status) {
-                (
-                    NonVacuity::Vacuous(premise),
-                    LawProofStatus::Proved | LawProofStatus::Refuted,
-                ) => {
-                    let msg = format!(
-                        "vacuous law: it still holds with literal occurrence #{premise} weakened \
-                         (an unsatisfiable guard, an unreachable branch, or a disjunct that \
-                         holds alone)"
-                    );
-                    entry.detail = Some(match entry.detail.take() {
-                        Some(old) if entry.status == LawProofStatus::Refuted => {
-                            format!("{msg}; {old}")
-                        }
-                        _ => msg,
-                    });
-                    entry.status = LawProofStatus::Refuted;
-                    witness = None;
-                }
-                (NonVacuity::Unverified(why), LawProofStatus::Proved) => {
-                    entry.status = LawProofStatus::Unknown;
-                    entry.detail = Some(format!("{NON_VACUITY_UNVERIFIED}: {why}"));
-                }
-                _ => {}
+    let (mut entry, mut witness) =
+        match discharge_detailed(&mut session, &program, smt_law, Some(rlimit)) {
+            Ok(res) => res,
+            Err(err) => {
+                return Ok(TryLawVerdict {
+                    status: "tool_error".to_owned(),
+                    detail: Some(err.to_string()),
+                    counterexample: None,
+                });
             }
-        }
+        };
+
+    if matches!(entry.status, LawProofStatus::Proved | LawProofStatus::Refuted)
+        && let Some(early) = apply_try_law_non_vacuity(
+            &mut session,
+            &program,
+            &effective_name,
+            rlimit,
+            cancel,
+            &mut entry,
+            &mut witness,
+        )?
+    {
+        return Ok(early);
     }
 
     let status = match entry.status {
         LawProofStatus::Proved => "proved",
         LawProofStatus::Refuted => "refuted",
         LawProofStatus::Unknown => "unknown",
-        LawProofStatus::ToolError => "error",
+        LawProofStatus::ToolError => "tool_error",
     };
     let counterexample = if entry.status == LawProofStatus::Refuted {
         witness.or_else(|| entry.detail.clone())
@@ -3471,6 +3599,62 @@ pub fn try_law_on_core_with_source(
         detail: entry.detail,
         counterexample,
     })
+}
+
+fn apply_try_law_non_vacuity(
+    session: &mut Z3Session,
+    program: &CoreProgram,
+    effective_name: &str,
+    rlimit: u64,
+    cancel: &CancelToken,
+    entry: &mut LawProofEntry,
+    witness: &mut Option<String>,
+) -> Result<Option<TryLawVerdict>, IdeProviderError> {
+    if cancel.is_cancelled() {
+        return Err(IdeProviderError::Cancelled);
+    }
+    let assumed_others: BTreeSet<String> = program
+        .smt
+        .laws
+        .iter()
+        .filter(|l| l.name != effective_name)
+        .map(|l| l.name.clone())
+        .collect();
+    let verdicts = match non_vacuity_with_rlimit(
+        session,
+        None,
+        program,
+        &assumed_others,
+        Some(rlimit),
+    ) {
+        Ok(verdicts) => verdicts,
+        Err(err) => {
+            return Ok(Some(TryLawVerdict {
+                status: "tool_error".to_owned(),
+                detail: Some(err.to_string()),
+                counterexample: None,
+            }));
+        }
+    };
+    let needs_non_vacuity = smt_law_decl(program, effective_name)
+        .is_some_and(|decl| law_needs_non_vacuity(program, decl));
+    match verdicts.get(effective_name) {
+        Some(verdict) => {
+            if matches!(verdict, NonVacuity::Vacuous(_)) {
+                *witness = None;
+            }
+            fold_non_vacuity_entry(entry, verdict);
+            Ok(None)
+        }
+        None if needs_non_vacuity => Ok(Some(TryLawVerdict {
+            status: "unknown".to_owned(),
+            detail: Some(format!(
+                "{NON_VACUITY_UNVERIFIED}: transient law absent from non-vacuity verdicts"
+            )),
+            counterexample: None,
+        })),
+        None => Ok(None),
+    }
 }
 
 fn parse_transient_law(law_expr: &str) -> Result<ast::LawDecl, IdeProviderError> {
@@ -3530,23 +3714,92 @@ fn fresh_try_law_name(core: &CoreProgram) -> String {
     }
 }
 
-fn elaborate_transient_law(
-    core: &CoreProgram,
-    spec_source: Option<&str>,
-    law_decl: ast::LawDecl,
-) -> Result<CoreProgram, IdeProviderError> {
-    if let Some(source) = spec_source
-        && let Ok(mut prog) = parse_program(source)
-        && !prog
-            .items
-            .iter()
-            .any(|i| matches!(i, ast::TopItem::Import { .. } | ast::TopItem::UseLawGroup(_)))
+fn format_renamed_transient_law(
+    raw_law_expr: &str,
+    original_name: &str,
+    transient_name: &str,
+) -> String {
+    let trimmed = raw_law_expr.trim();
+    if let Some(after_kw) = trimmed
+        .strip_prefix("law")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
     {
-        prog.items.push(ast::TopItem::Law(law_decl));
-        return check_and_elaborate(&prog)
-            .map_err(|e| IdeProviderError::SpecError(e.to_string()));
+        let after_ws = after_kw.trim_start();
+        if let Some(rest) = after_ws.strip_prefix(original_name) {
+            return format!("law {transient_name}{rest}");
+        }
     }
-    let transient_name = law_decl.name.clone();
+    let body = trimmed.strip_suffix(';').unwrap_or(trimmed).trim();
+    format!("law {transient_name}: {body};")
+}
+
+fn elaborate_transient_law_from_entry(
+    path: &std::path::Path,
+    spec_source: Option<&str>,
+    raw_law_expr: &str,
+    original_name: &str,
+    transient_name: &str,
+) -> Result<(Box<CoreProgram>, String), IdeProviderError> {
+    let base_source = match spec_source {
+        Some(src) => src.to_owned(),
+        None => std::fs::read_to_string(path).map_err(|e| {
+            IdeProviderError::SpecError(format!(
+                "failed to read entry spec `{}`: {e}",
+                path.display()
+            ))
+        })?,
+    };
+    let renamed = format_renamed_transient_law(raw_law_expr, original_name, transient_name);
+    let combined_source = format!("{base_source}\n{renamed}\n");
+    let mut overrides = BTreeMap::new();
+    overrides.insert(path.to_path_buf(), combined_source.clone());
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        overrides.insert(canon, combined_source);
+    }
+    let (_, combined) = crate::lang::load_and_elaborate_with_overrides(path, &overrides)
+        .map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
+    let effective_name = combined
+        .laws
+        .iter()
+        .rev()
+        .find(|l| {
+            l.name == transient_name
+                || combined.decl_modules.source_name(&l.name) == transient_name
+        })
+        .map(|l| l.name.clone())
+        .ok_or_else(|| {
+            IdeProviderError::SpecError(
+                "transient law missing after multi-file elaboration".to_owned(),
+            )
+        })?;
+    Ok((Box::new(combined), effective_name))
+}
+
+fn elaborate_transient_law_from_source(
+    source: &str,
+    law_decl: ast::LawDecl,
+) -> Result<Option<Box<CoreProgram>>, IdeProviderError> {
+    let Ok(mut prog) = parse_program(source) else {
+        return Ok(None);
+    };
+    if prog
+        .items
+        .iter()
+        .any(|i| matches!(i, ast::TopItem::Import { .. } | ast::TopItem::UseLawGroup(_)))
+    {
+        return Ok(None);
+    }
+    prog.items.push(ast::TopItem::Law(law_decl));
+    let combined = check_and_elaborate(&prog)
+        .map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
+    Ok(Some(Box::new(combined)))
+}
+
+fn elaborate_transient_law_from_stub(
+    core: &CoreProgram,
+    transient_name: &str,
+    law_decl: ast::LawDecl,
+) -> Result<Box<CoreProgram>, IdeProviderError> {
     let stub = stub_program_from_core(core, law_decl);
     let stub_core =
         check_and_elaborate(&stub).map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
@@ -3558,8 +3811,36 @@ fn elaborate_transient_law(
         .ok_or_else(|| {
             IdeProviderError::SpecError("transient law missing after elaboration".to_owned())
         })?;
-    reseal_scratch(core, |d| d.laws.push(lowered))
-        .map_err(|e| IdeProviderError::SpecError(e.to_string()))
+    let combined = reseal_scratch(core, |d| d.laws.push(lowered))
+        .map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
+    Ok(Box::new(combined))
+}
+
+fn elaborate_transient_law(
+    core: &CoreProgram,
+    spec_source: Option<&str>,
+    entry_path: Option<&std::path::Path>,
+    raw_law_expr: &str,
+    original_name: &str,
+    law_decl: ast::LawDecl,
+) -> Result<(Box<CoreProgram>, String), IdeProviderError> {
+    let transient_name = law_decl.name.clone();
+    if let Some(path) = entry_path {
+        return elaborate_transient_law_from_entry(
+            path,
+            spec_source,
+            raw_law_expr,
+            original_name,
+            &transient_name,
+        );
+    }
+    if let Some(source) = spec_source
+        && let Some(combined) = elaborate_transient_law_from_source(source, law_decl.clone())?
+    {
+        return Ok((combined, transient_name));
+    }
+    let combined = elaborate_transient_law_from_stub(core, &transient_name, law_decl)?;
+    Ok((combined, transient_name))
 }
 
 fn stub_undef_expr() -> ast::Expr {
@@ -5324,5 +5605,73 @@ law plain: forall x: U64. x + 0 == x;",
         )
         .expect("vacuous law");
         assert_eq!(vacuous.status, "refuted", "{vacuous:?}");
+    }
+
+    #[test]
+    fn lookup_cached_law_verdicts_folds_non_vacuity_and_omits_when_missing_from_cas() {
+        use super::{
+            ProveCache, Z3_VERDICT_REF_NAMESPACE, assumed_premises, lookup_cached_law_verdicts,
+            prove_core_laws_with_z3_cached, resolved_z3_identity, store_cached_law_verdict,
+            z3_law_cache_key, z3_program,
+        };
+        use crate::lang::cache::{MemoryCache, ToolchainId};
+
+        let src = "law non_vacuous: forall x: Int . (x > 0) ==> (x + 1 > 1);\n\
+                   law vacuous_disj: forall x: Int . (x > 0) || (x == x);\n";
+        let core = elaborate_spec(src).expect("elaborate");
+        let tc = ToolchainId::ephemeral();
+
+        // 1. Seed ONLY the raw law verdict as Proved (no non-vacuity query entries in CAS).
+        let partial_cache = MemoryCache::new();
+        let program = z3_program(&core).expect("z3_program");
+        let mut effective_tc = tc.clone();
+        effective_tc.z3_version =
+            kayo_process::tools::resolved_z3().map(kayo_process::tools::ResolvedZ3::cache_label);
+        let ctx = ProveCache {
+            cache: &partial_cache,
+            toolchain: &effective_tc,
+            table: program.digest_table(),
+            z3_identity: resolved_z3_identity(),
+        };
+        let assumed = assumed_premises(&program);
+        for law in program.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
+            let key = z3_law_cache_key(&ctx, law);
+            store_cached_law_verdict(
+                &partial_cache,
+                &key,
+                &LawProofEntry {
+                    name: law.name.clone(),
+                    status: LawProofStatus::Proved,
+                    detail: None,
+                },
+            )
+            .expect("seed verdict");
+        }
+        let _ = Z3_VERDICT_REF_NAMESPACE;
+        let partial_map = lookup_cached_law_verdicts(&core, &partial_cache, &tc);
+        assert!(
+            partial_map.is_empty(),
+            "laws with missing non-vacuity CAS entries MUST be omitted, got: {partial_map:?}"
+        );
+
+        if !z3_available() {
+            return;
+        }
+
+        // 2. Full cached prove populates both law verdicts and non-vacuity mutant queries.
+        let full_cache = MemoryCache::new();
+        let report = prove_core_laws_with_z3_cached(&core, &full_cache, &tc).expect("prove");
+        let full_map = lookup_cached_law_verdicts(&core, &full_cache, &tc);
+        assert_eq!(
+            full_map.get("non_vacuous").map(|e| &e.status),
+            Some(&LawProofStatus::Proved),
+            "{full_map:?}"
+        );
+        assert_eq!(
+            full_map.get("vacuous_disj").map(|e| &e.status),
+            Some(&LawProofStatus::Refuted),
+            "vacuous law MUST NOT be returned as Proved from CAS: {full_map:?} (report={:?})",
+            report.laws
+        );
     }
 }

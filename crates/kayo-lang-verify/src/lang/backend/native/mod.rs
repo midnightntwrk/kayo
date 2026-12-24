@@ -988,21 +988,21 @@ impl<T: KayoJson> KayoJson for Vec<T> {
         out.push(']');
     }
 }
-impl<T: KayoJson> KayoJson for BTreeSet<T> {
+impl<T: KayoJson + KayoCanon> KayoJson for BTreeSet<T> {
     fn kayo_json(&self, out: &mut alloc::string::String) {
         out.push('[');
-        for (i, item) in self.iter().enumerate() {
+        for (i, item) in __kayo_set_elements(self).enumerate() {
             if i != 0 { out.push(','); }
             item.kayo_json(out);
         }
         out.push(']');
     }
 }
-impl<K: KayoJson, V: KayoJson> KayoJson for BTreeMap<K, V> {
+impl<K: KayoJson + KayoCanon, V: KayoJson> KayoJson for BTreeMap<K, V> {
     fn kayo_json(&self, out: &mut alloc::string::String) {
         if self.keys().all(|k| k.__kayo_json_key_str().is_some()) {
             out.push('{');
-            for (i, (k, v)) in self.iter().enumerate() {
+            for (i, (k, v)) in __kayo_map_entries(self).enumerate() {
                 if i != 0 { out.push(','); }
                 if let Some(ks) = k.__kayo_json_key_str() {
                     __kayo_json_escape_str(ks, out);
@@ -1013,7 +1013,7 @@ impl<K: KayoJson, V: KayoJson> KayoJson for BTreeMap<K, V> {
             out.push('}');
         } else {
             out.push('[');
-            for (i, (k, v)) in self.iter().enumerate() {
+            for (i, (k, v)) in __kayo_map_entries(self).enumerate() {
                 if i != 0 { out.push(','); }
                 out.push('[');
                 k.kayo_json(out);
@@ -1204,7 +1204,7 @@ impl KayoJson for KayoF32 {
         let v = f64::from(f32::from_bits(self.to_bits()));
         if v.is_finite() {
             use core::fmt::Write as _;
-            let _ = write!(out, "{v}");
+            let _ = write!(out, "{v:?}");
         } else {
             let s = format!("{v}");
             __kayo_json_escape_str(&s, out);
@@ -1217,7 +1217,7 @@ impl KayoJson for KayoF64 {
         let v = f64::from_bits(self.to_bits());
         if v.is_finite() {
             use core::fmt::Write as _;
-            let _ = write!(out, "{v}");
+            let _ = write!(out, "{v:?}");
         } else {
             let s = format!("{v}");
             __kayo_json_escape_str(&s, out);
@@ -1770,7 +1770,10 @@ fn format_type_params_json_bounded(tps: &[String]) -> String {
     if tps.is_empty() {
         String::new()
     } else {
-        let bs: Vec<String> = tps.iter().map(|t| format!("{t}: KayoJson")).collect();
+        let bs: Vec<String> = tps
+            .iter()
+            .map(|t| format!("{t}: KayoJson + KayoCanon"))
+            .collect();
         format!("<{}>", bs.join(", "))
     }
 }

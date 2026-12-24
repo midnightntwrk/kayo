@@ -15,7 +15,7 @@ use kayo_native_rt::{KayoF32, KayoF64, KayoInt};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Deepest value sent to a worker. One level nests at most two arrays, and the worker parser
 /// accepts 4096 of them.
@@ -134,6 +134,30 @@ enum Data<'a> {
     Step(&'a super::super::core_ir::CoreMachine),
 }
 
+fn builtin_span_fields() -> &'static [FieldDecl] {
+    static FIELDS: OnceLock<[FieldDecl; 4]> = OnceLock::new();
+    FIELDS.get_or_init(|| {
+        [
+            FieldDecl {
+                name: "start".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "end".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "line".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "col".to_owned(),
+                ty: TypeExpr::U64,
+            },
+        ]
+    })
+}
+
 fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
     if let Some(s) = core.structs.iter().find(|s| s.name == name) {
         return Some(Data::Struct {
@@ -164,6 +188,12 @@ fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
     machine("Tapes")
         .map(Data::Tapes)
         .or_else(|| machine("__Step").map(Data::Step))
+        .or_else(|| {
+            (name == "Span").then(|| Data::Struct {
+                params: &[],
+                fields: builtin_span_fields(),
+            })
+        })
 }
 
 fn variant_types(variants: &[VariantDecl]) -> impl Iterator<Item = &TypeExpr> {
