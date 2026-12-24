@@ -394,6 +394,10 @@ fn emit_casts(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits mutually recursive Cmp/Canon traversals for a single data SCC"
+)]
 pub(super) fn emit_traversal(
     out: &mut String,
     scc: &[&str],

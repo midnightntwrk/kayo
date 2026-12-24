@@ -1843,6 +1843,10 @@ impl V2Package {
     /// Returns an error for constructs the v2 layout does not lower yet: fuel-bounded or
     /// mutually recursive function groups, data types that refer to machines, laws that need
     /// fuel, and refinements whose machines cannot be lowered into a `Sem`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "v2 Lean package assembly walks Spec/Impl/Refinement layers in one pass"
+    )]
     pub fn from_core(core: &CoreProgram, name: &str) -> Result<Self, LangError> {
         let uses = crate::lang::instantiate::InstantiationSpec::closed_uses(core);
         let instantiated;
@@ -3336,7 +3340,11 @@ pub fn body<N>(f: Frame<N + 1>) -> List<Word<2 * N + 2>> { f.body }
     #[test]
     fn const_generic_package_passes_the_v2_lint() {
         let files = package();
-        for (path, src) in files.iter().filter(|(path, _)| path.ends_with(".lean")) {
+        for (path, src) in files.iter().filter(|(path, _)| {
+            std::path::Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lean"))
+        }) {
             assert_eq!(lint_v2_source(path, src), Vec::<String>::new());
         }
         let spec = &files["Words/Spec.lean"];
