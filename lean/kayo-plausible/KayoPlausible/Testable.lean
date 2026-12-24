@@ -131,7 +131,7 @@ def search (cfg : Config) : p.SearchResult := Id.run do
       | none => pure ()
     discarded := discarded + 1
     if discarded >= cfg.maxDiscards then return .gaveUp discarded
-  return .passed passed
+  return if passed == 0 then .gaveUp discarded else .passed passed
 
 def run (cfg : Config) : CheckResult × Option p.Input :=
   match p.search cfg with

@@ -24,6 +24,11 @@ open KayoPlausible
 #guard (shrink (some (2 : Nat), true)).contains (none, true)
 #guard (shrink (some (2 : Nat), true)).contains (some 2, false)
 #guard check {maxDiscards := 4} (∀ x : Nat, x < 0 → x = 1) == .gaveUp 4
+#guard check {tests := 0} (∀ x : Nat, x = x) == .gaveUp 0
+#guard check {tests := 0} false == .gaveUp 0
+#guard check {tests := 1} (∀ x : Nat, x = x) == .passed 1
+#guard (List.range 64).all fun n =>
+  !(check {tests := n % 8, maxDiscards := n / 8} (∀ x : Nat, x % 2 = 0 → x = x) matches .passed 0)
 #guard check {} (∀ x : UInt8, x + 1 > x) == .falsified "255" 0 42
 #guard
   match falsify {} (fun n : Int => n.tmod 256 ≥ 0) with
@@ -84,11 +89,17 @@ private def countdown : Nat → Option Nat
 #guard StepGen.edge countdown 10 15 == some (1, 0)
 #guard StepGen.edge countdown 0 0 == none
 #guard
-  let g : StepGen Nat countdown := ⟨pure 10, shrink⟩
+  let g : StepGen Nat countdown := ⟨pure (some 10), shrink⟩
   let law := g.onStep (fun a b => some (a != 2 || b != 1)) (fun a b => s!"{a}→{b}")
   match check {} law with
   | .falsified "2→1" _ _ => true
   | _ => false
+#guard
+  let g : StepGen Nat countdown := ⟨pure none, shrink⟩
+  check {maxDiscards := 4} (g.onReachable (fun _ _ => true) (fun _ _ => "")) == .gaveUp 4
+#guard
+  let g : StepGen Nat countdown := ⟨pure none, shrink⟩
+  (g.paths.run 8 ⟨0⟩).1.isNone && (g.reachable.run 8 ⟨0⟩).1.isNone && (g.adjacent.run 8 ⟨0⟩).1.isNone
 
 end
 

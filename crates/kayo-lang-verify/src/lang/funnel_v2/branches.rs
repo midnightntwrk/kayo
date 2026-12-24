@@ -1,76 +1,23 @@
-//! Unified branch IDs over a Z3-profile [`CoreProgram::slice`] and the Stage 5 `kayo-fuzz`
+//! Branch universe of a Z3-profile [`CoreProgram::slice`] and the Stage 5 `kayo-fuzz`
 //! handoff of uncovered branches with their path conditions.
 //!
-//! Branch IDs:
-//! - `fn_if::<fn>#<site>::then|else` and `fn_arm::<fn>#<site>::<idx>_<label>`: the
-//!   [`CoverageSchema`] obligation IDs, so [`RichCaseCoverage::branch_hits`] maps directly;
-//! - `if::<owner>#<k>::then|else` and `arm::<owner>#<k>::<idx>` for `if` / `match` sites that
-//!   no coverage schema tracks (rule bodies), credited only by fuzz hits, Z3, or waivers;
-//! - `rule::<M>::<r>::fire` and, for guarded rules, `rule::<M>::<r>::reject`;
-//! - `prim::<owner>#<k>::<op>::ok|trap` for every guarded partial primitive (`/`, `%`, `<<`, `>>`).
+//! Every branch ID is the canonical [`ObligationId`](crate::lang::coverage::ObligationId) string
+//! that [`branch_records`] assigns.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::smt::{Encoder, SatAnswer, check_sat, query_digest};
-use crate::lang::ast::BinOp;
-use crate::lang::core_ir::{
-    BinaryMode, CoreProgram, CoreTy, DeclKey, Expr, Pat, WhereClause, for_each_child,
-};
-use crate::lang::coverage::{CoverageSchema, RichCaseCoverage, extract_guard_atoms};
+use crate::lang::core_ir::{CoreProgram, CoreTy, DeclKey, Pat};
+pub use crate::lang::coverage::{BranchKind, BranchRecord, PathFact};
+use crate::lang::coverage::{RichCaseCoverage, branch_records};
 use crate::lang::slice::SliceProfile;
 
 const DEAD_BRANCH_CONTEXT: &str = "kayo/v2/Q4DeadBranchQuery/1";
 
-/// Expression-level fact on the path to a branch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PathFact {
-    /// The condition evaluated to the given polarity.
-    Holds(Expr, bool),
-    /// The pattern was bound to the value.
-    Binds(Pat, Expr),
-    /// The scrutinee matched the pattern.
-    Matches(Expr, Pat),
-}
-
-/// Kind of a unified branch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum BranchKind {
-    /// `if` then-branch.
-    IfThen,
-    /// `if` else-branch.
-    IfElse,
-    /// `match` arm.
-    MatchArm,
-    /// A rule commits.
-    RuleFire,
-    /// A rule matches but a `requires` guard rejects it.
-    RuleReject,
-    /// A guarded primitive's precondition holds.
-    PrimOk,
-    /// A guarded primitive's precondition fails (`fail` / `undef`).
-    PrimTrap,
-}
-
-/// One branch with the path condition leading to it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchRecord {
-    /// Unified branch ID.
-    pub id: String,
-    /// Owning declaration (`fn::<name>` or `rule::<M>::<r>`).
-    pub owner: String,
-    /// Kind.
-    pub kind: BranchKind,
-    /// Conjunction of guard literals (Kayo syntax) on the path to this branch.
-    pub path_condition: Vec<String>,
-    /// Expression-level facts on the path, in evaluation order.
-    #[serde(skip)]
-    pub facts: Vec<PathFact>,
-}
-
 /// Every branch of a slice, sorted by ID.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct BranchUniverse {
     /// Slice roots (`"<namespace>:<name>"`), empty for the whole program.
     pub roots: Vec<String>,
@@ -80,160 +27,6 @@ pub struct BranchUniverse {
     pub branches: Vec<BranchRecord>,
 }
 
-struct Walker<'a> {
-    schema: &'a CoverageSchema,
-    owner: String,
-    prim_index: usize,
-    site_index: usize,
-    facts: Vec<PathFact>,
-    out: Vec<BranchRecord>,
-}
-
-fn atoms(e: &Expr) -> String {
-    let a = extract_guard_atoms(e);
-    if a.is_empty() {
-        "<expr>".to_owned()
-    } else {
-        a.join(" && ")
-    }
-}
-
-fn pat_label(p: &Pat) -> String {
-    match p {
-        Pat::Wild => "_".to_owned(),
-        Pat::Bind(v) => v.name_hint.clone(),
-        Pat::Bool(b) => b.to_string(),
-        Pat::Int(n) => n.to_string(),
-        Pat::None => "None".to_owned(),
-        Pat::Some(_) => "Some(..)".to_owned(),
-        Pat::Ok(_) => "Ok(..)".to_owned(),
-        Pat::Err(_) => "Err(..)".to_owned(),
-        Pat::Ctor { variant, .. } | Pat::CtorStruct { variant, .. } => variant.clone(),
-        Pat::ListEmpty => "[]".to_owned(),
-        _ => "<pattern>".to_owned(),
-    }
-}
-
-const fn prim_name(op: BinOp) -> Option<(&'static str, &'static str)> {
-    match op {
-        BinOp::Div => Some(("div", "divisor == 0 || signed overflow")),
-        BinOp::Rem => Some(("rem", "divisor == 0 || signed overflow")),
-        BinOp::Shl => Some(("shl", "shift >= width")),
-        BinOp::Shr => Some(("shr", "shift >= width")),
-        _ => None,
-    }
-}
-
-impl Walker<'_> {
-    fn push(&mut self, id: String, kind: BranchKind, path: &[String]) {
-        self.out.push(BranchRecord {
-            id,
-            owner: self.owner.clone(),
-            kind,
-            path_condition: path.to_vec(),
-            facts: self.facts.clone(),
-        });
-    }
-
-    fn expr(&mut self, e: &Expr, path: &mut Vec<String>) {
-        match e {
-            Expr::Let {
-                pat, value, body, ..
-            } => {
-                self.expr(value, path);
-                self.facts
-                    .push(PathFact::Binds(pat.clone(), (**value).clone()));
-                self.expr(body, path);
-                self.facts.pop();
-            }
-            Expr::If {
-                cond,
-                then_br,
-                else_br,
-                ..
-            } => {
-                self.expr(cond, path);
-                let c = atoms(cond);
-                let ids = if e.cov_site().index().is_some() {
-                    self.schema.if_site(e.cov_site()).map(|(t, f)| {
-                        (
-                            self.schema.branches[t as usize].obligation_id.clone(),
-                            self.schema.branches[f as usize].obligation_id.clone(),
-                        )
-                    })
-                } else {
-                    let base = format!("if::{}#{}", self.owner, self.site_index);
-                    self.site_index += 1;
-                    Some((format!("{base}::then"), format!("{base}::else")))
-                };
-                path.push(c.clone());
-                self.facts.push(PathFact::Holds((**cond).clone(), true));
-                if let Some((t, _)) = &ids {
-                    self.push(t.clone(), BranchKind::IfThen, path);
-                }
-                self.expr(then_br, path);
-                self.facts.pop();
-                path.pop();
-                path.push(format!("!({c})"));
-                self.facts.push(PathFact::Holds((**cond).clone(), false));
-                if let Some((_, f)) = &ids {
-                    self.push(f.clone(), BranchKind::IfElse, path);
-                }
-                self.expr(else_br, path);
-                self.facts.pop();
-                path.pop();
-            }
-            Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                self.expr(scrutinee, path);
-                let s = atoms(scrutinee);
-                let synthesized = e.cov_site().index().is_none().then(|| {
-                    let base = format!("arm::{}#{}", self.owner, self.site_index);
-                    self.site_index += 1;
-                    base
-                });
-                for (idx, (pat, body)) in arms.iter().enumerate() {
-                    path.push(format!("({s}) is {}", pat_label(pat)));
-                    self.facts
-                        .push(PathFact::Matches((**scrutinee).clone(), pat.clone()));
-                    if let Some(base) = &synthesized {
-                        self.push(format!("{base}::{idx}"), BranchKind::MatchArm, path);
-                    } else if let (Some(bid), _) = self.schema.match_site(e.cov_site(), idx) {
-                        let id = self.schema.branches[bid as usize].obligation_id.clone();
-                        self.push(id, BranchKind::MatchArm, path);
-                    }
-                    self.expr(body, path);
-                    self.facts.pop();
-                    path.pop();
-                }
-            }
-            Expr::Binary {
-                op,
-                mode: BinaryMode::Numeric(_),
-                lhs,
-                rhs,
-                ..
-            } if prim_name(*op).is_some() => {
-                self.expr(lhs, path);
-                self.expr(rhs, path);
-                if let Some((name, trap)) = prim_name(*op) {
-                    let base = format!("prim::{}#{}::{name}", self.owner, self.prim_index);
-                    self.prim_index += 1;
-                    let operand = atoms(rhs);
-                    path.push(format!("!({trap}) [rhs = {operand}]"));
-                    self.push(format!("{base}::ok"), BranchKind::PrimOk, path);
-                    path.pop();
-                    path.push(format!("{trap} [rhs = {operand}]"));
-                    self.push(format!("{base}::trap"), BranchKind::PrimTrap, path);
-                    path.pop();
-                }
-            }
-            _ => for_each_child(e, &mut |c| self.expr(c, path)),
-        }
-    }
-}
-
 fn root_label(k: &DeclKey) -> String {
     format!("{:?}:{}", k.0, k.1)
 }
@@ -241,10 +34,6 @@ fn root_label(k: &DeclKey) -> String {
 /// Unified branch universe of `core` sliced to `roots` under [`SliceProfile::Z3`]
 /// (the whole program when `roots` is empty).
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one walk over fns and rules that records every branch with its path facts"
-)]
 pub fn branch_universe(core: &CoreProgram, roots: &[DeclKey]) -> BranchUniverse {
     let sliced;
     let program = if roots.is_empty() {
@@ -253,145 +42,26 @@ pub fn branch_universe(core: &CoreProgram, roots: &[DeclKey]) -> BranchUniverse 
         sliced = core.slice(roots, SliceProfile::Z3);
         &sliced
     };
-    let schema = CoverageSchema::from_program(program);
-    let mut w = Walker {
-        schema: &schema,
-        owner: String::new(),
-        prim_index: 0,
-        site_index: 0,
-        facts: Vec::new(),
-        out: Vec::new(),
-    };
-    for f in &program.fns {
-        if f.origin == crate::lang::core_ir::FnOrigin::Synthesized {
-            continue;
-        }
-        w.owner = format!("fn::{}", f.name);
-        w.prim_index = 0;
-        w.site_index = 0;
-        w.facts = f
-            .requires
-            .iter()
-            .map(|r| PathFact::Holds(r.clone(), true))
-            .collect();
-        let mut path = f.requires.as_ref().map(atoms).into_iter().collect();
-        w.expr(&f.body, &mut path);
-    }
-    w.facts.clear();
-    for m in &program.machines {
-        if m.name.contains("__") {
-            continue;
-        }
-        for r in &m.rules {
-            if r.name.contains("__") {
-                continue;
-            }
-            let rule_id = format!("rule::{}::{}", m.name, r.name);
-            w.owner.clone_from(&rule_id);
-            w.prim_index = 0;
-            w.site_index = 0;
-            let guards: Vec<String> = r
-                .where_clauses
-                .iter()
-                .filter_map(|wc| match wc {
-                    WhereClause::Requires(c) => Some(atoms(c)),
-                    WhereClause::Let(..) | WhereClause::Emit(_) => None,
-                })
-                .collect();
-            w.facts.clear();
-            let mut fire_facts = Vec::new();
-            for wc in &r.where_clauses {
-                match wc {
-                    WhereClause::Requires(c) => fire_facts.push(PathFact::Holds(c.clone(), true)),
-                    WhereClause::Let(p, e) => {
-                        fire_facts.push(PathFact::Binds(p.clone(), e.clone()));
-                    }
-                    WhereClause::Emit(_) => {}
-                }
-            }
-            w.facts.clone_from(&fire_facts);
-            w.push(format!("{rule_id}::fire"), BranchKind::RuleFire, &guards);
-            w.facts.clear();
-            if !guards.is_empty() {
-                let reject = vec![format!("!({})", guards.join(" && "))];
-                w.push(
-                    format!("{rule_id}::reject"),
-                    BranchKind::RuleReject,
-                    &reject,
-                );
-            }
-            let mut path = Vec::new();
-            for wc in &r.where_clauses {
-                match wc {
-                    WhereClause::Requires(e) | WhereClause::Let(_, e) | WhereClause::Emit(e) => {
-                        w.expr(e, &mut path);
-                    }
-                }
-                match wc {
-                    WhereClause::Requires(c) => {
-                        path.push(atoms(c));
-                        w.facts.push(PathFact::Holds(c.clone(), true));
-                    }
-                    WhereClause::Let(p, e) => w.facts.push(PathFact::Binds(p.clone(), e.clone())),
-                    WhereClause::Emit(_) => {}
-                }
-            }
-            for d in &r.diffs {
-                if let Some(after) = &d.after {
-                    w.expr(after, &mut path);
-                }
-            }
-            if let Some(st) = &r.state_trans {
-                w.expr(&st.to, &mut path);
-            }
-            if let Some(ret) = &r.ret_expr {
-                w.expr(ret, &mut path);
-            }
-            w.facts.clear();
-        }
-    }
-    let mut branches = w.out;
-    branches.sort_by(|a, b| a.id.cmp(&b.id));
-    branches.dedup_by(|a, b| a.id == b.id);
     BranchUniverse {
         roots: roots.iter().map(root_label).collect(),
         digest: program.semantic_digest.clone(),
-        branches,
+        branches: branch_records(program),
     }
 }
 
-/// Branch IDs of `universe` witnessed by `rich` (function branches, rule fire / reject).
+/// Branch IDs of `universe` witnessed by `rich`.
 #[must_use]
 pub fn hits_from_rich_coverage(
     universe: &BranchUniverse,
     rich: &RichCaseCoverage,
 ) -> BTreeSet<String> {
-    let mut hits = BTreeSet::new();
-    for b in &universe.branches {
-        let hit = match b.kind {
-            BranchKind::IfThen | BranchKind::IfElse | BranchKind::MatchArm => {
-                rich.branch_hits.get(&b.id).copied().unwrap_or(0) > 0
-            }
-            BranchKind::RuleFire => {
-                b.id.strip_prefix("rule::")
-                    .and_then(|r| r.strip_suffix("::fire"))
-                    .is_some_and(|r| rich.rule_fired.get(r).copied().unwrap_or(0) > 0)
-            }
-            BranchKind::RuleReject => {
-                b.id.strip_prefix("rule::")
-                    .and_then(|r| r.strip_suffix("::reject"))
-                    .is_some_and(|r| {
-                        rich.rule_matched.get(r).copied().unwrap_or(0)
-                            > rich.rule_fired.get(r).copied().unwrap_or(0)
-                    })
-            }
-            BranchKind::PrimOk | BranchKind::PrimTrap => false,
-        };
-        if hit {
-            hits.insert(b.id.clone());
-        }
-    }
-    hits
+    let hits = rich.hit_branch_ids();
+    universe
+        .branches
+        .iter()
+        .filter(|b| hits.contains(&b.id))
+        .map(|b| b.id.clone())
+        .collect()
 }
 
 /// Explicit `trust-ledger.toml` waiver of one branch.
@@ -517,6 +187,12 @@ fn encode_facts(enc: &mut Encoder, facts: &[PathFact]) {
                 }
             }
             PathFact::Binds(..) => {}
+            PathFact::Rejects(guards) => {
+                let terms: Option<Vec<String>> = guards.iter().map(|g| enc.expr(g)).collect();
+                if let Some(terms) = terms {
+                    enc.assert(format!("(not (and {}))", terms.join(" ")));
+                }
+            }
         }
     }
 }
@@ -628,7 +304,7 @@ pub struct Stage5Handoff {
 pub const STAGE5_HANDOFF_FORMAT: &str = "kayo/v2/Stage5Handoff/1";
 
 /// Coverage-floor classification of a [`BranchUniverse`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct CoverageFloorReport {
     /// Every branch with its class.
     pub rows: Vec<(BranchRecord, BranchClass)>,
@@ -734,4 +410,113 @@ pub fn classify_branches(
         report.rows.push((b.clone(), class));
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::coverage::{CoverageSchema, ObligationId};
+
+    const SPEC: &str = r"
+fn pick(a: Option<U8>, b: U8) -> U8 {
+    match a {
+        Option::Some(x) => if (x > b) { x / b } else { x },
+        Option::None => 0,
+    }
+}
+pub machine Gas {
+    tapes { gas: U64 }
+    rule burn(n: U64) {
+        gas: g => g / n,
+    } where {
+        requires n < 5;
+        requires g >= 7;
+    }
+    rule never() {
+        gas: g => g,
+    } where {
+        requires g >= 0;
+    }
+}
+";
+
+    fn universe() -> (CoreProgram, BranchUniverse) {
+        let core = crate::lang::elaborate_spec(SPEC).expect("elaborate");
+        let universe = branch_universe(&core, &[]);
+        (core, universe)
+    }
+
+    #[test]
+    fn universe_ids_are_the_coverage_schema_ids() {
+        let (core, universe) = universe();
+        let schema = CoverageSchema::from_program(&core);
+        let of_kind = |kinds: &[BranchKind]| -> BTreeSet<&str> {
+            universe
+                .branches
+                .iter()
+                .filter(|b| kinds.contains(&b.kind))
+                .map(|b| b.id.as_str())
+                .collect()
+        };
+        assert_eq!(
+            of_kind(&[BranchKind::RuleFire]),
+            schema.rules.iter().map(|r| r.obligation_id.as_str()).collect()
+        );
+        assert_eq!(
+            of_kind(&[BranchKind::IfThen, BranchKind::IfElse, BranchKind::MatchArm]),
+            schema.branches.iter().map(|b| b.obligation_id.as_str()).collect()
+        );
+        assert_eq!(of_kind(&[BranchKind::PrimOk]).len(), 2);
+        assert_eq!(of_kind(&[BranchKind::PrimTrap]).len(), 2);
+        for b in &universe.branches {
+            assert_eq!(
+                ObligationId::parse(&b.id).map(|id| id.to_string()).as_ref(),
+                Some(&b.id)
+            );
+        }
+    }
+
+    #[test]
+    fn serialized_records_keep_their_facts() {
+        let (_, universe) = universe();
+        let json = serde_json::to_value(&universe).expect("serialize");
+        let rows = json["branches"].as_array().expect("branches");
+        assert_eq!(rows.len(), universe.branches.len());
+        for (row, b) in rows.iter().zip(&universe.branches) {
+            assert_eq!(row["facts"].as_array().map(Vec::len), Some(b.facts.len()));
+        }
+        assert!(
+            universe
+                .branches
+                .iter()
+                .filter(|b| matches!(b.kind, BranchKind::RuleFire | BranchKind::RuleReject))
+                .all(|b| !b.facts.is_empty())
+        );
+    }
+
+    #[test]
+    fn primitive_outcomes_are_credited_by_canonical_id() {
+        let (_, universe) = universe();
+        let ok = "prim::rule::Gas::burn#0::div::ok";
+        let trap = "prim::rule::Gas::burn#0::div::trap";
+        let rich = RichCaseCoverage {
+            branch_hits: BTreeMap::from([(ok.to_owned(), 1), ("prim::stale".to_owned(), 1)]),
+            ..RichCaseCoverage::default()
+        };
+        let hits = hits_from_rich_coverage(&universe, &rich);
+        assert_eq!(hits, BTreeSet::from([ok.to_owned()]));
+        let floor = classify_branches(&universe, &hits, &BTreeMap::new(), &[], "2026-12-23");
+        assert!(!floor.uncovered().contains(&ok));
+        assert!(floor.uncovered().contains(&trap));
+    }
+
+    #[test]
+    fn reject_facts_prove_only_unreachable_rejects_dead() {
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        let (core, _) = universe();
+        assert!(verify_dead_branch_with_z3(&core, &[], "rule::Gas::never::reject").is_ok());
+        assert!(verify_dead_branch_with_z3(&core, &[], "rule::Gas::burn::reject").is_err());
+    }
 }

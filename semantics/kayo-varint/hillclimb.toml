@@ -1,0 +1,142 @@
+[spec]
+entry = "kayo.toml"
+driver = "source"
+eval = "eval_varint_case"
+
+[[subject]]
+kind = "core-eval"
+jobs = 4
+
+[[subject]]
+kind = "native"
+
+[[subject]]
+kind = "lean"
+
+[[subject]]
+kind = "expected"
+role = "oracle"
+
+[[projection]]
+name = "result"
+kind = "end"
+eval = "eval_varint_case"
+compare = ["result"]
+
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "VarintCase"
+
+[hillclimb]
+title = "Canonical Unsigned LEB128 Varint Wire Codec"
+grammar_class = "lr1"
+allowed_effects = []
+lean_proofs = "advisory"
+codec_policy = "roundtrip"
+laws = "all_proved"
+require_signed_off = false
+fail_on_bounds_warnings = false
+
+# --- Positive Canonical Varint Corpus ---
+
+[[case]]
+id = "01-canonical-decode"
+file = "corpus/01-canonical-decode.vicase"
+expect = "ok:0;1;127;128;300;16383;16384;9223372036854775807;9223372036854775808;18446744073709551615;"
+
+[[case]]
+id = "02-encode-and-roundtrip"
+file = "corpus/02-encode-and-roundtrip.vicase"
+expect = "ok:00;7f;8001;ac02;ff7f;808001;00=0;7f=127;8001=128;ac02=300;ffffffffffffffff7f=9223372036854775807;80808080808080808001=9223372036854775808;ffffffffffffffffff01=18446744073709551615;"
+
+[[case]]
+id = "03-prefix-decode"
+file = "corpus/03-prefix-decode.vicase"
+expect = "ok:0:1;127:1;128:2;300:2;18446744073709551615:10;"
+
+# --- EverParse-Style Non-Canonical & Framing Refusals ---
+
+[[case]]
+id = "refuse-overlong-two-byte"
+file = "corpus/refuse-overlong-two-byte.vicase"
+expect = "refused:non-canonical"
+
+[[case]]
+id = "refuse-overlong-zero"
+file = "corpus/refuse-overlong-zero.vicase"
+expect = "refused:non-canonical"
+
+[[case]]
+id = "refuse-overlong-ten-byte"
+file = "corpus/refuse-overlong-ten-byte.vicase"
+expect = "refused:non-canonical"
+
+[[case]]
+id = "refuse-trailing-bytes"
+file = "corpus/refuse-trailing-bytes.vicase"
+expect = "refused:trailing-bytes"
+
+[[case]]
+id = "refuse-truncated-empty"
+file = "corpus/refuse-truncated-empty.vicase"
+expect = "refused:truncated"
+
+[[case]]
+id = "refuse-truncated-cont"
+file = "corpus/refuse-truncated-cont.vicase"
+expect = "refused:truncated"
+
+[[case]]
+id = "refuse-overflow-tenth-byte"
+file = "corpus/refuse-overflow-tenth-byte.vicase"
+expect = "refused:overflow"
+
+[[case]]
+id = "refuse-overflow-eleven-bytes"
+file = "corpus/refuse-overflow-eleven-bytes.vicase"
+expect = "refused:overflow"
+
+[[case]]
+id = "refuse-invalid-hex"
+file = "corpus/refuse-invalid-hex.vicase"
+expect = "refused:invalid-hex"
+
+[[case]]
+id = "refuse-parse-error"
+file = "corpus/refuse-parse-error.vicase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-empty"
+file = "corpus/refuse-syntax-empty.vicase"
+expect = "refused:parse-error"
+
+# --- Reasoned Wire-Format Obligations ---
+
+[[obligation]]
+id = "canonical-leb128-boundaries"
+category = "Canonical Wire Codec"
+description = "Canonical unsigned LEB128 decode/encode/prefix round-trips cleanly across 7-bit and 64-bit boundaries up to U64::MAX"
+cases = ["01-canonical-decode", "02-encode-and-roundtrip", "03-prefix-decode"]
+
+[[obligation]]
+id = "everparse-non-canonical-refusals"
+category = "Non-Canonical Refusal"
+description = "Overlong varints (`0x85 0x00`, `0x80 0x00`, 10-byte trailing zero) are strictly refused as non-canonical"
+cases = ["refuse-overlong-two-byte", "refuse-overlong-zero", "refuse-overlong-ten-byte"]
+
+[[obligation]]
+id = "framing-and-overflow-refusals"
+category = "Wire Framing Safety"
+description = "Trailing bytes, truncated streams, 10th-byte overflow (> 2^64 - 1), and malformed hex are refused cleanly"
+cases = [
+    "refuse-trailing-bytes",
+    "refuse-truncated-empty",
+    "refuse-truncated-cont",
+    "refuse-overflow-tenth-byte",
+    "refuse-overflow-eleven-bytes",
+    "refuse-invalid-hex",
+    "refuse-parse-error",
+    "refuse-syntax-empty",
+]

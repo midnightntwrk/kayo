@@ -1,0 +1,9 @@
+name = "«kayo-varint-proofs»"
+defaultTargets = ["Spec"]
+
+[[require]]
+name = "«kayo-prelude»"
+path = "../../../lean/kayo-prelude"
+
+[[lean_lib]]
+name = "Spec"

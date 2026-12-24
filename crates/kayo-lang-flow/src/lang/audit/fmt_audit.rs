@@ -10,10 +10,12 @@ use std::path::Path;
 use super::{CaseAuditEntry, FlowAuditMetadata, FmtCompletenessSummary, LegCell};
 use crate::lang::LangError;
 use crate::lang::cache::{ArtifactCache, ToolchainId};
-use crate::lang::compare::{CanonicalOutcome, LegVerdict};
+use crate::lang::compare::{CanonicalOutcome, LegVerdict, RefusalPhase};
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
 use crate::lang::depset::{Fmt2dCacheEntry, FmtCacheFingerprint};
-use crate::lang::flow::{KayoFlowManifest, KayoFlowCaseEntry, resolve_spec_root_dir};
+use crate::lang::flow::{
+    KayoFlowCaseEntry, KayoFlowManifest, ProjectedOutcome, resolve_spec_root_dir,
+};
 use crate::lang::fmt::lint::SMASHED_LINE_MAX_CHARS;
 use crate::lang::fmt::{
     FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind, LintRule,
@@ -561,6 +563,7 @@ pub(super) fn evaluate_fmt_projections(
     flow_meta: &FlowAuditMetadata,
     base_core: &CoreProgram,
     case_entries: &mut [CaseAuditEntry],
+    observed: &BTreeMap<String, ProjectedOutcome>,
     cache: Option<&dyn ArtifactCache>,
 ) -> Result<(BTreeSet<String>, Option<FmtCompletenessSummary>), LangError> {
     let mut fmt_fired_rules: BTreeSet<String> = BTreeSet::new();
@@ -597,6 +600,7 @@ pub(super) fn evaluate_fmt_projections(
                 &entries,
                 &fmt_property_cases,
                 case_entries,
+                observed,
                 &mut proj_rules,
                 &mut per_case_rules,
                 cache,
@@ -612,6 +616,7 @@ pub(super) fn evaluate_fmt_projections(
                 &entries,
                 &fmt_property_cases,
                 case_entries,
+                observed,
                 &mut proj_rules,
                 &mut per_case_rules,
                 cache,
@@ -681,6 +686,7 @@ fn run_fmt_audit(
     entries: &BTreeMap<&str, &KayoFlowCaseEntry>,
     fmt_property_cases: &BTreeSet<String>,
     case_entries: &mut [CaseAuditEntry],
+    observed: &BTreeMap<String, ProjectedOutcome>,
     fmt_fired_rules: &mut BTreeSet<String>,
     per_case_rules: &mut BTreeMap<String, BTreeSet<String>>,
     cache: Option<&dyn ArtifactCache>,
@@ -743,7 +749,7 @@ fn run_fmt_audit(
 
         let mut case_lr_hits = BTreeSet::new();
         let Some(res) = backend.try_format_detailed(&case.source, &mut case_lr_hits) else {
-            let cell = formatter_parse_failure_cell(case, backend.expected_leg_tag());
+            let cell = formatter_parse_failure_cell(case, observed.get(&case.id));
             for leg_key in &matching_legs {
                 case.legs.insert((*leg_key).to_owned(), cell.clone());
             }
@@ -798,8 +804,8 @@ fn run_fmt_audit(
                                 expected: CanonicalOutcome::Finished {
                                     value: backend.expected_leg_tag().to_owned(),
                                 },
-                                actual: CanonicalOutcome::Finished {
-                                    value: format!("err:{err}"),
+                                actual: CanonicalOutcome::Error {
+                                    message: err.clone(),
                                 },
                             },
                             Some(format!("err:{err}")),
@@ -990,27 +996,53 @@ fn run_fmt_audit(
     })
 }
 
-/// Leg cell for a case the formatter could not parse. A case whose subject run finished accepted
-/// its source, so the formatter rejecting it is a disagreement; any other case was refused.
-fn formatter_parse_failure_cell(case: &mut CaseAuditEntry, expected_tag: &str) -> LegCell {
-    if case.outcome_kind == "finished" {
-        case.parity_ok = false;
-        LegCell::from_verdict(
-            &LegVerdict::Disagree {
-                expected: CanonicalOutcome::Finished {
-                    value: expected_tag.to_owned(),
-                },
-                actual: CanonicalOutcome::Finished {
-                    value: "refused:parse-error".to_owned(),
-                },
-            },
-            Some("err:formatter rejected a source the subject accepted".to_owned()),
-        )
-    } else {
-        LegCell::from_verdict(
+/// Leg cell for a case the formatter could not parse.
+///
+/// The formatter agrees with a subject that refused the source before running it. A subject that ran
+/// the source accepted it, so the formatter rejecting it is a disagreement. A subject without a
+/// result decides nothing.
+fn formatter_parse_failure_cell(
+    case: &mut CaseAuditEntry,
+    observed: Option<&ProjectedOutcome>,
+) -> LegCell {
+    let rejected = CanonicalOutcome::Refused {
+        code: "parse-error".to_owned(),
+        phase: RefusalPhase::Static,
+    };
+    match observed {
+        // A specification that returns its refusal states no phase.
+        Some(ProjectedOutcome::Refused {
+            phase: Some(RefusalPhase::Static) | None,
+            ..
+        }) => LegCell::from_verdict(
             &LegVerdict::StaticRefusalAgree,
-            Some("refused:parse-error".to_owned()),
-        )
+            Some("refused:static:parse-error".to_owned()),
+        ),
+        Some(
+            accepted @ (ProjectedOutcome::Finished { .. }
+            | ProjectedOutcome::Refused {
+                phase: Some(RefusalPhase::Runtime),
+                ..
+            }),
+        ) => {
+            case.parity_ok = false;
+            LegCell::from_verdict(
+                &LegVerdict::Disagree {
+                    expected: accepted.to_canonical(),
+                    actual: rejected,
+                },
+                Some("err:formatter rejected a source the subject accepted".to_owned()),
+            )
+        }
+        Some(ProjectedOutcome::Incomplete { .. }) | None => {
+            case.parity_ok = false;
+            LegCell::from_verdict(
+                &LegVerdict::Incomplete {
+                    reason: "formatter rejected a source without a subject result".to_owned(),
+                },
+                None,
+            )
+        }
     }
 }
 
@@ -1272,14 +1304,14 @@ mod tests {
     use super::super::review::{CaseReviewInfo, CaseReviewStatus};
     use super::*;
 
-    fn case_with_outcome(outcome_kind: &str) -> CaseAuditEntry {
+    fn blank_case() -> CaseAuditEntry {
         CaseAuditEntry {
             id: "c".to_owned(),
             path: "c.kayo".to_owned(),
             group_key: "corpus".to_owned(),
             group_label: "Corpus".to_owned(),
             description: String::new(),
-            outcome_kind: outcome_kind.to_owned(),
+            outcome_kind: String::new(),
             outcome_summary: String::new(),
             legs: BTreeMap::new(),
             parity_ok: true,
@@ -1304,15 +1336,32 @@ mod tests {
 
     #[test]
     fn formatter_parse_failure_on_an_accepted_case_is_a_disagreement() {
-        let mut finished = case_with_outcome("finished");
-        let cell = formatter_parse_failure_cell(&mut finished, "ok:generic-cst-fmt");
-        assert_eq!(cell.status, LegCellStatus::Disagree);
-        assert!(!finished.parity_ok);
-
-        let mut refused = case_with_outcome("refused");
-        let cell = formatter_parse_failure_cell(&mut refused, "ok:generic-cst-fmt");
-        assert_eq!(cell.status, LegCellStatus::StaticRefusalAgree);
-        assert!(refused.parity_ok);
+        let refused = |phase| ProjectedOutcome::Refused {
+            code: "x".to_owned(),
+            phase,
+        };
+        let finished = ProjectedOutcome::Finished {
+            value: "ok:1".to_owned(),
+        };
+        let incomplete = ProjectedOutcome::Incomplete {
+            reason: "timeout".to_owned(),
+        };
+        let runtime = refused(Some(RefusalPhase::Runtime));
+        let cell = |observed: Option<&ProjectedOutcome>| {
+            let mut case = blank_case();
+            let status = formatter_parse_failure_cell(&mut case, observed).status;
+            (status, case.parity_ok)
+        };
+        assert_eq!(cell(Some(&finished)), (LegCellStatus::Disagree, false));
+        assert_eq!(cell(Some(&runtime)), (LegCellStatus::Disagree, false));
+        for phase in [Some(RefusalPhase::Static), None] {
+            assert_eq!(
+                cell(Some(&refused(phase))),
+                (LegCellStatus::StaticRefusalAgree, true)
+            );
+        }
+        assert_eq!(cell(Some(&incomplete)), (LegCellStatus::Incomplete, false));
+        assert_eq!(cell(None), (LegCellStatus::Incomplete, false));
     }
 
     #[test]

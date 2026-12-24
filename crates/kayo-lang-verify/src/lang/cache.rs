@@ -206,6 +206,23 @@ pub fn store_outcome_record<T: Serialize>(cache: &dyn ArtifactCache, key: &Cache
     }
 }
 
+/// Load the outcome of `key`, or compute and store it.
+///
+/// `compute` is a plain `fn` so that it cannot capture an input missing from `key`.
+pub fn cached_outcome_record<K: TypedCacheKey, V: Serialize + serde::de::DeserializeOwned>(
+    cache: &dyn ArtifactCache,
+    toolchain: ToolchainId,
+    key: &K,
+    compute: fn(&K) -> V,
+) -> V {
+    let cache_key = key.cache_key(toolchain);
+    load_outcome_record(cache, &cache_key).unwrap_or_else(|| {
+        let value = compute(key);
+        store_outcome_record(cache, &cache_key, &value);
+        value
+    })
+}
+
 /// Deterministically persistable backend outcome.
 ///
 /// Structurally excludes `Incomplete` (fuel/timeout/OOM/signal), `Error` (tool/environment

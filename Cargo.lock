@@ -1085,6 +1085,7 @@ dependencies = [
  "kayo-process",
  "kayo-symbolic",
  "kayo-telemetry",
+ "kayo-verify",
  "postcard",
  "serde",
  "serde_json",

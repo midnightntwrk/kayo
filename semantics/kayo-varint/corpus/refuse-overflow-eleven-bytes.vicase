@@ -1,0 +1,2 @@
+// Overflow: continuation bit set on 10th byte (11+ bytes).
+decode "80 80 80 80 80 80 80 80 80 80 01"

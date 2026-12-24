@@ -127,12 +127,7 @@ impl RuntimeConfig {
     /// Reads the `KAYO_SELF_CHECK` environment variable (`1`, `true`, `yes` enable self-check).
     #[must_use]
     pub fn with_self_check_from_env(mut self) -> Self {
-        self.self_check = std::env::var("KAYO_SELF_CHECK").is_ok_and(|value| {
-            let trimmed = value.trim();
-            trimmed == "1"
-                || trimmed.eq_ignore_ascii_case("true")
-                || trimmed.eq_ignore_ascii_case("yes")
-        });
+        self.self_check = kayo_process::env_config::self_check();
         self
     }
 

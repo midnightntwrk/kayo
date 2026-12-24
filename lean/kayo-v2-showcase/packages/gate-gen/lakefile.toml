@@ -1,0 +1,12 @@
+name = "gate-gen"
+defaultTargets = ["GateGen"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-plausible"
+path = "../../../kayo-plausible"
+
+[[lean_lib]]
+name = "GateGen"

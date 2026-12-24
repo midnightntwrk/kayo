@@ -261,13 +261,7 @@ pub(crate) fn batch_source(
             "def __kayo_vec_{idx} : String :=\n  let res : Outcome _ := do\n    let __kayo_hooks := __KayoHooks.empty\n    let __kayo_hooks ← {hooks_e}\n    {body_e}\n  kayoFormatOutcome res\n"
         );
     }
-    out.push_str("end KayoSpec\n\ndef main : IO Unit := do\n");
-    for idx in 0..tests.len() {
-        let _ = writeln!(
-            out,
-            "  let r{idx} := KayoSpec.__kayo_vec_{idx}\n  IO.println s!\"@@@KAYO_VEC {idx} {{r{idx}.utf8ByteSize}}\"\n  IO.println r{idx}"
-        );
-    }
+    emit_batch_main(&mut out, tests.len());
     if out.contains("sorry")
         || out.contains("\naxiom ")
         || out.contains("\nunsafe ")
@@ -280,6 +274,28 @@ pub(crate) fn batch_source(
         });
     }
     Ok((out, boundary))
+}
+
+// One `do` block over a large batch exceeds the elaborator's heartbeat limit per declaration.
+fn emit_batch_main(out: &mut String, tests: usize) {
+    const CHUNK: usize = 64;
+    out.push_str(
+        "def __kayo_print_vec (idx : Nat) (res : String) : IO Unit := do\n  IO.println s!\"@@@KAYO_VEC {idx} {res.utf8ByteSize}\"\n  IO.println res\n",
+    );
+    let chunks = tests.div_ceil(CHUNK);
+    for chunk in 0..chunks {
+        let _ = writeln!(out, "def __kayo_print_chunk_{chunk} : IO Unit := do");
+        for idx in chunk * CHUNK..tests.min((chunk + 1) * CHUNK) {
+            let _ = writeln!(out, "  __kayo_print_vec {idx} __kayo_vec_{idx}");
+        }
+    }
+    out.push_str("end KayoSpec\n\ndef main : IO Unit := do\n");
+    for chunk in 0..chunks {
+        let _ = writeln!(out, "  KayoSpec.__kayo_print_chunk_{chunk}");
+    }
+    if chunks == 0 {
+        out.push_str("  pure ()\n");
+    }
 }
 
 enum DataItem<'a> {
@@ -1252,6 +1268,21 @@ mod correspondence {
             "{stdout}\nexpected {expected}"
         );
         assert_eq!(actual, expected, "CoreEval disagrees with the Lean result");
+    }
+
+    #[test]
+    fn large_test_batches_elaborate_and_print_every_vector() {
+        const TESTS: usize = 1200;
+        let core = elaborate_spec("test one { 1 + 1 == 2 }").unwrap();
+        for count in [0, TESTS] {
+            let tests = vec![&core.tests[0]; count];
+            let mut source = emit_batch_lean_spec(&core, &tests).unwrap();
+            source.push_str("\n#eval main\n");
+            let expected = (0..count)
+                .map(|idx| format!("@@@KAYO_VEC {idx} 19\nfinished:bool(true)\n"))
+                .collect::<Vec<_>>();
+            assert_eq!(check_lean(&source), expected.concat());
+        }
     }
 
     #[test]

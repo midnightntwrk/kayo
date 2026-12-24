@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
+pub mod env_config;
 pub mod source;
 pub mod tools;
 
@@ -354,15 +355,11 @@ impl Semaphore {
     fn global() -> &'static Self {
         static SEM: OnceLock<Semaphore> = OnceLock::new();
         SEM.get_or_init(|| {
-            let max = std::env::var("KAYO_MAX_SUBPROCESSES")
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-                .filter(|&n| n > 0)
-                .unwrap_or_else(|| {
-                    std::thread::available_parallelism()
-                        .map_or(8, |n| n.get().saturating_mul(2))
-                        .clamp(8, 64)
-                });
+            let max = env_config::max_subprocesses().unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map_or(8, |n| n.get().saturating_mul(2))
+                    .clamp(8, 64)
+            });
             Self {
                 state: Mutex::new(0),
                 cvar: Condvar::new(),
@@ -1139,17 +1136,13 @@ pub fn find_repo_resource_for(
     rel_path: &str,
     use_kind: ResourceUse,
 ) -> Option<PathBuf> {
-    let non_empty = |value: Option<OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
     #[cfg(debug_assertions)]
     let manifest_dir = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     #[cfg(not(debug_assertions))]
     let manifest_dir = None;
     let roots = ResourceSearchRoots {
-        override_path: override_env.and_then(|var| non_empty(std::env::var_os(var))),
-        env_roots: ["KAYO_REPO_ROOT", "KAYO_HOME"]
-            .into_iter()
-            .filter_map(|var| non_empty(std::env::var_os(var)))
-            .collect(),
+        override_path: override_env.and_then(env_config::resource_override),
+        env_roots: env_config::repo_roots(),
         cwd: std::env::current_dir().ok(),
         exe_dir: std::env::current_exe()
             .ok()

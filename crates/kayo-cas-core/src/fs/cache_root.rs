@@ -55,6 +55,7 @@ impl CacheRoot {
     /// Returns `None` when neither `XDG_CACHE_HOME` nor `HOME` yields an absolute path; it never
     /// falls back to a working-directory-relative or shared temporary directory.
     #[must_use]
+    #[expect(clippy::disallowed_methods, reason = "leaf crate without kayo-process; the only environment reads in this crate")]
     pub fn user_default() -> Option<Self> {
         Self::from_env_values(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
     }

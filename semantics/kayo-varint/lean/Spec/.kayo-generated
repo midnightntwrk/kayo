@@ -1,0 +1,9 @@
+Spec/Ast.lean
+Spec/AstCanon.lean
+Spec/AstCmp.lean
+Spec/AstDecls.lean
+Spec/Main.lean
+Spec/Syntax.lean
+Spec/Types.lean
+Spec/Varint.lean
+Spec/VarintEqns.lean

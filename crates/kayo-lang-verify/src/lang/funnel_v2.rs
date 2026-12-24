@@ -282,11 +282,22 @@ pub fn proof_only_path(pkg: &str, path: &str) -> bool {
     in_dir("Proofs") || in_dir("Sidecar/Proofs")
 }
 
+/// Why a gate did not pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FailureKind {
+    /// The gate found a violation or lacks required evidence.
+    Violation,
+    /// The gate evaluated no probe, so it neither holds nor is refuted.
+    Inconclusive,
+}
+
 /// Typed failure of one funnel stage or adequacy gate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateFailure {
     /// Failing gate.
     pub gate: GateId,
+    /// Whether the gate was violated or evaluated nothing.
+    pub kind: FailureKind,
     /// Artifact responsible.
     pub blame: BlameTarget,
     /// Diagnostic.
@@ -301,9 +312,20 @@ impl GateFailure {
     pub fn new(gate: GateId, blame: BlameTarget, detail: impl Into<String>) -> Self {
         Self {
             gate,
+            kind: FailureKind::Violation,
             blame,
             detail: detail.into(),
             witness: None,
+        }
+    }
+
+    /// Non-passing result of a gate that evaluated no probe. It stops the funnel and blames the
+    /// harness that supplied no evidence.
+    #[must_use]
+    pub fn inconclusive(gate: GateId, reason: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Inconclusive,
+            ..Self::new(gate, BlameTarget::Toolchain, reason)
         }
     }
 
@@ -323,7 +345,11 @@ impl GateFailure {
 
 impl fmt::Display for GateFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{}] blame={:?}: {}", self.gate, self.blame, self.detail)?;
+        write!(f, "[{}] blame={:?}: ", self.gate, self.blame)?;
+        if self.kind == FailureKind::Inconclusive {
+            f.write_str("inconclusive: ")?;
+        }
+        f.write_str(&self.detail)?;
         if let Some(w) = &self.witness {
             write!(f, " (witness: {w})")?;
         }
@@ -477,13 +503,9 @@ pub struct DiffObservation {
 ///
 /// # Errors
 ///
-/// Returns the first leg divergence or specification mismatch.
+/// Returns the first leg divergence or specification mismatch, or
+/// [`FailureKind::Inconclusive`] when no case was compared with a defined specification outcome.
 pub fn d0_diff_fuzz(observations: &[DiffObservation]) -> GateResult {
-    if observations.is_empty() {
-        return Ok(StageOutcome::Skipped {
-            reason: "no differential observations".to_owned(),
-        });
-    }
     let (mut compared, mut absorbed, mut deferred, mut exhausted) =
         (0usize, 0usize, 0usize, 0usize);
     for obs in observations {
@@ -529,6 +551,15 @@ pub fn d0_diff_fuzz(observations: &[DiffObservation]) -> GateResult {
                 compared += 1;
             }
         }
+    }
+    if compared == 0 {
+        return Err(GateFailure::inconclusive(
+            GateId::D0,
+            format!(
+                "0 probes compared: {} observation(s), {absorbed} absorbed by spec undef, {deferred} impl undef deferred to Q3, {exhausted} exhausted",
+                observations.len()
+            ),
+        ));
     }
     passed(format!(
         "{compared} agreeing case(s), {absorbed} absorbed by spec undef, {deferred} impl undef deferred to Q3, {exhausted} exhausted"
@@ -583,14 +614,10 @@ pub struct OracleRow {
 ///
 /// # Errors
 ///
-/// Returns the first counterexample.
+/// Returns the first counterexample, or [`FailureKind::Inconclusive`] when no trial ran, either
+/// in total or for an obligation reported as [`OracleVerdict::NoCounterexample`].
 pub fn d1_plausible_oracle(rows: &[OracleRow]) -> GateResult {
-    if rows.is_empty() {
-        return Ok(StageOutcome::Skipped {
-            reason: "no oracle obligations".to_owned(),
-        });
-    }
-    let mut trials = 0u64;
+    let mut trials: BTreeMap<&str, u64> = BTreeMap::new();
     let mut unsupported = 0usize;
     for row in rows {
         match &row.verdict {
@@ -605,12 +632,32 @@ pub fn d1_plausible_oracle(rows: &[OracleRow]) -> GateResult {
                 )
                 .with_witness(witness.clone()));
             }
-            OracleVerdict::NoCounterexample { trials: t } => trials = trials.saturating_add(*t),
+            OracleVerdict::NoCounterexample { trials: t } => {
+                let n = trials.entry(&row.obligation).or_default();
+                *n = n.saturating_add(*t);
+            }
             OracleVerdict::Unsupported { .. } => unsupported += 1,
         }
     }
+    if let Some((obligation, _)) = trials.iter().find(|(_, n)| **n == 0) {
+        return Err(GateFailure::inconclusive(
+            GateId::D1,
+            format!("0 trials evaluated for `{obligation}`"),
+        )
+        .with_witness(*obligation));
+    }
+    if trials.is_empty() {
+        return Err(GateFailure::inconclusive(
+            GateId::D1,
+            format!(
+                "0 trials evaluated: {} oracle row(s), {unsupported} unsupported",
+                rows.len()
+            ),
+        ));
+    }
+    let total = trials.values().fold(0u64, |a, n| a.saturating_add(*n));
     passed(format!(
-        "{} obligation(s), {trials} trial(s) without counterexample, {unsupported} unsupported (evidence only)",
+        "{} oracle row(s), {total} trial(s) without counterexample, {unsupported} unsupported (evidence only)",
         rows.len()
     ))
 }

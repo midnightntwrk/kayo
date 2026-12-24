@@ -1,0 +1,14 @@
+// Canonical encoding and full round-trip checks from 0 to U64::MAX.
+encode 0
+encode 127
+encode 128
+encode 300
+encode 16383
+encode 16384
+roundtrip 0
+roundtrip 127
+roundtrip 128
+roundtrip 300
+roundtrip 9223372036854775807
+roundtrip 9223372036854775808
+roundtrip 18446744073709551615

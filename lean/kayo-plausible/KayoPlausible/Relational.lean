@@ -6,25 +6,23 @@ public import KayoPlausible.Testable
 namespace KayoPlausible
 
 class ArbitrarySuchThat {α : Type} (P : α → Prop) where
-  generate : Gen { x // P x }
+  generate : Gen (Option { x // P x })
   shrink : { x // P x } → List { x // P x } := fun _ => []
-
-instance {α : Type} {P : α → Prop} [g : ArbitrarySuchThat P] : Arbitrary { x // P x } :=
-  ⟨g.generate⟩
 
 instance {α : Type} {P : α → Prop} [g : ArbitrarySuchThat P] : Shrinkable { x // P x } :=
   ⟨g.shrink⟩
 
 structure StepGen (State : Type) (step : State → Option State) where
-  initial : Gen State
+  initial : Gen (Option State)
   shrinkInitial : State → List State
 
 namespace StepGen
 
 variable {State : Type} {step : State → Option State} (g : StepGen State step)
 
-def paths : Gen (State × Nat) := do
-  return (← g.initial, ← Gen.chooseNat 0 (← Gen.size))
+def paths : Gen (Option (State × Nat)) := do
+  let depth ← Gen.chooseNat 0 (← Gen.size)
+  return (← g.initial).map (·, depth)
 
 def shrinkPath (path : State × Nat) : List (State × Nat) :=
   (shrinkNat path.2).map (path.1, ·) ++ (g.shrinkInitial path.1).map (·, path.2)
@@ -62,14 +60,14 @@ theorem edge_sound {s a b : State} {k : Nat}
   obtain ⟨_, hu, rfl⟩ := Option.map_eq_some_iff.mp hq
   exact hu
 
-def reachable : Gen (State × State) := endpoints step <$> g.paths
+def reachable : Gen (Option (State × State)) := (·.map (endpoints step)) <$> g.paths
 
-def adjacent : Gen (Option (State × State)) := (fun (s, n) => edge step s n) <$> g.paths
+def adjacent : Gen (Option (State × State)) := (·.bind fun (s, n) => edge step s n) <$> g.paths
 
 def onPaths (project : State × Nat → Option (State × State))
     (law : State → State → Option Bool) (render : State → State → String) : Property where
   Input := State × Nat
-  generate := some <$> g.paths
+  generate := g.paths
   shrink := g.shrinkPath
   check path := (project path).bind fun (s, t) => law s t
   render path := ((project path).map fun (s, t) => render s t).getD ""

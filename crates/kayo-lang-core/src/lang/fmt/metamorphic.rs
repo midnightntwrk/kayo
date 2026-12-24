@@ -27,6 +27,17 @@ use crate::lang::fmt::oracle::{
 use crate::lang::syntax_tree::NodeId;
 use std::sync::OnceLock;
 
+/// Verdict of one universal metamorphic operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetamorphicVerdict {
+    /// At least one probe ran and none violated the operator's property.
+    Pass,
+    /// A probe violated the operator's property.
+    Fail,
+    /// No probe ran, so the property was not checked.
+    Inconclusive,
+}
+
 /// Result of running one universal metamorphic operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetamorphicOpResult {
@@ -34,8 +45,21 @@ pub struct MetamorphicOpResult {
     pub id: &'static str,
     /// Number of synthetic probes executed.
     pub probes: usize,
-    /// `None` on pass, or concise diagnostic of the first violation.
+    /// Concise diagnostic of the first violation. `None` is a pass only when `probes > 0`; see
+    /// [`Self::verdict`].
     pub failure: Option<String>,
+}
+
+impl MetamorphicOpResult {
+    /// Verdict of the operator.
+    #[must_use]
+    pub const fn verdict(&self) -> MetamorphicVerdict {
+        match (&self.failure, self.probes) {
+            (Some(_), _) => MetamorphicVerdict::Fail,
+            (None, 0) => MetamorphicVerdict::Inconclusive,
+            (None, _) => MetamorphicVerdict::Pass,
+        }
+    }
 }
 
 /// Summary of all 9 universal metamorphic formatter operators.
@@ -46,10 +70,30 @@ pub struct MetamorphicSuiteResult {
 }
 
 impl MetamorphicSuiteResult {
-    /// Number of operators that passed.
+    /// Number of operators that evaluated at least one probe without a violation.
     #[must_use]
     pub fn passed(&self) -> usize {
-        self.results.iter().filter(|r| r.failure.is_none()).count()
+        self.results
+            .iter()
+            .filter(|r| r.verdict() == MetamorphicVerdict::Pass)
+            .count()
+    }
+
+    /// Verdict of the suite: any violation fails it, and it passes only when every operator
+    /// passed.
+    #[must_use]
+    pub fn verdict(&self) -> MetamorphicVerdict {
+        if self
+            .results
+            .iter()
+            .any(|r| r.verdict() == MetamorphicVerdict::Fail)
+        {
+            MetamorphicVerdict::Fail
+        } else if self.results.is_empty() || self.passed() < self.total() {
+            MetamorphicVerdict::Inconclusive
+        } else {
+            MetamorphicVerdict::Pass
+        }
     }
 
     /// Total number of operators executed.
@@ -58,12 +102,23 @@ impl MetamorphicSuiteResult {
         self.results.len()
     }
 
-    /// Failure messages for all failing operators.
+    /// Failure messages for all operators that found a violation.
     #[must_use]
     pub fn failures(&self) -> Vec<String> {
         self.results
             .iter()
             .filter_map(|r| r.failure.as_ref().map(|f| format!("{}: {f}", r.id)))
+            .collect()
+    }
+
+    /// Diagnostics of all operators that evaluated no probe. These operators count in
+    /// [`Self::total`] and never in [`Self::passed`].
+    #[must_use]
+    pub fn inconclusive(&self) -> Vec<String> {
+        self.results
+            .iter()
+            .filter(|r| r.verdict() == MetamorphicVerdict::Inconclusive)
+            .map(|r| format!("{}: inconclusive: 0 probes evaluated", r.id))
             .collect()
     }
 }
@@ -1687,5 +1742,61 @@ grammar DLang: DLex <-> DProg {
         id: ID,
         probes,
         failure: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(probes: usize, failure: Option<&str>) -> MetamorphicOpResult {
+        MetamorphicOpResult {
+            id: "metamorphic::test-op",
+            probes,
+            failure: failure.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn zero_probe_operator_and_empty_suite_are_inconclusive() {
+        assert_eq!(op(0, None).verdict(), MetamorphicVerdict::Inconclusive);
+        assert_eq!(op(1, None).verdict(), MetamorphicVerdict::Pass);
+        assert_eq!(op(0, Some("bad")).verdict(), MetamorphicVerdict::Fail);
+
+        let empty = MetamorphicSuiteResult::default();
+        assert_eq!(empty.verdict(), MetamorphicVerdict::Inconclusive);
+
+        let mut suite = MetamorphicSuiteResult {
+            results: vec![op(3, None), op(0, None)],
+        };
+        assert_eq!((suite.passed(), suite.total()), (1, 2));
+        assert_eq!(suite.verdict(), MetamorphicVerdict::Inconclusive);
+        assert_eq!(
+            suite.inconclusive(),
+            ["metamorphic::test-op: inconclusive: 0 probes evaluated"]
+        );
+        suite.results.push(op(2, Some("bad")));
+        assert_eq!(suite.verdict(), MetamorphicVerdict::Fail);
+        suite.results.truncate(1);
+        assert_eq!(suite.verdict(), MetamorphicVerdict::Pass);
+        assert!(suite.failures().is_empty() && suite.inconclusive().is_empty());
+    }
+
+    #[test]
+    fn suite_without_usable_corpus_sources_does_not_pass() {
+        for corpus in [Vec::new(), vec![" \n".to_owned()], vec!["}{".to_owned()]] {
+            let suite = crate::lang::fmt::run_kayo_metamorphic_suite(&corpus);
+            assert_ne!(suite.verdict(), MetamorphicVerdict::Pass, "{corpus:?}");
+            assert!(suite.passed() < suite.total(), "{corpus:?}: {suite:?}");
+            for id in [
+                "metamorphic::trivia-product-injection",
+                "metamorphic::decl-isolation-monotonicity",
+                "metamorphic::steerable-multiline-sweep",
+            ] {
+                let r = suite.results.iter().find(|r| r.id == id).expect("operator");
+                assert_eq!(r.verdict(), MetamorphicVerdict::Inconclusive, "{r:?}");
+                assert!(suite.inconclusive().iter().any(|f| f.starts_with(id)));
+            }
+        }
     }
 }

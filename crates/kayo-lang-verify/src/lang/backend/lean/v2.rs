@@ -29,8 +29,9 @@ use super::{
 };
 use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::{BackendOutput, EmittedFile};
+use crate::lang::core_eval::GuardDict;
 use crate::lang::core_ir::{
-    CoreGenericParam, CoreProgram, IfaceKind, LawDecl,
+    CoreGenericParam, CoreProgram, IfaceKind, IntWidth, LawDecl,
 };
 use crate::lang::span::LangError;
 use serde::{Deserialize, Serialize};
@@ -312,25 +313,6 @@ pub struct SidecarDischarge {
     pub module: String,
 }
 
-/// Guard literals of `if` conditions, comparisons and `match` patterns, by Lean type.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GuardDict {
-    /// `UInt8` literals.
-    pub u8: BTreeSet<u8>,
-    /// `UInt16` literals.
-    pub u16: BTreeSet<u16>,
-    /// `UInt32` literals.
-    pub u32: BTreeSet<u32>,
-    /// `UInt64` literals.
-    pub u64: BTreeSet<u64>,
-    /// Signed and unbounded integer literals.
-    pub int: BTreeSet<i128>,
-    /// Non-negative literals of every width.
-    pub nat: BTreeSet<u128>,
-    /// String literals.
-    pub string: BTreeSet<String>,
-}
-
 /// Generator of one Spec type for `Pkg.Gen`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum V2Plausible {
@@ -351,7 +333,7 @@ pub enum V2Plausible {
 }
 
 /// A `kayo2lean v2` package.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct V2Package {
     /// Lean root module and namespace (`Pkg`).
     pub name: String,
@@ -375,7 +357,7 @@ pub struct V2Package {
     pub proof_only_relations: Vec<String>,
     /// Sidecar premise discharges.
     pub sidecars: Vec<SidecarDischarge>,
-    /// Guard-literal dictionary.
+    /// Guard constants of the program.
     pub guard_dict: GuardDict,
     /// Generators of `Pkg.Gen`.
     pub plausible: Vec<V2Plausible>,
@@ -1398,85 +1380,94 @@ pub fn refresh_proofs_imports(existing: &str, pkg: &V2Package) -> String {
     }
 }
 
-fn lean_nat_list<T: ToString>(items: impl Iterator<Item = T>) -> String {
-    format!(
-        "[{}]",
-        items.map(|i| i.to_string()).collect::<Vec<_>>().join(", ")
-    )
+fn lean_list<T>(items: impl IntoIterator<Item = T>, term: impl Fn(T) -> String) -> String {
+    let items: Vec<_> = items.into_iter().map(term).collect();
+    format!("[{}]", items.join(", "))
+}
+
+/// `KayoPlausible.GuardDict` value of `d`.
+///
+/// `int` holds every signed constant and `nat` every non-negative one,
+/// because `KayoPlausible` draws integer types without their own field from these two.
+fn guard_dict_term(d: &GuardDict) -> String {
+    const UNSIGNED: [(&str, IntWidth); 4] = [
+        ("u8", IntWidth::U8),
+        ("u16", IntWidth::U16),
+        ("u32", IntWidth::U32),
+        ("u64", IntWidth::U64),
+    ];
+    let signed: BTreeSet<_> = [IntWidth::I64, IntWidth::Int]
+        .into_iter()
+        .flat_map(|w| d.ints(w))
+        .collect();
+    let nat: BTreeSet<_> = UNSIGNED
+        .into_iter()
+        .map(|(_, w)| w)
+        .chain([IntWidth::U256])
+        .flat_map(|w| d.ints(w))
+        .chain(signed.iter().filter(|n| !n.negative()).cloned())
+        .collect();
+    let int = |n: &kayo_native_rt::KayoInt| {
+        if n.negative() {
+            format!("({n})")
+        } else {
+            n.to_string()
+        }
+    };
+    let mut fields: Vec<_> = UNSIGNED
+        .into_iter()
+        .map(|(field, w)| (field, lean_list(&d.ints(w), int)))
+        .collect();
+    fields.extend([
+        ("int", lean_list(&signed, int)),
+        ("nat", lean_list(&nat, int)),
+        ("string", lean_list(&d.string, |s| super::expr::lean_str_lit(s))),
+        ("char", lean_list(&d.char, |c| format!("Char.ofNat {}", u32::from(*c)))),
+    ]);
+    fields.iter().fold(String::new(), |mut out, (field, items)| {
+        let _ = writeln!(out, "  {field} := {items}");
+        out
+    })
+}
+
+impl V2Plausible {
+    fn instance(&self, ns: &str) -> Option<String> {
+        let (name, arbitrary) = match self {
+            Self::Enum { name, ctors } => {
+                let (first, rest) = ctors.split_first()?;
+                let ctor = |c: &String| format!("pure {ns}.{name}.{}", lean_ident(c));
+                let rest = lean_list(rest, ctor);
+                (name, format!("KayoPlausible.Gen.oneOf ({}) {rest}", ctor(first)))
+            }
+            Self::Struct { name, fields } => {
+                let fields: Vec<_> = fields.iter().map(|f| lean_ident(f)).collect();
+                let binds = fields.iter().fold(String::new(), |mut out, f| {
+                    let _ = writeln!(out, "    let {f} ← KayoPlausible.arbitrary");
+                    out
+                });
+                (name, format!("do\n{binds}    pure {{ {} }}", fields.join(", ")))
+            }
+        };
+        Some(format!(
+            "instance : KayoPlausible.Arbitrary {ns}.{name} where\n  arbitrary := {arbitrary}\n"
+        ))
+    }
 }
 
 fn gen_source(pkg: &V2Package) -> String {
+    let name = &pkg.name;
     let mut out = header(&[
-        format!("public import {}.Spec", pkg.name),
-        format!("public import {}.Impl", pkg.name),
-        format!("import all {}.Impl", pkg.name),
+        format!("public import {name}.Spec"),
+        format!("public import {name}.Impl"),
+        format!("import all {name}.Impl"),
         "public import KayoPlausible".to_owned(),
     ]);
-    let d = &pkg.guard_dict;
-    let ints = lean_nat_list(d.int.iter().map(|i| {
-        if *i < 0 {
-            format!("({i})")
-        } else {
-            i.to_string()
-        }
-    }));
-    let strings = format!(
-        "[{}]",
-        d.string
-            .iter()
-            .map(|s| super::expr::lean_str_lit(s))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
     let mut body = format!(
-        "def guardDict : KayoPlausible.GuardDict where\n  u8 := {}\n  u16 := {}\n  u32 := {}\n  u64 := {}\n  int := {ints}\n  nat := {}\n  string := {strings}\n\ndef genConfig (size : Nat) : KayoPlausible.GenConfig := {{ size := size, guards := guardDict }}\n",
-        lean_nat_list(d.u8.iter()),
-        lean_nat_list(d.u16.iter()),
-        lean_nat_list(d.u32.iter()),
-        lean_nat_list(d.u64.iter()),
-        lean_nat_list(d.nat.iter()),
+        "def guardDict : KayoPlausible.GuardDict where\n{}\ndef genConfig (size : Nat) : KayoPlausible.GenConfig := {{ size := size, guards := guardDict }}\n",
+        guard_dict_term(&pkg.guard_dict)
     );
-    for p in &pkg.plausible {
-        match p {
-            V2Plausible::Enum { name, ctors } => {
-                let gens: Vec<String> = ctors
-                    .iter()
-                    .map(|c| format!("pure {}.{}.{}", pkg.name, name, lean_ident(c)))
-                    .collect();
-                if let Some((first, rest)) = gens.split_first() {
-                    let _ = writeln!(
-                        body,
-                        "instance : KayoPlausible.Arbitrary {}.{name} := ⟨KayoPlausible.Gen.oneOf ({first}) [{}]⟩",
-                        pkg.name,
-                        rest.join(", ")
-                    );
-                }
-            }
-            V2Plausible::Struct { name, fields } => {
-                let binds = fields.iter().fold(String::new(), |mut out, f| {
-                    let _ = writeln!(out, "    let {} ← KayoPlausible.arbitrary", lean_ident(f));
-                    out
-                });
-                let init = fields
-                    .iter()
-                    .map(|f| lean_ident(f))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = writeln!(
-                    body,
-                    "instance : KayoPlausible.Arbitrary {0}.{name} where\n  arbitrary := do\n{binds}    pure {{ {init} }}",
-                    pkg.name
-                );
-            }
-        }
-    }
-    section(
-        &mut out,
-        true,
-        &format!("{}.Gen", pkg.name),
-        &body,
-        &opens(pkg),
-    );
+    body.extend(pkg.plausible.iter().filter_map(|p| p.instance(name)));
+    section(&mut out, true, &format!("{name}.Gen"), &body, &opens(pkg));
     out
 }
 
@@ -1726,145 +1717,6 @@ pub fn write_v2_package(
     Ok(written)
 }
 
-fn int_width(ty: &serde_json::Value) -> Option<&str> {
-    ty.get("Int").and_then(serde_json::Value::as_str)
-}
-
-fn add_literal(dict: &mut GuardDict, value: i128, width: Option<&str>) {
-    for v in [value.saturating_sub(1), value, value.saturating_add(1)] {
-        match width {
-            Some("U8") => {
-                if let Ok(x) = u8::try_from(v) {
-                    dict.u8.insert(x);
-                }
-            }
-            Some("U16") => {
-                if let Ok(x) = u16::try_from(v) {
-                    dict.u16.insert(x);
-                }
-            }
-            Some("U32") => {
-                if let Ok(x) = u32::try_from(v) {
-                    dict.u32.insert(x);
-                }
-            }
-            Some("U64") => {
-                if let Ok(x) = u64::try_from(v) {
-                    dict.u64.insert(x);
-                }
-            }
-            _ => {
-                dict.int.insert(v);
-            }
-        }
-        if let Ok(n) = u128::try_from(v) {
-            dict.nat.insert(n);
-        }
-    }
-}
-
-/// Collect literal leaves of a serialized expression or pattern.
-fn literals(v: &serde_json::Value, dict: &mut GuardDict) {
-    match v {
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::Array(parts)) = map.get("Int")
-                && let [n, ty] = parts.as_slice()
-                && let Some(n) = n.as_i64()
-            {
-                add_literal(dict, i128::from(n), int_width(ty));
-                return;
-            }
-            if let Some(n) = map.get("Int").and_then(serde_json::Value::as_i64) {
-                add_literal(dict, i128::from(n), None);
-                return;
-            }
-            if let Some(serde_json::Value::Array(parts)) = map.get("Str")
-                && let Some(s) = parts.first().and_then(serde_json::Value::as_str)
-            {
-                dict.string.insert(s.to_owned());
-                return;
-            }
-            if let Some(s) = map.get("Str").and_then(serde_json::Value::as_str) {
-                dict.string.insert(s.to_owned());
-                return;
-            }
-            for child in map.values() {
-                literals(child, dict);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for child in items {
-                literals(child, dict);
-            }
-        }
-        _ => {}
-    }
-}
-
-const COMPARISONS: [&str; 6] = ["Eq", "Ne", "Lt", "Le", "Gt", "Ge"];
-
-/// Walk a serialized expression, collecting literals of guards.
-fn guards(v: &serde_json::Value, dict: &mut GuardDict) {
-    match v {
-        serde_json::Value::Object(map) => {
-            for (key, child) in map {
-                match key.as_str() {
-                    "If" => {
-                        if let Some(cond) = child.get("cond") {
-                            literals(cond, dict);
-                        }
-                    }
-                    "Match" => {
-                        for arm in child
-                            .get("arms")
-                            .and_then(serde_json::Value::as_array)
-                            .into_iter()
-                            .flatten()
-                        {
-                            if let Some(pat) = arm.get(0) {
-                                literals(pat, dict);
-                            }
-                        }
-                    }
-                    "Assert" | "IsPat" => literals(child, dict),
-                    "Binary"
-                        if child
-                            .get("op")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|op| COMPARISONS.contains(&op)) =>
-                    {
-                        for side in ["lhs", "rhs"] {
-                            if let Some(e) = child.get(side) {
-                                literals(e, dict);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                guards(child, dict);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for child in items {
-                guards(child, dict);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Guard-literal dictionary of every expression of `core` (literals and their neighbors).
-#[must_use]
-pub fn extract_guard_dict(core: &CoreProgram) -> GuardDict {
-    let mut dict = GuardDict::default();
-    core.for_each_expr(|e| {
-        if let Ok(v) = serde_json::to_value(e) {
-            guards(&v, &mut dict);
-        }
-    });
-    dict
-}
-
 type IfaceRow = (String, Vec<(String, String)>, String);
 
 fn iface_decl(name: &str, generics: &[CoreGenericParam], rows: &[IfaceRow]) -> String {
@@ -2025,7 +1877,7 @@ impl V2Package {
         pkg.impl_subject.extend(lowered.subject);
         pkg.sems = lowered.sems;
         pkg.refinements = lowered.refinements;
-        pkg.guard_dict = extract_guard_dict(core);
+        pkg.guard_dict = GuardDict::from_core(core);
         pkg.plausible = plausible_types(core);
         Ok(pkg)
     }
@@ -2301,10 +2153,9 @@ pub(crate) mod tests {
             }],
             ..V2Package::default()
         };
-        pkg.guard_dict.u8.extend([6, 7, 8]);
-        pkg.guard_dict.int.extend([-1, 0, 1]);
-        pkg.guard_dict.nat.extend([0, 1, 6, 7, 8]);
-        pkg.guard_dict.string.insert("halt".to_owned());
+        pkg.guard_dict.add_int(IntWidth::U8, &7.into());
+        pkg.guard_dict.add_int(IntWidth::Int, &0.into());
+        pkg.guard_dict.add_str("halt");
         let sem = |name: &str, init: &str, step: &str| {
             format!(
                 "def {name}.sem : KayoPrelude.Sem KayoPrelude.Iface.empty F Ev where\n  St := Nat\n  init _ s := s = {init}\n  step s es s' := s' = {step} s ∧ es = [Ev.tick]\n  ret _ s es o := es = [] ∧ o = .ok s\n  abort _ _ _ := False\n  call _ _ q _ := nomatch q\n  afterCall q _ _ _ := nomatch q\n"
@@ -2380,7 +2231,14 @@ pub(crate) mod tests {
         assert!(
             gen_src.contains("  u8 := [6, 7, 8]\n") && gen_src.contains("  int := [(-1), 0, 1]\n")
         );
-        assert!(gen_src.contains("instance : KayoPlausible.Arbitrary Toy.Ev"));
+        assert!(gen_src.contains("  nat := [0, 1, 6, 7, 8]\n"));
+        assert!(gen_src.contains("  string := [\"halt\"]\n"));
+        assert!(gen_src.contains(
+            "  char := [Char.ofNat 97, Char.ofNat 104, Char.ofNat 108, Char.ofNat 116]\n"
+        ));
+        assert!(gen_src.contains(
+            "instance : KayoPlausible.Arbitrary Toy.Ev where\n  arbitrary := KayoPlausible.Gen.oneOf (pure Toy.Ev.tick) []\n"
+        ));
 
         let manifest: V2Manifest = toml::from_str(&files["kayo-v2.toml"]).expect("manifest");
         assert_eq!(
@@ -2623,6 +2481,32 @@ refinement LoRefinesHi : Lo => Hi { allow_undef = { div_zero }; } using arith@"1
                 .contents
                 .contains("(h_fast : Pkg.Laws.arith.law_fast) : KayoPrelude.Refines Pkg.LoRefinesHi.Lo.sem")
         );
+    }
+
+    #[test]
+    fn gen_module_keeps_wide_and_pattern_constants() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+struct Point { x: U32, y: Bool }
+pub fn wide(x: U256) -> Bool { x == 340282366920938463463374607431768211456 }
+pub fn big(x: U64) -> Bool { x == 9223372036854775809 }
+pub fn signed(x: I64) -> Bool { x == -9 }
+pub fn pick(x: U16) -> Str { match (x) { 700 => "a", _ => "unguarded" } }
+"#,
+        )
+        .expect("elaborate");
+        let pkg = V2Package::from_core(&core, "Pkg").expect("lower");
+        let src = gen_source(&pkg);
+        for line in [
+            "  u16 := [699, 700, 701]\n",
+            "  u64 := [9223372036854775808, 9223372036854775809, 9223372036854775810]\n",
+            "  int := [(-10), (-9), (-8)]\n",
+            "340282366920938463463374607431768211456, 340282366920938463463374607431768211457]\n",
+            "  string := []\n",
+            "    let x ← KayoPlausible.arbitrary\n    let y ← KayoPlausible.arbitrary\n    pure { x, y }\n",
+        ] {
+            assert!(src.contains(line), "missing {line:?} in\n{src}");
+        }
     }
 
     #[test]

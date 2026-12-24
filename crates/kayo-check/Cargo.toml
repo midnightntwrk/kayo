@@ -18,6 +18,7 @@ kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-par = { workspace = true }
+kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
 kayo-telemetry = { workspace = true }
 kayo-verify = { workspace = true }
@@ -32,7 +33,6 @@ toml = { workspace = true }
 [dev-dependencies]
 kayo-k-frontend = { workspace = true, features = ["embedded-k-prelude"] }
 kayo-lang-eval = { workspace = true }
-kayo-process = { workspace = true }
 regex-automata = { workspace = true }
 tempfile = { workspace = true }
 

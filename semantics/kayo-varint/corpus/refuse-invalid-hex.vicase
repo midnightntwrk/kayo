@@ -1,0 +1,2 @@
+// Invalid hex input (odd nibble count) refused cleanly.
+decode "abc"

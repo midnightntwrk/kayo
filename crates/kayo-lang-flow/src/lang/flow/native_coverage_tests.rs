@@ -73,11 +73,11 @@ fn native_coverage_full_corpora() {
 
 #[test]
 fn native_coverage_scanner_and_data_dependent_fallback() {
-    let Some(root) = std::env::var_os("KAYO_EXTERNAL_SEMANTICS_DIR") else {
+    let Some(root) = kayo_process::env_config::external_semantics_dir() else {
         return;
     };
-    parity(&Path::new(&root).join("mini-python"), false);
-    parity(&Path::new(&root).join("wire-and-ddg"), false);
+    parity(&root.join("mini-python"), false);
+    parity(&root.join("wire-and-ddg"), false);
 }
 
 #[test]

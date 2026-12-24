@@ -38,15 +38,7 @@ use std::io::{self, BufRead as _, BufReader, Error};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-/// Environment variable that explicitly opts into `lake check/comparator --inadvisably-no-sandbox`
-/// for nested Linux sandbox environments where `bwrap` cannot create user namespaces.
-pub const KAYO_LEAN_NO_SANDBOX_ENV: &str = "KAYO_LEAN_NO_SANDBOX";
-
-/// Environment variable bounding how many kernel checkers replay one export at the same time.
-///
-/// The default is the available parallelism, at most one worker per pinned checker.
-/// `1` leaves the whole replay to `lake check --paranoid`, which runs its checkers in sequence.
-pub const KAYO_LEAN_KERNEL_JOBS_ENV: &str = "KAYO_LEAN_KERNEL_JOBS";
+pub use kayo_process::env_config::{KAYO_LEAN_KERNEL_JOBS_ENV, KAYO_LEAN_NO_SANDBOX_ENV};
 
 /// Permitted standard Lean 4 kernel axioms.
 pub const PERMITTED_AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
@@ -239,8 +231,7 @@ impl StepOutcome {
 /// Whether the current verification request requires Lake sandbox evidence.
 #[must_use]
 pub fn sandbox_required() -> bool {
-    !std::env::var(KAYO_LEAN_NO_SANDBOX_ENV)
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    !kayo_process::env_config::lean_no_sandbox()
 }
 
 fn check_toolchain(dir: &Path) -> io::Result<()> {
@@ -1446,7 +1437,7 @@ fn resolve_executable(name: &OsStr) -> io::Result<PathBuf> {
     if direct.components().count() > 1 {
         return std::path::absolute(direct);
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = kayo_process::env_config::path_env().unwrap_or_default();
     std::env::split_paths(&path)
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(name))
@@ -1467,7 +1458,7 @@ struct Sandbox {
 
 impl Sandbox {
     fn resolve() -> io::Result<Self> {
-        let bwrap = std::env::var_os("COMPARATOR_BWRAP").unwrap_or_else(|| "bwrap".into());
+        let bwrap = kayo_process::env_config::comparator_bwrap().unwrap_or_else(|| "bwrap".into());
         Ok(Self {
             env: resolve_executable(OsStr::new("env"))?,
             bwrap: resolve_executable(&bwrap)?,
@@ -1801,10 +1792,7 @@ fn run_bounded<T: Send, R: Send>(
 
 /// Number of checkers that may replay one export at the same time.
 fn kernel_jobs() -> usize {
-    std::env::var(KAYO_LEAN_KERNEL_JOBS_ENV)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&jobs| jobs > 0)
+    kayo_process::env_config::lean_kernel_jobs()
         .unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
         })
@@ -1880,7 +1868,7 @@ fn replay_concurrently(
         bin,
         sandbox,
         cwd: std::env::temp_dir(),
-        threads: std::env::var_os("LEAN_NUM_THREADS"),
+        threads: kayo_process::env_config::lean_num_threads(),
     };
     let lake_policy = ReplayPolicy {
         paranoid: false,

@@ -11,6 +11,7 @@
 //! `[[group]]`, `[[projection]]`, and `[audit]` settings live directly in `FLOW.toml`.
 
 pub mod adequacy_v2;
+pub mod buckets;
 pub mod compiler_cases;
 pub use compiler_cases::CompilerCase;
 mod finalize;
@@ -24,6 +25,7 @@ pub use object::ObjectOptions;
 pub mod grammar_analysis;
 pub mod html;
 mod law_antecedents;
+pub mod law_search;
 pub mod mutant_dominators;
 pub mod patterns;
 mod plan;
@@ -310,6 +312,12 @@ pub struct ObligationSpec {
     /// Optional reference to a declared `[[fmt_pattern]]` ID.
     #[serde(default)]
     pub fmt_pattern: Option<String>,
+    /// Optional tool or campaign identifier that discovered this obligation (e.g. `"kayo fuzz"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_by: Option<String>,
+    /// Optional rationale explaining why this obligation exists so future edits preserve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 /// Which selection takes precedence over the flow manifest.

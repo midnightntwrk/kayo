@@ -13,6 +13,10 @@ name = "kayo-plausible"
 path = "../kayo-plausible"
 
 [[require]]
+name = "gate-gen"
+path = "../kayo-v2-showcase/packages/gate-gen"
+
+[[require]]
 name = "foldiboy-spec"
 path = "packages/foldiboy-spec"
 

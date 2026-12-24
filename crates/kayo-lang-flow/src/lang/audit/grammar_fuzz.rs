@@ -22,6 +22,9 @@
 //!   return `Finished(none)`.
 //! - Tier-1 CAS keys omit `base_core.semantic_digest` (keying on `grammar_digest` +
 //!   `probes_digest`) so editing unrelated spec functions gets true CAS early cutoff.
+//! - A run that compared no probe is [`GrammarFuzzVerdict::Inconclusive`], never a pass.
+//! - Every non-reference leg is graded only against `CoreEval` and counted in its own
+//!   [`LegProbeCounts`] row. Legs never vote on an expected outcome.
 //!
 //! **Two-Lane Boundary:** Synthetic probes are strictly a Soundness & Cross-Leg Parity oracle and
 //! are NEVER credited toward `[coverage]` corpus scores.
@@ -54,38 +57,146 @@ const MAX_TIER1_NEG_PROBES: usize = 24;
 const MAX_LEAN_POS_PROBES: usize = 8;
 const MAX_LEAN_NEG_PROBES: usize = 4;
 
+const MAX_FAILURES: usize = 32;
+
+/// Verdict of a grammar cross-leg parity run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrammarFuzzVerdict {
+    /// Every checked grammar compared at least one probe and no probe failed.
+    Pass,
+    /// A probe failed parity, soundness, or negative rejection.
+    Fail,
+    /// The run, or one of its checked grammars, compared no probe.
+    Inconclusive,
+}
+
+/// Outcome counts of one leg, independent of every other leg.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegProbeCounts {
+    /// Probes sent to the leg.
+    pub attempted: usize,
+    /// Probes the leg evaluated to a value.
+    pub finished: usize,
+    /// Probes the leg refused.
+    pub refused: usize,
+    /// Probes the leg could not express.
+    pub skipped: usize,
+    /// Probes that ended in `Incomplete`, `Error`, or `NotRun`.
+    pub unfinished: usize,
+}
+
+impl LegProbeCounts {
+    fn record(&mut self, outcome: &CanonicalOutcome, skipped: bool) {
+        self.attempted += 1;
+        let count = match outcome {
+            _ if skipped => &mut self.skipped,
+            CanonicalOutcome::Finished { .. } => &mut self.finished,
+            CanonicalOutcome::Refused { .. } => &mut self.refused,
+            _ => &mut self.unfinished,
+        };
+        *count += 1;
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.attempted += other.attempted;
+        self.finished += other.finished;
+        self.refused += other.refused;
+        self.skipped += other.skipped;
+        self.unfinished += other.unfinished;
+    }
+
+    /// Fraction of attempted probes that finished, or `None` when none was attempted.
+    #[must_use]
+    pub fn finished_rate(&self) -> Option<f64> {
+        finished_rate(self.finished, self.attempted)
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "probe counts are far below 2^52"
+)]
+fn finished_rate(finished: usize, attempted: usize) -> Option<f64> {
+    (attempted > 0).then(|| finished as f64 / attempted as f64)
+}
+
 /// Persisted summary for grammar-driven cross-leg verification (`GGEN-3`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrammarFuzzSummary {
-    /// Total positive + negative grammar probes evaluated across all grammars.
+    /// Probes attempted across all grammars and non-reference legs, including skipped probes.
     pub total_probes: usize,
     /// Probes that passed all codec & cross-leg parity checks.
     pub passed: usize,
     /// Probes that failed parity, soundness, or negative rejection.
     pub failed: usize,
+    /// Probes that finished with a value on both `CoreEval` and the compared leg.
+    pub finished_probes: usize,
+    /// Outcome counts per leg name.
+    pub legs: BTreeMap<String, LegProbeCounts>,
     /// Grammars verified.
     pub grammars_checked: Vec<String>,
-    /// Exact minimal concrete counterexamples (capped at 32).
+    /// Exact minimal concrete counterexamples and inconclusive diagnostics (capped at 32).
     pub failures: Vec<String>,
     /// Probes a requested leg could not express (never counted as passed or failed).
-    #[serde(default)]
     pub skipped_probes: usize,
     /// Requested grammars, legs, or tiers that were not graded, with the reason.
-    #[serde(default)]
     pub skipped: Vec<String>,
 }
 
 impl GrammarFuzzSummary {
+    /// Probes graded on both `CoreEval` and the compared leg.
+    #[must_use]
+    pub const fn compared(&self) -> usize {
+        self.passed + self.failed
+    }
+
+    /// Generator health: the fraction of attempted probes that finished on both compared legs, or
+    /// `None` when no probe was attempted.
+    #[must_use]
+    pub fn finished_rate(&self) -> Option<f64> {
+        finished_rate(self.finished_probes, self.total_probes)
+    }
+
+    /// Verdict of the run.
+    #[must_use]
+    pub const fn verdict(&self) -> GrammarFuzzVerdict {
+        if self.failed > 0 {
+            GrammarFuzzVerdict::Fail
+        } else if self.compared() == 0 || !self.failures.is_empty() {
+            GrammarFuzzVerdict::Inconclusive
+        } else {
+            GrammarFuzzVerdict::Pass
+        }
+    }
+
+    fn push_failure(&mut self, failure: String) {
+        if self.failures.len() < MAX_FAILURES {
+            self.failures.push(failure);
+        }
+    }
+
+    /// Records a non-passing diagnostic when `subject` compared no probe.
+    fn require_compared(&mut self, subject: &str) {
+        if self.compared() == 0 && self.failures.is_empty() {
+            self.push_failure(format!(
+                "{subject}: inconclusive: 0 probes compared ({} attempted, {} skipped)",
+                self.total_probes, self.skipped_probes
+            ));
+        }
+    }
+
     fn absorb(&mut self, other: Self) {
         self.total_probes += other.total_probes;
         self.passed += other.passed;
         self.failed += other.failed;
+        self.finished_probes += other.finished_probes;
         self.skipped_probes += other.skipped_probes;
+        for (leg, counts) in other.legs {
+            self.legs.entry(leg).or_default().absorb(counts);
+        }
         self.grammars_checked.extend(other.grammars_checked);
         for f in other.failures {
-            if self.failures.len() < 32 {
-                self.failures.push(f);
-            }
+            self.push_failure(f);
         }
         for s in other.skipped {
             if !self.skipped.contains(&s) {
@@ -622,38 +733,80 @@ fn run_parity_batch(
         tests.len(),
         || evaluate_core_leg_batch_with_hooks(other_leg, base_core, &refs, wasm_hooks),
     )?;
+    grade_batch(
+        &g.name,
+        other_leg,
+        other_leg_name,
+        meta,
+        &core_outs,
+        &other_outs,
+        g_summary,
+        any_transient,
+    );
+    Ok(())
+}
+
+/// Grades each `CoreEval` / `other_leg` outcome pair and counts the outcomes of both legs.
+#[expect(clippy::too_many_arguments, reason = "grading half of `run_parity_batch`")]
+fn grade_batch(
+    grammar_name: &str,
+    other_leg: CompareLeg,
+    other_leg_name: &str,
+    meta: &[(String, String, ProbeExpectation)],
+    core_outs: &[CanonicalOutcome],
+    other_outs: &[CanonicalOutcome],
+    g_summary: &mut GrammarFuzzSummary,
+    any_transient: &mut bool,
+) {
     for ((label, src, expect), (co, oo)) in meta.iter().zip(core_outs.iter().zip(other_outs.iter()))
     {
-        if other_leg == CompareLeg::KoreLean
-            && let CanonicalOutcome::Error { message } = oo
-            && message.starts_with(KORE_LEAN_EMIT_GAP)
-        {
+        let emit_gap = match oo {
+            CanonicalOutcome::Error { message }
+                if other_leg == CompareLeg::KoreLean && message.starts_with(KORE_LEAN_EMIT_GAP) =>
+            {
+                Some(message)
+            }
+            _ => None,
+        };
+        for (leg, outcome, skipped) in [
+            (CompareLeg::CoreEval, co, false),
+            (other_leg, oo, emit_gap.is_some()),
+        ] {
+            g_summary
+                .legs
+                .entry(leg.as_str().to_owned())
+                .or_default()
+                .record(outcome, skipped);
+        }
+        g_summary.total_probes += 1;
+        if let Some(message) = emit_gap {
             g_summary.skipped_probes += 1;
-            let note = format!("{}: {other_leg_name} cannot express grammar probes ({message})", g.name);
+            let note =
+                format!("{grammar_name}: {other_leg_name} cannot express grammar probes ({message})");
             if !g_summary.skipped.contains(&note) {
                 g_summary.skipped.push(note);
             }
             continue;
         }
-        g_summary.total_probes += 1;
+        if let (CanonicalOutcome::Finished { .. }, CanonicalOutcome::Finished { .. }) = (co, oo) {
+            g_summary.finished_probes += 1;
+        }
         match grade_parity_pair(other_leg_name, label, src, *expect, co, oo, any_transient) {
             Ok(()) => g_summary.passed += 1,
             Err(msg) => {
                 g_summary.failed += 1;
-                if g_summary.failures.len() < 32 {
-                    g_summary.failures.push(msg);
-                }
+                g_summary.push_failure(msg);
             }
         }
     }
-    Ok(())
 }
 
 /// Runs deterministic CAS-cached grammar-driven cross-leg parity checks (`CoreEval` vs `Native`,
 /// plus capped Tier-1 `Lean` / `kore-lean` checks when `legs` requests them) across every Tier-A
 /// grammar in `base_core.grammars` (plus Tier-2 `driver = "source"` `eval_fn` parity when
 /// `eval_fn_opt` points to a single-`Str`-parameter function). Requested legs, grammars, and
-/// tiers that are not graded are listed in [`GrammarFuzzSummary::skipped`].
+/// tiers that are not graded are listed in [`GrammarFuzzSummary::skipped`]. A grammar or run that
+/// compared no probe records an inconclusive diagnostic in [`GrammarFuzzSummary::failures`].
 ///
 /// # Errors
 /// Returns [`LangError`] on unexpected artifact cache I/O failures.
@@ -691,6 +844,7 @@ pub(super) fn run_grammar_cross_leg_parity(
     let run_lean = runnable(CompareLeg::Lean);
     let run_kore_lean = runnable(CompareLeg::KoreLean);
     if !run_native && !run_lean && !run_kore_lean {
+        aggregate.require_compared("grammar cross-leg parity");
         return Ok(aggregate);
     }
 
@@ -802,15 +956,7 @@ pub(super) fn run_grammar_cross_leg_parity(
                 summary_key_for(base_core.semantic_digest.as_str(), tc)
             })?
         {
-            aggregate.total_probes += cached.total_probes;
-            aggregate.passed += cached.passed;
-            aggregate.failed += cached.failed;
-            aggregate.grammars_checked.extend(cached.grammars_checked);
-            for f in cached.failures {
-                if aggregate.failures.len() < 32 {
-                    aggregate.failures.push(f);
-                }
-            }
+            aggregate.absorb(cached);
             continue;
         }
         let tier1_core = sliced_tier1.as_deref().unwrap_or(base_core);
@@ -1057,6 +1203,8 @@ pub(super) fn run_grammar_cross_leg_parity(
             )?;
         }
 
+        g_summary.require_compared(&format!("grammar `{}`", g.name));
+
         // Never persist summaries containing transient `Incomplete`/`Error`/`NotRun` outcomes,
         // and key the stored summary by whether Tier-1 actually ran on a materialized slice so
         // an unsliced fallback never pollutes the `base_digest = ""` early-cutoff slot.
@@ -1072,6 +1220,7 @@ pub(super) fn run_grammar_cross_leg_parity(
         aggregate.absorb(g_summary);
     }
 
+    aggregate.require_compared("grammar cross-leg parity");
     Ok(aggregate)
 }
 
@@ -1141,6 +1290,11 @@ fn run_source(s: Str) -> Option<Int> {
             s1.total_probes
         );
         assert_eq!(s1.passed, s1.total_probes);
+        assert_eq!(s1.verdict(), GrammarFuzzVerdict::Pass);
+        for leg in [CompareLeg::CoreEval, CompareLeg::Native] {
+            assert_eq!(s1.legs[leg.as_str()].attempted, s1.total_probes);
+        }
+        assert!(s1.finished_rate().is_some_and(|r| r > 0.5), "{s1:?}");
         assert_eq!(s1.grammars_checked, vec!["ExprG".to_owned()]);
 
         // Warm run: 100% CAS summary hit, identical result!
@@ -1300,6 +1454,141 @@ fn unrelated() -> Int { 1 }
             )
             .is_err(),
             "double-Some on negative probe must NEVER pass"
+        );
+    }
+
+    fn finished(value: &str) -> CanonicalOutcome {
+        CanonicalOutcome::Finished {
+            value: value.to_owned(),
+        }
+    }
+
+    fn emit_gap() -> CanonicalOutcome {
+        CanonicalOutcome::Error {
+            message: format!("{KORE_LEAN_EMIT_GAP} grammar call"),
+        }
+    }
+
+    fn grade_all(
+        leg: CompareLeg,
+        core: &[CanonicalOutcome],
+        other: &[CanonicalOutcome],
+    ) -> GrammarFuzzSummary {
+        let meta: Vec<_> = (0..core.len())
+            .map(|i| (format!("t#{i}"), "x".to_owned(), ProbeExpectation::Tier2Parity))
+            .collect();
+        let mut summary = GrammarFuzzSummary::default();
+        grade_batch(
+            "G",
+            leg,
+            leg.as_str(),
+            &meta,
+            core,
+            other,
+            &mut summary,
+            &mut false,
+        );
+        summary.require_compared("grammar `G`");
+        summary
+    }
+
+    #[test]
+    fn grammar_fuzz_with_every_probe_skipped_is_inconclusive() {
+        let s = grade_all(
+            CompareLeg::KoreLean,
+            &vec![finished("none"); 4],
+            &vec![emit_gap(); 4],
+        );
+        assert_eq!(s.verdict(), GrammarFuzzVerdict::Inconclusive);
+        assert_eq!((s.total_probes, s.compared(), s.skipped_probes), (4, 0, 4));
+        assert_eq!(s.finished_rate(), Some(0.0));
+        assert_eq!(
+            s.failures,
+            ["grammar `G`: inconclusive: 0 probes compared (4 attempted, 4 skipped)"]
+        );
+
+        let mut total = grade_all(CompareLeg::Native, &[finished("none")], &[finished("none")]);
+        assert_eq!(total.verdict(), GrammarFuzzVerdict::Pass);
+        total.absorb(s);
+        assert_eq!(
+            total.verdict(),
+            GrammarFuzzVerdict::Inconclusive,
+            "a compared grammar must not hide one that compared nothing"
+        );
+    }
+
+    #[test]
+    fn grammar_fuzz_without_graded_legs_or_grammars_is_inconclusive() {
+        let empty = GrammarFuzzSummary::default();
+        assert_eq!(empty.verdict(), GrammarFuzzVerdict::Inconclusive);
+        assert_eq!(empty.finished_rate(), None);
+
+        let core = crate::lang::elaborate_spec(
+            r#"
+enum Expr { Num(Int) }
+tokens Lex { #[skip] Ws = "[ \t\r\n]+", Num: Int = "[0-9]+", }
+grammar G: Lex <-> Expr { Expr { Num(n) <-> Expr::Num(n); } }
+"#,
+        )
+        .expect("spec");
+        let mem = MemoryCache::new();
+        let s = run_grammar_cross_leg_parity(
+            &core,
+            None,
+            &[CompareLeg::CoreEval],
+            &BTreeMap::new(),
+            &Outcomes::new(Some(&mem)),
+        )
+        .expect("run");
+        assert_eq!(s.verdict(), GrammarFuzzVerdict::Inconclusive);
+        assert!(s.failures[0].contains("0 probes compared"), "{s:?}");
+    }
+
+    #[test]
+    fn grammar_fuzz_exposes_generator_collapse_per_leg() {
+        let refused = CanonicalOutcome::Refused {
+            code: "parse-error".to_owned(),
+            phase: crate::lang::compare::RefusalPhase::Runtime,
+        };
+        let mut core = vec![refused; 99];
+        core.push(finished("none"));
+        let native = grade_all(CompareLeg::Native, &core, &core);
+        assert_eq!(native.finished_rate(), Some(0.01));
+        assert_eq!(native.legs["native"].refused, 99);
+
+        let mut kore = vec![emit_gap(); 99];
+        kore.push(finished("none"));
+        let mut s = grade_all(CompareLeg::KoreLean, &vec![finished("none"); 100], &kore);
+        assert_eq!(s.finished_rate(), Some(0.01));
+        assert_eq!(s.legs["kore-lean"].skipped, 99);
+        assert_eq!(s.legs["core-eval"].finished_rate(), Some(1.0));
+
+        s.absorb(native);
+        assert_eq!((s.total_probes, s.finished_probes), (200, 2));
+        assert_eq!(s.legs["core-eval"].attempted, 200);
+        assert_eq!(s.legs["kore-lean"].attempted, 100);
+        let json = serde_json::to_string(&s).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<GrammarFuzzSummary>(&json).expect("deserialize"),
+            s
+        );
+    }
+
+    #[test]
+    fn grammar_fuzz_agreeing_legs_never_outvote_a_disagreeing_leg() {
+        let core = [finished("int(1)")];
+        let mut s = grade_all(CompareLeg::Native, &core, &core);
+        s.absorb(grade_all(CompareLeg::Lean, &core, &[finished("int(2)")]));
+        assert_eq!(s.verdict(), GrammarFuzzVerdict::Fail);
+        assert_eq!((s.passed, s.failed), (1, 1));
+
+        let wrong = [finished("int(2)")];
+        let mut s = grade_all(CompareLeg::Native, &core, &wrong);
+        s.absorb(grade_all(CompareLeg::Lean, &core, &wrong));
+        assert_eq!(
+            (s.passed, s.failed),
+            (0, 2),
+            "two legs agreeing against CoreEval are two failures, not a majority"
         );
     }
 

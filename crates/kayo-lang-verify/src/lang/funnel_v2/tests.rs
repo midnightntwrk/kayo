@@ -128,9 +128,110 @@ fn d0_compares_legs_and_spec_with_ub_absorption() {
         (f.blame, f.witness.as_deref()),
         (BlameTarget::ImplCode, Some("c"))
     );
-    assert!(d0_diff_fuzz(&[obs("c", KayoRun::Done(KayoOut::Undef(3)), run(u8v(1)))]).is_ok());
+    let undef_spec = obs("u", KayoRun::Done(KayoOut::Undef(3)), run(u8v(1)));
     let exhausted = KayoRun::Exhausted(crate::lang::val::ExhaustReason::Fuel);
-    assert!(d0_diff_fuzz(&[obs("c", run(u8v(1)), exhausted)]).is_ok());
+    let one_leg = obs("c", run(u8v(1)), exhausted);
+    assert!(d0_diff_fuzz(std::slice::from_ref(&one_leg)).is_ok());
+    assert!(
+        d0_diff_fuzz(&[undef_spec, one_leg]).is_ok(),
+        "one compared case is evidence even when another is absorbed"
+    );
+}
+
+fn assert_inconclusive(result: GateResult, gate: GateId, reason: &str) {
+    let f = result.expect_err("a run that evaluated nothing must not pass");
+    assert_eq!((f.gate, f.kind), (gate, FailureKind::Inconclusive), "{f}");
+    assert!(f.detail.contains(reason), "{f}");
+    assert!(f.to_string().contains("inconclusive"), "{f}");
+}
+
+#[test]
+fn d0_with_zero_compared_probes_is_inconclusive() {
+    let one = run(Val::Int(IntWidth::U8, 1));
+    let undef = KayoRun::Done(KayoOut::Undef(3));
+    let exhausted = KayoRun::Exhausted(crate::lang::val::ExhaustReason::Fuel);
+    let obs = |spec: &KayoRun<Val>, native: Option<&KayoRun<Val>>| DiffObservation {
+        case: "c".to_owned(),
+        spec: spec.clone(),
+        impl_legs: native
+            .map(|n| ("Native".to_owned(), n.clone()))
+            .into_iter()
+            .collect(),
+    };
+    let skipped = [
+        obs(&undef, Some(&one)),
+        obs(&one, Some(&undef)),
+        obs(&exhausted, Some(&one)),
+        obs(&one, Some(&exhausted)),
+        obs(&one, None),
+    ];
+    assert_inconclusive(d0_diff_fuzz(&[]), GateId::D0, "0 probes compared");
+    for o in &skipped {
+        assert_inconclusive(
+            d0_diff_fuzz(std::slice::from_ref(o)),
+            GateId::D0,
+            "0 probes compared",
+        );
+    }
+    assert_inconclusive(d0_diff_fuzz(&skipped), GateId::D0, "3 exhausted");
+}
+
+#[test]
+fn d1_with_zero_trials_is_inconclusive() {
+    let row = |obligation: &str, verdict| OracleRow {
+        obligation: obligation.to_owned(),
+        blame: BlameTarget::ImplCode,
+        source: OracleSource::KayoPlausible,
+        verdict,
+    };
+    let ran = |trials| OracleVerdict::NoCounterexample { trials };
+    let unsupported = || OracleVerdict::Unsupported {
+        reason: "nonlinear".to_owned(),
+    };
+    assert_inconclusive(d1_plausible_oracle(&[]), GateId::D1, "0 trials evaluated");
+    assert_inconclusive(
+        d1_plausible_oracle(&[row("a", unsupported()), row("b", unsupported())]),
+        GateId::D1,
+        "2 unsupported",
+    );
+    assert_inconclusive(
+        d1_plausible_oracle(&[row("a", ran(1000)), row("b", ran(0))]),
+        GateId::D1,
+        "0 trials evaluated for `b`",
+    );
+    assert!(d1_plausible_oracle(&[row("a", ran(0)), row("a", ran(5))]).is_ok());
+    assert!(d1_plausible_oracle(&[row("a", ran(5)), row("b", unsupported())]).is_ok());
+
+    let f = d1_plausible_oracle(&[
+        row("a", ran(0)),
+        row(
+            "b",
+            OracleVerdict::Counterexample {
+                witness: "x = 1".to_owned(),
+            },
+        ),
+    ])
+    .expect_err("counterexample");
+    assert_eq!(
+        (f.kind, f.witness.as_deref()),
+        (FailureKind::Violation, Some("x = 1")),
+        "a counterexample outranks an obligation without trials"
+    );
+}
+
+#[test]
+fn an_inconclusive_stage_stops_the_funnel() {
+    let mut driver = Scripted(BTreeMap::from([(
+        FunnelStage::D0_DiffFuzz,
+        d0_diff_fuzz(&[]),
+    )]));
+    let report = run_funnel(&mut driver, FunnelStage::D0_DiffFuzz);
+    assert_eq!(report.stages.len(), 1);
+    assert!(!report.accepted());
+    assert_eq!(
+        report.failure().map(|f| f.kind),
+        Some(FailureKind::Inconclusive)
+    );
 }
 
 #[test]
@@ -488,7 +589,7 @@ pub machine Gas {
     for id in [
         "prim::fn::safe_div#0::div::ok",
         "prim::fn::safe_div#0::div::trap",
-        "rule::Gas::burn::fire",
+        "rule::Gas::burn",
         "rule::Gas::burn::reject",
     ] {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");

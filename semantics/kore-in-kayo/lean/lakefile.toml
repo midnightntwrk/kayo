@@ -1,0 +1,9 @@
+name = "«kore-in-kayo-spec»"
+defaultTargets = ["Spec"]
+
+[[require]]
+name = "«kayo-prelude»"
+path = "../../../lean/kayo-prelude"
+
+[[lean_lib]]
+name = "Spec"

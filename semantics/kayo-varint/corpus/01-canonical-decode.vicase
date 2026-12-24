@@ -1,0 +1,11 @@
+// Single-byte and multi-byte canonical unsigned LEB128 decodes across width boundaries.
+decode "00"
+decode "01"
+decode "7f"
+decode "80 01"
+decode "ac 02"
+decode "ff 7f"
+decode "80 80 01"
+decode "ff ff ff ff ff ff ff ff 7f"
+decode "80 80 80 80 80 80 80 80 80 01"
+decode "ff ff ff ff ff ff ff ff ff 01"

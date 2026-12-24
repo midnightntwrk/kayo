@@ -199,7 +199,10 @@ fn render_cache_report(report: &CacheCommandReport) -> String {
 /// Never falls back to a working-directory-relative path.
 #[must_use]
 pub fn default_user_cas_dir() -> Option<PathBuf> {
-    user_cas_dir_from(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
+    user_cas_dir_from(
+        kayo_process::env_config::xdg_cache_home(),
+        kayo_process::env_config::home_dir(),
+    )
 }
 
 /// Resolves the user CAS directory from explicit `XDG_CACHE_HOME` and `HOME` values.

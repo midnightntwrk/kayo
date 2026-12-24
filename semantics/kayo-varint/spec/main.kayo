@@ -1,0 +1,73 @@
+import ast::{VarintDoc, VarintStmt};
+import syntax::{VarintCase};
+import varint::{
+    varint_hex_nibble,
+    varint_is_continuation,
+    varint_payload,
+    varint_parse_hex,
+    varint_format_hex,
+    varint_parse_u64,
+    varint_encode_u64,
+    varint_decode_prefix,
+    varint_decode_exact,
+};
+
+fn eval_stmts(ss: List<VarintStmt>, acc: Str) -> Result<Str, Str> {
+    match ss {
+        [] => Result::Ok(acc),
+        [VarintStmt::Decode(hex_lit), rest @ ..] => {
+            let bs = varint_parse_hex(Str::unescape_lit(hex_lit))?;
+            let val = varint_decode_exact(bs)?;
+            eval_stmts(rest, acc ++ U64::to_str(val) ++ ";")
+        },
+        [VarintStmt::Prefix(hex_lit), rest @ ..] => {
+            let bs = varint_parse_hex(Str::unescape_lit(hex_lit))?;
+            let (val, consumed) = varint_decode_prefix(bs)?;
+            eval_stmts(rest, acc ++ U64::to_str(val) ++ ":" ++ U64::to_str(consumed) ++ ";")
+        },
+        [VarintStmt::Encode(num_lit), rest @ ..] => {
+            let val = varint_parse_u64(num_lit)?;
+            let hex = varint_format_hex(varint_encode_u64(val));
+            eval_stmts(rest, acc ++ hex ++ ";")
+        },
+        [VarintStmt::Roundtrip(num_lit), rest @ ..] => {
+            let val = varint_parse_u64(num_lit)?;
+            let enc = varint_encode_u64(val);
+            let dec = varint_decode_exact(enc)?;
+            if dec == val {
+                eval_stmts(rest, acc ++ varint_format_hex(enc) ++ "=" ++ U64::to_str(dec) ++ ";")
+            } else {
+                Result::Err("roundtrip-mismatch")
+            }
+        },
+    }
+}
+
+pub fn eval_varint_case(src: Str) -> Result<Str, Str> {
+    match VarintCase_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(VarintDoc::Doc(ss)) => eval_stmts(ss, ""),
+    }
+}
+
+law hex_nibble_in_range: forall b: U8. match varint_hex_nibble(b) {
+    Option::Some(n) => n < 16,
+    Option::None => true,
+};
+
+law payload_fits_seven_bits: forall b: U8. varint_payload(b) < 128;
+
+law continuation_bit_boundary: forall b: U8. varint_is_continuation(b) ==> b >= 128 && varint_payload(b) == b - 128;
+
+law terminating_byte_unchanged: forall b: U8. !varint_is_continuation(b) ==> varint_payload(b) == b;
+
+test smoke_varint {
+    assert(eval_varint_case("decode \"00\"") == Result::Ok("0;"));
+    assert(eval_varint_case("decode \"ac 02\"") == Result::Ok("300;"));
+    assert(eval_varint_case("decode \"85 00\"") == Result::Err("non-canonical"));
+    assert(eval_varint_case("decode \"05 00\"") == Result::Err("trailing-bytes"));
+    assert(eval_varint_case("decode \"80\"") == Result::Err("truncated"));
+    assert(eval_varint_case("decode \"ff ff ff ff ff ff ff ff ff 02\"") == Result::Err("overflow"));
+    assert(eval_varint_case("roundtrip 18446744073709551615") == Result::Ok("ffffffffffffffffff01=18446744073709551615;"));
+    assert(eval_varint_case("bad syntax") == Result::Err("parse-error"))
+}

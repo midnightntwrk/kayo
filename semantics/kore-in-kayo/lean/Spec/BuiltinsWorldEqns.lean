@@ -1,0 +1,26 @@
+module
+public import Spec.BuiltinsWorld
+public import Spec.BuiltinsBytesEqns
+public import Spec.BuiltinsCollEqns
+public import Spec.BuiltinsFloatEqns
+public import Spec.BuiltinsIntEqns
+public import Spec.BuiltinsJsonEqns
+public import Spec.BuiltinsScalarEqns
+public import Spec.BuiltinsTextEqns
+public import Spec.DomainEqns
+public import Spec.FaultsEqns
+public import Spec.HelpersEqns
+public import Spec.HookViewsEqns
+public import Spec.MatchingEqns
+public import Spec.MintWidthEqns
+public import Spec.NormalizeEqns
+public import Spec.OverloadEqns
+public import Spec.PrettyEqns
+public import Spec.SignatureEqns
+public import Spec.SymbolicEqns
+public import Spec.TheoryEqns
+public import Spec.ValidateEqns
+public import Spec.ValuesEqns
+public import Spec.BuiltinsWorldEqns16edfa1e
+public import Spec.BuiltinsWorldEqnsb0227c8a
+public import Spec.BuiltinsWorldEqns2385861b

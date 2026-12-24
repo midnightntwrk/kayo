@@ -4,14 +4,243 @@
 use super::expr::eval_expr;
 use super::pattern::{Scope, match_field_pats, match_into};
 use super::stdlib::coerce_type;
-use super::{Env, EvalFlow, StepFlow, StepResult, Val, World, with_mode};
+use super::{
+    Boundary, Env, EvalFlow, EvalOutcome, NormativeLimits, StepFlow, StepResult, Val,
+    WasmHookRuntime, World, function_world_with_limits, outcome_at, with_mode,
+};
 use crate::lang::val::ListVal;
 use crate::lang::core_ir::CoreMachine;
 use crate::lang::core_ir::{
-    Expr, FieldPat, HandleArm, Pat, RuleDecl, StatePat, StateTrans, TypeExpr, WhereClause,
+    CoreProgram, Expr, FieldPat, HandleArm, Pat, RuleDecl, StatePat, StateTrans, TypeExpr,
+    WhereClause,
 };
 use crate::lang::u256::KayoU256;
+use crate::lang::val::ExhaustReason;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// [`StepTraceEntry::rule_name`] of the initial state; no rule can have this name.
+pub const INIT_RULE_NAME: &str = "kayo::init";
+
+/// One recorded machine state and the transition that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepTraceEntry {
+    /// Position in the trace; the initial state is `0`.
+    pub step_index: usize,
+    /// Rule that fired, or [`INIT_RULE_NAME`].
+    pub rule_name: String,
+    /// Rule arguments after coercion to the parameter types; empty for an automatic rule.
+    pub inputs: Vec<Val>,
+    /// The [`Val::Step`] that evaluation appends to the trace value.
+    pub state_after: Val,
+    /// Events the rule emitted.
+    pub emitted_events: Vec<Val>,
+}
+
+/// Why a recorded run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraceEnd {
+    /// Every action completed.
+    Ok,
+    /// Evaluation refused with this reason.
+    Refused(String),
+    /// The wall-clock budget ran out.
+    Timeout,
+    /// Another resource limit was reached.
+    Incomplete(String),
+}
+
+impl From<EvalOutcome> for TraceEnd {
+    fn from(outcome: EvalOutcome) -> Self {
+        match outcome {
+            EvalOutcome::Finished(_) => Self::Ok,
+            EvalOutcome::Refused(reason) => Self::Refused(reason),
+            EvalOutcome::Incomplete { reason } => match ExhaustReason::classify(&reason) {
+                ExhaustReason::Timeout => Self::Timeout,
+                ExhaustReason::Fuel | ExhaustReason::Oom => Self::Incomplete(reason),
+            },
+        }
+    }
+}
+
+/// One operation on a machine trace, as in `M::init({ .. }).rule(args).resume()`.
+#[derive(Debug, Clone)]
+pub enum TraceAction<'a> {
+    /// Fires the input rule `rule`.
+    Invoke {
+        /// Input rule name.
+        rule: &'a str,
+        /// Rule arguments.
+        args: Vec<Val>,
+    },
+    /// Runs to quiescence.
+    /// The arms are evaluated without an enclosing scope, so reading a captured variable refuses.
+    Resume {
+        /// Arms that supply input rules when no automatic rule is enabled.
+        handle_arms: &'a [HandleArm],
+    },
+}
+
+/// Side table of a machine run: every completed step and the reason the run ended.
+///
+/// The recorded rule names and inputs are not part of any [`Val`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineTraceRecorder {
+    steps: Vec<StepTraceEntry>,
+    end: TraceEnd,
+}
+
+impl MachineTraceRecorder {
+    /// Runs `actions` on `machine` from `tapes`; a refusal or limit keeps the steps before it.
+    #[must_use]
+    pub fn record(
+        program: &CoreProgram,
+        machine: &str,
+        tapes: BTreeMap<String, Val>,
+        actions: &[TraceAction<'_>],
+        wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+        limits: NormativeLimits,
+    ) -> Self {
+        let mut world = function_world_with_limits(program, wasm_hooks, limits);
+        world.mode = 2;
+        let mut steps = Vec::new();
+        let flow = kayo_par::with_worker_stack(|| {
+            record_actions(machine, tapes, actions, &world, &mut steps)
+        });
+        Self {
+            steps,
+            end: outcome_at(Boundary::Test, flow).into(),
+        }
+    }
+
+    /// Completed steps, starting with the initial state.
+    #[must_use]
+    pub fn steps(&self) -> &[StepTraceEntry] {
+        &self.steps
+    }
+
+    /// Why the run ended.
+    #[must_use]
+    pub const fn end(&self) -> &TraceEnd {
+        &self.end
+    }
+}
+
+fn record_actions(
+    machine: &str,
+    mut tapes: BTreeMap<String, Val>,
+    actions: &[TraceAction<'_>],
+    w: &World<'_>,
+    steps: &mut Vec<StepTraceEntry>,
+) -> EvalFlow {
+    let Some(&m) = w.machines.get(machine) else {
+        return EvalFlow::Refused("unknown-machine".to_owned());
+    };
+    if tapes.len() != m.tapes.len() || m.tapes.iter().any(|t| !tapes.contains_key(&t.name)) {
+        return EvalFlow::Refused("tape-initializer-mismatch".to_owned());
+    }
+    for t in &m.tapes {
+        if let Some(v) = tapes.remove(&t.name) {
+            tapes.insert(t.name.clone(), coerce_type(&t.ty, v));
+        }
+    }
+    let mut last = Val::Step {
+        machine: m.name.clone(),
+        tapes,
+        state: Box::new(init_machine_state(m, &w.program.machines)),
+        event: Box::new(Val::None),
+    };
+    record_step(
+        steps,
+        FiredRule {
+            name: INIT_RULE_NAME.to_owned(),
+            inputs: Vec::new(),
+        },
+        &last,
+    );
+    let caller = Env::new();
+    for action in actions {
+        let Val::Step { tapes, state, .. } = &last else {
+            return EvalFlow::Refused("invalid-trace-method".to_owned());
+        };
+        last = match action {
+            TraceAction::Invoke { rule, args } => {
+                let mut fired = FiredRule::default();
+                match fire_input_rule(m, rule, args.clone(), tapes, state, w, Some(&mut fired)) {
+                    StepFlow::Stepped(step) => {
+                        let step = step_val(m, step.tapes, step.state, step.event);
+                        record_step(steps, fired, &step);
+                        step
+                    }
+                    StepFlow::Stuck => {
+                        return EvalFlow::Refused("input-rule-not-enabled".to_owned());
+                    }
+                    StepFlow::Refused(r) => return EvalFlow::Refused(r),
+                    StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
+                }
+            }
+            TraceAction::Resume { handle_arms } => {
+                let rule_world = with_mode(w, 1);
+                let site = RunSite {
+                    m,
+                    handle_arms,
+                    caller: &caller,
+                    rule_world: &rule_world,
+                    w,
+                };
+                let trace = ListVal::from(vec![last.clone()]);
+                match machine_loop(&site, tapes.clone(), (**state).clone(), trace, Some(steps)) {
+                    EvalFlow::Ok(Val::List(trace)) => match trace.last() {
+                        Some(step) => step.clone(),
+                        None => return EvalFlow::Refused("invalid-trace-method".to_owned()),
+                    },
+                    other => return other,
+                }
+            }
+        };
+    }
+    EvalFlow::Ok(last)
+}
+
+#[derive(Default)]
+struct FiredRule {
+    name: String,
+    inputs: Vec<Val>,
+}
+
+fn record_step(steps: &mut Vec<StepTraceEntry>, fired: FiredRule, state_after: &Val) {
+    let emitted_events = match state_after {
+        Val::Step { event, .. } => match event.as_ref() {
+            Val::Some(event) => vec![(**event).clone()],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    steps.push(StepTraceEntry {
+        step_index: steps.len(),
+        rule_name: fired.name,
+        inputs: fired.inputs,
+        state_after: state_after.clone(),
+        emitted_events,
+    });
+}
+
+fn step_val(m: &CoreMachine, tapes: BTreeMap<String, Val>, state: Val, event: Val) -> Val {
+    Val::Step {
+        machine: m.name.clone(),
+        tapes,
+        state: Box::new(state),
+        event: Box::new(event),
+    }
+}
+
+struct RunSite<'a, 'p> {
+    m: &'a CoreMachine,
+    handle_arms: &'a [HandleArm],
+    caller: &'a Env,
+    rule_world: &'a World<'p>,
+    w: &'a World<'p>,
+}
 
 /// Initial state of `m`: the first state of its [`CoreMachine::state_enum`], or `()` when stateless.
 pub(super) fn init_machine_state(m: &CoreMachine, machines: &[CoreMachine]) -> Val {
@@ -59,9 +288,25 @@ pub(super) fn next_machine_step(
     rule_world: &World<'_>,
     w: &World<'_>,
 ) -> Result<Option<Box<StepResult>>, EvalFlow> {
-    let flow = match try_auto_rules(m, tapes, cur_st, rule_world) {
-        StepFlow::Stuck if handle_arms.is_empty() => return Ok(None),
-        StepFlow::Stuck => try_handle_arms(handle_arms, caller, m, tapes, cur_st, w),
+    let site = RunSite {
+        m,
+        handle_arms,
+        caller,
+        rule_world,
+        w,
+    };
+    machine_step(&site, tapes, cur_st, None)
+}
+
+fn machine_step(
+    site: &RunSite<'_, '_>,
+    tapes: &BTreeMap<String, Val>,
+    cur_st: &Val,
+    mut fired: Option<&mut FiredRule>,
+) -> Result<Option<Box<StepResult>>, EvalFlow> {
+    let flow = match fire_auto_rule(site.m, tapes, cur_st, site.rule_world, fired.as_deref_mut()) {
+        StepFlow::Stuck if site.handle_arms.is_empty() => return Ok(None),
+        StepFlow::Stuck => try_handle_arms(site, tapes, cur_st, fired),
         other => other,
     };
     match flow {
@@ -78,19 +323,37 @@ pub(super) fn next_machine_step(
 /// `machine_steps` transitions is `Ok`; a transition still enabled after that is `Incomplete`.
 pub(super) fn run_machine_loop(
     m: &CoreMachine,
-    mut tapes: BTreeMap<String, Val>,
-    mut cur_st: Val,
+    tapes: BTreeMap<String, Val>,
+    cur_st: Val,
     handle_arms: &[HandleArm],
     caller: &Env,
-    mut trace: ListVal,
+    trace: ListVal,
     w: &World<'_>,
 ) -> EvalFlow {
     let rule_world = with_mode(w, 1);
+    let site = RunSite {
+        m,
+        handle_arms,
+        caller,
+        rule_world: &rule_world,
+        w,
+    };
+    machine_loop(&site, tapes, cur_st, trace, None)
+}
+
+fn machine_loop(
+    site: &RunSite<'_, '_>,
+    mut tapes: BTreeMap<String, Val>,
+    mut cur_st: Val,
+    mut trace: ListVal,
+    mut recorded: Option<&mut Vec<StepTraceEntry>>,
+) -> EvalFlow {
+    let w = site.w;
     let mut prev_rule_id: Option<u32> = None;
     let mut taken: u64 = 0;
     loop {
-        let step = match next_machine_step(m, &tapes, &cur_st, handle_arms, caller, &rule_world, w)
-        {
+        let mut fired = recorded.is_some().then(FiredRule::default);
+        let step = match machine_step(site, &tapes, &cur_st, fired.as_mut()) {
             Ok(Some(step)) => step,
             Ok(None) => return EvalFlow::Ok(Val::List(trace)),
             Err(flow) => return flow,
@@ -113,12 +376,11 @@ pub(super) fn run_machine_loop(
         } = *step;
         tapes = next_tapes;
         cur_st = state;
-        trace.push(Val::Step {
-            machine: m.name.clone(),
-            tapes: tapes.clone(),
-            state: Box::new(cur_st.clone()),
-            event: Box::new(event),
-        });
+        let step = step_val(site.m, tapes.clone(), cur_st.clone(), event);
+        if let (Some(steps), Some(fired)) = (recorded.as_deref_mut(), fired) {
+            record_step(steps, fired, &step);
+        }
+        trace.push(step);
     }
 }
 
@@ -209,6 +471,16 @@ pub(super) fn try_auto_rules(
     cur_st: &Val,
     w: &World<'_>,
 ) -> StepFlow {
+    fire_auto_rule(m, tapes, cur_st, w, None)
+}
+
+fn fire_auto_rule(
+    m: &CoreMachine,
+    tapes: &BTreeMap<String, Val>,
+    cur_st: &Val,
+    w: &World<'_>,
+    fired: Option<&mut FiredRule>,
+) -> StepFlow {
     for r in &m.rules {
         if r.has_input_parens || r.input.is_some() {
             continue;
@@ -223,7 +495,12 @@ pub(super) fn try_auto_rules(
         }
         match try_one_rule(m, r, tapes, cur_st, &Env::new(), w) {
             StepFlow::Stuck => {}
-            other => return other,
+            other => {
+                if let Some(fired) = fired {
+                    fired.name.clone_from(&r.name);
+                }
+                return other;
+            }
         }
     }
     StepFlow::Stuck
@@ -231,16 +508,15 @@ pub(super) fn try_auto_rules(
 
 /// Fires the first `handle` arm whose state pattern matches; its argument sees the captured
 /// run-site variables of `caller` and the state-pattern binders.
-pub(super) fn try_handle_arms(
-    arms: &[HandleArm],
-    caller: &Env,
-    m: &CoreMachine,
+fn try_handle_arms(
+    site: &RunSite<'_, '_>,
     tapes: &BTreeMap<String, Val>,
     cur_st: &Val,
-    w: &World<'_>,
+    fired: Option<&mut FiredRule>,
 ) -> StepFlow {
+    let &RunSite { m, caller, w, .. } = site;
     let w2 = with_mode(w, 2);
-    for arm in arms {
+    for arm in site.handle_arms {
         let mut bind_env = Env::new();
         for x in &arm.captures {
             if let Some(v) = caller.get(x.id) {
@@ -254,7 +530,7 @@ pub(super) fn try_handle_arms(
                 EvalFlow::Incomplete(r) => return StepFlow::Incomplete(r),
                 _ => return StepFlow::Refused("handle-arg-eval-error".to_owned()),
             };
-            return invoke_input_rule(m, &arm.rule_name, vec![arg_v], tapes, cur_st, w);
+            return fire_input_rule(m, &arm.rule_name, vec![arg_v], tapes, cur_st, w, fired);
         }
     }
     StepFlow::Stuck
@@ -267,6 +543,18 @@ pub(super) fn invoke_input_rule(
     tapes: &BTreeMap<String, Val>,
     cur_st: &Val,
     w: &World<'_>,
+) -> StepFlow {
+    fire_input_rule(m, rule_name, arg_vals, tapes, cur_st, w, None)
+}
+
+fn fire_input_rule(
+    m: &CoreMachine,
+    rule_name: &str,
+    arg_vals: Vec<Val>,
+    tapes: &BTreeMap<String, Val>,
+    cur_st: &Val,
+    w: &World<'_>,
+    mut fired: Option<&mut FiredRule>,
 ) -> StepFlow {
     let Some(rule) = m
         .rules
@@ -285,9 +573,16 @@ pub(super) fn invoke_input_rule(
     if params.len() != arg_vals.len() {
         return StepFlow::Refused("input-rule-arity-mismatch".to_owned());
     }
+    if let Some(fired) = fired.as_deref_mut() {
+        fired.name.clone_from(&rule.name);
+    }
     let mut init_env = Env::new();
     for ((pname, pty), arg_v) in params.into_iter().zip(arg_vals) {
-        init_env.insert(rule.inputs[pname], coerce_type(pty, arg_v));
+        let arg = coerce_type(pty, arg_v);
+        if let Some(fired) = fired.as_deref_mut() {
+            fired.inputs.push(arg.clone());
+        }
+        init_env.insert(rule.inputs[pname], arg);
     }
     let rule_world = with_mode(w, 1);
     match try_one_rule(m, rule, tapes, cur_st, &init_env, &rule_world) {
@@ -625,7 +920,8 @@ pub(super) fn try_one_rule(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{EvalOutcome, Val, eval_program_all_tests};
+    use super::super::eval_program_all_tests;
+    use super::*;
     use crate::lang::core_ir::IntWidth;
 
     #[test]
@@ -682,6 +978,184 @@ mod tests {
             matches!(&got[2], EvalOutcome::Refused(r) if r.contains("not-enabled")),
             "{:?}",
             got[2]
+        );
+    }
+
+    const COUNTER: &str = "machine M emits U8 {
+             tapes { x: U8, }
+             states { Idle, Busy { n: U8 }, }
+             rule add(k: U8): Idle -> Busy { n: k } { x: v => v + k, } where { emit v; }
+             rule finish: Busy { n } -> Idle { x: v => v, }
+         }";
+
+    fn core(source: &str) -> CoreProgram {
+        crate::lang::elaborate_spec(source).expect("valid spec")
+    }
+
+    fn u8_val(n: i128) -> Val {
+        Val::Int(IntWidth::U8, n)
+    }
+
+    fn record(
+        program: &CoreProgram,
+        x: i128,
+        actions: &[TraceAction<'_>],
+        limits: NormativeLimits,
+    ) -> MachineTraceRecorder {
+        MachineTraceRecorder::record(
+            program,
+            "M",
+            BTreeMap::from([("x".to_owned(), u8_val(x))]),
+            actions,
+            &BTreeMap::new(),
+            limits,
+        )
+    }
+
+    fn add(k: i128) -> TraceAction<'static> {
+        TraceAction::Invoke {
+            rule: "add",
+            args: vec![Val::Z(k.into())],
+        }
+    }
+
+    const RESUME: TraceAction<'static> = TraceAction::Resume { handle_arms: &[] };
+
+    fn rule_names(trace: &MachineTraceRecorder) -> Vec<&str> {
+        trace.steps().iter().map(|s| s.rule_name.as_str()).collect()
+    }
+
+    #[test]
+    fn machine_trace_records_rules_inputs_and_events_beside_the_evaluated_trace() {
+        let program = core(&format!(
+            "{COUNTER} test t {{ M::init({{ x: 1 }}).add(2).resume().add(3).resume() }}"
+        ));
+        let trace = record(
+            &program,
+            1,
+            &[add(2), RESUME, add(3), RESUME],
+            NormativeLimits::DEFAULT,
+        );
+        assert_eq!(trace.end(), &TraceEnd::Ok);
+        assert_eq!(
+            rule_names(&trace),
+            [INIT_RULE_NAME, "add", "finish", "add", "finish"]
+        );
+        assert!(trace.steps().iter().enumerate().all(|(i, s)| s.step_index == i));
+        assert_eq!(trace.steps()[1].inputs, [u8_val(2)]);
+        assert_eq!(trace.steps()[1].emitted_events, [u8_val(1)]);
+        assert_eq!(trace.steps()[2].inputs, []);
+        assert_eq!(trace.steps()[2].emitted_events, []);
+
+        let recorded: Vec<Val> = trace.steps().iter().map(|s| s.state_after.clone()).collect();
+        let (_, evaluated) = eval_program_all_tests(&program).remove(0);
+        assert_eq!(evaluated, EvalOutcome::Finished(Val::List(recorded.into())));
+    }
+
+    #[test]
+    fn machine_trace_keeps_the_steps_before_a_refusal() {
+        let program = core(COUNTER);
+        let trace = record(
+            &program,
+            250,
+            &[add(5), RESUME, add(1), RESUME],
+            NormativeLimits::DEFAULT,
+        );
+        assert_eq!(rule_names(&trace), [INIT_RULE_NAME, "add", "finish"]);
+        assert!(
+            matches!(trace.end(), TraceEnd::Refused(r) if r.contains("int-overflow")),
+            "{:?}",
+            trace.end()
+        );
+
+        let disabled = record(&program, 0, &[add(1), add(1)], NormativeLimits::DEFAULT);
+        assert_eq!(rule_names(&disabled), [INIT_RULE_NAME, "add"]);
+        assert_eq!(
+            disabled.end(),
+            &TraceEnd::Refused("input-rule-not-enabled".to_owned())
+        );
+    }
+
+    #[test]
+    fn machine_trace_keeps_the_steps_before_a_limit_or_a_refusal_inside_one_run() {
+        let program = core(
+            "machine M { tapes { x: U8, } rule tick { x: v => v + 1, } }",
+        );
+        let limits = NormativeLimits {
+            machine_steps: 3,
+            ..NormativeLimits::DEFAULT
+        };
+        let limited = record(&program, 0, &[RESUME], limits);
+        assert_eq!(rule_names(&limited), [INIT_RULE_NAME, "tick", "tick", "tick"]);
+        assert_eq!(
+            limited.end(),
+            &TraceEnd::Incomplete(limits.fuel_exhausted_reason())
+        );
+
+        let refused = record(&program, 253, &[RESUME], NormativeLimits::DEFAULT);
+        assert_eq!(rule_names(&refused), [INIT_RULE_NAME, "tick", "tick"]);
+        assert!(matches!(refused.end(), TraceEnd::Refused(_)), "{:?}", refused.end());
+    }
+
+    #[test]
+    fn machine_trace_records_the_inputs_of_handle_arms() {
+        let program = core(
+            "machine M {
+                 tapes { x: U8, }
+                 states { Ask, terminal Done, }
+                 rule start(k: U8): Ask -> Done { x: v => k, }
+             }
+             test t { M::run({ x: 0 }) handle { Ask => start(7), } }",
+        );
+        let Expr::MachineRun { handle_arms, .. } = &program.tests[0].body else {
+            panic!("expected a machine run: {:?}", program.tests[0].body);
+        };
+        let trace = record(
+            &program,
+            0,
+            &[TraceAction::Resume { handle_arms }],
+            NormativeLimits::DEFAULT,
+        );
+        assert_eq!(rule_names(&trace), [INIT_RULE_NAME, "start"]);
+        assert_eq!(trace.steps()[1].inputs, [u8_val(7)]);
+    }
+
+    #[test]
+    fn machine_trace_refuses_a_wrong_machine_or_tape_set() {
+        let program = core(COUNTER);
+        for (machine, tapes, reason) in [
+            ("Absent", BTreeMap::new(), "unknown-machine"),
+            ("M", BTreeMap::new(), "tape-initializer-mismatch"),
+            (
+                "M",
+                BTreeMap::from([("y".to_owned(), u8_val(0))]),
+                "tape-initializer-mismatch",
+            ),
+        ] {
+            let trace = MachineTraceRecorder::record(
+                &program,
+                machine,
+                tapes,
+                &[],
+                &BTreeMap::new(),
+                NormativeLimits::DEFAULT,
+            );
+            assert_eq!(trace.steps(), []);
+            assert_eq!(trace.end(), &TraceEnd::Refused(reason.to_owned()));
+        }
+    }
+
+    #[test]
+    fn machine_trace_end_separates_timeout_from_other_limits() {
+        let end = |reason: &str| {
+            TraceEnd::from(EvalOutcome::Incomplete {
+                reason: reason.to_owned(),
+            })
+        };
+        assert_eq!(end("timeout"), TraceEnd::Timeout);
+        assert_eq!(
+            end("fuel-exhausted:3"),
+            TraceEnd::Incomplete("fuel-exhausted:3".to_owned())
         );
     }
 }

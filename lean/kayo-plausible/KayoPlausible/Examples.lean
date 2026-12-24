@@ -19,7 +19,7 @@ def deposit (args : Nat × Nat × Nat) : { s // funded s } :=
   ⟨⟨extra + 1 + spare, recipient, extra + 1⟩, Nat.succ_pos _, Nat.le_add_right _ _⟩
 
 instance : ArbitrarySuchThat funded where
-  generate := deposit <$> arbitrary
+  generate := (some ∘ deposit) <$> arbitrary
   shrink s :=
     let b := s.val
     (shrink (b.amount - 1, b.balance - b.amount, b.recipient)).map deposit
@@ -30,7 +30,7 @@ def transfer (inflate : Bool) (s : TokenBank) : Option TokenBank := do
   return { s with balance := s.balance - s.amount, recipient := s.recipient + credit }
 
 def machine (inflate : Bool) : StepGen TokenBank (transfer inflate) where
-  initial := Subtype.val <$> (arbitrary : Gen { s // funded s })
+  initial := (·.map Subtype.val) <$> (ArbitrarySuchThat.generate : Gen (Option { s // funded s }))
   shrinkInitial s :=
     if h : funded s then (shrink (α := { s // funded s }) ⟨s, h⟩).map Subtype.val else []
 
@@ -61,7 +61,7 @@ def registers (args : UInt8 × UInt8 × UInt16) : Sm83 :=
   ⟨args.1, args.2.1 <<< 4, args.2.2⟩
 
 def machine : StepGen Sm83 loadFlags where
-  initial := registers <$> arbitrary
+  initial := (some ∘ registers) <$> arbitrary
   shrinkInitial s := (shrink (s.a, s.f >>> 4, s.pc)).map registers
 
 def flags : Property :=

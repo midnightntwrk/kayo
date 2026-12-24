@@ -1,0 +1,47 @@
+[[mutation]]
+id = "accept-overlong-varint"
+misunderstanding = "Decoder accepts overlong non-canonical encodings like `0x85 0x00` instead of refusing"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "if step > 0 && b == 0 {\n                Result::Err(\"non-canonical\")"
+replace = "if false && step > 0 && b == 0 {\n                Result::Err(\"non-canonical\")"
+
+[[mutation]]
+id = "accept-overlong-ten-byte"
+misunderstanding = "Decoder accepts 10-byte overlong varint ending in `0x00`"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "if b == 0 {\n                Result::Err(\"non-canonical\")"
+replace = "if false && b == 0 {\n                Result::Err(\"non-canonical\")"
+
+[[mutation]]
+id = "ignore-trailing-bytes"
+misunderstanding = "Exact decoder ignores trailing bytes after a valid varint"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "if consumed != total_len {\n        Result::Err(\"trailing-bytes\")"
+replace = "if false && consumed != total_len {\n        Result::Err(\"trailing-bytes\")"
+
+[[mutation]]
+id = "accept-tenth-byte-overflow"
+misunderstanding = "Decoder wraps or accepts 10th byte > 1 (exceeding 2^64 - 1)"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "} else if b > 1 {\n                Result::Err(\"overflow\")"
+replace = "} else if b > 2 {\n                Result::Err(\"overflow\")"
+
+[[mutation]]
+id = "accept-truncated-stream"
+misunderstanding = "Decoder returns accumulated value instead of refusing truncated stream"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "[] => Result::Err(\"truncated\"),"
+replace = "[] => Result::Ok((acc, step)),"
+
+[[mutation]]
+id = "encode-drops-continuation-bit"
+misunderstanding = "Encoder forgets to set the high continuation bit (`+ 128`) on non-final bytes"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "varint_encode_loop(next, List::push(acc, low + 128))"
+replace = "varint_encode_loop(next, List::push(acc, low))"

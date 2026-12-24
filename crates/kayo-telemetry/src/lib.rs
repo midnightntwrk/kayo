@@ -3,13 +3,41 @@
 
 use std::fmt;
 use std::io::Write;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+
+#[cfg(not(target_arch = "wasm32"))]
+static PROCESS_EPOCH: OnceLock<Instant> = OnceLock::new();
+static NEXT_WORKER_ID: AtomicU32 = AtomicU32::new(1);
+
+thread_local! {
+    static THREAD_WORKER_ID: u32 = NEXT_WORKER_ID.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Returns monotonic microseconds elapsed since the first telemetry observation in this process.
+#[must_use]
+pub fn current_start_micros() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let origin = PROCESS_EPOCH.get_or_init(Instant::now);
+        u64::try_from(origin.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
+    }
+}
+
+/// Returns a stable positive worker/thread identifier for the calling thread.
+#[must_use]
+pub fn current_worker_id() -> u32 {
+    THREAD_WORKER_ID.with(|id| *id)
+}
 
 /// Monotonic clock snapshot that degrades to a zero-duration no-op on `wasm32` targets where
 /// `std::time::Instant::now` panics at runtime.
@@ -55,10 +83,32 @@ impl MonotonicClock {
 pub struct TelemetryEvent {
     /// Hierarchical stage or metric name.
     pub stage: String,
+    /// Monotonic start timestamp in microseconds since process telemetry epoch.
+    #[serde(default)]
+    pub start_micros: u64,
     /// Elapsed wall duration in microseconds.
     pub duration_micros: u64,
+    /// Positive worker/thread identifier (`1` when unspecified).
+    #[serde(default)]
+    pub worker_id: u32,
     /// Optional work counter (for example rules lowered or polls executed).
     pub count: Option<u64>,
+}
+
+impl TelemetryEvent {
+    /// Creates an event stamped with the current thread's worker ID and a start time derived from
+    /// `current_start_micros().saturating_sub(duration_micros)`.
+    #[must_use]
+    pub fn new(stage: impl Into<String>, duration_micros: u64, count: Option<u64>) -> Self {
+        let now = current_start_micros();
+        Self {
+            stage: stage.into(),
+            start_micros: now.saturating_sub(duration_micros),
+            duration_micros,
+            worker_id: current_worker_id(),
+            count,
+        }
+    }
 }
 
 /// Purely observational telemetry sink that never influences semantic digests or cache keys.
@@ -149,25 +199,31 @@ impl CollectingTelemetrySink {
 
     /// Renders recorded events as a Chrome Trace Event JSON document (`{"traceEvents": [...]}`).
     ///
+    /// Uses each event's recorded `start_micros` and `worker_id` so parallel worker spans render
+    /// concurrently in Perfetto UI.
+    ///
     /// # Errors
     /// Returns a [`serde_json::Error`] if JSON serialization fails.
     pub fn to_chrome_trace_json(&self) -> Result<String, serde_json::Error> {
         let events = self.snapshot();
         let mut trace_events = Vec::with_capacity(events.len());
-        let mut cursor_micros = 0_u64;
         for event in events {
             let dur = event.duration_micros;
+            let tid = if event.worker_id == 0 {
+                1
+            } else {
+                event.worker_id
+            };
             trace_events.push(ChromeTraceEvent {
                 name: event.stage,
                 cat: "kayo",
                 ph: "X",
-                ts: cursor_micros,
+                ts: event.start_micros,
                 dur,
                 pid: 1,
-                tid: 1,
+                tid,
                 args: ChromeTraceArgs { count: event.count },
             });
-            cursor_micros = cursor_micros.saturating_add(dur);
         }
         let document = ChromeTraceDocument { trace_events };
         serde_json::to_string_pretty(&document)
@@ -250,6 +306,8 @@ pub struct StageTimer<'a> {
     sink: &'a dyn TelemetrySink,
     stage: String,
     started: MonotonicClock,
+    start_micros: u64,
+    worker_id: u32,
     count: Option<u64>,
     finished: bool,
 }
@@ -261,6 +319,8 @@ impl<'a> StageTimer<'a> {
             sink,
             stage: stage.into(),
             started: MonotonicClock::now(),
+            start_micros: current_start_micros(),
+            worker_id: current_worker_id(),
             count: None,
             finished: false,
         }
@@ -290,7 +350,9 @@ impl<'a> StageTimer<'a> {
         self.finished = true;
         self.sink.record(TelemetryEvent {
             stage: std::mem::take(&mut self.stage),
+            start_micros: self.start_micros,
             duration_micros,
+            worker_id: self.worker_id,
             count: self.count,
         });
         duration_micros
@@ -302,7 +364,9 @@ impl Drop for StageTimer<'_> {
         if !self.finished {
             self.sink.record(TelemetryEvent {
                 stage: std::mem::take(&mut self.stage),
+                start_micros: self.start_micros,
                 duration_micros: self.elapsed_micros(),
+                worker_id: self.worker_id,
                 count: self.count,
             });
         }
@@ -433,23 +497,50 @@ mod tests {
     fn json_lines_sink_streams_events_and_null_sink_is_inert() {
         let buffer = SharedBuffer::default();
         let streaming = JsonLinesTelemetrySink::new(buffer.clone());
-        streaming.record(TelemetryEvent {
-            stage: "bundle.save".to_owned(),
-            duration_micros: 5,
-            count: Some(6),
-        });
+        streaming.record(TelemetryEvent::new("bundle.save", 5, Some(6)));
         streaming.flush().expect("flush NDJSON sink");
         assert_eq!(streaming.write_error_count(), 0);
         let text = buffer.contents();
         let event: TelemetryEvent =
             serde_json::from_str(text.trim_end()).expect("parse streamed event");
         assert_eq!(event.stage, "bundle.save");
+        assert_eq!(event.duration_micros, 5);
         assert_eq!(event.count, Some(6));
+        assert!(event.worker_id >= 1);
 
-        NullTelemetrySink.record(TelemetryEvent {
-            stage: "compile".to_owned(),
-            duration_micros: 42,
-            count: Some(1),
+        NullTelemetrySink.record(TelemetryEvent::new("compile", 42, Some(1)));
+    }
+
+    #[test]
+    fn chrome_trace_preserves_parallel_worker_tids_and_real_overlapping_timestamps() {
+        let sink = CollectingTelemetrySink::new();
+        sink.record(TelemetryEvent {
+            stage: "mutant.a".to_owned(),
+            start_micros: 100,
+            duration_micros: 500,
+            worker_id: 2,
+            count: None,
         });
+        sink.record(TelemetryEvent {
+            stage: "mutant.b".to_owned(),
+            start_micros: 150,
+            duration_micros: 400,
+            worker_id: 3,
+            count: None,
+        });
+        let parsed: serde_json::Value =
+            serde_json::from_str(&sink.to_chrome_trace_json().expect("chrome trace"))
+                .expect("valid json");
+        let evs = parsed["traceEvents"].as_array().expect("traceEvents");
+        assert_eq!(evs.len(), 2);
+        assert_eq!(evs[0]["ts"], 100);
+        assert_eq!(evs[0]["tid"], 2);
+        assert_eq!(evs[1]["ts"], 150);
+        assert_eq!(evs[1]["tid"], 3);
+        assert!(
+            evs[1]["ts"].as_u64().unwrap()
+                < evs[0]["ts"].as_u64().unwrap() + evs[0]["dur"].as_u64().unwrap(),
+            "parallel worker events must overlap rather than serialize cumulatively"
+        );
     }
 }

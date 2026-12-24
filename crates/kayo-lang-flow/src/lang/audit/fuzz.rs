@@ -112,13 +112,7 @@ enum FuzzKind {
 }
 
 fn active_seed() -> u64 {
-    std::env::var("KAYO_FUZZ_SEED")
-        .ok()
-        .and_then(|s| {
-            s.strip_prefix("0x")
-                .map_or_else(|| s.parse::<u64>().ok(), |h| u64::from_str_radix(h, 16).ok())
-        })
-        .unwrap_or(DEFAULT_FUZZ_SEED)
+    kayo_process::env_config::fuzz_seed().unwrap_or(DEFAULT_FUZZ_SEED)
 }
 
 #[expect(clippy::too_many_lines, reason = "generates 7 diverse well-typed Kayo program families")]

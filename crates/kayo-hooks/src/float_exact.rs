@@ -4382,6 +4382,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "drives all seven float-string TSV conformance tables in a single corpus check"
     )]
+    #[expect(clippy::disallowed_methods, reason = "leaf crate without kayo-process; test corpus location")]
     fn verify_external_float_tsv_corpus_rows() {
         let Ok(base) = std::env::var("KAYO_FLOAT_TSV_DIR") else {
             return;

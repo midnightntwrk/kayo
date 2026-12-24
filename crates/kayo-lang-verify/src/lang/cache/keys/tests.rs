@@ -353,6 +353,96 @@ fn fuzz_rust_keeps_both_leg_namespaces() {
     );
 }
 
+fn fuzz_batch_on(leg: CompareLeg) -> FuzzBatchKey<'static> {
+    FuzzBatchKey {
+        leg,
+        base_digest: "base",
+        eval_fn: "eval",
+        hooks_digest: "hooks",
+        probes_digest: digest(1),
+        generator_digest: None,
+    }
+}
+
+#[test]
+fn fuzz_batch_binds_probes_and_optional_generator() {
+    let input = sensitive!(FuzzBatchKey {
+        leg: CompareLeg::Native => CompareLeg::Lean,
+        base_digest: "base" => "other",
+        eval_fn: "eval" => "other",
+        hooks_digest: "hooks" => "other",
+        probes_digest: digest(1) => digest(2),
+        generator_digest: None => Some(digest(3)),
+    });
+    let encode = |key: FuzzBatchKey<'_>| key.to_cache_key(ToolchainId::ephemeral());
+    let generated = |byte| FuzzBatchKey {
+        generator_digest: Some(digest(byte)),
+        ..input
+    };
+    assert_ne!(encode(generated(3)), encode(generated(4)));
+    assert_eq!(encode(input), encode(fuzz_batch_on(CompareLeg::Native)));
+    assert_eq!(
+        OutcomeBatchKey::FuzzBatch(input).to_cache_key(ToolchainId::ephemeral()),
+        encode(input)
+    );
+}
+
+#[test]
+fn cached_outcome_record_computes_once_per_key() {
+    use crate::lang::cache::{MemoryCache, cached_outcome_record};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    fn compute(key: &FuzzBatchKey<'_>) -> String {
+        RUNS.fetch_add(1, Ordering::Relaxed);
+        key.probes_digest.to_string()
+    }
+
+    let cache = MemoryCache::new();
+    let run = |key: &FuzzBatchKey<'_>| {
+        cached_outcome_record(&cache, ToolchainId::ephemeral(), key, compute)
+    };
+    let base = fuzz_batch_on(CompareLeg::Native);
+    assert_eq!(run(&base), digest(1).to_string());
+    assert_eq!(run(&base), digest(1).to_string());
+    assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+
+    let probes = FuzzBatchKey {
+        probes_digest: digest(2),
+        ..base
+    };
+    assert_eq!(run(&probes), digest(2).to_string());
+    let generator = FuzzBatchKey {
+        generator_digest: Some(digest(3)),
+        ..base
+    };
+    assert_eq!(run(&generator), digest(1).to_string());
+    assert_eq!(RUNS.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn every_key_struct_is_destructured_without_ignored_fields() {
+    let source = include_str!("../keys.rs");
+    let structs = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub struct "))
+        .map(|rest| rest.split(|c: char| !c.is_alphanumeric()).next().expect("name"))
+        .filter(|name| name.ends_with("Key") || *name == "FrozenSixTuple")
+        .count();
+    let patterns: Vec<&str> = source
+        .split("let Self {")
+        .skip(1)
+        .map(|rest| rest.split_once("} = *self;").expect("destructure of self").0)
+        .collect();
+    assert_eq!(patterns.len(), structs);
+    for pattern in patterns {
+        assert!(!pattern.contains(".."), "{pattern}");
+        for field in pattern.split(',').map(str::trim) {
+            assert!(!field.starts_with('_') && !field.contains(':'), "{field}");
+        }
+    }
+}
+
 #[test]
 fn transform_probe_is_fixed_except_for_toolchain() {
     let key = TransformProbeKey.to_cache_key(ToolchainId::ephemeral());
@@ -1124,6 +1214,11 @@ fn frozen_six_tuple_converts_to_edge_cert_and_judge_key_without_dep_manifest() {
         "kayo.lock / dep manifest never enters the JudgeKey"
     );
     assert_ne!(bumped_lock.digest(), six.digest());
+    let other_claim = FrozenSixTuple {
+        claim_digest: digest(61),
+        ..six
+    };
+    assert_ne!(other_claim.digest(), six.digest());
     assert_eq!(six.drift(&bumped_lock), ["dep_manifest_digest"]);
     for (i, field) in FrozenSixTuple::FIELDS.iter().enumerate().take(5) {
         let mut digests = six.digests();

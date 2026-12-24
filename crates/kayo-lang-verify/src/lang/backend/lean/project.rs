@@ -604,7 +604,7 @@ require «kayo-prelude» from {dep}
         prelude_path: &Path,
     ) -> Result<usize, LangError> {
         let mut output = Self::emit_modular(core, prelude_path)?;
-        if let Some(path) = std::env::var_os("KAYO_LEAN_LAW_ALIASES") {
+        if let Some(path) = kayo_process::env_config::lean_law_aliases() {
             let source = fs::read_to_string(path).map_err(|e| backend_error(&e))?;
             let mapping = toml::from_str(&source).map_err(|e| backend_error(&e))?;
             output.files.push(EmittedFile {

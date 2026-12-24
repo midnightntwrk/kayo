@@ -1,0 +1,2 @@
+// EverParse non-canonical refusal: overlong 2-byte varint `0x85 0x00` (encodes 5 in 2 bytes).
+decode "85 00"

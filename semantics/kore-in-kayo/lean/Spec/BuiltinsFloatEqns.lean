@@ -1,0 +1,24 @@
+module
+public import Spec.BuiltinsFloat
+public import Spec.BuiltinsIntEqns
+public import Spec.BuiltinsTextEqns
+public import Spec.DomainEqns
+public import Spec.FaultsEqns
+public import Spec.HelpersEqns
+public import Spec.HookViewsEqns
+public import Spec.MintWidthEqns
+public import Spec.NormalizeEqns
+public import Spec.OverloadEqns
+public import Spec.PrettyEqns
+public import Spec.SignatureEqns
+public import Spec.SymbolicEqns
+public import Spec.TheoryEqns
+public import Spec.ValidateEqns
+public import Spec.ValuesEqns
+public import Spec.BuiltinsFloatEqns0b9f40dc
+public import Spec.BuiltinsFloatEqns48cefb8d
+public import Spec.BuiltinsFloatEqns2a7ded2a
+public import Spec.BuiltinsFloatEqnsf888be53
+public import Spec.BuiltinsFloatEqns8e59f7b0
+public import Spec.BuiltinsFloatEqns0f48b7dd
+public import Spec.BuiltinsFloatEqns122fe0ce

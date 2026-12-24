@@ -33,6 +33,7 @@ use kayo_symbolic::{
     RuntimeConfig, SymbolicEngine as _,
 };
 use kayo_telemetry::NullTelemetrySink;
+use kayo_verify::{Determination, Judged, VerdictKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -196,7 +197,70 @@ pub enum CanonicalOutcome {
     },
 }
 
+impl CanonicalOutcome {
+    /// Whether execution reached a value or a refusal.
+    #[must_use]
+    pub const fn is_completed(&self) -> bool {
+        matches!(self, Self::Finished { .. } | Self::Refused { .. })
+    }
+}
+
+/// Compares two leg outcomes as independent evidence, without favouring either side.
+///
+/// Only completed outcomes decide: equal ones hold, and different ones (including a static and a
+/// runtime refusal with the same code) do not. Every other pair is [`Determination::Inconclusive`],
+/// also when both legs stopped for the same reason.
+#[must_use]
+pub fn compare_outcomes(left: &CanonicalOutcome, right: &CanonicalOutcome) -> Determination {
+    if !left.is_completed() || !right.is_completed() {
+        Determination::Inconclusive
+    } else if left == right {
+        Determination::Holds
+    } else {
+        Determination::DoesNotHold
+    }
+}
+
+/// Outcomes of running one leg twice on the same input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NondeterminismProbe {
+    /// Outcome of the first run.
+    pub first: CanonicalOutcome,
+    /// Outcome of the second run.
+    pub second: CanonicalOutcome,
+}
+
+impl NondeterminismProbe {
+    /// Calls `run` twice. `run` must evaluate the leg each time instead of reading a cache.
+    #[must_use]
+    pub fn run(mut run: impl FnMut() -> CanonicalOutcome) -> Self {
+        Self {
+            first: run(),
+            second: run(),
+        }
+    }
+
+    /// Runs `leg` twice on `core`.
+    #[must_use]
+    pub fn run_core_leg(
+        leg: CompareLeg,
+        core: &CoreProgram,
+        wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+        limits: NormativeLimits,
+    ) -> Self {
+        Self::run(|| evaluate_core_leg_with_limits(leg, core, wasm_hooks, limits))
+    }
+
+    /// Whether the leg is deterministic on this input, as decided by [`compare_outcomes`].
+    #[must_use]
+    pub fn determination(&self) -> Determination {
+        compare_outcomes(&self.first, &self.second)
+    }
+}
+
 /// Verdict for a single `(program, leg)` pair compared against the `core-eval` reference.
+///
+/// The variants carry the evidence of a [`Determination`]; see [`LegVerdict::determination`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum LegVerdict {
@@ -230,6 +294,43 @@ pub enum LegVerdict {
         /// Reason for skipping execution.
         reason: NotRunReason,
     },
+}
+
+impl LegVerdict {
+    /// Grades this verdict: skipped legs are [`VerdictKind::NotEvaluated`], and crashes and missing
+    /// toolchains are [`VerdictKind::ToolError`].
+    #[must_use]
+    pub const fn kind(&self) -> VerdictKind {
+        match self {
+            Self::Agree | Self::StaticRefusalAgree => VerdictKind::Pass,
+            Self::Disagree { .. } => VerdictKind::Fail,
+            Self::Incomplete { .. } | Self::GapAgree => VerdictKind::Inconclusive,
+            Self::Error { .. }
+            | Self::NotRun {
+                reason:
+                    NotRunReason::ToolchainMissing { .. } | NotRunReason::ToolchainMismatch { .. },
+            } => VerdictKind::ToolError,
+            Self::NotApplicable | Self::NotRun { .. } => VerdictKind::NotEvaluated,
+        }
+    }
+
+    /// The determination this verdict is evidence for.
+    #[must_use]
+    pub const fn determination(&self) -> Determination {
+        self.kind().to_determination()
+    }
+}
+
+impl Judged for LegVerdict {
+    fn verdict_kind(&self) -> VerdictKind {
+        self.kind()
+    }
+}
+
+impl From<&LegVerdict> for Determination {
+    fn from(verdict: &LegVerdict) -> Self {
+        verdict.determination()
+    }
 }
 
 /// Per-case comparison result across all requested legs.
@@ -1429,7 +1530,7 @@ pub fn compare_tests_with_timeout(
         let leg = legs[i];
         let started = std::time::Instant::now();
         let results = evaluate_batch_with_timeout(leg, core, &test_refs, wasm_hooks, timeout);
-        if std::env::var_os("KAYO_PROFILE").is_some() {
+        if kayo_process::env_config::profile_enabled() {
             eprintln!(
                 "profile tests.{} {}",
                 leg.as_str(),
@@ -1747,10 +1848,7 @@ pub fn kore_lean_binary() -> Option<PathBuf> {
 /// Resolve the environment override before keying or executing a KORE batch.
 #[must_use]
 pub fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
-    let secs = std::env::var("KAYO_KORE_LEAN_TIMEOUT_SECS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(default_secs);
+    let secs = kayo_process::env_config::kore_lean_timeout_secs().unwrap_or(default_secs);
     std::time::Duration::from_secs(secs)
 }
 
@@ -1941,9 +2039,7 @@ fn eval_core_kore_lean_batch(
         Ok(s) => s,
         Err(o) => return vec![o; tests.len()],
     };
-    let jobs = std::env::var("KAYO_KORE_LEAN_JOBS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
+    let jobs = kayo_process::env_config::kore_lean_jobs()
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .clamp(1, 8);
     let run = |i: usize| {
@@ -1960,7 +2056,7 @@ fn eval_core_kore_lean_batch(
         let i = order[slot];
         let started = std::time::Instant::now();
         let outcome = run(i);
-        if std::env::var_os("KAYO_PROFILE").is_some() {
+        if kayo_process::env_config::profile_enabled() {
             eprintln!("profile kore.case.{i} {}", started.elapsed().as_micros());
         }
         (i, outcome)
@@ -3469,12 +3565,6 @@ fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
     }
 }
 
-fn is_normative_budget_reason(reason: &str) -> bool {
-    reason.starts_with(kayo_budget::CALL_DEPTH_LIMIT_REASON_PREFIX)
-        || reason.starts_with(kayo_budget::FUEL_EXHAUSTED_REASON_PREFIX)
-        || reason == kayo_budget::CALL_FUEL_EXHAUSTED_REASON
-}
-
 /// Whether a backend refused a program because it references a grammar outside the explicit-DFA
 /// Tier A fragment, which only `core-eval` and the tooling leg execute.
 #[must_use]
@@ -3502,6 +3592,9 @@ pub fn judge_scoreboard_leg(
 }
 
 /// Judge a single leg's outcome against the `core-eval` reference outcome.
+///
+/// A leg that stopped before a result is [`LegVerdict::Incomplete`], also when the reference stopped
+/// for the same reason.
 #[must_use]
 pub fn judge_leg(
     leg: CompareLeg,
@@ -3520,15 +3613,6 @@ pub fn judge_leg(
         return LegVerdict::Error {
             message: message.clone(),
         };
-    }
-    if let (
-        CanonicalOutcome::Incomplete { reason: r1 },
-        CanonicalOutcome::Incomplete { reason: r2 },
-    ) = (reference, actual)
-        && r1 == r2
-        && is_normative_budget_reason(r1)
-    {
-        return LegVerdict::Agree;
     }
     if leg == CompareLeg::Lean
         && let CanonicalOutcome::Incomplete { reason } = reference
@@ -4259,5 +4343,105 @@ fn generic_self_tail_calls_agree_across_legs() {
                 got => assert_eq!(got, &want, "{name} on {}", leg.as_str()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod compare_verdict_tests {
+    use super::*;
+
+    fn finished(value: &str) -> CanonicalOutcome {
+        CanonicalOutcome::Finished {
+            value: value.to_owned(),
+        }
+    }
+
+    fn refused(phase: RefusalPhase) -> CanonicalOutcome {
+        CanonicalOutcome::Refused {
+            code: "type-mismatch".to_owned(),
+            phase,
+        }
+    }
+
+    fn incomplete(reason: &str) -> CanonicalOutcome {
+        CanonicalOutcome::Incomplete {
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn static_and_runtime_refusals_with_one_code_do_not_hold() {
+        let stat = refused(RefusalPhase::Static);
+        let run = refused(RefusalPhase::Runtime);
+        for (a, b) in [(&stat, &run), (&run, &stat)] {
+            assert_eq!(compare_outcomes(a, b), Determination::DoesNotHold);
+            let verdict = judge_leg(CompareLeg::Native, a, b);
+            assert!(matches!(verdict, LegVerdict::Disagree { .. }), "{verdict:?}");
+            assert_eq!(verdict.determination(), Determination::DoesNotHold);
+        }
+        assert_eq!(compare_outcomes(&stat, &stat), Determination::Holds);
+        assert_eq!(compare_outcomes(&run, &run), Determination::Holds);
+    }
+
+    #[test]
+    fn two_incomplete_legs_are_inconclusive() {
+        for reason in ["timeout", "call-fuel-exhausted", "fuel-exhausted:9", "call-depth-limit:512"] {
+            let out = incomplete(reason);
+            assert_eq!(compare_outcomes(&out, &out), Determination::Inconclusive);
+            for leg in CompareLeg::CANONICAL {
+                let verdict = judge_leg(leg, &out, &out);
+                assert!(matches!(verdict, LegVerdict::Incomplete { .. }), "{verdict:?}");
+                assert_eq!(Determination::from(&verdict), Determination::Inconclusive);
+            }
+        }
+    }
+
+    #[test]
+    fn undecided_outcomes_never_hold_or_refute() {
+        let undecided = [
+            incomplete("timeout"),
+            CanonicalOutcome::Error {
+                message: "crash".to_owned(),
+            },
+            CanonicalOutcome::NotApplicable,
+            CanonicalOutcome::NotRun {
+                reason: NotRunReason::NoCases,
+            },
+        ];
+        for a in &undecided {
+            for b in undecided.iter().chain([&finished("int(1)")]) {
+                assert_eq!(compare_outcomes(a, b), Determination::Inconclusive);
+                assert_eq!(compare_outcomes(b, a), Determination::Inconclusive);
+            }
+        }
+    }
+
+    #[test]
+    fn nondeterminism_probe_catches_a_leg_that_changes_its_answer() {
+        let mut calls = 0;
+        let probe = NondeterminismProbe::run(|| {
+            calls += 1;
+            finished(&format!("int({calls})"))
+        });
+        assert_eq!(probe.first, finished("int(1)"));
+        assert_eq!(probe.second, finished("int(2)"));
+        assert_eq!(probe.determination(), Determination::DoesNotHold);
+
+        let stable = NondeterminismProbe::run(|| finished("int(1)"));
+        assert_eq!(stable.determination(), Determination::Holds);
+        let stuck = NondeterminismProbe::run(|| incomplete("timeout"));
+        assert_eq!(stuck.determination(), Determination::Inconclusive);
+    }
+
+    #[test]
+    fn nondeterminism_probe_runs_a_real_leg() {
+        let core = crate::lang::elaborate_spec("test t { 1 + 1 }").expect("elaborate");
+        let probe = NondeterminismProbe::run_core_leg(
+            CompareLeg::CoreEval,
+            &core,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        assert_eq!(probe.determination(), Determination::Holds, "{probe:?}");
     }
 }

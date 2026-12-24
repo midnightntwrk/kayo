@@ -142,14 +142,17 @@ pub fn build_swap_groups(
 /// Builds a hybrid [`CoreProgram`] starting from `good` and splicing in the World-1 declarations
 /// listed in `take_from_bad` from `bad` (removing declarations absent from `bad` and inserting
 /// declarations newly added in `bad`).
+///
+/// Returns `None` if the spliced program fails to reseal/typecheck instead of silently falling
+/// back to `good`.
 #[must_use]
 pub fn splice_core_program(
     good: &CoreProgram,
     bad: &CoreProgram,
     take_from_bad: &BTreeSet<DeclKey>,
-) -> CoreProgram {
+) -> Option<CoreProgram> {
     if take_from_bad.is_empty() {
-        return good.clone();
+        return Some(good.clone());
     }
 
     good.try_reseal(|out| {
@@ -217,7 +220,14 @@ pub fn splice_core_program(
             |d| d.name.as_str(),
         );
     })
-    .unwrap_or_else(|_| good.clone())
+    .ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpliceCheck {
+    Failing,
+    Passing,
+    InvalidCandidate,
 }
 
 fn splice_vec<T: Clone>(
@@ -315,30 +325,42 @@ pub fn bisect_core_regression(
         };
     }
 
-    let eval_subset = |indices: &[usize], eval: &mut dyn FnMut(&CoreProgram) -> bool| -> bool {
-        let mut keys = BTreeSet::new();
-        for &i in indices {
-            keys.extend(groups[i].decls.iter().cloned());
-        }
-        let spliced = splice_core_program(good, bad, &keys);
-        eval(&spliced)
-    };
+    let eval_subset =
+        |indices: &[usize], eval: &mut dyn FnMut(&CoreProgram) -> bool| -> SpliceCheck {
+            let mut keys = BTreeSet::new();
+            for &i in indices {
+                keys.extend(groups[i].decls.iter().cloned());
+            }
+            let Some(spliced) = splice_core_program(good, bad, &keys) else {
+                return SpliceCheck::InvalidCandidate;
+            };
+            if eval(&spliced) {
+                SpliceCheck::Failing
+            } else {
+                SpliceCheck::Passing
+            }
+        };
 
     // Fast path: O(log K) binary search over prefix `0..=mid` to find the first group whose
     // inclusion triggers the failure, then verify whether that group alone suffices.
+    // Abort directly to `ddmin` if any intermediate prefix fails to reseal.
     let mut lo = 0_usize;
     let mut hi = groups.len() - 1;
+    let mut binary_search_aborted = false;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         let prefix: Vec<usize> = (0..=mid).collect();
-        if eval_subset(&prefix, &mut check) {
-            hi = mid;
-        } else {
-            lo = mid + 1;
+        match eval_subset(&prefix, &mut check) {
+            SpliceCheck::Failing => hi = mid,
+            SpliceCheck::Passing => lo = mid + 1,
+            SpliceCheck::InvalidCandidate => {
+                binary_search_aborted = true;
+                break;
+            }
         }
     }
 
-    if eval_subset(&[lo], &mut check) {
+    if !binary_search_aborted && eval_subset(&[lo], &mut check) == SpliceCheck::Failing {
         let culprit_groups = vec![groups[lo].clone()];
         let culprit_decls = culprit_groups[0].decls.clone();
         return BisectResult {
@@ -351,7 +373,10 @@ pub fn bisect_core_regression(
     }
 
     // Fallback: delta debugging (`ddmin`) to isolate the minimal interacting subset of groups.
-    let active = ddmin_groups(groups.len(), |subset| eval_subset(subset, &mut check));
+    // Unresealable candidates are skipped rather than treated as `good`.
+    let active = ddmin_groups(groups.len(), |subset| {
+        eval_subset(subset, &mut check) == SpliceCheck::Failing
+    });
 
     let culprit_groups: Vec<SwapGroup> = active.iter().map(|&i| groups[i].clone()).collect();
     let mut culprit_decls = BTreeSet::new();
@@ -522,5 +547,42 @@ mod tests {
             ])
         );
         assert!(matches!(expected, EvalOutcome::Finished(_)));
+    }
+
+    #[test]
+    fn splice_core_program_returns_none_instead_of_good_on_invalid_splice() {
+        let good = elaborate_spec(
+            r"
+            fn helper(x: Int) -> Int { x + 1 }
+            fn entry(x: Int) -> Int { helper(x) }
+            test check { entry(5) }
+            ",
+        )
+        .expect("good");
+
+        // `bad` changes `helper`'s arity AND updates `entry` to pass 2 args.
+        // Splicing ONLY `entry` without `helper` cannot typecheck/reseal.
+        let bad = elaborate_spec(
+            r"
+            fn helper(x: Int, y: Int) -> Int { x + y }
+            fn entry(x: Int) -> Int { helper(x, 10) }
+            test check { entry(5) }
+            ",
+        )
+        .expect("bad");
+
+        let invalid_partial = BTreeSet::from([(DeclNamespace::Value, "entry".to_owned())]);
+        assert!(
+            splice_core_program(&good, &bad, &invalid_partial).is_none(),
+            "invalid partial splice must return None instead of silently cloning good"
+        );
+
+        let valid_pair = BTreeSet::from([
+            (DeclNamespace::Value, "helper".to_owned()),
+            (DeclNamespace::Value, "entry".to_owned()),
+        ]);
+        let spliced = splice_core_program(&good, &bad, &valid_pair)
+            .expect("taking both coupled declarations must reseal");
+        assert_eq!(eval_program(&spliced), eval_program(&bad));
     }
 }
