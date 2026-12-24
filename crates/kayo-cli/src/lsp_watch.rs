@@ -12,7 +12,8 @@ use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::module_sources::ModuleSources;
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
 
-use crate::inspect_cmd::load_spec_engine_with_sandbox;
+use crate::CliError;
+use crate::inspect_cmd::{LoadedSpecEngine, load_spec_engine_with_sandbox};
 use crate::lsp_cmd::IdeSandbox;
 
 /// Default polling interval for `--watch-spec` content-hash scans.
@@ -141,6 +142,19 @@ impl SpecWatcher {
     /// Immediately scans watched spec files and dependency paths for content-hash changes and,
     /// when changed, reloads into a fresh [`GenericDslEngine`].
     pub fn poll_reload_now(&mut self) -> SpecReloadEvent {
+        self.poll_reload_with_loader(load_spec_engine_with_sandbox)
+    }
+
+    fn poll_reload_with_loader<F>(&mut self, load_fn: F) -> SpecReloadEvent
+    where
+        F: FnOnce(
+            &Path,
+            Option<&str>,
+            IdeSandbox,
+            Option<u64>,
+            Option<usize>,
+        ) -> Result<LoadedSpecEngine, CliError>,
+    {
         self.last_poll = Instant::now();
         let next_hashes = scan_spec_hashes(
             &self.watch_root,
@@ -152,6 +166,7 @@ impl SpecWatcher {
             return SpecReloadEvent::Unchanged;
         }
         let changed = diff_hash_maps(&self.hashes, &next_hashes);
+        let pre_load_hashes = next_hashes.clone();
         self.hashes = next_hashes;
 
         let reload_sandbox = match self.sandbox {
@@ -159,7 +174,7 @@ impl SpecWatcher {
             IdeSandbox::Native | IdeSandbox::Core => IdeSandbox::Core,
         };
 
-        match load_spec_engine_with_sandbox(
+        match load_fn(
             &self.spec_path,
             self.grammar.as_deref(),
             reload_sandbox,
@@ -180,12 +195,14 @@ impl SpecWatcher {
                 extra_files.dedup();
                 self.extra_watch_roots = extra_roots;
                 self.extra_watch_files = extra_files;
-                self.hashes = scan_spec_hashes(
+                let mut hashes = scan_spec_hashes(
                     &self.watch_root,
                     &self.extra_watch_roots,
                     &self.spec_path,
                     &self.extra_watch_files,
                 );
+                hashes.extend(pre_load_hashes);
+                self.hashes = hashes;
 
                 let names: Vec<String> = changed
                     .iter()
@@ -203,9 +220,27 @@ impl SpecWatcher {
                     summary,
                 }
             }
-            Err(err) => SpecReloadEvent::Failed {
-                error: err.to_string(),
-            },
+            Err(err) => {
+                let (mut extra_roots, mut extra_files) =
+                    discover_extra_watch_targets(&self.spec_path);
+                extra_roots.sort();
+                extra_roots.dedup();
+                extra_files.sort();
+                extra_files.dedup();
+                self.extra_watch_roots = extra_roots;
+                self.extra_watch_files = extra_files;
+                let mut hashes = scan_spec_hashes(
+                    &self.watch_root,
+                    &self.extra_watch_roots,
+                    &self.spec_path,
+                    &self.extra_watch_files,
+                );
+                hashes.extend(pre_load_hashes);
+                self.hashes = hashes;
+                SpecReloadEvent::Failed {
+                    error: err.to_string(),
+                }
+            }
         }
     }
 }
@@ -588,5 +623,116 @@ mod tests {
                 "reloaded engine must preserve wasm_fuel=1 rather than downgrading to host CoreEval: {diags:?}"
             );
         }
+    }
+
+    #[test]
+    fn spec_watcher_does_not_lose_edit_written_during_reload() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_toy_isa_spec(dir.path(), "ISA:");
+        let mut watcher = SpecWatcher::new(dir.path().join("kayo.toml"), None);
+
+        // Save A triggers reload; while reload runs, format-on-save writes B.
+        write_toy_isa_spec(dir.path(), "MID:");
+        let first = watcher.poll_reload_with_loader(|spec, grammar, sandbox, fuel, mem| {
+            let loaded = load_spec_engine_with_sandbox(spec, grammar, sandbox, fuel, mem)?;
+            write_toy_isa_spec(dir.path(), "FINAL:");
+            Ok(loaded)
+        });
+        let SpecReloadEvent::Reloaded {
+            engine: mut mid_engine,
+            ..
+        } = first
+        else {
+            panic!("expected first Reloaded for MID:, got {first:?}");
+        };
+        assert!(
+            mid_engine
+                .update_document("file:///a.isa", "MID:01".to_owned())
+                .is_empty()
+        );
+
+        // Next poll MUST detect FINAL: (not masked by post-load scan).
+        let second = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded {
+            engine: mut final_engine,
+            ..
+        } = second
+        else {
+            panic!("expected second Reloaded for edit landing during reload, got {second:?}");
+        };
+        let diags = final_engine.update_document("file:///a.isa", "MID:01".to_owned());
+        assert_eq!(diags.len(), 1);
+        assert!(diags[0].message.contains("missing prefix FINAL:"));
+        assert!(
+            final_engine
+                .update_document("file:///a.isa", "FINAL:01".to_owned())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn spec_watcher_refreshes_watch_targets_on_failed_reload_for_new_broken_dep() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dep_dir = tmp.path().join("ext_dep");
+        let app_dir = tmp.path().join("app");
+        fs::create_dir_all(&dep_dir).expect("mkdir ext_dep");
+        fs::create_dir_all(&app_dir).expect("mkdir app");
+
+        write_toy_isa_spec(&app_dir, "ISA:");
+        let mut watcher = SpecWatcher::new(app_dir.join("kayo.toml"), None);
+
+        // Create a broken external dependency and wire it into app/kayo.toml.
+        fs::write(
+            dep_dir.join("kayo.toml"),
+            "[package]\nname = \"ext_dep\"\nversion = \"0.1.0\"\nentry = \"lib.kayo\"\n",
+        )
+        .expect("write dep kayo.toml");
+        fs::write(dep_dir.join("lib.kayo"), "pub fn broken( -> {\n").expect("write broken dep");
+        fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"watch-isa\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+             [dependencies]\next_dep = { path = \"../ext_dep\" }\n\n\
+             [ide]\nextensions = [\"isa\"]\ndiag = \"isa_diag\"\n",
+        )
+        .expect("update app kayo.toml");
+        fs::write(
+            app_dir.join("main.kayo"),
+            "import ext_dep::lib::{prefix};\n\
+             pub struct IsaDiag { span: Span, message: Str, severity: Str, uri: Option<Str> }\n\
+             pub query isa_diag(docs: List<(Str, Str)>) -> List<IsaDiag> {\n\
+                 let p = prefix();\n\
+                 List::fold(docs, [], |acc, entry| {\n\
+                     let (uri, content) = entry;\n\
+                     if !Str::starts_with(content, p) {\n\
+                         List::push(acc, new IsaDiag {\n\
+                             span: span_of(content),\n\
+                             message: \"missing \" ++ p,\n\
+                             severity: \"error\",\n\
+                             uri: Option::Some(uri),\n\
+                         })\n\
+                     } else { acc }\n\
+                 })\n\
+             }\n",
+        )
+        .expect("update app main.kayo");
+
+        assert!(matches!(
+            watcher.poll_reload_now(),
+            SpecReloadEvent::Failed { .. }
+        ));
+
+        // Fixing ONLY the external dependency must trigger Reloaded!
+        fs::write(
+            dep_dir.join("lib.kayo"),
+            "pub fn prefix() -> Str { \"EXT:\" }\n",
+        )
+        .expect("fix dep lib.kayo");
+        let reloaded = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded { mut engine, .. } = reloaded else {
+            panic!("expected Reloaded after fixing external dep, got {reloaded:?}");
+        };
+        let diags = engine.update_document("file:///a.isa", "ISA:01".to_owned());
+        assert_eq!(diags.len(), 1);
+        assert!(diags[0].message.contains("missing EXT:"));
     }
 }

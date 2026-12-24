@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,10 +18,12 @@ use kayo_dsl::lang::ide::{
     LawProofEntry, LawProofStatus, TryLawRequest, TryLawVerdict, WorkspaceEngine,
     file_uri_from_path,
 };
-use kayo_dsl::lang::load_and_elaborate_with_overrides;
 use kayo_dsl::lang::manifest::{IdeManifestSpec, KayoManifest};
 use kayo_dsl::lang::module_sources::ModuleSources;
 use kayo_dsl::lang::resolve::ResolvedTarget;
+use kayo_dsl::lang::{
+    WORKSPACE_ROOT_ESCAPE_CODE, load_and_elaborate_with_overrides_confined,
+};
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
@@ -43,9 +46,19 @@ pub(crate) fn local_file_uri(path: &Path) -> String {
     file_uri_from_path(&abs)
 }
 
-/// Reads a UTF-8 file from disk while enforcing [`MAX_INSPECT_FILE_BYTES`].
-pub(crate) fn read_bounded_utf8(path: &Path) -> Result<String, CliError> {
+/// Reads raw bytes from a regular file on disk while enforcing [`MAX_INSPECT_FILE_BYTES`].
+///
+/// Rejects non-regular files (`/dev/zero`, FIFOs, sockets, directories) before opening and caps
+/// the underlying read via `Read::take(MAX_INSPECT_FILE_BYTES + 1)` so growing or zero-reported
+/// special files can never exhaust memory.
+pub(crate) fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
     let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(CliError::InvalidArgument(format!(
+            "path `{}` is not a regular file",
+            path.display()
+        )));
+    }
     if meta.len() > MAX_INSPECT_FILE_BYTES {
         return Err(CliError::InvalidArgument(format!(
             "file `{}` exceeds maximum inspect size of {} bytes",
@@ -53,7 +66,28 @@ pub(crate) fn read_bounded_utf8(path: &Path) -> Result<String, CliError> {
             MAX_INSPECT_FILE_BYTES
         )));
     }
-    Ok(fs::read_to_string(path)?)
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(MAX_INSPECT_FILE_BYTES + 1).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > MAX_INSPECT_FILE_BYTES {
+        return Err(CliError::InvalidArgument(format!(
+            "file `{}` exceeds maximum inspect size of {} bytes",
+            path.display(),
+            MAX_INSPECT_FILE_BYTES
+        )));
+    }
+    Ok(buf)
+}
+
+/// Reads a regular UTF-8 file from disk while enforcing [`MAX_INSPECT_FILE_BYTES`].
+pub(crate) fn read_bounded_utf8(path: &Path) -> Result<String, CliError> {
+    let bytes = read_bounded_bytes(path)?;
+    String::from_utf8(bytes).map_err(|e| {
+        CliError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("file `{}` is not valid UTF-8: {e}", path.display()),
+        ))
+    })
 }
 
 /// Opens the default per-user CAS store as an [`ArtifactCache`], returning `None` if unavailable.
@@ -125,6 +159,9 @@ pub struct InspectArgs {
     /// Optional per-call Wasmtime linear-memory cap in bytes when `--sandbox wasm` is active.
     #[arg(long)]
     pub wasm_max_memory_bytes: Option<usize>,
+    /// Internal confinement root propagated by `kayo mcp --workspace-root`.
+    #[arg(skip)]
+    pub(crate) workspace_root: Option<PathBuf>,
 }
 
 /// Symbol-name addressing result returned by `--symbol <NAME>`.
@@ -302,6 +339,7 @@ fn execute_inspect_with_loaded(
                 wasm_fuel: args.wasm_fuel,
                 wasm_max_memory_bytes: args.wasm_max_memory_bytes,
                 new_loaded: loaded,
+                workspace_root: args.workspace_root.as_deref(),
             },
         )?;
         return Ok((true, InspectOutcome::DiffSpec(Box::new(report))));
@@ -355,8 +393,18 @@ fn compute_capabilities_with_loaded(
     if let Some(file) = args.file.as_deref() {
         let src = read_bounded_utf8(file)?;
         let uri = local_file_uri(file);
-        let mut engine = WorkspaceEngine::new();
+        let mut engine = match args.workspace_root.as_ref() {
+            Some(root) => WorkspaceEngine::new().with_confined_root(root.clone()),
+            None => WorkspaceEngine::new(),
+        };
         let snap = engine.update_document(&uri, src);
+        if let Some(escape) = snap
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some(WORKSPACE_ROOT_ESCAPE_CODE))
+        {
+            return Err(CliError::InvalidArgument(escape.message.clone()));
+        }
         let spec_name = file
             .file_stem()
             .and_then(|s| s.to_str())
@@ -430,6 +478,8 @@ fn execute_spec_inspect(
         ));
     }
 
+    let parsed_at = args.at.as_deref().map(parse_line_col).transpose()?;
+
     let mut owned_loaded;
     let loaded = if let Some(cached) = cached_loaded {
         cached
@@ -452,63 +502,95 @@ fn execute_spec_inspect(
         None
     };
 
-    let (file_label, doc_ctx, diags, syms) = if let Some(file) = args.file.as_deref() {
-        let src = read_bounded_utf8(file)?;
-        let uri = local_file_uri(file);
-        let diags = loaded.engine.update_document(&uri, src.clone());
-        let syms = loaded.engine.document_symbols(&uri);
-        (
-            file.display().to_string(),
-            Some((uri, src)),
-            Some(diags),
-            Some(syms),
-        )
-    } else {
-        (spec_path.display().to_string(), None, None, None)
-    };
-
-    let (hover, definition) = match (&args.at, &doc_ctx) {
-        (Some(at), Some((uri, _))) => {
-            let (line, col) = parse_line_col(at)?;
+    let (file_label, diags, syms, hover, definition, symbol_lookup, query_result, try_law) =
+        if let Some(file) = args.file.as_deref() {
+            let src = read_bounded_utf8(file)?;
+            let uri = local_file_uri(file);
+            let diags = loaded.engine.update_document(&uri, src.clone());
+            let doc_outcome = (|| -> Result<_, CliError> {
+                let syms = loaded.engine.document_symbols(&uri);
+                let (hover, definition) = if let Some((line, col)) = parsed_at {
+                    (
+                        loaded.engine.hover(&uri, line, col),
+                        loaded.engine.goto_definition(&uri, line, col),
+                    )
+                } else {
+                    (None, None)
+                };
+                let symbol_lookup = args
+                    .symbol
+                    .as_deref()
+                    .map(|name| lookup_symbol_generic(&loaded.engine, &uri, name));
+                let query_result = match args.query.as_deref() {
+                    Some(expr) => Some(eval_query_expr(
+                        &loaded.core,
+                        &loaded.engine,
+                        expr,
+                        Some((uri.as_str(), src.as_str())),
+                    )?),
+                    None => None,
+                };
+                let try_law = match args.try_law.as_deref() {
+                    Some(expr) => Some(
+                        loaded
+                            .engine
+                            .try_law(&TryLawRequest {
+                                law_expr: expr.to_owned(),
+                                rlimit: args.rlimit,
+                            })
+                            .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+                    ),
+                    None => None,
+                };
+                Ok((
+                    syms,
+                    hover,
+                    definition,
+                    symbol_lookup,
+                    query_result,
+                    try_law,
+                ))
+            })();
+            loaded.engine.close_document(&uri);
+            let (syms, hover, definition, symbol_lookup, query_result, try_law) = doc_outcome?;
             (
-                loaded.engine.hover(uri, line, col),
-                loaded.engine.goto_definition(uri, line, col),
+                file.display().to_string(),
+                Some(diags),
+                Some(syms),
+                hover,
+                definition,
+                symbol_lookup,
+                query_result,
+                try_law,
             )
-        }
-        _ => (None, None),
-    };
-
-    let symbol_lookup = match (args.symbol.as_deref(), &doc_ctx) {
-        (Some(name), Some((uri, _))) => Some(lookup_symbol_generic(&loaded.engine, uri, name)),
-        _ => None,
-    };
-
-    let query_result = match args.query.as_deref() {
-        Some(expr) => {
-            let ctx_ref = doc_ctx
-                .as_ref()
-                .map(|(u, s)| (u.as_str(), s.as_str()));
-            Some(eval_query_expr(&loaded.core, &loaded.engine, expr, ctx_ref)?)
-        }
-        None => None,
-    };
-
-    let try_law = match args.try_law.as_deref() {
-        Some(expr) => Some(
-            loaded
-                .engine
-                .try_law(&TryLawRequest {
-                    law_expr: expr.to_owned(),
-                    rlimit: args.rlimit,
-                })
-                .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
-        ),
-        None => None,
-    };
-
-    if let Some((ref uri, _)) = doc_ctx {
-        loaded.engine.close_document(uri);
-    }
+        } else {
+            let query_result = match args.query.as_deref() {
+                Some(expr) => Some(eval_query_expr(&loaded.core, &loaded.engine, expr, None)?),
+                None => None,
+            };
+            let try_law = match args.try_law.as_deref() {
+                Some(expr) => Some(
+                    loaded
+                        .engine
+                        .try_law(&TryLawRequest {
+                            law_expr: expr.to_owned(),
+                            rlimit: args.rlimit,
+                        })
+                        .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+                ),
+                None => None,
+            };
+            (
+                spec_path.display().to_string(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                query_result,
+                try_law,
+            )
+        };
 
     let no_diag_errors = diags
         .as_ref()
@@ -539,7 +621,12 @@ fn execute_spec_inspect(
     Ok((clean, InspectOutcome::Report(Box::new(report))))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "orchestrates standalone .kayo diagnostics, symbols, hover, blast-radius, prove, query, and try-law"
+)]
 fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, InspectOutcome), CliError> {
+    let parsed_at = args.at.as_deref().map(parse_line_col).transpose()?;
     let src = read_bounded_utf8(file)?;
     let uri = local_file_uri(file);
     let show_all = !args.symbols
@@ -551,9 +638,19 @@ fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, Inspec
         && args.blast_radius.is_none()
         && !args.prove;
 
-    let mut engine = WorkspaceEngine::new();
+    let mut engine = match args.workspace_root.as_ref() {
+        Some(root) => WorkspaceEngine::new().with_confined_root(root.clone()),
+        None => WorkspaceEngine::new(),
+    };
     let (diags, syms, core_opt) = {
         let snap = engine.update_document(&uri, src.clone());
+        if let Some(escape) = snap
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some(WORKSPACE_ROOT_ESCAPE_CODE))
+        {
+            return Err(CliError::InvalidArgument(escape.message.clone()));
+        }
         (
             snap.diagnostics.clone(),
             snap.symbols.clone(),
@@ -562,8 +659,7 @@ fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, Inspec
     };
     let no_diag_errors = !diags.iter().any(|d| d.severity == IdeSeverity::Error);
 
-    let (hover, definition) = if let Some(at) = &args.at {
-        let (line, col) = parse_line_col(at)?;
+    let (hover, definition) = if let Some((line, col)) = parsed_at {
         (
             engine.hover(&uri, line, col, args.prove, None),
             engine.goto_definition(&uri, line, col),
@@ -744,20 +840,16 @@ fn load_spec_engine_for_args(
     spec_path: &Path,
     args: &InspectArgs,
 ) -> Result<LoadedSpecEngine, CliError> {
-    load_spec_engine_with_sandbox(
+    load_spec_engine_with_sandbox_confined(
         spec_path,
         args.grammar.as_deref(),
         args.sandbox,
         args.wasm_fuel,
         args.wasm_max_memory_bytes,
+        args.workspace_root.as_deref(),
     )
 }
 
-#[expect(
-    clippy::large_stack_frames,
-    clippy::too_many_lines,
-    reason = "loads and elaborates a user specification project once with composite fingerprint and CAS"
-)]
 pub(crate) fn load_spec_engine_with_sandbox(
     spec_path: &Path,
     grammar_name: Option<&str>,
@@ -765,7 +857,50 @@ pub(crate) fn load_spec_engine_with_sandbox(
     wasm_fuel: Option<u64>,
     wasm_max_memory_bytes: Option<usize>,
 ) -> Result<LoadedSpecEngine, CliError> {
+    load_spec_engine_with_sandbox_confined(
+        spec_path,
+        grammar_name,
+        sandbox,
+        wasm_fuel,
+        wasm_max_memory_bytes,
+        None,
+    )
+}
+
+fn check_path_confined(path: &Path, confined_root: Option<&Path>) -> Result<(), CliError> {
+    let Some(root) = confined_root else {
+        return Ok(());
+    };
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_path = fs::canonicalize(path).map_err(|e| {
+        CliError::InvalidArgument(format!("spec `{}`: {e}", path.display()))
+    })?;
+    if !canon_path.starts_with(&canon_root) {
+        return Err(CliError::InvalidArgument(format!(
+            "path `{}` escapes configured `--workspace-root`",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::large_stack_frames,
+    clippy::too_many_lines,
+    reason = "loads and elaborates a user specification project once with atomic composite fingerprint and CAS"
+)]
+pub(crate) fn load_spec_engine_with_sandbox_confined(
+    spec_path: &Path,
+    grammar_name: Option<&str>,
+    sandbox: IdeSandbox,
+    wasm_fuel: Option<u64>,
+    wasm_max_memory_bytes: Option<usize>,
+    confined_root: Option<&Path>,
+) -> Result<LoadedSpecEngine, CliError> {
     validate_ide_sandbox(sandbox)?;
+    let canon_confined = confined_root
+        .map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
+    let confined = canon_confined.as_deref();
     let is_manifest = spec_path.is_dir()
         || spec_path
             .file_name()
@@ -778,6 +913,8 @@ pub(crate) fn load_spec_engine_with_sandbox(
         spec_name,
         entry_path,
         spec_source,
+        sources,
+        pinned,
         manifest_path_opt,
         manifest_bytes_opt,
         dep_manifests,
@@ -787,54 +924,81 @@ pub(crate) fn load_spec_engine_with_sandbox(
         } else {
             spec_path.to_path_buf()
         };
-        let manifest_bytes = fs::read(&manifest_path).map_err(|e| {
+        check_path_confined(&manifest_path, confined)?;
+        let manifest_bytes = read_bounded_bytes(&manifest_path).map_err(|e| {
             CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
         })?;
-        let loaded = Box::new(
-            kayo_dsl::lang::project::load_project(&manifest_path).map_err(|e| {
-                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
-            })?,
-        );
-        let name = if loaded.manifest.name.is_empty() {
+        let manifest_str = String::from_utf8(manifest_bytes.clone()).map_err(|e| {
+            CliError::InvalidArgument(format!(
+                "spec `{}`: kayo.toml is not valid UTF-8: {e}",
+                spec_path.display()
+            ))
+        })?;
+        let root_dir = manifest_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let manifest = KayoManifest::parse(&manifest_str, root_dir).map_err(|e| {
+            CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+        })?;
+        let entry_path = manifest.entry_path();
+        check_path_confined(&entry_path, confined)?;
+        let deps = collect_dep_manifest_bytes_confined(&manifest, confined)?;
+        let (_, sources) = ModuleSources::load_confined(&entry_path, confined).map_err(|e| {
+            CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+        })?;
+        let pinned = sources.pinned(&BTreeMap::new());
+        let entry_src = pinned.get(&entry_path).cloned();
+        let (_, core) =
+            load_and_elaborate_with_overrides_confined(&entry_path, &pinned, confined).map_err(
+                |e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())),
+            )?;
+        let name = if manifest.name.is_empty() {
             spec_path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("spec")
                 .to_owned()
         } else {
-            loaded.manifest.name.clone()
+            manifest.name.clone()
         };
-        let entry_path = loaded.manifest.entry_path();
-        let entry_src = fs::read_to_string(&entry_path).ok();
-        let ide = loaded.manifest.ide.clone();
-        let deps = collect_dep_manifest_bytes(&loaded.manifest);
+        let ide = manifest.ide.clone();
         (
-            Arc::new(loaded.core),
+            Arc::new(core),
             ide,
             name,
             entry_path,
             entry_src,
+            sources,
+            pinned,
             Some(manifest_path),
             Some(manifest_bytes),
             deps,
         )
     } else {
+        check_path_confined(spec_path, confined)?;
+        let (_, sources) = ModuleSources::load_confined(spec_path, confined).map_err(|e| {
+            CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+        })?;
+        let pinned = sources.pinned(&BTreeMap::new());
+        let src = pinned.get(spec_path).cloned();
         let (_, core) =
-            load_and_elaborate_with_overrides(spec_path, &BTreeMap::new()).map_err(|e| {
-                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
-            })?;
+            load_and_elaborate_with_overrides_confined(spec_path, &pinned, confined).map_err(
+                |e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())),
+            )?;
         let name = spec_path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("spec")
             .to_owned();
-        let src = fs::read_to_string(spec_path).ok();
         (
             Arc::new(core),
             None,
             name,
             spec_path.to_path_buf(),
             src,
+            sources,
+            pinned,
             None,
             None,
             BTreeMap::new(),
@@ -842,6 +1006,7 @@ pub(crate) fn load_spec_engine_with_sandbox(
     };
 
     let selected_grammar = select_spec_grammar(&core, ide_spec.as_ref(), grammar_name, spec_path)?;
+    validate_ide_hooks(&core, ide_spec.as_ref(), spec_path)?;
     if let Some(g) = &selected_grammar {
         let effective = ide_spec.get_or_insert_with(IdeManifestSpec::default);
         if grammar_name.is_some() || effective.grammar.is_none() {
@@ -855,12 +1020,13 @@ pub(crate) fn load_spec_engine_with_sandbox(
 
     let fingerprint = build_spec_fingerprint(
         &core,
-        &entry_path,
+        &sources,
+        &pinned,
         manifest_path_opt,
         manifest_bytes_opt.as_deref(),
         &dep_manifests,
         selected_grammar.as_ref().map(|g| g.name.as_str()),
-    )?;
+    );
 
     let semantic = build_ide_semantic_provider(
         Arc::clone(&core),
@@ -892,7 +1058,80 @@ pub(crate) fn load_spec_engine_with_sandbox(
     })
 }
 
-fn collect_dep_manifest_bytes(root: &KayoManifest) -> BTreeMap<PathBuf, Vec<u8>> {
+fn validate_ide_hooks(
+    core: &CoreProgram,
+    ide_spec: Option<&IdeManifestSpec>,
+    spec_path: &Path,
+) -> Result<(), CliError> {
+    let Some(ide) = ide_spec else {
+        return Ok(());
+    };
+    let configured = [
+        ("diag", ide.diag.as_deref()),
+        ("symbols", ide.symbols.as_deref()),
+        ("refs", ide.refs.as_deref()),
+        ("hover", ide.hover.as_deref()),
+    ];
+    for (role, hook_name) in configured {
+        let Some(raw) = hook_name else {
+            continue;
+        };
+        if !ide_hook_resolves_in_core(core, raw) {
+            return Err(CliError::InvalidArgument(format!(
+                "[ide] `{role}` hook `{raw}` not found in `{}` (must name a `query` or `fn` declared in the specification)",
+                spec_path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn ide_hook_resolves_in_core(core: &CoreProgram, raw_name: &str) -> bool {
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    decl_resolves_in_list(core, DeclNamespace::Query, name, &core.queries, |q| {
+        q.name.as_str()
+    }) || decl_resolves_in_list(core, DeclNamespace::Value, name, &core.fns, |f| {
+        f.name.as_str()
+    })
+}
+
+fn decl_resolves_in_list<T>(
+    core: &CoreProgram,
+    ns: DeclNamespace,
+    raw: &str,
+    items: &[T],
+    item_name: impl Fn(&T) -> &str,
+) -> bool {
+    if items.iter().any(|it| item_name(it) == raw) {
+        return true;
+    }
+    if let Some((mod_prefix, local)) = raw.rsplit_once("::") {
+        let mangled = format!("{}__{local}", mod_prefix.replace("::", "__"));
+        if items.iter().any(|it| item_name(it) == mangled) {
+            return true;
+        }
+        let suffix = format!("::{mod_prefix}");
+        return items.iter().any(|it| {
+            let cname = item_name(it);
+            core.decl_modules.source_name(cname) == local
+                && core
+                    .decl_modules
+                    .get(ns, cname)
+                    .is_some_and(|owner| owner == mod_prefix || owner.ends_with(&suffix))
+        });
+    }
+    items
+        .iter()
+        .any(|it| core.decl_modules.source_name(item_name(it)) == raw)
+}
+
+fn collect_dep_manifest_bytes_confined(
+    root: &KayoManifest,
+    confined_root: Option<&Path>,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>, CliError> {
     let mut out = BTreeMap::new();
     let mut visited = BTreeSet::new();
     let mut stack = vec![root.clone()];
@@ -902,19 +1141,28 @@ fn collect_dep_manifest_bytes(root: &KayoManifest) -> BTreeMap<PathBuf, Vec<u8>>
                 continue;
             };
             let dep_manifest = dep_dir.join("kayo.toml");
+            if confined_root.is_some() {
+                check_path_confined(&dep_dir, confined_root)?;
+                check_path_confined(&dep_manifest, confined_root)?;
+            }
             let canon = fs::canonicalize(&dep_manifest).unwrap_or_else(|_| dep_manifest.clone());
             if !visited.insert(canon) {
                 continue;
             }
-            if let Ok(bytes) = fs::read(&dep_manifest) {
-                out.insert(dep_manifest.clone(), bytes);
-                if let Ok(child) = KayoManifest::load(&dep_manifest) {
+            if let Ok(bytes) = read_bounded_bytes(&dep_manifest) {
+                if let Ok(text) = String::from_utf8(bytes.clone())
+                    && let Ok(child) = KayoManifest::parse(&text, dep_dir)
+                {
+                    if confined_root.is_some() {
+                        check_path_confined(&child.entry_path(), confined_root)?;
+                    }
                     stack.push(child);
                 }
+                out.insert(dep_manifest, bytes);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn hash_framed(hasher: &mut blake3::Hasher, bytes: &[u8]) {
@@ -924,22 +1172,18 @@ fn hash_framed(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 
 fn build_spec_fingerprint(
     core: &CoreProgram,
-    entry_path: &Path,
+    sources: &ModuleSources,
+    pinned: &BTreeMap<PathBuf, String>,
     manifest_path: Option<PathBuf>,
     manifest_bytes: Option<&[u8]>,
     dep_manifests: &BTreeMap<PathBuf, Vec<u8>>,
     selected_grammar: Option<&str>,
-) -> Result<SpecFingerprint, CliError> {
-    let (_, sources) = ModuleSources::load(entry_path).map_err(|e| {
-        CliError::InvalidArgument(format!("spec `{}`: {e}", entry_path.display()))
-    })?;
+) -> SpecFingerprint {
     let sources_digest = sources.digest(&BTreeMap::new());
-    let pinned = sources.pinned(&BTreeMap::new());
     let mut module_files = BTreeMap::new();
     for (path, text) in pinned {
-        // Skip virtual `<embedded>/...` stdlib modules that live in binary memory rather than on disk.
         if path.is_file() {
-            module_files.insert(path, *blake3::hash(text.as_bytes()).as_bytes());
+            module_files.insert(path.clone(), *blake3::hash(text.as_bytes()).as_bytes());
         }
     }
 
@@ -976,14 +1220,14 @@ fn build_spec_fingerprint(
     }
     let spec_digest = hasher.finalize().to_hex().to_string();
 
-    Ok(SpecFingerprint {
+    SpecFingerprint {
         spec_digest,
         world1_digest: core.compute_world1_digest(),
         manifest_path,
         manifest_hash,
         dep_manifests: dep_manifest_hashes,
         module_files,
-    })
+    }
 }
 
 /// Unified grammar selection shared between `kayo lsp` and `kayo inspect`.
@@ -1972,5 +2216,55 @@ law double_eq: forall x: Int . double(x) == x * 2;
         .expect("prove refuted_law.kayo");
         assert!(!clean, "refuted law must make `kayo inspect --prove` unclean: {val}");
         assert_eq!(val["laws"][0]["status"], "refuted", "{val}");
+    }
+
+    #[test]
+    fn rejects_unresolvable_ide_hook_names_in_kayo_toml() {
+        let tmp = tempdir().expect("tempdir");
+        fs::write(
+            tmp.path().join("kayo.toml"),
+            "[package]\nname = \"bad-hook\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+             [ide]\nextensions = [\"toy\"]\ndiag = \"chekc\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(
+            tmp.path().join("main.kayo"),
+            "pub fn check(src: Str) -> List<Str> { [] }\n",
+        )
+        .expect("write main.kayo");
+
+        let Err(err) = load_spec_engine_with_sandbox(
+            &tmp.path().join("kayo.toml"),
+            None,
+            IdeSandbox::Core,
+            None,
+            None,
+        ) else {
+            panic!("mistyped diag = \"chekc\" must fail instead of silently producing clean docs");
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("diag") && msg.contains("chekc"),
+            "expected descriptive hook error, got: {msg}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_utf8_rejects_dev_zero_and_non_regular_files() {
+        let dev_zero = Path::new("/dev/zero");
+        if dev_zero.exists() {
+            let err = read_bounded_utf8(dev_zero).expect_err("/dev/zero must be rejected");
+            assert!(
+                err.to_string().contains("not a regular file"),
+                "unexpected error for /dev/zero: {err}"
+            );
+        }
+        let tmp = tempdir().expect("tempdir");
+        let dir_err = read_bounded_utf8(tmp.path()).expect_err("directory must be rejected");
+        assert!(
+            dir_err.to_string().contains("not a regular file"),
+            "unexpected error for directory: {dir_err}"
+        );
     }
 }

@@ -690,3 +690,254 @@ fn mcp_supports_standalone_kayo_blast_radius_without_spec() {
 
     client.close();
 }
+
+#[test]
+fn mcp_failed_inspect_or_query_never_leaks_open_document_into_next_call() {
+    let tmp = tempdir().expect("tempdir");
+    let toy_lang_manifest = ide_fixture_dir("toy_lang").join("kayo.toml");
+    let file_a = tmp.path().join("a.toy");
+    let file_b = tmp.path().join("b.toy");
+    fs::write(&file_a, "let x = 1;\neval x;\n").expect("write a.toy");
+    fs::write(&file_b, "let x = 2;\neval x;\n").expect("write b.toy");
+
+    let mut client = McpClient::spawn_with_spec(Some(&toy_lang_manifest));
+    let _ = initialize_pinned(&mut client, 1);
+
+    // 1. Failing kayo_inspect with invalid `at: "bad"` on a.toy.
+    let bad_at = client.call_tool(
+        2,
+        "kayo_inspect",
+        &json!({
+            "file": file_a.to_str().expect("utf8 path"),
+            "at": "bad",
+        }),
+    );
+    assert_eq!(bad_at["result"]["isError"], json!(true), "{bad_at}");
+
+    // 2. Failing kayo_query with malformed query expression on a.toy.
+    let bad_query = client.call_tool(
+        3,
+        "kayo_query",
+        &json!({
+            "file": file_a.to_str().expect("utf8 path"),
+            "query": "nonexistent_fn(",
+        }),
+    );
+    assert_eq!(bad_query["result"]["isError"], json!(true), "{bad_query}");
+
+    // 3. Clean kayo_symbol on b.toy must NEVER see any definition or reference from a.toy.
+    let sym = parse_tool_payload(&client.call_tool(
+        4,
+        "kayo_symbol",
+        &json!({
+            "file": file_b.to_str().expect("utf8 path"),
+            "symbol": "x",
+        }),
+    ));
+    let def_uri = sym["symbol_lookup"]["definition"]["uri"]
+        .as_str()
+        .expect("definition uri");
+    assert!(
+        def_uri.ends_with("/b.toy") && !def_uri.contains("a.toy"),
+        "a.toy leaked into b.toy definition: {sym}"
+    );
+    let refs = sym["symbol_lookup"]["references"]
+        .as_array()
+        .expect("references array");
+    assert!(!refs.is_empty(), "expected references in b.toy: {sym}");
+    for r in refs {
+        let uri = r["uri"].as_str().expect("ref uri");
+        assert!(
+            uri.ends_with("/b.toy") && !uri.contains("a.toy"),
+            "a.toy leaked into b.toy references: {sym}"
+        );
+    }
+
+    client.close();
+}
+
+#[test]
+fn mcp_workspace_root_rejects_manifest_entry_and_dependency_escape() {
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().join("workspace");
+    let outside = tmp.path().join("outside");
+    let outside_dep = tmp.path().join("outside_dep");
+    fs::create_dir_all(&root).expect("mkdir root");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    fs::create_dir_all(&outside_dep).expect("mkdir outside_dep");
+
+    let outside_kayo = outside.join("secret.kayo");
+    fs::write(
+        &outside_kayo,
+        "pub struct D { span: Span, message: Str, severity: Str, uri: Option<Str> }\n\
+         pub query diag_fn(docs: List<(Str, Str)>) -> List<D> { [] }\n",
+    )
+    .expect("write outside secret.kayo");
+
+    fs::write(
+        outside_dep.join("kayo.toml"),
+        "[package]\nname = \"outside_dep\"\nversion = \"0.1.0\"\nentry = \"lib.kayo\"\n",
+    )
+    .expect("write outside_dep kayo.toml");
+    fs::write(
+        outside_dep.join("lib.kayo"),
+        "pub fn leaked() -> Int { 42 }\n",
+    )
+    .expect("write outside_dep lib.kayo");
+
+    let evil_abs = root.join("evil_abs");
+    fs::create_dir_all(&evil_abs).expect("mkdir evil_abs");
+    fs::write(
+        evil_abs.join("kayo.toml"),
+        format!(
+            "[package]\nname = \"evil-abs\"\nversion = \"0.1.0\"\nentry = \"{}\"\n\n\
+             [ide]\nextensions = [\"toy\"]\ndiag = \"diag_fn\"\n",
+            outside_kayo.to_str().expect("utf8 path")
+        ),
+    )
+    .expect("write evil_abs kayo.toml");
+
+    let evil_rel = root.join("evil_rel");
+    fs::create_dir_all(&evil_rel).expect("mkdir evil_rel");
+    fs::write(
+        evil_rel.join("kayo.toml"),
+        "[package]\nname = \"evil-rel\"\nversion = \"0.1.0\"\nentry = \"../../outside/secret.kayo\"\n\n\
+         [ide]\nextensions = [\"toy\"]\ndiag = \"diag_fn\"\n",
+    )
+    .expect("write evil_rel kayo.toml");
+
+    let evil_dep = root.join("evil_dep");
+    fs::create_dir_all(&evil_dep).expect("mkdir evil_dep");
+    fs::write(
+        evil_dep.join("kayo.toml"),
+        "[package]\nname = \"evil-dep\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+         [dependencies]\noutside_dep = { path = \"../../outside_dep\" }\n\n\
+         [ide]\nextensions = [\"toy\"]\ndiag = \"diag_fn\"\n",
+    )
+    .expect("write evil_dep kayo.toml");
+    fs::write(
+        evil_dep.join("main.kayo"),
+        "import outside_dep::lib::{leaked};\n\
+         pub struct D { span: Span, message: Str, severity: Str, uri: Option<Str> }\n\
+         pub query diag_fn(docs: List<(Str, Str)>) -> List<D> { [] }\n",
+    )
+    .expect("write evil_dep main.kayo");
+
+    let corpus = root.join("corpus");
+    fs::create_dir_all(&corpus).expect("mkdir corpus");
+    fs::write(corpus.join("sample.toy"), "let x = 1;\n").expect("write corpus file");
+
+    let toy_lang_manifest = ide_fixture_dir("toy_lang").join("kayo.toml");
+    let mut client = McpClient::spawn_with_args(Some(&toy_lang_manifest), Some(&root));
+    let _ = initialize_pinned(&mut client, 1);
+
+    for (id, evil_manifest) in [
+        (2, evil_abs.join("kayo.toml")),
+        (3, evil_rel.join("kayo.toml")),
+        (4, evil_dep.join("kayo.toml")),
+    ] {
+        let resp = client.call_tool(
+            id,
+            "kayo_diff_spec",
+            &json!({
+                "old_spec": evil_manifest.to_str().expect("utf8 path"),
+                "corpus": corpus.to_str().expect("utf8 path"),
+            }),
+        );
+        assert_eq!(
+            resp["error"]["code"], -32602,
+            "manifest escaping --workspace-root must be rejected with -32602: {resp}"
+        );
+        assert!(
+            resp["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("escapes configured `--workspace-root`")),
+            "expected confinement error message: {resp}"
+        );
+    }
+
+    client.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_workspace_root_rejects_symlinked_import_escape() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().join("workspace");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&root).expect("mkdir root");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let outside_secret = outside.join("secret.kayo");
+    fs::write(&outside_secret, "pub fn secret_val() -> Int { 1337 }\n")
+        .expect("write outside secret.kayo");
+
+    symlink(&outside_secret, root.join("secret.kayo")).expect("symlink secret.kayo");
+    let wrapper = root.join("w.kayo");
+    fs::write(
+        &wrapper,
+        "import secret::{secret_val};\npub fn caller() -> Int { secret_val() }\n",
+    )
+    .expect("write w.kayo");
+
+    let mut client = McpClient::spawn_with_args(None, Some(&root));
+    let _ = client.request(1, "initialize", &json!({}));
+
+    let inspect_resp = client.call_tool(
+        2,
+        "kayo_inspect",
+        &json!({"file": wrapper.to_str().expect("utf8 path"), "diagnostics": true}),
+    );
+    assert_eq!(
+        inspect_resp["error"]["code"], -32602,
+        "symlinked import escape in kayo_inspect must be rejected: {inspect_resp}"
+    );
+
+    let query_resp = client.call_tool(
+        3,
+        "kayo_query",
+        &json!({
+            "file": wrapper.to_str().expect("utf8 path"),
+            "query": "caller()",
+        }),
+    );
+    assert_eq!(
+        query_resp["error"]["code"], -32602,
+        "symlinked import escape in kayo_query must be rejected: {query_resp}"
+    );
+
+    let sym_resp = client.call_tool(
+        4,
+        "kayo_symbol",
+        &json!({
+            "file": wrapper.to_str().expect("utf8 path"),
+            "symbol": "secret_val",
+        }),
+    );
+    assert_eq!(
+        sym_resp["error"]["code"], -32602,
+        "symlinked import escape in kayo_symbol must be rejected: {sym_resp}"
+    );
+
+    // Also reject symlinked import inside a client-supplied spec passed to kayo_diff_spec.
+    let corpus = root.join("corpus");
+    fs::create_dir_all(&corpus).expect("mkdir corpus");
+    fs::write(corpus.join("a.toy"), "let x = 1;\n").expect("write corpus");
+    let diff_resp = client.call_tool(
+        5,
+        "kayo_diff_spec",
+        &json!({
+            "old_spec": wrapper.to_str().expect("utf8 path"),
+            "new_spec": wrapper.to_str().expect("utf8 path"),
+            "corpus": corpus.to_str().expect("utf8 path"),
+        }),
+    );
+    assert_eq!(
+        diff_resp["error"]["code"], -32602,
+        "symlinked import escape in kayo_diff_spec must be rejected: {diff_resp}"
+    );
+
+    client.close();
+}

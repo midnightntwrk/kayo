@@ -83,6 +83,10 @@ pub fn elaborate_spec(source: &str) -> Result<CoreProgram, LangError> {
     check_and_elaborate(&program).map_err(|e| e.with_source_text(source))
 }
 
+/// Static refusal code emitted when a manifest, entry, dependency, or import resolves outside a
+/// configured `--workspace-root`.
+pub const WORKSPACE_ROOT_ESCAPE_CODE: &str = "workspace-root-escape";
+
 /// Load a `.kayo` entry file with imports and elaborate it into a [`CoreProgram`], attaching
 /// exact source paths and snippets to any parse or static refusal [`LangError`].
 ///
@@ -93,15 +97,31 @@ pub fn load_and_elaborate_with_overrides(
     entry: &Path,
     overrides: &Overrides,
 ) -> Result<(Program, CoreProgram), LangError> {
-    load_and_elaborate_with_options(entry, overrides, true)
+    load_and_elaborate_with_options(entry, overrides, true, None)
+}
+
+/// Same as [`load_and_elaborate_with_overrides`], rejecting any entry, enclosing manifest,
+/// dependency, or imported module whose canonical path escapes `confined_root` before reading.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on confinement escape, filesystem, parse, or static validation failure.
+pub fn load_and_elaborate_with_overrides_confined(
+    entry: &Path,
+    overrides: &Overrides,
+    confined_root: Option<&Path>,
+) -> Result<(Program, CoreProgram), LangError> {
+    load_and_elaborate_with_options(entry, overrides, true, confined_root)
 }
 
 fn load_and_elaborate_with_options(
     entry: &Path,
     overrides: &Overrides,
     build_smt_plan: bool,
+    confined_root: Option<&Path>,
 ) -> Result<(Program, CoreProgram), LangError> {
-    let (program, loaded_sources) = load_program_and_sources(entry, overrides)?;
+    let (program, loaded_sources) =
+        load_program_and_sources_confined(entry, overrides, confined_root)?;
     let core = check::check_and_elaborate_with_options(&program, build_smt_plan)
         .map_err(|err| attach_matching_source(err, &loaded_sources))
         .map_err(|err| {
@@ -243,6 +263,34 @@ fn override_key(module_id: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}.kayo", module_id.replace("::", "/")))
 }
 
+fn ensure_path_confined(
+    path: &Path,
+    confined_root: Option<&Path>,
+    span: Span,
+) -> Result<(), LangError> {
+    let Some(root) = confined_root else {
+        return Ok(());
+    };
+    if is_virtual_kayo_ide_path(path) {
+        return Ok(());
+    }
+    let canon_path = std::fs::canonicalize(path).map_err(|e| LangError::Io {
+        context: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    if !canon_path.starts_with(root) {
+        return Err(LangError::refusal(
+            WORKSPACE_ROOT_ESCAPE_CODE,
+            span,
+            format!(
+                "path `{}` escapes configured `--workspace-root`",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Parses the root module's direct imports (local and package) in parallel, keyed by canonical
 /// path. Unresolvable imports are skipped and refused by [`collect_imports`].
 fn preparse_imports(
@@ -252,8 +300,12 @@ fn preparse_imports(
     root_canon: &Path,
     overrides: &Overrides,
     packages: &mut PackageLoader,
+    confined_root: Option<&Path>,
 ) -> Preparsed {
+    #[cfg(not(target_arch = "wasm32"))]
     let mut preparsed = Preparsed::new();
+    #[cfg(target_arch = "wasm32")]
+    let preparsed = Preparsed::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut to_preparse: Vec<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> =
@@ -280,6 +332,9 @@ fn preparse_imports(
             ) else {
                 continue;
             };
+            if ensure_path_confined(&mod_path, confined_root, *span).is_err() {
+                continue;
+            }
             let key = override_key(&target_id);
             let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
             if canon != *root_canon
@@ -310,7 +365,15 @@ fn preparse_imports(
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (root, root_id, base_dir, root_canon, overrides, packages);
+    let _ = (
+        root,
+        root_id,
+        base_dir,
+        root_canon,
+        overrides,
+        packages,
+        confined_root,
+    );
     preparsed
 }
 
@@ -318,6 +381,17 @@ fn load_program_and_sources(
     entry: &Path,
     overrides: &Overrides,
 ) -> Result<(Program, Vec<LoadedSource>), LangError> {
+    load_program_and_sources_confined(entry, overrides, None)
+}
+
+fn load_program_and_sources_confined(
+    entry: &Path,
+    overrides: &Overrides,
+    confined_root: Option<&Path>,
+) -> Result<(Program, Vec<LoadedSource>), LangError> {
+    let canon_root = confined_root
+        .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
+    ensure_path_confined(entry, canon_root.as_deref(), Span::new(0, 0, 1, 1))?;
     let mut visited = BTreeSet::new();
     let mut visiting = BTreeSet::new();
     let mut merged_items = Vec::new();
@@ -343,7 +417,7 @@ fn load_program_and_sources(
     });
     let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
     visiting.insert(root_canon.clone());
-    let mut packages = PackageLoader::new(entry);
+    let mut packages = PackageLoader::new(entry, canon_root.clone());
     let mut preparsed = preparse_imports(
         &root,
         &root_id,
@@ -351,6 +425,7 @@ fn load_program_and_sources(
         &root_canon,
         overrides,
         &mut packages,
+        canon_root.as_deref(),
     );
     let root_imports = collect_imports(
         &mut root,
@@ -366,6 +441,7 @@ fn load_program_and_sources(
         overrides,
         &mut preparsed,
         &mut packages,
+        canon_root.as_deref(),
     )?;
     visiting.remove(&root_canon);
     visited.insert(root_canon);
@@ -494,6 +570,7 @@ fn collect_imports(
     overrides: &Overrides,
     preparsed: &mut Preparsed,
     packages: &mut PackageLoader,
+    confined_root: Option<&Path>,
 ) -> Result<ModuleImports, LangError> {
     let mut direct_imports = Vec::new();
     let mut reexports = std::collections::BTreeMap::new();
@@ -539,6 +616,8 @@ fn collect_imports(
         if !direct_imports.contains(&target_id) {
             direct_imports.push(target_id.clone());
         }
+        ensure_path_confined(&mod_path, confined_root, span)
+            .map_err(|e| e.with_source(current_path, current_src))?;
         let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
         if visiting.contains(&canon) {
             return Err(LangError::refusal(
@@ -576,6 +655,7 @@ fn collect_imports(
                 overrides,
                 preparsed,
                 packages,
+                confined_root,
             )?;
             visiting.remove(&canon);
             visited.insert(canon);
@@ -642,14 +722,16 @@ fn reexport(
 /// nearest enclosing `kayo.toml`.
 struct PackageLoader {
     entry: std::path::PathBuf,
+    confined_root: Option<std::path::PathBuf>,
     workspace: Option<manifest::KayoWorkspace>,
     used_virtual_kayo_ide: bool,
 }
 
 impl PackageLoader {
-    fn new(entry: &Path) -> Self {
+    fn new(entry: &Path, confined_root: Option<std::path::PathBuf>) -> Self {
         Self {
             entry: entry.to_path_buf(),
+            confined_root,
             workspace: None,
             used_virtual_kayo_ide: false,
         }
@@ -664,13 +746,24 @@ impl PackageLoader {
             let Some(manifest_dir) = entry
                 .ancestors()
                 .skip(1)
+                .take_while(|dir| {
+                    self.confined_root
+                        .as_deref()
+                        .is_none_or(|root| dir.starts_with(root))
+                })
                 .find(|dir| dir.join("kayo.toml").is_file())
             else {
                 return Ok(None);
             };
+            ensure_path_confined(
+                &manifest_dir.join("kayo.toml"),
+                self.confined_root.as_deref(),
+                span,
+            )?;
             let root = manifest::KayoManifest::load(manifest_dir)?;
-            let ws =
-                manifest::KayoWorkspace::load(root).map_err(|e| e.into_lang_error(span))?;
+            ensure_path_confined(&root.entry_path(), self.confined_root.as_deref(), span)?;
+            let ws = manifest::KayoWorkspace::load_confined(root, self.confined_root.as_deref())
+                .map_err(|e| e.into_lang_error(span))?;
             self.workspace = Some(ws);
         }
         Ok(self.workspace.as_ref())
@@ -695,8 +788,21 @@ impl PackageLoader {
         let root = entry
             .ancestors()
             .skip(1)
+            .take_while(|dir| {
+                self.confined_root
+                    .as_deref()
+                    .is_none_or(|root| dir.starts_with(root))
+            })
             .find(|dir| dir.join("kayo.toml").is_file())
-            .and_then(|dir| manifest::KayoManifest::load(dir).ok())
+            .and_then(|dir| {
+                ensure_path_confined(
+                    &dir.join("kayo.toml"),
+                    self.confined_root.as_deref(),
+                    Span::new(0, 0, 1, 1),
+                )
+                .ok()?;
+                manifest::KayoManifest::load(dir).ok()
+            })
             .filter(|m| {
                 !m.name.is_empty()
                     && std::fs::canonicalize(m.module_dir()).ok().as_deref() == entry.parent()
@@ -855,7 +961,7 @@ pub fn elaborate_project_or_path_for_check(input: &Path) -> Result<CoreProgram, 
         input.to_path_buf()
     };
     let (_, core) =
-        load_and_elaborate_with_options(&entry, &std::collections::BTreeMap::new(), false)?;
+        load_and_elaborate_with_options(&entry, &std::collections::BTreeMap::new(), false, None)?;
     Ok(core)
 }
 

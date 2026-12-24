@@ -505,6 +505,21 @@ impl KayoWorkspace {
     /// Returns [`WorkspaceError`] on a dependency cycle, a non-`path` source, a package-name
     /// mismatch or conflict, or an unreadable dependency manifest.
     pub fn load(root: KayoManifest) -> Result<Self, WorkspaceError> {
+        Self::load_confined(root, None)
+    }
+
+    /// Same as [`Self::load`], rejecting any dependency directory, manifest, or entry path whose
+    /// canonical path escapes `confined_root` before reading from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] on confinement escape, dependency cycle, non-`path` source,
+    /// package-name mismatch or conflict, or unreadable dependency manifest.
+    pub fn load_confined(
+        root: KayoManifest,
+        confined_root: Option<&Path>,
+    ) -> Result<Self, WorkspaceError> {
+        let canon_confined = confined_root.map(canonical);
         let root_id = import_ident(&root.name);
         let canonical_root = canonical(&root.root_dir);
         let mut ws = Self {
@@ -521,11 +536,16 @@ impl KayoWorkspace {
             },
         );
         let mut stack = vec![root_id.clone()];
-        ws.visit(&root_id, &mut stack)?;
+        ws.visit(&root_id, &mut stack, canon_confined.as_deref())?;
         Ok(ws)
     }
 
-    fn visit(&mut self, id: &str, stack: &mut Vec<String>) -> Result<(), WorkspaceError> {
+    fn visit(
+        &mut self,
+        id: &str,
+        stack: &mut Vec<String>,
+        confined_root: Option<&Path>,
+    ) -> Result<(), WorkspaceError> {
         let Some(pkg) = self.packages.get(id) else {
             return Ok(());
         };
@@ -545,6 +565,10 @@ impl KayoWorkspace {
                         package: manifest.name.clone(),
                         dependency: key.clone(),
                     })?;
+            if let Some(root) = confined_root {
+                check_manifest_path_confined(&dir, root)?;
+                check_manifest_path_confined(&dir.join("kayo.toml"), root)?;
+            }
             let canonical_root = canonical(&dir);
             if let Some(existing) = self.packages.get(&dep) {
                 if existing.canonical_root != canonical_root {
@@ -556,6 +580,9 @@ impl KayoWorkspace {
                 }
             } else {
                 let dep_manifest = KayoManifest::load(&dir).map_err(WorkspaceError::Manifest)?;
+                if let Some(root) = confined_root {
+                    check_manifest_path_confined(&dep_manifest.entry_path(), root)?;
+                }
                 if import_ident(&dep_manifest.name) != dep {
                     return Err(WorkspaceError::NameMismatch {
                         dependency: key.clone(),
@@ -579,7 +606,7 @@ impl KayoWorkspace {
                 continue;
             }
             stack.push(dep.clone());
-            self.visit(&dep, stack)?;
+            self.visit(&dep, stack, confined_root)?;
             stack.pop();
         }
         if !self.order.iter().any(|p| p == id) {
@@ -599,6 +626,26 @@ impl KayoWorkspace {
 
 fn canonical(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+fn check_manifest_path_confined(path: &Path, canon_root: &Path) -> Result<(), WorkspaceError> {
+    let canon = std::fs::canonicalize(path).map_err(|e| {
+        WorkspaceError::Manifest(LangError::Io {
+            context: path.display().to_string(),
+            detail: e.to_string(),
+        })
+    })?;
+    if !canon.starts_with(canon_root) {
+        return Err(WorkspaceError::Manifest(LangError::refusal(
+            crate::lang::WORKSPACE_ROOT_ESCAPE_CODE,
+            crate::lang::span::Span::new(0, 0, 1, 1),
+            format!(
+                "path `{}` escapes configured `--workspace-root`",
+                path.display()
+            ),
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

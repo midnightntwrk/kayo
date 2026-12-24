@@ -523,6 +523,7 @@ pub struct WorkspaceLink {
 #[derive(Debug, Default)]
 pub struct WorkspaceEngine {
     docs: BTreeMap<String, DocumentSnapshot>,
+    confined_root: Option<PathBuf>,
 }
 
 impl WorkspaceEngine {
@@ -531,7 +532,15 @@ impl WorkspaceEngine {
     pub const fn new() -> Self {
         Self {
             docs: BTreeMap::new(),
+            confined_root: None,
         }
+    }
+
+    /// Confines disk reads performed while resolving imports and enclosing manifests to `root`.
+    #[must_use]
+    pub fn with_confined_root(mut self, root: PathBuf) -> Self {
+        self.confined_root = Some(root);
+        self
     }
 
     /// Removes a closed document and re-checks every open document importing it against the
@@ -784,7 +793,11 @@ impl WorkspaceEngine {
             }
         }
         overrides.insert(entry.to_path_buf(), entry_src.to_owned());
-        crate::lang::load_and_elaborate_with_overrides(entry, &overrides)
+        crate::lang::load_and_elaborate_with_overrides_confined(
+            entry,
+            &overrides,
+            self.confined_root.as_deref(),
+        )
     }
 
     /// Formats an open document using the resilient CST-native formatter (`FMT-4`), reusing the

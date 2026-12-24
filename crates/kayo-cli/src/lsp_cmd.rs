@@ -24,6 +24,7 @@ use serde_json::{Map as JsonMap, Value, json};
 use crate::CliError;
 use crate::inspect_cmd::{
     LoadedSpecEngine, load_spec_engine_with_sandbox, open_default_artifact_cache,
+    read_bounded_utf8,
 };
 use crate::lsp_watch::{SpecReloadEvent, SpecWatcher};
 
@@ -182,7 +183,14 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
     let stdout = io::stdout();
     let mut reader = BufReader::new(io::stdin());
     let mut writer = stdout.lock();
-    serve_lsp_loop_with_watcher(&mut reader, &mut writer, generic, generic_verify, watcher)
+    serve_lsp_loop_with_watcher(
+        &mut reader,
+        &mut writer,
+        generic,
+        generic_verify,
+        watcher,
+        args.sandbox,
+    )
 }
 
 #[cfg(test)]
@@ -253,7 +261,7 @@ fn serve_lsp_loop<R: BufRead + Send, W: Write>(
     writer: &mut W,
     generic: Option<GenericDslEngine>,
 ) -> Result<bool, CliError> {
-    serve_lsp_loop_with_watcher(reader, writer, generic, None, None)
+    serve_lsp_loop_with_watcher(reader, writer, generic, None, None, IdeSandbox::Native)
 }
 
 #[derive(Default)]
@@ -280,7 +288,6 @@ impl RefreshState {
                 "jsonrpc": "2.0",
                 "id": id,
                 "method": "workspace/codeLens/refresh",
-                "params": Value::Null,
             }),
         )
     }
@@ -296,7 +303,6 @@ impl RefreshState {
                 "jsonrpc": "2.0",
                 "id": id,
                 "method": "workspace/inlayHint/refresh",
-                "params": Value::Null,
             }),
         )
     }
@@ -315,6 +321,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
     mut generic: Option<GenericDslEngine>,
     mut generic_verify: Option<Arc<CachedVerifyOverlayProvider>>,
     mut watcher: Option<SpecWatcher>,
+    sandbox: IdeSandbox,
 ) -> Result<bool, CliError> {
     let shared = Arc::new((Mutex::new(DispatchQueue::default()), Condvar::new()));
 
@@ -456,6 +463,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                     &open_docs,
                     &mut last_published_diags,
                     &mut refresh_state,
+                    sandbox,
                     writer,
                 )?;
             }
@@ -601,18 +609,29 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
 
                 match method.as_str() {
                     "initialize" => {
-                        initialized = true;
-                        refresh_state.codelens_refresh_support = params
-                            .pointer("/capabilities/workspace/codeLens/refreshSupport")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        refresh_state.inlay_hint_refresh_support = params
-                            .pointer("/capabilities/workspace/inlayHint/refreshSupport")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let result = build_initialize_result(generic.as_ref());
-                        if let Some(req_id) = &id {
-                            write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
+                        if initialized {
+                            if let Some(req_id) = &id {
+                                write_lsp_error(
+                                    writer,
+                                    req_id,
+                                    LSP_INVALID_REQUEST,
+                                    "Server already initialized",
+                                )?;
+                            }
+                        } else {
+                            initialized = true;
+                            refresh_state.codelens_refresh_support = params
+                                .pointer("/capabilities/workspace/codeLens/refreshSupport")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            refresh_state.inlay_hint_refresh_support = params
+                                .pointer("/capabilities/workspace/inlayHint/refreshSupport")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let result = build_initialize_result(generic.as_ref());
+                            if let Some(req_id) = &id {
+                                write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
+                            }
                         }
                     }
                     "initialized" => {}
@@ -651,6 +670,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     &diags,
                                     generic.as_ref(),
                                     &workspace,
+                                    sandbox,
                                 )?;
                                 last_published_diags.insert(uri.to_owned(), diags);
                                 republish_changed_open_diagnostics(
@@ -660,6 +680,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     &mut last_published_diags,
                                     generic.as_ref(),
                                     &workspace,
+                                    sandbox,
                                 )?;
                             }
                         }
@@ -695,6 +716,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     &diags,
                                     generic.as_ref(),
                                     &workspace,
+                                    sandbox,
                                 )?;
                                 last_published_diags.insert(uri.to_owned(), diags);
                                 republish_changed_open_diagnostics(
@@ -704,6 +726,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     &mut last_published_diags,
                                     generic.as_ref(),
                                     &workspace,
+                                    sandbox,
                                 )?;
                             }
                         }
@@ -721,7 +744,15 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             } else {
                                 workspace.close_document(uri);
                             }
-                            publish_diagnostics(writer, uri, "", &[], generic.as_ref(), &workspace)?;
+                            publish_diagnostics(
+                                writer,
+                                uri,
+                                "",
+                                &[],
+                                generic.as_ref(),
+                                &workspace,
+                                sandbox,
+                            )?;
                             republish_changed_open_diagnostics(
                                 writer,
                                 None,
@@ -729,6 +760,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 &mut last_published_diags,
                                 generic.as_ref(),
                                 &workspace,
+                                sandbox,
                             )?;
                         }
                     }
@@ -793,7 +825,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             workspace.goto_definition(uri, line, col)
                         };
                         let result = def.map_or(Value::Null, |loc| {
-                            location_to_lsp(&loc, src_text, generic.as_ref(), &workspace)
+                            location_to_lsp(&loc, src_text, generic.as_ref(), &workspace, sandbox)
                         });
                         if let Some(req_id) = &id {
                             write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
@@ -824,7 +856,13 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                         let lsp_locs: Vec<Value> = locs
                             .iter()
                             .map(|loc| {
-                                location_to_lsp(loc, src_text, generic.as_ref(), &workspace)
+                                location_to_lsp(
+                                    loc,
+                                    src_text,
+                                    generic.as_ref(),
+                                    &workspace,
+                                    sandbox,
+                                )
                             })
                             .collect();
                         if let Some(req_id) = &id {
@@ -854,15 +892,31 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 )?;
                             }
                         } else if let Some(g) = &generic {
-                            let edits_by_uri = g.rename_edits(uri, line, col, new_name);
-                            let result = rename_map_to_lsp(
-                                edits_by_uri,
-                                src_text,
-                                generic.as_ref(),
-                                &workspace,
-                            );
-                            if let Some(req_id) = &id {
-                                write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
+                            match g.try_rename_edits(uri, line, col, new_name) {
+                                Ok(edits_by_uri) => {
+                                    let result = rename_map_to_lsp(
+                                        edits_by_uri,
+                                        src_text,
+                                        generic.as_ref(),
+                                        &workspace,
+                                        sandbox,
+                                    );
+                                    if let Some(req_id) = &id {
+                                        write_lsp_result_or_cancel(
+                                            writer, req_id, &cancel, &result,
+                                        )?;
+                                    }
+                                }
+                                Err(reason) => {
+                                    if let Some(req_id) = &id {
+                                        write_lsp_error(
+                                            writer,
+                                            req_id,
+                                            LSP_INVALID_PARAMS,
+                                            &reason,
+                                        )?;
+                                    }
+                                }
                             }
                         } else {
                             match workspace.rename_edits(uri, line, col, new_name) {
@@ -872,6 +926,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                         src_text,
                                         generic.as_ref(),
                                         &workspace,
+                                        sandbox,
                                     );
                                     if let Some(req_id) = &id {
                                         write_lsp_result_or_cancel(
@@ -1241,35 +1296,43 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
 fn build_initialize_result(generic: Option<&GenericDslEngine>) -> Value {
     let caps = if let Some(g) = generic {
         let c = g.capabilities();
-        let completion = if c.has_grammar || c.has_symbols {
-            json!({ "triggerCharacters": [".", ":", " "] })
-        } else {
-            json!(false)
-        };
         let code_action = if c.has_grammar {
             json!({ "codeActionKinds": ["quickfix"] })
         } else {
             json!(false)
         };
-        json!({
-            "textDocumentSync": 1,
-            "hoverProvider": c.has_hover,
-            "definitionProvider": c.has_refs,
-            "referencesProvider": c.has_refs,
-            "renameProvider": c.has_refs,
-            "documentSymbolProvider": c.has_symbols || c.has_grammar,
-            "completionProvider": completion,
-            "documentFormattingProvider": c.has_grammar,
-            "documentRangeFormattingProvider": c.has_grammar,
-            "codeActionProvider": code_action,
-            "codeLensProvider": {
-                "resolveProvider": false
-            },
-            "inlayHintProvider": true,
-            "executeCommandProvider": {
-                "commands": LSP_EXECUTE_COMMANDS
-            }
-        })
+        let mut map = JsonMap::new();
+        map.insert("textDocumentSync".to_owned(), json!(1));
+        map.insert("hoverProvider".to_owned(), json!(c.has_hover));
+        map.insert("definitionProvider".to_owned(), json!(c.has_refs));
+        map.insert("referencesProvider".to_owned(), json!(c.has_refs));
+        map.insert("renameProvider".to_owned(), json!(c.has_refs));
+        map.insert(
+            "documentSymbolProvider".to_owned(),
+            json!(c.has_symbols || c.has_grammar),
+        );
+        if c.has_grammar || c.has_symbols {
+            map.insert(
+                "completionProvider".to_owned(),
+                json!({ "triggerCharacters": [".", ":", " "] }),
+            );
+        }
+        map.insert("documentFormattingProvider".to_owned(), json!(c.has_grammar));
+        map.insert(
+            "documentRangeFormattingProvider".to_owned(),
+            json!(c.has_grammar),
+        );
+        map.insert("codeActionProvider".to_owned(), code_action);
+        map.insert(
+            "codeLensProvider".to_owned(),
+            json!({ "resolveProvider": false }),
+        );
+        map.insert("inlayHintProvider".to_owned(), json!(true));
+        map.insert(
+            "executeCommandProvider".to_owned(),
+            json!({ "commands": LSP_EXECUTE_COMMANDS }),
+        );
+        Value::Object(map)
     } else {
         json!({
             "textDocumentSync": 1,
@@ -1312,6 +1375,7 @@ fn republish_changed_open_diagnostics<W: Write>(
     last_published: &mut BTreeMap<String, Vec<IdeDiagnostic>>,
     generic: Option<&GenericDslEngine>,
     workspace: &WorkspaceEngine,
+    sandbox: IdeSandbox,
 ) -> Result<(), CliError> {
     for (other_uri, fallback_text) in open_docs {
         if skip_uri == Some(other_uri.as_str()) {
@@ -1332,7 +1396,15 @@ fn republish_changed_open_diagnostics<W: Write>(
             .map(Vec::as_slice)
             != Some(current_diags);
         if changed {
-            publish_diagnostics(writer, other_uri, src_text, current_diags, generic, workspace)?;
+            publish_diagnostics(
+                writer,
+                other_uri,
+                src_text,
+                current_diags,
+                generic,
+                workspace,
+                sandbox,
+            )?;
             last_published.insert(other_uri.clone(), current_diags.to_vec());
         }
     }
@@ -1450,6 +1522,10 @@ fn handle_execute_command<W: Write>(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reloads watched spec engine, republishes diagnostics under sandbox policy, and sends refresh requests"
+)]
 fn handle_spec_watcher_poll<W: Write>(
     watcher: &mut SpecWatcher,
     generic: &mut Option<GenericDslEngine>,
@@ -1457,6 +1533,7 @@ fn handle_spec_watcher_poll<W: Write>(
     open_docs: &BTreeMap<String, String>,
     last_published_diags: &mut BTreeMap<String, Vec<IdeDiagnostic>>,
     refresh_state: &mut RefreshState,
+    sandbox: IdeSandbox,
     writer: &mut W,
 ) -> Result<(), CliError> {
     match watcher.poll_reload() {
@@ -1486,7 +1563,9 @@ fn handle_spec_watcher_poll<W: Write>(
                 for (uri, text) in open_docs {
                     let src_text = g.source_text(uri).unwrap_or(text.as_str());
                     let diags = g.diagnostics(uri);
-                    publish_diagnostics(writer, uri, src_text, diags, Some(g), &empty_ws)?;
+                    publish_diagnostics(
+                        writer, uri, src_text, diags, Some(g), &empty_ws, sandbox,
+                    )?;
                     last_published_diags.insert(uri.clone(), diags.to_vec());
                 }
             }
@@ -1562,28 +1641,47 @@ fn lookup_open_source<'a>(
     }
 }
 
+fn resolve_uri_source_text<'a>(
+    uri: &str,
+    fallback_src: &'a str,
+    generic: Option<&'a GenericDslEngine>,
+    workspace: &'a WorkspaceEngine,
+    sandbox: IdeSandbox,
+    disk_buf: &'a mut Option<String>,
+) -> &'a str {
+    let open_src = if let Some(g) = generic {
+        g.source_text(uri)
+    } else {
+        workspace.snapshot(uri).map(|s| s.text.as_str())
+    };
+    if let Some(s) = open_src {
+        return s;
+    }
+    if sandbox != IdeSandbox::Wasm
+        && let Some(path) = uri_to_local_path(uri)
+        && let Ok(text) = read_bounded_utf8(&path)
+    {
+        return disk_buf.insert(text).as_str();
+    }
+    fallback_src
+}
+
 fn location_to_lsp(
     loc: &IdeLocation,
     fallback_src: &str,
     generic: Option<&GenericDslEngine>,
     workspace: &WorkspaceEngine,
+    sandbox: IdeSandbox,
 ) -> Value {
-    let open_src = if let Some(g) = generic {
-        g.source_text(&loc.uri)
-    } else {
-        workspace.snapshot(&loc.uri).map(|s| s.text.as_str())
-    };
-    let disk_src;
-    let target_src = if let Some(s) = open_src {
-        s
-    } else if let Some(path) = uri_to_local_path(&loc.uri)
-        && let Ok(text) = std::fs::read_to_string(path)
-    {
-        disk_src = text;
-        disk_src.as_str()
-    } else {
-        fallback_src
-    };
+    let mut disk_src = None;
+    let target_src = resolve_uri_source_text(
+        &loc.uri,
+        fallback_src,
+        generic,
+        workspace,
+        sandbox,
+        &mut disk_src,
+    );
     json!({
         "uri": loc.uri,
         "range": range_to_lsp(target_src, loc.range),
@@ -1595,28 +1693,22 @@ fn rename_map_to_lsp(
     fallback_src: &str,
     generic: Option<&GenericDslEngine>,
     workspace: &WorkspaceEngine,
+    sandbox: IdeSandbox,
 ) -> Value {
     if edits_by_uri.is_empty() {
         return Value::Null;
     }
     let mut changes = JsonMap::new();
     for (target_uri, edits) in edits_by_uri {
-        let open_src = if let Some(g) = generic {
-            g.source_text(&target_uri)
-        } else {
-            workspace.snapshot(&target_uri).map(|s| s.text.as_str())
-        };
-        let disk_src;
-        let target_src = if let Some(s) = open_src {
-            s
-        } else if let Some(path) = uri_to_local_path(&target_uri)
-            && let Ok(text) = std::fs::read_to_string(path)
-        {
-            disk_src = text;
-            disk_src.as_str()
-        } else {
-            fallback_src
-        };
+        let mut disk_src = None;
+        let target_src = resolve_uri_source_text(
+            &target_uri,
+            fallback_src,
+            generic,
+            workspace,
+            sandbox,
+            &mut disk_src,
+        );
         let lsp_edits: Vec<Value> = edits
             .into_iter()
             .map(|(range, new_text)| {
@@ -1870,6 +1962,7 @@ fn publish_diagnostics<W: Write>(
     diags: &[IdeDiagnostic],
     generic: Option<&GenericDslEngine>,
     workspace: &WorkspaceEngine,
+    sandbox: IdeSandbox,
 ) -> Result<(), CliError> {
     let lsp_diags: Vec<Value> = diags
         .iter()
@@ -1890,21 +1983,18 @@ fn publish_diagnostics<W: Write>(
                     .iter()
                     .map(|rel| {
                         let rel_uri = rel.uri.as_deref().unwrap_or(uri);
-                        let disk_src;
+                        let mut disk_src = None;
                         let rel_src = if rel_uri == uri {
                             src
                         } else {
-                            let open = lookup_open_source(rel_uri, generic, workspace);
-                            if !open.is_empty() {
-                                open
-                            } else if let Some(path) = uri_to_local_path(rel_uri)
-                                && let Ok(text) = std::fs::read_to_string(path)
-                            {
-                                disk_src = text;
-                                disk_src.as_str()
-                            } else {
-                                src
-                            }
+                            resolve_uri_source_text(
+                                rel_uri,
+                                src,
+                                generic,
+                                workspace,
+                                sandbox,
+                                &mut disk_src,
+                            )
                         };
                         json!({
                             "location": {
@@ -2315,6 +2405,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "verifies full toy_lang LSP suite including WorkspaceEdit application"
+    )]
     fn lsp_spec_toy_lang_full_stock_lsp_features_and_related_info() {
         let spec_path = ide_fixture_dir("toy_lang").join("kayo.toml");
         let engine = load_generic_engine(Some(&spec_path), None).expect("load toy_lang");
@@ -2408,9 +2502,15 @@ mod tests {
         assert_eq!(resp_refs["result"].as_array().map(Vec::len), Some(2));
 
         let resp_ren = msgs.iter().find(|m| m.get("id") == Some(&json!(6))).expect("rename");
+        let ren_edits = resp_ren["result"]["changes"][uri]
+            .as_array()
+            .expect("rename edits");
+        assert_eq!(ren_edits.len(), 2, "{resp_ren}");
+        let renamed_src = apply_lsp_text_edits(src, ren_edits);
         assert_eq!(
-            resp_ren["result"]["changes"][uri].as_array().map(Vec::len),
-            Some(2)
+            renamed_src,
+            "let x = 1;\nlet z = 2;\neval z + missing;\n",
+            "generic rename must narrow to exact identifier tokens, never delete statements"
         );
 
         let resp_cmp = msgs.iter().find(|m| m.get("id") == Some(&json!(7))).expect("completion");
@@ -2490,9 +2590,15 @@ mod tests {
         let resp_refs = msgs.iter().find(|m| m.get("id") == Some(&json!(5))).expect("refs");
         assert_eq!(resp_refs["result"].as_array().map(Vec::len), Some(2));
         let resp_ren = msgs.iter().find(|m| m.get("id") == Some(&json!(6))).expect("rename");
+        let ren_edits = resp_ren["result"]["changes"][uri]
+            .as_array()
+            .expect("rename edits");
+        assert_eq!(ren_edits.len(), 2, "{resp_ren}");
+        let renamed_src = apply_lsp_text_edits(src, ren_edits);
         assert_eq!(
-            resp_ren["result"]["changes"][uri].as_array().map(Vec::len),
-            Some(2)
+            renamed_src,
+            "block entry {\n  %a = const 1;\n  %res = add %a, %missing;\n  ret %res;\n}\n",
+            "toy_ir generic rename must preserve statements and replace only %b"
         );
         let resp_cmp = msgs.iter().find(|m| m.get("id") == Some(&json!(7))).expect("completion");
         assert!(!resp_cmp["result"].as_array().expect("completion").is_empty());
@@ -3001,6 +3107,14 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
                 .iter()
                 .find(|m| m.get("method") == Some(&json!("workspace/inlayHint/refresh")))
                 .expect("workspace/inlayHint/refresh request");
+            assert!(
+                refresh_cl.get("params").is_none(),
+                "refresh requests must omit `params` rather than sending null: {refresh_cl}"
+            );
+            assert!(
+                refresh_ih.get("params").is_none(),
+                "refresh requests must omit `params` rather than sending null: {refresh_ih}"
+            );
             let id_cl = refresh_cl["id"].as_u64().expect("numeric id on codeLens/refresh");
             let id_ih = refresh_ih["id"].as_u64().expect("numeric id on inlayHint/refresh");
             assert!(id_ih > id_cl, "server request IDs must be monotonically increasing");
@@ -3076,6 +3190,200 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
                 .unwrap_or_else(|e| panic!("failed to parse generated VS Code args {argv:?}: {e}"));
             assert!(parsed.lsp.stdio);
             assert_eq!(parsed.lsp.spec.as_deref(), Some(manifest.as_path()));
+        }
+    }
+
+    fn apply_lsp_text_edits(src: &str, edits: &[Value]) -> String {
+        let mut line_starts = vec![0_usize];
+        for (i, b) in src.bytes().enumerate() {
+            if b == b'\n' {
+                line_starts.push(i + 1);
+            }
+        }
+        let pos_to_byte = |pos: &Value| -> usize {
+            let line = usize::try_from(pos["line"].as_u64().expect("line")).expect("line usize");
+            let utf16_col =
+                usize::try_from(pos["character"].as_u64().expect("character")).expect("col usize");
+            let start = line_starts[line];
+            let end = line_starts.get(line + 1).copied().unwrap_or(src.len());
+            let slice = &src[start..end];
+            let mut acc_u16 = 0_usize;
+            for (rel_byte, ch) in slice.char_indices() {
+                if acc_u16 == utf16_col {
+                    return start + rel_byte;
+                }
+                acc_u16 += ch.len_utf16();
+            }
+            assert_eq!(acc_u16, utf16_col, "UTF-16 column out of bounds: {pos}");
+            end
+        };
+
+        let mut spans: Vec<(usize, usize, &str)> = edits
+            .iter()
+            .map(|e| {
+                let s = pos_to_byte(&e["range"]["start"]);
+                let end = pos_to_byte(&e["range"]["end"]);
+                let new_text = e["newText"].as_str().expect("newText");
+                assert!(s <= end, "inverted edit range: {e}");
+                (s, end, new_text)
+            })
+            .collect();
+        spans.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for pair in spans.windows(2) {
+            assert!(
+                pair[1].1 <= pair[0].0,
+                "overlapping LSP edits: {:?} vs {:?}",
+                pair[1],
+                pair[0]
+            );
+        }
+        let mut out = src.to_owned();
+        for (s, end, new_text) in spans {
+            out.replace_range(s..end, new_text);
+        }
+        out
+    }
+
+    #[test]
+    fn generic_rename_preserves_clean_let_and_rejects_invalid_new_name_with_lsp_error() {
+        let spec_path = ide_fixture_dir("toy_lang").join("kayo.toml");
+        let engine = load_generic_engine(Some(&spec_path), None).expect("load toy_lang");
+        let uri = "file:///clean.toy";
+        let src = "let x = 1;\neval x;\n";
+
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"toy","version":1,"text":src}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":uri},"position":{"line":1,"character":5},"newName":"y"}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":uri},"position":{"line":1,"character":5},"newName":"123bad"}
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":4,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+
+        let mut reader = Cursor::new(input);
+        let mut out_buf = Vec::new();
+        serve_lsp_loop(&mut reader, &mut out_buf, engine).expect("serve toy_lang");
+
+        let msgs = parse_frames(&out_buf);
+        let ok_ren = msgs.iter().find(|m| m.get("id") == Some(&json!(2))).expect("ok rename");
+        let edits = ok_ren["result"]["changes"][uri]
+            .as_array()
+            .expect("rename edits");
+        assert_eq!(apply_lsp_text_edits(src, edits), "let y = 1;\neval y;\n");
+
+        let bad_ren = msgs.iter().find(|m| m.get("id") == Some(&json!(3))).expect("bad rename");
+        assert_eq!(
+            bad_ren["error"]["code"],
+            json!(LSP_INVALID_PARAMS),
+            "invalid newName in generic rename must return LSP -32602: {bad_ren}"
+        );
+    }
+
+    #[test]
+    fn diag_only_spec_omits_completion_provider_and_rejects_second_initialize() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("kayo.toml"),
+            "[package]\nname = \"diag-only\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+             [ide]\nextensions = [\"isa\"]\ndiag = \"isa_diag\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            tmp.path().join("main.kayo"),
+            "pub struct IsaDiag { span: Span, message: Str, severity: Str, uri: Option<Str> }\n\
+             pub query isa_diag(docs: List<(Str, Str)>) -> List<IsaDiag> { [] }\n",
+        )
+        .expect("write main.kayo");
+
+        let engine = load_generic_engine(Some(&tmp.path().join("kayo.toml")), None)
+            .expect("load diag-only spec");
+
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+
+        let mut reader = Cursor::new(input);
+        let mut out_buf = Vec::new();
+        serve_lsp_loop(&mut reader, &mut out_buf, engine).expect("serve diag-only");
+
+        let msgs = parse_frames(&out_buf);
+        let init1 = msgs.iter().find(|m| m.get("id") == Some(&json!(1))).expect("init1");
+        assert!(
+            init1["result"]["capabilities"]
+                .get("completionProvider")
+                .is_none(),
+            "LSP 3.17 must omit completionProvider when unsupported rather than sending false: {init1}"
+        );
+
+        let init2 = msgs.iter().find(|m| m.get("id") == Some(&json!(2))).expect("init2");
+        assert_eq!(
+            init2["error"]["code"],
+            json!(LSP_INVALID_REQUEST),
+            "second initialize request must return -32600: {init2}"
+        );
+    }
+
+    #[test]
+    fn wasm_sandbox_never_reads_unopened_host_files_or_dev_zero_from_spec_uris() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let secret_file = tmp.path().join("host_secret.txt");
+        std::fs::write(&secret_file, "🚀secret_line\n").expect("write secret file");
+        let secret_uri = kayo_dsl::lang::ide::file_uri_from_path(&secret_file);
+        let workspace = WorkspaceEngine::new();
+        let fallback = "plain_ascii_line\n";
+
+        let mut wasm_buf = None;
+        let wasm_resolved = resolve_uri_source_text(
+            &secret_uri,
+            fallback,
+            None,
+            &workspace,
+            IdeSandbox::Wasm,
+            &mut wasm_buf,
+        );
+        assert_eq!(
+            wasm_resolved, fallback,
+            "Wasm sandbox must never read unopened host filesystem URIs"
+        );
+        assert!(wasm_buf.is_none());
+
+        let mut native_buf = None;
+        let native_resolved = resolve_uri_source_text(
+            &secret_uri,
+            fallback,
+            None,
+            &workspace,
+            IdeSandbox::Native,
+            &mut native_buf,
+        );
+        assert_eq!(native_resolved, "🚀secret_line\n");
+
+        #[cfg(unix)]
+        {
+            let mut dev_zero_buf = None;
+            let dev_zero_resolved = resolve_uri_source_text(
+                "file:///dev/zero",
+                fallback,
+                None,
+                &workspace,
+                IdeSandbox::Native,
+                &mut dev_zero_buf,
+            );
+            assert_eq!(
+                dev_zero_resolved, fallback,
+                "file:///dev/zero must never be read even in native mode"
+            );
+            assert!(dev_zero_buf.is_none());
         }
     }
 }

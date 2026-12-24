@@ -194,6 +194,35 @@ struct McpSession<'a> {
 
 impl McpSession<'_> {
     fn handle_message(&mut self, msg: &Value) -> Option<Value> {
+        if let Value::Array(items) = msg {
+            if self.initialized && self.protocol_version >= STRUCTURED_CONTENT_MIN_VERSION {
+                return Some(
+                    RpcError::new(
+                        JSONRPC_INVALID_REQUEST,
+                        format!(
+                            "JSON-RPC batch requests are not supported in MCP {}",
+                            self.protocol_version
+                        ),
+                    )
+                    .into_response(&Value::Null),
+                );
+            }
+            if items.is_empty() {
+                return Some(
+                    RpcError::new(JSONRPC_INVALID_REQUEST, "empty JSON-RPC batch")
+                        .into_response(&Value::Null),
+                );
+            }
+            let responses: Vec<Value> = items
+                .iter()
+                .filter_map(|item| self.handle_single_message(item))
+                .collect();
+            return (!responses.is_empty()).then_some(Value::Array(responses));
+        }
+        self.handle_single_message(msg)
+    }
+
+    fn handle_single_message(&mut self, msg: &Value) -> Option<Value> {
         let id = msg.get("id").cloned();
         let Some(method) = msg.get("method").and_then(Value::as_str) else {
             return Some(
@@ -319,10 +348,16 @@ impl McpSession<'_> {
                 }
                 Ok(Value::Object(result))
             }
-            Err(err) => Ok(json!({
-                "content": [{ "type": "text", "text": err.to_string() }],
-                "isError": true,
-            })),
+            Err(err) => {
+                let text = err.to_string();
+                if text.contains("escapes configured `--workspace-root`") {
+                    return Err(RpcError::invalid_params(text));
+                }
+                Ok(json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": true,
+                }))
+            }
         }
     }
 
@@ -454,6 +489,7 @@ impl McpSession<'_> {
         let sandbox = self.args.sandbox;
         let wasm_fuel = self.args.wasm_fuel;
         let wasm_max_memory_bytes = self.args.wasm_max_memory_bytes;
+        let workspace_root = self.workspace_root.clone();
 
         match tool {
             "kayo_capabilities" => Ok(InspectArgs {
@@ -466,6 +502,7 @@ impl McpSession<'_> {
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
+                workspace_root,
                 ..InspectArgs::default()
             }),
             "kayo_inspect" => {
@@ -491,6 +528,7 @@ impl McpSession<'_> {
                     sandbox,
                     wasm_fuel,
                     wasm_max_memory_bytes,
+                    workspace_root,
                     ..InspectArgs::default()
                 })
             }
@@ -502,6 +540,7 @@ impl McpSession<'_> {
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
+                workspace_root,
                 ..InspectArgs::default()
             }),
             "kayo_query" => Ok(InspectArgs {
@@ -514,6 +553,7 @@ impl McpSession<'_> {
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
+                workspace_root,
                 ..InspectArgs::default()
             }),
             "kayo_try_law" => Ok(InspectArgs {
@@ -527,6 +567,7 @@ impl McpSession<'_> {
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
+                workspace_root,
                 ..InspectArgs::default()
             }),
             "kayo_diff_spec" => {
@@ -554,6 +595,7 @@ impl McpSession<'_> {
                     sandbox,
                     wasm_fuel,
                     wasm_max_memory_bytes,
+                    workspace_root,
                     ..InspectArgs::default()
                 })
             }
@@ -1054,5 +1096,39 @@ mod tests {
             "2025-06-18 must include structuredContent: {}",
             new_resps[1]
         );
+    }
+
+    #[test]
+    fn supports_jsonrpc_batches_on_2025_03_26_and_rejects_on_2025_06_18() {
+        let batch_wire = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+            json!([
+                {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}
+            ]),
+            json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}]),
+            json!([]),
+        );
+        let resps = run_session(&batch_wire, &McpArgs::default());
+        assert_eq!(resps.len(), 3, "{resps:?}");
+        assert_eq!(resps[0]["result"]["protocolVersion"], "2025-03-26");
+        let batch = resps[1].as_array().expect("batch response array");
+        assert_eq!(batch.len(), 2, "{batch:?}");
+        assert_eq!(batch[0]["id"], 2);
+        assert_eq!(batch[0]["result"], json!({}));
+        assert_eq!(batch[1]["id"], 3);
+        assert!(batch[1]["result"]["tools"].is_array());
+        assert_eq!(resps[2]["error"]["code"], JSONRPC_INVALID_REQUEST);
+
+        let rejected_wire = format!(
+            "{}\n{}\n",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+            json!([{"jsonrpc": "2.0", "id": 2, "method": "ping"}]),
+        );
+        let rejected = run_session(&rejected_wire, &McpArgs::default());
+        assert_eq!(rejected.len(), 2, "{rejected:?}");
+        assert_eq!(rejected[1]["error"]["code"], JSONRPC_INVALID_REQUEST);
     }
 }

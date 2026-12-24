@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::CliError;
 use crate::inspect_cmd::{
-    LoadedSpecEngine, MAX_INSPECT_FILE_BYTES, load_spec_engine_with_sandbox,
+    LoadedSpecEngine, load_spec_engine_with_sandbox_confined, read_bounded_bytes,
 };
 use crate::lsp_cmd::IdeSandbox;
 
@@ -29,6 +29,7 @@ pub(crate) struct DiffSpecOptions<'a> {
     pub(crate) wasm_fuel: Option<u64>,
     pub(crate) wasm_max_memory_bytes: Option<usize>,
     pub(crate) new_loaded: Option<&'a mut LoadedSpecEngine>,
+    pub(crate) workspace_root: Option<&'a Path>,
 }
 
 /// Summary of CPCT+ parse-recovery changes for a single corpus file.
@@ -148,39 +149,38 @@ pub fn run_diff_spec(
             wasm_fuel: None,
             wasm_max_memory_bytes: None,
             new_loaded: None,
+            workspace_root: None,
         },
     )
 }
 
 /// Compares `old_spec` against `new_spec` across `corpus` with explicit sandbox settings and an
 /// optional already-loaded candidate [`LoadedSpecEngine`].
-#[expect(
-    clippy::too_many_lines,
-    reason = "evaluates diagnostics, symbols, parse recovery, and formatting deltas across corpus files"
-)]
 pub(crate) fn run_diff_spec_with_options(
     old_spec: &Path,
     new_spec: &Path,
     corpus: &Path,
     options: DiffSpecOptions<'_>,
 ) -> Result<DiffSpecReport, CliError> {
-    let mut old_loaded = load_spec_engine_with_sandbox(
+    let mut old_loaded = load_spec_engine_with_sandbox_confined(
         old_spec,
         options.grammar,
         options.sandbox,
         options.wasm_fuel,
         options.wasm_max_memory_bytes,
+        options.workspace_root,
     )?;
     let mut owned_new;
     let new_loaded = if let Some(cached) = options.new_loaded {
         cached
     } else {
-        owned_new = load_spec_engine_with_sandbox(
+        owned_new = load_spec_engine_with_sandbox_confined(
             new_spec,
             options.grammar,
             options.sandbox,
             options.wasm_fuel,
             options.wasm_max_memory_bytes,
+            options.workspace_root,
         )?;
         &mut owned_new
     };
@@ -192,17 +192,8 @@ pub(crate) fn run_diff_spec_with_options(
     let mut files = Vec::with_capacity(corpus_files.len());
 
     for (rel_path, abs_path) in corpus_files {
-        let meta = fs::metadata(&abs_path)?;
-        if meta.len() > MAX_INSPECT_FILE_BYTES {
-            return Err(CliError::InvalidArgument(format!(
-                "corpus file `{}` exceeds maximum inspect size of {} bytes",
-                abs_path.display(),
-                MAX_INSPECT_FILE_BYTES
-            )));
-        }
-        let bytes = fs::read(&abs_path)?;
+        let bytes = read_bounded_bytes(&abs_path)?;
         let Ok(src) = String::from_utf8(bytes) else {
-            // Skip non-UTF-8 binary files cleanly.
             continue;
         };
         let uri = file_uri_from_path(Path::new(&rel_path));
