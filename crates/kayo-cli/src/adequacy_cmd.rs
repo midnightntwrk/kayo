@@ -27,7 +27,7 @@
 //!
 //! Gates without evidence report `missing` and fail closed for a CRDT sign-off. A failure routed
 //! to [`RepairLane::ContractEdit`] (the `.kayo` contract, implementation, or refinement map is
-//! wrong) rejects the run.
+//! wrong) rejects the run. A requested `D0` or `Q6` without a verdict makes it `inconclusive`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -232,6 +232,17 @@ impl AdequacyView {
         self.gates.insert(0, view(gate, result));
         self.complete &= result.is_ok();
         self.contract_violation |= is_contract_violation(result);
+    }
+
+    /// Requested checks without a verdict: `D0` of a declared `map` and `Q6` of a declared secret.
+    /// Both report `passed` or `skipped` when nothing requests them.
+    pub fn undecided(&self) -> impl Iterator<Item = &GateView> {
+        self.gates.iter().filter(|g| {
+            [GateId::D0, GateId::Q6]
+                .iter()
+                .any(|id| g.gate == id.code())
+                && matches!(g.status, "missing" | "failed")
+        })
     }
 }
 
@@ -818,5 +829,35 @@ test i { Impl::init({ key: 1, guess: 7, ok: false }).check() }
             g.detail.starts_with("inconclusive: 0 two-run probes"),
             "{g:?}"
         );
+    }
+
+    #[test]
+    fn a_requested_gate_without_a_verdict_is_undecided() {
+        let undecided = |gate: GateId, result: GateResult| {
+            let mut a = AdequacyView {
+                refinement: "R".to_owned(),
+                gates: Vec::new(),
+                complete: true,
+                contract_violation: false,
+            };
+            a.prepend(gate, &result);
+            assert!(!a.contract_violation);
+            a.undecided().count()
+        };
+        let unknown = |gate| Err(GateFailure::inconclusive(gate, "0 probes compared"));
+        let broken = Err(GateFailure::new(
+            GateId::D0,
+            BlameTarget::Toolchain,
+            "the probe program does not seal",
+        ));
+        let skipped = Ok(StageOutcome::Skipped {
+            reason: "no map".to_owned(),
+        });
+        assert_eq!(undecided(GateId::D0, unknown(GateId::D0)), 1);
+        assert_eq!(undecided(GateId::Q6, unknown(GateId::Q6)), 1);
+        assert_eq!(undecided(GateId::Q6, missing(GateId::Q6, "no disclosure")), 1);
+        assert_eq!(undecided(GateId::D0, broken), 1);
+        assert_eq!(undecided(GateId::D0, skipped), 0);
+        assert_eq!(undecided(GateId::Q7, missing(GateId::Q7, "no gate")), 0);
     }
 }

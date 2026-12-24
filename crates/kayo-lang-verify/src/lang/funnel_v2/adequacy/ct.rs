@@ -1,7 +1,8 @@
 //! Shape-based secret-flow analysis behind the `Q6` constant-time canaries.
 //!
-//! A [`Shape`] tracks which declared secrets a value may depend on, field by field for structs,
-//! so that destructuring, nested fields, and interprocedural calls keep their precision. In
+//! A [`Shape`] tracks which declared secrets a value may depend on, part by part for structs,
+//! enums and containers, so that destructuring, nested fields, and interprocedural calls keep
+//! their precision. In
 //! [`FlowMode::ConstantTime`] every secret-dependent branch or variable-time primitive is a
 //! violation; in [`FlowMode::Disclosure`] control dependence flows into the result instead.
 //!
@@ -9,6 +10,7 @@
 //! and differ only in secrets must take the same branches and end in the same public outcome.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::super::smt::{Encoder, SatAnswer, check_sat_values};
@@ -19,19 +21,28 @@ use crate::lang::builtin::BuiltinOp;
 use crate::lang::core_eval::{TypeGen, eval_fn_with_coverage, eval_test_with_shared_schema};
 use crate::lang::core_ir::{
     BinaryMode, BitField, CalleeTarget, CoreMachine, CoreProgram, CoreTy, CtorOwner, Expr,
-    FieldPat, FnDecl, FnOrigin, IntWidth, Pat, QualTarget, RuleDecl, StatePat, TestDecl, TypeExpr,
-    VariantKind, WhereClause, for_each_child, for_each_child_mut,
+    FieldDecl, FieldPat, FnDecl, FnOrigin, IntWidth, Pat, QualTarget, QueryClause, RuleDecl,
+    StatePat, TestDecl, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause, for_each_child,
+    for_each_child_mut,
 };
 use crate::lang::coverage::{CoverageSchema, RichCaseCoverage};
+use crate::lang::resolve::member_type;
 use crate::lang::val::{EvalOutcome, Val};
 
-const MAX_STRUCT_DEPTH: usize = 8;
-const FOLD_FIXPOINT_ROUNDS: usize = 8;
+const MAX_SHAPE_DEPTH: usize = 8;
+const FOLD_FIXPOINT_ROUNDS: usize = 64;
 const RECURSION_FIXPOINT_ROUNDS: usize = 64;
 /// Activations of one function analysed with structured argument shapes before they are
 /// flattened, so that widening terminates.
 const MAX_STRUCTURED_ACTIVATIONS: usize = 4;
 const MACHINE_FIXPOINT_ROUNDS: usize = 64;
+
+/// Part of a list shape that covers every element.
+const ELEMENT: &str = "[]";
+/// Part of a map or set shape that covers every key.
+const KEY: &str = "[key]";
+/// Part of a map shape that covers every value.
+const VALUE: &str = "[value]";
 
 /// Secrets a value may depend on.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,7 +50,9 @@ pub(super) enum Shape {
     #[default]
     Clean,
     Secret(BTreeSet<String>),
-    Struct(BTreeMap<String, Shape>),
+    /// A value whose constructor and length are public, with the shape of each part: a struct
+    /// field by name, an enum payload by `Variant.field` or `Variant.index`.
+    Parts(BTreeMap<String, Shape>),
 }
 
 impl Shape {
@@ -47,11 +60,36 @@ impl Shape {
         Self::Secret(BTreeSet::from([origin.to_owned()]))
     }
 
+    /// Shape of a constructor over `parts`, flattened when it nests too deep.
+    fn parts<K: Into<String>>(parts: impl IntoIterator<Item = (K, Self)>) -> Self {
+        let parts: BTreeMap<String, Self> = parts.into_iter().map(|(k, s)| (k.into(), s)).collect();
+        if parts.values().any(Self::is_secret) {
+            Self::Parts(parts).capped()
+        } else {
+            Self::Clean
+        }
+    }
+
+    fn depth(&self) -> usize {
+        match self {
+            Self::Clean | Self::Secret(_) => 0,
+            Self::Parts(m) => 1 + m.values().map(Self::depth).max().unwrap_or(0),
+        }
+    }
+
+    fn capped(self) -> Self {
+        if self.depth() > MAX_SHAPE_DEPTH {
+            self.flat()
+        } else {
+            self
+        }
+    }
+
     pub(super) fn origins(&self) -> BTreeSet<String> {
         match self {
             Self::Clean => BTreeSet::new(),
             Self::Secret(s) => s.clone(),
-            Self::Struct(m) => m.values().flat_map(Self::origins).collect(),
+            Self::Parts(m) => m.values().flat_map(Self::origins).collect(),
         }
     }
 
@@ -59,7 +97,7 @@ impl Shape {
         match self {
             Self::Clean => false,
             Self::Secret(s) => !s.is_empty(),
-            Self::Struct(m) => m.values().any(Self::is_secret),
+            Self::Parts(m) => m.values().any(Self::is_secret),
         }
     }
 
@@ -72,22 +110,48 @@ impl Shape {
         }
     }
 
+    /// Shape of field `f`; a field without its own shape depends on every secret of the value.
     fn field(&self, f: &str) -> Self {
         match self {
-            Self::Struct(m) => m.get(f).cloned().unwrap_or_default(),
+            Self::Parts(m) => m.get(f).cloned().unwrap_or_else(|| self.flat()),
             other => other.clone(),
+        }
+    }
+
+    /// Shape of a constructor payload; the value never takes a constructor without a shape.
+    fn part(&self, p: &str) -> Self {
+        match self {
+            Self::Parts(m) => m.get(p).cloned().unwrap_or_default(),
+            other => other.clone(),
+        }
+    }
+
+    /// Shape of the constructor and the length.
+    fn tag(&self) -> Self {
+        match self {
+            Self::Secret(_) => self.clone(),
+            Self::Clean | Self::Parts(_) => Self::Clean,
+        }
+    }
+
+    /// Shape of what a lookup or traversal of a collection depends on: its length and keys.
+    fn layout(&self) -> Self {
+        match self {
+            Self::Parts(m) if m.contains_key(ELEMENT) => Self::Clean,
+            Self::Parts(m) if m.contains_key(KEY) => m[KEY].flat(),
+            other => other.flat(),
         }
     }
 
     fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Clean, x) | (x, Self::Clean) => x,
-            (Self::Struct(mut a), Self::Struct(b)) => {
+            (Self::Parts(mut a), Self::Parts(b)) => {
                 for (k, v) in b {
                     let mine = a.remove(&k).unwrap_or_default();
                     a.insert(k, mine.join(v));
                 }
-                Self::Struct(a)
+                Self::Parts(a)
             }
             (a, b) => {
                 let mut o = a.origins();
@@ -98,8 +162,96 @@ impl Shape {
     }
 }
 
+/// Named field types of `name`: struct fields, enum payloads, or machine tapes and payloads.
+/// An unnamed payload has no field name.
+fn members<'a>(core: &'a CoreProgram, name: &str) -> Vec<(Option<&'a str>, &'a TypeExpr)> {
+    if let Some(s) = core.structs.iter().find(|s| s.name == name) {
+        return s
+            .fields
+            .iter()
+            .map(|f| (Some(f.name.as_str()), &f.ty))
+            .collect();
+    }
+    let machine = core.machines.iter().find(|m| m.name == name);
+    let variants = core
+        .enums
+        .iter()
+        .find(|e| e.name == name)
+        .map(|e| &e.variants)
+        .or_else(|| machine.map(|m| &m.states));
+    let mut out = Vec::new();
+    for v in variants.into_iter().flatten() {
+        match &v.kind {
+            VariantKind::Unit => {}
+            VariantKind::Tuple(tys) => out.extend(tys.iter().map(|ty| (None, ty))),
+            VariantKind::Struct(fields) => {
+                out.extend(fields.iter().map(|f| (Some(f.name.as_str()), &f.ty)));
+            }
+        }
+    }
+    if let Some(m) = machine {
+        out.extend(m.tapes.iter().map(|t| (Some(t.name.as_str()), &t.ty)));
+        out.extend(m.emits.iter().map(|ty| (None, ty)));
+    }
+    out
+}
+
+/// Secrets whose last path segment names a field that a value of type `ty` can contain.
+fn reachable_secrets(
+    core: &CoreProgram,
+    ty: &TypeExpr,
+    secrets: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        match ty {
+            TypeExpr::Option(t)
+            | TypeExpr::List(t)
+            | TypeExpr::Set(t)
+            | TypeExpr::Trace(t)
+            | TypeExpr::Pool(t) => stack.push(t),
+            TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+                stack.extend([&**a, &**b]);
+            }
+            TypeExpr::Named(name, args) => {
+                stack.extend(args);
+                if !seen.insert(name.as_str()) {
+                    continue;
+                }
+                for (field, ty) in members(core, name) {
+                    stack.push(ty);
+                    out.extend(
+                        secrets
+                            .iter()
+                            .filter(|s| field.is_some() && s.rsplit('.').next() == field)
+                            .cloned(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Secret that names the field `name` at `path`, by bare name or dotted path.
+fn secret_name<'s>(secrets: &'s BTreeSet<String>, path: &str, name: &str) -> Option<&'s String> {
+    secrets.get(path).or_else(|| secrets.get(name))
+}
+
+fn field_path(path: &str, field: &str) -> String {
+    if path.is_empty() {
+        field.to_owned()
+    } else {
+        format!("{path}.{field}")
+    }
+}
+
 /// Initial shape of a value of type `ty` whose path is `path`: a field named by a secret (bare
-/// name or dotted path) is secret; struct fields are expanded recursively.
+/// name or dotted path) is secret in every struct, enum payload and container that holds it.
+/// A recursive type is secret as a whole when it can contain such a field.
 pub(super) fn initial_shape(
     core: &CoreProgram,
     ty: &TypeExpr,
@@ -107,76 +259,153 @@ pub(super) fn initial_shape(
     secrets: &BTreeSet<String>,
     found: &mut BTreeSet<String>,
 ) -> Shape {
-    fn go(
-        core: &CoreProgram,
-        ty: &TypeExpr,
-        path: &str,
-        secrets: &BTreeSet<String>,
-        found: &mut BTreeSet<String>,
-        depth: usize,
-    ) -> Shape {
-        let TypeExpr::Named(name, _) = ty else {
-            return Shape::Clean;
-        };
-        let Some(s) = core.structs.iter().find(|s| &s.name == name) else {
-            return Shape::Clean;
-        };
-        if depth > MAX_STRUCT_DEPTH {
-            return Shape::Clean;
-        }
-        let mut fields = BTreeMap::new();
-        for fd in &s.fields {
-            let sub = if path.is_empty() {
-                fd.name.clone()
-            } else {
-                format!("{path}.{}", fd.name)
-            };
-            let shape =
-                if let Some(hit) = [&sub, &fd.name].into_iter().find(|n| secrets.contains(*n)) {
-                    found.insert(hit.clone());
-                    Shape::secret(hit)
-                } else {
-                    go(core, &fd.ty, &sub, secrets, found, depth + 1)
-                };
-            fields.insert(fd.name.clone(), shape);
-        }
-        Shape::Struct(fields)
+    InitialShape {
+        core,
+        secrets,
+        found,
+        open: Vec::new(),
     }
-    go(core, ty, path, secrets, found, 0)
+    .of(ty, path)
 }
 
-/// Part of the value `s` that pattern `p` tests refutably.
-#[deny(clippy::wildcard_enum_match_arm)]
-fn pat_tests(p: &Pat, s: &Shape) -> Shape {
-    match p {
-        Pat::Wild | Pat::Bind(_) => Shape::Clean,
-        Pat::At(_, inner) => pat_tests(inner, s),
-        Pat::Struct { fields, .. } => fields.iter().fold(Shape::Clean, |acc, f| match f {
-            FieldPat::Named(name, sub) => acc.join(pat_tests(sub, &s.field(name))),
-            FieldPat::Shorthand(_) | FieldPat::Rest => acc,
-        }),
-        Pat::Tuple(a, b) => {
-            let flat = s.flat();
-            pat_tests(a, &flat).join(pat_tests(b, &flat))
+struct InitialShape<'a> {
+    core: &'a CoreProgram,
+    secrets: &'a BTreeSet<String>,
+    found: &'a mut BTreeSet<String>,
+    /// Named types being expanded.
+    open: Vec<String>,
+}
+
+impl InitialShape<'_> {
+    fn named(&mut self, name: &str, ty: &TypeExpr, path: &str) -> Shape {
+        let path = field_path(path, name);
+        if let Some(hit) = secret_name(self.secrets, &path, name) {
+            self.found.insert(hit.clone());
+            Shape::secret(hit)
+        } else {
+            self.of(ty, &path)
         }
-        Pat::Int(_)
-        | Pat::BigZ(_)
-        | Pat::U256(_)
-        | Pat::Float(..)
-        | Pat::Bool(_)
-        | Pat::Str(_)
-        | Pat::EqVar(_)
-        | Pat::Or(..)
-        | Pat::Some(_)
-        | Pat::None
-        | Pat::Ok(_)
-        | Pat::Err(_)
-        | Pat::Ctor { .. }
-        | Pat::CtorStruct { .. }
-        | Pat::Bits(_)
-        | Pat::ListEmpty
-        | Pat::ListSingle(_)
-        | Pat::ListCons { .. } => s.flat(),
+    }
+
+    fn of(&mut self, ty: &TypeExpr, path: &str) -> Shape {
+        let reachable = reachable_secrets(self.core, ty, self.secrets);
+        if reachable.is_empty() {
+            return Shape::Clean;
+        }
+        match ty {
+            TypeExpr::Option(t) => Shape::parts([("Some", self.of(t, path))]),
+            TypeExpr::Result(t, e) => {
+                Shape::parts([("Ok", self.of(t, path)), ("Err", self.of(e, path))])
+            }
+            TypeExpr::Tuple(a, b, _) => {
+                Shape::parts([("0", self.of(a, path)), ("1", self.of(b, path))])
+            }
+            TypeExpr::List(t) => Shape::parts([(ELEMENT, self.of(t, path))]),
+            TypeExpr::Set(t) => Shape::parts([(KEY, self.of(t, path))]),
+            TypeExpr::Map(k, v) => {
+                Shape::parts([(KEY, self.of(k, path)), (VALUE, self.of(v, path))])
+            }
+            TypeExpr::Trace(m) => {
+                let step = Shape::parts([("tapes", self.of(m, path))]);
+                Shape::parts([("last", step)])
+            }
+            TypeExpr::Named(name, args) if !self.open.contains(name) => {
+                self.open.push(name.clone());
+                let shape = self.declared(name, args, path);
+                self.open.pop();
+                shape
+            }
+            _ => {
+                self.found
+                    .extend(reachable.iter().filter(|s| !s.contains('.')).cloned());
+                Shape::Secret(reachable)
+            }
+        }
+    }
+
+    fn declared(&mut self, name: &str, args: &[TypeExpr], path: &str) -> Shape {
+        let core = self.core;
+        if let Some(s) = core.structs.iter().find(|s| s.name == name) {
+            let fields = s.fields.iter().map(|f| {
+                let ty = member_type(&f.ty, &s.type_params, args);
+                (f.name.clone(), self.named(&f.name, &ty, path))
+            });
+            return Shape::parts(fields.collect::<Vec<_>>());
+        }
+        if let Some(e) = core.enums.iter().find(|e| e.name == name) {
+            return self.variants(&e.variants, &e.type_params, args, path);
+        }
+        let Some(m) = core.machines.iter().find(|m| m.name == name) else {
+            return Shape::Clean;
+        };
+        let mut parts: Vec<(String, Shape)> = m
+            .tapes
+            .iter()
+            .map(|t| (t.name.clone(), self.named(&t.name, &t.ty, path)))
+            .collect();
+        parts.push((
+            "__state".to_owned(),
+            self.variants(&m.states, &[], &[], path),
+        ));
+        if let Some(event) = &m.emits {
+            parts.push(("__event".to_owned(), self.of(event, path)));
+        }
+        Shape::parts(parts)
+    }
+
+    fn variants(
+        &mut self,
+        variants: &[VariantDecl],
+        params: &[String],
+        args: &[TypeExpr],
+        path: &str,
+    ) -> Shape {
+        let mut parts = Vec::new();
+        for v in variants {
+            match &v.kind {
+                VariantKind::Unit => {}
+                VariantKind::Tuple(tys) => {
+                    for (i, ty) in tys.iter().enumerate() {
+                        let ty = member_type(ty, params, args);
+                        parts.push((format!("{}.{i}", v.name), self.of(&ty, path)));
+                    }
+                }
+                VariantKind::Struct(fields) => {
+                    for f in fields {
+                        let ty = member_type(&f.ty, params, args);
+                        let shape = self.named(&f.name, &ty, path);
+                        parts.push((format!("{}.{}", v.name, f.name), shape));
+                    }
+                }
+            }
+        }
+        Shape::parts(parts)
+    }
+}
+
+/// Shape of the declared tape or rule input `name`.
+fn declared_shape(
+    core: &CoreProgram,
+    name: &str,
+    ty: &TypeExpr,
+    secrets: &BTreeSet<String>,
+    found: &mut BTreeSet<String>,
+) -> Shape {
+    if secrets.contains(name) {
+        found.insert(name.to_owned());
+        Shape::secret(name)
+    } else {
+        initial_shape(core, ty, name, secrets, found)
+    }
+}
+
+fn field_binders(fields: &[FieldPat], out: &mut Vec<u32>) {
+    for f in fields {
+        match f {
+            FieldPat::Named(_, p) => binders(p, out),
+            FieldPat::Shorthand(v) => out.push(v.id),
+            FieldPat::Rest => {}
+        }
     }
 }
 
@@ -195,13 +424,7 @@ fn binders(p: &Pat, out: &mut Vec<u32>) {
         Pat::Some(i) | Pat::Ok(i) | Pat::Err(i) | Pat::ListSingle(i) => binders(i, out),
         Pat::Ctor { args, .. } => args.iter().for_each(|a| binders(a, out)),
         Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
-            for f in fields {
-                match f {
-                    FieldPat::Named(_, p) => binders(p, out),
-                    FieldPat::Shorthand(v) => out.push(v.id),
-                    FieldPat::Rest => {}
-                }
-            }
+            field_binders(fields, out);
         }
         Pat::Bits(fields) => {
             for f in fields {
@@ -220,6 +443,14 @@ fn binders(p: &Pat, out: &mut Vec<u32>) {
         | Pat::EqVar(_)
         | Pat::None
         | Pat::ListEmpty => {}
+    }
+}
+
+fn state_binders(p: &StatePat, out: &mut Vec<u32>) {
+    match p {
+        StatePat::Unit(_) => {}
+        StatePat::Tuple(_, pats) => pats.iter().for_each(|p| binders(p, out)),
+        StatePat::Struct(_, fields) => field_binders(fields, out),
     }
 }
 
@@ -355,7 +586,11 @@ const fn binary_variable_time(op: BinOp, mode: BinaryMode, scalar_operands: bool
     match mode {
         BinaryMode::Numeric(IntWidth::Int) | BinaryMode::Concat => true,
         BinaryMode::Numeric(
-            IntWidth::U8 | IntWidth::U16 | IntWidth::U32 | IntWidth::U64 | IntWidth::I64
+            IntWidth::U8
+            | IntWidth::U16
+            | IntWidth::U32
+            | IntWidth::U64
+            | IntWidth::I64
             | IntWidth::U256,
         ) => match op {
             BinOp::Add
@@ -484,6 +719,34 @@ impl<'a> Flow<'a> {
         self.violation(CtCanary::VariableTimeOnSecret, what, s)
     }
 
+    /// Shape of a variable in scope.
+    ///
+    /// # Errors
+    /// Fails for a variable that the analysis did not bind, since its secrets are unknown.
+    fn lookup(&self, v: &VarId) -> Result<Shape, GateFailure> {
+        self.env.get(&v.id).cloned().ok_or_else(|| {
+            GateFailure::new(
+                super::GateId::Q6,
+                BlameTarget::Toolchain,
+                format!(
+                    "variable `{v}` of `{}` has no secret-flow shape (fail closed)",
+                    self.owner
+                ),
+            )
+        })
+    }
+
+    fn bind_fields(&mut self, fields: &[FieldPat], shape: impl Fn(&str) -> Shape) {
+        for f in fields {
+            match f {
+                FieldPat::Named(name, sub) => self.bind(sub, &shape(name)),
+                FieldPat::Shorthand(v) => self.set(v.id, shape(v)),
+                FieldPat::Rest => {}
+            }
+        }
+    }
+
+    #[deny(clippy::wildcard_enum_match_arm)]
     pub(super) fn bind(&mut self, p: &Pat, s: &Shape) {
         match p {
             Pat::Bind(v) => self.set(v.id, s.clone()),
@@ -491,28 +754,128 @@ impl<'a> Flow<'a> {
                 self.set(v.id, s.clone());
                 self.bind(inner, s);
             }
-            Pat::Struct { fields, .. } | Pat::CtorStruct { fields, .. } => {
-                for f in fields {
-                    match f {
-                        FieldPat::Named(name, sub) => self.bind(sub, &s.field(name)),
-                        FieldPat::Shorthand(v) => self.set(v.id, s.field(v)),
-                        FieldPat::Rest => {}
-                    }
+            Pat::Struct { fields, .. } => self.bind_fields(fields, |f| s.field(f)),
+            Pat::CtorStruct {
+                variant, fields, ..
+            } => self.bind_fields(fields, |f| s.part(&format!("{variant}.{f}"))),
+            Pat::Ctor { variant, args, .. } => {
+                for (i, a) in args.iter().enumerate() {
+                    self.bind(a, &s.part(&format!("{variant}.{i}")));
                 }
+            }
+            Pat::Some(i) => self.bind(i, &s.part("Some")),
+            Pat::Ok(i) => self.bind(i, &s.part("Ok")),
+            Pat::Err(i) => self.bind(i, &s.part("Err")),
+            Pat::Tuple(a, b) => {
+                self.bind(a, &s.field("0"));
+                self.bind(b, &s.field("1"));
+            }
+            Pat::ListSingle(i) => self.bind(i, &s.field(ELEMENT)),
+            Pat::ListCons { head, tail } => {
+                self.bind(head, &s.field(ELEMENT));
+                self.bind(tail, s);
             }
             Pat::Or(a, b) => {
                 self.bind(a, s);
-                self.bind(b, s);
-            }
-            other => {
-                let flat = s.flat();
                 let mut ids = Vec::new();
-                binders(other, &mut ids);
-                for id in ids {
-                    self.set(id, flat.clone());
+                binders(a, &mut ids);
+                let left: Vec<(u32, Shape)> = ids
+                    .into_iter()
+                    .filter_map(|id| Some((id, self.env.get(&id)?.clone())))
+                    .collect();
+                self.bind(b, s);
+                for (id, shape) in left {
+                    let right = self.env.remove(&id).unwrap_or_default();
+                    self.set(id, right.join(shape));
                 }
             }
+            Pat::Bits(_) => {
+                let mut ids = Vec::new();
+                binders(p, &mut ids);
+                for id in ids {
+                    self.set(id, s.flat());
+                }
+            }
+            Pat::Wild
+            | Pat::Int(_)
+            | Pat::BigZ(_)
+            | Pat::U256(_)
+            | Pat::Float(..)
+            | Pat::Bool(_)
+            | Pat::Str(_)
+            | Pat::EqVar(_)
+            | Pat::None
+            | Pat::ListEmpty => {}
         }
+    }
+
+    fn field_tests(
+        &self,
+        fields: &[FieldPat],
+        shape: impl Fn(&str) -> Shape,
+    ) -> Result<Shape, GateFailure> {
+        let mut out = Shape::Clean;
+        for f in fields {
+            if let FieldPat::Named(name, sub) = f {
+                out = out.join(self.tests(sub, &shape(name))?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Secrets that decide whether the value `s` matches `p`, whose variables are bound.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn tests(&self, p: &Pat, s: &Shape) -> Result<Shape, GateFailure> {
+        let payload = |part: &str, inner: &Pat| -> Result<Shape, GateFailure> {
+            Ok(s.tag().join(self.tests(inner, &s.part(part))?))
+        };
+        let tested = match p {
+            Pat::Wild | Pat::Bind(_) => Shape::Clean,
+            Pat::At(_, inner) => self.tests(inner, s)?,
+            Pat::Struct { fields, .. } => self.field_tests(fields, |f| s.field(f))?,
+            Pat::CtorStruct {
+                variant, fields, ..
+            } => s
+                .tag()
+                .join(self.field_tests(fields, |f| s.part(&format!("{variant}.{f}")))?),
+            Pat::Ctor { variant, args, .. } => {
+                let mut out = s.tag();
+                for (i, a) in args.iter().enumerate() {
+                    out = out.join(self.tests(a, &s.part(&format!("{variant}.{i}")))?);
+                }
+                out
+            }
+            Pat::Some(i) => payload("Some", i)?,
+            Pat::Ok(i) => payload("Ok", i)?,
+            Pat::Err(i) => payload("Err", i)?,
+            Pat::Tuple(a, b) => self
+                .tests(a, &s.field("0"))?
+                .join(self.tests(b, &s.field("1"))?),
+            Pat::None | Pat::ListEmpty => s.tag(),
+            Pat::ListSingle(i) => s.tag().join(self.tests(i, &s.field(ELEMENT))?),
+            Pat::ListCons { head, tail } => s
+                .tag()
+                .join(self.tests(head, &s.field(ELEMENT))?)
+                .join(self.tests(tail, s)?),
+            Pat::Or(a, b) => self.tests(a, s)?.join(self.tests(b, s)?),
+            Pat::EqVar(v) => s.flat().join(self.lookup(v)?.flat()),
+            Pat::Int(_)
+            | Pat::BigZ(_)
+            | Pat::U256(_)
+            | Pat::Float(..)
+            | Pat::Bool(_)
+            | Pat::Str(_)
+            | Pat::Bits(_) => s.flat(),
+        };
+        Ok(tested.flat())
+    }
+
+    /// Binds `p` to a value of shape `s`; a match that a secret decides is a violation.
+    fn bind_tested(&mut self, what: &str, p: &Pat, s: &Shape) -> Result<Shape, GateFailure> {
+        self.bind(p, s);
+        let tested = self.tests(p, s)?;
+        self.branch(what, &tested)?;
+        Ok(tested)
     }
 
     fn builtin(&self, op: BuiltinOp, label: &str, args: &[Shape]) -> Result<Shape, GateFailure> {
@@ -523,6 +886,7 @@ impl<'a> Flow<'a> {
             Timing::SecretArgs(positions) => {
                 for &i in positions {
                     if let Some(a) = args.get(i) {
+                        let a = &if i == 0 { a.layout() } else { a.flat() };
                         self.vtime(
                             &format!(
                                 "secret-dependent index or length in `{label}` (argument {i})"
@@ -533,7 +897,10 @@ impl<'a> Flow<'a> {
                 }
             }
         }
-        Ok(joined)
+        match (op, args) {
+            (BuiltinOp::ListLen, [list]) => Ok(list.tag()),
+            _ => Ok(joined),
+        }
     }
 
     /// Shape of `name(args)`. A recursive call is re-analysed on the elementwise join of its
@@ -634,16 +1001,16 @@ impl<'a> Flow<'a> {
 
     fn eval_match(&mut self, scrutinee: &Expr, arms: &[(Pat, Expr)]) -> Result<Shape, GateFailure> {
         let s = self.eval(scrutinee)?;
-        let tested = if arms.len() > 1 {
-            arms.iter()
-                .fold(Shape::Clean, |acc, (p, _)| acc.join(pat_tests(p, &s)))
-        } else {
-            Shape::Clean
-        };
+        let mut tested = Shape::Clean;
+        for (p, _) in arms {
+            self.bind(p, &s);
+            if arms.len() > 1 {
+                tested = tested.join(self.tests(p, &s)?);
+            }
+        }
         self.branch("`match`", &tested)?;
         let mut out = tested;
-        for (p, body) in arms {
-            self.bind(p, &s);
+        for (_, body) in arms {
             out = out.join(self.eval(body)?);
         }
         Ok(out)
@@ -685,10 +1052,7 @@ impl<'a> Flow<'a> {
         let shapes = self.eval_args(args)?;
         match (target, builtin) {
             (CalleeTarget::Fn(_), _) => self.call_fn(callee, shapes),
-            (
-                CalleeTarget::Builtin(op),
-                _,
-            )
+            (CalleeTarget::Builtin(op), _)
             | (
                 CalleeTarget::Query(_)
                 | CalleeTarget::Law(_)
@@ -732,7 +1096,12 @@ impl<'a> Flow<'a> {
                 Ok(joined)
             }
             (QualTarget::Builtin(b), _) | (_, Some(b)) => self.builtin(*b, label, &shapes),
-            (QualTarget::Ctor { .. }, None) => Ok(joined),
+            (QualTarget::Ctor { variant, .. }, None) => Ok(Shape::parts(
+                shapes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, s)| (format!("{variant}.{i}"), s)),
+            )),
         }
     }
 
@@ -744,19 +1113,60 @@ impl<'a> Flow<'a> {
         elem_var: u32,
         body: &Expr,
     ) -> Result<Shape, GateFailure> {
-        let l = self.eval(list)?.flat();
-        self.branch("fold over a secret-length list", &l)?;
+        let l = self.eval(list)?;
+        self.branch("fold over a secret-length list", &l.tag())?;
         let mut acc = self.eval(init)?;
-        self.set(elem_var, l.clone());
+        self.set(elem_var, l.field(ELEMENT));
         for _ in 0..FOLD_FIXPOINT_ROUNDS {
             self.set(acc_var, acc.clone());
             let next = acc.clone().join(self.eval(body)?);
             if next == acc {
-                break;
+                return Ok(acc.join(l.tag()));
             }
             acc = next;
         }
-        Ok(acc.join(l))
+        Err(GateFailure::inconclusive(
+            super::GateId::Q6,
+            format!(
+                "secret flow through a fold in `{}` did not reach a fixed point in {FOLD_FIXPOINT_ROUNDS} rounds",
+                self.owner
+            ),
+        ))
+    }
+
+    fn eval_temporal(
+        &mut self,
+        trace: &Expr,
+        vars: [&VarId; 3],
+        clauses: &[QueryClause],
+        branches: [&Expr; 2],
+    ) -> Result<Shape, GateFailure> {
+        let t = self.eval(trace)?.flat();
+        self.branch("temporal match", &t)?;
+        for v in vars {
+            self.set(v.id, t.clone());
+        }
+        let mut out = t.clone();
+        for c in clauses {
+            let tested = match c {
+                QueryClause::Requires(e) => self.eval(e)?.flat(),
+                QueryClause::Let(p, e) => {
+                    let s = self.eval(e)?;
+                    self.bind(p, &s);
+                    self.tests(p, &s)?
+                }
+                QueryClause::RequiresForall { var, pred, .. } => {
+                    self.set(var.id, t.clone());
+                    self.eval(pred)?.flat()
+                }
+            };
+            self.branch("temporal clause", &tested)?;
+            out = out.join(tested);
+        }
+        for e in branches {
+            out = out.join(self.eval(e)?.flat());
+        }
+        Ok(out)
     }
 
     fn eval_struct_lit(
@@ -766,19 +1176,19 @@ impl<'a> Flow<'a> {
     ) -> Result<Shape, GateFailure> {
         let mut out = match base {
             Some(b) => self.eval(b)?,
-            None => Shape::Struct(BTreeMap::new()),
+            None => Shape::Parts(BTreeMap::new()),
         };
         for (f, value) in fields {
             let s = self.eval(value)?;
             out = match out {
-                Shape::Struct(mut m) => {
+                Shape::Parts(mut m) => {
                     m.insert(f.clone(), s);
-                    Shape::Struct(m)
+                    Shape::Parts(m)
                 }
                 other => other.join(s.flat()),
             };
         }
-        Ok(out)
+        Ok(out.capped())
     }
 
     #[expect(
@@ -788,15 +1198,13 @@ impl<'a> Flow<'a> {
     #[deny(clippy::wildcard_enum_match_arm)]
     pub(super) fn eval(&mut self, e: &Expr) -> Result<Shape, GateFailure> {
         match e {
-            Expr::Var(v, _) => Ok(self.env.get(&v.id).cloned().unwrap_or_default()),
+            Expr::Var(v, _) => self.lookup(v),
             Expr::Field { base, field, .. } => Ok(self.eval(base)?.field(field)),
             Expr::Let {
                 pat, value, body, ..
             } => {
                 let s = self.eval(value)?;
-                let tested = pat_tests(pat, &s);
-                self.branch("refutable `let` pattern", &tested)?;
-                self.bind(pat, &s);
+                let tested = self.bind_tested("refutable `let` pattern", pat, &s)?;
                 Ok(self.eval(body)?.join(tested))
             }
             Expr::If {
@@ -857,20 +1265,38 @@ impl<'a> Flow<'a> {
                 args.as_deref(),
             ),
             Expr::MethodCall { .. } | Expr::MachineInit { .. } | Expr::MachineRun { .. } => {
+                if let Expr::MachineRun {
+                    fields,
+                    handle_arms,
+                    ..
+                } = e
+                {
+                    let mut tapes = Shape::Clean;
+                    for (_, x) in fields {
+                        tapes = tapes.join(self.eval(x)?.flat());
+                    }
+                    let mut ids = Vec::new();
+                    for arm in handle_arms {
+                        state_binders(&arm.state_pat, &mut ids);
+                    }
+                    for id in ids {
+                        self.set(id, tapes.clone());
+                    }
+                }
                 let joined = self.children(e)?;
                 self.vtime("machine execution", &joined)?;
                 Ok(joined)
             }
             Expr::TemporalMatch {
-                trace, s1, mid, s2, ..
-            } => {
-                let t = self.eval(trace)?.flat();
-                self.branch("temporal match", &t)?;
-                for v in [s1, mid, s2] {
-                    self.set(v.id, t.clone());
-                }
-                Ok(self.children(e)?.join(t))
-            }
+                trace,
+                s1,
+                mid,
+                s2,
+                clauses,
+                then_br,
+                else_br,
+                ..
+            } => self.eval_temporal(trace, [s1, mid, s2], clauses, [then_br, else_br]),
             Expr::ListFold {
                 list,
                 init,
@@ -882,14 +1308,10 @@ impl<'a> Flow<'a> {
             Expr::Quantifier {
                 var, list_id, pred, ..
             } => {
-                let l = self
-                    .env
-                    .get(&list_id.id)
-                    .cloned()
-                    .unwrap_or_default()
-                    .flat();
+                let list = self.lookup(list_id)?;
+                let l = list.tag();
                 self.branch("quantifier over a secret-length list", &l)?;
-                self.set(var.id, l.clone());
+                self.set(var.id, list.field(ELEMENT));
                 Ok(self.eval(pred)?.flat().join(l))
             }
             Expr::Assert { cond, rest, .. } => {
@@ -902,15 +1324,13 @@ impl<'a> Flow<'a> {
                 Ok(r.join(c.flat()))
             }
             Expr::Try(inner, ..) => {
-                let s = self.eval(inner)?.flat();
-                self.branch("`?` propagation", &s)?;
-                Ok(s)
+                let s = self.eval(inner)?;
+                self.branch("`?` propagation", &s.tag())?;
+                Ok(s.part("Some").join(s.part("Ok")).join(s.part("Err").flat()))
             }
             Expr::IsPat { expr, pat, .. } => {
                 let s = self.eval(expr)?;
-                let tested = pat_tests(pat, &s);
-                self.branch("`is` pattern test", &tested)?;
-                Ok(tested)
+                self.bind_tested("`is` pattern test", pat, &s)
             }
             Expr::StructLit { base, fields, .. } => self.eval_struct_lit(base.as_deref(), fields),
             Expr::Unconstrained(..)
@@ -921,14 +1341,33 @@ impl<'a> Flow<'a> {
             | Expr::Bool(..)
             | Expr::Str(..)
             | Expr::Const(..)
-            | Expr::Tuple(..)
-            | Expr::Some(..)
-            | Expr::None(..)
-            | Expr::Ok(..)
-            | Expr::Err(..)
-            | Expr::CtorStruct { .. }
-            | Expr::List(..)
-            | Expr::ListCons { .. } => self.children(e),
+            | Expr::None(..) => Ok(Shape::Clean),
+            Expr::Some(x, _) => Ok(Shape::parts([("Some", self.eval(x)?)])),
+            Expr::Ok(x, _) => Ok(Shape::parts([("Ok", self.eval(x)?)])),
+            Expr::Err(x, _) => Ok(Shape::parts([("Err", self.eval(x)?)])),
+            Expr::Tuple(a, b, _) => Ok(Shape::parts([("0", self.eval(a)?), ("1", self.eval(b)?)])),
+            Expr::CtorStruct {
+                variant, fields, ..
+            } => {
+                let mut parts = Vec::new();
+                for (f, x) in fields {
+                    parts.push((format!("{variant}.{f}"), self.eval(x)?));
+                }
+                Ok(Shape::parts(parts))
+            }
+            Expr::List(items, _) => {
+                let mut element = Shape::Clean;
+                for x in items {
+                    element = element.join(self.eval(x)?);
+                }
+                Ok(Shape::parts([(ELEMENT, element)]))
+            }
+            Expr::ListCons { head, tail, .. } => {
+                let head = self.eval(head)?;
+                let tail = self.eval(tail)?;
+                let list = Shape::parts([(ELEMENT, head.join(tail.field(ELEMENT)))]);
+                Ok(list.join(tail.tag()))
+            }
         }
     }
 }
@@ -964,44 +1403,75 @@ fn bind_state_pat(
     flow: &mut Flow<'_>,
     from: &StatePat,
     payload: &Shape,
-    secrets: &BTreeSet<String>,
-    found: &mut BTreeSet<String>,
 ) -> Result<(), GateFailure> {
-    let field_shape = |name: &str, found: &mut BTreeSet<String>| {
-        if secrets.contains(name) {
-            found.insert(name.to_owned());
-            Shape::secret(name).join(payload.clone())
-        } else {
-            payload.clone()
-        }
-    };
+    let what = "refutable typestate payload pattern";
     match from {
         StatePat::Unit(_) => {}
-        StatePat::Tuple(_, pats) => {
-            for p in pats {
-                flow.branch(
-                    "refutable typestate payload pattern",
-                    &pat_tests(p, payload),
-                )?;
-                flow.bind(p, payload);
+        StatePat::Tuple(state, pats) => {
+            for (i, p) in pats.iter().enumerate() {
+                flow.bind_tested(what, p, &payload.part(&format!("{state}.{i}")))?;
             }
         }
-        StatePat::Struct(_, fields) => {
-            for f in fields {
-                match f {
-                    FieldPat::Named(name, p) => {
-                        let s = field_shape(name, found);
-                        flow.branch("refutable typestate payload pattern", &pat_tests(p, &s))?;
-                        flow.bind(p, &s);
-                    }
-                    FieldPat::Shorthand(v) => {
-                        let s = field_shape(v, found);
-                        flow.set(v.id, s);
-                    }
-                    FieldPat::Rest => {}
-                }
-            }
+        StatePat::Struct(state, fields) => {
+            let shape = |f: &str| payload.part(&format!("{state}.{f}"));
+            flow.bind_fields(fields, shape);
+            let tested = flow.field_tests(fields, shape)?;
+            flow.branch(what, &tested)?;
         }
+    }
+    Ok(())
+}
+
+/// Binds the tapes and inputs that are in scope on entry of `r`.
+fn bind_inputs(
+    flow: &mut Flow<'_>,
+    r: &RuleDecl,
+    tapes: &BTreeMap<&str, Shape>,
+    secrets: &BTreeSet<String>,
+    found: &mut BTreeSet<String>,
+) {
+    for (name, id) in &r.inputs {
+        let input = r
+            .input
+            .iter()
+            .chain(&r.extra_inputs)
+            .find(|(n, _)| n == name);
+        if let Some((_, ty)) = input {
+            flow.set(*id, declared_shape(flow.core, name, ty, secrets, found));
+        } else if let Some(s) = tapes.get(name.as_str()) {
+            flow.set(*id, s.clone());
+        }
+    }
+}
+
+/// Matches the tape patterns of `r`. A variable that two patterns bind compares both tapes.
+fn bind_tapes(
+    flow: &mut Flow<'_>,
+    r: &RuleDecl,
+    tapes: &BTreeMap<&str, Shape>,
+) -> Result<(), GateFailure> {
+    let mut bound = Vec::new();
+    if let Some(trans) = &r.state_trans {
+        state_binders(&trans.from, &mut bound);
+    }
+    let mut bound: BTreeSet<u32> = bound.into_iter().collect();
+    for d in &r.diffs {
+        let s = tapes.get(d.tape.as_str()).cloned().unwrap_or_default();
+        let mut ids = Vec::new();
+        binders(&d.pat, &mut ids);
+        let ids: BTreeSet<u32> = ids.into_iter().collect();
+        let repeated: Vec<(u32, Shape)> = ids
+            .intersection(&bound)
+            .filter_map(|id| Some((*id, flow.env.get(id)?.clone())))
+            .collect();
+        let what = format!("refutable pattern on tape `{}`", d.tape);
+        flow.bind_tested(&what, &d.pat, &s)?;
+        for (id, earlier) in repeated {
+            let both = s.flat().join(earlier.flat());
+            flow.branch(&what, &both)?;
+            flow.set(id, both);
+        }
+        bound.extend(ids);
     }
     Ok(())
 }
@@ -1062,8 +1532,8 @@ pub(super) fn ct_machine(
     Ok(m.rules.len())
 }
 
-/// Tape and typestate-payload shapes start from the claim (a tape or payload field named by a
-/// secret is secret) and grow with every value a rule writes into them, until no rule changes
+/// Tape, rule-input and typestate-payload shapes start from the claim (a tape, input or field named
+/// by a secret is secret); tapes and payloads grow with every value a rule writes into them, until no rule changes
 /// them; every rule is checked under the final shapes.
 fn machine_flow(
     core: &CoreProgram,
@@ -1075,24 +1545,17 @@ fn machine_flow(
         .tapes
         .iter()
         .map(|t| {
-            let s = if secrets.contains(&t.name) {
-                found.insert(t.name.clone());
-                Shape::secret(&t.name)
-            } else {
-                initial_shape(core, &t.ty, &t.name, secrets, found)
-            };
+            let s = declared_shape(core, &t.name, &t.ty, secrets, found);
             (t.name.as_str(), s)
         })
         .collect();
-    let mut payload = Shape::Clean;
-    for v in &m.states {
-        if let VariantKind::Struct(fields) = &v.kind {
-            for fd in fields.iter().filter(|fd| secrets.contains(&fd.name)) {
-                found.insert(fd.name.clone());
-                payload = payload.join(Shape::secret(&fd.name));
-            }
-        }
+    let mut payload = InitialShape {
+        core,
+        secrets,
+        found,
+        open: Vec::new(),
     }
+    .variants(&m.states, &[], &[], "");
     for _ in 0..MACHINE_FIXPOINT_ROUNDS {
         let mut next_tapes = tapes.clone();
         let mut next_payload = payload.clone();
@@ -1102,17 +1565,11 @@ fn machine_flow(
                 FlowMode::ConstantTime,
                 format!("rule::{}::{}", m.name, r.name),
             );
+            bind_inputs(&mut flow, r, &tapes, secrets, found);
             if let Some(trans) = &r.state_trans {
-                bind_state_pat(&mut flow, &trans.from, &payload, secrets, found)?;
+                bind_state_pat(&mut flow, &trans.from, &payload)?;
             }
-            for d in &r.diffs {
-                let s = tapes.get(d.tape.as_str()).cloned().unwrap_or_default();
-                flow.branch(
-                    &format!("refutable pattern on tape `{}`", d.tape),
-                    &pat_tests(&d.pat, &s),
-                )?;
-                flow.bind(&d.pat, &s);
-            }
+            bind_tapes(&mut flow, r, &tapes)?;
             for wc in &r.where_clauses {
                 match wc {
                     WhereClause::Requires(c) => {
@@ -1121,8 +1578,7 @@ fn machine_flow(
                     }
                     WhereClause::Let(p, e) => {
                         let s = flow.eval(e)?;
-                        flow.branch("refutable `let` pattern", &pat_tests(p, &s))?;
-                        flow.bind(p, &s);
+                        flow.bind_tested("refutable `let` pattern", p, &s)?;
                     }
                     WhereClause::Emit(e) => {
                         flow.eval(e)?;
@@ -1138,7 +1594,7 @@ fn machine_flow(
                 }
             }
             if let Some(trans) = &r.state_trans {
-                next_payload = next_payload.join(flow.eval(&trans.to)?.flat());
+                next_payload = next_payload.join(flow.eval(&trans.to)?);
             }
             if let Some(ret) = &r.ret_expr {
                 flow.eval(ret)?;
@@ -1172,16 +1628,50 @@ const SECRET_VARIANTS: usize = 8;
 /// Configurations probed per machine.
 const MAX_FAMILIES: usize = 256;
 const SAMPLES_PER_TYPE: usize = 4;
-const SAMPLE_DEPTH: usize = 3;
+const SAMPLE_DEPTH: usize = 5;
 const MAX_ARG_ROWS: usize = 8;
 
-/// Runs that share the initial typestate, the public tapes and the rule calls, and differ only in
-/// the secrets.
+/// A rule call whose argument lists differ only in secrets.
+#[derive(Clone)]
+struct Call {
+    rule: String,
+    /// Arguments with their rendering; never empty.
+    args: Vec<(Vec<Expr>, String)>,
+}
+
+/// Runs that share the initial typestate, the public tapes and the public arguments of the rule
+/// calls, and differ only in the secrets.
 struct Family {
     core: usize,
-    runs: Vec<BTreeMap<String, Val>>,
-    script: Vec<(String, Vec<Expr>)>,
+    /// Tapes that differ only in secrets; never empty.
+    tapes: Vec<BTreeMap<String, Val>>,
+    script: Vec<Call>,
     reachability: Reachability,
+}
+
+impl Family {
+    fn calls<'a>(&'a self, label: Option<&'a Call>) -> impl Iterator<Item = &'a Call> {
+        self.script.iter().chain(label)
+    }
+
+    /// Number of runs that end in `label`. When both tapes and arguments carry secrets, the
+    /// second half pairs them differently, so that equal and unequal secrets meet.
+    fn runs(&self, label: Option<&Call>) -> usize {
+        let args = self.calls(label).map(|c| c.args.len()).max().unwrap_or(1);
+        if args > 1 && self.tapes.len() > 1 {
+            2 * args.max(self.tapes.len())
+        } else {
+            args.max(self.tapes.len())
+        }
+    }
+
+    fn tapes_of(&self, run: usize) -> &BTreeMap<String, Val> {
+        &self.tapes[run % self.tapes.len()]
+    }
+
+    fn args_of<'a>(&self, call: &'a Call, run: usize) -> &'a (Vec<Expr>, String) {
+        &call.args[(run + run / self.tapes.len().max(call.args.len())) % call.args.len()]
+    }
 }
 
 /// What one step shows to an observer who does not know the secrets.
@@ -1296,24 +1786,25 @@ fn two_run(
     shapes: Option<&MachineShapes>,
 ) -> Result<TwoRun, String> {
     let prober = Prober::new(core, m, shapes)?;
-    let types = TypeGen::new(core);
-    let labels = rule_labels(m, &types);
+    let variants = Variants::new(core, secrets);
+    let labels = rule_labels(m, &variants);
+    let secret_calls = labels.iter().flatten().any(|c| c.args.len() > 1);
     let mut queue: VecDeque<Family> = VecDeque::new();
-    for (tapes, script) in test_runs(core, m) {
-        let runs = secret_variants(core, m, secrets, &types, &tapes);
+    for (row, script) in test_runs(core, m, &variants) {
+        let tapes = variants.tapes(m, &row);
         queue.extend((0..=script.len()).map(|n| Family {
             core: 0,
-            runs: runs.clone(),
+            tapes: tapes.clone(),
             script: script[..n].to_vec(),
             reachability: Reachability::Reached,
         }));
     }
-    let rows = public_rows(m, &types);
+    let rows = public_rows(m, &variants.types);
     let sampled: VecDeque<Family> = (0..prober.cores.len())
         .flat_map(|core| rows.iter().map(move |row| (core, row)))
         .map(|(index, row)| Family {
             core: index,
-            runs: secret_variants(core, m, secrets, &types, row),
+            tapes: variants.tapes(m, row),
             script: Vec::new(),
             reachability: Reachability::Unreached,
         })
@@ -1323,15 +1814,14 @@ fn two_run(
         let mut seen = BTreeSet::new();
         let mut families = 0;
         while let Some(family) = queue.pop_front() {
-            if family.runs.len() < 2 || families >= MAX_FAMILIES {
+            if (family.runs(None) < 2 && !secret_calls) || families >= MAX_FAMILIES {
                 continue;
             }
             families += 1;
             for label in &labels {
-                let steps: Vec<(Observed, Option<(String, String)>)> = family
-                    .runs
-                    .iter()
-                    .map(|tapes| prober.step(&family, tapes, label.as_ref()))
+                let steps: Vec<(Observed, Option<(String, String)>)> = (0..family
+                    .runs(label.as_ref()))
+                    .map(|run| prober.step(&family, run, label.as_ref()))
                     .collect();
                 let mut first = 0;
                 for (i, (b, _)) in steps.iter().enumerate().skip(1) {
@@ -1352,13 +1842,10 @@ fn two_run(
                 };
                 if seen.insert((family.core, end.clone())) {
                     let mut script = family.script.clone();
-                    let args = label
-                        .as_ref()
-                        .map_or_else(Vec::new, |(_, args)| args.clone());
-                    script.push((fired.clone(), args));
+                    script.push(label.clone().unwrap_or_else(|| automatic_call(fired)));
                     queue.push_back(Family {
                         core: family.core,
-                        runs: family.runs.clone(),
+                        tapes: family.tapes.clone(),
                         script,
                         reachability: family.reachability,
                     });
@@ -1436,16 +1923,16 @@ impl<'a> Prober<'a> {
         })
     }
 
-    /// Runs `family`'s calls and then `label` (`None` = the first enabled automatic rule) on
-    /// `tapes`. A completed step also returns the fired rule and its full configuration.
+    /// Run number `run` of `family`'s calls and then `label` (`None` = the first enabled automatic
+    /// rule). A completed step also returns the fired rule and its full configuration.
     fn step(
         &self,
         family: &Family,
-        tapes: &BTreeMap<String, Val>,
-        label: Option<&(String, Vec<Expr>)>,
+        run: usize,
+        label: Option<&Call>,
     ) -> (Observed, Option<(String, String)>) {
         let mut hits = BTreeMap::new();
-        let automatic: Vec<(String, Vec<Expr>)>;
+        let automatic: Vec<Call>;
         let candidates = if let Some(l) = label {
             std::slice::from_ref(l)
         } else {
@@ -1454,12 +1941,13 @@ impl<'a> Prober<'a> {
                 .rules
                 .iter()
                 .filter(|r| !is_input_rule(r))
-                .map(|r| (r.name.clone(), Vec::new()))
+                .map(|r| automatic_call(&r.name))
                 .collect();
             &automatic
         };
-        for (rule, args) in candidates {
-            let (outcome, coverage) = self.run(family, tapes, rule, args);
+        for call in candidates {
+            let rule = &call.rule;
+            let (outcome, coverage) = self.run(family, run, call);
             count_hits(&coverage, &mut hits);
             let outcome = match outcome {
                 EvalOutcome::Finished(end) => {
@@ -1483,16 +1971,11 @@ impl<'a> Prober<'a> {
         (Observed { outcome, hits }, None)
     }
 
-    fn run(
-        &self,
-        family: &Family,
-        tapes: &BTreeMap<String, Val>,
-        rule: &str,
-        args: &[Expr],
-    ) -> (EvalOutcome, RichCaseCoverage) {
+    fn run(&self, family: &Family, run: usize, last: &Call) -> (EvalOutcome, RichCaseCoverage) {
         let name = &self.machine.name;
         let trace = CoreTy::Trace(name.clone());
-        let fields = tapes
+        let fields = family
+            .tapes_of(run)
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), literal(v)?)))
             .collect();
@@ -1502,16 +1985,14 @@ impl<'a> Prober<'a> {
             hook_binds: Vec::new(),
             result_ty: trace.clone(),
         };
-        let last = (rule.to_owned(), args.to_vec());
-        let body = family.script.iter().chain(std::iter::once(&last)).fold(
-            init,
-            |base, (method, args)| Expr::MethodCall {
+        let body = family
+            .calls(Some(last))
+            .fold(init, |base, call| Expr::MethodCall {
                 base: Box::new(base),
-                method: method.clone(),
-                args: args.clone(),
+                method: call.rule.clone(),
+                args: family.args_of(call, run).0.clone(),
                 result_ty: trace.clone(),
-            },
-        );
+            });
         let (core, schema) = &self.cores[family.core];
         eval_test_with_shared_schema(core, &last_step(name, body), schema, &BTreeMap::new())
     }
@@ -1538,8 +2019,8 @@ impl<'a> Prober<'a> {
             })
             .collect();
         let state = match &**state {
-            Val::Ctor(_, name, _) | Val::CtorStruct(_, name, _) if shapes.payload.is_secret() => {
-                name.clone()
+            Val::Ctor(_, name, _) | Val::CtorStruct(_, name, _) => {
+                clean_part(state, &shapes.payload).unwrap_or_else(|| name.clone())
             }
             other => format!("{other:?}"),
         };
@@ -1549,12 +2030,12 @@ impl<'a> Prober<'a> {
     fn describe(
         &self,
         family: &Family,
-        label: Option<&(String, Vec<Expr>)>,
+        label: Option<&Call>,
         (first, a): (usize, &Observed),
         (second, b): (usize, &Observed),
     ) -> String {
-        let calls: Vec<&str> = family.script.iter().map(|(r, _)| r.as_str()).collect();
-        let step = label.map_or("the automatic step", |(r, _)| r.as_str());
+        let calls: Vec<&str> = family.script.iter().map(|c| c.rule.as_str()).collect();
+        let step = label.map_or("the automatic step", |c| c.rule.as_str());
         let why = if a.outcome == b.outcome {
             a.hits
                 .keys()
@@ -1573,10 +2054,29 @@ impl<'a> Prober<'a> {
         } else {
             format!("{:?} vs {:?}", a.outcome, b.outcome)
         };
+        let mut args = String::new();
+        for c in family.calls(label).filter(|c| c.args.len() > 1) {
+            let shown = |run| &family.args_of(c, run).1;
+            let _ = write!(
+                args,
+                ", `{}` on {} vs {}",
+                c.rule,
+                shown(first),
+                shown(second)
+            );
+        }
         format!(
-            "after {calls:?}, `{step}` from {:?} vs {:?}: {why}",
-            family.runs[first], family.runs[second]
+            "after {calls:?}, `{step}` from {:?} vs {:?}{args}: {why}",
+            family.tapes_of(first),
+            family.tapes_of(second)
         )
+    }
+}
+
+fn automatic_call(rule: &str) -> Call {
+    Call {
+        rule: rule.to_owned(),
+        args: vec![(Vec::new(), String::new())],
     }
 }
 
@@ -1753,6 +2253,20 @@ fn literal(v: &Val) -> Option<Expr> {
                 )
             })
         }
+        Val::Set(items) => {
+            let items = all(&mut items.iter())?;
+            let ty = CoreTy::Set(element(items.first()));
+            let empty = builtin("Set", "empty", BuiltinOp::SetEmpty, Vec::new(), ty.clone());
+            items.into_iter().fold(empty, |set, x| {
+                builtin(
+                    "Set",
+                    "insert",
+                    BuiltinOp::SetInsert,
+                    vec![set, x],
+                    ty.clone(),
+                )
+            })
+        }
         _ => return declared_literal(v),
     })
 }
@@ -1802,43 +2316,91 @@ fn declared_literal(v: &Val) -> Option<Expr> {
 
 /// Rendering of the clean parts of `v`, or `None` when all of it is secret.
 fn clean_part(v: &Val, shape: &Shape) -> Option<String> {
-    match (shape, v) {
-        (Shape::Clean, _) => Some(format!("{v:?}")),
-        (Shape::Struct(shapes), Val::Struct(_, fields)) => {
-            let parts: Vec<String> = fields
-                .iter()
-                .filter_map(|(k, v)| {
-                    let shape = shapes.get(k).cloned().unwrap_or_default();
-                    Some(format!("{k}: {}", clean_part(v, &shape)?))
-                })
-                .collect();
-            Some(format!("{{{}}}", parts.join(", ")))
-        }
-        (Shape::Secret(_) | Shape::Struct(_), _) => None,
+    if matches!(shape, Shape::Clean) {
+        return Some(format!("{v:?}"));
     }
+    if matches!(shape, Shape::Secret(_)) {
+        return None;
+    }
+    let part = |v: &Val, s: Shape| clean_part(v, &s).unwrap_or_else(|| "_".to_owned());
+    let record = |fields: &BTreeMap<String, Val>, shape: &dyn Fn(&str) -> Shape| {
+        let parts: Vec<String> = fields
+            .iter()
+            .filter_map(|(k, v)| Some(format!("{k}: {}", clean_part(v, &shape(k))?)))
+            .collect();
+        format!("{{{}}}", parts.join(", "))
+    };
+    let list = |vs: &mut dyn Iterator<Item = String>| vs.collect::<Vec<_>>().join(", ");
+    Some(match v {
+        Val::Struct(_, fields) => record(fields, &|k| shape.field(k)),
+        Val::Some(x) => format!("Some({})", part(x, shape.part("Some"))),
+        Val::Ok(x) => format!("Ok({})", part(x, shape.part("Ok"))),
+        Val::Err(x) => format!("Err({})", part(x, shape.part("Err"))),
+        Val::Tuple(a, b) => format!(
+            "({}, {})",
+            part(a, shape.field("0")),
+            part(b, shape.field("1"))
+        ),
+        Val::List(xs) => format!(
+            "[{}]",
+            list(&mut xs.iter().map(|x| part(x, shape.field(ELEMENT))))
+        ),
+        Val::Set(xs) => format!("{} element(s)", xs.len()),
+        Val::Map(m) if shape.field(KEY).is_secret() => format!("{} entries", m.len()),
+        Val::Map(m) => format!(
+            "{{{}}}",
+            list(
+                &mut m
+                    .iter()
+                    .map(|(k, v)| format!("{k:?}: {}", part(v, shape.field(VALUE))))
+            )
+        ),
+        Val::Ctor(_, name, args) => format!(
+            "{name}({})",
+            list(
+                &mut args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| part(x, shape.part(&format!("{name}.{i}"))))
+            )
+        ),
+        Val::CtorStruct(_, name, fields) => format!(
+            "{name} {}",
+            record(fields, &|k| shape.part(&format!("{name}.{k}")))
+        ),
+        Val::None => "None".to_owned(),
+        _ => return None,
+    })
+}
+
+fn inputs(r: &RuleDecl) -> Vec<(&str, &TypeExpr)> {
+    r.input
+        .iter()
+        .chain(&r.extra_inputs)
+        .map(|(n, ty)| (n.as_str(), ty))
+        .collect()
 }
 
 /// `None` for the automatic step, then every callable rule with sampled public arguments.
-fn rule_labels(m: &CoreMachine, types: &TypeGen<'_>) -> Vec<Option<(String, Vec<Expr>)>> {
+fn rule_labels(m: &CoreMachine, variants: &Variants<'_>) -> Vec<Option<Call>> {
     let mut labels = Vec::new();
     if m.rules.iter().any(|r| !is_input_rule(r)) {
         labels.push(None);
     }
     for r in m.rules.iter().filter(|r| is_input_rule(r)) {
-        let columns: Vec<Vec<Expr>> = r
-            .input
+        let columns: Vec<Vec<Val>> = inputs(r)
             .iter()
-            .chain(&r.extra_inputs)
             .map(|(_, ty)| {
-                types
-                    .samples(ty, SAMPLE_DEPTH, SAMPLES_PER_TYPE)
-                    .iter()
-                    .filter_map(literal)
-                    .collect()
+                let mut values = variants.types.samples(ty, SAMPLE_DEPTH, SAMPLES_PER_TYPE);
+                values.retain(|v| literal(v).is_some());
+                values
             })
             .collect();
         for args in rows(&columns, MAX_ARG_ROWS) {
-            labels.push(Some((r.name.clone(), args)));
+            labels.push(Some(Call {
+                rule: r.name.clone(),
+                args: variants.args(r, &args),
+            }));
         }
     }
     labels
@@ -1889,100 +2451,188 @@ fn public_rows(m: &CoreMachine, types: &TypeGen<'_>) -> Vec<BTreeMap<String, Val
         .collect()
 }
 
-/// Copies of `tapes` with distinct secrets and equal public inputs. A secret takes the sampled
-/// values of its type and the public values it can be compared with.
-fn secret_variants(
-    core: &CoreProgram,
-    m: &CoreMachine,
-    secrets: &BTreeSet<String>,
-    types: &TypeGen<'_>,
-    row: &BTreeMap<String, Val>,
-) -> Vec<BTreeMap<String, Val>> {
-    let mut public: Vec<(TypeExpr, Val)> = Vec::new();
-    let mut leaves = 0;
-    for t in &m.tapes {
-        if let Some(v) = row.get(&t.name) {
-            let mut v = v.clone();
-            for_each_leaf(
-                core,
-                &t.ty,
-                &t.name,
-                &mut v,
-                secrets,
-                &mut |ty, v, secret| {
-                    if secret {
-                        leaves += 1;
-                    } else {
-                        public.push((ty.clone(), v.clone()));
-                    }
-                },
-            );
-        }
-    }
-    let mut out = vec![row.clone()];
-    if leaves == 0 {
-        return out;
-    }
-    for spread in 0..leaves.min(2) {
-        for pick in 0..SECRET_VARIANTS {
-            let mut variant = row.clone();
-            let mut leaf = 0;
-            for t in &m.tapes {
-                let Some(v) = variant.get_mut(&t.name) else {
-                    continue;
-                };
-                for_each_leaf(core, &t.ty, &t.name, v, secrets, &mut |ty, v, secret| {
-                    if !secret {
-                        return;
-                    }
-                    let mut values: Vec<Val> = public
-                        .iter()
-                        .filter(|(other, _)| other == ty)
-                        .map(|(_, v)| v.clone())
-                        .collect();
-                    values.extend(types.samples(ty, SAMPLE_DEPTH, SECRET_VARIANTS));
-                    values.retain(|v| literal(v).is_some());
-                    if !values.is_empty() {
-                        *v = values[(pick + leaf * spread) % values.len()].clone();
-                    }
-                    leaf += 1;
-                });
-            }
-            if !out.contains(&variant) {
-                out.push(variant);
-            }
-        }
-    }
-    out
+/// Values with distinct secrets and equal public parts.
+struct Variants<'a> {
+    core: &'a CoreProgram,
+    secrets: &'a BTreeSet<String>,
+    types: TypeGen<'a>,
 }
 
-/// Visits the outermost secret values and the remaining public leaves of `v`, with the same naming
-/// of secrets as [`initial_shape`].
-fn for_each_leaf(
-    core: &CoreProgram,
-    ty: &TypeExpr,
-    path: &str,
-    v: &mut Val,
-    secrets: &BTreeSet<String>,
-    f: &mut dyn FnMut(&TypeExpr, &mut Val, bool),
-) {
-    let name = path.rsplit('.').next().unwrap_or(path);
-    if secrets.contains(path) || secrets.contains(name) {
-        f(ty, v, true);
-        return;
+impl<'a> Variants<'a> {
+    fn new(core: &'a CoreProgram, secrets: &'a BTreeSet<String>) -> Self {
+        Self {
+            core,
+            secrets,
+            types: TypeGen::new(core),
+        }
     }
-    if let (TypeExpr::Named(sname, _), Val::Struct(_, fields)) = (ty, &mut *v)
-        && let Some(s) = core.structs.iter().find(|s| &s.name == sname)
-    {
-        for fd in &s.fields {
-            if let Some(field) = fields.get_mut(&fd.name) {
-                let path = format!("{path}.{}", fd.name);
-                for_each_leaf(core, &fd.ty, &path, field, secrets, f);
+
+    fn tapes(&self, m: &CoreMachine, row: &BTreeMap<String, Val>) -> Vec<BTreeMap<String, Val>> {
+        let slots: Vec<(&str, &TypeExpr)> =
+            m.tapes.iter().map(|t| (t.name.as_str(), &t.ty)).collect();
+        let values: Option<Vec<Val>> = slots.iter().map(|(n, _)| row.get(*n).cloned()).collect();
+        let Some(values) = values else {
+            return vec![row.clone()];
+        };
+        self.of(&slots, &values)
+            .into_iter()
+            .map(|vs| slots.iter().map(|(n, _)| (*n).to_owned()).zip(vs).collect())
+            .collect()
+    }
+
+    fn args(&self, r: &RuleDecl, args: &[Val]) -> Vec<(Vec<Expr>, String)> {
+        self.of(&inputs(r), args)
+            .iter()
+            .filter_map(|vs| {
+                let exprs = vs.iter().map(literal).collect::<Option<Vec<_>>>()?;
+                Some((exprs, format!("{vs:?}")))
+            })
+            .collect()
+    }
+
+    /// Copies of the declared `slots` holding `row`, which is the first copy. A secret takes the
+    /// sampled values of its type and the public values it can be compared with.
+    fn of(&self, slots: &[(&str, &TypeExpr)], row: &[Val]) -> Vec<Vec<Val>> {
+        let mut public: Vec<(TypeExpr, Val)> = Vec::new();
+        let mut leaves = 0;
+        for ((name, ty), v) in slots.iter().zip(row) {
+            self.for_each_leaf(ty, name, &mut v.clone(), &mut |ty, v, secret| {
+                if secret {
+                    leaves += 1;
+                } else {
+                    public.push((ty.clone(), v.clone()));
+                }
+            });
+        }
+        let mut out = vec![row.to_vec()];
+        for spread in 0..leaves.min(2) {
+            for pick in 0..SECRET_VARIANTS {
+                let mut variant = row.to_vec();
+                let mut leaf = 0;
+                for ((name, ty), v) in slots.iter().zip(&mut variant) {
+                    self.for_each_leaf(ty, name, v, &mut |ty, v, secret| {
+                        if !secret {
+                            return;
+                        }
+                        let mut values: Vec<Val> = public
+                            .iter()
+                            .filter(|(other, _)| other == ty)
+                            .map(|(_, v)| v.clone())
+                            .collect();
+                        values.extend(self.types.samples(ty, SAMPLE_DEPTH, SECRET_VARIANTS));
+                        values.retain(|v| literal(v).is_some());
+                        if !values.is_empty() {
+                            *v = values[(pick + leaf * spread) % values.len()].clone();
+                        }
+                        leaf += 1;
+                    });
+                }
+                if !out.contains(&variant) {
+                    out.push(variant);
+                }
             }
         }
-        return;
+        out
     }
-    f(ty, v, false);
+
+    /// Visits the outermost secret values of `v` and every part that holds no secret, with the
+    /// same naming of secrets as [`initial_shape`]. A set or map keeps its size.
+    fn for_each_leaf(
+        &self,
+        ty: &TypeExpr,
+        path: &str,
+        value: &mut Val,
+        visit: &mut dyn FnMut(&TypeExpr, &mut Val, bool),
+    ) {
+        let name = path.rsplit('.').next().unwrap_or(path);
+        if secret_name(self.secrets, path, name).is_some() {
+            visit(ty, value, true);
+            return;
+        }
+        if reachable_secrets(self.core, ty, self.secrets).is_empty() {
+            visit(ty, value, false);
+        }
+        match (ty, value) {
+            (TypeExpr::Option(t), Val::Some(x))
+            | (TypeExpr::Result(t, _), Val::Ok(x))
+            | (TypeExpr::Result(_, t), Val::Err(x)) => self.for_each_leaf(t, path, x, visit),
+            (TypeExpr::Tuple(left, right, _), Val::Tuple(x, y)) => {
+                self.for_each_leaf(left, path, x, visit);
+                self.for_each_leaf(right, path, y, visit);
+            }
+            (TypeExpr::List(t), Val::List(xs)) => {
+                let mut items = xs.to_vec();
+                for x in &mut items {
+                    self.for_each_leaf(t, path, x, visit);
+                }
+                *xs = items.into();
+            }
+            (TypeExpr::Set(t), Val::Set(xs)) => {
+                let mut items: Vec<Val> = xs.iter().cloned().collect();
+                for x in &mut items {
+                    self.for_each_leaf(t, path, x, visit);
+                }
+                let changed: BTreeSet<Val> = items.into_iter().collect();
+                if changed.len() == xs.len() {
+                    *xs = changed;
+                }
+            }
+            (TypeExpr::Map(key_ty, item_ty), Val::Map(map)) => {
+                let mut entries: Vec<(Val, Val)> = map
+                    .iter()
+                    .map(|(key, item)| (key.clone(), item.clone()))
+                    .collect();
+                for (key, item) in &mut entries {
+                    self.for_each_leaf(key_ty, path, key, visit);
+                    self.for_each_leaf(item_ty, path, item, visit);
+                }
+                let changed: BTreeMap<Val, Val> = entries.into_iter().collect();
+                if changed.len() == map.len() {
+                    *map = Arc::new(changed);
+                }
+            }
+            (TypeExpr::Named(name, args), Val::Struct(_, values)) => {
+                if let Some(s) = self.core.structs.iter().find(|s| &s.name == name) {
+                    self.field_leaves(&s.fields, (&s.type_params, args), path, values, visit);
+                }
+            }
+            (TypeExpr::Named(name, args), Val::Ctor(_, variant, values)) => {
+                if let Some((VariantKind::Tuple(tys), params)) = self.variant(name, variant) {
+                    for (ty, v) in tys.iter().zip(values) {
+                        self.for_each_leaf(&member_type(ty, params, args), path, v, visit);
+                    }
+                }
+            }
+            (TypeExpr::Named(name, args), Val::CtorStruct(_, variant, values)) => {
+                if let Some((VariantKind::Struct(fields), params)) = self.variant(name, variant) {
+                    self.field_leaves(fields, (params, args), path, values, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn variant(&self, name: &str, variant: &str) -> Option<(&'a VariantKind, &'a [String])> {
+        let e = self.core.enums.iter().find(|e| e.name == name)?;
+        let v = e.variants.iter().find(|v| v.name == variant)?;
+        Some((&v.kind, &e.type_params))
+    }
+
+    fn field_leaves(
+        &self,
+        fields: &[FieldDecl],
+        (params, args): (&[String], &[TypeExpr]),
+        path: &str,
+        values: &mut BTreeMap<String, Val>,
+        f: &mut dyn FnMut(&TypeExpr, &mut Val, bool),
+    ) {
+        for fd in fields {
+            if let Some(v) = values.get_mut(&fd.name) {
+                let ty = member_type(&fd.ty, params, args);
+                self.for_each_leaf(&ty, &field_path(path, &fd.name), v, f);
+            }
+        }
+    }
 }
 
 fn is_closed(e: &Expr) -> bool {
@@ -2002,10 +2652,10 @@ fn is_closed(e: &Expr) -> bool {
 }
 
 /// Initial tapes and rule calls of one run.
-type TestRun = (BTreeMap<String, Val>, Vec<(String, Vec<Expr>)>);
+type TestRun = (BTreeMap<String, Val>, Vec<Call>);
 
 /// The [`TestRun`] of every closed run of `m` in the tests of `core`.
-fn test_runs(core: &CoreProgram, m: &CoreMachine) -> Vec<TestRun> {
+fn test_runs(core: &CoreProgram, m: &CoreMachine, variants: &Variants<'_>) -> Vec<TestRun> {
     fn traces(e: &Expr, ty: &CoreTy, out: &mut Vec<Expr>) {
         if e.ty() == ty && is_closed(e) {
             out.push(e.clone());
@@ -2019,6 +2669,17 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine) -> Vec<TestRun> {
         traces(&t.body, &trace_ty, &mut bodies);
     }
     let schema = Arc::new(CoverageSchema::from_program(core));
+    let evaluate = |body: Expr| {
+        let test = TestDecl {
+            name: "probe".to_owned(),
+            hook_binds: Vec::new(),
+            body,
+        };
+        match eval_test_with_shared_schema(core, &test, &schema, &BTreeMap::new()).0 {
+            EvalOutcome::Finished(v) => Some(v),
+            _ => None,
+        }
+    };
     let mut out = Vec::new();
     for body in bodies {
         let mut script = Vec::new();
@@ -2031,11 +2692,21 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine) -> Vec<TestRun> {
             cur = base;
         }
         script.reverse();
-        let calls = script
-            .iter()
-            .take_while(|(name, _)| m.rules.iter().any(|r| &r.name == name))
-            .count();
-        script.truncate(calls);
+        let script = script
+            .into_iter()
+            .map_while(|(name, args)| {
+                let r = m.rules.iter().find(|r| r.name == name)?;
+                let values: Option<Vec<Val>> = args.iter().cloned().map(evaluate).collect();
+                let mut varied = values.map_or_else(Vec::new, |vs| variants.args(r, &vs));
+                if varied.is_empty() {
+                    varied.push((args, String::new()));
+                }
+                Some(Call {
+                    rule: name,
+                    args: varied,
+                })
+            })
+            .collect();
         let (Expr::MachineInit { fields, .. } | Expr::MachineRun { fields, .. }) = cur else {
             continue;
         };
@@ -2557,5 +3228,205 @@ mod tests {
             builtin_timing(BuiltinOp::IntWrappingAdd(IntWidth::U64)),
             Timing::Constant
         );
+    }
+
+    fn ct(core: &CoreProgram) -> Result<usize, GateFailure> {
+        ct_machine(core, "Checker", &claim().secrets, &mut BTreeSet::new())
+    }
+
+    fn assert_leak(what: &str, core: &CoreProgram) {
+        let f = ct(core).expect_err(what);
+        assert_eq!(f.blame, BlameTarget::ImplCode, "{what}: {f}");
+        assert!(f.detail.contains("BranchOnSecret"), "{what}: {f}");
+        let report = two_run_of(core, None);
+        assert!(report.leak.is_some(), "{what}: {report:?}");
+    }
+
+    const HOLDERS: &str = "pub enum Slot { Empty, Full(Vault), Named { inner: Vault } }\n\
+        pub struct Cell<T> { val: T }";
+
+    #[test]
+    fn a_secret_inside_a_container_tape_is_a_leak() {
+        for (what, tape, pat, field) in [
+            ("option", "Option<Vault>", "Option::Some(v)", "v"),
+            ("result ok", "Result<Vault, U8>", "Result::Ok(v)", "v"),
+            ("result err", "Result<U8, Vault>", "Result::Err(v)", "v"),
+            ("list", "List<Vault>", "[v, rest @ ..]", "v"),
+            (
+                "nested",
+                "Option<List<Vault>>",
+                "Option::Some([v, rest @ ..])",
+                "v",
+            ),
+            ("tuple", "(U8, Vault)", "(n, v)", "v"),
+            ("enum tuple", "Slot", "Slot::Full(v)", "v"),
+            ("enum struct", "Slot", "Slot::Named { inner: v }", "v"),
+            ("generic struct", "Cell<Vault>", "v", "v.val"),
+        ] {
+            let rule = |field: &str, secret: &str| {
+                format!(
+                    "    rule check() {{\n        prev: {pat},\n        ok: _ => if ({field}.{secret} == 0) {{ true }} else {{ false }},\n    }}"
+                )
+            };
+            let tapes = format!("prev: {tape}, ok: Bool");
+            assert_leak(what, &checker(HOLDERS, &tapes, &rule(field, "key")));
+            let public = ct(&checker(HOLDERS, &tapes, &rule(field, "nonce")));
+            assert!(public.is_ok(), "{what} on a public field: {public:?}");
+        }
+    }
+
+    #[test]
+    fn secret_map_values_and_set_keys_are_tainted() {
+        let core = checker(HOLDERS, TAPES, EQUALITY);
+        let vault = || Box::new(TypeExpr::Named("Vault".to_owned(), Vec::new()));
+        for ty in [
+            TypeExpr::Map(Box::new(TypeExpr::U8), vault()),
+            TypeExpr::Map(vault(), Box::new(TypeExpr::U8)),
+            TypeExpr::Set(vault()),
+        ] {
+            let secrets = claim().secrets;
+            let shape = initial_shape(&core, &ty, "m", &secrets, &mut BTreeSet::new());
+            assert_eq!(shape.origins(), secrets, "{ty:?}");
+            let variants = Variants::new(&core, &secrets);
+            let varied = variants
+                .types
+                .samples(&ty, SAMPLE_DEPTH, 8)
+                .iter()
+                .any(|v| variants.of(&[("m", &ty)], std::slice::from_ref(v)).len() > 1);
+            assert!(varied, "{ty:?}");
+        }
+    }
+
+    #[test]
+    fn a_recursive_type_that_holds_a_secret_is_tainted() {
+        let core = checker(
+            "pub enum Chain { End, Link(Vault, Chain) }",
+            TAPES,
+            EQUALITY,
+        );
+        let ty = TypeExpr::Named("Chain".to_owned(), Vec::new());
+        let shape = initial_shape(&core, &ty, "c", &claim().secrets, &mut BTreeSet::new());
+        let inner = shape.part("Link.1");
+        assert!(matches!(inner, Shape::Secret(_)), "{shape:?}");
+        assert!(
+            !shape.part("Link.0").field("nonce").is_secret(),
+            "{shape:?}"
+        );
+    }
+
+    #[test]
+    fn a_secret_inside_a_rule_input_is_a_leak() {
+        let load = |ty: &str, cond: &str| {
+            let body = format!(
+                "    rule load(v: {ty}) {{\n        ok: _ => if ({cond}) {{ true }} else {{ false }},\n    }}"
+            );
+            checker(HOLDERS, "ok: Bool", &body)
+        };
+        assert_leak("struct input", &load("Vault", "v.key == 0"));
+        assert_leak("generic input", &load("Cell<Vault>", "v.val.key == 0"));
+        let public = ct(&load("Vault", "v.nonce == 0"));
+        assert!(public.is_ok(), "{public:?}");
+
+        let named = checker(
+            "",
+            "ok: Bool",
+            "    rule load(key: U64) {\n        ok: _ => if (key == 0) { true } else { false },\n    }",
+        );
+        assert_leak("input named by the claim", &named);
+        let second = checker(
+            "",
+            "ok: Bool",
+            "    rule load(n: U64, v: Vault) {\n        ok: _ => if (v.key == n) { true } else { false },\n    }",
+        );
+        assert_leak("second input", &second);
+    }
+
+    #[test]
+    fn a_secret_input_stored_by_one_rule_and_tested_by_another_is_a_leak() {
+        let body = |field: &str| {
+            format!(
+                "    rule load(v: Vault) {{\n        prev: _ => Option::Some(v),\n    }}\n    rule check() {{\n        prev: Option::Some(v),\n        ok: _ => if (v.{field} == 0) {{ true }} else {{ false }},\n    }}"
+            )
+        };
+        let tapes = "prev: Option<Vault>, ok: Bool";
+        assert_leak("stored input", &checker("", tapes, &body("key")));
+        let public = ct(&checker("", tapes, &body("nonce")));
+        assert!(public.is_ok(), "{public:?}");
+    }
+
+    #[test]
+    fn a_tested_run_with_secret_arguments_is_reachable() {
+        let core = checker(
+            "test t { Checker::init({ ok: false }).load(new Vault { key: 5, nonce: 1 }) }",
+            "ok: Bool",
+            "    rule load(v: Vault) {\n        ok: _ => if (v.key == 0) { true } else { false },\n    }",
+        );
+        let leak = two_run_of(&core, None).leak.expect("leak");
+        assert_eq!(leak.reachability, Reachability::Reached, "{leak}");
+        assert!(leak.detail.contains("`load` on "), "{leak}");
+    }
+
+    #[test]
+    fn a_secret_inside_a_typestate_payload_is_a_leak() {
+        let body = |field: &str| {
+            format!(
+                "    states {{ Idle, Holding(Vault) }}\n    rule load(v: Vault): Idle -> Holding(v) {{\n    }}\n    rule check(): Holding(v) -> Idle {{\n        ok: _ => if (v.{field} == 0) {{ true }} else {{ false }},\n    }}"
+            )
+        };
+        assert_leak("payload", &checker("", "ok: Bool", &body("key")));
+        let public = ct(&checker("", "ok: Bool", &body("nonce")));
+        assert!(public.is_ok(), "{public:?}");
+    }
+
+    #[test]
+    fn a_tape_pattern_that_compares_with_a_secret_is_a_leak() {
+        let core = checker(
+            "",
+            TAPES,
+            "    rule check() {\n        key: k,\n        guess: k,\n        ok: _ => true,\n    }",
+        );
+        assert_leak("equality pattern", &core);
+    }
+
+    #[test]
+    fn an_unbound_variable_is_an_error() {
+        let core = checker("", TAPES, EQUALITY);
+        let mut flow = Flow::new(&core, FlowMode::ConstantTime, "rule::t".to_owned());
+        let ghost = VarId {
+            id: 99,
+            name_hint: "ghost".to_owned(),
+        };
+        let f = flow
+            .eval(&Expr::Var(ghost, CoreTy::Bool))
+            .expect_err("unbound");
+        assert!(f.detail.contains("`ghost`"), "{f}");
+    }
+
+    /// A fold that moves a secret through `fields` accumulator fields, one per round.
+    fn shifting_fold(fields: usize) -> CoreProgram {
+        let list = |f: &dyn Fn(usize) -> String| (0..fields).map(f).collect::<Vec<_>>().join(", ");
+        let decl = list(&|i| format!("f{i}: U64"));
+        let zero = list(&|i| format!("f{i}: 0"));
+        let shift = list(&|i| match i {
+            0 => "f0: k".to_owned(),
+            _ => format!("f{i}: acc.f{}", i - 1),
+        });
+        checker(
+            &format!("pub struct Row {{ {decl} }}"),
+            "key: U64, xs: List<U64>, ok: Bool",
+            &format!(
+                "    rule check() {{\n        key: k,\n        xs: l,\n        ok: _ => if (List::fold(l, new Row {{ {zero} }}, |acc, x| new Row {{ {shift} }}).f{} == 0) {{ true }} else {{ false }},\n    }}",
+                fields - 1
+            ),
+        )
+    }
+
+    #[test]
+    fn a_fold_is_analysed_to_its_fixed_point_or_is_inconclusive() {
+        let f = ct(&shifting_fold(12)).expect_err("the secret reaches the last field");
+        assert!(f.detail.contains("BranchOnSecret"), "{f}");
+        let f = ct(&shifting_fold(FOLD_FIXPOINT_ROUNDS + 4)).expect_err("round cap");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+        assert!(f.detail.contains("did not reach a fixed point"), "{f}");
     }
 }
