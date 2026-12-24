@@ -1,0 +1,10 @@
+// 362: a tape of type `List<T>` gives its elements the width of `T`.
+machine G<T> {
+    tapes {
+        v: List<T>,
+    }
+}
+
+test t {
+    List::map(G::<U8>::init({ v: [200] }).last.tapes.v, |x| x + 100)
+}

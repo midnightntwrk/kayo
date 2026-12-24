@@ -1,0 +1,15 @@
+machine C<const N: Nat> {
+    tapes { n: U8 }
+    rule get() -> U8 { n: x => x } where { 1 }
+}
+machine C__4 {
+    tapes { n: U8 }
+    rule get() -> U8 { n: x => x } where { 2 }
+}
+machine P {
+    tapes { m: C<4>, k: U8 }
+    rule go { m: c => d, k: j => r } where {
+        requires j == 9;
+        let (d, r) = c.get();
+    }
+}

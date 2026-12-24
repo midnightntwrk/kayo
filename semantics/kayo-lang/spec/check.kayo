@@ -1517,13 +1517,16 @@ pub partial fn substitute_type(t: KType, subst: Map<Str, KType>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(substitute_type(a, subst), inferred_types(substitute_types(ts, subst))),
         KType::MachineStep(inner) => KType::MachineStep(substitute_type(inner, subst)),
         KType::MachineTapes(inner) => KType::MachineTapes(substitute_type(inner, subst)),
-        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => match v2_nat_form(v2_subst(t, subst)) {
-            Option::Some(form) => v2_nat_type(form),
-            Option::None => if v2_nat_unknown(v2_subst(t, subst)) {
-                KType::Any
-            } else {
-                KType::Conflict
-            },
+        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => {
+            let value = v2_subst(v2_normal_type(t), subst);
+            match v2_nat_form(value) {
+                Option::Some(form) => v2_nat_type(form),
+                Option::None => if v2_nat_open(value) {
+                    value
+                } else {
+                    KType::Conflict
+                },
+            }
         },
         _ => t,
     }
@@ -1566,7 +1569,11 @@ pub fn type_arg(ty: Option<KType>, i: U64) -> KType {
     }
 }
 
-partial fn check_shape(p: KPat, ty: Option<KType>, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+partial fn check_shape(p: KPat, whole: Option<KType>, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+    let ty = match (p, whole) {
+        (KPat::CtorUnit(_, _) | KPat::CtorTuple(_, _, _) | KPat::CtorStruct(_, _, _), Option::Some(KType::Generic("#state", KTypeList::Single(m)))) => Option::Some(m),
+        _ => whole,
+    };
     let known = match ty {
         Option::Some(KType::Any) | Option::None => "",
         Option::Some(KType::Conflict) => "#conflict",
@@ -1780,7 +1787,9 @@ partial fn visible_args(ps: List<KGenericParam>, args: List<KType>, env: CheckEn
                 } else {
                     Result::Err("type-mismatch")
                 },
-                (Option::Some(min), true) => if !v2_is_nat_arg(a, env.nat_bounds) {
+                (Option::Some(min), true) => if v2_nat_open(a) {
+                    Result::Ok(())
+                } else if !v2_is_nat_arg(a, env.nat_bounds) {
                     Result::Err("type-mismatch")
                 } else if env.any_nat || v2_nat_in_range(a, min, env.nat_bounds) {
                     Result::Ok(())
@@ -2021,11 +2030,12 @@ fn param_scope(ps: List<KParam>, env: CheckEnv) -> Result<CheckEnv, Str> {
     }
 }
 
-// The inferred type `t` with the type of each generic machine instance in place of its traces, which
-// have no spelling.
+// The inferred type `t` with the type of each generic machine instance in place of its traces and its
+// states, which have no spelling.
 partial fn without_generic_traces(t: KType) -> KType {
     match t {
         KType::Generic("Trace", KTypeList::Single(KType::Generic(n, ts))) => KType::Generic(n, ts),
+        KType::Generic("#state", KTypeList::Single(m)) => m,
         KType::Generic(n, ts) => KType::Generic(n, inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x)))),
         KType::Tuple(a, ts) => KType::Tuple(without_generic_traces(a), inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x)))),
         _ => t,
@@ -3178,10 +3188,18 @@ pub fn builtin_constructor(op: Str) -> Bool {
     op == "empty" || op == "None" || op == "Some" || op == "Ok" || op == "Err" || op == "reduce_by_key"
 }
 
-// The type of `base`, the first argument of an operation of the builtin type `whole`.
+// The type of `base`, the first argument of an operation of the builtin type `whole`. A trace is a list of
+// steps of its machine and of nothing else.
 pub partial fn inst_base(whole: KType, base: KExpr, env: CheckEnv, ls: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>) -> KType {
     match component_type(infer_simple_expr_type(base, env, ls, cur_tapes)) {
-        KType::Generic("Trace", ts) => KType::Generic("Trace", ts),
+        KType::Generic("Trace", KTypeList::Single(m)) => {
+            let steps = merge_components(whole, container_type("List", KType::MachineStep(m)));
+            if conflicting_type(steps) {
+                steps
+            } else {
+                container_type("Trace", m)
+            }
+        },
         t => merge_components(whole, t),
     }
 }
@@ -3437,6 +3455,8 @@ pub fn inferred_types(ts: List<KType>) -> KTypeList {
     }
 }
 
+// `KType::Generic("#state", m)` is the state of a machine instance `m`; no program spells it. A constructor
+// of a state of `m` has the type `m`.
 // Fill missing payloads (None, Ok, Err and empty lists) from sibling branches.
 pub partial fn merge_components(a: KType, b: KType) -> KType {
     match (a, b) {
@@ -3445,6 +3465,9 @@ pub partial fn merge_components(a: KType, b: KType) -> KType {
         (KType::MachineStep(x), KType::MachineStep(y)) => KType::MachineStep(merge_components(x, y)),
         (KType::MachineTapes(x), KType::MachineTapes(y)) => KType::MachineTapes(merge_components(x, y)),
         (KType::Generic("Trace", KTypeList::Single(m)), KType::Named(n)) | (KType::Named(n), KType::Generic("Trace", KTypeList::Single(m))) => merge_components(m, KType::Named(n)),
+        (KType::Generic("#state", KTypeList::Single(_)), KType::Generic("Trace", _)) | (KType::Generic("Trace", _), KType::Generic("#state", KTypeList::Single(_))) => KType::Conflict,
+        (KType::Generic("#state", KTypeList::Single(x)), KType::Generic("#state", KTypeList::Single(y))) => container_type("#state", merge_components(x, y)),
+        (KType::Generic("#state", KTypeList::Single(m)), t) | (t, KType::Generic("#state", KTypeList::Single(m))) => container_type("#state", merge_components(m, t)),
         (KType::Generic(n, xs), KType::Generic(m, ys)) => if n == m && List::len(type_list_vec(xs)) == List::len(type_list_vec(ys)) {
             KType::Generic(n, merge_type_lists(xs, ys))
         } else {
@@ -3477,6 +3500,10 @@ pub partial fn merge_components(a: KType, b: KType) -> KType {
             let t = v2_normal_type(a);
             if t == v2_normal_type(b) {
                 t
+            } else if v2_nat_open(a) && v2_nat_solves(a, b) {
+                b
+            } else if v2_nat_open(b) && v2_nat_solves(b, a) {
+                a
             } else {
                 KType::Conflict
             }
@@ -3563,6 +3590,11 @@ fn infer_field(ty: Option<KType>, field: Str, env: CheckEnv) -> Option<KType> {
         Option::Some(KType::Generic("Trace", KTypeList::Single(m))) => Option::Some(KType::MachineStep(m)),
         Option::Some(KType::MachineStep(m)) => match (field, m) {
             ("tapes", _) => Option::Some(KType::MachineTapes(m)),
+            ("state", KType::Named(n) | KType::Generic(n, _)) => Option::Some(if List::len(Map::get_or(env.variants, n, [])) == 0 {
+                KType::Unit
+            } else {
+                container_type("#state", m)
+            }),
             ("event", KType::Named(n) | KType::Generic(n, _)) => Option::Some(container_type("Option", Map::get_or(env.local_types, "#event:" ++ n, KType::Any))),
             _ => Option::None,
         },
@@ -3595,7 +3627,9 @@ fn unify_nat(formal: KType, actual: KType, inferred: Map<Str, KType>, bounds: Ma
     };
     match (unknown, actual) {
         (_, KType::Any | KType::Conflict) => inferred,
-        ([(x, k)], _) => {
+        ([(x, k)], _) => if v2_nat_open(actual) {
+            inferred
+        } else {
             let rest = v2_subst(v2_normal_type(formal), Map::insert(inferred, x, KType::NatLit(0)));
             let value = match v2_nat_form(KType::NatSub(actual, rest)) {
                 Option::Some(form) => v2_nat_quotient(form, k, bounds),
@@ -3649,7 +3683,7 @@ fn check_nat_equations(formals: List<KType>, actuals: List<KType>, subst: Map<St
     let solved = List::fold(nat_equations(formals, actuals), true, |ok, e| ok && (match (substitute_type(e.0, subst), e.1) {
         (KType::Conflict, _) | (_, KType::Conflict) => false,
         (_, KType::Any) => true,
-        (value, actual) => value == v2_normal_type(actual),
+        (value, actual) => !conflicting_type(merge_components(value, actual)),
     }));
     if solved {
         Result::Ok(())
@@ -3704,7 +3738,7 @@ fn check_recursive_args(f: Str, args: List<KType>, env: CheckEnv) -> Result<Unit
             Result::Ok(())
         } else if List::fold(args, false, |bad, t| bad || t == KType::Conflict) {
             Result::Err("type-mismatch")
-        } else if List::fold(args, false, |bad, t| bad || t == KType::Any) {
+        } else if List::fold(args, false, |bad, t| bad || v2_nat_unknown(t)) {
             Result::Err("ambiguous-type-argument")
         } else if List::fold(args, false, |bad, t| bad || v2_grows(t, params)) {
             Result::Err("polymorphic-recursion")
@@ -3715,17 +3749,12 @@ fn check_recursive_args(f: Str, args: List<KType>, env: CheckEnv) -> Result<Unit
     }
 }
 
-// The const `Nat` equations of a call to generic `fn f` have a solution, and only one. A const `Nat`
-// expression of the return type that neither the arguments nor `expected` determine is refused.
+// The const `Nat` equations of a call to generic `fn f` have a solution. A const `Nat` expression of the
+// return type that neither the arguments nor `expected` determine keeps `KType::Any` for its operand.
 fn check_call_equations(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
     let ret = Map::get_or(env.fns_ret, f, KType::Any);
     let _ = check_equations(names, List::push(formals, ret), es, expected, env)?;
-    let subst = generic_call_subst(f, names, formals, es, expected, env);
-    if List::fold(nat_equations([ret], [expected]), false, |open, e| open || substitute_type(e.0, subst) == KType::Any) {
-        Result::Err("type-mismatch")
-    } else {
-        Result::Ok(())
-    }
+    Result::Ok(())
 }
 
 // `check_call_equations` for the constructor of generic declaration `n` with fields of types `formals`.
@@ -3753,7 +3782,7 @@ partial fn check_params_least(ps: List<KGenericParam>, args: List<KType>, env: C
         ([p, pr @ ..], [a, ar @ ..]) => {
             let _ = (match (v2_param_min(p), a) {
                 (_, KType::Any | KType::Conflict) => Result::Ok(()),
-                (Option::Some(min), _) => if v2_nat_in_range(a, min, env.nat_bounds) {
+                (Option::Some(min), _) => if v2_nat_open(a) || v2_nat_in_range(a, min, env.nat_bounds) {
                     Result::Ok(())
                 } else {
                     Result::Err("const-nat-out-of-range")
@@ -8839,6 +8868,49 @@ partial fn v2_nat_unknown(t: KType) -> Bool {
     }
 }
 
+// `true` when `t` is a const `Nat` expression with an operand that is not inferred and no conflict.
+partial fn v2_nat_open(t: KType) -> Bool {
+    match t {
+        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => v2_nat_unknown(t) && v2_nat_form(v2_nat_at(t, 0)) != Option::None,
+        _ => false,
+    }
+}
+
+// `t` with the value `n` for each operand that is not inferred.
+pub partial fn v2_nat_at(t: KType, n: Int) -> KType {
+    match t {
+        KType::Any => KType::NatLit(n),
+        KType::NatAdd(a, b) => KType::NatAdd(v2_nat_at(a, n), v2_nat_at(b, n)),
+        KType::NatSub(a, b) => KType::NatSub(v2_nat_at(a, n), v2_nat_at(b, n)),
+        KType::NatMul(a, b) => KType::NatMul(v2_nat_at(a, n), v2_nat_at(b, n)),
+        _ => t,
+    }
+}
+
+// The number of operands of `t` that are not inferred.
+partial fn v2_nat_unknowns(t: KType) -> Int {
+    match t {
+        KType::Any => 1,
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_nat_unknowns(a) + v2_nat_unknowns(b),
+        _ => 0,
+    }
+}
+
+// Whether `open == t` can determine the operand of `open` that is not inferred. It is a const `Nat`, and
+// one equation does not determine two of them.
+fn v2_nat_solves(open: KType, t: KType) -> Bool {
+    if v2_nat_open(t) {
+        true
+    } else if v2_nat_unknowns(open) != 1 {
+        false
+    } else {
+        match (v2_nat_value(KType::NatSub(t, v2_nat_at(open, 0))), v2_nat_value(KType::NatSub(v2_nat_at(open, 1), v2_nat_at(open, 0)))) {
+            (Option::Some(rest), Option::Some(k)) => k == 0 && rest == 0 || k != 0 && rest % k == 0 && rest / k >= 0,
+            _ => v2_nat_form(t) != Option::None,
+        }
+    }
+}
+
 fn v2_nat_term(x: Str, k: Int) -> KType {
     if k == 1 {
         KType::Named(x)
@@ -8905,7 +8977,7 @@ partial fn v2_nat_fits(t: KType) -> Bool {
 }
 
 // Value of a const `Nat` argument; `None` for a type or an argument that depends on a parameter.
-fn v2_nat_value(t: KType) -> Option<Int> {
+pub fn v2_nat_value(t: KType) -> Option<Int> {
     v2_nat_constant(v2_nat_terms(t)?)
 }
 
@@ -10026,33 +10098,72 @@ fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
     }
 }
 
+// `true` when `pred` holds of `t` or of a type inside the containers of `t`.
+partial fn type_holds(t: KType, pred: Str) -> Bool {
+    match t {
+        KType::Tuple(a, ts) => List::fold(type_list_vec(ts), type_holds(a, pred), |found, x| found || type_holds(x, pred)),
+        KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |found, x| found || type_holds(x, pred)),
+        KType::LiteralRange(_, _) => pred == "literal",
+        _ => pred == "width" && (fixed_integer(t) || t == KType::F32),
+    }
+}
+
+// `t` when it gives a literal, or a literal inside a container, its width.
 fn literal_target_opt(t: KType) -> Option<KType> {
-    if fixed_integer(t) || t == KType::F32 {
+    if type_holds(t, "width") {
         Option::Some(t)
     } else {
         Option::None
     }
 }
 
+// `e` with its literals at the type `t`. When `e` still holds a literal of no width, such as a variable
+// bound to one, `e` is bound at `t`; no program names the binder.
+partial fn resolve_operand_typed(e: KExpr, t: KType, env: CheckEnv) -> KExpr {
+    let target = literal_target_opt(t);
+    let x = resolve_expr_typed(e, target, env);
+    if target == Option::None {
+        x
+    } else if type_holds(component_type(infer_simple_expr_type(x, env, env.local_types, Map::empty())), "literal") {
+        KExpr::Let(KPat::Var("#operand"), target, x, KExpr::Var("#operand"))
+    } else {
+        x
+    }
+}
+
+// `args` at the types `tys` of the parameters that the evaluator binds them to.
+partial fn resolve_params_typed(args: List<KExpr>, tys: List<KType>, env: CheckEnv) -> List<KExpr> {
+    match (args, tys) {
+        ([a, ar @ ..], [t, tr @ ..]) => List::concat([resolve_expr_typed(a, literal_target_opt(t), env)], resolve_params_typed(ar, tr, env)),
+        _ => List::map(args, |a| resolve_expr_typed(a, Option::None, env)),
+    }
+}
+
 partial fn resolve_args_with_types(args: List<KExpr>, tys: List<KType>, env: CheckEnv) -> List<KExpr> {
     match (args, tys) {
         ([], _) => [],
-        ([a, ar @ ..], [t, tr @ ..]) => List::concat([resolve_expr_typed(a, literal_target_opt(t), env)], resolve_args_with_types(ar, tr, env)),
+        ([a, ar @ ..], [t, tr @ ..]) => List::concat([resolve_operand_typed(a, t, env)], resolve_args_with_types(ar, tr, env)),
         ([a, ar @ ..], []) => List::concat([resolve_expr_typed(a, Option::None, env)], resolve_args_with_types(ar, [], env)),
     }
 }
 
 partial fn resolve_field_inits_typed(fs: List<KFieldInit>, ftys: Map<Str, KType>, env: CheckEnv) -> List<KFieldInit> {
     List::map(fs, |f| match f {
-        KFieldInit::Init(n, e) => {
-            let exp = match Map::get(ftys, n) {
-                Option::Some(t) => literal_target_opt(t),
-                Option::None => Option::None,
-            };
-            KFieldInit::Init(n, resolve_expr_typed(e, exp, env))
-        },
+        KFieldInit::Init(n, e) => KFieldInit::Init(n, resolve_operand_typed(e, Map::get_or(ftys, n, KType::Any), env)),
         KFieldInit::Spread(e) => KFieldInit::Spread(resolve_expr_typed(e, Option::None, env)),
-        KFieldInit::Shorthand(n) => KFieldInit::Shorthand(n),
+        KFieldInit::Shorthand(n) => match resolve_operand_typed(KExpr::Var(n), Map::get_or(ftys, n, KType::Any), env) {
+            KExpr::Var(_) => f,
+            e => KFieldInit::Init(n, e),
+        },
+    })
+}
+
+// The declared fields `ds` of the declaration `n` that `e` builds at the type `expected`.
+fn built_field_types(e: KExpr, n: Str, ds: List<KFieldDecl>, expected: Option<KType>, env: CheckEnv) -> Map<Str, KType> {
+    struct_field_type_map(if Map::contains(env.type_params, n) {
+        member_fields(ds, decl_expected_subst(n, context_type(e, component_type(expected), env), env))
+    } else {
+        ds
     })
 }
 
@@ -10152,12 +10263,12 @@ partial fn resolve_expr_typed(e: KExpr, expected: Option<KType>, env: CheckEnv) 
             let (x, scope) = inst_scope(ts, target, env);
             KExpr::Inst(ts, match (target, x) {
                 (KExpr::QualCall(n, op, es), KExpr::QualCall(m, _, _)) => {
-                    let tys = if List::len(builtin_generics(n)) == 0 {
-                        type_list_vec(variant_tuple_types(Map::get_or(scope.variants, m, []), op))
+                    KExpr::QualCall(n, op, if List::len(builtin_generics(n)) == 0 {
+                        resolve_args_with_types(es, type_list_vec(variant_tuple_types(Map::get_or(scope.variants, m, []), op)), env)
                     } else {
-                        inst_operands(n, op, ts, List::len(es))
-                    };
-                    KExpr::QualCall(n, op, resolve_args_with_types(resolve_operands(es, tys), tys, env))
+                        let tys = inst_operands(n, op, ts, List::len(es));
+                        resolve_params_typed(resolve_operands(es, tys), tys, env)
+                    })
                 },
                 (KExpr::QualStruct(n, tag, fs), KExpr::QualStruct(m, _, _)) => KExpr::QualStruct(n, tag, resolve_field_inits_typed(fs, struct_field_type_map(variant_struct_fields(Map::get_or(scope.variants, m, []), tag)), env)),
                 _ => match inst_target(target) {
@@ -10278,10 +10389,18 @@ partial fn resolve_expr_typed(e: KExpr, expected: Option<KType>, env: CheckEnv) 
         KExpr::And(a, b) => KExpr::And(resolve_expr_typed(a, Option::None, env), resolve_expr_typed(b, Option::None, env)),
         KExpr::Or(a, b) => KExpr::Or(resolve_expr_typed(a, Option::None, env), resolve_expr_typed(b, Option::None, env)),
         KExpr::Implies(a, b) => KExpr::Implies(resolve_expr_typed(a, Option::None, env), resolve_expr_typed(b, Option::None, env)),
-        KExpr::Concat(a, b) => KExpr::Concat(resolve_expr_typed(a, Option::None, env), resolve_expr_typed(b, Option::None, env)),
+        KExpr::Concat(a, b) => {
+            let w = literal_target_opt(context_type(e, component_type(expected), env));
+            KExpr::Concat(resolve_expr_typed(a, w, env), resolve_expr_typed(b, w, env))
+        },
         KExpr::Call(f, args_l) => {
             let es = args_l;
-            KExpr::Call(f, resolve_args_with_types(es, call_arg_types(f, es, env, env.local_types), env))
+            let tys = call_expected_args(f, es, component_type(expected), env);
+            KExpr::Call(f, if Map::contains(env.fns_ret, f) && !Map::contains(env.generic_fns, f) && !Str::ends_with(f, "::<>") {
+                resolve_params_typed(es, tys, env)
+            } else {
+                resolve_args_with_types(es, tys, env)
+            })
         },
         KExpr::QualCall(ns, op, args_l) => {
             let es = args_l;
@@ -10297,14 +10416,18 @@ partial fn resolve_expr_typed(e: KExpr, expected: Option<KType>, env: CheckEnv) 
                     } else {
                         [w, w]
                     },
-                    Option::None => [],
+                    Option::None => qual_expected_args(ns, op, context_type(e, component_type(expected), env), env),
                 },
             };
             KExpr::QualCall(ns, op, resolve_args_with_types(es, tys, env))
         },
         KExpr::StructLit(sn, fs) => {
-            let ftys = struct_field_type_map(Map::get_or(env.struct_fields, sn, []));
+            let ftys = built_field_types(e, sn, Map::get_or(env.struct_fields, sn, []), expected, env);
             KExpr::StructLit(sn, resolve_field_inits_typed(fs, ftys, env))
+        },
+        KExpr::QualStruct(en, tag, fs) => {
+            let ftys = built_field_types(e, en, variant_struct_fields(Map::get_or(env.variants, en, []), tag), expected, env);
+            KExpr::QualStruct(en, tag, resolve_field_inits_typed(fs, ftys, env))
         },
         KExpr::MachineInit(mn, fs) => {
             let ftys = match Map::get(env.machines, mn) {
@@ -10320,11 +10443,20 @@ partial fn resolve_expr_typed(e: KExpr, expected: Option<KType>, env: CheckEnv) 
             };
             KExpr::MachineRun(mn, resolve_field_inits_typed(fs, ftys, env))
         },
-        KExpr::Tuple(a, rest_l) => KExpr::Tuple(resolve_expr_typed(a, Option::None, env), List::map(rest_l, |x| resolve_expr_typed(x, Option::None, env))),
-        KExpr::List(xs) => KExpr::List(List::map(xs, |x| match x {
-            KListElem::Expr(y) => KListElem::Expr(resolve_expr_typed(y, Option::None, env)),
-            KListElem::Spread(y) => KListElem::Spread(resolve_expr_typed(y, Option::None, env)),
-        })),
+        KExpr::Tuple(a, rest_l) => match resolve_args_with_types(List::concat([a], rest_l), match expected {
+            Option::Some(KType::Tuple(t, ts)) => List::concat([t], type_list_vec(ts)),
+            _ => [],
+        }, env) {
+            [x, xs @ ..] => KExpr::Tuple(x, xs),
+            [] => e,
+        },
+        KExpr::List(xs) => {
+            let elem = type_arg(Option::Some(list_context(component_type(expected))), 0);
+            KExpr::List(List::map(xs, |x| match x {
+                KListElem::Expr(y) => KListElem::Expr(resolve_operand_typed(y, elem, env)),
+                KListElem::Spread(y) => KListElem::Spread(resolve_operand_typed(y, list_context(component_type(expected)), env)),
+            }))
+        },
         KExpr::MethodCall(recv, m, es) => KExpr::MethodCall(resolve_expr_typed(recv, Option::None, env), m, resolve_args_with_types(es, receiver_params(recv, m, env), env)),
         KExpr::Handle(x, arms) => KExpr::Handle(resolve_expr_typed(x, Option::None, env), arms),
         KExpr::HandleEffect(x, bs) => KExpr::HandleEffect(resolve_expr_typed(x, Option::None, env), bs),

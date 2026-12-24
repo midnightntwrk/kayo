@@ -1,0 +1,5 @@
+// 367: `assert` takes no generic arguments, also as a statement.
+test t {
+    assert::<U8>(true);
+    1
+}

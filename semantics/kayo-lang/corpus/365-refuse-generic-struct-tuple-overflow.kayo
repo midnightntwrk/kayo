@@ -1,0 +1,9 @@
+// 365: the declared type of a generic struct gives the parts of its fields their widths.
+struct B<T> {
+    v: T,
+}
+
+test t {
+    let b: B<(U8, U8)> = new B { v: (200, 100) };
+    b.v.0 + b.v.1
+}

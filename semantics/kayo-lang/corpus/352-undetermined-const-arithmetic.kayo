@@ -1,0 +1,40 @@
+// 352: a const argument in arithmetic that nothing determines does not refuse the program.
+struct W<const N: Nat> {
+    b: U8,
+}
+
+fn mk<const N: Nat>() -> W<N + 1> {
+    new W { b: 3 }
+}
+
+fn twice<const N: Nat>() -> W<2 * N> {
+    new W { b: 4 }
+}
+
+fn cat<const A: Nat, const B: Nat>(x: W<A>, y: W<B>) -> W<A + B> {
+    new W { b: x.b + y.b }
+}
+
+fn rest<const N: Nat>(w: W<N + 1>) -> W<N> {
+    new W { b: w.b }
+}
+
+fn from_let() -> U8 {
+    let w = mk();
+    rest(w).b
+}
+
+fn from_match() -> U8 {
+    match mk() {
+        W { b: x } => x,
+    }
+}
+
+fn from_list() -> U64 {
+    List::len([mk(), mk()])
+}
+
+test undetermined_const_arithmetic {
+    let sum = cat(new W { b: 1 }, new W { b: 1 }).b;
+    (mk().b, (twice().b, (sum, (from_let(), (from_match(), from_list())))))
+}

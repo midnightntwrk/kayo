@@ -1,0 +1,8 @@
+// 363: an explicit generic argument gives the elements of a list argument their width.
+fn id<T>(x: T) -> T {
+    x
+}
+
+test t {
+    List::map(id::<List<U8>>([200]), |x| x + 100)
+}
