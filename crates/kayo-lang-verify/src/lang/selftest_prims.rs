@@ -1,20 +1,25 @@
 #![forbid(unsafe_code)]
-//! `kayo selftest prims`: boundary-matrix parity of the single guarded primitives table.
+//! `kayo selftest prims`: parity of the single guarded primitives table, of `F32`/`F64`
+//! arithmetic, and of `Map`/`Set` key order.
 //!
-//! Every admitted `(primitive, width, a, b)` over [`BOUNDARY`] × [`BOUNDARY`] is evaluated by
+//! Every admitted `(primitive, width, a, b)` over [`BOUNDARY`] × [`BOUNDARY`] and over
+//! [`INTERIOR_PAIRS`] is evaluated by
 //! the [`Leg`]s and compared as `Run (Out decimal)` against the [`Leg::Reference`] table
 //! ([`kayo_lang_core::lang::val::prims`]).
 //! Any disagreement on an `ok` value, `fail` code, `stuck`, or `undef` label is a divergence;
 //! an enabled leg that cannot run, errors, or exhausts a resource fails the selftest closed.
+//!
+//! [`ValueSuite::Float`] and [`ValueSuite::KeyOrder`] run `.kayo` tests on `CoreEval`, Native, and
+//! Lean and compare each result with a pinned value that no leg computed.
 
-use super::compare::CanonicalOutcome;
+use super::compare::{CanonicalOutcome, CompareLeg, compare_core_all_tests};
 use super::core_eval::{EvalOutcome, NormativeLimits, eval_fn_with_coverage};
 use super::core_ir::{BuiltinOp, CoreProgram, Expr, IntWidth, TestDecl};
 use super::smt_ir::prims as smt;
 use super::u256::KayoU256;
 use super::val::prims::{self, PrimOp};
 use super::val::{CodeInterner, EvalFlow, ExhaustReason, KayoOut, KayoRun, Val};
-use kayo_native_rt::KayoInt;
+use kayo_native_rt::{KayoF32, KayoF64, KayoInt};
 use kayo_process::ProcessSpec;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -45,6 +50,56 @@ pub const BOUNDARY: [&str; 21] = [
     "-1",
     "115792089237316195423570985008687907853269984665640564039457584007913129639935",
 ];
+
+/// Asymmetric operand pairs away from the [`BOUNDARY`] values, as signed decimals.
+///
+/// They have inexact quotients, quotients next to an integer, and shift amounts strictly inside
+/// each width, where an off-by-one in shift, division, or remainder agrees on every boundary pair.
+pub const INTERIOR_PAIRS: [(&str, &str); 40] = [
+    ("13", "5"),
+    ("5", "13"),
+    ("100", "101"),
+    ("101", "100"),
+    ("200", "7"),
+    ("90", "5"),
+    ("181", "3"),
+    ("181", "6"),
+    ("250", "11"),
+    ("173", "9"),
+    ("6", "250"),
+    ("1000", "33"),
+    ("51", "1000"),
+    ("40503", "9"),
+    ("40503", "13"),
+    ("54321", "123"),
+    ("123456789", "33"),
+    ("2654435769", "29"),
+    ("2654435769", "65521"),
+    ("3000000019", "17"),
+    ("1234567890123456789", "65"),
+    ("1234567890123456789", "987654321"),
+    ("12297829382473034411", "37"),
+    ("12297829382473034411", "61"),
+    ("11400714819323198485", "4294967311"),
+    ("-13", "5"),
+    ("13", "-5"),
+    ("-13", "-5"),
+    ("-5", "13"),
+    ("-100", "-101"),
+    ("-1000", "33"),
+    ("-1234567890123456789", "3"),
+    ("-1234567890123456789", "61"),
+    ("-1234567890123456789", "987654321"),
+    ("1234567890123456789", "-987654321"),
+    (MID_U256, "130"),
+    (MID_U256, "200"),
+    (MID_U256, "257"),
+    (MID_U256, "340282366920938463463374607431768211507"),
+    ("340282366920938463463374607431768211507", MID_U256),
+];
+
+const MID_U256: &str =
+    "71563446777022297856526126342750658392501306254664949883333486863006233104021";
 
 /// Integer widths of the matrix.
 pub const WIDTHS: [IntWidth; 7] = [
@@ -148,7 +203,7 @@ pub struct LegReport {
     pub not_covered: usize,
     /// Cases on which the leg exhausted a resource.
     pub exhausted: usize,
-    /// Leg-level failure (unavailable tool, build error, protocol error).
+    /// Leg-level failure (unavailable tool, build error, protocol error, value-check divergence).
     pub error: Option<String>,
 }
 
@@ -171,6 +226,50 @@ pub struct Divergence {
     pub actual: KayoRun<String>,
 }
 
+/// A group of `.kayo` tests with pinned results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueSuite {
+    /// `F32`/`F64` arithmetic, comparison, and conversion on IEEE 754 bit patterns.
+    Float,
+    /// Declaration order of enum and struct keys in `Map` and `Set`.
+    KeyOrder,
+}
+
+impl ValueSuite {
+    /// Stable suite name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Float => "float",
+            Self::KeyOrder => "key-order",
+        }
+    }
+}
+
+/// Parity of one leg with the pinned results of one [`ValueSuite`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueReport {
+    /// The suite.
+    pub suite: ValueSuite,
+    /// The leg.
+    pub leg: Leg,
+    /// Tests compared against their pinned result.
+    pub compared: usize,
+    /// One line per test whose result differs.
+    pub divergences: Vec<String>,
+}
+
+/// Comparison of the reference float arithmetic with `mpmath` at high precision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MpmathStatus {
+    /// `python3` or `mpmath` is not installed.
+    Unavailable,
+    /// Every operation agreed.
+    Agreed(usize),
+    /// A result differs, or the comparison did not finish.
+    Failed(String),
+}
+
 /// Result of [`run_prims_selftest`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrimsSelftestReport {
@@ -186,6 +285,10 @@ pub struct PrimsSelftestReport {
     pub divergence_count: usize,
     /// The first divergences (at most [`MAX_REPORTED_DIVERGENCES`]).
     pub divergences: Vec<Divergence>,
+    /// Value checks, one per suite and enabled leg.
+    pub values: Vec<ValueReport>,
+    /// Optional `mpmath` comparison.
+    pub mpmath: MpmathStatus,
 }
 
 /// Cap on [`PrimsSelftestReport::divergences`].
@@ -196,6 +299,11 @@ impl PrimsSelftestReport {
     #[must_use]
     pub fn passed(&self) -> bool {
         self.divergence_count == 0
+            && self
+                .values
+                .iter()
+                .all(|v| v.compared > 0 && v.divergences.is_empty())
+            && !matches!(self.mpmath, MpmathStatus::Failed(_))
             && self.legs.iter().all(|l| {
                 l.error.is_none() && l.exhausted == 0 && (l.compared > 0 || l.leg == Leg::Reference)
             })
@@ -240,6 +348,20 @@ impl PrimsSelftestReport {
                 d.actual
             );
         }
+        for v in &self.values {
+            let _ = writeln!(
+                s,
+                "  {:<9} on {:<16} compared={:<4} divergences={}",
+                v.suite.name(),
+                v.leg.name(),
+                v.compared,
+                v.divergences.len()
+            );
+            for d in &v.divergences {
+                let _ = writeln!(s, "    {d}");
+            }
+        }
+        let _ = writeln!(s, "  mpmath: {:?}", self.mpmath);
         let _ = writeln!(
             s,
             "  verdict: {}",
@@ -326,7 +448,580 @@ pub fn run_prims_selftest_with(opts: PrimsSelftestOptions) -> PrimsSelftestRepor
     if opts.lean {
         legs.push((Leg::Lean, lean_leg(&cases, &mut interner)));
     }
-    tally(&cases, &reference, legs, &interner)
+    let mut report = tally(&cases, &reference, legs, &interner);
+    let value_legs: Vec<Leg> = [(Leg::CoreEval, true), (Leg::Native, opts.native), (Leg::Lean, opts.lean)]
+        .into_iter()
+        .filter_map(|(leg, enabled)| enabled.then_some(leg))
+        .collect();
+    for (suite, source, expected) in [
+        (ValueSuite::Float, float_source(), float_expected()),
+        (
+            ValueSuite::KeyOrder,
+            KEY_ORDER_SOURCE.to_owned(),
+            key_order_expected(),
+        ),
+    ] {
+        report.add_values(run_value_suite(suite, &source, &expected, &value_legs));
+    }
+    report.add_mpmath(mpmath_check());
+    report
+}
+
+impl PrimsSelftestReport {
+    fn fail_leg(&mut self, leg: Leg, error: String) {
+        if let Some(l) = self.legs.iter_mut().find(|l| l.leg == leg)
+            && l.error.is_none()
+        {
+            l.error = Some(error);
+        }
+    }
+
+    /// Adds value checks and records the first divergence of each as an error of its leg.
+    fn add_values(&mut self, values: Vec<ValueReport>) {
+        for v in values {
+            if let Some(d) = v.divergences.first() {
+                self.fail_leg(v.leg, format!("{}: {d}", v.suite.name()));
+            }
+            self.values.push(v);
+        }
+    }
+
+    fn add_mpmath(&mut self, status: MpmathStatus) {
+        if let MpmathStatus::Failed(e) = &status {
+            self.fail_leg(Leg::Reference, format!("mpmath: {e}"));
+        }
+        self.mpmath = status;
+    }
+}
+
+/// Runs the tests of `source` on `legs` and compares them with the `(test, value)` pairs in
+/// `expected`.
+fn run_value_suite(
+    suite: ValueSuite,
+    source: &str,
+    expected: &[(String, String)],
+    legs: &[Leg],
+) -> Vec<ValueReport> {
+    let failed = |leg: Leg, error: String| ValueReport {
+        suite,
+        leg,
+        compared: 0,
+        divergences: vec![error],
+    };
+    let core = match super::elaborate_spec(source) {
+        Ok(core) => core,
+        Err(e) => {
+            return legs
+                .iter()
+                .map(|&leg| failed(leg, format!("source: {e:?}")))
+                .collect();
+        }
+    };
+    let compare_legs: Vec<(Leg, CompareLeg)> = legs
+        .iter()
+        .filter_map(|&leg| {
+            let c = match leg {
+                Leg::CoreEval => CompareLeg::CoreEval,
+                Leg::Native => CompareLeg::Native,
+                Leg::Lean => CompareLeg::Lean,
+                Leg::Reference | Leg::ConstEval | Leg::SelfHosted | Leg::Z3Bv | Leg::Z3Lia => {
+                    return None;
+                }
+            };
+            Some((leg, c))
+        })
+        .collect();
+    let requested: Vec<CompareLeg> = compare_legs.iter().map(|(_, c)| *c).collect();
+    let outcomes = compare_core_all_tests(&core, &requested);
+    compare_legs
+        .iter()
+        .map(|(leg, c)| {
+            let got: Vec<(&str, Option<&CanonicalOutcome>)> = outcomes
+                .iter()
+                .map(|(name, by_leg)| (name.as_str(), by_leg.get(c)))
+                .collect();
+            compare_values(suite, *leg, expected, &got)
+        })
+        .collect()
+}
+
+/// Compares the outcomes of one leg with the pinned results; a missing or extra test diverges.
+fn compare_values(
+    suite: ValueSuite,
+    leg: Leg,
+    expected: &[(String, String)],
+    got: &[(&str, Option<&CanonicalOutcome>)],
+) -> ValueReport {
+    let mut divergences = Vec::new();
+    if expected.len() != got.len() {
+        divergences.push(format!(
+            "{} results for {} tests",
+            got.len(),
+            expected.len()
+        ));
+    }
+    for ((name, want), (got_name, outcome)) in expected.iter().zip(got) {
+        let agrees = name == got_name
+            && matches!(outcome, Some(CanonicalOutcome::Finished { value }) if value == want);
+        if !agrees {
+            divergences.push(format!("{name}: expected {want}, got {got_name}: {outcome:?}"));
+        }
+    }
+    ValueReport {
+        suite,
+        leg,
+        compared: expected.len().min(got.len()),
+        divergences,
+    }
+}
+
+/// `(operation, a, b, result)` on binary32 bit patterns.
+///
+/// The results were computed from exact rational arithmetic with `roundTiesToEven`.
+/// `rem` is the IEEE 754 `remainder`, whose quotient is rounded with `roundTiesToEven`.
+/// `sqrt` ignores `b`.
+const F32_VECTORS: [(&str, u32, u32, u32); 62] = [
+    ("add", 0x0000_0000, 0x8000_0000, 0x0000_0000),
+    ("add", 0x8000_0000, 0x8000_0000, 0x8000_0000),
+    ("sub", 0x0000_0000, 0x0000_0000, 0x0000_0000),
+    ("sub", 0x8000_0000, 0x0000_0000, 0x8000_0000),
+    ("add", 0x3f80_0000, 0x3380_0000, 0x3f80_0000),
+    ("add", 0x3f80_0001, 0x3380_0000, 0x3f80_0002),
+    ("add", 0x3f80_0000, 0x3380_0001, 0x3f80_0001),
+    ("sub", 0x3f80_0000, 0x3380_0000, 0x3f7f_ffff),
+    ("add", 0x4b80_0000, 0x3f80_0000, 0x4b80_0000),
+    ("add", 0x0000_0001, 0x0000_0001, 0x0000_0002),
+    ("add", 0x007f_ffff, 0x0000_0001, 0x0080_0000),
+    ("sub", 0x0080_0000, 0x0000_0001, 0x007f_ffff),
+    ("add", 0x7f7f_ffff, 0x7f7f_ffff, 0x7f80_0000),
+    ("sub", 0x7f80_0000, 0x7f80_0000, 0x7fc0_0000),
+    ("add", 0x7f80_0000, 0xff80_0000, 0x7fc0_0000),
+    ("add", 0x7fc0_0000, 0x3f80_0000, 0x7fc0_0000),
+    ("add", 0x7f80_0001, 0x3f80_0000, 0x7fc0_0000),
+    ("add", 0x3dcc_cccd, 0x4000_0000, 0x4006_6666),
+    ("mul", 0x8000_0000, 0x4040_0000, 0x8000_0000),
+    ("mul", 0x0000_0001, 0x3f00_0000, 0x0000_0000),
+    ("mul", 0x0000_0001, 0xbf80_0000, 0x8000_0001),
+    ("mul", 0x0080_0000, 0x3f00_0000, 0x0040_0000),
+    ("mul", 0x007f_ffff, 0x4000_0000, 0x00ff_fffe),
+    ("mul", 0x3f80_0001, 0x3f80_0001, 0x3f80_0002),
+    ("mul", 0x3dcc_cccd, 0x4040_0000, 0x3e99_999a),
+    ("mul", 0x3dcc_cccd, 0x4120_0000, 0x3f80_0000),
+    ("mul", 0x7f7f_ffff, 0x4000_0000, 0x7f80_0000),
+    ("mul", 0x7f7f_ffff, 0x3f80_0001, 0x7f80_0000),
+    ("mul", 0x7f80_0000, 0x0000_0000, 0x7fc0_0000),
+    ("mul", 0xff80_0000, 0x4040_0000, 0xff80_0000),
+    ("div", 0x3f80_0000, 0x4040_0000, 0x3eaa_aaab),
+    ("div", 0xbf80_0000, 0x4120_0000, 0xbdcc_cccd),
+    ("div", 0x3f80_0000, 0x0000_0000, 0x7f80_0000),
+    ("div", 0x3f80_0000, 0x8000_0000, 0xff80_0000),
+    ("div", 0x0000_0000, 0x8000_0000, 0x7fc0_0000),
+    ("div", 0x7f80_0000, 0x7f80_0000, 0x7fc0_0000),
+    ("div", 0x3f80_0000, 0xff80_0000, 0x8000_0000),
+    ("div", 0x0000_0001, 0x4000_0000, 0x0000_0000),
+    ("div", 0x0080_0000, 0x4040_0000, 0x002a_aaab),
+    ("div", 0x007f_ffff, 0x4120_0000, 0x000c_cccd),
+    ("div", 0x3f80_0000, 0x0000_0001, 0x7f80_0000),
+    ("div", 0x7f7f_ffff, 0x3dcc_cccd, 0x7f80_0000),
+    ("rem", 0xc0b0_0000, 0x4000_0000, 0x3f00_0000),
+    ("rem", 0x4040_0000, 0x4000_0000, 0xbf80_0000),
+    ("rem", 0x3f80_0000, 0x4000_0000, 0x3f80_0000),
+    ("rem", 0x4120_0000, 0x4040_0000, 0x3f80_0000),
+    ("rem", 0x3f80_0000, 0x3dcc_cccd, 0xb280_0000),
+    ("rem", 0x7f7f_ffff, 0x4040_0000, 0x0000_0000),
+    ("rem", 0x0080_0000, 0x0000_0001, 0x0000_0000),
+    ("rem", 0x8000_0000, 0x3f80_0000, 0x8000_0000),
+    ("rem", 0x3f80_0000, 0x7f80_0000, 0x3f80_0000),
+    ("rem", 0x3f80_0000, 0x0000_0000, 0x7fc0_0000),
+    ("rem", 0x7f80_0000, 0x3f80_0000, 0x7fc0_0000),
+    ("sqrt", 0x8000_0000, 0x8000_0000, 0x8000_0000),
+    ("sqrt", 0x4000_0000, 0x4000_0000, 0x3fb5_04f3),
+    ("sqrt", 0x4040_0000, 0x4040_0000, 0x3fdd_b3d7),
+    ("sqrt", 0x3dcc_cccd, 0x3dcc_cccd, 0x3ea1_e89b),
+    ("sqrt", 0x0000_0001, 0x0000_0001, 0x1a35_04f3),
+    ("sqrt", 0x007f_ffff, 0x007f_ffff, 0x1fff_ffff),
+    ("sqrt", 0x7f7f_ffff, 0x7f7f_ffff, 0x5f7f_ffff),
+    ("sqrt", 0xbf80_0000, 0xbf80_0000, 0x7fc0_0000),
+    ("sqrt", 0x7f80_0000, 0x7f80_0000, 0x7f80_0000),
+];
+
+/// [`F32_VECTORS`] on binary64 bit patterns.
+const F64_VECTORS: [(&str, u64, u64, u64); 62] = [
+    ("add", 0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x0000_0000_0000_0000),
+    ("add", 0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+    ("sub", 0x0000_0000_0000_0000, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
+    ("sub", 0x8000_0000_0000_0000, 0x0000_0000_0000_0000, 0x8000_0000_0000_0000),
+    ("add", 0x3ff0_0000_0000_0000, 0x3ca0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+    ("add", 0x3ff0_0000_0000_0001, 0x3ca0_0000_0000_0000, 0x3ff0_0000_0000_0002),
+    ("add", 0x3ff0_0000_0000_0000, 0x3ca0_0000_0000_0001, 0x3ff0_0000_0000_0001),
+    ("sub", 0x3ff0_0000_0000_0000, 0x3ca0_0000_0000_0000, 0x3fef_ffff_ffff_ffff),
+    ("add", 0x4340_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x4340_0000_0000_0000),
+    ("add", 0x0000_0000_0000_0001, 0x0000_0000_0000_0001, 0x0000_0000_0000_0002),
+    ("add", 0x000f_ffff_ffff_ffff, 0x0000_0000_0000_0001, 0x0010_0000_0000_0000),
+    ("sub", 0x0010_0000_0000_0000, 0x0000_0000_0000_0001, 0x000f_ffff_ffff_ffff),
+    ("add", 0x7fef_ffff_ffff_ffff, 0x7fef_ffff_ffff_ffff, 0x7ff0_0000_0000_0000),
+    ("sub", 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("add", 0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("add", 0x7ff8_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("add", 0x7ff0_0000_0000_0001, 0x3ff0_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("add", 0x3fb9_9999_9999_999a, 0x4000_0000_0000_0000, 0x4000_cccc_cccc_cccd),
+    ("mul", 0x8000_0000_0000_0000, 0x4008_0000_0000_0000, 0x8000_0000_0000_0000),
+    ("mul", 0x0000_0000_0000_0001, 0x3fe0_0000_0000_0000, 0x0000_0000_0000_0000),
+    ("mul", 0x0000_0000_0000_0001, 0xbff0_0000_0000_0000, 0x8000_0000_0000_0001),
+    ("mul", 0x0010_0000_0000_0000, 0x3fe0_0000_0000_0000, 0x0008_0000_0000_0000),
+    ("mul", 0x000f_ffff_ffff_ffff, 0x4000_0000_0000_0000, 0x001f_ffff_ffff_fffe),
+    ("mul", 0x3ff0_0000_0000_0001, 0x3ff0_0000_0000_0001, 0x3ff0_0000_0000_0002),
+    ("mul", 0x3fb9_9999_9999_999a, 0x4008_0000_0000_0000, 0x3fd3_3333_3333_3334),
+    ("mul", 0x3fb9_9999_9999_999a, 0x4024_0000_0000_0000, 0x3ff0_0000_0000_0000),
+    ("mul", 0x7fef_ffff_ffff_ffff, 0x4000_0000_0000_0000, 0x7ff0_0000_0000_0000),
+    ("mul", 0x7fef_ffff_ffff_ffff, 0x3ff0_0000_0000_0001, 0x7ff0_0000_0000_0000),
+    ("mul", 0x7ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("mul", 0xfff0_0000_0000_0000, 0x4008_0000_0000_0000, 0xfff0_0000_0000_0000),
+    ("div", 0x3ff0_0000_0000_0000, 0x4008_0000_0000_0000, 0x3fd5_5555_5555_5555),
+    ("div", 0xbff0_0000_0000_0000, 0x4024_0000_0000_0000, 0xbfb9_9999_9999_999a),
+    ("div", 0x3ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x7ff0_0000_0000_0000),
+    ("div", 0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000, 0xfff0_0000_0000_0000),
+    ("div", 0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("div", 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("div", 0x3ff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0x8000_0000_0000_0000),
+    ("div", 0x0000_0000_0000_0001, 0x4000_0000_0000_0000, 0x0000_0000_0000_0000),
+    ("div", 0x0010_0000_0000_0000, 0x4008_0000_0000_0000, 0x0005_5555_5555_5555),
+    ("div", 0x000f_ffff_ffff_ffff, 0x4024_0000_0000_0000, 0x0001_9999_9999_999a),
+    ("div", 0x3ff0_0000_0000_0000, 0x0000_0000_0000_0001, 0x7ff0_0000_0000_0000),
+    ("div", 0x7fef_ffff_ffff_ffff, 0x3fb9_9999_9999_999a, 0x7ff0_0000_0000_0000),
+    ("rem", 0xc016_0000_0000_0000, 0x4000_0000_0000_0000, 0x3fe0_0000_0000_0000),
+    ("rem", 0x4008_0000_0000_0000, 0x4000_0000_0000_0000, 0xbff0_0000_0000_0000),
+    ("rem", 0x3ff0_0000_0000_0000, 0x4000_0000_0000_0000, 0x3ff0_0000_0000_0000),
+    ("rem", 0x4024_0000_0000_0000, 0x4008_0000_0000_0000, 0x3ff0_0000_0000_0000),
+    ("rem", 0x3ff0_0000_0000_0000, 0x3fb9_9999_9999_999a, 0xbc90_0000_0000_0000),
+    ("rem", 0x7fef_ffff_ffff_ffff, 0x4008_0000_0000_0000, 0xbff0_0000_0000_0000),
+    ("rem", 0x0010_0000_0000_0000, 0x0000_0000_0000_0001, 0x0000_0000_0000_0000),
+    ("rem", 0x8000_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000),
+    ("rem", 0x3ff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+    ("rem", 0x3ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("rem", 0x7ff0_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("sqrt", 0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+    ("sqrt", 0x4000_0000_0000_0000, 0x4000_0000_0000_0000, 0x3ff6_a09e_667f_3bcd),
+    ("sqrt", 0x4008_0000_0000_0000, 0x4008_0000_0000_0000, 0x3ffb_b67a_e858_4caa),
+    ("sqrt", 0x3fb9_9999_9999_999a, 0x3fb9_9999_9999_999a, 0x3fd4_3d13_6248_490f),
+    ("sqrt", 0x0000_0000_0000_0001, 0x0000_0000_0000_0001, 0x1e60_0000_0000_0000),
+    ("sqrt", 0x000f_ffff_ffff_ffff, 0x000f_ffff_ffff_ffff, 0x1fff_ffff_ffff_ffff),
+    ("sqrt", 0x7fef_ffff_ffff_ffff, 0x7fef_ffff_ffff_ffff, 0x5fef_ffff_ffff_ffff),
+    ("sqrt", 0xbff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0x7ff8_0000_0000_0000),
+    ("sqrt", 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000),
+];
+
+/// `(conversion, source bits, result bits)` between binary32 and binary64.
+const FLOAT_CONVERSIONS: [(&str, u64, u64); 21] = [
+    ("to_f64", 0x8000_0000, 0x8000_0000_0000_0000),
+    ("to_f64", 0x0000_0001, 0x36a0_0000_0000_0000),
+    ("to_f64", 0x807f_ffff, 0xb80f_ffff_c000_0000),
+    ("to_f64", 0x3dcc_cccd, 0x3fb9_9999_a000_0000),
+    ("to_f64", 0x7f7f_ffff, 0x47ef_ffff_e000_0000),
+    ("to_f64", 0xff80_0000, 0xfff0_0000_0000_0000),
+    ("to_f64", 0x7f80_0001, 0x7ff8_0000_0000_0000),
+    ("to_f32", 0x8000_0000_0000_0000, 0x8000_0000),
+    ("to_f32", 0x0000_0000_0000_0001, 0x0000_0000),
+    ("to_f32", 0x3fb9_9999_9999_999a, 0x3dcc_cccd),
+    ("to_f32", 0x3ff0_0000_1000_0000, 0x3f80_0000),
+    ("to_f32", 0x3ff0_0000_3000_0000, 0x3f80_0002),
+    ("to_f32", 0x3ff0_0000_1000_0001, 0x3f80_0001),
+    ("to_f32", 0x36a0_0000_0000_0000, 0x0000_0001),
+    ("to_f32", 0x3690_0000_0000_0000, 0x0000_0000),
+    ("to_f32", 0x3690_0000_0000_0001, 0x0000_0001),
+    ("to_f32", 0x380f_ffff_ffff_ffff, 0x0080_0000),
+    ("to_f32", 0x47ef_ffff_efff_ffff, 0x7f7f_ffff),
+    ("to_f32", 0x47ef_ffff_f000_0000, 0x7f80_0000),
+    ("to_f32", 0xfff0_0000_0000_0000, 0xff80_0000),
+    ("to_f32", 0x7ff0_0000_0000_0001, 0x7fc0_0000),
+];
+
+/// `(a, b, [ieee_eq, ieee_lt, ieee_le, ==, <])` on binary32 bit patterns.
+///
+/// `==` and `<` follow the total order `-Inf < -0.0 < +0.0 < +Inf < NaN`.
+const F32_COMPARISONS: [(u32, u32, [bool; 5]); 8] = [
+    (0x8000_0000, 0x0000_0000, [true, false, true, false, true]),
+    (0x0000_0000, 0x8000_0000, [true, false, true, false, false]),
+    (0x7fc0_0000, 0x7fc0_0000, [false, false, false, true, false]),
+    (0x7f80_0001, 0xffc0_0001, [false, false, false, true, false]),
+    (0x7f80_0000, 0x7fc0_0000, [false, false, false, false, true]),
+    (0xff80_0000, 0x8000_0001, [false, true, true, false, true]),
+    (0x8000_0001, 0x0000_0001, [false, true, true, false, true]),
+    (0x007f_ffff, 0x0080_0000, [false, true, true, false, true]),
+];
+
+const FLOAT_OPS: [(&str, &str); 6] = [
+    ("add", "x + y"),
+    ("sub", "x - y"),
+    ("mul", "x * y"),
+    ("div", "x / y"),
+    ("rem", "x % y"),
+    ("sqrt", "FN::sqrt(x)"),
+];
+
+/// `.kayo` source with one test per entry of the float tables, in table order.
+fn float_source() -> String {
+    let mut src = String::new();
+    for (f, u) in [("F32", "U32"), ("F64", "U64")] {
+        for (op, body) in FLOAT_OPS {
+            let _ = writeln!(
+                src,
+                "fn {op}_{f}(a: {u}, b: {u}) -> {u} {{ let x = {f}::from_bits(a); let y = {f}::from_bits(b); {f}::to_bits({}) }}",
+                body.replace("FN", f)
+            );
+        }
+    }
+    src.push_str(
+        "fn to_f64(a: U32) -> U64 { F64::to_bits(F32::to_f64(F32::from_bits(a))) }
+fn to_f32(a: U64) -> U32 { F32::to_bits(F64::to_f32(F64::from_bits(a))) }
+fn compare(a: U32, b: U32) -> List<Bool> {
+    let x = F32::from_bits(a);
+    let y = F32::from_bits(b);
+    [F32::ieee_eq(x, y), F32::ieee_lt(x, y), F32::ieee_le(x, y), x == y, x < y]
+}
+",
+    );
+    for (i, (op, a, b, _)) in F32_VECTORS.iter().enumerate() {
+        let _ = writeln!(src, "test f32_{i}_{op} {{ {op}_F32({a}, {b}) }}");
+    }
+    for (i, (op, a, b, _)) in F64_VECTORS.iter().enumerate() {
+        let _ = writeln!(src, "test f64_{i}_{op} {{ {op}_F64({a}, {b}) }}");
+    }
+    for (i, (op, a, _)) in FLOAT_CONVERSIONS.iter().enumerate() {
+        let _ = writeln!(src, "test convert_{i}_{op} {{ {op}({a}) }}");
+    }
+    for (i, (a, b, _)) in F32_COMPARISONS.iter().enumerate() {
+        let _ = writeln!(src, "test compare_{i} {{ compare({a}, {b}) }}");
+    }
+    src
+}
+
+fn float_expected() -> Vec<(String, String)> {
+    let int = |r: u64| format!("int({r})");
+    let mut out = Vec::new();
+    for (i, (op, _, _, r)) in F32_VECTORS.iter().enumerate() {
+        out.push((format!("f32_{i}_{op}"), int(u64::from(*r))));
+    }
+    for (i, (op, _, _, r)) in F64_VECTORS.iter().enumerate() {
+        out.push((format!("f64_{i}_{op}"), int(*r)));
+    }
+    for (i, (op, _, r)) in FLOAT_CONVERSIONS.iter().enumerate() {
+        out.push((format!("convert_{i}_{op}"), int(*r)));
+    }
+    for (i, (_, _, r)) in F32_COMPARISONS.iter().enumerate() {
+        let r: Vec<String> = r.iter().map(|b| format!("bool({b})")).collect();
+        out.push((format!("compare_{i}"), format!("list([{}])", r.join(", "))));
+    }
+    out
+}
+
+/// Enum variants and struct fields whose declaration order differs from their name order.
+///
+/// Keys are inserted out of order, and each `Map` entry holds the declaration rank of its key.
+const KEY_ORDER_SOURCE: &str = "enum Key { Zeta, Mid(U8, Bool), Alpha { y: U8, x: U8 }, Beta }
+struct Point { y: U8, x: U8 }
+fn ranks<K>(m: Map<K, U8>) -> List<U8> { List::map(Map::entries(m), |e| e.1) }
+fn put<K>(m: Map<K, U8>, k: K, v: U8) -> Map<K, U8> { Map::insert(m, k, v) }
+fn keys(ks: List<Key>) -> Set<Key> { List::fold(ks, Set::empty(), |s, k| Set::insert(s, k)) }
+fn alpha(y: U8, x: U8) -> Key { Key::Alpha { y: y, x: x } }
+fn point(y: U8, x: U8) -> Point { new Point { y: y, x: x } }
+
+test enum_map_keys {
+    let m = put(put(put(Map::empty(), Key::Beta, 6), alpha(1, 9), 4), Key::Mid(2, false), 3);
+    let m = put(put(put(m, Key::Zeta, 0), alpha(2, 0), 5), Key::Mid(1, true), 2);
+    ranks(put(m, Key::Mid(1, false), 1))
+}
+test struct_map_keys {
+    let m = put(put(Map::empty(), point(2, 0), 2), point(1, 9), 1);
+    ranks(put(put(m, point(0, 5), 0), point(2, 1), 3))
+}
+test nested_map_keys {
+    let m = put(put(Map::empty(), (Key::Beta, point(0, 0)), 3), (Key::Zeta, point(1, 0)), 1);
+    ranks(put(put(m, (alpha(0, 0), point(0, 0)), 2), (Key::Zeta, point(0, 1)), 0))
+}
+test list_map_keys {
+    let m = put(put(Map::empty(), [Key::Beta], 3), [Key::Zeta, Key::Beta], 2);
+    ranks(put(put(m, [Key::Zeta, Key::Mid(0, false)], 1), [Key::Zeta], 0))
+}
+test set_map_keys {
+    let m = put(put(Map::empty(), keys([Key::Beta]), 2), keys([Key::Beta, Key::Zeta]), 1);
+    ranks(put(m, keys([Key::Mid(0, true), Key::Zeta]), 0))
+}
+test enum_set { keys([Key::Beta, alpha(1, 0), Key::Zeta, alpha(0, 7), Key::Mid(3, true)]) }
+test struct_set {
+    let s: Set<Point> = Set::empty();
+    Set::insert(Set::insert(Set::insert(s, point(1, 0)), point(0, 9)), point(1, 0))
+}
+";
+
+fn key_order_expected() -> Vec<(String, String)> {
+    let ranks = |n: u8| {
+        let r: Vec<String> = (0..n).map(|i| format!("int({i})")).collect();
+        format!("list([{}])", r.join(", "))
+    };
+    [
+        ("enum_map_keys", ranks(7)),
+        ("struct_map_keys", ranks(4)),
+        ("nested_map_keys", ranks(4)),
+        ("list_map_keys", ranks(4)),
+        ("set_map_keys", ranks(3)),
+        ("enum_set", "set({ctor(Key::Zeta), ctor(Key::Mid(int(3), bool(true))), ctor_struct(Key::Alpha{x: int(7), y: int(0)}), ctor_struct(Key::Alpha{x: int(0), y: int(1)}), ctor(Key::Beta)})"
+                .to_owned()),
+        ("struct_set", "set({struct(Point{x: int(9), y: int(0)}), struct(Point{x: int(0), y: int(1)})})".to_owned()),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .to_vec()
+}
+
+/// Recomputes `width op a b result` lines at 4400 bits and rounds once to the target format.
+///
+/// Exit status 3 means that `mpmath` is not installed.
+const MPMATH_SCRIPT: &str = r#"
+import sys
+try:
+    import mpmath
+except ImportError:
+    sys.exit(3)
+from mpmath import mp, mpf
+
+mp.prec = 4400
+FORMATS = {32: (24, 127), 64: (53, 1023)}
+
+
+def decode(bits, width):
+    prec, emax = FORMATS[width]
+    frac = bits & ((1 << (prec - 1)) - 1)
+    exp = (bits & ((1 << (width - 1)) - 1)) >> (prec - 1)
+    if exp:
+        frac |= 1 << (prec - 1)
+    value = mp.ldexp(mpf(frac), max(exp, 1) - emax - (prec - 1))
+    return -value if bits >> (width - 1) else value
+
+
+def encode(value, width):
+    prec, emax = FORMATS[width]
+    sign = (1 << (width - 1)) if value < 0 else 0
+    value = abs(value)
+    exp = max(mp.frexp(value)[1] - 1, 1 - emax)
+    frac = int(mp.nint(mp.ldexp(value, prec - 1 - exp)))
+    if frac >> prec:
+        frac >>= 1
+        exp += 1
+    if exp > emax:
+        return sign | ((2 * emax + 1) << (prec - 1))
+    if not frac >> (prec - 1):
+        return sign | frac
+    return sign | ((exp + emax) << (prec - 1)) | (frac - (1 << (prec - 1)))
+
+
+OPS = {
+    "add": lambda x, y: x + y,
+    "sub": lambda x, y: x - y,
+    "mul": lambda x, y: x * y,
+    "div": lambda x, y: x / y,
+    "rem": lambda x, y: x - y * mp.nint(x / y),
+    "sqrt": lambda x, y: mp.sqrt(x),
+}
+count = 0
+for line in sys.stdin:
+    width, op, a, b, got = line.split()
+    width, a, b, got = int(width), int(a), int(b), int(got)
+    exact = OPS[op](decode(a, width), decode(b, width))
+    if exact == 0:
+        agrees = got & ((1 << (width - 1)) - 1) == 0
+    else:
+        agrees = encode(exact, width) == got
+    if not agrees:
+        sys.exit(f"F{width} {op} {a:#x} {b:#x}: got {got:#x}, exact {mp.nstr(exact, 20)}")
+    count += 1
+print(count)
+"#;
+
+/// Lines for [`MPMATH_SCRIPT`]: every operation on every pair of finite operands in the float
+/// tables, with the result of the shared runtime.
+fn mpmath_input() -> String {
+    let mut a32: Vec<u32> = F32_VECTORS.iter().flat_map(|v| [v.1, v.2]).collect();
+    let mut a64: Vec<u64> = F64_VECTORS.iter().flat_map(|v| [v.1, v.2]).collect();
+    a32.sort_unstable();
+    a32.dedup();
+    a64.sort_unstable();
+    a64.dedup();
+    let mut out = String::new();
+    for (op, _) in FLOAT_OPS {
+        for &a in &a32 {
+            for &b in &a32 {
+                let (x, y) = (KayoF32::from_bits(a), KayoF32::from_bits(b));
+                let finite = |v: KayoF32| !v.is_nan() && !v.is_infinite();
+                let zero_divisor = matches!(op, "div" | "rem") && y.abs() == KayoF32::ZERO;
+                let negative_root = op == "sqrt" && x.ieee_lt(KayoF32::ZERO);
+                if !finite(x) || !finite(y) || zero_divisor || negative_root {
+                    continue;
+                }
+                let r = match op {
+                    "add" => x.ieee_add(y),
+                    "sub" => x.ieee_sub(y),
+                    "mul" => x.ieee_mul(y),
+                    "div" => x.ieee_div(y),
+                    "rem" => x.ieee_rem(y),
+                    _ => x.sqrt(),
+                };
+                let _ = writeln!(out, "32 {op} {a} {b} {}", r.to_bits());
+            }
+        }
+        for &a in &a64 {
+            for &b in &a64 {
+                let (x, y) = (KayoF64::from_bits(a), KayoF64::from_bits(b));
+                let finite = |v: KayoF64| !v.is_nan() && !v.is_infinite();
+                let zero_divisor = matches!(op, "div" | "rem") && y.abs() == KayoF64::ZERO;
+                let negative_root = op == "sqrt" && x.ieee_lt(KayoF64::ZERO);
+                if !finite(x) || !finite(y) || zero_divisor || negative_root {
+                    continue;
+                }
+                let r = match op {
+                    "add" => x.ieee_add(y),
+                    "sub" => x.ieee_sub(y),
+                    "mul" => x.ieee_mul(y),
+                    "div" => x.ieee_div(y),
+                    "rem" => x.ieee_rem(y),
+                    _ => x.sqrt(),
+                };
+                let _ = writeln!(out, "64 {op} {a} {b} {}", r.to_bits());
+            }
+        }
+    }
+    out
+}
+
+fn mpmath_check() -> MpmathStatus {
+    run_mpmath(&mpmath_input())
+}
+
+/// Runs [`MPMATH_SCRIPT`] in an empty directory, so no local file shadows `mpmath`.
+fn run_mpmath(input: &str) -> MpmathStatus {
+    let dir = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(e) => return MpmathStatus::Failed(e.to_string()),
+    };
+    let out = match ProcessSpec::new("python3")
+        .args(["-c", MPMATH_SCRIPT])
+        .current_dir(dir.path())
+        .stdin_bytes(input.as_bytes().to_vec())
+        .timeout(Duration::from_secs(120))
+        .run()
+    {
+        Ok(out) => out,
+        Err(e) if e.is_not_found() => return MpmathStatus::Unavailable,
+        Err(e) => return MpmathStatus::Failed(e.to_string()),
+    };
+    if out.status.code() == Some(3) {
+        return MpmathStatus::Unavailable;
+    }
+    let lines = input.lines().count();
+    if out.success() && out.stdout_lossy().trim() == lines.to_string() {
+        MpmathStatus::Agreed(lines)
+    } else {
+        MpmathStatus::Failed(format!("{}: {}", out.status, out.stderr_lossy().trim()))
+    }
 }
 
 fn tally(
@@ -342,6 +1037,8 @@ fn tally(
         legs: Vec::new(),
         divergence_count: 0,
         divergences: Vec::new(),
+        values: Vec::new(),
+        mpmath: MpmathStatus::Unavailable,
     };
     for r in reference {
         if let KayoRun::Done(o) = r {
@@ -452,18 +1149,12 @@ fn matrix() -> Vec<Case> {
             if !op.admits(w) {
                 continue;
             }
-            for a in BOUNDARY {
-                let Some(va) = value_at(w, a) else { continue };
-                for b in BOUNDARY {
-                    let Some(vb) = value_at(w, b) else { continue };
-                    cases.push(Case {
-                        op,
-                        w,
-                        a,
-                        b,
-                        va: va.clone(),
-                        vb,
-                    });
+            let boundary = BOUNDARY
+                .into_iter()
+                .flat_map(|a| BOUNDARY.into_iter().map(move |b| (a, b)));
+            for (a, b) in boundary.chain(INTERIOR_PAIRS) {
+                if let (Some(va), Some(vb)) = (value_at(w, a), value_at(w, b)) {
+                    cases.push(Case { op, w, a, b, va, vb });
                 }
             }
         }
@@ -1274,9 +1965,11 @@ fn lean_leg(cases: &[Case], interner: &mut CodeInterner) -> Result<Vec<Cell>, St
 #[cfg(test)]
 mod tests {
     use super::{
-        CodeInterner, EvalOutcome, ExhaustReason, IntWidth, KayoOut, KayoRun, Leg, PrimOp, Val,
-        encoder_laws, eval_fn_with_coverage, matrix, prover_encoding_check, run_prims_selftest,
-        smt,
+        BOUNDARY, CanonicalOutcome, Case, Cell, CodeInterner, EvalOutcome, ExhaustReason, IntWidth,
+        KayoOut, KayoRun, Leg, MpmathStatus, PrimOp, PrimsSelftestReport, Val, ValueSuite,
+        compare_values, decimal, encoder_laws, eval_fn_with_coverage, float_expected,
+        key_order_expected, matrix, mpmath_input, prover_encoding_check, reference_out, run_mpmath,
+        run_prims_selftest, smt, tally,
     };
     use crate::lang::val::prims::codes;
     use std::collections::{BTreeMap, BTreeSet};
@@ -1309,6 +2002,125 @@ mod tests {
                 "{name} never exercised"
             );
         }
+    }
+
+    /// Tallies a `CoreEval` leg that computes `op` on `U8` with `wrong` and is otherwise correct.
+    fn tally_wrong_u8(cases: &[Case], op: PrimOp, wrong: fn(i128, i128) -> i128) -> PrimsSelftestReport {
+        let reference: Vec<KayoRun<String>> = cases
+            .iter()
+            .map(|c| KayoRun::Done(reference_out(c).expect("table entry").map(|v| decimal(&v))))
+            .collect();
+        let cells: Vec<Cell> = cases
+            .iter()
+            .zip(&reference)
+            .map(|(c, r)| {
+                let (Val::Int(IntWidth::U8, a), Val::Int(_, b)) = (&c.va, &c.vb) else {
+                    return Some(Ok(r.clone()));
+                };
+                let ok = matches!(r, KayoRun::Done(KayoOut::Ok(_)));
+                Some(Ok(if c.op == op && ok {
+                    KayoRun::Done(KayoOut::Ok(wrong(*a, *b).to_string()))
+                } else {
+                    r.clone()
+                }))
+            })
+            .collect();
+        tally(
+            cases,
+            &reference,
+            vec![(Leg::CoreEval, Ok(cells))],
+            &CodeInterner::new(),
+        )
+    }
+
+    #[test]
+    fn interior_pairs_catch_off_by_ones_that_boundary_pairs_miss() {
+        fn wrong_div(a: i128, b: i128) -> i128 {
+            (a * (8192 + b - 1).div_euclid(b)) >> 13
+        }
+        fn wrong_rem(a: i128, b: i128) -> i128 {
+            a - b * wrong_div(a, b)
+        }
+        fn wrong_amount(b: i128) -> i128 {
+            if (3..=6).contains(&b) { b + 1 } else { b }
+        }
+        fn wrong_shl(a: i128, b: i128) -> i128 {
+            if b >= 8 { 0 } else { (a << wrong_amount(b)) & 255 }
+        }
+        fn wrong_shr(a: i128, b: i128) -> i128 {
+            if b >= 8 { 0 } else { a >> wrong_amount(b) }
+        }
+        let all = matrix();
+        let boundary: Vec<Case> = matrix()
+            .into_iter()
+            .filter(|c| BOUNDARY.contains(&c.a) && BOUNDARY.contains(&c.b))
+            .collect();
+        for (op, wrong) in [
+            (PrimOp::Div, wrong_div as fn(i128, i128) -> i128),
+            (PrimOp::Rem, wrong_rem),
+            (PrimOp::Shl, wrong_shl),
+            (PrimOp::Shr, wrong_shr),
+        ] {
+            let name = op.name();
+            assert_eq!(tally_wrong_u8(&boundary, op, wrong).divergence_count, 0, "{name}");
+            let report = tally_wrong_u8(&all, op, wrong);
+            assert!(report.divergence_count > 0, "{name}");
+            assert!(!report.passed(), "{name}");
+        }
+    }
+
+    /// Whether a leg that returns `value` for `test` and the pinned result elsewhere is rejected.
+    fn rejects(suite: ValueSuite, expected: &[(String, String)], test: &str, value: &str) -> bool {
+        let outcomes: Vec<(&str, CanonicalOutcome)> = expected
+            .iter()
+            .map(|(name, want)| {
+                let value = if name == test { value } else { want };
+                (name.as_str(), CanonicalOutcome::Finished { value: value.to_owned() })
+            })
+            .collect();
+        let got: Vec<_> = outcomes.iter().map(|(n, o)| (*n, Some(o))).collect();
+        let v = compare_values(suite, Leg::Native, expected, &got);
+        let mut report = tally(&[], &[], vec![(Leg::Native, Ok(Vec::new()))], &CodeInterner::new());
+        report.add_values(vec![v]);
+        report.legs[0].error.is_some() && !report.passed() && report.values[0].divergences.len() == 1
+    }
+
+    #[test]
+    fn wrong_float_results_and_name_ordered_keys_are_divergences() {
+        let float = float_expected();
+        for (test, wrong) in [
+            ("f32_0_add", 0x8000_0000_u64),
+            ("f32_18_mul", 0x8000_0001),
+            ("f32_4_add", 0x3f80_0001),
+            ("f64_4_add", 0x3ff0_0000_0000_0001),
+            ("f32_11_sub", 0),
+        ] {
+            assert!(float.iter().any(|(n, _)| n == test), "{test}");
+            assert!(rejects(ValueSuite::Float, &float, test, &format!("int({wrong})")), "{test}");
+        }
+        let order = key_order_expected();
+        for (test, name_ordered) in [
+            ("enum_map_keys", "list([int(4), int(5), int(6), int(1), int(2), int(3), int(0)])"),
+            ("struct_map_keys", "list([int(2), int(3), int(0), int(1)])"),
+        ] {
+            assert!(rejects(ValueSuite::KeyOrder, &order, test, name_ordered), "{test}");
+        }
+        let short = compare_values(ValueSuite::Float, Leg::Lean, &float, &[]);
+        assert_eq!(short.compared, 0);
+        assert!(!short.divergences.is_empty());
+    }
+
+    #[test]
+    fn mpmath_agrees_or_is_unavailable() {
+        let input = mpmath_input();
+        let status = run_mpmath(&input);
+        eprintln!("mpmath: {status:?}");
+        if status == MpmathStatus::Unavailable {
+            return;
+        }
+        assert_eq!(status, MpmathStatus::Agreed(input.lines().count()));
+        let one_plus_one_is_one = "32 add 1065353216 1065353216 1065353216";
+        assert!(matches!(run_mpmath(one_plus_one_is_one), MpmathStatus::Failed(_)));
     }
 
     #[test]
