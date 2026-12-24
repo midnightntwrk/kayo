@@ -505,8 +505,12 @@ enum Origin {
     /// No branch yet; the neutral element of [`Origin::join`].
     Bottom,
     Other,
-    /// Tape number `tape` after `mutations` mutating calls.
-    Tape { tape: usize, mutations: usize },
+    /// Tape number `tape` after `mutations` mutating calls (`lost` when joined with an unknown origin).
+    Tape {
+        tape: usize,
+        mutations: usize,
+        lost: bool,
+    },
     Pair(Box<Origin>, Box<Origin>),
 }
 
@@ -516,17 +520,41 @@ impl Origin {
     }
 
     /// The first tape in the value.
-    fn tape(&self) -> Option<(usize, usize)> {
+    fn tape(&self) -> Option<(usize, usize, bool)> {
         match self {
             Self::Bottom | Self::Other => None,
-            Self::Tape { tape, mutations } => Some((*tape, *mutations)),
+            Self::Tape {
+                tape,
+                mutations,
+                lost,
+            } => Some((*tape, *mutations, *lost)),
             Self::Pair(a, b) => a.tape().or_else(|| b.tape()),
+        }
+    }
+
+    /// Ensures any occurrence of `target_tape` carries at least `min_mutations` (preserving `lost`).
+    fn raise_tape(self, target_tape: usize, min_mutations: usize, extra_lost: bool) -> Self {
+        match self {
+            Self::Tape {
+                tape,
+                mutations,
+                lost,
+            } if tape == target_tape => Self::Tape {
+                tape,
+                mutations: mutations.max(min_mutations),
+                lost: lost || extra_lost,
+            },
+            Self::Pair(a, b) => Self::pair(
+                a.raise_tape(target_tape, min_mutations, extra_lost),
+                b.raise_tape(target_tape, min_mutations, extra_lost),
+            ),
+            other => other,
         }
     }
 
     /// The value of a branch: the origin with more mutations.
     ///
-    /// A choice between a tape and any other value is at least one mutation.
+    /// A choice between a tape and any other value is at least one mutation and marks `lost = true`.
     fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Bottom, known) | (known, Self::Bottom) => known,
@@ -535,14 +563,37 @@ impl Origin {
             (Self::Pair(a, b), Self::Other) | (Self::Other, Self::Pair(a, b)) => {
                 Self::pair(a.join(Self::Other), b.join(Self::Other))
             }
-            (Self::Tape { tape, mutations }, other) | (other, Self::Tape { tape, mutations }) => {
-                let (same, others) = match other {
-                    Self::Tape { tape: of, mutations } => (of == tape, mutations),
-                    other => (false, other.tape().map_or(0, |(_, n)| n)),
+            (
+                Self::Tape {
+                    tape,
+                    mutations,
+                    lost,
+                },
+                other,
+            )
+            | (
+                other,
+                Self::Tape {
+                    tape,
+                    mutations,
+                    lost,
+                },
+            ) => {
+                let (same, others, other_lost) = match other {
+                    Self::Tape {
+                        tape: of,
+                        mutations,
+                        lost,
+                    } => (of == tape, mutations, lost),
+                    other => match other.tape() {
+                        Some((_, n, l)) => (false, n, l),
+                        None => (false, 0, true),
+                    },
                 };
                 Self::Tape {
                     tape,
                     mutations: mutations.max(others).max(usize::from(!same)),
+                    lost: lost || other_lost || !same,
                 }
             }
         }
@@ -552,17 +603,38 @@ impl Origin {
     fn repeated(self, before: &Self) -> Self {
         match (self, before) {
             (Self::Pair(a, b), Self::Pair(c, d)) => Self::pair(a.repeated(c), b.repeated(d)),
-            (Self::Tape { tape, mutations }, before)
-                if before.tape().is_none_or(|(_, n)| n < mutations) =>
-            {
+            (
                 Self::Tape {
                     tape,
-                    mutations: mutations + 1,
-                }
-            }
+                    mutations,
+                    lost,
+                },
+                before,
+            ) if before.tape().is_none_or(|(_, n, _)| n < mutations) => Self::Tape {
+                tape,
+                mutations: mutations + 1,
+                lost,
+            },
             (same, _) => same,
         }
     }
+}
+
+/// Decodes `compose::synth::specialization_name`: `__handle_<len1>_<cpu>_<len2>_<method>...`.
+fn parse_handle_specialization(callee: &str) -> Option<(&str, &str)> {
+    fn take_len_prefixed(s: &str) -> Option<(&str, &str)> {
+        let rest = s.strip_prefix('_')?;
+        let (len_str, after_len) = rest.split_once('_')?;
+        let len: usize = len_str.parse().ok()?;
+        if after_len.len() < len || !after_len.is_char_boundary(len) {
+            return None;
+        }
+        Some((&after_len[..len], &after_len[len..]))
+    }
+    let rest = callee.strip_prefix("__handle")?;
+    let (cpu, rest) = take_len_prefixed(rest)?;
+    let (method, _) = take_len_prefixed(rest)?;
+    Some((cpu, method))
 }
 
 type Origins = HashMap<u32, Origin>;
@@ -627,7 +699,11 @@ impl<'a> Mutations<'a> {
     /// For a value of unknown origin, the mutations of all calls of the tape's machine in `rule` add up.
     fn tape_changes(&self, machine: &CoreMachine, rule: &RuleDecl) -> Vec<(String, usize)> {
         let index = |name: &str| machine.tapes.iter().position(|t| t.name == name);
-        let fresh = |tape: usize| Origin::Tape { tape, mutations: 0 };
+        let fresh = |tape: usize| Origin::Tape {
+            tape,
+            mutations: 0,
+            lost: false,
+        };
         let mut env = Origins::new();
         for (i, tape) in machine.tapes.iter().enumerate() {
             if let Some(id) = rule.inputs.get(&tape.name) {
@@ -650,12 +726,28 @@ impl<'a> Mutations<'a> {
             let Some(after) = &diff.after else {
                 continue;
             };
+            let fallback = || {
+                let tape = machine.tapes.iter().find(|t| t.name == diff.tape);
+                tape.map_or(0, |t| self.calls_on(&t.ty, rule))
+            };
             let changes = match self.origin(after, &mut env) {
-                Origin::Tape { tape, mutations } if Some(tape) == index(&diff.tape) => mutations,
-                _ => {
-                    let tape = machine.tapes.iter().find(|t| t.name == diff.tape);
-                    tape.map_or(0, |t| self.calls_on(&t.ty, rule)).max(1)
+                Origin::Tape {
+                    tape,
+                    mutations,
+                    lost,
+                } if Some(tape) == index(&diff.tape) => {
+                    if lost && self.is_machine_tape(machine, &diff.tape) {
+                        let c = fallback();
+                        if c > 0 {
+                            mutations.max(c).max(2)
+                        } else {
+                            mutations
+                        }
+                    } else {
+                        mutations
+                    }
                 }
+                _ => fallback().max(1),
             };
             out.push((diff.tape.clone(), changes));
         }
@@ -663,22 +755,37 @@ impl<'a> Mutations<'a> {
     }
 
     /// Mutations of all calls of the tape machine `ty` anywhere in `rule`.
+    /// Calls inside a `ListFold` body count as at least two mutations.
     fn calls_on(&self, ty: &TypeExpr, rule: &RuleDecl) -> usize {
-        fn go(e: &Expr, visit: &mut dyn FnMut(&Expr)) {
-            visit(e);
-            for_each_child(e, &mut |c| go(c, visit));
+        fn go(e: &Expr, in_loop: bool, visit: &mut dyn FnMut(&Expr, bool)) {
+            visit(e, in_loop);
+            if let Expr::ListFold {
+                list, init, body, ..
+            } = e
+            {
+                go(list, in_loop, visit);
+                go(init, in_loop, visit);
+                go(body, true, visit);
+                return;
+            }
+            for_each_child(e, &mut |c| go(c, in_loop, visit));
         }
         let Some(of) = instance_machine(ty) else {
             return 0;
         };
         let mut calls = 0;
         rule.for_each_expr(|e| {
-            go(e, &mut |e| {
-                if let Expr::Call { callee, .. } = e
-                    && let Some((machine, name)) = callee.split_once("__call_")
-                    && machine == of
-                {
-                    calls += self.changes(machine, name);
+            go(e, false, &mut |e, in_loop| {
+                if let Expr::Call { callee, .. } = e {
+                    let target = callee
+                        .split_once("__call_")
+                        .or_else(|| parse_handle_specialization(callee));
+                    if let Some((machine, name)) = target
+                        && machine == of
+                    {
+                        let n = self.changes(machine, name);
+                        calls += if in_loop && n > 0 { n.max(2) } else { n };
+                    }
                 }
             });
         });
@@ -687,6 +794,7 @@ impl<'a> Mutations<'a> {
 
     fn origin(&self, e: &Expr, env: &mut Origins) -> Origin {
         match e {
+            Expr::None(_) => Origin::Bottom,
             Expr::Var(v, _) => env.get(&v.id).cloned().unwrap_or(Origin::Other),
             Expr::Some(e, _) | Expr::Ok(e, _) | Expr::Try(e, ..) => self.origin(e, env),
             Expr::Tuple(a, b, _) => Origin::pair(self.origin(a, env), self.origin(b, env)),
@@ -720,9 +828,14 @@ impl<'a> Mutations<'a> {
             Expr::StructLit {
                 base: Some(base), ..
             } => match self.origin(base, env) {
-                Origin::Tape { tape, mutations } => Origin::Tape {
+                Origin::Tape {
+                    tape,
+                    mutations,
+                    lost,
+                } => Origin::Tape {
                     tape,
                     mutations: mutations + 1,
+                    lost,
                 },
                 other => other,
             },
@@ -746,7 +859,7 @@ impl<'a> Mutations<'a> {
     }
 
     fn call(&self, callee: &str, args: Vec<Origin>) -> Origin {
-        let Some((tape, mutations)) = args.iter().find_map(Origin::tape) else {
+        let Some((tape, mutations, lost)) = args.iter().find_map(Origin::tape) else {
             return Origin::Other;
         };
         let rule = callee.split_once("__call_").and_then(|(machine, rule)| {
@@ -757,6 +870,7 @@ impl<'a> Mutations<'a> {
             let after = Origin::Tape {
                 tape,
                 mutations: mutations + self.changes(&machine.name, &rule.name),
+                lost,
             };
             return match &rule.ret_ty {
                 None | Some(TypeExpr::Unit) => after,
@@ -767,16 +881,25 @@ impl<'a> Mutations<'a> {
             return Origin::Tape {
                 tape,
                 mutations: mutations + 1,
+                lost,
             };
         }
         let Some(f) = self.program.fns.iter().find(|f| f.name == callee) else {
             return Origin::Other;
         };
+        let handle_added = parse_handle_specialization(callee)
+            .and_then(|(cpu, method)| {
+                let (inst_tape, inst_mut, inst_lost) = args.first()?.tape()?;
+                Some((inst_tape, inst_mut + self.changes(cpu, method), inst_lost))
+            });
         self.active.borrow_mut().push(callee.to_owned());
         let mut env = f.params.iter().map(|p| p.id).zip(args).collect();
         let out = self.origin(&f.body, &mut env);
         self.active.borrow_mut().pop();
-        out
+        match handle_added {
+            Some((inst_tape, min_mut, inst_lost)) => out.raise_tape(inst_tape, min_mut, inst_lost),
+            None => out,
+        }
     }
 }
 
@@ -1591,16 +1714,16 @@ impl Engine<'_> {
                 for point in &segment.points {
                     let images = self.images(&segment.epoch, point.step, &schedule.init, tally);
                     for image in images {
-                        if tally.images >= self.config.max_total_images {
-                            tally.exhausted = true;
-                            return found;
-                        }
                         let lookahead = self.config.max_depth - depth + 1;
                         let next = schedule.calls.iter().skip(point.next_call);
                         let next = next.take(lookahead).cloned().collect();
                         let key = (image.config.clone(), Rc::clone(&point.allowed));
                         if !tally.admit(key, next, lookahead, depth) {
                             continue;
+                        }
+                        if tally.images >= self.config.max_total_images {
+                            tally.exhausted = true;
+                            return found;
                         }
                         match self.recover(schedule, repair, segment, point, image, depth, tally) {
                             Ok(segments) => deeper.extend(segments),
@@ -2617,9 +2740,9 @@ impl<'a> Engine<'a> {
         }
         if !unrelated.is_empty() {
             tally.undecided.insert(format!(
-                "{} initial state(s) without a related state of `{}`",
+                "no related state of `{spec}` found for {} tested initial state(s) (add a matching `{spec}::init` test if reachable)",
                 unrelated.len(),
-                self.spec.machine.name
+                spec = self.spec.machine.name
             ));
         }
         let pairs = self.call_pairs();
@@ -3393,26 +3516,39 @@ mod tests {
 
     #[test]
     fn joined_origins_keep_the_potential_write() {
-        let tape = |tape, mutations| Origin::Tape { tape, mutations };
+        let tape = |tape, mutations| Origin::Tape {
+            tape,
+            mutations,
+            lost: false,
+        };
+        let lost = |tape, mutations| Origin::Tape {
+            tape,
+            mutations,
+            lost: true,
+        };
         let pair = |a, b| Origin::pair(a, b);
         for (a, b, joined) in [
             (Origin::Bottom, tape(0, 0), tape(0, 0)),
             (Origin::Bottom, Origin::Other, Origin::Other),
             (tape(0, 0), tape(0, 2), tape(0, 2)),
-            (tape(0, 0), Origin::Other, tape(0, 1)),
-            (tape(0, 3), Origin::Other, tape(0, 3)),
-            (pair(tape(0, 0), Origin::Other), Origin::Other, pair(tape(0, 1), Origin::Other)),
+            (tape(0, 0), Origin::Other, lost(0, 1)),
+            (tape(0, 3), Origin::Other, lost(0, 3)),
+            (
+                pair(tape(0, 0), Origin::Other),
+                Origin::Other,
+                pair(lost(0, 1), Origin::Other),
+            ),
             (
                 pair(tape(0, 0), tape(1, 0)),
                 pair(Origin::Other, tape(1, 0)),
-                pair(tape(0, 1), tape(1, 0)),
+                pair(lost(0, 1), tape(1, 0)),
             ),
-            (tape(0, 0), pair(Origin::Other, Origin::Other), tape(0, 1)),
+            (tape(0, 0), pair(Origin::Other, Origin::Other), lost(0, 1)),
         ] {
             assert_eq!(a.clone().join(b.clone()), joined);
             assert_eq!(b.join(a), joined);
         }
-        assert_eq!(tape(0, 0).join(tape(1, 0)), tape(0, 1));
+        assert_eq!(tape(0, 0).join(tape(1, 0)), lost(0, 1));
     }
 
     #[test]
@@ -3484,7 +3620,7 @@ mod tests {
              }",
         );
         let report = check(&storage(|s| s, &broken), "ModedRefinesKv", 1);
-        assert_inconclusive(&report, "1 initial state(s) without a related state of `KvSpec`");
+        assert_inconclusive(&report, "no related state of `KvSpec` found for 1 tested initial state(s)");
         assert!(report.images_checked > 0 && report.failures.is_empty());
     }
 
@@ -3761,5 +3897,76 @@ mod tests {
             assert_eq!(report.status, CrashStatus::Failed, "{bad}: {report:#?}");
             assert_eq!(report.coverage, CrashCoverageMode::Sampled);
         }
+    }
+
+    #[test]
+    fn lost_origin_wrappers_and_handled_nested_mutations_are_inconclusive() {
+        let reserr = "abi Port { rule put(v: U8); rule get() -> U8; }
+            machine Two {
+                tapes { a: U8, b: U8, }
+                rule wa(n: U8) { a: _ => n, }
+                rule wb(n: U8) { b: _ => n, }
+                rule read() -> U8 { a: x, b: y, } where { if x == y { x } else { 255 } }
+                rule cut() { a: x => x, }
+            }
+            machine Spec : Port {
+                tapes { v: U8, }
+                rule put(n: U8) { v: _ => n, }
+                rule get() -> U8 { v: a, } where { a }
+            }
+            machine Imp : Port {
+                tapes { disk: Two, }
+                rule put(v: U8) { disk: d => match r { Result::Ok(e) => e, Result::Err(e) => e }, } where {
+                    let d1 = d.wa(v);
+                    let d2 = d1.wb(v);
+                    let r = if v == 0 { Result::Ok(d2) } else { Result::Err(d2) };
+                }
+                rule get() -> U8 { disk: d => d1, } where { let (d1, r) = d.read(); r }
+            }
+            refinement R : Imp => Spec { observes = { put, get }; crash = { persist = disk.cut; }; }
+            test boot { Imp::init({ disk: Two::init({ a: 3, b: 3 }) }) }";
+        let program = crate::lang::elaborate_spec(reserr).expect("reserr spec");
+        let report = check(&program, "R", 1);
+        assert_eq!(report.status, CrashStatus::Inconclusive, "{report:#?}");
+
+        let effnest = "effect Clk { fn tick() -> U8; }
+            machine Clock {
+                tapes { n: U8, }
+                rule tick() -> U8 { n: x => x, } where { x }
+            }
+            abi Port { rule put(v: U8); rule get() -> U8; }
+            machine Leaf {
+                tapes { a: U8, b: U8, }
+                rule wa(n: U8) { a: _ => n, }
+                rule wb(n: U8) { b: _ => n, }
+                rule read() -> U8 { a: x, b: y, } where { if x == y { x } else { 255 } }
+                rule cut() { a: x => x, }
+            }
+            machine St [Clk] {
+                tapes { disk: Leaf, }
+                rule both(v: U8) { disk: d => d.wa(v).wb(v), } where { let _ = Clk::tick(); }
+                rule read() -> U8 { disk: d => d1, } where { let (d1, r) = d.read(); r }
+                rule lose() { disk: d => d.cut(), }
+            }
+            machine Spec : Port {
+                tapes { v: U8, }
+                rule put(n: U8) { v: _ => n, }
+                rule get() -> U8 { v: a, } where { a }
+            }
+            machine Outer : Port {
+                tapes { kv: St, clk: Clock, }
+                rule put(v: U8) { kv: k => k1, clk: c => c1, } where {
+                    let (k1, c1) = handle k.both(v) with Clk => c;
+                }
+                rule get() -> U8 { kv: k => k1, clk: c => c1, } where {
+                    let (k1, c1, r) = handle k.read() with Clk => c;
+                    r
+                }
+            }
+            refinement R : Outer => Spec { observes = { put, get }; crash = { persist = kv.lose; }; }
+            test boot { Outer::init({ kv: St::init({ disk: Leaf::init({ a: 3, b: 3 }) }), clk: Clock::init({ n: 0 }) }) }";
+        let program = crate::lang::elaborate_spec(effnest).expect("effnest spec");
+        let report = check(&program, "R", 1);
+        assert_eq!(report.status, CrashStatus::Inconclusive, "{report:#?}");
     }
 }
