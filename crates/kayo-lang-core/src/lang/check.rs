@@ -747,7 +747,15 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             modules,
         )?
     };
-    let core = CoreProgram::seal_with_options(draft, build_smt_plan)?;
+    let core = match CoreProgram::seal_with_options(draft, build_smt_plan) {
+        Ok(core) => core,
+        // Core verification repeats the range checks that are deferred here.
+        Err(e) if e.refusal_code() == Some("invalid-core") => {
+            let range = out_of_range.or_else(|| v2::check_const_nat_ranges(program).err());
+            return Err(range.unwrap_or(e));
+        }
+        Err(e) => return Err(e),
+    };
     super::variant_cover::enforce_opted_in(program, &core)?;
     if let Some(error) = out_of_range {
         return Err(error);
@@ -2651,16 +2659,17 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
 
 /// Static checks over the v2 declaration surface: `transparent fn`, `abi` conformance,
 /// standalone `refinement` well-formedness, `#[proof_only] relation` placement, `law_group`
-/// activation scoping, and const-`Nat` polymorphic recursion.
+/// activation scoping, and polymorphic recursion.
 mod v2 {
     use crate::lang::ast::DeclNamespace as Ns;
     use crate::lang::ast::{
-        ConstNatExpr, Expr, FnDecl, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
-        RefinementDecl, TapeDecl, TopItem, TypeExpr, UseLawGroupDecl, UsingLawGroup,
+        Expr, FnDecl, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
+        RefinementDecl, TapeDecl, TopItem, TypeExpr, UseLawGroupDecl, UsingLawGroup, VariantDecl, VariantKind,
     };
     use crate::lang::instantiate::is_closed;
     use crate::lang::resolve::{
-        Declarations, ResolvedTarget, check_nat, qualified_module_id, substitute,
+        Declarations, NatBounds, ResolvedTarget, check_nat, nat_bounds, qualified_module_id,
+        substitute,
     };
     use crate::lang::span::{LangError, Span};
     use std::collections::{BTreeMap, BTreeSet};
@@ -2669,8 +2678,19 @@ mod v2 {
         LangError::refusal(code, span, msg.into())
     }
 
-    use crate::lang::kinds::variant_types;
-    use crate::lang::typed_ir::{NatSolution, NatTerm, Ty};
+    use crate::lang::typed_ir::expr_id;
+
+    /// Every type a variant list stores.
+    fn variant_types(variants: &[VariantDecl]) -> Vec<&TypeExpr> {
+        variants
+            .iter()
+            .flat_map(|v| match &v.kind {
+                VariantKind::Unit => Vec::new(),
+                VariantKind::Tuple(ts) => ts.iter().collect(),
+                VariantKind::Struct(fs) => fs.iter().map(|f| &f.ty).collect(),
+            })
+            .collect()
+    }
 
     /// Module identifier owning top-level item `idx`.
     fn item_module(program: &Program, idx: usize) -> &str {
@@ -2681,17 +2701,26 @@ mod v2 {
             .map_or("main", |m| m.id.as_str())
     }
 
+    const fn abi_bound(p: &GenericParam) -> Option<&TypeExpr> {
+        match p {
+            GenericParam::Type { abi_bound, .. } => abi_bound.as_ref(),
+            GenericParam::ConstNat { .. } | GenericParam::RefBound { .. } => None,
+        }
+    }
+
     /// Runs every v2 static check over a desugared, resolved and typechecked program.
     pub(super) fn check(program: &Program, decls: &Declarations<'_>) -> Result<(), LangError> {
         check_public_interfaces(program)?;
-        check_const_recursion(program, decls)?;
+        check_polymorphic_recursion(program, decls)?;
         let has_v2 = program.items.iter().any(|item| match item {
             TopItem::Abi(_)
             | TopItem::LawGroup(_)
             | TopItem::UseLawGroup(_)
             | TopItem::Relation(_)
             | TopItem::Refinement(_) => true,
-            TopItem::Fn(f) => f.is_transparent,
+            TopItem::Fn(f) => {
+                f.is_transparent || f.generic_params.iter().any(|p| abi_bound(p).is_some())
+            }
             TopItem::Law(l) => l.is_premise || !l.using_groups.is_empty(),
             TopItem::Effect(h) => h
                 .laws
@@ -2705,13 +2734,15 @@ mod v2 {
         }
         check_transparent_fns(program)?;
         for item in &program.items {
-            if let TopItem::Machine(MachineDecl { generic_params, .. })
-            | TopItem::Abi(HookDecl { generic_params, .. }) = item
-            {
-                for p in generic_params {
-                    if let GenericParam::Type { abi_bound: Some(b), span, .. } = p {
-                        resolve_abi(b, decls, *span)?;
-                    }
+            let params = match item {
+                TopItem::Machine(MachineDecl { generic_params, .. })
+                | TopItem::Abi(HookDecl { generic_params, .. }) => generic_params,
+                TopItem::Fn(f) => &f.generic_params,
+                _ => continue,
+            };
+            for p in params {
+                if let Some(b) = abi_bound(p) {
+                    resolve_abi(b, decls, p.span())?;
                 }
             }
         }
@@ -3057,7 +3088,7 @@ mod v2 {
         ns: Ns,
         name: &'p str,
         span: Span,
-        generics: Vec<&'p str>,
+        generics: &'p [GenericParam],
         /// Declarations named without a type expression.
         named: Vec<&'p str>,
         types: Vec<&'p TypeExpr>,
@@ -3067,6 +3098,7 @@ mod v2 {
     fn generic_bounds(item: &TopItem) -> impl Iterator<Item = &TypeExpr> {
         let params = match item {
             TopItem::Machine(d) => d.generic_params.as_slice(),
+            TopItem::Fn(d) => &d.generic_params,
             TopItem::Abi(d) => &d.generic_params,
             TopItem::Refinement(d) => &d.generic_params,
             _ => &[],
@@ -3081,20 +3113,20 @@ mod v2 {
     /// The interface of `item`; `None` for a kind of item that shows no type.
     #[deny(clippy::wildcard_enum_match_arm)]
     fn interface<'p>(item: &'p TopItem, groups: &TapeGroups<'p>) -> Option<Interface<'p>> {
-        let mut generics: Vec<&str> = Vec::new();
+        let mut generics: &[GenericParam] = &[];
         let mut named: Vec<&str> = Vec::new();
         let (ns, name, span, types): (Ns, &str, Span, Vec<&TypeExpr>) = match item {
             TopItem::Struct(d) => {
-                generics.extend(d.generic_params.iter().map(GenericParam::name));
+                generics = &d.generic_params;
                 let types = d.fields.iter().map(|f| &f.ty).collect();
                 (Ns::Type, d.name.as_str(), d.span, types)
             }
             TopItem::Enum(d) => {
-                generics.extend(d.generic_params.iter().map(GenericParam::name));
+                generics = &d.generic_params;
                 (Ns::Type, d.name.as_str(), d.span, variant_types(&d.variants))
             }
             TopItem::Fn(d) => {
-                generics.extend(d.generic_params.iter().map(GenericParam::name));
+                generics = &d.generic_params;
                 let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
                 (Ns::Value, d.name.as_str(), d.span, types)
             }
@@ -3108,7 +3140,7 @@ mod v2 {
                 (Ns::Relation, d.name.as_str(), d.span, types)
             }
             TopItem::Machine(d) => {
-                generics.extend(d.generic_params.iter().map(GenericParam::name));
+                generics = &d.generic_params;
                 (Ns::Machine, d.name.as_str(), d.span, machine_types(d, groups))
             }
             TopItem::Mapping(d) => (Ns::Mapping, d.name.as_str(), d.span, vec![&d.src_ty, &d.dst_ty]),
@@ -3124,7 +3156,7 @@ mod v2 {
                 (Ns::Grammar, g.name.as_str(), g.span, tokens.collect())
             }
             TopItem::Abi(d) | TopItem::Effect(d) => {
-                generics.extend(d.generic_params.iter().map(GenericParam::name));
+                generics = &d.generic_params;
                 let ns = if matches!(item, TopItem::Abi(_)) {
                     Ns::Abi
                 } else {
@@ -3209,7 +3241,7 @@ mod v2 {
             let mut leaked = named.into_iter().find(|n| private.contains(n));
             for t in types {
                 visit_named(t, &mut |n, _| {
-                    if private.contains(n) && !generics.contains(&n) {
+                    if private.contains(n) && generics.iter().all(|p| p.name() != n) {
                         leaked.get_or_insert(n);
                     }
                 });
@@ -3223,91 +3255,6 @@ mod v2 {
             }
         }
         Ok(())
-    }
-
-    /// The index `t` as a linear form over the parameters in scope where it is written.
-    fn index_type(t: &TypeExpr) -> Option<Ty> {
-        match t {
-            TypeExpr::ConstNat(e) => Some(NatTerm::from_expr(e, |_| None).into_ty()),
-            TypeExpr::Named(n, args) if args.is_empty() && !n.is_empty() => {
-                Some(Ty::Param(n.clone()))
-            }
-            _ => None,
-        }
-    }
-
-    /// Solves `pat = got` for the only parameter in `vars` that `out` leaves unbound. The
-    /// parameters of `got` belong to the caller, so they never meet `vars` of the same name.
-    fn bind_index_arg(
-        pat: &ConstNatExpr,
-        got: &TypeExpr,
-        vars: &[String],
-        out: &mut BTreeMap<String, TypeExpr>,
-    ) {
-        let Some(got) = index_type(got).and_then(|t| NatTerm::from_ty(&t)) else {
-            return;
-        };
-        let bound: Vec<Ty> = vars
-            .iter()
-            .enumerate()
-            .map(|(i, v)| out.get(v).and_then(index_type).unwrap_or(Ty::Var(i)))
-            .collect();
-        let formal = NatTerm::from_expr(pat, |n| {
-            vars.iter().position(|v| v == n).map(|i| &bound[i])
-        });
-        if let NatSolution::Bind(i, value) = formal.minus(&got).solve() {
-            out.insert(vars[i].clone(), value.into_ty().surface());
-        }
-    }
-
-    /// Binds the generic parameters `vars` of the declared types against the argument types in
-    /// `pairs` until no index equation determines another parameter.
-    fn solve_type_args(
-        pairs: &[(&TypeExpr, TypeExpr)],
-        vars: &[String],
-    ) -> BTreeMap<String, TypeExpr> {
-        let mut out = BTreeMap::new();
-        loop {
-            let before = out.len();
-            for (pat, got) in pairs {
-                bind_type_args(pat, got, vars, &mut out);
-            }
-            if out.len() == before {
-                return out;
-            }
-        }
-    }
-
-    /// Binds the generic parameters `vars` of a declared type `pat` against an argument type `got`.
-    fn bind_type_args(
-        pat: &TypeExpr,
-        got: &TypeExpr,
-        vars: &[String],
-        out: &mut BTreeMap<String, TypeExpr>,
-    ) {
-        match (pat, got) {
-            (TypeExpr::ConstNat(e), _) => bind_index_arg(e, got, vars, out),
-            (TypeExpr::Named(n, a), _) if a.is_empty() && vars.contains(n) => {
-                out.entry(n.clone()).or_insert_with(|| got.clone());
-            }
-            (TypeExpr::Named(_, a), TypeExpr::Named(_, b)) if a.len() == b.len() => {
-                for (x, y) in a.iter().zip(b) {
-                    bind_type_args(x, y, vars, out);
-                }
-            }
-            (TypeExpr::Option(x), TypeExpr::Option(y))
-            | (TypeExpr::List(x), TypeExpr::List(y))
-            | (TypeExpr::Set(x), TypeExpr::Set(y))
-            | (TypeExpr::Pool(x), TypeExpr::Pool(y))
-            | (TypeExpr::Trace(x), TypeExpr::Trace(y)) => bind_type_args(x, y, vars, out),
-            (TypeExpr::Result(a, b), TypeExpr::Result(c, d))
-            | (TypeExpr::Map(a, b), TypeExpr::Map(c, d))
-            | (TypeExpr::Tuple(a, b, _), TypeExpr::Tuple(c, d, _)) => {
-                bind_type_args(a, c, vars, out);
-                bind_type_args(b, d, vars, out);
-            }
-            _ => {}
-        }
     }
 
     fn closed_or_lone(t: &TypeExpr, params: &[&str], root: bool) -> bool {
@@ -3332,57 +3279,64 @@ mod v2 {
         }
     }
 
-    /// First call in `e` to a generic `members` function with a type argument that is unbound
-    /// after unifying its parameter and return types with the typed call, or is neither closed nor
-    /// a lone parameter of the caller (`params`).
-    fn find_growing_call(
+    /// Why a recursive generic call is refused.
+    enum BadCall {
+        /// Nothing determines a generic argument.
+        Ambiguous,
+        /// A generic argument is neither closed nor a lone parameter of the caller.
+        Grows,
+    }
+
+    /// First call in `e` to a generic `members` function whose solved arguments do not keep
+    /// monomorphization finite, where `params` are the parameters of the caller.
+    fn find_bad_call(
         e: &Expr,
-        members: &BTreeMap<&str, &FnDecl>,
+        members: &BTreeSet<&str>,
         params: &[&str],
         decls: &Declarations<'_>,
-        bad: &mut Option<(String, Span)>,
+        bad: &mut Option<(BadCall, String, Span)>,
     ) {
         if bad.is_some() {
             return;
         }
-        if let Expr::Call {
-            callee, args, span, ..
-        } = e
-            && let Some(g) = members.get(callee.as_str())
+        if let Expr::Call { callee, span, .. } = e
+            && members.contains(callee.as_str())
         {
-            let pairs: Vec<(&TypeExpr, TypeExpr)> = g
-                .params
-                .iter()
-                .map(|p| &p.ty)
-                .zip(args)
-                .chain([(&g.ret_ty, e)])
-                .filter_map(|(t, a)| Some((t, decls.types.surface(a)?)))
-                .collect();
-            let vars = g.generic_param_names();
-            let sub = solve_type_args(&pairs, &vars);
-            let unbound = |t: &TypeExpr| matches!(t, TypeExpr::Named(n, a) if n.is_empty() && a.is_empty());
-            if vars.iter().any(|tp| sub.get(tp).is_none_or(unbound))
-                || sub.values().any(|t| !closed_or_lone(t, params, true))
+            let id = expr_id(e);
+            let args = decls.types.call_args.get(&id);
+            let why = if args.is_none() || decls.ambiguous_calls.contains(&id) {
+                Some(BadCall::Ambiguous)
+            } else if args
+                .into_iter()
+                .flatten()
+                .any(|t| !closed_or_lone(&t.surface(), params, true))
             {
-                *bad = Some((callee.clone(), *span));
+                Some(BadCall::Grows)
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                *bad = Some((why, callee.clone(), *span));
                 return;
             }
         }
         crate::lang::ast::for_each_expr_child(e, &mut |c| {
-            find_growing_call(c, members, params, decls, bad);
+            find_bad_call(c, members, params, decls, bad);
         });
     }
 
     /// Refuses polymorphic recursion: on every cycle of the instantiation graph (data-only cycles
     /// included), every generic argument must be closed or a lone parameter of the declaration that
     /// passes it.
-    /// Generic functions are nodes too: on every cycle of the call graph, the type arguments of a
-    /// call to a generic function are recovered by unifying its declared parameter types with the
-    /// typed call arguments.
+    /// Generic functions are nodes too: on every cycle of the call graph, the solved generic
+    /// arguments of a call obey the same rule, and each must be determined.
     /// The arguments reachable from any root are then drawn from a finite set, so
     /// monomorphization terminates.
     #[expect(clippy::too_many_lines, reason = "data and call instantiation graphs share one rule")]
-    fn check_const_recursion(program: &Program, decls: &Declarations<'_>) -> Result<(), LangError> {
+    fn check_polymorphic_recursion(
+        program: &Program,
+        decls: &Declarations<'_>,
+    ) -> Result<(), LangError> {
         type Edge<'p> = (&'p str, &'p [TypeExpr]);
         struct Node<'p> {
             params: Vec<&'p str>,
@@ -3446,7 +3400,7 @@ mod v2 {
                     continue;
                 }
                 return Err(refuse(
-                    "polymorphic-const-recursion",
+                    "polymorphic-recursion",
                     node.span,
                     format!(
                         "`{from}` recursively instantiates `{to}` with an argument built from its own parameters; on an instantiation cycle every generic argument must be closed or a lone parameter so monomorphization terminates"
@@ -3463,42 +3417,56 @@ mod v2 {
             })
             .collect();
         for scc in super::fn_call_sccs(&fns) {
-            let members: BTreeMap<&str, &FnDecl> = scc
+            let members: BTreeSet<&str> = scc
                 .iter()
                 .filter(|g| !g.generic_params.is_empty())
-                .map(|g| (g.name.as_str(), *g))
+                .map(|g| g.name.as_str())
                 .collect();
             if members.is_empty() {
                 continue;
             }
             for f in &scc {
                 let params: Vec<&str> = f.generic_params.iter().map(GenericParam::name).collect();
-                let mut bad: Option<(String, Span)> = None;
+                let mut bad = None;
                 for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
-                    find_growing_call(e, &members, &params, decls, &mut bad);
+                    find_bad_call(e, &members, &params, decls, &mut bad);
                     if bad.is_some() {
                         break;
                     }
                 }
-                if let Some((to, span)) = bad {
-                    return Err(refuse(
-                        "polymorphic-const-recursion",
-                        span,
-                        format!(
-                            "`fn {}` recursively calls generic `fn {to}` with a type argument built from its own parameters; on a call cycle every generic argument must be closed or a lone parameter so monomorphization terminates",
-                            f.name
-                        ),
-                    ));
+                match bad {
+                    Some((BadCall::Ambiguous, to, span)) => {
+                        return Err(refuse(
+                            "ambiguous-type-argument",
+                            span,
+                            format!(
+                                "`fn {}` recursively calls generic `fn {to}` with a generic argument that nothing determines; write it as `{to}::<...>(...)`",
+                                f.name
+                            ),
+                        ));
+                    }
+                    Some((BadCall::Grows, to, span)) => {
+                        return Err(refuse(
+                            "polymorphic-recursion",
+                            span,
+                            format!(
+                                "`fn {}` recursively calls generic `fn {to}` with a generic argument built from its own parameters; on a call cycle every generic argument must be closed or a lone parameter so monomorphization terminates",
+                                f.name
+                            ),
+                        ));
+                    }
+                    None => {}
                 }
             }
         }
         Ok(())
     }
 
-    /// Refuses a written const-`Nat` argument that may be negative, and a closed one without a value
-    /// in range that is reached by instantiating the declarations a declaration applies.
+    /// Refuses a written const-`Nat` argument that may be less than its parameter accepts, and a
+    /// closed one without a value in range that is reached by instantiating the declarations a
+    /// declaration applies.
     ///
-    /// [`check_const_recursion`] makes the set of reachable instances finite, but its size can be
+    /// [`check_polymorphic_recursion`] makes the set of reachable instances finite, but its size can be
     /// exponential in the program, so the walk is charged to the const-step budget.
     /// This is the last check, so a program with any other error is refused for that error.
     pub(super) fn check_const_nat_ranges(program: &Program) -> Result<(), LangError> {
@@ -3514,32 +3482,62 @@ mod v2 {
                 }
             });
         }
+        /// Checks the const arguments `args` of `name` against its parameters.
+        fn check_args(
+            headers: &BTreeMap<&str, &[GenericParam]>,
+            name: &str,
+            args: &[TypeExpr],
+            bounds: &NatBounds,
+            span: Span,
+        ) -> Result<(), LangError> {
+            let params = headers.get(name).copied().unwrap_or_default();
+            for (i, a) in args.iter().enumerate() {
+                if let TypeExpr::ConstNat(e) = a {
+                    let (param, min) = match params.get(i) {
+                        Some(GenericParam::ConstNat { name, min, .. }) => (name.as_str(), *min),
+                        _ => ("", 0),
+                    };
+                    check_nat(e, param, min, bounds).map_err(|e| e.at(span))?;
+                }
+            }
+            Ok(())
+        }
         let groups = tape_groups(program);
+        let headers: BTreeMap<&str, &[GenericParam]> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopItem::Struct(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
+                TopItem::Enum(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
+                TopItem::Machine(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
+                TopItem::Abi(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
+                _ => None,
+            })
+            .collect();
         let mut templates: BTreeMap<&str, (Vec<String>, Vec<&TypeExpr>)> = BTreeMap::new();
         let mut todo = Vec::new();
         for item in &program.items {
-            let (params, span, types) = if let TopItem::Refinement(r) = item {
-                let params = r.generic_params.iter().map(|p| p.name().to_owned()).collect();
-                (params, r.span, vec![&r.impl_ty, &r.spec_ty])
+            let (generics, span, types) = if let TopItem::Refinement(r) = item {
+                (r.generic_params.as_slice(), r.span, vec![&r.impl_ty, &r.spec_ty])
             } else if let Some(i) = interface(item, &groups) {
-                let params: Vec<String> = i.generics.iter().map(|&p| p.to_owned()).collect();
+                let params = GenericParam::names(i.generics);
                 if matches!(i.ns, Ns::Type | Ns::Machine) && !params.is_empty() {
-                    templates.insert(i.name, (params.clone(), i.types.clone()));
+                    templates.insert(i.name, (params, i.types.clone()));
                 }
-                (params, i.span, i.types)
+                (i.generics, i.span, i.types)
             } else {
                 continue;
             };
+            let params = GenericParam::names(generics);
+            let bounds = nat_bounds(generics);
             for t in types.iter().copied().chain(generic_bounds(item)) {
                 let mut status = Ok(());
-                visit_named(t, &mut |_, args| {
-                    for a in args {
-                        if let (Ok(()), TypeExpr::ConstNat(e)) = (&status, a) {
-                            status = check_nat(e);
-                        }
+                visit_named(t, &mut |n, args| {
+                    if status.is_ok() {
+                        status = check_args(&headers, n, args, &bounds, span);
                     }
                 });
-                status.map_err(|e| e.at(span))?;
+                status?;
             }
             for t in types {
                 push_closed(t, &params, span, &mut todo);
@@ -3555,11 +3553,7 @@ mod v2 {
                     format!("the declarations apply too many generic instances: {e}"),
                 )
             })?;
-            for a in &args {
-                if let TypeExpr::ConstNat(e) = a {
-                    check_nat(e).map_err(|e| e.at(span))?;
-                }
-            }
+            check_args(&headers, &name, &args, &NatBounds::new(), span)?;
             let Some((params, types)) = templates.get(name.as_str()) else {
                 continue;
             };
@@ -4020,6 +4014,7 @@ mod world1_tests {
 
 #[cfg(test)]
 mod v2_tests {
+
     use crate::lang::LangError;
     use crate::lang::ast::{ConstNatExpr, DeclNamespace as Ns, TypeExpr};
     use crate::lang::core_ir::CoreProgram;
@@ -4118,7 +4113,7 @@ pub law mac_zero: forall b: U256, c: U256.
     const VIGNETTE_B: &str = r"
 effect BusMem { fn read(addr: U16) -> U8; }
 
-pub struct Batch<N> { width: U64 }
+pub struct Batch<const N: Nat> { width: U64 }
 
 pub abi GbAbi {
     fn rom_len() -> U64;
@@ -4195,7 +4190,7 @@ premise fri_algebraic_folding: forall p: FriParams. fri_accepts(p);
 #[proof_only] relation trace_ok(c: Rv32Chip, t: Rv32Core);
 
 pub struct Digest { lo: U64, hi: U64 }
-pub struct Witness<W> { cells: List<U64> }
+pub struct Witness<const W: Nat> { cells: List<U64> }
 
 pub fn poseidon(x: Bytes) -> Digest { new Digest { lo: Bytes::len(x), hi: 0 } }
 pub fn fri_ok(p: FriParams) -> Bool { fri_accepts(p) }
@@ -4488,9 +4483,9 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
 
     #[test]
     fn checker_refuses_const_nats_out_of_range_after_instantiation() {
-        let template = "struct V<N> { x: U8 }\n\
+        let template = "struct V<const N: Nat> { x: U8 }\n\
             machine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\n\
-            struct W<N> { v: Option<V<ARG>> }\n\
+            struct W<const N: Nat> { v: Option<V<ARG>> }\n\
             machine P<const N: Nat> { tapes { m: Option<M<ARG>>, w: Option<W<N>> } rule step() { w: x => x } }\n\
             relation o(p: P<3>);\n";
         for (arg, ok) in [
@@ -4515,14 +4510,14 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             }
         }
         let wide: Vec<_> = (0..5000).map(|i| format!("struct S{i} {{ v: V<{i}> }}\n")).collect();
-        elaborate(&format!("struct V<N> {{ x: U8 }}\n{}", wide.concat())).expect("many instances");
+        elaborate(&format!("struct V<const N: Nat> {{ x: U8 }}\n{}", wide.concat())).expect("many instances");
         let doubling: Vec<_> = (0..40)
             .map(|i| {
                 let next = i + 1;
-                format!("struct D{i}<N> {{ a: Option<D{next}<2 * N>>, b: Option<D{next}<2 * N + 1>> }}\n")
+                format!("struct D{i}<const N: Nat> {{ a: Option<D{next}<2 * N>>, b: Option<D{next}<2 * N + 1>> }}\n")
             })
             .collect();
-        let doubling = format!("{}struct D40<N> {{ x: U8 }}\nstruct R {{ r: D0<1> }}\n", doubling.concat());
+        let doubling = format!("{}struct D40<const N: Nat> {{ x: U8 }}\nstruct R {{ r: D0<1> }}\n", doubling.concat());
         assert_eq!(refusal(elaborate(&doubling)), "const-instance-limit");
         // A template that no declaration instantiates keeps its open arguments.
         let open = |arg: &str| elaborate(&template.replace("ARG", arg).replace("P<3>", "U8"));
@@ -4534,11 +4529,11 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         elaborate(src).err().map(|e| e.refusal_code().map_or_else(|| format!("{e}"), str::to_owned))
     }
 
-    const NATS: &str = "struct Word<N> { bits: U8 }\nstruct Batch<N> { w: Word<N>, next: Word<N + 1> }\n\
-        fn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: x.bits } }\n\
-        fn succ<N>(x: Word<N>) -> Word<N + 1> { new Word { bits: x.bits } }\n\
-        fn pop<N>(x: Word<N + 1>) -> Word<N> { new Word { bits: x.bits } }\n\
-        fn double<N>(x: Word<N>) -> Word<2 * N> { new Word { bits: x.bits } }\n";
+    const NATS: &str = "struct Word<const N: Nat> { bits: U8 }\nstruct Batch<const N: Nat> { w: Word<N>, next: Word<N + 1> }\n\
+        fn concat<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: x.bits } }\n\
+        fn succ<const N: Nat>(x: Word<N>) -> Word<N + 1> { new Word { bits: x.bits } }\n\
+        fn pop<const N: Nat>(x: Word<N + 1>) -> Word<N> { new Word { bits: x.bits } }\n\
+        fn double<const N: Nat>(x: Word<N>) -> Word<2 * N> { new Word { bits: x.bits } }\n";
 
     #[test]
     fn const_nat_indices_unify_structurally() {
@@ -4550,59 +4545,173 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             ("fn f(b: Batch<7>) -> Word<7> { b.w }", None),
             ("fn f(b: Batch<7>) -> Word<8> { b.next }", None),
             ("fn f(b: Batch<7>) -> Word<7> { b.next }", Some("type-mismatch")),
-            ("fn f<C, D>(x: Word<C>, y: Word<D>) -> Word<D + C> { concat(x, y) }", None),
-            ("fn f<A, B>(y: Word<A + B>) -> Word<2 * A + 2 * B> { concat(y, y) }", None),
-            ("fn f<A, B>(y: Word<A + B>) -> Word<A + B> { concat(y, y) }", Some("type-mismatch")),
-            ("fn f<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { concat(y, x) }", None),
-            ("fn f<A, B>(x: Word<A>, y: Word<B>) -> Word<2 * B> { concat(y, x) }", Some("type-mismatch")),
-            ("fn f<N>(x: Word<N>) -> Word<N + 2> { succ(succ(x)) }", None),
-            ("fn f<N>(x: Word<N>) -> Word<N> { pop(succ(x)) }", None),
-            ("fn f<N>(x: Word<N + 3>) -> Word<N + 2> { pop(x) }", None),
+            ("fn f<const C: Nat, const D: Nat>(x: Word<C>, y: Word<D>) -> Word<D + C> { concat(x, y) }", None),
+            ("fn f<const A: Nat, const B: Nat>(y: Word<A + B>) -> Word<2 * A + 2 * B> { concat(y, y) }", None),
+            ("fn f<const A: Nat, const B: Nat>(y: Word<A + B>) -> Word<A + B> { concat(y, y) }", Some("type-mismatch")),
+            ("fn f<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Word<A + B> { concat(y, x) }", None),
+            ("fn f<const A: Nat, const B: Nat>(x: Word<A>, y: Word<B>) -> Word<2 * B> { concat(y, x) }", Some("type-mismatch")),
+            ("fn f<const N: Nat>(x: Word<N>) -> Word<N + 2> { succ(succ(x)) }", None),
+            ("fn f<const N: Nat>(x: Word<N>) -> Word<N> { pop(succ(x)) }", None),
+            ("fn f<const N: Nat>(x: Word<N + 3>) -> Word<N + 2> { pop(x) }", None),
             ("fn f(x: Word<4>) -> Word<3> { pop(x) }", None),
             ("fn f(x: Word<0>) -> U8 { pop(x).bits }", Some("type-mismatch")),
-            ("fn f<N>(x: Word<N>) -> U8 { pop(x).bits }", Some("type-mismatch")),
-            ("fn f<N>(x: Word<N>) -> Word<4 * N> { double(double(x)) }", None),
+            ("fn f<const N: Nat>(x: Word<N>) -> U8 { pop(x).bits }", Some("type-mismatch")),
+            ("fn f<const N: Nat>(x: Word<N>) -> Word<4 * N> { double(double(x)) }", None),
             ("fn f(x: Word<3>) -> Word<7> { double(x) }", Some("type-mismatch")),
             ("fn f() -> Word<8> { concat(new Word { bits: 1 }, new Word { bits: 2 }) }", Some("type-mismatch")),
-            ("fn f(b: Batch<U8>) -> Word<U8> { b.w }", None),
-            ("fn f<N>(b: Batch<U8>) -> Word<N + 1> { b.next }", Some("type-mismatch")),
+            ("fn f(b: Batch<U8>) -> Word<U8> { b.w }", Some("type-mismatch")),
+            ("fn f<const N: Nat>(b: Batch<U8>) -> Word<N + 1> { b.next }", Some("type-mismatch")),
             ("fn f(b: Batch<U8>) -> U8 { b.next.bits }", Some("type-mismatch")),
         ] {
             assert_eq!(code(&format!("{NATS}{decl}\n")).as_deref(), want, "{decl}");
         }
-        let big = "fn big<N>(x: Word<N>) -> Word<9223372036854775807 * N> { new Word { bits: x.bits } }\n";
+        let big = "fn big<const N: Nat>(x: Word<N>) -> Word<9223372036854775807 * N> { new Word { bits: x.bits } }\n";
         for (n, want) in [(1, None), (2, Some("const-nat-out-of-range"))] {
             let src = format!("{NATS}{big}fn f(x: Word<{n}>) -> U8 {{ big(x).bits }}\n");
             assert_eq!(code(&src).as_deref(), want, "{src}");
         }
     }
 
+    /// Message of the refusal of `src`.
+    fn message(src: &str) -> String {
+        elaborate(src).map_or_else(|e| e.to_string(), |_| "accepted".into())
+    }
+
+    #[test]
+    fn declared_bounds_admit_subtraction() {
+        const BASE: &str = "struct Word<const N: Nat> { bits: U8 }\n\
+            fn tail_word<const N: Nat >= 1>(x: Word<N>) -> Word<N - 1> { new Word { bits: x.bits } }\n";
+        const RANGE: Option<&str> = Some("const-nat-out-of-range");
+        for (decl, want) in [
+            ("fn f<const N: Nat >= 1>(x: Word<N - 1>) -> U8 { x.bits }", None),
+            ("fn f<const N: Nat >= 1>(x: Word<N - 1 + 1>) -> Word<N> { x }", None),
+            ("struct S<const N: Nat >= 1> { w: Word<N - 1> }", None),
+            ("fn f<const N: Nat >= 2, const M: Nat >= 3>(x: Word<N + 2 * M - 8>) -> U8 { x.bits }", None),
+            ("fn f<const N: Nat >= 2, const M: Nat >= 3>(x: Word<N + 2 * M - 9>) -> U8 { x.bits }", RANGE),
+            ("fn f<const N: Nat >= 1>(x: Word<N - 2>) -> U8 { x.bits }", RANGE),
+            ("fn f<const N: Nat >= 1>(x: Word<N - 2 + 2>) -> U8 { x.bits }", RANGE),
+            ("fn f<const N: Nat, const M: Nat >= 9>(x: Word<M - N>) -> U8 { x.bits }", RANGE),
+            ("fn f(x: Word<1>) -> Word<0> { tail_word(x) }", None),
+            ("fn f(x: Word<0>) -> U8 { tail_word(x).bits }", RANGE),
+            ("fn f(x: Word<1>) -> U8 { tail_word(tail_word(x)).bits }", RANGE),
+            ("fn f<const N: Nat>(x: Word<N>) -> U8 { tail_word(x).bits }", RANGE),
+            ("fn f<const N: Nat>(x: Word<N + 1>) -> Word<N> { tail_word(x) }", None),
+            ("fn f<const N: Nat >= 2>(x: Word<N>) -> Word<N - 2> { tail_word(tail_word(x)) }", None),
+            ("fn f<const N: Nat >= 1>(x: Word<N>) -> U8 { tail_word(tail_word(x)).bits }", RANGE),
+            ("struct Ne<const N: Nat >= 1> { b: U8 }\nfn f(x: Ne<1>) -> U8 { x.b }", None),
+            ("struct Ne<const N: Nat >= 1> { b: U8 }\nfn f(x: Ne<0>) -> U8 { x.b }", RANGE),
+            ("struct Ne<const N: Nat >= 1> { b: U8 }\nfn f<const N: Nat>(x: Ne<N>) -> U8 { x.b }", RANGE),
+        ] {
+            assert_eq!(code(&format!("{BASE}{decl}\n")).as_deref(), want, "{decl}");
+        }
+        for (decl, bound) in [
+            ("fn f<const N: Nat>(x: Word<N - 1>) -> U8 { x.bits }", "`<const N: Nat >= 1>`"),
+            ("fn f<const N: Nat>(x: Word<2 * N - 5>) -> U8 { x.bits }", "`<const N: Nat >= 3>`"),
+            ("fn f(x: Word<0>) -> U8 { tail_word(x).bits }", "`<const N: Nat >= 1>`"),
+            ("fn f<const K: Nat>(x: Word<K>) -> U8 { tail_word(x).bits }", "declare `<const K: Nat >= 1>`"),
+        ] {
+            let message = message(&format!("{BASE}{decl}\n"));
+            assert!(message.contains(bound), "{decl}: {message}");
+        }
+    }
+
+    #[test]
+    fn explicit_arguments_are_checked_against_the_declaration() {
+        const BASE: &str = "struct Word<const N: Nat> { bits: U8 }\n\
+            fn mk<const N: Nat >= 1>() -> Word<N> { new Word { bits: 0 } }\n\
+            fn id<T>(x: T) -> T { x }\n";
+        for (body, want) in [
+            ("-> Word<4> { mk::<4>() }", None),
+            ("-> Word<5> { mk::<4>() }", Some("type-mismatch")),
+            ("-> Word<0> { mk::<0>() }", Some("const-nat-out-of-range")),
+            ("-> Word<4> { mk::<U8>() }", Some("type-mismatch")),
+            ("-> Word<4> { mk::<4, 4>() }", Some("type-mismatch")),
+            ("-> U8 { id::<U8>(1) }", None),
+            ("-> U8 { id::<Bool>(1) }", Some("type-mismatch")),
+            ("-> U8 { id::<3>(1) }", Some("type-mismatch")),
+            ("-> Option<U8> { Option::<U8>::None }", None),
+            ("-> Option<U8> { Option::<Bool>::None }", Some("type-mismatch")),
+        ] {
+            assert_eq!(code(&format!("{BASE}fn f() {body}\n")).as_deref(), want, "{body}");
+        }
+        for decl in ["fn f() -> U8 { id::<3>(1) }", "struct P<T> { v: T }\nfn f(x: P<3>) -> U8 { 1 }"] {
+            let src = format!("{BASE}{decl}\n");
+            assert_eq!(code(&src).as_deref(), Some("type-mismatch"), "{decl}");
+            let message = message(&src);
+            assert!(message.contains("<const "), "{decl}: {message}");
+        }
+    }
+
+    #[test]
+    fn nat_is_a_reserved_type_name() {
+        for decl in [
+            "struct Nat { v: U8 }",
+            "enum Nat { Z, S }",
+            "abi Nat { rule go(); }",
+            "machine Nat { tapes { n: U8 } rule step() { n: x => x } }",
+            "struct S<Nat> { v: Nat }",
+            "fn f<Nat>(x: Nat) -> Nat { x }",
+        ] {
+            assert_eq!(code(&format!("{decl}\n")).as_deref(), Some("duplicate-declaration"), "{decl}");
+        }
+    }
+
+    #[test]
+    fn unsupported_header_bounds_are_refused() {
+        let base = "abi Tick { rule tick(); }\n";
+        for (decl, want) in [
+            ("struct S<T: Tick> { v: T }", Some("type-mismatch")),
+            ("enum E<T: Tick> { A(T) }", Some("type-mismatch")),
+            ("fn f<T: Tick>(x: T) -> T { x }", None),
+            ("fn f<T: Nope>(x: T) -> T { x }", Some("unknown-abi")),
+            ("fn f<T: Tick<3>>(x: T) -> T { x }", Some("abi-arity-mismatch")),
+        ] {
+            assert_eq!(code(&format!("{base}{decl}\n")).as_deref(), want, "{decl}");
+        }
+    }
+
+    #[test]
+    fn undetermined_arguments_are_ambiguous_only_on_a_recursion_cycle() {
+        let base = "struct Word<const N: Nat> { bits: U8 }\n";
+        for (decl, want) in [
+            ("fn free<const N: Nat>() -> U8 { 1 }\nfn f() -> U8 { free() }", None),
+            ("partial fn g<const N: Nat>() -> U8 { g() }", Some("ambiguous-type-argument")),
+            ("partial fn g<T>() -> U8 { g() }", Some("ambiguous-type-argument")),
+            ("partial fn g<const N: Nat>() -> U8 { g::<N>() }", None),
+            ("partial fn g<const N: Nat>() -> U8 { g::<3>() }", None),
+            ("partial fn g<const N: Nat>() -> U8 { g::<N + 1>() }", Some("polymorphic-recursion")),
+            ("partial fn g<T>() -> U8 { g::<Option<T>>() }", Some("polymorphic-recursion")),
+        ] {
+            assert_eq!(code(&format!("{base}{decl}\n")).as_deref(), want, "{decl}");
+        }
+    }
+
     #[test]
     fn growing_const_nat_recursion_is_refused() {
         let f = |arg: &str| {
-            format!("{NATS}#[decreases(k)]\nfn grow<N>(k: U8, x: Word<N>) -> U8 {{ if (k == 0) {{ 0 }} else {{ grow(k - 1, {arg}) }} }}\n")
+            format!("{NATS}#[decreases(k)]\nfn grow<const N: Nat>(k: U8, x: Word<N>) -> U8 {{ if (k == 0) {{ 0 }} else {{ grow(k - 1, {arg}) }} }}\n")
         };
         assert_eq!(code(&f("x")), None);
         assert_eq!(code(&f("pop(succ(x))")), None);
-        assert_eq!(code(&f("succ(x)")).as_deref(), Some("polymorphic-const-recursion"));
-        assert_eq!(code(&f("double(x)")).as_deref(), Some("polymorphic-const-recursion"));
+        assert_eq!(code(&f("succ(x)")).as_deref(), Some("polymorphic-recursion"));
+        assert_eq!(code(&f("double(x)")).as_deref(), Some("polymorphic-recursion"));
     }
 
     #[test]
     fn recursion_solves_compound_const_nat_indices() {
-        const GROWS: Option<&str> = Some("polymorphic-const-recursion");
+        const GROWS: Option<&str> = Some("polymorphic-recursion");
         for (params, tys, args, want) in [
-            ("N", "x: Word<N + 1>", "x", None),
-            ("N", "x: Word<2 * N>", "x", None),
-            ("N", "x: Word<2 * N + 3>", "x", None),
-            ("N", "x: Word<N + 1>", "word3()", None),
-            ("A, B", "x: Word<A + B>, y: Word<A>", "x, y", None),
-            ("A, B", "x: Word<A + 2 * B>, y: Word<B + 1>, z: Word<A>", "x, y, z", None),
-            ("N", "x: Word<N>", "succ(x)", GROWS),
-            ("N", "x: Word<N + 1>", "succ(x)", GROWS),
-            ("N", "x: Word<2 * N>", "double(x)", GROWS),
-            ("A, B", "x: Word<A + B>, y: Word<A>", "succ(x), y", GROWS),
-            ("A, B", "x: Word<A + B>, y: Word<A>", "succ(x), succ(y)", GROWS),
+            ("const N: Nat", "x: Word<N + 1>", "x", None),
+            ("const N: Nat", "x: Word<2 * N>", "x", None),
+            ("const N: Nat", "x: Word<2 * N + 3>", "x", None),
+            ("const N: Nat", "x: Word<N + 1>", "word3()", None),
+            ("const A: Nat, const B: Nat", "x: Word<A + B>, y: Word<A>", "x, y", None),
+            ("const A: Nat, const B: Nat", "x: Word<A + 2 * B>, y: Word<B + 1>, z: Word<A>", "x, y, z", None),
+            ("const N: Nat", "x: Word<N>", "succ(x)", GROWS),
+            ("const N: Nat", "x: Word<N + 1>", "succ(x)", GROWS),
+            ("const N: Nat", "x: Word<2 * N>", "double(x)", GROWS),
+            ("const A: Nat, const B: Nat", "x: Word<A + B>, y: Word<A>", "succ(x), y", GROWS),
+            ("const A: Nat, const B: Nat", "x: Word<A + B>, y: Word<A>", "succ(x), succ(y)", GROWS),
         ] {
             let src = format!(
                 "{NATS}fn word3() -> Word<3> {{ new Word {{ bits: 0 }} }}\n\
@@ -4612,8 +4721,8 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         }
         let mutual = |arg: &str| {
             format!(
-                "{NATS}partial fn f<N>(x: Word<N + 1>) -> U8 {{ g({arg}) }}\n\
-                 partial fn g<M>(x: Word<M + 1>) -> U8 {{ f(x) }}\n"
+                "{NATS}partial fn f<const N: Nat>(x: Word<N + 1>) -> U8 {{ g({arg}) }}\n\
+                 partial fn g<const M: Nat>(x: Word<M + 1>) -> U8 {{ f(x) }}\n"
             )
         };
         assert_eq!(code(&mutual("x")), None);
@@ -4622,7 +4731,7 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
 
     #[test]
     fn open_const_nats_must_be_non_negative() {
-        let base = "struct Word<N> { bits: U8 }\nmachine S { tapes { w: U8 } rule step() { w: x => x } }\n\
+        let base = "struct Word<const N: Nat> { bits: U8 }\nmachine S { tapes { w: U8 } rule step() { w: x => x } }\n\
             machine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\n";
         for (arg, ok) in [
             ("W + 1", true),
@@ -4638,11 +4747,11 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             ("0 * W - 1 + 1", false),
         ] {
             for decl in [
-                "struct H<W> { w: Word<ARG> }",
-                "enum E<W> { A(Word<ARG>) }",
-                "fn f<W>(w: Word<ARG>) -> U8 { 1 }",
-                "fn f<W>(v: Word<W>) -> U8 { let w: Option<Word<ARG>> = Option::None; 1 }",
-                "fn f<W>(v: Word<W>) -> U8 { let w: Word<ARG> = new Word { bits: 1 }; w.bits }",
+                "struct H<const W: Nat> { w: Word<ARG> }",
+                "enum E<const W: Nat> { A(Word<ARG>) }",
+                "fn f<const W: Nat>(w: Word<ARG>) -> U8 { 1 }",
+                "fn f<const W: Nat>(v: Word<W>) -> U8 { let w: Option<Word<ARG>> = Option::None; 1 }",
+                "fn f<const W: Nat>(v: Word<W>) -> U8 { let w: Word<ARG> = new Word { bits: 1 }; w.bits }",
                 "abi A<const W: Nat> { rule load(w: Word<ARG>); }",
                 "abi A<const W: Nat> { rule step(); }\nmachine I<const W: Nat> : A<ARG> { tapes { n: U8 } rule step() { n: x => x } }",
                 "abi A<const W: Nat> { rule step(); }\nabi B<const W: Nat, T: A<ARG>> { rule go(); }",
@@ -5091,16 +5200,16 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
 
     #[test]
     fn polymorphic_const_recursion_is_refused() {
-        let base = "pub struct Word<N> { bits: List<Bool> }\n";
+        let base = "pub struct Word<const N: Nat> { bits: List<Bool> }\n";
         let grow = format!(
             "{base}machine Grow<const N: Nat> {{ tapes {{ w: Word<N>, next: Option<Grow<N + 1>> }} rule step() {{ w: x => x }} }}\n"
         );
-        assert_eq!(refusal(elaborate(&grow)), "polymorphic-const-recursion");
+        assert_eq!(refusal(elaborate(&grow)), "polymorphic-recursion");
         let mutual = format!(
             "{base}machine A<const N: Nat> {{ tapes {{ b: Option<B<N>> }} rule step() {{ b: x => x }} }}\n\
              machine B<const M: Nat> {{ tapes {{ a: Option<A<2 * M>> }} rule step() {{ a: x => x }} }}\n"
         );
-        assert_eq!(refusal(elaborate(&mutual)), "polymorphic-const-recursion");
+        assert_eq!(refusal(elaborate(&mutual)), "polymorphic-recursion");
         let finite = format!(
             "{base}machine A<const N: Nat> {{ tapes {{ w: Word<N + 1>, b: Option<B<N>> }} rule step() {{ w: x => x }} }}\n\
              machine B<const M: Nat> {{ tapes {{ a: Option<A<M>>, c: Option<A<3>> }} rule step() {{ a: x => x }} }}\n"
@@ -5110,7 +5219,7 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         if let Err(e) = elaborate(&finite) {
             assert_ne!(
                 e.refusal_code(),
-                Some("polymorphic-const-recursion"),
+                Some("polymorphic-recursion"),
                 "lone parameters and literals on a cycle terminate: {e}"
             );
         }
@@ -5119,15 +5228,15 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
     #[test]
     fn generic_fn_polymorphic_recursion_is_refused() {
         let depth = "#[decreases(n)]\nfn depth<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + depth(n - 1, [x]) } }\n";
-        assert_eq!(refusal(elaborate(depth)), "polymorphic-const-recursion");
+        assert_eq!(refusal(elaborate(depth)), "polymorphic-recursion");
         let mutual = "partial fn ping<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { pong(n - 1, Option::Some(x)) } }\n\
                       partial fn pong<U>(n: U8, y: U) -> U8 { ping(n, y) }\n";
-        assert_eq!(refusal(elaborate(mutual)), "polymorphic-const-recursion");
+        assert_eq!(refusal(elaborate(mutual)), "polymorphic-recursion");
         let ret_only = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<List<T>> = grow(n - 1); [] } }\n\
                         pub fn top() -> U8 { let z: List<U8> = grow(3); 0 }\ntest t { top() }\n";
-        assert_eq!(refusal(elaborate(ret_only)), "polymorphic-const-recursion");
+        assert_eq!(refusal(elaborate(ret_only)), "polymorphic-recursion");
         let unbound = "#[decreases(n)]\nfn free<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let _ = free(n - 1); [] } }\n";
-        assert_eq!(refusal(elaborate(unbound)), "polymorphic-const-recursion");
+        assert_eq!(refusal(elaborate(unbound)), "ambiguous-type-argument");
         for src in [
             "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { same(n - 1) } }\n",
             "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<T> = same(n - 1); y } }\n",
@@ -5147,7 +5256,7 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         ] {
             assert_eq!(
                 refusal(elaborate(src)),
-                "polymorphic-const-recursion",
+                "polymorphic-recursion",
                 "{src}"
             );
         }

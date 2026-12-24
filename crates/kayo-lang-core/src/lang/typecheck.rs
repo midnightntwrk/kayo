@@ -10,11 +10,12 @@ use super::ast::{
     WhereClause,
 };
 use super::core_ir::IntWidth as W;
-use super::kinds::{self, TypeKinds};
-use super::resolve::{self, ConstNatOutOfRange, Declarations};
-use super::typed_ir::{NatSolution, NatTerm, Ty, TypeTable, TypedProgram, expr_id, pat_id};
+use super::resolve::{self, ConstNatOutOfRange, Declarations, NatBounds};
+use super::typed_ir::{NatSolution, NatTerm, NodeId, Ty, TypeTable, TypedProgram, expr_id, pat_id};
 use super::{LangError, Span};
-use std::collections::BTreeMap;
+use super::ast::ConstNatExpr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 type Checked<T> = Result<T, LangError>;
 type Scope = BTreeMap<String, Ty>;
@@ -211,14 +212,39 @@ fn fixed_width_signature(wd: W, op: &str) -> Option<Ty> {
     })
 }
 
+/// Signature of an `Option` or `Result` constructor written with explicit type arguments.
+fn constructor_signature(ns: &str, op: &str) -> Option<Ty> {
+    let (a, e) = (Ty::Var(0), Ty::Var(2));
+    Some(match (ns, op) {
+        ("Option", "None") => fun(vec![], opt(a)),
+        ("Option", "Some") => fun(vec![a.clone()], opt(a)),
+        ("Result", "Ok") => fun(vec![a.clone()], res(a, e)),
+        ("Result", "Err") => fun(vec![e.clone()], res(a, e)),
+        _ => return None,
+    })
+}
+
+/// Variables of the builtin signature of `ns::op` that stand for the type arguments of `ns`.
+fn builtin_type_args(ns: &str, op: &str, arity: usize) -> &'static [usize] {
+    match (ns, op) {
+        ("List" | "Option" | "Set" | "Pool", _) => &[0],
+        ("Map", "reduce_by_key") if arity == 4 => &[1, 2],
+        ("Result", _) | ("Map", "reduce_by_key") => &[0, 2],
+        ("Map", _) => &[0, 1],
+        _ => &[],
+    }
+}
+
 struct Unifier {
     vars: Vec<Option<Ty>>,
-    numbers: std::collections::BTreeSet<usize>,
-    floats: std::collections::BTreeSet<usize>,
-    scalars: std::collections::BTreeSet<usize>,
+    numbers: BTreeSet<usize>,
+    floats: BTreeSet<usize>,
+    scalars: BTreeSet<usize>,
     initializers: Vec<(usize, String)>,
     /// Const-`Nat` equations with several free variables, retried after every binding.
     nat_equations: Vec<NatEquation>,
+    /// Least values of the const parameters of the declaration being typed.
+    bounds: Rc<NatBounds>,
 }
 
 /// `difference = 0`, required by unifying two indices at `span`.
@@ -232,11 +258,12 @@ impl Unifier {
     fn new() -> Self {
         Self {
             vars: Vec::new(),
-            numbers: std::collections::BTreeSet::new(),
-            floats: std::collections::BTreeSet::new(),
-            scalars: std::collections::BTreeSet::new(),
+            numbers: BTreeSet::new(),
+            floats: BTreeSet::new(),
+            scalars: BTreeSet::new(),
             initializers: Vec::new(),
             nat_equations: Vec::new(),
+            bounds: Rc::default(),
         }
     }
 
@@ -326,7 +353,7 @@ impl Unifier {
         e.difference = e
             .difference
             .resolve(|i| self.vars[i].is_some().then(|| self.resolve(Ty::Var(i))));
-        match e.difference.solve() {
+        match self.solve_bounded(&e.difference) {
             NatSolution::Holds => Ok(()),
             NatSolution::Fails => Err(LangError::refusal(
                 e.code,
@@ -339,6 +366,35 @@ impl Unifier {
                 Ok(())
             }
         }
+    }
+    /// Solves `difference = 0`. A lone variable may also be bound to a form that only the declared
+    /// least values of the parameters make non-negative, such as `N - 1` under `N >= 1`.
+    fn solve_bounded(&self, difference: &NatTerm) -> NatSolution {
+        let solution = difference.solve();
+        if matches!(solution, NatSolution::Fails)
+            && let Some(v) = difference.vars().next()
+            && let Some(value) = self.bounded_value(difference)
+        {
+            return NatSolution::Bind(v, NatTerm::from_expr(&value, |_| None));
+        }
+        solution
+    }
+    fn bounded_value(&self, difference: &NatTerm) -> Option<ConstNatExpr> {
+        let at = |n| {
+            let value = Ty::Nat(NatTerm::from_expr(&ConstNatExpr::lit(n)?, |_| None));
+            Some(difference.resolve(|_| Some(value.clone())))
+        };
+        let rest = at(0)?;
+        let divisor = at(1)?.minus(&rest).to_expr()?.constant().checked_neg()?;
+        let rest = rest.to_expr()?;
+        let div = |n: i64| (n.checked_rem(divisor)? == 0).then(|| n.checked_div(divisor))?;
+        let terms = rest
+            .terms()
+            .iter()
+            .map(|(p, c)| Some((p.clone(), div(*c)?)))
+            .collect::<Option<_>>()?;
+        let value = ConstNatExpr::from_parts(div(rest.constant())?, terms);
+        resolve::nat_at_least(&value, 0, &self.bounds).then_some(value)
     }
     /// `a - b` for two indices that unify by solving an equation. A variable takes any index of the
     /// other side directly: only a rearranged equation needs a non-negative solution.
@@ -487,9 +543,8 @@ pub(super) fn check_sealed_grammars<'g>(
     typed: &'g TypedProgram<'_>,
     grammars: &'g [super::stage::StageGrammar],
 ) -> Checked<()> {
-    let kinds = declared_kinds(typed.program);
     let relational_laws = relational_laws(&typed.decls);
-    let mut cx = TypeChecker::new(&typed.resources, &typed.decls, &kinds, &relational_laws);
+    let mut cx = TypeChecker::new(&typed.resources, &typed.decls, &relational_laws);
     for g in grammars {
         cx.sealed_grammar(g)?;
     }
@@ -517,11 +572,10 @@ pub(super) fn check_with_grammars<'a>(
         .collect();
     let resources = super::compose::data_linearities(&structs, &decls);
     let relational_laws = relational_laws(&decls);
-    let kinds = declared_kinds(program);
-    let make_checker = || TypeChecker::new(&resources, &decls, &kinds, &relational_laws);
+    let make_checker = || TypeChecker::new(&resources, &decls, &relational_laws);
 
     #[cfg(not(target_arch = "wasm32"))]
-    let (table, unresolved, out_of_range, matches) = if program.items.len() >= 64 {
+    let solved = if program.items.len() >= 64 {
         let (parts, tail_res) = kayo_par::join(
             || {
                 kayo_par::map_chunks(&program.items, 64, 4, |chunk| {
@@ -548,17 +602,11 @@ pub(super) fn check_with_grammars<'a>(
                 res.and_then(|()| finish_typechecker(cx))
             },
         );
-        let mut table = TypeTable::default();
-        let (mut unresolved, mut out_of_range) = (None, None);
-        let mut matches = Vec::new();
+        let mut solved = Solved::default();
         for part in parts.into_iter().chain(std::iter::once(tail_res)) {
-            let (t, u_err, range, m) = part?;
-            table.merge(t);
-            unresolved = unresolved.or(u_err);
-            out_of_range = out_of_range.or(range);
-            matches.extend(m);
+            solved.merge(part?);
         }
-        (table, unresolved, out_of_range, matches)
+        solved
     } else {
         let mut cx = make_checker();
         for item in &program.items {
@@ -574,7 +622,7 @@ pub(super) fn check_with_grammars<'a>(
         finish_typechecker(cx)?
     };
     #[cfg(target_arch = "wasm32")]
-    let (table, unresolved, out_of_range, matches) = {
+    let solved = {
         let mut cx = make_checker();
         for item in &program.items {
             cx.item(item)?;
@@ -589,7 +637,15 @@ pub(super) fn check_with_grammars<'a>(
         finish_typechecker(cx)?
     };
 
+    let Solved {
+        table,
+        ambiguous_calls,
+        unresolved,
+        out_of_range,
+        matches,
+    } = solved;
     decls.types = table;
+    decls.ambiguous_calls = ambiguous_calls;
     Ok((
         TypedProgram {
             program,
@@ -603,23 +659,28 @@ pub(super) fn check_with_grammars<'a>(
     ))
 }
 
-type MatchList<'a> = Vec<(Span, &'a Expr, Vec<&'a Pat>)>;
+/// Solved types of a part of the program.
+#[derive(Default)]
+struct Solved<'a> {
+    table: TypeTable,
+    ambiguous_calls: BTreeSet<NodeId>,
+    unresolved: Option<LangError>,
+    out_of_range: Option<LangError>,
+    matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
+}
 
-fn finish_typechecker<'a>(
-    cx: TypeChecker<'a, '_>,
-) -> Checked<(TypeTable, Option<LangError>, Option<LangError>, MatchList<'a>)> {
-    let TypeChecker {
-        mut table,
-        numeric_exprs,
-        numeric_patterns,
-        concat_exprs,
-        nat_exprs,
-        mut u,
-        unresolved,
-        out_of_range,
-        matches,
-        ..
-    } = cx;
+impl Solved<'_> {
+    fn merge(&mut self, part: Self) {
+        self.table.merge(part.table);
+        self.ambiguous_calls.extend(part.ambiguous_calls);
+        self.unresolved = self.unresolved.take().or(part.unresolved);
+        self.out_of_range = self.out_of_range.take().or(part.out_of_range);
+        self.matches.extend(part.matches);
+    }
+}
+
+/// Gives every undetermined numeric variable its default type.
+fn default_numbers(u: &mut Unifier) {
     for i in std::mem::take(&mut u.numbers) {
         if u.vars[i].is_none() {
             u.vars[i] = Some(Ty::Int(W::Int));
@@ -635,6 +696,25 @@ fn finish_typechecker<'a>(
             u.vars[i] = Some(Ty::Int(W::Int));
         }
     }
+}
+
+fn finish_typechecker<'a>(cx: TypeChecker<'a, '_>) -> Checked<Solved<'a>> {
+    let TypeChecker {
+        d,
+        mut table,
+        numeric_exprs,
+        numeric_patterns,
+        concat_exprs,
+        nat_exprs,
+        nat_obligations,
+        generic_calls,
+        mut u,
+        unresolved,
+        out_of_range,
+        matches,
+        ..
+    } = cx;
+    default_numbers(&mut u);
     for (sp, ct) in concat_exprs {
         let resolved = u.resolve(ct);
         if !matches!(
@@ -665,21 +745,131 @@ fn finish_typechecker<'a>(
             format!("cannot infer the const `Nat` arguments from `{} = 0`", e.difference),
         ));
     }
-    for (sp, t) in nat_exprs {
-        check_solved_nats(&mut u.resolve(t), sp, &out_of_range)?;
+    let ambiguous_calls = generic_calls
+        .iter()
+        .filter(|(_, _, args)| args.iter().any(|t| undetermined(&u.resolve(t.clone()))))
+        .map(|(id, ..)| *id)
+        .collect();
+    default_nats(&mut u, &nat_obligations);
+    for o in nat_obligations {
+        o.check(&u, &out_of_range)?;
     }
+    for (sp, t, bounds) in nat_exprs {
+        check_solved_nats(&mut u.resolve(t), sp, &bounds, &out_of_range)?;
+    }
+    let indexed = d
+        .params
+        .values()
+        .any(|ps| ps.iter().any(|p| matches!(p, GenericParam::ConstNat { .. })));
     for t in table
         .expressions
         .values_mut()
         .chain(table.callbacks.values_mut())
         .chain(table.patterns.values_mut())
         .chain(table.bindings.values_mut())
-        .chain(table.call_args.values_mut().flatten())
     {
         u.normalize(t);
+        if indexed {
+            tag_indices(t, d);
+        }
+    }
+    for (id, params, mut args) in generic_calls {
+        for (p, t) in params.iter().zip(&mut args) {
+            u.normalize(t);
+            tag_index(p, t);
+            tag_indices(t, d);
+        }
+        table.call_args.insert(id, args);
     }
     resolve_numeric_types(&mut u, numeric_patterns, numeric_exprs)?;
-    Ok((table, unresolved, out_of_range.into_inner(), matches))
+    Ok(Solved {
+        table,
+        ambiguous_calls,
+        unresolved,
+        out_of_range: out_of_range.into_inner(),
+        matches,
+    })
+}
+
+/// The argument of a parameter `const param: Nat >= min`, wherever a signature is instantiated.
+struct NatObligation {
+    span: Span,
+    actual: Ty,
+    param: String,
+    min: u64,
+    bounds: Rc<NatBounds>,
+}
+
+impl NatObligation {
+    fn check(self, u: &Unifier, out_of_range: &std::cell::OnceCell<LangError>) -> Checked<()> {
+        let actual = u.resolve(self.actual);
+        let Some(term) = NatTerm::from_ty(&actual) else {
+            return Err(mismatch(
+                self.span,
+                format!("expected a const `Nat` argument for `{}`, found type {actual:?}", self.param),
+            ));
+        };
+        if let Some(found) = term.ill_kinded() {
+            return Err(mismatch(
+                self.span,
+                format!("expected a const `Nat` argument for `{}`, found type {found}", self.param),
+            ));
+        }
+        let status = term.to_expr().map_or_else(
+            || Err(ConstNatOutOfRange::value(&format!("`{term}`"))),
+            |e| resolve::check_nat(&e, &self.param, self.min, &self.bounds),
+        );
+        if let Err(e) = status {
+            out_of_range.get_or_init(|| e.at(self.span));
+        }
+        Ok(())
+    }
+}
+
+/// `true` when nothing determines `t`, the argument of a generic call.
+fn undetermined(t: &Ty) -> bool {
+    match t {
+        Ty::Var(_) | Ty::Discarded => true,
+        Ty::Nat(n) => n.vars().next().is_some(),
+        _ => false,
+    }
+}
+
+/// Gives every undetermined const argument the least value that its parameters accept.
+fn default_nats(u: &mut Unifier, obligations: &[NatObligation]) {
+    let mut least: BTreeMap<usize, u64> = BTreeMap::new();
+    for o in obligations {
+        if let Ty::Var(i) = u.resolve(o.actual.clone()) {
+            let slot = least.entry(i).or_default();
+            *slot = o.min.max(*slot);
+        }
+    }
+    for (i, min) in least {
+        let value = ConstNatExpr::lit(min).map(|e| NatTerm::from_expr(&e, |_| None));
+        u.vars[i] = Some(Ty::Nat(value.unwrap_or_default()));
+    }
+}
+
+/// Spells a lone const parameter in the position of the const parameter `p` as [`Ty::Nat`], so that
+/// a solved type shows the kind of each argument.
+fn tag_index(p: &GenericParam, t: &mut Ty) {
+    if matches!(p, GenericParam::ConstNat { .. })
+        && let Ty::Param(_) = t
+        && let Some(n) = NatTerm::from_ty(t)
+    {
+        *t = Ty::Nat(n);
+    }
+}
+
+fn tag_indices(t: &mut Ty, d: &Declarations<'_>) {
+    if let Ty::Struct(n, args) | Ty::Enum(n, args) = t
+        && let Some(params) = d.params.get(n.as_str())
+    {
+        for (p, a) in params.iter().zip(args) {
+            tag_index(p, a);
+        }
+    }
+    t.children(&mut |c| tag_indices(c, d));
 }
 
 /// Checks every const-`Nat` index of a solved expression type. Instantiating a signature can take an
@@ -687,20 +877,28 @@ fn finish_typechecker<'a>(
 fn check_solved_nats(
     t: &mut Ty,
     sp: Span,
+    bounds: &NatBounds,
     out_of_range: &std::cell::OnceCell<LangError>,
 ) -> Checked<()> {
     if let Ty::Nat(n) = t {
         if let Some(found) = n.ill_kinded() {
             return Err(mismatch(sp, format!("expected a const `Nat` argument, found type {found}")));
         }
+        // A form without a negative part needs no bound.
         if !n.in_range() {
-            out_of_range.get_or_init(|| ConstNatOutOfRange::value(&format!("`{n}`")).at(sp));
+            let status = n.to_expr().map_or_else(
+                || Err(ConstNatOutOfRange::value(&format!("`{n}`"))),
+                |e| resolve::check_nat(&e, "", 0, bounds),
+            );
+            if let Err(e) = status {
+                out_of_range.get_or_init(|| e.at(sp));
+            }
         }
     }
     let mut status = Ok(());
     t.children(&mut |c| {
         if status.is_ok() {
-            status = check_solved_nats(c, sp, out_of_range);
+            status = check_solved_nats(c, sp, bounds, out_of_range);
         }
     });
     status
@@ -827,18 +1025,19 @@ struct TypeChecker<'a, 'd> {
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
     concat_exprs: Vec<(Span, Ty)>,
     /// Expression types recorded since the first compound const-`Nat` index.
-    nat_exprs: Vec<(Span, Ty)>,
+    nat_exprs: Vec<(Span, Ty, Rc<NatBounds>)>,
+    nat_obligations: Vec<NatObligation>,
+    /// Generic calls, machine `init`s and machine `run`s with their arguments.
+    generic_calls: Vec<(NodeId, &'a [GenericParam], Vec<Ty>)>,
     has_nat: std::cell::Cell<bool>,
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
     unresolved: Option<LangError>,
     /// The first const-`Nat` argument that is out of range or may be negative.
     out_of_range: std::cell::OnceCell<LangError>,
     effect_scope: Option<&'a str>,
-    active_type_params: std::collections::BTreeSet<String>,
+    active_type_params: BTreeSet<String>,
     current_ret_ty: Option<Ty>,
     context: BodyContext,
-    /// Which generic parameters take only types.
-    kinds: &'d TypeKinds<'a>,
     /// Laws whose body calls a `relation`, directly or through another law.
     relational_laws: &'d BTreeMap<&'a str, &'a RelationDecl>,
     /// Set while typing the operand of `let p = x? else { … }`: its top-level `?` may unwrap a
@@ -855,7 +1054,6 @@ impl<'a, 'd> TypeChecker<'a, 'd> {
     fn new(
         resources: &'d BTreeMap<String, super::ast::Linearity>,
         d: &'d Declarations<'a>,
-        kinds: &'d TypeKinds<'a>,
         relational_laws: &'d BTreeMap<&'a str, &'a RelationDecl>,
     ) -> Self {
         Self {
@@ -867,15 +1065,16 @@ impl<'a, 'd> TypeChecker<'a, 'd> {
             numeric_patterns: vec![],
             concat_exprs: vec![],
             nat_exprs: vec![],
+            nat_obligations: vec![],
+            generic_calls: vec![],
             has_nat: std::cell::Cell::new(false),
             matches: vec![],
             unresolved: None,
             out_of_range: std::cell::OnceCell::new(),
             effect_scope: None,
-            active_type_params: std::collections::BTreeSet::new(),
+            active_type_params: BTreeSet::new(),
             current_ret_ty: None,
             context: BodyContext::Exec,
-            kinds,
             relational_laws,
             let_else_top_try: false,
             closure_tries: None,
@@ -906,31 +1105,6 @@ fn relation_in_exec(r: &RelationDecl, callee: &str, sp: Span) -> LangError {
             r.name
         ),
     )
-}
-
-fn declared_kinds(program: &Program) -> TypeKinds<'_> {
-    let mut machines = TypeKinds::new();
-    let mut data = Vec::new();
-    for item in &program.items {
-        match item {
-            TopItem::Machine(m) => {
-                let takes_type = |p: &GenericParam| !matches!(p, GenericParam::ConstNat { .. });
-                machines.insert(&m.name, m.generic_params.iter().map(takes_type).collect());
-            }
-            TopItem::Struct(s) => data.push((
-                s.name.as_str(),
-                s.generic_params.iter().map(GenericParam::name).collect(),
-                s.fields.iter().map(|f| &f.ty).collect(),
-            )),
-            TopItem::Enum(e) => data.push((
-                e.name.as_str(),
-                e.generic_params.iter().map(GenericParam::name).collect(),
-                kinds::variant_types(&e.variants),
-            )),
-            _ => {}
-        }
-    }
-    kinds::infer(&data, machines)
 }
 
 fn relational_laws<'a>(d: &Declarations<'a>) -> BTreeMap<&'a str, &'a RelationDecl> {
@@ -974,6 +1148,17 @@ fn relational_laws<'a>(d: &Declarations<'a>) -> BTreeMap<&'a str, &'a RelationDe
     }
 }
 
+fn generic_arity(n: &str, want: usize, found: usize, sp: Span) -> Checked<()> {
+    if want == found {
+        Ok(())
+    } else {
+        Err(mismatch(
+            sp,
+            format!("`{n}` expects {want} generic argument(s), found {found}"),
+        ))
+    }
+}
+
 fn arity(n: usize, m: usize, sp: Span, code: &'static str) -> Checked<()> {
     if n == m {
         Ok(())
@@ -995,30 +1180,68 @@ fn tuple(a: Ty, b: Ty, flat: bool) -> Ty {
 
 impl<'a> TypeChecker<'a, '_> {
     fn ty(&self, t: &TypeExpr) -> Ty {
-        let env: Scope = self
-            .active_type_params
+        self.subst(t, &self.param_scope())
+    }
+    fn param_scope(&self) -> Scope {
+        self.active_type_params
             .iter()
             .map(|p| (p.clone(), Ty::Param(p.clone())))
-            .collect();
-        self.subst(t, &env)
+            .collect()
+    }
+    /// Generic arguments of the machine `init` or `run` expression `e`, by parameter name.
+    fn machine_args(
+        &mut self,
+        e: &Expr,
+        machine: &str,
+        explicit: &[TypeExpr],
+        sp: Span,
+    ) -> Checked<Scope> {
+        if explicit.is_empty() {
+            self.unapplied_generic(machine, sp)?;
+            return Ok(self.param_scope());
+        }
+        let params = self.d.machine_generics.get(machine).copied().unwrap_or_default();
+        self.validate_generic_args(machine, params, explicit, sp)?;
+        let args: Vec<Ty> = explicit.iter().map(|t| self.ty(t)).collect();
+        self.generic_calls.push((expr_id(e), params, args.clone()));
+        Ok(params.iter().map(|p| p.name().to_owned()).zip(args).collect())
     }
     fn sig_ty(&self, t: &TypeExpr) -> Ty {
         self.subst(t, &Scope::new())
     }
-    fn enter_type_params<'p>(
-        &mut self,
-        params: impl IntoIterator<Item = &'p str>,
-        sp: Span,
-    ) -> Checked<()> {
-        self.active_type_params.clear();
+    fn enter_type_params(&mut self, params: &[GenericParam], sp: Span) -> Checked<()> {
+        self.leave_type_params();
         for p in params {
-            if !self.active_type_params.insert(p.to_owned()) {
+            if p.name() == resolve::NAT {
+                return Err(resolve::reserved_nat(p.span()));
+            }
+            if !self.active_type_params.insert(p.name().to_owned()) {
                 return Err(LangError::refusal(
                     "duplicate-type-param",
                     sp,
-                    format!("duplicate type parameter `{p}`"),
+                    format!("duplicate type parameter `{}`", p.name()),
                 ));
             }
+        }
+        self.u.bounds = Rc::new(resolve::nat_bounds(params));
+        Ok(())
+    }
+    fn leave_type_params(&mut self) {
+        self.active_type_params.clear();
+        self.u.bounds = Rc::default();
+    }
+    /// Refuses the parameter bounds that a `struct`, `enum` or `fn` cannot declare.
+    fn check_param_bounds(kind: &str, params: &[GenericParam], abi_bounds: bool) -> Checked<()> {
+        for p in params {
+            let bound = match p {
+                GenericParam::Type { abi_bound: Some(_), .. } if !abi_bounds => "an `abi`",
+                GenericParam::RefBound { .. } => "a refinement",
+                GenericParam::Type { .. } | GenericParam::ConstNat { .. } => continue,
+            };
+            return Err(mismatch(
+                p.span(),
+                format!("parameter `{}` of a `{kind}` cannot have {bound} bound", p.name()),
+            ));
         }
         Ok(())
     }
@@ -1090,15 +1313,70 @@ impl<'a> TypeChecker<'a, '_> {
             .map(|p| (p.name.clone(), self.ty(&p.ty)))
             .collect()
     }
-    fn variables(&mut self, params: &[GenericParam]) -> Scope {
-        params
-            .iter()
-            .map(|p| (p.name().to_owned(), self.u.fresh()))
-            .collect()
+    fn variables(&mut self, params: &[GenericParam], sp: Span) -> Scope {
+        let mut vars = Scope::new();
+        for p in params {
+            let v = self.u.fresh();
+            if let GenericParam::ConstNat { name, min, .. } = p {
+                self.nat_obligations.push(NatObligation {
+                    span: sp,
+                    actual: v.clone(),
+                    param: name.clone(),
+                    min: *min,
+                    bounds: Rc::clone(&self.u.bounds),
+                });
+            }
+            vars.insert(p.name().to_owned(), v);
+        }
+        vars
     }
-    fn owner(&mut self, n: &str) -> (Ty, Scope) {
+    /// Binds the variables `vars` of the parameters `params` of `n` to the arguments written at a
+    /// use of `n`, if any.
+    fn seed(
+        &mut self,
+        n: &str,
+        params: &[GenericParam],
+        vars: &Scope,
+        explicit: &[TypeExpr],
+        sp: Span,
+    ) -> Checked<()> {
+        if explicit.is_empty() {
+            return Ok(());
+        }
+        self.validate_generic_args(n, params, explicit, sp)?;
+        for (p, t) in params.iter().zip(explicit) {
+            let t = self.ty(t);
+            self.u.unify(vars[p.name()].clone(), t, sp, "type-mismatch")?;
+        }
+        Ok(())
+    }
+    /// [`Self::seed`] for the builtin type `ns`, whose variables start at `first`.
+    fn seed_builtin(
+        &mut self,
+        (ns, op, arity): (&str, &str, usize),
+        first: usize,
+        explicit: &[TypeExpr],
+        sp: Span,
+    ) -> Checked<()> {
+        if explicit.is_empty() {
+            return Ok(());
+        }
+        let vars = builtin_type_args(ns, op, arity);
+        generic_arity(ns, vars.len(), explicit.len(), sp)?;
+        for (i, t) in vars.iter().zip(explicit) {
+            if ns == "Pool" {
+                self.validate_type_expr(&TypeExpr::Pool(Box::new(t.clone())), sp)?;
+            } else {
+                self.validate_type_expr(t, sp)?;
+            }
+            let t = self.ty(t);
+            self.u.unify(Ty::Var(first + i), t, sp, "type-mismatch")?;
+        }
+        Ok(())
+    }
+    fn owner(&mut self, n: &str, sp: Span) -> (Ty, Scope) {
         let ps = self.d.params.get(n).copied().unwrap_or_default();
-        let vs = self.variables(ps);
+        let vs = self.variables(ps, sp);
         let args = ps.iter().map(|p| vs[p.name()].clone()).collect();
         let t = if self.d.records.contains_key(n) {
             Ty::Struct(n.into(), args)
@@ -1118,38 +1396,82 @@ impl<'a> TypeChecker<'a, '_> {
             .zip(ts.iter().cloned())
             .collect()
     }
-    /// Checks argument `i` of the generic declaration `n` against the kind of its parameter.
-    fn validate_type_arg(&self, n: &str, i: usize, arg: &TypeExpr, sp: Span) -> Checked<()> {
-        let takes_type = match self.kinds.get(n) {
-            Some(params) => match params.get(i) {
-                Some(kind) => *kind,
-                // The caller reports the arity.
-                None => return Ok(()),
-            },
-            None => true,
-        };
-        if let TypeExpr::ConstNat(expr) = arg {
-            if let Some(v) = expr.vars().find(|v| !self.active_type_params.contains(*v)) {
-                return Err(mismatch(sp, format!("unknown const parameter `{v}`")));
+    /// Checks the arguments of the generic declaration `n` against its parameters.
+    fn validate_generic_args(
+        &self,
+        n: &str,
+        params: &[GenericParam],
+        args: &[TypeExpr],
+        sp: Span,
+    ) -> Checked<()> {
+        generic_arity(n, params.len(), args.len(), sp)?;
+        params
+            .iter()
+            .zip(args)
+            .try_for_each(|(p, a)| self.validate_generic_arg(n, p, a, sp))
+    }
+    /// The const `Nat` form of the argument `arg`; `None` for a type.
+    fn nat_arg(&self, arg: &TypeExpr) -> Option<ConstNatExpr> {
+        match arg {
+            TypeExpr::ConstNat(e) => Some(e.clone()),
+            TypeExpr::Named(p, args) if args.is_empty() && self.u.bounds.contains_key(p) => {
+                Some(ConstNatExpr::var(p.clone()))
             }
-            if takes_type {
-                return Err(mismatch(
+            _ => None,
+        }
+    }
+    /// Checks an argument of the parameter `p` of the generic declaration `n`: its kind, and the
+    /// range of a const `Nat`.
+    fn validate_generic_arg(
+        &self,
+        n: &str,
+        p: &GenericParam,
+        arg: &TypeExpr,
+        sp: Span,
+    ) -> Checked<()> {
+        match (p, self.nat_arg(arg)) {
+            (GenericParam::ConstNat { name, min, .. }, Some(e)) => {
+                if let Some(v) = e.vars().find(|v| !self.u.bounds.contains_key(*v)) {
+                    return Err(mismatch(
+                        sp,
+                        if self.active_type_params.contains(v) {
+                            format!("type parameter `{v}` is used as a const `Nat`; declare it as `<const {v}: Nat>`")
+                        } else {
+                            format!("unknown const parameter `{v}`")
+                        },
+                    ));
+                }
+                if let Err(e) = resolve::check_nat(&e, name, *min, &self.u.bounds) {
+                    self.out_of_range.get_or_init(|| e.at(sp));
+                }
+                Ok(())
+            }
+            (GenericParam::ConstNat { name, .. }, None) => {
+                let hint = match arg {
+                    TypeExpr::Named(t, args)
+                        if args.is_empty() && self.active_type_params.contains(t) =>
+                    {
+                        format!("; declare `{t}` as `<const {t}: Nat>`")
+                    }
+                    _ => String::new(),
+                };
+                Err(mismatch(
                     sp,
-                    format!("generic argument {} of `{n}` is a type, found const `Nat` `{expr}`", i + 1),
-                ));
+                    format!("parameter `{name}` of `{n}` is a const `Nat`, found type `{arg:?}`{hint}"),
+                ))
             }
-            if let Err(e) = resolve::check_nat(expr) {
-                self.out_of_range.get_or_init(|| e.at(sp));
+            (GenericParam::Type { name, .. } | GenericParam::RefBound { name, .. }, Some(e)) => {
+                Err(mismatch(
+                    sp,
+                    format!(
+                        "parameter `{name}` of `{n}` is a type, found const `Nat` `{e}`; declare the parameter of `{n}` as `<const {name}: Nat>` to index it by a number"
+                    ),
+                ))
             }
-            return Ok(());
+            (GenericParam::Type { .. } | GenericParam::RefBound { .. }, None) => {
+                self.validate_type_expr(arg, sp)
+            }
         }
-        if !takes_type && self.d.machine_generics.contains_key(n) {
-            return Err(mismatch(
-                sp,
-                format!("generic argument {} of machine `{n}` is a const `Nat`, found a type", i + 1),
-            ));
-        }
-        self.validate_type_expr(arg, sp)
     }
 
     fn unapplied_generic(&self, machine: &str, sp: Span) -> Checked<()> {
@@ -1227,6 +1549,12 @@ impl<'a> TypeChecker<'a, '_> {
                             format!("type parameter `{n}` takes no type arguments"),
                         ));
                     }
+                    if self.u.bounds.contains_key(n) {
+                        return Err(mismatch(
+                            sp,
+                            format!("const parameter `{n}` is used where a type is expected"),
+                        ));
+                    }
                     return Ok(());
                 }
                 if n == "Cst" {
@@ -1244,37 +1572,13 @@ impl<'a> TypeChecker<'a, '_> {
                     }
                     return Ok(());
                 }
-                if let Some(params) = self.d.params.get(n.as_str()) {
-                    if ts.len() != params.len() {
-                        return Err(mismatch(
-                            sp,
-                            format!(
-                                "type `{n}` expects {} type argument(s), found {}",
-                                params.len(),
-                                ts.len()
-                            ),
-                        ));
-                    }
-                    for (i, arg) in ts.iter().enumerate() {
-                        self.validate_type_arg(n, i, arg, sp)?;
-                    }
-                    return Ok(());
-                }
-                if let Some(generics) = self.d.machine_generics.get(n.as_str()) {
-                    if ts.len() != generics.len() {
-                        return Err(mismatch(
-                            sp,
-                            format!(
-                                "machine `{n}` expects {} generic argument(s), found {}",
-                                generics.len(),
-                                ts.len()
-                            ),
-                        ));
-                    }
-                    for (i, arg) in ts.iter().enumerate() {
-                        self.validate_type_arg(n, i, arg, sp)?;
-                    }
-                    return Ok(());
+                if let Some(params) = self
+                    .d
+                    .params
+                    .get(n.as_str())
+                    .or_else(|| self.d.machine_generics.get(n.as_str()))
+                {
+                    return self.validate_generic_args(n, params, ts, sp);
                 }
                 if self.d.effects.contains_key(n.as_str())
                     || self.d.methods.contains_key(&(n.as_str(), "run"))
@@ -1292,19 +1596,44 @@ impl<'a> TypeChecker<'a, '_> {
         }
     }
 
+    fn fn_item(&mut self, f: &'a super::ast::FnDecl) -> Checked<()> {
+        self.enter_type_params(&f.generic_params, f.span)?;
+        Self::check_param_bounds("fn", &f.generic_params, true)?;
+        for p in &f.params {
+            self.validate_type_expr(&p.ty, p.span)?;
+        }
+        self.validate_type_expr(&f.ret_ty, f.span)?;
+        let scope = self.params(&f.params);
+        if let Some(r) = &f.requires {
+            self.expr(r, &scope, Some(Ty::Bool))?;
+        }
+        if let Some(d) = &f.decreases {
+            let measure = self.expr(d, &scope, None)?;
+            self.decreases_measure(measure, d.span())?;
+        }
+        let ret_ty = self.ty(&f.ret_ty);
+        self.current_ret_ty = Some(ret_ty.clone());
+        let res = self.expr(&f.body, &scope, Some(ret_ty));
+        self.current_ret_ty = None;
+        self.leave_type_params();
+        res.map(|_| ())
+    }
+
     #[expect(clippy::too_many_lines, reason = "exhaustive TopItem checking")]
     fn item(&mut self, item: &'a TopItem) -> Checked<()> {
         let empty = Scope::new();
         match item {
             TopItem::Struct(s) => {
-                self.enter_type_params(s.generic_params.iter().map(GenericParam::name), s.span)?;
+                self.enter_type_params(&s.generic_params, s.span)?;
+                Self::check_param_bounds("struct", &s.generic_params, false)?;
                 for f in &s.fields {
                     self.validate_type_expr(&f.ty, f.span)?;
                 }
-                self.active_type_params.clear();
+                self.leave_type_params();
             }
             TopItem::Enum(e) => {
-                self.enter_type_params(e.generic_params.iter().map(GenericParam::name), e.span)?;
+                self.enter_type_params(&e.generic_params, e.span)?;
+                Self::check_param_bounds("enum", &e.generic_params, false)?;
                 for v in &e.variants {
                     match &v.kind {
                         VariantKind::Unit => {}
@@ -1320,7 +1649,7 @@ impl<'a> TypeChecker<'a, '_> {
                         }
                     }
                 }
-                self.active_type_params.clear();
+                self.leave_type_params();
             }
             TopItem::TapesGroup { decls, .. } => {
                 for d in decls {
@@ -1339,27 +1668,7 @@ impl<'a> TypeChecker<'a, '_> {
                     }
                 }
             }
-            TopItem::Fn(f) => {
-                self.enter_type_params(f.generic_params.iter().map(GenericParam::name), f.span)?;
-                for p in &f.params {
-                    self.validate_type_expr(&p.ty, p.span)?;
-                }
-                self.validate_type_expr(&f.ret_ty, f.span)?;
-                let scope = self.params(&f.params);
-                if let Some(r) = &f.requires {
-                    self.expr(r, &scope, Some(Ty::Bool))?;
-                }
-                if let Some(d) = &f.decreases {
-                    let measure = self.expr(d, &scope, None)?;
-                    self.decreases_measure(measure, d.span())?;
-                }
-                let ret_ty = self.ty(&f.ret_ty);
-                self.current_ret_ty = Some(ret_ty.clone());
-                let res = self.expr(&f.body, &scope, Some(ret_ty));
-                self.current_ret_ty = None;
-                self.active_type_params.clear();
-                res?;
-            }
+            TopItem::Fn(f) => self.fn_item(f)?,
             TopItem::Query(q) => {
                 for p in &q.params {
                     self.validate_type_expr(&p.ty, p.span)?;
@@ -1395,9 +1704,9 @@ impl<'a> TypeChecker<'a, '_> {
                 self.effect_scope = None;
             }
             TopItem::Machine(m) => {
-                self.enter_type_params(m.generic_params.iter().map(GenericParam::name), m.span)?;
+                self.enter_type_params(&m.generic_params, m.span)?;
                 let res = self.machine(m);
-                self.active_type_params.clear();
+                self.leave_type_params();
                 res?;
             }
             TopItem::Mapping(m) => {
@@ -1422,9 +1731,9 @@ impl<'a> TypeChecker<'a, '_> {
                 self.check_grammar_decl_body(g, &empty)?;
             }
             TopItem::Abi(h) => {
-                self.enter_type_params(h.generic_params.iter().map(GenericParam::name), h.span)?;
+                self.enter_type_params(&h.generic_params, h.span)?;
                 let res = self.abi_signatures(h);
-                self.active_type_params.clear();
+                self.leave_type_params();
                 res?;
                 for l in &h.laws {
                     self.law_item(l)?;
@@ -1441,19 +1750,24 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             TopItem::Refinement(r) => {
-                self.enter_type_params(r.generic_params.iter().map(GenericParam::name), r.span)?;
+                self.enter_type_params(&r.generic_params, r.span)?;
                 let res = [&r.impl_ty, &r.spec_ty].into_iter().try_for_each(|t| {
                     // A machine subject's generic arity is a `refinement-invalid-subject`
                     // refusal of the v2 checker; only its arguments are validated here.
                     match t {
-                        TypeExpr::Named(n, args) if self.d.machines.contains(n.as_str()) => args
+                        TypeExpr::Named(n, args) if self.d.machines.contains(n.as_str()) => self
+                            .d
+                            .machine_generics
+                            .get(n.as_str())
+                            .copied()
+                            .unwrap_or_default()
                             .iter()
-                            .enumerate()
-                            .try_for_each(|(i, a)| self.validate_type_arg(n, i, a, r.span)),
+                            .zip(args)
+                            .try_for_each(|(p, a)| self.validate_generic_arg(n, p, a, r.span)),
                         _ => self.validate_type_expr(t, r.span),
                     }
                 });
-                self.active_type_params.clear();
+                self.leave_type_params();
                 res?;
             }
             TopItem::Import { .. } | TopItem::UseLawGroup(_) => {}
@@ -1546,7 +1860,7 @@ impl<'a> TypeChecker<'a, '_> {
         empty: &Scope,
     ) -> Checked<()> {
         let mut tok_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
-        let mut visiting: std::collections::BTreeSet<&'a str> = std::collections::BTreeSet::new();
+        let mut visiting: BTreeSet<&'a str> = BTreeSet::new();
         self.collect_token_group_types(&g.source, &mut visiting, &mut tok_types);
         let mut nt_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
         let mut nt_params: BTreeMap<&'a str, Vec<Ty>> = BTreeMap::new();
@@ -1595,14 +1909,14 @@ impl<'a> TypeChecker<'a, '_> {
             "U256" => Ty::Int(W::U256),
             "F32" => Ty::Float(super::core_ir::FloatWidth::F32),
             "F64" => Ty::Float(super::core_ir::FloatWidth::F64),
-            _ if self.d.params.contains_key(name) => self.owner(name).0,
+            _ if self.d.params.contains_key(name) => self.owner(name, Span::default()).0,
             _ => self.ty(&TypeExpr::Named(name.to_owned(), Vec::new())),
         }
     }
     fn collect_token_group_types(
         &self,
         group: &'a str,
-        visiting: &mut std::collections::BTreeSet<&'a str>,
+        visiting: &mut BTreeSet<&'a str>,
         out: &mut BTreeMap<&'a str, Ty>,
     ) {
         if !visiting.insert(group) {
@@ -1885,7 +2199,7 @@ impl<'a> TypeChecker<'a, '_> {
                     } => {
                         if let Some(VariantKind::Tuple(ts)) = self.d.variant(enum_name, variant) {
                             arity(ts.len(), args.len(), sp, "ctor-arity-mismatch")?;
-                            let (_, vars) = self.owner(enum_name);
+                            let (_, vars) = self.owner(enum_name, sp);
                             for (a, t) in args.iter().zip(ts) {
                                 if let Some(have) = scope.get(a).cloned() {
                                     let want = self.subst(t, &vars);
@@ -1916,6 +2230,7 @@ impl<'a> TypeChecker<'a, '_> {
             }
             LawBody::Steps {
                 machine,
+                explicit_type_args,
                 s1,
                 s2,
                 body,
@@ -1928,6 +2243,7 @@ impl<'a> TypeChecker<'a, '_> {
                         format!("law `{}` references unknown machine `{machine}`", l.name),
                     ));
                 }
+                self.law_domain_args(machine, explicit_type_args, l.span)?;
                 for n in [s1, s2] {
                     scope.insert(n.clone(), Ty::Step(machine.clone()));
                 }
@@ -1935,6 +2251,7 @@ impl<'a> TypeChecker<'a, '_> {
             }
             LawBody::Runs {
                 machine,
+                explicit_type_args,
                 first,
                 mid,
                 last,
@@ -1948,6 +2265,7 @@ impl<'a> TypeChecker<'a, '_> {
                         format!("law `{}` references unknown machine `{machine}`", l.name),
                     ));
                 }
+                self.law_domain_args(machine, explicit_type_args, l.span)?;
                 for n in [first, last] {
                     scope.insert(n.clone(), Ty::Step(machine.clone()));
                 }
@@ -1961,6 +2279,18 @@ impl<'a> TypeChecker<'a, '_> {
         let typed = self.expr(body, &scope, Some(Ty::Bool));
         self.context = BodyContext::Exec;
         typed.map(|_| ())
+    }
+    /// A law domain ranges over every instance of its machine: Core cannot restrict it to one.
+    fn law_domain_args(&self, machine: &str, args: &[TypeExpr], sp: Span) -> Checked<()> {
+        if args.is_empty() {
+            return Ok(());
+        }
+        let params = self.d.machine_generics.get(machine).copied().unwrap_or_default();
+        self.validate_generic_args(machine, params, args, sp)?;
+        Err(mismatch(
+            sp,
+            format!("a law domain cannot select the instance of generic machine `{machine}`"),
+        ))
     }
     /// The `relation` that a call of `callee` evaluates.
     fn called_relation(&self, callee: &str) -> Option<&'a RelationDecl> {
@@ -1981,7 +2311,8 @@ impl<'a> TypeChecker<'a, '_> {
         let mut head = Scope::new();
         if let Some(st) = &r.state_trans {
             let mut bound = Scope::new();
-            self.state_pat(m, &st.from, &mut bound, st.span)?;
+            let vars = self.param_scope();
+            self.state_pat(m, &st.from, &vars, &mut bound, st.span)?;
             self.join_head(&mut head, bound, st.span)?;
         }
         for d in &r.diffs {
@@ -2116,7 +2447,14 @@ impl<'a> TypeChecker<'a, '_> {
         }
         Ok(())
     }
-    fn state_pat(&mut self, m: &str, p: &StatePat, scope: &mut Scope, sp: Span) -> Checked<()> {
+    fn state_pat(
+        &mut self,
+        m: &str,
+        p: &StatePat,
+        vars: &Scope,
+        scope: &mut Scope,
+        sp: Span,
+    ) -> Checked<()> {
         match p {
             StatePat::Unit(n) => {
                 if let Some(VariantKind::Struct(_) | VariantKind::Tuple(_)) = self.d.variant(m, n) {
@@ -2129,7 +2467,7 @@ impl<'a> TypeChecker<'a, '_> {
                     let mut local = Scope::new();
                     for (p, t) in ps.iter().zip(ts) {
                         let mut bound = Scope::new();
-                        self.bind(p, self.ty(t), &mut bound)?;
+                        self.bind(p, self.subst(t, vars), &mut bound)?;
                         self.join_head(&mut local, bound, sp)?;
                     }
                     scope.extend(local);
@@ -2140,7 +2478,7 @@ impl<'a> TypeChecker<'a, '_> {
             StatePat::Struct(n, fs) => {
                 if let Some(VariantKind::Struct(ds)) = self.d.variant(m, n) {
                     let mut bound = Scope::new();
-                    self.pat_fields(fs, ds, &Scope::new(), &mut bound, sp)?;
+                    self.pat_fields(fs, ds, vars, &mut bound, sp)?;
                     scope.extend(bound);
                 } else if self.d.variant(m, n).is_some() {
                     return Err(mismatch(sp, "unexpected state field pattern"));
@@ -2426,7 +2764,7 @@ impl<'a> TypeChecker<'a, '_> {
                 };
                 let Some(n) = n else { return Err(invalid()) };
                 let ds = self.d.records.get(n).ok_or_else(invalid)?;
-                let (owner, vars) = self.owner(n);
+                let (owner, vars) = self.owner(n, *span);
                 self.u.unify(t, owner, *span, "unknown-struct-pattern")?;
                 self.pat_fields(fields, ds, &vars, out, *span)?;
             }
@@ -2442,7 +2780,7 @@ impl<'a> TypeChecker<'a, '_> {
                 span: sp,
                 ..
             } => {
-                let (owner, vars) = self.owner(n);
+                let (owner, vars) = self.owner(n, *sp);
                 if t != Ty::Machine(n.clone()) {
                     self.u.unify(t, owner, *sp, code)?;
                 }
@@ -2478,7 +2816,7 @@ impl<'a> TypeChecker<'a, '_> {
         sp: Span,
         complete: bool,
     ) -> Checked<()> {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for (n, e) in fs {
             let Some(d) = ds.iter().find(|d| d.name == *n) else {
                 return Err(LangError::refusal(
@@ -2603,8 +2941,20 @@ impl<'a> TypeChecker<'a, '_> {
         }
         Ok(self.u.resolve(*r))
     }
-    fn qualified(&mut self, n: &str, op: &str, len: usize, sp: Span) -> Checked<Option<Ty>> {
-        if let Some(t) = signature(n, op, len) {
+    fn qualified(
+        &mut self,
+        n: &str,
+        op: &str,
+        len: usize,
+        explicit: &[TypeExpr],
+        sp: Span,
+    ) -> Checked<Option<Ty>> {
+        let constructor = if explicit.is_empty() {
+            None
+        } else {
+            constructor_signature(n, op)
+        };
+        if let Some(t) = constructor.or_else(|| signature(n, op, len)) {
             // Unsupported callbacks retain their signatures solely for higher-priority
             // linearity and pattern diagnostics during check_recovering.
             if matches!(
@@ -2616,13 +2966,19 @@ impl<'a> TypeChecker<'a, '_> {
                     mismatch(sp, format!("unsupported operation {n}::{op}"))
                 });
             }
-            return Ok(Some(self.u.instantiate(t)));
+            let first = self.u.vars.len();
+            let t = self.u.instantiate(t);
+            self.seed_builtin((n, op, len), first, explicit, sp)?;
+            return Ok(Some(t));
         }
         if let Some(t) = self.effect(n, op) {
+            generic_arity(n, 0, explicit.len(), sp)?;
             return Ok(Some(t));
         }
         if let Some(k) = self.d.variant(n, op) {
-            let (r, vars) = self.owner(n);
+            let params = self.d.params.get(n).copied().unwrap_or_default();
+            let (r, vars) = self.owner(n, sp);
+            self.seed(n, params, &vars, explicit, sp)?;
             let args = match k {
                 VariantKind::Unit => vec![],
                 VariantKind::Tuple(ts) => ts.iter().map(|t| self.subst(t, &vars)).collect(),
@@ -2655,14 +3011,26 @@ impl<'a> TypeChecker<'a, '_> {
             .get_or_insert_with(|| mismatch(sp, format!("unknown operation {n}::{op}")));
         Ok(None)
     }
-    fn call(&mut self, n: &str) -> Option<Ty> {
-        if let Some(f) = self.d.functions.get(n) {
-            let vars = self.variables(&f.generic_params);
-            return Some(fun(
-                f.params.iter().map(|p| self.subst(&p.ty, &vars)).collect(),
-                self.subst(&f.ret_ty, &vars),
-            ));
+    /// Signature of the generic function call `id`, whose arguments are recorded.
+    fn generic_call(
+        &mut self,
+        f: &'a super::ast::FnDecl,
+        id: NodeId,
+        explicit: &[TypeExpr],
+        sp: Span,
+    ) -> Checked<Ty> {
+        let vars = self.variables(&f.generic_params, sp);
+        self.seed(&f.name, &f.generic_params, &vars, explicit, sp)?;
+        if !f.generic_params.is_empty() {
+            let args = f.generic_params.iter().map(|p| vars[p.name()].clone()).collect();
+            self.generic_calls.push((id, &f.generic_params, args));
         }
+        Ok(fun(
+            f.params.iter().map(|p| self.subst(&p.ty, &vars)).collect(),
+            self.subst(&f.ret_ty, &vars),
+        ))
+    }
+    fn call(&mut self, n: &str) -> Option<Ty> {
         if let Some(q) = self.d.queries.get(n) {
             return Some(fun(
                 q.params.iter().map(|p| self.sig_ty(&p.ty)).collect(),
@@ -2869,7 +3237,8 @@ impl<'a> TypeChecker<'a, '_> {
             t = joined;
         }
         if self.has_nat.get() {
-            self.nat_exprs.push((e.span(), t.clone()));
+            self.nat_exprs
+                .push((e.span(), t.clone(), Rc::clone(&self.u.bounds)));
         }
         self.table
             .expressions
@@ -3037,12 +3406,18 @@ impl<'a> TypeChecker<'a, '_> {
                 self.closure_try_targets(tries.unwrap_or_default(), &out)?;
                 fun(ts, out)
             }
-            Expr::QualCall { ns, op, args, .. } => {
+            Expr::QualCall {
+                ns,
+                op,
+                args,
+                explicit_type_args,
+                ..
+            } => {
                 let es = args.as_deref().unwrap_or_default();
                 if args.is_none() && signature(ns, op, 0).is_some() {
                     return Err(mismatch(sp, format!("expected arguments for {ns}::{op}")));
                 }
-                let sig = self.qualified(ns, op, es.len(), sp)?;
+                let sig = self.qualified(ns, op, es.len(), explicit_type_args, sp)?;
                 self.apply(sig, es, scope, expected, sp)?
             }
             Expr::Unconstrained(ty, _) => {
@@ -3055,7 +3430,12 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 self.u.fresh()
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee,
+                args,
+                explicit_type_args,
+                ..
+            } => {
                 if self.context == BodyContext::Rule
                     && self.d.queries.contains_key(callee.as_str())
                     && !self.d.functions.contains_key(callee.as_str())
@@ -3071,18 +3451,28 @@ impl<'a> TypeChecker<'a, '_> {
                 {
                     return Err(relation_in_exec(r, callee, sp));
                 }
-                let sig = self
-                    .call(callee)
-                    .or_else(|| self.effect_scope.and_then(|ns| self.effect(ns, callee)));
+                let sig = if let Some(f) = self.d.functions.get(callee.as_str()).copied() {
+                    Some(self.generic_call(f, expr_id(e), explicit_type_args, sp)?)
+                } else {
+                    generic_arity(callee, 0, explicit_type_args.len(), sp)?;
+                    self.call(callee)
+                        .or_else(|| self.effect_scope.and_then(|ns| self.effect(ns, callee)))
+                };
                 if sig.is_none() {
                     return Err(mismatch(sp, format!("unknown function {callee}")));
                 }
                 self.apply(sig, args, scope, expected, sp)?
             }
             Expr::StructLit {
-                name, base, fields, ..
+                name,
+                base,
+                fields,
+                explicit_type_args,
+                ..
             } => {
-                let (owner, vars) = self.owner(name);
+                let (owner, vars) = self.owner(name, sp);
+                let params = self.d.params.get(name.as_str()).copied().unwrap_or_default();
+                self.seed(name, params, &vars, explicit_type_args, sp)?;
                 if let Some(t) = expected {
                     self.u.unify(owner.clone(), t, sp, "type-mismatch")?;
                 }
@@ -3103,7 +3493,7 @@ impl<'a> TypeChecker<'a, '_> {
                 fields,
                 ..
             } => {
-                let (owner, vars) = self.owner(enum_name);
+                let (owner, vars) = self.owner(enum_name, sp);
                 let Some(VariantKind::Struct(ds)) = self.d.variant(enum_name, variant) else {
                     return Err(mismatch(sp, "invalid record constructor"));
                 };
@@ -3260,12 +3650,14 @@ impl<'a> TypeChecker<'a, '_> {
             }
             Expr::MachineInit {
                 machine,
+                explicit_type_args,
                 fields,
                 hook_binds,
                 ..
             }
             | Expr::MachineRun {
                 machine,
+                explicit_type_args,
                 fields,
                 hook_binds,
                 ..
@@ -3273,7 +3665,7 @@ impl<'a> TypeChecker<'a, '_> {
                 if !self.d.methods.contains_key(&(machine.as_str(), "run")) {
                     return Err(mismatch(sp, format!("unknown machine `{machine}`")));
                 }
-                self.unapplied_generic(machine, sp)?;
+                let vars = self.machine_args(e, machine, explicit_type_args, sp)?;
                 self.hooks(hook_binds, scope)?;
                 let expected_tapes: BTreeMap<&str, &TypeExpr> = self
                     .d
@@ -3282,7 +3674,7 @@ impl<'a> TypeChecker<'a, '_> {
                     .filter(|((m, _), _)| *m == machine.as_str())
                     .map(|((_, k), t)| (*k, *t))
                     .collect();
-                let mut seen = std::collections::BTreeSet::new();
+                let mut seen = BTreeSet::new();
                 for (n, x) in fields {
                     if !seen.insert(n.as_str()) {
                         return Err(LangError::refusal(
@@ -3298,7 +3690,7 @@ impl<'a> TypeChecker<'a, '_> {
                             format!("unknown tape `{n}` in `{machine}` initializer"),
                         ));
                     };
-                    self.expr(x, scope, Some(self.ty(tape_ty)))?;
+                    self.expr(x, scope, Some(self.subst(tape_ty, &vars)))?;
                 }
                 if seen.len() < expected_tapes.len() {
                     let missing: Vec<&str> = expected_tapes
@@ -3325,7 +3717,7 @@ impl<'a> TypeChecker<'a, '_> {
                             ));
                         }
                         let mut inner = Scope::new();
-                        self.state_pat(machine, &arm.state_pat, &mut inner, sp)?;
+                        self.state_pat(machine, &arm.state_pat, &vars, &mut inner, sp)?;
                         let inner = {
                             let mut s = scope.clone();
                             s.extend(inner);
@@ -3347,7 +3739,7 @@ impl<'a> TypeChecker<'a, '_> {
                             ));
                         }
                         let mut params = rule.input.iter().chain(&rule.extra_inputs);
-                        let arg_ty = params.next().map(|(_, t)| self.ty(t));
+                        let arg_ty = params.next().map(|(_, t)| self.subst(t, &vars));
                         let extra = params.count();
                         if arg_ty.is_none() || extra != 0 {
                             return Err(LangError::refusal(
@@ -3571,5 +3963,34 @@ mod refinement_tests {
             Some("type-mismatch")
         );
         assert_eq!(refused("#[decreases(n)] fn f(n: U64) -> U64 { n }"), None);
+    }
+}
+
+#[cfg(test)]
+mod call_args_tests {
+    use super::*;
+
+    /// Solved generic arguments of every call in `src`, in source order.
+    fn call_args(src: &str) -> Vec<Vec<Ty>> {
+        let program = crate::lang::parse_program(src).expect("parses");
+        let program = crate::lang::desugar::desugar_program(&program).expect("desugars");
+        let (typed, unresolved) = check_recovering(&program).expect("typechecks");
+        assert!(unresolved.is_none(), "{unresolved:?}");
+        let args = &typed.decls.types.call_args;
+        args.values().cloned().collect()
+    }
+
+    #[test]
+    fn inferred_and_explicit_calls_record_the_same_arguments() {
+        let decls = "struct Word<const N: Nat> { bits: U8 }\n\
+            fn both<const N: Nat, T>(w: Word<N>, v: T) -> T { v }\n";
+        let inferred = call_args(&format!("{decls}fn f(w: Word<3>) -> Bool {{ both(w, true) }}\n"));
+        let explicit =
+            call_args(&format!("{decls}fn f(w: Word<3>) -> Bool {{ both::<3, Bool>(w, true) }}\n"));
+        let three = ConstNatExpr::lit(3).expect("literal");
+        let three = Ty::Nat(NatTerm::from_expr(&three, |_| None));
+        assert_eq!(inferred, [[three, Ty::Bool]]);
+        assert_eq!(inferred, explicit);
+        assert!(call_args("fn g(x: U8) -> U8 { x }\nfn f() -> U8 { g(1) }\n").is_empty());
     }
 }

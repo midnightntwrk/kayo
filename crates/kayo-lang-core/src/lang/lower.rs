@@ -19,7 +19,8 @@ use super::{
         TryKind, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause,
     },
     stage::StageGrammar,
-    typed_ir::{Ty, TypeTable, TypedProgram},
+    resolve::{NatBounds, nat_at_least},
+    typed_ir::{Ty, TypeTable, TypedProgram, expr_id},
     usefulness::EnumSigs,
 };
 use CoreTy as T;
@@ -67,8 +68,8 @@ impl CoreTy {
             }
             Ty::Cst(x) => Self::Struct("Cst".into(), vec![Self::from_ty(x)]),
             Ty::Param(n) => Self::TypeParam(n.clone()),
-            Ty::Nat(n) if n.vars().next().is_some() => Self::Unit,
-            Ty::Nat(n) => Self::TypeParam(n.to_string()),
+            // An index without a value in `i64` is refused with `const-nat-out-of-range`.
+            Ty::Nat(n) => n.to_expr().map_or(Self::Unit, Self::Nat),
         }
     }
     #[doc(hidden)]
@@ -103,6 +104,13 @@ impl CoreTy {
     }
 }
 type Scope = BTreeMap<String, VarId>;
+
+fn generic_arg(t: &Ty) -> CoreGenericArg {
+    match CoreTy::from_ty(t) {
+        CoreTy::Nat(e) => CoreGenericArg::Nat(e),
+        t => CoreGenericArg::Type(t),
+    }
+}
 
 /// What an else twin shares with its source rule at clause `k`.
 struct TwinCtx<'c> {
@@ -320,6 +328,11 @@ impl<'a> Lower<'a> {
             });
             T::Unit
         }
+    }
+    /// Solved generic arguments of the call, machine `init` or machine `run` `x`.
+    fn generic_args(&self, x: &X) -> Vec<CoreGenericArg> {
+        let args = self.types.call_args.get(&expr_id(x));
+        args.into_iter().flatten().map(generic_arg).collect()
     }
     fn fields_pat(&mut self, fs: &[a::FieldPat], s: &mut Scope) -> Vec<FieldPat> {
         fs.iter()
@@ -758,7 +771,7 @@ impl<'a> Lower<'a> {
                 hook_binds,
                 ..
             } => Expr::MachineInit {
-                generic_args: Vec::new(),
+                generic_args: self.generic_args(x),
                 machine: machine.clone(),
                 fields: self.fields(fields, s),
                 hook_binds: self.hooks(hook_binds, s),
@@ -771,7 +784,7 @@ impl<'a> Lower<'a> {
                 handle_arms,
                 ..
             } => Expr::MachineRun {
-                generic_args: Vec::new(),
+                generic_args: self.generic_args(x),
                 machine: machine.clone(),
                 fields: self.fields(fields, s),
                 hook_binds: self.hooks(hook_binds, s),
@@ -823,6 +836,25 @@ impl<'a> Lower<'a> {
                 fields: self.fields(fields, s),
                 result_ty,
             },
+            X::QualCall {
+                explicit_type_args,
+                ns,
+                op,
+                args,
+                ..
+            } if !explicit_type_args.is_empty()
+                && matches!(
+                    (ns.as_str(), op.as_str()),
+                    ("Option", "None" | "Some") | ("Result", "Ok" | "Err")
+                ) =>
+            {
+                match (op.as_str(), args.as_deref()) {
+                    ("Some", Some([v])) => Expr::Some(self.expr(v, s).into(), result_ty),
+                    ("Ok", Some([v])) => Expr::Ok(self.expr(v, s).into(), result_ty),
+                    ("Err", Some([v])) => Expr::Err(self.expr(v, s).into(), result_ty),
+                    _ => Expr::None(result_ty),
+                }
+            }
             X::QualCall {
                 ns, op, args, span, ..
             } => {
@@ -898,7 +930,7 @@ impl<'a> Lower<'a> {
                 }
                 let target = self.resolve_callee(callee, *span);
                 Expr::Call {
-                    generic_args: Vec::new(),
+                    generic_args: self.generic_args(x),
                     builtin: (callee == super::resolve::SPAN_OF).then_some(BuiltinOp::SpanOf),
                     target,
                     callee: callee.clone(),
@@ -2146,9 +2178,10 @@ pub(super) fn eval_and_seal_consts(core: &CoreProgram) -> Result<(), LangError> 
 }
 
 struct VerifyCtx<'a> {
-    structs: BTreeSet<&'a str>,
-    enums: BTreeSet<&'a str>,
-    machines: BTreeSet<&'a str>,
+    structs: BTreeMap<&'a str, &'a [CoreGenericParam]>,
+    enums: BTreeMap<&'a str, &'a [CoreGenericParam]>,
+    machines: BTreeMap<&'a str, &'a [CoreGenericParam]>,
+    fn_generics: BTreeMap<&'a str, &'a [CoreGenericParam]>,
     consts: BTreeSet<&'a str>,
     fn_arities: BTreeMap<&'a str, usize>,
     query_arities: BTreeMap<&'a str, usize>,
@@ -2174,6 +2207,7 @@ pub fn verify_core(core: &CoreProgramData) -> Result<(), LangError> {
 )]
 pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Result<(), LangError> {
     let mut fn_arities = BTreeMap::new();
+    let mut fn_generics = BTreeMap::new();
     for f in &core.fns {
         if fn_arities.insert(f.name.as_str(), f.params.len()).is_some() {
             return Err(LangError::refusal(
@@ -2182,6 +2216,9 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
                 &f.name,
             ));
         }
+    }
+    for f in core.fns.iter().filter(|f| !f.generic_params.is_empty()) {
+        fn_generics.insert(f.name.as_str(), f.generic_params.as_slice());
     }
     for h in &core.hooks {
         if h.kind != a::IfaceKind::Effect || !h.generic_params.is_empty() || !h.rules.is_empty() {
@@ -2282,19 +2319,19 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             }
         }
     }
-    let mut structs = BTreeSet::new();
+    let mut structs = BTreeMap::new();
     for s in &core.structs {
-        if !structs.insert(s.name.as_str()) {
+        if structs.insert(s.name.as_str(), s.generic_params.as_slice()).is_some() {
             return Err(invalid(&format!("duplicate core struct `{}`", s.name)));
         }
     }
-    let mut enums = BTreeSet::new();
+    let mut enums = BTreeMap::new();
     let mut ctors = BTreeMap::new();
     for e in &core.enums {
-        if !enums.insert(e.name.as_str()) {
+        if enums.insert(e.name.as_str(), e.generic_params.as_slice()).is_some() {
             return Err(invalid(&format!("duplicate core enum `{}`", e.name)));
         }
-        if structs.contains(e.name.as_str()) {
+        if structs.contains_key(e.name.as_str()) {
             return Err(invalid(&format!(
                 "core type name `{}` collides across struct and enum",
                 e.name
@@ -2317,9 +2354,9 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             }
         }
     }
-    let mut machines = BTreeSet::new();
+    let mut machines = BTreeMap::new();
     for m in &core.machines {
-        if !machines.insert(m.name.as_str()) {
+        if machines.insert(m.name.as_str(), m.generic_params.as_slice()).is_some() {
             return Err(invalid(&format!("duplicate core machine `{}`", m.name)));
         }
         for v in &m.states {
@@ -2346,6 +2383,7 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         structs,
         enums,
         machines,
+        fn_generics,
         consts,
         fn_arities,
         query_arities,
@@ -2359,17 +2397,17 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
     verify_core_decl_types(core, &ctx)?;
 
     for f in &core.fns {
-        let generics = f.generic_param_names();
+        let generics = &f.generic_params;
         let mut scope = BTreeSet::new();
         for p in &f.params {
-            verify_type_expr(&p.ty, &generics, &ctx)?;
+            verify_type_expr(&p.ty, generics, &ctx)?;
             if !scope.insert(p.id) {
                 return Err(invalid(&format!("duplicate param id in fn `{}`", f.name)));
             }
         }
-        verify_type_expr(&f.ret_ty, &generics, &ctx)?;
+        verify_type_expr(&f.ret_ty, generics, &ctx)?;
         for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
-            verify_expr(e, &generics, &scope, &ctx)?;
+            verify_expr(e, generics, &scope, &ctx)?;
         }
     }
     for c in &core.consts {
@@ -2421,7 +2459,7 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         }
     }
     for m in &core.machines {
-        let mparams: Vec<String> = m.generic_params.iter().map(|p| p.name().to_owned()).collect();
+        let mparams = &m.generic_params;
         for r in &m.rules {
             let mut scope: BTreeSet<u32> = r.inputs.values().copied().collect();
             if let Some(st) = &r.state_trans {
@@ -2433,10 +2471,10 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             for c in &r.where_clauses {
                 match c {
                     WhereClause::Requires(e) | WhereClause::Emit(e) => {
-                        verify_expr(e, &mparams, &scope, &ctx)?;
+                        verify_expr(e, mparams, &scope, &ctx)?;
                     }
                     WhereClause::Let(p, e) => {
-                        verify_expr(e, &mparams, &scope, &ctx)?;
+                        verify_expr(e, mparams, &scope, &ctx)?;
                         let mut bound = BTreeSet::new();
                         verify_pat(p, &mut bound)?;
                         scope.extend(bound);
@@ -2449,13 +2487,13 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
                 .filter_map(|d| d.after.as_ref())
                 .chain(&r.ret_expr)
             {
-                verify_expr(e, &mparams, &scope, &ctx)?;
+                verify_expr(e, mparams, &scope, &ctx)?;
             }
             if let Some(st) = &r.state_trans {
                 if !matches!(st.to.ty(), T::MachineState(n) if n.name == m.name) {
                     return Err(invalid("transition belongs to another machine"));
                 }
-                verify_expr(&st.to, &mparams, &scope, &ctx)?;
+                verify_expr(&st.to, mparams, &scope, &ctx)?;
             }
         }
     }
@@ -2579,7 +2617,7 @@ fn invalid(detail: &str) -> LangError {
 /// Invariants of the v2 `abi`, `relation`, `law_group` and `refinement` declarations.
 fn verify_core_v2(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
     for h in &core.abis {
-        let params: Vec<String> = h.generic_params.iter().map(|p| p.name().to_owned()).collect();
+        let params = &h.generic_params;
         let mut members = BTreeSet::new();
         for (name, tys) in h
             .fns
@@ -2596,7 +2634,7 @@ fn verify_core_v2(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), Lan
                 return Err(invalid(&format!("duplicate member `{name}` in core abi `{}`", h.name)));
             }
             tys.into_iter()
-                .try_for_each(|t| verify_type_expr(t, &params, ctx))?;
+                .try_for_each(|t| verify_type_expr(t, params, ctx))?;
         }
     }
     for r in &core.relations {
@@ -2643,24 +2681,24 @@ fn verify_core_v2(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), Lan
 
 fn verify_core_decl_types(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
     for s in &core.structs {
-        let generics = s.generic_param_names();
+        let generics = &s.generic_params;
         for f in &s.fields {
-            verify_type_expr(&f.ty, &generics, ctx)?;
+            verify_type_expr(&f.ty, generics, ctx)?;
         }
     }
     for e in &core.enums {
-        let generics = e.generic_param_names();
+        let generics = &e.generic_params;
         for v in &e.variants {
             match &v.kind {
                 VariantKind::Unit => {}
                 VariantKind::Tuple(ts) => {
                     for t in ts {
-                        verify_type_expr(t, &generics, ctx)?;
+                        verify_type_expr(t, generics, ctx)?;
                     }
                 }
                 VariantKind::Struct(fs) => {
                     for f in fs {
-                        verify_type_expr(&f.ty, &generics, ctx)?;
+                        verify_type_expr(&f.ty, generics, ctx)?;
                     }
                 }
             }
@@ -2682,7 +2720,7 @@ fn verify_core_decl_types(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result
 
 fn verify_named_type_ref(
     name: &str,
-    params: &[String],
+    params: &[CoreGenericParam],
     ctx: &VerifyCtx<'_>,
 ) -> Result<(), LangError> {
     if matches!(
@@ -2705,10 +2743,10 @@ fn verify_named_type_ref(
             | "Step"
             | "Tapes"
             | "State"
-    ) || params.iter().any(|p| p == name)
-        || ctx.structs.contains(name)
-        || ctx.enums.contains(name)
-        || ctx.machines.contains(name)
+    ) || params.iter().any(|p| p.name() == name)
+        || ctx.structs.contains_key(name)
+        || ctx.enums.contains_key(name)
+        || ctx.machines.contains_key(name)
     {
         Ok(())
     } else {
@@ -2719,7 +2757,7 @@ fn verify_named_type_ref(
 #[deny(clippy::wildcard_enum_match_arm)]
 fn verify_type_expr(
     ty: &TypeExpr,
-    params: &[String],
+    params: &[CoreGenericParam],
     ctx: &VerifyCtx<'_>,
 ) -> Result<(), LangError> {
     match ty {
@@ -2736,10 +2774,9 @@ fn verify_type_expr(
         | TypeExpr::F64
         | TypeExpr::Str
         | TypeExpr::Bytes => Ok(()),
-        TypeExpr::ConstNat(expr) => match expr.vars().find(|v| !params.iter().any(|p| p == v)) {
-            Some(v) => Err(invalid(&format!("unbound const parameter {v}"))),
-            None => Ok(()),
-        },
+        TypeExpr::ConstNat(expr) => {
+            Err(invalid(&format!("const `Nat` {expr} is used where a type is expected")))
+        }
         TypeExpr::Option(t)
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
@@ -2750,80 +2787,180 @@ fn verify_type_expr(
             verify_type_expr(b, params, ctx)
         }
         TypeExpr::Named(name, args) => {
+            if let Some(p) = params.iter().find(|p| p.name() == name) {
+                return if args.is_empty() && !matches!(p, CoreGenericParam::ConstNat { .. }) {
+                    Ok(())
+                } else {
+                    Err(invalid(&format!("parameter `{name}` is not a type")))
+                };
+            }
             verify_named_type_ref(name, params, ctx)?;
-            args.iter().try_for_each(|a| verify_type_expr(a, params, ctx))
+            let Some(decl) = ctx.type_params(name) else {
+                return args.iter().try_for_each(|a| verify_type_expr(a, params, ctx));
+            };
+            verify_arity(name, decl, args.len())?;
+            decl.iter().zip(args).try_for_each(|(p, a)| {
+                let nat = if let TypeExpr::ConstNat(e) = a {
+                    Some(e.clone())
+                } else if let TypeExpr::Named(n, ts) = a
+                    && ts.is_empty()
+                    && is_const_param(n, params)
+                {
+                    Some(a::ConstNatExpr::var(n.clone()))
+                } else {
+                    None
+                };
+                match nat {
+                    Some(e) => verify_nat(&e, p, params),
+                    None if matches!(p, CoreGenericParam::ConstNat { .. }) => Err(ill_kinded(p)),
+                    None => verify_type_expr(a, params, ctx),
+                }
+            })
         }
     }
 }
 
-/// Whether rigid type index `p` (a type parameter, or a rendered const-`Nat` form such as `32` or
-/// `N + 1`) mentions only the generic parameters in `params`.
-fn rigid_index_bound(p: &str, params: &[String]) -> bool {
-    params.iter().any(|q| q == p)
-        || p.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|tok| tok.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
-            .all(|tok| params.iter().any(|q| q == tok))
-            && p.chars().any(|c| c.is_ascii_digit() || c.is_ascii_alphabetic())
-            && p.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '+' | '-' | '*'))
+impl<'a> VerifyCtx<'a> {
+    /// Generic parameters of the `struct`, `enum` or machine `name`.
+    fn type_params(&self, name: &str) -> Option<&'a [CoreGenericParam]> {
+        [&self.structs, &self.enums, &self.machines]
+            .into_iter()
+            .find_map(|decls| decls.get(name).copied())
+    }
 }
 
-fn verify_type(ty: &T, params: &[String], ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
+fn is_const_param(name: &str, params: &[CoreGenericParam]) -> bool {
+    params
+        .iter()
+        .any(|p| matches!(p, CoreGenericParam::ConstNat { name: n, .. } if n == name))
+}
+
+fn verify_arity(name: &str, decl: &[CoreGenericParam], found: usize) -> Result<(), LangError> {
+    if decl.len() == found {
+        Ok(())
+    } else {
+        Err(invalid(&format!(
+            "`{name}` takes {} generic argument(s), found {found}",
+            decl.len()
+        )))
+    }
+}
+
+fn ill_kinded(p: &CoreGenericParam) -> LangError {
+    invalid(&format!("ill-kinded argument of generic parameter `{}`", p.name()))
+}
+
+/// Checks the const argument `e` of the parameter `p` in the scope of `params`.
+fn verify_nat(
+    e: &a::ConstNatExpr,
+    p: &CoreGenericParam,
+    params: &[CoreGenericParam],
+) -> Result<(), LangError> {
+    let CoreGenericParam::ConstNat { name, min } = p else {
+        return Err(ill_kinded(p));
+    };
+    if let Some(v) = e.vars().find(|v| !is_const_param(v, params)) {
+        return Err(invalid(&format!("unbound const parameter {v}")));
+    }
+    let bounds: NatBounds = params
+        .iter()
+        .filter_map(|p| match p {
+            CoreGenericParam::ConstNat { name, min } => Some((name.clone(), *min)),
+            CoreGenericParam::Type { .. } | CoreGenericParam::RefBound { .. } => None,
+        })
+        .collect();
+    if nat_at_least(e, *min, &bounds) {
+        Ok(())
+    } else {
+        Err(invalid(&format!("const argument {e} of `{name}` can be less than {min}")))
+    }
+}
+
+/// Checks the argument type `t` of the parameter `p` in the scope of `params`.
+fn verify_type_arg(
+    t: &T,
+    p: &CoreGenericParam,
+    params: &[CoreGenericParam],
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    match t {
+        T::Nat(e) => verify_nat(e, p, params),
+        _ if matches!(p, CoreGenericParam::ConstNat { .. }) => Err(ill_kinded(p)),
+        _ => verify_type(t, params, ctx),
+    }
+}
+
+fn verify_type_args(
+    name: &str,
+    decl: &[CoreGenericParam],
+    args: &[T],
+    params: &[CoreGenericParam],
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    verify_arity(name, decl, args.len())?;
+    decl.iter()
+        .zip(args)
+        .try_for_each(|(p, t)| verify_type_arg(t, p, params, ctx))
+}
+
+fn verify_type(
+    ty: &T,
+    params: &[CoreGenericParam],
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
     match ty {
-        T::TypeParam(p) if !rigid_index_bound(p, params) => {
-            Err(invalid(&format!("unbound type parameter {p}")))
+        T::TypeParam(p) => {
+            if params.iter().any(|q| q.name() == p) && !is_const_param(p, params) {
+                Ok(())
+            } else {
+                Err(invalid(&format!("unbound type parameter {p}")))
+            }
         }
         T::List(t) | T::Option(t) | T::Set(t) => verify_type(t, params, ctx),
         T::Pair(a, b) | T::Map(a, b) | T::Result(a, b) => {
             verify_type(a, params, ctx)?;
             verify_type(b, params, ctx)
         }
-        T::Struct(name, args) => {
-            if !ctx.structs.contains(name.as_str())
-                && !matches!(name.as_str(), "Span" | "Cst")
-            {
-                return Err(invalid(&format!("dangling struct type `{name}`")));
+        T::Struct(name, args) => match ctx.structs.get(name.as_str()) {
+            Some(decl) => verify_type_args(name, decl, args, params, ctx),
+            None if matches!(name.as_str(), "Span" | "Cst") => {
+                args.iter().try_for_each(|t| verify_type(t, params, ctx))
             }
-            args.iter().try_for_each(|t| verify_type(t, params, ctx))
-        }
-        T::Enum(name, args) => {
-            if !ctx.enums.contains(name.as_str()) && !ctx.machines.contains(name.as_str()) {
-                return Err(invalid(&format!("dangling enum type `{name}`")));
-            }
-            args.iter().try_for_each(|t| verify_type(t, params, ctx))
-        }
+            None => Err(invalid(&format!("dangling struct type `{name}`"))),
+        },
+        T::Enum(name, args) => match ctx.enums.get(name.as_str()) {
+            Some(decl) => verify_type_args(name, decl, args, params, ctx),
+            None if ctx.machines.contains_key(name.as_str()) => verify_arity(name, &[], args.len()),
+            None => Err(invalid(&format!("dangling enum type `{name}`"))),
+        },
         T::MachineState(m) | T::Trace(m) | T::Step(m) | T::Tapes(m) => {
-            if !ctx.machines.contains(m.name.as_str()) {
+            let Some(decl) = ctx.machines.get(m.name.as_str()) else {
                 return Err(invalid(&format!("dangling machine type `{}`", m.name)));
+            };
+            // Machine types do not carry their arguments yet.
+            if m.args.is_empty() {
+                return Ok(());
             }
-            verify_generic_args(&m.args, params, ctx)
+            verify_generic_args(&m.name, decl, &m.args, params, ctx)
         }
-        T::Nat(e) => verify_nat(e, params),
-        T::Unit
-        | T::Bool
-        | T::Str
-        | T::Bytes
-        | T::Int(_)
-        | T::Float(_)
-        | T::TypeParam(_) => Ok(()),
-    }
-}
-
-fn verify_nat(e: &a::ConstNatExpr, params: &[String]) -> Result<(), LangError> {
-    match e.vars().find(|v| !params.iter().any(|p| p == v)) {
-        Some(v) => Err(invalid(&format!("unbound const parameter {v}"))),
-        None => Ok(()),
+        T::Nat(e) => Err(invalid(&format!(
+            "const `Nat` {e} is used where a type is expected"
+        ))),
+        T::Unit | T::Bool | T::Str | T::Bytes | T::Int(_) | T::Float(_) => Ok(()),
     }
 }
 
 fn verify_generic_args(
+    name: &str,
+    decl: &[CoreGenericParam],
     args: &[CoreGenericArg],
-    params: &[String],
+    params: &[CoreGenericParam],
     ctx: &VerifyCtx<'_>,
 ) -> Result<(), LangError> {
-    args.iter().try_for_each(|arg| match arg {
-        CoreGenericArg::Type(t) => verify_type(t, params, ctx),
-        CoreGenericArg::Nat(e) => verify_nat(e, params),
+    verify_arity(name, decl, args.len())?;
+    decl.iter().zip(args).try_for_each(|(p, arg)| match arg {
+        CoreGenericArg::Type(t) => verify_type_arg(t, p, params, ctx),
+        CoreGenericArg::Nat(e) => verify_nat(e, p, params),
     })
 }
 
@@ -2868,16 +3005,38 @@ fn verify_hook_target(
 )]
 fn verify_expr(
     e: &Expr,
-    params: &[String],
+    params: &[CoreGenericParam],
     scope: &BTreeSet<u32>,
     ctx: &VerifyCtx<'_>,
 ) -> Result<(), LangError> {
     verify_type(e.ty(), params, ctx)?;
-    if let Expr::Call { generic_args, .. }
-    | Expr::MachineInit { generic_args, .. }
-    | Expr::MachineRun { generic_args, .. } = e
-    {
-        verify_generic_args(generic_args, params, ctx)?;
+    match e {
+        Expr::Call {
+            target,
+            callee,
+            generic_args,
+            ..
+        } => {
+            let decl = match target {
+                CalleeTarget::Fn(n) => ctx.fn_generics.get(n.as_str()).copied(),
+                _ => None,
+            };
+            verify_generic_args(callee, decl.unwrap_or_default(), generic_args, params, ctx)?;
+        }
+        Expr::MachineInit {
+            machine,
+            generic_args,
+            ..
+        }
+        | Expr::MachineRun {
+            machine,
+            generic_args,
+            ..
+        } => {
+            let decl = ctx.machines.get(machine.as_str()).copied();
+            verify_generic_args(machine, decl.unwrap_or_default(), generic_args, params, ctx)?;
+        }
+        _ => {}
     }
     match e {
         Expr::Int(v, t) => {
@@ -3234,6 +3393,80 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    const INDEXED: &str = "struct Word<const N: Nat> { bits: U8 }
+        fn succ<const N: Nat>(x: Word<N>) -> Word<N + 1> { new Word { bits: x.bits } }
+        fn pred<const N: Nat >= 1>(x: Word<N>) -> Word<N - 1> { new Word { bits: x.bits } }
+        fn id<T>(x: T) -> T { x }
+        fn open<const K: Nat >= 2>(x: Word<K>) -> Word<K - 1> { pred(x) }
+        fn closed(x: Word<4>) -> Word<5> { succ(x) }
+        fn explicit(x: Word<4>) -> Word<5> { succ::<4>(x) }
+        fn typed(x: U8) -> U8 { id(x) }";
+
+    fn call_of<'c>(core: &'c CoreProgram, name: &str) -> (&'c [CoreGenericArg], &'c T) {
+        let f = core.fns.iter().find(|f| f.name == name).expect("fn");
+        let Expr::Call {
+            generic_args,
+            result_ty,
+            ..
+        } = &f.body
+        else {
+            panic!("expected a call, found {:?}", f.body)
+        };
+        (generic_args, result_ty)
+    }
+
+    #[test]
+    fn generic_calls_carry_their_solved_arguments() {
+        let core = crate::lang::elaborate_spec(INDEXED).expect("valid indexed functions");
+        let lit = |n| a::ConstNatExpr::lit(n).expect("literal");
+        let var = a::ConstNatExpr::var("K".into());
+        let word = |e| T::Struct("Word".into(), vec![T::Nat(e)]);
+        let less_one = a::ConstNatExpr::from_parts(-1, var.terms().clone());
+        assert_eq!(
+            call_of(&core, "open"),
+            (&[CoreGenericArg::Nat(var)][..], &word(less_one))
+        );
+        for name in ["closed", "explicit"] {
+            assert_eq!(
+                call_of(&core, name),
+                (&[CoreGenericArg::Nat(lit(4))][..], &word(lit(5))),
+                "{name}"
+            );
+        }
+        let byte = T::Int(crate::lang::core_ir::IntWidth::U8);
+        assert_eq!(
+            call_of(&core, "typed"),
+            (&[CoreGenericArg::Type(byte.clone())][..], &byte)
+        );
+    }
+
+    #[test]
+    fn verifier_checks_the_arity_kind_and_bound_of_generic_arguments() {
+        let core = crate::lang::elaborate_spec(INDEXED).expect("valid indexed functions");
+        let nat = |n| CoreGenericArg::Nat(a::ConstNatExpr::lit(n).expect("literal"));
+        let var = |n: &str| CoreGenericArg::Nat(a::ConstNatExpr::var(n.into()));
+        for (name, args, detail) in [
+            ("open", vec![], "takes 1 generic argument(s), found 0"),
+            ("open", vec![nat(1), nat(1)], "takes 1 generic argument(s), found 2"),
+            ("open", vec![nat(0)], "can be less than 1"),
+            ("open", vec![var("Z")], "unbound const parameter Z"),
+            ("open", vec![CoreGenericArg::Type(T::Bool)], "ill-kinded"),
+            ("typed", vec![nat(1)], "ill-kinded"),
+        ] {
+            let error = core
+                .try_reseal(|draft| {
+                    let f = draft.fns.iter_mut().find(|f| f.name == name).expect("fn");
+                    let Expr::Call { generic_args, .. } = &mut f.body else {
+                        panic!("expected a call")
+                    };
+                    generic_args.clone_from(&args);
+                })
+                .expect_err(detail);
+            assert_eq!(error.refusal_code(), Some("invalid-core"), "{error}");
+            assert!(error.to_string().contains(detail), "{error}");
+        }
     }
 
     #[test]
