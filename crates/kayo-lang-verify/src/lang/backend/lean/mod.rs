@@ -37,7 +37,7 @@ use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad};
 use crate::lang::backend::lean::machine::emit_lean_machine;
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::DeclNamespace as Ns;
-use crate::lang::core_ir::{CoreConst, CoreMachine, CoreProgram};
+use crate::lang::core_ir::{CoreConst, CoreGenericParam, CoreMachine, CoreProgram};
 use crate::lang::core_ir::{
     EnumDecl, FnDecl, LawBody, LawDecl, QueryDecl, StructDecl, TypeExpr, VariantDecl, VariantKind,
 };
@@ -119,6 +119,7 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     let mut planned = types.clone();
     planned.plan_entry_fuel(core, &order);
     let types = &planned;
+    functions::refuse_const_generic_fuel(core, types)?;
     let query_needs_err_try = core
         .queries
         .iter()
@@ -1076,36 +1077,84 @@ pub(super) fn emit_lean_variant(out: &mut String, v: &VariantDecl, owner: &str, 
     }
 }
 
-fn lean_type_params(tps: &[String]) -> String {
-    if tps.is_empty() {
-        String::new()
-    } else {
-        format!(" ({} : Type)", tps.join(" "))
-    }
+fn is_const_nat(p: &CoreGenericParam) -> bool {
+    matches!(p, CoreGenericParam::ConstNat { .. })
 }
 
-fn lean_fn_type_params(tps: &[String]) -> String {
-    if tps.is_empty() {
-        String::new()
-    } else {
-        let mut s = format!(" {{{} : Type}}", tps.join(" "));
-        for tp in tps {
+/// Names of the const `Nat` parameters of `ps`, in declaration order.
+fn const_nat_names(ps: &[CoreGenericParam]) -> Vec<String> {
+    ps.iter()
+        .filter(|p| is_const_nat(p))
+        .map(|p| lean_ident(p.name()))
+        .collect()
+}
+
+/// Explicit header binders of a data declaration, in declaration order: `(T : Type)` for a type
+/// parameter and `(N : Nat)` for a const `Nat` parameter.
+fn lean_type_params(ps: &[CoreGenericParam]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < ps.len() {
+        let nat = is_const_nat(&ps[i]);
+        let run = ps[i..].iter().take_while(|p| is_const_nat(p) == nat).count();
+        let names: Vec<String> = ps[i..i + run].iter().map(|p| lean_ident(p.name())).collect();
+        let sort = if nat { "Nat" } else { "Type" };
+        let _ = write!(out, " ({} : {sort})", names.join(" "));
+        i += run;
+    }
+    out
+}
+
+/// Binders that only close over the parameters of a type: implicit `{T : Type}` with one
+/// instance binder per class in `classes`, and implicit `{N : Nat}` without any instance binder.
+fn lean_implicit_binders(ps: &[CoreGenericParam], classes: &[&str]) -> String {
+    let tps: Vec<&str> = ps.iter().filter(|p| !is_const_nat(p)).map(CoreGenericParam::name).collect();
+    let mut s = String::new();
+    if !tps.is_empty() {
+        let _ = write!(s, " {{{} : Type}}", tps.join(" "));
+        for tp in &tps {
+            for class in classes {
+                let _ = write!(s, " [{class} {tp}]");
+            }
+        }
+    }
+    let nats = const_nat_names(ps);
+    if !nats.is_empty() {
+        let _ = write!(s, " {{{} : Nat}}", nats.join(" "));
+    }
+    s
+}
+
+/// Binders of a function: implicit `{T : Type}` with its instance binders, then one explicit
+/// `(N : Nat)` per const `Nat` parameter, followed by `(h_N : min ≤ N)` when its bound is positive.
+fn lean_fn_type_params(ps: &[CoreGenericParam]) -> String {
+    let tps: Vec<&str> = ps.iter().filter(|p| !is_const_nat(p)).map(CoreGenericParam::name).collect();
+    let mut s = String::new();
+    if !tps.is_empty() {
+        let _ = write!(s, " {{{} : Type}}", tps.join(" "));
+        for tp in &tps {
             let _ = write!(s, " [BEq {tp}] [KayoCanon {tp}] [KayoKeyOrd {tp}] [KayoCmp {tp}]");
         }
-        s
     }
+    for p in ps {
+        if let CoreGenericParam::ConstNat { name, min } = p {
+            let n = lean_ident(name);
+            let _ = write!(s, " ({n} : Nat)");
+            if *min > 0 {
+                let _ = write!(s, " ({} : {min} ≤ {n})", lean_bound_hyp(name));
+            }
+        }
+    }
+    s
 }
 
-fn lean_canon_binders(tps: &[String]) -> String {
-    if tps.is_empty() {
-        String::new()
-    } else {
-        let mut s = format!(" {{{} : Type}}", tps.join(" "));
-        for tp in tps {
-            let _ = write!(s, " [KayoCanon {tp}]");
-        }
-        s
-    }
+/// Name of the bound hypothesis `h_N : min ≤ N` of const `Nat` parameter `name`.
+fn lean_bound_hyp(name: &str) -> String {
+    format!("h_{name}")
+}
+
+fn lean_canon_binders(ps: &[CoreGenericParam]) -> String {
+    lean_implicit_binders(ps, &["KayoCanon"])
 }
 
 fn lean_type_app(name: &str, tps: &[String]) -> String {
@@ -1116,7 +1165,18 @@ fn lean_type_app(name: &str, tps: &[String]) -> String {
     }
 }
 
+/// Lean terms that replace const `Nat` parameters while a declared type is rendered.
+pub(super) type NatAtoms = BTreeMap<String, String>;
+
 pub(super) fn lean_type(ty: &TypeExpr) -> String {
+    lean_type_subst(ty, &NatAtoms::new())
+}
+
+/// [`lean_type`] of `ty` with every const `Nat` parameter of `atoms` replaced by its term, without
+/// renormalizing: the result is the type Lean computes when it instantiates a declaration whose
+/// explicit `Nat` binders receive these terms.
+pub(super) fn lean_type_subst(ty: &TypeExpr, atoms: &NatAtoms) -> String {
+    let go = |t: &TypeExpr| lean_type_subst(t, atoms);
     match ty {
         TypeExpr::Unit => "Unit".to_owned(),
         TypeExpr::Bool => "Bool".to_owned(),
@@ -1131,71 +1191,315 @@ pub(super) fn lean_type(ty: &TypeExpr) -> String {
         TypeExpr::F64 => "KayoF64".to_owned(),
         TypeExpr::Str => "String".to_owned(),
         TypeExpr::Bytes => "KayoBytes".to_owned(),
-        TypeExpr::Option(t) => format!("(Option {})", lean_type(t)),
-        TypeExpr::Result(t, e) => format!("(Except {} {})", lean_type(e), lean_type(t)),
-        TypeExpr::List(t) => format!("(List {})", lean_type(t)),
+        TypeExpr::Option(t) => format!("(Option {})", go(t)),
+        TypeExpr::Result(t, e) => format!("(Except {} {})", go(e), go(t)),
+        TypeExpr::List(t) => format!("(List {})", go(t)),
         TypeExpr::Trace(m) => match m.as_ref() {
             TypeExpr::Named(mn, _) => format!("(List {mn}StepRec)"),
-            other => format!("(List {})", lean_type(other)),
+            other => format!("(List {})", go(other)),
         },
         TypeExpr::Pool(m) => match m.as_ref() {
             TypeExpr::Named(mn, _) => format!("Pool__{mn}"),
-            other => format!("(KayoMap UInt64 {})", lean_type(other)),
+            other => format!("(KayoMap UInt64 {})", go(other)),
         },
-        TypeExpr::Set(t) => format!("(KayoSet {})", lean_type(t)),
-        TypeExpr::Map(k, v) => format!("(KayoMap {} {})", lean_type(k), lean_type(v)),
-        TypeExpr::Tuple(a, b, ..) => format!("({} × {})", lean_type(a), lean_type(b)),
+        TypeExpr::Set(t) => format!("(KayoSet {})", go(t)),
+        TypeExpr::Map(k, v) => format!("(KayoMap {} {})", go(k), go(v)),
+        TypeExpr::Tuple(a, b, ..) => format!("({} × {})", go(a), go(b)),
         TypeExpr::Named(n, args) => {
             if let Some(m) = n.strip_suffix("__Step") {
                 return format!("{m}StepRec");
             }
             if args.is_empty() {
-                n.clone()
+                atoms.get(n).cloned().unwrap_or_else(|| n.clone())
             } else {
-                let mapped: Vec<String> = args.iter().map(lean_type).collect();
+                let mapped: Vec<String> = args.iter().map(go).collect();
                 format!("({n} {})", mapped.join(" "))
             }
         }
-        TypeExpr::ConstNat(expr) => lean_const_nat(expr),
+        TypeExpr::ConstNat(expr) => lean_const_nat_subst(expr, atoms),
     }
 }
 
-/// Renders a type-level natural as a Lean `Nat` term. Forms with a negative coefficient or
-/// constant are evaluated in `Int` and truncated with `Int.toNat`, so they never depend on
-/// Lean's truncating `Nat` subtraction order.
+/// Renders a type-level natural as a Lean `Nat` term: the terms in name order, then the constant.
+///
+/// A negative constant under positive coefficients is a truncating `Nat` subtraction after the
+/// sum, which equals the integer value whenever that value is non-negative; `omega` decides it
+/// from the `h_N : min ≤ N` hypotheses in scope. A negative coefficient is evaluated in `Int`
+/// and truncated with `Int.toNat`.
 fn lean_const_nat(expr: &ConstNatExpr) -> String {
+    lean_const_nat_subst(expr, &NatAtoms::new())
+}
+
+fn lean_const_nat_subst(expr: &ConstNatExpr, atoms: &NatAtoms) -> String {
     if let Some(n) = expr.is_lit() {
         return n.to_string();
     }
-    let nonneg = expr.constant() >= 0 && expr.terms().values().all(|c| *c > 0);
-    if nonneg {
+    let atom = |name: &String| atoms.get(name).cloned().unwrap_or_else(|| name.clone());
+    if expr.terms().values().any(|c| *c < 0) {
         let mut parts: Vec<String> = expr
             .terms()
             .iter()
-            .map(|(name, coeff)| {
-                if *coeff == 1 {
-                    name.clone()
-                } else {
-                    format!("{coeff} * {name}")
-                }
-            })
-            .collect();
-        if expr.constant() > 0 {
-            parts.push(expr.constant().to_string());
-        }
-        match parts.as_slice() {
-            [only] => only.clone(),
-            _ => format!("({})", parts.join(" + ")),
-        }
-    } else {
-        let mut parts: Vec<String> = expr
-            .terms()
-            .iter()
-            .map(|(name, coeff)| format!("({coeff}) * ({name} : Int)"))
+            .map(|(name, coeff)| format!("({coeff}) * ({} : Int)", atom(name)))
             .collect();
         parts.push(format!("({})", expr.constant()));
-        format!("(Int.toNat ({}))", parts.join(" + "))
+        return format!("(Int.toNat ({}))", parts.join(" + "));
     }
+    let mut parts: Vec<String> = expr
+        .terms()
+        .iter()
+        .map(|(name, coeff)| {
+            if *coeff == 1 {
+                atom(name)
+            } else {
+                format!("{coeff} * {}", atom(name))
+            }
+        })
+        .collect();
+    let constant = expr.constant();
+    if parts.is_empty() {
+        return format!("(Int.toNat ({constant}))");
+    }
+    if parts.len() == 1 && constant == 0 && expr.terms().values().all(|c| *c == 1) {
+        return parts.remove(0);
+    }
+    // Lean parses `(a + b) + c` and `a + b + c` to the same term.
+    let unwrapped = parts[0]
+        .strip_prefix('(')
+        .and_then(|p| p.strip_suffix(')'))
+        .filter(|inner| balanced(inner))
+        .map(str::to_owned);
+    if let Some(inner) = unwrapped {
+        parts[0] = inner;
+    }
+    let sum = parts.join(" + ");
+    match constant {
+        0 => format!("({sum})"),
+        1.. => format!("({sum} + {constant})"),
+        _ => format!("({sum} - {})", constant.unsigned_abs()),
+    }
+}
+
+/// Whether every `)` of `text` closes a `(` of `text`.
+fn balanced(text: &str) -> bool {
+    let mut depth = 0_usize;
+    for c in text.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// Const `Nat` index that `ty` denotes in a generic-argument position. A lone parameter may be
+/// spelled as a bare name.
+fn nat_index(ty: &TypeExpr, nats: &BTreeSet<String>) -> Option<ConstNatExpr> {
+    match ty {
+        TypeExpr::ConstNat(e) => Some(e.clone()),
+        TypeExpr::Named(n, args) if args.is_empty() && nats.contains(n) => {
+            Some(ConstNatExpr::var(n.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// `e` with every parameter of `solution` replaced, in normal form; `None` on `i64` overflow.
+fn subst_const_nat(
+    e: &ConstNatExpr,
+    solution: &BTreeMap<String, ConstNatExpr>,
+) -> Option<ConstNatExpr> {
+    let mut out = ConstNatExpr::from_parts(e.constant(), BTreeMap::new());
+    for (name, coeff) in e.terms() {
+        let term = match solution.get(name) {
+            Some(value) => value.scale(*coeff)?,
+            None => ConstNatExpr::var(name.clone()).scale(*coeff)?,
+        };
+        out = out.add(&term)?;
+    }
+    Some(out)
+}
+
+/// `ty` with every const `Nat` parameter of `solution` replaced, each index in normal form.
+pub(super) fn subst_nat_type(ty: &TypeExpr, solution: &BTreeMap<String, ConstNatExpr>) -> TypeExpr {
+    let go = |t: &TypeExpr| Box::new(subst_nat_type(t, solution));
+    match ty {
+        TypeExpr::ConstNat(e) => {
+            TypeExpr::ConstNat(subst_const_nat(e, solution).unwrap_or_else(|| e.clone()))
+        }
+        TypeExpr::Named(n, args) if args.is_empty() => solution
+            .get(n)
+            .map_or_else(|| ty.clone(), |e| TypeExpr::ConstNat(e.clone())),
+        TypeExpr::Named(n, args) => TypeExpr::Named(
+            n.clone(),
+            args.iter().map(|a| subst_nat_type(a, solution)).collect(),
+        ),
+        TypeExpr::Option(t) => TypeExpr::Option(go(t)),
+        TypeExpr::List(t) => TypeExpr::List(go(t)),
+        TypeExpr::Set(t) => TypeExpr::Set(go(t)),
+        TypeExpr::Result(a, b) => TypeExpr::Result(go(a), go(b)),
+        TypeExpr::Map(a, b) => TypeExpr::Map(go(a), go(b)),
+        TypeExpr::Tuple(a, b, ..) => TypeExpr::pair(go(a), go(b)),
+        _ => ty.clone(),
+    }
+}
+
+/// Solves the const `Nat` parameters `nats` of a declared type `pattern` against `actual`: an
+/// index `c * N + k` over one parameter gives `N = (actual - k) / c` when the division is exact.
+pub(super) fn match_nat_type(
+    pattern: &TypeExpr,
+    actual: &TypeExpr,
+    nats: &BTreeSet<String>,
+    solution: &mut BTreeMap<String, ConstNatExpr>,
+) {
+    if let Some(p) = nat_index(pattern, nats) {
+        let Some(a) = nat_index(actual, &BTreeSet::new()).or_else(|| match actual {
+            TypeExpr::Named(n, args) if args.is_empty() => Some(ConstNatExpr::var(n.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        let mut terms = p.terms().iter();
+        if let (Some((name, coeff)), None) = (terms.next(), terms.next())
+            && nats.contains(name)
+            && *coeff > 0
+            && !solution.contains_key(name)
+            && let Some(constant) = a.constant().checked_sub(p.constant())
+            && constant % coeff == 0
+            && a.terms().values().all(|c| c % coeff == 0)
+        {
+            let solved = ConstNatExpr::from_parts(
+                constant / coeff,
+                a.terms().iter().map(|(n, c)| (n.clone(), c / coeff)).collect(),
+            );
+            solution.insert(name.clone(), solved);
+        }
+        return;
+    }
+    match (pattern, actual) {
+        (TypeExpr::Named(p, ps), TypeExpr::Named(a, as_)) if p == a && ps.len() == as_.len() => {
+            for (p, a) in ps.iter().zip(as_) {
+                match_nat_type(p, a, nats, solution);
+            }
+        }
+        (TypeExpr::Option(p), TypeExpr::Option(a))
+        | (TypeExpr::List(p), TypeExpr::List(a))
+        | (TypeExpr::Set(p), TypeExpr::Set(a)) => match_nat_type(p, a, nats, solution),
+        (TypeExpr::Result(p, q), TypeExpr::Result(a, b))
+        | (TypeExpr::Map(p, q), TypeExpr::Map(a, b))
+        | (TypeExpr::Tuple(p, q, ..), TypeExpr::Tuple(a, b, ..)) => {
+            match_nat_type(p, a, nats, solution);
+            match_nat_type(q, b, nats, solution);
+        }
+        _ => {}
+    }
+}
+
+/// Generic parameters of data type `name`.
+pub(super) fn data_generics<'a>(core: &'a CoreProgram, name: &str) -> &'a [CoreGenericParam] {
+    core.structs
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.generic_params.as_slice())
+        .or_else(|| {
+            core.enums
+                .iter()
+                .find(|e| e.name == name)
+                .map(|e| e.generic_params.as_slice())
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a rendered index is closed arithmetic, which Lean evaluates during unification.
+fn closed_index(lean: &str) -> bool {
+    lean.chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '*' | '(' | ')' | ' '))
+}
+
+/// Rendered index pairs of the const `Nat` arguments of `T<…>`, when `from` and `to` are the
+/// same instance of a const-generic data type up to those indices.
+fn data_index_pairs(
+    core: &CoreProgram,
+    from: (&TypeExpr, &NatAtoms),
+    to: (&TypeExpr, &NatAtoms),
+) -> Option<(String, Vec<(String, String)>)> {
+    let (TypeExpr::Named(name, from_args), TypeExpr::Named(to_name, to_args)) = (from.0, to.0)
+    else {
+        return None;
+    };
+    let generics = data_generics(core, name);
+    if name != to_name
+        || generics.len() != from_args.len()
+        || generics.len() != to_args.len()
+        || !generics.iter().any(is_const_nat)
+    {
+        return None;
+    }
+    let mut pairs = Vec::new();
+    for ((g, f), t) in generics.iter().zip(from_args).zip(to_args) {
+        let rendered = (lean_type_subst(f, from.1), lean_type_subst(t, to.1));
+        if is_const_nat(g) {
+            pairs.push(rendered);
+        } else if rendered.0 != rendered.1 {
+            return None;
+        }
+    }
+    Some((name.clone(), pairs))
+}
+
+/// `term`, whose Lean type is `from`, viewed at the Presburger-equal type `to`.
+///
+/// Each side is a declared type with the terms that replace its const `Nat` parameters. Equal
+/// renderings and closed indices need no cast. A const-generic data type is transported by its
+/// scoped `T.cast`, a list of one by `T.castList`, and any other shape by a type-level `cast`.
+pub(super) fn lean_index_cast(
+    core: &CoreProgram,
+    term: &str,
+    from: (&TypeExpr, &NatAtoms),
+    to: (&TypeExpr, &NatAtoms),
+) -> String {
+    let from_lean = lean_type_subst(from.0, from.1);
+    let target = lean_type_subst(to.0, to.1);
+    if from_lean == target {
+        return term.to_owned();
+    }
+    let trivial = |pairs: &[(String, String)]| {
+        pairs
+            .iter()
+            .all(|(f, t)| f == t || (closed_index(f) && closed_index(t)))
+    };
+    if let Some((_, pairs)) = data_index_pairs(core, from, to) {
+        if trivial(&pairs) {
+            return term.to_owned();
+        }
+        return v2::index_cast(".cast", term, &pairs, &target, v2::INDEX_CAST_PROOF);
+    }
+    if let (TypeExpr::List(f), TypeExpr::List(t)) = (from.0, to.0)
+        && let Some((name, pairs)) = data_index_pairs(core, (f.as_ref(), from.1), (t.as_ref(), to.1))
+    {
+        if trivial(&pairs) {
+            return term.to_owned();
+        }
+        return v2::index_cast(
+            &format!("{name}.castList"),
+            term,
+            &pairs,
+            &target,
+            v2::INDEX_CAST_PROOF,
+        );
+    }
+    v2::index_cast(
+        "_root_.cast",
+        term,
+        &[(from_lean, target.clone())],
+        &target,
+        v2::INDEX_CAST_PROOF,
+    )
 }
 
 pub(super) fn lean_ident(raw: &str) -> String {

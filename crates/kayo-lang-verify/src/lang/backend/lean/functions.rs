@@ -5,7 +5,10 @@ use super::{
     CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, Project, TypeExpr, collect_expr_callees,
     lean_fn_type_params, lean_ident, lean_type, tarjan_scc,
 };
-use crate::lang::core_ir::{BinOp, BuiltinOp as B, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp};
+use crate::lang::core_ir::{
+    BinOp, BuiltinOp as B, CoreGenericParam, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp,
+};
+use crate::lang::span::LangError;
 use crate::lang::backend::native::types::TypeCtx as Types;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -605,8 +608,46 @@ fn walk_core_purity(
     }
 }
 
+fn is_const_generic(f: &FnDecl) -> bool {
+    f.generic_params
+        .iter()
+        .any(|p| matches!(p, CoreGenericParam::ConstNat { .. }))
+}
+
+fn calls_const_generic(core: &CoreProgram, body: &Expr) -> bool {
+    let mut callees = BTreeSet::new();
+    collect_expr_callees(body, &mut callees);
+    core.fns
+        .iter()
+        .any(|f| is_const_generic(f) && callees.contains(&f.name))
+}
+
+/// Refuses a const-generic function in a fuel group.
+///
+/// The request and response sums `{tag}In` and `{tag}Out` of a fuel group are closed types, so a
+/// const `Nat` parameter of a member would occur unbound in them.
+///
+/// # Errors
+/// Returns [`LangError::Backend`] naming the first such function.
+pub(super) fn refuse_const_generic_fuel(core: &CoreProgram, t: &TypeCtx) -> Result<(), LangError> {
+    match core
+        .fns
+        .iter()
+        .find(|f| is_const_generic(f) && t.fuel.contains_key(&f.name))
+    {
+        Some(f) => Err(LangError::Backend {
+            backend: "lean",
+            detail: format!(
+                "const-generic-fuel-fn: const-generic fn `{}` is in fuel group `{}`, which Lean v1 does not lower for an open const `Nat` parameter",
+                f.name, t.fuel[&f.name]
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
 fn signature(f: &FnDecl, t: &TypeCtx) -> (String, String) {
-    let mut ps = lean_fn_type_params(&f.generic_param_names());
+    let mut ps = lean_fn_type_params(&f.generic_params);
     let mut vs = String::new();
     if t.hook_fns.contains(&f.name) {
         ps.push_str(" (__kayo_hooks : __KayoHooks)");
@@ -643,8 +684,10 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
     } else {
         LeanMonad::Res
     };
+    // The direct equations apply a callee to its value arguments only.
     if t.pure.contains(&f.name)
         && !t.coerced.contains(&f.name)
+        && !calls_const_generic(core, &f.body)
         && let Some(term) = super::direct::term(f, t)
     {
         return term;
@@ -808,6 +851,14 @@ pub(super) fn emit_function(
     let mut ident = t.fn_ident(name);
     if entry_fuel {
         ident.push_str("_fuel (__kayo_fuel : Nat)");
+    }
+    // A bound hypothesis is part of the signature even when the body never refers to it.
+    if f
+        .generic_params
+        .iter()
+        .any(|p| matches!(p, CoreGenericParam::ConstNat { min: 1.., .. }))
+    {
+        out.push_str("set_option linter.unusedVariables false in\n");
     }
     if core.pub_decls.contains(&(Ns::Value, name.clone())) || name == "malt" {
         out.push_str("@[expose] ");

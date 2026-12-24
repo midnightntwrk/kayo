@@ -2,7 +2,7 @@
 
 use super::{
     CoreProgram, DataItem, EmittedFile, LangError, LeanBackend, build_data_dep_graph,
-    collect_named_types, data, data_items, expr::lean_str_lit, lean_fn_type_params, lean_ident,
+    collect_named_types, data, data_items, expr::lean_str_lit, lean_ident,
     lean_type, lean_type_app, project::backend_error, tarjan_scc,
 };
 use crate::lang::cache::{
@@ -287,10 +287,11 @@ fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -
 }
 
 fn binders(item: &DataItem<'_>) -> String {
-    let params = data::params(item);
-    let mut binders = lean_fn_type_params(&params);
-    for p in params {
-        let _ = write!(binders, " [Arbitrary {p}] [Shrinkable {p}]");
+    let generics = data::generics(item);
+    let mut binders =
+        super::lean_implicit_binders(generics, &["BEq", "KayoCanon", "KayoKeyOrd", "KayoCmp"]);
+    for p in generics.iter().filter(|p| !super::is_const_nat(p)) {
+        let _ = write!(binders, " [Arbitrary {0}] [Shrinkable {0}]", p.name());
     }
     binders
 }

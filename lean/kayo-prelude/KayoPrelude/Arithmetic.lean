@@ -227,6 +227,11 @@ instance : KayoInt Int where
   kToNat a := a.toNat
   kOfNat n := Int.ofNat n
 
+@[simp] theorem int_kAdd (a b : Int) : KayoInt.kAdd a b = KayoRes.ok (a + b) := rfl
+@[simp] theorem int_kSub (a b : Int) : KayoInt.kSub a b = KayoRes.ok (a - b) := rfl
+@[simp] theorem int_kMul (a b : Int) : KayoInt.kMul a b = KayoRes.ok (a * b) := rfl
+@[simp] theorem int_kNeg (a : Int) : KayoInt.kNeg a = KayoRes.ok (-a) := rfl
+
 def kayoCheckI64 (x : Int) : KayoRes Int64 :=
   if x > 9223372036854775807 then .refused "int-overflow"
   else if x < -9223372036854775808 then .refused "int-underflow"
