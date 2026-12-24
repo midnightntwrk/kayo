@@ -105,6 +105,8 @@ instance : LawfulMonad KayoRes := LawfulMonad.mk' KayoRes
 @[simp] theorem KayoRes.kLift_eq {α : Type} (r : KayoRes α) : (KayoLift.kLift r : KayoRes α) = r := rfl
 @[simp] theorem KayoRes.kRefuse_eq {α : Type} (c : String) :
     (KayoLift.kRefuse c : KayoRes α) = .refused c := rfl
+@[simp] theorem KayoRes.bind_ok {α : Type} (x : KayoRes α) : (x >>= KayoRes.ok) = x := by
+  cases x <;> rfl
 theorem KayoRes.bind_eq_ok_iff {α β : Type} (x : KayoRes α) (f : α → KayoRes β) (b : β) :
     (x >>= f) = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by
   cases x with
@@ -118,6 +120,8 @@ theorem KayoRes.bind_eq_ok_iff {α β : Type} (x : KayoRes α) (f : α → KayoR
     (KayoErr.propErr e >>= f) = .propErr e := rfl
 @[simp] theorem KayoErr.refused_bind {ε α β : Type} (c : String) (f : α → KayoErr ε β) :
     (KayoErr.refused c >>= f) = .refused c := rfl
+@[simp] theorem KayoErr.bind_ok {ε α : Type} (x : KayoErr ε α) : (x >>= KayoErr.ok) = x := by
+  cases x <;> rfl
 theorem KayoErr.bind_eq_ok_iff {ε α β : Type} (x : KayoErr ε α) (f : α → KayoErr ε β) (b : β) :
     (x >>= f) = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by
   cases x with
