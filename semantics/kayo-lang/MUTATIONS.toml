@@ -201,6 +201,10 @@ misunderstanding = "`?` on `Result` is silently permitted inside a machine rule 
   file = "eval.kayo"
   find = "                EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                    EvalFlow::Refused(\"result-try-in-rule\")\n                } else {"
   replace = "                EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                    EvalFlow::PropNone\n                } else {"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "if env.in_rule {\n            Result::Err(\"result-try-in-rule\")"
+  replace = "if false && env.in_rule {\n            Result::Err(\"result-try-in-rule\")"
 
 [[mutation]]
 id = "unknown-tokens-group-accepted"
@@ -769,6 +773,10 @@ misunderstanding = "typed nonterminal binders in grammar rules degrade to `Any` 
   file = "check.kayo"
   find = "Option::Some(t) => t,\n        Option::None => match Map::get(gctx.tok_types, nt) {"
   replace = "Option::Some(_) => KType::Any,\n        Option::None => match Map::get(gctx.tok_types, nt) {"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "|acc, b| Map::insert(acc, b.0, b.1)) };\n            let (ys, inner, s5)"
+  replace = "|acc, b| Map::insert(acc, b.0, KType::Named(\"?\" ++ b.0))) };\n            let (ys, inner, s5)"
 
 [[mutation]]
 id = "grammar-nt-call-arity-dropped"
@@ -785,6 +793,10 @@ misunderstanding = "`Bytes::take(len)` accepts non-integer length arguments"
   file = "check.kayo"
   find = "Option::Some(t) => if is_int_like(t) {\n                    Result::Ok(())\n                } else {\n                    Result::Err(\"type-mismatch\")\n                },"
   replace = "Option::Some(_) => Result::Ok(()),"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "let (xs, s4) = elab_args(env, es, ps, s2)?;\n                    (KGrammarSym::ByteRead"
+  replace = "let (xs, _, s4) = elab_each(env, es, [], s2)?;\n                    (KGrammarSym::ByteRead"
 
 [[mutation]]
 id = "sh-run-fuel-500"
@@ -1009,6 +1021,10 @@ misunderstanding = "an undetermined const argument inside arithmetic equals ever
   file = "check.kayo"
   find = "    if v2_nat_open(t) {\n        true\n    } else if v2_nat_unknowns"
   replace = "    if v2_nat_open(open) {\n        true\n    } else if v2_nat_unknowns"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "                bind(n, nat_type(value), s)\n            } else {\n                mismatch()"
+  replace = "                bind(n, nat_type(value), s)\n            } else {\n                Result::Ok(s)"
 
 [[mutation]]
 id = "sh-check-machine-state-untyped"
@@ -1017,6 +1033,10 @@ misunderstanding = "the state of a machine instance has no type"
   file = "check.kayo"
   find = "                container_type(\"#state\", m)\n"
   replace = "                KType::Any\n"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "            ty_generic(\"#state\", [m])"
+  replace = "            ty_generic(\"#state\", [KType::Named(ty_head(m).0)])"
 
 [[mutation]]
 id = "sh-check-turbofish-trace-is-any-list"
@@ -1089,3 +1109,163 @@ misunderstanding = "`const` initializers are evaluated in source order instead o
   file = "eval.kayo"
   find = "eval_consts(const_eval_order(items)?, w0)?"
   replace = "eval_consts(List::filter(items, |it| it is KTopItem::Const(_, _, _)), w0)?"
+
+[[mutation]]
+id = "sh-nat-form-ignores-coefficient"
+misunderstanding = "the sum of two const `Nat` forms ignores the factor of the second one"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "Map::get_or(acc, x, 0) + k * c)"
+  replace = "Map::get_or(acc, x, 0) + c)"
+
+[[mutation]]
+id = "sh-nat-form-ignores-constant"
+misunderstanding = "a const `Nat` form drops the constant of its second operand"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "constant: a.constant + k * b.constant,"
+  replace = "constant: a.constant,"
+
+[[mutation]]
+id = "sh-nat-form-product-ignores-factor"
+misunderstanding = "a constant times a const `Nat` form is the form"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "([], _) => Option::Some(nat_scale(a.constant, b)),"
+  replace = "([], _) => Option::Some(nat_scale(1, b)),"
+
+[[mutation]]
+id = "sh-nat-ge-excludes-minimum"
+misunderstanding = "a const `Nat` argument must be greater than the least value of its parameter"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "nat_least(form.terms, bounds, form.constant) >= min"
+  replace = "nat_least(form.terms, bounds, form.constant) > min"
+
+[[mutation]]
+id = "sh-nat-ge-ignores-parameter-minimum"
+misunderstanding = "the least value of a parameter in scope does not bound a const `Nat` argument"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "acc + k * Map::get_or(bounds, x, 0))"
+  replace = "acc)"
+
+[[mutation]]
+id = "sh-ty-eq-compares-spelling"
+misunderstanding = "two types are equal only if their const `Nat` arguments have one spelling"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "Option::Some(w) => if ty_eq(t, w) {"
+  replace = "Option::Some(w) => if t == w {"
+
+[[mutation]]
+id = "sh-ty-subst-skips-tuple-tail"
+misunderstanding = "a substitution replaces only the first component of a tuple"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "KType::Tuple(ty_subst(a, subst), ty_list_subst(ts, subst))"
+  replace = "KType::Tuple(ty_subst(a, subst), ts)"
+
+[[mutation]]
+id = "sh-kinds-swapped"
+misunderstanding = "a type parameter takes a const `Nat` argument instead of a type"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "Option::None => !is_nat_type(t) && (match t {"
+  replace = "Option::None => is_nat_type(t) && (match t {"
+
+[[mutation]]
+id = "sh-kind-closed-nat-only"
+misunderstanding = "a const `Nat` argument may not name a parameter in scope"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "nat_names_bound(form.terms, bounds) && nat_ge("
+  replace = "form.terms == [] && nat_ge("
+
+[[mutation]]
+id = "sh-verify-literal-range"
+misunderstanding = "Stage 2 refuses the greatest `U8` literal"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "        KType::U8 => 0 <= n && n <= 255,\n        KType::U16 => 0 <= n && n <= 65535,\n        KType::U32"
+  replace = "        KType::U8 => 0 <= n && n < 255,\n        KType::U16 => 0 <= n && n <= 65535,\n        KType::U32"
+
+[[mutation]]
+id = "sh-verify-result-not-instantiated"
+misunderstanding = "Stage 2 does not instantiate the result type of a generic call"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "Result::Ok((tys_subst(s.params, subst), ty_subst(s.ret, subst)))"
+  replace = "Result::Ok((tys_subst(s.params, subst), s.ret))"
+
+[[mutation]]
+id = "sh-verify-result-carrier-ignores-error"
+misunderstanding = "Stage 2 refuses `?` on a `Result` in a `fn` that returns one"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "KTypeList::Cons(_, KTypeList::Single(f)))) => ty_eq(e, f),"
+  replace = "KTypeList::Cons(_, KTypeList::Single(f)))) => !ty_eq(e, f),"
+
+[[mutation]]
+id = "sh-agrees-refuses-inst"
+misunderstanding = "Stage 1 may not add type arguments to an expression"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "KExpr::Inst(ts, e) => agrees(e, src) || (match src {"
+  replace = "KExpr::Inst(ts, e) => (match src {"
+
+[[mutation]]
+id = "sh-agrees-refuses-written-arguments"
+misunderstanding = "an elaboration may not keep the type arguments that the source writes"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "        _ => tys_eq(ts, us),\n    }"
+  replace = "        _ => false,\n    }"
+
+[[mutation]]
+id = "sh-agrees-refuses-builtin-prefix"
+misunderstanding = "an elaboration may not add to the type arguments that the source writes for a builtin operation"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "tys_eq(ts, us) || builtin_type(n) && tys_eq(List::take(ts, List::len(us)), us)"
+  replace = "tys_eq(ts, us)"
+
+[[mutation]]
+id = "sh-elaborate-swaps-operands"
+misunderstanding = "Stage 1 swaps the operands of `-`, which `agrees` refuses"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "Result::Ok((KExpr::Sub(x, y), t, s1))"
+  replace = "Result::Ok((KExpr::Sub(y, x), t, s1))"
+
+[[mutation]]
+id = "sh-elaborate-drops-negation"
+misunderstanding = "Stage 1 drops a `!`, which `agrees` refuses"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "Result::Ok((KExpr::Not(x), KType::Bool, s1))"
+  replace = "Result::Ok((x, KType::Bool, s1))"
+
+[[mutation]]
+id = "sh-elaborate-carrier-is-payload"
+misunderstanding = "Stage 1 annotates `?` with the type of its value instead of the type of its operand, which Stage 2 refuses"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "Result::Ok((KExpr::Inst([t], KExpr::Try(x)), u, s2))"
+  replace = "Result::Ok((KExpr::Inst([u], KExpr::Try(x)), u, s2))"
+
+[[mutation]]
+id = "sh-elaborate-defaults-to-u8"
+misunderstanding = "an integer literal that nothing determines is a `U8`"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "VarKind::Integer | VarKind::Scalar => new Elab { ..acc, solved: Map::insert(acc.solved, e.0, KType::Int) },"
+  replace = "VarKind::Integer | VarKind::Scalar => new Elab { ..acc, solved: Map::insert(acc.solved, e.0, KType::U8) },"
+
+[[mutation]]
+id = "sh-elaborate-undetermined-nat-is-zero"
+misunderstanding = "a const `Nat` argument that nothing determines is 0, whatever the least value of its parameter"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "KType::NatLit(Map::get_or(least, e.0, 0))"
+  replace = "KType::NatLit(0)"

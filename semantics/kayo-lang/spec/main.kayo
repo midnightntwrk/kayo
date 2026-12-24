@@ -8,10 +8,12 @@
 //   - `eval.kayo`      : Complete operational semantics (`fn`, `machine`, `compose`, `law`, `query`)
 //   - `lower_to_core.kayo` : Typed lowering to the Core IR AST and its `core1` dump renderer
 
-import ast::{KProgram};
+import ast::{KExpr, KProgram, KType, KTypeList};
 import syntax::{KayoLang};
 import helpers::{KVal, KWidth, empty_decl_order, format_val};
-import check::{check_program, check_program_typed, check_module_imports};
+import check::{check_program, check_program_elaborated, check_program_typed, check_verified_corrupted, check_module_imports};
+import elaborate::{elab_calls, elab_calls_text};
+import verify::{agrees, verify_env, verify_expr};
 import eval_base::{checked_int, euclid_mod, clamp_int, eval_fixed_width_qual};
 import eval::{eval_program_ast_ord};
 import lower_to_core::{lower_program_to_core_dump};
@@ -33,6 +35,17 @@ pub fn check_kayo_source(src: Str) -> Result<Str, Str> {
     }
 }
 
+// The type arguments that the checker gives each call of a generic `fn` or machine, one line per call.
+pub fn elab_calls_kayo_source(src: Str) -> Result<Str, Str> {
+    match KayoLang_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(prog) => {
+            let (_, elab) = check_program_elaborated(prog)?;
+            Result::Ok(elab_calls_text(elab_calls(elab)))
+        },
+    }
+}
+
 pub fn eval_kayo_source(src: Str) -> Result<Str, Str> {
     match KayoLang_parse_str(src) {
         Option::None => Result::Err("parse-error"),
@@ -48,6 +61,30 @@ pub fn lower_kayo_to_core(src: Str) -> Result<Str, Str> {
     match KayoLang_parse_str(src) {
         Option::None => Result::Err("parse-error"),
         Option::Some(prog) => lower_program_to_core_dump(check_program_typed(prog)?),
+    }
+}
+
+// Outcome of Stage 2 on the program `elab`, whose turbofish arguments stand for those of Stage 1, as an
+// elaboration of the program `src`.
+pub fn check_kayo_elaboration(elab: Str, src: Str) -> Result<Str, Str> {
+    match (KayoLang_parse_str(elab), KayoLang_parse_str(src)) {
+        (Option::Some(e), Option::Some(s)) => {
+            let _ = check_verified_corrupted(e, s)?;
+            Result::Ok("ok")
+        },
+        _ => Result::Err("parse-error"),
+    }
+}
+
+// Declarations that the elaborations below use.
+fn elaboration_prelude() -> Str {
+    "struct Word<const N: Nat> { v: Int } enum Opt<T> { No, Yes(T) } fn id<T>(x: T) -> T { x } fn size<T>() -> Int { unconstrained<Int>() } fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) } fn wide<const N: Nat >= 2>(w: Word<N>) -> Word<2 * N + 1> { unconstrained<Word<2 * N + 1>>() } fn index<const N: Nat>() -> Int { unconstrained<Int>() } "
+}
+
+// Outcome of `check_kayo_elaboration` with the prelude in both programs.
+fn elaboration(elab: Str, src: Str) -> Str {
+    match check_kayo_elaboration(elaboration_prelude() ++ elab, elaboration_prelude() ++ src) {
+        Result::Ok(text) | Result::Err(text) => text,
     }
 }
 
@@ -115,10 +152,88 @@ law kayo_saturate_in_range_idempotent: forall n: Int. clamp_int(n, 0, 255) >= 0 
 
 law kayo_u256_wrapping_add_sub_inverse: forall a: U256, b: U256. U256::wrapping_sub(U256::wrapping_add(a, b), b) == a;
 
+fn verdict(ok: Bool) -> Str {
+    if ok {
+        "ok"
+    } else {
+        "elab-verify-failed"
+    }
+}
+
+// Whether Stage 2 gives the closed expression `e` the type `t`.
+fn has_type(e: KExpr, t: KType) -> Str {
+    verdict(verify_expr(verify_env([]), e, Option::Some(t)) == Result::Ok(t))
+}
+
+// Names of the `(name, accepted, outcome)` cases that Stage 2 judges wrongly.
+fn misjudged(cases: List<(Str, Bool, Str)>) -> List<Str> {
+    List::filter_map(cases, |c| if c.2 == verdict(c.1) {
+        Option::None
+    } else {
+        Option::Some(c.0)
+    })
+}
+
 test self_hosted_kayo_smoke {
     (eval_kayo_source("fn add(a: U64, b: U64) -> U64 { a + b } test t { add(20, 22) }"), (eval_kayo_source("enum C { R, G } fn f(c: C) -> U8 { match c { C::R => 1 } } test t { f(C::R) }"), eval_kayo_source("test t { U256::checked_add(1, 2) }")))
 }
 
 test self_hosted_private_import {
     (check_kayo_modules([("m", "pub fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{a, b}; fn c() -> U8 { 3 }")]), (check_kayo_modules([("m", "pub fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{a}; fn c() -> U8 { 3 }")]), (check_kayo_modules([("m", "fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{b}; fn c() -> U8 { 3 }")]), check_kayo_source("pub law l: forall n: Int . n == n;"))))
+}
+
+test self_hosted_corrupted_elaboration {
+    let one = KExpr::IntLit(1);
+    let list = KExpr::List([]);
+    let programs = [
+        ("type", true, elaboration("fn f(a: U8) -> U8 { id::<U8>(a) }", "fn f(a: U8) -> U8 { id(a) }")),
+        ("wrong-type", false, elaboration("fn f(a: U8) -> U8 { id::<Bool>(a) }", "fn f(a: U8) -> U8 { id(a) }")),
+        ("missing-inst", false, elaboration("fn f(a: U8) -> U8 { id(a) }", "fn f(a: U8) -> U8 { id(a) }")),
+        ("missing-argument", false, elaboration("fn f(a: U8) -> (U8, U8) { pair::<U8>(a, a) }", "fn f(a: U8) -> (U8, U8) { pair(a, a) }")),
+        ("swapped-arguments", false, elaboration("fn f(a: U8, b: Bool) -> (U8, Bool) { pair::<Bool, U8>(a, b) }", "fn f(a: U8, b: Bool) -> (U8, Bool) { pair(a, b) }")),
+        ("nat-form", true, elaboration("fn f<const K: Nat>(w: Word<K + 2>) -> Word<5 + K + K> { wide::<2 + K>(w) }", "fn f<const K: Nat>(w: Word<K + 2>) -> Word<5 + K + K> { wide(w) }")),
+        ("nat-form-constant", false, elaboration("fn f<const K: Nat>(w: Word<K + 2>) -> Word<4 + K + K> { wide::<2 + K>(w) }", "fn f<const K: Nat>(w: Word<K + 2>) -> Word<4 + K + K> { wide(w) }")),
+        ("nat-form-coefficient", false, elaboration("fn f<const K: Nat>(w: Word<K + 2>) -> Word<5 + K> { wide::<2 + K>(w) }", "fn f<const K: Nat>(w: Word<K + 2>) -> Word<5 + K> { wide(w) }")),
+        ("nat-minimum", false, elaboration("fn f(w: Word<1>) -> Word<3> { wide::<1>(w) }", "fn f(w: Word<1>) -> Word<3> { wide(w) }")),
+        ("nat-minimum-of-parameter", false, elaboration("fn f<const K: Nat>(w: Word<K + 1>) -> Word<2 * K + 3> { wide::<K + 1>(w) }", "fn f<const K: Nat>(w: Word<K + 1>) -> Word<2 * K + 3> { wide(w) }")),
+        ("negative-nat", false, elaboration("fn f<const K: Nat>() -> Int { index::<K - 1>() }", "fn f<const K: Nat>() -> Int { index::<K - 1>() }")),
+        ("decreasing-nat", false, elaboration("fn f<const K: Nat>() -> Int { index::<5 - K>() }", "fn f<const K: Nat>() -> Int { index::<5 - K>() }")),
+        ("unbound-nat", false, elaboration("fn f() -> Int { index::<K>() }", "fn f() -> Int { index::<K>() }")),
+        ("parameter-for-type", false, elaboration("fn f<const K: Nat>() -> Int { size::<K>() }", "fn f<const K: Nat>() -> Int { size::<K>() }")),
+        ("tuple-component", false, elaboration("fn f(a: U8, b: Bool) -> (U8, U8) { (a, b) }", "fn f(a: U8, b: Bool) -> (U8, U8) { (a, b) }")),
+        ("type-for-nat", false, elaboration("fn f() -> Int { index::<Bool>() }", "fn f() -> Int { index::<Bool>() }")),
+        ("nat-for-type", false, elaboration("fn f() -> Int { size::<3>() }", "fn f() -> Int { size::<3>() }")),
+        ("written-argument", true, elaboration("fn f() -> Int { size::<U8>() }", "fn f() -> Int { size::<U8>() }")),
+        ("changed-argument", false, elaboration("fn f() -> Int { size::<Bool>() }", "fn f() -> Int { size::<U8>() }")),
+        ("changed-callee", false, elaboration("fn f() -> Int { size::<U8>() }", "fn f() -> Int { count::<U8>() }")),
+        ("changed-variable", false, elaboration("fn f(a: U8, b: U8) -> U8 { b }", "fn f(a: U8, b: U8) -> U8 { a }")),
+        ("changed-operand", false, elaboration("fn f(a: Int, b: Int) -> Int { a - b }", "fn f(a: Int, b: Int) -> Int { a - a }")),
+        ("changed-operator", false, elaboration("fn f(a: Int, b: Int) -> Int { a - b }", "fn f(a: Int, b: Int) -> Int { a + b }")),
+        ("changed-branch", false, elaboration("fn f(c: Bool, a: U8, b: U8) -> U8 { if c { a } else { b } }", "fn f(c: Bool, a: U8, b: U8) -> U8 { if c { a } else { a } }")),
+        ("changed-pattern", false, elaboration("fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, _ => b } }", "fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, Opt::No => b } }")),
+        ("dropped-arm", false, elaboration("fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x } }", "fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, Opt::No => b } }")),
+        ("changed-signature", false, elaboration("fn f(a: U8) -> U8 { a }", "fn f(a: U16) -> U16 { a }")),
+        ("dropped-item", false, elaboration("fn f(a: U8) -> U8 { a }", "fn f(a: U8) -> U8 { a } fn g(a: U8) -> U8 { a }")),
+        ("argument-type", false, elaboration("fn g(a: U8) -> U8 { a } fn f(a: Bool) -> U8 { g(a) }", "fn g(a: U8) -> U8 { a } fn f(a: Bool) -> U8 { g(a) }")),
+        ("condition-type", false, elaboration("fn f(a: U8) -> U8 { if a { a } else { a } }", "fn f(a: U8) -> U8 { if a { a } else { a } }")),
+        ("branch-types", false, elaboration("fn f(c: Bool, a: U8) -> U8 { if c { a } else { c } }", "fn f(c: Bool, a: U8) -> U8 { if c { a } else { c } }")),
+        ("arm-types", false, elaboration("fn f(c: Bool, a: U8) -> U8 { match c { true => a, _ => c } }", "fn f(c: Bool, a: U8) -> U8 { match c { true => a, _ => c } }")),
+        ("operand-types", false, elaboration("fn f(a: U8, b: U16) -> U8 { a + b }", "fn f(a: U8, b: U16) -> U8 { a + b }")),
+    ];
+    let exprs = [
+        ("literal", true, has_type(KExpr::Inst([KType::U8], one), KType::U8)),
+        ("bare-literal", false, has_type(one, KType::U8)),
+        ("literal-width", false, has_type(KExpr::Inst([KType::U8], one), KType::U16)),
+        ("literal-range", false, has_type(KExpr::Inst([KType::U8], KExpr::IntLit(256)), KType::U8)),
+        ("negative-literal", false, has_type(KExpr::Inst([KType::U8], KExpr::Neg(one)), KType::U8)),
+        ("literal-of-bool", false, has_type(KExpr::Inst([KType::Bool], one), KType::Bool)),
+        ("empty-list", true, has_type(KExpr::Inst([KType::U8], list), KType::Generic("List", KTypeList::Single(KType::U8)))),
+        ("empty-list-element", false, has_type(KExpr::Inst([KType::U8], list), KType::Generic("List", KTypeList::Single(KType::Bool)))),
+        ("extra-argument", false, has_type(KExpr::Inst([KType::U8, KType::U8], one), KType::U8)),
+        ("agrees", true, verdict(agrees(KExpr::Inst([KType::U8], one), one))),
+        ("agrees-value", false, verdict(agrees(KExpr::Inst([KType::U8], KExpr::IntLit(2)), one))),
+        ("agrees-form", false, verdict(agrees(KExpr::Inst([KType::U8], one), list))),
+        ("agrees-dropped-inst", false, verdict(agrees(one, KExpr::Inst([KType::U8], one)))),
+    ];
+    misjudged(programs ++ exprs)
 }

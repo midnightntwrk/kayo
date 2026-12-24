@@ -1,0 +1,349 @@
+// Normal forms of types: linear const `Nat` forms, state sets, type equality and substitution.
+//
+// Every recursive `fn` here recurses on a component of its first argument, so that the Lean emitter gives it
+// structural recursion.
+
+import ast::{KGenericParam, KType, KTypeList};
+
+// ----- Linear const `Nat` forms -----
+
+// `constant + sum(coefficient * parameter)`: `terms` is sorted by parameter and has no zero coefficient, so
+// equal forms are equal values.
+pub struct NatForm {
+    constant: Int,
+    terms: List<(Str, Int)>,
+}
+
+pub fn nat_lit(n: Int) -> NatForm {
+    new NatForm { constant: n, terms: [] }
+}
+
+fn nat_var(x: Str) -> NatForm {
+    new NatForm { constant: 0, terms: [(x, 1)] }
+}
+
+fn nat_coefficients(ts: List<(Str, Int)>, k: Int, acc: Map<Str, Int>) -> Map<Str, Int> {
+    match ts {
+        [] => acc,
+        [(x, c), rest @ ..] => nat_coefficients(rest, k, Map::insert(acc, x, Map::get_or(acc, x, 0) + k * c)),
+    }
+}
+
+fn nat_nonzero(ts: List<(Str, Int)>) -> List<(Str, Int)> {
+    match ts {
+        [] => [],
+        [(x, c), rest @ ..] => if c == 0 {
+            nat_nonzero(rest)
+        } else {
+            [(x, c)] ++ nat_nonzero(rest)
+        },
+    }
+}
+
+// `a + k * b`.
+pub fn nat_add_scaled(a: NatForm, k: Int, b: NatForm) -> NatForm {
+    let sum = nat_coefficients(b.terms, k, nat_coefficients(a.terms, 1, Map::empty()));
+    new NatForm { constant: a.constant + k * b.constant, terms: nat_nonzero(Map::entries(sum)) }
+}
+
+pub fn nat_add(a: NatForm, b: NatForm) -> NatForm {
+    nat_add_scaled(a, 1, b)
+}
+
+pub fn nat_sub(a: NatForm, b: NatForm) -> NatForm {
+    nat_add_scaled(a, 0 - 1, b)
+}
+
+pub fn nat_scale(k: Int, a: NatForm) -> NatForm {
+    nat_add_scaled(nat_lit(0), k, a)
+}
+
+// The product of two forms, one of which has no parameter.
+pub fn nat_mul(a: NatForm, b: NatForm) -> Option<NatForm> {
+    match (a.terms, b.terms) {
+        ([], _) => Option::Some(nat_scale(a.constant, b)),
+        (_, []) => Option::Some(nat_scale(b.constant, a)),
+        _ => Option::None,
+    }
+}
+
+// The form of the const `Nat` argument `t`; `None` for a type and for a product of two parameters.
+pub fn nat_form(t: KType) -> Option<NatForm> {
+    match t {
+        KType::NatLit(n) => Option::Some(nat_lit(n)),
+        KType::Named(x) => Option::Some(nat_var(x)),
+        KType::NatAdd(a, b) => Option::Some(nat_add(nat_form(a)?, nat_form(b)?)),
+        KType::NatSub(a, b) => Option::Some(nat_sub(nat_form(a)?, nat_form(b)?)),
+        KType::NatMul(a, b) => nat_mul(nat_form(a)?, nat_form(b)?),
+        _ => Option::None,
+    }
+}
+
+fn nat_term_type(x: Str, k: Int) -> KType {
+    if k == 1 {
+        KType::Named(x)
+    } else {
+        KType::NatMul(KType::NatLit(k), KType::Named(x))
+    }
+}
+
+fn nat_sum_type(ts: List<(Str, Int)>, acc: KType) -> KType {
+    match ts {
+        [] => acc,
+        [(x, k), rest @ ..] => nat_sum_type(rest, KType::NatAdd(acc, nat_term_type(x, k))),
+    }
+}
+
+// The const `Nat` argument that spells `form`; equal forms have equal spellings.
+pub fn nat_type(form: NatForm) -> KType {
+    match form.terms {
+        [] => KType::NatLit(form.constant),
+        [(x, k), rest @ ..] => {
+            let sum = nat_sum_type(rest, nat_term_type(x, k));
+            if form.constant == 0 {
+                sum
+            } else if form.constant < 0 {
+                KType::NatSub(sum, KType::NatLit(0 - form.constant))
+            } else {
+                KType::NatAdd(sum, KType::NatLit(form.constant))
+            }
+        },
+    }
+}
+
+fn nat_least(ts: List<(Str, Int)>, bounds: Map<Str, Int>, acc: Int) -> Int {
+    match ts {
+        [] => acc,
+        [(x, k), rest @ ..] => nat_least(rest, bounds, acc + k * Map::get_or(bounds, x, 0)),
+    }
+}
+
+fn nat_monotone(ts: List<(Str, Int)>) -> Bool {
+    match ts {
+        [] => true,
+        [(_, k), rest @ ..] => k >= 0 && nat_monotone(rest),
+    }
+}
+
+// `form >= min` for all values of its parameters, whose least values are `bounds`.
+pub fn nat_ge(form: NatForm, min: Int, bounds: Map<Str, Int>) -> Bool {
+    nat_monotone(form.terms) && nat_least(form.terms, bounds, form.constant) >= min
+}
+
+pub fn is_nat_type(t: KType) -> Bool {
+    match t {
+        KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => true,
+        _ => false,
+    }
+}
+
+fn nat_eq(a: KType, b: KType) -> Bool {
+    match (nat_form(a), nat_form(b)) {
+        (Option::Some(x), Option::Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+// ----- State sets -----
+
+// Names of machine states, sorted and distinct, so equal sets are equal values.
+pub struct StateSet {
+    names: List<Str>,
+}
+
+fn state_marks(ns: List<Str>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+    match ns {
+        [] => acc,
+        [n, rest @ ..] => state_marks(rest, Map::insert(acc, n, true)),
+    }
+}
+
+fn state_keys(es: List<(Str, Bool)>) -> List<Str> {
+    match es {
+        [] => [],
+        [(n, _), rest @ ..] => [n] ++ state_keys(rest),
+    }
+}
+
+pub fn state_set(ns: List<Str>) -> StateSet {
+    new StateSet { names: state_keys(Map::entries(state_marks(ns, Map::empty()))) }
+}
+
+// ----- Types -----
+
+pub fn ty_list(ts: List<KType>) -> KTypeList {
+    match ts {
+        [] => KTypeList::Nil,
+        [t] => KTypeList::Single(t),
+        [t, rest @ ..] => KTypeList::Cons(t, ty_list(rest)),
+    }
+}
+
+pub fn ty_generic(n: Str, ts: List<KType>) -> KType {
+    KType::Generic(n, ty_list(ts))
+}
+
+// The declared type `n` applied to `ts`.
+pub fn ty_applied(n: Str, ts: List<KType>) -> KType {
+    match ts {
+        [] => KType::Named(n),
+        _ => ty_generic(n, ts),
+    }
+}
+
+// The type of a callback; no program spells it.
+pub fn ty_fn(ps: List<KType>, ret: KType) -> KType {
+    ty_generic("->", ps ++ [ret])
+}
+
+fn ty_list_empty(ts: KTypeList) -> Bool {
+    match ts {
+        KTypeList::Nil => true,
+        _ => false,
+    }
+}
+
+fn ty_list_next(ts: KTypeList) -> Option<(KType, KTypeList)> {
+    match ts {
+        KTypeList::Nil => Option::None,
+        KTypeList::Single(t) => Option::Some((t, KTypeList::Nil)),
+        KTypeList::Cons(t, rest) => Option::Some((t, rest)),
+    }
+}
+
+// Whether `a` and `b` are one type. Const `Nat` arguments are compared by their linear forms.
+pub fn ty_eq(a: KType, b: KType) -> Bool {
+    match a {
+        KType::Generic(n, xs) => match b {
+            KType::Generic(m, ys) => n == m && ty_list_eq(xs, ys),
+            _ => false,
+        },
+        KType::Tuple(x, xs) => match b {
+            KType::Tuple(y, ys) => ty_eq(x, y) && ty_list_eq(xs, ys),
+            _ => false,
+        },
+        KType::MachineStep(x) => match b {
+            KType::MachineStep(y) => ty_eq(x, y),
+            _ => false,
+        },
+        KType::MachineTapes(x) => match b {
+            KType::MachineTapes(y) => ty_eq(x, y),
+            _ => false,
+        },
+        KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => nat_eq(a, b),
+        KType::Named(_) => a == b || is_nat_type(b) && nat_eq(a, b),
+        _ => a == b,
+    }
+}
+
+pub fn ty_list_eq(xs: KTypeList, ys: KTypeList) -> Bool {
+    match xs {
+        KTypeList::Nil => ty_list_empty(ys),
+        KTypeList::Single(x) => match ty_list_next(ys) {
+            Option::Some((y, rest)) => ty_eq(x, y) && ty_list_empty(rest),
+            Option::None => false,
+        },
+        KTypeList::Cons(x, xr) => match ty_list_next(ys) {
+            Option::Some((y, yr)) => ty_eq(x, y) && ty_list_eq(xr, yr),
+            Option::None => false,
+        },
+    }
+}
+
+pub fn tys_eq(xs: List<KType>, ys: List<KType>) -> Bool {
+    match xs {
+        [] => ys == [],
+        [x, xr @ ..] => match ys {
+            [y, yr @ ..] => ty_eq(x, y) && tys_eq(xr, yr),
+            [] => false,
+        },
+    }
+}
+
+// `t` with the type `subst[n]` for each name `n`. The replacement is simultaneous.
+pub fn ty_subst(t: KType, subst: Map<Str, KType>) -> KType {
+    match t {
+        KType::Named(n) => Map::get_or(subst, n, t),
+        KType::Generic(n, ts) => KType::Generic(n, ty_list_subst(ts, subst)),
+        KType::Tuple(a, ts) => KType::Tuple(ty_subst(a, subst), ty_list_subst(ts, subst)),
+        KType::MachineStep(a) => KType::MachineStep(ty_subst(a, subst)),
+        KType::MachineTapes(a) => KType::MachineTapes(ty_subst(a, subst)),
+        KType::NatAdd(a, b) => KType::NatAdd(ty_subst(a, subst), ty_subst(b, subst)),
+        KType::NatSub(a, b) => KType::NatSub(ty_subst(a, subst), ty_subst(b, subst)),
+        KType::NatMul(a, b) => KType::NatMul(ty_subst(a, subst), ty_subst(b, subst)),
+        _ => t,
+    }
+}
+
+pub fn ty_list_subst(ts: KTypeList, subst: Map<Str, KType>) -> KTypeList {
+    match ts {
+        KTypeList::Nil => KTypeList::Nil,
+        KTypeList::Single(t) => KTypeList::Single(ty_subst(t, subst)),
+        KTypeList::Cons(t, rest) => KTypeList::Cons(ty_subst(t, subst), ty_list_subst(rest, subst)),
+    }
+}
+
+pub fn tys_subst(ts: List<KType>, subst: Map<Str, KType>) -> List<KType> {
+    match ts {
+        [] => [],
+        [t, rest @ ..] => [ty_subst(t, subst)] ++ tys_subst(rest, subst),
+    }
+}
+
+// The argument in `ts` of each parameter in `ps`.
+pub fn bind_args(ps: List<KGenericParam>, ts: List<KType>, acc: Map<Str, KType>) -> Map<Str, KType> {
+    match ps {
+        [] => acc,
+        [p, pr @ ..] => match ts {
+            [] => acc,
+            [t, tr @ ..] => bind_args(pr, tr, Map::insert(acc, param_name(p), t)),
+        },
+    }
+}
+
+pub fn param_name(p: KGenericParam) -> Str {
+    match p {
+        KGenericParam::Type(n) | KGenericParam::Bound(n, _) | KGenericParam::RefBound(n, _, _) | KGenericParam::ConstNat(n) | KGenericParam::ConstNatGe(n, _) => n,
+    }
+}
+
+// Least value of the const `Nat` parameter `p`; `None` for a parameter that takes a type.
+pub fn param_least(p: KGenericParam) -> Option<Int> {
+    match p {
+        KGenericParam::ConstNat(_) => Option::Some(0),
+        KGenericParam::ConstNatGe(_, min) => Option::Some(min),
+        KGenericParam::Type(_) | KGenericParam::Bound(_, _) | KGenericParam::RefBound(_, _, _) => Option::None,
+    }
+}
+
+// Whether `ts` has one argument of the right kind for each parameter in `ps`, and each const `Nat` argument
+// is at least the least value of its parameter for all values of the parameters in scope.
+pub fn args_fit(ps: List<KGenericParam>, ts: List<KType>, bounds: Map<Str, Int>) -> Bool {
+    match ps {
+        [] => ts == [],
+        [p, pr @ ..] => match ts {
+            [] => false,
+            [t, tr @ ..] => arg_fits(p, t, bounds) && args_fit(pr, tr, bounds),
+        },
+    }
+}
+
+fn arg_fits(p: KGenericParam, t: KType, bounds: Map<Str, Int>) -> Bool {
+    match param_least(p) {
+        Option::Some(min) => match nat_form(t) {
+            Option::Some(form) => nat_names_bound(form.terms, bounds) && nat_ge(form, min, bounds),
+            Option::None => false,
+        },
+        Option::None => !is_nat_type(t) && (match t {
+            KType::Named(n) => !Map::contains(bounds, n),
+            _ => true,
+        }),
+    }
+}
+
+fn nat_names_bound(ts: List<(Str, Int)>, bounds: Map<Str, Int>) -> Bool {
+    match ts {
+        [] => true,
+        [(x, _), rest @ ..] => Map::contains(bounds, x) && nat_names_bound(rest, bounds),
+    }
+}
