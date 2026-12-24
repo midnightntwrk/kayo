@@ -11,11 +11,11 @@ use crate::lang::ast::{
     AbiRuleSig, GenericParam, HookDecl, HookFnSig, IfaceKind, LawGroupDecl, RefinementDecl,
     RelationDecl, UseLawGroupDecl, UsingLawGroup,
 };
-use crate::lang::span::LangError;
+use crate::lang::span::{LangError, Span};
 use crate::lang::token::TokenKind;
 
 impl Parser {
-    /// Optional `<P, ...>` generic parameter list on an `abi`, `machine`, or `refinement` header.
+    /// Optional `<P, ...>` generic parameter list on a declaration header.
     pub(super) fn parse_generic_params(&mut self) -> Result<Vec<GenericParam>, LangError> {
         let mut params = Vec::new();
         if !self.eat(&TokenKind::Lt) {
@@ -34,16 +34,20 @@ impl Parser {
         Ok(params)
     }
 
-    /// `T` | `S: Abi` | `R: Impl => Spec` | `const N: Nat`
+    /// `T` | `S: Abi` | `R: Impl => Spec` | `const N: Nat [>= literal]`
     fn parse_generic_param(&mut self) -> Result<GenericParam, LangError> {
         if *self.peek_kind() == TokenKind::KwConst {
             let start = self.bump().span;
             let (name, _) = self.expect_ident()?;
             self.expect(&TokenKind::Colon, "`:`")?;
-            let end = self.expect_contextual("Nat")?;
+            let mut end = self.expect_contextual("Nat")?;
+            let mut min = 0;
+            if self.eat(&TokenKind::Ge) {
+                (min, end) = self.parse_const_nat_min()?;
+            }
             return Ok(GenericParam::ConstNat {
                 name,
-                min: 0,
+                min,
                 span: start.merge(end),
             });
         }
@@ -72,6 +76,34 @@ impl Parser {
             abi_bound: Some(bound),
             span: start.merge(end),
         })
+    }
+
+    /// Lower bound of a `const` parameter: an integer literal in the const-`Nat` domain.
+    fn parse_const_nat_min(&mut self) -> Result<(u64, Span), LangError> {
+        let sp = self.span();
+        let too_large = |v: &dyn std::fmt::Display| {
+            LangError::parse(
+                sp,
+                format!("lower bound `{v}` of a `const` parameter exceeds `i64::MAX`"),
+            )
+        };
+        let min = match self.peek_kind() {
+            TokenKind::Int(v) => u64::try_from(*v)
+                .ok()
+                .filter(|n| i64::try_from(*n).is_ok())
+                .ok_or_else(|| too_large(v))?,
+            TokenKind::BigInt(v) => return Err(too_large(v)),
+            other => {
+                return Err(LangError::parse(
+                    sp,
+                    format!(
+                        "lower bound of a `const` parameter must be a decimal literal, found `{other:?}`"
+                    ),
+                ));
+            }
+        };
+        self.bump();
+        Ok((min, sp))
     }
 
     /// `abi Name[<Generics>] { fn ...; rule name(...) [-> T]; law ...; premise ...; }`

@@ -8,10 +8,10 @@ pub enum KProgram {
 pub enum KTopItem {
     Import(Str, KIdList),
     Const(Str, KType, KExpr),
-    Struct(Str, KOptTypeParams, List<KFieldDecl>),
-    LinearStruct(Str, KOptTypeParams, List<KFieldDecl>),
-    AffineStruct(Str, KOptTypeParams, List<KFieldDecl>),
-    Enum(Str, KOptTypeParams, List<KVariantDecl>),
+    Struct(Str, KGenericParams, List<KFieldDecl>),
+    LinearStruct(Str, KGenericParams, List<KFieldDecl>),
+    AffineStruct(Str, KGenericParams, List<KFieldDecl>),
+    Enum(Str, KGenericParams, List<KVariantDecl>),
     Fn(KFnDecl),
     TapesGroup(Str, List<KTapeDecl>),
     Machine(KMachineDecl),
@@ -30,14 +30,14 @@ pub enum KTopItem {
     Relation(List<KAttr>, Str, List<KParam>),
 }
 
-pub enum KOptTypeParams {
-    None,
-    Some(KIdList),
-}
-
 pub enum KGenericParams {
     None,
-    Some(List<KGenericParam>),
+    Some(KGenericParamList),
+}
+
+pub enum KGenericParamList {
+    Single(KGenericParam),
+    Cons(KGenericParam, KGenericParamList),
 }
 
 pub enum KGenericParam {
@@ -45,6 +45,7 @@ pub enum KGenericParam {
     Bound(Str, KType),
     RefBound(Str, KType, KType),
     ConstNat(Str),
+    ConstNatGe(Str, Int),
 }
 
 pub enum KAbiItem {
@@ -122,10 +123,10 @@ pub enum KParam {
 }
 
 pub enum KFnDecl {
-    Fn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
-    PartialFn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
-    TransparentFn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
-    TransparentPartialFn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
+    Fn(List<KAttr>, Str, KGenericParams, List<KParam>, KType, Option<KExpr>, KBlock),
+    PartialFn(List<KAttr>, Str, KGenericParams, List<KParam>, KType, Option<KExpr>, KBlock),
+    TransparentFn(List<KAttr>, Str, KGenericParams, List<KParam>, KType, Option<KExpr>, KBlock),
+    TransparentPartialFn(List<KAttr>, Str, KGenericParams, List<KParam>, KType, Option<KExpr>, KBlock),
 }
 
 pub enum KTapeDecl {
@@ -140,8 +141,8 @@ pub enum KMachineDecl {
 }
 
 pub enum KMachineSig {
-    Generic(List<KGenericParam>),
-    GenericAbi(List<KGenericParam>, KType),
+    Generic(KGenericParamList),
+    GenericAbi(KGenericParamList, KType),
     Abi(KType),
 }
 
@@ -225,6 +226,7 @@ pub enum KLawDecl {
 pub enum KLawBody {
     Expr(KExpr),
     ForallSlice(KListPatElemList, Str, Str, KExpr),
+    ForallSliceInst(KListPatElemList, Str, KTypeList, Str, KExpr),
     ForallVals(List<KParam>, KExpr),
 }
 
@@ -436,6 +438,8 @@ pub enum KExpr {
     QualStruct(Str, Str, List<KFieldInit>),
     MachineInit(Str, List<KFieldInit>),
     MachineRun(Str, List<KFieldInit>),
+    Turbofish(Str, KTypeList, KTurbofishTail),
+    Inst(List<KType>, KExpr),
     Field(KExpr, Str),
     Index(KExpr, Int),
     MethodCall(KExpr, Str, List<KExpr>),
@@ -472,6 +476,17 @@ pub enum KExpr {
     Forall(Str, Str, KExpr),
     Exists(Str, Str, KExpr),
     Let(KPat, Option<KType>, KExpr, KExpr),
+}
+
+// What follows `name::<args>`; the desugarer folds `KExpr::Turbofish` into `KExpr::Inst`.
+pub enum KTurbofishTail {
+    Call(List<KExpr>),
+    QualCall(Str, List<KExpr>),
+    QualPath(Str),
+    QualStruct(Str, List<KFieldInit>),
+    StructLit(List<KFieldInit>),
+    MachineInit(List<KFieldInit>),
+    MachineRun(List<KFieldInit>),
 }
 
 pub enum KIdList {

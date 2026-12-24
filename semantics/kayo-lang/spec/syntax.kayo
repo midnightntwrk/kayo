@@ -21,6 +21,7 @@ import ast::{
     KFormatDir,
     KFormatTarget,
     KGenericParam,
+    KGenericParamList,
     KGenericParams,
     KGrammarIdentTail,
     KGrammarItemDecl,
@@ -42,7 +43,6 @@ import ast::{
     KMatchArm,
     KOptCallArgs,
     KOptRuleParams,
-    KOptTypeParams,
     KOptWith,
     KParam,
     KPat,
@@ -64,6 +64,7 @@ import ast::{
     KTestDecl,
     KTokenDecl,
     KTopItem,
+    KTurbofishTail,
     KType,
     KTypeList,
     KUsing,
@@ -122,10 +123,10 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "tokens" Ident(n) "{" ts:{KTokenDecl ","?}* "}" <-> KTopItem::TokensGroup(n, ts);
         "query" Ident(n) "(" ps:{KParam ","?}* ")" "->" ret:KType "{" body:KBlock "}" <-> KTopItem::Query(n, ps, ret, body);
         "const" Ident(n) ":" ty:KType "=" val:KExpr ";" <-> KTopItem::Const(n, ty, val);
-        "struct" Ident(n) tps:KOptTypeParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::Struct(n, tps, fs);
-        "linear" "struct" Ident(n) tps:KOptTypeParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::LinearStruct(n, tps, fs);
-        "affine" "struct" Ident(n) tps:KOptTypeParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::AffineStruct(n, tps, fs);
-        "enum" Ident(n) tps:KOptTypeParams "{" vs:{KVariantDecl ","?}* "}" <-> KTopItem::Enum(n, tps, vs);
+        "struct" Ident(n) gps:KOptGenericParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::Struct(n, gps, fs);
+        "linear" "struct" Ident(n) gps:KOptGenericParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::LinearStruct(n, gps, fs);
+        "affine" "struct" Ident(n) gps:KOptGenericParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::AffineStruct(n, gps, fs);
+        "enum" Ident(n) gps:KOptGenericParams "{" vs:{KVariantDecl ","?}* "}" <-> KTopItem::Enum(n, gps, vs);
         f:KFnDecl <-> KTopItem::Fn(f);
         m:KMachineDecl <-> KTopItem::Machine(m);
         "effect" Ident(n) "{" hs:KHookItem* "}" <-> KTopItem::Effect(n, hs);
@@ -137,15 +138,10 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "grammar" Ident(n) ":" Ident(src) "<->" Ident(ast) "{" ds:KGrammarItemDecl* "}" <-> KTopItem::Grammar(n, src, ast, ds);
     }
 
-    KOptTypeParams {
-        <-> KOptTypeParams::None;
-        "<" ids:KIdList ">" <-> KOptTypeParams::Some(ids);
-    }
-
-    // Declaration generic parameters: `<S: StepAbi, const N: Nat, R: S1 => S2>`.
+    // Declaration generic parameters: `<S: StepAbi, const N: Nat >= 1, R: S1 => S2>`.
     KOptGenericParams -> KGenericParams {
         <-> KGenericParams::None;
-        "<" ps:{KGenericParam ","?}+ ">" <-> KGenericParams::Some(ps);
+        "<" ps:KGenericParamList ">" <-> KGenericParams::Some(ps);
     }
 
     KGenericParam {
@@ -153,6 +149,13 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         Ident(n) ":" b:KType <-> KGenericParam::Bound(n, b);
         Ident(n) ":" imp:KType "=>" spec:KType <-> KGenericParam::RefBound(n, imp, spec);
         "const" Ident(n) ":" "Nat" <-> KGenericParam::ConstNat(n);
+        "const" Ident(n) ":" "Nat" ">=" DecLit(min) <-> KGenericParam::ConstNatGe(n, min);
+    }
+
+    KGenericParamList {
+        p:KGenericParam <-> KGenericParamList::Single(p);
+        p:KGenericParam "," <-> KGenericParamList::Single(p);
+        p:KGenericParam "," rest:KGenericParamList <-> KGenericParamList::Cons(p, rest);
     }
 
     KAttr {
@@ -196,6 +199,17 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         }
     }
 
+    // Explicit generic arguments `::<8>`, `::<U8, N + 1>`; never empty.
+    KTurbofish -> KTypeList {
+        "::" "<" ts:KTurbofishArgs ">" <-> ts;
+    }
+
+    KTurbofishArgs -> KTypeList {
+        t:KTypeArg <-> KTypeList::Single(t);
+        t:KTypeArg "," <-> KTypeList::Single(t);
+        t:KTypeArg "," rest:KTurbofishArgs <-> KTypeList::Cons(t, rest);
+    }
+
     KFieldDecl {
         Ident(n) ":" ty:KType <-> KFieldDecl::Field(n, ty);
     }
@@ -215,10 +229,10 @@ pub grammar KayoLang: KayoLex <-> KProgram {
 
     // 3. Functions
     KFnDecl {
-        attrs:KAttr* "fn" Ident(n) tps:KOptTypeParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::Fn(attrs, n, tps, ps, ret, req, body);
-        attrs:KAttr* "partial" "fn" Ident(n) tps:KOptTypeParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::PartialFn(attrs, n, tps, ps, ret, req, body);
-        attrs:KAttr* "transparent" "fn" Ident(n) tps:KOptTypeParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::TransparentFn(attrs, n, tps, ps, ret, req, body);
-        attrs:KAttr* "transparent" "partial" "fn" Ident(n) tps:KOptTypeParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::TransparentPartialFn(attrs, n, tps, ps, ret, req, body);
+        attrs:KAttr* "fn" Ident(n) gps:KOptGenericParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::Fn(attrs, n, gps, ps, ret, req, body);
+        attrs:KAttr* "partial" "fn" Ident(n) gps:KOptGenericParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::PartialFn(attrs, n, gps, ps, ret, req, body);
+        attrs:KAttr* "transparent" "fn" Ident(n) gps:KOptGenericParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::TransparentFn(attrs, n, gps, ps, ret, req, body);
+        attrs:KAttr* "transparent" "partial" "fn" Ident(n) gps:KOptGenericParams "(" ps:{KParam ","?}* ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::TransparentPartialFn(attrs, n, gps, ps, ret, req, body);
     }
 
     KOptRequires -> KExpr {
@@ -247,8 +261,8 @@ pub grammar KayoLang: KayoLex <-> KProgram {
 
     // `machine Name<Generics> : Abi` header (generics, `abi`, or both).
     KMachineSig {
-        "<" ps:{KGenericParam ","?}+ ">" <-> KMachineSig::Generic(ps);
-        "<" ps:{KGenericParam ","?}+ ">" ":" abi:KType <-> KMachineSig::GenericAbi(ps, abi);
+        "<" ps:KGenericParamList ">" <-> KMachineSig::Generic(ps);
+        "<" ps:KGenericParamList ">" ":" abi:KType <-> KMachineSig::GenericAbi(ps, abi);
         ":" abi:KType <-> KMachineSig::Abi(abi);
     }
 
@@ -376,6 +390,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
     KLawBody {
         pred:KArmExpr <-> KLawBody::Expr(pred);
         "forall" "[" es:KListPatElemList "]" "in" Ident(m) "::" Ident(dom) "." pred:KArmExpr <-> KLawBody::ForallSlice(es, m, dom, pred);
+        "forall" "[" es:KListPatElemList "]" "in" Ident(m) ts:KTurbofish "::" Ident(dom) "." pred:KArmExpr <-> KLawBody::ForallSliceInst(es, m, ts, dom, pred);
         "forall" ps:{KParam ","}+ "." pred:KArmExpr <-> KLawBody::ForallVals(ps, pred);
     }
 
@@ -622,6 +637,26 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         e:KNoBraceExpr <-> KCondExpr::Wrap(e);
     }
 
+    // Remainder of `name::<args>`; the desugarer folds it into `KExpr::Inst(args, e)`.
+    KNoBraceTurbofishTail -> KTurbofishTail {
+        "(" args:{KExpr ","?}* ")" <-> KTurbofishTail::Call(args);
+        "::" Ident(f) "(" args:{KExpr ","?}* ")" <-> KTurbofishTail::QualCall(f, args);
+        "::" Ident(v) <-> KTurbofishTail::QualPath(v);
+    }
+
+    KTurbofishTail {
+        "(" args:{KExpr ","?}* ")" <-> KTurbofishTail::Call(args);
+        "::" "init" "(" "{" fs:{KFieldInit ","?}* "}" ")" <-> KTurbofishTail::MachineInit(fs);
+        "::" "run" "(" "{" fs:{KFieldInit ","?}* "}" ")" <-> KTurbofishTail::MachineRun(fs);
+        "::" Ident(f) "(" args:{KExpr ","?}* ")" <-> KTurbofishTail::QualCall(f, args);
+        "::" Ident(v) "{" fs:{KFieldInit ","?}* "}" <-> KTurbofishTail::QualStruct(v, fs);
+        "::" Ident(v) <-> KTurbofishTail::QualPath(v);
+    }
+
+    KNewTurbofishTail -> KTurbofishTail {
+        "{" fs:{KFieldInit ","?}* "}" <-> KTurbofishTail::StructLit(fs);
+    }
+
     KNoBraceExpr -> KExpr {
         "unconstrained<" t:KType ">" "(" ")" <-> KExpr::Unconstrained(t);
         "(" ")" <-> KExpr::Unit;
@@ -638,6 +673,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         Ident(f) "(" args:{KExpr ","?}* ")" <-> KExpr::Call(f, args);
         Ident(m) "::" Ident(f) "(" args:{KExpr ","?}* ")" <-> KExpr::QualCall(m, f, args);
         Ident(m) "::" Ident(v) <-> KExpr::QualPath(m, v);
+        Ident(n) ts:KTurbofish tail:KNoBraceTurbofishTail <-> KExpr::Turbofish(n, ts, tail);
         e "." Ident(f) <-> KExpr::Field(e, f);
         e "." NumLit(i) <-> KExpr::Index(e, i);
         e "." Ident(m) "(" args:{KExpr ","?}* ")" <-> KExpr::MethodCall(e, m, args);
@@ -705,6 +741,8 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         Ident(m) "::" Ident(f) "(" args:{KExpr ","?}* ")" <-> KExpr::QualCall(m, f, args);
         Ident(m) "::" Ident(v) "{" fs:{KFieldInit ","?}* "}" <-> KExpr::QualStruct(m, v, fs);
         Ident(m) "::" Ident(v) <-> KExpr::QualPath(m, v);
+        Ident(n) ts:KTurbofish tail:KTurbofishTail <-> KExpr::Turbofish(n, ts, tail);
+        "new" Ident(n) ts:KTurbofish tail:KNewTurbofishTail <-> KExpr::Turbofish(n, ts, tail);
         i:KIfExpr <-> i;
         "match" scr:KCondExpr "{" arms:{KMatchArm ","?}* "}" <-> KExpr::Match(scr, arms);
         "handle" e:KNoBraceExpr "with" bs:KEffectBinds <-> KExpr::HandleEffect(e, bs);
@@ -810,7 +848,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         tight_around ".", "::";
 
         block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Abi, KTopItem::LawGroup, KTopItem::Refinement, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
-        inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
+        inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::StructLit, KTurbofishTail::QualStruct, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
         line KBlock, KArmExpr, KTopItem::Effect.hs, KTopItem::Abi.items, KTopItem::LawGroup.ls, KTopItem::Refinement.fs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
         soft_line KAttr;
         blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KMachineDecl::Typed.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds, KGrammarIdentTail::ParamNonTermBlock.ds;
@@ -836,14 +874,14 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         in KStmt::Discard {
             tight_after "discard";
         }
-        in KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KTopItem::Relation, KAbiItem::FnSig, KAbiItem::RuleSig, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::ParamNonTermBlock, KGrammarSym::TypedCall, KGrammarIdentTail::TypedCallRule, KOptVarList, KOptCallArgs, KGrammarRhs::Ctor, KFormatArgs::OptTargets {
+        in KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KTopItem::Relation, KAbiItem::FnSig, KAbiItem::RuleSig, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::Call, KTurbofishTail::QualCall, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::ParamNonTermBlock, KGrammarSym::TypedCall, KGrammarIdentTail::TypedCallRule, KOptVarList, KOptCallArgs, KGrammarRhs::Ctor, KFormatArgs::OptTargets {
             tight_before "(";
         }
         in KExpr::Unconstrained {
             tight_after "unconstrained<";
             tight_before ">", "(";
         }
-        in KType::Generic, KOptTypeParams::Some {
+        in KType::Generic, KTurbofish {
             tight_before "<";
             tight_inside "<" ">";
         }
@@ -866,10 +904,10 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         in KExpr::Lambda {
             tight_inside "|" "|";
         }
-        in KExpr::Forall, KExpr::Exists, KLawBody::ForallSlice, KLawBody::ForallVals {
+        in KExpr::Forall, KExpr::Exists, KLawBody::ForallSlice, KLawBody::ForallSliceInst, KLawBody::ForallVals {
             space_after ".";
         }
-        in KLawBody::ForallSlice {
+        in KLawBody::ForallSlice, KLawBody::ForallSliceInst {
             steerable(no_trailing_sep) KListPatElemList;
         }
         in KOptImportList {
@@ -877,7 +915,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
             tight_inside "{" "}";
             steerable(no_trailing_sep) KIdList;
         }
-        in KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KExpr::MachineInit, KExpr::MachineRun {
+        in KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::StructLit, KTurbofishTail::QualStruct, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun {
             space_inside "{" "}";
         }
         in KGrammarSym::TypedOne, KGrammarSym::TypedOpt, KGrammarSym::TypedMany0, KGrammarSym::TypedMany1, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarSym::TypedCall, KGrammarSym::ByteRead, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule, KGrammarIdentTail::TypedCallRule, KGrammarIdentTail::ByteReadRule {

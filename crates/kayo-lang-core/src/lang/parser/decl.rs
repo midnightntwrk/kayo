@@ -3,11 +3,11 @@
 
 use super::Parser;
 use crate::lang::ast::{
-    AttrItem, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FnDecl, GenericParam, HookBind, HookDecl,
+    AttrItem, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FnDecl, HookBind, HookDecl,
     HookFnSig,
     IfaceKind, LawBody, LawDecl,
     Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, QueryDecl, RuleDecl,
-    StateExpr, StatePat, StateTrans, StructDecl, StuckOptOut, TapeDecl, TapeDiff, TestDecl, TopItem,
+    StateExpr, StatePat, StateTrans, StructDecl, StuckOptOut, TapeDecl, TapeDiff, TestDecl, TopItem, TypeExpr,
     VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::span::{LangError, Span};
@@ -64,21 +64,6 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_opt_type_params(&mut self) -> Result<Vec<GenericParam>, LangError> {
-        let mut params = Vec::new();
-        if self.eat(&TokenKind::Lt) {
-            while *self.peek_kind() != TokenKind::Gt {
-                let (name, span) = self.expect_ident()?;
-                params.push(GenericParam::unbounded(name, span));
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            self.expect_gt()?;
-        }
-        Ok(params)
-    }
-
     pub(super) fn parse_struct(&mut self) -> Result<StructDecl, LangError> {
         let start = self.span();
         let linearity = if self.eat(&TokenKind::KwLinear) {
@@ -90,7 +75,7 @@ impl Parser {
         };
         self.expect(&TokenKind::KwStruct, "`struct`")?;
         let (name, _) = self.expect_ident()?;
-        let generic_params = self.parse_opt_type_params()?;
+        let generic_params = self.parse_generic_params()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let fields = self.parse_field_decls()?;
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
@@ -120,7 +105,7 @@ impl Parser {
     pub(super) fn parse_enum(&mut self) -> Result<EnumDecl, LangError> {
         let start = self.expect(&TokenKind::KwEnum, "`enum`")?;
         let (name, _) = self.expect_ident()?;
-        let generic_params = self.parse_opt_type_params()?;
+        let generic_params = self.parse_generic_params()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let variants = self.parse_variant_decls(false)?;
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
@@ -197,7 +182,7 @@ impl Parser {
         let is_partial = self.eat(&TokenKind::KwPartial);
         self.expect(&TokenKind::KwFn, "`fn`")?;
         let (name, _) = self.expect_ident()?;
-        let generic_params = self.parse_opt_type_params()?;
+        let generic_params = self.parse_generic_params()?;
         self.expect(&TokenKind::LParen, "`(`")?;
         let params = self.parse_params()?;
         self.expect(&TokenKind::RParen, "`)`")?;
@@ -396,9 +381,9 @@ impl Parser {
             let (last, _) = self.expect_ident()?;
             self.eat(&TokenKind::Comma);
             self.expect(&TokenKind::RBracket, "`]`")?;
-            let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
+            let (machine, explicit_type_args, kind, pred) = self.parse_law_domain_and_pred()?;
             return Ok(LawBody::Runs {
-                explicit_type_args: Vec::new(),
+                explicit_type_args,
                 first,
                 mid: None,
                 last,
@@ -414,9 +399,9 @@ impl Parser {
             let (last, _) = self.expect_ident()?;
             self.eat(&TokenKind::Comma);
             self.expect(&TokenKind::RBracket, "`]`")?;
-            let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
+            let (machine, explicit_type_args, kind, pred) = self.parse_law_domain_and_pred()?;
             Ok(LawBody::Runs {
-                explicit_type_args: Vec::new(),
+                explicit_type_args,
                 first,
                 mid: Some(second),
                 last,
@@ -427,9 +412,9 @@ impl Parser {
         } else {
             self.eat(&TokenKind::Comma);
             self.expect(&TokenKind::RBracket, "`]`")?;
-            let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
+            let (machine, explicit_type_args, kind, pred) = self.parse_law_domain_and_pred()?;
             Ok(LawBody::Steps {
-                explicit_type_args: Vec::new(),
+                explicit_type_args,
                 s1: first,
                 s2: second,
                 machine,
@@ -439,14 +424,15 @@ impl Parser {
         }
     }
 
-    pub(super) fn parse_law_domain_and_pred(&mut self) -> Result<(String, String, Expr), LangError> {
+    pub(super) fn parse_law_domain_and_pred(&mut self) -> Result<(String, Vec<TypeExpr>, String, Expr), LangError> {
         self.expect(&TokenKind::KwIn, "`in`")?;
         let (machine, _) = self.expect_ident()?;
+        let type_args = self.parse_opt_turbofish()?;
         self.expect(&TokenKind::ColonColon, "`::`")?;
         let (kind, _) = self.expect_ident()?;
         self.expect(&TokenKind::Dot, "`.`")?;
         let pred = self.parse_expr()?;
-        Ok((machine, kind, pred))
+        Ok((machine, type_args, kind, pred))
     }
 
     pub(super) fn parse_law_forall_vals(&mut self) -> Result<LawBody, LangError> {

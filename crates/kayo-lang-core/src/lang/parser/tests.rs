@@ -583,3 +583,266 @@ fn v2_headers_format_to_canonical_layout() {
     let want = "pub refinement Lift<S1: StepAbi, S2: StepAbi, R: S1 => S2> : System<S1> => System<S2> {\n    map = R;\n    allow_undef = { div_zero };\n} using g@\"1.0.0\" except { a, b };\n\nmachine M<const N: Nat> : Abi<N + 1> [Bus] {}\n";
     assert_eq!(crate::lang::fmt::format_source(src).expect("formats"), want);
 }
+
+/// Elaborates `ast.kayo` and `syntax.kayo` alone, without the checker and evaluator modules.
+fn elaborate_grammar_alone() -> crate::lang::core_ir::CoreProgram {
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang/spec");
+    let ws = crate::lang::resolve::fixtures::TempWorkspace::new("grammar-alone");
+    for file in ["ast.kayo", "syntax.kayo"] {
+        ws.write(file, &std::fs::read_to_string(spec.join(file)).expect("read spec module"));
+    }
+    let entry = ws.write(
+        "main.kayo",
+        "import ast::{KProgram};\nimport syntax::{KayoLang};\n",
+    );
+    crate::lang::elaborate_project_or_path(&entry).expect("elaborate ast.kayo and syntax.kayo")
+}
+
+#[test]
+fn syntax_kayo_alone_is_conflict_free_and_matches_committed_tables() {
+    let core = elaborate_grammar_alone();
+    let g = core
+        .grammars
+        .iter()
+        .find(|g| g.name == "KayoLang")
+        .expect("KayoLang grammar");
+    let table = &g.runtime_cache.runtime(g).table;
+    assert!(table.conflicts.is_empty(), "{:#?}", table.conflicts);
+    assert!(table.lexical_clashes.is_empty(), "{:#?}", table.lexical_clashes);
+    assert!(!table.state_limit_exceeded);
+    let encoded = crate::lang::fmt::kayo_tables::encode_kayo_lang_tables(g);
+    assert!(
+        encoded == crate::lang::fmt::kayo_tables::KAYO_LANG_TABLES_BIN,
+        "kayo_lang_tables.bin is stale relative to syntax.kayo"
+    );
+}
+
+fn const_nat(name: &str, min: u64) -> (String, Option<u64>) {
+    (name.to_owned(), Some(min))
+}
+
+fn param_shape(params: &[GenericParam]) -> Vec<(String, Option<u64>)> {
+    params
+        .iter()
+        .map(|p| match p {
+            GenericParam::ConstNat { name, min, .. } => (name.clone(), Some(*min)),
+            other => (other.name().to_owned(), None),
+        })
+        .collect()
+}
+
+#[test]
+fn every_declaration_takes_unified_generic_params() {
+    let prog = parse(
+        "struct S<T, const N: Nat> { }\n\
+         linear struct L<const N: Nat >= 1> { }\n\
+         affine struct A<const N: Nat>= 2,> { }\n\
+         enum E<const N: Nat >= 9223372036854775807> { V }\n\
+         fn f<S: Abi, const N: Nat >= 1_0>(x: Int) -> Int { x }\n\
+         machine M<const N: Nat >= 1> { }\n\
+         abi B<const N: Nat >= 1> { }",
+    );
+    let shapes: Vec<_> = prog
+        .items
+        .iter()
+        .map(|it| match it {
+            TopItem::Struct(d) => param_shape(&d.generic_params),
+            TopItem::Enum(d) => param_shape(&d.generic_params),
+            TopItem::Fn(d) => param_shape(&d.generic_params),
+            TopItem::Machine(d) => param_shape(&d.generic_params),
+            TopItem::Abi(d) => param_shape(&d.generic_params),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    let ty = |n: &str| (n.to_owned(), None);
+    assert_eq!(
+        shapes,
+        [
+            vec![ty("T"), const_nat("N", 0)],
+            vec![const_nat("N", 1)],
+            vec![const_nat("N", 2)],
+            vec![const_nat("N", 9_223_372_036_854_775_807)],
+            vec![ty("S"), const_nat("N", 10)],
+            vec![const_nat("N", 1)],
+            vec![const_nat("N", 1)],
+        ]
+    );
+}
+
+#[test]
+fn const_param_bounds_and_turbofish_refusals() {
+    for (src, needle, grammar_rejects) in [
+        ("fn f<const N: Nat >= K>() -> Int { 0 }", "must be a decimal literal", true),
+        ("fn f<const N: Nat >= -1>() -> Int { 0 }", "must be a decimal literal", true),
+        ("fn f<const N: Nat >= 1 + 1>() -> Int { 0 }", "expected `>`", true),
+        ("fn f<const N: Nat > 1>() -> Int { 0 }", "expected `(`", true),
+        ("struct S<const N: Nat >= 9223372036854775808> { }", "exceeds `i64::MAX`", false),
+        (
+            "struct S<const N: Nat >= 999999999999999999999999999999999999999999> { }",
+            "exceeds `i64::MAX`",
+            false,
+        ),
+        ("struct S<> { }", "empty generic parameter list", true),
+        ("fn g() -> Int { f::<>() }", "empty generic argument list", true),
+        ("fn g() -> Int { f::<3> }", "expected `(` or `::`", true),
+        ("fn g(x: M) -> Int { x.step::<3>() }", "expected `}`", true),
+        ("fn g() -> Int { m::f::<3>() }", "expected `}`", true),
+        (
+            "fn g() -> O { Opt::<1, 2>::Some { a: 1 } }",
+            "explicit generic arguments on struct variant `Opt::Some` are not supported yet",
+            false,
+        ),
+    ] {
+        let err = parse_err(src);
+        assert!(err.contains(needle), "`{src}`: expected `{needle}` in `{err}`");
+        assert_eq!(
+            !crate::lang::fmt::parse_kayo_cst(src).is_ok(),
+            grammar_rejects,
+            "syntax.kayo verdict for {src}"
+        );
+    }
+}
+
+fn parse_body(body: &str) -> Expr {
+    let prog = parse(&format!("fn g() -> Int {{ {body} }}"));
+    let Some(TopItem::Fn(f)) = prog.items.into_iter().next() else {
+        panic!("expected fn");
+    };
+    f.body
+}
+
+#[test]
+fn turbofish_records_explicit_type_args() {
+    let u8s = || TypeExpr::List(Box::new(TypeExpr::U8));
+    for (body, want) in [
+        ("f::<3>()", vec![nat(3)]),
+        ("f::<List<U8>, 3,>(1)", vec![u8s(), nat(3)]),
+        ("List::<U8>::empty()", vec![TypeExpr::U8]),
+        ("Opt::<1, 2>::None", vec![nat(1), nat(2)]),
+        ("Option::<U8>::None", vec![TypeExpr::U8]),
+        ("Option::<U8>::Some(1)", vec![TypeExpr::U8]),
+        ("Result::<U8, Int>::Err(1)", vec![TypeExpr::U8, TypeExpr::Int]),
+        ("new Word::<4> { bits: [true] }", vec![nat(4)]),
+        ("Fifo::<4>::init({ n: 0 })", vec![nat(4)]),
+        ("Fifo::<4>::run({ n: 0 })", vec![nat(4)]),
+    ] {
+        let e = parse_body(body);
+        assert_eq!(e.explicit_type_args(), want, "{body}");
+        let lowered = crate::lang::desugar::desugar_expr(&e).expect("desugars");
+        assert_eq!(lowered.explicit_type_args(), want, "desugared {body}");
+    }
+    assert!(matches!(
+        parse_body("Fifo::<4>::init({ n: 0 })"),
+        Expr::MachineInit { .. }
+    ));
+    assert!(matches!(parse_body("Fifo::<4>::run({ n: 0 })"), Expr::MachineRun { .. }));
+}
+
+#[test]
+fn pipes_and_folds_keep_explicit_type_args() {
+    for body in [
+        "x |> f::<U8>(1)",
+        "x |> List::<U8>::push(1)",
+        "x |> Option::<U8>::Some",
+        "x |> Option::<U8>::Some()",
+        "List::<U8>::fold(xs, 0, |a, b| a)",
+    ] {
+        let lowered = crate::lang::desugar::desugar_expr(&parse_body(body)).expect("desugars");
+        assert_eq!(lowered.explicit_type_args(), [TypeExpr::U8], "{body}: {lowered:?}");
+    }
+}
+
+#[test]
+fn turbofish_call_in_condition_before_block() {
+    let Expr::If { cond, .. } = parse_body("if f::<3>() < x { 1 } else { 2 }") else {
+        panic!("expected if");
+    };
+    let Expr::Binary { lhs, .. } = *cond else {
+        panic!("expected comparison");
+    };
+    assert_eq!(lhs.explicit_type_args(), [nat(3)]);
+    assert!(matches!(
+        parse_body("if Opt::<1, 2>::None == y { 1 } else { 2 }"),
+        Expr::If { .. }
+    ));
+}
+
+#[test]
+fn law_domains_record_explicit_type_args() {
+    let prog = parse(
+        "law a: forall [s, t] in Fifo::<4>::steps. true;\n\
+         law b: forall [s, .., t] in Fifo::<4>::runs. true;",
+    );
+    let args: Vec<_> = prog
+        .items
+        .iter()
+        .map(|it| match it {
+            TopItem::Law(l) => match &l.body {
+                LawBody::Steps {
+                    explicit_type_args, ..
+                }
+                | LawBody::Runs {
+                    explicit_type_args, ..
+                } => explicit_type_args.clone(),
+                other => panic!("unexpected {other:?}"),
+            },
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(args, [vec![nat(4)], vec![nat(4)]]);
+}
+
+#[test]
+fn desugar_normalizes_const_params_of_struct_enum_fn_and_rule_bodies() {
+    let prog = parse(
+        "struct W<const N: Nat> { inner: B<N> }\n\
+         enum E<const N: Nat> { T(B<N>), S { f: B<N> } }\n\
+         fn f<const N: Nat, T>(x: B<N>, y: T) -> B<N> { let z: B<N> = g::<N>(x); z }\n\
+         machine M<const N: Nat> { rule r(x: B<N>) -> B<N> { } where { h::<N>(x) } }",
+    );
+    let text = format!(
+        "{:?}",
+        crate::lang::desugar::desugar_program(&prog).expect("desugars").items
+    );
+    assert!(!text.contains("Named(\"N\""), "{text}");
+    assert!(text.contains("Named(\"T\""), "type parameters stay named");
+}
+
+#[test]
+fn generic_params_and_turbofish_format_canonically() {
+    let src = "struct Boxed<T,>{inner:T,}\n\
+        pub fn tail<const N:Nat>=1>(w:Word<N>)->Word<N - 1>{if f :: < 3 >()<x{List::<U8>::empty()}else{new Word::<4>{bits:[true]}}}\n\
+        fn mk()->Int{let a=Fifo::<4>::init({n:0});let b=Fifo::<4>::run({n:0});Opt::<1,2>::None}\n\
+        law l:forall [x,y] in Fifo::<4>::steps.true;\n";
+    let once = crate::lang::fmt::format_source(src).expect("formats");
+    for want in [
+        "tail<const N: Nat >= 1>(w: Word<N>)",
+        "if f::<3>() < x {",
+        "List::<U8>::empty()",
+        "new Word::<4> { bits: [true] }",
+        "Fifo::<4>::init({ n: 0 })",
+        "Fifo::<4>::run({ n: 0 })",
+        "Opt::<1, 2>::None",
+        "forall [x, y] in Fifo::<4>::steps. true;",
+    ] {
+        assert!(once.contains(want), "expected `{want}` in\n{once}");
+    }
+    assert_eq!(crate::lang::fmt::format_source(&once).expect("reformats"), once);
+    assert_eq!(
+        crate::lang::hash::canon_surface(&parse(src)),
+        crate::lang::hash::canon_surface(&parse(&once))
+    );
+    let variant = "fn g() -> O {\n    Opt::<1, 2>::Some { a: 1 }\n}\n";
+    assert_eq!(crate::lang::fmt::format_source(variant).expect("formats"), variant);
+}
+
+#[test]
+fn trailing_comma_in_generic_params_and_turbofish_formats_inline() {
+    let src = "struct Boxed<T,> {}\n\n\
+               abi A<T, const N: Nat >= 1,> {}\n\n\
+               machine M<T,> {}\n\n\
+               fn g() -> Int {\n    f::<U8, 3,>()\n}\n";
+    let messy = src.replace(", ", ",").replace(" {}", "{}");
+    assert_eq!(crate::lang::fmt::format_source(&messy).expect("formats"), src);
+    assert_eq!(crate::lang::fmt::format_source(src).expect("reformats"), src);
+}

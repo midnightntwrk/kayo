@@ -431,6 +431,27 @@ impl Parser {
         }
     }
 
+    /// Optional explicit generic arguments `::<T, 3, N + 1>` (empty when absent).
+    fn parse_opt_turbofish(&mut self) -> Result<Vec<TypeExpr>, LangError> {
+        let mut args = Vec::new();
+        if *self.peek_kind() != TokenKind::ColonColon || self.peek_at(1).kind != TokenKind::Lt {
+            return Ok(args);
+        }
+        self.bump();
+        self.bump();
+        while *self.peek_kind() != TokenKind::Gt {
+            args.push(self.parse_type_arg()?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect_gt()?;
+        if args.is_empty() {
+            return Err(LangError::parse(end, "empty generic argument list `::<>`"));
+        }
+        Ok(args)
+    }
+
     /// Generic type argument: a type, or linear const-`Nat` arithmetic over integer literals and
     /// `const` parameters (`32`, `N + 1`, `2 * N - 1`).
     ///

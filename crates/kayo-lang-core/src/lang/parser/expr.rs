@@ -433,6 +433,7 @@ impl Parser {
     pub(super) fn parse_struct_lit_expr(&mut self, sp: Span) -> Result<Expr, LangError> {
         self.bump();
         let (name, _) = self.expect_ident()?;
+        let explicit_type_args = self.parse_opt_turbofish()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let base = if self.eat(&TokenKind::DotDot) {
             let b = self.parse_expr()?;
@@ -444,7 +445,7 @@ impl Parser {
         let fields = self.parse_field_inits()?;
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(Expr::StructLit {
-            explicit_type_args: Vec::new(),
+            explicit_type_args,
             name,
             base,
             fields,
@@ -639,27 +640,51 @@ impl Parser {
             }
             self.pos = saved;
         }
+        let explicit_type_args = self.parse_opt_turbofish()?;
         if self.eat(&TokenKind::ColonColon) {
-            return self.parse_qual_expr(name, sp);
+            return self.parse_qual_expr(name, explicit_type_args, sp);
         }
         if self.eat(&TokenKind::LParen) {
             let (args, end) = self.parse_call_args()?;
             return Ok(Expr::Call {
-                explicit_type_args: Vec::new(),
+                explicit_type_args,
                 callee: name,
                 args,
                 span: sp.merge(end),
             });
         }
+        if !explicit_type_args.is_empty() {
+            return Err(LangError::parse(
+                self.span(),
+                format!(
+                    "expected `(` or `::` after explicit generic arguments, found `{:?}`",
+                    self.peek_kind()
+                ),
+            ));
+        }
         Ok(Expr::Var(name, sp))
     }
 
-    pub(super) fn parse_qual_expr(&mut self, name: String, sp: Span) -> Result<Expr, LangError> {
+    /// `name[::<args>]::op...` after the second `::`.
+    ///
+    /// `Option` and `Result` constructors with explicit arguments stay [`Expr::QualCall`]: the
+    /// dedicated nodes cannot carry the arguments.
+    fn parse_qual_expr(
+        &mut self,
+        name: String,
+        explicit_type_args: Vec<TypeExpr>,
+        sp: Span,
+    ) -> Result<Expr, LangError> {
         let (op, osp) = self.expect_field_or_ident()?;
-        if name == "Option" && op == "None" && *self.peek_kind() != TokenKind::LParen {
+        let inferred = explicit_type_args.is_empty();
+        if inferred
+            && name == "Option"
+            && op == "None"
+            && *self.peek_kind() != TokenKind::LParen {
             return Ok(Expr::None(sp.merge(osp)));
         }
-        if ((name == "Option" && op == "Some")
+        if inferred
+            && ((name == "Option" && op == "Some")
             || (name == "Result" && (op == "Ok" || op == "Err")))
             && *self.peek_kind() == TokenKind::LParen
         {
@@ -674,7 +699,7 @@ impl Parser {
                 });
             }
             return Ok(Expr::QualCall {
-                explicit_type_args: Vec::new(),
+                explicit_type_args,
                 ns: name,
                 op,
                 args: Some(args),
@@ -685,15 +710,24 @@ impl Parser {
             && *self.peek_kind() == TokenKind::LParen
             && self.peek_at(1).kind == TokenKind::LBrace
         {
-            return self.parse_machine_init_expr(name, sp);
+            return self.parse_machine_init_expr(name, explicit_type_args, sp);
         }
         if op == "run"
             && *self.peek_kind() == TokenKind::LParen
             && self.peek_at(1).kind == TokenKind::LBrace
         {
-            return self.parse_machine_run_expr(name, sp);
+            return self.parse_machine_run_expr(name, explicit_type_args, sp);
         }
-        if !self.no_struct_brace && self.eat(&TokenKind::LBrace) {
+        if !self.no_struct_brace && *self.peek_kind() == TokenKind::LBrace {
+            if !inferred {
+                return Err(LangError::parse(
+                    sp.merge(osp),
+                    format!(
+                        "explicit generic arguments on struct variant `{name}::{op}` are not supported yet"
+                    ),
+                ));
+            }
+            self.bump();
             let fields = self.parse_field_inits()?;
             let end = self.expect(&TokenKind::RBrace, "`}`")?;
             return Ok(Expr::CtorStruct {
@@ -706,7 +740,7 @@ impl Parser {
         if self.eat(&TokenKind::LParen) {
             let (args, end) = self.parse_call_args()?;
             return Ok(Expr::QualCall {
-                explicit_type_args: Vec::new(),
+                explicit_type_args,
                 ns: name,
                 op,
                 args: Some(args),
@@ -714,7 +748,7 @@ impl Parser {
             });
         }
         Ok(Expr::QualCall {
-            explicit_type_args: Vec::new(),
+            explicit_type_args,
             ns: name,
             op,
             args: None,
@@ -784,7 +818,12 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_machine_init_expr(&mut self, machine: String, sp: Span) -> Result<Expr, LangError> {
+    pub(super) fn parse_machine_init_expr(
+        &mut self,
+        machine: String,
+        explicit_type_args: Vec<TypeExpr>,
+        sp: Span,
+    ) -> Result<Expr, LangError> {
         self.bump(); // `(`
         self.bump(); // `{`
         let fields = self.parse_field_inits()?;
@@ -792,7 +831,7 @@ impl Parser {
         let rp = self.expect(&TokenKind::RParen, "`)`")?;
         let hook_binds = self.parse_opt_hook_binds()?;
         Ok(Expr::MachineInit {
-            explicit_type_args: Vec::new(),
+            explicit_type_args,
             machine,
             fields,
             hook_binds,
@@ -800,7 +839,12 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_machine_run_expr(&mut self, machine: String, sp: Span) -> Result<Expr, LangError> {
+    pub(super) fn parse_machine_run_expr(
+        &mut self,
+        machine: String,
+        explicit_type_args: Vec<TypeExpr>,
+        sp: Span,
+    ) -> Result<Expr, LangError> {
         self.bump(); // `(`
         self.bump(); // `{`
         let fields = self.parse_field_inits()?;
@@ -814,7 +858,7 @@ impl Parser {
         }
         let hook_binds = self.parse_opt_hook_binds()?;
         Ok(Expr::MachineRun {
-            explicit_type_args: Vec::new(),
+            explicit_type_args,
             machine,
             fields,
             handle_arms,
