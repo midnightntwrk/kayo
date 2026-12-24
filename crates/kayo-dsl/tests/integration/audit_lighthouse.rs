@@ -1241,9 +1241,9 @@ fn round3_unmanifested_directory() {
 
 #[test]
 fn round4_zero_test_static_refusals() {
-    for path in [
-        "semantics/kayo-lang/compiler-refusals/linear-shadowing.kayo",
-        "semantics/kayo-lang/compiler-refusals",
+    for (path, properties) in [
+        ("semantics/kayo-lang/compiler-refusals/linear-shadowing.kayo", 10),
+        ("semantics/kayo-lang/compiler-refusals", 19),
     ] {
         let report = audit_fixture(path);
         let checks = report
@@ -1256,7 +1256,7 @@ fn round4_zero_test_static_refusals() {
             (0, 0, AxisStatus::Warn)
         );
         assert!(!report.gate_ok && report.cases.is_empty());
-        assert_eq!(report.spec_properties.len(), 10);
+        assert_eq!(report.spec_properties.len(), properties);
         assert!(report.gaps.iter().any(|g| g.id == "no-tests"));
         assert!(
             report

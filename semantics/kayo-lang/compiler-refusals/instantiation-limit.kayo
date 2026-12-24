@@ -1,14 +1,78 @@
-machine D0<const N: Nat> { tapes { a: Option<D1<2 * N>>, b: Option<D1<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D1<const N: Nat> { tapes { a: Option<D2<2 * N>>, b: Option<D2<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D2<const N: Nat> { tapes { a: Option<D3<2 * N>>, b: Option<D3<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D3<const N: Nat> { tapes { a: Option<D4<2 * N>>, b: Option<D4<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D4<const N: Nat> { tapes { a: Option<D5<2 * N>>, b: Option<D5<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D5<const N: Nat> { tapes { a: Option<D6<2 * N>>, b: Option<D6<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D6<const N: Nat> { tapes { a: Option<D7<2 * N>>, b: Option<D7<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D7<const N: Nat> { tapes { a: Option<D8<2 * N>>, b: Option<D8<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D8<const N: Nat> { tapes { a: Option<D9<2 * N>>, b: Option<D9<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D9<const N: Nat> { tapes { a: Option<D10<2 * N>>, b: Option<D10<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D10<const N: Nat> { tapes { a: Option<D11<2 * N>>, b: Option<D11<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D11<const N: Nat> { tapes { a: Option<D12<2 * N>>, b: Option<D12<2 * N + 1>>, n: U8 } rule step() { n: x => x } }
-machine D12<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } }
 relation observed(d: D0<1>);
+
+machine D0<const N: Nat> {
+    tapes {
+        n: U8,
+        t0: Option<D1<17 * N>>,
+        t1: Option<D1<17 * N + 1>>,
+        t2: Option<D1<17 * N + 2>>,
+        t3: Option<D1<17 * N + 3>>,
+        t4: Option<D1<17 * N + 4>>,
+        t5: Option<D1<17 * N + 5>>,
+        t6: Option<D1<17 * N + 6>>,
+        t7: Option<D1<17 * N + 7>>,
+        t8: Option<D1<17 * N + 8>>,
+        t9: Option<D1<17 * N + 9>>,
+        t10: Option<D1<17 * N + 10>>,
+        t11: Option<D1<17 * N + 11>>,
+        t12: Option<D1<17 * N + 12>>,
+        t13: Option<D1<17 * N + 13>>,
+        t14: Option<D1<17 * N + 14>>,
+        t15: Option<D1<17 * N + 15>>,
+        t16: Option<D1<17 * N + 16>>,
+    }
+    rule step() { n: x => x }
+}
+
+machine D1<const N: Nat> {
+    tapes {
+        n: U8,
+        t0: Option<D2<17 * N>>,
+        t1: Option<D2<17 * N + 1>>,
+        t2: Option<D2<17 * N + 2>>,
+        t3: Option<D2<17 * N + 3>>,
+        t4: Option<D2<17 * N + 4>>,
+        t5: Option<D2<17 * N + 5>>,
+        t6: Option<D2<17 * N + 6>>,
+        t7: Option<D2<17 * N + 7>>,
+        t8: Option<D2<17 * N + 8>>,
+        t9: Option<D2<17 * N + 9>>,
+        t10: Option<D2<17 * N + 10>>,
+        t11: Option<D2<17 * N + 11>>,
+        t12: Option<D2<17 * N + 12>>,
+        t13: Option<D2<17 * N + 13>>,
+        t14: Option<D2<17 * N + 14>>,
+        t15: Option<D2<17 * N + 15>>,
+        t16: Option<D2<17 * N + 16>>,
+    }
+    rule step() { n: x => x }
+}
+
+machine D2<const N: Nat> {
+    tapes {
+        n: U8,
+        t0: Option<D3<17 * N>>,
+        t1: Option<D3<17 * N + 1>>,
+        t2: Option<D3<17 * N + 2>>,
+        t3: Option<D3<17 * N + 3>>,
+        t4: Option<D3<17 * N + 4>>,
+        t5: Option<D3<17 * N + 5>>,
+        t6: Option<D3<17 * N + 6>>,
+        t7: Option<D3<17 * N + 7>>,
+        t8: Option<D3<17 * N + 8>>,
+        t9: Option<D3<17 * N + 9>>,
+        t10: Option<D3<17 * N + 10>>,
+        t11: Option<D3<17 * N + 11>>,
+        t12: Option<D3<17 * N + 12>>,
+        t13: Option<D3<17 * N + 13>>,
+        t14: Option<D3<17 * N + 14>>,
+        t15: Option<D3<17 * N + 15>>,
+        t16: Option<D3<17 * N + 16>>,
+    }
+    rule step() { n: x => x }
+}
+
+machine D3<const N: Nat> {
+    tapes { n: U8 }
+    rule step() { n: x => x }
+}
