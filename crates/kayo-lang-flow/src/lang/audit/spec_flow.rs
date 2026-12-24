@@ -1705,7 +1705,6 @@ fn audit_prepared_driver<'scope>(
     }
     .attach(&axes, &mut report)?;
     clock.record(|t| &mut t.coverage_ms);
-    GeneratedFuzzAxis.attach(&axes, &mut report)?;
     GrammarToolingAxis.attach(&axes, &mut report)?;
     GrammarGenParityAxis.attach(&axes, &mut report)?;
     clock.record(|t| &mut t.fuzz_ms);
@@ -2643,59 +2642,6 @@ impl AuditAxis for WaiverGateAxis {
                 wf,
                 "Update or remove the stale/auto-lapsed `[[waiver]]` in hillclimb.toml".to_owned(),
             ));
-        }
-        Ok(())
-    }
-}
-
-/// Deterministic seeded generated differential fuzzing (generated well-typed,
-/// mutation-corrupted, and alpha-renamed programs across spec-Native and the Rust legs).
-struct GeneratedFuzzAxis;
-
-impl AuditAxis for GeneratedFuzzAxis {
-    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
-        let (manifest, plan) = (ctx.manifest, ctx.plan);
-        if manifest.spec.driver == "source"
-            && manifest.compares_with_kayo_dsl()
-            && plan.fuzz_legs.value.contains(&CompareLeg::Native)
-        {
-            let eval_fn = manifest.primary_source_eval();
-            let fuzz_summary = super::fuzz::run_generated_differential_fuzz(
-                ctx.base_core,
-                eval_fn,
-                &ctx.loaded.wasm_hooks,
-                ctx.outcomes,
-                plan.fuzz_includes_lean(),
-            )?;
-            report.axes.push(super::AxisScore::build(
-                "checks",
-                "generated-fuzz",
-                format!(
-                    "Generated Differential Fuzzing (seed 0x{:x})",
-                    fuzz_summary.seed
-                ),
-                true,
-                fuzz_summary.passed,
-                fuzz_summary.failed,
-                0,
-                0,
-                "overview",
-            ));
-            for fail in &fuzz_summary.failures {
-                ctx.soundness_failure(
-                    report,
-                    "generated-fuzz",
-                    "generated-differential-fuzz",
-                    fail,
-                    "Fix differential or type-soundness mismatch exposed by generated fuzzer",
-                );
-            }
-            report.fuzz = Some(fuzz_summary);
-            report.cache_hits = ctx.outcomes.hits.load(std::sync::atomic::Ordering::Relaxed);
-            report.cache_misses = ctx
-                .outcomes
-                .misses
-                .load(std::sync::atomic::Ordering::Relaxed);
         }
         Ok(())
     }

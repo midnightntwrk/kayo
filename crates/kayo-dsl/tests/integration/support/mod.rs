@@ -1,4 +1,4 @@
-pub mod seeded;
+pub use kayo_lang_verify::lang::selftest_frontend as seeded;
 
 use kayo_process::ProcessSpec;
 use std::{
