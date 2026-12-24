@@ -532,7 +532,7 @@ pub(super) fn sandboxed_tool(
     for path in &mounts.scratch {
         bwrap_cmd.extend([OsString::from("--tmpfs"), path.as_os_str().to_owned()]);
     }
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    let path_var = kayo_process::env_config::path_env().unwrap_or_default();
     let mut path_dirs = vec![bin.clone()];
     path_dirs.extend(std::env::split_paths(&path_var));
     let path_var = std::env::join_paths(path_dirs).map_err(Error::other)?;

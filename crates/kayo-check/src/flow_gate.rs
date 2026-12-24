@@ -163,9 +163,7 @@ fn answer_kind_for_stop(actual: Option<&AnswerTerm>, stop_reason: StopReason) ->
 // RAM- and CPU-aware worker sizing
 // -------------------------------------------------------------------------------------------------
 
-/// Environment variable overriding the default parallel worker thread count when `--workers` is
-/// not explicitly specified on the command line.
-pub const KAYO_WORKERS_ENV: &str = "KAYO_WORKERS";
+pub use kayo_process::env_config::KAYO_WORKERS_ENV;
 
 /// Parses `MemAvailable` (in MiB) from Linux `/proc/meminfo` text.
 #[must_use]
@@ -285,7 +283,7 @@ pub fn resolve_worker_count(
     per_worker_mib: u64,
 ) -> Result<usize, CheckError> {
     let env_val = if explicit_workers.is_none() {
-        std::env::var(KAYO_WORKERS_ENV).ok()
+        kayo_process::env_config::workers()
     } else {
         None
     };

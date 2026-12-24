@@ -2860,7 +2860,7 @@ mod tests {
     fn live_z3_or_skip() -> Option<SubprocessSmtConfig> {
         let config = SubprocessSmtConfig::discover_z3();
         assert!(
-            !(config.is_none() && std::env::var("KAYO_REQUIRE_Z3").as_deref() == Ok("1")),
+            !(config.is_none() && kayo_process::env_config::require_z3()),
             "KAYO_REQUIRE_Z3=1 but no z3 binary was found"
         );
         config

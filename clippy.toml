@@ -6,3 +6,8 @@ large-error-threshold = 128
 disallowed-types = [
     { path = "std::process::Command", reason = "Use kayo_process::ProcessSpec / kayo_process::run or StreamingChild for process-group isolation, deadlines, and drained pipes" },
 ]
+
+disallowed-methods = [
+    { path = "std::env::var", reason = "Read environment variables through kayo_process::env_config (or an explicit leaf config helper) so CAS-relevant inputs stay audited" },
+    { path = "std::env::var_os", reason = "Read environment variables through kayo_process::env_config (or an explicit leaf config helper) so CAS-relevant inputs stay audited" },
+]

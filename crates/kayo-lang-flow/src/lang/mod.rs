@@ -31,7 +31,7 @@ impl<'a> Profile<'a> {
 
 impl Drop for Profile<'_> {
     fn drop(&mut self) {
-        if std::env::var_os("KAYO_PROFILE").is_some() {
+        if kayo_process::env_config::profile_enabled() {
             eprintln!(
                 "profile {} {}",
                 self.label,

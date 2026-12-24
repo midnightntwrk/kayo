@@ -1429,7 +1429,7 @@ pub fn compare_tests_with_timeout(
         let leg = legs[i];
         let started = std::time::Instant::now();
         let results = evaluate_batch_with_timeout(leg, core, &test_refs, wasm_hooks, timeout);
-        if std::env::var_os("KAYO_PROFILE").is_some() {
+        if kayo_process::env_config::profile_enabled() {
             eprintln!(
                 "profile tests.{} {}",
                 leg.as_str(),
@@ -1747,10 +1747,7 @@ pub fn kore_lean_binary() -> Option<PathBuf> {
 /// Resolve the environment override before keying or executing a KORE batch.
 #[must_use]
 pub fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
-    let secs = std::env::var("KAYO_KORE_LEAN_TIMEOUT_SECS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(default_secs);
+    let secs = kayo_process::env_config::kore_lean_timeout_secs().unwrap_or(default_secs);
     std::time::Duration::from_secs(secs)
 }
 
@@ -1941,9 +1938,7 @@ fn eval_core_kore_lean_batch(
         Ok(s) => s,
         Err(o) => return vec![o; tests.len()],
     };
-    let jobs = std::env::var("KAYO_KORE_LEAN_JOBS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
+    let jobs = kayo_process::env_config::kore_lean_jobs()
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .clamp(1, 8);
     let run = |i: usize| {
@@ -1960,7 +1955,7 @@ fn eval_core_kore_lean_batch(
         let i = order[slot];
         let started = std::time::Instant::now();
         let outcome = run(i);
-        if std::env::var_os("KAYO_PROFILE").is_some() {
+        if kayo_process::env_config::profile_enabled() {
             eprintln!("profile kore.case.{i} {}", started.elapsed().as_micros());
         }
         (i, outcome)

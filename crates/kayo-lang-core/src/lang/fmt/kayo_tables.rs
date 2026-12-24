@@ -839,6 +839,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "leaf crate without kayo-process; test snapshot update switch")]
     fn kayo_lang_static_tables_are_fresh_and_match_syntax_kayo() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");

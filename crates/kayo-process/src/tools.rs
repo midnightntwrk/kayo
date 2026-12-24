@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// Environment variable overriding the `z3` executable path.
-pub const ENV_Z3_BIN: &str = "KAYO_Z3_BIN";
+use crate::env_config;
+
+pub use crate::env_config::ENV_Z3_BIN;
 
 /// Well-known `z3` install locations probed after `PATH`.
 pub const Z3_FALLBACK_PATHS: &[&str] = &[
@@ -155,10 +156,10 @@ fn resolve_z3_uncached() -> Option<ResolvedZ3> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
-    let env_override = std::env::var_os(ENV_Z3_BIN);
-    let path_env = std::env::var_os("PATH");
+    let env_override = env_config::z3_bin();
+    let path_env = env_config::path_env();
     let home_fallback =
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".nix-profile/bin/z3"));
+        env_config::home_dir().map(|home| PathBuf::from(home).join(".nix-profile/bin/z3"));
     let mut fallbacks: Vec<&Path> = Z3_FALLBACK_PATHS.iter().map(Path::new).collect();
     if let Some(home_path) = &home_fallback {
         fallbacks.push(home_path.as_path());
@@ -178,7 +179,7 @@ fn resolve_rustc_uncached() -> Option<ResolvedRustc> {
         return None;
     }
     let binary_name = if cfg!(windows) { "rustc.exe" } else { "rustc" };
-    let found = find_on_path(std::env::var_os("PATH").as_deref(), binary_name)?;
+    let found = find_on_path(env_config::path_env().as_deref(), binary_name)?;
     let path = safe_canonicalize_exe(found);
     let text = probe_stdout(&path, "-vV")?;
     let version_verbose = text.trim();

@@ -1831,6 +1831,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "leaf crate without kayo-process; test output location")]
     fn prelude_renders_valid_kore() {
         let u = prelude_unit().expect("prelude compiles");
         let def = format!(

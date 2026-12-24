@@ -310,7 +310,7 @@ pub fn scrub_paths(text: &str, dir: &Path) -> String {
     if let Ok(cwd) = std::env::current_dir() {
         prefixes.push((cwd.display().to_string(), "."));
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = kayo_process::env_config::home_dir() {
         prefixes.push((PathBuf::from(home).display().to_string(), "~"));
     }
     prefixes.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));

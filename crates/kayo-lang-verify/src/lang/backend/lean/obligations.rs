@@ -528,12 +528,12 @@ def {n}_check (cfg : Config) : Diagnostic :=
 }
 
 fn obligations_cache_root() -> std::path::PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+    if let Some(xdg) = kayo_process::env_config::xdg_cache_home()
         && !xdg.is_empty()
     {
         return std::path::PathBuf::from(xdg).join("kayo").join("obligations");
     }
-    if let Ok(home) = std::env::var("HOME")
+    if let Some(home) = kayo_process::env_config::home_dir()
         && !home.is_empty()
     {
         return std::path::PathBuf::from(home)
@@ -971,6 +971,7 @@ law second: forall a: U8. a + 0 == a;",
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "reads a marker set by this test for its child process")]
     fn corrupt_obligations_cache_reports_decode_failure_and_recovers() {
         const CHILD: &str = "KAYO_TEST_CORRUPT_OBLIGATIONS_CACHE";
         if std::env::var_os(CHILD).is_none() {

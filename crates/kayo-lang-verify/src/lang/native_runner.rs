@@ -292,8 +292,8 @@ const EVICTION_GRACE: Duration = Duration::from_secs(3600);
 /// Directory of compiled runners. It can be deleted at any time that no runner is in use.
 fn cache_dir() -> Result<PathBuf, String> {
     cache_dir_from(
-        std::env::var_os("KAYO_NATIVE_RUNNER_CACHE"),
-        std::env::var_os("XDG_CACHE_HOME"),
+        kayo_process::env_config::native_runner_cache(),
+        kayo_process::env_config::xdg_cache_home(),
         std::env::home_dir(),
     )
     .map(|root| root.join(CACHE_LAYOUT))
