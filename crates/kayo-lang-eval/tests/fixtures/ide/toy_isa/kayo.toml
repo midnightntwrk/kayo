@@ -1,0 +1,9 @@
+[package]
+name = "toy-isa"
+version = "0.1.0"
+entry = "main.kayo"
+
+[ide]
+extensions = ["isa"]
+diag = "isa_diag"
+symbols = "isa_symbols"

@@ -198,6 +198,21 @@ type Overrides = std::collections::BTreeMap<std::path::PathBuf, String>;
 type Preparsed =
     std::collections::HashMap<std::path::PathBuf, (String, Result<Program, LangError>)>;
 
+const EMBEDDED_KAYO_IDE_PKG: &str = "kayo_ide";
+const EMBEDDED_KAYO_IDE_PKG_NAME: &str = "kayo-ide";
+const EMBEDDED_KAYO_IDE_PKG_VERSION: &str = "0.1.0";
+const EMBEDDED_KAYO_IDE_MODULE: &str = "ide";
+const VIRTUAL_KAYO_IDE_DIR: &str = "<embedded>/kayo_ide";
+const EMBEDDED_KAYO_IDE_SOURCE: &str = include_str!("../../../../semantics/kayo-ide/ide.kayo");
+
+fn virtual_kayo_ide_file_path() -> std::path::PathBuf {
+    Path::new(VIRTUAL_KAYO_IDE_DIR).join(format!("{EMBEDDED_KAYO_IDE_MODULE}.kayo"))
+}
+
+fn is_virtual_kayo_ide_path(path: &Path) -> bool {
+    path == virtual_kayo_ide_file_path()
+}
+
 /// Module id and source path of `import [package::]module` written in loader module `importer`
 /// (whose own source directory is `base_dir`), with the package identifier of `package`.
 fn import_target(
@@ -270,6 +285,7 @@ fn preparse_imports(
             if canon != *root_canon
                 && seen_pre.insert(canon.clone())
                 && (mod_path.is_file()
+                    || is_virtual_kayo_ide_path(&mod_path)
                     || overrides.contains_key(&mod_path)
                     || overrides.contains_key(&canon)
                     || overrides.contains_key(&key))
@@ -400,6 +416,9 @@ fn read_kayo_with_overrides(
     }
     if let Some(s) = overrides.get(key) {
         return Ok(s.clone());
+    }
+    if is_virtual_kayo_ide_path(path) {
+        return Ok(EMBEDDED_KAYO_IDE_SOURCE.to_owned());
     }
     std::fs::read_to_string(path).map_err(|e| LangError::Io {
         context: path.display().to_string(),
@@ -624,6 +643,7 @@ fn reexport(
 struct PackageLoader {
     entry: std::path::PathBuf,
     workspace: Option<manifest::KayoWorkspace>,
+    used_virtual_kayo_ide: bool,
 }
 
 impl PackageLoader {
@@ -631,29 +651,36 @@ impl PackageLoader {
         Self {
             entry: entry.to_path_buf(),
             workspace: None,
+            used_virtual_kayo_ide: false,
         }
     }
 
-    fn workspace(&mut self, span: Span) -> Result<&manifest::KayoWorkspace, LangError> {
+    fn try_workspace(
+        &mut self,
+        span: Span,
+    ) -> Result<Option<&manifest::KayoWorkspace>, LangError> {
         if self.workspace.is_none() {
             let entry = std::fs::canonicalize(&self.entry).unwrap_or_else(|_| self.entry.clone());
-            let manifest_dir = entry
+            let Some(manifest_dir) = entry
                 .ancestors()
                 .skip(1)
                 .find(|dir| dir.join("kayo.toml").is_file())
-                .ok_or_else(|| LangError::Io {
-                    context: self.entry.display().to_string(),
-                    detail: "package imports require an enclosing kayo.toml with [dependencies]"
-                        .to_owned(),
-                })?;
+            else {
+                return Ok(None);
+            };
             let root = manifest::KayoManifest::load(manifest_dir)?;
             let ws =
                 manifest::KayoWorkspace::load(root).map_err(|e| e.into_lang_error(span))?;
             self.workspace = Some(ws);
         }
+        Ok(self.workspace.as_ref())
+    }
+
+    fn workspace(&mut self, span: Span) -> Result<&manifest::KayoWorkspace, LangError> {
+        let _ = self.try_workspace(span)?;
         self.workspace.as_ref().ok_or_else(|| LangError::Io {
             context: self.entry.display().to_string(),
-            detail: "package workspace unavailable".to_owned(),
+            detail: "package imports require an enclosing kayo.toml with [dependencies]".to_owned(),
         })
     }
 
@@ -678,11 +705,11 @@ impl PackageLoader {
             .iter()
             .map(|m| (core_hash::QualKey::ROOT_PKG.to_owned(), id(m)))
             .collect();
+        let used: BTreeSet<&str> = modules
+            .iter()
+            .map(|m| core_hash::QualKey::split_module_id(&m.id).0)
+            .collect();
         if let Some(ws) = &self.workspace {
-            let used: BTreeSet<&str> = modules
-                .iter()
-                .map(|m| core_hash::QualKey::split_module_id(&m.id).0)
-                .collect();
             out.extend(
                 ws.packages
                     .iter()
@@ -690,33 +717,47 @@ impl PackageLoader {
                     .map(|(name, pkg)| (name.clone(), id(&pkg.manifest))),
             );
         }
+        if self.used_virtual_kayo_ide
+            && used.contains(EMBEDDED_KAYO_IDE_PKG)
+            && !out.iter().any(|(name, _)| name == EMBEDDED_KAYO_IDE_PKG)
+        {
+            out.push((
+                EMBEDDED_KAYO_IDE_PKG.to_owned(),
+                PackageId {
+                    name: EMBEDDED_KAYO_IDE_PKG_NAME.to_owned(),
+                    version: EMBEDDED_KAYO_IDE_PKG_VERSION.to_owned(),
+                },
+            ));
+        }
         out
     }
 
     /// Map of every dependency import identifier (including `package = "..."` aliases) declared
     /// by the package owning `module_id` to its canonical resolved package identifier.
     fn dep_aliases(&self, module_id: &str) -> std::collections::BTreeMap<String, String> {
-        let Some(ws) = &self.workspace else {
-            return std::collections::BTreeMap::new();
-        };
-        let (owner, _) = core_hash::QualKey::split_module_id(module_id);
-        let owner = if owner.is_empty() {
-            ws.root.as_str()
-        } else {
-            owner
-        };
-        let Some(pkg) = ws.packages.get(owner) else {
-            return std::collections::BTreeMap::new();
-        };
-        pkg.manifest
-            .dependencies
-            .keys()
-            .filter_map(|key| {
-                let ident = manifest::import_ident(key);
-                ws.dependency_of(owner, &ident)
-                    .map(|(canon, _)| (ident, canon.to_owned()))
-            })
-            .collect()
+        let mut aliases = std::collections::BTreeMap::new();
+        if let Some(ws) = &self.workspace {
+            let (owner, _) = core_hash::QualKey::split_module_id(module_id);
+            let owner = if owner.is_empty() {
+                ws.root.as_str()
+            } else {
+                owner
+            };
+            if let Some(pkg) = ws.packages.get(owner) {
+                for key in pkg.manifest.dependencies.keys() {
+                    let ident = manifest::import_ident(key);
+                    if let Some((canon, _)) = ws.dependency_of(owner, &ident) {
+                        aliases.insert(ident, canon.to_owned());
+                    }
+                }
+            }
+        }
+        if self.used_virtual_kayo_ide {
+            aliases
+                .entry(EMBEDDED_KAYO_IDE_PKG.to_owned())
+                .or_insert_with(|| EMBEDDED_KAYO_IDE_PKG.to_owned());
+        }
+        aliases
     }
 
     /// Package identifier and module directory of the dependency imported as `pkg` from loader
@@ -727,6 +768,24 @@ impl PackageLoader {
         pkg: &str,
         span: Span,
     ) -> Result<(String, std::path::PathBuf), LangError> {
+        if pkg == EMBEDDED_KAYO_IDE_PKG {
+            if let Some(ws) = self.try_workspace(span)? {
+                let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
+                let importer_pkg = if importer_pkg.is_empty() {
+                    ws.root.as_str()
+                } else {
+                    importer_pkg
+                };
+                if let Some((id, dep)) = ws.dependency_of(importer_pkg, pkg) {
+                    return Ok((id.to_owned(), dep.manifest.module_dir()));
+                }
+            }
+            self.used_virtual_kayo_ide = true;
+            return Ok((
+                EMBEDDED_KAYO_IDE_PKG.to_owned(),
+                std::path::PathBuf::from(VIRTUAL_KAYO_IDE_DIR),
+            ));
+        }
         let ws = self.workspace(span)?;
         let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
         let importer_pkg = if importer_pkg.is_empty() {

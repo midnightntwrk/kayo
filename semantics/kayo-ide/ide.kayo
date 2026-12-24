@@ -1,0 +1,40 @@
+pub struct IdeRelated {
+    span: Span,
+    message: Str,
+    uri: Option<Str>,
+}
+
+pub struct IdeDiag {
+    span: Span,
+    message: Str,
+    severity: Str,
+    code: Option<Str>,
+    hint: Option<Str>,
+    uri: Option<Str>,
+    related: List<IdeRelated>,
+}
+
+pub struct IdeSymbol {
+    name: Str,
+    kind: Str,
+    span: Span,
+    uri: Option<Str>,
+    detail: Option<Str>,
+    selection_span: Option<Span>,
+    container: Option<Str>,
+}
+
+pub struct IdeRef {
+    use_span: Span,
+    def_span: Span,
+    use_uri: Option<Str>,
+    def_uri: Option<Str>,
+    name: Option<Str>,
+    kind: Option<Str>,
+}
+
+pub struct IdeHover {
+    markdown: Str,
+    span: Option<Span>,
+    uri: Option<Str>,
+}

@@ -1,0 +1,12 @@
+[package]
+name = "toy-lang"
+version = "0.1.0"
+entry = "main.kayo"
+
+[ide]
+grammar = "ToyLang"
+extensions = ["toy"]
+diag = "ide_diag"
+symbols = "ide_symbols"
+refs = "ide_refs"
+hover = "ide_hover"

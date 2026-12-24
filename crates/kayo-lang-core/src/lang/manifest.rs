@@ -18,6 +18,25 @@ struct RawKayoManifest {
     grammar: Vec<RawKayoGrammarDecl>,
     #[serde(default)]
     dependencies: BTreeMap<String, RawDepSpec>,
+    #[serde(default)]
+    ide: Option<RawIdeSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIdeSection {
+    #[serde(default)]
+    grammar: Option<String>,
+    #[serde(default)]
+    extensions: Vec<String>,
+    #[serde(default)]
+    diag: Option<String>,
+    #[serde(default)]
+    symbols: Option<String>,
+    #[serde(default)]
+    refs: Option<String>,
+    #[serde(default)]
+    hover: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +164,23 @@ pub struct GrammarManifestDecl {
     pub extensions: Vec<String>,
 }
 
+/// Declarative IDE semantic provider configuration (`[ide]` in `kayo.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IdeManifestSpec {
+    /// Optional `grammar <Name>` declared in this package for target documents.
+    pub grammar: Option<String>,
+    /// Target document file extensions (normalized lowercase without leading `.`, e.g. `["toy"]`).
+    pub extensions: Vec<String>,
+    /// Optional World-2 query/function entrypoint returning target diagnostics.
+    pub diag: Option<String>,
+    /// Optional World-2 query/function entrypoint returning target symbols.
+    pub symbols: Option<String>,
+    /// Optional World-2 query/function entrypoint returning target references.
+    pub refs: Option<String>,
+    /// Optional World-2 query/function entrypoint returning target hover information.
+    pub hover: Option<String>,
+}
+
 /// Parsed `kayo.toml` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KayoManifest {
@@ -170,6 +206,8 @@ pub struct KayoManifest {
     pub grammars: Vec<GrammarManifestDecl>,
     /// Package dependencies (`[dependencies]`) importable as `import pkg::mod::{..};`.
     pub dependencies: BTreeMap<String, DepSpec>,
+    /// Optional IDE semantic provider configuration (`[ide]`).
+    pub ide: Option<IdeManifestSpec>,
 }
 
 impl KayoManifest {
@@ -274,6 +312,19 @@ impl KayoManifest {
             }
             dependencies.insert(name, spec);
         }
+        let ide = raw.ide.map(|section| IdeManifestSpec {
+            grammar: section.grammar,
+            extensions: section
+                .extensions
+                .into_iter()
+                .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|e| !e.is_empty())
+                .collect(),
+            diag: section.diag,
+            symbols: section.symbols,
+            refs: section.refs,
+            hover: section.hover,
+        });
         Ok(Self {
             name: raw.package.name,
             version: raw.package.version,
@@ -285,6 +336,7 @@ impl KayoManifest {
             ordered_pairs: raw.check.ordered_pairs,
             grammars,
             dependencies,
+            ide,
         })
     }
 
@@ -701,5 +753,63 @@ mod tests {
         let lang = err.into_lang_error(crate::lang::span::Span::default());
         assert_eq!(lang.refusal_code(), Some("import-cycle"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_ide_section_and_rejects_unknown_fields() {
+        let m = KayoManifest::parse(
+            "[package]\nname = \"toy\"\nentry = \"main.kayo\"\n\n\
+             [ide]\ngrammar = \"ToyLang\"\nextensions = [\".TOY\", \" toy2 \", \"\"]\n\
+             diag = \"ide_diag\"\nsymbols = \"ide_symbols\"\nrefs = \"ide_refs\"\n\
+             hover = \"ide_hover\"\n",
+            PathBuf::from("/ws/toy"),
+        )
+        .expect("manifest with [ide]");
+        assert_eq!(
+            m.ide,
+            Some(IdeManifestSpec {
+                grammar: Some("ToyLang".to_owned()),
+                extensions: vec!["toy".to_owned(), "toy2".to_owned()],
+                diag: Some("ide_diag".to_owned()),
+                symbols: Some("ide_symbols".to_owned()),
+                refs: Some("ide_refs".to_owned()),
+                hover: Some("ide_hover".to_owned()),
+            })
+        );
+
+        let minimal = KayoManifest::parse(
+            "[package]\nname = \"isa\"\nentry = \"main.kayo\"\n\n\
+             [ide]\ndiag = \"isa_diag\"\n",
+            PathBuf::from("/ws/isa"),
+        )
+        .expect("minimal [ide]");
+        assert_eq!(
+            minimal.ide,
+            Some(IdeManifestSpec {
+                grammar: None,
+                extensions: Vec::new(),
+                diag: Some("isa_diag".to_owned()),
+                symbols: None,
+                refs: None,
+                hover: None,
+            })
+        );
+
+        let absent = KayoManifest::parse(
+            "[package]\nname = \"plain\"\nentry = \"main.kayo\"\n",
+            PathBuf::from("/ws/plain"),
+        )
+        .expect("manifest without [ide]");
+        assert_eq!(absent.ide, None);
+
+        assert!(
+            KayoManifest::parse(
+                "[package]\nname = \"bad\"\nentry = \"main.kayo\"\n\n\
+                 [ide]\nunknown_key = \"x\"\n",
+                PathBuf::from("/ws/bad"),
+            )
+            .is_err(),
+            "unknown [ide] fields must be rejected"
+        );
     }
 }

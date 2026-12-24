@@ -1,0 +1,87 @@
+pub struct IsaDiag {
+    span: Span,
+    message: Str,
+    severity: Str,
+    uri: Option<Str>,
+}
+
+pub struct IsaSymbol {
+    name: Str,
+    kind: Str,
+    span: Span,
+    uri: Option<Str>,
+}
+
+pub machine ToyCpu {
+    tapes {
+        pc: U64,
+        acc: U64,
+        fuel: U64,
+    }
+
+    states {
+        Running,
+        terminal Halted,
+    }
+
+    rule step_inc : Running -> Running {
+        pc: p => p + 1,
+        acc: a => a + 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+    }
+
+    rule halt : Running -> Halted {
+        fuel: 0 => 0,
+    }
+}
+
+law fuel_nonincreasing: forall [s1, s2] in ToyCpu::steps. s2.tapes.fuel <= s1.tapes.fuel;
+
+law pc_monotone: forall [s1, s2] in ToyCpu::steps. s2.tapes.pc >= s1.tapes.pc;
+
+pub query isa_diag(docs: List<(Str, Str)>) -> List<IsaDiag> {
+    List::fold(docs, [], |acc, entry| {
+        let (uri, content) = entry;
+        if Str::len(content) == 0 {
+            List::push(acc, new IsaDiag {
+                span: span_of(content),
+                message: "empty ISA image",
+                severity: "warning",
+                uri: Option::Some(uri),
+            })
+        } else if !Str::starts_with(content, "ISA:") {
+            List::push(acc, new IsaDiag {
+                span: span_of(content),
+                message: "missing `ISA:` magic prefix",
+                severity: "error",
+                uri: Option::Some(uri),
+            })
+        } else {
+            acc
+        }
+    })
+}
+
+pub query isa_symbols(docs: List<(Str, Str)>) -> List<IsaSymbol> {
+    List::fold(docs, [], |acc, entry| {
+        let (uri, _content) = entry;
+        List::push(acc, new IsaSymbol {
+            name: uri,
+            kind: "image",
+            span: span_of(uri),
+            uri: Option::Some(uri),
+        })
+    })
+}
+
+test smoke_toy_isa {
+    let tr = ToyCpu::run({ pc: 0, acc: 0, fuel: 3 });
+    assert(tr.last.tapes.pc == 3);
+    assert(tr.last.tapes.acc == 3);
+    assert(tr.last.tapes.fuel == 0);
+    let docs = [("file:///ok.isa", "ISA:0102"), ("file:///bad.isa", "NOP")];
+    assert(List::len(isa_diag(docs)) == 1);
+    assert(List::len(isa_symbols(docs)) == 2)
+}
