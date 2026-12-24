@@ -1,0 +1,1389 @@
+import kayo_ide::ide::{IdeDiag, IdeHover, IdeRef, IdeSymbol};
+import syntax::{KayoLang};
+import ast::{
+    KAbiItem,
+    KBlock,
+    KCondExpr,
+    KExpr,
+    KFieldDecl,
+    KFieldInit,
+    KFieldPat,
+    KFieldPatList,
+    KFnDecl,
+    KHandleArm,
+    KHookBind,
+    KHookItem,
+    KIdList,
+    KLawBody,
+    KLawDecl,
+    KListElem,
+    KListPatElem,
+    KMachineDecl,
+    KMachineItem,
+    KMatchArm,
+    KOptTypeParams,
+    KOptWith,
+    KParam,
+    KPat,
+    KPatList,
+    KProgram,
+    KRefineField,
+    KRuleDecl,
+    KStateExpr,
+    KStateMatchArm,
+    KStatePat,
+    KStmt,
+    KTapeDecl,
+    KTapeDiff,
+    KTestDecl,
+    KTopItem,
+    KType,
+    KTypeList,
+    KVariantDecl
+};
+import helpers::{
+    field_pat_list_unpack,
+    id_list_vec,
+    list_pat_elem_list_vec,
+    pat_list_vec,
+    rule_body_diffs,
+    rule_body_trans,
+    rule_params_vec,
+    type_list_vec
+};
+import check::{
+    CheckEnv,
+    build_all_machine_tapes,
+    check_hier_machine,
+    check_initial_states,
+    check_member_laws,
+    check_observer,
+    check_structural_items,
+    check_tests_parity,
+    check_tests_static,
+    check_top_items_loop,
+    check_top_items_parity,
+    collect_decls,
+    empty_check_env,
+    fn_call_graph,
+    resolve_tests_names,
+    resolve_top_items_names,
+    v2_machine_name,
+    with_kinds
+};
+
+enum ParsedDoc {
+    Ok(Str, KProgram),
+    ParseErr(Str),
+}
+
+struct DeclInfo {
+    uri: Str,
+    name: Str,
+    kind: Str,
+    def_span: Span,
+    item_span: Span,
+    detail: Str,
+}
+
+fn zero_span() -> Span {
+    span_of(())
+}
+
+fn has_span(sp: Span) -> Bool {
+    sp.end > sp.start || sp.line > 0
+}
+
+fn pick_span(primary: Span, fallback: Span) -> Span {
+    if has_span(primary) {
+        primary
+    } else if has_span(fallback) {
+        fallback
+    } else {
+        zero_span()
+    }
+}
+
+fn span_len(sp: Span) -> U64 {
+    if sp.end >= sp.start {
+        sp.end - sp.start
+    } else {
+        0
+    }
+}
+
+fn span_contains_offset(sp: Span, offset: U64) -> Bool {
+    if sp.end > sp.start {
+        offset >= sp.start && offset <= sp.end
+    } else {
+        false
+    }
+}
+
+fn parse_files(files: List<(Str, Str)>) -> List<ParsedDoc> {
+    match files {
+        [] => [],
+        [(uri, src), rest @ ..] => {
+            let doc = match KayoLang_parse_cst(src) {
+                Option::Some(cst) => ParsedDoc::Ok(uri, cst.ast),
+                Option::None => ParsedDoc::ParseErr(uri),
+            };
+            [doc, parse_files(rest) @ ..]
+        },
+    }
+}
+
+fn unwrap_pub_item(raw: KTopItem) -> (Bool, KTopItem) {
+    match raw {
+        KTopItem::Pub(inner) => (true, inner),
+        other => (false, other),
+    }
+}
+
+fn unwrap_pub_items(items: List<KTopItem>) -> List<KTopItem> {
+    match items {
+        [] => [],
+        [raw, rest @ ..] => [unwrap_pub_item(raw).1, unwrap_pub_items(rest) @ ..],
+    }
+}
+
+fn join_strs(xs: List<Str>, sep: Str) -> Str {
+    match xs {
+        [] => "",
+        [first, rest @ ..] => List::fold(rest, first, |acc, s| acc ++ sep ++ s),
+    }
+}
+
+partial fn format_type(ty: KType) -> Str {
+    match ty {
+        KType::Unit => "Unit",
+        KType::Bool => "Bool",
+        KType::U8 => "U8",
+        KType::U16 => "U16",
+        KType::U32 => "U32",
+        KType::U64 => "U64",
+        KType::I64 => "I64",
+        KType::U256 => "U256",
+        KType::F32 => "F32",
+        KType::F64 => "F64",
+        KType::Int => "Int",
+        KType::Str => "Str",
+        KType::Bytes => "Bytes",
+        KType::Named(n) => n,
+        KType::LiteralRange(_, _) => "Int",
+        KType::Any => "_",
+        KType::Conflict => "!",
+        KType::MachineStep(inner) => "Step<" ++ format_type(inner) ++ ">",
+        KType::MachineTapes(inner) => "Tapes<" ++ format_type(inner) ++ ">",
+        KType::Generic(n, args) => n ++ "<" ++ join_strs(List::map(type_list_vec(args), |t| format_type(t)), ", ") ++ ">",
+        KType::Tuple(first, rest) => "(" ++ join_strs(List::map(List::concat([first], type_list_vec(rest)), |t| format_type(t)), ", ") ++ ")",
+        KType::NatLit(n) => Int::to_str(n),
+        KType::NatAdd(a, b) => format_type(a) ++ " + " ++ format_type(b),
+        KType::NatSub(a, b) => format_type(a) ++ " - " ++ format_type(b),
+        KType::NatMul(a, b) => format_type(a) ++ " * " ++ format_type(b),
+    }
+}
+
+fn format_opt_tparams(tps: KOptTypeParams) -> Str {
+    match tps {
+        KOptTypeParams::None => "",
+        KOptTypeParams::Some(ids) => "<" ++ join_strs(id_list_vec(ids), ", ") ++ ">",
+    }
+}
+
+fn format_params(ps: List<KParam>) -> Str {
+    join_strs(List::map(ps, |p| match p {
+        KParam::Param(n, ty) => n ++ ": " ++ format_type(ty),
+    }), ", ")
+}
+
+fn format_fn_sig(is_pub: Bool, fd: KFnDecl) -> Str {
+    let pub_pfx = if is_pub { "pub " } else { "" };
+    match fd {
+        KFnDecl::Fn(_, n, tps, ps, ret, _, _) => pub_pfx ++ "fn " ++ n ++ format_opt_tparams(tps) ++ "(" ++ format_params(ps) ++ ") -> " ++ format_type(ret),
+        KFnDecl::PartialFn(_, n, tps, ps, ret, _, _) => pub_pfx ++ "partial fn " ++ n ++ format_opt_tparams(tps) ++ "(" ++ format_params(ps) ++ ") -> " ++ format_type(ret),
+        KFnDecl::TransparentFn(_, n, tps, ps, ret, _, _) => pub_pfx ++ "transparent fn " ++ n ++ format_opt_tparams(tps) ++ "(" ++ format_params(ps) ++ ") -> " ++ format_type(ret),
+        KFnDecl::TransparentPartialFn(_, n, tps, ps, ret, _, _) => pub_pfx ++ "transparent partial fn " ++ n ++ format_opt_tparams(tps) ++ "(" ++ format_params(ps) ++ ") -> " ++ format_type(ret),
+    }
+}
+
+fn decl_info_of_top_item(uri: Str, raw_item: KTopItem) -> Option<DeclInfo> {
+    let raw_sp = span_of(raw_item);
+    let (is_pub, item) = unwrap_pub_item(raw_item);
+    let item_sp = pick_span(raw_sp, span_of(item));
+    let pub_pfx = if is_pub { "pub " } else { "" };
+    match item {
+        KTopItem::Const(n, ty, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "const",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "const " ++ n ++ ": " ++ format_type(ty),
+        }),
+        KTopItem::Struct(n, tps, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "struct",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "struct " ++ n ++ format_opt_tparams(tps),
+        }),
+        KTopItem::LinearStruct(n, tps, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "struct",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "linear struct " ++ n ++ format_opt_tparams(tps),
+        }),
+        KTopItem::AffineStruct(n, tps, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "struct",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "affine struct " ++ n ++ format_opt_tparams(tps),
+        }),
+        KTopItem::Enum(n, tps, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "enum",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "enum " ++ n ++ format_opt_tparams(tps),
+        }),
+        KTopItem::Fn(fd) => {
+            let fn_name = match fd {
+                KFnDecl::Fn(_, n, _, _, _, _, _) | KFnDecl::PartialFn(_, n, _, _, _, _, _) | KFnDecl::TransparentFn(_, n, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, n, _, _, _, _, _) => n,
+            };
+            let fn_sp = pick_span(item_sp, span_of(fd));
+            Option::Some(new DeclInfo {
+                uri: uri,
+                name: fn_name,
+                kind: "fn",
+                def_span: pick_span(span_of(fn_name), fn_sp),
+                item_span: fn_sp,
+                detail: format_fn_sig(is_pub, fd),
+            })
+        },
+        KTopItem::TapesGroup(n, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "tapes",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "tapes " ++ n,
+        }),
+        KTopItem::Machine(md) => {
+            let mname = match md {
+                KMachineDecl::Machine(_, n, _, _, _) | KMachineDecl::Typed(_, n, _, _, _, _) => n,
+            };
+            let m_sp = pick_span(item_sp, span_of(md));
+            Option::Some(new DeclInfo {
+                uri: uri,
+                name: mname,
+                kind: "machine",
+                def_span: pick_span(span_of(mname), m_sp),
+                item_span: m_sp,
+                detail: pub_pfx ++ "machine " ++ mname,
+            })
+        },
+        KTopItem::Effect(n, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "effect",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "effect " ++ n,
+        }),
+        KTopItem::Law(ld) => match ld {
+            KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) => Option::Some(new DeclInfo {
+                uri: uri,
+                name: n,
+                kind: "law",
+                def_span: pick_span(span_of(n), item_sp),
+                item_span: item_sp,
+                detail: pub_pfx ++ "law " ++ n,
+            }),
+            KLawDecl::Premise(n, _, _) => Option::Some(new DeclInfo {
+                uri: uri,
+                name: n,
+                kind: "premise",
+                def_span: pick_span(span_of(n), item_sp),
+                item_span: item_sp,
+                detail: pub_pfx ++ "premise " ++ n,
+            }),
+        },
+        KTopItem::Mapping(n, a, b, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "mapping",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "mapping " ++ n ++ ": " ++ format_type(a) ++ " <-> " ++ format_type(b),
+        }),
+        KTopItem::TokensGroup(n, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "tokens",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "tokens " ++ n,
+        }),
+        KTopItem::Grammar(n, src, ast_ty, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "grammar",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "grammar " ++ n ++ ": " ++ src ++ " <-> " ++ ast_ty,
+        }),
+        KTopItem::Query(n, ps, ret, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "query",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "query " ++ n ++ "(" ++ format_params(ps) ++ ") -> " ++ format_type(ret),
+        }),
+        KTopItem::Abi(n, _, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "abi",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "abi " ++ n,
+        }),
+        KTopItem::Refinement(n, _, imp, spec, _, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "refinement",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "refinement " ++ n ++ ": " ++ format_type(imp) ++ " => " ++ format_type(spec),
+        }),
+        KTopItem::LawGroup(n, _, _) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "law_group",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "law_group " ++ n,
+        }),
+        KTopItem::Relation(_, n, ps) => Option::Some(new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "relation",
+            def_span: pick_span(span_of(n), item_sp),
+            item_span: item_sp,
+            detail: pub_pfx ++ "relation " ++ n ++ "(" ++ format_params(ps) ++ ")",
+        }),
+        KTopItem::Import(_, _) | KTopItem::ImportPkg(_, _, _) | KTopItem::UseLawGroup(_, _) | KTopItem::Pub(_) => Option::None,
+    }
+}
+
+fn decl_info_of_test(uri: Str, t: KTestDecl) -> DeclInfo {
+    let t_sp = span_of(t);
+    match t {
+        KTestDecl::Test(n, _, _) => new DeclInfo {
+            uri: uri,
+            name: n,
+            kind: "test",
+            def_span: pick_span(span_of(n), t_sp),
+            item_span: t_sp,
+            detail: "test " ++ n,
+        },
+    }
+}
+
+fn collect_doc_decls(uri: Str, prog: KProgram) -> List<DeclInfo> {
+    match prog {
+        KProgram::Program(items, tests) => {
+            let top_decls = List::fold(items, [], |acc, raw| match decl_info_of_top_item(uri, raw) {
+                Option::Some(info) => List::push(acc, info),
+                Option::None => acc,
+            });
+            List::fold(tests, top_decls, |acc, t| List::push(acc, decl_info_of_test(uri, t)))
+        },
+    }
+}
+
+fn insert_generated_decls(info: DeclInfo, acc: Map<Str, DeclInfo>) -> Map<Str, DeclInfo> {
+    let acc1 = Map::insert(acc, info.name, info);
+    if info.kind == "grammar" {
+        let g = info.name;
+        let m0 = Map::insert(acc1, g ++ "_parse", new DeclInfo { ..info, name: g ++ "_parse", kind: "fn" });
+        let m1 = Map::insert(m0, g ++ "_parse_str", new DeclInfo { ..info, name: g ++ "_parse_str", kind: "fn" });
+        let m2 = Map::insert(m1, g ++ "_parse_bytes", new DeclInfo { ..info, name: g ++ "_parse_bytes", kind: "fn" });
+        let m3 = Map::insert(m2, g ++ "_parse_cst", new DeclInfo { ..info, name: g ++ "_parse_cst", kind: "fn" });
+        let m4 = Map::insert(m3, g ++ "_unparse", new DeclInfo { ..info, name: g ++ "_unparse", kind: "fn" });
+        let m5 = Map::insert(m4, g ++ "_unparse_bytes", new DeclInfo { ..info, name: g ++ "_unparse_bytes", kind: "fn" });
+        let m6 = Map::insert(m5, g ++ "_unparse_cst", new DeclInfo { ..info, name: g ++ "_unparse_cst", kind: "fn" });
+        let m7 = Map::insert(m6, g ++ "_lex", new DeclInfo { ..info, name: g ++ "_lex", kind: "fn" });
+        Map::insert(m7, g ++ "_highlight", new DeclInfo { ..info, name: g ++ "_highlight", kind: "fn" })
+    } else if info.kind == "mapping" {
+        let m = info.name;
+        let m0 = Map::insert(acc1, m ++ "_encode", new DeclInfo { ..info, name: m ++ "_encode", kind: "fn" });
+        Map::insert(m0, m ++ "_decode", new DeclInfo { ..info, name: m ++ "_decode", kind: "fn" })
+    } else {
+        acc1
+    }
+}
+
+fn index_decls(decls: List<DeclInfo>, base: Map<Str, DeclInfo>) -> Map<Str, DeclInfo> {
+    List::fold(decls, base, |acc, d| insert_generated_decls(d, acc))
+}
+
+fn build_global_decl_index(docs: List<ParsedDoc>) -> Map<Str, DeclInfo> {
+    List::fold(docs, Map::empty(), |acc, doc| match doc {
+        ParsedDoc::Ok(uri, prog) => index_decls(collect_doc_decls(uri, prog), acc),
+        ParsedDoc::ParseErr(_) => acc,
+    })
+}
+
+// --- Diagnostics (`ide::diag`) ---
+
+fn format_diag_message(code: Str) -> Str {
+    match code {
+        "type-mismatch" => "type mismatch",
+        "unresolved-name" => "unresolved name",
+        "unknown-var" => "unknown variable",
+        "unknown-fn" => "unknown function",
+        "unknown-type" => "unknown type",
+        "non-exhaustive-match" => "non-exhaustive match",
+        "duplicate-declaration" => "duplicate declaration",
+        "duplicate-enum-variant" => "duplicate enum variant",
+        "arity-mismatch" => "argument count mismatch",
+        "parse-error" => "syntax error",
+        _ => "static check error: " ++ code,
+    }
+}
+
+fn make_err_diag(uri: Str, code: Str, err_sp: Span, fallback_sp: Span) -> IdeDiag {
+    new IdeDiag {
+        span: pick_span(err_sp, fallback_sp),
+        message: format_diag_message(code),
+        severity: "error",
+        code: Option::Some(code),
+        hint: Option::None,
+        uri: Option::Some(uri),
+        related: [],
+    }
+}
+
+fn collect_workspace_env(docs: List<ParsedDoc>) -> (CheckEnv, Set<Str>, Set<Str>) {
+    List::fold(docs, (empty_check_env(), Set::empty(), Set::empty()), |acc, doc| {
+        let (env, seen_tp, seen_tk) = acc;
+        match doc {
+            ParsedDoc::Ok(_, KProgram::Program(pub_items, _)) => {
+                let items = unwrap_pub_items(pub_items);
+                let env2 = with_kinds(items, collect_decls(items, env));
+                let next_sets = List::fold(items, (seen_tp, seen_tk), |s, it| match it {
+                    KTopItem::TapesGroup(n, _) => (Set::insert(s.0, n), s.1),
+                    KTopItem::TokensGroup(n, _) => (s.0, Set::insert(s.1, n)),
+                    _ => s,
+                });
+                (env2, next_sets.0, next_sets.1)
+            },
+            ParsedDoc::ParseErr(_) => acc,
+        }
+    })
+}
+
+fn check_single_top_item(
+    uri: Str,
+    raw_item: KTopItem,
+    cur_env: CheckEnv,
+    mtapes: Map<Str, List<Str>>,
+    seen_tapes: Set<Str>,
+    seen_tokens: Set<Str>,
+) -> (CheckEnv, Set<Str>, Set<Str>, List<IdeDiag>) {
+    let raw_sp = span_of(raw_item);
+    let (_, item) = unwrap_pub_item(raw_item);
+    let item_sp = pick_span(raw_sp, span_of(item));
+    let next_tapes = match item {
+        KTopItem::TapesGroup(n, _) => Set::insert(seen_tapes, n),
+        _ => seen_tapes,
+    };
+    let next_tokens = match item {
+        KTopItem::TokensGroup(n, _) => Set::insert(seen_tokens, n),
+        _ => seen_tokens,
+    };
+
+    let r_par = check_top_items_parity([item]);
+    match r_par {
+        Result::Err(code) => (cur_env, next_tapes, next_tokens, [make_err_diag(uri, code, span_of(r_par), item_sp)]),
+        Result::Ok(_) => {
+            let r_res = resolve_top_items_names([item], cur_env, mtapes);
+            match r_res {
+                Result::Err(code) => (cur_env, next_tapes, next_tokens, [make_err_diag(uri, code, span_of(r_res), item_sp)]),
+                Result::Ok(_) => {
+                    let r_chk = check_top_items_loop([item], cur_env);
+                    let (env_after, diags1) = match r_chk {
+                        Result::Ok(env2) => (env2, []),
+                        Result::Err(code) => (cur_env, [make_err_diag(uri, code, span_of(r_chk), item_sp)]),
+                    };
+                    let diags2 = match item {
+                        KTopItem::Query(_, _, _, _) | KTopItem::Law(_) => {
+                            let r_obs = check_observer(item, env_after);
+                            match r_obs {
+                                Result::Ok(_) => diags1,
+                                Result::Err(code) => List::push(diags1, make_err_diag(uri, code, span_of(r_obs), item_sp)),
+                            }
+                        },
+                        KTopItem::LawGroup(_, _, _) | KTopItem::Abi(_, _, _) => {
+                            let r_ml = check_member_laws([item], env_after);
+                            match r_ml {
+                                Result::Ok(_) => diags1,
+                                Result::Err(code) => List::push(diags1, make_err_diag(uri, code, span_of(r_ml), item_sp)),
+                            }
+                        },
+                        _ => diags1,
+                    };
+                    let r_st = check_structural_items([item], env_after, seen_tapes, seen_tokens);
+                    let diags3 = match r_st {
+                        Result::Ok(_) => diags2,
+                        Result::Err(code) => List::push(diags2, make_err_diag(uri, code, span_of(r_st), item_sp)),
+                    };
+                    let diags4 = match item {
+                        KTopItem::Machine(_) => {
+                            let r_init = check_initial_states([item]);
+                            match r_init {
+                                Result::Ok(_) => diags3,
+                                Result::Err(code) => List::push(diags3, make_err_diag(uri, code, span_of(r_init), item_sp)),
+                            }
+                        },
+                        _ => diags3,
+                    };
+                    (env_after, next_tapes, next_tokens, diags4)
+                },
+            }
+        },
+    }
+}
+
+fn check_single_test(uri: Str, t: KTestDecl, env: CheckEnv) -> List<IdeDiag> {
+    let t_sp = span_of(t);
+    let r_par = check_tests_parity([t]);
+    match r_par {
+        Result::Err(code) => [make_err_diag(uri, code, span_of(r_par), t_sp)],
+        Result::Ok(_) => {
+            let r_res = resolve_tests_names([t], env);
+            match r_res {
+                Result::Err(code) => [make_err_diag(uri, code, span_of(r_res), t_sp)],
+                Result::Ok(_) => {
+                    let r_st = check_tests_static([t], env);
+                    match r_st {
+                        Result::Ok(_) => [],
+                        Result::Err(code) => [make_err_diag(uri, code, span_of(r_st), t_sp)],
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn diag_parsed_doc(
+    uri: Str,
+    prog: KProgram,
+    workspace_env: CheckEnv,
+    ws_tapes: Set<Str>,
+    ws_tokens: Set<Str>,
+) -> List<IdeDiag> {
+    match prog {
+        KProgram::Program(pub_items, tests) => {
+            let items = unwrap_pub_items(pub_items);
+            let env0 = new CheckEnv {
+                ..with_kinds(items, collect_decls(items, workspace_env)),
+                fn_calls: fn_call_graph(items),
+            };
+            let mtapes = build_all_machine_tapes(items, workspace_env);
+            let item_pass = List::fold(pub_items, (env0, ws_tapes, ws_tokens, []), |acc, raw_item| {
+                let (cur_env, s_tapes, s_tokens, diags) = acc;
+                let (next_env, next_tapes, next_tokens, item_diags) =
+                    check_single_top_item(uri, raw_item, cur_env, mtapes, s_tapes, s_tokens);
+                (next_env, next_tapes, next_tokens, List::concat(diags, item_diags))
+            });
+            let (env1, _, _, diags_items) = item_pass;
+            let diags_hier = List::fold(pub_items, diags_items, |acc, raw_item| {
+                let item_sp = pick_span(span_of(raw_item), span_of(unwrap_pub_item(raw_item).1));
+                match unwrap_pub_item(raw_item).1 {
+                    KTopItem::Machine(md) => match Map::get(env1.machines, v2_machine_name(md)) {
+                        Option::Some(cm) => {
+                            let r_h = check_hier_machine(cm.tps, cm.sts, cm.rule_decls, env1);
+                            match r_h {
+                                Result::Ok(_) => acc,
+                                Result::Err(code) => List::push(acc, make_err_diag(uri, code, span_of(r_h), item_sp)),
+                            }
+                        },
+                        Option::None => acc,
+                    },
+                    _ => acc,
+                }
+            });
+            List::fold(tests, diags_hier, |acc, t| List::concat(acc, check_single_test(uri, t, env1)))
+        },
+    }
+}
+
+pub fn diag(files: List<(Str, Str)>) -> List<IdeDiag> {
+    let docs = parse_files(files);
+    let (workspace_env, ws_tapes, ws_tokens) = collect_workspace_env(docs);
+    List::fold(docs, [], |acc, doc| match doc {
+        ParsedDoc::ParseErr(uri) => List::push(acc, new IdeDiag {
+            span: zero_span(),
+            message: "syntax error: failed to parse Kayo source",
+            severity: "error",
+            code: Option::Some("parse-error"),
+            hint: Option::None,
+            uri: Option::Some(uri),
+            related: [],
+        }),
+        ParsedDoc::Ok(uri, prog) => List::concat(acc, diag_parsed_doc(uri, prog, workspace_env, ws_tapes, ws_tokens)),
+    })
+}
+
+// --- Symbols (`ide::symbols`) ---
+
+pub fn symbols(files: List<(Str, Str)>) -> List<IdeSymbol> {
+    let docs = parse_files(files);
+    List::fold(docs, [], |acc, doc| match doc {
+        ParsedDoc::ParseErr(_) => acc,
+        ParsedDoc::Ok(uri, prog) => {
+            let decls = collect_doc_decls(uri, prog);
+            List::fold(decls, acc, |out, d| List::push(out, new IdeSymbol {
+                name: d.name,
+                kind: d.kind,
+                span: d.item_span,
+                uri: Option::Some(d.uri),
+                detail: Option::Some(d.detail),
+                selection_span: Option::Some(d.def_span),
+                container: Option::None,
+            }))
+        },
+    })
+}
+
+// --- References (`ide::refs`) ---
+
+fn lookup_decl(name: Str, local_defs: Map<Str, DeclInfo>, global_defs: Map<Str, DeclInfo>) -> Option<DeclInfo> {
+    match Map::get(local_defs, name) {
+        Option::Some(d) => Option::Some(d),
+        Option::None => Map::get(global_defs, name),
+    }
+}
+
+fn emit_ref_if_found(
+    uri: Str,
+    name: Str,
+    use_sp: Span,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    if !has_span(use_sp) {
+        acc
+    } else {
+        match lookup_decl(name, local_defs, global_defs) {
+            Option::Some(info) => List::push(acc, new IdeRef {
+                use_span: use_sp,
+                def_span: info.def_span,
+                use_uri: Option::Some(uri),
+                def_uri: Option::Some(info.uri),
+                name: Option::Some(name),
+                kind: Option::Some(info.kind),
+            }),
+            Option::None => acc,
+        }
+    }
+}
+
+partial fn bind_pat_vars(p: KPat, acc: Set<Str>) -> Set<Str> {
+    match p {
+        KPat::Var(x) => Set::insert(acc, x),
+        KPat::At(x, inner) => bind_pat_vars(inner, Set::insert(acc, x)),
+        KPat::Tuple(a, rest) => List::fold(pat_list_vec(rest), bind_pat_vars(a, acc), |s, q| bind_pat_vars(q, s)),
+        KPat::List(es) => List::fold(list_pat_elem_list_vec(es), acc, |s, el| match el {
+            KListPatElem::Elem(q) => bind_pat_vars(q, s),
+            KListPatElem::RestBind(x) => Set::insert(s, x),
+            KListPatElem::RestWild => s,
+        }),
+        KPat::CtorTuple(_, _, ps) => List::fold(pat_list_vec(ps), acc, |s, q| bind_pat_vars(q, s)),
+        KPat::CtorStruct(_, _, fs) | KPat::Struct(_, fs) | KPat::AnonStruct(fs) => {
+            let (fields, _) = field_pat_list_unpack(fs);
+            List::fold(fields, acc, |s, fp| match fp {
+                KFieldPat::Shorthand(x) => Set::insert(s, x),
+                KFieldPat::Field(_, q) => bind_pat_vars(q, s),
+            })
+        },
+        KPat::Or(l, r) => bind_pat_vars(r, bind_pat_vars(l, acc)),
+        _ => acc,
+    }
+}
+
+fn bind_pat_list_vars(ps: KPatList, acc: Set<Str>) -> Set<Str> {
+    List::fold(pat_list_vec(ps), acc, |s, p| bind_pat_vars(p, s))
+}
+
+fn bind_params_vars(ps: List<KParam>, acc: Set<Str>) -> Set<Str> {
+    List::fold(ps, acc, |s, p| match p {
+        KParam::Param(n, _) => Set::insert(s, n),
+    })
+}
+
+fn bind_state_pat_vars(sp: KStatePat, acc: Set<Str>) -> Set<Str> {
+    match sp {
+        KStatePat::Unit(_) => acc,
+        KStatePat::Tuple(_, ps) => bind_pat_list_vars(ps, acc),
+        KStatePat::Struct(_, fs) => {
+            let (fields, _) = field_pat_list_unpack(fs);
+            List::fold(fields, acc, |s, fp| match fp {
+                KFieldPat::Shorthand(x) => Set::insert(s, x),
+                KFieldPat::Field(_, q) => bind_pat_vars(q, s),
+            })
+        },
+    }
+}
+
+partial fn walk_type_list_refs(
+    uri: Str,
+    ts: KTypeList,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    match ts {
+        KTypeList::Nil => acc,
+        KTypeList::Single(t) => walk_type_refs(uri, t, tparams, local_defs, global_defs, acc),
+        KTypeList::Cons(t, rest) => {
+            let acc1 = walk_type_refs(uri, t, tparams, local_defs, global_defs, acc);
+            walk_type_list_refs(uri, rest, tparams, local_defs, global_defs, acc1)
+        },
+    }
+}
+
+partial fn walk_type_refs(
+    uri: Str,
+    ty: KType,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    match ty {
+        KType::Named(n) => if Set::contains(tparams, n) {
+            acc
+        } else {
+            emit_ref_if_found(uri, n, pick_span(span_of(n), span_of(ty)), local_defs, global_defs, acc)
+        },
+        KType::Generic(n, args) => {
+            let acc1 = if Set::contains(tparams, n) {
+                acc
+            } else {
+                emit_ref_if_found(uri, n, pick_span(span_of(n), span_of(ty)), local_defs, global_defs, acc)
+            };
+            walk_type_list_refs(uri, args, tparams, local_defs, global_defs, acc1)
+        },
+        KType::Tuple(first, rest) => {
+            let acc1 = walk_type_refs(uri, first, tparams, local_defs, global_defs, acc);
+            walk_type_list_refs(uri, rest, tparams, local_defs, global_defs, acc1)
+        },
+        KType::MachineStep(inner) | KType::MachineTapes(inner) => walk_type_refs(uri, inner, tparams, local_defs, global_defs, acc),
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => {
+            let acc1 = walk_type_refs(uri, a, tparams, local_defs, global_defs, acc);
+            walk_type_refs(uri, b, tparams, local_defs, global_defs, acc1)
+        },
+        _ => acc,
+    }
+}
+
+fn walk_opt_type_refs(
+    uri: Str,
+    opt_ty: Option<KType>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    match opt_ty {
+        Option::Some(t) => walk_type_refs(uri, t, tparams, local_defs, global_defs, acc),
+        Option::None => acc,
+    }
+}
+
+fn walk_params_refs(
+    uri: Str,
+    ps: List<KParam>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    List::fold(ps, acc, |a, p| match p {
+        KParam::Param(_, t) => walk_type_refs(uri, t, tparams, local_defs, global_defs, a),
+    })
+}
+
+fn walk_fields_refs(
+    uri: Str,
+    fs: List<KFieldDecl>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    List::fold(fs, acc, |a, f| match f {
+        KFieldDecl::Field(_, t) => walk_type_refs(uri, t, tparams, local_defs, global_defs, a),
+    })
+}
+
+fn walk_variants_refs(
+    uri: Str,
+    vs: List<KVariantDecl>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    List::fold(vs, acc, |a, v| match v {
+        KVariantDecl::Unit(_) | KVariantDecl::TermUnit(_) => a,
+        KVariantDecl::Tuple(_, ts) | KVariantDecl::TermTuple(_, ts) => walk_type_list_refs(uri, ts, tparams, local_defs, global_defs, a),
+        KVariantDecl::Struct(_, fs) | KVariantDecl::TermStruct(_, fs) => walk_fields_refs(uri, fs, tparams, local_defs, global_defs, a),
+    })
+}
+
+partial fn walk_expr_list_refs(
+    uri: Str,
+    es: List<KExpr>,
+    bound: Set<Str>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    List::fold(es, acc, |a, e| walk_expr_refs(uri, e, bound, tparams, local_defs, global_defs, a))
+}
+
+partial fn walk_field_inits_refs(
+    uri: Str,
+    fs: List<KFieldInit>,
+    bound: Set<Str>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    List::fold(fs, acc, |a, fi| match fi {
+        KFieldInit::Shorthand(x) => if Set::contains(bound, x) {
+            a
+        } else {
+            emit_ref_if_found(uri, x, pick_span(span_of(x), span_of(fi)), local_defs, global_defs, a)
+        },
+        KFieldInit::Init(_, e) | KFieldInit::Spread(e) => walk_expr_refs(uri, e, bound, tparams, local_defs, global_defs, a),
+    })
+}
+
+partial fn walk_block_refs(
+    uri: Str,
+    b: KBlock,
+    bound: Set<Str>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> (Set<Str>, List<IdeRef>) {
+    match b {
+        KBlock::Empty => (bound, acc),
+        KBlock::Tail(e) => (bound, walk_expr_refs(uri, e, bound, tparams, local_defs, global_defs, acc)),
+        KBlock::ExprSeq(e, rest) => {
+            let acc1 = walk_expr_refs(uri, e, bound, tparams, local_defs, global_defs, acc);
+            walk_block_refs(uri, rest, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KBlock::StmtSeq(s, rest) => match s {
+            KStmt::Let(p, opt_ty, val) => {
+                let acc1 = walk_opt_type_refs(uri, opt_ty, tparams, local_defs, global_defs, acc);
+                let acc2 = walk_expr_refs(uri, val, bound, tparams, local_defs, global_defs, acc1);
+                let bound2 = bind_pat_vars(p, bound);
+                walk_block_refs(uri, rest, bound2, tparams, local_defs, global_defs, acc2)
+            },
+            KStmt::Requires(e) | KStmt::Emit(e) | KStmt::Discard(e) | KStmt::Expr(e) => {
+                let acc1 = walk_expr_refs(uri, e, bound, tparams, local_defs, global_defs, acc);
+                walk_block_refs(uri, rest, bound, tparams, local_defs, global_defs, acc1)
+            },
+        },
+    }
+}
+
+partial fn walk_expr_refs(
+    uri: Str,
+    e: KExpr,
+    bound: Set<Str>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    match e {
+        KExpr::Unconstrained(t) => walk_type_refs(uri, t, tparams, local_defs, global_defs, acc),
+        KExpr::Var(x) => if Set::contains(bound, x) {
+            acc
+        } else {
+            emit_ref_if_found(uri, x, pick_span(span_of(x), span_of(e)), local_defs, global_defs, acc)
+        },
+        KExpr::Call(f, args) => {
+            let acc1 = if Set::contains(bound, f) {
+                acc
+            } else {
+                emit_ref_if_found(uri, f, pick_span(span_of(f), span_of(e)), local_defs, global_defs, acc)
+            };
+            walk_expr_list_refs(uri, args, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KExpr::StructLit(s, fs) => {
+            let acc1 = emit_ref_if_found(uri, s, pick_span(span_of(s), span_of(e)), local_defs, global_defs, acc);
+            walk_field_inits_refs(uri, fs, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KExpr::QualPath(m, _) => emit_ref_if_found(uri, m, pick_span(span_of(m), span_of(e)), local_defs, global_defs, acc),
+        KExpr::QualCall(m, _, args) => {
+            let acc1 = emit_ref_if_found(uri, m, pick_span(span_of(m), span_of(e)), local_defs, global_defs, acc);
+            walk_expr_list_refs(uri, args, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KExpr::QualStruct(m, _, fs) | KExpr::MachineInit(m, fs) | KExpr::MachineRun(m, fs) => {
+            let acc1 = emit_ref_if_found(uri, m, pick_span(span_of(m), span_of(e)), local_defs, global_defs, acc);
+            walk_field_inits_refs(uri, fs, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KExpr::Block(b) => walk_block_refs(uri, b, bound, tparams, local_defs, global_defs, acc).1,
+        KExpr::Tuple(first, rest) => {
+            let acc1 = walk_expr_refs(uri, first, bound, tparams, local_defs, global_defs, acc);
+            walk_expr_list_refs(uri, rest, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KExpr::List(es) => List::fold(es, acc, |a, el| match el {
+            KListElem::Expr(x) | KListElem::Spread(x) => walk_expr_refs(uri, x, bound, tparams, local_defs, global_defs, a),
+        }),
+        KExpr::Field(base, _) | KExpr::Index(base, _) | KExpr::Try(base) | KExpr::IsPat(base, _) | KExpr::Neg(base) | KExpr::Not(base) | KExpr::HandleEffect(base, _) => walk_expr_refs(uri, base, bound, tparams, local_defs, global_defs, acc),
+        KExpr::MethodCall(base, _, args) => {
+            let acc1 = walk_expr_refs(uri, base, bound, tparams, local_defs, global_defs, acc);
+            walk_expr_list_refs(uri, args, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KExpr::Handle(base, arms) => {
+            let acc1 = walk_expr_refs(uri, base, bound, tparams, local_defs, global_defs, acc);
+            List::fold(arms, acc1, |a, arm| match arm {
+                KHandleArm::Arm(sp, rhs) => walk_expr_refs(uri, rhs, bind_state_pat_vars(sp, bound), tparams, local_defs, global_defs, a),
+            })
+        },
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) | KExpr::Pipe(a, b) => {
+            let acc1 = walk_expr_refs(uri, a, bound, tparams, local_defs, global_defs, acc);
+            walk_expr_refs(uri, b, bound, tparams, local_defs, global_defs, acc1)
+        },
+        KExpr::If(KCondExpr::Wrap(c), tb, el) => {
+            let acc1 = walk_expr_refs(uri, c, bound, tparams, local_defs, global_defs, acc);
+            let acc2 = walk_block_refs(uri, tb, bound, tparams, local_defs, global_defs, acc1).1;
+            match el {
+                Option::Some(ee) => walk_expr_refs(uri, ee, bound, tparams, local_defs, global_defs, acc2),
+                Option::None => acc2,
+            }
+        },
+        KExpr::Match(KCondExpr::Wrap(scr), arms) => {
+            let acc1 = walk_expr_refs(uri, scr, bound, tparams, local_defs, global_defs, acc);
+            List::fold(arms, acc1, |a, arm| match arm {
+                KMatchArm::Arm(p, wh, rhs) => {
+                    let b1 = bind_pat_vars(p, bound);
+                    let (b2, a1) = match wh {
+                        Option::Some(wb) => walk_block_refs(uri, wb, b1, tparams, local_defs, global_defs, a),
+                        Option::None => (b1, a),
+                    };
+                    walk_expr_refs(uri, rhs, b2, tparams, local_defs, global_defs, a1)
+                },
+            })
+        },
+        KExpr::Lambda(ps, body) => walk_expr_refs(uri, body, bind_pat_list_vars(ps, bound), tparams, local_defs, global_defs, acc),
+        KExpr::Forall(x, _, body) | KExpr::Exists(x, _, body) => walk_expr_refs(uri, body, Set::insert(bound, x), tparams, local_defs, global_defs, acc),
+        KExpr::Let(p, opt_ty, val, body) => {
+            let acc1 = walk_opt_type_refs(uri, opt_ty, tparams, local_defs, global_defs, acc);
+            let acc2 = walk_expr_refs(uri, val, bound, tparams, local_defs, global_defs, acc1);
+            walk_expr_refs(uri, body, bind_pat_vars(p, bound), tparams, local_defs, global_defs, acc2)
+        },
+        _ => acc,
+    }
+}
+
+partial fn walk_state_expr_refs(
+    uri: Str,
+    se: KStateExpr,
+    bound: Set<Str>,
+    tparams: Set<Str>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    match se {
+        KStateExpr::Unit(_) => acc,
+        KStateExpr::Tuple(_, args) => walk_expr_list_refs(uri, args, bound, tparams, local_defs, global_defs, acc),
+        KStateExpr::Struct(_, fs) => walk_field_inits_refs(uri, fs, bound, tparams, local_defs, global_defs, acc),
+        KStateExpr::If(KCondExpr::Wrap(c), a, b) => {
+            let acc1 = walk_expr_refs(uri, c, bound, tparams, local_defs, global_defs, acc);
+            let acc2 = walk_state_expr_refs(uri, a, bound, tparams, local_defs, global_defs, acc1);
+            walk_state_expr_refs(uri, b, bound, tparams, local_defs, global_defs, acc2)
+        },
+        KStateExpr::Match(KCondExpr::Wrap(scr), arms) => {
+            let acc1 = walk_expr_refs(uri, scr, bound, tparams, local_defs, global_defs, acc);
+            List::fold(arms, acc1, |a, arm| match arm {
+                KStateMatchArm::Arm(p, target) => walk_state_expr_refs(uri, target, bind_pat_vars(p, bound), tparams, local_defs, global_defs, a),
+            })
+        },
+    }
+}
+
+fn walk_law_refs(
+    uri: Str,
+    ld: KLawDecl,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    let body = match ld {
+        KLawDecl::Law(_, b) | KLawDecl::LawUsing(_, b, _) | KLawDecl::Premise(_, b, _) => b,
+    };
+    match body {
+        KLawBody::Expr(e) => walk_expr_refs(uri, e, Set::empty(), Set::empty(), local_defs, global_defs, acc),
+        KLawBody::ForallSlice(es, m, _, e) => {
+            let acc1 = emit_ref_if_found(uri, m, span_of(m), local_defs, global_defs, acc);
+            let b0 = List::fold(list_pat_elem_list_vec(es), Set::empty(), |s, el| match el {
+                KListPatElem::Elem(p) => bind_pat_vars(p, s),
+                KListPatElem::RestBind(x) => Set::insert(s, x),
+                KListPatElem::RestWild => s,
+            });
+            walk_expr_refs(uri, e, b0, Set::empty(), local_defs, global_defs, acc1)
+        },
+        KLawBody::ForallVals(ps, e) => {
+            let acc1 = walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, acc);
+            walk_expr_refs(uri, e, bind_params_vars(ps, Set::empty()), Set::empty(), local_defs, global_defs, acc1)
+        },
+    }
+}
+
+fn walk_id_list_import_refs(
+    uri: Str,
+    ids: KIdList,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    match ids {
+        KIdList::Nil => acc,
+        KIdList::Single(n) => emit_ref_if_found(uri, n, span_of(n), Map::empty(), global_defs, acc),
+        KIdList::Cons(n, rest) => {
+            let acc1 = emit_ref_if_found(uri, n, span_of(n), Map::empty(), global_defs, acc);
+            walk_id_list_import_refs(uri, rest, global_defs, acc1)
+        },
+    }
+}
+
+fn opt_tparams_set(tps: KOptTypeParams) -> Set<Str> {
+    match tps {
+        KOptTypeParams::None => Set::empty(),
+        KOptTypeParams::Some(ids) => List::fold(id_list_vec(ids), Set::empty(), |s, x| Set::insert(s, x)),
+    }
+}
+
+fn walk_tapes_refs(
+    uri: Str,
+    ts: List<KTapeDecl>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    List::fold(ts, acc, |a, td| match td {
+        KTapeDecl::Rw(_, ty) | KTapeDecl::Ro(_, ty) => walk_type_refs(uri, ty, Set::empty(), local_defs, global_defs, a),
+        KTapeDecl::Spread(g) => emit_ref_if_found(uri, g, pick_span(span_of(g), span_of(td)), local_defs, global_defs, a),
+    })
+}
+
+fn walk_machine_refs(
+    uri: Str,
+    mitems: List<KMachineItem>,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    let tape_names = List::fold(mitems, Set::empty(), |s, mi| match mi {
+        KMachineItem::Tapes(ts) => List::fold(ts, s, |s2, td| match td {
+            KTapeDecl::Rw(n, _) | KTapeDecl::Ro(n, _) => Set::insert(s2, n),
+            KTapeDecl::Spread(_) => s2,
+        }),
+        _ => s,
+    });
+    List::fold(mitems, acc, |a, mi| match mi {
+        KMachineItem::Tapes(ts) => walk_tapes_refs(uri, ts, local_defs, global_defs, a),
+        KMachineItem::States(vs) => walk_variants_refs(uri, vs, Set::empty(), local_defs, global_defs, a),
+        KMachineItem::Rule(KRuleDecl::Rule(_, opt_ps, opt_rt, rbody, opt_wh)) => {
+            let ps = rule_params_vec(opt_ps);
+            let a1 = walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, a);
+            let a2 = walk_opt_type_refs(uri, opt_rt, Set::empty(), local_defs, global_defs, a1);
+            let b0 = bind_params_vars(ps, tape_names);
+            let trans = rule_body_trans(rbody);
+            let b1 = match trans {
+                Option::Some((sp, _)) => bind_state_pat_vars(sp, b0),
+                Option::None => b0,
+            };
+            let diffs = rule_body_diffs(rbody);
+            let b2 = List::fold(diffs, b1, |s, d| match d {
+                KTapeDiff::Read(_, p) | KTapeDiff::Write(_, p, _) => bind_pat_vars(p, s),
+            });
+            let (b3, a3) = match opt_wh {
+                Option::Some(wb) => walk_block_refs(uri, wb, b2, Set::empty(), local_defs, global_defs, a2),
+                Option::None => (b2, a2),
+            };
+            let a4 = match trans {
+                Option::Some((_, to_se)) => walk_state_expr_refs(uri, to_se, b3, Set::empty(), local_defs, global_defs, a3),
+                Option::None => a3,
+            };
+            List::fold(diffs, a4, |x, d| match d {
+                KTapeDiff::Read(_, _) => x,
+                KTapeDiff::Write(_, _, rhs) => walk_expr_refs(uri, rhs, b3, Set::empty(), local_defs, global_defs, x),
+            })
+        },
+    })
+}
+
+fn walk_top_item_refs(
+    uri: Str,
+    raw_item: KTopItem,
+    local_defs: Map<Str, DeclInfo>,
+    global_defs: Map<Str, DeclInfo>,
+    acc: List<IdeRef>,
+) -> List<IdeRef> {
+    let (_, item) = unwrap_pub_item(raw_item);
+    match item {
+        KTopItem::Import(_, ids) | KTopItem::ImportPkg(_, _, ids) => walk_id_list_import_refs(uri, ids, global_defs, acc),
+        KTopItem::Const(_, ty, val) => {
+            let acc1 = walk_type_refs(uri, ty, Set::empty(), local_defs, global_defs, acc);
+            walk_expr_refs(uri, val, Set::empty(), Set::empty(), local_defs, global_defs, acc1)
+        },
+        KTopItem::Struct(_, tps, fs) | KTopItem::LinearStruct(_, tps, fs) | KTopItem::AffineStruct(_, tps, fs) => walk_fields_refs(uri, fs, opt_tparams_set(tps), local_defs, global_defs, acc),
+        KTopItem::Enum(_, tps, vs) => walk_variants_refs(uri, vs, opt_tparams_set(tps), local_defs, global_defs, acc),
+        KTopItem::Fn(fd) => match fd {
+            KFnDecl::Fn(_, _, tps, ps, ret, req, body) | KFnDecl::PartialFn(_, _, tps, ps, ret, req, body) | KFnDecl::TransparentFn(_, _, tps, ps, ret, req, body) | KFnDecl::TransparentPartialFn(_, _, tps, ps, ret, req, body) => {
+                let tp = opt_tparams_set(tps);
+                let acc1 = walk_params_refs(uri, ps, tp, local_defs, global_defs, acc);
+                let acc2 = walk_type_refs(uri, ret, tp, local_defs, global_defs, acc1);
+                let b0 = bind_params_vars(ps, Set::empty());
+                let acc3 = match req {
+                    Option::Some(r) => walk_expr_refs(uri, r, b0, tp, local_defs, global_defs, acc2),
+                    Option::None => acc2,
+                };
+                walk_block_refs(uri, body, b0, tp, local_defs, global_defs, acc3).1
+            },
+        },
+        KTopItem::TapesGroup(_, ts) => walk_tapes_refs(uri, ts, local_defs, global_defs, acc),
+        KTopItem::Machine(md) => match md {
+            KMachineDecl::Machine(_, _, _, _, mitems) | KMachineDecl::Typed(_, _, _, _, _, mitems) => walk_machine_refs(uri, mitems, local_defs, global_defs, acc),
+        },
+        KTopItem::Effect(_, hs) => List::fold(hs, acc, |a, h| match h {
+            KHookItem::FnSig(_, _, ps, rt) => {
+                let a1 = walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, a);
+                walk_type_refs(uri, rt, Set::empty(), local_defs, global_defs, a1)
+            },
+            KHookItem::Law(ld) => walk_law_refs(uri, ld, local_defs, global_defs, a),
+        }),
+        KTopItem::Law(ld) => walk_law_refs(uri, ld, local_defs, global_defs, acc),
+        KTopItem::Mapping(_, a, b, _) => {
+            let acc1 = walk_type_refs(uri, a, Set::empty(), local_defs, global_defs, acc);
+            walk_type_refs(uri, b, Set::empty(), local_defs, global_defs, acc1)
+        },
+        KTopItem::Grammar(_, g_src, g_ast_ty, _) => {
+            let acc1 = emit_ref_if_found(uri, g_src, span_of(g_src), local_defs, global_defs, acc);
+            emit_ref_if_found(uri, g_ast_ty, span_of(g_ast_ty), local_defs, global_defs, acc1)
+        },
+        KTopItem::Query(_, ps, ret, body) => {
+            let acc1 = walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, acc);
+            let acc2 = walk_type_refs(uri, ret, Set::empty(), local_defs, global_defs, acc1);
+            walk_block_refs(uri, body, bind_params_vars(ps, Set::empty()), Set::empty(), local_defs, global_defs, acc2).1
+        },
+        KTopItem::Abi(_, _, xs) => List::fold(xs, acc, |a, x| match x {
+            KAbiItem::FnSig(_, ps, rt) => {
+                let a1 = walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, a);
+                walk_type_refs(uri, rt, Set::empty(), local_defs, global_defs, a1)
+            },
+            KAbiItem::RuleSig(_, ps, rt) => {
+                let a1 = walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, a);
+                walk_opt_type_refs(uri, rt, Set::empty(), local_defs, global_defs, a1)
+            },
+            KAbiItem::Law(ld) => walk_law_refs(uri, ld, local_defs, global_defs, a),
+        }),
+        KTopItem::Refinement(_, _, imp, spec, fs, _) => {
+            let acc1 = walk_type_refs(uri, imp, Set::empty(), local_defs, global_defs, acc);
+            let acc2 = walk_type_refs(uri, spec, Set::empty(), local_defs, global_defs, acc1);
+            List::fold(fs, acc2, |a, f| match f {
+                KRefineField::Map(e) => walk_expr_refs(uri, e, Set::empty(), Set::empty(), local_defs, global_defs, a),
+                _ => a,
+            })
+        },
+        KTopItem::LawGroup(_, _, ls) => List::fold(ls, acc, |a, ld| walk_law_refs(uri, ld, local_defs, global_defs, a)),
+        KTopItem::Relation(_, _, ps) => walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, acc),
+        KTopItem::TokensGroup(_, _) | KTopItem::UseLawGroup(_, _) | KTopItem::Pub(_) => acc,
+    }
+}
+
+fn collect_doc_refs(
+    uri: Str,
+    prog: KProgram,
+    global_defs: Map<Str, DeclInfo>,
+) -> List<IdeRef> {
+    let local_defs = index_decls(collect_doc_decls(uri, prog), Map::empty());
+    match prog {
+        KProgram::Program(items, tests) => {
+            let item_refs = List::fold(items, [], |acc, raw| walk_top_item_refs(uri, raw, local_defs, global_defs, acc));
+            List::fold(tests, item_refs, |acc, t| match t {
+                KTestDecl::Test(_, opt_with, body) => {
+                    let acc1 = match opt_with {
+                        Option::Some(KOptWith::With(hbs)) => List::fold(hbs, acc, |a, hb| match hb {
+                            KHookBind::Bind(_, _, args, ret) => {
+                                let a1 = walk_expr_list_refs(uri, args, Set::empty(), Set::empty(), local_defs, global_defs, a);
+                                walk_expr_refs(uri, ret, Set::empty(), Set::empty(), local_defs, global_defs, a1)
+                            },
+                        }),
+                        Option::None => acc,
+                    };
+                    walk_block_refs(uri, body, Set::empty(), Set::empty(), local_defs, global_defs, acc1).1
+                },
+            })
+        },
+    }
+}
+
+pub fn refs(files: List<(Str, Str)>) -> List<IdeRef> {
+    let docs = parse_files(files);
+    let global_defs = build_global_decl_index(docs);
+    List::fold(docs, [], |acc, doc| match doc {
+        ParsedDoc::ParseErr(_) => acc,
+        ParsedDoc::Ok(uri, prog) => List::concat(acc, collect_doc_refs(uri, prog, global_defs)),
+    })
+}
+
+// --- Hover (`ide::hover`) ---
+
+fn find_decl_by_uri_and_name(docs: List<ParsedDoc>, target_uri: Str, target_name: Str) -> Option<DeclInfo> {
+    List::fold(docs, Option::None, |found, doc| match found {
+        Option::Some(_) => found,
+        Option::None => match doc {
+            ParsedDoc::Ok(uri, prog) => if uri == target_uri {
+                List::fold(collect_doc_decls(uri, prog), Option::None, |f2, d| match f2 {
+                    Option::Some(_) => f2,
+                    Option::None => if d.name == target_name {
+                        Option::Some(d)
+                    } else {
+                        Option::None
+                    },
+                })
+            } else {
+                Option::None
+            },
+            ParsedDoc::ParseErr(_) => Option::None,
+        },
+    })
+}
+
+fn find_tightest_ref_at(doc_refs: List<IdeRef>, offset: U64) -> Option<IdeRef> {
+    List::fold(doc_refs, Option::None, |best, r| if span_contains_offset(r.use_span, offset) {
+        match best {
+            Option::None => Option::Some(r),
+            Option::Some(prev) => if span_len(r.use_span) < span_len(prev.use_span) {
+                Option::Some(r)
+            } else {
+                best
+            },
+        }
+    } else {
+        best
+    })
+}
+
+fn find_tightest_decl_at(decls: List<DeclInfo>, offset: U64) -> Option<(DeclInfo, Span)> {
+    let by_name = List::fold(decls, Option::None, |best, d| if span_contains_offset(d.def_span, offset) {
+        match best {
+            Option::None => Option::Some((d, d.def_span)),
+            Option::Some((_, prev_sp)) => if span_len(d.def_span) < span_len(prev_sp) {
+                Option::Some((d, d.def_span))
+            } else {
+                best
+            },
+        }
+    } else {
+        best
+    });
+    match by_name {
+        Option::Some(_) => by_name,
+        Option::None => List::fold(decls, Option::None, |best, d| if span_contains_offset(d.item_span, offset) {
+            match best {
+                Option::None => Option::Some((d, d.item_span)),
+                Option::Some((_, prev_sp)) => if span_len(d.item_span) < span_len(prev_sp) {
+                    Option::Some((d, d.item_span))
+                } else {
+                    best
+                },
+            }
+        } else {
+            best
+        }),
+    }
+}
+
+fn make_hover(uri: Str, sp: Span, detail: Str) -> IdeHover {
+    new IdeHover {
+        markdown: "```kayo\n" ++ detail ++ "\n```",
+        span: Option::Some(sp),
+        uri: Option::Some(uri),
+    }
+}
+
+pub fn hover(files: List<(Str, Str)>, uri: Str, offset: U64) -> Option<IdeHover> {
+    let docs = parse_files(files);
+    let global_defs = build_global_decl_index(docs);
+    let target_prog = List::fold(docs, Option::None, |found, doc| match found {
+        Option::Some(_) => found,
+        Option::None => match doc {
+            ParsedDoc::Ok(u, prog) => if u == uri {
+                Option::Some(prog)
+            } else {
+                Option::None
+            },
+            ParsedDoc::ParseErr(_) => Option::None,
+        },
+    });
+    match target_prog {
+        Option::None => Option::None,
+        Option::Some(prog) => {
+            let doc_refs = collect_doc_refs(uri, prog, global_defs);
+            match find_tightest_ref_at(doc_refs, offset) {
+                Option::Some(r) => {
+                    let ref_name = match r.name {
+                        Option::Some(n) => n,
+                        Option::None => "",
+                    };
+                    let detail = match r.def_uri {
+                        Option::Some(du) => match find_decl_by_uri_and_name(docs, du, ref_name) {
+                            Option::Some(d) => d.detail,
+                            Option::None => match Map::get(global_defs, ref_name) {
+                                Option::Some(d) => d.detail,
+                                Option::None => ref_name,
+                            },
+                        },
+                        Option::None => match Map::get(global_defs, ref_name) {
+                            Option::Some(d) => d.detail,
+                            Option::None => ref_name,
+                        },
+                    };
+                    Option::Some(make_hover(uri, r.use_span, detail))
+                },
+                Option::None => {
+                    let decls = collect_doc_decls(uri, prog);
+                    match find_tightest_decl_at(decls, offset) {
+                        Option::Some((d, hit_sp)) => Option::Some(make_hover(uri, hit_sp, d.detail)),
+                        Option::None => Option::None,
+                    }
+                },
+            }
+        },
+    }
+}

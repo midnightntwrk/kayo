@@ -15,6 +15,7 @@ import check::{check_program, check_program_typed, check_module_imports};
 import eval_base::{checked_int, euclid_mod, clamp_int, eval_fixed_width_qual};
 import eval::{eval_program_ast_ord};
 import lower_to_core::{lower_program_to_core_dump};
+import ide;
 
 pub fn parse_kayo_ok(src: Str) -> Bool {
     match KayoLang_parse_str(src) {
