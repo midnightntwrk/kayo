@@ -1,0 +1,21 @@
+// 394: a law over the steps of a generic machine reads the const argument of each run.
+machine Counter<const N: Nat> {
+    tapes {
+        x: Int,
+    }
+
+    rule add {
+        x: v => v + N,
+    } where {
+        requires v < 10;
+    }
+}
+
+law adds: forall [s1, s2] in Counter::steps. s2.tapes.x == s1.tapes.x + N;
+
+law stops_at_first: forall [a, .., b] in Counter::runs. b.tapes.x == N;
+
+test t {
+    let fours = Counter::<4>::run({ x: 0 });
+    (adds(fours), stops_at_first(fours))
+}

@@ -2821,3 +2821,151 @@ source = "machine M { tapes { v: U8 } }\nquery q(s: Trace<M>) -> U64 { List::len
 [[case]]
 expect = "type-mismatch"
 source = "machine M { tapes { v: U8 } }\nquery q(s: Trace<M>) -> U64 { List::<U8>::len(s) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<const N: Nat>(xs: List<Int>) -> List<Int> { List::map(xs, |N| 1) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<const N: Nat>(xs: List<Int>) -> Int { List::fold(xs, 0, |N, x| x) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<const N: Nat>(x: Int) -> Int { match x { N => 1 } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<const N: Nat>(x: List<Int>) -> Int { match x { [_, N @ ..] => 1, _ => 0 } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<const N: Nat>(x: Option<Int>) -> Bool { x is Option::Some(N) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<const N: Nat>() -> Bool { missing is Option::Some(N) }"
+
+[[case]]
+expect = "unresolved-name"
+source = "fn f<const N: Nat>() -> Int { let N = missing; 1 }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f<const N: Nat>() -> Int { let (a, N) = (1, 2); a }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { N: Int } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "tapes G { N: Int }\nmachine M<const N: Nat> { tapes { ..G } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { x: Int } rule r(N: Int) { x: v => v } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { x: Int } rule r { x: N => 1 } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { x: Int } rule r { x: v => 1 } where { let N = 1; } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { x: Int } states { A(Int), B } rule r: A(N) -> B { x: v => 1 } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { x: Int } states { A, B } rule r: A -> match 1 { N => B, _ => A } { x: v => 1 } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { x: Int } states { A(Int), B } rule r(k: Int): A(_) -> B { x: v => k } }\nfn f<const N: Nat>() -> Int { let r = M::run({ x: 0 }) handle { A(N) => r(N) }; 1 }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { x: Int } }\nlaw l: forall [N, s] in M::steps. true;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M<const N: Nat> { tapes { x: Int } }\nlaw l: forall [a, N @ .., b] in M::runs. true;"
+
+[[case]]
+expect = "ok"
+source = "machine M<const N: Nat> { tapes { x: Int } }\nlaw l: forall N: Int. N == N;"
+
+[[case]]
+expect = "ok"
+source = "fn f<const N: Nat>() -> Int { N + 1 }"
+
+[[case]]
+expect = "ok"
+source = "machine M<const N: Nat> { tapes { x: Int } rule r { x: v => v + N } }\nlaw l: forall [a, b] in M::steps. b.tapes.x == a.tapes.x + N;"
+
+[[case]]
+expect = "ok"
+source = "fn N() -> Int { 3 }\nfn f<const N: Nat>() -> Int { N() + N }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f<const N: Nat>() -> U8 { N }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f<const N: Nat>(x: U8) -> U8 { x + N }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f<const N: Nat>() -> Bool { N }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f<const N: Nat>() -> Int requires N { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "#[decreases(N == 1)]\nfn f<const N: Nat>() -> Int { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M<const N: Nat> { tapes { x: U8 } rule r { x: v => N } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M<const N: Nat> { tapes { x: Int } rule r { x: v => v + N } }\ntest t { M::init({ x: 0 }) }"
+
+[[case]]
+expect = "unresolved-name"
+source = "fn f<T>(x: T) -> Int { T }"
+
+[[case]]
+expect = "unresolved-name"
+source = "struct S<const N: Nat> { x: Int }\nfn f(s: S<3>) -> Int { N }"
+
+[[case]]
+expect = "unresolved-name"
+source = "law l: forall x: Int. x == N;"
+
+[[case]]
+expect = "unresolved-name"
+source = "machine M<T, const N: Nat> { tapes { x: T } }\nlaw l: forall [a, b] in M::steps. T == N;"
+
+[[case]]
+expect = "unresolved-name"
+source = "law_group G @ \"1\" { law l: forall x: Int. x == missing; }"
+
+[[case]]
+expect = "unresolved-name"
+source = "abi A { law l: forall x: Int. x == missing; }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "fn g<const N: Nat>() -> Int { N }\nfn f<const N: Nat>() -> Int { g::<N - 1>() }"
+
+[[case]]
+expect = "polymorphic-recursion"
+source = "fn f<const N: Nat>() -> Int { if N <= 0 { 0 } else { f::<N - 1>() } }"

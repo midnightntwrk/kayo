@@ -1,0 +1,8 @@
+// 396: a value parameter does not take the name of a const `Nat` parameter.
+fn f<const N: Nat>(N: Int) -> Int {
+    N
+}
+
+test t {
+    f::<4>(1)
+}

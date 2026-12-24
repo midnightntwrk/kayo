@@ -1,0 +1,12 @@
+// 388: a self-call at `N - 1` is polymorphic recursion, whatever condition guards it.
+partial fn countdown<const N: Nat>() -> Int {
+    if N <= 0 {
+        0
+    } else {
+        N + countdown::<N - 1>()
+    }
+}
+
+test t {
+    countdown::<4>()
+}

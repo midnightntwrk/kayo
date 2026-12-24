@@ -1198,6 +1198,7 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
         Node::Float(w, b) => Result::Ok(canon_float_val(w, b)),
         Node::Var(v) => need(lookup(e, v), "unbound-var"),
         Node::Const(n) => need(Map::get(w.constants, n), "unbound-var"),
+        Node::ConstParam(_) => Result::Err(Exit::Fault("unbound-const-param")),
         Node::Coerce(src, a) => convert(src, width(t), eval(a, e, w)?),
         Node::Pair(a, b) => Result::Ok(CoreVal::Pair(eval(a, e, w)?, eval(b, e, w)?)),
         Node::Some(a) => Result::Ok(CoreVal::Opt(Option::Some(eval(a, e, w)?))),

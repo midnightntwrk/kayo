@@ -1,0 +1,26 @@
+// 387: the expected type of a call gives its const `Nat` parameter a value, also in a callback.
+struct Word<const N: Nat> {
+    bits: List<Bool>,
+}
+
+fn is_two<const N: Nat>() -> Word<N> {
+    new Word { bits: [N == 2] }
+}
+
+fn made() -> Word<2> {
+    is_two()
+}
+
+fn sizes<const N: Nat>(ws: List<Word<N>>) -> List<Int> {
+    List::map(ws, |w| word_len(w))
+}
+
+fn word_len<const N: Nat>(w: Word<N>) -> Int {
+    N
+}
+
+test t {
+    let w: Word<2> = is_two();
+    let x: Word<3> = new Word { bits: [] };
+    (w.bits == [true], made() == w, sizes([x, x]))
+}

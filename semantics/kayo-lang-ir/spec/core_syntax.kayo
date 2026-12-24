@@ -110,6 +110,7 @@ pub grammar CoreDump: CoreLex <-> CoreProgram {
         "str" Quoted(s) <-> Node::Text(s);
         "var" v:VarId <-> Node::Var(v);
         "const" Name(n) <-> Node::Const(n);
+        "const_param" Name(n) <-> Node::ConstParam(n);
         "coerce" Name(w) x:CoreExpr <-> Node::Coerce(w, x);
         "pair" a:CoreExpr b:CoreExpr <-> Node::Pair(a, b);
         "some" x:CoreExpr <-> Node::Some(x);

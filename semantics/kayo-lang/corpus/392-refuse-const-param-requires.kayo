@@ -1,0 +1,8 @@
+// 392: a call where `requires` is false at its const argument is refused.
+fn below<const N: Nat>(k: Int) -> Int requires k < N {
+    k + N
+}
+
+test t {
+    below::<3>(3)
+}

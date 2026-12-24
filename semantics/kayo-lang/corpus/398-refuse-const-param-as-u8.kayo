@@ -1,0 +1,8 @@
+// 398: a const `Nat` parameter is an `Int`, so it is refused where a `U8` is needed.
+fn f<const N: Nat>() -> U8 {
+    N
+}
+
+test t {
+    f::<4>()
+}

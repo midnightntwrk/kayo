@@ -1,0 +1,12 @@
+// 400: a tape of type `T` gives the parts of a tuple that a variable holds the widths in `T`.
+machine G<T> {
+    tapes {
+        v: T,
+    }
+}
+
+test t {
+    let q = (200, 100);
+    let p = G::<(U8, U8)>::init({ v: q }).last.tapes.v;
+    p.0 + p.1
+}

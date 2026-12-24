@@ -2012,6 +2012,86 @@ file = "corpus/384-refuse-turbofish-push-bound-literal-overflow.kayo"
 expect = "refused:int-overflow"
 
 [[case]]
+id = "385-const-param-read"
+file = "corpus/385-const-param-read.kayo"
+expect = "ok:tuple(int(8), tuple(int(9), int(16)))"
+
+[[case]]
+id = "386-const-param-read-inferred"
+file = "corpus/386-const-param-read-inferred.kayo"
+expect = "ok:tuple(int(5), tuple(int(12), int(705)))"
+
+[[case]]
+id = "387-const-param-read-from-context"
+file = "corpus/387-const-param-read-from-context.kayo"
+expect = "ok:tuple(bool(true), tuple(bool(true), list([int(3), int(3)])))"
+
+[[case]]
+id = "388-refuse-const-param-shrinking-recursion"
+file = "corpus/388-refuse-const-param-shrinking-recursion.kayo"
+expect = "refused:polymorphic-recursion"
+
+[[case]]
+id = "389-const-param-shrinking-calls"
+file = "corpus/389-const-param-shrinking-calls.kayo"
+expect = "ok:int(10)"
+
+[[case]]
+id = "390-const-param-swapped-self-call"
+file = "corpus/390-const-param-swapped-self-call.kayo"
+expect = "ok:tuple(int(23), tuple(int(32), tuple(int(32), int(32))))"
+
+[[case]]
+id = "391-const-param-requires-decreases"
+file = "corpus/391-const-param-requires-decreases.kayo"
+expect = "ok:tuple(int(5), int(10))"
+
+[[case]]
+id = "392-refuse-const-param-requires"
+file = "corpus/392-refuse-const-param-requires.kayo"
+expect = "refused:fn-requires-failed"
+
+[[case]]
+id = "393-const-param-machine-rule"
+file = "corpus/393-const-param-machine-rule.kayo"
+expect = "ok:tuple(int(12), tuple(int(10), int(21)))"
+
+[[case]]
+id = "394-const-param-machine-law"
+file = "corpus/394-const-param-machine-law.kayo"
+expect = "ok:tuple(bool(true), bool(false))"
+
+[[case]]
+id = "395-const-param-hides-const"
+file = "corpus/395-const-param-hides-const.kayo"
+expect = "ok:tuple(int(4), bool(true))"
+
+[[case]]
+id = "396-refuse-const-param-shadow-param"
+file = "corpus/396-refuse-const-param-shadow-param.kayo"
+expect = "refused:duplicate-declaration"
+
+[[case]]
+id = "397-refuse-const-param-shadow-let"
+file = "corpus/397-refuse-const-param-shadow-let.kayo"
+expect = "refused:duplicate-declaration"
+
+[[case]]
+id = "398-refuse-const-param-as-u8"
+file = "corpus/398-refuse-const-param-as-u8.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "399-refuse-turbofish-push-bound-literal-sum"
+file = "corpus/399-refuse-turbofish-push-bound-literal-sum.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "400-refuse-generic-bound-tuple-tape-overflow"
+file = "corpus/400-refuse-generic-bound-tuple-tape-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"

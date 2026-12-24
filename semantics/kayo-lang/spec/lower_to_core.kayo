@@ -85,16 +85,14 @@ import check::{
     inst_target,
     inst_type,
     integer_type,
+    least_nats,
     member_bindings,
     member_fields,
     merge_components,
     substitute_type,
     type_arg,
-    v2_generic_params,
     v2_nat_form,
-    v2_nat_at,
     v2_nat_value,
-    v2_param_min,
     variant_name,
     with_generics
 };
@@ -107,7 +105,8 @@ import helpers::{
     pat_list_vec,
     signed_pat,
     turbofish_inst,
-    type_list_vec
+    type_list_vec,
+    v2_generic_params
 };
 
 struct LowerCtx {
@@ -348,28 +347,6 @@ partial fn expr_ty(t: Option<KType>, ctx: LowerCtx) -> CoreTy {
                 _ => CoreTy::Atom("Unknown"),
             },
         },
-    }
-}
-
-// `args` of the parameters `ps`, with the least value of its parameter for each undetermined const `Nat`.
-partial fn least_nats(ps: List<KGenericParam>, args: List<KType>) -> List<KType> {
-    match (ps, args) {
-        ([p, pr @ ..], [a, ar @ ..]) => {
-            let t = match (v2_param_min(p), a) {
-                (Option::Some(min), KType::Any) => KType::NatLit(min),
-                (Option::Some(min), KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _)) => match v2_nat_value(v2_nat_at(a, 0)) {
-                    Option::Some(n) => KType::NatLit(if n < min {
-                        min
-                    } else {
-                        n
-                    }),
-                    Option::None => a,
-                },
-                _ => a,
-            };
-            [t] ++ least_nats(pr, ar)
-        },
-        _ => args,
     }
 }
 
@@ -988,6 +965,7 @@ partial fn lower_inst(ts: List<KType>, target: KExpr, ctx: LowerCtx) -> Result<C
     let whole = inst_type(inst_target(target).1, ts);
     match target {
         KExpr::Call(name, args) => lower_generic_call(name, args, ts, ctx),
+        KExpr::Var(n) => Result::Ok(typed("Int", Node::ConstParam(n))),
         KExpr::QualCall("List", "fold", [base, rest @ ..]) => lower_fold([base] ++ rest, Option::Some(inst_base(whole, base, ctx.env, ctx.types, Map::empty())), ctx),
         KExpr::QualCall(ns, op, [base, rest @ ..]) => match qual_builtin(ns, op) {
             Option::Some(bop) => if builtin_constructor(op) {
@@ -1838,6 +1816,7 @@ fn render_node(node: Node) -> Str {
         Node::Text(s) => join_space(["str", s]),
         Node::Var(v) => join_space(["var", render_var(v)]),
         Node::Const(n) => join_space(["const", n]),
+        Node::ConstParam(n) => join_space(["const_param", n]),
         Node::Coerce(w, x) => join_space(["coerce", w, render_expr(x)]),
         Node::Pair(a, b) => join_space(["pair", render_expr(a), render_expr(b)]),
         Node::Some(x) => join_space(["some", render_expr(x)]),

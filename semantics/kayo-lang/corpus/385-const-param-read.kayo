@@ -1,0 +1,16 @@
+// 385: a const `Nat` parameter is a value of type `Int` in the body of its `fn`.
+fn width<const N: Nat>() -> Int {
+    N
+}
+
+fn next<const N: Nat>() -> Int {
+    N + 1
+}
+
+fn double<const N: Nat>() -> Int {
+    N * 2
+}
+
+test t {
+    (width::<8>(), next::<8>(), double::<8>())
+}

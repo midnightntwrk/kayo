@@ -10,6 +10,9 @@ import ast::{
     KFieldInit,
     KFieldPat,
     KFieldPatList,
+    KGenericParam,
+    KGenericParamList,
+    KGenericParams,
     KHookBind,
     KIdList,
     KListElem,
@@ -516,7 +519,7 @@ pub partial fn format_val(ord: DeclOrder, v: KVal) -> Str {
             "ctor(" ++ en ++ "::" ++ vn ++ "(" ++ format_val_list(ord, args) ++ "))"
         },
         KVal::CtorStruct(en, vn, fs) => "ctor_struct(" ++ en ++ "::" ++ vn ++ "{" ++ format_struct_fields(ord, Map::entries(fs)) ++ "})",
-        KVal::Step(m, tps, st, ev) => "step(" ++ m ++ ", state=" ++ format_val(ord, st) ++ ", tapes={" ++ format_struct_fields(ord, Map::entries(tps)) ++ "}, event=" ++ format_val(ord, ev) ++ ")",
+        KVal::Step(m, tps, st, ev) => "step(" ++ m ++ ", state=" ++ format_val(ord, st) ++ ", tapes={" ++ format_struct_fields(ord, Map::entries(declared_tapes(tps))) ++ "}, event=" ++ format_val(ord, ev) ++ ")",
         KVal::Pool(m, next_id, items) => "struct(Pool__" ++ m ++ "{items: map({" ++ format_pool_entries(ord, Map::entries(items)) ++ "}), next_id: int(" ++ Int::to_str(next_id) ++ ")})",
         KVal::Closure(_, _, _) => "closure",
     }
@@ -1010,4 +1013,42 @@ pub partial fn resolve_return(b: KBlock, ty: KType) -> KBlock {
         KBlock::ExprSeq(e, rest) => KBlock::ExprSeq(e, resolve_return(rest, ty)),
         KBlock::Empty => b,
     }
+}
+
+pub fn v2_param_list(ps: KGenericParamList) -> List<KGenericParam> {
+    match ps {
+        KGenericParamList::Single(p) => [p],
+        KGenericParamList::Cons(p, rest) => List::concat([p], v2_param_list(rest)),
+    }
+}
+
+pub fn v2_generic_params(g: KGenericParams) -> List<KGenericParam> {
+    match g {
+        KGenericParams::None => [],
+        KGenericParams::Some(ps) => v2_param_list(ps),
+    }
+}
+
+pub fn v2_param_name(p: KGenericParam) -> Str {
+    match p {
+        KGenericParam::Type(n) | KGenericParam::Bound(n, _) | KGenericParam::RefBound(n, _, _) | KGenericParam::ConstNat(n) | KGenericParam::ConstNatGe(n, _) => n,
+    }
+}
+
+// Least value of the const `Nat` parameter `p`; `None` for a parameter that takes a type.
+pub fn v2_param_min(p: KGenericParam) -> Option<Int> {
+    match p {
+        KGenericParam::ConstNat(_) => Option::Some(0),
+        KGenericParam::ConstNatGe(_, min) => Option::Some(min),
+        KGenericParam::Type(_) | KGenericParam::Bound(_, _) | KGenericParam::RefBound(_, _, _) => Option::None,
+    }
+}
+
+// The tapes of a step that its machine declares.
+pub fn declared_tapes(tps: Map<Str, KVal>) -> Map<Str, KVal> {
+    List::fold(Map::entries(tps), tps, |acc, e| if Str::starts_with(e.0, "#") {
+        Map::remove(acc, e.0)
+    } else {
+        acc
+    })
 }
