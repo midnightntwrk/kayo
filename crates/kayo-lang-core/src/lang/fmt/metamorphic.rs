@@ -12,7 +12,7 @@
 //! 8. DFA/LR merge-hazard sweep
 //! 9. Negative & adversarial trivia sweep
 
-use crate::lang::cst::{GrammarCstResult, parse_grammar_cst_with_runtime};
+use crate::lang::cst::{EbnfListKind, GrammarCstResult, GrammarProdMeta, parse_grammar_cst_with_runtime};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
 use crate::lang::fmt::generic::{
     CompiledFormatPolicy, GenericFormatDetailed, PF_MAYBE_STEERABLE,
@@ -24,6 +24,7 @@ use crate::lang::fmt::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
     check_verbatim_regions_fidelity_arena, synthesize_crlf_from_arena,
 };
+use crate::lang::grammar_lr::CfgSym;
 use crate::lang::syntax_tree::NodeId;
 use std::sync::OnceLock;
 
@@ -879,6 +880,9 @@ fn widen_token_gaps(parsed: &GrammarCstResult, src: &str) -> String {
 
 /// Operator 3: Declaration-isolation monotonicity (`fmt(A + "\n\n" + B)` preserves isolated
 /// `fmt(A)` and `fmt(B)` when neither declaration belongs to a compact `group` family).
+///
+/// When no pair of declarations parses on its own, the pairs are checked inside the header and
+/// suffix of the corpus document that they come from.
 #[expect(
     clippy::too_many_lines,
     reason = "checks both clean and interior-commented declaration isolation monotonicity"
@@ -891,12 +895,14 @@ fn op_decl_isolation_monotonicity(
 ) -> MetamorphicOpResult {
     const ID: &str = "metamorphic::decl-isolation-monotonicity";
     let mut probes = 0usize;
+    let mut parsed_any = false;
     let mut decls: Vec<String> = Vec::new();
     for &src in sources.iter().take(6) {
         let parsed = parse_grammar_cst_with_runtime(rt, src, false);
         if !parsed.is_ok() {
             continue;
         }
+        parsed_any = true;
         let mut items = Vec::new();
         collect_top_decls(&parsed, parsed.arena.root, &mut items);
         for nid in items {
@@ -940,36 +946,16 @@ fn op_decl_isolation_monotonicity(
     // Also synthesize one interior-commented variant of `decls[0]` (injecting a comment before an
     // interior `;` or `}` token inside a clean decl) so comment-induced cross-declaration state
     // leaks are caught without slicing comments from original file headers!
-    if let (Some(lp), Some(first_decl)) = (detect_line_comment_prefix(rt), decls.first().cloned()) {
-        let p0 = parse_grammar_cst_with_runtime(rt, &first_decl, false);
-        if p0.is_ok() {
-            for tok in &p0.arena.tokens {
-                let s = tok.text_start as usize;
-                let e = s + tok.text_len as usize;
-                if tok.text_len > 0
-                    && s > 0
-                    && e < first_decl.len()
-                    && first_decl.is_char_boundary(s)
-                    && first_decl.is_char_boundary(e)
-                    && matches!(&first_decl[s..e], ";" | "}")
-                {
-                    let commented = format!(
-                        "{}\n{lp} interior-isolation-probe\n{}",
-                        &first_decl[..s],
-                        &first_decl[s..]
-                    );
-                    let pc = parse_grammar_cst_with_runtime(rt, &commented, false);
-                    if pc.is_ok()
-                        && let Ok(det) =
-                            format_parsed_with_runtime(rt, policy, &commented, &pc, None, false)
-                    {
-                        // Insert at index 0 so the interior-commented decl is tested in position A
-                        // (before clean decl B) — catching forward cross-declaration state leaks!
-                        decls.insert(0, det.formatted);
-                    }
-                    break;
-                }
-            }
+    if let (Some(lp), Some(first_decl)) = (detect_line_comment_prefix(rt), decls.first().cloned())
+        && let Some(commented) = inject_interior_comment(rt, &first_decl, 0..first_decl.len(), lp)
+    {
+        let pc = parse_grammar_cst_with_runtime(rt, &commented, false);
+        if pc.is_ok()
+            && let Ok(det) = format_parsed_with_runtime(rt, policy, &commented, &pc, None, false)
+        {
+            // Insert at index 0 so the interior-commented decl is tested in position A
+            // (before clean decl B) — catching forward cross-declaration state leaks!
+            decls.insert(0, det.formatted);
         }
     }
 
@@ -1010,12 +996,353 @@ fn op_decl_isolation_monotonicity(
         }
     }
 
+    let mut failure = None;
+    if probes == 0 {
+        (probes, failure) = headered_decl_isolation(rt, policy, sources, verify_kayo_parser);
+    }
     MetamorphicOpResult {
         id: ID,
         probes,
-        not_applicable: false,
-        failure: None,
+        not_applicable: probes == 0 && parsed_any && !has_reachable_list(rt),
+        failure,
     }
+}
+
+/// `src` with a line comment before the first `;` or `}` token of `span` that neither starts
+/// `span` nor ends `src`.
+fn inject_interior_comment(
+    rt: &CompiledGrammarRuntime,
+    src: &str,
+    span: std::ops::Range<usize>,
+    line_prefix: &str,
+) -> Option<String> {
+    let parsed = parse_grammar_cst_with_runtime(rt, src, false);
+    if !parsed.is_ok() {
+        return None;
+    }
+    parsed.arena.tokens.iter().find_map(|tok| {
+        let s = tok.text_start as usize;
+        let e = s + tok.text_len as usize;
+        (s > span.start && e <= span.end && e < src.len() && matches!(src.get(s..e), Some(";" | "}"))).then(|| {
+            format!(
+                "{}\n{line_prefix} interior-isolation-probe\n{}",
+                &src[..s],
+                &src[s..]
+            )
+        })
+    })
+}
+
+/// Whether the grammar has a separator-free recursive-list production reachable from its start
+/// symbol.
+fn has_reachable_list(rt: &CompiledGrammarRuntime) -> bool {
+    let is_decl_list =
+        |m: &GrammarProdMeta| m.is_recursive_list && m.default_sep.is_none();
+    let cfg = &rt.table.cfg;
+    if cfg.prods.len() != rt.prod_meta.len() {
+        return rt.prod_meta.iter().any(is_decl_list);
+    }
+    let mut seen = std::collections::BTreeSet::from([0usize]);
+    let mut pending = vec![0usize];
+    while let Some(nt) = pending.pop() {
+        for (prod, meta) in cfg.prods.iter().zip(rt.prod_meta.iter()) {
+            if prod.lhs != nt {
+                continue;
+            }
+            if is_decl_list(meta) {
+                return true;
+            }
+            for sym in &prod.rhs {
+                if let CfgSym::NonTerm(next) = sym
+                    && seen.insert(*next)
+                {
+                    pending.push(*next);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// A separator-free declaration list of a document.
+struct DeclList {
+    /// Position among the lists of the same document node.
+    ordinal: usize,
+    nonterm: String,
+    /// Kind and trimmed source span of each declaration, in order.
+    items: Vec<(crate::lang::syntax_tree::SyntaxKind, std::ops::Range<usize>)>,
+}
+
+/// Lists directly under the outermost node of `cst` that has any, whose text is only
+/// declarations and whitespace.
+fn top_decl_lists(cst: &GrammarCstResult, src: &str) -> Vec<DeclList> {
+    let child_nodes = |node: NodeId| {
+        cst.arena
+            .node_children(node)
+            .iter()
+            .filter_map(|el| el.as_node())
+            .collect::<Vec<_>>()
+    };
+    let list_meta = |node: NodeId| {
+        cst.prod_info(cst.arena.node(node).kind)
+            .filter(|m| m.is_recursive_list)
+    };
+    let mut doc = cst.arena.root;
+    let children = loop {
+        let children = child_nodes(doc);
+        match children.as_slice() {
+            [only] if list_meta(*only).is_none() => doc = *only,
+            _ => break children,
+        }
+    };
+    let lists = children.into_iter().filter(|&n| list_meta(n).is_some());
+    let mut out = Vec::new();
+    for (ordinal, list) in lists.enumerate() {
+        let Some(meta) = list_meta(list).filter(|m| m.default_sep.is_none()) else {
+            continue;
+        };
+        let mut items = Vec::new();
+        let mut pending = vec![list];
+        while let Some(node) = pending.pop() {
+            let continues = node == list
+                || list_meta(node).is_some_and(|m| {
+                    m.nonterm == meta.nonterm
+                        || (m.ebnf_list == EbnfListKind::Many
+                            && meta.ebnf_list == EbnfListKind::Many)
+                });
+            if continues {
+                pending.extend(child_nodes(node).into_iter().rev());
+                continue;
+            }
+            let n = cst.arena.node(node);
+            let start = n.full_start as usize;
+            let Some(text) = src.get(start..start + n.full_len as usize) else {
+                continue;
+            };
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let start = start + (text.len() - text.trim_start().len());
+                items.push((n.kind, start..start + trimmed.len()));
+            }
+        }
+        let n = cst.arena.node(list);
+        let mut pos = n.full_start as usize;
+        let end = pos + n.full_len as usize;
+        let mut only_items = true;
+        for (_, span) in &items {
+            only_items &= src.get(pos..span.start).is_some_and(|gap| gap.trim().is_empty());
+            pos = span.end;
+        }
+        if only_items && src.get(pos..end).is_some_and(|gap| gap.trim().is_empty()) {
+            out.push(DeclList {
+                ordinal,
+                nonterm: meta.nonterm.clone(),
+                items,
+            });
+        }
+    }
+    out
+}
+
+/// A declaration formatted as the only one of its document.
+struct FramedDecl {
+    text: String,
+    /// Whitespace before the declaration on its first line, empty when other text precedes it.
+    indent: String,
+}
+
+/// Whether `gap`, the text between two adjacent declarations, is a separation that leaks nothing
+/// into either: `indent` is the indentation that the second one has in isolation.
+fn is_isolated_gap(gap: &str, indent: &str) -> bool {
+    match gap.strip_prefix('\n') {
+        Some(rest) => rest.strip_prefix('\n').unwrap_or(rest) == indent,
+        None => indent.is_empty() && matches!(gap, "" | " "),
+    }
+}
+
+/// The part of a document around one declaration list.
+#[derive(PartialEq, Eq)]
+struct DeclFrame {
+    prefix: String,
+    suffix: String,
+    ordinal: usize,
+    nonterm: String,
+}
+
+impl DeclFrame {
+    /// Document that holds only `decls` in the list, and the span of `decls` in it.
+    fn document(&self, decls: &str) -> (String, std::ops::Range<usize>) {
+        let mut doc = self.prefix.clone();
+        if !doc.is_empty() {
+            doc.push_str("\n\n");
+        }
+        let start = doc.len();
+        doc.push_str(decls);
+        let span = start..doc.len();
+        doc.push('\n');
+        doc.push_str(&self.suffix);
+        (doc, span)
+    }
+
+    /// Spans of the declarations of the list in the document `src`.
+    fn decl_spans(
+        &self,
+        rt: &CompiledGrammarRuntime,
+        src: &str,
+    ) -> Option<Vec<std::ops::Range<usize>>> {
+        let parsed = parse_grammar_cst_with_runtime(rt, src, false);
+        if !parsed.is_ok() {
+            return None;
+        }
+        top_decl_lists(&parsed, src)
+            .into_iter()
+            .find(|l| l.ordinal == self.ordinal && l.nonterm == self.nonterm)
+            .map(|l| l.items.into_iter().map(|(_, span)| span).collect())
+    }
+
+    /// Canonical form of the only declaration of the document `src`, whose CST is `parsed`.
+    fn format_single(
+        &self,
+        rt: &CompiledGrammarRuntime,
+        policy: &CompiledFormatPolicy,
+        src: &str,
+        parsed: &GrammarCstResult,
+    ) -> Option<FramedDecl> {
+        if !parsed.is_ok() {
+            return None;
+        }
+        let formatted = format_parsed_with_runtime(rt, policy, src, parsed, None, false)
+            .ok()?
+            .formatted;
+        let spans = self.decl_spans(rt, &formatted)?;
+        let [span] = spans.as_slice() else {
+            return None;
+        };
+        let line = formatted[..span.start].rfind('\n').map_or(0, |at| at + 1);
+        let lead = &formatted[line..span.start];
+        let indented = lead.bytes().all(|b| matches!(b, b' ' | b'\t'));
+        Some(FramedDecl {
+            text: formatted[span.clone()].to_owned(),
+            indent: if indented { lead } else { "" }.to_owned(),
+        })
+    }
+}
+
+/// Collect up to 4 canonical declarations for each comment-free frame of `sources`, each formatted
+/// as the only declaration of its frame.
+fn collect_framed_decls(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    sources: &[&str],
+) -> Vec<(DeclFrame, Vec<FramedDecl>)> {
+    let mut frames: Vec<(DeclFrame, Vec<FramedDecl>)> = Vec::new();
+    for &src in sources.iter().take(12) {
+        let parsed = parse_grammar_cst_with_runtime(rt, src, false);
+        if !parsed.is_ok() {
+            continue;
+        }
+        for list in top_decl_lists(&parsed, src) {
+            let (Some((_, first)), Some((_, last))) = (list.items.first(), list.items.last())
+            else {
+                continue;
+            };
+            let frame = DeclFrame {
+                prefix: src[..first.start].trim_end().to_owned(),
+                suffix: src[last.end..].trim_start().to_owned(),
+                ordinal: list.ordinal,
+                nonterm: list.nonterm,
+            };
+            let index = frames
+                .iter()
+                .position(|(known, _)| *known == frame)
+                .unwrap_or_else(|| {
+                    frames.push((frame, Vec::new()));
+                    frames.len() - 1
+                });
+            let (frame, decls) = &mut frames[index];
+            for (kind, span) in list.items {
+                if decls.len() >= 4 {
+                    break;
+                }
+                let grouped = policy
+                    .prod_info_for(kind)
+                    .is_some_and(|(_, pf)| pf.group_mask != 0);
+                if grouped || span.len() > 512 {
+                    continue;
+                }
+                let (doc, _) = frame.document(&src[span]);
+                let single = parse_grammar_cst_with_runtime(rt, &doc, false);
+                if !single.is_ok() || single.arena.node(single.arena.root).has_comments() {
+                    continue;
+                }
+                decls.extend(frame.format_single(rt, policy, &doc, &single));
+            }
+        }
+    }
+    frames
+}
+
+/// Check declaration isolation on pairs of declarations inside the frame of their document.
+fn headered_decl_isolation(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    sources: &[&str],
+    verify_kayo_parser: bool,
+) -> (usize, Option<String>) {
+    let mut probes = 0usize;
+    let line_prefix = detect_line_comment_prefix(rt);
+    for (frame, mut decls) in collect_framed_decls(rt, policy, sources) {
+        let commented = line_prefix.and_then(|lp| {
+            decls.iter().find_map(|decl| {
+                let (doc, span) = frame.document(&decl.text);
+                let doc = inject_interior_comment(rt, &doc, span, lp)?;
+                let parsed = parse_grammar_cst_with_runtime(rt, &doc, false);
+                frame.format_single(rt, policy, &doc, &parsed)
+            })
+        });
+        if let Some(commented) = commented {
+            decls.insert(0, commented);
+        }
+        for (i, a) in decls.iter().enumerate() {
+            for (j, b) in decls.iter().enumerate().skip(i + 1) {
+                let (combined, _) = frame.document(&format!("{}\n\n{}", a.text, b.text));
+                let parsed = parse_grammar_cst_with_runtime(rt, &combined, false);
+                if !parsed.is_ok() {
+                    continue;
+                }
+                probes += 1;
+                let det = match verify_metamorphic_candidate(
+                    rt,
+                    policy,
+                    &combined,
+                    &parsed,
+                    verify_kayo_parser,
+                ) {
+                    Ok(det) => det,
+                    Err(err) => {
+                        let detail = format!("headered decl pair ({i}, {j}) failed: {err}");
+                        return (probes, Some(detail));
+                    }
+                };
+                let isolated = frame
+                    .decl_spans(rt, &det.formatted)
+                    .is_some_and(|spans| match spans.as_slice() {
+                        [fa, fb] => {
+                            det.formatted[fa.clone()] == *a.text
+                                && det.formatted[fb.clone()] == *b.text
+                                && is_isolated_gap(&det.formatted[fa.end..fb.start], &b.indent)
+                        }
+                        _ => false,
+                    });
+                if !isolated {
+                    let detail =
+                        format!("headered declaration pair ({i}, {j}) broke isolation monotonicity");
+                    return (probes, Some(detail));
+                }
+            }
+        }
+    }
+    (probes, None)
 }
 
 fn collect_top_decls(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>) {
@@ -1857,5 +2184,158 @@ mod tests {
                 assert!(suite.inconclusive().iter().any(|f| f.starts_with(id)));
             }
         }
+    }
+
+    fn isolation(spec: &str, sources: &[&str]) -> MetamorphicOpResult {
+        let core = crate::lang::elaborate_spec(spec).expect("grammar");
+        let g = &core.grammars[0];
+        let rt = g.runtime_cache.runtime(g);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(g);
+        op_decl_isolation_monotonicity(&rt, &policy, sources, false)
+    }
+
+    const HEADERED: &str = r#"
+enum Doc { Doc(List<Str>, List<Item>) }
+enum Item { Item(Str, List<Str>) }
+tokens HLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar Headered: HLex <-> Doc {
+    Doc { "[" attrs:{Ident ","}* "]" items:Item+ SUFFIX <-> Doc::Doc(attrs, items); }
+    Item { "item" Ident(n) "{" xs:{Ident ","}* "}" <-> Item::Item(n, xs); }
+    format { blank_line Doc::Doc.items; }
+}
+"#;
+
+    #[test]
+    fn headered_declarations_are_checked_inside_their_document() {
+        for (suffix, tail) in [("", ""), ("\"end\"", "end")] {
+            let spec = HEADERED.replace("SUFFIX", suffix);
+            let pair = format!("[x,y]item a{{p,q}}\n item b{{}}{tail}");
+            let r = isolation(&spec, &[&pair]);
+            assert_eq!((r.probes, r.not_applicable), (3, false), "{r:?}");
+            assert_eq!(r.failure, None);
+
+            let one = format!("[]item a{{}} {tail}");
+            let other = format!("[]\nitem b{{}} {tail}");
+            let r = isolation(&spec, &[&one, &other]);
+            assert_eq!((r.probes, r.failure), (3, None));
+
+            let commented = format!("// header\n{pair}");
+            let r = isolation(&spec, &[&commented]);
+            assert_eq!(r.verdict(), MetamorphicVerdict::Inconclusive, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn header_only_probes_compare_the_commented_declaration() {
+        let spec = HEADERED.replace("SUFFIX", "");
+        let core = crate::lang::elaborate_spec(&spec).expect("grammar");
+        let g = &core.grammars[0];
+        let rt = g.runtime_cache.runtime(g);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(g);
+        let frames = collect_framed_decls(&rt, &policy, &["[x] item a{p} item b{}"]);
+        let [(frame, decls)] = frames.as_slice() else {
+            panic!("one frame");
+        };
+        assert_eq!((frame.prefix.as_str(), decls.len()), ("[x]", 2));
+        let (doc, span) = frame.document(&decls[0].text);
+        let doc = inject_interior_comment(&rt, &doc, span, "//").expect("closing brace");
+        let parsed = parse_grammar_cst_with_runtime(&rt, &doc, false);
+        let commented = frame
+            .format_single(&rt, &policy, &doc, &parsed)
+            .expect("formatted")
+            .text;
+        assert!(commented.starts_with("item a"), "{commented}");
+        assert!(commented.contains("// interior-isolation-probe"), "{commented}");
+    }
+
+    #[test]
+    fn leaked_whitespace_between_declarations_is_rejected() {
+        for gap in ["", " ", "\n", "\n\n"] {
+            assert!(is_isolated_gap(gap, ""), "{gap:?}");
+        }
+        for gap in ["\n    ", "\n\n    "] {
+            assert!(is_isolated_gap(gap, "    "), "{gap:?}");
+        }
+        for gap in ["\n\n    ", "\n ", "  \n\n", " \n", "\t", "  ", "\n\n\n", "\n \n"] {
+            assert!(!is_isolated_gap(gap, ""), "{gap:?}");
+        }
+        for gap in ["", " ", "    ", "\n\n", "\n  ", "\n\n        ", "  \n\n    "] {
+            assert!(!is_isolated_gap(gap, "    "), "{gap:?}");
+        }
+    }
+
+    #[test]
+    fn indented_declarations_keep_their_isolated_indentation() {
+        let spec = r#"
+enum Doc { Doc(Str, List<Item>) }
+enum Item { Item(Str, List<Str>) }
+tokens HLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar Nested: HLex <-> Doc {
+    Doc { "module" Ident(n) "{" items:Item+ "}" <-> Doc::Doc(n, items); }
+    Item { "item" Ident(n) "{" xs:{Ident ","}* "}" <-> Item::Item(n, xs); }
+    format { blank_line Doc::Doc.items; }
+}
+"#;
+        let src = "module m { item a{p} item b{} }";
+        let core = crate::lang::elaborate_spec(spec).expect("grammar");
+        let g = &core.grammars[0];
+        let rt = g.runtime_cache.runtime(g);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(g);
+        let frames = collect_framed_decls(&rt, &policy, &[src]);
+        let [(_, decls)] = frames.as_slice() else {
+            panic!("one frame");
+        };
+        assert_eq!(decls.len(), 2);
+        for decl in decls {
+            assert_eq!(decl.indent, "    ", "{}", decl.text);
+        }
+        let r = isolation(spec, &[src]);
+        assert_eq!((r.probes, r.failure), (3, None));
+    }
+
+    #[test]
+    fn separator_only_grammar_is_not_applicable() {
+        let spec = r#"
+enum Json { Arr(List<Json>), Word(Str) }
+tokens JLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar Arrays: JLex <-> Json {
+    "[" xs:{Arrays ","}* "]" <-> Json::Arr(xs);
+    Ident(x) <-> Json::Word(x);
+}
+"#;
+        let r = isolation(spec, &["[a, [b, c]]"]);
+        assert_eq!(r.verdict(), MetamorphicVerdict::NotApplicable, "{r:?}");
+        let r = isolation(spec, &["[a,"]);
+        assert_eq!(r.verdict(), MetamorphicVerdict::Inconclusive, "{r:?}");
+    }
+
+    #[test]
+    fn grammar_without_a_repeatable_declaration_is_not_applicable() {
+        let spec = r#"
+enum E { Neg(E), Var(Str) }
+tokens ELex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar Single: ELex <-> E {
+    "neg" "(" e:E ")" "." <-> E::Neg(e);
+    Ident(x) <-> E::Var(x);
+}
+"#;
+        let r = isolation(spec, &["neg(x)."]);
+        assert_eq!(r.verdict(), MetamorphicVerdict::NotApplicable, "{r:?}");
+        let r = isolation(spec, &["neg("]);
+        assert_eq!(r.verdict(), MetamorphicVerdict::Inconclusive, "{r:?}");
     }
 }

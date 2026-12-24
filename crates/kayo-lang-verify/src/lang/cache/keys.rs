@@ -961,12 +961,14 @@ pub struct LeanPackageAuditKey<'a> {
     pub sandboxed: bool,
     /// Whether every external kernel checker must have replayed the package (`--paranoid`).
     pub paranoid: bool,
+    /// Module roots that the audit permitted to import `KoreLean`.
+    pub kore_lean_roots: &'a [String],
     /// Law IDs and exact statements in sorted order.
     pub statements: &'a BTreeMap<String, String>,
 }
 
 impl LeanPackageAuditKey<'_> {
-    namespace!("hillclimb-lean-package-audit", 5);
+    namespace!("hillclimb-lean-package-audit", 7);
 
     /// Key under this process's trust base for the evidence policy
     /// ([`crate::lang::backend::lean::audit::trust_base_digest`]); an unresolvable trust base keys
@@ -979,7 +981,8 @@ impl LeanPackageAuditKey<'_> {
         self.to_cache_key_with_trust_base(toolchain, trust_base)
     }
 
-    /// Encode the evidence policy, the trust base, and each statement under its law ID.
+    /// Encode the evidence policy, the trust base, the counted module roots, and each statement
+    /// under its law ID.
     #[must_use]
     pub fn to_cache_key_with_trust_base(
         &self,
@@ -990,11 +993,14 @@ impl LeanPackageAuditKey<'_> {
             package_digest,
             sandboxed,
             paranoid,
+            kore_lean_roots,
             statements,
         } = *self;
         let policy = [u8::from(sandboxed), u8::from(paranoid)];
         let trust = tagged(trust_base.as_ref().map(|d| &d.as_bytes()[..]));
-        let mut parts: Vec<&[u8]> = vec![package_digest.as_bytes(), &policy, &trust];
+        let root_count = (kore_lean_roots.len() as u64).to_le_bytes();
+        let mut parts: Vec<&[u8]> = vec![package_digest.as_bytes(), &policy, &trust, &root_count];
+        parts.extend(kore_lean_roots.iter().map(String::as_bytes));
         for (id, statement) in statements {
             parts.extend([id.as_bytes(), statement.as_bytes()]);
         }

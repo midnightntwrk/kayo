@@ -855,7 +855,13 @@ fn audit_prepared_driver<'scope>(
             scope.spawn(move || {
                 let start = std::time::Instant::now();
                 let result =
-                    super::properties::live_audit(&dir, base_core, opts.paranoid, lean_cache);
+                    super::properties::live_audit(
+                        &dir,
+                        base_core,
+                        opts.paranoid,
+                        &flow_meta.audit.lean_kore_equiv_roots,
+                        lean_cache,
+                    );
                 (result, start.elapsed())
             })
         });
