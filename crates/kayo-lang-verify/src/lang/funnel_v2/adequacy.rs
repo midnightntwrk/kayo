@@ -312,7 +312,8 @@ fn same_expr(a: &Expr, b: &Expr) -> bool {
         (Expr::Var(x, _), Expr::Var(y, _)) => x.id == y.id,
         (Expr::Int(x, _), Expr::Int(y, _)) => x == y,
         (Expr::Bool(x, _), Expr::Bool(y, _)) => x == y,
-        (Expr::Const(x, _), Expr::Const(y, _)) => x == y,
+        (Expr::Const(x, _), Expr::Const(y, _))
+        | (Expr::ConstParam { name: x, .. }, Expr::ConstParam { name: y, .. }) => x == y,
         (
             Expr::Field {
                 base: b1,

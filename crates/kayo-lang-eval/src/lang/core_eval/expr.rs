@@ -48,6 +48,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
         Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
         Expr::Const(n, _) => w.resolve_const(n),
+        Expr::ConstParam { .. } => EvalFlow::Refused("unbound-const-param".into()),
         Expr::Coerce {
             value,
             src,

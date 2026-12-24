@@ -340,6 +340,7 @@ fn walk_core_purity(
         | Expr::Str(..)
         | Expr::Var(..)
         | Expr::Const(..)
+        | Expr::ConstParam { .. }
         | Expr::None(_) => {}
         Expr::Some(e, _) | Expr::Ok(e, _) | Expr::Err(e, _) => {
             let inner_exp = match (expr, expected) {

@@ -355,7 +355,8 @@ fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_)
-        | Expr::Const(..) => {}
+        | Expr::Const(..)
+        | Expr::ConstParam { .. } => {}
         Expr::Var(x, _) => {
             out.insert(x.name_hint.clone());
         }
@@ -937,6 +938,7 @@ impl<'a> Lowerer<'a> {
             Expr::Str(s, _) => format!("VStr({})", lit_str(s)),
             Expr::Var(x, _) => self.var(x, cx),
             Expr::Const(x, _) => self.const_term(x, cx).unwrap_or_else(|| "Unbound()".into()),
+            Expr::ConstParam { .. } => rf("unbound-const-param"),
             Expr::Coerce { value, ns, op, .. } => {
                 self.qual_call(ns, op, Some(std::slice::from_ref(value.as_ref())), true, cx)
             }

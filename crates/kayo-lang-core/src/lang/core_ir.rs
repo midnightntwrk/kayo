@@ -969,6 +969,28 @@ pub struct CoreProgram {
     data: CoreProgramData,
     #[serde(skip)]
     digests: Option<std::sync::Arc<super::core_hash::CoreDigestTable>>,
+    #[serde(skip)]
+    executable: ExecutableCache,
+}
+
+/// Lazily computed [`CoreProgram::executable`]; `None` when the program is its own closed form.
+///
+/// It is derived data: a clone starts empty, and it never takes part in comparison or output.
+#[derive(Default)]
+struct ExecutableCache(
+    std::sync::OnceLock<Result<Option<Box<CoreProgram>>, super::LangError>>,
+);
+
+impl Clone for ExecutableCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for ExecutableCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExecutableCache")
+    }
 }
 
 impl PartialEq for CoreProgram {
@@ -1001,13 +1023,54 @@ impl CoreProgram {
         data: CoreProgramData,
         build_smt_plan: bool,
     ) -> Result<Self, super::LangError> {
-        Self::seal_with_table(data, build_smt_plan, None)
+        Self::seal_with_table(data, build_smt_plan, None, None)
+    }
+
+    /// Seals the closed form `data` of `self`, without an SMT plan.
+    ///
+    /// Specialization can turn the self-calls of `f<A, B>` that swap its arguments into a cycle of
+    /// two instances without a checked decrease. `recursion` has the class that the seal of `self`
+    /// admitted for the source of every function, and a function without a class of its own
+    /// inherits it.
+    pub(crate) fn seal_executable(
+        &self,
+        mut data: CoreProgramData,
+        recursion: &BTreeMap<String, RecursionClass>,
+    ) -> Result<Self, super::LangError> {
+        Self::refresh_mutated_grammars(&self.data.grammars, &mut data.grammars);
+        let sealed = Self::seal_with_table(data, false, None, Some(recursion))?;
+        // The closed form of a closed program is the program itself.
+        let _ = sealed.executable.0.set(Ok(None));
+        Ok(sealed)
+    }
+
+    /// The closed program that every backend executes: without generic machines, const parameters
+    /// or functions that depend on one, each replaced by the instances that the non-generic
+    /// declarations reach. Functions that are generic only in types stay polymorphic.
+    ///
+    /// It is computed once per program, without an SMT plan, and is `self` when nothing is generic
+    /// in this sense.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal for a const argument without a value in range (`const-nat-out-of-range`),
+    /// for more than [`MAX_INSTANCES`](super::instantiate::MAX_INSTANCES) machine and function
+    /// instances (`instantiation-limit`), for an instance name that is already declared
+    /// (`instantiate-name-collision`), for a use of a generic declaration that has no closed
+    /// instance (`instantiate-open-argument`), or for any Core-IR invariant that the result
+    /// violates.
+    pub fn executable(&self) -> Result<&Self, super::LangError> {
+        match self.executable.0.get_or_init(|| Ok(self.close()?.map(Box::new))) {
+            Ok(closed) => Ok(closed.as_deref().unwrap_or(self)),
+            Err(e) => Err(e.clone()),
+        }
     }
 
     fn seal_with_table(
         mut data: CoreProgramData,
         build_smt_plan: bool,
         precomputed: Option<super::core_hash::CoreDigestTable>,
+        inherited: Option<&BTreeMap<String, RecursionClass>>,
     ) -> Result<Self, super::LangError> {
         super::lower::order_and_check_const_cycles(&mut data)?;
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
@@ -1033,10 +1096,18 @@ impl CoreProgram {
         data.semantic_digest = table.world1_digest.to_string();
         data.fn_effects = analysis.fn_effects;
         data.fn_recursion = analysis.fn_recursion;
+        for (name, class) in &mut data.fn_recursion {
+            if *class == RecursionClass::Divergent
+                && let Some(admitted) = inherited.and_then(|classes| classes.get(name))
+            {
+                class.clone_from(admitted);
+            }
+        }
         super::analyze::compute_module_digests_with_table(&mut data, &table);
         let mut sealed = Self {
             data,
             digests: Some(table),
+            executable: ExecutableCache::default(),
         };
         let divergent: Vec<&str> = sealed
             .data
@@ -1151,7 +1222,7 @@ impl CoreProgram {
             let changed = super::core_hash::changed_decl_keys(&self.data, &draft);
             super::core_hash::compute_digest_table_delta(&draft, old, &changed)
         });
-        Self::seal_with_table(draft, true, delta)
+        Self::seal_with_table(draft, true, delta, None)
     }
 
     /// Return a verified [`CoreProgram`] with replaced World-2 `tests` while preserving World-1
@@ -1166,6 +1237,7 @@ impl CoreProgram {
         Ok(Self {
             data: draft,
             digests: self.digests.clone(),
+            executable: ExecutableCache::default(),
         })
     }
 

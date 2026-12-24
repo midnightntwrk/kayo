@@ -8,7 +8,9 @@ use super::core_ir::CoreTy as Ty;
 use super::core_ir::{
     BinOp, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StatePat, TypeExpr, UnOp, WhereClause,
 };
-use super::core_ir::{CoreMachine, CoreProgram, FloatWidth, FnEffects, IntWidth, OverlapSummary};
+use super::core_ir::{
+    CoreGenericParam, CoreMachine, CoreProgram, FloatWidth, FnEffects, IntWidth, OverlapSummary,
+};
 use std::collections::BTreeMap;
 
 mod emit;
@@ -930,6 +932,11 @@ impl<'a> Lower<'a> {
                 if self.observations.as_ref()?.effects.get(callee)?.uses_hooks {
                     return None;
                 }
+                // An uninterpreted application is keyed by name, which does not distinguish the
+                // instances of a function that depends on the value of its const arguments.
+                if f.generic_params.iter().any(CoreGenericParam::is_const_nat) {
+                    return None;
+                }
                 if !f.generic_params.is_empty() {
                     let TypeExpr::Named(param, ts) = &f.ret_ty else {
                         return None;
@@ -1050,6 +1057,7 @@ impl<'a> Lower<'a> {
                 return self.application("tuple2".to_owned(), vec![la, lb], SmtSort::Int(W::Int));
             }
             Expr::Unconstrained(_)
+            | Expr::ConstParam { .. }
             | Expr::Unit(..)
             | Expr::Tuple(..)
             | Expr::Quantifier { .. }

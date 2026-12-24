@@ -5,7 +5,7 @@
 //! Only the lowered stage names it, so it never becomes a machine of the program.
 
 use crate::lang::ast::{Expr, MachineDecl, TypeExpr};
-use crate::lang::desugar::{edit_rule, edit_variants};
+use crate::lang::desugar::{Edits, edit_rule, edit_variants};
 use crate::lang::instantiate::{InstantiationSpec, MAX_INSTANCES, is_closed};
 use crate::lang::resolve::substitute;
 use crate::lang::span::{LangError, Span};
@@ -140,7 +140,20 @@ fn apply(
     m.tapes.iter_mut().for_each(|t| edit(&mut t.ty));
     m.emits.iter_mut().for_each(edit);
     edit_variants(&mut m.states, &edit);
-    m.rules.iter_mut().for_each(|r| edit_rule(r, &edit));
+    let edits = Edits {
+        ty: &edit,
+        // No binder reuses the name of a const parameter, so every such variable reads it.
+        variable: &|e| {
+            if let Expr::Var(name, span) = e
+                && let Some(TypeExpr::ConstNat(k)) =
+                    params.iter().position(|p| p == name).and_then(|i| args.get(i))
+                && k.is_closed()
+            {
+                *e = Expr::Int(k.constant().into(), *span);
+            }
+        },
+    };
+    m.rules.iter_mut().for_each(|r| edit_rule(r, &edits));
     error.into_inner().map_or(Ok(m), |e| Err(e.at(Span::default())))
 }
 

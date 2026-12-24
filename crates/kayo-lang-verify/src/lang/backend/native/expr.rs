@@ -345,6 +345,10 @@ impl<'a> EmitCtx<'a> {
             Expr::Var(x, _) if self.is_moved(expr) => var_ident(x),
             Expr::Var(x, _) => format!("({}).clone()", var_code(x, &self.ref_vars)),
             Expr::Const(x, _) => self.emit_const(x),
+            Expr::ConstParam { ty, .. } => {
+                let result = ty.repr().as_ref().map_or_else(|| "_".to_owned(), rust_type);
+                format!(r#"Err::<{result}, &'static str>("unbound-const-param")?"#)
+            }
             Expr::Some(e, _) => {
                 let inner = match expected {
                     Some(TypeExpr::Option(t)) => Some(t.as_ref()),

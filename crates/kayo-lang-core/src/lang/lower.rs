@@ -150,6 +150,9 @@ struct Lower<'a> {
     effects: BTreeSet<&'a str>,
     effect_ops: BTreeMap<&'a str, BTreeSet<&'a str>>,
     current_effect: Option<&'a str>,
+    machine_generics: &'a BTreeMap<&'a str, &'a [a::GenericParam]>,
+    /// Const `Nat` parameters of the declaration being lowered.
+    const_params: BTreeSet<&'a str>,
     grammars: BTreeSet<&'a str>,
     mappings: BTreeSet<&'a str>,
     alternatives: Scope,
@@ -196,6 +199,8 @@ impl<'a> Lower<'a> {
                 .map(|(&n, h)| (n, h.fns.iter().map(|f| f.name.as_str()).collect()))
                 .collect(),
             current_effect: None,
+            machine_generics: &checked.decls.machine_generics,
+            const_params: BTreeSet::new(),
             grammars: grammars.iter().map(|g| g.name.as_str()).collect(),
             mappings: mappings.iter().map(|m| m.name.as_str()).collect(),
             enums,
@@ -204,6 +209,14 @@ impl<'a> Lower<'a> {
             fresh_counter: 0,
             error: None,
         }
+    }
+
+    fn enter_const_params(&mut self, params: &'a [a::GenericParam]) {
+        self.const_params = params
+            .iter()
+            .filter(|p| matches!(p, a::GenericParam::ConstNat { .. }))
+            .map(a::GenericParam::name)
+            .collect();
     }
 
     fn resolve_callee(&mut self, callee: &str, span: Span) -> CalleeTarget {
@@ -302,6 +315,7 @@ impl<'a> Lower<'a> {
         while scope.contains_key(&v.name_hint)
             || params.contains(&v.name_hint)
             || self.constants.contains_key(v.name_hint.as_str())
+            || self.const_params.contains(v.name_hint.as_str())
         {
             use std::fmt::Write as _;
             let _ = write!(v.name_hint, "__{}", v.id);
@@ -579,7 +593,7 @@ impl<'a> Lower<'a> {
         }
     }
     fn const_list(&mut self, s: &Scope, n: &str) -> Option<(Pat, Expr, VarId)> {
-        if s.contains_key(n) {
+        if s.contains_key(n) || self.const_params.contains(n) {
             return None;
         }
         let ty = self.const_tys.get(n)?.clone();
@@ -627,6 +641,10 @@ impl<'a> Lower<'a> {
             X::Str(n, _) => Expr::Str(n.clone(), result_ty),
             X::Var(n, sp) => match s.get(n) {
                 Some(v) => Expr::Var(v.clone(), result_ty),
+                None if self.const_params.contains(n.as_str()) => Expr::ConstParam {
+                    name: n.clone(),
+                    ty: result_ty,
+                },
                 None if self.constants.contains_key(n.as_str()) => {
                     Expr::Const(n.clone(), result_ty)
                 }
@@ -1285,8 +1303,15 @@ impl<'a> Lower<'a> {
             result_ty: ty.clone(),
         })
     }
-    fn law(&mut self, l: &a::LawDecl) -> LawDecl {
+    /// A law over the steps or runs of a generic machine ranges over the parameters of the machine.
+    fn enter_machine_params(&mut self, machine: &str) {
+        let params = self.machine_generics.get(machine).copied();
+        self.enter_const_params(params.unwrap_or_default());
+    }
+
+    fn law(&mut self, l: &'a a::LawDecl) -> LawDecl {
         let mut s = Scope::new();
+        self.enter_const_params(&[]);
         let body = match &l.body {
             a::LawBody::Expr(x) => LawBody::Expr(self.expr(x, &s)),
             a::LawBody::ForallVal { params, body } => LawBody::ForallVal {
@@ -1301,6 +1326,7 @@ impl<'a> Lower<'a> {
                 body,
                 ..
             } => {
+                self.enter_machine_params(machine);
                 self.bind(&mut s, s1);
                 self.bind(&mut s, s2);
                 LawBody::Steps {
@@ -1320,6 +1346,7 @@ impl<'a> Lower<'a> {
                 body,
                 ..
             } => {
+                self.enter_machine_params(machine);
                 for n in [first, last].into_iter().chain(mid) {
                     self.bind(&mut s, n);
                 }
@@ -1780,6 +1807,7 @@ pub(super) fn lower_to_core(
     };
     let lower_fn_decl = |f: &a::FnDecl| -> Result<FnDecl, LangError> {
         let mut l = new();
+        l.enter_const_params(&f.generic_params);
         let mut s = Scope::new();
         let origin = if let Some(base) = f.name.strip_suffix("_encode")
             && mapping_names.contains(base)
@@ -1963,6 +1991,7 @@ pub(super) fn lower_to_core(
                 });
             }
             I::Machine(m) => {
+                l.enter_const_params(&m.generic_params);
                 let mut out = CoreMachine {
                     name: m.name.clone(),
                     template: None,
@@ -3095,6 +3124,15 @@ fn verify_expr(
         Expr::Const(c, _) => {
             if !ctx.consts.contains(c.as_str()) {
                 return Err(invalid(&format!("unknown core const `{c}`")));
+            }
+            return Ok(());
+        }
+        Expr::ConstParam { name, ty } => {
+            if !is_const_param(name, params) {
+                return Err(invalid(&format!("unknown const parameter `{name}`")));
+            }
+            if *ty != T::Int(IntWidth::Int) {
+                return Err(invalid(&format!("const parameter `{name}` read at a type other than Int")));
             }
             return Ok(());
         }

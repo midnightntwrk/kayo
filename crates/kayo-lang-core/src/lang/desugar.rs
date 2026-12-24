@@ -217,9 +217,9 @@ fn desugar_fn(f: &FnDecl) -> Result<FnDecl, LangError> {
     if !consts.is_empty() {
         let edit = |t: &mut TypeExpr| normalize_const_nat(t, &consts);
         for e in out.decreases.iter_mut().chain(&mut out.requires) {
-            edit_expr(e, &edit);
+            edit_expr(e, &Edits::types(&edit));
         }
-        edit_expr(&mut out.body, &edit);
+        edit_expr(&mut out.body, &Edits::types(&edit));
     }
     Ok(out)
 }
@@ -1466,21 +1466,36 @@ fn edit_machine_item(item: &mut MachineItem, edit: &TypeEdit<'_>) {
             }
         }
         MachineItem::States(vs, _) => edit_variants(vs, edit),
-        MachineItem::Rule(r) => edit_rule(r, edit),
+        MachineItem::Rule(r) => edit_rule(r, &Edits::types(edit)),
     }
 }
 
-pub(crate) fn edit_rule(r: &mut RuleDecl, edit: &TypeEdit<'_>) {
+/// Rewrites the written types and the variables of an expression in place.
+pub(crate) struct Edits<'a> {
+    pub(crate) ty: &'a TypeEdit<'a>,
+    pub(crate) variable: &'a dyn Fn(&mut Expr),
+}
+
+impl<'a> Edits<'a> {
+    fn types(ty: &'a TypeEdit<'a>) -> Self {
+        Self {
+            ty,
+            variable: &|_| {},
+        }
+    }
+}
+
+pub(crate) fn edit_rule(r: &mut RuleDecl, edit: &Edits<'_>) {
     for (_, t) in r.input.iter_mut().chain(r.extra_inputs.iter_mut()) {
-        edit(t);
+        (edit.ty)(t);
     }
     if let Some(t) = &mut r.ret_ty {
-        edit(t);
+        (edit.ty)(t);
     }
     edit_rule_exprs(r, edit);
 }
 
-fn edit_rule_exprs(r: &mut RuleDecl, edit: &TypeEdit<'_>) {
+fn edit_rule_exprs(r: &mut RuleDecl, edit: &Edits<'_>) {
     if let Some(st) = &mut r.state_trans {
         edit_state_expr(&mut st.to, edit);
     }
@@ -1510,7 +1525,7 @@ fn edit_rule_exprs(r: &mut RuleDecl, edit: &TypeEdit<'_>) {
     }
 }
 
-fn edit_state_expr(st: &mut StateExpr, edit: &TypeEdit<'_>) {
+fn edit_state_expr(st: &mut StateExpr, edit: &Edits<'_>) {
     match st {
         StateExpr::Unit(_) => {}
         StateExpr::Tuple(_, es) => edit_exprs(es, edit),
@@ -1533,32 +1548,32 @@ fn edit_state_expr(st: &mut StateExpr, edit: &TypeEdit<'_>) {
     }
 }
 
-fn edit_exprs<'a>(es: impl IntoIterator<Item = &'a mut Expr>, edit: &TypeEdit<'_>) {
+fn edit_exprs<'a>(es: impl IntoIterator<Item = &'a mut Expr>, edit: &Edits<'_>) {
     for e in es {
         edit_expr(e, edit);
     }
 }
 
-fn edit_types(ts: &mut [TypeExpr], edit: &TypeEdit<'_>) {
+fn edit_types(ts: &mut [TypeExpr], edit: &Edits<'_>) {
     for t in ts {
-        edit(t);
+        (edit.ty)(t);
     }
 }
 
-fn edit_hook_binds(binds: &mut [HookBind], edit: &TypeEdit<'_>) {
+fn edit_hook_binds(binds: &mut [HookBind], edit: &Edits<'_>) {
     for hb in binds {
         edit_exprs(&mut hb.args, edit);
         edit_expr(&mut hb.result, edit);
     }
 }
 
-/// Applies `edit` to every type written inside `expr`: `let` annotations,
-/// `unconstrained<T>()`, and explicit generic arguments.
+/// Applies `edit` to every variable of `expr` and to every type written inside it:
+/// `let` annotations, `unconstrained<T>()`, and explicit generic arguments.
 #[expect(
     clippy::too_many_lines,
     reason = "exhaustive traversal over every surface ast::Expr variant without a wildcard arm"
 )]
-fn edit_expr(expr: &mut Expr, edit: &TypeEdit<'_>) {
+fn edit_expr(expr: &mut Expr, edit: &Edits<'_>) {
     match expr {
         Expr::Unit(_)
         | Expr::Int(..)
@@ -1566,9 +1581,9 @@ fn edit_expr(expr: &mut Expr, edit: &TypeEdit<'_>) {
         | Expr::Float(..)
         | Expr::Bool(..)
         | Expr::Str(..)
-        | Expr::Var(..)
         | Expr::None(_) => {}
-        Expr::Unconstrained(t, _) => edit(t),
+        Expr::Var(..) => (edit.variable)(expr),
+        Expr::Unconstrained(t, _) => (edit.ty)(t),
         Expr::Some(e, _)
         | Expr::Ok(e, _)
         | Expr::Err(e, _)
@@ -1674,7 +1689,7 @@ fn edit_expr(expr: &mut Expr, edit: &TypeEdit<'_>) {
             ty, value, body, ..
         } => {
             if let Some(t) = ty {
-                edit(t);
+                (edit.ty)(t);
             }
             edit_expr(value, edit);
             edit_expr(body, edit);

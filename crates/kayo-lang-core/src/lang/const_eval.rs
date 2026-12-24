@@ -3,8 +3,8 @@
 //! inside `kayo-lang-core` without depending on `kayo-lang-eval`, `kayo-hooks`, or `wasmtime`.
 
 use crate::lang::core_ir::{
-    BitField, CalleeTarget, CoreProgram, Expr, FieldPat, FnDecl, IntWidth, Pat, QualTarget,
-    TypeExpr, UnOp,
+    BitField, CalleeTarget, CoreGenericArg, CoreGenericParam, CoreProgram, Expr, FieldPat, FnDecl,
+    IntWidth, Pat, QualTarget, TypeExpr, UnOp,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::stdlib_pure::{
@@ -23,6 +23,8 @@ struct ConstWorld<'a> {
     program: &'a CoreProgram,
     consts: BTreeMap<String, Val>,
     fns: BTreeMap<&'a str, &'a FnDecl>,
+    /// Values of the const `Nat` parameters of the function being evaluated.
+    nats: BTreeMap<String, u64>,
     depth: u32,
     /// `const_steps` fuel of the initializer being evaluated; one step per evaluated node.
     budget: Budget,
@@ -34,6 +36,7 @@ impl<'a> ConstWorld<'a> {
             program,
             consts: BTreeMap::new(),
             fns: program.fns.iter().map(|f| (f.name.as_str(), f)).collect(),
+            nats: BTreeMap::new(),
             depth: 0,
             budget: Budget::static_only(HostBudgetLimits::default()),
         }
@@ -143,6 +146,10 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
             .get(n)
             .cloned()
             .map_or_else(|| EvalFlow::Refused("unbound-var".into()), EvalFlow::Ok),
+        Expr::ConstParam { name, .. } => w.nats.get(name).map_or_else(
+            || EvalFlow::Refused("unbound-const-param".into()),
+            |n| EvalFlow::Ok(Val::Z(i128::from(*n).into())),
+        ),
         Expr::Coerce {
             value,
             src,
@@ -409,7 +416,12 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
                 ),
             }
         }
-        Expr::Call { target, args, .. } => {
+        Expr::Call {
+            target,
+            args,
+            generic_args,
+            ..
+        } => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
                 match eval_const_expr(a, w, env) {
@@ -439,6 +451,17 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
             for (p, v) in f.params.iter().zip(vals) {
                 call_env.insert(p.id, coerce_type(&p.ty, v));
             }
+            let mut nats = BTreeMap::new();
+            for (p, arg) in f.generic_params.iter().zip(generic_args) {
+                if let (CoreGenericParam::ConstNat { name, min }, CoreGenericArg::Nat(e)) = (p, arg)
+                {
+                    match e.eval(&w.nats) {
+                        Some(n) if n >= *min => nats.insert(name.clone(), n),
+                        _ => return EvalFlow::Refused("const-nat-out-of-range".into()),
+                    };
+                }
+            }
+            let caller_nats = std::mem::replace(&mut w.nats, nats);
             w.depth += 1;
             let res = if let Some(req) = &f.requires {
                 match eval_const_expr(req, w, &call_env) {
@@ -450,6 +473,7 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
                 eval_const_expr(&f.body, w, &call_env)
             };
             w.depth -= 1;
+            w.nats = caller_nats;
             match res {
                 EvalFlow::Ok(v) => EvalFlow::Ok(coerce_type(&f.ret_ty, v)),
                 EvalFlow::PropNone => EvalFlow::Ok(Val::None),

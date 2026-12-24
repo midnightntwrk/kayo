@@ -1217,6 +1217,7 @@ fn core_children(e: &Expr, f: &mut dyn FnMut(&Expr)) -> bool {
         | Expr::Str(..)
         | Expr::Var(..)
         | Expr::Const(..)
+        | Expr::ConstParam { .. }
         | Expr::None(_) => {}
         Expr::Coerce { value, .. } => f(value),
         Expr::Some(x, _)

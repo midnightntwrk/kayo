@@ -37,7 +37,8 @@ use crate::lang::resolve::{GRAMMAR_SUFFIXES, MAPPING_SUFFIXES};
 /// Version 4 hashes the kind and bounds of every `struct`, `enum` and `fn` generic parameter, the
 /// minimum of const `Nat` parameters, the arguments and states of machine types, structured const
 /// `Nat` type arguments, and the generic arguments of calls.
-pub const CANON_CORE_VERSION: u32 = 4;
+/// Version 5 adds reads of const `Nat` parameters as values, by the position of the parameter.
+pub const CANON_CORE_VERSION: u32 = 5;
 
 /// `CorePat::U256` tag, distinct from `CorePat::BigZ` (tag 3).
 const PAT_TAG_U256: u8 = 23;
@@ -3494,6 +3495,17 @@ fn encode_expr(
             sink.write_decl(name);
             encode_core_ty(sink, ty, ty_params);
         }
+        Expr::ConstParam { name, ty } => {
+            sink.write_tag(42);
+            if let Some(idx) = ty_params.lookup(name) {
+                sink.write_tag(0);
+                sink.write_u32(idx);
+            } else {
+                sink.write_tag(1);
+                sink.write_decl(name);
+            }
+            encode_core_ty(sink, ty, ty_params);
+        }
         Expr::Coerce {
             value,
             src,
@@ -4451,6 +4463,7 @@ fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::Var(..)
+        | Expr::ConstParam { .. }
         | Expr::None(_) => {}
         Expr::Const(name, _) => {
             deps.record(DeclNamespace::Constant, name);
@@ -5131,6 +5144,24 @@ law_group arith@"1.0.0" {
         let tb = compute_digest_table(&b);
         assert_eq!(ta.defs, tb.defs);
         assert_eq!(ta.world1_digest, tb.world1_digest);
+    }
+
+    #[test]
+    fn const_param_reads_hash_by_position() {
+        let digest = |src: &str| {
+            let core = elaborate_spec(src).expect(src);
+            let key = (DeclNamespace::Value, "width".to_owned());
+            (core.digest_table().defs[&key], core.semantic_digest.clone())
+        };
+        let n = digest("fn width<const N: Nat>() -> Int { N }");
+        assert_eq!(n, digest("fn width<const M: Nat>() -> Int { M }"));
+        assert_ne!(n.0.semantic, digest("fn width<const N: Nat>() -> Int { 0 }").0.semantic);
+        let first = digest("fn width<const A: Nat, const B: Nat>() -> Int { A }");
+        assert_eq!(first, digest("fn width<const B: Nat, const A: Nat>() -> Int { B }"));
+        assert_ne!(
+            first.0.semantic,
+            digest("fn width<const A: Nat, const B: Nat>() -> Int { B }").0.semantic
+        );
     }
 
     #[test]

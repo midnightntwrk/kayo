@@ -117,15 +117,7 @@ pub(super) fn qualify(
     };
 
     let mut owners = DeclModules::default();
-    for (idx, m) in modules.iter().enumerate() {
-        for key in &keys[idx] {
-            let name = canonical(idx, &key.1);
-            if name != key.1 {
-                owners.record_spelling(name.clone(), key.1.clone());
-            }
-            owners.insert((key.0, name), m.id.clone());
-        }
-    }
+    record_owners(&mut owners, modules, &keys, &canonical);
 
     let mut scopes = Vec::with_capacity(modules.len());
     for idx in 0..modules.len() {
@@ -139,15 +131,19 @@ pub(super) fn qualify(
     let (foreign_types, foreign_callables) = (foreign(Class::TypeLike), foreign(Class::Callable));
     let groups = group_members(items, modules, &scopes, Ns::Tapes, tape_members);
     let token_names = group_members(items, modules, &scopes, Ns::Tokens, token_members);
+    let machine_consts = machine_const_params(items, modules, &foreign_types, &canonical);
+    let renames_consts = machine_consts.values().flatten().any(|(from, to)| from != to);
 
     for (idx, m) in modules.iter().enumerate() {
         let module_items = items.get_mut(m.items.clone()).unwrap_or_default();
-        if !needs_rewrite(
-            module_items,
-            &scopes[idx],
-            &foreign_types[idx],
-            &foreign_callables[idx],
-        ) {
+        if !renames_consts
+            && !needs_rewrite(
+                module_items,
+                &scopes[idx],
+                &foreign_types[idx],
+                &foreign_callables[idx],
+            )
+        {
             continue;
         }
         let rewriter = Renamer {
@@ -158,6 +154,8 @@ pub(super) fn qualify(
             token_names: &token_names,
             locals: BTreeSet::new(),
             type_params: BTreeMap::new(),
+            const_params: BTreeSet::new(),
+            machine_consts: &machine_consts,
             effect: None,
         };
         let position = |id: &str| modules.iter().position(|m| m.id == id);
@@ -466,6 +464,58 @@ fn token_members(item: &TopItem) -> Option<(&str, Vec<Result<&str, &str>>)> {
     Some((name, entries))
 }
 
+/// Records the module of every declaration by its canonical name.
+fn record_owners(
+    owners: &mut DeclModules,
+    modules: &[ModuleInfo],
+    keys: &[Vec<DeclKey>],
+    canonical: &impl Fn(usize, &str) -> String,
+) {
+    for (idx, m) in modules.iter().enumerate() {
+        for key in &keys[idx] {
+            let name = canonical(idx, &key.1);
+            if name != key.1 {
+                owners.record_spelling(name.clone(), key.1.clone());
+            }
+            owners.insert((key.0, name), m.id.clone());
+        }
+    }
+}
+
+/// Source and final names of the const `Nat` parameters of every machine, by canonical name.
+fn machine_const_params(
+    items: &[TopItem],
+    modules: &[ModuleInfo],
+    foreign_types: &[BTreeSet<String>],
+    canonical: &impl Fn(usize, &str) -> String,
+) -> BTreeMap<String, Vec<(String, String)>> {
+    let mut out = BTreeMap::new();
+    for (idx, m) in modules.iter().enumerate() {
+        for item in items.get(m.items.clone()).unwrap_or_default() {
+            let TopItem::Machine(m) = item else { continue };
+            let consts: Vec<_> = m
+                .generic_params
+                .iter()
+                .filter(|p| matches!(p, GenericParam::ConstNat { .. }))
+                .map(|p| (p.name().to_owned(), uncaptured(p.name(), &foreign_types[idx])))
+                .collect();
+            if !consts.is_empty() {
+                out.insert(canonical(idx, &m.name), consts);
+            }
+        }
+    }
+    out
+}
+
+/// `name`, or its first spelling with trailing underscores that no type of another module has.
+fn uncaptured(name: &str, foreign_types: &BTreeSet<String>) -> String {
+    let mut name = name.to_owned();
+    while foreign_types.contains(&name) {
+        name.push('_');
+    }
+    name
+}
+
 /// Whether any name written in `items` can change or be captured from another module.
 fn needs_rewrite(
     items: &[TopItem],
@@ -503,6 +553,10 @@ struct Renamer<'s> {
     token_names: &'s BTreeMap<String, BTreeSet<String>>,
     locals: BTreeSet<String>,
     type_params: BTreeMap<String, String>,
+    /// Source names of the `type_params` that are const `Nat` parameters, readable as values.
+    const_params: BTreeSet<String>,
+    /// Source and final names of the const `Nat` parameters of each canonical machine.
+    machine_consts: &'s BTreeMap<String, Vec<(String, String)>>,
     /// Canonical name and operations of the `effect` whose laws are being rewritten.
     effect: Option<(String, BTreeSet<String>)>,
 }
@@ -528,7 +582,14 @@ impl Renamer<'_> {
     }
 
     fn local_or_const(&self, name: &mut String) {
-        if !self.locals.contains(name.as_str()) {
+        if self.locals.contains(name.as_str()) {
+            return;
+        }
+        if self.const_params.contains(name.as_str())
+            && let Some(to) = self.type_params.get(name.as_str())
+        {
+            name.clone_from(to);
+        } else {
             self.name(name, &[Ns::Constant]);
         }
     }
@@ -590,14 +651,15 @@ impl Renamer<'_> {
     /// alpha-renamed, so no declaration outside this module can capture it.
     fn type_param(&mut self, name: &mut String) {
         let source = name.clone();
-        while self.foreign_types.contains(name.as_str()) {
-            name.push('_');
-        }
+        *name = uncaptured(name, self.foreign_types);
         self.type_params.insert(source, name.clone());
     }
 
     fn generics(&mut self, params: &mut [GenericParam]) {
         for p in &mut *params {
+            if let GenericParam::ConstNat { name, .. } = p {
+                self.const_params.insert(name.clone());
+            }
             match p {
                 GenericParam::Type { name, .. }
                 | GenericParam::ConstNat { name, .. }
@@ -786,6 +848,14 @@ impl Renamer<'_> {
         }
     }
 
+    /// A law over a generic machine reads the const parameters of the machine by name.
+    fn enter_machine_consts(&mut self, machine: &str) {
+        for (from, to) in self.machine_consts.get(machine).into_iter().flatten() {
+            self.const_params.insert(from.clone());
+            self.type_params.insert(from.clone(), to.clone());
+        }
+    }
+
     fn law(&mut self, l: &mut LawDecl) {
         self.using(&mut l.using_groups);
         match &mut l.body {
@@ -804,6 +874,7 @@ impl Renamer<'_> {
             } => {
                 self.name(machine, &[Ns::Machine]);
                 self.type_args(explicit_type_args);
+                self.enter_machine_consts(machine);
                 self.locals.extend([s1.clone(), s2.clone()]);
                 self.expr(body);
             }
@@ -818,6 +889,7 @@ impl Renamer<'_> {
             } => {
                 self.name(machine, &[Ns::Machine]);
                 self.type_args(explicit_type_args);
+                self.enter_machine_consts(machine);
                 self.locals.extend([first.clone(), last.clone()]);
                 self.locals.extend(mid.iter().cloned());
                 self.expr(body);
@@ -1792,6 +1864,29 @@ mod tests {
         }
         let helper = (Ns::Value, "helper".to_owned());
         assert_eq!(x.defs[&helper], y.defs[&helper]);
+    }
+
+    #[test]
+    fn const_parameters_are_read_across_modules() {
+        let ws = TempWorkspace::new("q-const-param");
+        ws.write("other.kayo", "pub struct N { x: U8 }\npub const M: Int = 1;\n");
+        ws.write(
+            "lib.kayo",
+            "pub machine C<const N: Nat> { tapes { n: Int } rule step() { n: x => x + N } }\n\
+             pub fn width<const N: Nat>() -> Int { N }\n",
+        );
+        let entry = ws.write(
+            "main.kayo",
+            "import other::{};\nimport lib::{C, width};\nconst M: Int = 5;\n\
+             fn own<const M: Nat>() -> Int { M + width::<M>() }\n\
+             law up: forall [a, b] in C::steps. a.tapes.n + N == b.tapes.n + width::<N + 1>();\n\
+             test t { own::<3>() + M }\ntest u { C::<2>::init({ n: 1 }).last.tapes.n }\n",
+        );
+        let core = load(&entry).expect("loads");
+        let exe = core.executable().expect("closes");
+        let fns: Vec<_> = exe.fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(fns, ["width__3", "own__3"]);
+        assert_eq!(exe.laws.len(), 1);
     }
 
     #[test]

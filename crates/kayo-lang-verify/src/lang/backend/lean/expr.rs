@@ -242,6 +242,9 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::Str(s, _) => return Term::Value(lean_str_lit(s)),
             Expr::Var(name, _) => return Term::Value(self.var_name(name)),
             Expr::Const(name, _) => return Term::Value(lean_ident(name)),
+            Expr::ConstParam { name, .. } => {
+                return Term::Value(format!("(({} : Int))", lean_ident(name)));
+            }
             Expr::None(_) => return Term::Value("Option.none".into()),
             Expr::Some(e, _) | Expr::Ok(e, _) | Expr::Err(e, _) => {
                 let (ctor, ty) = match expr {

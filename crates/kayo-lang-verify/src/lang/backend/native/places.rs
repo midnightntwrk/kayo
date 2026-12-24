@@ -389,7 +389,8 @@ impl<'a> LastUses<'a> {
             | Expr::Bool(..)
             | Expr::Str(..)
             | Expr::None(_)
-            | Expr::Const(..) => {}
+            | Expr::Const(..)
+            | Expr::ConstParam { .. } => {}
             Expr::Var(..) | Expr::Field { .. } => {
                 if let Some((path, plain)) = self.own_place(expr) {
                     if plain {

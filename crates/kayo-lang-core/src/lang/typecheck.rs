@@ -2363,10 +2363,13 @@ impl<'a> TypeChecker<'a, '_> {
             let params = self.d.machine_generics.get(machine.as_str()).copied();
             self.u.bounds = Rc::new(resolve::nat_bounds(params.unwrap_or_default()));
         }
+        let consts: BTreeSet<String> = self.u.bounds.keys().cloned().collect();
+        let outer_params = std::mem::replace(&mut self.active_type_params, consts);
         self.context = BodyContext::Proof;
         let typed = self.expr(body, &scope, Some(Ty::Bool));
         self.context = BodyContext::Exec;
         self.u.bounds = outer;
+        self.active_type_params = outer_params;
         typed.map(|_| ())
     }
     /// A law domain ranges over every instance of its machine: Core cannot restrict it to one.
@@ -2946,6 +2949,7 @@ impl<'a> TypeChecker<'a, '_> {
         scope
             .get(n)
             .cloned()
+            .or_else(|| self.u.bounds.contains_key(n).then_some(Ty::Int(W::Int)))
             .or_else(|| self.d.constants.get(n).map(|t| self.ty(t)))
             .ok_or_else(|| mismatch(sp, format!("unknown variable {n}")))
     }

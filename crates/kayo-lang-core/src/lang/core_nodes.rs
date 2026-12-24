@@ -380,6 +380,12 @@ impl CoreGenericParam {
         }
     }
 
+    /// `true` for a `const N: Nat` parameter.
+    #[must_use]
+    pub const fn is_const_nat(&self) -> bool {
+        matches!(self, Self::ConstNat { .. })
+    }
+
     /// Names of `params`, in declaration order.
     #[must_use]
     pub fn names(params: &[Self]) -> Vec<String> {
@@ -1059,6 +1065,13 @@ pub enum CoreExpr {
     Var(VarId, CoreTy),
     /// Reference to a top-level constant.
     Const(String, CoreTy),
+    /// Value of an in-scope [`CoreGenericParam::ConstNat`], read as a mathematical integer.
+    ConstParam {
+        /// Name of the declared const parameter.
+        name: String,
+        /// Always [`CoreTy::Int`] at [`IntWidth::Int`].
+        ty: CoreTy,
+    },
     /// Width conversion of a nonliteral value.
     Coerce {
         /// Input value at the source width.
@@ -1469,6 +1482,7 @@ impl CoreExpr {
         match self {
             Self::Var(v, _) => Some(&v.name_hint),
             Self::Const(c, _) => Some(c),
+            Self::ConstParam { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -1495,6 +1509,7 @@ impl CoreExpr {
             | Self::Str(.., result_ty)
             | Self::Var(.., result_ty)
             | Self::Const(.., result_ty)
+            | Self::ConstParam { ty: result_ty, .. }
             | Self::Coerce { result_ty, .. }
             | Self::Tuple(.., result_ty)
             | Self::Quantifier { result_ty, .. }
@@ -1836,7 +1851,8 @@ pub fn $name(e: &$($m)? Expr, f: &mut dyn FnMut(&$($m)? Expr)) {
         | Expr::Str(..)
         | Expr::None(_)
         | Expr::Var(..)
-        | Expr::Const(..) => {}
+        | Expr::Const(..)
+        | Expr::ConstParam { .. } => {}
         Expr::Coerce { value, .. } => f(value),
         Expr::Tuple(a, b, _) => {
             f(a);

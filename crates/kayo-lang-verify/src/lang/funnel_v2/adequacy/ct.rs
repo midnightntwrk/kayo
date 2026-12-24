@@ -1381,6 +1381,7 @@ impl<'a> Flow<'a> {
             | Expr::Bool(..)
             | Expr::Str(..)
             | Expr::Const(..)
+            | Expr::ConstParam { .. }
             | Expr::None(..) => Ok(Shape::Clean),
             Expr::Some(x, _) => Ok(Shape::parts([("Some", self.eval(x)?)])),
             Expr::Ok(x, _) => Ok(Shape::parts([("Ok", self.eval(x)?)])),

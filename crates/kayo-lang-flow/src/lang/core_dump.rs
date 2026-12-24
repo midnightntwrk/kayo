@@ -278,6 +278,7 @@ fn expr(e: &E) -> Dump {
         E::Bool(b, _) => b.to_string(),
         E::Str(s, _) => format!("str {}", string(s)),
         E::Const(n, _) => format!("const {n}"),
+        E::ConstParam { name, .. } => format!("const_param {name}"),
         E::Var(v, _) => format!("var {}", v.id),
         E::Coerce { value, src, .. } => format!("coerce {src:?} {}", expr(value)?),
         E::Tuple(a, b, _) => format!("pair {} {}", expr(a)?, expr(b)?),

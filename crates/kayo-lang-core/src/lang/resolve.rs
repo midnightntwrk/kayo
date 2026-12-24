@@ -797,6 +797,7 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
         table: &table,
         module,
         locals: BTreeMap::new(),
+        const_params: BTreeSet::new(),
         occurrences: &occurrences,
         strict: false,
     };
@@ -893,6 +894,7 @@ pub(crate) fn resolve<'a>(
         table: &table,
         module,
         locals: BTreeMap::new(),
+        const_params: BTreeSet::new(),
         occurrences: &occurrences,
         strict: true,
     };
@@ -916,11 +918,41 @@ struct NameResolver<'a, 'o> {
     table: &'a NameTable<'a>,
     module: &'a str,
     locals: BTreeMap<String, Span>,
+    /// Const `Nat` parameters in scope, which are also in `locals` and which no binder may reuse.
+    const_params: BTreeSet<String>,
     occurrences: &'o std::cell::RefCell<Vec<ResolvedOccurrence>>,
     strict: bool,
 }
 
 impl NameResolver<'_, '_> {
+    /// Adds a value binder, which must not reuse the name of a const parameter in scope.
+    fn bind_name(&mut self, name: &str, span: Span) -> Result<(), LangError> {
+        self.check_binder(name, span)?;
+        self.locals.insert(name.to_owned(), span);
+        Ok(())
+    }
+
+    fn check_binder(&self, name: &str, span: Span) -> Result<(), LangError> {
+        if self.strict && self.const_params.contains(name) {
+            return Err(LangError::refusal(
+                "duplicate-declaration",
+                span,
+                format!("`{name}` is already declared as a const parameter; rename the binding"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Makes the const `Nat` parameters of a declaration readable as values.
+    fn enter_const_params(&mut self, params: &[GenericParam]) {
+        for p in params {
+            if let GenericParam::ConstNat { name, span, .. } = p {
+                self.locals.insert(name.clone(), *span);
+                self.const_params.insert(name.clone());
+            }
+        }
+    }
+
     fn record(&self, span: Span, target: ResolvedTarget) {
         if span.end > span.start {
             self.occurrences.borrow_mut().push(ResolvedOccurrence {
@@ -979,24 +1011,26 @@ impl NameResolver<'_, '_> {
                         match sym {
                             GrammarItem::Lit(_) => {}
                             GrammarItem::TokCap { var, .. } | GrammarItem::NonTerm(var) => {
-                                inner.locals.insert(var.clone(), *span);
+                                inner.bind_name(var, *span)?;
                             }
                             GrammarItem::TokVariant {
                                 enum_name, vars, ..
                             } => {
                                 self.visible(enum_name, *span, &[Ns::Type])?;
-                                inner.locals.extend(vars.iter().map(|v| (v.clone(), *span)));
+                                for v in vars {
+                                    inner.bind_name(v, *span)?;
+                                }
                             }
                             GrammarItem::ByteRead { var, len_expr, .. } => {
                                 inner.opt(len_expr.as_deref())?;
-                                inner.locals.insert(var.clone(), *span);
+                                inner.bind_name(var, *span)?;
                             }
                             GrammarItem::TypedNonTerm {
                                 var, nonterm, args, ..
                             } => {
                                 self.visible(nonterm, *span, &[Ns::Mapping])?;
                                 inner.all(args)?;
-                                inner.locals.insert(var.clone(), *span);
+                                inner.bind_name(var, *span)?;
                             }
                         }
                     }
@@ -1048,6 +1082,7 @@ impl NameResolver<'_, '_> {
             }
             TopItem::Fn(f) => {
                 self.generic_params(&f.generic_params)?;
+                self.enter_const_params(&f.generic_params);
                 self.params(&f.params)?;
                 self.ty(&f.ret_ty, f.span)?;
                 self.opt(f.requires.as_ref())?;
@@ -1056,17 +1091,16 @@ impl NameResolver<'_, '_> {
             }
             TopItem::Machine(m) => {
                 self.generic_params(&m.generic_params)?;
+                self.enter_const_params(&m.generic_params);
                 if let Some(abi) = &m.abi {
                     self.abi_ref(abi, m.span)?;
                 }
                 self.machine_header(&m.hooks, m.emits.as_ref(), m.span)?;
-                self.locals.extend(
-                    self.decls
-                        .tapes
-                        .keys()
-                        .filter(|(owner, _)| *owner == m.name)
-                        .map(|(_, n)| ((*n).to_owned(), m.span)),
-                );
+                for (owner, tape) in self.decls.tapes.keys() {
+                    if *owner == m.name {
+                        self.bind_name(tape, m.span)?;
+                    }
+                }
                 for item in &m.items {
                     if let MachineItem::Tapes(ts, _) = item {
                         self.tapes(ts)?;
@@ -1208,6 +1242,13 @@ impl NameResolver<'_, '_> {
         }
     }
 
+    /// A law over the steps or runs of a generic machine ranges over the parameters of the machine.
+    fn enter_machine_params(&mut self, machine: &str) {
+        if let Some(params) = self.decls.machine_generics.get(machine).copied() {
+            self.enter_const_params(params);
+        }
+    }
+
     fn law(&mut self, l: &super::ast::LawDecl) -> Result<(), LangError> {
         match &l.body {
             LawBody::ForallVal { params, body } => {
@@ -1225,8 +1266,10 @@ impl NameResolver<'_, '_> {
             } => {
                 self.visible(machine, l.span, &[Ns::Machine])?;
                 self.type_args(explicit_type_args, l.span)?;
-                self.locals
-                    .extend([(s1.clone(), l.span), (s2.clone(), l.span)]);
+                self.enter_machine_params(machine);
+                for v in [s1, s2] {
+                    self.bind_name(v, l.span)?;
+                }
                 self.expr(body)?;
             }
             LawBody::Runs {
@@ -1240,9 +1283,10 @@ impl NameResolver<'_, '_> {
             } => {
                 self.visible(machine, l.span, &[Ns::Machine])?;
                 self.type_args(explicit_type_args, l.span)?;
-                self.locals
-                    .extend([(first.clone(), l.span), (last.clone(), l.span)]);
-                self.locals.extend(mid.iter().map(|m| (m.clone(), l.span)));
+                self.enter_machine_params(machine);
+                for v in [first, last].into_iter().chain(mid) {
+                    self.bind_name(v, l.span)?;
+                }
                 self.expr(body)?;
             }
         }
@@ -1386,14 +1430,14 @@ impl NameResolver<'_, '_> {
                             name, span: fsp, ..
                         } = f
                         {
-                            self.locals.insert(name.clone(), *fsp);
+                            self.bind_name(name, *fsp)?;
                         }
                     }
                 }
             }
             if let TapeDecl::Field { name, ty, span, .. } = t {
                 self.ty(ty, *span)?;
-                self.locals.insert(name.clone(), *span);
+                self.bind_name(name, *span)?;
             }
         }
         Ok(())
@@ -1402,7 +1446,7 @@ impl NameResolver<'_, '_> {
     fn params(&mut self, params: &[Param]) -> Result<(), LangError> {
         for p in params {
             self.ty(&p.ty, p.span)?;
-            self.locals.insert(p.name.clone(), p.span);
+            self.bind_name(&p.name, p.span)?;
         }
         Ok(())
     }
@@ -1445,13 +1489,14 @@ impl NameResolver<'_, '_> {
         })?;
         let mut spans = BTreeMap::new();
         collect_pat_spans(pat, &mut spans);
-        Ok(names
+        names
             .into_iter()
             .map(|n| {
                 let sp = spans.get(&n).copied().unwrap_or_default();
-                (n, sp)
+                self.check_binder(&n, sp)?;
+                Ok((n, sp))
             })
-            .collect())
+            .collect()
     }
     fn bind(&mut self, pat: &Pat) -> Result<(), LangError> {
         self.locals.extend(self.pattern(pat)?);
@@ -1534,7 +1579,7 @@ impl NameResolver<'_, '_> {
         }
         for (name, ty) in r.input.iter().chain(&r.extra_inputs) {
             self.ty(ty, r.span)?;
-            self.locals.insert(name.clone(), r.span);
+            self.bind_name(name, r.span)?;
         }
         if let Some(st) = &r.state_trans {
             self.state_pat(&st.from, st.span)?;
@@ -1638,8 +1683,9 @@ impl NameResolver<'_, '_> {
                 span,
             } => {
                 let mut sub = self.clone();
-                sub.locals
-                    .extend([(acc_var.clone(), *span), (elem_var.clone(), *span)]);
+                for v in [acc_var, elem_var] {
+                    sub.bind_name(v, *span)?;
+                }
                 sub.expr(body)?;
                 self.expr(a)?;
                 self.expr(b)
@@ -1658,7 +1704,7 @@ impl NameResolver<'_, '_> {
             } => {
                 self.local(list_id, *span)?;
                 let mut sub = self.clone();
-                sub.locals.insert(var.clone(), *span);
+                sub.bind_name(var, *span)?;
                 sub.expr(pred)
             }
             Expr::Some(a, _)
@@ -1690,11 +1736,9 @@ impl NameResolver<'_, '_> {
             } => {
                 self.expr(trace)?;
                 let mut sub = self.clone();
-                sub.locals.extend([
-                    (s1.clone(), *span),
-                    (mid.clone(), *span),
-                    (s2.clone(), *span),
-                ]);
+                for v in [s1, mid, s2] {
+                    sub.bind_name(v, *span)?;
+                }
                 for c in clauses {
                     match c {
                         QueryClause::Requires(e, _) => sub.expr(e)?,
@@ -1706,7 +1750,7 @@ impl NameResolver<'_, '_> {
                         } => {
                             sub.local(list_id, *span)?;
                             let mut inner = sub.clone();
-                            inner.locals.insert(var.clone(), *span);
+                            inner.bind_name(var, *span)?;
                             inner.expr(pred)?;
                         }
                         QueryClause::Let(p, e, _) => {
