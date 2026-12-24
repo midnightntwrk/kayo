@@ -2204,7 +2204,7 @@ source = "struct Word<N> { bits: List<Bool> }\nstruct Batch<N> { next: Word<N + 
 
 [[case]]
 expect = "wrong-submachine-state"
-source = "machine Conn { states { Init, Open } tapes { x: U8 } rule open(): Init -> Open { x: a => a } }\nmachine Host { tapes { x: U8 } rule go(p: Option<Conn>) { x: a => match p { Option::Some(q) => { let _ = q.open(); a }, Option::None => a } } }"
+source = "machine Conn { states { Init, Open } tapes { x: U8 } rule open(): Init -> Open { x: a => a } }\nmachine Host { tapes { c: Conn, x: U8 } rule go(p: Option<Conn>) { x: a => match p { Option::Some(q) => { let _ = q.open(); a }, Option::None => a } } }"
 
 [[case]]
 expect = "ok"
