@@ -15,7 +15,7 @@ pub enum KTopItem {
     Fn(KFnDecl),
     TapesGroup(Str, List<KTapeDecl>),
     Machine(KMachineDecl),
-    Effect(Str, List<KHookItem>),
+    Effect(Str, KGenericParams, List<KHookItem>),
     Law(KLawDecl),
     Mapping(Str, KType, KType, List<KMappingArm>),
     TokensGroup(Str, List<KTokenDecl>),
@@ -166,8 +166,8 @@ pub enum KMachineDecl {
 
 pub enum KMachineSig {
     Generic(KGenericParamList),
-    GenericAbi(KGenericParamList, KType),
-    Abi(KType),
+    GenericAbi(KGenericParamList, List<KType>),
+    Abi(List<KType>),
 }
 
 pub enum KMachineItem {
@@ -178,6 +178,7 @@ pub enum KMachineItem {
 
 pub enum KRuleDecl {
     Rule(Str, Option<KOptRuleParams>, Option<KType>, KRuleBody, Option<KBlock>),
+    Pure(Str, Option<KOptRuleParams>, Option<KType>, KExpr),
 }
 
 pub enum KOptRuleParams {

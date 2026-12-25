@@ -2232,3 +2232,67 @@ grammar WsCommentG : WsCommentLex <-> Doc {
         "clean canonical input must return Cow::Borrowed without allocating output String"
     );
 }
+
+#[test]
+fn tv2_generic_effect_multi_iface_and_pure_rule_fmt_roundtrip() {
+    let messy = r#"
+pub effect   Formatter < Ast >  {
+    fn parse(s:Str)->Option<Ast>;
+    fn fmt(s:Str)->Str;
+}
+effect Bounded < T , const N : Nat >= 1 > {
+    fn check(x:T)->Bool;
+}
+machine   ToyIde :  IdeCore ,  IdeHoverProvider  {
+    rule   diag =  toy_diag ;
+    rule  fmt ( s : Str ) -> Str =  toy_fmt ( s , 1 ) ;
+    rule  ping ( x : Int ) = ( ) ;
+}
+machine   ToyGeneric < T > : IdeCore , Formatter < T > [ HookX ] emits Ev {
+    rule diag = toy_diag;
+}
+"#;
+    let formatted = super::format_source(messy).expect("format TV2 syntax");
+    let formatted_again = super::format_source(&formatted).expect("reformat TV2 syntax");
+    assert_eq!(
+        formatted, formatted_again,
+        "TV2 formatting must be idempotent:\n--- first ---\n{formatted}\n--- second ---\n{formatted_again}"
+    );
+    let expected = "\
+pub effect Formatter<Ast> {
+    fn parse(s: Str) -> Option<Ast>;
+    fn fmt(s: Str) -> Str;
+}
+
+effect Bounded<T, const N: Nat >= 1> {
+    fn check(x: T) -> Bool;
+}
+
+machine ToyIde : IdeCore, IdeHoverProvider {
+    rule diag = toy_diag;
+
+    rule fmt(s: Str) -> Str = toy_fmt(s, 1);
+
+    rule ping(x: Int) = ();
+}
+
+machine ToyGeneric<T> : IdeCore, Formatter<T> [HookX] emits Ev {
+    rule diag = toy_diag;
+}
+";
+    assert_eq!(
+        formatted, expected,
+        "unexpected canonical TV2 formatting:\n{formatted}"
+    );
+    let parsed_orig = crate::lang::parse_program(messy).expect("Rust parser accepts messy TV2");
+    let parsed_fmt = crate::lang::parse_program(&formatted).expect("Rust parser accepts formatted TV2");
+    assert_eq!(parsed_orig.items.len(), parsed_fmt.items.len());
+
+    // Trailing comma on multi-interface machine header also round-trips idempotently.
+    let trailing = "machine Trailing : EffA, EffB, {\n    rule op = target_fn;\n}\n";
+    let trailing_fmt = super::format_source(trailing).expect("format trailing comma ifaces");
+    let trailing_fmt2 =
+        super::format_source(&trailing_fmt).expect("reformat trailing comma ifaces");
+    assert_eq!(trailing_fmt, trailing_fmt2, "trailing comma ifaces must be idempotent");
+    let _ = crate::lang::parse_program(&trailing_fmt).expect("Rust parser accepts formatted trailing ifaces");
+}
