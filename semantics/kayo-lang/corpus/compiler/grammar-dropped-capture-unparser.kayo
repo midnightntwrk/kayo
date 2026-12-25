@@ -1,0 +1,22 @@
+tokens DropLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+
+enum DropAst {
+    Leaf,
+}
+
+grammar DropLang: DropLex <-> DropAst {
+    DropAst {
+        Num(n) <-> DropAst::Leaf;
+    }
+}
+
+fn parse_drop(s: Str) -> Option<DropAst> {
+    DropLang_parse_str(s)
+}
+
+test dropped_capture_parses {
+    parse_drop("1")
+}

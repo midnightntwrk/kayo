@@ -1,0 +1,23 @@
+enum Ex {
+    Vals(List<Int>),
+    Not(Ex),
+}
+
+fn a(e: Ex, xs: List<Int>) -> Bool {
+    let j = (forall x in xs. x > 0);
+    match e {
+        Ex::Vals(xs) => j,
+        Ex::Not(y) => b(y, xs),
+    }
+}
+
+fn b(e: Ex, xs: List<Int>) -> Bool {
+    match e {
+        Ex::Not(y) => a(y, xs),
+        _ => true,
+    }
+}
+
+test captured_quantifier_list {
+    a(Ex::Vals([-1]), [1])
+}

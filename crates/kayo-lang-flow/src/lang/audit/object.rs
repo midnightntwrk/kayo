@@ -412,16 +412,15 @@ impl Driver<'_> {
                 })?,
             };
             drop(timer);
-            if leg != CompareLeg::CoreEval
-                && let CanonicalOutcome::Error { message } = &actual
-                && crate::lang::compare::is_unsupported_grammar_error(message)
+            if let Some(reason) =
+                crate::lang::compare::unsupported_capability_reason(leg, &actual)
             {
                 case.legs.insert(
                     format!("object:{}", leg.as_str()),
                     LegCell {
                         status: LegCellStatus::NotApplicable,
                         output: None,
-                        detail: Some(format!("not applicable: {message}")),
+                        detail: Some(format!("not applicable: {reason}")),
                     },
                 );
                 continue;
@@ -679,6 +678,51 @@ mod tests {
         for (cold, jobs, size) in [(1, 8, 8), (40, 8, 8), (96, 8, 12), (500, 8, 16)] {
             assert_eq!(shard_size(cold, jobs), size);
         }
+    }
+
+    #[test]
+    fn symbolic_object_leg_classifies_declared_unsupported_grammar_op_as_not_applicable() {
+        let src = r#"
+tokens OptLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+enum OptWrap { Wrap(Option<Int>) }
+grammar OptG : OptLex <-> OptWrap {
+    OptWrap { "a" n:Num? <-> OptWrap::Wrap(n); }
+}
+test t {
+    match OptG_parse_cst("a ") {
+        Option::Some(cst) => cst.span.end,
+        Option::None => 99,
+    }
+}
+"#;
+        let mut cases = cases(&[src]);
+        compare(
+            &manifest(1),
+            &mut cases,
+            &ObjectOptions {
+                jobs: Some(1),
+                ..ObjectOptions::default()
+            },
+            &Outcomes::new(None),
+            &[CompareLeg::CoreEval, CompareLeg::Symbolic],
+            false,
+        )
+        .expect("object comparison");
+        assert!(cases[0].parity_ok);
+        assert_eq!(cases[0].legs["object:core-eval"].status, LegCellStatus::Agree);
+        assert_eq!(
+            cases[0].legs["object:symbolic"].status,
+            LegCellStatus::NotApplicable
+        );
+        assert_eq!(
+            cases[0].legs["object:symbolic"].detail.as_deref(),
+            Some(
+                "not applicable: SymbolicBackend::emit failed: symbolic backend error: symbolic lowering failed: grammar operation `OptG_parse_cst` is unsupported by SymbolicBackend"
+            )
+        );
     }
 
     #[test]

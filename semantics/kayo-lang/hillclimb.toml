@@ -34,6 +34,12 @@ kind = "lean"
 role = "object"
 
 [[subject]]
+kind = "symbolic"
+role = "object"
+domain = { exclude_tags = ["no-symbolic"] }
+time_ms = 30000
+
+[[subject]]
 kind = "kore-lean"
 role = "object"
 domain = { tags = ["kore-lean"] }
@@ -3279,6 +3285,102 @@ expect = "ok:int(2)"
 id = "tuple-state-int-literal-pattern"
 file = "corpus/compiler/tuple-state-int-literal-pattern.kayo"
 expect = "ok:int(1)"
+
+[[case]]
+id = "refusal-decreases-query-in-measure"
+file = "corpus/compiler/refusal-decreases-query-in-measure.kayo"
+expect = "refused:query-in-where"
+
+[[case]]
+id = "refusal-bare-nullary-effect-op"
+file = "corpus/compiler/refusal-bare-nullary-effect-op.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "reseal-const-generic-inherited-recursion"
+file = "corpus/compiler/reseal-const-generic-inherited-recursion.kayo"
+expected_laws = { "add_zero" = "proved" }
+expect = "ok:tuple(int(3), int(21))"
+
+[[case]]
+id = "hoisted-let-const-arm-binder"
+file = "corpus/compiler/hoisted-let-const-arm-binder.kayo"
+expect = "ok:int(5)"
+
+[[case]]
+id = "hoisted-let-quantifier-arm-binder"
+file = "corpus/compiler/hoisted-let-quantifier-arm-binder.kayo"
+expect = "ok:bool(true)"
+
+[[case]]
+id = "user-struct-named-box"
+file = "corpus/compiler/user-struct-named-box.kayo"
+expect = "ok:int(1)"
+
+[[case]]
+id = "struct-update-refusing-base-order"
+file = "corpus/compiler/struct-update-refusing-base-order.kayo"
+expect = "refused:missing-field"
+
+[[case]]
+id = "struct-update-fallible-base-order"
+file = "corpus/compiler/struct-update-fallible-base-order.kayo"
+expect = "refused:missing-field"
+
+[[case]]
+id = "list-len-on-trace"
+file = "corpus/compiler/list-len-on-trace.kayo"
+expect = "ok:int(3)"
+
+[[case]]
+id = "tapeless-machine-canon"
+file = "corpus/compiler/tapeless-machine-canon.kayo"
+expect = "ok:int(1)"
+
+[[case]]
+id = "empty-payload-state-canon"
+file = "corpus/compiler/empty-payload-state-canon.kayo"
+expect = "ok:int(7)"
+
+[[case]]
+id = "grammar-dropped-capture-unparser"
+file = "corpus/compiler/grammar-dropped-capture-unparser.kayo"
+expect = "ok:some(ctor(DropAst::Leaf))"
+
+[[case]]
+id = "lean-mutual-arm-binder-none"
+file = "corpus/compiler/lean-mutual-arm-binder-none.kayo"
+expect = "ok:tuple(some(int(7)), some(int(7)))"
+
+[[case]]
+id = "lean-hoisted-match-binder-none"
+file = "corpus/compiler/lean-hoisted-match-binder-none.kayo"
+expect = "ok:int(3)"
+
+[[case]]
+id = "struct-pattern-binder-scrutinee-shadow"
+file = "corpus/compiler/struct-pattern-binder-scrutinee-shadow.kayo"
+expect = "ok:int(2)"
+
+[[case]]
+id = "measured-self-call-shadowed-param"
+file = "corpus/compiler/measured-self-call-shadowed-param.kayo"
+expect = "ok:int(0)"
+
+[[case]]
+id = "lean-shared-measure-acyclic-instances"
+file = "corpus/compiler/lean-shared-measure-acyclic-instances.kayo"
+expect = "refused:decreases-not-decreasing"
+
+[[case]]
+id = "empty-struct-variant-canon"
+file = "corpus/compiler/empty-struct-variant-canon.kayo"
+expect = "ok:ctor_struct(E::U{})"
+
+[[case]]
+id = "try-wrapper-param-named-none"
+file = "corpus/compiler/try-wrapper-param-named-none.kayo"
+expect = "ok:none"
 
 # `spec/check.kayo` has no termination checker: these pins fail as XPass once it refuses them.
 [[case]]

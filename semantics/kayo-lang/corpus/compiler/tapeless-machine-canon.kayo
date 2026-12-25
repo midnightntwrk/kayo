@@ -1,0 +1,7 @@
+machine Idle {
+    tapes {}
+}
+
+test tapeless_machine_canon {
+    1
+}

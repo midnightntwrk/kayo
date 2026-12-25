@@ -1,0 +1,11 @@
+struct Box {
+    v: U8,
+}
+
+fn mk(b: Box) -> U8 {
+    b.v
+}
+
+test user_struct_named_box {
+    mk(new Box { v: 1 })
+}

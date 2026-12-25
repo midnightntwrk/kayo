@@ -1,0 +1,13 @@
+#[decreases(n)]
+fn f(n: Int) -> Int {
+    if n <= 0 {
+        0
+    } else {
+        let n = n - 1;
+        f(n)
+    }
+}
+
+test measured_self_call_shadowed_param {
+    f(1)
+}

@@ -774,8 +774,17 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
+    fn is_trace_value(&self, expr: &Expr) -> bool {
+        if let Expr::Var(v, _) = expr
+            && let Some(local_ty) = self.locals.get(&var_ident(v))
+        {
+            return matches!(local_ty, TypeExpr::Trace(_));
+        }
+        matches!(expr.ty().repr(), Some(TypeExpr::Trace(_)))
+    }
+
     fn emit_list_operand(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
-        if matches!(expr.ty().repr(), Some(TypeExpr::Trace(_))) {
+        if self.is_trace_value(expr) {
             format!("{}.steps().to_vec()", self.emit_operand(expr, None))
         } else {
             self.emit_expr(expr, expected)
@@ -783,7 +792,7 @@ impl<'a> EmitCtx<'a> {
     }
 
     fn emit_list_slice(&mut self, expr: &Expr) -> String {
-        if matches!(expr.ty().repr(), Some(TypeExpr::Trace(_))) {
+        if self.is_trace_value(expr) {
             format!("{}.steps()", self.emit_operand(expr, None))
         } else {
             self.emit_expr_borrow(expr, None)
@@ -1434,7 +1443,7 @@ impl<'a> EmitCtx<'a> {
         let out = match op {
             B::ListLen => {
                 let target = self.emit_operand(&as_[0], None);
-                let suffix = if matches!(as_[0].ty().repr(), Some(TypeExpr::Trace(_))) {
+                let suffix = if self.is_trace_value(&as_[0]) {
                     ".steps()"
                 } else {
                     ""
@@ -2040,7 +2049,7 @@ impl<'a> EmitCtx<'a> {
             },
             _ => None,
         };
-        let is_trace = matches!(lty, Some(TypeExpr::Trace(_)));
+        let is_trace = self.is_trace_value(list);
         let source = place(list, self.types, &self.ref_vars)
             .filter(|_| is_trace || matches!(lty, Some(TypeExpr::List(_))));
         let by_ref = source.is_some();
@@ -2098,7 +2107,7 @@ impl<'a> EmitCtx<'a> {
             Some(TypeExpr::List(t)) => Some(t.as_ref().clone()),
             _ => None,
         };
-        let is_trace = matches!(t_ty, Some(TypeExpr::Trace(_)));
+        let is_trace = self.is_trace_value(trace);
         let steps_init = match place(trace, self.types, &self.ref_vars) {
             Some(p) if is_trace => format!("{}.steps()", p.code),
             Some(p) => format!("&{}", p.code),

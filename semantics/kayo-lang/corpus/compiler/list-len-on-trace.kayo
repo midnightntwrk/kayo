@@ -1,0 +1,16 @@
+machine Count {
+    tapes {
+        n: U64,
+    }
+
+    rule tick {
+        n: v => v + 1,
+    } where {
+        requires v < 2;
+    }
+}
+
+test list_len_on_trace {
+    let t = Count::run({ n: 0 });
+    List::len(t)
+}

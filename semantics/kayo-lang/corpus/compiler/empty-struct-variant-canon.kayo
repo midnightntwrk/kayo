@@ -1,0 +1,8 @@
+enum E {
+    U {},
+    K,
+}
+
+test empty_struct_variant_canon {
+    E::U {}
+}

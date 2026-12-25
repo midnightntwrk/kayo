@@ -4151,29 +4151,182 @@ fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
     }
 }
 
-/// Whether a backend refused a program because it references a grammar outside the explicit-DFA
-/// Tier A fragment, which only `core-eval` and the tooling leg execute.
-#[must_use]
-pub fn is_unsupported_grammar_error(message: &str) -> bool {
-    message.contains("requires Tier B/C runtime support unsupported by")
-        || message.contains("exceeds explicit DFA state limit")
+fn is_anchored_tier_a_grammar_detail(detail: &str, backend_label: &str) -> bool {
+    let Some(rest) = detail.strip_prefix("grammar `") else {
+        return false;
+    };
+    let Some((grammar, after_name)) = rest.split_once('`') else {
+        return false;
+    };
+    if grammar.is_empty() {
+        return false;
+    }
+    let tier_bc = format!(" requires Tier B/C runtime support unsupported by {backend_label}");
+    if after_name == tier_bc {
+        return true;
+    }
+    let Some(after_tok_prefix) = after_name.strip_prefix(" token `") else {
+        return false;
+    };
+    let Some((tok, after_tok)) = after_tok_prefix.split_once('`') else {
+        return false;
+    };
+    if tok.is_empty() {
+        return false;
+    }
+    let Some(after_limit) = after_tok.strip_prefix(" exceeds explicit DFA state limit (") else {
+        return false;
+    };
+    let dfa_suffix = format!(") unsupported by {backend_label}");
+    after_limit
+        .strip_suffix(&dfa_suffix)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// [`judge_leg`] for the corpus scoreboard, where a leg that refuses a Tier B/C grammar does not
-/// apply to the case. Gates that require a leg use [`judge_leg`], which reports an error.
+fn is_anchored_grammar_op_detail(detail: &str, backend_suffix: &str) -> bool {
+    let Some(rest) = detail.strip_prefix("grammar operation `") else {
+        return false;
+    };
+    let Some((callee, tail)) = rest.split_once('`') else {
+        return false;
+    };
+    !callee.is_empty() && tail == format!(" is unsupported by {backend_suffix}")
+}
+
+fn is_anchored_intrinsic_detail(detail: &str, backend_suffix: &str) -> bool {
+    let Some(rest) = detail.strip_prefix("unqualified intrinsic `") else {
+        return false;
+    };
+    let Some((callee, tail)) = rest.split_once("` (") else {
+        return false;
+    };
+    let Some((op_dbg, after_op)) = tail.split_once(')') else {
+        return false;
+    };
+    !callee.is_empty()
+        && !op_dbg.is_empty()
+        && after_op == format!(" is unsupported by {backend_suffix}")
+}
+
+fn strip_emit_backend_detail(leg: CompareLeg, message: &str) -> Option<&str> {
+    match leg {
+        CompareLeg::Symbolic => {
+            message.strip_prefix("SymbolicBackend::emit failed: symbolic backend error: ")
+        }
+        CompareLeg::KoreLean => message.strip_prefix("kore-lean-emit:symbolic backend error: "),
+        CompareLeg::Lean => message
+            .strip_prefix("LeanBackend::emit failed: lean backend error: ")
+            .or_else(|| message.strip_prefix("LeanBackend batch emit failed: lean backend error: ")),
+        CompareLeg::Native => message
+            .strip_prefix("NativeBackend::emit failed: native backend error: ")
+            .or_else(|| {
+                message.strip_prefix(
+                    "native batch requires unsupported grammar: native backend error: ",
+                )
+            }),
+        CompareLeg::CoreEval | CompareLeg::Tooling => None,
+    }
+}
+
+fn is_declared_symbolic_capability_detail(detail: &str, allow_intrinsics: bool) -> bool {
+    if is_anchored_tier_a_grammar_detail(detail, "SymbolicBackend") {
+        return true;
+    }
+    let Some(lower_detail) = detail.strip_prefix("symbolic lowering failed: ") else {
+        return false;
+    };
+    is_anchored_grammar_op_detail(lower_detail, "SymbolicBackend")
+        || (allow_intrinsics && is_anchored_intrinsic_detail(lower_detail, "SymbolicBackend"))
+}
+
+fn is_declared_unsupported_grammar_error(leg: CompareLeg, message: &str) -> bool {
+    let Some(detail) = strip_emit_backend_detail(leg, message) else {
+        return false;
+    };
+    match leg {
+        CompareLeg::Symbolic | CompareLeg::KoreLean => {
+            is_declared_symbolic_capability_detail(detail, false)
+        }
+        CompareLeg::Lean => {
+            is_anchored_tier_a_grammar_detail(detail, "LeanBackend")
+                || is_anchored_grammar_op_detail(detail, "`lean` backend")
+        }
+        CompareLeg::Native => is_anchored_tier_a_grammar_detail(detail, "NativeBackend"),
+        CompareLeg::CoreEval | CompareLeg::Tooling => false,
+    }
+}
+
+/// Whether a backend emit error refused a program because it references a grammar feature outside
+/// the backend's supported fragment.
+#[must_use]
+pub fn is_unsupported_grammar_error(message: &str) -> bool {
+    [
+        CompareLeg::Native,
+        CompareLeg::Lean,
+        CompareLeg::Symbolic,
+        CompareLeg::KoreLean,
+    ]
+    .into_iter()
+    .any(|leg| is_declared_unsupported_grammar_error(leg, message))
+}
+
+/// Reason a non-reference backend explicitly reported a program outside its supported capability
+/// domain (declared unsupported grammar tier/DFA/op, declared unsupported unqualified intrinsic,
+/// or declared unsupported custom normative limits). Never matches post-emit errors, wrong-leg
+/// prefixes, real disagreements, crashes, or general backend errors.
+#[must_use]
+pub fn unsupported_capability_reason(
+    leg: CompareLeg,
+    actual: &CanonicalOutcome,
+) -> Option<&str> {
+    if matches!(leg, CompareLeg::CoreEval | CompareLeg::Tooling) {
+        return None;
+    }
+    match (leg, actual) {
+        (
+            CompareLeg::Lean | CompareLeg::Symbolic | CompareLeg::KoreLean,
+            CanonicalOutcome::Incomplete { reason },
+        ) if reason == UNSUPPORTED_LIMITS_REASON => Some(reason.as_str()),
+        (CompareLeg::Symbolic | CompareLeg::KoreLean, CanonicalOutcome::Error { message })
+            if strip_emit_backend_detail(leg, message)
+                .is_some_and(|d| is_declared_symbolic_capability_detail(d, true)) =>
+        {
+            Some(message.as_str())
+        }
+        (CompareLeg::Lean, CanonicalOutcome::Error { message })
+            if strip_emit_backend_detail(leg, message).is_some_and(|d| {
+                is_anchored_tier_a_grammar_detail(d, "LeanBackend")
+                    || is_anchored_grammar_op_detail(d, "`lean` backend")
+                    || is_anchored_intrinsic_detail(d, "`lean` backend")
+            }) =>
+        {
+            Some(message.as_str())
+        }
+        (CompareLeg::Native, CanonicalOutcome::Error { message })
+            if strip_emit_backend_detail(leg, message).is_some_and(|d| {
+                is_anchored_tier_a_grammar_detail(d, "NativeBackend")
+                    || is_anchored_intrinsic_detail(d, "`native` backend")
+            }) =>
+        {
+            Some(message.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// [`judge_leg`] for the corpus scoreboard, where a leg that refuses an explicitly unsupported
+/// capability does not apply to the case. Gates that require a leg use [`judge_leg`], which
+/// reports an error or incomplete outcome.
 #[must_use]
 pub fn judge_scoreboard_leg(
     leg: CompareLeg,
     reference: &CanonicalOutcome,
     actual: &CanonicalOutcome,
 ) -> LegVerdict {
-    match actual {
-        CanonicalOutcome::Error { message }
-            if leg != CompareLeg::CoreEval && is_unsupported_grammar_error(message) =>
-        {
-            LegVerdict::NotApplicable
-        }
-        _ => judge_leg(leg, reference, actual),
+    if unsupported_capability_reason(leg, actual).is_some() {
+        LegVerdict::NotApplicable
+    } else {
+        judge_leg(leg, reference, actual)
     }
 }
 
@@ -5328,6 +5481,183 @@ mod lean_cache_tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn declared_capability_limits_classify_as_not_applicable_without_masking_errors() {
+        let ok = CanonicalOutcome::Finished {
+            value: "int(1)".to_owned(),
+        };
+        let err = |s: &str| CanonicalOutcome::Error {
+            message: s.to_owned(),
+        };
+        let inc = |s: &str| CanonicalOutcome::Incomplete {
+            reason: s.to_owned(),
+        };
+
+        let positive = [
+            (
+                CompareLeg::Symbolic,
+                err("SymbolicBackend::emit failed: symbolic backend error: grammar `G` requires Tier B/C runtime support unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::Symbolic,
+                err("SymbolicBackend::emit failed: symbolic backend error: grammar `G` token `Tok` exceeds explicit DFA state limit (128) unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::Symbolic,
+                err("SymbolicBackend::emit failed: symbolic backend error: symbolic lowering failed: grammar operation `G_parse_cst` is unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::Symbolic,
+                err("SymbolicBackend::emit failed: symbolic backend error: symbolic lowering failed: unqualified intrinsic `foo` (Foo) is unsupported by SymbolicBackend"),
+            ),
+            (CompareLeg::Symbolic, inc(UNSUPPORTED_LIMITS_REASON)),
+            (
+                CompareLeg::KoreLean,
+                err("kore-lean-emit:symbolic backend error: grammar `G` requires Tier B/C runtime support unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::KoreLean,
+                err("kore-lean-emit:symbolic backend error: grammar `G` token `Tok` exceeds explicit DFA state limit (128) unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::KoreLean,
+                err("kore-lean-emit:symbolic backend error: symbolic lowering failed: grammar operation `G_unparse` is unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::KoreLean,
+                err("kore-lean-emit:symbolic backend error: symbolic lowering failed: unqualified intrinsic `foo` (Foo) is unsupported by SymbolicBackend"),
+            ),
+            (CompareLeg::KoreLean, inc(UNSUPPORTED_LIMITS_REASON)),
+            (
+                CompareLeg::Lean,
+                err("LeanBackend::emit failed: lean backend error: grammar `G` requires Tier B/C runtime support unsupported by LeanBackend"),
+            ),
+            (
+                CompareLeg::Lean,
+                err("LeanBackend batch emit failed: lean backend error: grammar `G` token `Tok` exceeds explicit DFA state limit (128) unsupported by LeanBackend"),
+            ),
+            (
+                CompareLeg::Lean,
+                err("LeanBackend::emit failed: lean backend error: grammar operation `G_unparse` is unsupported by `lean` backend"),
+            ),
+            (
+                CompareLeg::Lean,
+                err("LeanBackend batch emit failed: lean backend error: unqualified intrinsic `foo` (Foo) is unsupported by `lean` backend"),
+            ),
+            (CompareLeg::Lean, inc(UNSUPPORTED_LIMITS_REASON)),
+            (
+                CompareLeg::Native,
+                err("NativeBackend::emit failed: native backend error: grammar `G` requires Tier B/C runtime support unsupported by NativeBackend"),
+            ),
+            (
+                CompareLeg::Native,
+                err("native batch requires unsupported grammar: native backend error: grammar `G` token `Tok` exceeds explicit DFA state limit (128) unsupported by NativeBackend"),
+            ),
+            (
+                CompareLeg::Native,
+                err("NativeBackend::emit failed: native backend error: unqualified intrinsic `foo` (Foo) is unsupported by `native` backend"),
+            ),
+        ];
+        for (leg, actual) in &positive {
+            assert!(
+                unsupported_capability_reason(*leg, actual).is_some(),
+                "expected NotApplicable for {leg:?}: {actual:?}"
+            );
+            assert_eq!(
+                judge_scoreboard_leg(*leg, &ok, actual),
+                LegVerdict::NotApplicable
+            );
+            assert!(
+                unsupported_capability_reason(CompareLeg::CoreEval, actual).is_none(),
+                "CoreEval must never classify capability limits as NotApplicable"
+            );
+            assert!(
+                unsupported_capability_reason(CompareLeg::Tooling, actual).is_none(),
+                "Tooling must never classify capability limits as NotApplicable"
+            );
+        }
+    }
+
+    #[test]
+    fn declared_capability_limits_fail_closed_on_wrong_prefix_or_leg() {
+        let ok = CanonicalOutcome::Finished {
+            value: "int(1)".to_owned(),
+        };
+        let err = |s: &str| CanonicalOutcome::Error {
+            message: s.to_owned(),
+        };
+        let inc = |s: &str| CanonicalOutcome::Incomplete {
+            reason: s.to_owned(),
+        };
+        let negative = [
+            // Cross-leg wrong prefixes or backend labels must fail closed.
+            (
+                CompareLeg::Symbolic,
+                err("LeanBackend::emit failed: lean backend error: grammar `G` requires Tier B/C runtime support unsupported by LeanBackend"),
+            ),
+            (
+                CompareLeg::KoreLean,
+                err("SymbolicBackend::emit failed: symbolic backend error: grammar `G` requires Tier B/C runtime support unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::Symbolic,
+                err("SymbolicBackend::emit failed: symbolic backend error: grammar `G` requires Tier B/C runtime support unsupported by LeanBackend"),
+            ),
+            // Unanchored / post-emit errors quoting capability text must fail closed.
+            (
+                CompareLeg::Native,
+                err("rustc lib failed: error: grammar `G` requires Tier B/C runtime support unsupported by NativeBackend"),
+            ),
+            (
+                CompareLeg::Lean,
+                err("lean --run failed: grammar operation `G_unparse` is unsupported by `lean` backend"),
+            ),
+            (
+                CompareLeg::Symbolic,
+                err("invalid emitted KORE: grammar `G` requires Tier B/C runtime support unsupported by SymbolicBackend"),
+            ),
+            (
+                CompareLeg::Symbolic,
+                err("grammar `G` requires Tier B/C runtime support unsupported by SymbolicBackend"),
+            ),
+            // Native must never mark grammar ops or normative limits as NotApplicable.
+            (
+                CompareLeg::Native,
+                err("NativeBackend::emit failed: native backend error: grammar operation `G_parse_cst` is unsupported by `native` backend"),
+            ),
+            (CompareLeg::Native, inc(UNSUPPORTED_LIMITS_REASON)),
+            // Tooling must never mark any error or limits refusal as NotApplicable.
+            (
+                CompareLeg::Tooling,
+                err("ToolingBackend::emit failed: tooling backend error: grammar `G` requires Tier B/C runtime support unsupported by ToolingBackend"),
+            ),
+            (CompareLeg::Tooling, inc(UNSUPPORTED_LIMITS_REASON)),
+            // General backend errors, real incompletes, and value disagreements must never be masked.
+            (
+                CompareLeg::Symbolic,
+                err("SymbolicBackend::emit failed: symbolic backend error: unexpected lowering bug"),
+            ),
+            (CompareLeg::Symbolic, inc("symbolic-step-limit")),
+            (
+                CompareLeg::Symbolic,
+                CanonicalOutcome::Finished {
+                    value: "int(2)".to_owned(),
+                },
+            ),
+        ];
+        for (leg, actual) in &negative {
+            assert!(
+                unsupported_capability_reason(*leg, actual).is_none(),
+                "must fail closed for {leg:?}: {actual:?}"
+            );
+            assert_ne!(
+                judge_scoreboard_leg(*leg, &ok, actual),
+                LegVerdict::NotApplicable,
+                "scoreboard must not mask {leg:?}: {actual:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,18 @@
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        A,
+        B {},
+    }
+
+    rule go(): A -> A {
+        n: _ => 7,
+    }
+}
+
+test native_empty_payload_state {
+    M::init({ n: 1 }).go().last.tapes.n
+}

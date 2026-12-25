@@ -1,0 +1,7 @@
+query q(none: Option<U8>, x: Option<U8>) -> Option<U8> {
+    Option::Some(x?)
+}
+
+test try_none_capture {
+    q(Option::Some(7), Option::None)
+}

@@ -2825,13 +2825,18 @@ mod tests {
     fn runs_law_is_vacuous_below_two_steps() {
         let core = crate::lang::elaborate_spec(
             "machine C { tapes { n: U64 } rule tick { n: x => x + 1, } }
-             law grows: forall [first, mid @ .., last] in C::runs. first.tapes.n <= last.tapes.n;",
+             law grows: forall [first, mid @ .., last] in C::runs.
+                 first.tapes.n <= last.tapes.n && List::len(mid) >= 0;",
         )
         .expect("valid spec");
         let mut out = String::new();
         emit_law(&mut out, &core.laws[0], &TypeCtx::from_core(&core));
         assert!(out.contains("if __n < 2 { return Ok(true); }"), "{out}");
         assert!(!out.contains("__n == 0"), "{out}");
+        assert!(
+            !out.contains("_mid.steps()"),
+            "runs mid slice is a Vec<Step>, not a Trace wrapper:\n{out}"
+        );
     }
 
     fn assert_emits(decls: &str, expected: &[&str]) {

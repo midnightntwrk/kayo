@@ -1,0 +1,17 @@
+effect Clk {
+    fn tick() -> U8;
+}
+
+machine M [Clk] {
+    tapes {
+        x: U8,
+    }
+
+    rule r {
+        x: _ => Clk::tick,
+    }
+}
+
+test bare_nullary_hook {
+    M::run({ x: 0 }).last.tapes.x
+}
