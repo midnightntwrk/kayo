@@ -211,8 +211,9 @@ pub(crate) struct Declarations<'a> {
     /// The declared states of every machine that has any; empty when the checker does not track
     /// state sets.
     pub(crate) states: BTreeMap<&'a str, BTreeSet<String>>,
-    /// Calls of a rule through an `abi` bound, which are not refused for the state of the machine.
-    pub(crate) unchecked: BTreeSet<super::typed_ir::NodeId>,
+    /// The states of the receiver of each rule call through an `abi` bound in `copies`, which the
+    /// type of the receiver in the original gives.
+    pub(crate) receivers: BTreeMap<super::typed_ir::NodeId, BTreeSet<String>>,
     /// Copies of generic declarations, whose state sets and bounds were checked in the originals.
     pub(crate) copies: BTreeSet<String>,
     /// The `abi` in the header of each machine that has one.

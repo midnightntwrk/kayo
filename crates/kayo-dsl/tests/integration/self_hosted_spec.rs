@@ -1744,3 +1744,13 @@ fn ddg_depth_limit_memo_never_reuses_shallow_entry_past_256() {
         "must NEVER silently truncate to Finished(false)"
     );
 }
+
+#[test]
+fn self_hosted_corrupted_elaboration_full_suite() {
+    let (out, _, _) =
+        eval_fn_with_coverage(hosted_spec(), "corrupted_elaboration_full", vec![], &BTreeMap::new());
+    let EvalOutcome::Finished(Val::List(misjudged)) = out else {
+        panic!("corrupted_elaboration_full: {out:?}");
+    };
+    assert!(misjudged.is_empty(), "misjudged cases: {misjudged:?}");
+}

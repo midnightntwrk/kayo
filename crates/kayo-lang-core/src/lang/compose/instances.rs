@@ -836,9 +836,9 @@ pub(crate) mod bounded {
         pub(crate) templates: BTreeSet<String>,
         /// Names of the copies.
         pub(crate) copies: BTreeSet<String>,
-        /// Calls of a rule through a bound. The bound allows them in every state that is not
-        /// terminal, and they refuse at run time in a terminal one.
-        pub(crate) unchecked: BTreeSet<NodeId>,
+        /// The states of the receiver of each rule call through a bound, where the argument of the
+        /// parameter that types it excludes some.
+        pub(crate) receivers: BTreeMap<NodeId, BTreeSet<String>>,
     }
 
     fn is_bounded(p: &GenericParam) -> bool {
@@ -996,9 +996,9 @@ pub(crate) mod bounded {
         states: BTreeMap<String, BTreeSet<String>>,
         /// Copies that are not made yet.
         waiting: VecDeque<(&'p TopItem, Vec<TypeExpr>, String)>,
-        /// Whether each rule call in a copy goes through a bound, in the order of
-        /// [`for_each_expr_mut`].
-        through_bound: Vec<bool>,
+        /// The states of the receiver of each rule call in a copy, where it goes through a bound
+        /// whose argument excludes some, in the order of [`for_each_expr_mut`].
+        receivers: Vec<Option<BTreeSet<String>>>,
         error: Option<LangError>,
     }
 
@@ -1147,10 +1147,14 @@ pub(crate) mod bounded {
                     }
                 }
                 Expr::MethodCall { base, .. } => {
-                    self.through_bound.push(matches!(
-                        self.types.expr(base),
-                        Some(Ty::Param(p)) if scope.params.contains(p)
-                    ));
+                    let arg = match self.types.expr(base) {
+                        Some(Ty::Param(p)) => scope.params.iter().position(|x| x == p),
+                        _ => None,
+                    };
+                    self.receivers.push(match arg.and_then(|i| scope.args.get(i)) {
+                        Some(TypeExpr::MachineStates(_, states)) => Some(states.clone()),
+                        _ => None,
+                    });
                 }
                 Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => self.rewrite_pat(pat, scope),
                 Expr::Lambda { params, .. } => {
@@ -1269,7 +1273,7 @@ pub(crate) mod bounded {
             copies: BTreeMap::new(),
             states: declared_states(program),
             waiting: VecDeque::new(),
-            through_bound: Vec::new(),
+            receivers: Vec::new(),
             error: None,
         };
         // The first check resolved every import, and no module contains the copies.
@@ -1299,7 +1303,7 @@ pub(crate) mod bounded {
         out.tests = tests.tests;
 
         let mut made = Program { items: Vec::new(), tests: Vec::new(), ..out.clone() };
-        cx.through_bound.clear();
+        cx.receivers.clear();
         while let Some((item, args, name)) = cx.waiting.pop_front() {
             if cx.error.is_some() {
                 break;
@@ -1332,11 +1336,13 @@ pub(crate) mod bounded {
             return Err(error);
         }
         crate::lang::ast::assign_node_ids_from(&mut made, FIRST_NODE);
-        let mut through_bound = cx.through_bound.into_iter();
-        let mut unchecked = BTreeSet::new();
+        let mut in_order = cx.receivers.into_iter();
+        let mut receivers = BTreeMap::new();
         for_each_expr_mut(&mut made, &mut |e| {
-            if matches!(e, Expr::MethodCall { .. }) && through_bound.next() == Some(true) {
-                unchecked.insert(expr_id(e));
+            if matches!(e, Expr::MethodCall { .. })
+                && let Some(states) = in_order.next().flatten()
+            {
+                receivers.insert(expr_id(e), states);
             }
         });
         out.items.append(&mut made.items);
@@ -1345,7 +1351,7 @@ pub(crate) mod bounded {
             program: out,
             templates: fns.map(|(name, _)| name.to_owned()).collect(),
             copies: cx.copies.into_values().collect(),
-            unchecked,
+            receivers,
         }))
     }
 

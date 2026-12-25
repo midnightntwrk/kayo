@@ -805,6 +805,168 @@ fn retype<'p>(
     unresolved.map_or(Ok(typed), Err)
 }
 
+/// One call of a generic `fn`, or `init` or `run` of a generic machine, in the checked source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElaboratedCall {
+    /// The declaration that contains the call: `f`, `Machine::rule`, `Group::law` or `test name`.
+    pub decl: String,
+    /// The generic declaration.
+    pub callee: String,
+    /// The solved arguments in their source form without state sets, in declaration order.
+    pub args: Vec<TypeExpr>,
+}
+
+/// The calls of generic declarations in `program` with the arguments that the checker solves, before
+/// bounded declarations are specialized and machines are composed. The calls of one declaration are
+/// in source order, an outer call before those in its arguments.
+///
+/// # Errors
+/// Returns the first refusal of the checker.
+pub fn elaborated_call_args(program: &Program) -> Result<Vec<ElaboratedCall>, LangError> {
+    let mut program = super::desugar::desugar_program(program)?;
+    super::const_index::resolve_const_indices(&mut program)?;
+    let typed = super::typecheck::check(&program)?;
+    let mut calls = SourceCalls { types: typed.types(), out: Vec::new() };
+    for item in &program.items {
+        calls.item(item);
+    }
+    for t in &program.tests {
+        let decl = format!("test {}", t.name);
+        for h in &t.hook_binds {
+            h.args.iter().chain([&h.result]).for_each(|e| calls.expr(&decl, e));
+        }
+        calls.expr(&decl, &t.body);
+    }
+    Ok(calls.out)
+}
+
+struct SourceCalls<'t> {
+    types: &'t super::typed_ir::TypeTable,
+    out: Vec<ElaboratedCall>,
+}
+
+impl SourceCalls<'_> {
+    fn expr(&mut self, decl: &str, e: &Expr) {
+        if let Expr::Call { callee, .. }
+        | Expr::MachineInit { machine: callee, .. }
+        | Expr::MachineRun { machine: callee, .. } = e
+            && let Some(args) = self.types.arguments(e)
+        {
+            self.out.push(ElaboratedCall {
+                decl: decl.to_owned(),
+                callee: callee.clone(),
+                args: args.iter().map(super::typed_ir::Ty::surface).collect(),
+            });
+        }
+        for_each_expr_child(e, &mut |child| self.expr(decl, child));
+    }
+
+    fn state(&mut self, decl: &str, st: &StateExpr) {
+        match st {
+            StateExpr::Unit(_) => {}
+            StateExpr::Tuple(_, es) => es.iter().for_each(|e| self.expr(decl, e)),
+            StateExpr::Struct(_, fs) => fs.iter().for_each(|(_, e)| self.expr(decl, e)),
+            StateExpr::If { cond, then_st, else_st } => {
+                self.expr(decl, cond);
+                self.state(decl, then_st);
+                self.state(decl, else_st);
+            }
+            StateExpr::Match { scrutinee, arms } => {
+                self.expr(decl, scrutinee);
+                for (_, st) in arms {
+                    self.state(decl, st);
+                }
+            }
+        }
+    }
+
+    fn rule(&mut self, decl: &str, r: &RuleDecl) {
+        r.diffs.iter().filter_map(|d| d.after.as_ref()).for_each(|e| self.expr(decl, e));
+        for clause in &r.where_clauses {
+            match clause {
+                WhereClause::Requires(e, _)
+                | WhereClause::Emit(e, _)
+                | WhereClause::Let(_, e, _)
+                | WhereClause::RequiresElse(e, ..)
+                | WhereClause::LetElse(_, e, ..) => self.expr(decl, e),
+            }
+            for item in clause.else_arm().into_iter().flat_map(|arm| &arm.items) {
+                match item {
+                    ElseItem::Let(_, e, _) | ElseItem::Emit(e, _) | ElseItem::Update(_, e, _) => {
+                        self.expr(decl, e);
+                    }
+                    ElseItem::Goto(st, _) => self.state(decl, st),
+                }
+            }
+        }
+        if let Some(t) = &r.state_trans {
+            self.state(decl, &t.to);
+        }
+        r.ret_expr.iter().for_each(|e| self.expr(decl, e));
+    }
+
+    fn grammar(&mut self, decl: &str, items: &[GrammarItemDecl]) {
+        for item in items {
+            match item {
+                GrammarItemDecl::Rule { items, guard, .. } => {
+                    for i in items {
+                        match i {
+                            GrammarItem::ByteRead { len_expr: Some(e), .. } => self.expr(decl, e),
+                            GrammarItem::TypedNonTerm { args, .. } => {
+                                for e in args {
+                                    self.expr(decl, e);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(e) = guard {
+                        self.expr(decl, e);
+                    }
+                }
+                GrammarItemDecl::NonTermBlock { items, .. } => self.grammar(decl, items),
+                _ => {}
+            }
+        }
+    }
+
+    fn law(&mut self, prefix: &str, l: &LawDecl) {
+        let (LawBody::Expr(e)
+        | LawBody::ForallVal { body: e, .. }
+        | LawBody::Steps { body: e, .. }
+        | LawBody::Runs { body: e, .. }) = &l.body;
+        self.expr(&format!("{prefix}{}", l.name), e);
+    }
+
+    fn item(&mut self, item: &TopItem) {
+        match item {
+            TopItem::Const { name, value, .. } => self.expr(name, value),
+            TopItem::Fn(f) => {
+                for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+                    self.expr(&f.name, e);
+                }
+            }
+            TopItem::Query(q) => self.expr(&q.name, &q.body),
+            TopItem::Machine(m) => {
+                for item in &m.items {
+                    if let MachineItem::Rule(r) = item {
+                        self.rule(&format!("{}::{}", m.name, r.name), r);
+                    }
+                }
+            }
+            TopItem::Effect(h) | TopItem::Abi(h) => {
+                h.laws.iter().for_each(|l| self.law(&format!("{}::", h.name), l));
+            }
+            TopItem::LawGroup(g) => {
+                g.laws.iter().for_each(|l| self.law(&format!("{}::", g.name), l));
+            }
+            TopItem::Law(l) => self.law("", l),
+            TopItem::Grammar(g) => self.grammar(&g.name, &g.items),
+            _ => {}
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
@@ -847,14 +1009,13 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             program = &specialized;
             let (again, error) = super::typecheck::check_specialized(
                 program,
-                s.unchecked.clone(),
+                s.receivers,
                 copies.clone(),
             )?;
             if let Some(error) = error {
                 return Err(error);
             }
             typed = again;
-            typed.decls.types.unchecked = s.unchecked;
         }
         if let Some(p) = without_state_sets(program) {
             stateless = p;
@@ -7606,40 +7767,109 @@ fn bits<H: Holder<U16>>(h: H) -> H { h.swap(1).0 }\n";
         );
     }
 
+    /// The rules of the `abi` fire in every state of the argument, terminal ones included, and lead
+    /// back to one.
     #[test]
-    fn a_bounded_use_can_call_every_rule_in_every_live_state() {
-        let machine = |rule: &str| {
-            format!(
-                "machine Pump : Stepper {{ tapes {{ n: Int }} states {{ Idle, Full, terminal Off }}
-                 rule step(): Idle -> {rule} rule stop(): Full -> Off {{ n: v => v }} }}\n"
-            )
-        };
-        let part = machine("Full { n: v => v }");
+    fn a_bounded_use_needs_a_closed_state_set() {
+        let machines = "machine Doubler : Stepper { tapes { n: Int } states { Live, terminal Done }
+    rule step(): Live -> Live { n: v => 2 * v } rule stop(): Live -> Done { n: v => v } }
+machine Down : Stepper { tapes { n: Int } states { Live, terminal Off } rule step(): Live -> Off { n: v => v } }
+machine Pump : Stepper { tapes { n: Int } states { Idle, Full }
+    rule step(): Idle -> Full { n: v => v } rule drain(): Full -> Idle { n: v => v } }
+machine Fork : Stepper { tapes { n: Int } states { A, B } rule step(): A -> if n > 3 { B } else { A } { n: v => v } }
+machine Loop : Stepper { tapes { n: Int } states { Only } rule step(): Only -> Only { n: v => v + 1 } }
+machine Maybe : Stepper { tapes { n: Int } rule step() { n: v => v } where { requires n > 0; } }
+machine Driver<S: Stepper> { tapes { s: S } rule go() { s: x => x.step() } }
+fn four<Q: Stepper>(q: Q) -> Q { twice(twice(q)) }
+fn same<T>(x: T) -> T { x }
+fn thru<S: Stepper>(s: S) -> S { let y = same(s); y.step() }\n";
         outcomes(
-            &format!("{STEPPER}{part}"),
+            &format!("{STEPPER}{machines}"),
             &[
+                ("fn f(d: Doubler::Live) -> Doubler::Live { twice(d) }", "ok"),
+                ("fn f(d: Doubler::Live) -> Doubler { twice(d) }", "ok"),
+                ("fn f(d: Doubler::Live) -> Doubler::Live { twice::<Doubler::Live>(d) }", "ok"),
+                ("fn f(d: Doubler::Live) -> Doubler::Live { four(d) }", "ok"),
+                ("fn f(d: Doubler::Live) -> Doubler::Live { thru(d) }", "ok"),
+                ("fn f(d: Doubler::Live) -> Doubler::Done { twice(d).stop() }", "ok"),
+                ("test t { twice(Doubler::init({ n: 1 })).n }", "ok"),
+                ("fn f(d: Doubler::Live) -> Doubler { twice::<Doubler>(d) }", "abi-bound-unsatisfied"),
+                ("fn f(d: Doubler) -> Doubler { twice(d) }", "abi-bound-unsatisfied"),
+                ("fn f(d: Doubler::Done) -> Doubler { twice(d) }", "abi-bound-unsatisfied"),
+                ("fn f(d: Doubler::{Live, Done}) -> Doubler { four(d) }", "abi-bound-unsatisfied"),
+                ("fn f(p: Down) -> Down { twice(p) }", "abi-bound-unsatisfied"),
+                ("fn f(p: Down::Live) -> Down { twice(p) }", "abi-bound-unsatisfied"),
                 ("fn f(p: Pump) -> Pump { twice(p) }", "abi-bound-unsatisfied"),
+                ("fn f(p: Pump::Idle) -> Pump { twice(p) }", "abi-bound-unsatisfied"),
+                ("fn f(p: Fork::A) -> Fork { twice(p) }", "abi-bound-unsatisfied"),
+                ("fn f(p: Loop) -> Loop { twice(p) }", "ok"),
+                ("fn f(p: Maybe) -> Maybe { twice(p) }", "abi-bound-unsatisfied"),
                 // Declaring the `abi` is enough where nothing calls the rule through the bound.
                 ("fn f(p: Pump::Idle) -> Pump { p.step() }", "ok"),
+                ("test t { let d: Doubler::Live = Doubler::init({ n: 1 }); Driver::<Doubler::Live>::run({ s: d }).last.tapes.s.n }", "ok"),
+                ("test t { let d: Doubler::Live = Doubler::init({ n: 1 }); Driver::<Doubler>::run({ s: d }).last.tapes.s.n }", "abi-bound-unsatisfied"),
+                ("test t { let d: Doubler::Live = Doubler::init({ n: 1 }); Driver::<Doubler::Live>::run({ s: d.stop() }).last.tapes.s.n }", "type-mismatch"),
+                ("machine Host { tapes { b: Driver<Doubler::Live> } rule go() { b: x => x.go().go() } }", "ok"),
+                ("machine Host { tapes { b: Driver<Down> } rule go() { b: x => x.go() } }", "abi-bound-unsatisfied"),
             ],
         );
+    }
+
+    #[test]
+    fn a_parent_starts_its_tapes_in_the_states_that_composition_assumes() {
+        let parents = "machine P { tapes { c: Conn } states { A, terminal B } rule go(): A -> B { c: x => x.open() } }
+machine Q { tapes { c: Conn::Open } states { A, terminal B } rule go(): A -> B { c: x => x.close().open() } }
+machine H<T> { tapes { v: T } rule keep() { v: x => x } }\n";
+        let prelude = format!("{CONN}{parents}");
+        for (body, want) in [
+            ("P::init({ c: o }).go().last.tapes.c.n", "type-mismatch"),
+            ("P::init({ c: any }).go().last.tapes.c.n", "type-mismatch"),
+            ("let p: P = P::init({ c: o }); p.c.n", "type-mismatch"),
+            ("P::run({ c: o }).last.tapes.c.n", "type-mismatch"),
+            ("P::run({ c: any }).last.tapes.c.n", "type-mismatch"),
+            ("P::init({ c: z }).go().last.tapes.c.n", "ok"),
+            ("P::run({ c: z }).last.tapes.c.n", "ok"),
+            ("P::init({ c: Conn::init({ n: 0 }) }).go().last.tapes.c.n", "ok"),
+            ("Q::init({ c: o }).go().last.tapes.c.n", "ok"),
+            ("Q::init({ c: z }).go().last.tapes.c.n", "type-mismatch"),
+            ("Q::init({ c: any }).go().last.tapes.c.n", "type-mismatch"),
+            ("Q::init({ c: Conn::init({ n: 0 }) }).go().last.tapes.c.n", "type-mismatch"),
+            ("H::<Conn::Open>::init({ v: o }).last.tapes.v.n", "ok"),
+            ("H::<Conn>::init({ v: z }).last.tapes.v.n", "ok"),
+            ("H::<Conn>::init({ v: o }).last.tapes.v.n", "type-mismatch"),
+        ] {
+            let src = format!(
+                "{prelude}test t {{ let z: Conn::Closed = Conn::init({{ n: 0 }}); let o = z.open();
+                 let any: Conn = if o.n == 1 {{ o }} else {{ z }}; {body} }}"
+            );
+            assert_eq!(outcome(&src), want, "{body}");
+        }
         outcomes(
-            STEPPER,
+            &prelude,
             &[
-                (
-                    "machine Down : Stepper { tapes { n: Int } states { Live, terminal Off } rule step(): Live -> Off { n: v => v } }\n\
-                     machine Box<S: Stepper> { tapes { s: S } rule go() { s: x => x.step() } }\n\
-                     machine Host { tapes { b: Box<Down> } rule go() { b: x => x.go() } }\n\
-                     fn f(p: Down) -> Down { twice(p) }",
-                    "ok",
-                ),
-                (
-                    "machine Maybe : Stepper { tapes { n: Int } rule step() { n: v => v } where { requires n > 0; } }\n\
-                     fn f(p: Maybe) -> Maybe { twice(p) }",
-                    "abi-bound-unsatisfied",
-                ),
+                // A rule finds the tape in the states of its written type, and an update keeps it.
+                ("machine R { tapes { c: Conn::Open } states { A, terminal B } rule go(): A -> B { c: x => x.open() } }", "wrong-submachine-state"),
+                ("machine R { tapes { c: Conn::{Closed, Open} } states { A, terminal B } rule go(): A -> B { c: x => x.open() } }", "wrong-submachine-state"),
+                ("machine R { tapes { c: Conn::Open } states { A, terminal B } rule go(): A -> B { c: x => x.close() } }", "type-mismatch"),
             ],
         );
+    }
+
+    #[test]
+    fn the_solved_arguments_of_a_call_are_those_of_the_source() {
+        let src = "abi Stepper { rule step(); }
+machine Adder : Stepper { tapes { n: U8 } rule step() { n: v => v + 1 } }
+machine Hold<T> { tapes { v: T } rule keep() { v: x => x } }
+machine Host { tapes { h: Hold<Option<U8>> } rule go() { h: _ => same(Hold::<Option<U8>>::init({ v: Option::None })) } }
+fn same<T>(x: T) -> T { x }
+fn twice<S: Stepper>(s: S) -> S { s.step().step() }
+fn four<Q: Stepper>(q: Q) -> Q { twice(twice(q)) }
+fn f(a: Adder) -> Adder { four(same(a)) }\n";
+        let program = crate::lang::parse_program(src).expect("parses");
+        let calls = crate::lang::check::elaborated_call_args(&program).expect("checks");
+        let calls: Vec<_> = calls.iter().map(|c| format!("{}#{}/{}", c.decl, c.callee, c.args.len())).collect();
+        let expected = ["Host::go#same/1", "Host::go#Hold/1", "four#twice/1", "four#twice/1", "f#four/1", "f#same/1"];
+        assert_eq!(calls, expected);
     }
 
     #[test]

@@ -687,9 +687,9 @@ pub struct TypeTable {
     /// Solved generic arguments of each generic call, machine `init` and machine `run`, in
     /// declaration order.
     pub(crate) call_args: NodeMap<Vec<Ty>>,
-    /// Calls of a rule through an `abi` bound, which composition does not refuse for the state of
-    /// the machine.
-    pub(crate) unchecked: std::collections::BTreeSet<NodeId>,
+    /// The states of each sub-machine tape whose written type excludes some, by the machine that
+    /// declares it and its name.
+    pub(crate) tape_states: BTreeMap<(String, String), std::collections::BTreeSet<String>>,
 }
 
 pub(crate) const fn expr_id(node: &Expr) -> NodeId {
@@ -709,14 +709,14 @@ impl TypeTable {
             patterns,
             bindings,
             call_args,
-            unchecked,
+            tape_states,
         } = part;
         self.callbacks.extend(callbacks);
         self.expressions.extend(expressions);
         self.patterns.extend(patterns);
         self.bindings.extend(bindings);
         self.call_args.extend(call_args);
-        self.unchecked.extend(unchecked);
+        self.tape_states.extend(tape_states);
     }
     pub(crate) fn expression_types(&self) -> impl Iterator<Item = &Ty> {
         self.expressions.values()
@@ -732,7 +732,7 @@ impl TypeTable {
         for (id, t) in precise.bindings {
             self.bindings.entry(id).and_modify(|old| *old = t);
         }
-        self.unchecked = precise.unchecked;
+        self.tape_states = precise.tape_states;
     }
     /// Type at a source expression.
     #[must_use]

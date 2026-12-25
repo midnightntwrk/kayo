@@ -88,8 +88,11 @@ fn reserved(name: &str) -> Option<&'static str> {
 struct Scan {
     hit: Option<(String, &'static str)>,
     /// Depth of enclosing `match` arms whose pattern binds `"rfl"`, which `expr.rs`
-    /// alpha-renames via `LEAN_PATTERN_NAMES` so it never shadows Lean's `rfl`.
+    /// alpha-renames via `LEAN_PATTERN_NAMES` so it never shadows Lean's `rfl`. A read of `"rfl"`
+    /// in such an arm is the renamed binder.
     pat_rfl_depth: usize,
+    /// Set in the pattern of a `match` arm, the only binder that `expr.rs` renames.
+    in_arm_pat: bool,
 }
 
 fn pat_binds_rfl(pat: &Pat) -> bool {
@@ -125,14 +128,22 @@ fn pat_binds_rfl(pat: &Pat) -> bool {
 }
 
 impl Scan {
+    /// A binder, or a name that no enclosing pattern can bind.
     fn name(&mut self, name: &str) {
-        if name == "rfl" && self.pat_rfl_depth > 0 {
+        if name == "rfl" && self.in_arm_pat {
             return;
         }
         if self.hit.is_none()
             && let Some(why) = reserved(name)
         {
             self.hit = Some((name.to_owned(), why));
+        }
+    }
+
+    /// A reference to a variable in scope.
+    fn read(&mut self, name: &str) {
+        if name != "rfl" || self.pat_rfl_depth == 0 {
+            self.name(name);
         }
     }
 
@@ -160,7 +171,8 @@ impl Scan {
 
     fn pat(&mut self, pat: &Pat) {
         match pat {
-            Pat::Bind(v) | Pat::EqVar(v) => self.name(v),
+            Pat::Bind(v) => self.name(v),
+            Pat::EqVar(v) => self.read(v),
             Pat::At(v, p) => {
                 self.name(v);
                 self.pat(p);
@@ -209,11 +221,11 @@ impl Scan {
 
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Var(v, _) => self.name(v),
+            Expr::Var(v, _) => self.read(v),
             Expr::ConstParam { name, .. } => self.name(name),
             Expr::Quantifier { var, list_id, .. } => {
                 self.name(var);
-                self.name(list_id);
+                self.read(list_id);
             }
             Expr::ListFold {
                 acc_var, elem_var, ..
@@ -227,15 +239,13 @@ impl Scan {
             } => {
                 self.expr(scrutinee);
                 for (pat, body) in arms {
-                    if pat_binds_rfl(pat) {
-                        self.pat_rfl_depth += 1;
-                        self.pat(pat);
-                        self.expr(body);
-                        self.pat_rfl_depth -= 1;
-                    } else {
-                        self.pat(pat);
-                        self.expr(body);
-                    }
+                    let binds = usize::from(pat_binds_rfl(pat));
+                    self.in_arm_pat = true;
+                    self.pat(pat);
+                    self.in_arm_pat = false;
+                    self.pat_rfl_depth += binds;
+                    self.expr(body);
+                    self.pat_rfl_depth -= binds;
                 }
                 return;
             }
@@ -254,7 +264,7 @@ impl Scan {
                         QueryClause::Requires(_) => {}
                         QueryClause::RequiresForall { var, list_id, .. } => {
                             self.name(var);
-                            self.name(list_id);
+                            self.read(list_id);
                         }
                         QueryClause::Let(pat, _) => self.pat(pat),
                     }
@@ -410,4 +420,48 @@ pub(super) fn refuse_reserved_binders(core: &CoreProgram) -> Result<(), LangErro
     }
     core.for_each_expr(|e| scan.expr(e));
     scan.finish(|| "an expression".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refuse_reserved_binders;
+
+    /// The refusal of `source`, if it has a reserved binder.
+    fn refusal(source: &str) -> Option<String> {
+        let core = crate::lang::elaborate_spec(source).expect("elaborates");
+        refuse_reserved_binders(&core).err().map(|e| e.to_string())
+    }
+
+    #[test]
+    fn an_arm_binds_rfl_and_its_body_only_reads_it() {
+        let arm = |body: &str| {
+            format!(
+                "fn f(x: Option<U8>, xs: List<U8>) -> U8 {{ match x {{ Option::Some(rfl) => {body}, Option::None => 0 }} }}\n"
+            )
+        };
+        for body in [
+            "rfl",
+            "rfl + 1",
+            "{ let y = rfl; y }",
+            "List::fold(xs, rfl, |a, e| a + rfl)",
+            "match x { Option::Some(rfl) => rfl, Option::None => rfl }",
+        ] {
+            assert_eq!(refusal(&arm(body)), None, "{body}");
+        }
+        for body in [
+            "{ let rfl = 1; rfl }",
+            "{ let rfl = 1; 2 }",
+            "{ let (rfl, y) = (1, 2); y }",
+            "List::fold(xs, 0, |rfl, e| e)",
+            "List::fold(xs, 0, |a, rfl| a)",
+            "match x { Option::Some(y) => { let rfl = y; rfl }, Option::None => rfl }",
+        ] {
+            let detail = refusal(&arm(body)).unwrap_or_else(|| panic!("{body} is accepted"));
+            assert!(detail.contains("reserved-identifier: `rfl` in fn `f` "), "{body}: {detail}");
+        }
+        let after = "fn f(x: Option<U8>, rfl: U8) -> U8 { match x { Option::Some(y) => y, Option::None => rfl } }\n";
+        assert!(refusal(after).is_some());
+        let quantified = "query q(xs: List<U8>, x: Option<U8>) -> Bool { match x { Option::Some(rfl) => (forall rfl in xs . rfl == 1), Option::None => true } }\n";
+        assert!(refusal(quantified).is_some());
+    }
 }

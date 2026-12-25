@@ -86,6 +86,22 @@ fn widened(t: Ty) -> Ty {
     bounded(t, None)
 }
 
+/// The part of `t` at each variable of `pattern`.
+fn holes(pattern: &mut Ty, t: &mut Ty, out: &mut Vec<(usize, Ty)>) {
+    if let Ty::Var(i) = pattern {
+        out.push((*i, t.clone()));
+        return;
+    }
+    let mut parts = Vec::new();
+    t.children(&mut |c| parts.push(c.clone()));
+    let mut parts = parts.into_iter();
+    pattern.children(&mut |p| {
+        if let Some(mut c) = parts.next() {
+            holes(p, &mut c, out);
+        }
+    });
+}
+
 fn list(a: Ty) -> Ty {
     Ty::List(Box::new(a))
 }
@@ -671,14 +687,14 @@ pub(super) fn check_recovering(
 }
 
 /// [`check_recovering`] for a program with `copies` of generic declarations that this module already
-/// checked, without the state check of the rule calls `unchecked`.
+/// checked, where `receivers` has the states of the receivers of the rule calls through a bound.
 pub(super) fn check_specialized(
     program: &Program,
-    unchecked: BTreeSet<NodeId>,
+    receivers: BTreeMap<NodeId, BTreeSet<String>>,
     copies: BTreeSet<String>,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
-    decls.unchecked = unchecked;
+    decls.receivers = receivers;
     decls.copies = copies;
     check_declarations(program, &[], decls)
 }
@@ -805,12 +821,13 @@ fn check_declarations<'a>(
     };
 
     let Solved {
-        table,
+        mut table,
         ambiguous_calls,
         unresolved,
         out_of_range,
         matches,
     } = solved;
+    table.tape_states = tape_states(&decls);
     decls.types = table;
     decls.ambiguous_calls = ambiguous_calls;
     Ok((
@@ -824,6 +841,17 @@ fn check_declarations<'a>(
         },
         unresolved,
     ))
+}
+
+/// The states of each tape whose written type is a machine in a proper subset of its states.
+fn tape_states(decls: &Declarations<'_>) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let written = decls.tapes.iter().filter_map(|((machine, tape), t)| {
+        let TypeExpr::MachineStates(of, states) = t else { return None };
+        let TypeExpr::Named(of, _) = &**of else { return None };
+        let proper = decls.states.get(of.as_str()).is_some_and(|all| all != states);
+        proper.then(|| (((*machine).to_owned(), (*tape).to_owned()), states.clone()))
+    });
+    written.collect()
 }
 
 /// Solved types of a part of the program.
@@ -1833,18 +1861,19 @@ impl<'a> TypeChecker<'a, '_> {
         Ok(())
     }
     /// Why code that only knows the `abi` `bound` may not call its rules on a value of type `arg`,
-    /// whose machine declares it.
+    /// whose machine declares it. Each rule must fire in every state of `arg` and lead back to one.
     fn bounded_use_error(&self, arg: &Ty, bound: &TypeExpr, host: Option<&str>) -> Option<String> {
         let Ty::Machine(m, _, states) = arg else {
             return None;
         };
-        if *states != StateSet::Any {
-            return Some("an `abi` rule may leave the state set of the argument".into());
-        }
         if let Some(host) = host
             && let Some(missing) = self.d.hooks_of(m).iter().find(|h| !self.d.hooks_of(host).contains(h))
         {
             return Some(format!("`{host}` does not declare its effect `[{missing}]`"));
+        }
+        let allowed = self.d.states.get(m.as_str()).map(|all| states.states(all));
+        if allowed.as_ref().is_some_and(|s| s.is_empty()) {
+            return Some("no state of the machine remains".into());
         }
         let abi = self.d.abis.get(abi_name(bound)?)?;
         let members = abi.rules.iter().map(|r| &r.name).chain(abi.fns.iter().map(|f| &f.name));
@@ -1856,14 +1885,21 @@ impl<'a> TypeChecker<'a, '_> {
             if super::compose::rule_is_guarded(rule) {
                 return Some(format!("rule `{m}::{member}` may not fire"));
             }
-            let from = rule.state_trans.as_ref().map(|t| super::check::state_pat_name(&t.from));
-            let live = self.d.variants.get(m.as_str()).copied().unwrap_or_default();
-            if let Some(from) = from
-                && let Some(other) = live.iter().find(|v| !v.is_terminal && v.name != from)
-            {
+            // Every rule of a machine with states has a transition, and none starts in a terminal
+            // state.
+            let (Some(allowed), Some(trans)) = (&allowed, &rule.state_trans) else {
+                continue;
+            };
+            let from = super::check::state_pat_name(&trans.from);
+            if let Some(other) = allowed.iter().find(|s| *s != from) {
                 return Some(format!(
-                    "rule `{m}::{member}` requires state `{from}`, but the machine may be in `{}`",
-                    other.name
+                    "rule `{m}::{member}` requires state `{from}`, but the machine may be in `{other}`"
+                ));
+            }
+            let targets = super::compose::call_targets(rule).unwrap_or_default();
+            if let Some(to) = targets.iter().find(|s| !allowed.contains(*s)) {
+                return Some(format!(
+                    "rule `{m}::{member}` leaves the machine in `{to}`, which the argument excludes"
                 ));
             }
         }
@@ -1885,6 +1921,17 @@ impl<'a> TypeChecker<'a, '_> {
     fn initial_states(&self, m: &str) -> StateSet {
         let first = self.d.variants.get(m).and_then(|vs| vs.first());
         first.map_or(StateSet::Any, |v| self.state_set(m, [v.name.clone()]))
+    }
+    /// The type of the value that an `init` or `run` gives a tape of type `t`. Composition assumes
+    /// that a sub-machine whose written type admits every state starts in its first one.
+    fn initial_tape(&self, t: Ty) -> Ty {
+        match t {
+            Ty::Machine(m, args, StateSet::Any) => {
+                let states = self.initial_states(&m);
+                Ty::Machine(m, args, states)
+            }
+            t => t,
+        }
     }
     /// The states of a machine `m` in `states` after the rule `r` is called on it by name.
     fn states_after(&self, m: &str, r: &RuleDecl, states: &StateSet) -> StateSet {
@@ -3858,7 +3905,8 @@ impl<'a> TypeChecker<'a, '_> {
             if let Ty::Var(i) = t
                 && let Some(init) = self.u.initializer(&t)
             {
-                let machine = Ty::Machine(init.machine.clone(), init.args.clone(), StateSet::Any);
+                let machine =
+                    Ty::Machine(init.machine.clone(), init.args.clone(), init.initial.clone());
                 self.u.bind(i, machine)?;
             }
         }
@@ -3884,20 +3932,6 @@ impl<'a> TypeChecker<'a, '_> {
     /// `abi` of the bounded argument has. An `abi` is invariant in its arguments, but the values of
     /// `args`, passed for parameters of the types `params`, solve them to every state.
     fn fit_bounds(&mut self, id: NodeId, args: &[Expr], params: &[Ty]) {
-        fn holes(pattern: &mut Ty, t: &mut Ty, out: &mut Vec<(usize, Ty)>) {
-            if let Ty::Var(i) = pattern {
-                out.push((*i, t.clone()));
-                return;
-            }
-            let mut parts = Vec::new();
-            t.children(&mut |c| parts.push(c.clone()));
-            let mut parts = parts.into_iter();
-            pattern.children(&mut |p| {
-                if let Some(mut c) = parts.next() {
-                    holes(p, &mut c, out);
-                }
-            });
-        }
         let Some((_, generics, solved)) = self.generic_calls.iter().rfind(|c| c.0 == id) else {
             return;
         };
@@ -3914,20 +3948,49 @@ impl<'a> TypeChecker<'a, '_> {
             }
         }
         for (i, t) in found {
-            let old = self.u.resolve(Ty::Var(i));
-            if old == t || widened(old) != widened(t.clone()) {
-                continue;
+            self.refit(i, t, args, params);
+        }
+    }
+    /// Gives each bounded parameter that a machine solves in the call `id` the states of the values
+    /// in `args` that are passed for it: its bound depends on the states of the machine.
+    fn fit_receivers(&mut self, id: NodeId, args: &[Expr], params: &[Ty]) {
+        let Some((_, generics, solved)) = self.generic_calls.iter().rfind(|c| c.0 == id) else {
+            return;
+        };
+        let bounded = generics.iter().zip(solved).filter_map(|(p, t)| match (p, t) {
+            (GenericParam::Type { abi_bound: Some(_), .. }, Ty::Var(i)) => Some(*i),
+            _ => None,
+        });
+        let bounded: Vec<usize> = bounded.collect();
+        let mut found = Vec::new();
+        for (e, p) in args.iter().zip(params) {
+            if let Some(t) = self.table.expressions.get(&expr_id(e)) {
+                holes(&mut p.clone(), &mut self.u.resolve(t.clone()), &mut found);
             }
-            let before = self.u.vars.clone();
-            self.u.vars[i] = Some(t);
-            let fits = args.iter().zip(params).all(|(e, p)| {
-                self.table.expressions.get(&expr_id(e)).cloned().is_some_and(|t| {
-                    self.u.unify(t, p.clone(), e.span(), "type-mismatch").is_ok()
-                })
-            });
-            if !fits {
-                self.u.vars = before;
+        }
+        for i in bounded {
+            let passed = found.iter().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
+            if let Some(t @ Ty::Machine(..)) = passed.reduce(|a, b| self.join(a, b)) {
+                self.refit(i, t, args, params);
             }
+        }
+    }
+    /// Solves the variable `i` to `t`, which differs from its solution in state sets only, if
+    /// `args` still fit the parameters of the types `params`.
+    fn refit(&mut self, i: usize, t: Ty, args: &[Expr], params: &[Ty]) {
+        let old = self.u.resolve(Ty::Var(i));
+        if old == t || widened(old) != widened(t.clone()) {
+            return;
+        }
+        let before = self.u.vars.clone();
+        self.u.vars[i] = Some(t);
+        let fits = args.iter().zip(params).all(|(e, p)| {
+            self.table.expressions.get(&expr_id(e)).cloned().is_some_and(|t| {
+                self.u.unify(t, p.clone(), e.span(), "type-mismatch").is_ok()
+            })
+        });
+        if !fits {
+            self.u.vars = before;
         }
     }
     fn call(&mut self, n: &str) -> Option<Ty> {
@@ -4137,9 +4200,6 @@ impl<'a> TypeChecker<'a, '_> {
     /// where it is impossible: a trace that may be in several states is checked when it runs.
     /// Composition checks the calls in rules, because it knows the states of the tapes.
     fn check_enabled(&self, call: &Expr, base: &Ty, rule: Option<&RuleDecl>) -> Checked<()> {
-        if self.d.unchecked.contains(&expr_id(call)) {
-            return Ok(());
-        }
         let (Ty::Machine(m, _, states) | Ty::Trace(m, _, states)) = base else {
             return Ok(());
         };
@@ -4446,6 +4506,9 @@ impl<'a> TypeChecker<'a, '_> {
                 let mut t = self.apply(sig, args, scope, expected, sp)?;
                 self.initialize_bounded(expr_id(e))?;
                 if let Some(Ty::Fn(params, ret)) = bounded {
+                    if explicit_type_args.is_empty() {
+                        self.fit_receivers(expr_id(e), args, &params);
+                    }
                     self.fit_bounds(expr_id(e), args, &params);
                     t = *ret;
                 }
@@ -4691,7 +4754,8 @@ impl<'a> TypeChecker<'a, '_> {
                             format!("unknown tape `{n}` in `{machine}` initializer"),
                         ));
                     };
-                    self.expr(x, scope, Some(self.subst(tape_ty, &vars)))?;
+                    let want = self.initial_tape(self.subst(tape_ty, &vars));
+                    self.expr(x, scope, Some(want))?;
                 }
                 if seen.len() < expected_tapes.len() {
                     let missing: Vec<&str> = expected_tapes
@@ -4782,7 +4846,13 @@ impl<'a> TypeChecker<'a, '_> {
             Expr::MethodCall {
                 base, method, args, ..
             } => {
-                let t = self.expr(base, scope, None)?;
+                let mut t = self.expr(base, scope, None)?;
+                if let Some(states) = self.d.receivers.get(&expr_id(e))
+                    && let Ty::Machine(m, args, _) = self.u.resolve(t.clone())
+                {
+                    t = Ty::Machine(m, args, StateSet::Exact(states.clone()));
+                    self.table.expressions.insert(expr_id(base), t.clone());
+                }
                 let base = self.u.default_trace(t);
                 if let Ty::Param(p) = &base
                     && self.abi_bounds.contains_key(p)

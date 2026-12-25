@@ -6,11 +6,8 @@ use super::{
     load_program_with_overrides, parse_program, query_timeout,
 };
 use crate::lang::audit::review::{ensure_confined, resolve_confined_path};
-use crate::lang::ast::ConstNatExpr;
-use crate::lang::core_ir::{
-    CoreGenericArg, CoreProgram, CoreTy, Expr, FloatWidth, IntWidth, LawBody, LawDecl, MachineRef,
-    for_each_child,
-};
+use crate::lang::ast::{ConstNatExpr, Program, TypeExpr};
+use crate::lang::check::elaborated_call_args;
 use crate::lang::manifest::KayoWorkspace;
 use std::collections::BTreeSet;
 
@@ -351,151 +348,66 @@ fn applied(name: &str, args: &[String]) -> String {
     }
 }
 
-fn arg_text(arg: &CoreGenericArg) -> String {
-    match arg {
-        CoreGenericArg::Type(t) => ty_text(t),
-        CoreGenericArg::Nat(n) => nat_text(n),
-    }
-}
-
-fn machine_text(m: &MachineRef) -> String {
-    applied(&m.name, &m.args.iter().map(arg_text).collect::<Vec<_>>())
-}
-
-fn ty_text(ty: &CoreTy) -> String {
-    let generic = |name: &str, args: &[&CoreTy]| {
+fn ty_text(ty: &TypeExpr) -> String {
+    let generic = |name: &str, args: &[&TypeExpr]| {
         applied(name, &args.iter().map(|t| ty_text(t)).collect::<Vec<_>>())
     };
     match ty {
-        CoreTy::Unit => "Unit".into(),
-        CoreTy::Bool => "Bool".into(),
-        CoreTy::Str => "Str".into(),
-        CoreTy::Bytes => "Bytes".into(),
-        CoreTy::Int(w) => match w {
-            IntWidth::U8 => "U8",
-            IntWidth::U16 => "U16",
-            IntWidth::U32 => "U32",
-            IntWidth::U64 => "U64",
-            IntWidth::I64 => "I64",
-            IntWidth::U256 => "U256",
-            IntWidth::Int => "Int",
+        TypeExpr::Unit => "Unit".into(),
+        TypeExpr::Bool => "Bool".into(),
+        TypeExpr::Str => "Str".into(),
+        TypeExpr::Bytes => "Bytes".into(),
+        TypeExpr::U8 => "U8".into(),
+        TypeExpr::U16 => "U16".into(),
+        TypeExpr::U32 => "U32".into(),
+        TypeExpr::U64 => "U64".into(),
+        TypeExpr::I64 => "I64".into(),
+        TypeExpr::U256 => "U256".into(),
+        TypeExpr::Int => "Int".into(),
+        TypeExpr::F32 => "F32".into(),
+        TypeExpr::F64 => "F64".into(),
+        TypeExpr::Tuple(a, b, _) => format!("({},{})", ty_text(a), ty_text(b)),
+        TypeExpr::List(t) => generic("List", &[t]),
+        TypeExpr::Option(t) => generic("Option", &[t]),
+        TypeExpr::Result(t, e) => generic("Result", &[t, e]),
+        TypeExpr::Map(k, v) => generic("Map", &[k, v]),
+        TypeExpr::Set(t) => generic("Set", &[t]),
+        TypeExpr::Pool(t) => generic("Pool", &[t]),
+        TypeExpr::Trace(m) => generic("Trace", &[m]),
+        TypeExpr::Named(n, ts) => {
+            let name = match n.as_str() {
+                "#step" => "Step",
+                "#tapes" => "Tapes",
+                n => n,
+            };
+            generic(name, &ts.iter().collect::<Vec<_>>())
         }
-        .into(),
-        CoreTy::Float(FloatWidth::F32) => "F32".into(),
-        CoreTy::Float(FloatWidth::F64) => "F64".into(),
-        CoreTy::Pair(a, b) => format!("({},{})", ty_text(a), ty_text(b)),
-        CoreTy::List(t) => generic("List", &[t]),
-        CoreTy::Option(t) => generic("Option", &[t]),
-        CoreTy::Result(t, e) => generic("Result", &[t, e]),
-        CoreTy::Map(k, v) => generic("Map", &[k, v]),
-        CoreTy::Set(t) => generic("Set", &[t]),
-        CoreTy::Struct(n, ts) | CoreTy::Enum(n, ts) => generic(n, &ts.iter().collect::<Vec<_>>()),
-        CoreTy::MachineState(m) => machine_text(m),
-        CoreTy::Trace(m) => format!("Trace<{}>", machine_text(m)),
-        CoreTy::Step(m) => format!("Step<{}>", machine_text(m)),
-        CoreTy::Tapes(m) => format!("Tapes<{}>", machine_text(m)),
-        CoreTy::TypeParam(n) => n.clone(),
-        CoreTy::Nat(n) => nat_text(n),
+        TypeExpr::MachineStates(m, _) => ty_text(m),
+        TypeExpr::ConstNat(n) => nat_text(n),
     }
 }
 
-/// Machine and generic arguments of the record `M__A__B__Inst`, to which Core lowers the initializer of a
-/// sub-machine `M<A, B>`. An argument that is itself generic is not recovered.
-fn submachine_args(record: &str) -> Option<(&str, String)> {
-    let (machine, args) = record.strip_suffix("__Inst")?.split_once("__")?;
-    Some((machine, args.replace("__", ",")))
-}
-
-/// Generic arguments of the calls in a program, in source order for each `decl#callee`.
-#[derive(Default)]
-struct ElabCalls(BTreeMap<String, Vec<String>>);
-
-impl ElabCalls {
-    fn push(&mut self, decl: &str, callee: &str, args: String) {
-        self.0.entry(format!("{decl}#{callee}")).or_default().push(args);
+/// One line `decl#callee#ordinal<args>` for each call of a generic `fn` or machine in `prog`.
+fn elab_calls(prog: &Program) -> Result<String, LangError> {
+    let mut calls: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for call in elaborated_call_args(prog)? {
+        let args: Vec<_> = call.args.iter().map(ty_text).collect();
+        calls.entry(format!("{}#{}", call.decl, call.callee)).or_default().push(args.join(","));
     }
-
-    fn visit(&mut self, decl: &str, e: &Expr) {
-        if let Expr::Call { callee: name, generic_args, .. }
-        | Expr::MachineInit { machine: name, generic_args, .. }
-        | Expr::MachineRun { machine: name, generic_args, .. } = e
-            && !generic_args.is_empty()
-        {
-            let args: Vec<_> = generic_args.iter().map(arg_text).collect();
-            self.push(decl, name, args.join(","));
-        } else if let Expr::StructLit { name, base: None, .. } = e
-            && let Some((machine, args)) = submachine_args(name)
-        {
-            self.push(decl, machine, args);
-        }
-        for_each_child(e, &mut |child| self.visit(decl, child));
-    }
-
-    fn visit_law(&mut self, prefix: &str, law: &LawDecl) {
-        let (LawBody::Expr(e)
-        | LawBody::ForallVal { body: e, .. }
-        | LawBody::Steps { body: e, .. }
-        | LawBody::Runs { body: e, .. }) = &law.body;
-        self.visit(&format!("{prefix}{}", law.name), e);
-    }
-}
-
-/// One line `decl#callee#ordinal<args>` for each call of a generic `fn` or machine in `core`.
-fn elab_calls(core: &CoreProgram) -> String {
-    let mut calls = ElabCalls::default();
-    for c in &core.consts {
-        calls.visit(&c.name, &c.value);
-    }
-    for iface in core.hooks.iter().chain(&core.abis) {
-        for law in &iface.laws {
-            calls.visit_law(&format!("{}::", iface.name), law);
-        }
-    }
-    for f in &core.fns {
-        for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
-            calls.visit(&f.name, e);
-        }
-    }
-    for g in &core.grammars {
-        for r in g.all_rules() {
-            r.for_each_expr(|e| calls.visit(&g.name, e));
-        }
-    }
-    for m in &core.machines {
-        for r in &m.rules {
-            r.for_each_expr(|e| calls.visit(&format!("{}::{}", m.name, r.name), e));
-        }
-    }
-    for law in &core.laws {
-        calls.visit_law("", law);
-    }
-    for group in &core.law_groups {
-        for law in &group.laws {
-            calls.visit_law(&format!("{}::", group.name), law);
-        }
-    }
-    for q in &core.queries {
-        calls.visit(&q.name, &q.body);
-    }
-    for t in &core.tests {
-        let decl = format!("test {}", t.name);
-        for h in &t.hook_binds {
-            for e in h.args.iter().chain([&h.result]) {
-                calls.visit(&decl, e);
-            }
-        }
-        calls.visit(&decl, &t.body);
-    }
-    let lines = calls.0.iter().flat_map(|(key, args)| {
+    let lines = calls.iter().flat_map(|(key, args)| {
         args.iter().enumerate().map(move |(i, args)| format!("{key}#{i}<{args}>\n"))
     });
-    lines.collect()
+    Ok(lines.collect())
 }
 
 /// Outcome of the Rust checker on `src`: the [`elab_calls`] of the program, or its refusal.
 fn elab_calls_oracle(src: &str) -> (Option<String>, Option<RefusalPhase>) {
-    match parse_program(src).and_then(|prog| check_and_elaborate(&prog)) {
-        Ok(core) => (Some(format!("ok:{}", elab_calls(&core))), None),
+    let calls = parse_program(src).and_then(|prog| {
+        check_and_elaborate(&prog)?;
+        elab_calls(&prog)
+    });
+    match calls {
+        Ok(calls) => (Some(format!("ok:{calls}")), None),
         refused => checked(refused),
     }
 }
@@ -605,6 +517,7 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::core_ir::CoreProgram;
     use crate::lang::core_eval::{EvalOutcome, eval_fn_with_coverage};
     use crate::lang::val::Val;
 

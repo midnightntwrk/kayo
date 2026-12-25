@@ -18,7 +18,7 @@ use crate::lang::core_ir::CoreTape;
 use crate::lang::span::{LangError, Span};
 use crate::lang::stage::StageMachine as CoreMachine;
 use crate::lang::typed_ir::{
-    StateSet, Ty, TypeTable, expr_id, machine_of_pool_repr, machine_repr_name, pool_repr_name,
+    StateSet, Ty, TypeTable, machine_of_pool_repr, machine_repr_name, pool_repr_name,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -224,15 +224,18 @@ fn non_terminal_states(m: &CoreMachine) -> BTreeSet<String> {
         .collect()
 }
 
-fn initial_sub_state(mname: &str, ctx: &SubmachineContext<'_>) -> Option<BTreeSet<String>> {
-    let m = ctx.machines.get(mname)?;
-    if m.states.is_empty() {
-        None
-    } else {
-        let mut s = BTreeSet::new();
-        s.insert(m.states[0].name.clone());
-        Some(s)
-    }
+/// States in which `parent` finds its tape `tape`, a sub-machine `mname`, on its first step: those of
+/// the written type, or else the first declared state. The checker holds every `init` to them.
+fn initial_sub_state(
+    parent: &CoreMachine,
+    tape: &str,
+    mname: &str,
+    ctx: &SubmachineContext<'_>,
+) -> Option<BTreeSet<String>> {
+    let first = ctx.machines.get(mname)?.states.first()?;
+    let owner = parent.template.as_ref().unwrap_or(&parent.name);
+    let written = ctx.types.tape_states.get(&(owner.clone(), tape.to_owned()));
+    Some(written.cloned().unwrap_or_else(|| BTreeSet::from([first.name.clone()])))
 }
 
 /// Validate and lower a sealed [`CoreMachine`] that may hold sub-machines, `Map<K, M>`,
@@ -283,7 +286,7 @@ pub(crate) fn elaborate_hierarchical_machine(
     let mut base_sub_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (tname, kind) in &tape_kinds {
         if let TapeKind::SubMachine(mname) = kind
-            && let Some(st) = initial_sub_state(mname, ctx)
+            && let Some(st) = initial_sub_state(machine, tname, mname, ctx)
         {
             base_sub_states.insert(tname.clone(), st);
         }
@@ -1102,7 +1105,6 @@ fn lower_untyped(
                     &lb.expr,
                     mname,
                     lb.state.as_ref(),
-                    ctx.types.unchecked.contains(&expr_id(expr)),
                     method,
                     args,
                     None,
@@ -1165,7 +1167,6 @@ fn lower_untyped(
                 &lb.expr,
                 mname,
                 lb.state.as_ref(),
-                ctx.types.unchecked.contains(&expr_id(inner)),
                 method,
                 args,
                 Some(&lowered_handlers),
@@ -1644,7 +1645,6 @@ fn lower_submachine_call(
     base_expr: &Expr,
     mname: &str,
     cur_state: Option<&BTreeSet<String>>,
-    through_bound: bool,
     method: &str,
     args: &[Expr],
     handlers: Option<&[(String, String, LoweredExpr)]>,
@@ -1707,7 +1707,7 @@ fn lower_submachine_call(
             fallback_all = all_machine_states(&m);
             &fallback_all
         };
-        if !through_bound && (poss.len() != 1 || !poss.contains(req_from)) {
+        if poss.len() != 1 || !poss.contains(req_from) {
             return Err(LangError::refusal(
                 "wrong-submachine-state",
                 span,
