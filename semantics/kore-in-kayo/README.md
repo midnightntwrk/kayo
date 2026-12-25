@@ -58,6 +58,13 @@ call_fuel = 100_000
 subjects = ["symbolic"]
 analyses = ["static-check"]
 
+[kore_lean]
+cases = 6
+owner = "`[domain.kore_lean]`, a subset of `core`"
+call_fuel = 100_000
+subjects = ["kore-lean"]
+analyses = ["static-check"]
+
 [regression]
 cases = 5_769
 owner = "[[corpus]] entries `flow`, `flow-explicit` and `legacy`"
@@ -120,7 +127,7 @@ The gate also rejects any self-test that returns `bool(false)` or refuses, even 
 ```sh
 ./target/release/kayo hillclimb semantics/kore-in-kayo --gate
 ```
-The command grades all 6,381 cases on `native`, the 612 curated cases on `core-eval`, and the 8 cases of `[domain.symbolic]` on `symbolic`.
+The command grades all 6,381 cases on `native`, the 612 curated cases on `core-eval`, the 8 cases of `[domain.symbolic]` on `symbolic`, and the 6 cases of `[domain.kore_lean]` on `kore-lean`.
 It also runs the self-tests, laws, mutations, coverage and formatter checks.
 `--html FILE` writes the report.
 The number of automatic mutants is set by `--per-spec-mutants` (default 8) and has no key in the manifest.
@@ -153,17 +160,17 @@ The results were measured on 2026-12-25.
 ### Gate
 
 `soundness=OK | gate=PASS`.
-A run took 96 s with part of its results cached.
+A run took 286 s with no cached `kore-lean` corpus result, and the next run took 42 s with those results cached.
 
 | Check | Holds / total | Share |
 |---|---|---|
 | Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 5,295 / 6,381 | 83.0% |
-| Canonical Kayo Legs (5) | 4 / 5 | 80.0% |
+| Canonical Kayo Legs (5) | 5 / 5 | 100% |
 | fmt:grammar:Kore | 612 / 612 | 100% |
 | static-check:core-eval | 612 / 612 | 100% |
+| static-check:kore-lean | 6 / 6 | 100% |
 | static-check:lean | 62 / 62 | 100% |
 | static-check:native | 612 / 612 | 100% |
-| static-check:oracle:expected | 0 / 0 | not run |
 | static-check:symbolic | 8 / 8 | 100% |
 | Specification self-tests by leg | 150 / 150 | 100% |
 | Rule & Step Obligations (dynamic hits) | 2,629 / 2,629 | 100% |
@@ -189,12 +196,12 @@ A run took 96 s with part of its results cached.
 
 - **Subject checks.** The remaining 1,086 cases are 997 `Gap` and 89 `Waived`. No case is `XPass` and none fails.
 - **Pruning.** `--prune` with all mutations lists no curated case: each of the 612 adds an obligation.
-- **Static check.** `static-check` has no expected value, so its `oracle:expected` row holds no case. `kayo` adds this row to each projection after the first, and no key of the manifest removes it.
-- **Legs.** The leg that does not run is `kore-lean`. `symbolic` runs on 8 small cases, which include one rewriting request.
+- **Legs.** All five legs run. `symbolic` runs on 8 small cases and `kore-lean` on 6, and each set includes one rewriting request.
+- **Cost of `kore-lean`.** Each evaluation loads the emitted definition of about 27 MB, which takes about 50 to 60 s on the measured host whatever the case. A case of `[domain.kore_lean]` costs two evaluations, one for each projection, unless the results are cached. An evaluation that exceeds 180 s is not graded, so a case added to this domain should be measured first: `run-default-right-assoc` took more than 100 s.
 - **Declared properties.** The remaining 80 properties are waived. None is `XPass` and none fails.
 - **Self-tests.** The 30 self-tests on the five legs `core-eval`, `native`, `symbolic`, `lean` and `kore-lean` are 150 checks.
 - **Work bound.** `kore-lean` evaluates a self-test under a fixed work allowance and answers `unsupported:search-bound` past it. A self-test must not evaluate a request in explicit mode, which probes each open point. Such a request belongs in the corpus.
-- **Lean.** The gate grades no corpus case on the `lean` leg.
+- **Lean.** The gate grades the 62 cases of `[domain.lean]` on the `lean` leg.
   The package `lean/` holds the emitted `Spec`, proofs about normalization (`Proofs`), and proofs that `Spec` agrees with `kore-in-lean` on syntax, sort substitution, scalar hooks and ends (`Equiv`).
   `Equiv/Examples.lean` checks concrete terms and ends in Lean.
   The integration test `varint_and_kore_equivalence_proofs` builds and audits the package.
