@@ -1,4 +1,10 @@
-//! One-way Apalache ITF JSON trace exporter (ADR-015).
+//! One-way Apalache ITF JSON trace exporter (ADR-015) and `#meta.kayo.replay` re-exports.
+
+pub use super::itf_replay::{
+    REPLAY_SCHEMA_V1, ReplayAction, ReplayError, ReplayItfMeta, decode_itf_value,
+    decode_itf_variant, export_replay_itf_json, export_replay_itf_string, machine_exec_digest,
+    replay_itf_trace,
+};
 
 use super::core_eval::{MachineTraceRecorder, StepTraceEntry, TraceEnd};
 use super::val::{CtorStructVal, CtorVal, StepVal, Val};
@@ -271,7 +277,7 @@ fn itf_variant(tag: &str, value: Value) -> Value {
     Value::Object(out)
 }
 
-fn lowercase_hex(bytes: &[u8]) -> String {
+pub(crate) fn lowercase_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         let _ = write!(out, "{b:02x}");
@@ -285,7 +291,9 @@ pub fn itf_values(values: &[Val]) -> Vec<Value> {
     kayo_par::with_worker_stack(|| values.iter().map(itf_value).collect())
 }
 
-fn itf_value(value: &Val) -> Value {
+/// Encodes a single runtime [`Val`] into canonical ADR-015 ITF JSON.
+#[must_use]
+pub fn itf_value(value: &Val) -> Value {
     match value {
         Val::Unit => itf_tuple([]),
         Val::Bool(b) => Value::Bool(*b),

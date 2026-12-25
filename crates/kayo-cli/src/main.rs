@@ -27,6 +27,7 @@ pub mod revoke_cmd;
 pub mod selftest_cmd;
 pub mod signoff_cmd;
 pub mod tlog_cmd;
+pub mod trace_cmd;
 pub mod trust_ledger;
 pub mod v2_pkg;
 
@@ -887,6 +888,8 @@ pub enum Command {
     SignOff(Box<signoff_cmd::SignOffArgs>),
     /// Permanently revoke a v2 certificate or verdict (CRDT record + transparency log).
     Revoke(revoke_cmd::RevokeArgs),
+    /// Inspect or deterministically replay an ADR-015 `.itf.json` trace.
+    Trace(trace_cmd::TraceArgs),
 }
 
 #[derive(Debug, Serialize)]
@@ -1186,7 +1189,8 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         | Command::Refine(_)
         | Command::Fuzz(_)
         | Command::SignOff(_)
-        | Command::Revoke(_) => {
+        | Command::Revoke(_)
+        | Command::Trace(_) => {
             let (clean, rendered) = dispatch_v2(&cli.command, cli.json)?;
             print!("{rendered}");
             Ok(clean)
@@ -1203,6 +1207,7 @@ fn dispatch_v2(command: &Command, json: bool) -> Result<(bool, String), CliError
         Command::Fuzz(args) => fuzz_cmd::run(args, json),
         Command::SignOff(args) => signoff_cmd::run(args, json),
         Command::Revoke(args) => revoke_cmd::run(args, json),
+        Command::Trace(args) => trace_cmd::run(args, json),
         _ => Err(CliError::InvalidArgument("not a v2 subcommand".to_owned())),
     }
 }

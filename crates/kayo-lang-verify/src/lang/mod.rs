@@ -18,6 +18,7 @@ pub mod ide_native;
 pub mod ide_verify;
 pub mod ide_wasm;
 pub mod itf_export;
+pub mod itf_replay;
 mod native_runner;
 pub mod prove;
 pub mod selftest_frontend;
