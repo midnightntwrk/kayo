@@ -155,7 +155,7 @@ pub struct KayoFlowCaseEntry {
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct KayoFlowEntryBudget {
-    /// Maximum function calls before `call-fuel-exhausted`.
+    /// Maximum function calls and `List::fold` elements before `call-fuel-exhausted`.
     pub call_fuel: Option<u64>,
     /// Maximum non-tail call depth before `call-depth-limit:<call_depth>`.
     pub call_depth: Option<usize>,
@@ -248,7 +248,7 @@ impl std::fmt::Display for GapPin {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct KayoFlowBudgetSection {
-    /// Normative: maximum function calls per vector before `call-fuel-exhausted`.
+    /// Normative: maximum function calls and `List::fold` elements per vector before `call-fuel-exhausted`.
     #[serde(default)]
     pub call_fuel: Option<u64>,
     /// Normative: maximum non-tail call depth before `call-depth-limit:<call_depth>`.

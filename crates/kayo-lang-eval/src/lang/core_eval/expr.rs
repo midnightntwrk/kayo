@@ -609,6 +609,9 @@ pub(super) fn eval_list_fold(
     };
     let mut acc_nid = w.last_node_id.get();
     for (idx, el) in elems.iter().enumerate() {
+        if let Some(stop) = charge_call_fuel(w) {
+            return stop;
+        }
         let el_nid = elem_nids.get(idx).copied().flatten();
         w.last_node_id.set(None);
         let res = env.scoped(|env| {
@@ -2166,6 +2169,16 @@ pub(super) fn eval_call_fn_with_origins(
     kayo_par::with_worker_stack(|| eval_call_fn_body(f, args, arg_nids, caller_env, w))
 }
 
+fn charge_call_fuel(w: &World<'_>) -> Option<EvalFlow> {
+    let Some(left) = w.call_fuel.get().checked_sub(1) else {
+        return Some(EvalFlow::Incomplete(
+            w.limits.call_fuel_exhausted_reason().to_owned(),
+        ));
+    };
+    w.call_fuel.set(left);
+    None
+}
+
 fn eval_call_fn_body(
     f: &FnDecl,
     args: Vec<Val>,
@@ -2215,11 +2228,9 @@ fn eval_call_fn_body(
         }
         let _origin_guard =
             OriginStackGuard::push(fn_world, deepest_arg_origin(fn_world, &cur_nids));
-        let rem = fn_world.call_fuel.get();
-        if rem == 0 {
-            return EvalFlow::Incomplete(fn_world.limits.call_fuel_exhausted_reason().to_owned());
+        if let Some(stop) = charge_call_fuel(fn_world) {
+            return stop;
         }
-        fn_world.call_fuel.set(rem - 1);
         *fn_world
             .fn_hits
             .borrow_mut()
@@ -2352,7 +2363,9 @@ pub(super) fn eval_call_law(law: &LawDecl, args: Vec<Val>, w: &World<'_>) -> Eva
 
 #[cfg(test)]
 mod tests {
-    use super::super::{EvalOutcome, eval_program_all_tests};
+    use super::super::{
+        EvalOutcome, NormativeLimits, eval_program_all_tests, eval_program_all_tests_with_limits,
+    };
 
     #[test]
     fn tail_let_mismatch_uses_the_canonical_refusal_code() {
@@ -2384,6 +2397,34 @@ mod tests {
         EvalOutcome::Incomplete {
             reason: reason.to_owned(),
         }
+    }
+
+    #[test]
+    fn fold_elements_consume_call_fuel_before_their_body() {
+        let run = |body: &str, call_fuel| {
+            let core = crate::lang::elaborate_spec(&format!("test t {{ {body} }}"))
+                .unwrap_or_else(|e| panic!("{e}\n{body}"));
+            let limits = NormativeLimits {
+                call_fuel,
+                ..NormativeLimits::DEFAULT
+            };
+            eval_program_all_tests_with_limits(&core, limits).remove(0).1
+        };
+        let exhausted = incomplete("call-fuel-exhausted");
+
+        let sum = "List::fold([1, 2, 3], 0, |a, x| a + x)";
+        assert_eq!(run(sum, 2), exhausted);
+        assert!(matches!(run(sum, 3), EvalOutcome::Finished(_)));
+
+        let empty = "let xs: List<Int> = []; List::fold(xs, 0, |a, x| a + x)";
+        assert!(matches!(run(empty, 0), EvalOutcome::Finished(_)));
+
+        let refusing_body = "List::fold([1, 2], 0, |a, x| a + 1 / (x - 2))";
+        assert_eq!(run(refusing_body, 1), exhausted);
+        assert_eq!(run(refusing_body, 2), refused("div-by-zero"));
+
+        let refusing_init = "List::fold([1], 1 / 0, |a, x| a + x)";
+        assert_eq!(run(refusing_init, 0), refused("div-by-zero"));
     }
 
     #[test]

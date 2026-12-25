@@ -1197,9 +1197,9 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         code: "call-fuel-exhausted",
         phase: DiagnosticPhase::Runtime,
         category: DiagnosticCategory::RuntimeExecution,
-        summary: "An evaluation consumed its entire function-call fuel",
-        explanation: "Each function call, including each iteration of a self tail call, consumes one unit of a bounded per-evaluation call fuel. When the fuel reaches zero, the evaluator refuses instead of looping forever.",
-        how_to_fix: "Check the recursion's base case, or bound the iteration with a `#[decreases(...)]` measure.",
+        summary: "An evaluation consumed its entire call fuel",
+        explanation: "Each function call, each iteration of a self tail call and each element of a `List::fold` consumes one unit of a bounded per-evaluation call fuel. The outcome of an evaluation that needs more is `incomplete:call-fuel-exhausted`, not a refusal: the program may still terminate under a larger limit.",
+        how_to_fix: "Check the recursion's base case, or bound the iteration with a `#[decreases(...)]` measure. For folds, shorten the list or avoid nesting folds over the same data: a fold over `n` elements inside another costs about `n * n` units. If the work is intended, raise `call_fuel` in the `budget` of the case.",
     },
     DiagnosticDoc {
         code: "fuel-exhausted:<N>",

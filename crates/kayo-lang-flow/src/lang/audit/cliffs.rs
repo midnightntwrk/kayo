@@ -3,8 +3,8 @@
 //! [`measure_scaling_cliffs`] evaluates one entry function at sizes `n, 2n, 4n, 8n`.
 //! [`maximize_costs`] mutates seed inputs to raise each branch hit count and each total cost.
 //!
-//! Call fuel counts function calls only.
-//! The time of list builtins, folds and the LR parser is visible in the wall time alone,
+//! Call fuel counts function calls and `List::fold` elements.
+//! The time of list builtins and the LR parser is visible in the wall time alone,
 //! which is the time of the whole evaluation.
 #![forbid(unsafe_code)]
 
@@ -97,7 +97,7 @@ impl Default for CliffConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CostMetric {
-    /// Function calls and tail-call iterations, the unit of `call_fuel`.
+    /// Function calls, tail-call iterations and `List::fold` elements, the unit of `call_fuel`.
     CallFuel,
     /// Machine rules fired.
     MachineSteps,
@@ -340,7 +340,7 @@ impl<'a> Probe<'a> {
         let mut sampled_micros = 0_u64;
         while runs < repeats.max(1) || sampled_micros < min_sample_micros {
             let start = Instant::now();
-            let (outcome, rules, fns, grammars) =
+            let ((outcome, rules, _, grammars), call_fuel) =
                 eval_test_with_coverage_and_limits(self.core, &test, &hooks, limits);
             let wall_micros = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
             runs += 1;
@@ -349,7 +349,7 @@ impl<'a> Probe<'a> {
             if best.as_ref().is_none_or(|b| wall_micros < b.cost.wall_micros) {
                 best = Some(Measured {
                     cost: Cost {
-                        call_fuel: total(&fns),
+                        call_fuel,
                         machine_steps: total(&rules),
                         grammar_reductions: total(&grammars),
                         wall_micros,
@@ -398,9 +398,6 @@ fn uncounted_operations(core: &CoreProgram, entry: &str) -> BTreeSet<String> {
             }
             Expr::QualCall { target: QualTarget::Builtin(_), ns, op, .. } => {
                 ops.insert(format!("{ns}::{op}"));
-            }
-            Expr::ListFold { .. } => {
-                ops.insert("List::fold".to_owned());
             }
             _ => {}
         }
@@ -812,6 +809,7 @@ partial fn pairs(xs: List<Int>, all: List<Int>) -> Int {
 fn quadratic(xs: List<Int>) -> Int { pairs(xs, xs) }
 partial fn tree(n: Int) -> Int { if n <= 0 { 1 } else { tree(n - 1) + tree(n - 1) } }
 partial fn tail(n: Int, acc: Int) -> Int { if n <= 0 { acc } else { tail(n - 1, acc + 1) } }
+fn sum(xs: List<Int>) -> Int { List::fold(xs, 0, |a, x| a + x) }
 fn folds(xs: List<Int>) -> Int {
     List::fold(xs, 0, |a, x| a + List::fold(xs, 0, |b, y| b + x * y))
 }
@@ -922,13 +920,31 @@ fn parse(s: Str) -> Option<E> { G_parse_str(s) }
     }
 
     #[test]
-    fn nested_folds_are_a_wall_time_cliff_that_call_fuel_misses() {
+    fn nested_folds_are_a_quadratic_call_fuel_cliff() {
         let config = CliffConfig { initial_size: 128, ..CliffConfig::default() };
         let report = scale("folds", ints, &config);
-        assert!(report.points.iter().all(|p| p.cost.call_fuel == 1));
+        assert!(report.exhausted.is_none(), "{report:?}");
+        for p in &report.points {
+            let n = p.size as u64;
+            assert_eq!(p.cost.call_fuel, 1 + n + n * n);
+        }
+        assert_eq!(growth(&report, CostMetric::CallFuel), Growth::Quadratic);
+        assert!(report.has_cliff());
+        assert!(!report.uncounted_operations.contains("List::fold"));
+    }
+
+    #[test]
+    fn linear_fold_passes_and_meets_its_budget() {
+        let report = scale("sum", ints, &CliffConfig::default());
+        let costs: Vec<_> = report.points.iter().map(|p| (p.size, p.cost.call_fuel)).collect();
+        assert_eq!(costs, [(16, 17), (32, 33), (64, 65), (128, 129)]);
         assert_eq!(growth(&report, CostMetric::CallFuel), Growth::BelowThreshold);
-        assert_ne!(growth(&report, CostMetric::WallMicros), Growth::BelowThreshold, "{report:?}");
-        assert!(report.uncounted_operations.contains("List::fold"));
+
+        let core = spec();
+        let check = |snippet: &str| check_budget(&core, "sum", &ints(128), snippet, RAISED_LIMITS);
+        check(&report.budget_snippet).expect("linear growth fits the budget");
+        check(&render_budget_snippet(129)).expect("the measured cost is enough");
+        check(&render_budget_snippet(128)).expect_err("one element short");
     }
 
     #[test]

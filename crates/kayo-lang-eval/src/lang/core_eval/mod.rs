@@ -298,7 +298,7 @@ pub(super) struct World<'a> {
     pub(super) cancel_ticks: Rc<Cell<u64>>,
     /// Active non-tail function call recursion depth guard.
     pub(super) call_depth: Rc<Cell<usize>>,
-    /// Deterministic fuel budget across function calls and tail-call iterations.
+    /// Deterministic fuel budget across function calls, tail-call iterations and `List::fold` elements.
     pub(super) call_fuel: Rc<Cell<u64>>,
     /// Normative machine-step, call-depth and call-fuel limits shared by every leg.
     pub(super) limits: NormativeLimits,
@@ -515,7 +515,7 @@ impl World<'_> {
 /// Normative non-tail call depth limit ([`NormativeLimits::DEFAULT_CALL_DEPTH`]).
 pub const MAX_CALL_DEPTH: usize = NormativeLimits::DEFAULT_CALL_DEPTH;
 
-/// Normative function-call / tail-call fuel per test or top-level evaluation
+/// Normative function-call / tail-call / `List::fold` element fuel per test or top-level evaluation
 /// ([`NormativeLimits::DEFAULT_CALL_FUEL`]).
 pub const DEFAULT_CALL_FUEL: u64 = NormativeLimits::DEFAULT_CALL_FUEL;
 
@@ -806,26 +806,29 @@ pub fn eval_test_with_limits(
 }
 
 /// Like [`eval_test_with_limits`], also returning the rule, function and grammar production hit
-/// counts of the evaluation.
+/// counts of the evaluation and the call fuel used.
 #[must_use]
 pub fn eval_test_with_coverage_and_limits(
     program: &CoreProgram,
     test: &TestDecl,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
-) -> EvalCoverageResult {
+) -> (EvalCoverageResult, u64) {
     with_closed_test(program, test, |closed, test| {
         let mut world = function_world_with_limits(closed, wasm_hooks, limits);
         let outcome = eval_test_in_world(test, &mut world);
         let names = InstanceNames::new(program, closed);
-        (
+        let coverage = (
             outcome,
             source_hits(&names, &world.rule_hits),
             source_hits(&names, &world.fn_hits),
             world.grammar_hits.take(),
-        )
+        );
+        (coverage, limits.call_fuel - world.call_fuel.get())
     })
-    .unwrap_or_else(|refused| (refused, BTreeMap::new(), BTreeMap::new(), BTreeMap::new()))
+    .unwrap_or_else(|refused| {
+        ((refused, BTreeMap::new(), BTreeMap::new(), BTreeMap::new()), 0)
+    })
 }
 
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] under explicit normative `limits`.

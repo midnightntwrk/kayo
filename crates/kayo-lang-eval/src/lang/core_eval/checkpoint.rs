@@ -58,7 +58,7 @@ pub struct RunSuffix {
     pub end: SessionStep,
     /// Transitions taken since the initial state.
     pub step_count: u64,
-    /// Function calls left before `call-fuel-exhausted`.
+    /// Call fuel left: function calls and `List::fold` elements before `call-fuel-exhausted`.
     pub remaining_call_fuel: u64,
 }
 
@@ -273,7 +273,7 @@ impl<'p> MachineSession<'p> {
         self.step_count
     }
 
-    /// Function calls left before `call-fuel-exhausted`.
+    /// Call fuel left: function calls and `List::fold` elements before `call-fuel-exhausted`.
     #[must_use]
     pub fn remaining_call_fuel(&self) -> u64 {
         self.world.call_fuel.get()
@@ -384,7 +384,7 @@ impl MachineCheckpoint<'_> {
         self.0.step_count()
     }
 
-    /// Function calls left at the checkpoint.
+    /// Call fuel left at the checkpoint: function calls and `List::fold` elements before `call-fuel-exhausted`.
     #[must_use]
     pub fn remaining_call_fuel(&self) -> u64 {
         self.0.remaining_call_fuel()
@@ -664,11 +664,10 @@ mod tests {
         assert!(call_fuel_left < limits.call_fuel);
     }
 
-    #[test]
-    fn every_call_fuel_limit_stops_at_the_same_step_after_restore() {
-        let program = core(SOURCE);
+    /// Checks every call-fuel limit up to the fuel of the full run; returns that fuel.
+    fn check_every_call_fuel_limit(program: &CoreProgram) -> u64 {
         let used = NormativeLimits::DEFAULT_CALL_FUEL
-            - start(&program, NormativeLimits::DEFAULT)
+            - start(program, NormativeLimits::DEFAULT)
                 .run_to_end()
                 .remaining_call_fuel;
         for call_fuel in 1..=used {
@@ -676,8 +675,8 @@ mod tests {
                 call_fuel,
                 ..NormativeLimits::DEFAULT
             };
-            let full = check_every_step(&program, limits);
-            let (outcome, call_fuel_left) = evaluate(&program, limits);
+            let full = check_every_step(program, limits);
+            let (outcome, call_fuel_left) = evaluate(program, limits);
             assert_eq!(call_fuel_left, full.remaining_call_fuel);
             if call_fuel == used {
                 assert_eq!(full.end, SessionStep::Quiescent);
@@ -685,6 +684,24 @@ mod tests {
                 assert_eq!(full.end, SessionStep::Stopped(outcome));
             }
         }
+        used
+    }
+
+    #[test]
+    fn every_call_fuel_limit_stops_at_the_same_step_after_restore() {
+        assert!(check_every_call_fuel_limit(&core(SOURCE)) > 0);
+    }
+
+    #[test]
+    fn every_call_fuel_limit_stops_a_folding_machine_at_the_same_step() {
+        let program = core(
+            "machine M {
+                 tapes { x: U64, }
+                 rule tick { x: v => List::fold([1, 2, 3], v, |a, e| a + e), } where { requires v < 18; }
+             }
+             test t { M::run({ x: 0 }) }",
+        );
+        assert_eq!(check_every_call_fuel_limit(&program), 9);
     }
 
     #[test]

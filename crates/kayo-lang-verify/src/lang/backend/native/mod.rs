@@ -2748,8 +2748,10 @@ mod tests {
         NATIVE_LIB_HEADER, TypeCtx, emit_batch_native_lib, emit_law, emit_lib_rs, emit_shard_lib,
     };
     use crate::lang::compare::{
-        CanonicalOutcome, CompareLeg, RefusalPhase, evaluate_core_leg_batch_with_hooks,
+        CanonicalOutcome, CompareLeg, RefusalPhase, evaluate_batch_with_limits,
+        evaluate_core_leg_batch_with_hooks,
     };
+    use crate::lang::core_eval::NormativeLimits;
     use crate::lang::stdlib_pure::{BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, MAX_LIST_ALLOC};
     use std::collections::BTreeMap;
 
@@ -2884,7 +2886,7 @@ mod tests {
              }",
             &[
                 "let __t0_items = (*__v0_xs).iter();",
-                "__v1_acc = __kayo_list_push(__v1_acc, ((*__v2_x)).clone());",
+                "for __v2_x in __t0_items { __kayo_hooks.__charge_call()?; __v1_acc = __kayo_list_push(__v1_acc, ((*__v2_x)).clone());",
                 "fn __kayo_fn_extend(mut __v0_th: Theory, __v1_xs: &Vec<KayoInt>, ",
                 "let __t0_field = __kayo_list_push(__v2_acc.rules, ((*__v3_x)).clone()); Theory { rules: __t0_field, ..__v2_acc }",
                 "{ __v1_acc } else { __kayo_list_concat((__v1_acc).clone(), __v1_acc)? }",
@@ -2898,6 +2900,66 @@ mod tests {
             "fn total(acc: List<Int>) -> Int { List::fold(acc, 0, |acc, x| acc + x) }",
             &["let __t0_items = (*__v0_acc).iter(); let mut __v1_acc = "],
         );
+    }
+
+    fn run_at_limits(
+        leg: CompareLeg,
+        core: &crate::lang::core_ir::CoreProgram,
+        limits: &[NormativeLimits],
+    ) -> Vec<CanonicalOutcome> {
+        let tests = vec![&core.tests[0]; limits.len()];
+        let timeout = std::time::Duration::from_secs(60);
+        evaluate_batch_with_limits(leg, core, &tests, &BTreeMap::new(), timeout, limits)
+    }
+
+    fn call_fuel_exhausted() -> CanonicalOutcome {
+        CanonicalOutcome::Incomplete {
+            reason: "call-fuel-exhausted".into(),
+        }
+    }
+
+    #[test]
+    fn fold_fuel_matches_core_eval_at_every_limit() {
+        let core = crate::lang::elaborate_spec(
+            "fn id(y: Int) -> Int { y }
+             fn nest(xs: List<Int>) -> Int {
+                 List::fold(xs, 0, |a, x| a + List::fold(xs, 0, |b, y| b + id(y)))
+             }
+             test t { nest([1, 2, 3]) }",
+        )
+        .expect("valid spec");
+        let used = 1 + 3 * (1 + 3 * 2);
+        let limits: Vec<_> = (0..=used)
+            .map(|call_fuel| NormativeLimits {
+                call_fuel,
+                ..NormativeLimits::DEFAULT
+            })
+            .collect();
+        let native = run_at_limits(CompareLeg::Native, &core, &limits);
+        assert_eq!(native, run_at_limits(CompareLeg::CoreEval, &core, &limits));
+        let (last, exhausted) = native.split_last().expect("one row per limit");
+        assert!(exhausted.iter().all(|o| *o == call_fuel_exhausted()), "{native:?}");
+        assert!(matches!(last, CanonicalOutcome::Finished { .. }), "{last:?}");
+    }
+
+    #[test]
+    fn nested_folds_over_2048_elements_exhaust_call_fuel_quickly() {
+        let core = crate::lang::elaborate_spec(
+            "fn blowup() -> Int {
+                 let xs: List<Int> = List::fold([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [1], |a, i| a ++ a);
+                 List::fold(xs, 0, |a, x| a + List::fold(xs, 0, |b, y| b + y))
+             }
+             test t { blowup() }",
+        )
+        .expect("valid spec");
+        let limits = [NormativeLimits::DEFAULT];
+        let exhausted = [call_fuel_exhausted()];
+        assert_eq!(run_at_limits(CompareLeg::CoreEval, &core, &limits), exhausted);
+        assert_eq!(run_at_limits(CompareLeg::Native, &core, &limits), exhausted);
+        let started = std::time::Instant::now();
+        assert_eq!(run_at_limits(CompareLeg::Native, &core, &limits), exhausted);
+        let elapsed = started.elapsed();
+        assert!(elapsed < std::time::Duration::from_millis(500), "{elapsed:?}");
     }
 
     #[test]

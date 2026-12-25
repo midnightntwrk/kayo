@@ -2022,7 +2022,7 @@ impl<'a> EmitCtx<'a> {
         self.locals = saved;
         let items = self.fresh("items");
         format!(
-            "{{ let {items} = {iter_src}; let mut {acc_id} = {i_expr}; for {el_id} in {items} {{ {acc_id} = {b_expr}; }} {acc_id} }}"
+            "{{ let {items} = {iter_src}; let mut {acc_id} = {i_expr}; for {el_id} in {items} {{ __kayo_hooks.__charge_call()?; {acc_id} = {b_expr}; }} {acc_id} }}"
         )
     }
 

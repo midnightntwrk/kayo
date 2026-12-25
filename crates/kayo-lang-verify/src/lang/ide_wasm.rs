@@ -3492,12 +3492,13 @@ pub fn grow_string(seed: Str) -> U64 {
 
     #[test]
     fn wasm_ide_provider_fault_injection_epoch_cancellation_returns_cancelled() {
+        // `long_loop` must outlast the cancel delay in string work, within the default call fuel.
         let src = r"
 pub fn fast_ping(x: U64) -> U64 {
     x + 1
 }
 
-pub fn long_loop(n: U64) -> U64 {
+pub fn long_loop(seed: Str) -> U64 {
     let chunk: List<U64> = [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
         11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
@@ -3505,14 +3506,10 @@ pub fn long_loop(n: U64) -> U64 {
         31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
         41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
     ];
+    let doublings: List<U64> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let big = List::fold(doublings, seed, |acc, _| acc ++ acc);
     List::fold(chunk, 0, |a, _| {
-        List::fold(chunk, a, |b, _| {
-            List::fold(chunk, b, |c, _| {
-                List::fold(chunk, c, |d, _| {
-                    List::fold(chunk, d, |e, _| e + n)
-                })
-            })
-        })
+        List::fold(chunk, a, |n, _| n + Str::len(Str::unescape_lit(big)))
     })
 }
 ";
@@ -3540,7 +3537,7 @@ pub fn long_loop(n: U64) -> U64 {
 
         let started = std::time::Instant::now();
         let err = provider
-            .eval_query("long_loop", &[json!(1)], &cancel)
+            .eval_query("long_loop", &[json!("0123456789abcdef")], &cancel)
             .expect_err("cancelling CancelToken during long guest loop must abort");
         canceller.join().expect("canceller thread");
 

@@ -27,7 +27,9 @@ pub struct NormativeLimits {
     pub machine_steps: u64,
     /// Maximum non-tail call depth before `call-depth-limit:<call_depth>`.
     pub call_depth: usize,
-    /// Maximum function calls before `call-fuel-exhausted`.
+    /// Maximum function calls and `List::fold` elements, one unit each, before `call-fuel-exhausted`.
+    ///
+    /// Each iteration of a self tail call is a function call.
     pub call_fuel: u64,
 }
 
