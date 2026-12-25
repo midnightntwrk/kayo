@@ -803,8 +803,8 @@ id = "map-concat-overlap-keeps-left"
 misunderstanding = "a concatenation of maps that share a key is the left map"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "        Seek::Hit(_) => CollOut::NoVal,\n        Seek::Unsure => match (Map::contains(th.readings, KEYS_ASKED), keys_apart(th, xs, ys)) {"
-  replace = "        Seek::Hit(_) => CollOut::Val(write_coll(c, xs)),\n        Seek::Unsure => match (Map::contains(th.readings, KEYS_ASKED), keys_apart(th, xs, ys)) {"
+  find = "        Seek::Hit(_) => CollOut::NoVal,\n        Seek::Unsure => if th.explicit && reading(th, \"constructor-attribute-meaning\") == Option::None && comm_overlap(th, xs, ys) {"
+  replace = "        Seek::Hit(_) => CollOut::Val(write_coll(c, xs)),\n        Seek::Unsure => if th.explicit && reading(th, \"constructor-attribute-meaning\") == Option::None && comm_overlap(th, xs, ys) {"
 
 [[mutation]]
 id = "map-inclusion-keys-only"
@@ -2713,3 +2713,59 @@ misunderstanding = "a value given to a ground join of equal keys is consistent"
   file = "refute_hooks.kayo"
   find = "(if hk_eqn_vars(e) == [] {"
   replace = "(if false {"
+
+[[mutation]]
+id = "ite-cond-sort-unsubstituted"
+misunderstanding = "`KEQUAL.ite` does not substitute sort parameters into its condition sort"
+  [[mutation.edit]]
+  file = "hooks.kayo"
+  find = "let ok = Map::get(th.sort_hooks, match subst_sort(ps, ss, c) {"
+  replace = "let ok = Map::get(th.sort_hooks, match c {"
+
+[[mutation]]
+id = "keq-nan-spelling-unread"
+misunderstanding = "`KEQUAL.eq` never decides NaN literals by format without `float-nan-literal-identity`"
+  [[mutation.edit]]
+  file = "hooks.kayo"
+  find = "        Option::None => nan_items_same(x, y),"
+  replace = "        Option::None => Option::None,"
+
+[[mutation]]
+id = "claimed-total-drops-t465"
+misunderstanding = "a total hooked function with a written one-value axiom cites only `t836` and drops `t465`"
+  [[mutation.edit]]
+  file = "hooks.kayo"
+  find = "if decl_has_attr(th, f, \"function\") && decl_has_attr(th, f, \"total\") {"
+  replace = "if false {"
+
+[[mutation]]
+id = "list-concat-unit-beside-make-stuck"
+misunderstanding = "`LIST.concat` does not drop `LIST.unit` beside an unexpanded `LIST.make`"
+  [[mutation.edit]]
+  file = "builtins_coll.kayo"
+  find = "                (Option::None, Option::Some((_, []))) => if key == \"LIST.concat\" && s == r && t == r && made_list_valued(th, p) {"
+  replace = "                (Option::None, Option::Some((_, []))) => if false {"
+
+[[mutation]]
+id = "comm-ctor-set-join-ignored"
+misunderstanding = "a `comm{}()` constructor never equates swapped arguments inside a set join"
+  [[mutation.edit]]
+  file = "builtins_coll.kayo"
+  find = "        (Option::None, _, _) => if comm_active(th) && comm_same(th, x, y) {"
+  replace = "        (Option::None, _, _) => if false {"
+
+[[mutation]]
+id = "rangemap-foreign-range-ignored"
+misunderstanding = "`RANGEMAP.elementRng` ignores `rangemap-foreign-range-results` on non-pair range constructors"
+  [[mutation.edit]]
+  file = "builtins_rangemap.kayo"
+  find = "                Option::Some(\"closure-none\") => RangeOut::NoVal,"
+  replace = "                Option::Some(\"closure-none\") => RangeOut::Stuck,"
+
+[[mutation]]
+id = "rangemap-as-written-keys-stuck"
+misunderstanding = "`RANGEMAP.keys` stays stuck under `rangemap-adjacent-keys-and-size = as-written`"
+  [[mutation.edit]]
+  file = "builtins_rangemap.kayo"
+  find = "                        (Option::Some(h), Option::None) => if reading(b.th, \"rangemap-adjacent-keys-and-size\") == Option::Some(\"as-written\") {"
+  replace = "                        (Option::Some(h), Option::None) => if false {"

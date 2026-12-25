@@ -1,0 +1,23 @@
+#run M #default () {
+Lblr{}(\dv{SortN{}}("3"), Lbllcat{}(Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()), Lbllu{}()))
+}
+[]
+module M
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortL{} [concat{}(Lbllcat{}()), element{}(Lblli{}()), hook{}("LIST.List"), unit{}(Lbllu{}())]
+  symbol Lblr{}(SortN{}, SortL{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}(SortKItem{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbllu{}() : SortL{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol Lblli{}(SortKItem{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lbllcat{}(SortL{}, SortL{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol Lbllmake{}(SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.make")]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}, K1:SortL{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbld{}(K0:SortKItem{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lblb{}())) [functional{}()]
+  axiom{} \rewrites{SortS{}}(Lblr{}(\dv{SortN{}}("3"), Lbllu{}()), Lbld{}(Lblb{}())) []
+endmodule []
