@@ -133,7 +133,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "enum" Ident(n) gps:KOptGenericParams "{" vs:{KEnumVariantDecl ","?}* "}" <-> KTopItem::Enum(n, gps, vs);
         f:KFnDecl <-> KTopItem::Fn(f);
         m:KMachineDecl <-> KTopItem::Machine(m);
-        "effect" Ident(n) "{" hs:KHookItem* "}" <-> KTopItem::Effect(n, hs);
+        "effect" Ident(n) gps:KOptGenericParams "{" hs:KHookItem* "}" <-> KTopItem::Effect(n, gps, hs);
         "abi" Ident(n) gps:KOptGenericParams "{" items:KAbiItem* "}" <-> KTopItem::Abi(n, gps, items);
         "refinement" Ident(n) gps:KOptGenericParams ":" imp:KType "=>" spec:KType "{" fs:KRefineField* "}" us:KRefineUsing <-> KTopItem::Refinement(n, gps, imp, spec, fs, us);
         "law_group" Ident(n) "@" StrLit(v) "{" ls:KLawDecl* "}" <-> KTopItem::LawGroup(n, v, ls);
@@ -284,11 +284,11 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         attrs:KAttr* "machine" Ident(n) sig:KMachineSig hs:KOptHooks? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Typed(attrs, n, sig, hs, em, items);
     }
 
-    // `machine Name<Generics> : Abi` header (generics, `abi`, or both).
+    // `machine Name<Generics> : Iface1, Iface2` header (generics, interfaces, or both).
     KMachineSig {
         "<" ps:KGenericParamList ">" <-> KMachineSig::Generic(ps);
-        "<" ps:KGenericParamList ">" ":" abi:KType <-> KMachineSig::GenericAbi(ps, abi);
-        ":" abi:KType <-> KMachineSig::Abi(abi);
+        "<" ps:KGenericParamList ">" ":" abis:{KType ","?}+ <-> KMachineSig::GenericAbi(ps, abis);
+        ":" abis:{KType ","?}+ <-> KMachineSig::Abi(abis);
     }
 
     KMachineItem {
@@ -328,6 +328,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
 
     KRuleDecl {
         "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? body:KRuleBody wh:KOptRuleWhere? <-> KRuleDecl::Rule(n, ps, ret, body, wh);
+        "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? "=" expr:KExpr ";" <-> KRuleDecl::Pure(n, ps, ret, expr);
     }
 
     KRuleBody {

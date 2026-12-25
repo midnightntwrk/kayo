@@ -1,7 +1,7 @@
 import ast::{KoreApp, KoreEnd, KorePattern, KoreSentence, KoreSort};
 import signature::{SymInfo, has, lit_body, subst_sort};
 import theory::{Theory};
-import values::{apart, dv_domain, held, holds_array, is_value, one_value, same_value, surely_valued};
+import values::{apart, dv_domain, held, holds_array, is_value, one_value, one_way_head, same_value, surely_valued};
 import builtins_scalar::{HookResult, call_hook, encode, off_enum_sorts, signature_passes};
 import builtins_int::{HVal, bool_literal};
 import builtins_coll::{CollOut, coll_hook, int_arg, is_coll_key};
@@ -10,7 +10,6 @@ import builtins_json::{JwOut};
 import builtins_world::{jw_hook};
 import hook_views::{jw_key};
 import builtins_float::{FloatOut, float_hook, float_sort, is_float_key, literals_agree, nan_literal, respell_floats};
-import matching::{one_way_head};
 import pretty::{lit_codes};
 import builtins_rangemap::{RangeOut, choice_equal, range_hook};
 import builtins_token::{is_token_key, token_hook};

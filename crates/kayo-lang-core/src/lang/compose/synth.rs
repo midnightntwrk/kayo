@@ -393,6 +393,15 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                 format!("unknown effect `{eff_name}` in `handle ... with`"),
             ));
         };
+        if !eff_decl.generic_params.is_empty() {
+            return Err(LangError::refusal(
+                "generic-effect-in-hook-slot",
+                span,
+                format!(
+                    "cannot handle generic `effect {eff_name}` in `handle ... with`; generic effects are only supported as machine-header contracts"
+                ),
+            ));
+        }
         if !sub_m.hooks.contains(eff_name) {
             return Err(LangError::refusal(
                 "unknown-effect",
@@ -429,6 +438,16 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                     ),
                 ));
             };
+            if !(h_rule.has_input_parens || h_rule.input.is_some()) {
+                return Err(LangError::refusal(
+                    "effect-handler-mismatch",
+                    span,
+                    format!(
+                        "handler rule `{h_mname}::{}` for effect `{eff_name}` must be a callable rule `{}(…)`",
+                        sig.name, sig.name
+                    ),
+                ));
+            }
             if rule_is_guarded(h_rule) {
                 return Err(LangError::refusal(
                     "effect-handler-mismatch",

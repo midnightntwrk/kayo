@@ -208,6 +208,8 @@ fn domain_apart(th: Theory, s: KoreSort, x: Str, y: Str) -> Bool {
             }
         } else if d == "STRING.String" {
             lit_codes(x) != lit_codes(y)
+        } else if d == "KVAR.KVar" {
+            lit_codes(x) != lit_codes(y)
         } else if d == "BYTES.Bytes" {
             let cx = lit_codes(x);
             let cy = lit_codes(y);
@@ -848,5 +850,12 @@ pub partial fn surely_valued(th: Theory, p: KorePattern) -> Bool {
             _ => true,
         }) && List::fold(ps, true, |acc, x| acc && surely_valued(th, x)),
         _ => false,
+    }
+}
+
+pub fn one_way_head(th: Theory, f: Str, fs: List<KoreSort>) -> Bool {
+    Set::contains(th.injective, head_key(f, fs)) || (ctors_rigid(th) && Set::contains(th.ctors, f)) || linked_cast(th, f, fs) || match Map::get(th.hooks, f) {
+        Option::Some(h) => is_coll_ctor(h),
+        Option::None => false,
     }
 }

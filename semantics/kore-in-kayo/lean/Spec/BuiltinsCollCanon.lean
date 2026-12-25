@@ -1,6 +1,7 @@
 module
 public import Spec.BuiltinsCollDecls
 public import Spec.AstCanon
+public import Spec.BuiltinsFloatCanon
 public import Spec.BuiltinsIntCanon
 public import Spec.BuiltinsScalarCanon
 public import Spec.HookViewsCanon

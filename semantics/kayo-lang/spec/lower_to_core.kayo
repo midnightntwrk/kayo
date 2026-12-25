@@ -1409,7 +1409,7 @@ partial fn lower_items(items: List<KTopItem>, base: LowerCtx, datas: List<DataDe
             },
             KTopItem::TapesGroup(_, _) => Result::Err("unsupported:tapes"),
             KTopItem::Machine(_) => Result::Err("unsupported:machine"),
-            KTopItem::Effect(_, _) => Result::Err("unsupported:hook"),
+            KTopItem::Effect(_, _, _) => Result::Err("unsupported:hook"),
             KTopItem::Law(_) => Result::Err("unsupported:law"),
             KTopItem::Mapping(_, _, _, _) => Result::Err("unsupported:mapping"),
             KTopItem::Grammar(_, _, _, _) => Result::Err("unsupported:grammar"),
@@ -1956,12 +1956,17 @@ fn lower_v2_item(item: KTopItem) -> List<Str> {
         KTopItem::Law(KLawDecl::LawUsing(n, b, u)) => [lv2_law(KLawDecl::LawUsing(n, b, u))],
         KTopItem::Law(KLawDecl::Premise(n, b, u)) => [lv2_law(KLawDecl::Premise(n, b, u))],
         KTopItem::Machine(KMachineDecl::Typed(_, n, sig, _, _, _)) => {
-            let (g, abi) = match sig {
-                KMachineSig::Generic(ps) => (KGenericParams::Some(ps), Option::None),
-                KMachineSig::GenericAbi(ps, a) => (KGenericParams::Some(ps), Option::Some(a)),
-                KMachineSig::Abi(a) => (KGenericParams::None, Option::Some(a)),
+            let (g, abis) = match sig {
+                KMachineSig::Generic(ps) => (KGenericParams::Some(ps), []),
+                KMachineSig::GenericAbi(ps, xs) => (KGenericParams::Some(ps), xs),
+                KMachineSig::Abi(xs) => (KGenericParams::None, xs),
             };
-            ["machine_header " ++ n ++ " " ++ lv2_generic_params(g) ++ " " ++ lv2_opt_ty(abi)]
+            let abi_str = match abis {
+                [] => "_",
+                [a] => lv2_ty(a),
+                _ => "[" ++ join_space(List::map(abis, |a| lv2_ty(a))) ++ "]",
+            };
+            ["machine_header " ++ n ++ " " ++ lv2_generic_params(g) ++ " " ++ abi_str]
         },
         _ => [],
     }

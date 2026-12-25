@@ -1513,6 +1513,10 @@ impl<'a> LeanEmitCtx<'a> {
         Term::finish(&lets, app)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive match dispatching BuiltinOp variants to Lean emitters"
+    )]
     fn emit_builtin(&mut self, code: B, as_: &[Expr], expected: Option<&TypeExpr>) -> Term {
         match code {
             B::MapEmpty
@@ -1560,7 +1564,17 @@ impl<'a> LeanEmitCtx<'a> {
             | B::IntCheckedRem(W::Int)
             | B::IntTruncDiv(W::Int)
             | B::IntTruncRem(W::Int) => self.emit_bytes_int_builtin_qual(code, as_),
-            B::SpanOf => None,
+            B::SpanOf
+            | B::SyntaxArenaRoot
+            | B::SyntaxArenaNodeCount
+            | B::SyntaxArenaNodeKind
+            | B::SyntaxArenaNodeIsLeaf
+            | B::SyntaxArenaNodeSpan
+            | B::SyntaxArenaChildren
+            | B::SyntaxArenaChildCount
+            | B::SyntaxArenaChildAt
+            | B::SyntaxArenaLeafText
+            | B::SyntaxArenaSource => None,
             B::IntCast(..)
             | B::IntToStr(_)
             | B::U256ToHex
@@ -2361,6 +2375,7 @@ impl<'a> LeanEmitCtx<'a> {
                 }
                 GrammarOp::Unparse
                 | GrammarOp::ParseCst
+                | GrammarOp::ParseArena
                 | GrammarOp::UnparseCst
                 | GrammarOp::ParseBytes
                 | GrammarOp::UnparseBytes => {

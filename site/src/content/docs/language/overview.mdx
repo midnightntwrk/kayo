@@ -1,0 +1,48 @@
+---
+title: kayo-lang Overview
+description: Design principles, World 1 vs. World 2 separation, three-tape machines, and locked cross-backend semantics.
+---
+
+`kayo-lang` (`.kayo`) is Kayo's standalone executable-specification language. It is designed so **one source of truth** serves native Rust/WASM execution, KORE symbolic verification, Z3 SMT proving, and zero-`sorry` Lean 4 proofs without rewriting semantics across languages.
+
+## Design principles
+
+Every construct in `kayo-lang` is held to six criteria:
+
+1. **Mutation-corpus clarity**: Real semantic misunderstandings map cleanly to 1-line `MUTATIONS.toml` edits and diff cleanly under `kayo hillclimb`.
+2. **Lean 4 proof reuse**: Every construct lowers to total, zero-`sorry` Lean 4 (`structure`, computable `step_fn`, inductive `Step`) where sub-machine invariants lift into compositions.
+3. **Native Rust & WASM compatibility**: Compiles fused into `#![no_std]` Rust/WASM with zero interpreter shipping tax, while plugging external polyglot Wasm Components at unhandled `effect` boundaries.
+4. **Symbolic & SMT tractability**: Deterministic by default (no *N*! interleaving blowup), keeping linearity, guard disjointness, and reducer commutativity SMT-decidable.
+5. **Fail-fast static safety**: Catches invalid state transitions, missing `Map` keys, non-exhaustive matches, and dropped/double-used `linear`/`affine` values at compile time.
+6. **Minimal orthogonal surface**: One state-machine construct (`machine`), one capability abstraction (one-shot `effect`), and one bidirectional codec shape (`mapping` / `grammar` with `: Input <-> Output`).
+
+## World 1 vs. World 2 separation
+
+Kayo strictly separates **semantic specification** from **downstream observers and tests**:
+
+| Layer | Constructs | Digest & Cache Behavior |
+|---|---|---|
+| **World 1** (Semantics) | `pub`, `struct` (`linear`/`affine`), `enum`, `const`, `import`, `fn`, `partial fn`, `law`, `tapes`, `effect`, `machine`, `rule`, `mapping`, `tokens`, `grammar` | Drives the span-free, alpha-invariant World-1 BLAKE3 digest, Lean proofs, and KORE lowering. |
+| **World 2** (Observers & Tests) | `query`, `test`, `format { ... }` inside `grammar` | Cache-isolated. Editing queries, tests, or formatting policy never invalidates World-1 proofs or digests. Statically forbidden inside World-1 `where` blocks. |
+
+`M::init` and `M::run` are allowed only in World 2 (`test` blocks) so equational functions (`\equals`) remain cleanly separated from transition rules (`\rewrites`).
+
+## Three-tape machine separation
+
+Every `machine` separates state into three disciplined roles:
+
+- **`readonly` input tapes**: Immutable per-run configuration (fork schedules, block headers, program tables) — readable by any rule and statically forbidden from `=>`.
+- **Read-write work `tapes`**: Architectural state updated simultaneously and atomically by `before => after` rules, with untouched tapes framed automatically.
+- **`emits E` write-only output tape**: Append-only event stream emitted inside `where` blocks and never read back by rules, enabling `O(1)` streaming downstream observers.
+
+Machines may also declare explicit `states { Running, WaitingIo { ... }, terminal Halted }` typestates so every rule declares an explicit `From -> To` transition and compiles to a session-typed coroutine API.
+
+## Locked cross-backend semantics
+
+All five canonical legs (`CoreEval`, `NativeLayer`, `SymbolicLayer`, `KoreLean`, `LeanLayer`) enforce identical normative behavior:
+
+- **Exact `Int = ℤ` & checked fixed widths**: `Int` denotes mathematical integers. Fixed-width types (`U8`, `U16`, `U32`, `U64`, `I64`, `U256`) check overflow/underflow by default; use `wrapping_*`, `saturating_*`, or `checked_*` explicitly when needed.
+- **Euclidean division & remainder**: `/` and `%` satisfy `0 <= a % b < |b|` for nonzero divisors, refuse with `div-by-zero` on zero, and refuse with `int-overflow` on `I64::MIN / -1`. Use `trunc_div` / `trunc_rem` for truncation toward zero.
+- **Canonical total order**: `Map<K, V>` and `Set<T>` order keys structurally across all backends (`Bool`, numeric value, lexicographic `Bytes`/`Str`, tuple/list order, `struct` fields in declaration order, `enum` variants by declaration index).
+- **Explicit `Incomplete` bounds**: Exhausting step fuel (`200_000` steps) or stack guards yields `Incomplete` on every leg — never a truncated `Finished` trace and never a fabricated semantic `Refused`.
+- **No global `[owise]` / fallback rules**: Prefer local `match` / `if-else` inside a rule, factored phases, or Z3-verified disjoint guards so rule composition remains local and auditable.

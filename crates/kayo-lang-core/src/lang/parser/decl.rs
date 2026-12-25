@@ -289,6 +289,7 @@ impl Parser {
     pub(super) fn parse_effect(&mut self) -> Result<HookDecl, LangError> {
         let start = self.expect(&TokenKind::KwEffect, "`effect`")?;
         let (name, _) = self.expect_ident()?;
+        let generic_params = self.parse_generic_params()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fns = Vec::new();
         let mut laws = Vec::new();
@@ -329,7 +330,7 @@ impl Parser {
         Ok(HookDecl {
             name,
             kind: IfaceKind::Effect,
-            generic_params: Vec::new(),
+            generic_params,
             fns,
             rules: Vec::new(),
             laws,
@@ -530,11 +531,27 @@ impl Parser {
         let start = self.expect(&TokenKind::KwMachine, "`machine`")?;
         let (name, _) = self.expect_ident()?;
         let generic_params = self.parse_generic_params()?;
-        let abi = if self.eat(&TokenKind::Colon) {
-            Some(self.parse_type()?)
-        } else {
-            None
-        };
+        let mut ifaces = Vec::new();
+        if self.eat(&TokenKind::Colon) {
+            loop {
+                if matches!(
+                    self.peek_kind(),
+                    TokenKind::LBrace | TokenKind::LBracket | TokenKind::KwEmits
+                ) {
+                    break;
+                }
+                ifaces.push(self.parse_type()?);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            if ifaces.is_empty() {
+                return Err(LangError::parse(
+                    self.span(),
+                    "expected at least one interface after `:` in `machine` header",
+                ));
+            }
+        }
         let mut hooks = Vec::new();
         if self.eat(&TokenKind::LBracket) {
             while *self.peek_kind() != TokenKind::RBracket {
@@ -577,7 +594,7 @@ impl Parser {
         Ok(MachineDecl {
             name,
             generic_params,
-            abi,
+            ifaces,
             hooks,
             emits,
             items,
@@ -656,6 +673,10 @@ impl Parser {
         Ok(m)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "parses regular tape-diff rules and pure `rule =` sugar in one grammar production"
+    )]
     pub(super) fn parse_rule_decl(&mut self, sp: Span) -> Result<RuleDecl, LangError> {
         self.expect(&TokenKind::KwRule, "`rule`")?;
         let (rname, _) = self.expect_ident()?;
@@ -695,6 +716,49 @@ impl Parser {
         if ret_ty.is_none() && self.eat(&TokenKind::ThinArrow) {
             ret_ty = Some(self.parse_type()?);
         }
+        if state_trans.is_none() && self.eat(&TokenKind::Eq) {
+            if !has_input_parens && ret_ty.is_none() {
+                let (target, target_sp) = self.expect_ident()?;
+                let end = self.expect(&TokenKind::Semi, "`;`")?;
+                return Ok(RuleDecl {
+                    name: rname,
+                    has_input_parens: false,
+                    input: None,
+                    extra_inputs: Vec::new(),
+                    state_trans: None,
+                    ret_ty: None,
+                    diffs: Vec::new(),
+                    where_clauses: Vec::new(),
+                    ret_expr: None,
+                    delegate: Some((target, target_sp)),
+                    infer_ret_ty: false,
+                    span: sp.merge(end),
+                });
+            }
+            if has_input_parens {
+                let expr = self.parse_expr()?;
+                let end = self.expect(&TokenKind::Semi, "`;`")?;
+                let infer_ret_ty = ret_ty.is_none();
+                return Ok(RuleDecl {
+                    name: rname,
+                    has_input_parens: true,
+                    input,
+                    extra_inputs,
+                    state_trans: None,
+                    ret_ty,
+                    diffs: Vec::new(),
+                    where_clauses: Vec::new(),
+                    ret_expr: Some(expr),
+                    delegate: None,
+                    infer_ret_ty,
+                    span: sp.merge(end),
+                });
+            }
+            return Err(LangError::parse(
+                self.span(),
+                "pure rule with `-> Ret` must declare parameter list `(...)` before `=`",
+            ));
+        }
         let (diffs, mut end) = self.parse_tape_diffs()?;
         let mut where_clauses = Vec::new();
         let mut ret_expr = None;
@@ -714,6 +778,8 @@ impl Parser {
             diffs,
             where_clauses,
             ret_expr,
+            delegate: None,
+            infer_ret_ty: false,
             span: sp.merge(end),
         })
     }

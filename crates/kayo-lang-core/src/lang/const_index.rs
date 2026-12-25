@@ -207,7 +207,7 @@ impl ConstIndex {
                 }
                 TopItem::Struct(d) => (&d.name, &d.generic_params),
                 TopItem::Enum(d) => (&d.name, &d.generic_params),
-                TopItem::Abi(d) => (&d.name, &d.generic_params),
+                TopItem::Abi(d) | TopItem::Effect(d) => (&d.name, &d.generic_params),
                 TopItem::Machine(d) => {
                     out.machine_params.insert(d.name.clone(), kinds(&d.generic_params).collect());
                     (&d.name, &d.generic_params)
@@ -540,7 +540,7 @@ impl<'i> Site<'i> {
 
     fn machine(&self, m: &mut MachineDecl, groups: &BTreeMap<String, Refs>) {
         self.generics(&mut m.generic_params);
-        self.signature(m.abi.iter_mut().chain(&mut m.emits));
+        self.signature(m.ifaces.iter_mut().chain(&mut m.emits));
         for item in &mut m.items {
             match item {
                 MachineItem::Tapes(ts, _) => self.tapes(ts, groups),

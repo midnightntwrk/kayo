@@ -934,7 +934,7 @@ fn machine_prelude<'a>(
     let hidden: BTreeSet<&str> = core
         .fns
         .iter()
-        .filter(|f| !f.is_transparent)
+        .filter(|f| !super::super::is_synthesized_tool_fn(f) && !f.is_transparent)
         .map(|f| f.name.as_str())
         .collect();
     let mut source = String::new();

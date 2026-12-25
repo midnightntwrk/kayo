@@ -98,7 +98,7 @@ fn diag_expr(expr: ToyExpr, defs: Map<Str, Span>) -> List<IdeDiag> {
     }
 }
 
-pub query ide_diag(doc: ToyDoc) -> List<IdeDiag> {
+pub fn ide_diag(doc: ToyDoc) -> List<IdeDiag> {
     match doc {
         ToyDoc::Program(stmts) => {
             let state = List::fold(stmts, (Map::empty(), []), |acc, stmt| {
@@ -138,7 +138,7 @@ pub query ide_diag(doc: ToyDoc) -> List<IdeDiag> {
     }
 }
 
-pub query ide_symbols(doc: ToyDoc) -> List<IdeSymbol> {
+pub fn ide_symbols(doc: ToyDoc) -> List<IdeSymbol> {
     match doc {
         ToyDoc::Program(stmts) => List::fold(stmts, [], |acc, stmt| {
             let sp = span_of(stmt);
@@ -176,7 +176,7 @@ fn collect_refs_expr(expr: ToyExpr, defs: Map<Str, Span>) -> List<IdeRef> {
     }
 }
 
-pub query ide_refs(doc: ToyDoc) -> List<IdeRef> {
+pub fn ide_refs(doc: ToyDoc) -> List<IdeRef> {
     match doc {
         ToyDoc::Program(stmts) => {
             let state = List::fold(stmts, (Map::empty(), []), |acc, stmt| {
@@ -196,7 +196,7 @@ pub query ide_refs(doc: ToyDoc) -> List<IdeRef> {
     }
 }
 
-pub query ide_hover(doc: ToyDoc, line: U64, _col: U64) -> Option<IdeHover> {
+pub fn ide_hover(doc: ToyDoc, line: U64, _col: U64) -> Option<IdeHover> {
     match doc {
         ToyDoc::Program(stmts) => {
             let exact = List::fold(stmts, Option::None, |found, stmt| match found {

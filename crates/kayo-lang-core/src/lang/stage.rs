@@ -89,7 +89,7 @@ impl StageMachine {
         TopItem::Machine(MachineDecl {
             name: self.name,
             generic_params: Vec::new(),
-            abi: None,
+            ifaces: Vec::new(),
             hooks: self.hooks,
             emits: self.emits,
             items,

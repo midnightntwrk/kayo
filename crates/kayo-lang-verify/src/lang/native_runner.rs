@@ -221,6 +221,20 @@ pub fn supports_native_request(core: &CoreProgram, test: &TestDecl) -> bool {
     request(core, test).is_some()
 }
 
+/// Whether [`NativeJsonSession`] can compile and invoke World-1 function `fn_name` in `core`.
+pub(crate) fn supports_native_json_fn(core: &CoreProgram, fn_name: &str) -> bool {
+    if rustc_version().is_none() {
+        return false;
+    }
+    let Ok(program) = core.executable() else {
+        return false;
+    };
+    let Some(f) = program.fns.iter().find(|f| f.name == fn_name) else {
+        return false;
+    };
+    entry(program, f) && !reaches_unsupported_grammar(program, fn_name)
+}
+
 fn driver(core: &CoreProgram) -> String {
     driver_source(core, "fn response(call: &Arg) -> String { evaluate(call) }")
 }
@@ -237,7 +251,7 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
     src.push('\n');
     data.emit(core, &mut src);
     src.push_str("fn bind_hooks(hooks: &mut spec::__KayoHooks) {\nlet _ = &hooks;\n");
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             src,
             "hooks.{}.__ext_dispatch = spec::KayoExtHookSlot(Some(call_hook));",
@@ -827,7 +841,7 @@ fn json_driver(core: &CoreProgram) -> (String, BTreeSet<String>, BTreeSet<String
     src.push('\n');
     data.emit(core, &mut src);
     src.push_str("fn bind_hooks(hooks: &mut spec::__KayoHooks) {\nlet _ = &hooks;\n");
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             src,
             "hooks.{}.__ext_dispatch = spec::KayoExtHookSlot(Some(call_hook));",

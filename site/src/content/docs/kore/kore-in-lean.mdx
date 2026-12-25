@@ -1,0 +1,61 @@
+---
+title: KORE-in-Lean & Stage-3 Bridge
+description: The decoupled Lean 4.37.0 KORE library (KoreLean.Logic), proof-carrying certificate replay, and the Stage-3 KoreLean.Bridge proof layer.
+---
+
+`kore-in-lean/` is Kayo's standalone Lean 4.37.0 KORE semantics library (`KoreLean`), certified evaluator, and `P3` model checker. It is decoupled from Cargo (`kore-in-lean/lakefile.toml` has zero Rust build coupling) while sharing the same monorepo pin as `semantics/kore/`.
+
+## Building & running `kore-in-lean`
+
+```bash
+cd kore-in-lean
+lake build
+python3 tools/check.py
+```
+
+`lake build` produces four primary targets:
+
+- **`KoreLean`** — split into `KoreLean.Logic` (72 isolated model-theory modules with zero parser, interpreter, host, or search dependencies) and the full certified evaluator library.
+- **`kore-lean`** — interactive CLI evaluator (`kore-lean DEFINITION MODULE START [--budget=N|ground] [--eval-mode=auto|cbv|step] [--verify] [--fixed-defaults] [parameter=reading ...]`).
+- **`kore-lean-model`** — `P3` model existence checker.
+- **`kore-lean-corpus`** — streaming batch differential evaluator using `KoreLean.Parser` and `KoreLean.Agreement.agrees`.
+
+Run the Stage-1 freeze differential scorecard against the normative corpus:
+
+```bash
+python3 tools/scorecard.py --suite flow --budget 200 --timeout 2.0
+python3 tools/scorecard.py --suite legacy --budget 200 --timeout 2.0
+```
+
+## Certificate replay & trust boundary
+
+`kore-lean` separates untrusted search from certified checking so search optimizations never expand the trusted kernel:
+
+- **Graph answers** go through `Exec.concludeValid` and replay via `Exec.verify` (soundness proved in `Backend.Sound.graph`).
+- **Early structural ends** replay through `Rulings.Structural.replay` (`Rulings.Structural.replay_sound`).
+- **Rewrite macro aliases** are elaborated under `kk:t419` macro substitution with `Parser.RuleAliases.transfer` proving preservation of transitions, `P2` finals, and `P3` model existence.
+- **Surface & validity refusals** replay against the raw source text via `Exec.verifySource`.
+
+Every milestone must pass `lake build` with:
+- **0 errors and 0 warnings**
+- **0 `sorry`**, **0 `native_decide`**, and **0 standalone `axiom`**
+- Transitive axioms strictly within Lean's standard core `{propext, Classical.choice, Quot.sound}`
+
+## Stage-3 proof bridge (`KoreLean.Bridge` & `lean/kayo-bridge/`)
+
+`KoreLean.Logic` exports the reusable simulation and compiler-correctness abstractions (`Presentation α`, `Covers`, `Lifts`, `Fills`, `ReflectsFinal`, `Coverage.replay`, `Compiles.safety`) with zero dependency on the parser or interpreter.
+
+In Kayo's Lean package layout:
+
+- Shared libraries live under `lean/` (`lean/kayo-prelude/`, `lean/kayo-plausible/`, and `lean/kayo-bridge/`).
+- Spec-specific generated modules and proofs live under `semantics/<spec>/lean/` (`Spec/<Module>.lean`) and **never import `KoreLean` directly**.
+- `kayo lean audit <dir>` verifies generated declarations and replays exports through the Lean kernel.
+- `kayo lean certify` builds bridge simulation certificates (`GeneralEquations`, `EffectComposition`, or `TraceOnly`) with `--require-equations` to prevent silent downgrades.
+
+```bash
+# Audit exported declarations, kernel replay, and allowed axioms
+kayo lean audit semantics/kayo-lang/lean
+
+# Build and audit a certified bridge project
+kayo lean certify path/to/kayo.toml --require-equations --build --audit
+```

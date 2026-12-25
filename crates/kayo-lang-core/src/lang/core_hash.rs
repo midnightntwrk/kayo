@@ -376,7 +376,12 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     for a in &program.abis {
         put(ABI_HASHERS.entry(&a.name, a, &known));
     }
-    let parts = kayo_par::map_chunks(&program.fns, 64, 4, |chunk| {
+    let world1_fns: Vec<&FnDecl> = program
+        .fns
+        .iter()
+        .filter(|f| !is_synthesized_tool_fn(f))
+        .collect();
+    let parts = kayo_par::map_chunks(&world1_fns, 64, 4, |chunk| {
         chunk
             .iter()
             .map(|f| FN_HASHERS.entry(&f.name, f, &known))
@@ -392,7 +397,7 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
         put(GRAMMAR_HASHERS.entry(&g.name, g, &known));
     }
     for m in &program.machines {
-        put(MACHINE_HASHERS.entry(&m.name, m, &known));
+        put(machine_entry(&m.name, m, &known));
     }
     for l in &program.laws {
         put(LAW_HASHERS.entry(&l.name, l, &known));
@@ -614,13 +619,31 @@ const GRAMMAR_HASHERS: DeclHashers<CoreGrammar> = DeclHashers {
     semantic: encode_grammar_semantic,
     deps: collect_grammar_deps,
 };
-const MACHINE_HASHERS: DeclHashers<CoreMachine> = DeclHashers {
-    ns: DeclNamespace::Machine,
-    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
-    interface: encode_machine_interface,
-    semantic: encode_machine_semantic,
-    deps: collect_machine_deps,
-};
+fn machine_entry(
+    name: &str,
+    m: &CoreMachine,
+    known: &DigestNames<'_>,
+) -> (DeclKey, LocalDeclEntry) {
+    let key = (DeclNamespace::Machine, name.to_owned());
+    let mut sink = DepSink::new(&known.keys, EdgeSet::IFACE.union(EdgeSet::SEM));
+    collect_machine_deps(m, &mut sink);
+    let mut deps = sink.out;
+    deps.remove(&key);
+    let spelling = known.spelling_for(&key, &deps).map(std::sync::Arc::new);
+    let iface = hash_interface(|sink| {
+        if let Some(spelling) = &spelling {
+            sink.spell_decls(std::sync::Arc::clone(spelling));
+        }
+        encode_machine_interface(sink, m, known.program);
+    });
+    let sem = hash_semantic(|sink| {
+        if let Some(spelling) = spelling {
+            sink.spell_decls(spelling);
+        }
+        encode_machine_semantic(sink, m, known.program);
+    });
+    (key, (iface, sem, deps))
+}
 const LAW_HASHERS: DeclHashers<LawDecl> = DeclHashers {
     ns: DeclNamespace::Law,
     edge: EdgeSet::SEM,
@@ -664,12 +687,21 @@ const REFINEMENT_HASHERS: DeclHashers<CoreRefinement> = DeclHashers {
     deps: collect_refinement_deps,
 };
 
+#[must_use]
+pub(crate) fn is_synthesized_tool_fn(f: &FnDecl) -> bool {
+    f.origin == FnOrigin::Synthesized && f.name.starts_with("__tool__")
+}
+
 fn world1_decl_count(program: &CoreProgramData) -> usize {
     program.structs.len()
         + program.enums.len()
         + program.consts.len()
         + program.hooks.len()
-        + program.fns.len()
+        + program
+            .fns
+            .iter()
+            .filter(|f| !is_synthesized_tool_fn(f))
+            .count()
         + program.mappings.len()
         + program.grammars.len()
         + program.machines.len()
@@ -713,7 +745,11 @@ fn known_decl_keys(program: &CoreProgramData) -> BTreeSet<DeclKey> {
     add(
         &mut known,
         DeclNamespace::Value,
-        program.fns.iter().map(|d| &d.name),
+        program
+            .fns
+            .iter()
+            .filter(|f| !is_synthesized_tool_fn(f))
+            .map(|d| &d.name),
     );
     add(
         &mut known,
@@ -822,10 +858,20 @@ pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeS
         |d| &d.name,
         &mut out,
     );
+    let old_fns: Vec<&FnDecl> = old
+        .fns
+        .iter()
+        .filter(|f| !is_synthesized_tool_fn(f))
+        .collect();
+    let new_fns: Vec<&FnDecl> = new
+        .fns
+        .iter()
+        .filter(|f| !is_synthesized_tool_fn(f))
+        .collect();
     diff(
         DeclNamespace::Value,
-        &old.fns,
-        &new.fns,
+        &old_fns,
+        &new_fns,
         |d| &d.name,
         &mut out,
     );
@@ -919,7 +965,11 @@ fn local_decl_entry(
             HOOK_HASHERS.entry(name, find(&program.hooks, name, |d| &d.name)?, known)
         }
         DeclNamespace::Value => {
-            FN_HASHERS.entry(name, find(&program.fns, name, |d| &d.name)?, known)
+            let f = program
+                .fns
+                .iter()
+                .find(|d| !is_synthesized_tool_fn(d) && d.name == name)?;
+            FN_HASHERS.entry(name, f, known)
         }
         DeclNamespace::Mapping => {
             MAPPING_HASHERS.entry(name, find(&program.mappings, name, |d| &d.name)?, known)
@@ -928,7 +978,7 @@ fn local_decl_entry(
             GRAMMAR_HASHERS.entry(name, find(&program.grammars, name, |d| &d.name)?, known)
         }
         DeclNamespace::Machine => {
-            MACHINE_HASHERS.entry(name, find(&program.machines, name, |d| &d.name)?, known)
+            machine_entry(name, find(&program.machines, name, |d| &d.name)?, known)
         }
         DeclNamespace::Law => {
             LAW_HASHERS.entry(name, find(&program.laws, name, |d| &d.name)?, known)
@@ -1107,7 +1157,10 @@ fn finish_digest_table(
         synthesized_fns: program
             .fns
             .iter()
-            .filter(|f| f.origin == crate::lang::core_ir::FnOrigin::Synthesized)
+            .filter(|f| {
+                f.origin == crate::lang::core_ir::FnOrigin::Synthesized
+                    && !is_synthesized_tool_fn(f)
+            })
             .map(|f| f.name.clone())
             .collect(),
         world1_digest,
@@ -1855,6 +1908,16 @@ fn encode_builtin_op(sink: &mut CanonSink, op: BuiltinOp) {
         BuiltinOp::IntShrSMasked(w) => encode_tagged_width(sink, 89, w),
         BuiltinOp::IntShrSSat(w) => encode_tagged_width(sink, 90, w),
         BuiltinOp::IntSext(w) => encode_tagged_width(sink, 91, w),
+        BuiltinOp::SyntaxArenaRoot => sink.write_tag(92),
+        BuiltinOp::SyntaxArenaNodeCount => sink.write_tag(93),
+        BuiltinOp::SyntaxArenaNodeKind => sink.write_tag(94),
+        BuiltinOp::SyntaxArenaNodeIsLeaf => sink.write_tag(95),
+        BuiltinOp::SyntaxArenaNodeSpan => sink.write_tag(96),
+        BuiltinOp::SyntaxArenaChildren => sink.write_tag(97),
+        BuiltinOp::SyntaxArenaChildCount => sink.write_tag(98),
+        BuiltinOp::SyntaxArenaChildAt => sink.write_tag(99),
+        BuiltinOp::SyntaxArenaLeafText => sink.write_tag(100),
+        BuiltinOp::SyntaxArenaSource => sink.write_tag(101),
     }
 }
 
@@ -2775,12 +2838,12 @@ fn encode_rule_interface(sink: &mut CanonSink, r: &RuleDecl, ty_params: &TypePar
     }
 }
 
-fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
+fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine, program: &CoreProgramData) {
     let CoreMachine {
         name,
         template: _,
         generic_params,
-        abi,
+        ifaces,
         hooks,
         emits,
         tapes,
@@ -2816,11 +2879,19 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
     for r in rules {
         encode_rule_interface(sink, r, &ty_params);
     }
-    // Appended only for v2 machine headers so existing machines keep their digests.
-    if !generic_params.is_empty() || abi.is_some() {
+    let has_effect = ifaces.iter().any(|ty| program.is_effect_iface(ty));
+    if ifaces.len() >= 2 || has_effect {
+        sink.write_tag(2);
+        encode_generic_params(sink, generic_params, &ty_params);
+        sink.write_usize(ifaces.len());
+        for ty in ifaces {
+            sink.write_tag(u8::from(program.is_effect_iface(ty)));
+            encode_type_expr(sink, ty, &ty_params);
+        }
+    } else if !generic_params.is_empty() || !ifaces.is_empty() {
         sink.write_tag(1);
         encode_generic_params(sink, generic_params, &ty_params);
-        match abi {
+        match ifaces.first() {
             Some(ty) => {
                 sink.write_tag(1);
                 encode_type_expr(sink, ty, &ty_params);
@@ -2854,8 +2925,8 @@ fn encode_where_clause(
     }
 }
 
-fn encode_machine_semantic(sink: &mut CanonSink, m: &CoreMachine) {
-    encode_machine_interface(sink, m);
+fn encode_machine_semantic(sink: &mut CanonSink, m: &CoreMachine, program: &CoreProgramData) {
+    encode_machine_interface(sink, m, program);
     let ty_params = generic_param_renamer(&m.generic_params);
     for r in &m.rules {
         let mut renamer = AlphaRenamer::default();
@@ -4260,6 +4331,7 @@ fn collect_abi_ref_deps(ty: &TypeExpr, deps: &mut DepSink<'_>) {
     deps.with_extra(EdgeSet::CONFORM, |deps| {
         if let TypeExpr::Named(name, _) = ty {
             deps.record(DeclNamespace::Abi, name);
+            deps.record(DeclNamespace::Effect, name);
         }
         collect_type_expr_deps(ty, deps);
     });
@@ -4430,8 +4502,8 @@ fn collect_grammar_rule_deps(rule: &CoreGrammarRule, deps: &mut DepSink<'_>) {
 fn collect_machine_deps(m: &CoreMachine, deps: &mut DepSink<'_>) {
     deps.record_type_refs(&m.type_refs);
     collect_generic_param_deps(&m.generic_params, deps);
-    if let Some(abi) = &m.abi {
-        collect_abi_ref_deps(abi, deps);
+    for iface in &m.ifaces {
+        collect_abi_ref_deps(iface, deps);
     }
     for h in &m.hooks {
         deps.record_as(DeclNamespace::Effect, h, EdgeSet::HOOK_IFACE);
@@ -5741,5 +5813,109 @@ grammar G: GLex <-> Expr {
             assert_ne!(syntax_rule_digest(nt, &edited), base, "{field}");
         }
         assert!(hub_interface_digest(&core, "syntax_paths", "G::Expr").starts_with("blake3:"));
+    }
+
+    #[test]
+    fn non_generic_effect_digest_is_backward_compatible_and_generic_differs() {
+        use crate::lang::hash::{CanonEncode, CanonSink as AstSink};
+
+        let plain_src = "effect Plain { fn op(x: U64) -> U64; }";
+        let plain_ast = crate::lang::parser::parse_program(plain_src).expect("parse plain");
+        let crate::lang::ast::TopItem::Effect(plain_decl) = &plain_ast.items[0] else {
+            panic!("expected effect");
+        };
+        let mut actual_ast = AstSink::new(b"test");
+        plain_decl.canon_encode(&mut actual_ast);
+        let mut legacy_ast = AstSink::new(b"test");
+        legacy_ast.write_str(&plain_decl.name);
+        legacy_ast.write_slice(&plain_decl.fns);
+        legacy_ast.write_slice(&plain_decl.laws);
+        assert_eq!(
+            actual_ast.finish(),
+            legacy_ast.finish(),
+            "non-generic effect AST digest must be byte-identical to legacy encoding"
+        );
+
+        let plain_core = elaborate_spec(plain_src).expect("elaborate plain");
+        let plain_hook = &plain_core.hooks[0];
+        let mut actual_core = CanonSink::new(b"test");
+        encode_hook_interface(&mut actual_core, plain_hook);
+        let mut legacy_core = CanonSink::new(b"test");
+        legacy_core.write_tag(4);
+        legacy_core.write_decl(&plain_hook.name);
+        legacy_core.write_usize(plain_hook.fns.len());
+        let empty_renamer = generic_param_renamer(&[]);
+        for f in &plain_hook.fns {
+            encode_hook_fn_sig(&mut legacy_core, f, &empty_renamer);
+        }
+        assert_eq!(
+            actual_core.finish(),
+            legacy_core.finish(),
+            "non-generic effect Core interface digest must be byte-identical to legacy encoding"
+        );
+
+        let non_generic = elaborate_spec("effect Formatter { fn fmt(s: Str) -> Str; }")
+            .expect("elaborate non-generic");
+        let generic_a = elaborate_spec(
+            "effect Formatter<Ast> { fn parse(s: Str) -> Option<Ast>; fn fmt(s: Str) -> Str; }",
+        )
+        .expect("elaborate generic Ast");
+        let generic_b = elaborate_spec(
+            "effect Formatter<Doc> { fn parse(s: Str) -> Option<Doc>; fn fmt(s: Str) -> Str; }",
+        )
+        .expect("elaborate generic Doc");
+        let generic_same_sig =
+            elaborate_spec("effect Formatter<Ast> { fn fmt(s: Str) -> Str; }")
+                .expect("elaborate generic same sig");
+
+        assert_ne!(
+            non_generic.semantic_digest,
+            generic_same_sig.semantic_digest,
+            "generic effect<T> must produce a distinct digest from non-generic effect"
+        );
+        assert_eq!(
+            generic_a.semantic_digest,
+            generic_b.semantic_digest,
+            "generic effect Core digest must be alpha-equivalent and deterministic"
+        );
+    }
+
+    #[test]
+    fn synthesized_tool_fns_are_excluded_from_world1_digest_and_defs() {
+        let core = elaborate_spec(
+            r"
+pub effect Echo {
+    fn ping(x: U64) -> U64;
+}
+fn do_ping(x: U64) -> U64 { x + 1 }
+pub machine EchoTool : Echo {
+    rule ping = do_ping;
+}
+",
+        )
+        .expect("elaborate stateless tool machine");
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == "__tool__EchoTool__ping" && f.origin == FnOrigin::Synthesized),
+            "CoreProgram.fns must retain __tool__EchoTool__ping for evaluators and prove.rs"
+        );
+
+        let table = core.digest_table();
+        assert!(
+            !table
+                .defs
+                .contains_key(&(DeclNamespace::Value, "__tool__EchoTool__ping".to_owned())),
+            "__tool__EchoTool__ping must not appear in CoreDigestTable.defs"
+        );
+
+        let mut stripped = (*core).clone();
+        stripped.fns.retain(|f| !is_synthesized_tool_fn(f));
+        let stripped_table = compute_digest_table(&stripped);
+        assert_eq!(
+            table.world1_digest, stripped_table.world1_digest,
+            "world1_digest must be invariant to synthesized __tool__ functions"
+        );
+        assert_eq!(table.defs, stripped_table.defs);
     }
 }

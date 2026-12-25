@@ -1,0 +1,84 @@
+pub enum ToyExpr {
+    Num(Int),
+    Var(Str),
+    Add(ToyExpr, ToyExpr),
+}
+
+pub enum ToyStmt {
+    Let(Str, ToyExpr),
+    Eval(ToyExpr),
+}
+
+pub enum ToyDoc {
+    Program(List<ToyStmt>),
+}
+
+tokens ToyLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+pub grammar ToyLang: ToyLex <-> ToyDoc {
+    ToyDoc {
+        stmts:ToyStmt* <-> ToyDoc::Program(stmts);
+    }
+
+    ToyStmt {
+        "let" Ident(name) "=" expr:ToyExpr ";" <-> ToyStmt::Let(name, expr);
+        "eval" expr:ToyExpr ";" <-> ToyStmt::Eval(expr);
+    }
+
+    ToyExpr {
+        Num(n) <-> ToyExpr::Num(n);
+        Ident(name) <-> ToyExpr::Var(name);
+        a:ToyExpr "+" b:ToyExpr <-> ToyExpr::Add(a, b);
+
+        precedence {
+            left ToyExpr::Add;
+        }
+    }
+}
+
+fn check_expr_vars(expr: ToyExpr, env: Set<Str>) -> List<Str> {
+    match expr {
+        ToyExpr::Num(_) => [],
+        ToyExpr::Var(name) => if Set::contains(env, name) {
+            []
+        } else {
+            ["undefined variable: " ++ name]
+        },
+        ToyExpr::Add(a, b) => List::concat(check_expr_vars(a, env), check_expr_vars(b, env)),
+    }
+}
+
+pub fn check(doc: ToyDoc) -> List<Str> {
+    match doc {
+        ToyDoc::Program(stmts) => {
+            let state = List::fold(stmts, (Set::empty(), []), |acc, stmt| {
+                let (env, errs) = acc;
+                match stmt {
+                    ToyStmt::Let(name, expr) => {
+                        let expr_errs = check_expr_vars(expr, env);
+                        let dup_errs = if Set::contains(env, name) {
+                            ["duplicate binding: " ++ name]
+                        } else {
+                            []
+                        };
+                        (Set::insert(env, name), List::concat(List::concat(errs, dup_errs), expr_errs))
+                    },
+                    ToyStmt::Eval(expr) => (env, List::concat(errs, check_expr_vars(expr, env))),
+                }
+            });
+            state.1
+        },
+    }
+}
+
+test smoke_world1 {
+    match ToyLang_parse_cst("let x = 1;\neval x;\n") {
+        Option::Some(cst) => List::len(check(cst.ast)) == 0,
+        Option::None => false,
+    }
+}

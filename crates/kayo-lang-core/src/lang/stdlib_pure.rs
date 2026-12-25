@@ -56,6 +56,7 @@ pub fn eval_builtin_qual(op: B, args: &[Val], program: &CoreProgram) -> EvalFlow
         .or_else(|| eval_bytes_qual(op, args))
         .or_else(|| eval_float_qual(op, args))
         .or_else(|| eval_cast_qual(op, args))
+        .or_else(|| eval_syntax_arena_qual(op, args))
     {
         return flow;
     }
@@ -333,6 +334,147 @@ fn val_to_u64(v: &Val) -> Option<u64> {
         Val::Z(n) => u64::try_from(n.clone()).ok(),
         _ => None,
     }
+}
+
+fn zero_span_val() -> Val {
+    let mut fields = BTreeMap::new();
+    fields.insert("start".to_owned(), Val::Int(IntWidth::U64, 0));
+    fields.insert("end".to_owned(), Val::Int(IntWidth::U64, 0));
+    fields.insert("line".to_owned(), Val::Int(IntWidth::U64, 0));
+    fields.insert("col".to_owned(), Val::Int(IntWidth::U64, 0));
+    Val::structure("Span", fields)
+}
+
+fn arena_node_at(sv: &StructVal, id: usize) -> Option<&StructVal> {
+    let Val::List(nodes) = sv.fields.get("nodes")? else {
+        return None;
+    };
+    let Val::Struct(node) = nodes.get(id)? else {
+        return None;
+    };
+    Some(node)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single dispatch table for all 10 read-only SyntaxArena builtins"
+)]
+fn eval_syntax_arena_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
+    let flow = match (op, args) {
+        (B::SyntaxArenaRoot, [Val::Struct(sv)]) if sv.name == "SyntaxArena" => {
+            EvalFlow::Ok(sv.fields.get("root").cloned().unwrap_or(Val::Int(IntWidth::U64, 0)))
+        }
+        (B::SyntaxArenaNodeCount, [Val::Struct(sv)]) if sv.name == "SyntaxArena" => {
+            let count = match sv.fields.get("nodes") {
+                Some(Val::List(nodes)) => nodes.len() as i128,
+                _ => 0,
+            };
+            EvalFlow::Ok(Val::Int(IntWidth::U64, count))
+        }
+        (B::SyntaxArenaSource, [Val::Struct(sv)]) if sv.name == "SyntaxArena" => {
+            EvalFlow::Ok(sv.fields.get("src").cloned().unwrap_or_else(|| Val::str("")))
+        }
+        (B::SyntaxArenaNodeKind, [Val::Struct(sv), id_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(id_val)?;
+            let kind = arena_node_at(sv, id)
+                .and_then(|n| n.fields.get("kind"))
+                .cloned()
+                .unwrap_or_else(|| Val::str(""));
+            EvalFlow::Ok(kind)
+        }
+        (B::SyntaxArenaNodeIsLeaf, [Val::Struct(sv), id_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(id_val)?;
+            let is_leaf = arena_node_at(sv, id)
+                .and_then(|n| match n.fields.get("is_leaf") {
+                    Some(Val::Bool(b)) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or(false);
+            EvalFlow::Ok(Val::Bool(is_leaf))
+        }
+        (B::SyntaxArenaNodeSpan, [Val::Struct(sv), id_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(id_val)?;
+            let span = arena_node_at(sv, id).map_or_else(zero_span_val, |n| {
+                let mut fields = BTreeMap::new();
+                fields.insert(
+                    "start".to_owned(),
+                    n.fields.get("start").cloned().unwrap_or(Val::Int(IntWidth::U64, 0)),
+                );
+                fields.insert(
+                    "end".to_owned(),
+                    n.fields.get("end").cloned().unwrap_or(Val::Int(IntWidth::U64, 0)),
+                );
+                fields.insert(
+                    "line".to_owned(),
+                    n.fields.get("line").cloned().unwrap_or(Val::Int(IntWidth::U64, 0)),
+                );
+                fields.insert(
+                    "col".to_owned(),
+                    n.fields.get("col").cloned().unwrap_or(Val::Int(IntWidth::U64, 0)),
+                );
+                Val::structure("Span", fields)
+            });
+            EvalFlow::Ok(span)
+        }
+        (B::SyntaxArenaChildCount, [Val::Struct(sv), id_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(id_val)?;
+            let count = arena_node_at(sv, id)
+                .and_then(|n| n.fields.get("child_len"))
+                .cloned()
+                .unwrap_or(Val::Int(IntWidth::U64, 0));
+            EvalFlow::Ok(count)
+        }
+        (B::SyntaxArenaChildAt, [Val::Struct(sv), node_val, idx_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(node_val)?;
+            let idx = val_as_usize(idx_val)?;
+            let child = arena_node_at(sv, id).and_then(|n| {
+                let child_len = n.fields.get("child_len").and_then(val_as_usize)?;
+                if idx >= child_len {
+                    return None;
+                }
+                let child_start = n.fields.get("child_start").and_then(val_as_usize)?;
+                let Val::List(children) = sv.fields.get("children")? else {
+                    return None;
+                };
+                children.get(child_start.checked_add(idx)?).cloned()
+            });
+            EvalFlow::Ok(child.map_or(Val::None, |v| Val::Some(Box::new(v))))
+        }
+        (B::SyntaxArenaChildren, [Val::Struct(sv), id_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(id_val)?;
+            let list = arena_node_at(sv, id)
+                .and_then(|n| {
+                    let child_start = n.fields.get("child_start").and_then(val_as_usize)?;
+                    let child_len = n.fields.get("child_len").and_then(val_as_usize)?;
+                    let Val::List(children) = sv.fields.get("children")? else {
+                        return None;
+                    };
+                    let end = child_start.checked_add(child_len)?;
+                    Some(children.slice(child_start, end))
+                })
+                .unwrap_or_default();
+            EvalFlow::Ok(Val::List(list))
+        }
+        (B::SyntaxArenaLeafText, [Val::Struct(sv), id_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(id_val)?;
+            let text = arena_node_at(sv, id)
+                .and_then(|n| {
+                    let Some(Val::Bool(true)) = n.fields.get("is_leaf") else {
+                        return None;
+                    };
+                    let start = n.fields.get("start").and_then(val_as_usize)?;
+                    let end = n.fields.get("end").and_then(val_as_usize)?;
+                    let Val::Str(src) = sv.fields.get("src")? else {
+                        return None;
+                    };
+                    src.get(start..end)
+                })
+                .unwrap_or("");
+            EvalFlow::Ok(Val::str(text))
+        }
+        _ => return None,
+    };
+    Some(flow)
 }
 
 /// Evaluate pure IEEE-754 floating-point builtins (`F32` / `F64`).

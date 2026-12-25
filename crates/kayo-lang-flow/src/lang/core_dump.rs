@@ -164,6 +164,10 @@ fn pat(p: &P) -> Dump {
     Ok(format!("({})", body.trim_end()))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive match over BuiltinOp variants for Core-IR dump"
+)]
 fn builtin(op: B) -> Dump {
     Ok(match op {
         B::SpanOf => return Err("syntax tree span"),
@@ -256,7 +260,17 @@ fn builtin(op: B) -> Dump {
         | B::BytesToU256Be
         | B::BytesFromU256Be
         | B::U256ToHex
-        | B::U256FromHex => format!("{op:?}"),
+        | B::U256FromHex
+        | B::SyntaxArenaRoot
+        | B::SyntaxArenaNodeCount
+        | B::SyntaxArenaNodeKind
+        | B::SyntaxArenaNodeIsLeaf
+        | B::SyntaxArenaNodeSpan
+        | B::SyntaxArenaChildren
+        | B::SyntaxArenaChildCount
+        | B::SyntaxArenaChildAt
+        | B::SyntaxArenaLeafText
+        | B::SyntaxArenaSource => format!("{op:?}"),
     })
 }
 

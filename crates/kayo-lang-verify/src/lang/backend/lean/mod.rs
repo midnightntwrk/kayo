@@ -51,8 +51,13 @@ use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::DeclNamespace as Ns;
 use crate::lang::core_ir::{CoreConst, CoreGenericParam, CoreMachine, CoreProgram};
 use crate::lang::core_ir::{
-    EnumDecl, FnDecl, LawBody, LawDecl, QueryDecl, StructDecl, TypeExpr, VariantDecl, VariantKind,
+    EnumDecl, FnDecl, FnOrigin, LawBody, LawDecl, QueryDecl, StructDecl, TypeExpr, VariantDecl,
+    VariantKind,
 };
+
+pub(super) fn is_synthesized_tool_fn(f: &FnDecl) -> bool {
+    f.origin == FnOrigin::Synthesized && f.name.starts_with("__tool__")
+}
 use crate::lang::instantiate::InstantiationSpec;
 use crate::lang::span::LangError;
 use crate::lang::typed_ir::{machine_repr_name, pool_repr_name};
@@ -573,7 +578,7 @@ fn collect_shared_pinned_types(
             collect_named_types(&t.ty, &mut shared_pinned);
         }
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         for f in &h.fns {
             for p in &f.params {
                 collect_named_types(&p.ty, &mut shared_pinned);
@@ -747,7 +752,7 @@ fn core_references_span(core: &CoreProgram) -> bool {
             collect_variant_named_types(&v.kind, &mut names);
         }
     }
-    for f in &core.fns {
+    for f in core.fns.iter().filter(|f| !is_synthesized_tool_fn(f)) {
         collect_fn_sig_named_types(&f.params, &f.ret_ty, &mut names);
     }
     for c in &core.consts {
@@ -758,7 +763,7 @@ fn core_references_span(core: &CoreProgram) -> bool {
             collect_named_types(&t.ty, &mut names);
         }
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         for f in &h.fns {
             collect_fn_sig_named_types(&f.params, &f.ret_ty, &mut names);
         }
@@ -1008,7 +1013,12 @@ fn emit_lean_tape_groups(out: &mut String, core: &CoreProgram) {
 }
 
 fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
-    for h in &core.hooks {
+    let plain_hooks: Vec<_> = core
+        .hooks
+        .iter()
+        .filter(|h| h.generic_params.is_empty())
+        .collect();
+    for h in &plain_hooks {
         let _ = writeln!(out, "structure {}Hooks where", h.name);
         for f in &h.fns {
             let sig = f
@@ -1024,10 +1034,10 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
     }
 
     out.push_str("structure __KayoHooks where\n");
-    if core.hooks.is_empty() {
+    if plain_hooks.is_empty() {
         out.push_str("  __dummy : Unit := ()\n");
     } else {
-        for h in &core.hooks {
+        for h in &plain_hooks {
             for f in &h.fns {
                 let key_ty = lean_hook_key_type(core, &f.params);
                 let ret_ty = lean_type(core, &f.ret_ty);
@@ -1039,7 +1049,7 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
     out.push_str("  deriving Repr\n\n");
     out.push_str("def __KayoHooks.empty : __KayoHooks := {}\n\n");
 
-    for h in &core.hooks {
+    for h in &plain_hooks {
         for f in &h.fns {
             let ret_ty = lean_type(core, &f.ret_ty);
             let field = hook_field(&h.name, &f.name);
@@ -1245,7 +1255,12 @@ fn order_fns_and_deferred_consts<'a>(
 ) -> Vec<TopoValueItem<'a>> {
     let mut ctx = TopoValueCtx {
         groups,
-        fn_by_name: core.fns.iter().map(|f| (f.name.as_str(), f)).collect(),
+        fn_by_name: core
+            .fns
+            .iter()
+            .filter(|f| !is_synthesized_tool_fn(f))
+            .map(|f| (f.name.as_str(), f))
+            .collect(),
         fn_to_group: groups
             .iter()
             .enumerate()
@@ -2618,5 +2633,65 @@ example (x : KayoF32) : x.bits ≠ 0x7f800001#32 := by
 example : (KayoF64.fromBits 0xfff0000000000001).toBits = 0x7ff8000000000000 := by decide
 "
         ));
+    }
+
+    #[test]
+    fn stateless_effect_tool_machine_does_not_emit_synthetic_tool_fns_in_lean() {
+        let core = elaborate_spec(
+            r"
+pub effect Echo {
+    fn ping(x: U64) -> U64;
+}
+fn do_ping(x: U64) -> U64 { x + 1 }
+pub machine EchoTool : Echo {
+    rule ping = do_ping;
+}
+test smoke { do_ping(41) == 42 }
+",
+        )
+        .expect("elaborate stateless effect tool");
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == "__tool__EchoTool__ping" && f.origin == FnOrigin::Synthesized),
+            "CoreProgram.fns must preserve __tool__EchoTool__ping for execution backends"
+        );
+
+        let output = LeanBackend.emit(&core).expect("LeanBackend emit");
+        let spec_lean = &output
+            .files
+            .iter()
+            .find(|f| f.path == "Spec.lean")
+            .expect("Spec.lean")
+            .contents;
+        let manifest_json = &output
+            .files
+            .iter()
+            .find(|f| f.path == "manifest.json")
+            .expect("manifest.json")
+            .contents;
+
+        assert!(
+            !spec_lean.contains("__tool__EchoTool__ping"),
+            "Spec.lean must not emit synthetic __tool__ functions:\n{spec_lean}"
+        );
+        assert!(
+            !manifest_json.contains("__tool__EchoTool__ping"),
+            "manifest.json must not include synthetic __tool__ functions:\n{manifest_json}"
+        );
+        assert!(
+            spec_lean.contains("__kayo_fn_do_ping"),
+            "source function do_ping must still be emitted in Spec.lean"
+        );
+
+        let v2_pkg = v2::V2Package::from_core(&core, "EchoPkg").expect("V2Package emit");
+        assert!(
+            v2_pkg
+                .spec
+                .iter()
+                .chain(&v2_pkg.impl_subject)
+                .all(|d| !d.name.contains("__tool__") && !d.source.contains("__tool__")),
+            "V2Package must not emit synthetic __tool__ functions"
+        );
     }
 }

@@ -519,7 +519,11 @@ pub(super) const fn builtin_timing(op: BuiltinOp) -> Timing {
         | B::FloatDiv(_)
         | B::FloatRem(_)
         | B::FloatSqrt(_)
-        | B::FloatCast(..) => Timing::Variable,
+        | B::FloatCast(..)
+        | B::SyntaxArenaNodeKind
+        | B::SyntaxArenaChildren
+        | B::SyntaxArenaLeafText
+        | B::SyntaxArenaSource => Timing::Variable,
         B::MapEmpty
         | B::SetEmpty
         | B::BytesEmpty
@@ -529,6 +533,12 @@ pub(super) const fn builtin_timing(op: BuiltinOp) -> Timing {
         | B::BytesLen
         | B::BytesFromU256Be
         | B::SpanOf
+        | B::SyntaxArenaRoot
+        | B::SyntaxArenaNodeCount
+        | B::SyntaxArenaNodeIsLeaf
+        | B::SyntaxArenaNodeSpan
+        | B::SyntaxArenaChildCount
+        | B::SyntaxArenaChildAt
         | B::IntCast(..)
         | B::IntWrappingAdd(_)
         | B::IntWrappingSub(_)

@@ -275,7 +275,7 @@ pub fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     tokens_group_names: Map::insert(env.tokens_group_names, n, collect_token_decl_names(ts, env.tokens_group_names)),
                     tokens_group_decls: Map::insert(env.tokens_group_decls, n, ts),
                 },
-                KTopItem::Effect(n, _) => new CheckEnv { ..env, hooks: Set::insert(env.hooks, n) },
+                KTopItem::Effect(n, _, _) => new CheckEnv { ..env, hooks: Set::insert(env.hooks, n) },
                 KTopItem::Const(n, _, _) => new CheckEnv { ..env, bound_vars: Set::insert(env.bound_vars, n) },
                 KTopItem::Machine(md) => match md {
                     KMachineDecl::Machine(_, n, _, _, body) | KMachineDecl::Typed(_, n, _, _, _, body) => {
@@ -1852,7 +1852,10 @@ fn rule_outputs(b: KBlock, outputs: KBlock) -> KBlock {
 
 // The rule `rd` of the machine type `m` moves each resource that its head binds. `env` is the scope of the machine.
 fn check_rule_resources(m: KType, rd: KRuleDecl, env: CheckEnv) -> Result<Unit, Str> {
-    let KRuleDecl::Rule(_, ops, _, action, wh) = rd;
+    let (ops, action, wh) = match rd {
+        KRuleDecl::Rule(_, ops, _, action, wh) => (ops, action, wh),
+        KRuleDecl::Pure(_, ops, _, e) => (ops, KRuleBody::Plain([]), Option::Some(KBlock::Tail(e))),
+    };
     let ps = rule_params_vec(ops);
     let diffs = rule_body_diffs(action);
     let inputs = param_resources(ps, env);
@@ -1952,7 +1955,7 @@ fn check_machine_rules(items: List<KMachineItem>, tps: Map<Str, (Bool, KType)>, 
     match items {
         [] => Result::Ok(()),
         [KMachineItem::Rule(rd), rest @ ..] => {
-            let KRuleDecl::Rule(name, _, _, _, _) = rd;
+            let name = v2_rule_name(rd);
             if Set::contains(names, name) {
                 Result::Err("shadowed-rule")
             } else {
@@ -1980,7 +1983,10 @@ fn check_rule_states(trans: Option<(KStatePat, KStateExpr)>, sts: List<Str>, ter
 }
 
 fn check_rule(rd: KRuleDecl, tps: Map<Str, (Bool, KType)>, sts: List<Str>, terminals: Set<Str>, env: CheckEnv) -> Result<Unit, Str> {
-    let KRuleDecl::Rule(_, ops, ret, body, wh) = rd;
+    let (ops, ret, body, wh) = match rd {
+        KRuleDecl::Rule(_, ops, ret, body, wh) => (ops, ret, body, wh),
+        KRuleDecl::Pure(_, ops, ret, e) => (ops, ret, KRuleBody::Plain([]), Option::Some(KBlock::Tail(e))),
+    };
     let ps = rule_params_vec(ops);
     let diffs = rule_body_diffs(body);
     let _ = check_rule_states(rule_body_trans(body), sts, terminals)?;
@@ -2056,7 +2062,7 @@ fn field_types(fs: List<KFieldDecl>) -> List<KType> {
 fn machine_item_types(items: List<KMachineItem>) -> List<KType> {
     List::fold(items, [], |acc, i| acc ++ (match i {
         KMachineItem::States(vs) => variant_types(vs),
-        KMachineItem::Rule(KRuleDecl::Rule(_, ps, _, _, _)) => all_params(rule_params_vec(ps)),
+        KMachineItem::Rule(KRuleDecl::Rule(_, ps, _, _, _) | KRuleDecl::Pure(_, ps, _, _)) => all_params(rule_params_vec(ps)),
         KMachineItem::Tapes(_) => [],
     }))
 }
@@ -2118,11 +2124,11 @@ fn check_param_bounds(ps: List<KGenericParam>, abi_bounds: Bool) -> Result<Unit,
 }
 
 fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<Unit, Str> {
-    let (gps, abi) = v2_machine_sig(md);
+    let (gps, ifaces) = v2_machine_sig(md);
     let env = with_const_params(gps, outer);
-    let _ = (match abi {
-        Option::Some(a) => check_abi_args(a, env),
-        Option::None => Result::Ok(()),
+    let _ = List::fold(ifaces, Result::Ok(()), |prev, a| {
+        let _ = prev?;
+        check_abi_args(a, env)
     })?;
     let (KMachineDecl::Machine(_, _, sees, event, items) | KMachineDecl::Typed(_, _, _, sees, event, items)) = md;
     let _ = (match event {
@@ -2259,8 +2265,9 @@ pub fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv,
                 let _ = check_token_decl_types(ts, env)?;
                 check_top_items(rest, env)
             },
-            KTopItem::Effect(_, hs) => {
-                let _ = visible_hooks(hs, env)?;
+            KTopItem::Effect(_, g, hs) => {
+                let _ = check_param_bounds(v2_generic_params(g), true)?;
+                let _ = visible_hooks(hs, with_generics(v2_generic_params(g), env))?;
                 check_top_items(rest, env)
             },
             KTopItem::Struct(_, tps, fs) | KTopItem::AffineStruct(_, tps, fs) | KTopItem::LinearStruct(_, tps, fs) => {
@@ -2444,7 +2451,7 @@ fn top_item_name(it: KTopItem) -> Option<Str> {
         KTopItem::Mapping(n, _, _, _) => Option::Some(n),
         KTopItem::Grammar(n, _, _, _) => Option::Some(n),
         KTopItem::Query(n, _, _, _) | KTopItem::Law(KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _)) => Option::Some(n),
-        KTopItem::TapesGroup(n, _) | KTopItem::TokensGroup(n, _) | KTopItem::Effect(n, _) => Option::Some(n),
+        KTopItem::TapesGroup(n, _) | KTopItem::TokensGroup(n, _) | KTopItem::Effect(n, _, _) => Option::Some(n),
         KTopItem::Abi(n, _, _) | KTopItem::Refinement(n, _, _, _, _, _) | KTopItem::LawGroup(n, _, _) | KTopItem::Relation(_, n, _) => Option::Some(n),
         KTopItem::Pub(_) | KTopItem::Import(_, _) | KTopItem::ImportPkg(_, _, _) | KTopItem::UseLawGroup(_, _) => Option::None,
     }
@@ -2594,7 +2601,7 @@ fn private_keys(it: KTopItem) -> List<Str> {
         KTopItem::Law(KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _)) => ["law:" ++ n],
         KTopItem::TapesGroup(n, _) => ["tapes:" ++ n],
         KTopItem::TokensGroup(n, _) => ["tokens:" ++ n],
-        KTopItem::Effect(n, _) => ["hook:" ++ n],
+        KTopItem::Effect(n, _, _) => ["hook:" ++ n],
         KTopItem::Abi(n, _, _) => ["abi:" ++ n],
         KTopItem::Refinement(n, _, _, _, _, _) => ["refinement:" ++ n],
         KTopItem::LawGroup(n, _, _) => ["law_group:" ++ n],
@@ -2669,15 +2676,19 @@ fn param_names_dup(ps: List<KParam>) -> Bool {
 
 // The state and tape patterns of a rule do not bind the name of a parameter.
 fn rule_param_rebound(r: KRuleDecl) -> Bool {
-    let KRuleDecl::Rule(_, ops, _, body, _) = r;
-    let state = match rule_body_trans(body) {
-        Option::Some((from, _)) => bind_state_pat_names_set(from, Set::empty()),
-        Option::None => Set::empty(),
-    };
-    let binders = bind_diffs_names_set(rule_body_diffs(body), state);
-    List::fold(rule_params_vec(ops), false, |found, p| found || (match p {
-        KParam::Param(n, _) => Set::contains(binders, n),
-    }))
+    match r {
+        KRuleDecl::Pure(_, _, _, _) => false,
+        KRuleDecl::Rule(_, ops, _, body, _) => {
+            let state = match rule_body_trans(body) {
+                Option::Some((from, _)) => bind_state_pat_names_set(from, Set::empty()),
+                Option::None => Set::empty(),
+            };
+            let binders = bind_diffs_names_set(rule_body_diffs(body), state);
+            List::fold(rule_params_vec(ops), false, |found, p| found || (match p {
+                KParam::Param(n, _) => Set::contains(binders, n),
+            }))
+        },
+    }
 }
 
 fn item_rule_param_rebound(item: KTopItem) -> Bool {
@@ -2733,10 +2744,10 @@ fn item_param_lists(item: KTopItem) -> List<List<KParam>> {
         KTopItem::Fn(KFnDecl::Fn(_, _, _, ps, _, _, _) | KFnDecl::TransparentFn(_, _, _, ps, _, _, _) | KFnDecl::PartialFn(_, _, _, ps, _, _, _) | KFnDecl::TransparentPartialFn(_, _, _, ps, _, _, _)) => [ps],
         KTopItem::Query(_, ps, _, _) | KTopItem::Relation(_, _, ps) => [ps],
         KTopItem::Machine(md) => List::filter_map(v2_machine_parts(md).1, |mi| match mi {
-            KMachineItem::Rule(KRuleDecl::Rule(_, ps, _, _, _)) => Option::Some(rule_params_vec(ps)),
+            KMachineItem::Rule(KRuleDecl::Rule(_, ps, _, _, _) | KRuleDecl::Pure(_, ps, _, _)) => Option::Some(rule_params_vec(ps)),
             _ => Option::None,
         }),
-        KTopItem::Effect(_, hs) => List::filter_map(hs, |h| match h {
+        KTopItem::Effect(_, _, hs) => List::filter_map(hs, |h| match h {
             KHookItem::FnSig(_, _, ps, _) => Option::Some(ps),
             _ => Option::None,
         }),
@@ -3104,6 +3115,17 @@ fn v2_requal_machine_items(mitems: List<KMachineItem>, ren: Map<Str, Str>) -> Li
             };
             KMachineItem::Rule(KRuleDecl::Rule(n, ps, rt, body, wh))
         },
+        KMachineItem::Rule(KRuleDecl::Pure(n, ops, oret, expr)) => {
+            let ps = match ops {
+                Option::Some(KOptRuleParams::Params(xs)) => Option::Some(KOptRuleParams::Params(v2_requal_params(xs, ren))),
+                Option::None => Option::None,
+            };
+            let rt = match oret {
+                Option::Some(t) => Option::Some(v2_requal_type(t, ren)),
+                Option::None => Option::None,
+            };
+            KMachineItem::Rule(KRuleDecl::Pure(n, ps, rt, expr))
+        },
     })
 }
 
@@ -3133,11 +3155,11 @@ fn v2_requal_generics(g: KGenericParams, ren: Map<Str, Str>) -> KGenericParams {
 fn v2_requal_sig(sig: KMachineSig, ren: Map<Str, Str>) -> KMachineSig {
     match sig {
         KMachineSig::Generic(ps) => KMachineSig::Generic(v2_requal_param_list(ps, v2_unbind(ren, v2_param_names(v2_param_list(ps))))),
-        KMachineSig::GenericAbi(ps, t) => {
+        KMachineSig::GenericAbi(ps, ts) => {
             let r = v2_unbind(ren, v2_param_names(v2_param_list(ps)));
-            KMachineSig::GenericAbi(v2_requal_param_list(ps, r), v2_requal_type(t, r))
+            KMachineSig::GenericAbi(v2_requal_param_list(ps, r), List::map(ts, |t| v2_requal_type(t, r)))
         },
-        KMachineSig::Abi(t) => KMachineSig::Abi(v2_requal_type(t, ren)),
+        KMachineSig::Abi(ts) => KMachineSig::Abi(List::map(ts, |t| v2_requal_type(t, ren))),
     }
 }
 
@@ -3190,6 +3212,13 @@ fn v2_requal_item(it: KTopItem, ren: Map<Str, Str>) -> KTopItem {
                 KAbiItem::RuleSig(f, ps, Option::Some(rt)) => KAbiItem::RuleSig(f, v2_requal_params(ps, r), Option::Some(v2_requal_type(rt, r))),
                 KAbiItem::RuleSig(f, ps, Option::None) => KAbiItem::RuleSig(f, v2_requal_params(ps, r), Option::None),
                 KAbiItem::Law(_) => ai,
+            }))
+        },
+        KTopItem::Effect(n, tps, hs) => {
+            let r = v2_unbind(ren, v2_param_names(v2_generic_params(tps)));
+            KTopItem::Effect(n, v2_requal_generics(tps, ren), List::map(hs, |h| match h {
+                KHookItem::FnSig(a, f, ps, rt) => KHookItem::FnSig(a, f, v2_requal_params(ps, r), v2_requal_type(rt, r)),
+                KHookItem::Law(_) => h,
             }))
         },
         _ => it,
@@ -3458,7 +3487,10 @@ fn check_item_resources(it: KTopItem, env: CheckEnv) -> Result<Unit, Str> {
                 }
             })
         },
-        KTopItem::Effect(n, _) => check_laws_resources(it, typed_in(new VerifyEnv { ..env.typing, effect_scope: n }, env)),
+        KTopItem::Effect(n, g, _) => {
+            let scope = with_generics(v2_generic_params(g), env);
+            check_laws_resources(it, typed_in(new VerifyEnv { ..scope.typing, effect_scope: n }, scope))
+        },
         KTopItem::Law(_) | KTopItem::LawGroup(_, _, _) | KTopItem::Abi(_, _, _) => check_laws_resources(it, env),
         _ => Result::Ok(()),
     }
@@ -3563,7 +3595,7 @@ fn v2_present(items: List<KTopItem>) -> Bool {
         KTopItem::Law(KLawDecl::LawUsing(_, _, _) | KLawDecl::Premise(_, _, _)) => true,
         KTopItem::Fn(KFnDecl::Fn(_, _, g, _, _, _, _) | KFnDecl::PartialFn(_, _, g, _, _, _, _)) => List::len(v2_bound_types(v2_generic_params(g))) > 0,
         KTopItem::Machine(KMachineDecl::Typed(_, _, _, _, _, _)) => true,
-        KTopItem::Effect(_, hs) => List::fold(hs, false, |f, h| f || (match h {
+        KTopItem::Effect(_, g, hs) => List::len(v2_generic_params(g)) > 0 || List::fold(hs, false, |f, h| f || (match h {
             KHookItem::Law(KLawDecl::LawUsing(_, _, _) | KLawDecl::Premise(_, _, _)) => true,
             _ => false,
         })),
@@ -3693,6 +3725,7 @@ partial fn v2_diffs_names(ds: List<KTapeDiff>, acc: Set<Str>) -> Set<Str> {
 
 partial fn v2_rule_names(r: KRuleDecl, acc: Set<Str>) -> Set<Str> {
     match r {
+        KRuleDecl::Pure(_, _, _, e) => v2_expr_names(e, Set::empty(), acc),
         KRuleDecl::Rule(_, _, _, body, wh) => {
             let a1 = match wh {
                 Option::Some(b) => v2_block_names(b, Set::empty(), acc),
@@ -3839,7 +3872,7 @@ fn v2_all_laws(items: List<KTopItem>) -> List<KLawDecl> {
             KAbiItem::Law(l) => Option::Some(l),
             _ => Option::None,
         })),
-        KTopItem::Effect(_, hs) => List::concat(acc, List::filter_map(hs, |h| match h {
+        KTopItem::Effect(_, _, hs) => List::concat(acc, List::filter_map(hs, |h| match h {
             KHookItem::Law(l) => Option::Some(l),
             _ => Option::None,
         })),
@@ -3923,12 +3956,12 @@ fn v2_nat_bounds(ps: List<KGenericParam>) -> Map<Str, Int> {
     })
 }
 
-pub fn v2_machine_sig(md: KMachineDecl) -> (List<KGenericParam>, Option<KType>) {
+pub fn v2_machine_sig(md: KMachineDecl) -> (List<KGenericParam>, List<KType>) {
     match md {
-        KMachineDecl::Typed(_, _, KMachineSig::Generic(ps), _, _, _) => (v2_param_list(ps), Option::None),
-        KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(ps, a), _, _, _) => (v2_param_list(ps), Option::Some(a)),
-        KMachineDecl::Typed(_, _, KMachineSig::Abi(a), _, _, _) => ([], Option::Some(a)),
-        KMachineDecl::Machine(_, _, _, _, _) => ([], Option::None),
+        KMachineDecl::Typed(_, _, KMachineSig::Generic(ps), _, _, _) => (v2_param_list(ps), []),
+        KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(ps, abis), _, _, _) => (v2_param_list(ps), abis),
+        KMachineDecl::Typed(_, _, KMachineSig::Abi(abis), _, _, _) => ([], abis),
+        KMachineDecl::Machine(_, _, _, _, _) => ([], []),
     }
 }
 
@@ -3940,6 +3973,7 @@ fn v2_machine_parts(md: KMachineDecl) -> (Option<KType>, List<KMachineItem>) {
 
 struct V2Decls {
     abis: Map<Str, (List<KGenericParam>, List<KAbiItem>)>,
+    effects: Map<Str, (List<KGenericParam>, List<KAbiItem>)>,
     machines: Map<Str, KMachineDecl>,
     kinds: Set<Str>,
     variants: Map<Str, List<Str>>,
@@ -3950,13 +3984,20 @@ struct V2Decls {
 }
 
 fn v2_decls(items: List<KTopItem>) -> V2Decls {
-    List::fold(items, new V2Decls { abis: Map::empty(), machines: Map::empty(), kinds: Set::empty(), variants: Map::empty(), relations: Map::empty(), rel_flags: [], fns: Map::empty(), groups: v2_tape_groups(items) }, |d, it| match it {
+    List::fold(items, new V2Decls { abis: Map::empty(), effects: Map::empty(), machines: Map::empty(), kinds: Set::empty(), variants: Map::empty(), relations: Map::empty(), rel_flags: [], fns: Map::empty(), groups: v2_tape_groups(items) }, |d, it| match it {
         KTopItem::Abi(n, g, its) => new V2Decls { ..d, abis: Map::insert(d.abis, n, (v2_generic_params(g), its)) },
+        KTopItem::Effect(n, g, hs) => {
+            let its = List::map(hs, |h| match h {
+                KHookItem::FnSig(_, op, ps, rt) => KAbiItem::FnSig(op, ps, rt),
+                KHookItem::Law(l) => KAbiItem::Law(l),
+            });
+            new V2Decls { ..d, effects: Map::insert(d.effects, n, (v2_generic_params(g), its)), kinds: Set::insert(d.kinds, n) }
+        },
         KTopItem::Machine(md) => {
             let n = v2_machine_name(md);
             new V2Decls { ..d, machines: Map::insert(d.machines, n, md), kinds: Set::insert(d.kinds, n) }
         },
-        KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Effect(n, _) => new V2Decls { ..d, kinds: Set::insert(d.kinds, n) },
+        KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) => new V2Decls { ..d, kinds: Set::insert(d.kinds, n) },
         KTopItem::Enum(n, _, vs) => new V2Decls { ..d, kinds: Set::insert(d.kinds, n), variants: Map::insert(d.variants, n, List::map(vs, |v| variant_name(v))) },
         KTopItem::Relation(attrs, n, ps) => new V2Decls { ..d, relations: Map::insert(d.relations, n, all_params(ps)), rel_flags: List::push(d.rel_flags, (n, v2_has_flag(attrs, "proof_only"))) },
         KTopItem::Fn(KFnDecl::Fn(_, n, _, ps, rt, _, _) | KFnDecl::TransparentFn(_, n, _, ps, rt, _, _) | KFnDecl::PartialFn(_, n, _, ps, rt, _, _) | KFnDecl::TransparentPartialFn(_, n, _, ps, rt, _, _)) => new V2Decls { ..d, fns: Map::insert(d.fns, n, (all_params(ps), rt)) },
@@ -4074,9 +4115,34 @@ partial fn v2_bind(names: List<Str>, args: List<KType>, acc: Map<Str, KType>) ->
     }
 }
 
+fn v2_resolve_iface(t: KType, consts: Map<Str, Int>, d: V2Decls) -> Result<(List<Str>, List<KType>, List<KAbiItem>), Str> {
+    match v2_type_head(t) {
+        Option::None => Result::Err("abi-not-an-abi"),
+        Option::Some((a, args)) => match Map::get(d.abis, a) {
+            Option::Some((gps, its)) => if List::len(gps) == List::len(args) && v2_args_match(gps, args, consts) {
+                Result::Ok((v2_param_names(gps), args, its))
+            } else {
+                Result::Err("abi-arity-mismatch")
+            },
+            Option::None => match Map::get(d.effects, a) {
+                Option::Some((gps, its)) => if List::len(gps) == List::len(args) && v2_args_match(gps, args, consts) {
+                    Result::Ok((v2_param_names(gps), args, its))
+                } else {
+                    Result::Err("abi-arity-mismatch")
+                },
+                Option::None => if Set::contains(d.kinds, a) {
+                    Result::Err("abi-not-an-abi")
+                } else {
+                    Result::Err("unknown-abi")
+                },
+            },
+        },
+    }
+}
+
 fn v2_rule_name(r: KRuleDecl) -> Str {
     match r {
-        KRuleDecl::Rule(n, _, _, _, _) => n,
+        KRuleDecl::Rule(n, _, _, _, _) | KRuleDecl::Pure(n, _, _, _) => n,
     }
 }
 
@@ -4105,8 +4171,8 @@ fn v2_unit_if_none(t: Option<KType>) -> KType {
 fn v2_check_member(mitems: List<KMachineItem>, n: Str, want_ps: List<KType>, want_ret: KType) -> Result<Unit, Str> {
     match v2_find_rule(mitems, n) {
         Option::None => Result::Err("abi-missing-member"),
-        Option::Some(KRuleDecl::Rule(_, Option::None, _, _, _)) => Result::Err("abi-signature-mismatch"),
-        Option::Some(KRuleDecl::Rule(_, ops, oret, _, _)) => if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret && v2_check_nats(List::push(want_ps, want_ret)) == Result::Ok(()) {
+        Option::Some(KRuleDecl::Rule(_, Option::None, _, _, _) | KRuleDecl::Pure(_, Option::None, _, _)) => Result::Err("abi-signature-mismatch"),
+        Option::Some(KRuleDecl::Rule(_, ops, oret, _, _) | KRuleDecl::Pure(_, ops, oret, _)) => if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret && v2_check_nats(List::push(want_ps, want_ret)) == Result::Ok(()) {
             Result::Ok(())
         } else {
             Result::Err("abi-signature-mismatch")
@@ -4114,31 +4180,59 @@ fn v2_check_member(mitems: List<KMachineItem>, n: Str, want_ps: List<KType>, wan
     }
 }
 
-// `machine M : Abi<args>` implements every `abi` `rule` and `fn` with a rule of the same signature.
-fn v2_check_machine_abi(md: KMachineDecl, d: V2Decls) -> Result<Unit, Str> {
-    let (gps, abi) = v2_machine_sig(md);
-    match abi {
-        Option::None => Result::Ok(()),
-        Option::Some(t) => {
-            let (names, args, its) = v2_resolve_abi(t, v2_nat_bounds(gps), d)?;
-            let m = v2_bind(names, args, Map::empty());
-            let mitems = v2_requal_machine_items(v2_machine_parts(md).1, Map::empty());
-            let _ = List::fold(its, Result::Ok(()), |prev, it| {
-                let _ = prev?;
-                match it {
-                    KAbiItem::RuleSig(n, ps, ort) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_normal_type(v2_subst(v2_unit_if_none(ort), m))),
-                    _ => Result::Ok(()),
-                }
-            })?;
-            List::fold(its, Result::Ok(()), |prev, it| {
-                let _ = prev?;
-                match it {
-                    KAbiItem::FnSig(n, ps, rt) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_normal_type(v2_subst(rt, m))),
-                    _ => Result::Ok(()),
-                }
-            })
+fn v2_record_iface_member(
+    seen: Map<Str, (List<KType>, KType)>,
+    n: Str,
+    want_ps: List<KType>,
+    want_ret: KType,
+) -> Result<Map<Str, (List<KType>, KType)>, Str> {
+    match Map::get(seen, n) {
+        Option::Some((prev_ps, prev_ret)) => if prev_ps == want_ps && prev_ret == want_ret {
+            Result::Ok(seen)
+        } else {
+            Result::Err("iface-member-collision")
         },
+        Option::None => Result::Ok(Map::insert(seen, n, (want_ps, want_ret))),
     }
+}
+
+// `machine M : Iface1, Iface2` implements every `rule` and `fn` of every listed `abi` or `effect`.
+fn v2_check_machine_abi(md: KMachineDecl, d: V2Decls) -> Result<Unit, Str> {
+    let (gps, ifaces) = v2_machine_sig(md);
+    let consts = v2_nat_bounds(gps);
+    let mitems = v2_requal_machine_items(v2_machine_parts(md).1, Map::empty());
+    let _ = List::fold(ifaces, Result::Ok(Map::empty()), |prev, t| {
+        let seen = prev?;
+        let (names, args, its) = v2_resolve_iface(t, consts, d)?;
+        let m = v2_bind(names, args, Map::empty());
+        let seen1 = List::fold(its, Result::Ok(seen), |p2, it| {
+            let s2 = p2?;
+            match it {
+                KAbiItem::RuleSig(n, ps, ort) => {
+                    let want_ps = v2_inst_params(ps, m);
+                    let want_ret = v2_normal_type(v2_subst(v2_unit_if_none(ort), m));
+                    let s3 = v2_record_iface_member(s2, n, want_ps, want_ret)?;
+                    let _ = v2_check_member(mitems, n, want_ps, want_ret)?;
+                    Result::Ok(s3)
+                },
+                _ => Result::Ok(s2),
+            }
+        })?;
+        List::fold(its, Result::Ok(seen1), |p2, it| {
+            let s2 = p2?;
+            match it {
+                KAbiItem::FnSig(n, ps, rt) => {
+                    let want_ps = v2_inst_params(ps, m);
+                    let want_ret = v2_normal_type(v2_subst(rt, m));
+                    let s3 = v2_record_iface_member(s2, n, want_ps, want_ret)?;
+                    let _ = v2_check_member(mitems, n, want_ps, want_ret)?;
+                    Result::Ok(s3)
+                },
+                _ => Result::Ok(s2),
+            }
+        })
+    })?;
+    Result::Ok(())
 }
 
 fn v2_find_param(gps: List<KGenericParam>, x: Str) -> Option<KGenericParam> {
@@ -4186,12 +4280,18 @@ fn v2_subject(t: KType, gps: List<KGenericParam>, d: V2Decls) -> Result<(Bool, S
 
 fn v2_abi_members(t: Option<KType>, d: V2Decls) -> List<Str> {
     match t {
-        Option::Some(KType::Named(a) | KType::Generic(a, _)) => match Map::get(d.abis, a) {
-            Option::Some((_, its)) => List::filter_map(its, |it| match it {
+        Option::Some(KType::Named(a) | KType::Generic(a, _)) => {
+            let its = match Map::get(d.abis, a) {
+                Option::Some((_, xs)) => xs,
+                Option::None => match Map::get(d.effects, a) {
+                    Option::Some((_, xs)) => xs,
+                    Option::None => [],
+                },
+            };
+            List::filter_map(its, |it| match it {
                 KAbiItem::FnSig(n, _, _) | KAbiItem::RuleSig(n, _, _) => Option::Some(n),
                 KAbiItem::Law(_) => Option::None,
-            }),
-            Option::None => [],
+            })
         },
         _ => [],
     }
@@ -4200,7 +4300,7 @@ fn v2_abi_members(t: Option<KType>, d: V2Decls) -> List<Str> {
 fn v2_machine_observable(name: Str, d: V2Decls) -> List<Str> {
     match Map::get(d.machines, name) {
         Option::None => [],
-        Option::Some(md) => v2_abi_members(v2_machine_sig(md).1, d),
+        Option::Some(md) => List::fold(v2_machine_sig(md).1, [], |acc, t| List::concat(acc, v2_abi_members(Option::Some(t), d))),
     }
 }
 
@@ -4307,8 +4407,8 @@ fn v2_crash_rule(c: (Str, Str), imp: Str, args: List<KType>, gps: List<KGenericP
         Option::None => Result::Err("crash-invalid-tape"),
         Option::Some((m, margs)) => match (v2_find_param(gps, m), Map::get(d.machines, m)) {
             (Option::None, Option::Some(md)) => match v2_find_rule(v2_machine_parts(md).1, rule_name) {
-                Option::None | Option::Some(KRuleDecl::Rule(_, Option::None, _, _, _)) => Result::Err("crash-invalid-rule"),
-                Option::Some(KRuleDecl::Rule(_, ops, oret, _, _)) => {
+                Option::None | Option::Some(KRuleDecl::Rule(_, Option::None, _, _, _) | KRuleDecl::Pure(_, Option::None, _, _)) => Result::Err("crash-invalid-rule"),
+                Option::Some(KRuleDecl::Rule(_, ops, oret, _, _) | KRuleDecl::Pure(_, ops, oret, _)) => {
                     let bound = v2_machine_bind(md, margs);
                     let ps = v2_inst_params(rule_params_vec(ops), bound);
                     let ret = v2_normal_type(v2_subst(v2_unit_if_none(oret), bound));
@@ -4614,11 +4714,11 @@ fn v2_tape_groups(items: List<KTopItem>) -> Map<Str, List<KTapeDecl>> {
 // of a machine.
 fn v2_machine_types(md: KMachineDecl, groups: Map<Str, List<KTapeDecl>>) -> List<KType> {
     let (event, mitems) = v2_machine_parts(md);
-    let a0 = v2_opt_type(v2_machine_sig(md).1, v2_opt_type(event, []));
+    let a0 = List::concat(v2_machine_sig(md).1, v2_opt_type(event, []));
     List::fold(mitems, a0, |acc, mi| match mi {
         KMachineItem::Tapes(ts) => v2_tape_types(ts, groups, Set::empty(), acc),
         KMachineItem::States(vs) => v2_variant_types(vs, acc),
-        KMachineItem::Rule(KRuleDecl::Rule(_, ops, oret, _, _)) => v2_opt_type(oret, v2_param_types(rule_params_vec(ops), acc)),
+        KMachineItem::Rule(KRuleDecl::Rule(_, ops, oret, _, _) | KRuleDecl::Pure(_, ops, oret, _)) => v2_opt_type(oret, v2_param_types(rule_params_vec(ops), acc)),
     })
 }
 
@@ -4643,7 +4743,7 @@ fn v2_interface(item: KTopItem, groups: Map<Str, List<KTapeDecl>>) -> (List<KGen
             KAbiItem::RuleSig(_, ps, ort) => v2_opt_type(ort, v2_param_types(ps, acc)),
             KAbiItem::Law(_) => acc,
         })),
-        KTopItem::Effect(_, hs) => ([], List::fold(hs, [], |acc, h| match h {
+        KTopItem::Effect(_, g, hs) => (v2_generic_params(g), List::fold(hs, [], |acc, h| match h {
             KHookItem::FnSig(_, _, ps, rt) => List::push(v2_param_types(ps, acc), rt),
             KHookItem::Law(_) => acc,
         })),
@@ -5106,7 +5206,7 @@ fn check_v2_module(name: Str, prog: KProgram, written: List<KTopItem>, all: List
                     let _ = v2_check_bounds(v2_machine_sig(md).0, d)?;
                     v2_check_machine_abi(md, d)
                 },
-                KTopItem::Abi(_, g, _) => v2_check_bounds(v2_generic_params(g), d),
+                KTopItem::Abi(_, g, _) | KTopItem::Effect(_, g, _) => v2_check_bounds(v2_generic_params(g), d),
                 KTopItem::Fn(KFnDecl::Fn(_, _, g, _, _, _, _) | KFnDecl::TransparentFn(_, _, g, _, _, _, _) | KFnDecl::PartialFn(_, _, g, _, _, _, _) | KFnDecl::TransparentPartialFn(_, _, g, _, _, _, _)) => v2_check_bounds(v2_generic_params(g), d),
                 _ => Result::Ok(()),
             }
@@ -5121,7 +5221,7 @@ fn check_v2_module(name: Str, prog: KProgram, written: List<KTopItem>, all: List
                     KAbiItem::Law(l) => Option::Some(l),
                     _ => Option::None,
                 }), scope),
-                KTopItem::Effect(_, hs) => v2_check_laws(List::filter_map(hs, |h| match h {
+                KTopItem::Effect(_, _, hs) => v2_check_laws(List::filter_map(hs, |h| match h {
                     KHookItem::Law(l) => Option::Some(l),
                     _ => Option::None,
                 }), scope),
@@ -5406,6 +5506,13 @@ partial fn resolve_machine_types(mitems: List<KMachineItem>, cs: NatScope) -> Re
                     };
                     KMachineItem::Rule(KRuleDecl::Rule(n, ps, resolve_opt_type(oret, cs)?, body, wh))
                 },
+                KMachineItem::Rule(KRuleDecl::Pure(n, ops, oret, expr)) => {
+                    let ps = match ops {
+                        Option::Some(KOptRuleParams::Params(xs)) => Option::Some(KOptRuleParams::Params(resolve_params(xs, cs)?)),
+                        Option::None => Option::None,
+                    };
+                    KMachineItem::Rule(KRuleDecl::Pure(n, ps, resolve_opt_type(oret, cs)?, expr))
+                },
             };
             Result::Ok(List::concat([mi2], resolve_machine_types(rest, cs)?))
         },
@@ -5469,12 +5576,12 @@ partial fn resolve_item_types(it: KTopItem, cs: NatScope) -> Result<KTopItem, St
         KTopItem::Machine(KMachineDecl::Typed(a, n, sig, h, e, mitems)) => {
             let sig2 = match sig {
                 KMachineSig::Generic(ps) => KMachineSig::Generic(resolve_param_list(ps, cs)?),
-                KMachineSig::GenericAbi(ps, t) => KMachineSig::GenericAbi(resolve_param_list(ps, cs)?, resolve_head(t, cs)?),
-                KMachineSig::Abi(t) => KMachineSig::Abi(resolve_head(t, cs)?),
+                KMachineSig::GenericAbi(ps, ts) => KMachineSig::GenericAbi(resolve_param_list(ps, cs)?, List::fold(ts, Result::Ok([]), |acc, t| Result::Ok(List::push(acc?, resolve_head(t, cs)?)))?),
+                KMachineSig::Abi(ts) => KMachineSig::Abi(List::fold(ts, Result::Ok([]), |acc, t| Result::Ok(List::push(acc?, resolve_head(t, cs)?)))?),
             };
             Result::Ok(KTopItem::Machine(KMachineDecl::Typed(a, n, sig2, h, resolve_opt_type(e, cs)?, resolve_machine_types(mitems, cs)?)))
         },
-        KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, List::fold(hs, Result::Ok([]), |acc, h| Result::Ok(List::push(acc?, match h {
+        KTopItem::Effect(n, g, hs) => Result::Ok(KTopItem::Effect(n, resolve_header(g, cs)?, List::fold(hs, Result::Ok([]), |acc, h| Result::Ok(List::push(acc?, match h {
             KHookItem::FnSig(a, op, ps, rt) => KHookItem::FnSig(a, op, resolve_params(ps, cs)?, resolve_type(rt, cs)?),
             KHookItem::Law(_) => h,
         })))?)),
@@ -5754,18 +5861,203 @@ partial fn import_scope(name: Str, scopes: Map<Str, NatScope>, mods: List<(Str, 
     }))
 }
 
+fn has_pure_rules_in_items(items: List<KTopItem>) -> Bool {
+    List::fold(items, false, |found, it| found || (match (match it {
+        KTopItem::Pub(inner) => inner,
+        _ => it,
+    }) {
+        KTopItem::Machine(md) => List::fold(v2_machine_parts(md).1, false, |f2, mi| f2 || (match mi {
+            KMachineItem::Rule(KRuleDecl::Pure(_, _, _, _)) => true,
+            _ => false,
+        })),
+        _ => false,
+    }))
+}
+
+fn fresh_param_name(base: Str, target: Str, seen: Set<Str>) -> Str {
+    if base != target && !Set::contains(seen, base) {
+        base
+    } else {
+        fresh_param_name_loop(base ++ "_", target, seen, 32)
+    }
+}
+
+#[decreases(fuel)]
+fn fresh_param_name_loop(cand: Str, target: Str, seen: Set<Str>, fuel: Int) -> Str {
+    if fuel <= 0 || (cand != target && !Set::contains(seen, cand)) {
+        cand
+    } else {
+        fresh_param_name_loop(cand ++ "_", target, seen, fuel - 1)
+    }
+}
+
+fn dedup_delegate_params(raw: List<KParam>, target: Str, idx: Int, seen: Set<Str>, acc: List<KParam>) -> List<KParam> {
+    match raw {
+        [] => acc,
+        [KParam::Param(orig, ty), rest @ ..] => {
+            let pname = if orig != "" && orig != "_" && orig != target && !Set::contains(seen, orig) {
+                orig
+            } else {
+                fresh_param_name("__p" ++ Int::to_str(idx), target, seen)
+            };
+            dedup_delegate_params(rest, target, idx + 1, Set::insert(seen, pname), List::push(acc, KParam::Param(pname, ty)))
+        },
+    }
+}
+
+fn pure_iface_sig(
+    m_ifaces: List<KType>,
+    rname: Str,
+    ifaces: Map<Str, (List<Str>, Map<Str, (List<KParam>, KType)>)>,
+) -> Result<Option<(List<KParam>, KType)>, Str> {
+    List::fold(m_ifaces, Result::Ok(Option::None), |prev, iface_ty| {
+        let found = prev?;
+        match v2_type_head(iface_ty) {
+            Option::None => Result::Ok(found),
+            Option::Some((iname, iargs)) => match Map::get(ifaces, iname) {
+                Option::None => Result::Ok(found),
+                Option::Some((gparams, members)) => if List::len(gparams) != List::len(iargs) {
+                    Result::Ok(found)
+                } else {
+                    match Map::get(members, rname) {
+                        Option::None => Result::Ok(found),
+                        Option::Some((mparams, mret)) => {
+                            let m = v2_bind(gparams, iargs, Map::empty());
+                            let sub_ps = List::map(mparams, |p| match p {
+                                KParam::Param(pn, pt) => KParam::Param(pn, v2_normal_type(v2_subst(pt, m))),
+                            });
+                            let sub_ret = v2_normal_type(v2_subst(mret, m));
+                            match found {
+                                Option::None => Result::Ok(Option::Some((sub_ps, sub_ret))),
+                                Option::Some((prev_ps, prev_ret)) => if all_params(prev_ps) == all_params(sub_ps) && prev_ret == sub_ret {
+                                    Result::Ok(Option::Some((prev_ps, prev_ret)))
+                                } else {
+                                    Result::Err("iface-member-collision")
+                                },
+                            }
+                        },
+                    }
+                },
+            },
+        }
+    })
+}
+
+fn desugar_pure_rule_decl(
+    rd: KRuleDecl,
+    m_ifaces: List<KType>,
+    ifaces: Map<Str, (List<Str>, Map<Str, (List<KParam>, KType)>)>,
+    fns: Map<Str, (List<KParam>, KType)>,
+) -> Result<KRuleDecl, Str> {
+    match rd {
+        KRuleDecl::Rule(_, _, _, _, _) => Result::Ok(rd),
+        KRuleDecl::Pure(rname, Option::None, Option::None, KExpr::Var(target)) => {
+            let (raw_ps, ret_ty) = match pure_iface_sig(m_ifaces, rname, ifaces)? {
+                Option::Some(sig) => sig,
+                Option::None => Map::get_or(fns, target, ([], KType::Unit)),
+            };
+            let params = dedup_delegate_params(raw_ps, target, 0, Set::empty(), []);
+            let args = List::map(params, |p| match p {
+                KParam::Param(pn, _) => KExpr::Var(pn),
+            });
+            Result::Ok(KRuleDecl::Rule(rname, Option::Some(KOptRuleParams::Params(params)), Option::Some(ret_ty), KRuleBody::Plain([]), Option::Some(KBlock::Tail(KExpr::Call(target, args)))))
+        },
+        KRuleDecl::Pure(_, Option::None, _, _) => Result::Err("parse-error"),
+        KRuleDecl::Pure(rname, Option::Some(ps), Option::Some(rt), expr) => Result::Ok(KRuleDecl::Rule(rname, Option::Some(ps), Option::Some(rt), KRuleBody::Plain([]), Option::Some(KBlock::Tail(expr)))),
+        KRuleDecl::Pure(rname, Option::Some(ps), Option::None, expr) => {
+            let ret_ty = match pure_iface_sig(m_ifaces, rname, ifaces)? {
+                Option::Some((_, rt)) => rt,
+                Option::None => KType::Unit,
+            };
+            Result::Ok(KRuleDecl::Rule(rname, Option::Some(ps), Option::Some(ret_ty), KRuleBody::Plain([]), Option::Some(KBlock::Tail(expr))))
+        },
+    }
+}
+
+fn desugar_pure_machine_items(
+    mitems: List<KMachineItem>,
+    m_ifaces: List<KType>,
+    ifaces: Map<Str, (List<Str>, Map<Str, (List<KParam>, KType)>)>,
+    fns: Map<Str, (List<KParam>, KType)>,
+) -> Result<List<KMachineItem>, Str> {
+    List::fold(mitems, Result::Ok([]), |acc, mi| {
+        let out = acc?;
+        match mi {
+            KMachineItem::Rule(rd) => Result::Ok(List::push(out, KMachineItem::Rule(desugar_pure_rule_decl(rd, m_ifaces, ifaces, fns)?))),
+            _ => Result::Ok(List::push(out, mi)),
+        }
+    })
+}
+
+fn desugar_pure_top_item(
+    it: KTopItem,
+    ifaces: Map<Str, (List<Str>, Map<Str, (List<KParam>, KType)>)>,
+    fns: Map<Str, (List<KParam>, KType)>,
+) -> Result<KTopItem, Str> {
+    match it {
+        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(desugar_pure_top_item(inner, ifaces, fns)?)),
+        KTopItem::Machine(md) => {
+            let m_ifaces = v2_machine_sig(md).1;
+            Result::Ok(KTopItem::Machine(match md {
+                KMachineDecl::Machine(a, n, h, e, mitems) => KMachineDecl::Machine(a, n, h, e, desugar_pure_machine_items(mitems, m_ifaces, ifaces, fns)?),
+                KMachineDecl::Typed(a, n, sig, h, e, mitems) => KMachineDecl::Typed(a, n, sig, h, e, desugar_pure_machine_items(mitems, m_ifaces, ifaces, fns)?),
+            }))
+        },
+        _ => Result::Ok(it),
+    }
+}
+
+fn desugar_pure_rules_in_modules(mods: List<(Str, KProgram)>) -> Result<List<(Str, KProgram)>, Str> {
+    let pending = List::fold(mods, false, |found, m| found || has_pure_rules_in_items(program_items(m.1)));
+    if !pending {
+        Result::Ok(mods)
+    } else {
+        let all_items = List::fold(mods, [], |acc, m| List::concat(acc, strip_pub(program_items(m.1))));
+        let ifaces = List::fold(all_items, Map::empty(), |acc, it| match it {
+            KTopItem::Abi(n, g, its) => {
+                let members = List::fold(its, Map::empty(), |ms, ai| match ai {
+                    KAbiItem::FnSig(f, ps, rt) => Map::insert(ms, f, (ps, rt)),
+                    KAbiItem::RuleSig(r, ps, ort) => Map::insert(ms, r, (ps, v2_unit_if_none(ort))),
+                    KAbiItem::Law(_) => ms,
+                });
+                Map::insert(acc, n, (v2_param_names(v2_generic_params(g)), members))
+            },
+            KTopItem::Effect(n, g, hs) => {
+                let members = List::fold(hs, Map::empty(), |ms, h| match h {
+                    KHookItem::FnSig(_, f, ps, rt) => Map::insert(ms, f, (ps, rt)),
+                    KHookItem::Law(_) => ms,
+                });
+                Map::insert(acc, n, (v2_param_names(v2_generic_params(g)), members))
+            },
+            _ => acc,
+        });
+        let fns = List::fold(all_items, Map::empty(), |acc, it| match it {
+            KTopItem::Fn(KFnDecl::Fn(_, n, _, ps, rt, _, _) | KFnDecl::TransparentFn(_, n, _, ps, rt, _, _) | KFnDecl::PartialFn(_, n, _, ps, rt, _, _) | KFnDecl::TransparentPartialFn(_, n, _, ps, rt, _, _)) => Map::insert(acc, n, (ps, rt)),
+            KTopItem::Mapping(n, src, dst, _) => Map::insert(Map::insert(acc, n ++ "_decode", ([KParam::Param("v", src)], KType::Generic("Option", KTypeList::Single(dst)))), n ++ "_encode", ([KParam::Param("v", dst)], src)),
+            _ => acc,
+        });
+        List::fold(mods, Result::Ok([]), |acc, m| {
+            let done = acc?;
+            let KProgram::Program(items, tests) = m.1;
+            let items2 = List::fold(items, Result::Ok([]), |ia, it| Result::Ok(List::push(ia?, desugar_pure_top_item(it, ifaces, fns)?)))?;
+            Result::Ok(List::push(done, (m.0, KProgram::Program(items2, tests))))
+        })
+    }
+}
+
 // Every module with its pipes desugared and with the value of each `const` that a const `Nat` argument names.
 partial fn resolve_modules(mods: List<(Str, KProgram)>) -> Result<List<(Str, KProgram)>, Str> {
     let decls = v2_module_decls(mods);
     let values = linear_consts(decls)?;
     let scopes = List::fold(mods, Map::empty(), |acc, m| Map::insert(acc, m.0, nat_scope(m.0, program_items(m.1), decls, values)));
-    List::fold(mods, Result::Ok([]), |acc, m| {
+    let piped = List::fold(mods, Result::Ok([]), |acc, m| {
         let done = acc?;
         match import_scope(m.0, scopes, decls, Set::empty()) {
             Option::Some(cs) => Result::Ok(List::push(done, (m.0, desugar_program_pipes(m.1, cs)?))),
             Option::None => Result::Ok(done),
         }
-    })
+    })?;
+    desugar_pure_rules_in_modules(piped)
 }
 
 // The scope of the document `prog`, which the other documents of `mods` import as the module `name`.
@@ -6066,6 +6358,7 @@ partial fn desugar_machine_items_pipes(items: List<KMachineItem>, cs: NatScope) 
                     };
                     KMachineItem::Rule(KRuleDecl::Rule(n, ps, rt, body2, g2))
                 },
+                KMachineItem::Rule(KRuleDecl::Pure(n, ps, rt, expr)) => KMachineItem::Rule(KRuleDecl::Pure(n, ps, rt, desugar_expr_pipes(expr, cs)?)),
                 other => other,
             };
             let r2 = desugar_machine_items_pipes(rest, cs)?;
@@ -6229,7 +6522,7 @@ partial fn desugar_top_item_pipes(item: KTopItem, cs: NatScope) -> Result<KTopIt
         },
         KTopItem::Machine(KMachineDecl::Machine(attrs, n, tps, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(desugar_attrs_pipes(attrs, cs)?, n, tps, uses, desugar_machine_items_pipes(items, cs)?))),
         KTopItem::Machine(KMachineDecl::Typed(attrs, n, sig, tps, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Typed(desugar_attrs_pipes(attrs, cs)?, n, sig, tps, uses, desugar_machine_items_pipes(items, cs)?))),
-        KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, desugar_hook_items_pipes(hs, cs)?)),
+        KTopItem::Effect(n, g, hs) => Result::Ok(KTopItem::Effect(n, g, desugar_hook_items_pipes(hs, cs)?)),
         KTopItem::Law(l) => Result::Ok(KTopItem::Law(desugar_law_pipes(l, cs)?)),
         KTopItem::Grammar(n, s, t, items) => Result::Ok(KTopItem::Grammar(n, s, t, desugar_grammar_items_pipes(items, cs)?)),
         KTopItem::Query(n, ps, rt, b) => Result::Ok(KTopItem::Query(n, ps, rt, desugar_block_pipes(b, cs)?)),
@@ -6485,6 +6778,7 @@ partial fn try_ok_machine_items(items: List<KMachineItem>) -> Bool {
     match items {
         [] => true,
         [KMachineItem::Rule(KRuleDecl::Rule(_, _, _, body, guard)), rest @ ..] => try_ok_rule_body(body) && try_ok_opt_block(guard, true) && try_ok_machine_items(rest),
+        [KMachineItem::Rule(KRuleDecl::Pure(_, _, _, expr)), rest @ ..] => try_ok_expr(expr, true) && try_ok_machine_items(rest),
         [_, rest @ ..] => try_ok_machine_items(rest),
     }
 }
@@ -6506,7 +6800,7 @@ partial fn try_ok_top_item(item: KTopItem) -> Bool {
         KTopItem::Fn(KFnDecl::TransparentFn(attrs, _, _, _, _, req, body)) => try_ok_fn(attrs, req, body),
         KTopItem::Fn(KFnDecl::TransparentPartialFn(attrs, _, _, _, _, req, body)) => try_ok_fn(attrs, req, body),
         KTopItem::Machine(KMachineDecl::Machine(_, _, _, _, items) | KMachineDecl::Typed(_, _, _, _, _, items)) => try_ok_machine_items(items),
-        KTopItem::Effect(_, hs) => try_ok_hook_items(hs),
+        KTopItem::Effect(_, _, hs) => try_ok_hook_items(hs),
         KTopItem::Law(l) => try_ok_law(l),
         KTopItem::Abi(_, _, xs) => try_ok_abi_items(xs),
         KTopItem::LawGroup(_, _, ls) => try_ok_laws(ls),
@@ -6559,7 +6853,7 @@ fn top_item_generics(item: KTopItem) -> List<KGenericParam> {
         KTopItem::Struct(_, g, _) | KTopItem::LinearStruct(_, g, _) | KTopItem::AffineStruct(_, g, _) | KTopItem::Enum(_, g, _) => v2_generic_params(g),
         KTopItem::Fn(KFnDecl::Fn(_, _, g, _, _, _, _) | KFnDecl::TransparentFn(_, _, g, _, _, _, _) | KFnDecl::PartialFn(_, _, g, _, _, _, _) | KFnDecl::TransparentPartialFn(_, _, g, _, _, _, _)) => v2_generic_params(g),
         KTopItem::Machine(md) => v2_machine_sig(md).0,
-        KTopItem::Abi(_, g, _) | KTopItem::Refinement(_, g, _, _, _, _) => v2_generic_params(g),
+        KTopItem::Abi(_, g, _) | KTopItem::Effect(_, g, _) | KTopItem::Refinement(_, g, _, _, _, _) => v2_generic_params(g),
         _ => [],
     }
 }
@@ -7120,6 +7414,12 @@ partial fn resolve_grammar_items_names(ds: List<KGrammarItemDecl>, locals: Set<S
 fn resolve_machine_items_names(items: List<KMachineItem>, tape_names: Set<Str>, env: CheckEnv) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
+        [KMachineItem::Rule(KRuleDecl::Pure(_, opt_ps, _, expr)), rest @ ..] => {
+            let _ = check_const_param_shadow(bind_params_names_set(rule_params_vec(opt_ps), Set::empty()), env)?;
+            let b0 = bind_params_names_set(rule_params_vec(opt_ps), tape_names);
+            let _ = resolve_expr_names(expr, b0, env)?;
+            resolve_machine_items_names(rest, tape_names, env)
+        },
         [KMachineItem::Rule(KRuleDecl::Rule(_, opt_ps, _, rbody, opt_wh)), rest @ ..] => {
             let trans_opt = rule_body_trans(rbody);
             let _ = check_const_param_shadow(bind_diffs_names_set(rule_body_diffs(rbody), bind_params_names_set(rule_params_vec(opt_ps), match trans_opt {
@@ -7182,7 +7482,7 @@ pub fn resolve_top_items_names(items: List<KTopItem>, env: CheckEnv, mtapes: Map
                     Result::Ok(())
                 },
                 KTopItem::Law(ld) => resolve_law_names(ld, env),
-                KTopItem::Effect(_, hs) => resolve_hook_items_names(hs, env),
+                KTopItem::Effect(_, g, hs) => resolve_hook_items_names(hs, with_const_params(v2_generic_params(g), env)),
                 KTopItem::Grammar(_, _, _, ds) => resolve_grammar_items_names(ds, Set::empty(), env),
                 KTopItem::LawGroup(_, _, ls) => resolve_laws_names(ls, env),
                 KTopItem::Abi(_, _, its) => resolve_laws_names(List::filter_map(its, |ai| match ai {
@@ -7595,6 +7895,15 @@ fn check_machine_items_parity(mitems: List<KMachineItem>) -> Result<Unit, Str> {
             let _ = (match mi {
                 KMachineItem::Tapes(ts) => check_tapes_arity(ts),
                 KMachineItem::States(vs) => check_variants_arity(vs),
+                KMachineItem::Rule(KRuleDecl::Pure(_, opt_ps, opt_rt, expr)) => match (opt_ps, opt_rt, expr) {
+                    (Option::None, Option::None, KExpr::Var(_)) => Result::Ok(()),
+                    (Option::None, _, _) => Result::Err("parse-error"),
+                    (Option::Some(_), _, _) => {
+                        let _ = check_params_arity(rule_params_vec(opt_ps))?;
+                        let _ = check_opt_type_arity(opt_rt)?;
+                        check_expr_parity(expr)
+                    },
+                },
                 KMachineItem::Rule(KRuleDecl::Rule(_, opt_ps, opt_rt, rbody, opt_wh)) => {
                     let _ = check_params_arity(rule_params_vec(opt_ps))?;
                     let _ = check_opt_type_arity(opt_rt)?;
@@ -7742,12 +8051,12 @@ pub fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                 },
                 KTopItem::TapesGroup(_, ts) => check_tapes_arity(ts),
                 KTopItem::Machine(md) => {
-                    let _ = check_opt_type_arity(v2_machine_sig(md).1)?;
+                    let _ = check_builtin_type_arities(v2_machine_sig(md).1)?;
                     let (opt_emits, mitems) = v2_machine_parts(md);
                     let _ = check_opt_type_arity(opt_emits)?;
                     check_machine_items_parity(mitems)
                 },
-                KTopItem::Effect(_, hs) => check_hook_items_parity(hs),
+                KTopItem::Effect(_, _, hs) => check_hook_items_parity(hs),
                 KTopItem::Law(ld) => check_law_parity(ld),
                 KTopItem::Abi(_, _, xs) => check_abi_items_parity(xs),
                 KTopItem::LawGroup(_, _, ls) => List::fold(ls, Result::Ok(()), |prev, ld| {

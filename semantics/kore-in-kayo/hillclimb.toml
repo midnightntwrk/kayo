@@ -4186,6 +4186,209 @@ file = "corpus/smoke/run-default-t837-unit-power-one-given.kore"
 tags = ["core"]
 expect = "ok:finals:[Lble{}()]"
 
+[[case]]
+id = "run-default-c3623-rename3-connective-eq-rhs"
+file = "corpus/smoke/run-default-c3623-rename3-connective-eq-rhs.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbla{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c8667-burn-coll-membership-only"
+file = "corpus/smoke/run-default-c8667-burn-coll-membership-only.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lbla{}(),\\not{SortS{}}(Lblr{}()))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c7308-readord-and-preds-equals-first"
+file = "corpus/smoke/run-default-c7308-readord-and-preds-equals-first.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c2940-small3-t144-infinity-token-number-apart"
+file = "corpus/smoke/run-explicit-c2940-small3-t144-infinity-token-number-apart.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t144-float-comparisons]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c10833-t716-held-dv-key-choice-apart"
+file = "corpus/smoke/run-explicit-c10833-t716-held-dv-key-choice-apart.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblt{}(Lblch{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"10\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"11\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\"))),Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c12884-unmarked-implies-top-left"
+file = "corpus/smoke/run-default-c12884-unmarked-implies-top-left.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"3\")), Lblc{}(\\dv{SortN{}}(\"5\"))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c7310-readord-and-top-nottop"
+file = "corpus/smoke/run-default-c7310-readord-and-top-nottop.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c10857-conjread-other-conjunct-unread"
+file = "corpus/smoke/run-default-c10857-conjread-other-conjunct-unread.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c7677-eqend-union-blocks-later"
+file = "corpus/smoke/run-default-c7677-eqend-union-blocks-later.kore"
+tags = ["core"]
+expect = "ok:finals:[f{}(\\dv{B{}}(\"true\"))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c7671-endkind2-eq-top-priority-restricted"
+file = "corpus/smoke/run-default-c7671-endkind2-eq-top-priority-restricted.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c9107-r12fix-union-total"
+file = "corpus/smoke/run-explicit-c9107-r12fix-union-total.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortI{}}(\"9\")]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c8183-eqprio4-disjunction-residual-first"
+file = "corpus/smoke/run-default-c8183-eqprio4-disjunction-residual-first.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortI{}}(\"9\")]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c7802-eqprio3-two-needs-residual-first"
+file = "corpus/smoke/run-default-c7802-eqprio3-two-needs-residual-first.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortI{}}(\"9\")]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c1722-kddefgaps-t307-ceil-defined"
+file = "corpus/smoke/run-default-c1722-kddefgaps-t307-ceil-defined.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c8804-normread-coll-04-a"
+file = "corpus/smoke/run-explicit-c8804-normread-coll-04-a.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t493-injective-attribute-alone]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c4506-set-concat-equal-items-no-step"
+file = "corpus/smoke/run-explicit-c4506-set-concat-equal-items-no-step.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c66-c1-map-key-undecided"
+file = "corpus/smoke/run-default-c66-c1-map-key-undecided.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(Lbla{}()),\\not{SortS{}}(\\ceil{SortKItem{},SortS{}}(\\and{SortKItem{}}(Lbla{}(),Lblb{}()))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-map-key-asked-beside-condition"
+file = "corpus/smoke/run-default-map-key-asked-beside-condition.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(Lbla{}()),\\not{SortS{}}(\\ceil{SortKItem{},SortS{}}(\\and{SortKItem{}}(Lbla{}(),Lblb{}()))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c931-kdnank-nan-spelling-set"
+file = "corpus/smoke/run-default-c931-kdnank-nan-spelling-set.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c8038-ctlland-t470-string2float-nan-some-nan-taken"
+file = "corpus/smoke/run-explicit-c8038-ctlland-t470-string2float-nan-some-nan-taken.kore"
+tags = ["core"]
+expect = "ok:finals:[Lble{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c10152-t90-infinity-spelling-sort-variable"
+file = "corpus/smoke/run-explicit-c10152-t90-infinity-spelling-sort-variable.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t144-float-comparisons]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c12500-list-make-held-element-pattern"
+file = "corpus/smoke/run-default-c12500-list-make-held-element-pattern.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbld{}(Lbla{}())]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-list-pattern-against-opaque-list"
+file = "corpus/smoke/run-default-list-pattern-against-opaque-list.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(Lblx{}(),Lbla{}())]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c2131-choicekeys-t716-bound-key-open"
+file = "corpus/smoke/run-explicit-c2131-choicekeys-t716-bound-key-open.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t469-rangemap-element-choice-writings, kk:t493-injective-attribute-alone, kk:t716-rangemap-choice-which-key]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c2186-kdt469apart-t469-hook-declared-sort"
+file = "corpus/smoke/run-default-c2186-kdt469apart-t469-hook-declared-sort.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblg{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),\\dv{SortN{}}(\"1\")),Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),\\dv{SortN{}}(\"2\")))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c8822-normread-token-digits"
+file = "corpus/smoke/run-default-c8822-normread-token-digits.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortT{}}(\"7\")]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-hookless-literal-beside-apart-argument"
+file = "corpus/smoke/run-explicit-hookless-literal-beside-apart-argument.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(\\dv{SortT{}}(\"a\"),Lblb{}())]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c7798-eqprio3-keq-top-arg-nested"
+file = "corpus/smoke/run-default-c7798-eqprio3-keq-top-arg-nested.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t340-hook-eq-values]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c3952-hookeqset-t35-set-ground-overlap"
+file = "corpus/smoke/run-default-c3952-hookeqset-t35-set-ground-overlap.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
 [[group]]
 key = "malformed"
 label = "Malformed definitions"
@@ -5142,6 +5345,114 @@ category = "P2 Rewriting"
 description = "A hook application that repeats a term of an uncounted constructor stays held at the start (`t400`)"
 cases = ["run-explicit-c1412-range4-rangemap-two-maps", "run-explicit-c1130-kdcollq2-t451-lists-value-order", "run-explicit-c970-cases4-t791-list-get-in-range"]
 rules = ["fn::repeats_held", "fn::some_twice"]
+
+[[obligation]]
+id = "theory:transitive-import"
+category = "Theory"
+description = "A module holds the sentences of a module that its import imports"
+cases = ["finals-import-chain-of-three"]
+
+[[obligation]]
+id = "theory:connective-units"
+category = "Theory"
+description = "A connective with a `\\top` or `\\bottom` operand is read as the pattern it equals before the form of its axiom is read"
+cases = ["m4d-eq-bottom-sibling-arg", "run-default-c12884-unmarked-implies-top-left", "run-default-c3623-rename3-connective-eq-rhs"]
+
+[[obligation]]
+id = "theory:value-beside-predicate"
+category = "Theory"
+description = "An equation whose right side holds no element at every match gives its call no element"
+cases = ["run-default-c7310-readord-and-top-nottop", "run-default-c7308-readord-and-preds-equals-first"]
+
+[[obligation]]
+id = "theory:membership-of-single-values"
+category = "Theory"
+description = "`\\in` between two patterns of exactly one element each is read as `\\equals`"
+cases = ["run-default-c10857-conjread-other-conjunct-unread"]
+
+[[obligation]]
+id = "p2:whole-sort-argument"
+category = "P2 Rewriting"
+description = "An equation whose argument is a whole sort applies to each argument that no equation of higher priority takes"
+cases = ["run-default-c7677-eqend-union-blocks-later", "run-default-c7671-endkind2-eq-top-priority-restricted", "run-explicit-c9107-r12fix-union-total"]
+
+[[obligation]]
+id = "p2:beside-undecided-equation"
+category = "P2 Rewriting"
+description = "An equation with an undecided condition does not stop its call where an equation of the same priority gives the same closed value"
+cases = ["run-default-c8183-eqprio4-disjunction-residual-first", "run-default-c7802-eqprio3-two-needs-residual-first"]
+
+[[obligation]]
+id = "p2:predicate-equated-to-true"
+category = "P2 Rewriting"
+description = "A condition that equates a predicate to the Boolean literal `true` is read under `t307`"
+cases = ["run-default-c1722-kddefgaps-t307-ceil-defined"]
+
+[[obligation]]
+id = "p2:unwritten-start-head"
+category = "P2 Rewriting"
+description = "A start whose head no sentence gives one element is read point by point under `#explicit`"
+cases = ["run-explicit-c8804-normread-coll-04-a"]
+
+[[obligation]]
+id = "p2:stated-whole-sort-constant"
+category = "P2 Rewriting"
+description = "An asserted constant is the only element of its sort"
+cases = ["run-explicit-c4506-set-concat-equal-items-no-step", "run-default-c8667-burn-coll-membership-only"]
+
+[[obligation]]
+id = "hooks:undecided-collection-keys"
+category = "Builtin Hooks"
+description = "A join of two collections whose keys are undecided states that the keys differ"
+cases = ["run-default-c66-c1-map-key-undecided", "run-default-map-key-asked-beside-condition"]
+
+[[obligation]]
+id = "hooks:nan-collection-items"
+category = "Builtin Hooks"
+description = "Two NaN literals of one format are the same collection item, and `STRING.string2float` meets a NaN literal of its format"
+cases = ["run-default-c931-kdnank-nan-spelling-set", "run-explicit-c8038-ctlland-t470-string2float-nan-some-nan-taken"]
+
+[[obligation]]
+id = "hooks:infinity-spelling-point"
+category = "Builtin Hooks"
+description = "The order of the infinity tokens is read only where a sentence writes an infinity (`t144`)"
+cases = ["run-explicit-c10152-t90-infinity-spelling-sort-variable", "run-explicit-c2940-small3-t144-infinity-token-number-apart"]
+
+[[obligation]]
+id = "match:repeated-list"
+category = "Matching"
+description = "A list pattern matches a held `LIST.make` as its number of copies, and an opaque list leaves the other arguments to decide the match"
+cases = ["run-default-c12500-list-make-held-element-pattern", "run-default-list-pattern-against-opaque-list"]
+
+[[obligation]]
+id = "match:rangemap-choice"
+category = "Matching"
+description = "A `RANGEMAP.choice` against a literal is apart where neither the first key nor the first range is the literal (`t716`)"
+cases = ["hook-rangemap-c2130-choicekeys-t716-unbound-key-apart", "run-explicit-c2131-choicekeys-t716-bound-key-open", "run-explicit-c10833-t716-held-dv-key-choice-apart"]
+
+[[obligation]]
+id = "match:rangemap-marked-element"
+category = "Matching"
+description = "Two `RANGEMAP.elementRng` calls with unequal arguments are apart under an injectivity attribute of the hooked symbol (`t469`)"
+cases = ["run-default-c2186-kdt469apart-t469-hook-declared-sort"]
+
+[[obligation]]
+id = "values:hookless-token-sort"
+category = "Matching"
+description = "Two literals of one unhooked sort with domain values are compared by their written text"
+cases = ["run-default-c8822-normread-token-digits", "run-explicit-hookless-literal-beside-apart-argument"]
+
+[[obligation]]
+id = "nomodel:keq-whole-sort-argument"
+category = "No-Model Ends"
+description = "An equation of `KEQUAL.eq` over a whole-sort argument to `false` contradicts the hook"
+cases = ["run-default-c7798-eqprio3-keq-top-arg-nested"]
+
+[[obligation]]
+id = "nomodel:ground-collection-law"
+category = "No-Model Ends"
+description = "An equation that gives a value to a ground collection join of equal keys contradicts the hook"
+cases = ["run-default-c3952-hookeqset-t35-set-ground-overlap"]
 
 [[property]]
 name = "t424-default-explicit-parting"
@@ -7247,14 +7558,12 @@ name = "same-theory-duplicate-c12720-plain-meet-rhs-or-commuted"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12720-plain-meet-rhs-or-commuted", "c12719-plain-meet-rhs-or-bottom"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12720-plain-meet-rhs-or-commuted--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12720-plain-meet-rhs-or-commuted--explicit", "c12719-plain-meet-rhs-or-bottom--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12721-ensures-conjunct-written-twice"

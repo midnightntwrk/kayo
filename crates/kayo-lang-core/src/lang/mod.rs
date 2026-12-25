@@ -51,6 +51,7 @@ pub mod stage;
 pub mod stdlib_pure;
 pub mod syntax_tree;
 pub mod token;
+pub mod tool_contract;
 pub mod transform;
 pub mod trivia;
 pub mod typecheck;
@@ -87,6 +88,32 @@ pub fn elaborate_spec(source: &str) -> Result<CoreProgram, LangError> {
 /// configured `--workspace-root`.
 pub const WORKSPACE_ROOT_ESCAPE_CODE: &str = "workspace-root-escape";
 
+/// Static refusal code emitted when a module loaded in [`LoadMode::World1`] imports a package
+/// declared only in `[dev-dependencies]`.
+pub const DEV_DEP_IN_WORLD1_CODE: &str = "dev-dep-in-world1";
+
+/// Isolation mode controlling whether `[dev-dependencies]` are visible to the root package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoadMode {
+    /// Strict World-1 specification mode: loads only `[dependencies]` and refuses imports of
+    /// `[dev-dependencies]`.
+    #[default]
+    World1,
+    /// Tool mode (e.g. `[tools]` entries): loads both `[dependencies]` and `[dev-dependencies]`
+    /// for the root package while keeping transitive dependencies strictly on `[dependencies]`.
+    Tool,
+}
+
+/// Load a `.kayo` entry file with imports and elaborate it into a [`CoreProgram`] in
+/// [`LoadMode::World1`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on filesystem, parse, or static validation failure.
+pub fn load_and_elaborate(entry: &Path) -> Result<(Program, CoreProgram), LangError> {
+    load_and_elaborate_with_overrides(entry, &std::collections::BTreeMap::new())
+}
+
 /// Load a `.kayo` entry file with imports and elaborate it into a [`CoreProgram`], attaching
 /// exact source paths and snippets to any parse or static refusal [`LangError`].
 ///
@@ -97,7 +124,21 @@ pub fn load_and_elaborate_with_overrides(
     entry: &Path,
     overrides: &Overrides,
 ) -> Result<(Program, CoreProgram), LangError> {
-    load_and_elaborate_with_options(entry, overrides, true, None)
+    load_and_elaborate_with_options(entry, overrides, true, None, LoadMode::World1)
+}
+
+/// Same as [`load_and_elaborate_with_overrides`], selecting [`LoadMode::World1`] or
+/// [`LoadMode::Tool`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on filesystem, parse, or static validation failure.
+pub fn load_and_elaborate_with_mode(
+    entry: &Path,
+    overrides: &Overrides,
+    mode: LoadMode,
+) -> Result<(Program, CoreProgram), LangError> {
+    load_and_elaborate_with_options(entry, overrides, true, None, mode)
 }
 
 /// Same as [`load_and_elaborate_with_overrides`], rejecting any entry, enclosing manifest,
@@ -111,7 +152,22 @@ pub fn load_and_elaborate_with_overrides_confined(
     overrides: &Overrides,
     confined_root: Option<&Path>,
 ) -> Result<(Program, CoreProgram), LangError> {
-    load_and_elaborate_with_options(entry, overrides, true, confined_root)
+    load_and_elaborate_with_options(entry, overrides, true, confined_root, LoadMode::World1)
+}
+
+/// Same as [`load_and_elaborate_with_overrides_confined`], selecting [`LoadMode::World1`] or
+/// [`LoadMode::Tool`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on confinement escape, filesystem, parse, or static validation failure.
+pub fn load_and_elaborate_with_mode_confined(
+    entry: &Path,
+    overrides: &Overrides,
+    confined_root: Option<&Path>,
+    mode: LoadMode,
+) -> Result<(Program, CoreProgram), LangError> {
+    load_and_elaborate_with_options(entry, overrides, true, confined_root, mode)
 }
 
 fn load_and_elaborate_with_options(
@@ -119,9 +175,10 @@ fn load_and_elaborate_with_options(
     overrides: &Overrides,
     build_smt_plan: bool,
     confined_root: Option<&Path>,
+    mode: LoadMode,
 ) -> Result<(Program, CoreProgram), LangError> {
     let (program, loaded_sources) =
-        load_program_and_sources_confined(entry, overrides, confined_root)?;
+        load_program_and_sources_confined_with_mode(entry, overrides, confined_root, mode)?;
     let core = check::check_and_elaborate_with_options(&program, build_smt_plan)
         .map_err(|err| attach_matching_source(err, &loaded_sources))
         .map_err(|err| {
@@ -210,7 +267,20 @@ pub fn load_program_with_overrides(
     entry: &Path,
     overrides: &Overrides,
 ) -> Result<Program, LangError> {
-    let (program, _) = load_program_and_sources(entry, overrides)?;
+    load_program_with_mode(entry, overrides, LoadMode::World1)
+}
+
+/// Same as [`load_program_with_overrides`], selecting [`LoadMode::World1`] or [`LoadMode::Tool`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on filesystem or parse failure.
+pub fn load_program_with_mode(
+    entry: &Path,
+    overrides: &Overrides,
+    mode: LoadMode,
+) -> Result<Program, LangError> {
+    let (program, _) = load_program_and_sources_confined_with_mode(entry, overrides, None, mode)?;
     Ok(program)
 }
 
@@ -218,23 +288,72 @@ type Overrides = std::collections::BTreeMap<std::path::PathBuf, String>;
 type Preparsed =
     std::collections::HashMap<std::path::PathBuf, (String, Result<Program, LangError>)>;
 
-const EMBEDDED_KAYO_IDE_PKG: &str = "kayo_ide";
-const EMBEDDED_KAYO_IDE_PKG_NAME: &str = "kayo-ide";
-const EMBEDDED_KAYO_IDE_PKG_VERSION: &str = "0.1.0";
-const EMBEDDED_KAYO_IDE_MODULE: &str = "ide";
-const VIRTUAL_KAYO_IDE_DIR: &str = "<embedded>/kayo_ide";
-const EMBEDDED_KAYO_IDE_SOURCE: &str = include_str!("../../../../semantics/kayo-ide/ide.kayo");
-
-fn virtual_kayo_ide_file_path() -> std::path::PathBuf {
-    Path::new(VIRTUAL_KAYO_IDE_DIR).join(format!("{EMBEDDED_KAYO_IDE_MODULE}.kayo"))
+struct EmbeddedVirtualPkg {
+    ident: &'static str,
+    name: &'static str,
+    version: &'static str,
+    module: &'static str,
+    virtual_dir: &'static str,
+    source: &'static str,
 }
 
-fn is_virtual_kayo_ide_path(path: &Path) -> bool {
-    path == virtual_kayo_ide_file_path()
+const EMBEDDED_KAYO_IDE: EmbeddedVirtualPkg = EmbeddedVirtualPkg {
+    ident: "kayo_ide",
+    name: "kayo-ide",
+    version: "0.1.0",
+    module: "ide",
+    virtual_dir: "<embedded>/kayo_ide",
+    source: include_str!("../../../../semantics/kayo-ide/ide.kayo"),
+};
+
+const EMBEDDED_KAYO_DAP: EmbeddedVirtualPkg = EmbeddedVirtualPkg {
+    ident: "kayo_dap",
+    name: "kayo-dap",
+    version: "0.1.0",
+    module: "dap",
+    virtual_dir: "<embedded>/kayo_dap",
+    source: include_str!("../../../../semantics/kayo-dap/dap.kayo"),
+};
+
+const EMBEDDED_KAYO_FMT: EmbeddedVirtualPkg = EmbeddedVirtualPkg {
+    ident: "kayo_fmt",
+    name: "kayo-fmt",
+    version: "0.1.0",
+    module: "fmt",
+    virtual_dir: "<embedded>/kayo_fmt",
+    source: include_str!("../../../../semantics/kayo-fmt/fmt.kayo"),
+};
+
+const EMBEDDED_VIRTUAL_PKGS: &[EmbeddedVirtualPkg] = &[
+    EMBEDDED_KAYO_IDE,
+    EMBEDDED_KAYO_DAP,
+    EMBEDDED_KAYO_FMT,
+];
+
+fn virtual_pkg_file_path(pkg: &EmbeddedVirtualPkg) -> std::path::PathBuf {
+    Path::new(pkg.virtual_dir).join(format!("{}.kayo", pkg.module))
+}
+
+fn embedded_virtual_pkg_for_path(path: &Path) -> Option<&'static EmbeddedVirtualPkg> {
+    EMBEDDED_VIRTUAL_PKGS
+        .iter()
+        .find(|pkg| path == virtual_pkg_file_path(pkg))
+}
+
+fn is_virtual_embedded_path(path: &Path) -> bool {
+    embedded_virtual_pkg_for_path(path).is_some()
+}
+
+struct ResolvedImport {
+    target_id: String,
+    package: Option<String>,
+    module: String,
+    path: std::path::PathBuf,
 }
 
 /// Module id and source path of `import [package::]module` written in loader module `importer`
-/// (whose own source directory is `base_dir`), with the package identifier of `package`.
+/// (whose own source directory is `base_dir`), along with the canonicalized `(package, module)`
+/// spelling to store on the AST import node.
 fn import_target(
     importer: &str,
     package: Option<&str>,
@@ -242,18 +361,36 @@ fn import_target(
     base_dir: &Path,
     packages: &mut PackageLoader,
     span: Span,
-) -> Result<(String, Option<String>, std::path::PathBuf), LangError> {
+) -> Result<ResolvedImport, LangError> {
     match package {
+        Some("crate") => packages.crate_module_target(importer, Some(module), span),
         Some(alias) => {
             let (pkg_id, dir) = packages.module_dir(importer, alias, module, span)?;
             let id = resolve::qualified_module_id(importer, Some(&pkg_id), module);
-            Ok((id, Some(pkg_id), dir.join(format!("{module}.kayo"))))
+            Ok(ResolvedImport {
+                target_id: id,
+                package: Some(pkg_id),
+                module: module.to_owned(),
+                path: dir.join(format!("{module}.kayo")),
+            })
         }
-        None => Ok((
-            resolve::qualified_module_id(importer, None, module),
-            None,
-            base_dir.join(format!("{module}.kayo")),
-        )),
+        None if module == "crate" => {
+            if let Some(resolved) = packages.try_crate_entry_target(importer, span)? {
+                return Ok(resolved);
+            }
+            Ok(ResolvedImport {
+                target_id: resolve::qualified_module_id(importer, None, module),
+                package: None,
+                module: module.to_owned(),
+                path: base_dir.join(format!("{module}.kayo")),
+            })
+        }
+        None => Ok(ResolvedImport {
+            target_id: resolve::qualified_module_id(importer, None, module),
+            package: None,
+            module: module.to_owned(),
+            path: base_dir.join(format!("{module}.kayo")),
+        }),
     }
 }
 
@@ -271,7 +408,7 @@ fn ensure_path_confined(
     let Some(root) = confined_root else {
         return Ok(());
     };
-    if is_virtual_kayo_ide_path(path) {
+    if is_virtual_embedded_path(path) {
         return Ok(());
     }
     let canon_path = std::fs::canonicalize(path).map_err(|e| LangError::Io {
@@ -322,7 +459,7 @@ fn preparse_imports(
                 TopItem::UseLawGroup(u) => (&u.package, &u.module, &u.span),
                 _ => continue,
             };
-            let Ok((target_id, _, mod_path)) = import_target(
+            let Ok(resolved) = import_target(
                 root_id,
                 package.as_deref(),
                 module,
@@ -332,6 +469,8 @@ fn preparse_imports(
             ) else {
                 continue;
             };
+            let target_id = resolved.target_id;
+            let mod_path = resolved.path;
             if ensure_path_confined(&mod_path, confined_root, *span).is_err() {
                 continue;
             }
@@ -340,7 +479,7 @@ fn preparse_imports(
             if canon != *root_canon
                 && seen_pre.insert(canon.clone())
                 && (mod_path.is_file()
-                    || is_virtual_kayo_ide_path(&mod_path)
+                    || is_virtual_embedded_path(&mod_path)
                     || overrides.contains_key(&mod_path)
                     || overrides.contains_key(&canon)
                     || overrides.contains_key(&key))
@@ -377,17 +516,19 @@ fn preparse_imports(
     preparsed
 }
 
-fn load_program_and_sources(
-    entry: &Path,
-    overrides: &Overrides,
-) -> Result<(Program, Vec<LoadedSource>), LangError> {
-    load_program_and_sources_confined(entry, overrides, None)
-}
-
 fn load_program_and_sources_confined(
     entry: &Path,
     overrides: &Overrides,
     confined_root: Option<&Path>,
+) -> Result<(Program, Vec<LoadedSource>), LangError> {
+    load_program_and_sources_confined_with_mode(entry, overrides, confined_root, LoadMode::World1)
+}
+
+fn load_program_and_sources_confined_with_mode(
+    entry: &Path,
+    overrides: &Overrides,
+    confined_root: Option<&Path>,
+    mode: LoadMode,
 ) -> Result<(Program, Vec<LoadedSource>), LangError> {
     let canon_root = confined_root
         .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
@@ -407,7 +548,9 @@ fn load_program_and_sources_confined(
     let entry_display = entry.display().to_string();
     let mut root =
         parse_program(&src).map_err(|e| e.with_source(entry_display.clone(), src.clone()))?;
-    let root_id = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_owned();
+    let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+    let mut packages = PackageLoader::new(entry, canon_root.clone(), mode);
+    let root_id = packages.root_module_id(&root_canon);
     loaded_sources.push(LoadedSource {
         module: root_id.clone(),
         file: entry.to_path_buf(),
@@ -415,9 +558,7 @@ fn load_program_and_sources_confined(
         text: src.clone(),
         package_aliases: std::collections::BTreeMap::new(),
     });
-    let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
     visiting.insert(root_canon.clone());
-    let mut packages = PackageLoader::new(entry, canon_root.clone());
     let mut preparsed = preparse_imports(
         &root,
         &root_id,
@@ -493,8 +634,8 @@ fn read_kayo_with_overrides(
     if let Some(s) = overrides.get(key) {
         return Ok(s.clone());
     }
-    if is_virtual_kayo_ide_path(path) {
-        return Ok(EMBEDDED_KAYO_IDE_SOURCE.to_owned());
+    if let Some(pkg) = embedded_virtual_pkg_for_path(path) {
+        return Ok(pkg.source.to_owned());
     }
     std::fs::read_to_string(path).map_err(|e| LangError::Io {
         context: path.display().to_string(),
@@ -589,8 +730,8 @@ fn collect_imports(
                 module,
                 names,
                 span,
-            } => (package, module.as_str(), Some(&*names), *is_pub, *span),
-            TopItem::UseLawGroup(u) => (&mut u.package, u.module.as_str(), None, false, u.span),
+            } => (package, module, Some(&*names), *is_pub, *span),
+            TopItem::UseLawGroup(u) => (&mut u.package, &mut u.module, None, false, u.span),
             _ => continue,
         };
         if is_pub && names.is_some_and(Vec::is_empty) {
@@ -601,17 +742,22 @@ fn collect_imports(
             )
             .with_source(current_path, current_src));
         }
-        let (target_id, pkg_id, mod_path) = import_target(
+        let resolved = import_target(
             current_id,
             package.as_deref(),
-            module,
+            module.as_str(),
             base_dir,
             packages,
             span,
         )
         .map_err(|e| e.with_source(current_path, current_src))?;
-        if pkg_id.is_some() && *package != pkg_id {
-            *package = pkg_id;
+        let target_id = resolved.target_id;
+        let mod_path = resolved.path;
+        if *package != resolved.package {
+            *package = resolved.package;
+        }
+        if *module != resolved.module {
+            *module = resolved.module;
         }
         if !direct_imports.contains(&target_id) {
             direct_imports.push(target_id.clone());
@@ -723,18 +869,74 @@ fn reexport(
 struct PackageLoader {
     entry: std::path::PathBuf,
     confined_root: Option<std::path::PathBuf>,
+    mode: LoadMode,
     workspace: Option<manifest::KayoWorkspace>,
-    used_virtual_kayo_ide: bool,
+    used_virtual_pkgs: BTreeSet<&'static str>,
 }
 
 impl PackageLoader {
-    fn new(entry: &Path, confined_root: Option<std::path::PathBuf>) -> Self {
+    fn new(entry: &Path, confined_root: Option<std::path::PathBuf>, mode: LoadMode) -> Self {
         Self {
             entry: entry.to_path_buf(),
             confined_root,
+            mode,
             workspace: None,
-            used_virtual_kayo_ide: false,
+            used_virtual_pkgs: BTreeSet::new(),
         }
+    }
+
+    fn enclosing_manifest(&self) -> Option<manifest::KayoManifest> {
+        let entry = std::fs::canonicalize(&self.entry).unwrap_or_else(|_| self.entry.clone());
+        entry
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| {
+                self.confined_root
+                    .as_deref()
+                    .is_none_or(|root| dir.starts_with(root))
+            })
+            .find(|dir| dir.join("kayo.toml").is_file())
+            .and_then(|dir| {
+                ensure_path_confined(
+                    &dir.join("kayo.toml"),
+                    self.confined_root.as_deref(),
+                    Span::new(0, 0, 1, 1),
+                )
+                .ok()?;
+                manifest::KayoManifest::load(dir).ok()
+            })
+    }
+
+    fn root_module_id(&self, root_canon: &Path) -> String {
+        let stem = self
+            .entry
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main");
+        if self.mode == LoadMode::Tool
+            && let Some(m) = self.enclosing_manifest()
+        {
+            let candidate = m.module_dir().join(format!("{stem}.kayo"));
+            if candidate.is_file() {
+                let candidate_canon = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                if candidate_canon != root_canon {
+                    let root_dir = std::fs::canonicalize(&m.root_dir)
+                        .unwrap_or_else(|_| m.root_dir.clone());
+                    if let Ok(rel) = root_canon.strip_prefix(&root_dir) {
+                        let without_ext = rel.with_extension("");
+                        let normalized = without_ext
+                            .components()
+                            .map(|c| c.as_os_str().to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        if !normalized.is_empty() {
+                            return normalized;
+                        }
+                    }
+                }
+            }
+        }
+        stem.to_owned()
     }
 
     fn try_workspace(
@@ -762,8 +964,12 @@ impl PackageLoader {
             )?;
             let root = manifest::KayoManifest::load(manifest_dir)?;
             ensure_path_confined(&root.entry_path(), self.confined_root.as_deref(), span)?;
-            let ws = manifest::KayoWorkspace::load_confined(root, self.confined_root.as_deref())
-                .map_err(|e| e.into_lang_error(span))?;
+            let ws = manifest::KayoWorkspace::load_confined_with_mode(
+                root,
+                self.confined_root.as_deref(),
+                self.mode,
+            )
+            .map_err(|e| e.into_lang_error(span))?;
             self.workspace = Some(ws);
         }
         Ok(self.workspace.as_ref())
@@ -777,36 +983,57 @@ impl PackageLoader {
         })
     }
 
+    fn workspace_for_crate(&mut self, span: Span) -> Result<&manifest::KayoWorkspace, LangError> {
+        let _ = self.try_workspace(span)?;
+        self.workspace.as_ref().ok_or_else(|| LangError::Io {
+            context: self.entry.display().to_string(),
+            detail: "`import crate::...` requires an enclosing kayo.toml".to_owned(),
+        })
+    }
+
+    fn crate_module_target(
+        &mut self,
+        importer: &str,
+        module: Option<&str>,
+        span: Span,
+    ) -> Result<ResolvedImport, LangError> {
+        let ws = self.workspace_for_crate(span)?;
+        Ok(resolve_crate_import(ws, importer, module))
+    }
+
+    fn try_crate_entry_target(
+        &mut self,
+        importer: &str,
+        span: Span,
+    ) -> Result<Option<ResolvedImport>, LangError> {
+        let Some(ws) = self.try_workspace(span)? else {
+            return Ok(None);
+        };
+        Ok(Some(resolve_crate_import(ws, importer, None)))
+    }
+
     /// Published identity of the compiled package (`""`) and of every dependency owning a loaded
-    /// module. An entry file outside any package's module directory has no identity.
+    /// module. An entry file outside any package's module directory has no identity unless loaded
+    /// in [`LoadMode::Tool`] or declared as a `[tools]` / `[ide]` entry.
     fn identities(&self, modules: &[ModuleInfo]) -> Vec<(String, PackageId)> {
         let id = |m: &manifest::KayoManifest| PackageId {
             name: m.name.clone(),
             version: m.version.clone(),
         };
         let entry = std::fs::canonicalize(&self.entry).unwrap_or_else(|_| self.entry.clone());
-        let root = entry
-            .ancestors()
-            .skip(1)
-            .take_while(|dir| {
-                self.confined_root
-                    .as_deref()
-                    .is_none_or(|root| dir.starts_with(root))
-            })
-            .find(|dir| dir.join("kayo.toml").is_file())
-            .and_then(|dir| {
-                ensure_path_confined(
-                    &dir.join("kayo.toml"),
-                    self.confined_root.as_deref(),
-                    Span::new(0, 0, 1, 1),
-                )
-                .ok()?;
-                manifest::KayoManifest::load(dir).ok()
-            })
-            .filter(|m| {
-                !m.name.is_empty()
-                    && std::fs::canonicalize(m.module_dir()).ok().as_deref() == entry.parent()
-            });
+        let root = self.enclosing_manifest().filter(|m| {
+            !m.name.is_empty()
+                && (std::fs::canonicalize(m.module_dir()).ok().as_deref() == entry.parent()
+                    || self.mode == LoadMode::Tool
+                    || m.tools.values().any(|p| {
+                        std::fs::canonicalize(m.root_dir.join(p)).ok().as_deref()
+                            == Some(entry.as_path())
+                    })
+                    || m.ide_entry.as_ref().is_some_and(|p| {
+                        std::fs::canonicalize(m.root_dir.join(p)).ok().as_deref()
+                            == Some(entry.as_path())
+                    }))
+        });
         let mut out: Vec<(String, PackageId)> = root
             .iter()
             .map(|m| (core_hash::QualKey::ROOT_PKG.to_owned(), id(m)))
@@ -823,17 +1050,19 @@ impl PackageLoader {
                     .map(|(name, pkg)| (name.clone(), id(&pkg.manifest))),
             );
         }
-        if self.used_virtual_kayo_ide
-            && used.contains(EMBEDDED_KAYO_IDE_PKG)
-            && !out.iter().any(|(name, _)| name == EMBEDDED_KAYO_IDE_PKG)
-        {
-            out.push((
-                EMBEDDED_KAYO_IDE_PKG.to_owned(),
-                PackageId {
-                    name: EMBEDDED_KAYO_IDE_PKG_NAME.to_owned(),
-                    version: EMBEDDED_KAYO_IDE_PKG_VERSION.to_owned(),
-                },
-            ));
+        for vpkg in EMBEDDED_VIRTUAL_PKGS {
+            if self.used_virtual_pkgs.contains(vpkg.ident)
+                && used.contains(vpkg.ident)
+                && !out.iter().any(|(name, _)| name == vpkg.ident)
+            {
+                out.push((
+                    vpkg.ident.to_owned(),
+                    PackageId {
+                        name: vpkg.name.to_owned(),
+                        version: vpkg.version.to_owned(),
+                    },
+                ));
+            }
         }
         out
     }
@@ -850,18 +1079,15 @@ impl PackageLoader {
                 owner
             };
             if let Some(pkg) = ws.packages.get(owner) {
-                for key in pkg.manifest.dependencies.keys() {
-                    let ident = manifest::import_ident(key);
-                    if let Some((canon, _)) = ws.dependency_of(owner, &ident) {
-                        aliases.insert(ident, canon.to_owned());
-                    }
+                for (ident, canon) in &pkg.dependencies {
+                    aliases.insert(ident.clone(), canon.clone());
                 }
             }
         }
-        if self.used_virtual_kayo_ide {
+        for &ident in &self.used_virtual_pkgs {
             aliases
-                .entry(EMBEDDED_KAYO_IDE_PKG.to_owned())
-                .or_insert_with(|| EMBEDDED_KAYO_IDE_PKG.to_owned());
+                .entry(ident.to_owned())
+                .or_insert_with(|| ident.to_owned());
         }
         aliases
     }
@@ -875,7 +1101,7 @@ impl PackageLoader {
         module: &str,
         span: Span,
     ) -> Result<(String, std::path::PathBuf), LangError> {
-        if pkg == EMBEDDED_KAYO_IDE_PKG {
+        if let Some(vpkg) = EMBEDDED_VIRTUAL_PKGS.iter().find(|p| p.ident == pkg) {
             if let Some(ws) = self.try_workspace(span)? {
                 let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
                 let importer_pkg = if importer_pkg.is_empty() {
@@ -886,25 +1112,30 @@ impl PackageLoader {
                 if let Some((id, dep)) = ws.dependency_of(importer_pkg, pkg) {
                     return Ok((id.to_owned(), dep.manifest.module_dir()));
                 }
-                if let Some(dep) = ws.packages.get(EMBEDDED_KAYO_IDE_PKG) {
-                    return Ok((
-                        EMBEDDED_KAYO_IDE_PKG.to_owned(),
-                        dep.manifest.module_dir(),
-                    ));
+                if let Some(dev_key) = ws
+                    .packages
+                    .get(importer_pkg)
+                    .and_then(|p| p.manifest.dev_dependency_key(pkg))
+                {
+                    return Err(dev_dep_in_world1_error(importer_pkg, pkg, dev_key, span));
+                }
+                if let Some(dep) = ws.packages.get(vpkg.ident) {
+                    return Ok((vpkg.ident.to_owned(), dep.manifest.module_dir()));
                 }
             }
-            if module != EMBEDDED_KAYO_IDE_MODULE {
+            if module != vpkg.module {
                 return Err(LangError::Io {
-                    context: format!("{VIRTUAL_KAYO_IDE_DIR}/{module}.kayo"),
+                    context: format!("{}/{module}.kayo", vpkg.virtual_dir),
                     detail: format!(
-                        "embedded package `{EMBEDDED_KAYO_IDE_PKG}` only provides module `{EMBEDDED_KAYO_IDE_MODULE}`, not `{module}`"
+                        "embedded package `{}` only provides module `{}`, not `{module}`",
+                        vpkg.ident, vpkg.module
                     ),
                 });
             }
-            self.used_virtual_kayo_ide = true;
+            self.used_virtual_pkgs.insert(vpkg.ident);
             return Ok((
-                EMBEDDED_KAYO_IDE_PKG.to_owned(),
-                std::path::PathBuf::from(VIRTUAL_KAYO_IDE_DIR),
+                vpkg.ident.to_owned(),
+                std::path::PathBuf::from(vpkg.virtual_dir),
             ));
         }
         let ws = self.workspace(span)?;
@@ -914,12 +1145,71 @@ impl PackageLoader {
         } else {
             importer_pkg
         };
-        ws.dependency_of(importer_pkg, pkg)
-            .map(|(id, dep)| (id.to_owned(), dep.manifest.module_dir()))
-            .ok_or_else(|| LangError::Io {
-                context: format!("kayo.toml [dependencies] of `{importer_pkg}`"),
-                detail: format!("package `{pkg}` is not a declared dependency"),
-            })
+        if let Some((id, dep)) = ws.dependency_of(importer_pkg, pkg) {
+            return Ok((id.to_owned(), dep.manifest.module_dir()));
+        }
+        if let Some(dev_key) = ws
+            .packages
+            .get(importer_pkg)
+            .and_then(|p| p.manifest.dev_dependency_key(pkg))
+        {
+            return Err(dev_dep_in_world1_error(importer_pkg, pkg, dev_key, span));
+        }
+        Err(LangError::Io {
+            context: format!("kayo.toml [dependencies] of `{importer_pkg}`"),
+            detail: format!("package `{pkg}` is not a declared dependency"),
+        })
+    }
+}
+
+fn dev_dep_in_world1_error(importer_pkg: &str, pkg: &str, dev_key: &str, span: Span) -> LangError {
+    LangError::refusal(
+        DEV_DEP_IN_WORLD1_CODE,
+        span,
+        format!(
+            "package `{pkg}` (declared as `{dev_key}` in [dev-dependencies] of `{importer_pkg}`) \
+             cannot be imported in World-1 mode; move it to [dependencies] or import it from a \
+             [tools] entry"
+        ),
+    )
+}
+
+fn resolve_crate_import(
+    ws: &manifest::KayoWorkspace,
+    importer: &str,
+    module: Option<&str>,
+) -> ResolvedImport {
+    let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
+    let owner_key = if importer_pkg.is_empty() {
+        ws.root.as_str()
+    } else {
+        importer_pkg
+    };
+    let pkg = &ws.packages[owner_key];
+    let (resolved_mod, path) = if let Some(m) = module {
+        (
+            m.to_owned(),
+            pkg.manifest.module_dir().join(format!("{m}.kayo")),
+        )
+    } else {
+        let entry_path = pkg.manifest.entry_path();
+        let stem = entry_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main")
+            .to_owned();
+        (stem, entry_path)
+    };
+    let target_id = if importer_pkg.is_empty() {
+        resolved_mod.clone()
+    } else {
+        format!("{importer_pkg}::{resolved_mod}")
+    };
+    ResolvedImport {
+        target_id,
+        package: None,
+        module: resolved_mod,
+        path,
     }
 }
 
@@ -960,8 +1250,13 @@ pub fn elaborate_project_or_path_for_check(input: &Path) -> Result<CoreProgram, 
     } else {
         input.to_path_buf()
     };
-    let (_, core) =
-        load_and_elaborate_with_options(&entry, &std::collections::BTreeMap::new(), false, None)?;
+    let (_, core) = load_and_elaborate_with_options(
+        &entry,
+        &std::collections::BTreeMap::new(),
+        false,
+        None,
+        LoadMode::World1,
+    )?;
     Ok(core)
 }
 
@@ -1343,5 +1638,403 @@ mod package_tests {
             1,
             "kayo_ide::ide must be loaded exactly once: {ide_mods:?}"
         );
+    }
+
+    #[test]
+    fn virtual_kayo_dap_imports_rejects_unknown_and_prefers_workspace_package() {
+        let ws = TempWorkspace::new("kayo-dap-guard");
+
+        let direct = ws.write(
+            "direct.kayo",
+            "import kayo_dap::dap::{DebugView, DapStepInfo, DapLocal, DapFrame};\n\
+             fn get_span(_s: DapStepInfo) -> Option<Span> { Option::None }\n\
+             fn get_locals(s: DapStepInfo) -> List<DapLocal> {\n\
+                 [new DapLocal { name: \"rule\", value: s.rule, ty: Option::Some(\"Str\") }]\n\
+             }\n\
+             pub machine SimpleDap : DebugView {\n\
+                 rule source_span = get_span;\n\
+                 rule locals = get_locals;\n\
+             }\n",
+        );
+        let (prog, core) = load_and_elaborate_with_overrides(&direct, &BTreeMap::new())
+            .expect("embedded kayo_dap::dap must parse, check, lower, and seal cleanly");
+        assert!(prog.modules.iter().any(|m| m.id == "kayo_dap::dap"));
+        assert_eq!(
+            prog.decl_modules
+                .package("kayo_dap")
+                .map(|p| (p.name.as_str(), p.version.as_str())),
+            Some(("kayo-dap", "0.1.0"))
+        );
+        assert!(
+            core.hooks
+                .iter()
+                .any(|h| core.decl_modules.source_name(&h.name) == "DebugView"
+                    && h.kind == crate::lang::ast::IfaceKind::Effect),
+            "DebugView effect must be present in sealed CoreProgram"
+        );
+        let handlers = super::tool_contract::extract_tool_handlers("dap", &prog, &core);
+        assert_eq!(handlers.len(), 1);
+        assert_eq!(handlers[0].effects.len(), 1);
+        assert_eq!(handlers[0].effects[0].package, "kayo-dap");
+        assert_eq!(handlers[0].effects[0].version, "0.1.0");
+        assert_eq!(handlers[0].effects[0].effect, "DebugView");
+
+        let bogus = ws.write(
+            "bogus.kayo",
+            "import kayo_dap::bogus::{DebugView};\npub fn f() -> U8 { 0 }\n",
+        );
+        let err = load(&bogus).expect_err("unknown virtual kayo_dap module must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("only provides module `dap`") && msg.contains("bogus"),
+            "unexpected error: {msg}"
+        );
+
+        ws.write(
+            "kayo-dap/kayo.toml",
+            "[package]\nname = \"kayo-dap\"\nversion = \"9.9.9\"\nentry = \"dap.kayo\"\n",
+        );
+        ws.write(
+            "kayo-dap/dap.kayo",
+            "pub fn ws_dap_marker() -> U8 { 88 }\n",
+        );
+        lib(
+            &ws,
+            "dap-helper",
+            &[(
+                "main",
+                "import kayo_dap::dap::{ws_dap_marker};\npub fn from_helper() -> U8 { ws_dap_marker() }\n",
+            )],
+        );
+        let entry = app(
+            &ws,
+            "kayo-dap = { path = \"../kayo-dap\" }\ndap-helper = { path = \"../dap-helper\" }\n",
+            &format!(
+                "import kayo_dap::dap::{{ws_dap_marker}};\nimport dap_helper::main::{{from_helper}};\n{}",
+                checked("ws_dap_marker() == 88 && from_helper() == 88")
+            ),
+        );
+        let prog = load(&entry).expect("workspace kayo_dap package must be preferred without dual-load");
+        let dap_mods: Vec<_> = prog
+            .modules
+            .iter()
+            .filter(|m| m.id.contains("kayo_dap"))
+            .collect();
+        assert_eq!(
+            dap_mods.len(),
+            1,
+            "kayo_dap::dap must be loaded exactly once: {dap_mods:?}"
+        );
+        assert_eq!(
+            prog.decl_modules
+                .package("kayo_dap")
+                .map(|p| p.version.as_str()),
+            Some("9.9.9")
+        );
+    }
+
+    #[test]
+    fn virtual_kayo_fmt_imports_rejects_unknown_and_prefers_workspace_package() {
+        let ws = TempWorkspace::new("kayo-fmt-guard");
+
+        let direct = ws.write(
+            "direct.kayo",
+            "import kayo_fmt::fmt::{Formatter};\n\
+             pub struct MiniAst { text: Str }\n\
+             fn do_parse(s: Str) -> Option<MiniAst> { Option::Some(new MiniAst { text: s }) }\n\
+             fn do_unparse(a: MiniAst) -> Str { a.text }\n\
+             fn do_fmt(s: Str) -> Str { s }\n\
+             pub machine SimpleFmt : Formatter<MiniAst> {\n\
+                 rule parse = do_parse;\n\
+                 rule unparse = do_unparse;\n\
+                 rule fmt = do_fmt;\n\
+             }\n",
+        );
+        let (prog, core) = load_and_elaborate_with_overrides(&direct, &BTreeMap::new())
+            .expect("embedded kayo_fmt::fmt must parse, check, lower, and seal cleanly");
+        assert!(prog.modules.iter().any(|m| m.id == "kayo_fmt::fmt"));
+        assert_eq!(
+            prog.decl_modules
+                .package("kayo_fmt")
+                .map(|p| (p.name.as_str(), p.version.as_str())),
+            Some(("kayo-fmt", "0.1.0"))
+        );
+        assert!(
+            core.hooks
+                .iter()
+                .any(|h| core.decl_modules.source_name(&h.name) == "Formatter"
+                    && h.kind == crate::lang::ast::IfaceKind::Effect),
+            "Formatter effect must be present in sealed CoreProgram"
+        );
+        let handlers = super::tool_contract::extract_tool_handlers("fmt", &prog, &core);
+        assert_eq!(handlers.len(), 1);
+        assert_eq!(handlers[0].effects.len(), 1);
+        assert_eq!(handlers[0].effects[0].package, "kayo-fmt");
+        assert_eq!(handlers[0].effects[0].version, "0.1.0");
+        assert_eq!(handlers[0].effects[0].effect, "Formatter");
+
+        let bogus = ws.write(
+            "bogus.kayo",
+            "import kayo_fmt::bogus::{Formatter};\npub fn f() -> U8 { 0 }\n",
+        );
+        let err = load(&bogus).expect_err("unknown virtual kayo_fmt module must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("only provides module `fmt`") && msg.contains("bogus"),
+            "unexpected error: {msg}"
+        );
+
+        ws.write(
+            "kayo-fmt/kayo.toml",
+            "[package]\nname = \"kayo-fmt\"\nversion = \"9.9.9\"\nentry = \"fmt.kayo\"\n",
+        );
+        ws.write(
+            "kayo-fmt/fmt.kayo",
+            "pub fn ws_fmt_marker() -> U8 { 77 }\n",
+        );
+        lib(
+            &ws,
+            "fmt-helper",
+            &[(
+                "main",
+                "import kayo_fmt::fmt::{ws_fmt_marker};\npub fn from_helper() -> U8 { ws_fmt_marker() }\n",
+            )],
+        );
+        let entry = app(
+            &ws,
+            "kayo-fmt = { path = \"../kayo-fmt\" }\nfmt-helper = { path = \"../fmt-helper\" }\n",
+            &format!(
+                "import kayo_fmt::fmt::{{ws_fmt_marker}};\nimport fmt_helper::main::{{from_helper}};\n{}",
+                checked("ws_fmt_marker() == 77 && from_helper() == 77")
+            ),
+        );
+        let prog = load(&entry).expect("workspace kayo_fmt package must be preferred without dual-load");
+        let fmt_mods: Vec<_> = prog
+            .modules
+            .iter()
+            .filter(|m| m.id.contains("kayo_fmt"))
+            .collect();
+        assert_eq!(
+            fmt_mods.len(),
+            1,
+            "kayo_fmt::fmt must be loaded exactly once: {fmt_mods:?}"
+        );
+        assert_eq!(
+            prog.decl_modules
+                .package("kayo_fmt")
+                .map(|p| p.version.as_str()),
+            Some("9.9.9")
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve::fixtures::TempWorkspace;
+    use super::{
+        LoadMode, load_and_elaborate, load_and_elaborate_with_mode, load_program_with_mode,
+    };
+    use std::collections::BTreeMap;
+
+    fn write_lib(ws: &TempWorkspace, dir: &str, name: &str, modules: &[(&str, &str)]) {
+        ws.write(
+            &format!("{dir}/kayo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nentry = \"src/main.kayo\"\n"
+            ),
+        );
+        for (module, src) in modules {
+            ws.write(&format!("{dir}/src/{module}.kayo"), src);
+        }
+    }
+
+    #[test]
+    fn dev_dep_in_world1_is_refused() {
+        let ws = TempWorkspace::new("dev-dep-firewall");
+        write_lib(
+            &ws,
+            "dev-kit",
+            "dev-kit",
+            &[
+                ("main", "pub fn dev_main() -> U8 { 1 }\n"),
+                ("kit", "pub fn tool_val() -> U8 { 42 }\n"),
+            ],
+        );
+        write_lib(
+            &ws,
+            "kayo-ide",
+            "kayo-ide",
+            &[("ide", "pub fn marker() -> U8 { 7 }\n")],
+        );
+        ws.write(
+            "app/kayo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dev-dependencies]\ndev-kit = { path = \"../dev-kit\" }\n\
+             kayo-ide = { path = \"../kayo-ide\" }\n",
+        );
+
+        let entry = ws.write(
+            "app/src/main.kayo",
+            "import dev_kit::kit::{tool_val};\npub fn f() -> U8 { tool_val() }\n",
+        );
+        let err = load_and_elaborate(&entry).expect_err("world1 must refuse dev-dep import");
+        assert_eq!(err.refusal_code(), Some("dev-dep-in-world1"), "{err}");
+
+        ws.write(
+            "app/src/helper.kayo",
+            "import dev_kit::kit::{tool_val};\npub fn h() -> U8 { tool_val() }\n",
+        );
+        let entry = ws.write(
+            "app/src/main.kayo",
+            "import helper::{h};\npub fn f() -> U8 { h() }\n",
+        );
+        let err =
+            load_and_elaborate(&entry).expect_err("world1 must refuse transitive dev-dep import");
+        assert_eq!(err.refusal_code(), Some("dev-dep-in-world1"), "{err}");
+
+        let entry = ws.write(
+            "app/src/main.kayo",
+            "import kayo_ide::ide::{marker};\npub fn f() -> U8 { marker() }\n",
+        );
+        let err = load_and_elaborate(&entry)
+            .expect_err("world1 must refuse kayo-ide declared in [dev-dependencies]");
+        assert_eq!(err.refusal_code(), Some("dev-dep-in-world1"), "{err}");
+
+        write_lib(
+            &ws,
+            "dep-dev",
+            "dep-dev",
+            &[("x", "pub fn dv() -> U8 { 9 }\n")],
+        );
+        ws.write(
+            "core-dep/kayo.toml",
+            "[package]\nname = \"core-dep\"\nversion = \"1.0.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dev-dependencies]\ndep-dev = { path = \"../dep-dev\" }\n",
+        );
+        ws.write(
+            "core-dep/src/main.kayo",
+            "import dep_dev::x::{dv};\npub fn from_dep() -> U8 { dv() }\n",
+        );
+        ws.write(
+            "app/kayo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dependencies]\ncore-dep = { path = \"../core-dep\" }\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        );
+        let tool = ws.write(
+            "app/tools/ide.kayo",
+            "import core_dep::main::{from_dep};\npub fn t() -> U8 { from_dep() }\n",
+        );
+        let err = load_and_elaborate_with_mode(&tool, &BTreeMap::new(), LoadMode::Tool)
+            .expect_err("dependency's own [dev-dependencies] must be refused even in Tool mode");
+        assert_eq!(err.refusal_code(), Some("dev-dep-in-world1"), "{err}");
+    }
+
+    #[test]
+    fn tool_mode_imports_dev_deps_and_crate_without_dual_loading() {
+        let ws = TempWorkspace::new("tool-crate-import");
+        write_lib(
+            &ws,
+            "core-dep",
+            "core-dep",
+            &[
+                ("main", "pub fn core_main() -> U8 { 0 }\n"),
+                ("lib", "pub fn core_val() -> U8 { 5 }\n"),
+            ],
+        );
+        write_lib(
+            &ws,
+            "dev-kit",
+            "dev-kit",
+            &[
+                ("main", "pub fn dev_main() -> U8 { 0 }\n"),
+                ("kit", "pub fn dev_val() -> U8 { 40 }\n"),
+            ],
+        );
+        ws.write(
+            "app/kayo.toml",
+            "[package]\nname = \"my-app\"\nversion = \"0.2.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dependencies]\ncore-dep = { path = \"../core-dep\" }\n\n\
+             [dev-dependencies]\ndev-kit = { path = \"../dev-kit\" }\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        );
+        ws.write(
+            "app/src/helper.kayo",
+            "pub fn helper_val() -> U8 { 10 }\n",
+        );
+        ws.write(
+            "app/src/main.kayo",
+            "import helper::{helper_val};\n\
+             import core_dep::lib::{core_val};\n\
+             pub fn entry_val() -> U8 { helper_val() + core_val() }\n\
+             pub fn entry_extra() -> U8 { 2 }\n",
+        );
+        let tool_entry = ws.write(
+            "app/tools/ide.kayo",
+            "import crate::{entry_val};\n\
+             import crate::main::{entry_extra};\n\
+             import crate::helper::{helper_val};\n\
+             import dev_kit::kit::{dev_val};\n\
+             const CHECKED: U8 = if entry_val() == 15 && entry_extra() == 2 && helper_val() == 10 && dev_val() == 40 { 1 } else { unconstrained<U8>() };\n\
+             pub fn run_tool() -> U8 { entry_val() + entry_extra() + helper_val() + dev_val() }\n",
+        );
+
+        let (program, _) =
+            load_and_elaborate_with_mode(&tool_entry, &BTreeMap::new(), LoadMode::Tool)
+                .expect("tool entry loads crate:: and dev-dependencies");
+
+        let module_ids: Vec<&str> = program.modules.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            module_ids.iter().filter(|&&id| id == "helper").count(),
+            1,
+            "helper must be loaded exactly once: {module_ids:?}"
+        );
+        assert_eq!(
+            module_ids.iter().filter(|&&id| id == "main").count(),
+            1,
+            "main must be loaded exactly once: {module_ids:?}"
+        );
+        assert!(
+            module_ids
+                .iter()
+                .all(|id| !id.starts_with("crate::") && !id.starts_with("my_app::")),
+            "crate:: imports must use bare root module IDs: {module_ids:?}"
+        );
+        let root_pkg = program
+            .decl_modules
+            .package("")
+            .expect("root PackageId must be preserved for tools/ide.kayo");
+        assert_eq!(root_pkg.name, "my-app");
+        assert_eq!(root_pkg.version, "0.2.0");
+        assert_eq!(
+            program.decl_modules.package("dev_kit").map(|p| p.name.as_str()),
+            Some("dev-kit")
+        );
+
+        let loaded_only = load_program_with_mode(&tool_entry, &BTreeMap::new(), LoadMode::Tool)
+            .expect("load_program_with_mode works in Tool mode");
+        assert_eq!(loaded_only.modules.len(), program.modules.len());
+    }
+
+    #[test]
+    fn tool_entry_with_same_stem_as_package_entry_does_not_collide() {
+        let ws = TempWorkspace::new("tool-same-stem");
+        ws.write(
+            "app/kayo.toml",
+            "[package]\nname = \"stem-app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nmain = \"tools/main.kayo\"\n",
+        );
+        ws.write("app/src/main.kayo", "pub fn world_val() -> U8 { 11 }\n");
+        let tool_entry = ws.write(
+            "app/tools/main.kayo",
+            "import crate::main::{world_val};\n\
+             const CHECKED: U8 = if world_val() == 11 { 1 } else { unconstrained<U8>() };\n\
+             pub fn tool_val() -> U8 { world_val() + 1 }\n",
+        );
+        let (program, _) =
+            load_and_elaborate_with_mode(&tool_entry, &BTreeMap::new(), LoadMode::Tool)
+                .expect("tools/main.kayo must not collide with src/main.kayo");
+        let ids: Vec<&str> = program.modules.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["main", "tools/main"]);
     }
 }

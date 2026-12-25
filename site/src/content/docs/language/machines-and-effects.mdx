@@ -1,0 +1,130 @@
+---
+title: Machines, Tapes & Effects
+description: Model concurrent or sequential state transitions with atomic tape rules, typestates, refinement, Pool<M>, and one-shot effects.
+---
+
+A `machine` is the sole state-transition construct in `kayo-lang`. Rules match and rewrite named `tapes` simultaneously in one atomic step — imperative field mutation is disallowed.
+
+## Tapes, rules & refinement
+
+Reusable `tapes` groups compose via spread (`..Group`) with static disjointness checks:
+
+```kayo
+tapes EvmHeader {
+    readonly chain_id: U64,
+    block_num: U64,
+}
+
+machine Evm [EvmCrypto] emits EvmEvent {
+    tapes {
+        ..EvmHeader,
+        readonly schedule: Schedule,
+        pc: U64,
+        stack: List<U256>,
+        gas: U64,
+    }
+
+    rule exec_add {
+        pc:    p                 => p + 1,
+        stack: [a, b, rest @ ..] => [U256::wrapping_add(a, b), rest @ ..],
+        gas:   g                 => next_g,
+    } where {
+        let next_g = U64::checked_sub(g, schedule.g_very_low)?;
+        emit EvmEvent::OpExecuted { pc: p, gas_cost: schedule.g_very_low };
+    }
+}
+
+machine FastEvm refines Evm {
+    override rule exec_add { ... }
+    remove rule exec_legacy;
+}
+```
+
+- Clauses inside `where { ... }` evaluate top-to-bottom (`requires`, `let`).
+- `emit` commits atomically only when every guard in `where` succeeds.
+- `refines` produces a Lean `KayoRefinement` simulation obligation linking the child machine's transitions to the base machine.
+
+## Consolidated typestate (`states { ... }`)
+
+Adding a `states` block enforces explicit `From -> To` transitions on every rule and generates a session-typed coroutine API in `NativeLayer`:
+
+```kayo
+machine SigmaProtocol {
+    tapes  { p: Prover, v: Verifier, com: U64, chal: U64 }
+    states { Init, Committed, Challenged, terminal Done }
+
+    rule round_commit(nonce: U64) : Init -> Committed {
+        p: p => p1,
+        com: _ => c,
+    } where {
+        let (p1, c) = p.compute_commit(nonce);
+    }
+
+    rule round_challenge() : Committed -> Challenged {
+        v: v => v1,
+        chal: _ => ch,
+    } where {
+        let (v1, ch) = v.sample_challenge(com);
+    }
+
+    rule round_verify() : Challenged -> Done {
+        p: p => p2,
+        v: v => v1,
+    } where {
+        let (p1, prf) = p.compute_proof(chal);
+        let (v1, ok)  = v.verify(com, chal, prf);
+        let p2 = if ok { p1.accept() } else { p1.reject() };
+    }
+}
+```
+
+- **Input-driven rules** (with explicit parameter lists like `round_commit(nonce: U64)`) never fire implicitly; callers invoke them explicitly by name or via `handle { ... }` in `M::run`.
+- **`terminal` states** mark permanently halted configurations and are automatically reclaimed when a machine lives inside a `Pool<M>`.
+- Calling a total sub-machine rule returns `(M', T)`; calling a guarded rule returns `Option<(M', T)>`.
+
+## Hierarchical machines & `Pool<M>`
+
+Sub-machines, `Map<K, M>`, and `Pool<M>` live directly inside a parent machine's `tapes { ... }`. `Pool<M>` allocates deterministic `U64` IDs on `Pool::spawn`, narrows member typestates to non-terminal states, and auto-prunes `terminal` members at step end.
+
+## One-shot `effect`s & WebAssembly Components
+
+One-shot (tail-resumptive) `effect` interfaces unify internal sub-machine composition and external foreign hooks:
+
+```kayo
+effect BusMem {
+    fn read(addr: U16) -> U8;
+}
+
+machine Sm83 [BusMem] {
+    tapes { pc: U16, a: U8 }
+    rule step_instr() {
+        pc: p => p + 2,
+        a: av => U8::wrapping_add(av, imm),
+    } where {
+        let _op = BusMem::read(p);
+        let imm = BusMem::read(p + 1);
+    }
+}
+
+machine HardwareGb {
+    tapes { cpu: Sm83, bus: Bus, cycles: U64 }
+    rule cycle() {
+        cpu: c => c',
+        bus: b => b',
+        cycles: cy => cy + 8,
+    } where {
+        let (c', b') = handle c.step_instr() with BusMem => b;
+    }
+}
+```
+
+- **Handled inline**: A parent machine binds `BusMem => b` with zero waiting-state boilerplate.
+- **Unhandled at the module boundary**: The effect bubbles out as a content-addressed foreign capability — compiling to a Rust `trait`, WIT interface (`kayo dsl wit`), WebAssembly Component import (`wasmtime 51` with Cranelift NaN canonicalization on native and `pulley32` on `wasm32-unknown-unknown`), KORE `hooked-symbol`, and Lean hook record.
+
+Build and run standalone or composed WebAssembly Components directly from the CLI:
+
+```bash
+kayo dsl wit path/to/kayo.toml -o spec.wit
+kayo dsl build-component path/to/kayo.toml --out dist/spec.component.wasm
+kayo dsl run-component dist/spec.component.wasm --hook dist/crypto.component.wasm
+```

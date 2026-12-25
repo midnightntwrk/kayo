@@ -58,6 +58,8 @@ import check::{
     CheckEnv,
     NatScope,
     build_all_machine_tapes,
+    check_callable_names,
+    check_imports_visible,
     check_initial_states,
     check_member_laws,
     check_observer,
@@ -321,13 +323,13 @@ fn decl_info_of_top_item(uri: Str, raw_item: KTopItem) -> Option<DeclInfo> {
                 detail: pub_pfx ++ "machine " ++ mname ++ format_generics(v2_machine_sig(md).0),
             })
         },
-        KTopItem::Effect(n, _) => Option::Some(new DeclInfo {
+        KTopItem::Effect(n, tps, _) => Option::Some(new DeclInfo {
             uri: uri,
             name: n,
             kind: "effect",
             def_span: pick_span(span_of(n), item_sp),
             item_span: item_sp,
-            detail: pub_pfx ++ "effect " ++ n,
+            detail: pub_pfx ++ "effect " ++ n ++ format_generics(v2_generic_params(tps)),
         }),
         KTopItem::Law(ld) => match ld {
             KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) => Option::Some(new DeclInfo {
@@ -1342,6 +1344,13 @@ fn walk_machine_refs(
     List::fold(mitems, acc, |a, mi| match mi {
         KMachineItem::Tapes(ts) => walk_tapes_refs(uri, ts, tparams, local_defs, global_defs, a),
         KMachineItem::States(vs) => walk_variants_refs(uri, vs, tparams, local_defs, global_defs, a),
+        KMachineItem::Rule(KRuleDecl::Pure(_, opt_ps, opt_rt, expr)) => {
+            let ps = rule_params_vec(opt_ps);
+            let a1 = walk_params_refs(uri, ps, tparams, local_defs, global_defs, a);
+            let a2 = walk_opt_type_refs(uri, opt_rt, tparams, local_defs, global_defs, a1);
+            let b0 = bind_params_vars(ps, tape_names);
+            walk_expr_refs(uri, expr, b0, tparams, local_defs, global_defs, a2)
+        },
         KMachineItem::Rule(KRuleDecl::Rule(_, opt_ps, opt_rt, rbody, opt_wh)) => {
             let ps = rule_params_vec(opt_ps);
             let a1 = walk_params_refs(uri, ps, tparams, local_defs, global_defs, a);
@@ -1406,20 +1415,24 @@ fn walk_top_item_refs(
         KTopItem::TapesGroup(_, ts) => walk_tapes_refs(uri, ts, Set::empty(), local_defs, global_defs, acc),
         KTopItem::Machine(md) => match md {
             KMachineDecl::Machine(_, _, _, _, mitems) | KMachineDecl::Typed(_, _, _, _, _, mitems) => {
-                let (ps, abi) = v2_machine_sig(md);
+                let (ps, ifaces) = v2_machine_sig(md);
                 let tp = generics_set(ps);
                 let acc1 = walk_generics_refs(uri, ps, local_defs, global_defs, acc);
-                let acc2 = walk_opt_type_refs(uri, abi, tp, local_defs, global_defs, acc1);
+                let acc2 = List::fold(ifaces, acc1, |a, t| walk_type_refs(uri, t, tp, local_defs, global_defs, a));
                 walk_machine_refs(uri, mitems, tp, tapes_groups, local_defs, global_defs, acc2)
             },
         },
-        KTopItem::Effect(_, hs) => List::fold(hs, acc, |a, h| match h {
-            KHookItem::FnSig(_, _, ps, rt) => {
-                let a1 = walk_params_refs(uri, ps, Set::empty(), local_defs, global_defs, a);
-                walk_type_refs(uri, rt, Set::empty(), local_defs, global_defs, a1)
-            },
-            KHookItem::Law(ld) => walk_law_refs(uri, ld, local_defs, global_defs, a),
-        }),
+        KTopItem::Effect(_, tps, hs) => {
+            let tp = opt_tparams_set(tps);
+            let acc1 = walk_generics_refs(uri, v2_generic_params(tps), local_defs, global_defs, acc);
+            List::fold(hs, acc1, |a, h| match h {
+                KHookItem::FnSig(_, _, ps, rt) => {
+                    let a1 = walk_params_refs(uri, ps, tp, local_defs, global_defs, a);
+                    walk_type_refs(uri, rt, tp, local_defs, global_defs, a1)
+                },
+                KHookItem::Law(ld) => walk_law_refs(uri, ld, local_defs, global_defs, a),
+            })
+        },
         KTopItem::Law(ld) => walk_law_refs(uri, ld, local_defs, global_defs, acc),
         KTopItem::Mapping(_, a, b, _) => {
             let acc1 = walk_type_refs(uri, a, Set::empty(), local_defs, global_defs, acc);

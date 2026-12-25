@@ -104,7 +104,7 @@ import verify::{
     check_handlers,
     collection_sig,
     decl_subst,
-    declared_abi,
+    declared_abis_of,
     elem_type,
     entry_tapes,
     field_binds,
@@ -1719,12 +1719,15 @@ fn qualified(env: VerifyEnv, n: Str, op: Str, arity: U64, s: Elab) -> Result<(Fn
 // The `abi` that the type `t` declares, if it is the `abi` of `bound` at other arguments. An argument that
 // inference left open is not compared.
 fn other_abi(env: VerifyEnv, t: KType, bound: KType) -> Option<KType> {
-    let own = declared_abi(env, t)?;
-    if own == bound || ty_head(own).0 != ty_head(bound).0 || has_open(own) || has_open(bound) {
-        Option::None
-    } else {
-        Option::Some(own)
-    }
+    let target = ty_head(bound).0;
+    List::fold(declared_abis_of(env, t), Option::None, |found, own| match found {
+        Option::Some(_) => found,
+        Option::None => if own == bound || ty_head(own).0 != target || has_open(own) || has_open(bound) {
+            Option::None
+        } else {
+            Option::Some(own)
+        },
+    })
 }
 
 // The `abi` that the argument of each bounded parameter declares, with its bound, where the two differ.
@@ -2653,26 +2656,34 @@ fn elab_body(env: VerifyEnv, m: KType, decls: List<KFieldDecl>, b: KRuleBody, s:
 }
 
 fn elab_rule(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<KRuleDecl, Str> {
-    let KRuleDecl::Rule(n, ps, rt, body, wh) = rd;
-    let decls = Map::get_or(env.machines, ty_head(m).0, []);
-    let owned = entry_tapes(env, m, rule_source(rd));
-    let from = match rule_body_trans(body) {
-        Option::Some((p, _)) => state_scope(env, p, m, new_elab(env))?,
-        Option::None => (Map::empty(), new_elab(env)),
-    };
-    let (head, s1) = List::fold(rule_body_diffs(body), Result::Ok(from), |acc, d| {
-        let (binds, s) = acc?;
-        let (tape, p) = match d {
-            KTapeDiff::Read(t, p) | KTapeDiff::Write(t, p, _) => (t, p),
-        };
-        let (own, s2) = pattern(env, p, matched_type(env, p, needed(Map::get(owned, tape))?), Map::empty(), s)?;
-        join_binds(own, binds, s2)
-    })?;
-    let scope = bind_vars(bind_vars(bind_vars(env, head_tapes(env, rule_body_diffs(body), owned)), head), param_binds(rule_params_vec(ps)));
-    let (clauses, inner, s3) = elab_opt_where(scope, wh, rt, s1)?;
-    let (out, s4) = elab_body(inner, m, decls, body, s3)?;
-    let s5 = finished(env, s4)?;
-    Result::Ok(KRuleDecl::Rule(n, ps, rt, settle_body(out, s5), settle_opt_block(clauses, s5)))
+    match rd {
+        KRuleDecl::Pure(n, ps, rt, expr) => {
+            let owned = entry_tapes(env, m, "");
+            let scope = bind_vars(bind_vars(env, owned), param_binds(rule_params_vec(ps)));
+            Result::Ok(KRuleDecl::Pure(n, ps, rt, elab_closed(scope, expr, rt)?))
+        },
+        KRuleDecl::Rule(n, ps, rt, body, wh) => {
+            let decls = Map::get_or(env.machines, ty_head(m).0, []);
+            let owned = entry_tapes(env, m, rule_source(rd));
+            let from = match rule_body_trans(body) {
+                Option::Some((p, _)) => state_scope(env, p, m, new_elab(env))?,
+                Option::None => (Map::empty(), new_elab(env)),
+            };
+            let (head, s1) = List::fold(rule_body_diffs(body), Result::Ok(from), |acc, d| {
+                let (binds, s) = acc?;
+                let (tape, p) = match d {
+                    KTapeDiff::Read(t, p) | KTapeDiff::Write(t, p, _) => (t, p),
+                };
+                let (own, s2) = pattern(env, p, matched_type(env, p, needed(Map::get(owned, tape))?), Map::empty(), s)?;
+                join_binds(own, binds, s2)
+            })?;
+            let scope = bind_vars(bind_vars(bind_vars(env, head_tapes(env, rule_body_diffs(body), owned)), head), param_binds(rule_params_vec(ps)));
+            let (clauses, inner, s3) = elab_opt_where(scope, wh, rt, s1)?;
+            let (out, s4) = elab_body(inner, m, decls, body, s3)?;
+            let s5 = finished(env, s4)?;
+            Result::Ok(KRuleDecl::Rule(n, ps, rt, settle_body(out, s5), settle_opt_block(clauses, s5)))
+        },
+    }
 }
 
 // Each rule is first checked with its dead code, whose types the program leaves out.
@@ -2892,9 +2903,9 @@ partial fn elab_item(env: VerifyEnv, graph: Map<Str, List<Str>>, it: KTopItem) -
                 KMachineDecl::Typed(at, m, sg, sees, ev, items) => KMachineDecl::Typed(at, m, sg, sees, ev, elab_machine_items(scope, whole, items)?),
             }))
         },
-        KTopItem::Effect(n, hs) => {
-            let scope = new VerifyEnv { ..env, effect_scope: n };
-            Result::Ok(KTopItem::Effect(n, List::fold(hs, Result::Ok([]), |acc, h| {
+        KTopItem::Effect(n, gps, hs) => {
+            let scope = new VerifyEnv { ..with_params(env, v2_generic_params(gps)), effect_scope: n };
+            Result::Ok(KTopItem::Effect(n, gps, List::fold(hs, Result::Ok([]), |acc, h| {
                 let out = acc?;
                 match h {
                     KHookItem::Law(l) => Result::Ok(out ++ [KHookItem::Law(elab_law(scope, l)?)]),

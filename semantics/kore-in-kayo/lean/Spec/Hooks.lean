@@ -15,7 +15,6 @@ public import Spec.BuiltinsJson
 public import Spec.BuiltinsWorld
 public import Spec.HookViews
 public import Spec.BuiltinsFloat
-public import Spec.Matching
 public import Spec.Pretty
 public import Spec.BuiltinsRangemap
 public import Spec.BuiltinsToken

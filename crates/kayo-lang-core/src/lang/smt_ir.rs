@@ -2749,7 +2749,7 @@ impl Plan {
                 cases,
             });
         }
-        for hook in &core.hooks {
+        for hook in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
             for law in &hook.laws {
                 plan.laws.push(Law {
                     name: format!("{}::{}", hook.name, law.name),

@@ -1,6 +1,6 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
 import theory::{Coll, Theory, has_vars, reading, var_key};
-import signature::{SymInfo, has, has_attr, lit_body, simplification_attr};
+import signature::{SymInfo, bare, has, has_attr, lit_body, simplification_attr};
 import domain::{hook_name};
 import builtins_int::{HVal, bool_literal, int_literal, int_max, int_min};
 import builtins_scalar::{encode};
@@ -1135,37 +1135,6 @@ partial fn has_range(th: Theory, t: KorePattern) -> Bool {
     }
 }
 
-partial fn touch_walk(th: Theory, p: KorePattern, t: KorePattern, acc: Option<List<(Str, KorePattern)>>) -> Option<List<(Str, KorePattern)>> {
-    match acc {
-        Option::None => Option::None,
-        Option::Some(xs) => match p {
-            KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => Option::Some(List::push(xs, (var_key(n, s), t))),
-            KorePattern::And(_, ps) => List::fold(ps, acc, |a, q| touch_walk(th, q, t, a)),
-            KorePattern::App(KoreApp::App(f, _, ps)) => if p == t {
-                acc
-            } else if range_app(th, t) && !has_vars(p) && apart_keys(th, t, p) {
-                acc
-            } else if range_app(th, t) || (Map::contains(th.coll_syms, f) && has_range(th, t)) {
-                Option::None
-            } else {
-                match t {
-                    KorePattern::App(KoreApp::App(g, _, qs)) => if f == g && List::len(ps) == List::len(qs) {
-                        let (out, _) = List::fold(ps, (acc, qs), |(a, rest), q| match rest {
-                            [r, more @ ..] => (touch_walk(th, q, r, a), more),
-                            [] => (a, []),
-                        });
-                        out
-                    } else {
-                        acc
-                    },
-                    _ => acc,
-                }
-            },
-            _ => acc,
-        },
-    }
-}
-
 fn clash(b: Basis, xs: List<Seg>, ys: List<Seg>, k: Int) -> Bool {
     match (search(xs, k), search(ys, k)) {
         (Option::Some(x), Option::Some(y)) => rm_compare(b, rm_payload(x), rm_payload(y)) == Option::Some(false),
@@ -1202,17 +1171,6 @@ fn maps_differ(th: Theory, a: KorePattern, c: KorePattern) -> Bool {
     }
 }
 
-pub fn range_touch(th: Theory, lhs: KorePattern, state: KorePattern) -> Bool {
-    if !th.range_on || th.range_decls == [] {
-        false
-    } else {
-        match touch_walk(th, lhs, state, Option::Some([])) {
-            Option::None => true,
-            Option::Some(binds) => List::fold(binds, false, |acc, (k, x)| acc || List::fold(binds, false, |found, (k2, y)| found || (k == k2 && x != y && (has_range(th, x) || has_range(th, y)) && !maps_differ(th, x, y) && !apart_keys(th, x, y)))),
-        }
-    }
-}
-
 pub fn range_step_open(th: Theory, p: KorePattern) -> Bool {
     th.range_on && th.range_decls != [] && !facts_read(th) && has_range(th, p)
 }
@@ -1222,7 +1180,7 @@ fn support(b: Basis, p: KorePattern) -> Option<List<Seg>> {
         Option::Some(i) => Option::Some([Seg::Seg(i, i + 1, p)]),
         Option::None => match p {
             KorePattern::App(KoreApp::App(h, [], [KorePattern::App(KoreApp::App(g, gs, qs))])) => match Map::get(b.th.syms, g) {
-                Option::Some(SymInfo::Sym([], _, s)) => if named(b, h, [s], item_sort(), "RANGEMAP.choice") && reading(b.th, "rangemap-choice-key-or-range") == Option::Some("choice-key") && origin(b, b.source, "INT.Int") {
+                Option::Some(SymInfo::Sym([], _, s)) => if named(b, h, [s], item_sort(), "RANGEMAP.choice") && chosen_sort(b) != Option::None && origin(b, b.source, "INT.Int") {
                     match decoded(b, s, KorePattern::App(KoreApp::App(g, gs, qs))) {
                         Option::Some([]) => Option::None,
                         Option::Some(xs) => Option::Some(xs),
@@ -1238,10 +1196,87 @@ fn support(b: Basis, p: KorePattern) -> Option<List<Seg>> {
     }
 }
 
-pub fn apart_keys(th: Theory, p: KorePattern, q: KorePattern) -> Bool {
+fn apart_keys(th: Theory, p: KorePattern, q: KorePattern) -> Bool {
     let b = basis(th);
     unique_injection(b) && one_injection(b) && match (support(b, p), support(b, q)) {
         (Option::Some(xs), Option::Some(ys)) => separated(xs, ys),
         _ => false,
     }
+}
+
+fn chosen_sort(b: Basis) -> Option<KoreSort> {
+    match reading(b.th, "rangemap-choice-key-or-range") {
+        Option::Some("choice-key") => Option::Some(b.source),
+        Option::Some("choice-range") => Option::Some(range_sort()),
+        _ => Option::None,
+    }
+}
+
+fn related(b: Basis, s: KoreSort, t: KoreSort) -> Bool {
+    s == t || List::fold(b.th.subsorts, false, |acc, (lo, hi)| acc || (lo == s && hi == t) || (lo == t && hi == s))
+}
+
+fn literal_kept(b: Basis, y: KorePattern, s: KoreSort, raw: Str) -> Bool {
+    held(b.th, KorePattern::Dv(s, raw)) || int_of(b, y) != Option::None || scalar(b, "STRING.String", y) != Option::None || scalar(b, "BOOL.Bool", y) != Option::None
+}
+
+fn alien_choice(b: Basis, x: KorePattern, y: KorePattern) -> Bool {
+    chosen_from(b, x) != [] && unique_injection(b) && domain_of(b, item_sort()) != Option::Some("INT.Int") && match (chosen_sort(b), y) {
+        (Option::Some(home), KorePattern::App(KoreApp::App("inj", [s, k], [KorePattern::Dv(t, raw)]))) => k == item_sort() && s == t && s != k && subsorted(b, s) && !related(b, s, home) && literal_kept(b, y, s, raw),
+        _ => false,
+    }
+}
+
+pub fn ranged(th: Theory, x: KorePattern, y: KorePattern) -> Bool {
+    th.range_on && (has_range(th, x) || has_range(th, y))
+}
+
+fn range_under(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
+    let b = basis(th);
+    if choice_equal(th, x, y) == Option::Some(true) {
+        Option::Some(true)
+    } else if maps_differ(th, x, y) || apart_keys(th, x, y) || (one_injection(b) && (alien_choice(b, x, y) || alien_choice(b, y, x))) {
+        Option::Some(false)
+    } else {
+        Option::None
+    }
+}
+
+pub fn element_marked(th: Theory, f: Str) -> Bool {
+    Map::get(th.hooks, f) == Option::Some("RANGEMAP.elementRng") && has(["injective-word", "injectivity-unless-equated"], Map::get_or(th.readings, "rangemap-element-injective", "rest")) && List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(g, _), _, _, attrs) => f == g && bare(attrs, "injective"),
+        _ => false,
+    })
+}
+
+pub fn choice_unread(th: Theory, x: KorePattern, y: KorePattern) -> Bool {
+    !has(["choice-key", "choice-range"], Map::get_or(th.readings, "rangemap-choice-key-or-range", "")) && (has_choice(th, x) || has_choice(th, y))
+}
+
+fn choosing(th: Theory, way: Str) -> Theory {
+    new Theory { ..th, readings: Map::insert(th.readings, "rangemap-choice-key-or-range", way) }
+}
+
+pub fn range_equal(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
+    if choice_unread(th, x, y) {
+        let one = range_under(choosing(th, "choice-key"), x, y);
+        if range_under(choosing(th, "choice-range"), x, y) == one {
+            one
+        } else {
+            Option::None
+        }
+    } else {
+        range_under(th, x, y)
+    }
+}
+
+partial fn holds_key(b: Basis, p: KorePattern) -> Bool {
+    int_of(b, p) != Option::None || match p {
+        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, false, |acc, x| acc || holds_key(b, x)),
+        _ => false,
+    }
+}
+
+pub fn split_unread(th: Theory, l: KorePattern, t: KorePattern) -> Bool {
+    range_step_open(th, t) || (th.explicit && ranged(th, l, t) && (reading(th, "injective-attribute-meaning") == Option::None || (reading(th, "rangemap-choice-which-key") == Option::None && holds_key(basis(th), l))))
 }

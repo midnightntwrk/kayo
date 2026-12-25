@@ -706,6 +706,66 @@ def MAX_CODE : Int :=
   | .ok v => v
   | .refused _ => default
 
+def FLOAT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "FLOAT.Float") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def ROOT_LIMIT : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (131072 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def LITERAL_CHARS : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "0123456789.+-eEfFdDpPxXNaIinty") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def FORM_BOTH : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (0 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def FORM_PRODUCTIONS : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (1 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def FORM_PROSE : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (2 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def EXPONENT_LIMIT : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (100000 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def RESULT_BITS : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (16777216 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def WRITTEN_OUT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "#written") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def PINNED_FLOATS : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "#pinned-floats") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def BYTES_CAP : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (65536 : Int)) : KayoRes Int) with
@@ -784,6 +844,18 @@ def MAX_MADE : Int :=
   | .ok v => v
   | .refused _ => default
 
+def NEEDS : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "#needs") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def KEYS_ASKED : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "#keys-asked") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def WIDE_LE : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (0 : Int)) : KayoRes Int) with
@@ -793,54 +865,6 @@ def WIDE_LE : Int :=
 def WIDE_BE : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (1 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def FLOAT : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "FLOAT.Float") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def ROOT_LIMIT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (131072 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def LITERAL_CHARS : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "0123456789.+-eEfFdDpPxXNaIinty") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def FORM_BOTH : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (0 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def FORM_PRODUCTIONS : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (1 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def FORM_PROSE : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (2 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def EXPONENT_LIMIT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (100000 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def RESULT_BITS : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (16777216 : Int)) : KayoRes Int) with
   | .ok v => v
   | .refused _ => default
 
@@ -985,12 +1009,6 @@ def MAX_FUEL : Int :=
 def MAX_STATES : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (2000 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def NEEDS : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "#needs") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
@@ -1558,6 +1576,12 @@ def T290 : String :=
   | .ok v => v
   | .refused _ => default
 
+def FLOAT_MATCH : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "float-match") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def DECLARED : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "hook-at-declared-sort") : KayoRes String) with
@@ -1590,7 +1614,7 @@ def NAMELESS : (List String) :=
 
 def SWEPT : (List String) :=
   let __kayo_hooks := __KayoHooks.empty
-  match ((pure ["undecided-match", "equated-constructor", "coll-match", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent"]) : KayoRes (List String)) with
+  match ((pure ["undecided-match", "equated-constructor", "coll-match", "float-match", "total-bottom", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent"]) : KayoRes (List String)) with
   | .ok v => v
   | .refused _ => default
 

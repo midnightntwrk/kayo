@@ -123,7 +123,14 @@ pub(super) fn abi_type(
     m: &CoreMachine,
     sets: &AdmittedStates,
 ) -> Result<Option<TypeExpr>, LeanUnsupported> {
-    let types = restricted(core, m, sets, &m.abi, |t| t.abi.iter().cloned().collect())?;
+    let own: Vec<&TypeExpr> = m.abi_ifaces(core).collect();
+    let types = restricted(core, m, sets, own, |t| {
+        t.ifaces
+            .iter()
+            .filter(|ty| core.is_abi_iface(ty))
+            .cloned()
+            .collect()
+    })?;
     Ok(types.into_iter().next())
 }
 
@@ -640,7 +647,7 @@ fn variant_fields(kind: &VariantKind) -> Vec<(String, TypeExpr)> {
 fn hook_premises(wf: &mut Wf<'_>) -> Result<Vec<String>, LeanUnsupported> {
     let core = wf.core;
     let mut premises = Vec::new();
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         for f in &h.fns {
             let p = wf.var();
             let result = wf.of(&core.value_type(&f.ret_ty), &format!("{p}.2"))?;

@@ -5,7 +5,7 @@ extern crate alloc;
 pub mod float;
 pub use float::{KayoF32, KayoF64};
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::{
     cmp::Ordering,
     fmt,
@@ -497,6 +497,263 @@ impl fmt::LowerHex for KayoInt {
     }
 }
 
+/// Precomputed line-start table for `O(log L)` byte-offset to 1-based `(line, col)` lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineIndex {
+    line_starts: Vec<usize>,
+}
+
+impl LineIndex {
+    /// Builds a line-start index over `src` in one linear pass.
+    #[must_use]
+    pub fn new(src: &str) -> Self {
+        let mut line_starts = Vec::with_capacity(1 + src.len() / 32);
+        line_starts.push(0);
+        for (i, &b) in src.as_bytes().iter().enumerate() {
+            if b == b'\n' {
+                line_starts.push(i + 1);
+            }
+        }
+        Self { line_starts }
+    }
+
+    /// Computes 1-based `(line, col)` (Unicode scalar column) for `byte_offset` in `src`.
+    #[must_use]
+    pub fn line_col(&self, src: &str, byte_offset: usize) -> (u64, u64) {
+        let mut clamped = byte_offset.min(src.len());
+        while clamped > 0 && !src.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        let line_idx = self
+            .line_starts
+            .partition_point(|&start| start <= clamped)
+            .saturating_sub(1);
+        let line_start = self.line_starts.get(line_idx).copied().unwrap_or(0);
+        let col = src[line_start..clamped].chars().count() + 1;
+        ((line_idx + 1) as u64, col as u64)
+    }
+}
+
+/// Flat read-only syntax node stored in [`SyntaxArena`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SyntaxArenaNode {
+    /// Node kind label (nonterminal name for interior nodes, token name or `"Lit"` for leaves).
+    pub kind: String,
+    /// Whether this node is a leaf token (`true`) or an interior reduction (`false`).
+    pub is_leaf: bool,
+    /// Trimmed start byte offset in [`SyntaxArena::source`] (inclusive).
+    pub start: u64,
+    /// Trimmed end byte offset in [`SyntaxArena::source`] (exclusive).
+    pub end: u64,
+    /// 1-based start line of `start`.
+    pub line: u64,
+    /// 1-based Unicode scalar start column of `start`.
+    pub col: u64,
+    /// Start index in [`SyntaxArena::children_pool`] for direct children.
+    pub child_start: u32,
+    /// Number of direct children in [`SyntaxArena::children_pool`].
+    pub child_len: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+struct SyntaxArenaData {
+    src: String,
+    root: u64,
+    nodes: Vec<SyntaxArenaNode>,
+    children: Vec<u64>,
+}
+
+/// Flat index-based read-only Concrete Syntax Tree arena shared by `CoreEval`, Native, and Wasm.
+///
+/// Cloning is `O(1)` (`Arc` handle) and every node/child/span/leaf-text query is `O(1)` indexed
+/// with zero `origin_stack` / `span_of` dependency.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+pub struct SyntaxArena(Arc<SyntaxArenaData>);
+
+impl SyntaxArena {
+    /// Creates an empty [`SyntaxArena`] backed by `src`.
+    #[must_use]
+    pub fn new(src: impl Into<String>) -> Self {
+        let src = src.into();
+        let approx = (src.len() / 4).max(16);
+        Self(Arc::new(SyntaxArenaData {
+            src,
+            root: 0,
+            nodes: Vec::with_capacity(approx),
+            children: Vec::with_capacity(approx),
+        }))
+    }
+
+    /// Appends a leaf token node and returns its dense `u64` node ID.
+    pub fn push_leaf(
+        &mut self,
+        kind: impl Into<String>,
+        start: usize,
+        end: usize,
+        line: u64,
+        col: u64,
+    ) -> u64 {
+        let data = Arc::make_mut(&mut self.0);
+        let id = data.nodes.len() as u64;
+        data.nodes.push(SyntaxArenaNode {
+            kind: kind.into(),
+            is_leaf: true,
+            start: start as u64,
+            end: end as u64,
+            line,
+            col,
+            child_start: 0,
+            child_len: 0,
+        });
+        id
+    }
+
+    /// Appends an interior node with `children` and returns its dense `u64` node ID.
+    pub fn push_node(
+        &mut self,
+        kind: impl Into<String>,
+        children: &[u64],
+        start: usize,
+        end: usize,
+        line: u64,
+        col: u64,
+    ) -> u64 {
+        let data = Arc::make_mut(&mut self.0);
+        let child_start = u32::try_from(data.children.len()).unwrap_or(u32::MAX);
+        data.children.extend_from_slice(children);
+        let child_len = u32::try_from(children.len()).unwrap_or(u32::MAX);
+        let id = data.nodes.len() as u64;
+        data.nodes.push(SyntaxArenaNode {
+            kind: kind.into(),
+            is_leaf: false,
+            start: start as u64,
+            end: end as u64,
+            line,
+            col,
+            child_start,
+            child_len,
+        });
+        id
+    }
+
+    /// Sets the root node ID of this arena.
+    pub fn set_root(&mut self, root: u64) {
+        Arc::make_mut(&mut self.0).root = root;
+    }
+
+    /// Returns the root node ID.
+    #[must_use]
+    pub fn root(&self) -> u64 {
+        self.0.root
+    }
+
+    /// Returns the total number of nodes (interior + leaf tokens) in the arena.
+    #[must_use]
+    pub fn node_count(&self) -> u64 {
+        self.0.nodes.len() as u64
+    }
+
+    /// Returns the backing source text.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.0.src
+    }
+
+    /// Returns the flat node slice.
+    #[must_use]
+    pub fn nodes(&self) -> &[SyntaxArenaNode] {
+        &self.0.nodes
+    }
+
+    /// Returns the flat child-index pool.
+    #[must_use]
+    pub fn children_pool(&self) -> &[u64] {
+        &self.0.children
+    }
+
+    /// Returns the [`SyntaxArenaNode`] at `id`, if in bounds.
+    #[must_use]
+    pub fn node(&self, id: u64) -> Option<&SyntaxArenaNode> {
+        usize::try_from(id).ok().and_then(|i| self.0.nodes.get(i))
+    }
+
+    /// Returns the kind label of node `id` (or `""` if out of bounds).
+    #[must_use]
+    pub fn node_kind(&self, id: u64) -> &str {
+        self.node(id).map_or("", |n| n.kind.as_str())
+    }
+
+    /// Returns `true` iff node `id` exists and is a leaf token.
+    #[must_use]
+    pub fn node_is_leaf(&self, id: u64) -> bool {
+        self.node(id).is_some_and(|n| n.is_leaf)
+    }
+
+    /// Returns `(start, end, line, col)` for node `id` (or `(0, 0, 0, 0)` if out of bounds).
+    #[must_use]
+    pub fn node_span(&self, id: u64) -> (u64, u64, u64, u64) {
+        self.node(id)
+            .map_or((0, 0, 0, 0), |n| (n.start, n.end, n.line, n.col))
+    }
+
+    /// Returns the number of direct children of node `id` (`0` for leaves or out of bounds).
+    #[must_use]
+    pub fn child_count(&self, id: u64) -> u64 {
+        self.node(id).map_or(0, |n| u64::from(n.child_len))
+    }
+
+    /// Returns the `idx`-th direct child node ID of node `id` in `O(1)`.
+    #[must_use]
+    pub fn child_at(&self, id: u64, idx: u64) -> Option<u64> {
+        let n = self.node(id)?;
+        if idx >= u64::from(n.child_len) {
+            return None;
+        }
+        let pos = usize::try_from(u64::from(n.child_start).checked_add(idx)?).ok()?;
+        self.0.children.get(pos).copied()
+    }
+
+    /// Returns the ordered direct child node IDs of node `id`.
+    #[must_use]
+    pub fn children(&self, id: u64) -> Vec<u64> {
+        let Some(n) = self.node(id) else {
+            return Vec::new();
+        };
+        let start = n.child_start as usize;
+        let Some(end) = start.checked_add(n.child_len as usize) else {
+            return Vec::new();
+        };
+        self.0
+            .children
+            .get(start..end)
+            .map_or_else(Vec::new, <[u64]>::to_vec)
+    }
+
+    /// Returns the raw non-trivia text slice of leaf node `id` (or `""` if interior/out of bounds).
+    #[must_use]
+    pub fn leaf_text(&self, id: u64) -> &str {
+        let Some(n) = self.node(id) else {
+            return "";
+        };
+        if !n.is_leaf {
+            return "";
+        }
+        let Ok(s) = usize::try_from(n.start) else {
+            return "";
+        };
+        let Ok(e) = usize::try_from(n.end) else {
+            return "";
+        };
+        self.0.src.get(s..e).unwrap_or("")
+    }
+}
+
+impl KayoMeasure for SyntaxArena {
+    fn kayo_measure(&self) -> KayoInt {
+        REFUSED_MEASURE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::KayoInt as Z;
@@ -605,7 +862,7 @@ mod tests {
             for b in [wide.clone(), -wide.clone(), Z::from(3), Z::from(-3)] {
                 for euclid in [false, true] {
                     let (q, r) = a.clone().divide(b.clone(), euclid).expect("nonzero");
-                    assert_eq!(q * b.clone() + r.clone(), a);
+        assert_eq!(q * b.clone() + r.clone(), a);
                     assert!(r < b.clone().max(-b.clone()) && r > b.clone().min(-b.clone()));
                     if euclid {
                         assert!(!r.negative());
@@ -615,5 +872,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn line_index_and_syntax_arena_o1_queries() {
+        use super::{LineIndex, SyntaxArena};
+        use alloc::vec;
+
+        let src = "let x = 1;\nlet λ = x;\n";
+        let idx = LineIndex::new(src);
+        assert_eq!(idx.line_col(src, 0), (1, 1));
+        assert_eq!(idx.line_col(src, 4), (1, 5));
+        assert_eq!(idx.line_col(src, 11), (2, 1));
+        assert_eq!(idx.line_col(src, 15), (2, 5));
+        assert_eq!(idx.line_col(src, 17), (2, 6));
+        assert_eq!(idx.line_col(src, src.len()), (3, 1));
+
+        let mut arena = SyntaxArena::new(src);
+        let id_x = arena.push_leaf("Ident", 4, 5, 1, 5);
+        let id_lam = arena.push_leaf("Ident", 15, 17, 2, 5);
+        let root = arena.push_node("Prog", &[id_x, id_lam], 4, 17, 1, 5);
+        arena.set_root(root);
+
+        assert_eq!(arena.root(), root);
+        assert_eq!(arena.node_count(), 3);
+        assert_eq!(arena.source(), src);
+        assert!(arena.node_is_leaf(id_x));
+        assert!(!arena.node_is_leaf(root));
+        assert_eq!(arena.node_kind(id_x), "Ident");
+        assert_eq!(arena.node_kind(root), "Prog");
+        assert_eq!(arena.node_span(id_x), (4, 5, 1, 5));
+        assert_eq!(arena.node_span(id_lam), (15, 17, 2, 5));
+        assert_eq!(arena.node_span(99), (0, 0, 0, 0));
+        assert_eq!(arena.leaf_text(id_x), "x");
+        assert_eq!(arena.leaf_text(id_lam), "λ");
+        assert_eq!(arena.leaf_text(root), "");
+        assert_eq!(arena.child_count(root), 2);
+        assert_eq!(arena.child_at(root, 0), Some(id_x));
+        assert_eq!(arena.child_at(root, 1), Some(id_lam));
+        assert_eq!(arena.child_at(root, 2), None);
+        assert_eq!(arena.children(root), vec![id_x, id_lam]);
+        assert_eq!(arena.children(id_x), vec![]);
     }
 }

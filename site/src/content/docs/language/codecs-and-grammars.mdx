@@ -1,0 +1,100 @@
+---
+title: Codecs, Grammars & Formatting
+description: Bidirectional mapping bitfields, stratified Tiers A–C grammar blocks, lossless Cst<T>, and co-located format blocks.
+---
+
+`kayo-lang` keeps data definitions (`struct` / `enum`) separate from wire and syntax codecs using two bidirectional constructs that share one `: Input <-> Output` shape:
+
+- **`mapping : A <-> B`** — flat, non-recursive value bijections (bitfields or AST↔IR maps) emitting `*_decode`, `*_encode`, and zero-`sorry` Lean roundtrip theorems.
+- **`grammar : Source <-> Ast`** — sequential stream codecs emitting `*_parse`, `*_unparse`, `*_highlight`, lossless `Cst<T>` / `Span` provenance, Tree-sitter/TextMate bundles, `kayo fmt`, and `kayo lsp`.
+
+## Flat codecs (`mapping` & `bits!`)
+
+```kayo
+enum Instr {
+    Nop,
+    Ld { dst: U8, src: U8 },
+    Halt,
+}
+
+mapping sm83_op : U8 <-> Instr {
+    0                        <-> Instr::Nop,
+    118                      <-> Instr::Halt,
+    bits![1:2, dst:3, src:3] <-> Instr::Ld { dst, src },
+}
+
+test mapping_bits_codec {
+    // 75 = 0b01_001_011 -> Ld { dst: 1, src: 3 }
+    let decoded   = sm83_op_decode(75);
+    let reencoded = sm83_op_encode(Instr::Ld { dst: 1, src: 3 });
+    (decoded, reencoded)
+}
+```
+
+The compiler statically checks target `enum` exhaustiveness and `bits!` width sums. Lean extraction emits both `*_encode_decode_canonical` and `*_decode_encode_roundtrip` theorems automatically.
+
+## Reusable token bundles (`tokens`)
+
+Compose lexers cleanly via spread (`..CommonLex`) and attach syntax-highlighting scopes with `#[highlight(...)]`:
+
+```kayo
+tokens CommonLex {
+    #[skip]  Ws    = "[ \t\r\n]+",
+             Num   : Int = "[0-9]+",
+             Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+tokens HexLex {
+    ..CommonLex,
+    #[highlight(hex)] Hex : Int = "0x[0-9a-fA-F]+",
+}
+```
+
+All token regular expressions compile to bounded, backtracking-free byte-level DFAs (`TokenDfa` / dense `FastDfa`), guaranteeing linear-time `O(n)` scanning across `CoreEval`, `Native`, `Lean`, and `kayo fmt`.
+
+## Bidirectional grammars (`grammar`)
+
+```kayo
+enum Arith {
+    Lit(Int),
+    Var(Str),
+    Neg(Arith),
+    Add(Arith, Arith),
+    Sub(Arith, Arith),
+    Mul(Arith, Arith),
+}
+
+grammar MiniArith : CommonLex <-> Arith {
+    "(" a ")" <-> a;
+    Num(n)    <-> Arith::Lit(n);
+    Ident(x)  <-> Arith::Var(x);
+    "-" a     <-> Arith::Neg(a);
+    a "*" b   <-> Arith::Mul(a, b);
+    a "+" b   <-> Arith::Add(a, b);
+    a "-" b   <-> Arith::Sub(a, b);
+
+    precedence {
+        Arith::Neg;
+        left Arith::Mul;
+        left Arith::Add, Arith::Sub;
+    }
+}
+```
+
+Multi-nonterminal grammars group nested rules by AST type (`Expr { ... }`, `Ty { ... }`), bind children without spaces (`e:Expr`), and support separated lists (`args:{Ty ","}+`, `{Ty ","}*`).
+
+## Stratified honest-class parsing
+
+Kayo supports three parsing tiers without hiding grammar ambiguities behind ad-hoc lexer hacks:
+
+| Tier | Header Form | Capabilities & Guarantees |
+|---|---|---|
+| **Tier A (Default)** | `grammar G : MyTokens <-> Ast` | **Context-aware `LR(1)`** (Van Wyk & Schwerdfeger): the `LR(1)` automaton informs the DFA scanner of valid lookahead terminals per parser state, eliminating `>>` and contextual-keyword conflicts while remaining statically `LR(1)`. |
+| **Tier B** | `grammar G : MyScanner <-> Ast` | **World-1 scanner `machine` + `LR(1)`**: stateful lexing (`INDENT`/`DEDENT`, raw strings `r###"..."###`, nested block comments) is expressed as an ordinary Kayo `machine` with `states { Scanning, Ready(Tok), terminal Eof }`, Z3-proved disjoint. |
+| **Tier C** | `grammar G : Bytes <-> Frame` or trailing `where { requires ...; }` | **Data-dependent & binary framing**: parameterized nonterminals (`Nt(n: U32) -> Ast`) and trailing `where` guards unify length-prefixed binary wire formats and matching-tag text formats. |
+
+`hillclimb.toml` can assert a target grammar class over the lattice `"ll1" ⊂ "lr1" ⊂ "glr" ⊂ "data_dependent" ⊂ "any"` (`grammar_class = "lr1"`) and enforces per-production grammar coverage and `codec_policy` (`"roundtrip"` or `"bijective"`).
+
+## Co-located `format { ... }` blocks
+
+A `grammar` can declare a World-2 `format { ... }` block specifying spacing, `tight_inside` / `space_inside`, `line` / `soft_line` / `blank_line`, `group`, `chain`, `block` / `inline` / `indent`, and `steerable(no_trailing_sep)` rules. Because `format { ... }` lives in World 2, it is stripped from `world1_digest` and hashed separately via `fmt_policy_blake3` — tuning formatting rules never invalidates proofs or compiled execution caches.

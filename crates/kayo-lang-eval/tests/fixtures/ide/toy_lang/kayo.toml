@@ -3,6 +3,13 @@ name = "toy-lang"
 version = "0.1.0"
 entry = "main.kayo"
 
+[[grammar]]
+name = "ToyLang"
+extensions = ["toy"]
+
+[tools]
+ide = "ide_tool.kayo"
+
 [ide]
 grammar = "ToyLang"
 extensions = ["toy"]

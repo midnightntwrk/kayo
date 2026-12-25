@@ -1,0 +1,39 @@
+import acme_audit::main::{SecurityAudit};
+
+#[decreases(remaining)]
+fn str_contains_at(haystack: Str, needle: Str, idx: U64, remaining: U64) -> Bool {
+    if Str::starts_with(Str::slice(haystack, idx, Str::len(haystack)), needle) {
+        true
+    } else if remaining == 0 {
+        false
+    } else {
+        str_contains_at(haystack, needle, idx + 1, remaining - 1)
+    }
+}
+
+fn str_contains(haystack: Str, needle: Str) -> Bool {
+    let h_len = Str::len(haystack);
+    let n_len = Str::len(needle);
+    if n_len == 0 {
+        true
+    } else if n_len > h_len {
+        false
+    } else {
+        str_contains_at(haystack, needle, 0, h_len - n_len)
+    }
+}
+
+fn run_audit(files: List<(Str, Str)>) -> List<Str> {
+    List::fold(files, [], |acc, entry| {
+        let (uri, src) = entry;
+        if str_contains(src, "UNSAFE_BACKDOOR") {
+            List::push(acc, "FAIL:" ++ uri ++ ":forbidden UNSAFE_BACKDOOR")
+        } else {
+            acc
+        }
+    })
+}
+
+pub machine ToyAudit : SecurityAudit {
+    rule audit = run_audit;
+}

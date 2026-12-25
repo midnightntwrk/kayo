@@ -490,7 +490,7 @@ fn open_program<'a>(
     let missing = program
         .machines
         .iter()
-        .find(|m| !m.generic_params.is_empty() && m.abi.is_some() && !instance(&m.name));
+        .find(|m| !m.generic_params.is_empty() && m.primary_abi(&program).is_some() && !instance(&m.name));
     if let Some(m) = missing {
         return Err(no_closed_instance(&m.name));
     }
@@ -581,18 +581,587 @@ fn abi_laws(program: &CoreProgram) -> Result<Vec<LawDecl>, LangError> {
         .iter()
         .filter(|m| m.generic_params.is_empty())
     {
-        let Some(TypeExpr::Named(abi, args)) = &m.abi else {
+        for iface_ty in m.abi_ifaces(program) {
+            let TypeExpr::Named(abi, args) = iface_ty else {
+                continue;
+            };
+            let iface = program
+                .abis
+                .iter()
+                .find(|a| &a.name == abi && a.kind == super::core_ir::IfaceKind::Abi)
+                .ok_or_else(|| LangError::Backend {
+                    backend: "z3-prove",
+                    detail: format!("machine `{}` implements unknown abi `{abi}`", m.name),
+                })?;
+            let params: Vec<String> = iface
+                .generic_params
+                .iter()
+                .map(|g| g.name().to_owned())
+                .collect();
+            if params.len() != args.len() {
+                return Err(LangError::Backend {
+                    backend: "z3-prove",
+                    detail: format!(
+                        "machine `{}` implements abi `{abi}` with {} argument(s), expected {}",
+                        m.name,
+                        args.len(),
+                        params.len()
+                    ),
+                });
+            }
+            for law in iface.laws.iter().filter(|l| !l.is_premise) {
+                let mut hoisted = law.clone();
+                hoisted.name = abi_law_name(abi, &m.name, &law.name);
+                if let LawBody::ForallVal { params: ps, .. } = &mut hoisted.body {
+                    for p in ps {
+                        super::resolve::substitute(&mut p.ty, &params, args)
+                            .map_err(|e| e.at(crate::lang::span::Span::default()))?;
+                    }
+                }
+                out.push(hoisted);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// SMT law name of `effect` law `law` instantiated for implementing handler machine `machine`.
+#[must_use]
+pub fn effect_handler_law_name(effect: &str, machine: &str, law: &str) -> String {
+    format!("{effect}::{machine}::{law}")
+}
+
+fn resolve_handler_machine<'a>(
+    core: &'a CoreProgram,
+    handler_machine: &str,
+) -> Result<&'a super::core_ir::CoreMachine, LangError> {
+    if let Some(m) = core.machines.iter().find(|m| m.name == handler_machine) {
+        return Ok(m);
+    }
+    let matches: Vec<&super::core_ir::CoreMachine> = core
+        .machines
+        .iter()
+        .filter(|m| core.decl_modules.source_name(&m.name) == handler_machine)
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok(only),
+        [] => Err(LangError::Backend {
+            backend: "z3-prove",
+            detail: format!("unknown handler machine `{handler_machine}`"),
+        }),
+        many => Err(LangError::Backend {
+            backend: "z3-prove",
+            detail: format!(
+                "ambiguous handler machine `{handler_machine}` ({})",
+                many.iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }),
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+pub(crate) fn type_expr_to_core_ty(ty: &TypeExpr, core: &CoreProgram) -> CoreTy {
+    use super::core_ir::{CoreGenericArg, MachineRef};
+    match ty {
+        TypeExpr::Unit => CoreTy::Unit,
+        TypeExpr::Bool => CoreTy::Bool,
+        TypeExpr::Str => CoreTy::Str,
+        TypeExpr::Bytes => CoreTy::Bytes,
+        TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256
+        | TypeExpr::Int => CoreTy::Int(IntWidth::from_type(ty)),
+        TypeExpr::F32 => CoreTy::Float(FloatWidth::F32),
+        TypeExpr::F64 => CoreTy::Float(FloatWidth::F64),
+        TypeExpr::Option(inner) => CoreTy::Option(Box::new(type_expr_to_core_ty(inner, core))),
+        TypeExpr::List(inner) => CoreTy::List(Box::new(type_expr_to_core_ty(inner, core))),
+        TypeExpr::Set(inner) => CoreTy::Set(Box::new(type_expr_to_core_ty(inner, core))),
+        TypeExpr::Result(ok, err) => CoreTy::Result(
+            Box::new(type_expr_to_core_ty(ok, core)),
+            Box::new(type_expr_to_core_ty(err, core)),
+        ),
+        TypeExpr::Map(k, v) => CoreTy::Map(
+            Box::new(type_expr_to_core_ty(k, core)),
+            Box::new(type_expr_to_core_ty(v, core)),
+        ),
+        TypeExpr::Tuple(a, b, _) => CoreTy::Pair(
+            Box::new(type_expr_to_core_ty(a, core)),
+            Box::new(type_expr_to_core_ty(b, core)),
+        ),
+        TypeExpr::Trace(inner) => {
+            if let TypeExpr::Named(name, args) = inner.as_ref() {
+                CoreTy::Trace(MachineRef {
+                    name: name.clone(),
+                    args: args
+                        .iter()
+                        .map(|a| {
+                            if let TypeExpr::ConstNat(e) = a {
+                                CoreGenericArg::Nat(e.clone())
+                            } else {
+                                CoreGenericArg::Type(type_expr_to_core_ty(a, core))
+                            }
+                        })
+                        .collect(),
+                    states: None,
+                })
+            } else {
+                CoreTy::List(Box::new(type_expr_to_core_ty(inner, core)))
+            }
+        }
+        TypeExpr::Pool(inner) => {
+            if let TypeExpr::Named(name, _) = inner.as_ref() {
+                CoreTy::Struct(format!("__pool_{name}"), Vec::new())
+            } else {
+                type_expr_to_core_ty(inner, core)
+            }
+        }
+        TypeExpr::ConstNat(e) => CoreTy::Nat(e.clone()),
+        TypeExpr::MachineStates(inner, _) => type_expr_to_core_ty(inner, core),
+        TypeExpr::Named(name, args) => {
+            let core_args: Vec<CoreTy> = args
+                .iter()
+                .map(|a| type_expr_to_core_ty(a, core))
+                .collect();
+            if core.enums.iter().any(|e| e.name == *name) {
+                CoreTy::Enum(name.clone(), core_args)
+            } else {
+                CoreTy::Struct(name.clone(), core_args)
+            }
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn substitute_core_ty(ty: &mut CoreTy, map: &BTreeMap<String, CoreTy>) {
+    use super::core_ir::CoreGenericArg;
+    if map.is_empty() {
+        return;
+    }
+    match ty {
+        CoreTy::TypeParam(name) => {
+            if let Some(replacement) = map.get(name) {
+                *ty = replacement.clone();
+            }
+        }
+        CoreTy::Struct(name, args) if args.is_empty() => {
+            if let Some(replacement) = map.get(name) {
+                *ty = replacement.clone();
+            }
+        }
+        CoreTy::Struct(_, args) | CoreTy::Enum(_, args) => {
+            for a in args {
+                substitute_core_ty(a, map);
+            }
+        }
+        CoreTy::List(inner) | CoreTy::Option(inner) | CoreTy::Set(inner) => {
+            substitute_core_ty(inner, map);
+        }
+        CoreTy::Pair(a, b) | CoreTy::Result(a, b) | CoreTy::Map(a, b) => {
+            substitute_core_ty(a, map);
+            substitute_core_ty(b, map);
+        }
+        CoreTy::MachineState(mref)
+        | CoreTy::Trace(mref)
+        | CoreTy::Step(mref)
+        | CoreTy::Tapes(mref) => {
+            for a in &mut mref.args {
+                if let CoreGenericArg::Type(t) = a {
+                    substitute_core_ty(t, map);
+                }
+            }
+        }
+        CoreTy::Unit
+        | CoreTy::Bool
+        | CoreTy::Str
+        | CoreTy::Bytes
+        | CoreTy::Int(_)
+        | CoreTy::Float(_)
+        | CoreTy::Nat(_) => {}
+    }
+}
+
+struct EffectLawRewriter<'a> {
+    implemented_effects: &'a BTreeSet<String>,
+    synth_fns: &'a BTreeMap<String, String>,
+    ty_params: &'a [String],
+    ty_args: &'a [TypeExpr],
+    core_ty_map: &'a BTreeMap<String, CoreTy>,
+}
+
+impl EffectLawRewriter<'_> {
+    fn rewrite_ty(&self, ty: &mut CoreTy) {
+        substitute_core_ty(ty, self.core_ty_map);
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive CoreExpr rewrite across all expression forms"
+    )]
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn rewrite_expr(&self, expr: &mut Expr) -> Result<(), LangError> {
+        use super::core_ir::{CalleeTarget, CoreGenericArg, QualTarget, QueryClause};
+        match expr {
+            Expr::Unconstrained(ty)
+            | Expr::Unit(ty)
+            | Expr::Int(_, ty)
+            | Expr::BigInt(_, ty)
+            | Expr::Float(_, _, ty)
+            | Expr::Bool(_, ty)
+            | Expr::Str(_, ty)
+            | Expr::Var(_, ty)
+            | Expr::Const(_, ty)
+            | Expr::ConstParam { ty, .. }
+            | Expr::None(ty) => self.rewrite_ty(ty),
+            Expr::Coerce {
+                value, result_ty, ..
+            } => {
+                self.rewrite_expr(value)?;
+                self.rewrite_ty(result_ty);
+            }
+            Expr::Tuple(a, b, ty) => {
+                self.rewrite_expr(a)?;
+                self.rewrite_expr(b)?;
+                self.rewrite_ty(ty);
+            }
+            Expr::Quantifier {
+                pred, result_ty, ..
+            } => {
+                self.rewrite_expr(pred)?;
+                self.rewrite_ty(result_ty);
+            }
+            Expr::Some(inner, ty)
+            | Expr::Ok(inner, ty)
+            | Expr::Err(inner, ty)
+            | Expr::Try(inner, _, ty)
+            | Expr::Field {
+                base: inner,
+                result_ty: ty,
+                ..
+            }
+            | Expr::Unary {
+                expr: inner,
+                result_ty: ty,
+                ..
+            }
+            | Expr::IsPat {
+                expr: inner,
+                result_ty: ty,
+                ..
+            } => {
+                self.rewrite_expr(inner)?;
+                self.rewrite_ty(ty);
+            }
+            Expr::MachineInit {
+                generic_args,
+                fields,
+                hook_binds,
+                result_ty,
+                ..
+            } => {
+                for a in generic_args {
+                    if let CoreGenericArg::Type(t) = a {
+                        self.rewrite_ty(t);
+                    }
+                }
+                for (_, v) in fields {
+                    self.rewrite_expr(v)?;
+                }
+                for hb in hook_binds {
+                    for a in &mut hb.args {
+                        self.rewrite_expr(a)?;
+                    }
+                    self.rewrite_expr(&mut hb.result)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::MachineRun {
+                generic_args,
+                fields,
+                handle_arms,
+                hook_binds,
+                result_ty,
+                ..
+            } => {
+                for a in generic_args {
+                    if let CoreGenericArg::Type(t) = a {
+                        self.rewrite_ty(t);
+                    }
+                }
+                for (_, v) in fields {
+                    self.rewrite_expr(v)?;
+                }
+                for arm in handle_arms {
+                    self.rewrite_expr(&mut arm.arg)?;
+                }
+                for hb in hook_binds {
+                    for a in &mut hb.args {
+                        self.rewrite_expr(a)?;
+                    }
+                    self.rewrite_expr(&mut hb.result)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::ListFold {
+                list,
+                init,
+                body,
+                result_ty,
+                ..
+            } => {
+                self.rewrite_expr(list)?;
+                self.rewrite_expr(init)?;
+                self.rewrite_expr(body)?;
+                self.rewrite_ty(result_ty);
+            }
+            Expr::QualCall {
+                target,
+                args,
+                result_ty,
+                ..
+            } => {
+                if let Some(arg_list) = args.as_mut() {
+                    for a in arg_list {
+                        self.rewrite_expr(a)?;
+                    }
+                }
+                self.rewrite_ty(result_ty);
+                if let QualTarget::Hook { effect, op } = target
+                    && self.implemented_effects.contains(effect)
+                    && let Some(synth_fn) = self.synth_fns.get(op)
+                {
+                    let call_args = args.take().unwrap_or_default();
+                    let ty = result_ty.clone();
+                    *expr = Expr::Call {
+                        builtin: None,
+                        target: CalleeTarget::Fn(synth_fn.clone()),
+                        callee: synth_fn.clone(),
+                        generic_args: Vec::new(),
+                        args: call_args,
+                        result_ty: ty,
+                    };
+                }
+            }
+            Expr::CtorStruct {
+                fields, result_ty, ..
+            } => {
+                for (_, v) in fields {
+                    self.rewrite_expr(v)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::StructLit {
+                base,
+                fields,
+                result_ty,
+                ..
+            } => {
+                if let Some(b) = base {
+                    self.rewrite_expr(b)?;
+                }
+                for (_, v) in fields {
+                    self.rewrite_expr(v)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::List(items, ty) => {
+                for item in items {
+                    self.rewrite_expr(item)?;
+                }
+                self.rewrite_ty(ty);
+            }
+            Expr::ListCons {
+                head,
+                tail,
+                result_ty,
+            } => {
+                self.rewrite_expr(head)?;
+                self.rewrite_expr(tail)?;
+                self.rewrite_ty(result_ty);
+            }
+            Expr::Call {
+                generic_args,
+                args,
+                result_ty,
+                ..
+            } => {
+                for a in generic_args {
+                    if let CoreGenericArg::Type(t) = a {
+                        self.rewrite_ty(t);
+                    }
+                }
+                for a in args {
+                    self.rewrite_expr(a)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::MethodCall {
+                base,
+                args,
+                result_ty,
+                ..
+            } => {
+                self.rewrite_expr(base)?;
+                for a in args {
+                    self.rewrite_expr(a)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::Assert {
+                cond,
+                rest,
+                result_ty,
+            } => {
+                self.rewrite_expr(cond)?;
+                if let Some(r) = rest {
+                    self.rewrite_expr(r)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::Let {
+                ty,
+                value,
+                body,
+                result_ty,
+                ..
+            } => {
+                if let Some(ann) = ty
+                    && !self.ty_params.is_empty()
+                {
+                    super::resolve::substitute(ann, self.ty_params, self.ty_args)
+                        .map_err(|e| e.at(Span::default()))?;
+                }
+                self.rewrite_expr(value)?;
+                self.rewrite_expr(body)?;
+                self.rewrite_ty(result_ty);
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                result_ty,
+                ..
+            } => {
+                self.rewrite_expr(cond)?;
+                self.rewrite_expr(then_br)?;
+                self.rewrite_expr(else_br)?;
+                self.rewrite_ty(result_ty);
+            }
+            Expr::Match {
+                scrutinee,
+                arms,
+                result_ty,
+                ..
+            } => {
+                self.rewrite_expr(scrutinee)?;
+                for (_, arm_body) in arms {
+                    self.rewrite_expr(arm_body)?;
+                }
+                self.rewrite_ty(result_ty);
+            }
+            Expr::TemporalMatch {
+                trace,
+                clauses,
+                then_br,
+                else_br,
+                result_ty,
+                ..
+            } => {
+                self.rewrite_expr(trace)?;
+                for clause in clauses {
+                    match clause {
+                        QueryClause::Requires(e) | QueryClause::Let(_, e) => {
+                            self.rewrite_expr(e)?;
+                        }
+                        QueryClause::RequiresForall { pred, .. } => {
+                            self.rewrite_expr(pred)?;
+                        }
+                    }
+                }
+                self.rewrite_expr(then_br)?;
+                self.rewrite_expr(else_br)?;
+                self.rewrite_ty(result_ty);
+            }
+            Expr::Binary {
+                lhs,
+                rhs,
+                result_ty,
+                ..
+            } => {
+                self.rewrite_expr(lhs)?;
+                self.rewrite_expr(rhs)?;
+                self.rewrite_ty(result_ty);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Hoists every non-premise `law` of every `IfaceKind::Effect` implemented by stateless
+/// `handler_machine` into standalone [`LawDecl`] obligations named via
+/// [`effect_handler_law_name`].
+///
+/// Substitutes the effect's generic parameters with the handler's concrete type arguments and
+/// rewrites every `Eff::op(args)` (and bare `op(args)` lowered as `QualTarget::Hook`) into direct
+/// calls to the handler's synthesized `__tool__<M>__<op>(args)` function.
+///
+/// Returns pairs of `(canonical_effect_name, hoisted_law_decl)`. Does not modify World-1
+/// [`z3_program`] semantics.
+///
+/// # Errors
+///
+/// Returns [`LangError`] if `handler_machine` is unknown/ambiguous, an implemented effect is
+/// missing, generic argument arity mismatches, or type substitution fails.
+pub fn hoist_effect_handler_laws(
+    core: &CoreProgram,
+    handler_machine: &str,
+) -> Result<Vec<(String, LawDecl)>, LangError> {
+    let m = resolve_handler_machine(core, handler_machine)?;
+    if !m.generic_params.is_empty() || !m.is_stateless() {
+        return Ok(Vec::new());
+    }
+    let fn_names: BTreeSet<&str> = core.fns.iter().map(|f| f.name.as_str()).collect();
+    let mut synth_fns: BTreeMap<String, String> = BTreeMap::new();
+    for r in &m.rules {
+        if r.else_of.is_some() || r.is_autonomous() {
+            continue;
+        }
+        let candidate = format!("__tool__{}__{}", m.name, r.name);
+        if fn_names.contains(candidate.as_str()) {
+            synth_fns.insert(r.name.clone(), candidate);
+        }
+    }
+
+    let implemented_effects: BTreeSet<String> = m
+        .effect_ifaces(core)
+        .filter_map(|iface_ty| match iface_ty {
+            TypeExpr::Named(eff, _) => Some(eff.clone()),
+            _ => None,
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for iface_ty in m.effect_ifaces(core) {
+        let TypeExpr::Named(eff_name, args) = iface_ty else {
             continue;
         };
-        let iface = program
-            .abis
+        let hook = core
+            .hooks
             .iter()
-            .find(|a| &a.name == abi && a.kind == super::core_ir::IfaceKind::Abi)
+            .find(|h| &h.name == eff_name && h.kind == super::core_ir::IfaceKind::Effect)
             .ok_or_else(|| LangError::Backend {
                 backend: "z3-prove",
-                detail: format!("machine `{}` implements unknown abi `{abi}`", m.name),
+                detail: format!(
+                    "machine `{}` implements unknown effect `{eff_name}`",
+                    m.name
+                ),
             })?;
-        let params: Vec<String> = iface
+        let params: Vec<String> = hook
             .generic_params
             .iter()
             .map(|g| g.name().to_owned())
@@ -601,26 +1170,96 @@ fn abi_laws(program: &CoreProgram) -> Result<Vec<LawDecl>, LangError> {
             return Err(LangError::Backend {
                 backend: "z3-prove",
                 detail: format!(
-                    "machine `{}` implements abi `{abi}` with {} argument(s), expected {}",
+                    "machine `{}` implements effect `{eff_name}` with {} argument(s), expected {}",
                     m.name,
                     args.len(),
                     params.len()
                 ),
             });
         }
-        for law in iface.laws.iter().filter(|l| !l.is_premise) {
+        let core_ty_map: BTreeMap<String, CoreTy> = params
+            .iter()
+            .zip(args.iter())
+            .map(|(p, a)| (p.clone(), type_expr_to_core_ty(a, core)))
+            .collect();
+        let rewriter = EffectLawRewriter {
+            implemented_effects: &implemented_effects,
+            synth_fns: &synth_fns,
+            ty_params: &params,
+            ty_args: args,
+            core_ty_map: &core_ty_map,
+        };
+        for law in hook.laws.iter().filter(|l| !l.is_premise) {
             let mut hoisted = law.clone();
-            hoisted.name = abi_law_name(abi, &m.name, &law.name);
-            if let LawBody::ForallVal { params: ps, .. } = &mut hoisted.body {
-                for p in ps {
-                    super::resolve::substitute(&mut p.ty, &params, args)
-                        .map_err(|e| e.at(crate::lang::span::Span::default()))?;
+            hoisted.name = effect_handler_law_name(&hook.name, &m.name, &law.name);
+            match &mut hoisted.body {
+                LawBody::Expr(body)
+                | LawBody::Steps { body, .. }
+                | LawBody::Runs { body, .. } => {
+                    rewriter.rewrite_expr(body)?;
+                }
+                LawBody::ForallVal { params: ps, body } => {
+                    if !params.is_empty() {
+                        for p in ps {
+                            super::resolve::substitute(&mut p.ty, &params, args)
+                                .map_err(|e| e.at(Span::default()))?;
+                        }
+                    }
+                    rewriter.rewrite_expr(body)?;
                 }
             }
-            out.push(hoisted);
+            out.push((hook.name.clone(), hoisted));
         }
     }
     Ok(out)
+}
+
+/// Discharges every hoisted `effect` law of stateless `handler_machine` in `core` using live Z3.
+///
+/// Hoists each implemented `IfaceKind::Effect` non-premise law via [`hoist_effect_handler_laws`],
+/// reseals a scratch program containing only those hoisted laws (plus existing premises), and
+/// invokes [`prove_core_laws_with_z3`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on handler lookup failure, law hoisting error, scratch reseal failure,
+/// or Z3 execution error.
+pub fn prove_handler_effect_laws_with_z3(
+    core: &CoreProgram,
+    handler_machine: &str,
+) -> Result<ProveReport, LangError> {
+    let hoisted = hoist_effect_handler_laws(core, handler_machine)?;
+    if hoisted.is_empty() {
+        return Ok(ProveReport {
+            total: 0,
+            proved: 0,
+            refuted: 0,
+            unknown: 0,
+            tool_errors: 0,
+            cache_hits: 0,
+            laws: Vec::new(),
+            overlaps: Vec::new(),
+            bounds_safe: 0,
+            bounds_warnings: Vec::new(),
+            unsupported_bounds: Vec::new(),
+            non_vacuous: BTreeMap::new(),
+        });
+    }
+    let hoisted_laws: Vec<LawDecl> = hoisted.into_iter().map(|(_, law)| law).collect();
+    let scratch = reseal_scratch(core, |d| {
+        d.laws.retain(|l| l.is_premise);
+        d.laws.extend(hoisted_laws);
+        for h in &mut d.hooks {
+            h.laws.retain(|l| l.is_premise);
+        }
+        for a in &mut d.abis {
+            a.laws.retain(|l| l.is_premise);
+        }
+        for g in &mut d.law_groups {
+            g.laws.retain(|l| l.is_premise);
+        }
+    })?;
+    prove_core_laws_with_z3(&scratch)
 }
 
 /// Every `premise` Z3 assumes and never discharges: top-level premises and effect premises
@@ -4237,7 +4876,7 @@ fn stub_machine_decl(m: &super::core_ir::CoreMachine) -> ast::MachineDecl {
     ast::MachineDecl {
         name: m.name.clone(),
         generic_params: m.generic_params.iter().map(stub_generic_param).collect(),
-        abi: None,
+        ifaces: Vec::new(),
         hooks: m.hooks.clone(),
         emits: m.emits.as_ref().map(TypeExpr::erased_states),
         items: m_items,
@@ -5422,6 +6061,108 @@ law b_law: forall x: U64. add(0, x) == x using arith@"1.0.0";
     }
 
     #[test]
+    fn unreferenced_effect_premise_does_not_prove_bogus_law_on_both_paths() {
+        let core = elaborate_spec(
+            "effect Unref {
+                fn read(a: U8) -> U8;
+                premise bad: forall a: U8. false;
+            }
+            law bogus: 1 == 2;",
+        )
+        .expect("elaborate");
+        assert!(assumed_premises(&core).contains("Unref::bad"));
+        let roots = [(DeclNamespace::Law, "bogus".to_owned())];
+        let (_, admission) = z3_slice(&core, &roots).expect("slice");
+        assert_eq!(admission.admitted_laws, ["bogus"]);
+        assert!(
+            !admission.assumed_premises.contains(&"Unref::bad".to_owned()),
+            "{admission:?}"
+        );
+        if !z3_available() {
+            return;
+        }
+        let full = prove_core_laws_with_z3(&core).expect("z3 full");
+        assert!(!law_names(&full).contains(&"Unref::bad"));
+        assert_eq!(
+            status(&full, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            full.laws
+        );
+        let (sliced, _) = prove_slice_with_z3(&core, &roots).expect("z3 slice");
+        assert!(!law_names(&sliced).contains(&"Unref::bad"));
+        assert_eq!(
+            status(&sliced, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            sliced.laws
+        );
+    }
+
+    #[test]
+    fn machine_implementing_effect_passes_z3_program_without_injecting_effect_premises() {
+        let core = elaborate_spec(
+            "effect Eff {
+                fn op(a: U8) -> U8;
+                premise bad: forall a: U8. false;
+                law refl: forall a: U8. a == a;
+            }
+            pub abi Ping {
+                fn ping(a: U8) -> U8;
+                law abi_ok: forall a: U8. a == a;
+            }
+            machine M : Eff {
+                rule op(a: U8) -> U8 = a;
+            }
+            machine Both : Ping, Eff {
+                rule ping(a: U8) -> U8 = a;
+                rule op(a: U8) -> U8 = a;
+            }
+            law bogus: 1 == 2;",
+        )
+        .expect("elaborate");
+        let program = z3_program(&core).expect("z3_program accepts machine : Eff");
+        let assumed = assumed_premises(&program);
+        assert!(assumed.contains("Eff::bad"), "{assumed:?}");
+        let smt_names: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let hoisted_ping = abi_law_name("Ping", "Both", "abi_ok");
+        assert!(smt_names.contains(hoisted_ping.as_str()), "{smt_names:?}");
+        assert!(!smt_names.contains(abi_law_name("Eff", "M", "bad").as_str()));
+        assert!(!smt_names.contains(abi_law_name("Eff", "M", "refl").as_str()));
+
+        let roots = [
+            (DeclNamespace::Machine, "M".to_owned()),
+            (DeclNamespace::Law, "bogus".to_owned()),
+        ];
+        let (_, admission) = z3_slice(&core, &roots).expect("slice");
+        assert!(admission.admitted_laws.contains(&"bogus".to_owned()));
+        assert!(!admission.admitted_laws.contains(&"Eff::bad".to_owned()));
+
+        if !z3_available() {
+            return;
+        }
+        let full = prove_core_laws_with_z3(&core).expect("z3 full");
+        assert!(!law_names(&full).contains(&"Eff::bad"));
+        assert_eq!(
+            status(&full, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            full.laws
+        );
+        assert_eq!(status(&full, "Eff::refl"), LawProofStatus::Proved);
+        assert_eq!(status(&full, &hoisted_ping), LawProofStatus::Proved);
+
+        let (sliced, _) = prove_slice_with_z3(&core, &roots).expect("z3 slice");
+        assert!(!law_names(&sliced).contains(&"Eff::bad"));
+        assert_eq!(
+            status(&sliced, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            sliced.laws
+        );
+    }
+
+    #[test]
     fn z3_lowers_instantiated_const_nat_machines_and_refuses_open_templates() {
         let lanes = "machine Lanes<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } }
 law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
@@ -5978,5 +6719,137 @@ law plain: forall x: U64. x + 0 == x;",
             "vacuous law MUST NOT be returned as Proved from CAS: {full_map:?} (report={:?})",
             report.laws
         );
+    }
+
+    #[test]
+    fn hoist_and_prove_handler_effect_laws_with_z3_discharges_deterministic_and_refutes_broken() {
+        use super::{
+            effect_handler_law_name, hoist_effect_handler_laws,
+            prove_handler_effect_laws_with_z3,
+        };
+
+        let src = r"
+pub effect SecurityAudit {
+    fn score(x: U64) -> U64;
+    law deterministic: forall x: U64. score(x) == score(x);
+    law bounded_bonus: forall x: U64. (x < 100) ==> (score(x) >= x);
+}
+
+fn good_score(x: U64) -> U64 {
+    if x < 100 { x + 1 } else { x }
+}
+
+fn broken_score(x: U64) -> U64 {
+    if x < 100 { 0 } else { x }
+}
+
+pub machine GoodAudit : SecurityAudit {
+    rule score = good_score;
+}
+
+pub machine BrokenAudit : SecurityAudit {
+    rule score = broken_score;
+}
+";
+        let core = elaborate_spec(src).expect("elaborate");
+
+        // World-1 z3_program still skips Effect handler hoisting (TV2-03 isolation invariant).
+        let w1 = z3_program(&core).expect("z3_program");
+        assert!(
+            !w1.smt.laws.iter().any(|l| l.name == effect_handler_law_name("SecurityAudit", "GoodAudit", "bounded_bonus")),
+            "World-1 z3_program must not hoist effect handler laws"
+        );
+
+        let hoisted = hoist_effect_handler_laws(&core, "GoodAudit").expect("hoist GoodAudit");
+        assert_eq!(hoisted.len(), 2);
+        assert_eq!(hoisted[0].0, "SecurityAudit");
+        assert_eq!(
+            hoisted[0].1.name,
+            effect_handler_law_name("SecurityAudit", "GoodAudit", "deterministic")
+        );
+        assert_eq!(
+            hoisted[1].1.name,
+            effect_handler_law_name("SecurityAudit", "GoodAudit", "bounded_bonus")
+        );
+
+        if !z3_available() {
+            return;
+        }
+
+        let good_report =
+            prove_handler_effect_laws_with_z3(&core, "GoodAudit").expect("prove GoodAudit");
+        assert_eq!(good_report.total, 2, "{good_report:?}");
+        assert_eq!(good_report.proved, 2, "{good_report:?}");
+        assert_eq!(good_report.refuted, 0, "{good_report:?}");
+
+        let broken_report =
+            prove_handler_effect_laws_with_z3(&core, "BrokenAudit").expect("prove BrokenAudit");
+        assert_eq!(broken_report.total, 2, "{broken_report:?}");
+        assert_eq!(
+            status(
+                &broken_report,
+                &effect_handler_law_name("SecurityAudit", "BrokenAudit", "deterministic")
+            ),
+            LawProofStatus::Proved,
+            "{broken_report:?}"
+        );
+        assert_eq!(
+            status(
+                &broken_report,
+                &effect_handler_law_name("SecurityAudit", "BrokenAudit", "bounded_bonus")
+            ),
+            LawProofStatus::Refuted,
+            "{broken_report:?}"
+        );
+    }
+
+    #[test]
+    fn hoist_effect_handler_laws_substitutes_generic_effect_params() {
+        use super::{
+            LawBody, TypeExpr, effect_handler_law_name, hoist_effect_handler_laws,
+            prove_handler_effect_laws_with_z3,
+        };
+
+        let src = r"
+pub struct Tag { id: U64 }
+
+pub effect TaggedMapper<T> {
+    fn tag(x: U64) -> T;
+    fn clamp(v: U64) -> U64;
+    law idem: forall v: U64. clamp(clamp(v)) == clamp(v);
+}
+
+fn mk_tag(x: U64) -> Tag { new Tag { id: x } }
+
+fn clamp_u64(v: U64) -> U64 {
+    if v > 10 { 10 } else { v }
+}
+
+pub machine ClampMapper : TaggedMapper<Tag> {
+    rule tag = mk_tag;
+    rule clamp = clamp_u64;
+}
+";
+        let core = elaborate_spec(src).expect("elaborate");
+        let hoisted = hoist_effect_handler_laws(&core, "ClampMapper").expect("hoist ClampMapper");
+        assert_eq!(hoisted.len(), 1);
+        assert_eq!(hoisted[0].0, "TaggedMapper");
+        assert_eq!(
+            hoisted[0].1.name,
+            effect_handler_law_name("TaggedMapper", "ClampMapper", "idem")
+        );
+        if let LawBody::ForallVal { params, .. } = &hoisted[0].1.body {
+            assert_eq!(params[0].ty, TypeExpr::U64);
+        } else {
+            panic!("expected ForallVal");
+        }
+
+        if !z3_available() {
+            return;
+        }
+        let report =
+            prove_handler_effect_laws_with_z3(&core, "ClampMapper").expect("prove ClampMapper");
+        assert_eq!(report.total, 1, "{report:?}");
+        assert_eq!(report.proved, 1, "{report:?}");
     }
 }

@@ -1,0 +1,4 @@
+pub effect SecurityAudit {
+    fn audit(files: List<(Str, Str)>) -> List<Str>;
+    law deterministic: forall fs: List<(Str, Str)>. audit(fs) == audit(fs);
+}

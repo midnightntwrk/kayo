@@ -135,6 +135,7 @@ impl EvalNode {
                     | GrammarOp::ParseStr
                     | GrammarOp::ParseBytes
                     | GrammarOp::ParseCst
+                    | GrammarOp::ParseArena
                     | GrammarOp::Unparse
                     | GrammarOp::UnparseBytes => Some(Self::Grammar(grammar.clone())),
                     GrammarOp::Lex => Some(Self::Scanner(grammar.clone())),

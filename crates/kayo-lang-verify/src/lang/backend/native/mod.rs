@@ -172,11 +172,12 @@ pub fn emit_component_crate(
     );
 
     let has_test = !core.tests.is_empty();
+    let has_plain_hooks = core.hooks.iter().any(|h| h.generic_params.is_empty());
     let run_body = if has_test {
-        if core.hooks.is_empty() {
-            "spec::__kayo_test_main()".to_owned()
-        } else {
+        if has_plain_hooks {
             "spec::__kayo_test_main_with_ext(Some(dispatch_wit_hook))".to_owned()
+        } else {
+            "spec::__kayo_test_main()".to_owned()
         }
     } else {
         "String::from(\"finished:unit\")".to_owned()
@@ -196,7 +197,7 @@ pub fn emit_component_crate(
     );
     lib_rs.push_str("}\n\nexport!(KayoSpecComponent);\n");
 
-    if !core.hooks.is_empty() {
+    if has_plain_hooks {
         emit_wit_hook_bridge(&mut lib_rs, core, &pkg_snake);
     }
 
@@ -228,7 +229,7 @@ fn emit_wit_hook_bridge(out: &mut String, core: &CoreProgram, pkg_snake: &str) {
     );
     out.push_str("    use spec::KayoHookWire;\n");
     out.push_str("    match (hook, op) {\n");
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let iface_snake = kayo_hooks::to_wit_kebab(&h.name).replace('-', "_");
         for f in &h.fns {
             if !is_wire_supported(&f.ret_ty, core)
@@ -401,7 +402,7 @@ fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
     for e in &core.enums {
         emit_enum(out, e, ctx);
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         emit_hook(out, h, core, ctx);
     }
     emit_global_hooks_struct(out, &core.hooks, ctx);
@@ -409,7 +410,7 @@ fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
         "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]\npub struct Span { pub start: u64, pub end: u64, pub line: u64, pub col: u64 }\nimpl KayoCanon for Span {\n    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n        self.start.kayo_cmp(&rhs.start).then_with(|| self.end.kayo_cmp(&rhs.end)).then_with(|| self.line.kayo_cmp(&rhs.line)).then_with(|| self.col.kayo_cmp(&rhs.col))\n    }\n    fn kayo_canon(&self) -> String {\n        format!(\"struct(Span{{col: {}, end: {}, line: {}, start: {}}})\", self.col.kayo_canon(), self.end.kayo_canon(), self.line.kayo_canon(), self.start.kayo_canon())\n    }\n}\nimpl KayoJson for Span {\n    fn kayo_json(&self, out: &mut alloc::string::String) {\n        out.push_str(\"{\\\"start\\\":\");\n        self.start.kayo_json(out);\n        out.push_str(\",\\\"end\\\":\");\n        self.end.kayo_json(out);\n        out.push_str(\",\\\"line\\\":\");\n        self.line.kayo_json(out);\n        out.push_str(\",\\\"col\\\":\");\n        self.col.kayo_json(out);\n        out.push('}');\n    }\n}\n",
     );
     out.push_str(
-        "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Cst<T> { pub ast: T, pub span: Span, pub text: String }\nimpl<T: KayoCanon> KayoCanon for Cst<T> {\n    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n        self.ast.kayo_cmp(&rhs.ast).then_with(|| self.span.kayo_cmp(&rhs.span)).then_with(|| self.text.kayo_cmp(&rhs.text))\n    }\n    fn kayo_canon(&self) -> String {\n        format!(\"struct(Cst{{ast: {}, span: {}, text: {}}})\", self.ast.kayo_canon(), self.span.kayo_canon(), self.text.kayo_canon())\n    }\n}\nimpl<T: KayoJson> KayoJson for Cst<T> {\n    fn kayo_json(&self, out: &mut alloc::string::String) {\n        out.push_str(\"{\\\"ast\\\":\");\n        self.ast.kayo_json(out);\n        out.push_str(\",\\\"span\\\":\");\n        self.span.kayo_json(out);\n        out.push_str(\",\\\"text\\\":\");\n        self.text.kayo_json(out);\n        out.push('}');\n    }\n}\n",
+        "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Cst<T> { pub ast: T, pub span: Span, pub text: String }\nimpl<T: KayoCanon> KayoCanon for Cst<T> {\n    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n        self.ast.kayo_cmp(&rhs.ast).then_with(|| self.span.kayo_cmp(&rhs.span)).then_with(|| self.text.kayo_cmp(&rhs.text))\n    }\n    fn kayo_canon(&self) -> String {\n        format!(\"struct(Cst{{ast: {}, span: {}, text: {}}})\", self.ast.kayo_canon(), self.span.kayo_canon(), self.text.kayo_canon())\n    }\n}\nimpl<T: KayoJson> KayoJson for Cst<T> {\n    fn kayo_json(&self, out: &mut alloc::string::String) {\n        out.push_str(\"{\\\"ast\\\":\");\n        self.ast.kayo_json(out);\n        out.push_str(\",\\\"span\\\":\");\n        self.span.kayo_json(out);\n        out.push_str(\",\\\"text\\\":\");\n        self.text.kayo_json(out);\n        out.push('}');\n    }\n}\n#[allow(dead_code)]\nfn __kayo_arena_node_span(a: &SyntaxArena, id: u64) -> Span {\n    let (start, end, line, col) = a.node_span(id);\n    Span { start, end, line, col }\n}\nimpl KayoCanon for SyntaxArenaNode {\n    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n        u64::from(self.child_len).kayo_cmp(&u64::from(rhs.child_len))\n            .then_with(|| u64::from(self.child_start).kayo_cmp(&u64::from(rhs.child_start)))\n            .then_with(|| self.col.kayo_cmp(&rhs.col))\n            .then_with(|| self.end.kayo_cmp(&rhs.end))\n            .then_with(|| self.is_leaf.kayo_cmp(&rhs.is_leaf))\n            .then_with(|| self.kind.kayo_cmp(&rhs.kind))\n            .then_with(|| self.line.kayo_cmp(&rhs.line))\n            .then_with(|| self.start.kayo_cmp(&rhs.start))\n    }\n    fn kayo_canon(&self) -> String {\n        format!(\"struct(SyntaxArenaNode{{child_len: {}, child_start: {}, col: {}, end: {}, is_leaf: {}, kind: {}, line: {}, start: {}}})\", u64::from(self.child_len).kayo_canon(), u64::from(self.child_start).kayo_canon(), self.col.kayo_canon(), self.end.kayo_canon(), self.is_leaf.kayo_canon(), self.kind.kayo_canon(), self.line.kayo_canon(), self.start.kayo_canon())\n    }\n}\nimpl KayoJson for SyntaxArenaNode {\n    fn kayo_json(&self, out: &mut alloc::string::String) {\n        out.push_str(\"{\\\"child_len\\\":\"); u64::from(self.child_len).kayo_json(out);\n        out.push_str(\",\\\"child_start\\\":\"); u64::from(self.child_start).kayo_json(out);\n        out.push_str(\",\\\"col\\\":\"); self.col.kayo_json(out);\n        out.push_str(\",\\\"end\\\":\"); self.end.kayo_json(out);\n        out.push_str(\",\\\"is_leaf\\\":\"); self.is_leaf.kayo_json(out);\n        out.push_str(\",\\\"kind\\\":\"); self.kind.kayo_json(out);\n        out.push_str(\",\\\"line\\\":\"); self.line.kayo_json(out);\n        out.push_str(\",\\\"start\\\":\"); self.start.kayo_json(out);\n        out.push('}');\n    }\n}\nimpl KayoCanon for SyntaxArena {\n    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n        self.children_pool().cmp(rhs.children_pool())\n            .then_with(|| {\n                for (a, b) in self.nodes().iter().zip(rhs.nodes().iter()) {\n                    let o = a.kayo_cmp(b);\n                    if o != core::cmp::Ordering::Equal { return o; }\n                }\n                self.nodes().len().cmp(&rhs.nodes().len())\n            })\n            .then_with(|| self.root().kayo_cmp(&rhs.root()))\n            .then_with(|| self.source().cmp(rhs.source()))\n    }\n    fn kayo_canon(&self) -> String {\n        let ch: Vec<String> = self.children_pool().iter().map(|c| c.kayo_canon()).collect();\n        let ns: Vec<String> = self.nodes().iter().map(|n| n.kayo_canon()).collect();\n        format!(\"struct(SyntaxArena{{children: list([{}]), nodes: list([{}]), root: {}, src: {}}})\", ch.join(\", \"), ns.join(\", \"), self.root().kayo_canon(), String::from(self.source()).kayo_canon())\n    }\n}\nimpl KayoJson for SyntaxArena {\n    fn kayo_json(&self, out: &mut alloc::string::String) {\n        out.push_str(\"{\\\"children\\\":[\");\n        for (i, c) in self.children_pool().iter().enumerate() { if i != 0 { out.push(','); } c.kayo_json(out); }\n        out.push_str(\"],\\\"nodes\\\":[\");\n        for (i, n) in self.nodes().iter().enumerate() { if i != 0 { out.push(','); } n.kayo_json(out); }\n        out.push_str(\"],\\\"root\\\":\");\n        self.root().kayo_json(out);\n        out.push_str(\",\\\"src\\\":\");\n        __kayo_json_escape_str(self.source(), out);\n        out.push('}');\n    }\n}\n",
     );
     if !core.grammars.is_empty() {
         out.push_str(
@@ -630,7 +631,7 @@ pub fn check_native_idents(core: &CoreProgram) -> Result<(), String> {
             }
         }
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         names.push(h.name.as_str());
         for f in &h.fns {
             names.push(f.name.as_str());
@@ -1026,7 +1027,9 @@ impl<K: KayoJson + KayoCanon, V: KayoJson> KayoJson for BTreeMap<K, V> {
     }
 }
 
-pub use kayo_native_rt::{KayoF32, KayoF64, KayoInt, KayoMeasure};
+pub use kayo_native_rt::{
+    KayoF32, KayoF64, KayoInt, KayoMeasure, LineIndex, SyntaxArena, SyntaxArenaNode,
+};
 "#;
 
 const PRELUDE_INT_AND_HELPERS: &str = r#"
@@ -2650,7 +2653,7 @@ impl Drop for __KayoCallFrame { fn drop(&mut self) { self.0.set(self.0.get() - 1
         out.push_str("    __constants: alloc::rc::Rc<__KayoConstants>,\n");
         defaults.push_str(", __constants: Default::default()");
     }
-    for h in hooks {
+    for h in hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             out,
             "    pub {}: {}HookTable,",
@@ -2766,7 +2769,7 @@ fn emit_single_test_body(
         }
     }
     let mut ext_bind = String::new();
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             ext_bind,
             "    __kayo_hooks_owned.{}.__ext_dispatch = KayoExtHookSlot(__ext_cb);",

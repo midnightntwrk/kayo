@@ -98,7 +98,10 @@ pub(crate) fn check_backend_call_targets(
                     | GrammarOp::ParseStr
                     | GrammarOp::Lex
                     | GrammarOp::Highlight => {}
-                    GrammarOp::Unparse | GrammarOp::ParseCst | GrammarOp::UnparseCst => {
+                    GrammarOp::Unparse
+                    | GrammarOp::ParseCst
+                    | GrammarOp::ParseArena
+                    | GrammarOp::UnparseCst => {
                         if !allow_unparse_and_cst {
                             *err = Some(LangError::Backend {
                                 backend,

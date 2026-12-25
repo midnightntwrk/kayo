@@ -1257,7 +1257,7 @@ pub struct HookDecl {
     pub name: String,
     /// Declaration spelling.
     pub kind: IfaceKind,
-    /// Generic parameters (always empty for [`IfaceKind::Effect`]).
+    /// Generic parameters.
     pub generic_params: Vec<GenericParam>,
     /// Operations.
     pub fns: Vec<HookFnSig>,
@@ -2012,6 +2012,12 @@ pub struct RuleDecl {
     pub where_clauses: Vec<WhereClause>,
     /// Optional trailing return expression in `where { ...; ret_expr }`.
     pub ret_expr: Option<Expr>,
+    /// Optional point-free delegation target (`rule op = target_fn;`), resolved post-qualify.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<(String, Span)>,
+    /// Whether `rule op(x: T) = expr;` omitted `-> Ret` and should infer it post-qualify.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub infer_ret_ty: bool,
     /// Source span.
     pub span: Span,
 }
@@ -2040,8 +2046,8 @@ pub struct MachineDecl {
     pub name: String,
     /// Generic parameters `<S: StepAbi, const N: Nat>`.
     pub generic_params: Vec<GenericParam>,
-    /// Optional implemented `abi` (`: Abi`).
-    pub abi: Option<TypeExpr>,
+    /// Implemented `abi` and/or `effect` interfaces (`: Iface1, Iface2`).
+    pub ifaces: Vec<TypeExpr>,
     /// Allowed `extern hook` capabilities `[HookA, HookB]`.
     pub hooks: Vec<String>,
     /// Optional `emits EventType`.
@@ -3841,8 +3847,8 @@ impl<'a> DepthWalk<'a> {
 
     fn machine(&mut self, m: &'a MachineDecl) {
         self.generic_params(&m.generic_params);
-        if let Some(abi) = &m.abi {
-            self.ty(abi, 1, m.span);
+        for iface in &m.ifaces {
+            self.ty(iface, 1, m.span);
         }
         if let Some(ev) = &m.emits {
             self.ty(ev, 1, m.span);

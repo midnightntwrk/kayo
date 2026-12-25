@@ -1,1 +1,9 @@
-import ide;
+import ide::{diag, hover, refs, symbols};
+import kayo_ide::ide::{IdeCore, IdeHoverProvider};
+
+pub machine KayoIde : IdeCore, IdeHoverProvider {
+    rule diag = diag;
+    rule symbols = symbols;
+    rule refs = refs;
+    rule hover = hover;
+}

@@ -217,7 +217,7 @@ pub(crate) struct Declarations<'a> {
     /// Copies of generic declarations, whose state sets and bounds were checked in the originals.
     pub(crate) copies: BTreeSet<String>,
     /// The `abi` in the header of each machine that has one.
-    pub(crate) machine_abis: BTreeMap<&'a str, &'a TypeExpr>,
+    pub(crate) machine_ifaces: BTreeMap<&'a str, &'a [TypeExpr]>,
     /// The effect row of each machine.
     pub(crate) machine_hooks: BTreeMap<&'a str, &'a [String]>,
     pub(crate) rules: BTreeMap<(&'a str, &'a str), &'a RuleDecl>,
@@ -508,8 +508,8 @@ impl<'a> Declarations<'a> {
                 TopItem::Machine(m) => {
                     this.machines.insert(&m.name);
                     this.machine_hooks.insert(&m.name, &m.hooks);
-                    if let Some(abi) = &m.abi {
-                        this.machine_abis.insert(&m.name, abi);
+                    if !m.ifaces.is_empty() {
+                        this.machine_ifaces.insert(&m.name, &m.ifaces);
                     }
                     if !m.generic_params.is_empty() {
                         this.machine_generics.insert(&m.name, &m.generic_params);
@@ -642,6 +642,14 @@ impl<'a> Declarations<'a> {
         register("parse_bytes", T::Bytes, parsed);
         register("parse_cst", T::Str, T::Option(Box::new(cst.clone())));
         register(
+            "parse_arena",
+            T::Str,
+            T::Result(
+                Box::new(T::Named("SyntaxArena".into(), vec![])),
+                Box::new(T::Str),
+            ),
+        );
+        register(
             "unparse",
             ast.clone(),
             if bytes { T::Bytes } else { T::Str },
@@ -687,25 +695,29 @@ impl<'a> Declarations<'a> {
         let TypeExpr::Named(n, args) = arg else {
             return false;
         };
-        let mut declared = if let Some(own) = scope.get(n) {
-            own.clone()
-        } else if let Some(abi) = self.machine_abis.get(n.as_str()) {
-            (*abi).clone()
-        } else {
+        let mut bound = bound.clone();
+        spell_params(&mut bound);
+        super::typed_ir::drop_full_sets(&mut bound, &|m| self.states.get(m));
+        if let Some(own) = scope.get(n) {
+            let mut declared = own.clone();
+            spell_params(&mut declared);
+            super::typed_ir::drop_full_sets(&mut declared, &|m| self.states.get(m));
+            return declared == bound;
+        }
+        let Some(ifaces) = self.machine_ifaces.get(n.as_str()) else {
             return false;
         };
         let params = self.machine_generics.get(n.as_str()).copied().unwrap_or_default();
-        if !scope.contains_key(n)
-            && substitute(&mut declared, &GenericParam::names(params), args).is_err()
-        {
-            return false;
-        }
-        let mut bound = bound.clone();
-        for t in [&mut declared, &mut bound] {
-            spell_params(t);
-            super::typed_ir::drop_full_sets(t, &|m| self.states.get(m));
-        }
-        declared == bound
+        let param_names = GenericParam::names(params);
+        ifaces.iter().any(|iface| {
+            let mut declared = iface.clone();
+            if substitute(&mut declared, &param_names, args).is_err() {
+                return false;
+            }
+            spell_params(&mut declared);
+            super::typed_ir::drop_full_sets(&mut declared, &|m| self.states.get(m));
+            declared == bound
+        })
     }
 
     pub(crate) fn variant(&self, name: &str, v: &str) -> Option<&VariantKind> {
@@ -978,6 +990,7 @@ pub(crate) const GRAMMAR_SUFFIXES: &[&str] = &[
     "_parse_str",
     "_parse_bytes",
     "_parse_cst",
+    "_parse_arena",
     "_unparse",
     "_unparse_bytes",
     "_unparse_cst",
@@ -1261,8 +1274,8 @@ impl NameResolver<'_, '_> {
             TopItem::Machine(m) => {
                 self.generic_params(&m.generic_params)?;
                 self.enter_const_params(&m.generic_params);
-                if let Some(abi) = &m.abi {
-                    self.abi_ref(abi, m.span)?;
+                for iface in &m.ifaces {
+                    self.abi_ref(iface, m.span)?;
                 }
                 self.machine_header(&m.hooks, m.emits.as_ref(), m.span)?;
                 for (owner, tape) in self.decls.tapes.keys() {
@@ -1298,11 +1311,13 @@ impl NameResolver<'_, '_> {
                 self.grammar(&g.items)?;
             }
             TopItem::Effect(h) => {
+                self.generic_params(&h.generic_params)?;
+                self.enter_const_params(&h.generic_params);
                 for l in &h.laws {
                     self.clone().law(l)?;
                 }
                 for f in &h.fns {
-                    self.params(&f.params)?;
+                    self.clone().params(&f.params)?;
                     self.ty(&f.ret_ty, f.span)?;
                 }
             }
@@ -1846,11 +1861,21 @@ impl NameResolver<'_, '_> {
     }
 
     fn rule(&mut self, r: &RuleDecl) -> Result<(), LangError> {
-        if let Some(ty) = &r.ret_ty {
+        if r.ret_expr.is_none()
+            && let Some((target, span)) = &r.delegate
+        {
+            self.visible(target, *span, &[Ns::Value, Ns::Query, Ns::Mapping, Ns::Grammar])?;
+        }
+        if r.delegate.is_none()
+            && !r.infer_ret_ty
+            && let Some(ty) = &r.ret_ty
+        {
             self.ty(ty, r.span)?;
         }
         for (name, ty) in r.input.iter().chain(&r.extra_inputs) {
-            self.ty(ty, r.span)?;
+            if r.delegate.is_none() {
+                self.ty(ty, r.span)?;
+            }
             self.bind_name(name, r.span)?;
         }
         if let Some(st) = &r.state_trans {
@@ -2529,5 +2554,91 @@ mod tests {
             before.import_pins_for(&roots, "stdlib"),
             after.import_pins_for(&roots, "stdlib")
         );
+    }
+
+    #[test]
+    fn point_free_delegation_does_not_require_reimporting_effect_types() {
+        let ws = TempWorkspace::new("point-free-qual");
+        ws.write(
+            "impl_ide.kayo",
+            r"
+import kayo_ide::ide::{IdeDiag, IdeHover, IdeRef, IdeSymbol};
+
+pub fn my_diag(files: List<(Str, Str)>) -> List<IdeDiag> { [] }
+pub fn my_symbols(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }
+pub fn my_refs(files: List<(Str, Str)>) -> List<IdeRef> { [] }
+pub fn my_hover(files: List<(Str, Str)>, uri: Str, off: U64) -> Option<IdeHover> { Option::None }
+",
+        );
+        let entry = ws.write(
+            "entry.kayo",
+            r"
+import impl_ide::{my_diag, my_hover, my_refs, my_symbols};
+import kayo_ide::ide::{IdeCore, IdeHoverProvider};
+
+struct IdeDiag { local_shadow: U64 }
+
+pub machine MinimalIde : IdeCore, IdeHoverProvider {
+    rule diag = my_diag;
+    rule symbols = my_symbols;
+    rule refs = my_refs;
+    rule hover = my_hover;
+}
+",
+        );
+        let core = load(&entry)
+            .expect("point-free delegation should compile without importing IdeDiag/IdeSymbol/IdeRef/IdeHover");
+        assert!(core.fns.iter().any(|f| f.name == "__tool__MinimalIde__diag"));
+        assert!(core.fns.iter().any(|f| f.name == "__tool__MinimalIde__hover"));
+
+        let inferred_ret = ws.write(
+            "inferred_ret.kayo",
+            r"
+import impl_ide::{my_diag, my_refs, my_symbols};
+import kayo_ide::ide::{IdeCore};
+
+pub machine InferredRetIde : IdeCore {
+    rule diag(files: List<(Str, Str)>) = my_diag(files);
+    rule symbols = my_symbols;
+    rule refs = my_refs;
+}
+",
+        );
+        load(&inferred_ret)
+            .expect("omitted return type rule should inherit IdeCore return type without re-importing IdeDiag");
+
+        let explicit_missing_ret = ws.write(
+            "explicit_missing_ret.kayo",
+            r"
+import impl_ide::{my_diag, my_refs, my_symbols};
+import kayo_ide::ide::{IdeCore};
+
+pub machine BadExplicitRet : IdeCore {
+    rule diag(files: List<(Str, Str)>) -> List<IdeDiag> = my_diag(files);
+    rule symbols = my_symbols;
+    rule refs = my_refs;
+}
+",
+        );
+        let err = load(&explicit_missing_ret)
+            .expect_err("explicitly written unimported return type must still be rejected");
+        assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
+
+        let missing_iface_arg = ws.write(
+            "missing_iface_arg.kayo",
+            r"
+import impl_ide::{my_diag};
+import kayo_fmt::fmt::{Formatter};
+
+pub machine BadGenericArg : Formatter<IdeDiag> {
+    rule parse = my_diag;
+    rule unparse = my_diag;
+    rule fmt = my_diag;
+}
+",
+        );
+        let err = load(&missing_iface_arg)
+            .expect_err("unimported type argument on machine interface must still be rejected");
+        assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
     }
 }

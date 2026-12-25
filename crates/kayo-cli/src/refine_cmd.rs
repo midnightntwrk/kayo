@@ -16,6 +16,7 @@
 //! `--plausible-tactic` searches counterexamples of the frozen law goals with the Lean tactic
 //! `kayo_plausible` first; a counterexample rejects the package before any gate or kernel runs.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -44,10 +45,12 @@ use kayo_dsl::lang::instantiate::InstantiationSpec;
 use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, StepVal, Val};
 use kayo_lang_verify::lang::backend::lean::meta::Reachability;
+use kayo_lang_verify::lang::core_eval::{MachineTraceRecorder, TraceAction};
 use kayo_lang_verify::lang::funnel_v2::{
     BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, OracleRow,
     OracleSource, OracleVerdict, StageOutcome, d0_diff_fuzz, d1_plausible_oracle,
 };
+use kayo_lang_verify::lang::itf_replay::{ReplayAction, ReplayItfMeta, export_replay_itf_json};
 use serde::Serialize;
 
 use crate::CliError;
@@ -65,6 +68,14 @@ use crate::v2_pkg::{LoadedPackage, PinView, b3, load_package, stage_key};
 
 /// Default of `--max-stutter`.
 pub const DEFAULT_MAX_STUTTER: usize = 8;
+/// Default of `--max-spec-steps`: abstract/spec steps (`0..=N`) explaining one impl step.
+pub const DEFAULT_MAX_SPEC_STEPS: usize = 2;
+/// Default cap on surviving candidate spec states retained per implementation step.
+pub const DEFAULT_MAX_FRONTIER: usize = 32;
+/// Default cap on spec states expanded while searching explanations for one impl step.
+pub const DEFAULT_MAX_SPEC_EXPANSIONS: usize = 128;
+/// Default maximum exploration depth (implementation transitions from a start pair).
+pub const DEFAULT_MAX_DEPTH: usize = 32;
 
 /// Subject selection shared by `kayo refine` and `kayo sign-off`.
 #[derive(Debug, Clone, Args)]
@@ -125,6 +136,12 @@ pub struct RefineArgs {
     /// `--comparator` or `--verify-lean` runs. A pass is evidence, not a proof.
     #[arg(long, value_name = "TRIALS", num_args = 0..=1, require_equals = true, default_missing_value = "100")]
     pub plausible_tactic: Option<std::num::NonZeroU32>,
+    /// Maximum abstract/spec steps (`0..=N`) used to explain one implementation step in `D0`.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_SPEC_STEPS)]
+    pub max_spec_steps: usize,
+    /// Write the ADR-015 ITF+Replay JSON for the first `D0` refinement divergence to this path.
+    #[arg(long, value_name = "PATH")]
+    pub write_divergence_itf: Option<PathBuf>,
 }
 
 /// Evaluated subject.
@@ -145,6 +162,8 @@ pub struct Subject {
     pub paranoid: bool,
     /// `D0` stutter check and live `Q0`–`Q7` adequacy of every root refinement.
     pub adequacy: Vec<AdequacyView>,
+    /// Concrete `D0` divergences captured during frontier search.
+    pub divergences: Vec<RefinementDivergence>,
     /// Z3 law `Q1` of the certified slice (`.kayo` subjects only).
     pub law_q1: Option<LawQ1View>,
     /// Obligation discharged by the comparator run.
@@ -467,6 +486,7 @@ fn gate_subject(
         tie: None,
         paranoid,
         adequacy: Vec::new(),
+        divergences: Vec::new(),
         law_q1: None,
         obligation: ObligationKey::Generic,
     })
@@ -478,6 +498,14 @@ fn gate_subject(
 /// Returns [`CliError`] for elaboration failures, malformed `--discharge` values, an unreadable
 /// gate, or a gate that is not the package's own `kayo2lean v2` emission.
 pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subject, CliError> {
+    evaluate_with_spec_steps(args, opts, DEFAULT_MAX_SPEC_STEPS)
+}
+
+fn evaluate_with_spec_steps(
+    args: &SubjectArgs,
+    opts: EvaluateOptions,
+    max_spec_steps: usize,
+) -> Result<Subject, CliError> {
     let default_paranoid = opts.default_paranoid;
     let paranoid = args.paranoid.unwrap_or(default_paranoid);
     let mut discharges = BTreeMap::new();
@@ -537,9 +565,18 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         (None, None) => Q7Source::NoGate,
     };
     let mut adequacy = run_adequacy(&package, &roots, &refinements, &ct, &source);
+    let mut divergences = Vec::new();
+    let config = FrontierConfig {
+        max_impl_stutter: args.max_stutter,
+        max_spec_steps,
+        ..FrontierConfig::default()
+    };
     for a in &mut adequacy {
-        let d0 = d0_stutter(&package.core, &a.refinement, args.max_stutter);
-        a.prepend(GateId::D0, &d0);
+        let outcome = d0_frontier_search(&package.core, &a.refinement, config);
+        if let FrontierVerdict::Diverged(div) = outcome.verdict {
+            divergences.push(*div);
+        }
+        a.prepend(GateId::D0, &outcome.gate);
     }
     let law_q1 = Some(law_q1(&package, &roots));
     let obligation = obligation_of(&package, &roots);
@@ -552,6 +589,7 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         tie,
         paranoid,
         adequacy,
+        divergences,
         law_q1,
         obligation,
     })
@@ -797,6 +835,19 @@ impl<'a> Side<'a> {
         Err(stuck)
     }
 
+    /// Every automatic rule enabled from `c`, in declaration order.
+    fn all_automatics(&self, c: &Node<'a>) -> Vec<Result<Node<'a>, EvalOutcome>> {
+        let stuck = EvalOutcome::Refused(STUCK_REFUSAL.to_owned());
+        let mut out = Vec::new();
+        for r in self.machine.rules.iter().filter(|r| !is_input_rule(r)) {
+            match self.call(c, &(r.name.clone(), Vec::new())) {
+                Err(e) if e == stuck => {}
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
     /// What the steps of `c` after its first `from` calls show: the return value of a call when
     /// `returns`, and every event whose variant is in `events`.
     fn observed(
@@ -903,29 +954,235 @@ enum Label {
     Automatic,
 }
 
-/// Result of searching the schedules of one abstract step.
-enum Search<'a> {
-    /// The `map` holds again and the observations agree after this many automatic
-    /// implementation steps.
-    Matched(usize, Node<'a>),
-    /// The `map` holds again, but no schedule shows the abstract observations. The configuration
-    /// is the first related one.
-    Diverged(Node<'a>),
-    /// No schedule restores the `map`.
-    Unmatched,
-    /// An implementation step ended without a configuration, or no schedule
-    /// matched and the `map` ran out of budget on one of them.
-    Ended(EvalOutcome),
+/// Bounds governing bounded `D0` multi-step spec frontier search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrontierConfig {
+    /// Maximum automatic implementation stutter steps per transition.
+    pub max_impl_stutter: usize,
+    /// Maximum abstract/spec steps (`0..=max_spec_steps`) explaining one implementation step.
+    pub max_spec_steps: usize,
+    /// Maximum surviving candidate spec states retained per frontier.
+    pub max_frontier: usize,
+    /// Maximum spec states expanded while searching explanations for one implementation step.
+    pub max_spec_expansions: usize,
+    /// Maximum reached implementation pairs explored from package tests.
+    pub max_pairs: usize,
+    /// Maximum exploration depth (implementation transitions from a start pair).
+    pub max_depth: usize,
+}
+
+impl FrontierConfig {
+    /// Default bounds with `max_impl_stutter` and [`DEFAULT_MAX_SPEC_STEPS`].
+    #[must_use]
+    pub const fn with_stutter(max_impl_stutter: usize) -> Self {
+        Self {
+            max_impl_stutter,
+            max_spec_steps: DEFAULT_MAX_SPEC_STEPS,
+            max_frontier: DEFAULT_MAX_FRONTIER,
+            max_spec_expansions: DEFAULT_MAX_SPEC_EXPANSIONS,
+            max_pairs: MAX_PAIRS,
+            max_depth: DEFAULT_MAX_DEPTH,
+        }
+    }
+}
+
+impl Default for FrontierConfig {
+    fn default() -> Self {
+        Self::with_stutter(DEFAULT_MAX_STUTTER)
+    }
+}
+
+/// Concrete counterexample captured when `D0` frontier search returns [`FrontierVerdict::Diverged`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefinementDivergence {
+    /// Name of the refinement that diverged.
+    pub refinement: String,
+    /// Implementation machine name.
+    pub impl_machine: String,
+    /// Step index in the concrete implementation trace where all spec candidates died.
+    pub step: usize,
+    /// Observed field, tape, event, or return summary that disagreed.
+    pub mismatched_field: String,
+    /// Reachability classification (`Reached` from tests or `Unreached` sampled pair).
+    pub reachability: Reachability,
+    /// Human-readable witness summary.
+    pub witness: String,
+    /// Initial implementation tape assignment for deterministic replay.
+    pub init_tapes: BTreeMap<String, Val>,
+    /// Optional initial implementation typestate variant name (`None` for stateless machines).
+    pub init_state: Option<String>,
+    /// Ordered replay actions reproducing the diverging implementation trace.
+    pub actions: Vec<ReplayAction>,
+    /// Normative execution limits matching the recorded divergence.
+    pub limits: NormativeLimits,
+}
+
+/// Four-valued verdict of bounded `D0` multi-step spec frontier search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrontierVerdict {
+    /// Every explored impl transition had a matching spec explanation within bounds and all
+    /// reachable states within budget were covered.
+    Explained,
+    /// Every explored prefix step was explained, while further states remain beyond the
+    /// exploration depth or pair budget.
+    PrefixExplained,
+    /// All candidate spec explanations died for a concrete implementation trace.
+    Diverged(Box<RefinementDivergence>),
+    /// Search hit a frontier-size, expansion, or fuel budget before deciding, an `observes` entry
+    /// was not compared, or the refinement has an unchecked `crash` clause.
+    Inconclusive {
+        /// Human-readable explanation of why the check was inconclusive.
+        reason: String,
+    },
+}
+
+/// Combined outcome of `D0` frontier search: its 4-valued [`FrontierVerdict`] and [`GateResult`].
+pub struct FrontierOutcome {
+    /// Four-valued frontier verdict.
+    pub verdict: FrontierVerdict,
+    /// Adequacy gate result for `D0`.
+    pub gate: GateResult,
+}
+
+/// Exports a concrete [`RefinementDivergence`] as an ADR-015 ITF JSON trace with both
+/// `#meta.kayo.replay` and `#meta.kayo.refinement` embedded, replayable via `replay_itf_trace`.
+///
+/// # Errors
+/// Returns [`CliError`] if the implementation machine is missing, its initial typestate cannot be
+/// resealed, or replay metadata construction fails.
+pub fn export_refinement_divergence_itf(
+    core: &CoreProgram,
+    divergence: &RefinementDivergence,
+) -> Result<serde_json::Value, CliError> {
+    let machine = core
+        .machines
+        .iter()
+        .find(|m| m.name == divergence.impl_machine)
+        .ok_or_else(|| {
+            CliError::InvalidArgument(format!(
+                "unknown implementation machine `{}` for refinement divergence",
+                divergence.impl_machine
+            ))
+        })?;
+    let effective_core = match &divergence.init_state {
+        Some(state_name) if !machine.states.is_empty() && machine.states[0].name != *state_name => {
+            let idx = machine
+                .states
+                .iter()
+                .position(|v| v.name == *state_name)
+                .ok_or_else(|| {
+                    CliError::InvalidArgument(format!(
+                        "unknown init_state `{state_name}` on machine `{}`",
+                        machine.name
+                    ))
+                })?;
+            let machine_name = machine.name.clone();
+            Cow::Owned(core.try_reseal(|d| {
+                for m in d.machines.iter_mut().filter(|m| m.name == machine_name) {
+                    m.states.swap(0, idx);
+                }
+            })?)
+        }
+        _ => Cow::Borrowed(core),
+    };
+    let replay_meta = ReplayItfMeta::from_run(
+        core,
+        &machine.name,
+        divergence.init_tapes.clone(),
+        divergence.init_state.clone(),
+        divergence.limits,
+        divergence.actions.clone(),
+        BTreeMap::new(),
+    )?;
+    let trace_actions: Vec<TraceAction<'_>> = divergence
+        .actions
+        .iter()
+        .map(ReplayAction::to_trace_action)
+        .collect();
+    let trace = MachineTraceRecorder::record(
+        &effective_core,
+        &machine.name,
+        divergence.init_tapes.clone(),
+        &trace_actions,
+        &BTreeMap::new(),
+        divergence.limits,
+    );
+    let mut itf = export_replay_itf_json(&trace, &replay_meta);
+    if let Some(kayo) = itf
+        .get_mut("#meta")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|meta| meta.get_mut("kayo"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        kayo.insert(
+            "refinement".to_owned(),
+            serde_json::json!({
+                "name": divergence.refinement,
+                "verdict": "Diverged",
+                "step": divergence.step,
+                "mismatched_field": divergence.mismatched_field,
+            }),
+        );
+    }
+    Ok(itf)
+}
+
+/// Candidate spec states discovered by bounded multi-step BFS for one implementation transition.
+struct SpecCandidates<'a> {
+    /// `(spec_state, spec_steps_taken, origin_script_len)`
+    ok_states: Vec<(Node<'a>, usize, usize)>,
+    refusals: Vec<EvalOutcome>,
+    budget_hit: Option<String>,
+    fault: Option<EvalOutcome>,
+}
+
+/// One matched implementation step and its surviving candidate spec frontier.
+struct MatchedStep<'a> {
+    impl_steps: usize,
+    spec_steps: usize,
+    imp: Node<'a>,
+    specs: Vec<Node<'a>>,
+    truncated: bool,
+    shown_events: Vec<String>,
+}
+
+/// Result of matching `first..=max_impl_stutter` impl automatic steps against candidate spec states.
+struct MatchOutcome<'a> {
+    matched: Option<MatchedStep<'a>>,
+    first_obs_mismatch: Option<(Node<'a>, Node<'a>, Vec<Val>, Vec<Val>)>,
+    last_imp: Node<'a>,
+    undecided: Option<EvalOutcome>,
+    fault: Option<EvalOutcome>,
+}
+
+/// Parameters for finalizing a frontier match result into observations and next frontier entry.
+struct FinalizeContext<'a, 'b> {
+    entry: &'b FrontierEntry<'a>,
+    name: &'b str,
+    returns: bool,
+    is_call: bool,
+    reachability: Reachability,
+    ref_spec: &'b (Node<'a>, usize, usize),
+    budget_hit: Option<String>,
+    fallback_imp: Option<Node<'a>>,
+}
+
+fn seen_outcome(related: bool, shown: Vec<Val>) -> EvalOutcome {
+    EvalOutcome::Finished(Val::Tuple(
+        Box::new(Val::Bool(related)),
+        Box::new(Val::List(shown.into())),
+    ))
 }
 
 struct Stutter<'a> {
+    refinement: &'a str,
     core: &'a PreparedProgram<'a>,
     map: &'a FnDecl,
     imp: Side<'a>,
     spec: Side<'a>,
     /// Event variants in `observes`.
     events: BTreeSet<&'a str>,
-    max: usize,
+    config: FrontierConfig,
 }
 
 /// Counts and observations of one `D0` run.
@@ -941,6 +1198,75 @@ struct StutterRun {
     compared: BTreeSet<String>,
     refused: usize,
     schedules: BTreeMap<usize, usize>,
+    spec_schedules: BTreeMap<usize, usize>,
+    prefix_truncated: bool,
+    budget_reason: Option<String>,
+    first_divergence: Option<RefinementDivergence>,
+}
+
+fn state_dedup_key(c: &Reached<'_>) -> String {
+    format!("{:?}|{:?}", c.session.tapes(), c.session.state())
+}
+
+fn frontier_state_key(entry: &FrontierEntry<'_>) -> String {
+    let spec_keys: BTreeSet<String> = entry
+        .specs
+        .iter()
+        .map(|s| format!("{:?}", s.steps.last()))
+        .collect();
+    format!("{:?}|{spec_keys:?}", entry.imp.steps.last())
+}
+
+fn diff_mismatched_field(imp: &Reached<'_>, spec: &Reached<'_>, map_name: &str, step_name: &str) -> String {
+    let mut diffs: Vec<String> = Vec::new();
+    for (k, iv) in imp.session.tapes() {
+        if let Some(sv) = spec.session.tapes().get(k)
+            && iv != sv
+        {
+            diffs.push(k.clone());
+        }
+    }
+    if !diffs.is_empty() {
+        return diffs.join(", ");
+    }
+    if imp.typestate() != spec.typestate() {
+        return "__state".to_owned();
+    }
+    format!("map({map_name}) on {step_name}")
+}
+
+fn observed_mismatch_label(
+    name: &str,
+    returns: bool,
+    imp_obs: &[Val],
+    spec_obs: &[Val],
+) -> String {
+    for (i_val, s_val) in imp_obs.iter().zip(spec_obs.iter()) {
+        if i_val != s_val {
+            if let Some((_, variant)) = i_val.variant_path().or_else(|| s_val.variant_path()) {
+                return variant.to_owned();
+            }
+            if returns {
+                return name.to_owned();
+            }
+        }
+    }
+    for extra in imp_obs.iter().skip(spec_obs.len()).chain(spec_obs.iter().skip(imp_obs.len())) {
+        if let Some((_, variant)) = extra.variant_path() {
+            return variant.to_owned();
+        }
+    }
+    name.to_owned()
+}
+
+fn init_state_of(machine: &CoreMachine, c: &Reached<'_>) -> Option<String> {
+    if machine.states.is_empty() {
+        return None;
+    }
+    match c.steps.first() {
+        Some(Val::Step(step)) => step.state.variant_path().map(|(_, name)| name.to_owned()),
+        _ => None,
+    }
 }
 
 impl<'a> Stutter<'a> {
@@ -960,148 +1286,330 @@ impl<'a> Stutter<'a> {
         Some(outcome)
     }
 
-    /// Looks for a schedule of `first..=max` automatic steps from `imp` that relates it to `spec`
-    /// and is accepted by `agrees`.
-    fn search(
+    /// Bounded BFS over `0..=max_steps` automatic spec transitions from `seeds`.
+    fn expand_spec_automatics(
         &self,
-        imp: &Node<'a>,
-        spec: &Node<'a>,
-        first: usize,
-        agrees: impl Fn(&Node<'a>) -> bool,
-    ) -> Search<'a> {
-        let mut cur = Rc::clone(imp);
-        let mut diverged = None;
-        let mut undecided = None;
-        for taken in 0..=self.max {
-            if taken >= first {
-                match self.map_outcome(&cur, spec) {
-                    Some(EvalOutcome::Finished(Val::Bool(true))) => {
-                        if agrees(&cur) {
-                            return Search::Matched(taken, cur);
+        seeds: &[(Node<'a>, usize, usize)],
+        max_steps: usize,
+        expansions: &mut usize,
+    ) -> SpecCandidates<'a> {
+        let mut queue: VecDeque<(Node<'a>, usize, usize)> = VecDeque::new();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut out = SpecCandidates {
+            ok_states: Vec::new(),
+            refusals: Vec::new(),
+            budget_hit: None,
+            fault: None,
+        };
+        for (node, depth, origin_len) in seeds {
+            let obs = self.spec.observed(node, *origin_len, false, &self.events);
+            let key = format!("{}|{obs:?}", state_dedup_key(node));
+            if visited.insert(key) {
+                queue.push_back((Rc::clone(node), *depth, *origin_len));
+            }
+        }
+        while let Some((cur, depth, origin_len)) = queue.pop_front() {
+            out.ok_states.push((Rc::clone(&cur), depth, origin_len));
+            if depth >= max_steps || !self.spec.is_automatic() {
+                continue;
+            }
+            let autos = self.spec.all_automatics(&cur);
+            if autos.is_empty() {
+                continue;
+            }
+            if *expansions >= self.config.max_spec_expansions {
+                out.budget_hit.get_or_insert_with(|| {
+                    format!(
+                        "spec frontier expansion cap ({}) reached",
+                        self.config.max_spec_expansions
+                    )
+                });
+                break;
+            }
+            *expansions += 1;
+            for res in autos {
+                match res {
+                    Ok(next) => {
+                        let obs = self.spec.observed(&next, origin_len, false, &self.events);
+                        let key = format!("{}|{obs:?}", state_dedup_key(&next));
+                        if visited.insert(key) {
+                            queue.push_back((next, depth + 1, origin_len));
                         }
-                        diverged.get_or_insert_with(|| Rc::clone(&cur));
                     }
-                    Some(end @ EvalOutcome::SoundnessFault { .. }) => return Search::Ended(end),
-                    Some(end @ EvalOutcome::Incomplete { .. }) => {
-                        undecided.get_or_insert(end);
+                    Err(end @ EvalOutcome::SoundnessFault { .. }) => {
+                        out.fault = Some(end);
+                        return out;
                     }
-                    Some(EvalOutcome::Finished(_) | EvalOutcome::Refused(_)) | None => {}
+                    Err(EvalOutcome::Incomplete { reason }) => {
+                        out.budget_hit.get_or_insert(reason);
+                    }
+                    Err(refused @ EvalOutcome::Refused(_)) => {
+                        out.refusals.push(refused);
+                    }
+                    Err(EvalOutcome::Finished(_)) => {}
                 }
             }
-            if taken == self.max {
+        }
+        out
+    }
+
+    /// Candidate spec states for `Label::Call(call)`: `p` pre-call automatic steps, `call`, then
+    /// `q` post-call automatic steps with `p + q <= max_spec_steps`.
+    fn spec_candidates_for_call(&self, frontier: &[Node<'a>], call: &Call) -> SpecCandidates<'a> {
+        let mut expansions = 0usize;
+        let seeds: Vec<(Node<'a>, usize, usize)> = frontier
+            .iter()
+            .map(|s| (Rc::clone(s), 0, s.config.script.len()))
+            .collect();
+        let pre = self.expand_spec_automatics(&seeds, self.config.max_spec_steps, &mut expansions);
+        if pre.fault.is_some() {
+            return pre;
+        }
+        let mut out = SpecCandidates {
+            ok_states: Vec::new(),
+            refusals: pre.refusals,
+            budget_hit: pre.budget_hit,
+            fault: None,
+        };
+        let mut post_seeds: Vec<(Node<'a>, usize, usize)> = Vec::new();
+        for (pre_s, pre_steps, origin_len) in pre.ok_states {
+            match self.spec.call(&pre_s, call) {
+                Ok(post_s) => post_seeds.push((post_s, pre_steps, origin_len)),
+                Err(end @ EvalOutcome::SoundnessFault { .. }) => {
+                    out.fault = Some(end);
+                    return out;
+                }
+                Err(EvalOutcome::Incomplete { reason }) => {
+                    out.budget_hit.get_or_insert(reason);
+                }
+                Err(refused @ EvalOutcome::Refused(_)) => {
+                    out.refusals.push(refused);
+                }
+                Err(EvalOutcome::Finished(_)) => {}
+            }
+        }
+        if post_seeds.is_empty() {
+            return out;
+        }
+        let post =
+            self.expand_spec_automatics(&post_seeds, self.config.max_spec_steps, &mut expansions);
+        if post.fault.is_some() {
+            return post;
+        }
+        if let Some(reason) = post.budget_hit {
+            out.budget_hit.get_or_insert(reason);
+        }
+        out.refusals.extend(post.refusals);
+        out.ok_states = post
+            .ok_states
+            .into_iter()
+            .map(|(node, auto_steps, origin_len)| (node, auto_steps + 1, origin_len))
+            .collect();
+        out
+    }
+
+    fn match_spec_candidates_at_step(
+        &self,
+        taken: usize,
+        cur: &Node<'a>,
+        imp_obs: &[Val],
+        spec_cands: &[(Node<'a>, usize, usize)],
+        returns: bool,
+        acc: &mut MatchOutcome<'a>,
+    ) -> Result<Option<MatchedStep<'a>>, EvalOutcome> {
+        let mut matched_specs: Vec<Node<'a>> = Vec::new();
+        let mut seen_specs: BTreeSet<String> = BTreeSet::new();
+        let mut min_spec_steps: Option<usize> = None;
+        let mut shown_events: Vec<String> = Vec::new();
+        let mut truncated = false;
+        for (s_cand, spec_steps, origin_len) in spec_cands {
+            match self.map_outcome(cur, s_cand) {
+                Some(EvalOutcome::Finished(Val::Bool(true))) => {
+                    let spec_obs = self.spec.observed(s_cand, *origin_len, returns, &self.events);
+                    if imp_obs == spec_obs {
+                        let events = self
+                            .spec
+                            .observed(s_cand, *origin_len, false, &self.events)
+                            .into_iter()
+                            .filter_map(|e| Some(e.variant_path()?.1.to_owned()))
+                            .filter(|v| self.spec.rule(v).is_none());
+                        shown_events.extend(events);
+                        min_spec_steps = Some(
+                            min_spec_steps.map_or(*spec_steps, |m| m.min(*spec_steps)),
+                        );
+                        if seen_specs.insert(state_dedup_key(s_cand)) {
+                            if matched_specs.len() < self.config.max_frontier {
+                                matched_specs.push(Rc::clone(s_cand));
+                            } else {
+                                truncated = true;
+                            }
+                        }
+                    } else if acc.first_obs_mismatch.is_none() {
+                        acc.first_obs_mismatch =
+                            Some((Rc::clone(cur), Rc::clone(s_cand), imp_obs.to_vec(), spec_obs));
+                    }
+                }
+                Some(end @ EvalOutcome::SoundnessFault { .. }) => return Err(end),
+                Some(end @ EvalOutcome::Incomplete { .. }) => {
+                    acc.undecided.get_or_insert(end);
+                }
+                Some(EvalOutcome::Finished(_) | EvalOutcome::Refused(_)) | None => {}
+            }
+        }
+        if matched_specs.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(MatchedStep {
+                impl_steps: taken,
+                spec_steps: min_spec_steps.unwrap_or(0),
+                imp: Rc::clone(cur),
+                specs: matched_specs,
+                truncated,
+                shown_events,
+            }))
+        }
+    }
+
+    /// Searches `first..=max_impl_stutter` automatic impl steps from `imp_start` against
+    /// `spec_cands`, collecting all matching spec candidates for the earliest matching impl count.
+    fn match_frontier(
+        &self,
+        imp_origin_len: usize,
+        imp_start: &Node<'a>,
+        spec_cands: &[(Node<'a>, usize, usize)],
+        first_taken: usize,
+        max_taken: usize,
+        returns: bool,
+    ) -> MatchOutcome<'a> {
+        let mut out = MatchOutcome {
+            matched: None,
+            first_obs_mismatch: None,
+            last_imp: Rc::clone(imp_start),
+            undecided: None,
+            fault: None,
+        };
+        for taken in first_taken..=max_taken {
+            let cur = Rc::clone(&out.last_imp);
+            let imp_obs = self.imp.observed(&cur, imp_origin_len, returns, &self.events);
+            match self.match_spec_candidates_at_step(
+                taken,
+                &cur,
+                &imp_obs,
+                spec_cands,
+                returns,
+                &mut out,
+            ) {
+                Err(fault) => {
+                    out.undecided = None;
+                    out.fault = Some(fault);
+                    return out;
+                }
+                Ok(Some(matched)) => {
+                    out.matched = Some(matched);
+                    return out;
+                }
+                Ok(None) => {}
+            }
+            if taken == max_taken {
                 break;
             }
             match self.imp.automatic(&cur) {
-                Ok(next) => cur = next,
+                Ok(next) => out.last_imp = next,
                 Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => break,
-                Err(end @ (EvalOutcome::Incomplete { .. } | EvalOutcome::SoundnessFault { .. })) => {
-                    return Search::Ended(end);
+                Err(end @ EvalOutcome::SoundnessFault { .. }) => {
+                    out.undecided = None;
+                    out.fault = Some(end);
+                    return out;
                 }
-                Err(_) if diverged.is_some() || undecided.is_some() => break,
-                Err(end) => return Search::Ended(end),
+                Err(end @ EvalOutcome::Incomplete { .. }) => {
+                    out.undecided.get_or_insert(end);
+                    break;
+                }
+                Err(_) if out.first_obs_mismatch.is_some() || out.undecided.is_some() => break,
+                Err(end) => {
+                    out.undecided.get_or_insert(end);
+                    break;
+                }
             }
         }
-        if let Some(end) = undecided {
-            return Search::Ended(end);
-        }
-        diverged.map_or(Search::Unmatched, Search::Diverged)
+        out
     }
 
-    /// Checks `label` from a related pair and returns the related pair after it.
-    fn check(
+    fn build_divergence(
+        &self,
+        failing_imp: &Node<'a>,
+        refused_call: Option<&Call>,
+        mismatched_field: String,
+        reachability: Reachability,
+        witness: String,
+    ) -> RefinementDivergence {
+        let mut actions: Vec<ReplayAction> = Vec::new();
+        let mut trailing_auto_steps = 0usize;
+        let mut max_earlier_auto_steps = 0usize;
+        for (rule, args) in &failing_imp.config.script {
+            if self.imp.rule(rule).is_some() {
+                max_earlier_auto_steps = max_earlier_auto_steps.max(trailing_auto_steps);
+                trailing_auto_steps = 0;
+                actions.push(ReplayAction::invoke(rule.clone(), args.clone()));
+            } else {
+                if !matches!(actions.last(), Some(ReplayAction::Resume)) {
+                    actions.push(ReplayAction::Resume);
+                }
+                trailing_auto_steps += 1;
+            }
+        }
+        if let Some((rule, args)) = refused_call {
+            if self.imp.rule(rule).is_some() {
+                actions.push(ReplayAction::invoke(rule.clone(), args.clone()));
+                trailing_auto_steps = 0;
+            } else {
+                if !matches!(actions.last(), Some(ReplayAction::Resume)) {
+                    actions.push(ReplayAction::Resume);
+                }
+                trailing_auto_steps += 1;
+            }
+        }
+        let mut limits = NormativeLimits::DEFAULT;
+        if refused_call.is_none()
+            && trailing_auto_steps > 0
+            && matches!(actions.last(), Some(ReplayAction::Resume))
+            && self.imp.automatic(failing_imp).is_ok()
+        {
+            limits.machine_steps = trailing_auto_steps.max(max_earlier_auto_steps) as u64;
+        }
+        let step = failing_imp.config.script.len() + usize::from(refused_call.is_some());
+        RefinementDivergence {
+            refinement: self.refinement.to_owned(),
+            impl_machine: self.imp.machine.name.clone(),
+            step,
+            mismatched_field,
+            reachability,
+            witness,
+            init_tapes: failing_imp.config.tapes.clone(),
+            init_state: init_state_of(self.imp.machine, failing_imp),
+            actions,
+            limits,
+        }
+    }
+
+    fn record_observation(
         &self,
         run: &mut StutterRun,
-        (imp, spec): &Pair<'a>,
-        label: &Label,
+        entry: &FrontierEntry<'a>,
+        name: &str,
         reachability: Reachability,
-    ) -> Option<Pair<'a>> {
-        let (after_spec, after_imp, name, first) = match label {
-            Label::Call(call) => (
-                self.spec.call(spec, call),
-                self.imp.call(imp, call),
-                call.0.as_str(),
-                0,
-            ),
-            Label::Automatic => match (self.spec.automatic(spec), self.imp.automatic(imp)) {
-                (Err(EvalOutcome::Refused(s)), after_imp) if s == STUCK_REFUSAL => {
-                    after_imp.as_ref().ok()?;
-                    (Ok(Rc::clone(spec)), Ok(Rc::clone(imp)), "stutter", 1)
-                }
-                (after_spec, _) => (after_spec, Ok(Rc::clone(imp)), "automatic step", 0),
-            },
-        };
-        let returns = matches!(label, Label::Call(_))
-            && [&self.spec, &self.imp]
-                .iter()
-                .all(|side| side.rule(name).is_some_and(returns_value));
-        let seen = |related: bool, shown: Vec<Val>| {
-            EvalOutcome::Finished(Val::Tuple(
-                Box::new(Val::Bool(related)),
-                Box::new(Val::List(shown.into())),
-            ))
-        };
-        let shown_by_imp =
-            |c: &Reached<'_>| self.imp.observed(c, imp.config.script.len(), returns, &self.events);
-        let mut next = None;
-        let mut shown_events = Vec::new();
-        let (want, have) = match (after_spec, after_imp) {
-            (Ok(s), Ok(i)) => {
-                let shown = self
-                    .spec
-                    .observed(&s, spec.config.script.len(), returns, &self.events);
-                shown_events = self
-                    .spec
-                    .observed(&s, spec.config.script.len(), false, &self.events)
-                    .into_iter()
-                    .filter_map(|event| Some(event.variant_path()?.1.to_owned()))
-                    .filter(|variant| self.spec.rule(variant).is_none())
-                    .collect();
-                let have = match self.search(&i, &s, first, |c| shown_by_imp(c) == shown) {
-                    Search::Matched(taken, i) => {
-                        *run.schedules.entry(taken).or_default() += 1;
-                        let have = seen(true, shown_by_imp(&i));
-                        next = Some((i, s));
-                        have
-                    }
-                    Search::Diverged(i) => seen(true, shown_by_imp(&i)),
-                    Search::Unmatched => seen(false, shown_by_imp(&i)),
-                    Search::Ended(end) => end,
-                };
-                (seen(true, shown), have)
-            }
-            (Err(s), Ok(i)) => {
-                let have = match label {
-                    Label::Automatic => self.ending(&i),
-                    Label::Call(_) => seen(true, Vec::new()),
-                };
-                (s, have)
-            }
-            (Ok(_), Err(i)) => (seen(true, Vec::new()), i),
-            (Err(s), Err(i)) => (s, i),
-        };
-        if want == have && matches!(want, EvalOutcome::Refused(_)) {
-            run.refused += 1;
-            return None;
-        }
-        if want == have && matches!(want, EvalOutcome::Finished(_)) {
-            if matches!(label, Label::Call(_)) {
-                run.compared.insert(name.to_owned());
-            }
-            run.compared.extend(shown_events);
-        }
+        want: &EvalOutcome,
+        have: &EvalOutcome,
+    ) -> String {
         let case = format!("#{} `{name}`", run.observations.len());
-        run.failures.insert(
-            case.clone(),
-            (
-                reachability,
-                format!(
-                    "`{name}` from {} related by `{}` to {}: abstract outcome {want:?}, implementation outcome {have:?}",
-                    self.imp.show(imp),
-                    self.map.name,
-                    self.spec.show(spec)
-                ),
-            ),
+        let witness = format!(
+            "`{name}` from {} related by `{}` to {}: abstract outcome {want:?}, implementation outcome {have:?}",
+            self.imp.show(&entry.imp),
+            self.map.name,
+            self.spec.show(&entry.specs[0])
         );
+        run.failures
+            .insert(case.clone(), (reachability, witness.clone()));
         run.observations.push(DiffObservation {
             case,
             spec: want.to_kayo_run(&mut run.interner),
@@ -1110,19 +1618,366 @@ impl<'a> Stutter<'a> {
                 have.to_kayo_run(&mut run.interner),
             )]),
         });
-        next.filter(|_| want == have)
+        witness
     }
 
-    /// Outcome that ends the automatic steps of `imp` within the bound.
-    fn ending(&self, imp: &Node<'a>) -> EvalOutcome {
-        let mut cur = Rc::clone(imp);
-        for _ in 0..=self.max {
-            match self.imp.automatic(&cur) {
-                Ok(next) => cur = next,
-                Err(end) => return end,
-            }
+    /// Checks `label` from a related `(imp, spec_frontier)` entry and returns the next frontier.
+    fn check(
+        &self,
+        run: &mut StutterRun,
+        entry: &FrontierEntry<'a>,
+        label: &Label,
+        reachability: Reachability,
+    ) -> Option<FrontierEntry<'a>> {
+        if self.config.max_frontier == 0 {
+            let reason = "spec frontier cap (0) exhausted".to_owned();
+            run.budget_reason.get_or_insert_with(|| reason.clone());
+            let end = EvalOutcome::Incomplete { reason };
+            let want = EvalOutcome::Finished(Val::Tuple(
+                Box::new(Val::Bool(true)),
+                Box::new(Val::List(Vec::new().into())),
+            ));
+            self.record_observation(run, entry, "frontier", reachability, &want, &end);
+            return None;
         }
-        EvalOutcome::Finished(Val::Unit)
+        match label {
+            Label::Call(call) => self.check_call(run, entry, call, reachability),
+            Label::Automatic => self.check_automatic(run, entry, reachability),
+        }
+    }
+
+    fn finalize_match_outcome(
+        &self,
+        run: &mut StutterRun,
+        res: MatchOutcome<'a>,
+        ctx: FinalizeContext<'a, '_>,
+    ) -> Option<FrontierEntry<'a>> {
+        if res.fault.is_some() {
+            return None;
+        }
+        if let Some(matched) = res.matched {
+            *run.schedules.entry(matched.impl_steps).or_default() += 1;
+            *run.spec_schedules.entry(matched.spec_steps).or_default() += 1;
+            let shown = self.imp.observed(
+                &matched.imp,
+                ctx.entry.imp.config.script.len(),
+                ctx.returns,
+                &self.events,
+            );
+            let ok_val = seen_outcome(true, shown);
+            if ctx.is_call {
+                run.compared.insert(ctx.name.to_owned());
+            }
+            run.compared.extend(matched.shown_events);
+            self.record_observation(run, ctx.entry, ctx.name, ctx.reachability, &ok_val, &ok_val);
+            return Some(FrontierEntry {
+                imp: matched.imp,
+                specs: matched.specs,
+                depth: ctx.entry.depth + 1,
+                frontier_truncated: ctx.entry.frontier_truncated || matched.truncated,
+            });
+        }
+        let want_obs = self
+            .spec
+            .observed(&ctx.ref_spec.0, ctx.ref_spec.2, ctx.returns, &self.events);
+        let want = seen_outcome(true, want_obs);
+        if let Some(end) = res.undecided {
+            if let EvalOutcome::Incomplete { reason } = &end {
+                run.budget_reason.get_or_insert_with(|| reason.clone());
+            }
+            self.record_observation(run, ctx.entry, ctx.name, ctx.reachability, &want, &end);
+            return None;
+        }
+        if let Some(reason) = ctx.budget_hit.or_else(|| {
+            ctx.entry
+                .frontier_truncated
+                .then(|| "spec frontier cap truncated candidate states".to_owned())
+        }) {
+            run.budget_reason.get_or_insert_with(|| reason.clone());
+            let have = EvalOutcome::Incomplete { reason };
+            self.record_observation(run, ctx.entry, ctx.name, ctx.reachability, &want, &have);
+            return None;
+        }
+        let (have, failing_imp, mismatched_field) =
+            if let Some((i_m, _s_m, imp_obs, spec_obs)) = res.first_obs_mismatch {
+                let field = observed_mismatch_label(ctx.name, ctx.returns, &imp_obs, &spec_obs);
+                (seen_outcome(true, imp_obs), i_m, field)
+            } else {
+                let fail_node = ctx.fallback_imp.unwrap_or(res.last_imp);
+                let imp_obs = self.imp.observed(
+                    &fail_node,
+                    ctx.entry.imp.config.script.len(),
+                    ctx.returns,
+                    &self.events,
+                );
+                let field = diff_mismatched_field(
+                    &fail_node,
+                    &ctx.ref_spec.0,
+                    &self.map.name,
+                    ctx.name,
+                );
+                (seen_outcome(false, imp_obs), fail_node, field)
+            };
+        let witness =
+            self.record_observation(run, ctx.entry, ctx.name, ctx.reachability, &want, &have);
+        if run.first_divergence.is_none() {
+            run.first_divergence = Some(self.build_divergence(
+                &failing_imp,
+                None,
+                mismatched_field,
+                ctx.reachability,
+                witness,
+            ));
+        }
+        None
+    }
+
+    fn check_call(
+        &self,
+        run: &mut StutterRun,
+        entry: &FrontierEntry<'a>,
+        call: &Call,
+        reachability: Reachability,
+    ) -> Option<FrontierEntry<'a>> {
+        let name = call.0.as_str();
+        let returns = [&self.spec, &self.imp]
+            .iter()
+            .all(|side| side.rule(name).is_some_and(returns_value));
+        let after_imp = self.imp.call(&entry.imp, call);
+        let spec_cands = self.spec_candidates_for_call(&entry.specs, call);
+        if spec_cands.fault.is_some() {
+            return None;
+        }
+        let i0 = match after_imp {
+            Ok(i0) => i0,
+            Err(EvalOutcome::SoundnessFault { .. }) => return None,
+            Err(end @ EvalOutcome::Incomplete { .. }) => {
+                let want = seen_outcome(true, Vec::new());
+                self.record_observation(run, entry, name, reachability, &want, &end);
+                return None;
+            }
+            Err(imp_refused @ EvalOutcome::Refused(_)) => {
+                self.handle_call_refusal(run, entry, call, &spec_cands, &imp_refused, reachability);
+                return None;
+            }
+            Err(other) => {
+                let want = seen_outcome(true, Vec::new());
+                self.record_observation(run, entry, name, reachability, &want, &other);
+                return None;
+            }
+        };
+        if spec_cands.ok_states.is_empty() {
+            self.handle_empty_spec_call(run, entry, name, &i0, spec_cands, reachability);
+            return None;
+        }
+        let res = self.match_frontier(
+            entry.imp.config.script.len(),
+            &i0,
+            &spec_cands.ok_states,
+            0,
+            self.config.max_impl_stutter,
+            returns,
+        );
+        self.finalize_match_outcome(
+            run,
+            res,
+            FinalizeContext {
+                entry,
+                name,
+                returns,
+                is_call: true,
+                reachability,
+                ref_spec: &spec_cands.ok_states[0],
+                budget_hit: spec_cands.budget_hit,
+                fallback_imp: None,
+            },
+        )
+    }
+
+    fn handle_call_refusal(
+        &self,
+        run: &mut StutterRun,
+        entry: &FrontierEntry<'a>,
+        call: &Call,
+        spec_cands: &SpecCandidates<'a>,
+        imp_refused: &EvalOutcome,
+        reachability: Reachability,
+    ) {
+        let name = call.0.as_str();
+        if spec_cands.refusals.iter().any(|r| r == imp_refused) {
+            run.refused += 1;
+            return;
+        }
+        if let Some(reason) = &spec_cands.budget_hit {
+            run.budget_reason.get_or_insert_with(|| reason.clone());
+            let want = seen_outcome(true, Vec::new());
+            let have = EvalOutcome::Incomplete {
+                reason: reason.clone(),
+            };
+            self.record_observation(run, entry, name, reachability, &want, &have);
+            return;
+        }
+        let want = if !spec_cands.ok_states.is_empty() {
+            seen_outcome(true, Vec::new())
+        } else if let Some(spec_refused) = spec_cands.refusals.first() {
+            spec_refused.clone()
+        } else {
+            seen_outcome(true, Vec::new())
+        };
+        let witness = self.record_observation(run, entry, name, reachability, &want, imp_refused);
+        if run.first_divergence.is_none() {
+            run.first_divergence = Some(self.build_divergence(
+                &entry.imp,
+                Some(call),
+                format!("refusal({name})"),
+                reachability,
+                witness,
+            ));
+        }
+    }
+
+    fn handle_empty_spec_call(
+        &self,
+        run: &mut StutterRun,
+        entry: &FrontierEntry<'a>,
+        name: &str,
+        i0: &Node<'a>,
+        spec_cands: SpecCandidates<'a>,
+        reachability: Reachability,
+    ) {
+        if let Some(reason) = spec_cands.budget_hit.or_else(|| {
+            entry
+                .frontier_truncated
+                .then(|| "spec frontier cap truncated candidate states".to_owned())
+        }) {
+            run.budget_reason.get_or_insert_with(|| reason.clone());
+            let want = seen_outcome(true, Vec::new());
+            let have = EvalOutcome::Incomplete { reason };
+            self.record_observation(run, entry, name, reachability, &want, &have);
+            return;
+        }
+        let want = spec_cands
+            .refusals
+            .first()
+            .cloned()
+            .unwrap_or_else(|| EvalOutcome::Refused(STUCK_REFUSAL.to_owned()));
+        let have = seen_outcome(true, Vec::new());
+        let witness = self.record_observation(run, entry, name, reachability, &want, &have);
+        if run.first_divergence.is_none() {
+            run.first_divergence = Some(self.build_divergence(
+                i0,
+                None,
+                format!("refusal({name})"),
+                reachability,
+                witness,
+            ));
+        }
+    }
+
+    fn check_automatic(
+        &self,
+        run: &mut StutterRun,
+        entry: &FrontierEntry<'a>,
+        reachability: Reachability,
+    ) -> Option<FrontierEntry<'a>> {
+        let i1 = match self.imp.automatic(&entry.imp) {
+            Ok(i1) => i1,
+            Err(EvalOutcome::SoundnessFault { .. }) => return None,
+            Err(end @ EvalOutcome::Incomplete { .. }) => {
+                let want = seen_outcome(true, Vec::new());
+                self.record_observation(run, entry, "automatic step", reachability, &want, &end);
+                return None;
+            }
+            Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => {
+                let any_spec_auto = entry
+                    .specs
+                    .iter()
+                    .any(|s| !self.spec.all_automatics(s).is_empty());
+                if !any_spec_auto {
+                    run.refused += 1;
+                }
+                return None;
+            }
+            Err(imp_refused @ EvalOutcome::Refused(_)) => {
+                let spec_matched = entry.specs.iter().any(|s| {
+                    self.spec
+                        .all_automatics(s)
+                        .into_iter()
+                        .any(|r| r.as_ref().is_err_and(|e| e == &imp_refused))
+                });
+                if spec_matched {
+                    run.refused += 1;
+                    return None;
+                }
+                let want = seen_outcome(true, Vec::new());
+                let witness = self.record_observation(
+                    run,
+                    entry,
+                    "automatic step",
+                    reachability,
+                    &want,
+                    &imp_refused,
+                );
+                if run.first_divergence.is_none() {
+                    run.first_divergence = Some(self.build_divergence(
+                        &entry.imp,
+                        None,
+                        "automatic refusal".to_owned(),
+                        reachability,
+                        witness,
+                    ));
+                }
+                return None;
+            }
+            Err(other) => {
+                let want = seen_outcome(true, Vec::new());
+                self.record_observation(run, entry, "automatic step", reachability, &want, &other);
+                return None;
+            }
+        };
+        let mut expansions = 0usize;
+        let seeds: Vec<(Node<'a>, usize, usize)> = entry
+            .specs
+            .iter()
+            .map(|s| (Rc::clone(s), 0, s.config.script.len()))
+            .collect();
+        let spec_cands =
+            self.expand_spec_automatics(&seeds, self.config.max_spec_steps, &mut expansions);
+        if spec_cands.fault.is_some() {
+            return None;
+        }
+        let name = if spec_cands.ok_states.iter().all(|(_, d, _)| *d == 0) {
+            "stutter"
+        } else {
+            "automatic step"
+        };
+        let res = self.match_frontier(
+            entry.imp.config.script.len(),
+            &i1,
+            &spec_cands.ok_states,
+            1,
+            self.config.max_impl_stutter.max(1),
+            false,
+        );
+        let ref_spec = spec_cands
+            .ok_states
+            .iter()
+            .find(|(_, d, _)| *d > 0)
+            .unwrap_or(&spec_cands.ok_states[0]);
+        self.finalize_match_outcome(
+            run,
+            res,
+            FinalizeContext {
+                entry,
+                name,
+                returns: false,
+                is_call: false,
+                reachability,
+                ref_spec,
+                budget_hit: spec_cands.budget_hit,
+                fallback_imp: Some(i1),
+            },
+        )
     }
 
     /// Labels to check, and why each entry of `observes` without one is not compared.
@@ -1193,15 +2048,30 @@ impl<'a> Stutter<'a> {
         (labels, unmatched)
     }
 
-    /// Related pairs of the starts of two sets of runs.
+    /// Related starting frontiers of two sets of runs.
     fn related_starts(&self, imp_runs: &[Config], spec_runs: &[Config]) -> Frontier<'a> {
         let spec_starts = self.spec.starts(spec_runs);
         let mut out = Frontier::default();
         for imp in self.imp.starts(imp_runs) {
+            let mut specs = Vec::new();
+            let mut seen = BTreeSet::new();
+            let mut truncated = false;
             for spec in &spec_starts {
-                if self.related(&imp, spec) {
-                    out.push((Rc::clone(&imp), Rc::clone(spec)));
+                if self.related(&imp, spec) && seen.insert(state_dedup_key(spec)) {
+                    if specs.len() < self.config.max_frontier {
+                        specs.push(Rc::clone(spec));
+                    } else {
+                        truncated = true;
+                    }
                 }
+            }
+            if !specs.is_empty() {
+                out.push(FrontierEntry {
+                    imp,
+                    specs,
+                    depth: 0,
+                    frontier_truncated: truncated,
+                });
             }
         }
         out
@@ -1210,9 +2080,9 @@ impl<'a> Stutter<'a> {
     /// Related start pairs that no run from a test is known to reach. A specification
     /// configuration also takes the values of the implementation tapes of the same name and type.
     /// The initial typestates of the implementation take turns, so each gets a share of the cap.
-    fn sampled_pairs(&self, types: &TypeGen<'_>) -> Vec<Pair<'a>> {
+    fn sampled_pairs(&self, types: &TypeGen<'_>) -> Vec<FrontierEntry<'a>> {
         let spec_rows = self.spec.sampled(types);
-        let mut by_start: Vec<VecDeque<Pair<'a>>> = Vec::new();
+        let mut by_start: Vec<VecDeque<FrontierEntry<'a>>> = Vec::new();
         for imp_start in 0..self.imp.programs.len() {
             let mut out = VecDeque::new();
             for i in self.imp.sampled(types) {
@@ -1248,12 +2118,12 @@ impl<'a> Stutter<'a> {
                     .filter(|spec| self.related(&imp, spec));
                 let nearest = partners.next();
                 let farthest = partners.next_back();
-                out.extend(
-                    nearest
-                        .into_iter()
-                        .chain(farthest)
-                        .map(|spec| (Rc::clone(&imp), spec)),
-                );
+                out.extend(nearest.into_iter().chain(farthest).map(|spec| FrontierEntry {
+                    imp: Rc::clone(&imp),
+                    specs: vec![spec],
+                    depth: 0,
+                    frontier_truncated: false,
+                }));
             }
             by_start.push(out);
         }
@@ -1261,35 +2131,44 @@ impl<'a> Stutter<'a> {
     }
 }
 
-/// Related pairs to check, by the typestates of both sides.
+/// Implementation state paired with its surviving candidate specification frontier and depth.
+struct FrontierEntry<'a> {
+    imp: Node<'a>,
+    specs: Vec<Node<'a>>,
+    depth: usize,
+    frontier_truncated: bool,
+}
+
+/// Related frontiers to check, balanced by the typestates of both sides.
 #[derive(Default)]
 struct Frontier<'a>(BTreeMap<[String; 2], Waiting<'a>>);
 
-/// An implementation and a specification configuration.
-type Pair<'a> = (Node<'a>, Node<'a>);
-
-/// Pairs of one combination of typestates, with the number taken so far.
+/// Frontiers of one combination of typestates, with the number taken so far.
 #[derive(Default)]
 struct Waiting<'a> {
     taken: usize,
-    pairs: VecDeque<Pair<'a>>,
+    entries: VecDeque<FrontierEntry<'a>>,
 }
 
 impl<'a> Frontier<'a> {
-    fn push(&mut self, pair: Pair<'a>) {
-        let key = [pair.0.typestate(), pair.1.typestate()];
-        self.0.entry(key).or_default().pairs.push_back(pair);
+    fn push(&mut self, entry: FrontierEntry<'a>) {
+        let spec_ts = entry
+            .specs
+            .first()
+            .map_or_else(String::new, |s| s.typestate());
+        let key = [entry.imp.typestate(), spec_ts];
+        self.0.entry(key).or_default().entries.push_back(entry);
     }
 
-    /// The oldest pair of the typestates with the fewest pairs taken.
-    fn pop(&mut self) -> Option<Pair<'a>> {
+    /// The oldest entry of the typestates with the fewest entries taken.
+    fn pop(&mut self) -> Option<FrontierEntry<'a>> {
         let next = self
             .0
             .values_mut()
-            .filter(|w| !w.pairs.is_empty())
+            .filter(|w| !w.entries.is_empty())
             .min_by_key(|w| w.taken)?;
         next.taken += 1;
-        next.pairs.pop_front()
+        next.entries.pop_front()
     }
 }
 
@@ -1305,42 +2184,82 @@ fn take_turns<T>(mut queues: Vec<VecDeque<T>>, cap: usize) -> Vec<T> {
     out
 }
 
-/// `D0` of `refinement`: every abstract step from a pair of configurations related by the
-/// refinement `map` is matched by `0..=max` automatic implementation steps (after the
-/// implementation's own call, for a callable rule).
+/// `D0` of `refinement`: bounded multi-step spec frontier search matching implementation steps
+/// against `0..=max_spec_steps` abstract steps and `0..=max_impl_stutter` automatic impl steps.
 ///
-/// Pairs reached from the package's tests are checked before sampled ones, so a counterexample is
-/// `reachable` when a run shows it. An `inductive-cex` starts from a sampled pair that the `map`
-/// relates: the `map` admits a pair it does not preserve, so it is blamed.
-fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
+/// Refinements declaring a `crash` clause never pass as explained (existing crash-clause contract):
+/// crash-free bugs still surface as [`FrontierVerdict::Diverged`], while passing crash-free checks
+/// return [`FrontierVerdict::Inconclusive`].
+#[must_use]
+pub fn d0_frontier_search(
+    core: &CoreProgram,
+    refinement: &str,
+    config: FrontierConfig,
+) -> FrontierOutcome {
     let has_crash = core
         .refinements
         .iter()
         .find(|r| r.name == refinement)
         .is_some_and(|r| r.crash.is_some());
-    match d0_stutter_crash_free(core, refinement, max) {
-        Err(failure) => Err(failure),
-        Ok(StageOutcome::Passed { evidence }) if has_crash => Err(GateFailure::inconclusive(
-            GateId::D0,
-            format!(
+    let outcome = d0_frontier_search_crash_free(core, refinement, config);
+    if !has_crash {
+        return outcome;
+    }
+    match outcome.gate {
+        Err(failure) => FrontierOutcome {
+            verdict: outcome.verdict,
+            gate: Err(failure),
+        },
+        Ok(StageOutcome::Passed { evidence }) => {
+            let reason = format!(
                 "refinement `{refinement}` declares a `crash` clause, which stutter D0 does not check (crash-free check passed: {evidence}); run `kayo fuzz --crash-dst`"
-            ),
-        )),
-        Ok(StageOutcome::Skipped { reason }) if has_crash => Err(GateFailure::inconclusive(
-            GateId::D0,
-            format!(
+            );
+            FrontierOutcome {
+                verdict: FrontierVerdict::Inconclusive {
+                    reason: reason.clone(),
+                },
+                gate: Err(GateFailure::inconclusive(GateId::D0, reason)),
+            }
+        }
+        Ok(StageOutcome::Skipped { reason }) => {
+            let detail = format!(
                 "refinement `{refinement}` declares a `crash` clause, which stutter D0 does not check ({reason}); run `kayo fuzz --crash-dst`"
-            ),
-        )),
-        ok => ok,
+            );
+            FrontierOutcome {
+                verdict: FrontierVerdict::Inconclusive {
+                    reason: detail.clone(),
+                },
+                gate: Err(GateFailure::inconclusive(GateId::D0, detail)),
+            }
+        }
     }
 }
 
-fn d0_stutter_crash_free(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
-    let skipped = |reason: String| Ok(StageOutcome::Skipped { reason });
-    let fail = |detail: String| GateFailure::new(GateId::D0, BlameTarget::Toolchain, detail);
+/// `D0` of `refinement` with default [`FrontierConfig::with_stutter`] bounds.
+#[cfg(test)]
+fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
+    d0_frontier_search(core, refinement, FrontierConfig::with_stutter(max)).gate
+}
+
+fn d0_frontier_search_crash_free(
+    core: &CoreProgram,
+    refinement: &str,
+    config: FrontierConfig,
+) -> FrontierOutcome {
+    let skipped = |reason: String| FrontierOutcome {
+        verdict: FrontierVerdict::Inconclusive {
+            reason: reason.clone(),
+        },
+        gate: Ok(StageOutcome::Skipped { reason }),
+    };
+    let fail = |detail: String| FrontierOutcome {
+        verdict: FrontierVerdict::Inconclusive {
+            reason: detail.clone(),
+        },
+        gate: Err(GateFailure::new(GateId::D0, BlameTarget::Toolchain, detail)),
+    };
     let Some(r) = core.refinements.iter().find(|r| r.name == refinement) else {
-        return Err(fail(format!("refinement `{refinement}` is not declared")));
+        return fail(format!("refinement `{refinement}` is not declared"));
     };
     let map = match &r.map_expr {
         Some(Expr::Const(name, _)) => core.fns.iter().find(|f| &f.name == name),
@@ -1358,22 +2277,61 @@ fn d0_stutter_crash_free(core: &CoreProgram, refinement: &str, max: usize) -> Ga
             "`{refinement}` relates generic instances, which D0 does not run"
         ));
     };
-    let programs = |m| {
-        callable_programs(core, m)
-            .map_err(|e| fail(format!("D0 probe program does not seal: {e}")))
+    if config.max_frontier == 0 {
+        let reason = format!(
+            "refinement `{refinement}` hit frontier budget cap (max_frontier = 0) before deciding"
+        );
+        return FrontierOutcome {
+            verdict: FrontierVerdict::Inconclusive {
+                reason: reason.clone(),
+            },
+            gate: Err(GateFailure::inconclusive(GateId::D0, reason)),
+        };
+    }
+    let imp_programs = match callable_programs(core, imp) {
+        Ok(p) => p,
+        Err(e) => return fail(format!("D0 probe program does not seal: {e}")),
     };
-    let (imp_programs, spec_programs) = (programs(imp)?, programs(spec)?);
-    let imp_programs: Vec<_> = imp_programs.iter().map(PreparedProgram::new).collect();
-    let spec_programs: Vec<_> = spec_programs.iter().map(PreparedProgram::new).collect();
+    let spec_programs = match callable_programs(core, spec) {
+        Ok(p) => p,
+        Err(e) => return fail(format!("D0 probe program does not seal: {e}")),
+    };
+    run_frontier_core(
+        core,
+        refinement,
+        &r.observes,
+        map,
+        imp,
+        spec,
+        &imp_programs,
+        &spec_programs,
+        config,
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal frontier driver over prepared slices")]
+fn run_frontier_core(
+    core: &CoreProgram,
+    refinement: &str,
+    observes: &[String],
+    map: &FnDecl,
+    imp: &CoreMachine,
+    spec: &CoreMachine,
+    imp_programs: &[CoreProgram],
+    spec_programs: &[CoreProgram],
+    config: FrontierConfig,
+) -> FrontierOutcome {
+    let imp_prepared: Vec<_> = imp_programs.iter().map(PreparedProgram::new).collect();
+    let spec_prepared: Vec<_> = spec_programs.iter().map(PreparedProgram::new).collect();
     let faults = FaultCell::default();
     let imp_side = Side {
         machine: imp,
-        programs: &imp_programs,
+        programs: &imp_prepared,
         faults: &faults,
     };
     let spec_side = Side {
         machine: spec,
-        programs: &spec_programs,
+        programs: &spec_prepared,
         faults: &faults,
     };
     let prepared = PreparedProgram::new(core);
@@ -1381,40 +2339,60 @@ fn d0_stutter_crash_free(core: &CoreProgram, refinement: &str, max: usize) -> Ga
         .event_variants(core)
         .into_iter()
         .chain(spec_side.event_variants(core))
-        .filter(|v| r.observes.iter().any(|o| o == v))
+        .filter(|v| observes.iter().any(|o| o == v))
         .collect();
     let stutter = Stutter {
+        refinement,
         core: &prepared,
         map,
         imp: imp_side,
         spec: spec_side,
         events,
-        max,
+        config,
     };
     let types = TypeGen::new(core);
-    let runs = |machine| test_runs(&prepared, machine).map_err(|reason| d0_fault(&reason));
-    let (imp_runs, spec_runs) = (runs(imp)?, runs(spec)?);
+    let fault_outcome = |reason: String| FrontierOutcome {
+        verdict: FrontierVerdict::Inconclusive {
+            reason: format!("a run has a soundness fault: {reason}"),
+        },
+        gate: Err(d0_fault(&reason)),
+    };
+    let imp_runs = match test_runs(&prepared, imp) {
+        Ok(runs) => runs,
+        Err(reason) => return fault_outcome(reason),
+    };
+    let spec_runs = match test_runs(&prepared, spec) {
+        Ok(runs) => runs,
+        Err(reason) => return fault_outcome(reason),
+    };
     let tested: Vec<Call> = imp_runs
         .iter()
         .chain(&spec_runs)
         .flat_map(|c| c.script.iter().cloned())
         .collect();
-    let (labels, unmatched) = stutter.labels(&r.observes, &types, &tested);
+    let (labels, unmatched) = stutter.labels(observes, &types, &tested);
     let mut reached = stutter.related_starts(&imp_runs, &spec_runs);
     let mut run = StutterRun {
         unmatched,
         ..StutterRun::default()
     };
     run_stutter_exploration(&stutter, &types, &labels, &mut reached, &mut run);
-    faults.reject()?;
-    for name in &r.observes {
+    if let Err(failure) = faults.reject() {
+        return FrontierOutcome {
+            verdict: FrontierVerdict::Inconclusive {
+                reason: failure.detail.clone(),
+            },
+            gate: Err(failure),
+        };
+    }
+    for name in observes {
         let quoted = format!("`{name}`");
         if !run.compared.contains(name) && !run.unmatched.iter().any(|u| u.contains(&quoted)) {
             run.unmatched
                 .push(format!("no step of {quoted} was compared"));
         }
     }
-    grade_stutter(&run, max)
+    grade_stutter(&run, config)
 }
 
 fn run_stutter_exploration<'a>(
@@ -1426,93 +2404,173 @@ fn run_stutter_exploration<'a>(
 ) {
     let faults = stutter.imp.faults;
     let mut seen = BTreeSet::new();
-    while run.pairs[0] < MAX_PAIRS && !faults.is_set() {
-        let Some(pair) = reached.pop() else {
+    while run.pairs[0] < stutter.config.max_pairs && !faults.is_set() {
+        let Some(entry) = reached.pop() else {
             break;
         };
-        let ends = [pair.0.steps.last(), pair.1.steps.last()];
-        if !seen.insert(format!("{ends:?}")) {
+        if !seen.insert(frontier_state_key(&entry)) {
             continue;
         }
         run.pairs[0] += 1;
         for label in labels {
-            if let Some(next) = stutter.check(run, &pair, label, Reachability::Reached) {
-                reached.push(next);
+            if let Some(next) = stutter.check(run, &entry, label, Reachability::Reached)
+                && !seen.contains(&frontier_state_key(&next))
+            {
+                if next.depth <= stutter.config.max_depth {
+                    reached.push(next);
+                } else {
+                    run.prefix_truncated = true;
+                }
             }
+        }
+    }
+    while let Some(entry) = reached.pop() {
+        if !seen.contains(&frontier_state_key(&entry)) {
+            run.prefix_truncated = true;
+            break;
         }
     }
     if faults.is_set() {
         return;
     }
-    for pair in stutter.sampled_pairs(types) {
+    let sampled = stutter.sampled_pairs(types);
+    if run.pairs[0] == 0 && sampled.len() >= MAX_PAIRS {
+        run.prefix_truncated = true;
+    }
+    for entry in sampled {
         if faults.is_set() {
             return;
         }
         run.pairs[1] += 1;
         for label in labels {
-            stutter.check(run, &pair, label, Reachability::Unreached);
+            stutter.check(run, &entry, label, Reachability::Unreached);
         }
     }
 }
 
-/// [`d0_diff_fuzz`] of the observations, with the reachability of the counterexample.
-fn grade_stutter(run: &StutterRun, max: usize) -> GateResult {
+fn format_schedule(map: &BTreeMap<usize, usize>) -> String {
+    map.iter()
+        .map(|(taken, n)| format!("{taken}:{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn grade_stutter_failure(
+    run: &StutterRun,
+    config: FrontierConfig,
+    f: GateFailure,
+) -> FrontierOutcome {
+    let Some((reachability, witness)) =
+        f.witness.as_ref().and_then(|case| run.failures.get(case))
+    else {
+        return FrontierOutcome {
+            verdict: FrontierVerdict::Inconclusive {
+                reason: f.detail.clone(),
+            },
+            gate: Err(f),
+        };
+    };
+    let (label, blame) = match reachability {
+        Reachability::Reached => (REACHABLE, BlameTarget::ImplCode),
+        Reachability::Unreached => (INDUCTIVE_CEX, BlameTarget::RefinementMap),
+    };
+    let gate = Err(GateFailure::new(
+        GateId::D0,
+        blame,
+        format!(
+            "{label}: an implementation step has no matching explanation of 0..={} abstract steps and 0..={} automatic implementation steps ({})",
+            config.max_spec_steps,
+            config.max_impl_stutter,
+            reachability.describe()
+        ),
+    )
+    .with_witness(witness.clone()));
+    let verdict = run.first_divergence.as_ref().map_or_else(
+        || FrontierVerdict::Inconclusive {
+            reason: witness.clone(),
+        },
+        |div| FrontierVerdict::Diverged(Box::new(div.clone())),
+    );
+    FrontierOutcome { verdict, gate }
+}
+
+/// [`d0_diff_fuzz`] of the observations, paired with the 4-valued [`FrontierVerdict`].
+fn grade_stutter(run: &StutterRun, config: FrontierConfig) -> FrontierOutcome {
     let [reached, sampled] = run.pairs;
     let probes = format!(
         "{reached} reached and {sampled} sampled related pair(s), {} agreeing refusal(s)",
         run.refused
     );
     match d0_diff_fuzz(&run.observations) {
+        Ok(StageOutcome::Passed { evidence }) if run.budget_reason.is_some() => {
+            let reason = run
+                .budget_reason
+                .as_deref()
+                .unwrap_or("frontier budget exhausted");
+            let mut detail = format!("frontier budget exhausted ({reason}); {evidence}; {probes}");
+            if !run.unmatched.is_empty() {
+                let _ = write!(detail, "; not compared: {}", run.unmatched.join("; "));
+            }
+            FrontierOutcome {
+                verdict: FrontierVerdict::Inconclusive {
+                    reason: detail.clone(),
+                },
+                gate: Err(GateFailure::inconclusive(GateId::D0, detail)),
+            }
+        }
         Ok(StageOutcome::Passed { evidence }) if !run.unmatched.is_empty() => {
-            Err(GateFailure::inconclusive(
-                GateId::D0,
-                format!(
-                    "`observes` is not compared in full: {}; {evidence}; {probes}",
-                    run.unmatched.join("; ")
-                ),
-            ))
+            let detail = format!(
+                "`observes` is not compared in full: {}; {evidence}; {probes}",
+                run.unmatched.join("; ")
+            );
+            FrontierOutcome {
+                verdict: FrontierVerdict::Inconclusive {
+                    reason: detail.clone(),
+                },
+                gate: Err(GateFailure::inconclusive(GateId::D0, detail)),
+            }
         }
         Ok(StageOutcome::Passed { evidence }) => {
-            let schedules: Vec<String> = run
-                .schedules
-                .iter()
-                .map(|(taken, n)| format!("{taken}:{n}"))
-                .collect();
-            Ok(StageOutcome::Passed {
-                evidence: format!(
-                    "{evidence}; {probes}; steps per stutter count {{{}}} of at most {max}",
-                    schedules.join(", ")
-                ),
-            })
+            let (verdict, tag) = if run.prefix_truncated {
+                (FrontierVerdict::PrefixExplained, "prefix-explained")
+            } else {
+                (FrontierVerdict::Explained, "explained")
+            };
+            FrontierOutcome {
+                verdict,
+                gate: Ok(StageOutcome::Passed {
+                    evidence: format!(
+                        "{evidence}; {probes}; steps per stutter count {{{}}} of at most {}; spec steps {{{}}} of at most {} [{tag}]",
+                        format_schedule(&run.schedules),
+                        config.max_impl_stutter,
+                        format_schedule(&run.spec_schedules),
+                        config.max_spec_steps
+                    ),
+                }),
+            }
         }
-        Ok(skipped @ StageOutcome::Skipped { .. }) => Ok(skipped),
+        Ok(StageOutcome::Skipped { reason }) => FrontierOutcome {
+            verdict: FrontierVerdict::Inconclusive {
+                reason: reason.clone(),
+            },
+            gate: Ok(StageOutcome::Skipped { reason }),
+        },
         Err(mut f) if f.kind == FailureKind::Inconclusive => {
             f.detail = format!("{}; {probes}", f.detail);
+            if let Some(budget) = &run.budget_reason {
+                f.detail = format!("{}; budget: {budget}", f.detail);
+            }
             if !run.unmatched.is_empty() {
                 f.detail = format!("{}; not compared: {}", f.detail, run.unmatched.join("; "));
             }
-            Err(f)
+            FrontierOutcome {
+                verdict: FrontierVerdict::Inconclusive {
+                    reason: f.detail.clone(),
+                },
+                gate: Err(f),
+            }
         }
-        Err(f) => {
-            let Some((reachability, witness)) =
-                f.witness.as_ref().and_then(|case| run.failures.get(case))
-            else {
-                return Err(f);
-            };
-            let (label, blame) = match reachability {
-                Reachability::Reached => (REACHABLE, BlameTarget::ImplCode),
-                Reachability::Unreached => (INDUCTIVE_CEX, BlameTarget::RefinementMap),
-            };
-            Err(GateFailure::new(
-                GateId::D0,
-                blame,
-                format!(
-                    "{label}: an abstract step has no matching schedule of 0..={max} automatic implementation steps ({})",
-                    reachability.describe()
-                ),
-            )
-            .with_witness(witness.clone()))
-        }
+        Err(f) => grade_stutter_failure(run, config, f),
     }
 }
 
@@ -1834,6 +2892,9 @@ pub struct RefineReport {
     /// `D0` stutter check and live `Q0`–`Q7` adequacy of every root refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adequacy: Vec<AdequacyView>,
+    /// ADR-015 ITF+Replay traces emitted for `D0` refinement divergences.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub divergence_itf: Vec<serde_json::Value>,
 }
 
 fn package_view(pkg: &LoadedPackage, roots: &[DeclKey], pins: &[PinView]) -> Result<PackageView, CliError> {
@@ -2273,6 +3334,29 @@ fn build_with(
     Ok(report)
 }
 
+fn export_and_write_divergences(
+    subject: &Subject,
+    write_path: Option<&Path>,
+) -> Result<Vec<serde_json::Value>, CliError> {
+    let divergence_itf = match &subject.package {
+        Some(pkg) => subject
+            .divergences
+            .iter()
+            .map(|div| export_refinement_divergence_itf(&pkg.core, div))
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    if let (Some(path), Some(first)) = (write_path, divergence_itf.first()) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut text = serde_json::to_string_pretty(first)?;
+        text.push('\n');
+        std::fs::write(path, text)?;
+    }
+    Ok(divergence_itf)
+}
+
 fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
     if args.verify_lean && args.emit_lean.is_none() {
         return Err(CliError::InvalidArgument(
@@ -2301,14 +3385,24 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
             comparator: None,
             premises: Vec::new(),
             adequacy: Vec::new(),
+            divergence_itf: Vec::new(),
         });
     }
-    let subject = evaluate(&args.subject, false)?;
+    let subject = evaluate_with_spec_steps(
+        &args.subject,
+        EvaluateOptions {
+            default_paranoid: false,
+            harness_q7: false,
+        },
+        args.max_spec_steps,
+    )?;
     let pins = subject.pin_views();
     let package = match &subject.package {
         Some(pkg) => Some(package_view(pkg, &subject.roots, &pins)?),
         None => None,
     };
+    let divergence_itf =
+        export_and_write_divergences(&subject, args.write_divergence_itf.as_deref())?;
     let lean = match (&subject.package, &args.emit_lean) {
         (Some(pkg), Some(dir)) => {
             let name = args
@@ -2356,6 +3450,7 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
         comparator: subject.comparator,
         premises,
         adequacy: subject.adequacy,
+        divergence_itf,
     })
 }
 
@@ -3373,5 +4468,262 @@ test related {{ agree(Neg::init({{ y: 0 }}).bump(), Base::init({{ x: 0 }}).bump(
         assert!(!clean, "{report:#}");
         assert_eq!(report["plausible"]["status"], "inconclusive", "{report:#}");
         assert_eq!(report["verdict"], "inconclusive", "{report:#}");
+    }
+
+    fn batched_wal_source(batch_add: &str, cap_guard: &str) -> String {
+        format!(
+            "pub abi WalAbi {{
+    rule enqueue();
+    rule committed() -> U64;
+}}
+pub machine Spec : WalAbi {{
+    tapes {{ committed: U64, pending: U64 }}
+    rule enqueue() {{
+        committed: c => c,
+        pending: p => U64::wrapping_add(p, 1),
+    }} {cap_guard}
+    rule apply {{
+        committed: c => U64::wrapping_add(c, 1),
+        pending: p => p - 1,
+    }} where {{ requires p > 0; }}
+    rule committed() -> U64 {{ committed: c, pending: p }} where {{ c }}
+}}
+pub machine Impl : WalAbi {{
+    tapes {{ committed: U64, pending: U64 }}
+    rule enqueue() {{
+        committed: c => c,
+        pending: p => U64::wrapping_add(p, 1),
+    }} {cap_guard}
+    rule flush_batch {{
+        committed: c => U64::wrapping_add(c, {batch_add}),
+        pending: p => p - 2,
+    }} where {{ requires p >= 2; }}
+    rule flush_one {{
+        committed: c => U64::wrapping_add(c, 1),
+        pending: p => p - 1,
+    }} where {{ requires p == 1; }}
+    rule committed() -> U64 {{ committed: c, pending: p }} where {{ c }}
+}}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {{
+    i.last.tapes.committed == s.last.tapes.committed && i.last.tapes.pending == s.last.tapes.pending
+}}
+refinement WalRefinesSpec : Impl => Spec {{ map = agree; observes = {{ enqueue, committed }}; }}
+test s0 {{ Spec::init({{ committed: 0, pending: 0 }}) }}
+test i0 {{ Impl::init({{ committed: 0, pending: 0 }}) }}
+"
+        )
+    }
+
+    #[test]
+    fn d0_frontier_batched_flush_explains_one_impl_step_with_two_spec_steps() {
+        let src = batched_wal_source("2", "where { requires U64::wrapping_add(c, p) < 2; }");
+        let core = kayo_dsl::lang::elaborate_spec(&src).expect("elaborate");
+
+        let one_step = d0_frontier_search(
+            &core,
+            "WalRefinesSpec",
+            FrontierConfig {
+                max_spec_steps: 1,
+                ..FrontierConfig::default()
+            },
+        );
+        assert!(
+            matches!(one_step.verdict, FrontierVerdict::Diverged(_)),
+            "1-step spec bound must fail to explain a 2-item batched flush: {:?}",
+            one_step.verdict
+        );
+
+        let two_step = d0_frontier_search(&core, "WalRefinesSpec", FrontierConfig::default());
+        assert_eq!(
+            two_step.verdict,
+            FrontierVerdict::Explained,
+            "2-step spec bound must explain the finite batched-flush refinement: {:?}",
+            two_step.gate
+        );
+        let Ok(StageOutcome::Passed { evidence }) = &two_step.gate else {
+            panic!("expected Passed gate: {:?}", two_step.gate);
+        };
+        assert!(
+            evidence.contains("2:") && evidence.contains("[explained]"),
+            "expected 2-step spec explanation in evidence: {evidence}"
+        );
+
+        let unbounded_src = batched_wal_source("2", "");
+        let unbounded_core = kayo_dsl::lang::elaborate_spec(&unbounded_src).expect("elaborate");
+        let prefix = d0_frontier_search(
+            &unbounded_core,
+            "WalRefinesSpec",
+            FrontierConfig {
+                max_depth: 3,
+                ..FrontierConfig::default()
+            },
+        );
+        assert_eq!(prefix.verdict, FrontierVerdict::PrefixExplained);
+        assert!(prefix.gate.is_ok(), "{:?}", prefix.gate);
+    }
+
+    #[test]
+    fn d0_frontier_callable_batched_flush_explains_with_two_spec_apply_steps() {
+        let src = "pub abi BufAbi {
+    rule write();
+    rule flush();
+    rule committed() -> U64;
+}
+pub machine Spec : BufAbi {
+    tapes { committed: U64, pending: U64 }
+    rule write() {
+        committed: c => c,
+        pending: p => U64::wrapping_add(p, 1),
+    } where { requires p < 2 && c < 2; }
+    rule apply {
+        committed: c => U64::wrapping_add(c, 1),
+        pending: p => p - 1,
+    } where { requires p > 0; }
+    rule flush() {
+        committed: c => c,
+        pending: 0 => 0,
+    }
+    rule committed() -> U64 { committed: c, pending: p } where { c }
+}
+pub machine Impl : BufAbi {
+    tapes { committed: U64, pending: U64 }
+    rule write() {
+        committed: c => c,
+        pending: p => U64::wrapping_add(p, 1),
+    } where { requires p < 2 && c < 2; }
+    rule flush() {
+        committed: c => U64::wrapping_add(c, p),
+        pending: p => 0,
+    }
+    rule committed() -> U64 { committed: c, pending: p } where { c }
+}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.committed == s.last.tapes.committed
+        && i.last.tapes.pending == s.last.tapes.pending
+        && i.last.tapes.pending <= 2
+}
+refinement BufRefinesSpec : Impl => Spec { map = agree; observes = { write, flush, committed }; }
+test s0 { Spec::init({ committed: 0, pending: 0 }) }
+test i0 { Impl::init({ committed: 0, pending: 0 }) }
+";
+        let core = kayo_dsl::lang::elaborate_spec(src).expect("elaborate");
+        let outcome = d0_frontier_search(&core, "BufRefinesSpec", FrontierConfig::default());
+        assert_eq!(outcome.verdict, FrontierVerdict::Explained, "{:?}", outcome.gate);
+    }
+
+    #[test]
+    fn d0_frontier_divergence_emits_valid_replayable_adr015_itf() {
+        use kayo_lang_verify::lang::itf_replay::replay_itf_trace;
+
+        let buggy_src = batched_wal_source("3", "where { requires U64::wrapping_add(c, p) < 2; }");
+        let core = kayo_dsl::lang::elaborate_spec(&buggy_src).expect("elaborate");
+        let outcome = d0_frontier_search(&core, "WalRefinesSpec", FrontierConfig::default());
+        let FrontierVerdict::Diverged(div) = outcome.verdict else {
+            panic!("expected Diverged, got {:?}", outcome.verdict);
+        };
+        assert_eq!(div.refinement, "WalRefinesSpec");
+        assert!(div.mismatched_field.contains("committed"), "{div:?}");
+
+        let itf = export_refinement_divergence_itf(&core, &div).expect("export divergence itf");
+        assert_eq!(itf["#meta"]["format"], "ITF");
+        assert_eq!(
+            itf["#meta"]["format-description"],
+            "https://apalache-mc.org/docs/adr/015adr-trace.html"
+        );
+        assert!(itf["vars"].is_array(), "{itf:#}");
+        assert!(
+            itf["states"].as_array().is_some_and(|s| !s.is_empty()),
+            "{itf:#}"
+        );
+        let ref_meta = &itf["#meta"]["kayo"]["refinement"];
+        assert_eq!(ref_meta["name"], "WalRefinesSpec");
+        assert_eq!(ref_meta["verdict"], "Diverged");
+        assert_eq!(ref_meta["step"], div.step);
+        assert_eq!(ref_meta["mismatched_field"], div.mismatched_field);
+
+        let replayed = replay_itf_trace(&core, &itf, None).expect("replay divergence itf");
+        assert_eq!(
+            replayed.steps().len(),
+            itf["states"].as_array().expect("states").len()
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pkg_path = tmp.path().join("wal.kayo");
+        let itf_path = tmp.path().join("out/divergence.itf.json");
+        std::fs::write(&pkg_path, &buggy_src).expect("write pkg");
+        let (clean, out) = run(
+            &refine_args(
+                &pkg_path,
+                &[
+                    "--write-divergence-itf",
+                    itf_path.to_str().expect("utf8"),
+                ],
+            ),
+            true,
+        )
+        .expect("refine");
+        assert!(!clean, "{out}");
+        let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(
+            report["divergence_itf"][0]["#meta"]["kayo"]["refinement"]["verdict"],
+            "Diverged"
+        );
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&itf_path).expect("read itf"))
+                .expect("parse written itf");
+        assert_eq!(written["#meta"]["kayo"]["refinement"]["verdict"], "Diverged");
+        replay_itf_trace(&core, &written, None).expect("replay written divergence itf");
+
+        let switch_core = switch("3");
+        let switch_out =
+            d0_frontier_search(&switch_core, "FastRefinesBase", FrontierConfig::default());
+        let FrontierVerdict::Diverged(switch_div) = switch_out.verdict else {
+            panic!("expected switch(3) Diverged, got {:?}", switch_out.verdict);
+        };
+        let switch_itf =
+            export_refinement_divergence_itf(&switch_core, &switch_div).expect("switch itf");
+        assert_eq!(
+            switch_itf["#meta"]["kayo"]["refinement"]["verdict"],
+            "Diverged"
+        );
+        replay_itf_trace(&switch_core, &switch_itf, None).expect("replay stateful switch itf");
+    }
+
+    #[test]
+    fn d0_frontier_budget_caps_return_inconclusive() {
+        let src = batched_wal_source("2", "where { requires U64::wrapping_add(c, p) < 2; }");
+        let core = kayo_dsl::lang::elaborate_spec(&src).expect("elaborate");
+
+        let exp_capped = d0_frontier_search(
+            &core,
+            "WalRefinesSpec",
+            FrontierConfig {
+                max_spec_expansions: 1,
+                ..FrontierConfig::default()
+            },
+        );
+        assert!(
+            matches!(exp_capped.verdict, FrontierVerdict::Inconclusive { .. }),
+            "expansion cap hit must be Inconclusive, not Diverged: {:?}",
+            exp_capped.verdict
+        );
+        assert_eq!(
+            exp_capped.gate.expect_err("inconclusive gate").kind,
+            FailureKind::Inconclusive
+        );
+
+        let frontier_capped = d0_frontier_search(
+            &core,
+            "WalRefinesSpec",
+            FrontierConfig {
+                max_frontier: 0,
+                ..FrontierConfig::default()
+            },
+        );
+        assert!(
+            matches!(frontier_capped.verdict, FrontierVerdict::Inconclusive { .. }),
+            "frontier cap 0 must be Inconclusive: {:?}",
+            frontier_capped.verdict
+        );
     }
 }

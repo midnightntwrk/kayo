@@ -1,0 +1,33 @@
+pub struct DapLocal {
+    name: Str,
+    value: Str,
+    ty: Option<Str>,
+}
+
+pub struct DapFrame {
+    name: Str,
+    uri: Option<Str>,
+    span: Option<Span>,
+    locals: List<DapLocal>,
+}
+
+pub struct DapStepInfo {
+    index: U64,
+    rule: Str,
+    state_json: Str,
+}
+
+pub fn all_locals_named(xs: List<DapLocal>) -> Bool {
+    List::fold(xs, true, |ok, local| ok && Str::len(local.name) > 0)
+}
+
+pub effect DebugView {
+    fn source_span(step: DapStepInfo) -> Option<Span>;
+    fn locals(step: DapStepInfo) -> List<DapLocal>;
+    law deterministic_locals: forall s: DapStepInfo. locals(s) == locals(s);
+    law locals_have_names: forall s: DapStepInfo. all_locals_named(locals(s));
+    law span_ordered: forall s: DapStepInfo. match source_span(s) {
+        Option::Some(sp) => sp.start <= sp.end,
+        Option::None => true,
+    };
+}

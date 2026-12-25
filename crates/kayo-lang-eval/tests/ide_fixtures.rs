@@ -239,3 +239,80 @@ fn single_file_virtual_kayo_ide_import_works_without_kayo_toml() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn toy_lang_tools_fixture_is_pure_tools_with_zero_legacy_ide_section() {
+    let dir = fixtures_root().join("toy_lang_tools");
+    let project = load_project(&dir).expect("load toy_lang_tools world1");
+    assert!(
+        project.manifest.ide.is_none(),
+        "toy_lang_tools must not declare legacy [ide]"
+    );
+    assert_eq!(project.manifest.grammars.len(), 1);
+    assert_eq!(project.manifest.grammars[0].name, "ToyLang");
+    assert_eq!(project.manifest.grammars[0].extensions, vec!["toy"]);
+    assert!(project.manifest.tools.contains_key("ide"));
+    assert!(
+        !project.program.modules.iter().any(|m| m.id == "kayo_ide::ide"),
+        "World-1 entry of toy_lang_tools must stay free of kayo_ide"
+    );
+    assert_all_tests_pass(&project.core, "toy_lang_tools");
+
+    let handlers = kayo_lang_eval::lang::tool_registry::discover_project_tools(&dir, None)
+        .expect("discover toy_lang_tools");
+    let ide = kayo_lang_eval::lang::tool_registry::select_handler_for_effect(
+        &handlers, "IdeCore", None,
+    )
+    .expect("select ToyLangToolsIde");
+    assert_eq!(ide.info.handler, "ToyLangToolsIde");
+    assert!(ide.implements_effect("IdeHoverProvider"));
+}
+
+#[test]
+fn acme_audit_third_party_external_tool_fixture_discovers_and_calls() {
+    let app_dir = fixtures_root().join("acme_audit/app");
+    let world1 = load_project(&app_dir).expect("load acme_audit/app world1");
+    assert!(
+        !world1
+            .program
+            .modules
+            .iter()
+            .any(|m| m.id.starts_with("acme_audit")),
+        "World-1 must not load dev-dependency acme-audit"
+    );
+    assert_all_tests_pass(&world1.core, "acme_audit_world1");
+
+    let handlers = kayo_lang_eval::lang::tool_registry::discover_project_tools(&app_dir, None)
+        .expect("discover acme_audit tools");
+    let audit = kayo_lang_eval::lang::tool_registry::select_handler_for_effect(
+        &handlers,
+        "acme-audit::SecurityAudit",
+        None,
+    )
+    .expect("select ToyAudit");
+    assert_eq!(audit.info.tool, "audit");
+    assert_eq!(audit.info.handler, "ToyAudit");
+    assert!(audit.info.stateless);
+    assert_eq!(audit.info.effects.len(), 1);
+    assert_eq!(audit.info.effects[0].package, "acme-audit");
+    assert_eq!(audit.info.effects[0].version, "0.1.0");
+    assert_eq!(audit.info.effects[0].effect, "SecurityAudit");
+    assert_eq!(audit.info.effects[0].contract_digest.len(), 64);
+    assert_eq!(audit.info.effects[0].law_digest.len(), 64);
+
+    let out = kayo_lang_eval::lang::tool_registry::call_tool_rule_json(
+        &audit.core,
+        &audit.info,
+        "audit",
+        &[serde_json::json!([
+            ["a.kayo", "pub fn ok() -> U64 { 1 }"],
+            ["b.kayo", "pub fn bad() -> Str { \"UNSAFE_BACKDOOR\" }"]
+        ])],
+        kayo_budget::NormativeLimits::DEFAULT,
+    )
+    .expect("call ToyAudit::audit");
+    assert_eq!(
+        out,
+        serde_json::json!(["FAIL:b.kayo:forbidden UNSAFE_BACKDOOR"])
+    );
+}

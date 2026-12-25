@@ -614,19 +614,23 @@ fn rule_result(b: KBlock) -> (List<KExpr>, List<KExpr>) {
 }
 
 fn rule_parts(rd: KRuleDecl) -> List<KExpr> {
-    let KRuleDecl::Rule(_, _, _, body, wh) = rd;
-    let writes = List::filter_map(rule_body_diffs(body), |d| match d {
-        KTapeDiff::Write(_, _, e) => Option::Some(e),
-        KTapeDiff::Read(_, _) => Option::None,
-    });
-    let (ret, clauses) = match wh {
-        Option::Some(b) => rule_result(b),
-        Option::None => ([], []),
-    };
-    writes ++ clauses ++ (match rule_body_trans(body) {
-        Option::Some((_, to)) => state_parts(to),
-        Option::None => [],
-    }) ++ ret
+    match rd {
+        KRuleDecl::Pure(_, _, _, e) => [e],
+        KRuleDecl::Rule(_, _, _, body, wh) => {
+            let writes = List::filter_map(rule_body_diffs(body), |d| match d {
+                KTapeDiff::Write(_, _, e) => Option::Some(e),
+                KTapeDiff::Read(_, _) => Option::None,
+            });
+            let (ret, clauses) = match wh {
+                Option::Some(b) => rule_result(b),
+                Option::None => ([], []),
+            };
+            writes ++ clauses ++ (match rule_body_trans(body) {
+                Option::Some((_, to)) => state_parts(to),
+                Option::None => [],
+            }) ++ ret
+        },
+    }
 }
 
 fn sym_parts(ss: List<KGrammarSym>) -> List<KExpr> {
@@ -677,10 +681,11 @@ pub fn item_parts(it: KTopItem) -> List<(Str, List<KExpr>)> {
             let (n, _, items) = machine_parts(md);
             List::filter_map(items, |i| match i {
                 KMachineItem::Rule(KRuleDecl::Rule(r, ps, rt, b, wh)) => Option::Some((n ++ "::" ++ r, rule_parts(KRuleDecl::Rule(r, ps, rt, b, wh)))),
+                KMachineItem::Rule(KRuleDecl::Pure(r, _, _, e)) => Option::Some((n ++ "::" ++ r, [e])),
                 _ => Option::None,
             })
         },
-        KTopItem::Effect(n, hs) => List::filter_map(hs, |h| match h {
+        KTopItem::Effect(n, _, hs) => List::filter_map(hs, |h| match h {
             KHookItem::Law(l) => Option::Some(law_group_parts(n, l)),
             _ => Option::None,
         }),

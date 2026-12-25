@@ -2,6 +2,7 @@ module
 public import Spec.Unwritten
 public import Spec.BuiltinsBytesEqns
 public import Spec.BuiltinsCollEqns
+public import Spec.BuiltinsFloatEqns
 public import Spec.BuiltinsIntEqns
 public import Spec.BuiltinsScalarEqns
 public import Spec.BuiltinsTextEqns

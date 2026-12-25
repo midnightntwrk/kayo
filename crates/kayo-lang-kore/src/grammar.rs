@@ -306,6 +306,7 @@ impl Lowerer<'_> {
             GrammarOp::Highlight => "_highlight",
             GrammarOp::Unparse
             | GrammarOp::ParseCst
+            | GrammarOp::ParseArena
             | GrammarOp::UnparseCst
             | GrammarOp::ParseBytes
             | GrammarOp::UnparseBytes => {

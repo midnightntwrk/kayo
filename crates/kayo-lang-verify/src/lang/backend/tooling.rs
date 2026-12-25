@@ -60,7 +60,12 @@ impl Backend for ToolingBackend {
 /// Returns `None` when `core.hooks` is empty.
 #[must_use]
 pub fn emit_wit_package(core: &CoreProgram, package_name: Option<&str>) -> Option<String> {
-    if core.hooks.is_empty() {
+    let plain_hooks: Vec<_> = core
+        .hooks
+        .iter()
+        .filter(|h| h.generic_params.is_empty())
+        .collect();
+    if plain_hooks.is_empty() {
         return None;
     }
     let pkg_slug = package_name
@@ -80,7 +85,7 @@ pub fn emit_wit_package(core: &CoreProgram, package_name: Option<&str>) -> Optio
     );
     let _ = writeln!(out, "package kayo:{pkg_slug}@0.1.0;\n");
 
-    for h in &core.hooks {
+    for h in &plain_hooks {
         let iface = wit_ident(&h.name);
         let _ = writeln!(out, "interface {iface} {{");
         let mut hook_refs = BTreeSet::new();
@@ -137,13 +142,13 @@ pub fn emit_wit_package(core: &CoreProgram, package_name: Option<&str>) -> Optio
     }
 
     out.push_str("world hooks-provider {\n");
-    for h in &core.hooks {
+    for h in &plain_hooks {
         let _ = writeln!(out, "  export {};", wit_ident(&h.name));
     }
     out.push_str("}\n\n");
 
     out.push_str("world spec-host {\n");
-    for h in &core.hooks {
+    for h in &plain_hooks {
         let _ = writeln!(out, "  import {};", wit_ident(&h.name));
     }
     out.push_str("}\n");
@@ -170,7 +175,7 @@ pub fn emit_spec_component_wit(core: &CoreProgram, package_name: Option<&str>) -
     out.push_str(
         "\ninterface runner {\n  semantic-digest: func() -> string;\n  run-test: func() -> string;\n}\n\nworld kayo-spec-component {\n",
     );
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(out, "  import {};", wit_ident(&h.name));
     }
     out.push_str("  export runner;\n}\n");
@@ -3800,5 +3805,66 @@ grammar BinG: Bytes <-> Pkt {
         assert!(!js.contains("[\\x00-\\xff]+") && !js.contains("[^\\s]+"), "{js}");
         verify_tooling_with_purdom(&core.grammars[0], &out).expect("externals count as defined");
         assert!(js.contains(&format!("name: '{}'", ts_lang_id(&editor_slug(&core.grammars[0])))), "{js}");
+    }
+
+    #[test]
+    fn generic_effect_contract_succeeds_across_wit_native_and_lean_backends() {
+        use crate::lang::{LeanBackend, NativeBackend};
+
+        let spec = r#"
+            pub struct ToyDoc { text: Str }
+            pub effect Formatter<Ast> {
+                fn parse(s: Str) -> Option<Ast>;
+                fn unparse(a: Ast) -> Str;
+                fn fmt(s: Str) -> Str;
+            }
+            fn toy_parse(s: Str) -> Option<ToyDoc> { Option::Some(new ToyDoc { text: s }) }
+            fn toy_unparse(a: ToyDoc) -> Str { a.text }
+            fn toy_fmt(s: Str, n: Int) -> Str { if n > 0 { s } else { "" } }
+            pub machine ToyFmt : Formatter<ToyDoc> {
+                rule parse = toy_parse;
+                rule unparse = toy_unparse;
+                rule fmt(s: Str) -> Str = toy_fmt(s, 1);
+            }
+        "#;
+        let core = crate::lang::elaborate_spec(spec).expect("elaborate generic effect spec");
+        assert!(
+            emit_wit_package(&core, None).is_none(),
+            "generic-only effect must not emit raw WIT hook interface"
+        );
+        ToolingBackend
+            .emit(&core)
+            .expect("ToolingBackend succeeds with generic effect");
+        let native = NativeBackend
+            .emit(&core)
+            .expect("NativeBackend succeeds with generic effect");
+        let native_src = &native.files[0].contents;
+        assert!(
+            !native_src.contains("FormatterHookTable"),
+            "generic effect must not emit native hook table"
+        );
+        let lean = LeanBackend
+            .emit(&core)
+            .expect("LeanBackend succeeds with generic effect");
+        let lean_src = &lean.files[0].contents;
+        assert!(
+            !lean_src.contains("structure FormatterHooks"),
+            "generic effect must not emit Lean hook structure"
+        );
+
+        let mixed_spec = format!(
+            "{spec}\neffect Audit {{ fn log(msg: Str) -> Unit; }}\n"
+        );
+        let mixed = crate::lang::elaborate_spec(&mixed_spec).expect("elaborate mixed spec");
+        let wit = emit_wit_package(&mixed, Some("mixed")).expect("plain hook emits WIT");
+        assert!(wit.contains("interface audit"), "{wit}");
+        assert!(!wit.contains("interface formatter"), "{wit}");
+        kayo_hooks::validate_wit_document(&wit).expect("mixed WIT must validate");
+        NativeBackend
+            .emit(&mixed)
+            .expect("NativeBackend succeeds with mixed plain + generic effects");
+        LeanBackend
+            .emit(&mixed)
+            .expect("LeanBackend succeeds with mixed plain + generic effects");
     }
 }

@@ -59,7 +59,7 @@ impl TypeCtx {
         let mut adj = BTreeMap::new();
         let mut measured = BTreeMap::new();
         let mut recursive_contracts = BTreeSet::new();
-        for f in &core.fns {
+        for f in core.fns.iter().filter(|f| !super::is_synthesized_tool_fn(f)) {
             let mut calls = BTreeSet::new();
             for e in f.requires.iter().chain(&f.decreases) {
                 collect_expr_callees(e, &mut calls);
@@ -89,8 +89,12 @@ impl TypeCtx {
         let mut timeout = BTreeSet::new();
         let mut pure = BTreeSet::new();
         let mut hook_fns = BTreeSet::new();
-        let by_name: BTreeMap<&str, &FnDecl> =
-            core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+        let by_name: BTreeMap<&str, &FnDecl> = core
+            .fns
+            .iter()
+            .filter(|f| !super::is_synthesized_tool_fn(f))
+            .map(|f| (f.name.as_str(), f))
+            .collect();
         for mut group in tarjan_scc(adj.keys().copied(), &adj) {
             group.sort_unstable();
             let first = group[0];
@@ -151,7 +155,7 @@ impl TypeCtx {
             groups.push(group.into_iter().map(str::to_owned).collect());
         }
         let mut cross_measured = BTreeSet::new();
-        for f in &core.fns {
+        for f in core.fns.iter().filter(|f| !super::is_synthesized_tool_fn(f)) {
             if f.decreases.is_none() {
                 continue;
             }
@@ -268,6 +272,7 @@ impl TypeCtx {
         let by_name = core
             .fns
             .iter()
+            .filter(|f| !super::is_synthesized_tool_fn(f))
             .map(|f| (&f.name, f))
             .collect::<BTreeMap<_, _>>();
         for group in &self.groups {
@@ -729,7 +734,7 @@ fn calls_const_generic(core: &CoreProgram, body: &Expr) -> bool {
     collect_expr_callees(body, &mut callees);
     core.fns
         .iter()
-        .any(|f| is_const_generic(f) && callees.contains(&f.name))
+        .any(|f| !super::is_synthesized_tool_fn(f) && is_const_generic(f) && callees.contains(&f.name))
 }
 
 /// Whether `e` or one of its subexpressions is a value of a const-generic data type, whose
@@ -756,7 +761,7 @@ pub(super) fn refuse_const_generic_fuel(
     match core
         .fns
         .iter()
-        .find(|f| is_const_generic(f) && t.fuel.contains_key(&f.name))
+        .find(|f| !super::is_synthesized_tool_fn(f) && is_const_generic(f) && t.fuel.contains_key(&f.name))
     {
         Some(f) => Err(LeanUnsupported::ConstGenericFuelFn {
             function: f.name.clone(),
@@ -1119,6 +1124,7 @@ pub(super) fn emit_lean_fns_topo(
     let by_name = core
         .fns
         .iter()
+        .filter(|f| !super::is_synthesized_tool_fn(f))
         .map(|f| (&f.name, f))
         .collect::<BTreeMap<_, _>>();
     let mut math = t.clone();

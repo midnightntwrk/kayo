@@ -31,6 +31,7 @@ import ast::{
     KParam,
     KPat,
     KProgram,
+    KRuleBody,
     KRuleDecl,
     KStateExpr,
     KStateMatchArm,
@@ -337,6 +338,7 @@ fn seal_machine_items(
             KMachineItem::Rule(rd) => {
                 let (rn, opt_ps, ret_ty, rb, wh) = match rd {
                     KRuleDecl::Rule(n, ps, rt, b, w) => (n, ps, rt, b, w),
+                    KRuleDecl::Pure(n, ps, rt, e) => (n, ps, rt, KRuleBody::Plain([]), Option::Some(KBlock::Tail(e))),
                 };
                 let (has_ps, ps_vec) = match opt_ps {
                     Option::Some(KOptRuleParams::Params(pl)) => (true, pl),
@@ -356,7 +358,7 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
             let w2 = match item {
                 KTopItem::Struct(n, _, fs) | KTopItem::LinearStruct(n, _, fs) | KTopItem::AffineStruct(n, _, fs) => new EvalWorld { ..w, struct_fields: Map::insert(w.struct_fields, n, field_decls_to_map(fs, Map::empty())), ord: decl_order_add_struct(w.ord, n, field_decl_names(fs)) },
                 KTopItem::Enum(n, _, vs) => new EvalWorld { ..w, enums: Map::insert(w.enums, n, collect_eval_variant_names(vs, Set::empty())), ord: decl_order_add_enum(w.ord, n, decl_variant_shapes(vs)) },
-                KTopItem::Effect(n, _) => new EvalWorld { ..w, hooks: Set::insert(w.hooks, n) },
+                KTopItem::Effect(n, _, _) => new EvalWorld { ..w, hooks: Set::insert(w.hooks, n) },
                 KTopItem::TapesGroup(n, ts) => new EvalWorld { ..w, tapes_groups: Map::insert(w.tapes_groups, n, ts) },
                 KTopItem::TokensGroup(n, ts) => {
                     let specs = expand_token_decls(ts, w.tokens_groups);

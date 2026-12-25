@@ -15,7 +15,10 @@ use kayo_cas_core::fs::{CacheRoot, Durability, Perms, ReplaceSpec, atomic_replac
 use kayo_cas_core::{ExeStat, FileStat, is_lower_hex_digest, pinned_exe_stat};
 use kayo_dsl::lang::audit::review::unified_diff;
 use kayo_dsl::lang::cache::ToolchainId;
+use kayo_dsl::lang::core_eval::NormativeLimits;
 use kayo_dsl::lang::core_ir::CoreGrammar;
+use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
+use kayo_lang_verify::lang::tool_registry::{DiscoveredToolHandler, discover_project_tools};
 use kayo_dsl::lang::cst::{
     expand_grammar_smashed_lines, format_grammar_source_cow_with_lints, lint_grammar_smashed_lines,
     parse_grammar_cst_resilient,
@@ -92,12 +95,15 @@ pub struct FmtArgs {
     /// Virtual file path reported in diagnostics and diffs when using `--stdin`.
     #[arg(long)]
     pub stdin_filepath: Option<PathBuf>,
-    /// Optional `.kayo` specification or `kayo.toml` defining a `grammar` to format files of that user DSL.
+    /// Optional `.kayo` specification or `kayo.toml` defining a `grammar` or `[tools]` formatter to format files of that user DSL.
     #[arg(long)]
     pub spec: Option<PathBuf>,
     /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
     #[arg(long)]
     pub grammar: Option<String>,
+    /// Explicit `[tools]` formatter handler name (`<Handler>` or `<tool>::<Handler>`) when `--spec` exports multiple `Formatter`/`IdeFormatProvider` handlers.
+    #[arg(long)]
+    pub handler: Option<String>,
     /// Git & corpus-filtering scope flags.
     #[command(flatten)]
     pub scope: GitScopeArgs,
@@ -588,11 +594,20 @@ fn read_file_with_fstat(path: &Path) -> Result<(String, SourceMeta), std::io::Er
     Ok((src, SourceMeta { stat, mode }))
 }
 
-/// Single unified formatting backend shared across `.kayo` and `--spec` user DSLs (`FMT-26`).
+/// Loaded `[tools]` formatter handler (`IdeFormatProvider` or `Formatter`) invoked via
+/// `tool_provider::call_tool_rule`.
+struct ToolFormatter {
+    handler: DiscoveredToolHandler,
+    policy_hash: String,
+}
+
+/// Single unified formatting backend shared across `.kayo`, `--spec` `[tools]` formatters, and
+/// `--spec` user DSL `[[grammar]]` formatters (`FMT-26`).
 #[derive(Clone, Copy)]
 enum FmtBackend<'a> {
     KayoLang,
     Generic(&'a CoreGrammar),
+    Tool(&'a ToolFormatter),
 }
 
 impl FmtBackend<'_> {
@@ -624,6 +639,7 @@ impl FmtBackend<'_> {
                         .map_err(|msg| FmtErrorDetail::from_grammar_err(g, &working, msg))?
                         .0,
                 ),
+                Self::Tool(_) => working,
             };
         }
         Ok(working)
@@ -638,6 +654,32 @@ impl FmtBackend<'_> {
                 .map_err(|e| FmtErrorDetail::from_kayo_err(&e)),
             Self::Generic(g) => format_grammar_source_cow_with_lints(g, src)
                 .map_err(|msg| FmtErrorDetail::from_grammar_err(g, src, msg)),
+            Self::Tool(tool) => {
+                let args = serde_json::json!([src]);
+                let outcome = call_tool_rule(
+                    &tool.handler,
+                    "fmt",
+                    &args,
+                    None,
+                    ToolSandbox::Auto,
+                    NormativeLimits::DEFAULT,
+                )
+                .map_err(|e| FmtErrorDetail::plain(e.to_string()))?;
+                match outcome.result {
+                    serde_json::Value::String(formatted) => {
+                        let cow = if formatted == src {
+                            Cow::Borrowed(src)
+                        } else {
+                            Cow::Owned(formatted)
+                        };
+                        Ok((cow, Vec::new(), Vec::new()))
+                    }
+                    other => Err(FmtErrorDetail::plain(format!(
+                        "formatter tool `{}::fmt` returned non-string value: {other}",
+                        tool.handler.info.handler
+                    ))),
+                }
+            }
         }
     }
 
@@ -654,6 +696,7 @@ impl FmtBackend<'_> {
                 }
             }
             Self::Generic(g) => lint_grammar_smashed_lines(g, src),
+            Self::Tool(_) => Vec::new(),
         }
     }
 }
@@ -749,6 +792,9 @@ enum ResolvedBackend {
         spec: Arc<LoadedSpec>,
         grammar_idx: usize,
     },
+    Tool {
+        tool: Arc<ToolFormatter>,
+    },
 }
 
 impl ResolvedBackend {
@@ -758,6 +804,7 @@ impl ResolvedBackend {
             Self::Generic { spec, grammar_idx } => {
                 FmtBackend::Generic(&spec.core.grammars[*grammar_idx])
             }
+            Self::Tool { tool } => FmtBackend::Tool(tool),
         }
     }
 
@@ -765,6 +812,7 @@ impl ResolvedBackend {
         match self {
             Self::KayoLang { policy_hash } => policy_hash,
             Self::Generic { spec, grammar_idx } => &spec.policy_hashes[*grammar_idx],
+            Self::Tool { tool } => &tool.policy_hash,
         }
     }
 }
@@ -773,6 +821,9 @@ enum RouterMode {
     ExplicitSpec {
         spec: Arc<LoadedSpec>,
         grammar_idx: usize,
+    },
+    ExplicitTool {
+        tool: Arc<ToolFormatter>,
     },
     Auto {
         manifests: Mutex<BTreeMap<PathBuf, Arc<LazyManifest>>>,
@@ -798,10 +849,143 @@ struct WorkspaceRouter {
     kayo_policy_hash: String,
 }
 
+fn select_tool_formatter_handler(
+    mut formatters: Vec<DiscoveredToolHandler>,
+    explicit_handler: Option<&str>,
+    spec_path: &Path,
+) -> Result<Option<DiscoveredToolHandler>, CliError> {
+    if let Some(explicit) = explicit_handler {
+        let all_candidates: Vec<String> = formatters
+            .iter()
+            .map(DiscoveredToolHandler::qualified_name)
+            .collect();
+        formatters.retain(|h| {
+            let source_name = h.core.decl_modules.source_name(&h.info.handler);
+            h.info.handler == explicit
+                || source_name == explicit
+                || h.qualified_name() == explicit
+                || format!("{}::{source_name}", h.info.tool) == explicit
+        });
+        match formatters.len() {
+            0 => {
+                let suffix = if all_candidates.is_empty() {
+                    " (no `Formatter` or `IdeFormatProvider` handlers discovered)".to_owned()
+                } else {
+                    format!("; available: {}", all_candidates.join(", "))
+                };
+                return Err(CliError::InvalidArgument(format!(
+                    "spec `{}`: no formatter tool handler `{explicit}` was found{suffix}",
+                    spec_path.display()
+                )));
+            }
+            1 => return Ok(Some(formatters.remove(0))),
+            _ => {
+                let candidates: Vec<String> = formatters
+                    .iter()
+                    .map(DiscoveredToolHandler::qualified_name)
+                    .collect();
+                return Err(CliError::InvalidArgument(format!(
+                    "spec `{}`: multiple formatter tool handlers match `{explicit}` ({}); specify `--handler <tool>::<Handler>`",
+                    spec_path.display(),
+                    candidates.join(", ")
+                )));
+            }
+        }
+    }
+    match formatters.len() {
+        0 => Ok(None),
+        1 => Ok(Some(formatters.remove(0))),
+        _ => {
+            let candidates: Vec<String> = formatters
+                .iter()
+                .map(DiscoveredToolHandler::qualified_name)
+                .collect();
+            Err(CliError::InvalidArgument(format!(
+                "spec `{}` exports multiple formatter tool handlers ({}); specify `--handler <Name>`",
+                spec_path.display(),
+                candidates.join(", ")
+            )))
+        }
+    }
+}
+
+fn try_discover_tool_formatter(
+    spec_path: &Path,
+    explicit_handler: Option<&str>,
+) -> Result<Option<ToolFormatter>, CliError> {
+    let is_manifest = spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
+    if !is_manifest {
+        if let Some(handler) = explicit_handler {
+            return Err(CliError::InvalidArgument(format!(
+                "`--handler {handler}` requires `--spec` to point to a `kayo.toml` manifest or project directory with `[tools]`"
+            )));
+        }
+        return Ok(None);
+    }
+    let manifest_path = if spec_path.is_dir() {
+        spec_path.join("kayo.toml")
+    } else {
+        spec_path.to_path_buf()
+    };
+    let manifest = kayo_dsl::lang::manifest::KayoManifest::load(&manifest_path)
+        .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
+    if manifest.tools.is_empty() {
+        if let Some(handler) = explicit_handler {
+            return Err(CliError::InvalidArgument(format!(
+                "spec `{}` declares no `[tools]` entries for `--handler {handler}`",
+                spec_path.display()
+            )));
+        }
+        return Ok(None);
+    }
+
+    let discovered = discover_project_tools(&manifest_path, None)
+        .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
+    let formatters: Vec<DiscoveredToolHandler> = discovered
+        .into_iter()
+        .filter(|h| {
+            (h.implements_effect("IdeFormatProvider") || h.implements_effect("Formatter"))
+                && h.info.rules.iter().any(|r| r.name == "fmt")
+        })
+        .collect();
+
+    let Some(handler) = select_tool_formatter_handler(formatters, explicit_handler, spec_path)?
+    else {
+        return Ok(None);
+    };
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-fmt-tool-policy:v1\0");
+    hasher.update(handler.core.compute_world1_digest().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(handler.info.tool.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(handler.info.handler.as_bytes());
+    let policy_hash = hasher.finalize().to_hex().to_string();
+    Ok(Some(ToolFormatter {
+        handler,
+        policy_hash,
+    }))
+}
+
 impl WorkspaceRouter {
     fn for_args(args: &FmtArgs) -> Result<Self, CliError> {
         let kayo_policy_hash = fmt_policy_blake3().to_owned();
         if let Some(spec_path) = &args.spec {
+            if args.grammar.is_none()
+                && let Some(tool) =
+                    try_discover_tool_formatter(spec_path, args.handler.as_deref())?
+            {
+                return Ok(Self {
+                    mode: RouterMode::ExplicitTool {
+                        tool: Arc::new(tool),
+                    },
+                    kayo_policy_hash,
+                });
+            }
             let core = load_spec_core(spec_path)?;
             let grammar = select_grammar(&core, args.grammar.as_deref(), spec_path)?;
             let grammar_idx = core
@@ -827,6 +1011,11 @@ impl WorkspaceRouter {
                 "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
             ));
         }
+        if args.handler.is_some() {
+            return Err(CliError::InvalidArgument(
+                "`--handler <Name>` requires `--spec <spec>`".to_owned(),
+            ));
+        }
         Ok(Self {
             mode: RouterMode::Auto {
                 manifests: Mutex::new(BTreeMap::new()),
@@ -838,7 +1027,10 @@ impl WorkspaceRouter {
     }
 
     const fn is_explicit_spec(&self) -> bool {
-        matches!(self.mode, RouterMode::ExplicitSpec { .. })
+        matches!(
+            self.mode,
+            RouterMode::ExplicitSpec { .. } | RouterMode::ExplicitTool { .. }
+        )
     }
 
     /// Cached upward lookup for the nearest `kayo.toml` declaring `[[grammar]]` (reads ONLY the
@@ -984,7 +1176,7 @@ impl WorkspaceRouter {
                 .lock()
                 .map(|errors| errors.iter().map(|(p, e)| (p.clone(), e.clone())).collect())
                 .unwrap_or_default(),
-            RouterMode::ExplicitSpec { .. } => Vec::new(),
+            RouterMode::ExplicitSpec { .. } | RouterMode::ExplicitTool { .. } => Vec::new(),
         }
     }
 
@@ -1023,11 +1215,19 @@ impl WorkspaceRouter {
     /// Resolves the concrete formatter backend for `path`, lazily loading the manifest's spec
     /// ONLY when `path` matches a non-`.kayo` `[[grammar]]` extension!
     fn resolve_for_path(&self, path: Option<&Path>) -> Result<ResolvedBackend, FmtErrorDetail> {
-        if let RouterMode::ExplicitSpec { spec, grammar_idx } = &self.mode {
-            return Ok(ResolvedBackend::Generic {
-                spec: Arc::clone(spec),
-                grammar_idx: *grammar_idx,
-            });
+        match &self.mode {
+            RouterMode::ExplicitSpec { spec, grammar_idx } => {
+                return Ok(ResolvedBackend::Generic {
+                    spec: Arc::clone(spec),
+                    grammar_idx: *grammar_idx,
+                });
+            }
+            RouterMode::ExplicitTool { tool } => {
+                return Ok(ResolvedBackend::Tool {
+                    tool: Arc::clone(tool),
+                });
+            }
+            RouterMode::Auto { .. } => {}
         }
         if let Some(p) = path
             && let Some(ext) = p.extension().and_then(|e| e.to_str())
@@ -1095,6 +1295,16 @@ impl FmtArgs {
         if self.spec.is_some() && self.cleanups.sort_imports {
             return Err(CliError::InvalidArgument(
                 "`--sort-imports` is only supported for `.kayo` files (not `--spec`)".to_owned(),
+            ));
+        }
+        if self.handler.is_some() && self.spec.is_none() {
+            return Err(CliError::InvalidArgument(
+                "`--handler <Name>` requires `--spec <spec>`".to_owned(),
+            ));
+        }
+        if self.handler.is_some() && self.grammar.is_some() {
+            return Err(CliError::InvalidArgument(
+                "`--handler <Name>` cannot be combined with `--grammar <Name>`".to_owned(),
             ));
         }
         Ok(())
@@ -2006,6 +2216,7 @@ mod tests {
             stdin_filepath: None,
             spec: None,
             grammar: None,
+            handler: None,
             scope: GitScopeArgs::default(),
             cleanups: CleanupArgs {
                 no_cache: true,
@@ -2111,6 +2322,7 @@ grammar Arith: Lex <-> Expr {
             stdin_filepath: None,
             spec: Some(spec_file.clone()),
             grammar: None,
+            handler: None,
             scope: GitScopeArgs::default(),
             cleanups: CleanupArgs {
                 no_cache: true,
@@ -2937,5 +3149,209 @@ grammar MiniB: Lex <-> Expr {
             assert_eq!(active_sym.len(), 1);
             assert!(active_sym[0].display.ends_with("spec/main.kayo"));
         }
+    }
+
+    #[test]
+    fn fmt_spec_discovers_tools_formatter_handler_and_falls_back_to_grammar() {
+        let tmp = tempdir().expect("tempdir");
+
+        // 1. Project with `[tools]` implementing `IdeFormatProvider` (and a second `Formatter`
+        //    handler selectable via `--handler`).
+        let tool_spec = tmp.path().join("tool_fmt_spec");
+        fs::create_dir_all(tool_spec.join("src")).expect("mkdir src");
+        fs::create_dir_all(tool_spec.join("tools")).expect("mkdir tools");
+        fs::write(
+            tool_spec.join("kayo.toml"),
+            "[package]\nname = \"tool-fmt\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(tool_spec.join("src/main.kayo"), "pub fn noop() -> U8 { 0 }\n")
+            .expect("write src/main.kayo");
+        fs::write(
+            tool_spec.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn fmt_prefix(src: Str) -> Str {\n\
+                 if Str::starts_with(src, \"FMT:\") { src } else { \"FMT:\" ++ src }\n\
+             }\n\
+             pub machine PrefixFmt : IdeFormatProvider {\n\
+                 rule fmt = fmt_prefix;\n\
+             }\n",
+        )
+        .expect("write tools/fmt.kayo");
+
+        let target = tmp.path().join("sample.dsl");
+        fs::write(&target, "hello\n").expect("write target");
+
+        // `--check` fails before formatting.
+        let (clean_before, out_before) = run(
+            &FmtArgs {
+                paths: vec![target.clone()],
+                check: true,
+                spec: Some(tool_spec.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("tool fmt --check");
+        assert!(!clean_before, "unformatted target must fail --check: {out_before}");
+
+        // `--stdout` prints formatted output without modifying disk.
+        let (clean_stdout, out_stdout) = run(
+            &FmtArgs {
+                paths: vec![target.clone()],
+                stdout: true,
+                spec: Some(tool_spec.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("tool fmt --stdout");
+        assert!(clean_stdout);
+        assert_eq!(out_stdout, "FMT:hello\n");
+        assert_eq!(fs::read_to_string(&target).expect("read target"), "hello\n");
+
+        // In-place write formats file cleanly, then `--check` passes.
+        let (clean_write, out_write) = run(
+            &FmtArgs {
+                paths: vec![target.clone()],
+                spec: Some(tool_spec.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("tool fmt write");
+        assert!(clean_write, "{out_write}");
+        assert_eq!(
+            fs::read_to_string(&target).expect("read formatted target"),
+            "FMT:hello\n"
+        );
+        let (clean_after, _) = run(
+            &FmtArgs {
+                paths: vec![target.clone()],
+                check: true,
+                spec: Some(tool_spec.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("tool fmt --check after write");
+        assert!(clean_after);
+
+        // 2. Add a second `Formatter` handler -> ambiguous without `--handler`, works with `--handler`.
+        fs::write(
+            tool_spec.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             pub effect Formatter { fn fmt(src: Str) -> Str; }\n\
+             fn fmt_a(src: Str) -> Str { \"A:\" ++ src }\n\
+             fn fmt_b(src: Str) -> Str { \"B:\" ++ src }\n\
+             pub machine FmtA : IdeFormatProvider { rule fmt = fmt_a; }\n\
+             pub machine FmtB : Formatter { rule fmt = fmt_b; }\n",
+        )
+        .expect("write two formatters");
+        let ambig_err = run(
+            &FmtArgs {
+                paths: vec![target.clone()],
+                stdout: true,
+                spec: Some(tool_spec.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect_err("ambiguous formatters must error");
+        let ambig_msg = ambig_err.to_string();
+        assert!(
+            ambig_msg.contains("FmtA") && ambig_msg.contains("FmtB"),
+            "expected both candidates in ambiguity error: {ambig_msg}"
+        );
+        let (_, selected_out) = run(
+            &FmtArgs {
+                paths: vec![target],
+                stdout: true,
+                spec: Some(tool_spec),
+                handler: Some("FmtB".to_owned()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("explicit --handler FmtB");
+        assert_eq!(selected_out, "B:FMT:hello\n");
+
+        // 3. Project with `[tools]` containing NO `Formatter`/`IdeFormatProvider` falls back to `[[grammar]]`.
+        let fallback_spec = tmp.path().join("grammar_fallback_spec");
+        fs::create_dir_all(fallback_spec.join("src")).expect("mkdir src");
+        fs::create_dir_all(fallback_spec.join("tools")).expect("mkdir tools");
+        fs::write(
+            fallback_spec.join("kayo.toml"),
+            "[package]\nname = \"gram-fallback\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"Arith\"\nextensions = [\"arith\"]\n\n\
+             [tools]\naudit = \"tools/audit.kayo\"\n",
+        )
+        .expect("write fallback kayo.toml");
+        fs::write(
+            fallback_spec.join("src/main.kayo"),
+            r#"
+enum Expr { Lit(Int), Add(Expr, Expr) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar Arith: Lex <-> Expr {
+    Num(n) <-> Expr::Lit(n);
+    a "+" b <-> Expr::Add(a, b);
+}
+"#,
+        )
+        .expect("write fallback main.kayo");
+        fs::write(
+            fallback_spec.join("tools/audit.kayo"),
+            "pub effect Audit { fn ping(x: U64) -> U64; }\n\
+             fn id_u64(x: U64) -> U64 { x }\n\
+             pub machine PingAudit : Audit { rule ping = id_u64; }\n",
+        )
+        .expect("write fallback audit.kayo");
+
+        let arith_file = tmp.path().join("expr.arith");
+        fs::write(&arith_file, "1+2\n").expect("write expr.arith");
+        let (ok_fb, out_fb) = run(
+            &FmtArgs {
+                paths: vec![arith_file],
+                stdout: true,
+                spec: Some(fallback_spec),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("grammar fallback fmt");
+        assert!(ok_fb);
+        assert_eq!(out_fb.trim(), "1 + 2");
     }
 }

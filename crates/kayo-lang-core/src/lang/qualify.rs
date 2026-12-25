@@ -283,7 +283,7 @@ fn builtin_type_uses(
     keys: &[Vec<DeclKey>],
 ) -> BTreeMap<String, BTreeSet<usize>> {
     let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for builtin in ["Span", "Cst"] {
+    for builtin in ["Span", "Cst", "SyntaxArena"] {
         if !keys.iter().flatten().any(|k| k.1 == builtin) {
             continue;
         }
@@ -506,7 +506,7 @@ impl NatPositions {
                     TopItem::Struct(d) => (&d.name, &d.generic_params, &mut out.types),
                     TopItem::Enum(d) => (&d.name, &d.generic_params, &mut out.types),
                     TopItem::Machine(d) => (&d.name, &d.generic_params, &mut out.types),
-                    TopItem::Abi(d) => (&d.name, &d.generic_params, &mut out.types),
+                    TopItem::Abi(d) | TopItem::Effect(d) => (&d.name, &d.generic_params, &mut out.types),
                     TopItem::Fn(d) => (&d.name, &d.generic_params, &mut out.callables),
                     _ => continue,
                 };
@@ -957,7 +957,7 @@ impl Renamer<'_> {
 
     fn machine(&mut self, m: &mut MachineDecl) {
         self.generics(&mut m.generic_params);
-        m.abi.iter_mut().for_each(|t| self.ty(t));
+        m.ifaces.iter_mut().for_each(|t| self.ty(t));
         for h in &mut m.hooks {
             self.name(h, &[Ns::Effect]);
         }
@@ -980,6 +980,9 @@ impl Renamer<'_> {
     }
 
     fn rule(&mut self, r: &mut RuleDecl) {
+        if let Some((target, _)) = &mut r.delegate {
+            self.name(target, CALL_SPACES);
+        }
         r.ret_ty.iter_mut().for_each(|t| self.ty(t));
         for (name, t) in r.input.iter_mut().chain(&mut r.extra_inputs) {
             self.ty(t);

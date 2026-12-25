@@ -2019,7 +2019,7 @@ pub(super) fn lower_to_core(
                         .iter()
                         .map(CoreGenericParam::from_ast)
                         .collect(),
-                    abi: m.abi.clone(),
+                    ifaces: m.ifaces.clone(),
                     hooks: m.hooks.clone(),
                     emits: m.emits.clone(),
                     tapes: vec![],
@@ -2090,7 +2090,88 @@ pub(super) fn lower_to_core(
     rest_res?;
     core.fns = fns_res?;
     core.grammars = gram_res?;
+    synthesize_stateless_effect_tool_fns(&mut core);
     Ok(core)
+}
+
+/// For any stateless machine implementing at least one `IfaceKind::Effect`, lowers each unguarded
+/// rule `op` into a deterministic synthetic [`FnDecl`] named `__tool__<M>__<op>` so `CoreEval`,
+/// Native, and Wasm can invoke stateless tool rules through the standard `fn` pipeline.
+fn synthesize_stateless_effect_tool_fns(core: &mut CoreProgramData) {
+    let mut existing: BTreeSet<String> = core.fns.iter().map(|f| f.name.clone()).collect();
+    let mut synth: Vec<(FnDecl, Option<String>)> = Vec::new();
+    for m in &core.machines {
+        if !m.is_stateless() || !m.has_effect_iface(core) {
+            continue;
+        }
+        let owner = core
+            .decl_modules
+            .get(a::DeclNamespace::Machine, &m.name)
+            .cloned();
+        for r in &m.rules {
+            if r.else_of.is_some()
+                || r.where_clauses
+                    .iter()
+                    .any(|w| !matches!(w, WhereClause::Let(..)))
+            {
+                continue;
+            }
+            let fn_name = format!("__tool__{}__{}", m.name, r.name);
+            if !existing.insert(fn_name.clone()) {
+                continue;
+            }
+            let params: Vec<Param> = r
+                .input
+                .iter()
+                .chain(&r.extra_inputs)
+                .filter_map(|(pname, ty)| {
+                    r.inputs.get(pname).map(|&id| Param {
+                        name: pname.clone(),
+                        id,
+                        ty: ty.clone(),
+                    })
+                })
+                .collect();
+            let ret_ty = r.ret_ty.clone().unwrap_or(TypeExpr::Unit);
+            let mut body = r.ret_expr.clone().unwrap_or(Expr::Unit(T::Unit));
+            let result_ty = body.ty().clone();
+            for clause in r.where_clauses.iter().rev() {
+                if let WhereClause::Let(pat, value) = clause {
+                    body = Expr::Let {
+                        pat: pat.clone(),
+                        value: Box::new(value.clone()),
+                        ty: None,
+                        body: Box::new(body),
+                        result_ty: result_ty.clone(),
+                    };
+                }
+            }
+            synth.push((
+                FnDecl {
+                    name: fn_name,
+                    origin: FnOrigin::Synthesized,
+                    generic_params: m.generic_params.clone(),
+                    is_transparent: false,
+                    is_partial: false,
+                    decreases: None,
+                    decreases_owner: None,
+                    requires: None,
+                    params,
+                    ret_ty,
+                    body,
+                    type_refs: BTreeSet::new(),
+                },
+                owner.clone(),
+            ));
+        }
+    }
+    for (f, owner) in synth {
+        if let Some(owner) = owner {
+            core.decl_modules
+                .insert((a::DeclNamespace::Value, f.name.clone()), owner);
+        }
+        core.fns.push(f);
+    }
 }
 
 /// Lowers a checked `refinement` `map = R;` naming a declared `relation` or `fn` to the named
@@ -2278,9 +2359,9 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         fn_generics.insert(f.name.as_str(), f.generic_params.as_slice());
     }
     for h in &core.hooks {
-        if h.kind != a::IfaceKind::Effect || !h.generic_params.is_empty() || !h.rules.is_empty() {
+        if h.kind != a::IfaceKind::Effect || !h.rules.is_empty() {
             return Err(invalid(&format!(
-                "core effect `{}` is not a plain effect interface",
+                "core effect `{}` is not a valid effect interface",
                 h.name
             )));
         }
@@ -2491,22 +2572,36 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         verify_expr(&t.body, &[], &empty, &ctx)?;
     }
     verify_core_v2(core, &ctx)?;
-    for l in core
+    for (l, owner_generics) in core
         .laws
         .iter()
-        .chain(core.hooks.iter().flat_map(|h| &h.laws))
-        .chain(core.abis.iter().flat_map(|h| &h.laws))
-        .chain(core.law_groups.iter().flat_map(|g| &g.laws))
+        .map(|l| (l, &[][..]))
+        .chain(
+            core.hooks
+                .iter()
+                .flat_map(|h| h.laws.iter().map(move |l| (l, h.generic_params.as_slice()))),
+        )
+        .chain(
+            core.abis
+                .iter()
+                .flat_map(|h| h.laws.iter().map(move |l| (l, h.generic_params.as_slice()))),
+        )
+        .chain(
+            core.law_groups
+                .iter()
+                .flat_map(|g| g.laws.iter().map(|l| (l, &[][..]))),
+        )
     {
         let mut scope: BTreeSet<u32> = l.inputs.values().copied().collect();
         match &l.body {
             LawBody::ForallVal { params, body } => {
                 for p in params {
+                    verify_type_expr(&p.ty, owner_generics, &ctx)?;
                     scope.insert(p.id);
                 }
-                verify_expr(body, &[], &scope, &ctx)?;
+                verify_expr(body, owner_generics, &scope, &ctx)?;
             }
-            LawBody::Expr(e) => verify_expr(e, &[], &scope, &ctx)?,
+            LawBody::Expr(e) => verify_expr(e, owner_generics, &scope, &ctx)?,
             LawBody::Steps { machine, body, .. } | LawBody::Runs { machine, body, .. } => {
                 let params = ctx.machines.get(machine.as_str()).copied().unwrap_or_default();
                 verify_expr(body, params, &scope, &ctx)?;
@@ -2882,6 +2977,7 @@ fn verify_named_type_ref(
             | "F64"
             | "Span"
             | "Cst"
+            | "SyntaxArena"
             | "Step"
             | "Tapes"
             | "State"
@@ -3066,7 +3162,7 @@ fn verify_type(
         }
         T::Struct(name, args) => match ctx.structs.get(name.as_str()) {
             Some(decl) => verify_type_args(name, decl, args, params, ctx),
-            None if matches!(name.as_str(), "Span" | "Cst") => {
+            None if matches!(name.as_str(), "Span" | "Cst" | "SyntaxArena") => {
                 args.iter().try_for_each(|t| verify_type(t, params, ctx))
             }
             None => Err(invalid(&format!("dangling struct type `{name}`"))),

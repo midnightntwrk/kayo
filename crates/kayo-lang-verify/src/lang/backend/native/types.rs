@@ -114,7 +114,7 @@ impl TypeCtx {
             let pts = q.params.iter().map(|p| p.ty.clone()).collect();
             ctx.queries.insert(q.name.clone(), (pts, q.ret_ty.clone()));
         }
-        for h in &core.hooks {
+        for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
             for f in &h.fns {
                 let pts = f.params.iter().map(|p| p.ty.clone()).collect();
                 ctx.hooks

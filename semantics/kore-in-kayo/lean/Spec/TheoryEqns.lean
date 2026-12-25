@@ -15,6 +15,7 @@ public import Spec.TheoryEqnsa1a8dd35
 public import Spec.TheoryEqns134253ae
 public import Spec.TheoryEqnsa07dea2e
 public import Spec.TheoryEqnsb67e0b3e
+public import Spec.TheoryEqns32d8f3ad
 public import Spec.TheoryEqns33425ddb
 public import Spec.TheoryEqns3f638adc
 public import Spec.TheoryEqns6ad63662
@@ -25,6 +26,7 @@ public import Spec.TheoryEqns69a1f508
 public import Spec.TheoryEqns41258a8c
 public import Spec.TheoryEqnsb4f093ea
 public import Spec.TheoryEqns42d539c6
-public import Spec.TheoryEqns4b39bb24
-public import Spec.TheoryEqns4bb1af71
+public import Spec.TheoryEqnsfa0ef802
+public import Spec.TheoryEqnsda2dbebe
+public import Spec.TheoryEqns73df3ec8
 public import Spec.TheoryEqnsf4c4198c

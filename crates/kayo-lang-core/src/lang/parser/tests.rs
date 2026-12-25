@@ -163,7 +163,7 @@ fn vignette_b_abi_const_nat_machine_and_standalone_refinement() {
     let TopItem::Machine(hw) = &prog.items[2] else {
         panic!("expected machine");
     };
-    assert_eq!(hw.abi, Some(named("GbAbi", vec![])));
+    assert_eq!(hw.ifaces, vec![named("GbAbi", vec![])]);
     assert_eq!(hw.hooks, ["BusMem"]);
     assert!(hw.generic_params.is_empty());
 
@@ -174,7 +174,7 @@ fn vignette_b_abi_const_nat_machine_and_standalone_refinement() {
         zk.generic_params.as_slice(),
         [GenericParam::ConstNat { name, .. }] if name == "N"
     ));
-    assert_eq!(zk.abi, Some(named("GbAbi", vec![])));
+    assert_eq!(zk.ifaces, vec![named("GbAbi", vec![])]);
 
     let TopItem::Refinement(r) = &prog.items[4] else {
         panic!("expected refinement, got {:?}", prog.items[4]);
@@ -236,7 +236,7 @@ fn vignette_c_premise_proof_only_relation_transparent_fn_and_refinement_using() 
     let TopItem::Machine(chip) = &prog.items[6] else {
         panic!("expected machine");
     };
-    assert_eq!(chip.abi, Some(named("ChipAbi", vec![nat(32)])));
+    assert_eq!(chip.ifaces, vec![named("ChipAbi", vec![nat(32)])]);
     assert!(chip.hooks.is_empty());
 
     let TopItem::Fn(f) = &prog.items[7] else {
@@ -568,11 +568,11 @@ fn abi_and_machine_generic_headers() {
     };
     assert_eq!(m.generic_params.len(), 2);
     assert_eq!(
-        m.abi,
-        Some(named(
+        m.ifaces,
+        vec![named(
             "StepAbi",
             vec![named("S", vec![]), named("N", vec![])]
-        ))
+        )]
     );
     assert_eq!(m.hooks, ["Bus"]);
     assert_eq!(m.emits, Some(named("Ev", vec![])));
@@ -1084,4 +1084,104 @@ fn crash_clause_formats_canonically_and_idempotently() {
             crate::lang::hash::canon_surface(&parse(&once))
         );
     }
+}
+
+#[test]
+fn multi_iface_machine_and_pure_rule_sugar_parse() {
+    let src = r#"
+        machine ToyIde : EffA, EffB, [HookX] emits Ev {
+            rule op = target_fn;
+            rule fmt(s: Str) -> Str = toy_fmt(s, 1);
+            rule ping(x: Int) = ();
+        }
+        machine TrailingBeforeBrace : EffA, {
+            rule op = target_fn;
+        }
+        machine TrailingBeforeEmits : EffA, EffB, emits Ev {
+            rule op = target_fn;
+        }
+    "#;
+    let prog = parse(src);
+    let TopItem::Machine(toy) = &prog.items[0] else {
+        panic!("expected machine");
+    };
+    assert_eq!(toy.ifaces, vec![named("EffA", vec![]), named("EffB", vec![])]);
+    assert_eq!(toy.hooks, vec!["HookX"]);
+    assert_eq!(toy.emits, Some(named("Ev", vec![])));
+    let crate::lang::ast::MachineItem::Rule(r_op) = &toy.items[0] else {
+        panic!("expected rule op");
+    };
+    assert_eq!(r_op.name, "op");
+    assert_eq!(r_op.delegate.as_ref().map(|(n, _)| n.as_str()), Some("target_fn"));
+    assert!(!r_op.has_input_parens);
+    assert!(r_op.ret_ty.is_none() && r_op.ret_expr.is_none());
+
+    let crate::lang::ast::MachineItem::Rule(r_fmt) = &toy.items[1] else {
+        panic!("expected rule fmt");
+    };
+    assert_eq!(r_fmt.name, "fmt");
+    assert!(r_fmt.has_input_parens);
+    assert!(r_fmt.delegate.is_none());
+    assert!(!r_fmt.infer_ret_ty);
+    assert_eq!(r_fmt.ret_ty, Some(TypeExpr::Str));
+    assert!(r_fmt.diffs.is_empty() && r_fmt.ret_expr.is_some());
+
+    let crate::lang::ast::MachineItem::Rule(r_ping) = &toy.items[2] else {
+        panic!("expected rule ping");
+    };
+    assert_eq!(r_ping.name, "ping");
+    assert!(r_ping.has_input_parens && r_ping.infer_ret_ty && r_ping.ret_ty.is_none());
+
+    let TopItem::Machine(tb) = &prog.items[1] else {
+        panic!("expected machine");
+    };
+    assert_eq!(tb.ifaces, vec![named("EffA", vec![])]);
+
+    let TopItem::Machine(te) = &prog.items[2] else {
+        panic!("expected machine");
+    };
+    assert_eq!(te.ifaces, vec![named("EffA", vec![]), named("EffB", vec![])]);
+    assert_eq!(te.emits, Some(named("Ev", vec![])));
+
+    assert!(
+        parse_program("machine M { rule op = mod::target_fn; }").is_err(),
+        "qualified target in point-free delegation must be rejected"
+    );
+    assert!(
+        parse_program("machine M : { }").is_err(),
+        "empty interface list after `:` must be rejected"
+    );
+}
+
+#[test]
+fn generic_effect_parses_with_generic_params_and_empty_rules() {
+    let src = r#"
+        pub effect Formatter<Ast> {
+            fn parse(s: Str) -> Option<Ast>;
+            fn unparse(a: Ast) -> Str;
+            fn fmt(s: Str) -> Str;
+        }
+        effect Bounded<T, const N: Nat >= 1> {
+            fn check(x: T) -> Bool;
+        }
+    "#;
+    let prog = parse(src);
+    let TopItem::Effect(fmt) = &prog.items[0] else {
+        panic!("expected effect Formatter");
+    };
+    assert_eq!(fmt.name, "Formatter");
+    assert_eq!(fmt.kind, IfaceKind::Effect);
+    assert_eq!(param_shape(&fmt.generic_params), vec![("Ast".to_owned(), None)]);
+    assert!(fmt.rules.is_empty());
+    assert_eq!(fmt.fns.len(), 3);
+
+    let TopItem::Effect(bounded) = &prog.items[1] else {
+        panic!("expected effect Bounded");
+    };
+    assert_eq!(bounded.kind, IfaceKind::Effect);
+    assert_eq!(
+        param_shape(&bounded.generic_params),
+        vec![("T".to_owned(), None), const_nat("N", 1)]
+    );
+    assert!(bounded.rules.is_empty());
 }

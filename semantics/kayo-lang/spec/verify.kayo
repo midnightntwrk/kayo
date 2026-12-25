@@ -135,7 +135,7 @@ pub struct RuleSig {
 // A machine as an argument of a bounded parameter: the `abi` that it declares over its own parameters and the
 // effects in its row.
 pub struct HostSig {
-    abi: Option<KType>,
+    ifaces: List<KType>,
     effects: List<Str>,
 }
 
@@ -619,23 +619,38 @@ fn state_pat_tag(p: KStatePat) -> Str {
 }
 
 fn rule_sig(rd: KRuleDecl) -> (Str, RuleSig) {
-    let KRuleDecl::Rule(n, ps, rt, body, wh) = rd;
-    let (from, to) = match rule_body_trans(body) {
-        Option::Some((p, s)) => (Option::Some(state_pat_tag(p)), Option::Some(state_targets(s))),
-        Option::None => (Option::None, Option::None),
-    };
-    (n, new RuleSig {
-        params: param_types(rule_params_vec(ps)),
-        out: if rt == Option::Some(KType::Unit) {
-            Option::None
-        } else {
-            rt
+    match rd {
+        KRuleDecl::Pure(n, ps, rt, _) => (n, new RuleSig {
+            params: param_types(rule_params_vec(ps)),
+            out: if rt == Option::Some(KType::Unit) {
+                Option::None
+            } else {
+                rt
+            },
+            guarded: false,
+            takes_input: ps != Option::None,
+            from: Option::None,
+            to: Option::None,
+        }),
+        KRuleDecl::Rule(n, ps, rt, body, wh) => {
+            let (from, to) = match rule_body_trans(body) {
+                Option::Some((p, s)) => (Option::Some(state_pat_tag(p)), Option::Some(state_targets(s))),
+                Option::None => (Option::None, Option::None),
+            };
+            (n, new RuleSig {
+                params: param_types(rule_params_vec(ps)),
+                out: if rt == Option::Some(KType::Unit) {
+                    Option::None
+                } else {
+                    rt
+                },
+                guarded: rule_guarded(body, wh),
+                takes_input: ps != Option::None,
+                from: from,
+                to: to,
+            })
         },
-        guarded: rule_guarded(body, wh),
-        takes_input: ps != Option::None,
-        from: from,
-        to: to,
-    })
+    }
 }
 
 // The tapes that `ts` declares, where `groups` has those of the `tapes` groups.
@@ -706,13 +721,13 @@ pub fn variant_tag(v: KVariantDecl) -> (Str, Bool) {
 }
 
 fn host_sig(md: KMachineDecl) -> HostSig {
-    let (abi, row) = match md {
-        KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(_, t), row, _, _) | KMachineDecl::Typed(_, _, KMachineSig::Abi(t), row, _, _) => (Option::Some(t), row),
-        KMachineDecl::Typed(_, _, KMachineSig::Generic(_), row, _, _) => (Option::None, row),
-        KMachineDecl::Machine(_, _, row, _, _) => (Option::None, row),
+    let (ifaces, row) = match md {
+        KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(_, ts), row, _, _) | KMachineDecl::Typed(_, _, KMachineSig::Abi(ts), row, _, _) => (ts, row),
+        KMachineDecl::Typed(_, _, KMachineSig::Generic(_), row, _, _) => ([], row),
+        KMachineDecl::Machine(_, _, row, _, _) => ([], row),
     };
     new HostSig {
-        abi: abi,
+        ifaces: ifaces,
         effects: match row {
             Option::Some(hs) => id_list_vec(hs),
             Option::None => [],
@@ -770,7 +785,15 @@ fn collect_item(env: VerifyEnv, it: KTopItem) -> VerifyEnv {
         KTopItem::Const(n, t, _) => new VerifyEnv { ..env, vars: Map::insert(env.vars, n, t) },
         KTopItem::Machine(md) => add_machine(md, env),
         KTopItem::Abi(n, gps, its) => new VerifyEnv { ..env, abis: Map::insert(env.abis, n, new AbiSig { generics: v2_generic_params(gps), items: its }) },
-        KTopItem::Effect(n, hs) => List::fold(hs, env, |acc, h| add_hook(n, acc, h)),
+        KTopItem::Effect(n, gps, hs) => {
+            let ps = v2_generic_params(gps);
+            let items = List::map(hs, |h| match h {
+                KHookItem::FnSig(_, op, f_ps, ret) => KAbiItem::FnSig(op, f_ps, ret),
+                KHookItem::Law(l) => KAbiItem::Law(l),
+            });
+            let env1 = add_type(n, ps, new VerifyEnv { ..env, abis: Map::insert(env.abis, n, new AbiSig { generics: ps, items: items }) });
+            List::fold(hs, env1, |acc, h| add_hook(n, acc, h))
+        },
         KTopItem::Query(n, ps, ret, _) => add_fn(n, plain_sig(param_types(ps), ret), env),
         KTopItem::Relation(_, n, ps) => add_fn(n, plain_sig(param_types(ps), KType::Bool), env),
         KTopItem::Mapping(n, src, dst, _) => add_fn(n ++ "_encode", plain_sig([dst], src), add_fn(n ++ "_decode", plain_sig([src], ty_generic("Option", [dst])), env)),
@@ -1096,30 +1119,33 @@ fn member_callable(env: VerifyEnv, n: Str, r: Str, allowed: List<Str>) -> Bool {
 }
 
 // The `abi` that the type `t` declares: the bound of a parameter, or the `abi` after the `:` of a machine.
-pub fn declared_abi(env: VerifyEnv, t: KType) -> Option<KType> {
+pub fn declared_abis_of(env: VerifyEnv, t: KType) -> List<KType> {
     let (n, ts) = ty_head(t);
     match Map::get(env.param_abis, n) {
         Option::Some(own) => if ts == [] {
-            Option::Some(own)
+            [own]
         } else {
-            Option::None
+            []
         },
-        Option::None => {
-            let host = Map::get(env.hosts, n)?;
-            match host.abi {
-                Option::Some(own) => Option::Some(ty_subst(own, decl_subst(env, n, ts))),
-                Option::None => Option::None,
-            }
+        Option::None => match Map::get(env.hosts, n) {
+            Option::Some(host) => {
+                let subst = decl_subst(env, n, ts);
+                List::map(host.ifaces, |own| ty_subst(own, subst))
+            },
+            Option::None => [],
         },
     }
 }
 
-// Whether the type `t` declares the `abi` `bound`.
-fn declares_abi(env: VerifyEnv, t: KType, bound: KType) -> Bool {
-    match declared_abi(env, t) {
-        Option::Some(own) => ty_eq(own, bound),
-        Option::None => false,
+pub fn declared_abi(env: VerifyEnv, t: KType) -> Option<KType> {
+    match declared_abis_of(env, t) {
+        [first, ..] => Option::Some(first),
+        [] => Option::None,
     }
+}
+
+fn declares_abi(env: VerifyEnv, t: KType, bound: KType) -> Bool {
+    List::fold(declared_abis_of(env, t), false, |found, own| found || ty_eq(own, bound))
 }
 
 // Whether the states of `t` are closed under the `abi` `bound`: each of its members can be called on a value of
@@ -3350,6 +3376,10 @@ fn agrees_body(b: KRuleBody, c: KRuleBody) -> Bool {
 fn agrees_machine_items(xs: List<KMachineItem>, ys: List<KMachineItem>) -> Bool {
     match xs {
         [] => ys == [],
+        [KMachineItem::Rule(KRuleDecl::Pure(n, ps, rt, e)), xr @ ..] => match ys {
+            [KMachineItem::Rule(KRuleDecl::Pure(m, qs, ru, f)), yr @ ..] => n == m && ps == qs && rt == ru && agrees(e, f) && agrees_machine_items(xr, yr),
+            _ => false,
+        },
         [KMachineItem::Rule(KRuleDecl::Rule(n, ps, rt, b, wh)), xr @ ..] => match ys {
             [KMachineItem::Rule(KRuleDecl::Rule(m, qs, ru, c, vh)), yr @ ..] => n == m && ps == qs && rt == ru && agrees_body(b, c) && agrees_opt_block(wh, vh) && agrees_machine_items(xr, yr),
             _ => false,
@@ -3496,8 +3526,8 @@ fn agrees_item(x: KTopItem, y: KTopItem) -> Bool {
             KTopItem::Machine(n) => agrees_machine(m, n),
             _ => false,
         },
-        KTopItem::Effect(n, hs) => match y {
-            KTopItem::Effect(m, js) => n == m && agrees_hooks(hs, js),
+        KTopItem::Effect(n, gps, hs) => match y {
+            KTopItem::Effect(m, hps, js) => n == m && gps == hps && agrees_hooks(hs, js),
             _ => false,
         },
         KTopItem::Law(l) => match y {
@@ -3761,45 +3791,63 @@ pub fn initial_state(env: VerifyEnv, m: KType) -> Str {
 
 // The state that the rule `rd` starts in, or an empty name.
 pub fn rule_source(rd: KRuleDecl) -> Str {
-    let KRuleDecl::Rule(_, _, _, body, _) = rd;
-    match rule_body_trans(body) {
-        Option::Some((p, _)) => state_pat_tag(p),
-        Option::None => "",
+    match rd {
+        KRuleDecl::Pure(_, _, _, _) => "",
+        KRuleDecl::Rule(_, _, _, body, _) => match rule_body_trans(body) {
+            Option::Some((p, _)) => state_pat_tag(p),
+            Option::None => "",
+        },
     }
 }
 
 // The scope of the `where` block of the rule `rd` of the machine type `m`. `env` is the scope of the machine.
 pub fn rule_scope(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<VerifyEnv, Str> {
-    let KRuleDecl::Rule(_, ps, _, body, _) = rd;
-    let owned = entry_tapes(env, m, rule_source(rd));
-    let diffs = rule_body_diffs(body);
-    let from = match rule_body_trans(body) {
-        Option::Some((p, _)) => state_pat_binds(env, p, m, Map::empty())?,
-        Option::None => Map::empty(),
-    };
-    let head = head_binds(env, diffs, owned, from)?;
-    Result::Ok(param_env(bind_vars(bind_vars(env, head_tapes(env, diffs, owned)), head), rule_params_vec(ps)))
+    match rd {
+        KRuleDecl::Pure(_, ps, _, _) => {
+            let owned = entry_tapes(env, m, "");
+            Result::Ok(param_env(bind_vars(env, owned), rule_params_vec(ps)))
+        },
+        KRuleDecl::Rule(_, ps, _, body, _) => {
+            let owned = entry_tapes(env, m, rule_source(rd));
+            let diffs = rule_body_diffs(body);
+            let from = match rule_body_trans(body) {
+                Option::Some((p, _)) => state_pat_binds(env, p, m, Map::empty())?,
+                Option::None => Map::empty(),
+            };
+            let head = head_binds(env, diffs, owned, from)?;
+            Result::Ok(param_env(bind_vars(bind_vars(env, head_tapes(env, diffs, owned)), head), rule_params_vec(ps)))
+        },
+    }
 }
 
 // The states that the rule `rd` of the machine type `m` can lead to, and the types of the tapes there. `env` is
 // the scope of the machine.
 pub fn rule_edge(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<(List<Str>, Map<Str, KType>), Str> {
-    let KRuleDecl::Rule(_, _, rt, body, wh) = rd;
-    let decls = Map::get_or(env.machines, ty_head(m).0, []);
-    let scope = rule_scope(env, m, rd)?;
-    let inner = match wh {
-        Option::Some(b) => verify_where(scope, b, rt)?,
-        Option::None => scope,
-    };
-    let post = verify_writes(inner, rule_body_diffs(body), decls, entry_tapes(env, m, rule_source(rd)))?;
-    match rule_body_trans(body) {
-        Option::Some((_, to)) => {
-            let ss = verify_state(inner, m, to)?;
-            Result::Ok((ss, post))
-        },
-        Option::None => {
+    match rd {
+        KRuleDecl::Pure(_, _, rt, expr) => {
+            let scope = rule_scope(env, m, rd)?;
+            let _ = verify_expr(scope, expr, rt)?;
             let _ = holds(initial_state(env, m) == "")?;
-            Result::Ok((reached_target(inner, ""), post))
+            Result::Ok((reached_target(scope, ""), entry_tapes(env, m, "")))
+        },
+        KRuleDecl::Rule(_, _, rt, body, wh) => {
+            let decls = Map::get_or(env.machines, ty_head(m).0, []);
+            let scope = rule_scope(env, m, rd)?;
+            let inner = match wh {
+                Option::Some(b) => verify_where(scope, b, rt)?,
+                Option::None => scope,
+            };
+            let post = verify_writes(inner, rule_body_diffs(body), decls, entry_tapes(env, m, rule_source(rd)))?;
+            match rule_body_trans(body) {
+                Option::Some((_, to)) => {
+                    let ss = verify_state(inner, m, to)?;
+                    Result::Ok((ss, post))
+                },
+                Option::None => {
+                    let _ = holds(initial_state(env, m) == "")?;
+                    Result::Ok((reached_target(inner, ""), post))
+                },
+            }
         },
     }
 }
@@ -4084,7 +4132,7 @@ fn verify_item(env: VerifyEnv, it: KTopItem) -> Result<Unit, Str> {
             let (scope, m) = machine_scope(env, md);
             verify_machine(scope, m, machine_parts(md).2)
         },
-        KTopItem::Effect(n, hs) => verify_laws(new VerifyEnv { ..env, effect_scope: n }, List::filter_map(hs, |h| match h {
+        KTopItem::Effect(n, gps, hs) => verify_laws(new VerifyEnv { ..with_params(env, v2_generic_params(gps)), effect_scope: n }, List::filter_map(hs, |h| match h {
             KHookItem::Law(l) => Option::Some(l),
             _ => Option::None,
         })),
