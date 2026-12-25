@@ -374,7 +374,7 @@ pub(super) fn refuse_reserved_binders(core: &CoreProgram) -> Result<(), LangErro
         }
         scan.finish(|| format!("interface `{}`", iface.name))?;
     }
-    for f in &core.fns {
+    for f in core.fns.iter().filter(|f| !super::is_synthesized_tool_fn(f)) {
         scan.generics(&f.generic_params);
         scan.params(&f.params);
         for e in f.requires.iter().chain(&f.decreases) {

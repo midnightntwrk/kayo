@@ -1,0 +1,7 @@
+pub effect Formatter<Ast> {
+    fn parse(src: Str) -> Option<Ast>;
+    fn unparse(ast: Ast) -> Str;
+    fn fmt(src: Str) -> Str;
+    law roundtrip: forall a: Ast. parse(fmt(unparse(a))) == Option::Some(a);
+    law idempotent: forall a: Ast. fmt(fmt(unparse(a))) == fmt(unparse(a));
+}

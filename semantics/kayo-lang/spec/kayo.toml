@@ -13,12 +13,3 @@ extensions = ["kayo"]
 
 [tools]
 ide = "ide_entry.kayo"
-
-[ide]
-entry = "ide_entry.kayo"
-grammar = "KayoLang"
-extensions = ["kayo"]
-diag = "ide::diag"
-symbols = "ide::symbols"
-refs = "ide::refs"
-hover = "ide::hover"

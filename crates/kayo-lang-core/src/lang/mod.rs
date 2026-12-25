@@ -315,7 +315,20 @@ const EMBEDDED_KAYO_DAP: EmbeddedVirtualPkg = EmbeddedVirtualPkg {
     source: include_str!("../../../../semantics/kayo-dap/dap.kayo"),
 };
 
-const EMBEDDED_VIRTUAL_PKGS: &[EmbeddedVirtualPkg] = &[EMBEDDED_KAYO_IDE, EMBEDDED_KAYO_DAP];
+const EMBEDDED_KAYO_FMT: EmbeddedVirtualPkg = EmbeddedVirtualPkg {
+    ident: "kayo_fmt",
+    name: "kayo-fmt",
+    version: "0.1.0",
+    module: "fmt",
+    virtual_dir: "<embedded>/kayo_fmt",
+    source: include_str!("../../../../semantics/kayo-fmt/fmt.kayo"),
+};
+
+const EMBEDDED_VIRTUAL_PKGS: &[EmbeddedVirtualPkg] = &[
+    EMBEDDED_KAYO_IDE,
+    EMBEDDED_KAYO_DAP,
+    EMBEDDED_KAYO_FMT,
+];
 
 fn virtual_pkg_file_path(pkg: &EmbeddedVirtualPkg) -> std::path::PathBuf {
     Path::new(pkg.virtual_dir).join(format!("{}.kayo", pkg.module))
@@ -1715,6 +1728,100 @@ mod package_tests {
         assert_eq!(
             prog.decl_modules
                 .package("kayo_dap")
+                .map(|p| p.version.as_str()),
+            Some("9.9.9")
+        );
+    }
+
+    #[test]
+    fn virtual_kayo_fmt_imports_rejects_unknown_and_prefers_workspace_package() {
+        let ws = TempWorkspace::new("kayo-fmt-guard");
+
+        let direct = ws.write(
+            "direct.kayo",
+            "import kayo_fmt::fmt::{Formatter};\n\
+             pub struct MiniAst { text: Str }\n\
+             fn do_parse(s: Str) -> Option<MiniAst> { Option::Some(new MiniAst { text: s }) }\n\
+             fn do_unparse(a: MiniAst) -> Str { a.text }\n\
+             fn do_fmt(s: Str) -> Str { s }\n\
+             pub machine SimpleFmt : Formatter<MiniAst> {\n\
+                 rule parse = do_parse;\n\
+                 rule unparse = do_unparse;\n\
+                 rule fmt = do_fmt;\n\
+             }\n",
+        );
+        let (prog, core) = load_and_elaborate_with_overrides(&direct, &BTreeMap::new())
+            .expect("embedded kayo_fmt::fmt must parse, check, lower, and seal cleanly");
+        assert!(prog.modules.iter().any(|m| m.id == "kayo_fmt::fmt"));
+        assert_eq!(
+            prog.decl_modules
+                .package("kayo_fmt")
+                .map(|p| (p.name.as_str(), p.version.as_str())),
+            Some(("kayo-fmt", "0.1.0"))
+        );
+        assert!(
+            core.hooks
+                .iter()
+                .any(|h| core.decl_modules.source_name(&h.name) == "Formatter"
+                    && h.kind == crate::lang::ast::IfaceKind::Effect),
+            "Formatter effect must be present in sealed CoreProgram"
+        );
+        let handlers = super::tool_contract::extract_tool_handlers("fmt", &prog, &core);
+        assert_eq!(handlers.len(), 1);
+        assert_eq!(handlers[0].effects.len(), 1);
+        assert_eq!(handlers[0].effects[0].package, "kayo-fmt");
+        assert_eq!(handlers[0].effects[0].version, "0.1.0");
+        assert_eq!(handlers[0].effects[0].effect, "Formatter");
+
+        let bogus = ws.write(
+            "bogus.kayo",
+            "import kayo_fmt::bogus::{Formatter};\npub fn f() -> U8 { 0 }\n",
+        );
+        let err = load(&bogus).expect_err("unknown virtual kayo_fmt module must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("only provides module `fmt`") && msg.contains("bogus"),
+            "unexpected error: {msg}"
+        );
+
+        ws.write(
+            "kayo-fmt/kayo.toml",
+            "[package]\nname = \"kayo-fmt\"\nversion = \"9.9.9\"\nentry = \"fmt.kayo\"\n",
+        );
+        ws.write(
+            "kayo-fmt/fmt.kayo",
+            "pub fn ws_fmt_marker() -> U8 { 77 }\n",
+        );
+        lib(
+            &ws,
+            "fmt-helper",
+            &[(
+                "main",
+                "import kayo_fmt::fmt::{ws_fmt_marker};\npub fn from_helper() -> U8 { ws_fmt_marker() }\n",
+            )],
+        );
+        let entry = app(
+            &ws,
+            "kayo-fmt = { path = \"../kayo-fmt\" }\nfmt-helper = { path = \"../fmt-helper\" }\n",
+            &format!(
+                "import kayo_fmt::fmt::{{ws_fmt_marker}};\nimport fmt_helper::main::{{from_helper}};\n{}",
+                checked("ws_fmt_marker() == 77 && from_helper() == 77")
+            ),
+        );
+        let prog = load(&entry).expect("workspace kayo_fmt package must be preferred without dual-load");
+        let fmt_mods: Vec<_> = prog
+            .modules
+            .iter()
+            .filter(|m| m.id.contains("kayo_fmt"))
+            .collect();
+        assert_eq!(
+            fmt_mods.len(),
+            1,
+            "kayo_fmt::fmt must be loaded exactly once: {fmt_mods:?}"
+        );
+        assert_eq!(
+            prog.decl_modules
+                .package("kayo_fmt")
                 .map(|p| p.version.as_str()),
             Some("9.9.9")
         );

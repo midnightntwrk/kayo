@@ -1838,8 +1838,12 @@ const fn law_body(law: &LawDecl) -> &Expr {
 
 /// The laws whose statement names a non-transparent function, directly or through another law.
 fn laws_over_subjects(core: &CoreProgram) -> BTreeSet<&str> {
-    let hidden: BTreeSet<&str> =
-        core.fns.iter().filter(|f| !f.is_transparent).map(|f| f.name.as_str()).collect();
+    let hidden: BTreeSet<&str> = core
+        .fns
+        .iter()
+        .filter(|f| !super::is_synthesized_tool_fn(f) && !f.is_transparent)
+        .map(|f| f.name.as_str())
+        .collect();
     let calls: Vec<(&str, BTreeSet<String>)> = all_laws(core)
         .map(|law| {
             let mut calls = BTreeSet::new();
@@ -1899,7 +1903,12 @@ impl V2Package {
             source: std::mem::take(&mut project.shared),
         });
         pkg.spec.extend(abi_decls(core));
-        let by_name: BTreeMap<&str, _> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+        let by_name: BTreeMap<&str, _> = core
+            .fns
+            .iter()
+            .filter(|f| !super::is_synthesized_tool_fn(f))
+            .map(|f| (f.name.as_str(), f))
+            .collect();
         let type_used = core.type_index_consts();
         let mut impl_consts: BTreeSet<&str> = BTreeSet::new();
         let emit_v2_group = |pkg: &mut Self, group: &[String]| {
@@ -2052,16 +2061,25 @@ fn check_transparent_refs(
     let spec_names: BTreeSet<&str> = core
         .fns
         .iter()
-        .filter(|f| f.is_transparent)
+        .filter(|f| !super::is_synthesized_tool_fn(f) && f.is_transparent)
         .map(|f| f.name.as_str())
         .collect();
-    for f in core.fns.iter().filter(|f| f.is_transparent) {
+    for f in core
+        .fns
+        .iter()
+        .filter(|f| !super::is_synthesized_tool_fn(f) && f.is_transparent)
+    {
         let mut called = Vec::new();
         if let Ok(v) = serde_json::to_value(&f.body) {
             collect_calls(&v, &mut called);
         }
         for c in called {
-            if core.fns.iter().any(|g| g.name == c) && !spec_names.contains(c.as_str()) {
+            if core
+                .fns
+                .iter()
+                .any(|g| !super::is_synthesized_tool_fn(g) && g.name == c)
+                && !spec_names.contains(c.as_str())
+            {
                 return Err(error(format!(
                     "transparent fn `{}` refers to hidden Subject `{c}` (E-transparent-private-ref)",
                     f.name

@@ -59,7 +59,10 @@ type RuleSig = (Vec<(String, TypeExpr)>, TypeExpr);
 fn resolve_rule_delegations(program: &mut Program) -> Result<(), LangError> {
     let has_pending = program.items.iter().any(|item| match item {
         TopItem::Machine(m) => m.items.iter().any(|mi| match mi {
-            MachineItem::Rule(r) => r.delegate.is_some() || r.infer_ret_ty,
+            MachineItem::Rule(r) => {
+                (r.delegate.is_some() && r.ret_expr.is_none())
+                    || (r.infer_ret_ty && r.ret_ty.is_none())
+            }
             _ => false,
         }),
         _ => false,
@@ -151,7 +154,9 @@ fn resolve_rule_delegations(program: &mut Program) -> Result<(), LangError> {
         let m_span = m.span;
         for mi in &mut m.items {
             let MachineItem::Rule(r) = mi else { continue };
-            if let Some((target, target_span)) = r.delegate.take() {
+            if r.ret_expr.is_none()
+                && let Some((target, target_span)) = r.delegate.clone()
+            {
                 let candidates = iface_sigs_for(&m_ifaces, &r.name);
                 let (raw_params, ret_ty) = if let Some((first_iface, (first_ps, first_ret))) =
                     candidates.first()
@@ -213,34 +218,31 @@ fn resolve_rule_delegations(program: &mut Program) -> Result<(), LangError> {
                     span: target_span,
                 });
                 r.infer_ret_ty = false;
-            } else if r.infer_ret_ty {
-                r.infer_ret_ty = false;
-                if r.ret_ty.is_none() {
-                    let candidates = iface_sigs_for(&m_ifaces, &r.name);
-                    let ret_ty = if let Some((first_iface, (first_ps, first_ret))) =
-                        candidates.first()
-                    {
-                        let first_ptys: Vec<&TypeExpr> = first_ps.iter().map(|(_, t)| t).collect();
-                        for (other_iface, (other_ps, other_ret)) in candidates.iter().skip(1) {
-                            let other_ptys: Vec<&TypeExpr> =
-                                other_ps.iter().map(|(_, t)| t).collect();
-                            if first_ptys != other_ptys || first_ret != other_ret {
-                                return Err(LangError::refusal(
-                                    "iface-member-collision",
-                                    m_span,
-                                    format!(
-                                        "machine `{m_name}` implements conflicting signatures for `{}` from `{first_iface}` and `{other_iface}`: ({first_ptys:?}) -> {first_ret:?} vs ({other_ptys:?}) -> {other_ret:?}",
-                                        r.name
-                                    ),
-                                ));
-                            }
+            } else if r.infer_ret_ty && r.ret_ty.is_none() {
+                let candidates = iface_sigs_for(&m_ifaces, &r.name);
+                let ret_ty = if let Some((first_iface, (first_ps, first_ret))) =
+                    candidates.first()
+                {
+                    let first_ptys: Vec<&TypeExpr> = first_ps.iter().map(|(_, t)| t).collect();
+                    for (other_iface, (other_ps, other_ret)) in candidates.iter().skip(1) {
+                        let other_ptys: Vec<&TypeExpr> =
+                            other_ps.iter().map(|(_, t)| t).collect();
+                        if first_ptys != other_ptys || first_ret != other_ret {
+                            return Err(LangError::refusal(
+                                "iface-member-collision",
+                                m_span,
+                                format!(
+                                    "machine `{m_name}` implements conflicting signatures for `{}` from `{first_iface}` and `{other_iface}`: ({first_ptys:?}) -> {first_ret:?} vs ({other_ptys:?}) -> {other_ret:?}",
+                                    r.name
+                                ),
+                            ));
                         }
-                        first_ret.clone()
-                    } else {
-                        TypeExpr::Unit
-                    };
-                    r.ret_ty = Some(ret_ty);
-                }
+                    }
+                    first_ret.clone()
+                } else {
+                    TypeExpr::Unit
+                };
+                r.ret_ty = Some(ret_ty);
             }
         }
     }

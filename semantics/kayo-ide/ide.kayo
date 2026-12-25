@@ -39,11 +39,52 @@ pub struct IdeHover {
     uri: Option<Str>,
 }
 
+pub fn ide_span_valid(sp: Span) -> Bool {
+    sp.start <= sp.end
+}
+
+pub fn ide_diag_valid(d: IdeDiag) -> Bool {
+    ide_span_valid(d.span)
+        && List::fold(d.related, true, |ok, rel| ok && ide_span_valid(rel.span))
+}
+
+pub fn ide_symbol_valid(s: IdeSymbol) -> Bool {
+    ide_span_valid(s.span) && match s.selection_span {
+        Option::Some(sel) => ide_span_valid(sel),
+        Option::None => true,
+    }
+}
+
+pub fn ide_ref_valid(r: IdeRef) -> Bool {
+    ide_span_valid(r.use_span) && ide_span_valid(r.def_span)
+}
+
+pub fn ide_ref_hits_symbol(r: IdeRef, s: IdeSymbol) -> Bool {
+    s.span == r.def_span || match s.selection_span {
+        Option::Some(sel) => sel == r.def_span,
+        Option::None => false,
+    }
+}
+
 pub effect IdeCore {
     fn diag(files: List<(Str, Str)>) -> List<IdeDiag>;
     fn symbols(files: List<(Str, Str)>) -> List<IdeSymbol>;
     fn refs(files: List<(Str, Str)>) -> List<IdeRef>;
-    law deterministic: forall fs: List<(Str, Str)>. diag(fs) == diag(fs);
+    law deterministic: forall fs: List<(Str, Str)>.
+        diag(fs) == diag(fs) && symbols(fs) == symbols(fs) && refs(fs) == refs(fs);
+    law spans_valid: forall fs: List<(Str, Str)>. (
+        let ds = diag(fs);
+        let syms = symbols(fs);
+        let rs = refs(fs);
+        (forall d in ds. ide_diag_valid(d))
+            && (forall s in syms. ide_symbol_valid(s))
+            && (forall r in rs. ide_ref_valid(r))
+    );
+    law refs_hit_defs: forall fs: List<(Str, Str)>. (
+        let syms = symbols(fs);
+        let rs = refs(fs);
+        (forall r in rs. (exists s in syms. ide_ref_hits_symbol(r, s)))
+    );
 }
 
 pub effect IdeHoverProvider {
