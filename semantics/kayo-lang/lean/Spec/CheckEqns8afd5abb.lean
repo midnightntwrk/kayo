@@ -186,6 +186,50 @@ theorem infer_simple_expr_type_request_run (__k : Nat) (e : KExpr) (env : CheckE
   cases __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes <;> rfl
 
 
+theorem infer_written_inst_zero (ts : (List KType)) (target : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+    __kayo_fn_infer_written_inst_fuel 0 ts target env ls cur_tapes = .timeout := rfl
+
+theorem infer_written_inst_raw_succ (__k : Nat) (ts : (List KType)) (target : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+    runFuel kayo_infer_call_step (__k + 1) (.call_infer_written_inst ts target env ls cur_tapes) =
+      tagOutcome kayo_infer_callOut.ret_infer_written_inst (KayoProg.run (__kayo_body_infer_written_inst ts target env ls cur_tapes) (runFuel kayo_infer_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_infer_written_inst ts target env ls cur_tapes) (runFuel kayo_infer_call_step __k) kayo_infer_callOut.ret_infer_written_inst
+
+theorem infer_written_inst_succ (__k : Nat) (ts : (List KType)) (target : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+    __kayo_fn_infer_written_inst_fuel (__k + 1) ts target env ls cur_tapes = KayoProg.run (__kayo_body_infer_written_inst ts target env ls cur_tapes) (runFuel kayo_infer_call_step __k) := by
+  unfold __kayo_fn_infer_written_inst_fuel
+  rw [infer_written_inst_raw_succ]
+  cases KayoProg.run (__kayo_body_infer_written_inst ts target env ls cur_tapes) (runFuel kayo_infer_call_step __k) <;> rfl
+
+theorem infer_written_inst_dispatch (__k : Nat) (ts : (List KType)) (target : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+    runFuel kayo_infer_call_step __k (.call_infer_written_inst ts target env ls cur_tapes) = tagOutcome kayo_infer_callOut.ret_infer_written_inst (__kayo_fn_infer_written_inst_fuel __k ts target env ls cur_tapes) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [infer_written_inst_raw_succ, infer_written_inst_succ]
+
+theorem infer_written_inst_return_tag (__k : Nat) (ts : (List KType)) (target : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) (__out : kayo_infer_callOut)
+    (__h : runFuel kayo_infer_call_step __k (.call_infer_written_inst ts target env ls cur_tapes) = .ok __out) :
+    ∃ __v : (Option KType), __out = .ret_infer_written_inst __v ∧ __kayo_fn_infer_written_inst_fuel __k ts target env ls cur_tapes = .ok __v := by
+  rw [infer_written_inst_dispatch] at __h
+  cases __r : __kayo_fn_infer_written_inst_fuel __k ts target env ls cur_tapes <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem infer_written_inst_request_eval {ε : Type} (__k : Nat) (ts : (List KType)) (target : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+    KayoProg.eval (__kayo_req_infer_written_inst (ε := ε) ts target env ls cur_tapes) (runFuel kayo_infer_call_step __k) =
+      match __kayo_fn_infer_written_inst_fuel __k ts target env ls cur_tapes with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_infer_written_inst KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, infer_written_inst_dispatch]
+  cases __kayo_fn_infer_written_inst_fuel __k ts target env ls cur_tapes <;> rfl
+
+theorem infer_written_inst_request_run (__k : Nat) (ts : (List KType)) (target : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+    KayoProg.run (__kayo_req_infer_written_inst (ε := Empty) ts target env ls cur_tapes) (runFuel kayo_infer_call_step __k) = __kayo_fn_infer_written_inst_fuel __k ts target env ls cur_tapes := by
+  unfold KayoProg.run
+  rw [infer_written_inst_request_eval]
+  cases __kayo_fn_infer_written_inst_fuel __k ts target env ls cur_tapes <;> rfl
+
+
 theorem inst_base_zero (whole : KType) (base : KExpr) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
     __kayo_fn_inst_base_fuel 0 whole base env ls cur_tapes = .timeout := rfl
 

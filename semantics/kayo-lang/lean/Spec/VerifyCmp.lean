@@ -32,7 +32,7 @@ instance : BEq FnSig := ⟨fun x y => __kayo_cmp_FnSig x y == .eq⟩
 instance : KayoKeyOrd FnSig := ⟨fun x y => __kayo_cmp_FnSig x y == .lt⟩
 def __kayo_cmp_HostSig (x y : HostSig) : Ordering :=
   match x with
-  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp HostSig := ⟨__kayo_cmp_HostSig⟩
 instance : BEq HostSig := ⟨fun x y => __kayo_cmp_HostSig x y == .eq⟩
 instance : KayoKeyOrd HostSig := ⟨fun x y => __kayo_cmp_HostSig x y == .lt⟩

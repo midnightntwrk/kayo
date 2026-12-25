@@ -19,11 +19,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-def __kayo_canon_HmState (x : HmState) : String :=
-  match x with
-  | .mk a0 a1 a2 a3 => "struct(HmState{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a3)), ("env: " ++ (KayoCanon.kCanon a2)), ("next: " ++ (KayoCanon.kCanon a0)), ("subst: " ++ (KayoCanon.kCanon a1))] ++ "})"
-instance : KayoCanon HmState := ⟨__kayo_canon_HmState⟩
-instance : Repr HmState where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_LowerCtx (x : LowerCtx) : String :=
   match x with
   | .mk a0 a1 a2 a3 a4 a5 => "struct(LowerCtx{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a3)), ("env: " ++ (KayoCanon.kCanon a4)), ("expected: " ++ (KayoCanon.kCanon a5)), ("next_id: " ++ (KayoCanon.kCanon a2)), ("types: " ++ (KayoCanon.kCanon a1)), ("vars: " ++ (KayoCanon.kCanon a0))] ++ "})"

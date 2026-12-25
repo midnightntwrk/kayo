@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem lower_tests_zero (ts : (List KTestDecl)) (base : LowerCtx) :
+    __kayo_fn_lower_tests_fuel 0 ts base = .timeout := rfl
+
+theorem lower_tests_raw_succ (__k : Nat) (ts : (List KTestDecl)) (base : LowerCtx) :
+    runFuel kayo_lower_tests_step (__k + 1) (.call_lower_tests ts base) =
+      tagOutcome kayo_lower_testsOut.ret_lower_tests (KayoProg.run (__kayo_body_lower_tests ts base) (runFuel kayo_lower_tests_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_lower_tests ts base) (runFuel kayo_lower_tests_step __k) kayo_lower_testsOut.ret_lower_tests
+
+theorem lower_tests_succ (__k : Nat) (ts : (List KTestDecl)) (base : LowerCtx) :
+    __kayo_fn_lower_tests_fuel (__k + 1) ts base = KayoProg.run (__kayo_body_lower_tests ts base) (runFuel kayo_lower_tests_step __k) := by
+  unfold __kayo_fn_lower_tests_fuel
+  rw [lower_tests_raw_succ]
+  cases KayoProg.run (__kayo_body_lower_tests ts base) (runFuel kayo_lower_tests_step __k) <;> rfl
+
+theorem lower_tests_dispatch (__k : Nat) (ts : (List KTestDecl)) (base : LowerCtx) :
+    runFuel kayo_lower_tests_step __k (.call_lower_tests ts base) = tagOutcome kayo_lower_testsOut.ret_lower_tests (__kayo_fn_lower_tests_fuel __k ts base) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [lower_tests_raw_succ, lower_tests_succ]
+
+theorem lower_tests_return_tag (__k : Nat) (ts : (List KTestDecl)) (base : LowerCtx) (__out : kayo_lower_testsOut)
+    (__h : runFuel kayo_lower_tests_step __k (.call_lower_tests ts base) = .ok __out) :
+    ∃ __v : (Except String (List CoreTest)), __out = .ret_lower_tests __v ∧ __kayo_fn_lower_tests_fuel __k ts base = .ok __v := by
+  rw [lower_tests_dispatch] at __h
+  cases __r : __kayo_fn_lower_tests_fuel __k ts base <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem lower_tests_request_eval {ε : Type} (__k : Nat) (ts : (List KTestDecl)) (base : LowerCtx) :
+    KayoProg.eval (__kayo_req_lower_tests (ε := ε) ts base) (runFuel kayo_lower_tests_step __k) =
+      match __kayo_fn_lower_tests_fuel __k ts base with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_lower_tests KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, lower_tests_dispatch]
+  cases __kayo_fn_lower_tests_fuel __k ts base <;> rfl
+
+theorem lower_tests_request_run (__k : Nat) (ts : (List KTestDecl)) (base : LowerCtx) :
+    KayoProg.run (__kayo_req_lower_tests (ε := Empty) ts base) (runFuel kayo_lower_tests_step __k) = __kayo_fn_lower_tests_fuel __k ts base := by
+  unfold KayoProg.run
+  rw [lower_tests_request_eval]
+  cases __kayo_fn_lower_tests_fuel __k ts base <;> rfl
+
+
 theorem lower_fn_decl_zero (f : KFnDecl) (base : LowerCtx) :
     __kayo_fn_lower_fn_decl_fuel 0 f base = .timeout := rfl
 
@@ -52,50 +96,6 @@ theorem lower_fn_decl_request_run (__k : Nat) (f : KFnDecl) (base : LowerCtx) :
   unfold KayoProg.run
   rw [lower_fn_decl_request_eval]
   cases __kayo_fn_lower_fn_decl_fuel __k f base <;> rfl
-
-
-theorem hm_fresh_param_map_zero (tps : (List String)) (pmap : (KayoMap String KType)) (st : HmState) :
-    __kayo_fn_hm_fresh_param_map_fuel 0 tps pmap st = .timeout := rfl
-
-theorem hm_fresh_param_map_raw_succ (__k : Nat) (tps : (List String)) (pmap : (KayoMap String KType)) (st : HmState) :
-    runFuel kayo_hm_fresh_param_map_step (__k + 1) (.call_hm_fresh_param_map tps pmap st) =
-      tagOutcome kayo_hm_fresh_param_mapOut.ret_hm_fresh_param_map (KayoProg.run (__kayo_body_hm_fresh_param_map tps pmap st) (runFuel kayo_hm_fresh_param_map_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_hm_fresh_param_map tps pmap st) (runFuel kayo_hm_fresh_param_map_step __k) kayo_hm_fresh_param_mapOut.ret_hm_fresh_param_map
-
-theorem hm_fresh_param_map_succ (__k : Nat) (tps : (List String)) (pmap : (KayoMap String KType)) (st : HmState) :
-    __kayo_fn_hm_fresh_param_map_fuel (__k + 1) tps pmap st = KayoProg.run (__kayo_body_hm_fresh_param_map tps pmap st) (runFuel kayo_hm_fresh_param_map_step __k) := by
-  unfold __kayo_fn_hm_fresh_param_map_fuel
-  rw [hm_fresh_param_map_raw_succ]
-  cases KayoProg.run (__kayo_body_hm_fresh_param_map tps pmap st) (runFuel kayo_hm_fresh_param_map_step __k) <;> rfl
-
-theorem hm_fresh_param_map_dispatch (__k : Nat) (tps : (List String)) (pmap : (KayoMap String KType)) (st : HmState) :
-    runFuel kayo_hm_fresh_param_map_step __k (.call_hm_fresh_param_map tps pmap st) = tagOutcome kayo_hm_fresh_param_mapOut.ret_hm_fresh_param_map (__kayo_fn_hm_fresh_param_map_fuel __k tps pmap st) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [hm_fresh_param_map_raw_succ, hm_fresh_param_map_succ]
-
-theorem hm_fresh_param_map_return_tag (__k : Nat) (tps : (List String)) (pmap : (KayoMap String KType)) (st : HmState) (__out : kayo_hm_fresh_param_mapOut)
-    (__h : runFuel kayo_hm_fresh_param_map_step __k (.call_hm_fresh_param_map tps pmap st) = .ok __out) :
-    ∃ __v : ((KayoMap String KType) × HmState), __out = .ret_hm_fresh_param_map __v ∧ __kayo_fn_hm_fresh_param_map_fuel __k tps pmap st = .ok __v := by
-  rw [hm_fresh_param_map_dispatch] at __h
-  cases __r : __kayo_fn_hm_fresh_param_map_fuel __k tps pmap st <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem hm_fresh_param_map_request_eval {ε : Type} (__k : Nat) (tps : (List String)) (pmap : (KayoMap String KType)) (st : HmState) :
-    KayoProg.eval (__kayo_req_hm_fresh_param_map (ε := ε) tps pmap st) (runFuel kayo_hm_fresh_param_map_step __k) =
-      match __kayo_fn_hm_fresh_param_map_fuel __k tps pmap st with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_hm_fresh_param_map KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, hm_fresh_param_map_dispatch]
-  cases __kayo_fn_hm_fresh_param_map_fuel __k tps pmap st <;> rfl
-
-theorem hm_fresh_param_map_request_run (__k : Nat) (tps : (List String)) (pmap : (KayoMap String KType)) (st : HmState) :
-    KayoProg.run (__kayo_req_hm_fresh_param_map (ε := Empty) tps pmap st) (runFuel kayo_hm_fresh_param_map_step __k) = __kayo_fn_hm_fresh_param_map_fuel __k tps pmap st := by
-  unfold KayoProg.run
-  rw [hm_fresh_param_map_request_eval]
-  cases __kayo_fn_hm_fresh_param_map_fuel __k tps pmap st <;> rfl
 
 
 theorem sig_ty_zero (t : KType) (nats : (KayoMap String Int)) :
@@ -186,48 +186,48 @@ theorem render_ty_request_run (__k : Nat) (t : CoreTy) :
   cases __kayo_fn_render_ty_fuel __k t <;> rfl
 
 
-theorem hm_subst_params_zero (t : KType) (pmap : (KayoMap String KType)) :
-    __kayo_fn_hm_subst_params_fuel 0 t pmap = .timeout := rfl
+theorem field_decl_sigs_zero (fs : (List KFieldDecl)) (nats : (KayoMap String Int)) :
+    __kayo_fn_field_decl_sigs_fuel 0 fs nats = .timeout := rfl
 
-theorem hm_subst_params_raw_succ (__k : Nat) (t : KType) (pmap : (KayoMap String KType)) :
-    runFuel kayo_hm_subst_params_step (__k + 1) (.call_hm_subst_params t pmap) =
-      tagOutcome kayo_hm_subst_paramsOut.ret_hm_subst_params (KayoProg.run (__kayo_body_hm_subst_params t pmap) (runFuel kayo_hm_subst_params_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_hm_subst_params t pmap) (runFuel kayo_hm_subst_params_step __k) kayo_hm_subst_paramsOut.ret_hm_subst_params
+theorem field_decl_sigs_raw_succ (__k : Nat) (fs : (List KFieldDecl)) (nats : (KayoMap String Int)) :
+    runFuel kayo_field_decl_sigs_step (__k + 1) (.call_field_decl_sigs fs nats) =
+      tagOutcome kayo_field_decl_sigsOut.ret_field_decl_sigs (KayoProg.run (__kayo_body_field_decl_sigs fs nats) (runFuel kayo_field_decl_sigs_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_field_decl_sigs fs nats) (runFuel kayo_field_decl_sigs_step __k) kayo_field_decl_sigsOut.ret_field_decl_sigs
 
-theorem hm_subst_params_succ (__k : Nat) (t : KType) (pmap : (KayoMap String KType)) :
-    __kayo_fn_hm_subst_params_fuel (__k + 1) t pmap = KayoProg.run (__kayo_body_hm_subst_params t pmap) (runFuel kayo_hm_subst_params_step __k) := by
-  unfold __kayo_fn_hm_subst_params_fuel
-  rw [hm_subst_params_raw_succ]
-  cases KayoProg.run (__kayo_body_hm_subst_params t pmap) (runFuel kayo_hm_subst_params_step __k) <;> rfl
+theorem field_decl_sigs_succ (__k : Nat) (fs : (List KFieldDecl)) (nats : (KayoMap String Int)) :
+    __kayo_fn_field_decl_sigs_fuel (__k + 1) fs nats = KayoProg.run (__kayo_body_field_decl_sigs fs nats) (runFuel kayo_field_decl_sigs_step __k) := by
+  unfold __kayo_fn_field_decl_sigs_fuel
+  rw [field_decl_sigs_raw_succ]
+  cases KayoProg.run (__kayo_body_field_decl_sigs fs nats) (runFuel kayo_field_decl_sigs_step __k) <;> rfl
 
-theorem hm_subst_params_dispatch (__k : Nat) (t : KType) (pmap : (KayoMap String KType)) :
-    runFuel kayo_hm_subst_params_step __k (.call_hm_subst_params t pmap) = tagOutcome kayo_hm_subst_paramsOut.ret_hm_subst_params (__kayo_fn_hm_subst_params_fuel __k t pmap) := by
+theorem field_decl_sigs_dispatch (__k : Nat) (fs : (List KFieldDecl)) (nats : (KayoMap String Int)) :
+    runFuel kayo_field_decl_sigs_step __k (.call_field_decl_sigs fs nats) = tagOutcome kayo_field_decl_sigsOut.ret_field_decl_sigs (__kayo_fn_field_decl_sigs_fuel __k fs nats) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [hm_subst_params_raw_succ, hm_subst_params_succ]
+  | succ k => rw [field_decl_sigs_raw_succ, field_decl_sigs_succ]
 
-theorem hm_subst_params_return_tag (__k : Nat) (t : KType) (pmap : (KayoMap String KType)) (__out : kayo_hm_subst_paramsOut)
-    (__h : runFuel kayo_hm_subst_params_step __k (.call_hm_subst_params t pmap) = .ok __out) :
-    ∃ __v : KType, __out = .ret_hm_subst_params __v ∧ __kayo_fn_hm_subst_params_fuel __k t pmap = .ok __v := by
-  rw [hm_subst_params_dispatch] at __h
-  cases __r : __kayo_fn_hm_subst_params_fuel __k t pmap <;> rw [__r] at __h <;> cases __h
+theorem field_decl_sigs_return_tag (__k : Nat) (fs : (List KFieldDecl)) (nats : (KayoMap String Int)) (__out : kayo_field_decl_sigsOut)
+    (__h : runFuel kayo_field_decl_sigs_step __k (.call_field_decl_sigs fs nats) = .ok __out) :
+    ∃ __v : (List FieldTy), __out = .ret_field_decl_sigs __v ∧ __kayo_fn_field_decl_sigs_fuel __k fs nats = .ok __v := by
+  rw [field_decl_sigs_dispatch] at __h
+  cases __r : __kayo_fn_field_decl_sigs_fuel __k fs nats <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem hm_subst_params_request_eval {ε : Type} (__k : Nat) (t : KType) (pmap : (KayoMap String KType)) :
-    KayoProg.eval (__kayo_req_hm_subst_params (ε := ε) t pmap) (runFuel kayo_hm_subst_params_step __k) =
-      match __kayo_fn_hm_subst_params_fuel __k t pmap with
+theorem field_decl_sigs_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldDecl)) (nats : (KayoMap String Int)) :
+    KayoProg.eval (__kayo_req_field_decl_sigs (ε := ε) fs nats) (runFuel kayo_field_decl_sigs_step __k) =
+      match __kayo_fn_field_decl_sigs_fuel __k fs nats with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_hm_subst_params KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, hm_subst_params_dispatch]
-  cases __kayo_fn_hm_subst_params_fuel __k t pmap <;> rfl
+  unfold __kayo_req_field_decl_sigs KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, field_decl_sigs_dispatch]
+  cases __kayo_fn_field_decl_sigs_fuel __k fs nats <;> rfl
 
-theorem hm_subst_params_request_run (__k : Nat) (t : KType) (pmap : (KayoMap String KType)) :
-    KayoProg.run (__kayo_req_hm_subst_params (ε := Empty) t pmap) (runFuel kayo_hm_subst_params_step __k) = __kayo_fn_hm_subst_params_fuel __k t pmap := by
+theorem field_decl_sigs_request_run (__k : Nat) (fs : (List KFieldDecl)) (nats : (KayoMap String Int)) :
+    KayoProg.run (__kayo_req_field_decl_sigs (ε := Empty) fs nats) (runFuel kayo_field_decl_sigs_step __k) = __kayo_fn_field_decl_sigs_fuel __k fs nats := by
   unfold KayoProg.run
-  rw [hm_subst_params_request_eval]
-  cases __kayo_fn_hm_subst_params_fuel __k t pmap <;> rfl
+  rw [field_decl_sigs_request_eval]
+  cases __kayo_fn_field_decl_sigs_fuel __k fs nats <;> rfl
 
 
 end KayoSpec

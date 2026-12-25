@@ -29,7 +29,7 @@ instance : KayoCanon FnSig := ⟨__kayo_canon_FnSig⟩
 instance : Repr FnSig where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_HostSig (x : HostSig) : String :=
   match x with
-  | .mk a0 a1 a2 => "struct(HostSig{" ++ String.intercalate ", " [("abi: " ++ (KayoCanon.kCanon a0)), ("effects: " ++ (KayoCanon.kCanon a1)), ("live: " ++ (KayoCanon.kCanon a2))] ++ "})"
+  | .mk a0 a1 => "struct(HostSig{" ++ String.intercalate ", " [("abi: " ++ (KayoCanon.kCanon a0)), ("effects: " ++ (KayoCanon.kCanon a1))] ++ "})"
 instance : KayoCanon HostSig := ⟨__kayo_canon_HostSig⟩
 instance : Repr HostSig where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_RuleSig (x : RuleSig) : String :=

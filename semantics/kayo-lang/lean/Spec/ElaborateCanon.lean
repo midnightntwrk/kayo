@@ -34,7 +34,7 @@ instance : KayoCanon VarKind := ⟨__kayo_canon_VarKind⟩
 instance : Repr VarKind where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Elab (x : Elab) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 => "struct(Elab{" ++ String.intercalate ", " [("bounds: " ++ (KayoCanon.kCanon a7)), ("floors: " ++ (KayoCanon.kCanon a5)), ("inits: " ++ (KayoCanon.kCanon a3)), ("invariant: " ++ (KayoCanon.kCanon a10)), ("kinds: " ++ (KayoCanon.kCanon a1)), ("machines: " ++ (KayoCanon.kCanon a9)), ("next: " ++ (KayoCanon.kCanon a0)), ("pending: " ++ (KayoCanon.kCanon a4)), ("solved: " ++ (KayoCanon.kCanon a2)), ("tries: " ++ (KayoCanon.kCanon a6)), ("uses: " ++ (KayoCanon.kCanon a8))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 => "struct(Elab{" ++ String.intercalate ", " [("bounds: " ++ (KayoCanon.kCanon a7)), ("exact: " ++ (KayoCanon.kCanon a9)), ("floors: " ++ (KayoCanon.kCanon a5)), ("inits: " ++ (KayoCanon.kCanon a3)), ("invariant: " ++ (KayoCanon.kCanon a11)), ("kinds: " ++ (KayoCanon.kCanon a1)), ("machines: " ++ (KayoCanon.kCanon a10)), ("next: " ++ (KayoCanon.kCanon a0)), ("pending: " ++ (KayoCanon.kCanon a4)), ("solved: " ++ (KayoCanon.kCanon a2)), ("tries: " ++ (KayoCanon.kCanon a6)), ("uses: " ++ (KayoCanon.kCanon a8))] ++ "})"
 instance : KayoCanon Elab := ⟨__kayo_canon_Elab⟩
 instance : Repr Elab where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_ElabCall (x : ElabCall) : String :=

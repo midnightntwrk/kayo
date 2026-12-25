@@ -19,11 +19,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-structure HmState where
-  next : Int
-  subst : (KayoMap String KType)
-  env : CheckEnv
-  consts : (KayoMap String KType)
 structure LowerCtx where
   vars : (KayoMap String Int)
   types : (KayoMap String KType)

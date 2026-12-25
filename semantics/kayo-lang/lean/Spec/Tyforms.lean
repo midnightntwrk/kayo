@@ -21,6 +21,24 @@ def __kayo_fn_states_sub (xs : (List String)) (ys : (List String)) : KayoRes Boo
   (let __k_scrut_0 := (a, b); (match __k_scrut_0 with | (_, Option.none) => (pure true) | (Option.none, (Option.some _)) => (pure false) | ((Option.some xs), (Option.some ys)) => (KayoLift.kLift (__kayo_fn_states_sub xs ys))))
 @[expose] def __kayo_fn_plain_machine (t : KType) : KType :=
   (match t with | (KType.MachineStates m _) => m | _ => t)
+@[expose] def __kayo_fn_state_set_of (all : (List String)) (xs : (List String)) : KayoRes (Option (List String)) :=
+  (do let __k_if_0 ← (KayoLift.kLift (__kayo_fn_states_sub all xs)); if __k_if_0 then (pure Option.none) else (pure (Option.some xs)))
+@[expose] def __kayo_fn_ty_name (t : KType) : String :=
+  (match t with | (KType.Named n) => n | (KType.Generic n _) => n | (KType.MachineStates m _) => (__kayo_fn_ty_name m) | _ => "")
+termination_by structural t
+def __kayo_fn_state_keys (es : (List (String × Bool))) : KayoRes (List String) :=
+  (match es with | [] => (pure ([] : List String)) | ((n, _) :: rest) => (do let __k_b_0 ← (KayoLift.kLift (__kayo_fn_state_keys rest)); pure (KayoConcat.kConcat [n] __k_b_0)))
+def __kayo_fn_state_marks (ns : (List String)) (acc : (KayoMap String Bool)) : KayoRes (KayoMap String Bool) :=
+  (match ns with | [] => (pure acc) | (n :: rest) => (KayoLift.kLift (__kayo_fn_state_marks rest (KayoMap.insert acc n true))))
+@[expose] def __kayo_fn_state_list (ns : (List String)) : KayoRes (List String) :=
+  (do let __k_arg_1 ← (do let __k_m_0 ← (KayoLift.kLift (__kayo_fn_state_marks ns (KayoMap.empty : KayoMap String Bool))); pure (__k_m_0).entries); KayoLift.kLift (__kayo_fn_state_keys __k_arg_1))
+def __kayo_fn_state_names (ss : KIdList) : (List String) :=
+  Id.run ((match ss with | (KIdList.Nil ) => (pure ([] : List String)) | (KIdList.Single s) => (pure [s]) | (KIdList.Cons s rest) => (pure (KayoConcat.kConcat [s] (__kayo_fn_state_names rest)))) : Id (List String))
+termination_by structural ss
+@[expose] def __kayo_fn_written_states (ss : KIdList) : KayoRes (List String) :=
+  (KayoLift.kLift (__kayo_fn_state_list (__kayo_fn_state_names ss)))
+@[expose] def __kayo_fn_type_states (machines : (KayoMap String (List String))) (t : KType) : KayoRes (Option (List String)) :=
+  (match t with | (KType.MachineStates m ss) => (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_written_states ss)); KayoLift.kLift (__kayo_fn_state_set_of (KayoMap.getOr machines (__kayo_fn_ty_name m) ([] : List String)) __k_arg_0)) | _ => (pure Option.none))
 @[expose] section
 mutual
 def __kayo_fn_ty_list_subst (ts : KTypeList) (subst : (KayoMap String KType)) : KayoRes KTypeList :=
@@ -51,14 +69,6 @@ example : True := by have := @__kayo_fn_ty_list_subst.mutual_induct; trivial
 end
 @[expose] def __kayo_fn_tys_subst (ts : (List KType)) (subst : (KayoMap String KType)) : KayoRes (List KType) :=
   (match ts with | [] => (pure ([] : List KType)) | (t :: rest) => (do let __k_a_1 ← (do let __k_el_0 ← (KayoLift.kLift (__kayo_fn_ty_subst t subst)); pure [__k_el_0]); let __k_b_2 ← (KayoLift.kLift (__kayo_fn_tys_subst rest subst)); pure (KayoConcat.kConcat __k_a_1 __k_b_2)))
-def __kayo_fn_state_keys (es : (List (String × Bool))) : KayoRes (List String) :=
-  (match es with | [] => (pure ([] : List String)) | ((n, _) :: rest) => (do let __k_b_0 ← (KayoLift.kLift (__kayo_fn_state_keys rest)); pure (KayoConcat.kConcat [n] __k_b_0)))
-def __kayo_fn_state_marks (ns : (List String)) (acc : (KayoMap String Bool)) : KayoRes (KayoMap String Bool) :=
-  (match ns with | [] => (pure acc) | (n :: rest) => (KayoLift.kLift (__kayo_fn_state_marks rest (KayoMap.insert acc n true))))
-@[expose] def __kayo_fn_state_list (ns : (List String)) : KayoRes (List String) :=
-  (do let __k_arg_1 ← (do let __k_m_0 ← (KayoLift.kLift (__kayo_fn_state_marks ns (KayoMap.empty : KayoMap String Bool))); pure (__k_m_0).entries); KayoLift.kLift (__kayo_fn_state_keys __k_arg_1))
-@[expose] def __kayo_fn_state_set_of (all : (List String)) (xs : (List String)) : KayoRes (Option (List String)) :=
-  (do let __k_if_0 ← (KayoLift.kLift (__kayo_fn_states_sub all xs)); if __k_if_0 then (pure Option.none) else (pure (Option.some xs)))
 @[expose] def __kayo_fn_state_ids (ns : (List String)) : KayoRes KIdList :=
   (match ns with | [] => (pure KIdList.Nil) | [s] => (pure (KIdList.Single s)) | (s :: rest) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_state_ids rest)); pure (KIdList.Cons s __k_ca_0)))
 @[expose] def __kayo_fn_with_states (t : KType) (ss : (Option (List String))) : KayoRes KType :=
@@ -67,16 +77,6 @@ def __kayo_fn_states_kept (xs : (List String)) (ys : (List String)) (member : Bo
   (match xs with | [] => (pure ([] : List String)) | (x :: rest) => (do let __k_if_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (__kayo_fn_state_set_mem x ys)); pure (__k_cmp_0 == member)); if __k_if_1 then (do let __k_b_2 ← (KayoLift.kLift (__kayo_fn_states_kept rest ys member)); pure (KayoConcat.kConcat [x] __k_b_2)) else (KayoLift.kLift (__kayo_fn_states_kept rest ys member))))
 @[expose] def __kayo_fn_state_set_diff (all : (List String)) (a : (Option (List String))) (b : (List String)) : KayoRes (Option (List String)) :=
   (match a with | (Option.some xs) => (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_states_kept xs b false)); pure (Option.some __k_arg_0)) | Option.none => (do let __k_arg_1 ← (KayoLift.kLift (__kayo_fn_states_kept all b false)); KayoLift.kLift (__kayo_fn_state_set_of all __k_arg_1)))
-@[expose] def __kayo_fn_ty_name (t : KType) : String :=
-  (match t with | (KType.Named n) => n | (KType.Generic n _) => n | (KType.MachineStates m _) => (__kayo_fn_ty_name m) | _ => "")
-termination_by structural t
-def __kayo_fn_state_names (ss : KIdList) : (List String) :=
-  Id.run ((match ss with | (KIdList.Nil ) => (pure ([] : List String)) | (KIdList.Single s) => (pure [s]) | (KIdList.Cons s rest) => (pure (KayoConcat.kConcat [s] (__kayo_fn_state_names rest)))) : Id (List String))
-termination_by structural ss
-@[expose] def __kayo_fn_written_states (ss : KIdList) : KayoRes (List String) :=
-  (KayoLift.kLift (__kayo_fn_state_list (__kayo_fn_state_names ss)))
-@[expose] def __kayo_fn_type_states (machines : (KayoMap String (List String))) (t : KType) : KayoRes (Option (List String)) :=
-  (match t with | (KType.MachineStates m ss) => (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_written_states ss)); KayoLift.kLift (__kayo_fn_state_set_of (KayoMap.getOr machines (__kayo_fn_ty_name m) ([] : List String)) __k_arg_0)) | _ => (pure Option.none))
 @[expose] def __kayo_fn_is_nat_type (t : KType) : Bool :=
   Id.run ((match t with | (KType.NatLit _) | (KType.NatAdd _ _) | (KType.NatSub _ _) | (KType.NatMul _ _) => (pure true) | _ => (pure false)) : Id Bool)
 def __kayo_fn_nat_coefficients (ts : (List (String × Int))) (k : Int) (acc : (KayoMap String Int)) : KayoRes (KayoMap String Int) :=

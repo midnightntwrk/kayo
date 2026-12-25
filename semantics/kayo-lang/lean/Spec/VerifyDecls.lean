@@ -27,7 +27,6 @@ structure FnSig where
 structure HostSig where
   abi : (Option KType)
   effects : (List String)
-  live : (List String)
 structure RuleSig where
   params : (List KType)
   out : (Option KType)

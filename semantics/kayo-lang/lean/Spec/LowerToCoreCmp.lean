@@ -19,12 +19,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-def __kayo_cmp_HmState (x y : HmState) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
-instance : KayoCmp HmState := ⟨__kayo_cmp_HmState⟩
-instance : BEq HmState := ⟨fun x y => __kayo_cmp_HmState x y == .eq⟩
-instance : KayoKeyOrd HmState := ⟨fun x y => __kayo_cmp_HmState x y == .lt⟩
 def __kayo_cmp_LowerCtx (x y : LowerCtx) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
