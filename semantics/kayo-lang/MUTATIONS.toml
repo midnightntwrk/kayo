@@ -323,8 +323,8 @@ id = "wrong-submachine-state-allowed"
 misunderstanding = "`compose` ignores sub-machine finite-state typestate checks"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "Option::Some(from) => if cur != [] && all_listed(cur, [from]) {"
-  replace = "Option::Some(from) => if true || cur != [] && all_listed(cur, [from]) {"
+  find = "Option::Some(from) => if all_listed(cur, [from]) {"
+  replace = "Option::Some(from) => if true || all_listed(cur, [from]) {"
 
 [[mutation]]
 id = "linear-cannot-discard-allowed"

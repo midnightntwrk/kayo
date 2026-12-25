@@ -6093,12 +6093,11 @@ fn rule_returns(cr: CheckedRule) -> Bool {
     cr.ret_ty != Option::None && cr.ret_ty != Option::Some(KType::Unit)
 }
 
-// The shape of the machine after rule `cr` runs from one of the states `cur`: the rule has to start in each of
-// them, and there has to be one.
+// The shape of the machine after rule `cr` runs from one of the states `cur`: the rule has to start in each of them.
 fn stepped_shape(mty: Str, cr: CheckedRule, cur: List<Str>) -> Result<SubValShape, Str> {
     match cr.from_state {
         Option::None => Result::Ok(SubValShape::Sub(mty, cur)),
-        Option::Some(from) => if cur != [] && all_listed(cur, [from]) {
+        Option::Some(from) => if all_listed(cur, [from]) {
             Result::Ok(SubValShape::Sub(mty, cr.to_states))
         } else {
             Result::Err("wrong-submachine-state")
