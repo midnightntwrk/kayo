@@ -47,6 +47,8 @@ pub struct TypeCtx {
     /// Direct by-value named type dependencies (`owner -> {referenced_named_types}`), used to detect
     /// both direct and mutually recursive Rust enum cycles requiring `Box<...>`.
     pub value_deps: BTreeMap<String, BTreeSet<String>>,
+    /// Struct fields stored as `Box<T>`: `struct_name -> {field_name}`.
+    boxed_struct_fields: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl TypeCtx {
@@ -85,6 +87,7 @@ impl TypeCtx {
             machines: BTreeMap::new(),
             type_params: BTreeSet::new(),
             value_deps: BTreeMap::new(),
+            boxed_struct_fields: BTreeMap::new(),
         };
         for c in &core.consts {
             ctx.consts.insert(c.name.clone(), c.ty.clone());
@@ -208,10 +211,113 @@ impl TypeCtx {
             }
             self.value_deps.insert(e.name.clone(), deps);
         }
+        self.boxed_struct_fields = self.find_boxed_struct_fields(core);
+    }
+
+    /// Type parameters each declared type stores inline, as indices into its parameter list.
+    fn inline_params(&self, core: &CoreProgram) -> InlineParams {
+        let mut stored: BTreeMap<&str, Vec<&TypeExpr>> = BTreeMap::new();
+        for s in &core.structs {
+            stored.insert(&s.name, s.fields.iter().map(|f| &f.ty).collect());
+        }
+        for e in &core.enums {
+            let payloads = e.variants.iter().flat_map(|v| match &v.kind {
+                VariantKind::Unit => Vec::new(),
+                VariantKind::Tuple(ts) => ts.iter().collect(),
+                VariantKind::Struct(fs) => fs.iter().map(|f| &f.ty).collect(),
+            });
+            stored.insert(
+                &e.name,
+                payloads
+                    .filter(|ty| !self.is_boxed_field(&e.name, ty))
+                    .collect(),
+            );
+        }
+        let mut inline: InlineParams = stored
+            .keys()
+            .map(|name| ((*name).to_owned(), BTreeSet::new()))
+            .collect();
+        loop {
+            let mut changed = false;
+            for (name, params) in &self.data_params {
+                let mut names = BTreeSet::new();
+                for ty in stored.get(name.as_str()).into_iter().flatten() {
+                    collect_inline_names(ty, &inline, &mut names);
+                }
+                let found: BTreeSet<usize> = params
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| names.contains(*p))
+                    .map(|(i, _)| i)
+                    .collect();
+                if inline.get(name) != Some(&found) {
+                    inline.insert(name.clone(), found);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return inline;
+            }
+        }
+    }
+
+    /// Struct fields on a by-value cycle that no boxed enum payload cuts.
+    fn find_boxed_struct_fields(&self, core: &CoreProgram) -> BTreeMap<String, BTreeSet<String>> {
+        let inline = self.inline_params(core);
+        let fields: BTreeMap<&str, Vec<(&str, BTreeSet<String>)>> = core
+            .structs
+            .iter()
+            .map(|s| {
+                let params = s.generic_param_names();
+                let fields = s
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let mut names = BTreeSet::new();
+                        collect_inline_names(&f.ty, &inline, &mut names);
+                        names.retain(|n| !params.contains(n));
+                        (f.name.as_str(), names)
+                    })
+                    .collect();
+                (s.name.as_str(), fields)
+            })
+            .collect();
+        let reaches = |names: &BTreeSet<String>, target: &str| {
+            let mut visited = BTreeSet::new();
+            let mut stack: Vec<&str> = names.iter().map(String::as_str).collect();
+            while let Some(cur) = stack.pop() {
+                if cur == target {
+                    return true;
+                }
+                if visited.insert(cur) {
+                    let nexts = fields.get(cur).into_iter().flatten();
+                    stack.extend(nexts.flat_map(|(_, ns)| ns).map(String::as_str));
+                }
+            }
+            false
+        };
+        fields
+            .iter()
+            .map(|(owner, fs)| {
+                let boxed = fs
+                    .iter()
+                    .filter(|(_, names)| reaches(names, owner))
+                    .map(|(f, _)| (*f).to_owned())
+                    .collect();
+                ((*owner).to_owned(), boxed)
+            })
+            .collect()
+    }
+
+    /// Whether field `field` of struct `owner` is stored as `Box<T>`.
+    pub(super) fn is_boxed_struct_field(&self, owner: &str, field: &str) -> bool {
+        self.boxed_struct_fields
+            .get(owner)
+            .is_some_and(|fields| fields.contains(field))
     }
 
     /// Returns `true` if a field of type `ty` inside enum `owner` is boxed (breaks both direct and
-    /// mutually recursive Rust value-size cycles).
+    /// mutually recursive Rust value-size cycles). Struct owners use `is_boxed_struct_field`.
     #[must_use]
     pub fn is_boxed_field(&self, owner: &str, ty: &TypeExpr) -> bool {
         let mut roots = BTreeSet::new();
@@ -686,6 +792,29 @@ pub fn rust_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
             )
         }
         _ => format!("KayoInt::from_i128({n})"),
+    }
+}
+
+type InlineParams = BTreeMap<String, BTreeSet<usize>>;
+
+/// Names of the types a value of `ty` stores without heap indirection. Undeclared (builtin)
+/// types are taken to store every argument inline.
+fn collect_inline_names(ty: &TypeExpr, inline: &InlineParams, out: &mut BTreeSet<String>) {
+    match ty {
+        TypeExpr::Named(n, args) => {
+            out.insert(n.clone());
+            for (i, arg) in args.iter().enumerate() {
+                if inline.get(n).is_none_or(|params| params.contains(&i)) {
+                    collect_inline_names(arg, inline, out);
+                }
+            }
+        }
+        TypeExpr::Option(t) => collect_inline_names(t, inline, out),
+        TypeExpr::Tuple(a, b, ..) | TypeExpr::Result(a, b) => {
+            collect_inline_names(a, inline, out);
+            collect_inline_names(b, inline, out);
+        }
+        _ => {}
     }
 }
 

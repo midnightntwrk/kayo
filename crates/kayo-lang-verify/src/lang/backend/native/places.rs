@@ -18,6 +18,7 @@ pub(super) struct Place<'e> {
     /// Leading struct and tuple projections from `root`.
     pub path: Vec<String>,
     /// Whether `path` is the whole projection, so the place can be moved out of an owned root.
+    /// Boxed struct fields stay plain because Rust moves out of a dereferenced `Box`.
     pub plain: bool,
 }
 
@@ -31,7 +32,11 @@ pub(super) fn var_code(var: &VarId, ref_vars: &BTreeSet<VarId>) -> String {
 }
 
 /// The place denoted by `expr`, if it is a local or a projection of one.
-pub(super) fn place<'e>(expr: &'e Expr, ref_vars: &BTreeSet<VarId>) -> Option<Place<'e>> {
+pub(super) fn place<'e>(
+    expr: &'e Expr,
+    types: &TypeCtx,
+    ref_vars: &BTreeSet<VarId>,
+) -> Option<Place<'e>> {
     match expr {
         Expr::Var(x, _) => Some(Place {
             code: var_code(x, ref_vars),
@@ -40,7 +45,7 @@ pub(super) fn place<'e>(expr: &'e Expr, ref_vars: &BTreeSet<VarId>) -> Option<Pl
             plain: true,
         }),
         Expr::Field { base, field, .. } => {
-            let mut p = place(base, ref_vars)?;
+            let mut p = place(base, types, ref_vars)?;
             let code = &p.code;
             let id = bare_ident(field);
             let (code, plain) = match (base.ty().repr(), field.as_str()) {
@@ -55,6 +60,11 @@ pub(super) fn place<'e>(expr: &'e Expr, ref_vars: &BTreeSet<VarId>) -> Option<Pl
                     (format!("{code}.{id}"), false)
                 }
                 _ if matches!(base.ty(), CoreTy::Tapes(_)) => (format!("(*{code}.{id})"), false),
+                (Some(TypeExpr::Named(owner, _)), _)
+                    if types.is_boxed_struct_field(&owner, field) =>
+                {
+                    (format!("(*{code}.{id})"), true)
+                }
                 _ => (format!("{code}.{id}"), true),
             };
             p.code = code;
@@ -255,7 +265,7 @@ impl<'a> LastUses<'a> {
     }
 
     fn own_place(&self, expr: &Expr) -> Option<(Vec<String>, bool)> {
-        place(expr, &BTreeSet::new())
+        place(expr, self.types, &BTreeSet::new())
             .filter(|p| p.root == self.var)
             .map(|p| (p.path, p.plain))
     }
@@ -362,7 +372,7 @@ impl<'a> LastUses<'a> {
                     }
                 }
                 self.values(fields.iter().map(|(_, e)| e));
-            } else if place(b, &BTreeSet::new()).is_some() {
+            } else if place(b, self.types, &BTreeSet::new()).is_some() {
                 self.values(fields.iter().map(|(_, e)| e));
             } else {
                 // Non-place base is evaluated into a temporary before fields; backward order is

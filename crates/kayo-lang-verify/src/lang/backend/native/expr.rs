@@ -276,7 +276,7 @@ impl<'a> EmitCtx<'a> {
     /// Emit `expr` for a position that only reads it: a place without a clone when `expr` is a
     /// projection of a local, otherwise a parenthesized owned temporary.
     fn emit_operand(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
-        if let Some(p) = place(expr, &self.ref_vars) {
+        if let Some(p) = place(expr, self.types, &self.ref_vars) {
             return p.code;
         }
         format!("({})", self.emit_expr(expr, expected))
@@ -303,7 +303,7 @@ impl<'a> EmitCtx<'a> {
         ty: Option<&TypeExpr>,
         prefix: &str,
     ) -> (String, String) {
-        let source = place(subject, &self.ref_vars);
+        let source = place(subject, self.types, &self.ref_vars);
         let by_ref = source.is_some();
         let value = source.map_or_else(|| self.emit_expr(subject, ty), |p| format!("&{}", p.code));
         let var = self.fresh(prefix);
@@ -835,7 +835,7 @@ impl<'a> EmitCtx<'a> {
     }
 
     fn emit_field(&mut self, expr: &Expr, base: &Expr, field: &str) -> String {
-        if let Some(p) = place(expr, &self.ref_vars) {
+        if let Some(p) = place(expr, self.types, &self.ref_vars) {
             return if self.is_moved(expr) {
                 p.code
             } else {
@@ -863,6 +863,11 @@ impl<'a> EmitCtx<'a> {
         }
         if matches!(base.ty(), crate::lang::core_ir::CoreTy::Tapes(_)) {
             return format!("(*({b}).{}).clone()", bare_ident(field));
+        }
+        if let Some(TypeExpr::Named(owner, _)) = &bt
+            && self.types.is_boxed_struct_field(owner, field)
+        {
+            return format!("(*({b}).{})", bare_ident(field));
         }
         format!("({b}).{}", bare_ident(field))
     }
@@ -940,7 +945,7 @@ impl<'a> EmitCtx<'a> {
     ) -> Option<String> {
         let mut vars = Vec::new();
         let pattern = simple_pattern(pat, &mut vars)?;
-        let source = place(value, &self.ref_vars);
+        let source = place(value, self.types, &self.ref_vars);
         let borrowed = source
             .as_ref()
             .filter(|p| self.ref_vars.contains(p.root))
@@ -1055,6 +1060,15 @@ impl<'a> EmitCtx<'a> {
         format!("{{ if !({c}) {{ return Err(\"assertion-failed\"); }} {tail} }}")
     }
 
+    fn emit_struct_field_value(&mut self, owner: &str, field: &str, value: &Expr) -> String {
+        let val = self.emit_expr(value, value.ty().repr().as_ref());
+        if self.types.is_boxed_struct_field(owner, field) {
+            format!("Box::new({val})")
+        } else {
+            val
+        }
+    }
+
     fn emit_struct_lit(
         &mut self,
         name: &str,
@@ -1064,16 +1078,16 @@ impl<'a> EmitCtx<'a> {
         let Some(b) = base else {
             let mut parts = Vec::new();
             for (fname, fexpr) in fields {
-                let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
+                let val = self.emit_struct_field_value(name, fname, fexpr);
                 parts.push(format!("{}: {val}", bare_ident(fname)));
             }
             return format!("{name} {{ {} }}", parts.join(", "));
         };
-        if let Some(p) = place(b, &self.ref_vars) {
+        if let Some(p) = place(b, self.types, &self.ref_vars) {
             let mut code = "{ ".to_owned();
             let mut parts = Vec::new();
             for (fname, fexpr) in fields {
-                let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
+                let val = self.emit_struct_field_value(name, fname, fexpr);
                 let fv = self.fresh("field");
                 let _ = write!(code, "let {fv} = {val}; ");
                 parts.push(format!("{}: {fv}", bare_ident(fname)));
@@ -1101,7 +1115,7 @@ impl<'a> EmitCtx<'a> {
         let mut code = format!("{{ let {bv} = {b_expr}; ");
         let mut parts = Vec::new();
         for (fname, fexpr) in fields {
-            let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
+            let val = self.emit_struct_field_value(name, fname, fexpr);
             let fv = self.fresh("field");
             let _ = write!(code, "let {fv} = {val}; ");
             parts.push(format!("{}: {fv}", bare_ident(fname)));
@@ -1977,7 +1991,7 @@ impl<'a> EmitCtx<'a> {
             _ => None,
         };
         let is_trace = matches!(lty, Some(TypeExpr::Trace(_)));
-        let source = place(list, &self.ref_vars)
+        let source = place(list, self.types, &self.ref_vars)
             .filter(|_| is_trace || matches!(lty, Some(TypeExpr::List(_))));
         let by_ref = source.is_some();
         let iter_src = match source {
@@ -2035,7 +2049,7 @@ impl<'a> EmitCtx<'a> {
             _ => None,
         };
         let is_trace = matches!(t_ty, Some(TypeExpr::Trace(_)));
-        let steps_init = match place(trace, &self.ref_vars) {
+        let steps_init = match place(trace, self.types, &self.ref_vars) {
             Some(p) if is_trace => format!("{}.steps()", p.code),
             Some(p) => format!("&{}", p.code),
             None if is_trace => format!("({}).steps().to_vec()", self.emit_expr(trace, None)),
@@ -2702,26 +2716,30 @@ impl<'a> EmitCtx<'a> {
         bound: &mut BTreeSet<String>,
         fail_stmt: &str,
     ) {
-        let is_tapes = name
-            .or(match ty {
-                Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
-                _ => None,
-            })
+        let types = self.types;
+        let owner = name.or(match ty {
+            Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
+            _ => None,
+        });
+        let is_tapes = owner
             .and_then(|n| n.strip_suffix("Tapes"))
-            .is_some_and(|m| self.types.machines.contains_key(m));
+            .is_some_and(|m| types.machines.contains_key(m));
+        let access = |field: &str| {
+            let id = bare_ident(field);
+            if is_tapes || owner.is_some_and(|o| types.is_boxed_struct_field(o, field)) {
+                format!("(*({val_var}).{id})")
+            } else {
+                format!("({val_var}).{id}")
+            }
+        };
         for fp in fields {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
                     let fty = self.types.struct_field_type(name, ty, &f.name_hint);
-                    let access = if is_tapes {
-                        format!("(*({val_var}).{})", bare_ident(f))
-                    } else {
-                        format!("({val_var}).{}", bare_ident(f))
-                    };
                     self.emit_pat_check(
                         out,
-                        &access,
+                        &access(&f.name_hint),
                         &Pat::Bind(f.clone()),
                         fty.as_ref(),
                         bound,
@@ -2730,14 +2748,9 @@ impl<'a> EmitCtx<'a> {
                 }
                 FieldPat::Named(f, p) => {
                     let fty = self.types.struct_field_type(name, ty, f);
-                    let access = if is_tapes {
-                        format!("(*({val_var}).{})", bare_ident(f))
-                    } else {
-                        format!("({val_var}).{}", bare_ident(f))
-                    };
                     self.emit_pat_check(
                         out,
-                        &access,
+                        &access(f),
                         p,
                         fty.as_ref(),
                         bound,
