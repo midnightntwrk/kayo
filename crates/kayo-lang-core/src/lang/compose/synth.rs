@@ -11,6 +11,7 @@ use crate::lang::ast::{
     HookBind, Linearity, Param, Pat, QueryClause, RuleDecl, StateExpr, StatePat, StructDecl,
     TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
 };
+use crate::lang::core_ir::{MachineFn, MachineFnRole};
 use crate::lang::span::{LangError, Span};
 use crate::lang::stage::StageMachine as CoreMachine;
 use crate::lang::typed_ir::{TypeTable, machine_of_pool_repr, machine_repr_name, pool_repr_name};
@@ -44,6 +45,15 @@ pub(super) fn make_nary_tuple_pat(mut elems: Vec<Pat>, sp: Span) -> Pat {
         acc = Pat::Tuple(Box::new(prev), Box::new(acc), i != 0, sp);
     }
     acc
+}
+
+impl SubmachineContext<'_> {
+    /// Declares `f`, which does `role` on the machine instance `machine`.
+    fn synthesize(&mut self, machine: &str, role: MachineFnRole, f: FnDecl) {
+        let origin = MachineFn { machine: machine.to_owned(), role };
+        self.origins.fns.insert(f.name.clone(), origin);
+        self.fns.push(f);
+    }
 }
 
 /// Name of the synthesized run-to-quiescence helper of sub-machine `mname`.
@@ -184,7 +194,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
             span: sp,
         }
     };
-    ctx.fns.push(FnDecl {
+    ctx.synthesize(mname, MachineFnRole::IsTerminal, FnDecl {
         name: format!("{mname}__is_terminal"),
         generic_params: Vec::new(),
         is_transparent: false,
@@ -253,7 +263,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
             ctx.types,
             sp,
         );
-        ctx.fns.push(FnDecl {
+        ctx.synthesize(mname, MachineFnRole::Rule { rule: rule.name.clone() }, FnDecl {
             name: format!("{mname}__call_{}", rule.name),
             generic_params: Vec::new(),
             is_transparent: false,
@@ -289,7 +299,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
             span: sp,
         };
     }
-    ctx.fns.push(FnDecl {
+    ctx.synthesize(mname, MachineFnRole::StepOnce, FnDecl {
         name: format!("{mname}__step_once"),
         generic_params: Vec::new(),
         is_transparent: false,
@@ -332,7 +342,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
             ],
             span: sp,
         };
-        ctx.fns.push(FnDecl {
+        ctx.synthesize(mname, MachineFnRole::Quiesce, FnDecl {
             name: run_fn_name,
             generic_params: Vec::new(),
             is_transparent: false,
@@ -627,7 +637,10 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
         sp,
     );
 
-    ctx.fns.push(FnDecl {
+    ctx.synthesize(sub_mname, MachineFnRole::HandledRule {
+        rule: rule_name.to_owned(),
+        handlers: handlers.to_vec(),
+    }, FnDecl {
         name: fn_name.clone(),
         generic_params: Vec::new(),
         is_transparent: false,
@@ -1633,7 +1646,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     });
 
     // `Pool__M__empty() -> Pool__M`
-    ctx.fns.push(FnDecl {
+    ctx.synthesize(mname, MachineFnRole::PoolEmpty, FnDecl {
         name: format!("{pool_name}__empty"),
         generic_params: Vec::new(),
         is_transparent: false,
@@ -1708,7 +1721,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
         ],
         span: sp,
     };
-    ctx.fns.push(FnDecl {
+    ctx.synthesize(mname, MachineFnRole::PoolSpawn, FnDecl {
         name: format!("{pool_name}__spawn"),
         generic_params: Vec::new(),
         is_transparent: false,
@@ -1795,7 +1808,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
         }),
         span: sp,
     };
-    ctx.fns.push(FnDecl {
+    ctx.synthesize(mname, MachineFnRole::PoolPrune, FnDecl {
         name: format!("{pool_name}__prune"),
         generic_params: Vec::new(),
         is_transparent: false,
@@ -2516,6 +2529,7 @@ mod effect_scope_tests {
         let (mut synth_m, mut synth_p, mut synth_h) =
             (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let mut counter = 0;
+        let mut origins = crate::lang::core_ir::CoreOrigins::default();
         let types = crate::lang::typed_ir::TypeTable::default();
         let parent_hooks = BTreeSet::new();
         let fn_effects = BTreeMap::new();
@@ -2527,6 +2541,7 @@ mod effect_scope_tests {
             effects: &effects,
             parent_hooks: &parent_hooks,
             fn_effects: &fn_effects,
+            origins: &mut origins,
             synthesized_machines: &mut synth_m,
             synthesized_pools: &mut synth_p,
             synthesized_handlers: &mut synth_h,

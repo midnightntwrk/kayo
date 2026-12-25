@@ -293,7 +293,7 @@ impl InitialShape<'_> {
         if reachable.is_empty() {
             return Shape::Clean;
         }
-        match ty {
+        match ty.unrestricted() {
             TypeExpr::Option(t) => Shape::parts([("Some", self.of(t, path))]),
             TypeExpr::Result(t, e) => {
                 Shape::parts([("Ok", self.of(t, path)), ("Err", self.of(e, path))])

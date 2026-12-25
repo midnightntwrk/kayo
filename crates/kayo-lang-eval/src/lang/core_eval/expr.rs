@@ -1404,7 +1404,7 @@ pub(super) fn eval_call_expr(
             let Some(&f) = w.fns.get(name) else {
                 return EvalFlow::Refused("unknown-fn".to_owned());
             };
-            if let Some((m, r)) = name.split_once("__call_") {
+            if let Some((m, r)) = w.program.origins.rule_helper(name) {
                 *w.rule_hits
                     .borrow_mut()
                     .entry(format!("{m}::{r}"))
@@ -1429,11 +1429,13 @@ pub(super) fn eval_call_expr(
             let mut qenv = Env::new();
             for (idx, (p, v)) in q.params.iter().zip(vals).enumerate() {
                 let nid = arg_nids.get(idx).copied().flatten();
-                qenv.insert_with_node(p.id, coerce_type(&p.ty, v), nid);
+                if let Err(fault) = w.bind_param(name, p, v, nid, &mut qenv) {
+                    return fault.into();
+                }
             }
             let _origin_guard = OriginStackGuard::push(w, deepest_arg_origin(w, &arg_nids));
             w.last_node_id.set(None);
-            finish_fn_call(&q.ret_ty, eval_expr(&q.body, w, &mut qenv), w)
+            finish_fn_call(&q.name, &q.ret_ty, eval_expr(&q.body, w, &mut qenv), w)
         }
         CalleeTarget::Law(name) => {
             let _ = callee;
@@ -2240,7 +2242,9 @@ fn eval_call_fn_body(
         let mut fenv = Env::with_frame(fn_world.frame_len(f));
         for (idx, (p, v)) in f.params.iter().zip(cur_args).enumerate() {
             let nid = cur_nids.get(idx).copied().flatten();
-            fenv.insert_with_node(p.id, coerce_type(&p.ty, v), nid);
+            if let Err(fault) = fn_world.bind_param(&f.name, p, v, nid, &mut fenv) {
+                return fault.into();
+            }
         }
         if let Some(req) = &f.requires {
             let gid = fn_world
@@ -2284,17 +2288,22 @@ fn eval_call_fn_body(
                 cur_args = next_args;
                 cur_nids = next_nids;
             }
-            TailStep::Done(res) => return finish_fn_call(&f.ret_ty, res, fn_world),
+            TailStep::Done(res) => return finish_fn_call(&f.name, &f.ret_ty, res, fn_world),
         }
     }
 }
 
-pub(super) fn finish_fn_call(ret_ty: &TypeExpr, res: EvalFlow, w: &World<'_>) -> EvalFlow {
-    match res {
-        EvalFlow::Ok(v) => EvalFlow::Ok(coerce_type(ret_ty, v)),
+pub(super) fn finish_fn_call(
+    name: &str,
+    ret_ty: &TypeExpr,
+    res: EvalFlow,
+    w: &World<'_>,
+) -> EvalFlow {
+    let returned = match res {
+        EvalFlow::Ok(v) => coerce_type(ret_ty, v),
         EvalFlow::PropNone => {
             w.last_node_id.set(None);
-            EvalFlow::Ok(Val::None)
+            Val::None
         }
         EvalFlow::PropErr(e) => {
             if w.last_node_id.get().is_none()
@@ -2303,10 +2312,13 @@ pub(super) fn finish_fn_call(ret_ty: &TypeExpr, res: EvalFlow, w: &World<'_>) ->
                 let syn_id = w.alloc_origin_wrapper(stack_nid);
                 w.last_node_id.set(Some(syn_id));
             }
-            EvalFlow::Ok(Val::Err(Box::new(e)))
+            Val::Err(Box::new(e))
         }
-        EvalFlow::Refused(r) => EvalFlow::Refused(r),
-        EvalFlow::Incomplete(r) => EvalFlow::Incomplete(r),
+        stop @ (EvalFlow::Refused(_) | EvalFlow::Incomplete(_)) => return stop,
+    };
+    match w.check_state_set(&returned, ret_ty, || format!("result of `{name}`")) {
+        Ok(()) => EvalFlow::Ok(returned),
+        Err(fault) => fault.into(),
     }
 }
 

@@ -1278,6 +1278,7 @@ impl<'a> Lower<'a> {
         path: &str,
         bindings: &mut Scope,
     ) {
+        let ty = ty.unrestricted();
         match pat {
             Pat::Bind(v) => {
                 let sort = scalar(ty).unwrap_or(SmtSort::Int(W::Int));
@@ -1466,6 +1467,7 @@ impl<'a> Lower<'a> {
         val: &E,
         bindings: &mut Scope,
     ) -> bool {
+        let ty = ty.unrestricted();
         match pat {
             Pat::Wild => true,
             Pat::Bind(v) => {

@@ -260,11 +260,13 @@ fn collect(
         | T::Int
         | T::Str
         | T::Bytes => true,
-        T::Option(t) | T::List(t) | T::Set(t) => collect(core, t, params, names),
+        T::Option(t) | T::List(t) | T::Set(t) | T::MachineStates(t, _) => {
+            collect(core, t, params, names)
+        }
         T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
             collect(core, a, params, names) && collect(core, b, params, names)
         }
-        T::Trace(_) | T::Pool(_) | T::ConstNat(_) | T::MachineStates(..) => false,
+        T::Trace(_) | T::Pool(_) | T::ConstNat(_) => false,
         T::Named(name, args) => {
             if args.is_empty() && params.contains(name) {
                 return true;

@@ -10,6 +10,7 @@ use crate::lang::ast::{
     BinOp, ConstNatExpr, EnumDecl, Expr, FieldPat, FnDecl, GenericParam, MachineDecl, Pat,
     StructDecl, TypeExpr, VariantDecl, VariantKind, for_each_expr_child,
 };
+use crate::lang::core_ir::{CoreOrigins, EnumOrigin, MachineInst, StructOrigin};
 use crate::lang::desugar::{Edits, edit_rule, edit_variants};
 use crate::lang::instantiate::{
     InstantiationSpec, MAX_INSTANCES, is_closed, visit_named, visit_types,
@@ -268,6 +269,35 @@ impl Templates {
             );
         }
         MachineReprs { types, open_fns }
+    }
+
+    /// Adds to `origins` what the representations of `machines` and `pools` and the state enums of
+    /// `machines` stand for.
+    pub(crate) fn add_origins(
+        &self,
+        machines: &BTreeSet<String>,
+        pools: &BTreeSet<String>,
+        origins: &mut CoreOrigins,
+    ) {
+        for m in machines {
+            let instance = self.instances.get(m);
+            let inst = MachineInst {
+                machine: m.clone(),
+                source: self.source_name(m).to_owned(),
+                args: instance.map_or_else(Vec::new, |i| i.args.clone()),
+                params: Vec::new(),
+                tapes: Vec::new(),
+                restricted_rules: Vec::new(),
+            };
+            let repr = machine_repr_name(m);
+            origins.structs.insert(repr, StructOrigin::MachineInst(inst));
+            let states = EnumOrigin::MachineState { machine: m.clone() };
+            origins.enums.insert(super::state_enum_name(m, &BTreeMap::new()), states);
+        }
+        for m in pools {
+            let pool = StructOrigin::MachinePool { machine: m.clone() };
+            origins.structs.insert(pool_repr_name(m), pool);
+        }
     }
 
     /// Replaces every machine and pool in `t` that `reprs` represents by its `struct`, and applies
@@ -1152,7 +1182,7 @@ pub(crate) mod bounded {
                         _ => None,
                     };
                     self.receivers.push(match arg.and_then(|i| scope.args.get(i)) {
-                        Some(TypeExpr::MachineStates(_, states)) => Some(states.clone()),
+                        Some(TypeExpr::MachineStates(_, states)) => Some((**states).clone()),
                         _ => None,
                     });
                 }

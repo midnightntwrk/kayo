@@ -571,7 +571,7 @@ fn invoked_rules(p: &CoreProgram) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = p
         .fns
         .iter()
-        .filter_map(|f| Some(f.name.split_once("__call_")?.1.to_owned()))
+        .filter_map(|f| Some(p.origins.fired_rule(&f.name)?.1.to_owned()))
         .collect();
     p.for_each_expr(|root| {
         visit(root, &mut |e| match e {

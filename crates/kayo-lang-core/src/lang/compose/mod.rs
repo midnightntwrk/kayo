@@ -29,6 +29,7 @@ use crate::lang::ast::{
     BitField, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, HookDecl, Pat, RuleDecl, StateExpr,
     StatePat, StructDecl, TypeExpr, WhereClause, expr_any,
 };
+use crate::lang::core_ir::CoreOrigins;
 use crate::lang::stage::StageMachine as CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,6 +68,8 @@ pub(crate) struct SubmachineContext<'a> {
     pub parent_hooks: &'a BTreeSet<String>,
     /// Transitive effect summary of every user `fn` (see [`fn_effect_summaries`]).
     pub fn_effects: &'a BTreeMap<String, BTreeSet<String>>,
+    /// What each synthesized function stands for.
+    pub origins: &'a mut CoreOrigins,
     /// Machines whose `M__Inst` / `M__State` / pure rule helpers have been synthesized.
     pub synthesized_machines: &'a mut BTreeSet<String>,
     /// Machines whose `Pool__M` struct + helpers have been synthesized.

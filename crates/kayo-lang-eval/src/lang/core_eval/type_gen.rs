@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use kayo_native_rt::{KayoF32, KayoF64, KayoInt};
 
-use super::Val;
+use super::{Val, check_runtime_state_set};
 use crate::lang::builtin::BuiltinOp;
 use crate::lang::core_ir::{
-    BinaryMode, BitField, CoreProgram, CoreTy, CtorOwner, Expr, FieldDecl, FieldPat, FloatWidth,
+    AdmittedStates, BinaryMode, BitField, CoreProgram, CoreTy, CtorOwner, Expr, FieldDecl, FieldPat, FloatWidth,
     IntWidth, Pat, QueryClause, StatePat, TypeExpr, VariantKind, WhereClause, for_each_child,
 };
 use crate::lang::resolve::member_type;
@@ -545,6 +545,9 @@ impl<'a> TypeGen<'a> {
                 ]
             }
             (TypeExpr::Named(name, args), _) => self.named(name, args, depth, mode)?,
+            (TypeExpr::MachineStates(machine, states), _) => {
+                self.in_states(machine, states, depth, mode)?
+            }
             (_, Mode::Exhaustive) => return None,
             (
                 TypeExpr::U8
@@ -597,8 +600,7 @@ impl<'a> TypeGen<'a> {
             (
                 TypeExpr::Trace(_)
                 | TypeExpr::Pool(_)
-                | TypeExpr::ConstNat(_)
-                | TypeExpr::MachineStates(..),
+                | TypeExpr::ConstNat(_),
                 Mode::Sample(_),
             ) => vec![],
         };
@@ -606,6 +608,54 @@ impl<'a> TypeGen<'a> {
             Mode::Exhaustive => groups.concat(),
             Mode::Sample(cap) => interleave(groups, cap),
         })
+    }
+
+    /// Values of `machine` in one of `states`.
+    fn in_states(
+        &self,
+        machine: &TypeExpr,
+        states: &AdmittedStates,
+        depth: usize,
+        mode: Mode,
+    ) -> Option<Vec<Vec<Val>>> {
+        let ty = TypeExpr::MachineStates(Box::new(machine.clone()), states.clone());
+        let decl = match machine {
+            TypeExpr::Named(name, _) => self.core.structs.iter().find(|s| s.name == *name),
+            _ => None,
+        };
+        let Some(decl) = decl else {
+            return matches!(mode, Mode::Sample(_)).then(Vec::new);
+        };
+        // The state column has only the admitted states, so a sample does not spend its rows on
+        // values that the check below rejects.
+        let column = |field: &FieldDecl| -> Option<Rc<[Val]>> {
+            let values = self.child(&field.ty, depth, mode)?;
+            if field.name != "__state" || states.is_empty() {
+                return Some(values);
+            }
+            let TypeExpr::Named(state_enum, args) = &field.ty else {
+                return Some(values);
+            };
+            let Some(depth) = depth.checked_sub(1) else {
+                return Some(values);
+            };
+            let variants = self.named(state_enum, args, depth, mode)?;
+            let admitted = |group: &Vec<Val>| {
+                let state = group.first().and_then(Val::variant_path);
+                state.is_some_and(|(_, state)| states.contains(state))
+            };
+            let groups: Vec<_> = variants.into_iter().filter(admitted).collect();
+            Some(match mode {
+                Mode::Exhaustive => groups.concat().into(),
+                Mode::Sample(_) => interleave(groups, FIELD_SAMPLES).into(),
+            })
+        };
+        let columns = decl.fields.iter().map(column).collect::<Option<Vec<_>>>()?;
+        let record = |row| decl.fields.iter().map(|f| f.name.clone()).zip(row).collect();
+        let values = product(&columns, mode)?.into_iter();
+        let values = values.map(|row| Val::structure(&decl.name, record(row)));
+        let admitted = |v: &Val| check_runtime_state_set(v, &ty, self.core).is_ok();
+        Some(vec![values.filter(admitted).collect()])
     }
 
     fn named(
@@ -959,6 +1009,58 @@ machine M { tapes { pc: U16, } rule go { pc: 500 => 0, } }
             }
             _ => false,
         }
+    }
+
+    #[test]
+    fn a_state_set_restricts_the_generated_machine_values() {
+        fn states(vals: &[Val]) -> BTreeSet<String> {
+            let state = |v: &Val| match v {
+                Val::Struct(s) => s.fields["__state"].variant_path().expect("state").1.to_owned(),
+                other => panic!("{other:?} is not a machine value"),
+            };
+            vals.iter().map(state).collect()
+        }
+        let core = elaborate(
+            "machine Conn {
+                 tapes { b: Bool }
+                 states { Closed, S1, S2, S3, S4, S5, S6, S7, S8, S9, Open }
+                 rule open(): Closed -> Open { b: x => x }
+             }
+             machine Sw<T> { tapes { v: T } }
+             fn any(c: Conn) -> Bool { c.b }
+             fn open(c: Conn::Open) -> Bool { c.b }
+             fn two(c: Conn::{Closed, Open}) -> Bool { c.b }
+             fn nested(c: Option<Conn::Open>) -> Bool { true }
+             fn arg(s: Sw<Conn::Closed>) -> Bool { true }",
+        );
+        let core = core.executable().expect("closed");
+        let param = |f: &str| {
+            let f = core.fns.iter().find(|d| d.name == f).expect("declared");
+            f.params[0].ty.clone()
+        };
+        let types = TypeGen::new(core);
+        let set = |names: &[&str]| names.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+        let all = types.exhaustive(&param("open")).expect("finite type");
+        for vals in [types.samples(&param("open"), 4, 32), all] {
+            assert_eq!(states(&vals), set(&["Open"]));
+            assert_eq!(vals.len(), 2, "both values of the tape: {vals:?}");
+        }
+        assert_eq!(states(&types.samples(&param("two"), 4, 32)), set(&["Closed", "Open"]));
+        assert!(states(&types.samples(&param("any"), 4, 32)).len() > 2);
+        let nested: Vec<_> = (types.samples(&param("nested"), 5, 32).into_iter())
+            .filter_map(|v| match v {
+                Val::Some(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states(&nested), set(&["Open"]));
+        let args: Vec<_> = (types.samples(&param("arg"), 5, 32).into_iter())
+            .map(|v| match v {
+                Val::Struct(s) => s.fields["v"].clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(states(&args), set(&["Closed"]));
     }
 
     const TYPES: &str = "

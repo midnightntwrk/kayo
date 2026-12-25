@@ -8,7 +8,7 @@ use super::core_ir::{FloatWidth, IntWidth};
 use super::u256::KayoU256;
 use kayo_native_rt::KayoInt;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn ser_dec_z<S: serde::Serializer>(n: &KayoInt, s: S) -> Result<S::Ok, S::Error> {
     s.collect_str(n)
@@ -305,8 +305,193 @@ pub enum FnOrigin {
         /// Synthesis direction.
         dir: MappingDir,
     },
-    /// Synthesized by machine composition / pool elaboration.
+    /// Synthesized by machine composition / pool elaboration; [`CoreOrigins::fns`] has the machine
+    /// and the operation.
     Synthesized,
+}
+
+/// What a `struct` that machine composition synthesizes stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StructOrigin {
+    /// A value of a machine.
+    MachineInst(MachineInst),
+    /// A pool of machine values.
+    MachinePool {
+        /// Name of the member machine instance.
+        machine: String,
+    },
+}
+
+/// The machine that a representation `struct` stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineInst {
+    /// Name of the machine instance.
+    pub machine: String,
+    /// The declared machine: `machine` itself, or the generic machine that it is an instance of.
+    pub source: String,
+    /// Generic arguments of `source`, in source types.
+    pub args: Vec<TypeExpr>,
+    /// Generic parameters of `source`, when `tapes` is not empty.
+    pub params: Vec<String>,
+    /// The tapes of a generic `source` in a program with machine state sets. An argument with a
+    /// state set restricts the tapes whose types mention its parameter.
+    pub tapes: Vec<FieldDecl>,
+    /// The rules of `source` whose signatures have a machine state set. The digest of the `struct`
+    /// covers these sets, so it is the same in a slice without the machine.
+    pub restricted_rules: Vec<RuleSignature>,
+}
+
+impl MachineInst {
+    /// Records the parts of the declared machine `source` that state sets depend on.
+    pub(crate) fn record_state_sets(&mut self, source: &super::core_ir::CoreMachine) {
+        if !self.args.is_empty() {
+            self.params = CoreGenericParam::names(&source.generic_params);
+            let tape = |t: &super::core_ir::CoreTape| FieldDecl {
+                name: t.name.clone(),
+                ty: t.ty.clone(),
+            };
+            self.tapes = source.tapes.iter().map(tape).collect();
+        }
+        let signature = |r: &CoreRule| RuleSignature {
+            name: r.name.clone(),
+            types: (r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t))
+                .chain(&r.ret_ty)
+                .cloned()
+                .collect(),
+        };
+        let restricted = |s: &RuleSignature| s.types.iter().any(TypeExpr::has_state_sets);
+        self.restricted_rules = source.rules.iter().map(signature).filter(restricted).collect();
+    }
+}
+
+/// The types in the signature of a rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSignature {
+    /// Rule name.
+    pub name: String,
+    /// The type of each parameter, then the return type.
+    pub types: Vec<TypeExpr>,
+}
+
+/// What an `enum` that machine composition synthesizes stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumOrigin {
+    /// The states of a machine.
+    MachineState {
+        /// Name of the machine instance.
+        machine: String,
+    },
+}
+
+/// What a function that machine composition synthesizes stands for. Its [`CoreFn::origin`] is
+/// [`FnOrigin::Synthesized`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineFn {
+    /// Name of the machine instance that the function operates on.
+    pub machine: String,
+    /// What the function does.
+    pub role: MachineFnRole,
+}
+
+/// Operation of a [`MachineFn`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MachineFnRole {
+    /// Tests whether an instance is in a terminal state.
+    IsTerminal,
+    /// Fires one rule.
+    Rule {
+        /// Rule name.
+        rule: String,
+    },
+    /// Fires one rule whose effects handler machines perform.
+    HandledRule {
+        /// Rule name.
+        rule: String,
+        /// Each handled effect with the name of its handler machine instance.
+        handlers: Vec<(String, String)>,
+    },
+    /// Fires the first enabled autonomous rule.
+    StepOnce,
+    /// Fires autonomous rules until none is enabled.
+    Quiesce,
+    /// Makes an empty pool.
+    PoolEmpty,
+    /// Adds an instance to a pool.
+    PoolSpawn,
+    /// Removes the terminal instances of a pool.
+    PoolPrune,
+}
+
+/// What each declaration that machine composition synthesizes stands for, by its name.
+///
+/// The names of these declarations are for display: consumers look up the machine and the rule
+/// here. Before instantiation, the name of a declaration determines its origin, so digests cover
+/// only [`MachineInst::restricted_rules`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoreOrigins {
+    /// Representations of machines and pools.
+    pub structs: BTreeMap<String, StructOrigin>,
+    /// State enums.
+    pub enums: BTreeMap<String, EnumOrigin>,
+    /// Rule, step and pool helpers.
+    pub fns: BTreeMap<String, MachineFn>,
+}
+
+impl CoreOrigins {
+    /// The machine that the `struct` `name` represents.
+    #[must_use]
+    pub fn machine_inst(&self, name: &str) -> Option<&MachineInst> {
+        match self.structs.get(name)? {
+            StructOrigin::MachineInst(inst) => Some(inst),
+            StructOrigin::MachinePool { .. } => None,
+        }
+    }
+
+    /// The machine instance whose states the `enum` `name` has.
+    #[must_use]
+    pub fn machine_of_states(&self, name: &str) -> Option<&str> {
+        let EnumOrigin::MachineState { machine } = self.enums.get(name)?;
+        Some(machine)
+    }
+
+    /// The machine instance and the rule that the function `name` fires with unhandled effects.
+    #[must_use]
+    pub fn rule_helper(&self, name: &str) -> Option<(&str, &str)> {
+        match self.fns.get(name)? {
+            MachineFn { machine, role: MachineFnRole::Rule { rule } } => Some((machine, rule)),
+            _ => None,
+        }
+    }
+
+    /// The machine instance and the rule that the function `name` fires.
+    #[must_use]
+    pub fn fired_rule(&self, name: &str) -> Option<(&str, &str)> {
+        match self.fns.get(name)? {
+            MachineFn {
+                machine,
+                role: MachineFnRole::Rule { rule } | MachineFnRole::HandledRule { rule, .. },
+            } => Some((machine, rule)),
+            _ => None,
+        }
+    }
+
+    /// Drops the origins of declarations that the program does not have.
+    pub(crate) fn retain_declared(
+        &mut self,
+        structs: &[StructDecl],
+        enums: &[EnumDecl],
+        fns: &[CoreFn],
+    ) {
+        fn keep<T>(origins: &mut BTreeMap<String, T>, names: &BTreeSet<&str>) {
+            origins.retain(|name, _| names.contains(name.as_str()));
+        }
+        if *self == Self::default() {
+            return;
+        }
+        keep(&mut self.structs, &structs.iter().map(|d| d.name.as_str()).collect());
+        keep(&mut self.enums, &enums.iter().map(|d| d.name.as_str()).collect());
+        keep(&mut self.fns, &fns.iter().map(|d| d.name.as_str()).collect());
+    }
 }
 
 /// Pure or partial function declaration.

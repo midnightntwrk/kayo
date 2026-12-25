@@ -6,7 +6,7 @@ use crate::lang::backend::native::expr::{EmitCtx, TryMode, state_pat_to_pat};
 use crate::lang::backend::native::types::{
     TypeCtx, local_ident, prefixed_ident, rust_ident, rust_type, var_ident,
 };
-use crate::lang::core_ir::CoreMachine;
+use crate::lang::core_ir::{CoreMachine, CoreOrigins};
 use crate::lang::core_ir::{Expr, RuleDecl, TypeExpr, VariantDecl, VariantKind, WhereClause};
 use crate::lang::core_ir::{state_expr_name, state_pat_name};
 use std::collections::{BTreeMap, BTreeSet};
@@ -441,7 +441,7 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     let step = emit_rule_commit(&mut body, m, rule, &mut ectx, &emitted_expr);
     let _ = write!(out, "    '__rule_{idx}: {{ {body} ");
     if let Some(slots) = coverage {
-        emit_covered_step(out, m, rule, slots, &step);
+        emit_covered_step(out, m, rule, slots, &step, &ctx.origins);
     } else {
         let _ = writeln!(out, "return Ok(Some({step})); }}");
     }
@@ -506,17 +506,18 @@ fn emit_covered_step(
     rule: &RuleDecl,
     slots: &super::coverage::Slots,
     step: &str,
+    origins: &CoreOrigins,
 ) {
     let fired = slots.id(&format!("rule::{}::{}", m.name, rule.name));
     let _ = writeln!(out, "let __next = {step};");
     for tape in &m.tapes {
         let pool = match &tape.ty {
-            TypeExpr::Pool(ty) => match ty.as_ref() {
+            TypeExpr::Pool(ty) => match ty.unrestricted() {
                 TypeExpr::Named(n, _) => Some(n.as_str()),
                 _ => None,
             },
             TypeExpr::Map(_, ty) => match ty.as_ref() {
-                TypeExpr::Named(n, _) => n.strip_suffix("__State"),
+                TypeExpr::Named(n, _) => origins.machine_of_states(n),
                 _ => None,
             },
             _ => None,

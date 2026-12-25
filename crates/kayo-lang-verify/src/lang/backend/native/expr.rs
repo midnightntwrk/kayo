@@ -85,7 +85,10 @@ fn collect_nullary_named(ty: &TypeExpr, out: &mut BTreeSet<String>) {
             out.insert(n.clone());
         }
         TypeExpr::Named(_, ps) => ps.iter().for_each(|p| collect_nullary_named(p, out)),
-        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) => {
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::MachineStates(t, _) => {
             collect_nullary_named(t, out);
         }
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
@@ -1769,7 +1772,7 @@ impl<'a> EmitCtx<'a> {
         vars: &BTreeSet<String>,
         out: &mut BTreeMap<String, TypeExpr>,
     ) {
-        match (decl, actual) {
+        match (decl.unrestricted(), actual) {
             (TypeExpr::Named(n, ps), _) if ps.is_empty() && vars.contains(n) => {
                 if !out.contains_key(n)
                     && self.in_scope(actual)
@@ -2717,7 +2720,7 @@ impl<'a> EmitCtx<'a> {
         fail_stmt: &str,
     ) {
         let types = self.types;
-        let owner = name.or(match ty {
+        let owner = name.or(match ty.map(TypeExpr::unrestricted) {
             Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
             _ => None,
         });

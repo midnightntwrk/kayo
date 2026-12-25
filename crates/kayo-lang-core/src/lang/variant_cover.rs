@@ -373,6 +373,7 @@ impl<'c> Ctx<'c> {
     }
 
     fn mark_ty(&self, ty: Option<&TypeExpr>, w: &mut Walk<'_>) {
+        let ty = ty.map(TypeExpr::unrestricted);
         if let Some(e) = self.enum_of(ty) {
             w.mark(e);
         }
@@ -385,6 +386,7 @@ impl<'c> Ctx<'c> {
     }
 
     fn walk(&self, pat: &CorePat, ty: Option<&TypeExpr>, w: &mut Walk<'_>) {
+        let ty = ty.map(TypeExpr::unrestricted);
         match pat {
             CorePat::Ctor {
                 enum_name,

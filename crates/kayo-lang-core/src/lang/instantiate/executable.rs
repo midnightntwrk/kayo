@@ -305,6 +305,11 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
     let mut instances = Instances::new();
     for (mangled, spec) in &specs {
         inherit_ownership(&mut draft, spec.ns, &spec.name, mangled);
+        if spec.ns == DeclNamespace::Value
+            && let Some(origin) = templates.fn_origin(spec, data)
+        {
+            draft.origins.fns.insert(mangled.clone(), origin);
+        }
         if spec.ns == DeclNamespace::Machine {
             let of = instances.entry(spec.name.clone()).or_default();
             of.push((mangled.clone(), spec.clone()));
@@ -314,7 +319,7 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
     }
     draft.structs.retain(|s| !templates.open.contains(&s.name));
     draft.enums.retain(|e| !templates.open.contains(&e.name));
-    parts.add_to(&mut draft, &templates);
+    parts.add_to(&mut draft);
     draft.machines.extend(machines.into_values());
     draft.fns = in_declaration_order(data, &templates, std::mem::take(&mut draft.fns), fns);
     drop_unreached_laws(&mut draft, &templates, &instances);

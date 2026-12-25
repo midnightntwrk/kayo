@@ -462,7 +462,7 @@ fn session_at<'p>(
     let Some(machine) = program.machine_instance(machine) else {
         return Err(EvalFlow::Refused("unknown-machine".to_owned()));
     };
-    coerce_tapes(machine, &mut tapes)?;
+    coerce_tapes(machine, &mut tapes, &world)?;
     let machines = &program.program.machines;
     let known = |state: &Val| match state.variant_path() {
         Some((name, variant)) => {

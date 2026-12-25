@@ -2084,7 +2084,12 @@ pub fn json_to_val_for_type(
         IdeProviderError::SpecError(format!("expected {expected}, got `{value}`"))
     };
     match ty {
-        TypeExpr::MachineStates(machine, _) => json_to_val_for_type(core, machine, value),
+        TypeExpr::MachineStates(machine, _) => {
+            let val = json_to_val_for_type(core, machine, value)?;
+            crate::lang::core_eval::check_runtime_state_set(&val, ty, core)
+                .map_err(IdeProviderError::SpecError)?;
+            Ok(val)
+        }
         TypeExpr::Unit => match value {
             JsonValue::Null => Ok(Val::Unit),
             _ => Err(bad("null (`Unit`)")),

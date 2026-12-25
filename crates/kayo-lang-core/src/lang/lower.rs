@@ -1793,6 +1793,7 @@ pub(super) fn lower_to_core(
         modules,
         decl_modules: checked.program.decl_modules.clone(),
         pub_decls: checked.program.pub_decls.clone(),
+        origins: Box::default(),
         other_type_refs: BTreeSet::new(),
         overlaps: OverlapSummary::default(),
         fn_effects: BTreeMap::new(),

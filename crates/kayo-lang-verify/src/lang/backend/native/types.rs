@@ -42,6 +42,8 @@ pub struct TypeCtx {
     pub grammars: BTreeMap<String, String>,
     /// Machine metadata: `machine_name -> CoreMachine`.
     pub machines: BTreeMap<String, CoreMachine>,
+    /// Synthesized declarations.
+    pub(super) origins: Box<crate::lang::core_ir::CoreOrigins>,
     /// Generic type parameter names currently in scope.
     pub type_params: BTreeSet<String>,
     /// Direct by-value named type dependencies (`owner -> {referenced_named_types}`), used to detect
@@ -58,6 +60,7 @@ impl TypeCtx {
         let mut ctx = Self {
             coverage: None,
             alternatives: None,
+            origins: core.origins.clone(),
             lazy: core
                 .consts
                 .iter()
@@ -372,7 +375,7 @@ impl TypeCtx {
     }
 
     pub(crate) fn member_type(&self, owner: Option<&TypeExpr>, declared: &TypeExpr) -> TypeExpr {
-        if let Some(TypeExpr::Named(name, args)) = owner
+        if let Some(TypeExpr::Named(name, args)) = owner.map(TypeExpr::unrestricted)
             && let Some(params) = self.data_params.get(name)
         {
             crate::lang::resolve::member_type(declared, params, args)
@@ -387,7 +390,7 @@ impl TypeCtx {
         owner: Option<&TypeExpr>,
         field: &str,
     ) -> Option<TypeExpr> {
-        let name = name.or(match owner {
+        let name = name.or(match owner.map(TypeExpr::unrestricted) {
             Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
             _ => None,
         })?;
@@ -486,7 +489,7 @@ impl TypeCtx {
                 }
             }
             Pat::Struct { name, fields, .. } => {
-                let sname = name.as_deref().or(match ty {
+                let sname = name.as_deref().or(match ty.unrestricted() {
                     TypeExpr::Named(n, _) => Some(n.as_str()),
                     _ => None,
                 });
@@ -809,7 +812,9 @@ fn collect_inline_names(ty: &TypeExpr, inline: &InlineParams, out: &mut BTreeSet
                 }
             }
         }
-        TypeExpr::Option(t) => collect_inline_names(t, inline, out),
+        TypeExpr::Option(t) | TypeExpr::MachineStates(t, _) => {
+            collect_inline_names(t, inline, out);
+        }
         TypeExpr::Tuple(a, b, ..) | TypeExpr::Result(a, b) => {
             collect_inline_names(a, inline, out);
             collect_inline_names(b, inline, out);
@@ -826,7 +831,9 @@ fn collect_direct_value_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {
                 collect_direct_value_named_types(a, out);
             }
         }
-        TypeExpr::Option(t) => collect_direct_value_named_types(t, out),
+        TypeExpr::Option(t) | TypeExpr::MachineStates(t, _) => {
+            collect_direct_value_named_types(t, out);
+        }
         TypeExpr::Tuple(a, b, ..) | TypeExpr::Result(a, b) => {
             collect_direct_value_named_types(a, out);
             collect_direct_value_named_types(b, out);

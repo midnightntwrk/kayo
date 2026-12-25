@@ -379,7 +379,7 @@ pub(crate) fn drop_full_sets<'s>(
 ) {
     if let TypeExpr::MachineStates(m, states) = t
         && let TypeExpr::Named(n, _) = &**m
-        && all(n) == Some(states)
+        && all(n) == Some(&**states)
     {
         *t = std::mem::replace(&mut **m, TypeExpr::Unit);
     }
@@ -395,7 +395,7 @@ pub(crate) fn state_sets(t: &TypeExpr) -> StateSetsAt {
     let mut out = BTreeMap::new();
     super::instantiate::visit_types(t, &mut |t| {
         if let TypeExpr::MachineStates(_, states) = t {
-            out.insert(at, states.clone());
+            out.insert(at, (**states).clone());
         } else {
             at += 1;
         }
@@ -544,7 +544,7 @@ impl Ty {
                 })
             }
             Self::Machine(n, ts, StateSet::Exact(states)) if sets => {
-                T::MachineStates(Box::new(applied(n, ts)), states.clone())
+                T::MachineStates(Box::new(applied(n, ts)), states.clone().into())
             }
             Self::Struct(n, ts) | Self::Enum(n, ts) | Self::Machine(n, ts, _) => applied(n, ts),
             Self::Effect(n) | Self::Param(n) => named(n),

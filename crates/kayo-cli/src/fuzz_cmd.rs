@@ -39,6 +39,7 @@ use kayo_dsl::lang::compare::{
 };
 use kayo_dsl::lang::compose::rule_is_guarded;
 use kayo_dsl::lang::core_eval::{
+    check_runtime_state_set,
     BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
     CrashRefinementReport, CrashStatus, EvalOutcome, FiredStep, MachineSession,
     MachineTraceRecorder, NormativeLimits, PreparedProgram, SavedSession, TraceAction, TraceEnd,
@@ -240,7 +241,7 @@ impl ReusePool {
     /// Records `val` and every member of it whose type is known.
     fn observe(&mut self, core: &CoreProgram, ty: &TypeExpr, val: &Val) {
         Self::push(self.typed.entry(ty.clone()).or_default(), val);
-        match (ty, val) {
+        match (ty.unrestricted(), val) {
             (TypeExpr::Option(t), Val::Some(v))
             | (TypeExpr::Result(t, _), Val::Ok(v))
             | (TypeExpr::Result(_, t), Val::Err(v)) => self.observe(core, t, v),
@@ -630,6 +631,11 @@ fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, Strin
     };
     let decimal = || value["#bigint"].as_str().ok_or_else(mismatch);
     Ok(match ty {
+        TypeExpr::MachineStates(machine, _) => {
+            let val = decode(core, machine, value)?;
+            check_runtime_state_set(&val, ty, core)?;
+            val
+        }
         TypeExpr::Unit if *value == json!({ "#tup": [] }) => Val::Unit,
         TypeExpr::Bool => Val::Bool(value.as_bool().ok_or_else(mismatch)?),
         TypeExpr::Int => Val::Z(decimal()?.parse().map_err(|()| mismatch())?),
@@ -928,7 +934,8 @@ fn type_text(ty: &TypeExpr) -> Option<String> {
         }
         TypeExpr::Named(name, args) if args.is_empty() => name.clone(),
         TypeExpr::Named(name, args) => generic(name, &args.iter().collect::<Vec<_>>())?,
-        TypeExpr::ConstNat(_) | TypeExpr::MachineStates(..) => return None,
+        TypeExpr::MachineStates(machine, _) => type_text(machine)?,
+        TypeExpr::ConstNat(_) => return None,
         TypeExpr::Unit
         | TypeExpr::Bool
         | TypeExpr::U8

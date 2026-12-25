@@ -7,7 +7,7 @@ use super::stage::{
 };
 use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
-    DeclKey, SignatureStateSets, VariantDecl,
+    AdmittedStates, VariantDecl,
     AttrItem, BinOp, BitField, DeclModules, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective,
     FormatTarget, GenericParam,
     GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRhs, HookDecl, LawBody, LawDecl, MachineDecl, MachineItem,
@@ -21,7 +21,7 @@ use crate::lang::compose::{
     ensure_pool_synthesized, operates_on_machines, rewrite_submachine_inits,
 };
 use crate::lang::core_ir::{
-    CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
+    self, CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
     GrammarSourceKind, IntWidth,
 };
 use crate::lang::desugar::{
@@ -31,7 +31,7 @@ use crate::lang::resolve::{collect_field_pat_spans, collect_pat_spans};
 use crate::lang::span::{LangError, Span};
 use crate::lang::typed_ir::{TypeTable, TypedProgram};
 use crate::lang::u256::KayoU256;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 struct PrePass {
     source_fns: BTreeSet<String>,
@@ -564,19 +564,11 @@ fn check_crash_parse_errors(program: &Program) -> Result<(), LangError> {
 
 /// `program` with every machine state set replaced by its machine, or `None` when it has none.
 fn without_state_sets(program: &Program) -> Option<Program> {
-    fn erase(t: &mut TypeExpr) {
-        if let TypeExpr::MachineStates(m, _) = t {
-            *t = std::mem::replace(&mut **m, TypeExpr::Unit);
-        }
-        t.children_mut().for_each(erase);
-    }
     let found = std::cell::Cell::new(false);
     let mut out = program.clone();
     edit_program_types(&mut out, &|t| {
-        super::instantiate::visit_types(t, &mut |t| {
-            found.set(found.get() || matches!(t, TypeExpr::MachineStates(..)));
-        });
-        erase(t);
+        found.set(found.get() || t.has_state_sets());
+        t.erase_states();
     });
     found.get().then_some(out)
 }
@@ -595,201 +587,368 @@ pub(crate) fn declared_states(program: &Program) -> BTreeMap<String, BTreeSet<St
     all
 }
 
-/// Collects the state sets of one signature.
-struct Places<'a> {
-    all: &'a BTreeMap<String, BTreeSet<String>>,
-    out: SignatureStateSets,
+/// Puts the proper state sets in the signatures of a written program into its Core types, which
+/// lowering makes from the program without them.
+struct StateSets<'a> {
+    /// The declared states of each machine that has any.
+    all: BTreeMap<String, BTreeSet<String>>,
+    tape_groups: BTreeMap<&'a str, &'a [TapeDecl]>,
 }
-impl Places<'_> {
-    fn add(&mut self, place: impl Into<String>, t: &TypeExpr) {
-        let mut t = t.clone();
-        super::typed_ir::drop_full_sets(&mut t, &|m| self.all.get(m));
-        let sets = super::typed_ir::state_sets(&t);
-        if !sets.is_empty() {
-            self.out.insert(place.into(), sets);
+
+impl<'a> StateSets<'a> {
+    fn of(written: &'a Program) -> Self {
+        let tape_groups = written.items.iter().filter_map(|item| match item {
+            TopItem::TapesGroup { name, decls, .. } => Some((name.as_str(), decls.as_slice())),
+            _ => None,
+        });
+        Self { all: declared_states(written), tape_groups: tape_groups.collect() }
+    }
+
+    /// The proper state sets in the generic arguments `args`.
+    fn in_args(&self, args: &[TypeExpr]) -> BTreeMap<Vec<usize>, BTreeSet<String>> {
+        let mut args = TypeExpr::Named(String::new(), args.to_vec());
+        super::typed_ir::drop_full_sets(&mut args, &|m| self.all.get(m));
+        let sets = args.state_sets().into_iter();
+        sets.map(|(path, states)| (path, (*states).clone())).collect()
+    }
+
+    fn ty(&self, lowered: &mut TypeExpr, written: &TypeExpr) {
+        let (machine, states) = match written {
+            TypeExpr::MachineStates(m, states) => (&**m, Some(&**states)),
+            t => (t, None),
+        };
+        let TypeExpr::Named(name, args) = machine else {
+            let mut written = written.clone();
+            if std::mem::discriminant(lowered) == std::mem::discriminant(&written) {
+                for (l, w) in lowered.children_mut().zip(written.children_mut()) {
+                    self.ty(l, w);
+                }
+            }
+            return;
+        };
+        let mut in_args = BTreeMap::new();
+        if let TypeExpr::Named(n, lowered) = lowered {
+            if n == name {
+                lowered.iter_mut().zip(args).for_each(|(l, w)| self.ty(l, w));
+            } else {
+                in_args = self.in_args(args);
+            }
+        }
+        let all = self.all.get(name);
+        let proper = states.filter(|s| all != Some(s));
+        if proper.is_some() || !in_args.is_empty() {
+            let own = proper.or(all).cloned().unwrap_or_default();
+            let machine = std::mem::replace(lowered, TypeExpr::Unit);
+            let states = AdmittedStates::with_args(own, in_args);
+            *lowered = TypeExpr::MachineStates(Box::new(machine), states);
         }
     }
-    fn list<'t>(&mut self, place: &str, ts: impl IntoIterator<Item = &'t TypeExpr>) {
-        for (i, t) in ts.into_iter().enumerate() {
-            self.add(format!("{place}.{i}"), t);
-        }
+
+    fn opt<'t>(
+        &self,
+        lowered: impl IntoIterator<Item = &'t mut TypeExpr>,
+        written: Option<&TypeExpr>,
+    ) {
+        lowered.into_iter().zip(written).for_each(|(l, w)| self.ty(l, w));
     }
-    fn generics(&mut self, params: &[GenericParam]) {
-        for (i, p) in params.iter().enumerate() {
-            match p {
-                GenericParam::Type { abi_bound: Some(bound), .. } => {
-                    self.add(format!("generic.{i}"), bound);
+
+    fn params(&self, lowered: &mut [core_ir::Param], written: &[Param]) {
+        lowered.iter_mut().zip(written).for_each(|(l, w)| self.ty(&mut l.ty, &w.ty));
+    }
+
+    fn generics(&self, lowered: &mut [core_ir::CoreGenericParam], written: &[GenericParam]) {
+        use core_ir::CoreGenericParam as Core;
+        for l in lowered {
+            let Some(w) = written.iter().find(|w| w.name() == l.name()) else { continue };
+            match (l, w) {
+                (Core::Type { abi_bound: l, .. }, GenericParam::Type { abi_bound: w, .. }) => {
+                    self.opt(l, w.as_ref());
                 }
-                GenericParam::RefBound { impl_ty, spec_ty, .. } => {
-                    self.list(&format!("generic.{i}"), [impl_ty, spec_ty]);
+                (
+                    Core::RefBound { impl_ty, spec_ty, .. },
+                    GenericParam::RefBound { impl_ty: i, spec_ty: s, .. },
+                ) => {
+                    self.ty(impl_ty, i);
+                    self.ty(spec_ty, s);
                 }
-                GenericParam::Type { .. } | GenericParam::ConstNat { .. } => {}
+                _ => {}
             }
         }
     }
-    fn variants(&mut self, variants: &[VariantDecl]) {
-        for v in variants {
-            match &v.kind {
-                VariantKind::Unit => {}
-                VariantKind::Tuple(ts) => self.list(&format!("variant.{}", v.name), &**ts),
-                VariantKind::Struct(fs) => {
-                    for f in fs {
-                        self.add(format!("variant.{}.{}", v.name, f.name), &f.ty);
-                    }
+
+    fn fields(&self, lowered: &mut [core_ir::FieldDecl], written: &[crate::lang::ast::FieldDecl]) {
+        for l in lowered {
+            self.opt([&mut l.ty], written.iter().find(|w| w.name == l.name).map(|w| &w.ty));
+        }
+    }
+
+    fn variants(&self, lowered: &mut [core_ir::VariantDecl], written: &[VariantDecl]) {
+        for l in lowered {
+            let Some(w) = written.iter().find(|w| w.name == l.name) else { continue };
+            match (&mut l.kind, &w.kind) {
+                (core_ir::VariantKind::Tuple(l), VariantKind::Tuple(w)) => {
+                    l.iter_mut().zip(w).for_each(|(l, w)| self.ty(l, w));
                 }
+                (core_ir::VariantKind::Struct(l), VariantKind::Struct(w)) => self.fields(l, w),
+                _ => {}
             }
         }
     }
-    fn tapes(&mut self, tapes: &[TapeDecl], groups: &BTreeMap<&str, &[TapeDecl]>) {
-        for t in tapes {
-            match t {
-                TapeDecl::Field { name, ty, .. } => self.add(format!("tape.{name}"), ty),
-                TapeDecl::Spread { group, .. } => {
-                    // The checker already refused a cyclic spread.
-                    if let Some(tapes) = groups.get(group.as_str()) {
-                        self.tapes(tapes, groups);
-                    }
-                }
+
+    /// The written type of the tape `name`, which `tapes` declares itself or by a spread. The
+    /// checker already refused a cyclic spread.
+    fn tape(&self, tapes: &'a [TapeDecl], name: &str) -> Option<&'a TypeExpr> {
+        tapes.iter().find_map(|t| match t {
+            TapeDecl::Field { name: n, ty, .. } => (n == name).then_some(ty),
+            TapeDecl::Spread { group, .. } => self.tape(self.tape_groups.get(group.as_str())?, name),
+        })
+    }
+
+    fn law(&self, lowered: &mut core_ir::LawDecl, written: &LawDecl) {
+        if let (
+            core_ir::LawBody::ForallVal { params: l, .. },
+            LawBody::ForallVal { params: w, .. },
+        ) = (&mut lowered.body, &written.body)
+        {
+            self.params(l, w);
+        }
+    }
+
+    fn laws(&self, lowered: &mut [core_ir::LawDecl], written: &[LawDecl]) {
+        for l in lowered {
+            if let Some(w) = written.iter().find(|w| w.name == l.name) {
+                self.law(l, w);
             }
         }
     }
-    fn law(&mut self, l: &LawDecl) {
-        if let LawBody::ForallVal { params, .. } = &l.body {
-            self.list(&format!("law.{}", l.name), params.iter().map(|p| &p.ty));
-        }
-    }
-    fn iface(&mut self, h: &HookDecl) {
-        self.generics(&h.generic_params);
-        for f in &h.fns {
-            self.list(&format!("fn.{}", f.name), f.params.iter().map(|p| &p.ty));
-            self.add(format!("fn.{}.return", f.name), &f.ret_ty);
-        }
-        for r in &h.rules {
-            self.list(&format!("rule.{}", r.name), r.params.iter().map(|p| &p.ty));
-            if let Some(t) = &r.ret_ty {
-                self.add(format!("rule.{}.return", r.name), t);
+
+    fn iface(&self, lowered: &mut core_ir::HookDecl, written: &HookDecl) {
+        self.generics(&mut lowered.generic_params, &written.generic_params);
+        for l in &mut lowered.fns {
+            if let Some(w) = written.fns.iter().find(|w| w.name == l.name) {
+                self.params(&mut l.params, &w.params);
+                self.ty(&mut l.ret_ty, &w.ret_ty);
             }
         }
-        h.laws.iter().for_each(|l| self.law(l));
+        for l in &mut lowered.rules {
+            if let Some(w) = written.rules.iter().find(|w| w.name == l.name) {
+                self.params(&mut l.params, &w.params);
+                self.opt(&mut l.ret_ty, w.ret_ty.as_ref());
+            }
+        }
+        self.laws(&mut lowered.laws, &written.laws);
+    }
+
+    fn machine(&self, lowered: &mut core_ir::CoreMachine, written: &WrittenMachine<'a>) {
+        let decl = written.decl;
+        self.generics(&mut lowered.generic_params, &decl.generic_params);
+        self.opt(&mut lowered.abi, decl.abi.as_ref());
+        self.opt(&mut lowered.emits, decl.emits.as_ref());
+        for t in &mut lowered.tapes {
+            self.opt([&mut t.ty], self.tape(written.tapes, &t.name));
+        }
+        self.variants(&mut lowered.states, written.states);
+        let mut rules: BTreeMap<&str, VecDeque<&RuleDecl>> = BTreeMap::new();
+        for r in &written.rules {
+            rules.entry(&r.name).or_default().push_back(r);
+        }
+        for l in &mut lowered.rules {
+            let Some(w) = rules.get_mut(l.name.as_str()).and_then(VecDeque::pop_front) else {
+                continue;
+            };
+            let inputs = l.input.iter_mut().chain(&mut l.extra_inputs);
+            for ((_, l), (_, w)) in inputs.zip(w.input.iter().chain(&w.extra_inputs)) {
+                self.ty(l, w);
+            }
+            self.opt(&mut l.ret_ty, w.ret_ty.as_ref());
+        }
+    }
+
+    /// The helper `f` that calls the rule `w`: its last parameters are those of the rule, and the
+    /// last component of its result is the value that the rule returns.
+    fn rule_helper(&self, f: &mut core_ir::FnDecl, w: &RuleDecl) {
+        let inputs: Vec<_> = w.input.iter().chain(&w.extra_inputs).collect();
+        for (l, (_, w)) in f.params.iter_mut().rev().zip(inputs.into_iter().rev()) {
+            self.ty(&mut l.ty, w);
+        }
+        let Some(ret) = w.ret_ty.as_ref().filter(|t| **t != TypeExpr::Unit) else { return };
+        let mut t = &mut f.ret_ty;
+        if let TypeExpr::Option(x) = t {
+            t = x;
+        }
+        while let TypeExpr::Tuple(_, rest, more) = t {
+            if !*more {
+                self.ty(rest, ret);
+                return;
+            }
+            t = rest;
+        }
     }
 }
 
-/// The proper state sets in the signature of each declaration of `written`, except in the types of
-/// a `fn` or `query` that [`attach_state_sets`] changes.
-fn signature_state_sets(
-    written: &Program,
-    all: &BTreeMap<String, BTreeSet<String>>,
-) -> BTreeMap<DeclKey, SignatureStateSets> {
-    let groups: BTreeMap<&str, &[TapeDecl]> = written
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TopItem::TapesGroup { name, decls, .. } => Some((name.as_str(), decls.as_slice())),
-            _ => None,
-        })
-        .collect();
-    let mut sets = BTreeMap::new();
-    for item in &written.items {
-        let mut at = Places { all, out: BTreeMap::new() };
-        match item {
-            TopItem::Struct(s) => {
-                s.fields.iter().for_each(|f| at.add(format!("field.{}", f.name), &f.ty));
+/// The parts of a written machine.
+struct WrittenMachine<'a> {
+    decl: &'a MachineDecl,
+    tapes: &'a [TapeDecl],
+    states: &'a [VariantDecl],
+    rules: Vec<&'a RuleDecl>,
+}
+
+impl<'a> WrittenMachine<'a> {
+    fn of(decl: &'a MachineDecl) -> Self {
+        let mut m = Self { decl, tapes: &[], states: &[], rules: Vec::new() };
+        for item in &decl.items {
+            match item {
+                MachineItem::Tapes(ts, _) => m.tapes = ts,
+                MachineItem::States(vs, _) => m.states = vs,
+                MachineItem::Rule(r) => m.rules.push(r),
             }
-            TopItem::Enum(e) => at.variants(&e.variants),
-            TopItem::Fn(f) => at.generics(&f.generic_params),
-            TopItem::Machine(m) => {
-                at.generics(&m.generic_params);
-                m.abi.iter().for_each(|t| at.add("abi", t));
-                m.emits.iter().for_each(|t| at.add("emits", t));
-                for item in &m.items {
-                    match item {
-                        MachineItem::Tapes(ts, _) => at.tapes(ts, &groups),
-                        MachineItem::States(vs, _) => at.variants(vs),
-                        MachineItem::Rule(r) => {
-                            let inputs = r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t);
-                            at.list(&format!("rule.{}", r.name), inputs);
-                            if let Some(t) = &r.ret_ty {
-                                at.add(format!("rule.{}.return", r.name), t);
-                            }
-                        }
-                    }
+        }
+        m
+    }
+}
+
+/// Puts the proper state sets in the signatures of `written` into the types of `draft`, which
+/// omit them, so that digests, generators and evaluators read them there.
+///
+/// The declarations that composition synthesizes for a machine get the state sets of the machine.
+fn attach_state_sets(draft: &mut core_ir::CoreProgramData, written: &Program) {
+    fn by_name<'l, T>(ds: &'l mut [T], name: &str, of: fn(&T) -> &str) -> Option<&'l mut T> {
+        ds.iter_mut().find(|d| of(d) == name)
+    }
+    let sets = StateSets::of(written);
+    let mut machines = BTreeMap::new();
+    for item in &written.items {
+        match item {
+            TopItem::Struct(w) => {
+                if let Some(l) = by_name(&mut draft.structs, &w.name, |d| &d.name) {
+                    sets.generics(&mut l.generic_params, &w.generic_params);
+                    sets.fields(&mut l.fields, &w.fields);
                 }
             }
-            TopItem::Effect(h) | TopItem::Abi(h) => at.iface(h),
-            TopItem::Law(l) => at.law(l),
-            TopItem::LawGroup(g) => g.laws.iter().for_each(|l| at.law(l)),
-            TopItem::Relation(r) => at.list("param", r.params.iter().map(|p| &p.ty)),
-            TopItem::Refinement(r) => {
-                at.generics(&r.generic_params);
-                at.list("subject", [&r.impl_ty, &r.spec_ty]);
+            TopItem::Enum(w) => {
+                if let Some(l) = by_name(&mut draft.enums, &w.name, |d| &d.name) {
+                    sets.generics(&mut l.generic_params, &w.generic_params);
+                    sets.variants(&mut l.variants, &w.variants);
+                }
             }
-            TopItem::Const { ty, .. } => at.add("type", ty),
-            TopItem::Mapping(m) => at.list("type", [&m.src_ty, &m.dst_ty]),
-            TopItem::Query(_)
+            TopItem::Fn(w) => {
+                if let Some(l) = by_name(&mut draft.fns, &w.name, |d| &d.name) {
+                    sets.generics(&mut l.generic_params, &w.generic_params);
+                    sets.params(&mut l.params, &w.params);
+                    sets.ty(&mut l.ret_ty, &w.ret_ty);
+                }
+            }
+            TopItem::Query(w) => {
+                if let Some(l) = by_name(&mut draft.queries, &w.name, |d| &d.name) {
+                    sets.params(&mut l.params, &w.params);
+                    sets.ty(&mut l.ret_ty, &w.ret_ty);
+                }
+            }
+            TopItem::Machine(w) => {
+                let w = WrittenMachine::of(w);
+                if let Some(l) = by_name(&mut draft.machines, &w.decl.name, |d| &d.name) {
+                    sets.machine(l, &w);
+                }
+                machines.insert(w.decl.name.as_str(), w);
+            }
+            TopItem::Effect(w) => {
+                if let Some(l) = by_name(&mut draft.hooks, &w.name, |d| &d.name) {
+                    sets.iface(l, w);
+                }
+            }
+            TopItem::Abi(w) => {
+                if let Some(l) = by_name(&mut draft.abis, &w.name, |d| &d.name) {
+                    sets.iface(l, w);
+                }
+            }
+            TopItem::Law(w) => {
+                if let Some(l) = by_name(&mut draft.laws, &w.name, |d| &d.name) {
+                    sets.law(l, w);
+                }
+            }
+            TopItem::LawGroup(w) => {
+                if let Some(l) = by_name(&mut draft.law_groups, &w.name, |d| &d.name) {
+                    sets.laws(&mut l.laws, &w.laws);
+                }
+            }
+            TopItem::Relation(w) => {
+                if let Some(l) = by_name(&mut draft.relations, &w.name, |d| &d.name) {
+                    sets.params(&mut l.params, &w.params);
+                }
+            }
+            TopItem::Refinement(w) => {
+                if let Some(l) = by_name(&mut draft.refinements, &w.name, |d| &d.name) {
+                    sets.generics(&mut l.generic_params, &w.generic_params);
+                    sets.ty(&mut l.impl_ty, &w.impl_ty);
+                    sets.ty(&mut l.spec_ty, &w.spec_ty);
+                }
+            }
+            TopItem::Const { name, ty, .. } => {
+                if let Some(l) = by_name(&mut draft.consts, name, |d| &d.name) {
+                    sets.ty(&mut l.ty, ty);
+                }
+            }
+            TopItem::Mapping(w) => {
+                if let Some(l) = by_name(&mut draft.mappings, &w.name, |d| &d.name) {
+                    sets.ty(&mut l.src_ty, &w.src_ty);
+                    sets.ty(&mut l.dst_ty, &w.dst_ty);
+                }
+            }
+            // The tapes of a group have source types; each machine that spreads it has the lowered
+            // tapes with their state sets.
+            TopItem::TapesGroup { .. }
             | TopItem::Grammar(_)
-            | TopItem::TapesGroup { .. }
             | TopItem::TokensGroup { .. }
             | TopItem::Import { .. }
             | TopItem::UseLawGroup(_) => {}
         }
-        if !at.out.is_empty()
-            && let Some(key) = super::resolve::decl_key(item)
-        {
-            sets.insert(key, at.out);
-        }
     }
-    sets
+    sets.synthesized(draft, &machines);
 }
 
-/// Makes the digests of `draft` cover the proper state sets in the signatures of `written`, whose
-/// lowered types omit them.
-///
-/// The lowered types of a `fn` or `query` get their state sets back: every backend reads such a type
-/// as its machine. The other signatures only extend the digests, because the generators and decoders
-/// of values need the lowered type of each component. `instances` has the machine that each
-/// representation `struct` stands for; the `struct` changes with it.
-fn attach_state_sets(
-    draft: &mut super::core_ir::CoreProgramData,
-    written: &Program,
-    instances: &[(String, String)],
-) {
-    fn attach(lowered: &mut TypeExpr, written: &TypeExpr, all: &BTreeMap<String, BTreeSet<String>>) {
-        if let TypeExpr::MachineStates(m, states) = written {
-            if let TypeExpr::Named(n, _) = &**m
-                && all.get(n.as_str()) != Some(states)
-            {
-                let machine = std::mem::replace(lowered, TypeExpr::Unit);
-                *lowered = TypeExpr::MachineStates(Box::new(machine), states.clone());
+impl StateSets<'_> {
+    /// Restricts the declarations that composition synthesizes for `machines`, by machine name.
+    fn synthesized(
+        &self,
+        draft: &mut core_ir::CoreProgramData,
+        machines: &BTreeMap<&str, WrittenMachine<'_>>,
+    ) {
+        let sources: BTreeMap<&str, &str> = (draft.origins.structs.values())
+            .filter_map(|o| match o {
+                core_ir::StructOrigin::MachineInst(i) => Some((i.machine.as_str(), i.source.as_str())),
+                core_ir::StructOrigin::MachinePool { .. } => None,
+            })
+            .collect();
+        let written_of = |instance: &str| machines.get(sources.get(instance)?);
+        for s in &mut draft.structs {
+            let inst = draft.origins.machine_inst(&s.name);
+            if let Some(w) = inst.and_then(|i| written_of(&i.machine)) {
+                for f in &mut s.fields {
+                    self.opt([&mut f.ty], self.tape(w.tapes, &f.name));
+                }
             }
-            return;
         }
-        let mut written = written.clone();
-        for (l, w) in lowered.children_mut().zip(written.children_mut()) {
-            attach(l, w, all);
+        for e in &mut draft.enums {
+            let machine = draft.origins.machine_of_states(&e.name);
+            if let Some(w) = machine.and_then(written_of) {
+                self.variants(&mut e.variants, w.states);
+            }
         }
-    }
-    let all = declared_states(written);
-    let mut sets = signature_state_sets(written, &all);
-    for (repr, machine) in instances {
-        if let Some(of_machine) = sets.get(&(Ns::Machine, machine.clone())).cloned() {
-            sets.insert((Ns::Type, repr.clone()), of_machine);
+        for f in &mut draft.fns {
+            if let Some((machine, rule)) = draft.origins.fired_rule(&f.name)
+                && let Some(w) = written_of(machine)
+                && let Some(rule) = w.rules.iter().find(|r| r.name == rule)
+            {
+                self.rule_helper(f, rule);
+            }
         }
-    }
-    draft.decl_modules.set_state_sets(sets);
-    let mut signatures: BTreeMap<&str, (&[Param], &TypeExpr)> = BTreeMap::new();
-    for item in &written.items {
-        match item {
-            TopItem::Fn(f) => signatures.insert(&f.name, (&f.params, &f.ret_ty)),
-            TopItem::Query(q) => signatures.insert(&q.name, (&q.params, &q.ret_ty)),
-            _ => None,
-        };
-    }
-    let fns = draft.fns.iter_mut().map(|f| (&f.name, &mut f.params, &mut f.ret_ty));
-    let queries = draft.queries.iter_mut().map(|q| (&q.name, &mut q.params, &mut q.ret_ty));
-    for (name, params, ret_ty) in fns.chain(queries) {
-        if let Some((written, ret)) = signatures.get(name.as_str()) {
-            params.iter_mut().zip(*written).for_each(|(p, w)| attach(&mut p.ty, &w.ty, &all));
-            attach(ret_ty, ret, &all);
+        for origin in draft.origins.structs.values_mut() {
+            if let core_ir::StructOrigin::MachineInst(inst) = origin
+                && let Some(m) = draft.machines.iter().find(|m| m.name == inst.source)
+            {
+                inst.record_state_sets(m);
+            }
         }
     }
 }
@@ -1057,6 +1216,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     let mut synthesized_machines: BTreeSet<String> = BTreeSet::new();
     let mut synthesized_pools: BTreeSet<String> = BTreeSet::new();
     let mut synthesized_handlers: BTreeSet<String> = BTreeSet::new();
+    let mut origins = core_ir::CoreOrigins::default();
 
     let mut laws: Vec<LawDecl> = Vec::new();
     let mut queries = Vec::new();
@@ -1101,6 +1261,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
                 effects: &effect_map,
                 parent_hooks: $hooks,
                 fn_effects: &fn_effects,
+                origins: &mut origins,
                 synthesized_machines: &mut synthesized_machines,
                 synthesized_pools: &mut synthesized_pools,
                 synthesized_handlers: &mut synthesized_handlers,
@@ -1387,16 +1548,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     }
     let open_fns = templates.quantify(&mut structs, &mut enums, &mut fns);
     let reprs = templates.reprs(&synthesized_machines, &synthesized_pools, open_fns);
-    let instances: Vec<(String, String)> = reprs
-        .types
-        .iter()
-        .filter_map(|(repr, r)| match &r.source {
-            TypeExpr::Named(machine, _) if with_sets.is_some() => {
-                Some((repr.clone(), machine.clone()))
-            }
-            _ => None,
-        })
-        .collect();
+    templates.add_origins(&synthesized_machines, &synthesized_pools, &mut origins);
 
     if !deferred_fns.is_empty() {
         let check_one = |f: &FnDecl| -> Result<(), LangError> {
@@ -1607,9 +1759,10 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             modules,
         )?
     };
+    draft.origins = Box::new(origins);
     type_refs.attach(&mut draft);
     if let Some(written) = with_sets {
-        attach_state_sets(&mut draft, written, &instances);
+        attach_state_sets(&mut draft, written);
     }
     let core = match CoreProgram::seal_with_options(draft, build_smt_plan) {
         Ok(core) => core,
@@ -7456,7 +7609,7 @@ machine Door { states { Free, Held(Permit) } rule hold(p: Permit): Free -> Held(
             .structs
             .iter()
             .map(|s| s.name.as_str())
-            .filter(|n| n.ends_with("__Inst"))
+            .filter(|n| core.origins.machine_inst(n).is_some())
             .collect();
         reprs.sort_unstable();
         assert_eq!(reprs, ["Conn__Inst", "Fifo__4__Inst", "Fifo__5__Inst"]);
@@ -8123,6 +8276,91 @@ fn thru<T, H: Swap<T>>(h: H, x: T) -> (H, T) { let y = same(x); let p = sw(h, y)
                 table.defs[&(crate::lang::ast::DeclNamespace::Value, "f".to_owned())].transitive
             };
             assert_ne!(transitive("Conn::Open"), transitive("Conn::Closed"), "{decl}");
+        }
+    }
+
+    #[test]
+    fn synthesized_declarations_carry_their_origins() {
+        use crate::lang::core_ir::{EnumOrigin, FnOrigin, MachineFn, MachineFnRole as Role, StructOrigin};
+        let src = "effect Bus { fn read(a: U8) -> U8; }
+            machine Ram { tapes { m: U8 } rule read(a: U8) -> U8 { m: x => x } where { x } }
+            machine Cpu [Bus] {
+                tapes { a: U8 } rule step__call_x() { a: _ => Bus::read(1) }
+            }
+            machine Cell<const N: Nat> { tapes { v: U8 } rule set(k: U8) { v: _ => k } }
+            machine Job { tapes { n: U8 } states { Live, terminal Dead } rule tick: Live -> Dead { n: x => x } }
+            machine Board {
+                tapes { cpu: Cpu, ram: Ram, cell: Cell<4>, jobs: Pool<Job> }
+                rule go() { cpu: c => c1, ram: r => r1, cell: s => s.set(2), jobs: p => Pool::spawn(p, Job::init({ n: 1 })) }
+                where { let (c1, r1) = handle c.step__call_x() with Bus => r; }
+            }
+            test t {
+                Board::init({ cpu: Cpu::init({ a: 0 }), ram: Ram::init({ m: 7 }), cell: Cell::<4>::init({ v: 0 }), jobs: Pool::empty() }).go().last.tapes.cpu.a
+            }";
+        let program = elaborate_spec(src).expect("elaborates");
+        for core in [&program, program.executable().expect("closed")] {
+            let origins = &core.origins;
+            for f in &core.fns {
+                let synthesized = f.origin == FnOrigin::Synthesized;
+                assert_eq!(synthesized, origins.fns.contains_key(&f.name), "{}", f.name);
+            }
+            let role = |name: &str| {
+                let MachineFn { machine, role } = &origins.fns[name];
+                (machine.as_str(), role.clone())
+            };
+            let fires = |rule: &str| Role::Rule { rule: rule.to_owned() };
+            assert_eq!(role("Ram__call_read"), ("Ram", fires("read")));
+            assert_eq!(role("Job__is_terminal"), ("Job", Role::IsTerminal));
+            assert_eq!(role("Job__step_once"), ("Job", Role::StepOnce));
+            assert_eq!(role("Pool__Job__empty"), ("Job", Role::PoolEmpty));
+            assert_eq!(role("Pool__Job__spawn"), ("Job", Role::PoolSpawn));
+            assert_eq!(role("Pool__Job__prune"), ("Job", Role::PoolPrune));
+            let handled: Vec<_> = (origins.fns.values())
+                .filter(|f| matches!(f.role, Role::HandledRule { .. }))
+                .collect();
+            let handlers = vec![("Bus".to_owned(), "Ram".to_owned())];
+            let step = Role::HandledRule { rule: "step__call_x".to_owned(), handlers };
+            assert_eq!(handled, [&MachineFn { machine: "Cpu".to_owned(), role: step }]);
+            assert_eq!(
+                origins.enums["Job__State"],
+                EnumOrigin::MachineState { machine: "Job".to_owned() }
+            );
+            assert_eq!(
+                origins.structs["Pool__Job"],
+                StructOrigin::MachinePool { machine: "Job".to_owned() }
+            );
+            let cells: Vec<_> = (origins.structs.values())
+                .filter_map(|o| match o {
+                    StructOrigin::MachineInst(i) if i.source == "Cell" => Some(i),
+                    _ => None,
+                })
+                .collect();
+            let [cell] = cells[..] else { panic!("{cells:?}") };
+            assert!(matches!(&cell.args[..], [TypeExpr::ConstNat(n)] if n.is_lit() == Some(4)));
+            let set = (origins.fns.iter()).find(|(_, f)| f.role == fires("set")).expect("set");
+            assert_eq!(origins.rule_helper(set.0), Some((cell.machine.as_str(), "set")));
+        }
+    }
+
+    /// `Sw<Conn::Open>` and `Sw<Conn>` have one representation, so the digest covers the state
+    /// sets in the arguments of the machine.
+    #[test]
+    fn a_state_set_in_a_machine_argument_changes_the_digest() {
+        let digest = |decl: &str, ty: &str| {
+            let sw = "machine Sw<T> { tapes { v: T } rule put(x: T) { v: _ => x } }\n";
+            let src = format!("{CONN}{sw}{}", decl.replace('$', ty));
+            elaborate_spec(&src).unwrap_or_else(|e| panic!("{e}: {src}")).semantic_digest.clone()
+        };
+        for decl in [
+            "fn f(s: Sw<$>) -> Sw<$> { s }",
+            "struct S { s: Option<Sw<$>> }",
+            "machine M { tapes { s: Sw<$> } }",
+            "machine M { tapes { s: Sw<Sw<$>> } }",
+        ] {
+            let (any, open, closed) =
+                (digest(decl, "Conn"), digest(decl, "Conn::Open"), digest(decl, "Conn::Closed"));
+            assert_ne!(open, closed, "{decl}");
+            assert_ne!(open, any, "{decl}");
         }
     }
 

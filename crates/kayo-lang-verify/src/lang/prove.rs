@@ -4115,10 +4115,10 @@ fn stub_const_expr(ty: &TypeExpr, core: &CoreProgram, depth: usize) -> Option<as
             sp,
         )),
         TypeExpr::Named(name, args) if args.is_empty() => stub_named_const_expr(name, core, depth),
+        TypeExpr::MachineStates(machine, _) => stub_const_expr(machine, core, depth),
         TypeExpr::Trace(_)
         | TypeExpr::Pool(_)
         | TypeExpr::Named(..)
-        | TypeExpr::MachineStates(..)
         | TypeExpr::ConstNat(_) => None,
     }
 }
@@ -4127,12 +4127,14 @@ fn stub_variant(v: &super::core_ir::VariantDecl) -> ast::VariantDecl {
     let sp = Span::default();
     let kind = match &v.kind {
         super::core_ir::VariantKind::Unit => ast::VariantKind::Unit,
-        super::core_ir::VariantKind::Tuple(ts) => ast::VariantKind::Tuple(ts.clone()),
+        super::core_ir::VariantKind::Tuple(ts) => {
+            ast::VariantKind::Tuple(ts.iter().map(TypeExpr::erased_states).collect())
+        },
         super::core_ir::VariantKind::Struct(fs) => ast::VariantKind::Struct(
             fs.iter()
                 .map(|f| ast::FieldDecl {
                     name: f.name.clone(),
-                    ty: f.ty.clone(),
+                    ty: f.ty.erased_states(),
                     span: sp,
                 })
                 .collect(),
@@ -4152,7 +4154,7 @@ fn stub_params(params: &[super::core_ir::Param]) -> Vec<ast::Param> {
         .iter()
         .map(|p| ast::Param {
             name: p.name.clone(),
-            ty: p.ty.clone(),
+            ty: p.ty.erased_states(),
             span: sp,
         })
         .collect()
@@ -4174,7 +4176,7 @@ fn stub_iface_decl(iface: &super::core_ir::CoreIface, kind: ast::IfaceKind) -> a
             .map(|f| ast::HookFnSig {
                 name: f.name.clone(),
                 params: stub_params(&f.params),
-                ret_ty: f.ret_ty.clone(),
+                ret_ty: f.ret_ty.erased_states(),
                 functional: false,
                 span: sp,
             })
@@ -4185,7 +4187,7 @@ fn stub_iface_decl(iface: &super::core_ir::CoreIface, kind: ast::IfaceKind) -> a
             .map(|r| ast::AbiRuleSig {
                 name: r.name.clone(),
                 params: stub_params(&r.params),
-                ret_ty: r.ret_ty.clone(),
+                ret_ty: r.ret_ty.as_ref().map(TypeExpr::erased_states),
                 span: sp,
             })
             .collect(),
@@ -4204,7 +4206,7 @@ fn stub_machine_decl(m: &super::core_ir::CoreMachine) -> ast::MachineDecl {
                 .map(|t| ast::TapeDecl::Field {
                     name: t.name.clone(),
                     readonly: t.readonly,
-                    ty: t.ty.clone(),
+                    ty: t.ty.erased_states(),
                     span: sp,
                 })
                 .collect(),
@@ -4222,7 +4224,7 @@ fn stub_machine_decl(m: &super::core_ir::CoreMachine) -> ast::MachineDecl {
         generic_params: m.generic_params.iter().map(stub_generic_param).collect(),
         abi: None,
         hooks: m.hooks.clone(),
-        emits: m.emits.clone(),
+        emits: m.emits.as_ref().map(TypeExpr::erased_states),
         items: m_items,
         stuck: Vec::new(),
         span: sp,
@@ -4243,7 +4245,7 @@ fn stub_program_from_core(core: &CoreProgram, law_decl: ast::LawDecl) -> ast::Pr
                 .iter()
                 .map(|f| ast::FieldDecl {
                     name: f.name.clone(),
-                    ty: f.ty.clone(),
+                    ty: f.ty.erased_states(),
                     span: sp,
                 })
                 .collect(),
@@ -4262,7 +4264,7 @@ fn stub_program_from_core(core: &CoreProgram, law_decl: ast::LawDecl) -> ast::Pr
         if let Some(value) = stub_const_expr(&c.ty, core, 0) {
             items.push(ast::TopItem::Const {
                 name: c.name.clone(),
-                ty: c.ty.clone(),
+                ty: c.ty.erased_states(),
                 value,
                 span: sp,
             });
@@ -4297,7 +4299,7 @@ fn stub_program_from_core(core: &CoreProgram, law_decl: ast::LawDecl) -> ast::Pr
             decreases: None,
             requires: None,
             params: stub_params(&f.params),
-            ret_ty: f.ret_ty.clone(),
+            ret_ty: f.ret_ty.erased_states(),
             body: stub_undef_expr(),
             span: sp,
         })));

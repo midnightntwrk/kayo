@@ -51,6 +51,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         fn_effects: _,
         fn_recursion: _,
         cov_site_digest: _,
+        origins: _,
     } = &**base;
     let CoreProgramData {
         smt: _,
@@ -80,6 +81,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         fn_effects: _,
         fn_recursion: _,
         cov_site_digest: _,
+        origins: _,
     } = &**other;
 
     b_structs == o_structs

@@ -63,7 +63,7 @@ use kayo_dsl::lang::hillclimb::{
     generate_core_mutants, run_core_ir_mutations, run_differential_mutants,
     run_metamorphic_properties,
 };
-use kayo_dsl::lang::project::{HookReplayError, load_project};
+use kayo_dsl::lang::project::{HookReplayError, WasmHooks, load_project};
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
 use kayo_dsl::lang::{
     LangError, build_spec_component_bytes, elaborate_project_or_path,
@@ -1809,6 +1809,20 @@ fn run_dsl_run_component(
     ))
 }
 
+/// The program at `target`, and the hook runtimes of its `kayo.toml` when it is a project.
+fn load_run_target(target: &Path) -> Result<(kayo_dsl::lang::core_ir::CoreProgram, WasmHooks), CliError> {
+    if (target.is_dir() && target.join("kayo.toml").is_file())
+        || target.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        let proj = load_project(target)?;
+        let hooks = proj.load_wasm_hooks()?;
+        Ok((proj.core, hooks))
+    } else {
+        let core = elaborate_project_or_path(target)?;
+        Ok((core, BTreeMap::new()))
+    }
+}
+
 fn run_dsl_run(
     target: &Path,
     legs_csv: &str,
@@ -1821,16 +1835,7 @@ fn run_dsl_run(
             parsed_legs.push(leg);
         }
     }
-    let (core, wasm_hooks) = if (target.is_dir() && target.join("kayo.toml").is_file())
-        || target.file_name().is_some_and(|n| n == "kayo.toml")
-    {
-        let proj = load_project(target)?;
-        let hooks = proj.load_wasm_hooks()?;
-        (proj.core, hooks)
-    } else {
-        let core = elaborate_project_or_path(target)?;
-        (core, BTreeMap::new())
-    };
+    let (core, wasm_hooks) = load_run_target(target)?;
     let results = compare_core_all_tests_with_hooks(&core, &parsed_legs, &wasm_hooks);
     let mut clean = !results.is_empty() && !parsed_legs.is_empty();
     for (_, outcomes) in &results {

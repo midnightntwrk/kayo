@@ -3954,43 +3954,50 @@ pub fn branch_records(program: &CoreProgram) -> Vec<BranchRecord> {
 fn collect_pool_machines_in_program(program: &CoreProgram, out: &mut BTreeSet<String>) {
     for m in &program.machines {
         for t in &m.tapes {
-            collect_pool_in_type(&t.ty, out);
+            collect_pool_in_type(&t.ty, &program.origins, out);
         }
     }
     for s in &program.structs {
         for f in &s.fields {
-            collect_pool_in_type(&f.ty, out);
+            collect_pool_in_type(&f.ty, &program.origins, out);
         }
     }
     for f in &program.fns {
         for p in &f.params {
-            collect_pool_in_type(&p.ty, out);
+            collect_pool_in_type(&p.ty, &program.origins, out);
         }
-        collect_pool_in_type(&f.ret_ty, out);
+        collect_pool_in_type(&f.ret_ty, &program.origins, out);
     }
 }
 
-fn collect_pool_in_type(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+fn collect_pool_in_type(
+    ty: &TypeExpr,
+    origins: &crate::lang::core_ir::CoreOrigins,
+    out: &mut BTreeSet<String>,
+) {
     match ty {
         TypeExpr::Pool(inner) => {
             if let TypeExpr::Named(m, _) = inner.as_ref() {
                 out.insert(m.clone());
             }
-            collect_pool_in_type(inner, out);
+            collect_pool_in_type(inner, origins, out);
         }
         TypeExpr::Map(a, b) => {
             if let TypeExpr::Named(s, _) = b.as_ref()
-                && let Some(m) = s.strip_suffix("__State")
+                && let Some(m) = origins.machine_of_states(s)
             {
                 out.insert(m.to_owned());
             }
-            collect_pool_in_type(a, out);
-            collect_pool_in_type(b, out);
+            collect_pool_in_type(a, origins, out);
+            collect_pool_in_type(b, origins, out);
         }
-        TypeExpr::Option(a) | TypeExpr::List(a) | TypeExpr::Set(a) => collect_pool_in_type(a, out),
+        TypeExpr::Option(a)
+        | TypeExpr::List(a)
+        | TypeExpr::Set(a)
+        | TypeExpr::MachineStates(a, _) => collect_pool_in_type(a, origins, out),
         TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, _) => {
-            collect_pool_in_type(a, out);
-            collect_pool_in_type(b, out);
+            collect_pool_in_type(a, origins, out);
+            collect_pool_in_type(b, origins, out);
         }
         _ => {}
     }

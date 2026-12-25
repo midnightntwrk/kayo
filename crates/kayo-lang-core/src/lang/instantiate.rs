@@ -16,7 +16,8 @@ use super::ast::{BinOp, ConstNatExpr, DeclNamespace, TypeExpr};
 use super::core_ir::{
     BinaryMode, CalleeTarget, CoreFieldPat, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine,
     CoreProgram, CoreProgramData, CoreTy, CtorOwner, Expr, FnDecl, GrammarItem, IntWidth, LawBody,
-    MachineRef, Pat, QualTarget, QueryClause, VariantKind, WhereClause,
+    EnumOrigin, MachineFn, MachineFnRole, MachineInst, MachineRef, Pat, QualTarget, QueryClause,
+    StructOrigin, VariantKind, WhereClause,
 };
 use super::resolve::{CONST_NAT_OUT_OF_RANGE, const_nat_refusal};
 use super::span::{LangError, Span};
@@ -127,8 +128,9 @@ impl InstantiationSpec {
             .structs
             .iter()
             .filter(|s| s.generic_params.is_empty())
-            .filter_map(|s| machine_of_repr(&s.name))
-            .filter_map(|instance| generic.iter().find_map(|n| Self::demangled(n, instance)))
+            .filter_map(|s| program.origins.machine_inst(&s.name))
+            .filter(|inst| generic.contains(inst.source.as_str()))
+            .map(|inst| Self::machine(inst.source.clone(), inst.args.clone()))
             .collect()
     }
 
@@ -833,7 +835,7 @@ struct OpenPart {
     /// Parameters of the declaration.
     params: Vec<String>,
     /// What the name of the declaration appends to the name of the instance.
-    suffix: &'static str,
+    suffix: String,
 }
 
 impl OpenParts {
@@ -847,35 +849,33 @@ impl OpenParts {
             return Self::default();
         }
         let generic: Vec<&str> = generic.map(|m| m.name.as_str()).collect();
-        let structs = data
+        let insts: BTreeMap<&str, &MachineInst> = data
             .structs
             .iter()
-            .map(|d| (&d.name, &d.generic_params, "__Inst"));
-        let enums = data
-            .enums
-            .iter()
-            .map(|d| (&d.name, &d.generic_params, "__State"));
-        let parts = structs
-            .chain(enums)
-            .filter(|(_, params, _)| !params.is_empty());
-        Self(
-            parts
-                .filter_map(|(name, params, suffix)| {
-                    let instance = name.strip_suffix(suffix)?;
-                    let mut specs = generic.iter();
-                    let machine = specs.find_map(|n| InstantiationSpec::demangled(n, instance))?;
-                    let params = CoreGenericParam::names(params);
-                    Some((
-                        name.clone(),
-                        OpenPart {
-                            machine,
-                            params,
-                            suffix,
-                        },
-                    ))
-                })
-                .collect(),
-        )
+            .filter_map(|s| data.origins.machine_inst(&s.name))
+            .map(|inst| (inst.machine.as_str(), inst))
+            .collect();
+        let structs = data.structs.iter().map(|d| {
+            let inst = data.origins.machine_inst(&d.name);
+            (&d.name, &d.generic_params, inst)
+        });
+        let enums = data.enums.iter().map(|d| {
+            let machine = data.origins.machine_of_states(&d.name);
+            (&d.name, &d.generic_params, machine.and_then(|m| insts.get(m).copied()))
+        });
+        let parts = structs.chain(enums).filter_map(|(name, params, inst)| {
+            let inst = inst?;
+            if params.is_empty() || !generic.contains(&inst.source.as_str()) {
+                return None;
+            }
+            let part = OpenPart {
+                machine: InstantiationSpec::machine(inst.source.clone(), inst.args.clone()),
+                params: CoreGenericParam::names(params),
+                suffix: name.strip_prefix(inst.machine.as_str())?.to_owned(),
+            };
+            Some((name.clone(), part))
+        });
+        Self(parts.collect())
     }
 
     fn contains(&self, name: &str) -> bool {
@@ -884,6 +884,17 @@ impl OpenParts {
 
     /// Name of the declaration that `name` applied to the closed `args` is.
     fn close(&self, name: &str, args: &[TypeExpr], generic: &BTreeSet<String>) -> Option<String> {
+        let machine = self.close_machine(name, args, generic)?;
+        Some(machine.mangled_name() + &self.0.get(name)?.suffix)
+    }
+
+    /// The machine instance that the declaration `name` applied to the closed `args` stands for.
+    fn close_machine(
+        &self,
+        name: &str,
+        args: &[TypeExpr],
+        generic: &BTreeSet<String>,
+    ) -> Option<InstantiationSpec> {
         let part = self.0.get(name)?;
         if args.len() != part.params.len() {
             return None;
@@ -893,7 +904,7 @@ impl OpenParts {
         for a in &mut machine.args {
             super::resolve::substitute(a, &part.params, &args).ok()?;
         }
-        Some(machine.mangled_name() + part.suffix)
+        Some(machine)
     }
 }
 
@@ -956,6 +967,8 @@ fn edit_values(t: &mut TypeExpr, f: &dyn Fn(&str, &[TypeExpr]) -> Option<TypeExp
 struct ClosedParts {
     structs: BTreeMap<String, super::core_ir::StructDecl>,
     enums: BTreeMap<String, super::core_ir::EnumDecl>,
+    /// The open declaration that each closed one is made from, and the machine it stands for.
+    made_from: BTreeMap<String, (String, InstantiationSpec)>,
 }
 
 impl ClosedParts {
@@ -967,10 +980,9 @@ impl ClosedParts {
         templates: &Templates,
         queue: &mut Vec<InstantiationSpec>,
     ) -> Result<(), LangError> {
-        let Some(name) = templates
-            .open
-            .close(&spec.name, &spec.args, &templates.machines)
-        else {
+        let closed = (templates.open.close(&spec.name, &spec.args, &templates.machines))
+            .zip(templates.open.close_machine(&spec.name, &spec.args, &templates.machines));
+        let Some((name, machine)) = closed else {
             return Err(unknown(spec));
         };
         if declares(data, &name)
@@ -979,6 +991,7 @@ impl ClosedParts {
         {
             return Ok(());
         }
+        self.made_from.insert(name.clone(), (spec.name.clone(), machine));
         if let Some(s) = data.structs.iter().find(|s| s.name == spec.name) {
             let subst = Subst::new(&spec.name, &s.generic_params, &spec.args)?;
             let mut s = s.clone();
@@ -1003,23 +1016,15 @@ impl ClosedParts {
         Ok(())
     }
 
-    fn add_to(self, draft: &mut CoreProgramData, templates: &Templates) {
-        let owner = |name: &str| {
-            let open = |(_, p): &(&String, &OpenPart)| {
-                name.strip_suffix(p.suffix)
-                    .is_some_and(|i| InstantiationSpec::demangled(&p.machine.name, i).is_some())
-            };
-            templates.open.0.iter().find(open).map(|(n, _)| n.clone())
-        };
-        let names: Vec<_> = self
-            .structs
-            .keys()
-            .chain(self.enums.keys())
-            .cloned()
-            .collect();
-        for name in names {
-            if let Some(open) = owner(&name) {
-                inherit_ownership(draft, DeclNamespace::Type, &open, &name);
+    fn add_to(self, draft: &mut CoreProgramData) {
+        for (name, (open, spec)) in self.made_from {
+            inherit_ownership(draft, DeclNamespace::Type, &open, &name);
+            let machine = spec.mangled_name();
+            if let Some(inst) = draft.origins.machine_inst(&open) {
+                let inst = MachineInst { machine, args: spec.args, ..inst.clone() };
+                draft.origins.structs.insert(name, StructOrigin::MachineInst(inst));
+            } else {
+                draft.origins.enums.insert(name, EnumOrigin::MachineState { machine });
             }
         }
         draft.structs.extend(self.structs.into_values());
@@ -1041,6 +1046,33 @@ fn variant_types_mut(variants: &mut [super::core_ir::VariantDecl]) -> Vec<&mut T
 }
 
 impl Templates {
+    /// What the instance `spec` of a synthesized function stands for.
+    fn fn_origin(&self, spec: &InstantiationSpec, data: &CoreProgramData) -> Option<MachineFn> {
+        let mut origin = data.origins.fns.get(&spec.name)?.clone();
+        let template = data.fns.iter().find(|f| f.name == spec.name)?;
+        let close = |machine: &mut String| {
+            let repr = machine_repr_name(machine);
+            let Some(part) = self.open.0.get(&repr) else { return };
+            let arg = |p: &String| {
+                let at = template.generic_params.iter().position(|q| q.name() == p)?;
+                spec.args.get(at).cloned()
+            };
+            let args = part.params.iter().map(arg).collect::<Option<Vec<_>>>();
+            if let Some(closed) =
+                args.and_then(|args| self.open.close_machine(&repr, &args, &self.machines))
+            {
+                *machine = closed.mangled_name();
+            }
+        };
+        close(&mut origin.machine);
+        if let MachineFnRole::HandledRule { handlers, .. } = &mut origin.role {
+            for (_, handler) in handlers {
+                close(handler);
+            }
+        }
+        Some(origin)
+    }
+
     fn redirect(&self, t: &mut TypeExpr, params: &[String], queue: &mut Vec<InstantiationSpec>) {
         redirect(t, params, self.instances(), queue);
     }
@@ -2398,7 +2430,7 @@ impl CoreProgram {
         queue.extend(calls.finish());
         let (done, parts, part_fns) =
             instantiate_machines(data, &templates, queue, fn_instances.len())?;
-        parts.add_to(&mut draft, &templates);
+        parts.add_to(&mut draft);
         let mut instances = Instances::new();
         for (mangled, (spec, _)) in &done {
             instances
@@ -2412,25 +2444,37 @@ impl CoreProgram {
         }
         draft.machines.extend(done.into_values().map(|(_, m)| m));
         specialize_all_laws(&mut draft, &instances, data, &templates, open)?;
-        for (spec, f) in fn_instances
-            .into_iter()
-            .chain(part_fns.iter().map(|(s, f)| (s, f.clone())))
-        {
-            if draft.fns.contains(&f) {
-                continue;
-            }
-            if declares(&draft, &f.name) {
-                return Err(collision(&f.name));
-            }
-            inherit_ownership(&mut draft, DeclNamespace::Value, &spec.name, &f.name);
-            draft.fns.push(f);
-        }
+        let fn_instances = fn_instances.into_iter().chain(part_fns.iter().map(|(s, f)| (s, f.clone())));
+        add_fn_instances(&mut draft, fn_instances, data, &templates)?;
         if open.is_none() {
             refuse_open_references(&mut draft, &instances)?;
         }
         erase_indices(&mut draft);
         Self::seal(draft)
     }
+}
+
+/// Declares each instance of a `fn` that `draft` does not have yet.
+fn add_fn_instances<'s>(
+    draft: &mut CoreProgramData,
+    fn_instances: impl Iterator<Item = (&'s InstantiationSpec, FnDecl)>,
+    data: &CoreProgramData,
+    templates: &Templates,
+) -> Result<(), LangError> {
+    for (spec, f) in fn_instances {
+        if draft.fns.contains(&f) {
+            continue;
+        }
+        if declares(draft, &f.name) {
+            return Err(collision(&f.name));
+        }
+        inherit_ownership(draft, DeclNamespace::Value, &spec.name, &f.name);
+        if let Some(origin) = templates.fn_origin(spec, data) {
+            draft.origins.fns.insert(f.name.clone(), origin);
+        }
+        draft.fns.push(f);
+    }
+    Ok(())
 }
 
 /// Machine instances by name, and the representations and functions that they name.

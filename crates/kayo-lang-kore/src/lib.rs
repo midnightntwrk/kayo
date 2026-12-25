@@ -542,10 +542,7 @@ fn format_type_expr(ty: &kayo_lang_core::lang::core_ir::TypeExpr) -> String {
             }
         }
         TypeExpr::ConstNat(expr) => expr.to_string(),
-        TypeExpr::MachineStates(m, states) => {
-            let states: Vec<&str> = states.iter().map(String::as_str).collect();
-            format!("{}::{{{}}}", format_type_expr(m), states.join(", "))
-        }
+        TypeExpr::MachineStates(m, _) => format_type_expr(m),
     }
 }
 

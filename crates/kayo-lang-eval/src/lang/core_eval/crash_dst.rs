@@ -457,9 +457,11 @@ fn params(r: &RuleDecl) -> Vec<&TypeExpr> {
 }
 
 /// Machine of a tape with a machine type.
-fn instance_machine(ty: &TypeExpr) -> Option<&str> {
-    match ty {
-        TypeExpr::Named(n, _) => Some(n.strip_suffix("__Inst").unwrap_or(n)),
+fn instance_machine<'a>(program: &'a CoreProgram, ty: &'a TypeExpr) -> Option<&'a str> {
+    match ty.unrestricted() {
+        TypeExpr::Named(n, _) => {
+            Some(program.origins.machine_inst(n).map_or(n, |inst| &inst.machine))
+        }
         _ => None,
     }
 }
@@ -480,10 +482,10 @@ impl<'a> TapeRule<'a> {
     ) -> Result<Self, String> {
         let ty = imp.tapes.iter().find(|t| t.name == tape).map(|t| &t.ty);
         let machine = ty
-            .and_then(instance_machine)
+            .and_then(|ty| instance_machine(program, ty))
             .ok_or_else(|| format!("`{}` has no machine tape `{tape}`", imp.name))?;
-        let name = format!("{machine}__call_{rule}");
-        let helper = program.fns.iter().find(|f| f.name == name);
+        let fires = |f: &&FnDecl| program.origins.rule_helper(&f.name) == Some((machine, rule));
+        let helper = program.fns.iter().find(fires);
         helper
             .map(|helper| Self { tape, rule, helper })
             .ok_or_else(|| format!("`{machine}` has no executable rule `{rule}`"))
@@ -626,23 +628,6 @@ impl Origin {
     }
 }
 
-/// Decodes `compose::synth::specialization_name`: `__handle_<len1>_<cpu>_<len2>_<method>...`.
-fn parse_handle_specialization(callee: &str) -> Option<(&str, &str)> {
-    fn take_len_prefixed(s: &str) -> Option<(&str, &str)> {
-        let rest = s.strip_prefix('_')?;
-        let (len_str, after_len) = rest.split_once('_')?;
-        let len: usize = len_str.parse().ok()?;
-        if after_len.len() < len || !after_len.is_char_boundary(len) {
-            return None;
-        }
-        Some((&after_len[..len], &after_len[len..]))
-    }
-    let rest = callee.strip_prefix("__handle")?;
-    let (cpu, rest) = take_len_prefixed(rest)?;
-    let (method, _) = take_len_prefixed(rest)?;
-    Some((cpu, method))
-}
-
 type Origins = HashMap<u32, Origin>;
 
 /// Static count of the calls in one rule that change a tape.
@@ -696,7 +681,7 @@ impl<'a> Mutations<'a> {
 
     fn is_machine_tape(&self, machine: &CoreMachine, tape: &str) -> bool {
         let tape = machine.tapes.iter().find(|t| t.name == tape);
-        tape.and_then(|t| instance_machine(&t.ty))
+        tape.and_then(|t| instance_machine(self.program, &t.ty))
             .is_some_and(|of| self.program.machines.iter().any(|m| m.name == of))
     }
 
@@ -783,14 +768,14 @@ impl<'a> Mutations<'a> {
                         total += n;
                         low = low.min(l);
                     }
-                    if let Some((machine, name)) = callee.split_once("__call_") {
+                    if let Some((machine, name)) = this.program.origins.rule_helper(callee) {
                         if machine == of {
                             let n = this.changes(machine, name);
                             total += if in_loop && n > 0 { n.max(2) } else { n };
                         }
                         return (total, low);
                     }
-                    if let Some((machine, name)) = parse_handle_specialization(callee)
+                    if let Some((machine, name)) = this.program.origins.fired_rule(callee)
                         && machine == of
                     {
                         let n = this.changes(machine, name);
@@ -799,7 +784,7 @@ impl<'a> Mutations<'a> {
                     }
                     if let Some(f) = this.program.fns.iter().find(|f| f.name == *callee) {
                         if let Some(pos) = visiting_fns.iter().position(|name| name == callee) {
-                            if f.params.iter().any(|p| instance_machine(&p.ty) == Some(of)) {
+                            if f.params.iter().any(|p| instance_machine(this.program, &p.ty) == Some(of)) {
                                 total += 2;
                             }
                             low = low.min(pos);
@@ -832,7 +817,7 @@ impl<'a> Mutations<'a> {
             });
             (total, low)
         }
-        let Some(of) = instance_machine(ty) else {
+        let Some(of) = instance_machine(self.program, ty) else {
             return 0;
         };
         if !self.program.machines.iter().any(|m| m.name == of) {
@@ -916,7 +901,7 @@ impl<'a> Mutations<'a> {
         let Some((tape, mutations, lost)) = args.iter().find_map(Origin::tape) else {
             return Origin::Other;
         };
-        let rule = callee.split_once("__call_").and_then(|(machine, rule)| {
+        let rule = self.program.origins.rule_helper(callee).and_then(|(machine, rule)| {
             let machine = self.program.machines.iter().find(|m| m.name == machine)?;
             Some((machine, machine.rules.iter().find(|r| r.name == rule)?))
         });
@@ -941,7 +926,7 @@ impl<'a> Mutations<'a> {
         let Some(f) = self.program.fns.iter().find(|f| f.name == callee) else {
             return Origin::Other;
         };
-        let handle_added = parse_handle_specialization(callee)
+        let handle_added = (self.program.origins.fired_rule(callee))
             .and_then(|(cpu, method)| {
                 let (inst_tape, inst_mut, inst_lost) = args.first()?.tape()?;
                 Some((inst_tape, inst_mut + self.changes(cpu, method), inst_lost))
@@ -2408,14 +2393,14 @@ fn push_new<T: PartialEq>(out: &mut Vec<T>, item: T) {
 }
 
 fn machine_of<'a>(program: &'a CoreProgram, ty: &TypeExpr) -> Option<&'a CoreMachine> {
-    match ty {
+    match ty.unrestricted() {
         TypeExpr::Named(n, args) if args.is_empty() => program.machines.iter().find(|m| m.name == *n),
         _ => None,
     }
 }
 
 fn type_label(ty: &TypeExpr) -> String {
-    match ty {
+    match ty.unrestricted() {
         TypeExpr::Named(n, _) => n.clone(),
         other => format!("{other:?}"),
     }

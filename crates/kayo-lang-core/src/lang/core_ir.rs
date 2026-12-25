@@ -8,7 +8,7 @@
 //! verified representation.
 
 pub use super::core_nodes::*;
-pub use crate::lang::ast::{FormatDirective, FormatTarget};
+pub use crate::lang::ast::{AdmittedStates, FormatDirective, FormatTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -865,6 +865,9 @@ pub struct CoreProgramData {
     pub decl_modules: DeclModules,
     /// Declarations explicitly marked `pub` (mapped to Lean `@[expose]`).
     pub pub_decls: BTreeSet<DeclKey>,
+    /// What each declaration synthesized by machine composition stands for.
+    #[serde(skip)]
+    pub origins: Box<CoreOrigins>,
     /// Constants named by the type indices of tests and of declarations without `type_refs`.
     #[serde(skip)]
     pub other_type_refs: BTreeSet<String>,
@@ -938,6 +941,7 @@ impl CoreProgramData {
             modules: _,
             decl_modules: _,
             pub_decls: _,
+            origins: _,
             other_type_refs: _,
             fn_effects: _,
             fn_recursion: _,
@@ -1146,6 +1150,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         super::lower::order_and_check_const_cycles(&mut data)?;
         super::const_eval::refresh_nat_values(&mut data);
+        data.origins.retain_declared(&data.structs, &data.enums, &data.fns);
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
         let (verify_res, (table, analysis)) = kayo_par::join(
             || -> Result<(), super::LangError> {

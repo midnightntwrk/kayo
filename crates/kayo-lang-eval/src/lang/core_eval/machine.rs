@@ -3,6 +3,7 @@
 
 use super::expr::eval_expr;
 use super::pattern::{Scope, match_field_pats, match_into};
+use super::state_sets::SoundnessFault;
 use super::stdlib::coerce_type;
 use super::{
     Boundary, Env, EvalFlow, EvalOutcome, NormativeLimits, StepFlow, StepResult, Val,
@@ -12,7 +13,7 @@ use crate::lang::val::{CtorStructVal, CtorVal, StepVal};
 use crate::lang::val::ListVal;
 use crate::lang::core_ir::CoreMachine;
 use crate::lang::core_ir::{
-    CoreProgram, Expr, FieldPat, HandleArm, Pat, RuleDecl, StatePat, StateTrans, TypeExpr,
+    CoreOrigins, CoreProgram, CoreTape, Expr, FieldPat, HandleArm, Pat, RuleDecl, StatePat, StateTrans, TypeExpr,
     WhereClause,
 };
 use crate::lang::u256::KayoU256;
@@ -159,7 +160,7 @@ fn record_actions(
     let Some(&m) = w.machines.get(machine) else {
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
-    if let Err(flow) = coerce_tapes(m, &mut tapes) {
+    if let Err(flow) = coerce_tapes(m, &mut tapes, w) {
         return flow;
     }
     let mut last = Val::step(StepVal {
@@ -221,17 +222,30 @@ fn record_actions(
     EvalFlow::Ok(last)
 }
 
+/// Coerces `v` to the type of the tape `t` of `m` and checks its machine state sets.
+fn coerced_tape(
+    m: &CoreMachine,
+    t: &CoreTape,
+    v: Val,
+    w: &World<'_>,
+) -> Result<Val, SoundnessFault> {
+    let v = coerce_type(&t.ty, v);
+    w.check_state_set(&v, &t.ty, || format!("tape `{}` of `{}`", t.name, m.name))?;
+    Ok(v)
+}
+
 /// Coerces `tapes` to the tape types of `m`; refuses a missing or an unknown tape.
 pub(super) fn coerce_tapes(
     m: &CoreMachine,
     tapes: &mut BTreeMap<String, Val>,
+    w: &World<'_>,
 ) -> Result<(), EvalFlow> {
     if tapes.len() != m.tapes.len() || m.tapes.iter().any(|t| !tapes.contains_key(&t.name)) {
         return Err(EvalFlow::Refused("tape-initializer-mismatch".to_owned()));
     }
     for t in &m.tapes {
         if let Some(v) = tapes.remove(&t.name) {
-            tapes.insert(t.name.clone(), coerce_type(&t.ty, v));
+            tapes.insert(t.name.clone(), coerced_tape(m, t, v, w)?);
         }
     }
     Ok(())
@@ -306,7 +320,7 @@ pub(super) fn eval_init_tapes(
             other => return Err(other),
         };
         let coerced = if let Some(t) = m.tapes.iter().find(|t| t.name == *k) {
-            coerce_type(&t.ty, v)
+            coerced_tape(m, t, v, w)?
         } else {
             v
         };
@@ -620,6 +634,10 @@ fn fire_input_rule(
     let mut init_env = Env::new();
     for ((pname, pty), arg_v) in params.into_iter().zip(arg_vals) {
         let arg = coerce_type(pty, arg_v);
+        let place = || format!("input `{pname}` of `{}::{rule_name}`", m.name);
+        if let Err(fault) = w.check_state_set(&arg, pty, place) {
+            return fault.into();
+        }
         if let Some(fired) = fired.as_deref_mut() {
             fired.inputs.push(arg.clone());
         }
@@ -785,14 +803,14 @@ impl Drop for RuleFrameGuard<'_> {
     }
 }
 
-fn pool_machine_name(ty: &TypeExpr) -> Option<&str> {
+fn pool_machine_name<'a>(ty: &'a TypeExpr, origins: &'a CoreOrigins) -> Option<&'a str> {
     match ty {
-        TypeExpr::Pool(inner) => match inner.as_ref() {
+        TypeExpr::Pool(inner) => match inner.unrestricted() {
             TypeExpr::Named(m, _) => Some(m.as_str()),
             _ => None,
         },
         TypeExpr::Map(_, val_ty) => match val_ty.as_ref() {
-            TypeExpr::Named(s, _) => s.strip_suffix("__State"),
+            TypeExpr::Named(s, _) => origins.machine_of_states(s),
             _ => None,
         },
         _ => None,
@@ -909,7 +927,10 @@ pub(super) fn try_one_rule(
                 EvalFlow::Ok(val) => {
                     let coerced =
                         if let Some(t) = machine.tapes.iter().find(|t| t.name == diff.tape) {
-                            coerce_type(&t.ty, val)
+                            match coerced_tape(machine, t, val, world) {
+                                Ok(v) => v,
+                                Err(fault) => return fault.into(),
+                            }
                         } else {
                             val
                         };
@@ -943,7 +964,7 @@ pub(super) fn try_one_rule(
     if let Some(rc) = &world.rich_cov {
         let mut cov = rc.borrow_mut();
         for t in &machine.tapes {
-            if let Some(pm) = pool_machine_name(&t.ty)
+            if let Some(pm) = pool_machine_name(&t.ty, &world.program.origins)
                 && let (Some(Val::Map(pre_m)), Some(Val::Map(post_m))) =
                     (tapes.get(&t.name), next_tapes.get(&t.name))
             {

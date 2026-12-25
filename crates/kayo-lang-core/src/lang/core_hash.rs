@@ -14,7 +14,7 @@ use kayo_cas_core::ContentDigest;
 use kayo_cas_core::v2::{EdgeSet, ImportPin};
 use serde::{Deserialize, Serialize};
 
-use crate::lang::ast::{ConstNatExpr, SignatureStateSets};
+use crate::lang::ast::{AdmittedStates, ConstNatExpr};
 use crate::lang::core_ir::{
     BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreCrashClause,
     CoreCrashRuleRef, CoreGenericArg, CoreGenericParam, CoreGrammar, CoreGrammarRule,
@@ -23,7 +23,7 @@ use crate::lang::core_ir::{
     CoreUseLawGroup, CoreUsingLawGroup, CtorOwner, DeclKey, DeclNamespace, EnumDecl, Expr,
     FieldDecl, FieldPat, FnDecl, FnOrigin, GrammarItem, GrammarRhs, GrammarSourceKind, HandleArm,
     HookBind, HookDecl, HookFnSig, IfaceKind, IntWidth, LawBody, LawDecl, MachineRef, MappingArm, MappingDecl,
-    Param, Pat, QualTarget, QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl,
+    Param, Pat, QualTarget, QueryClause, QueryDecl, RuleDecl, RuleSignature, StatePat, StateTrans, StructDecl,
     TapeDiff, TestDecl, TryKind, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::hash::{CanonEncode as _, CanonSink, DeclSpelling};
@@ -542,20 +542,24 @@ impl<T> DeclHashers<T> {
         let mut deps = sink.out;
         deps.remove(&key);
         let spelling = known.spelling_for(&key, &deps).map(std::sync::Arc::new);
-        let sets = known.program.decl_modules.state_sets().get(&key);
+        let inst = match self.ns {
+            DeclNamespace::Type => known.program.origins.machine_inst(name),
+            _ => None,
+        };
+        let rules = inst.map_or(&[][..], |inst| &inst.restricted_rules);
         let iface = hash_interface(|sink| {
             if let Some(spelling) = &spelling {
                 sink.spell_decls(std::sync::Arc::clone(spelling));
             }
             (self.interface)(sink, decl);
-            encode_state_sets(sink, sets);
+            encode_restricted_rules(sink, rules);
         });
         let sem = hash_semantic(|sink| {
             if let Some(spelling) = spelling {
                 sink.spell_decls(spelling);
             }
             (self.semantic)(sink, decl);
-            encode_state_sets(sink, sets);
+            encode_restricted_rules(sink, rules);
         });
         (key, (iface, sem, deps))
     }
@@ -888,9 +892,9 @@ pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeS
         |d| &d.name,
         &mut out,
     );
-    let (old, new) = (old.decl_modules.state_sets(), new.decl_modules.state_sets());
-    let moved = old.keys().chain(new.keys()).filter(|key| old.get(key) != new.get(key));
-    out.extend(moved.cloned());
+    let (old, new) = (&old.origins.structs, &new.origins.structs);
+    let moved = old.keys().chain(new.keys()).filter(|name| old.get(*name) != new.get(*name));
+    out.extend(moved.map(|name| (DeclNamespace::Type, name.clone())));
     out
 }
 
@@ -1928,12 +1932,9 @@ fn encode_type_expr(sink: &mut CanonSink, ty: &TypeExpr, ty_params: &TypeParamRe
         }
         TypeExpr::ConstNat(expr) => encode_const_nat_expr(sink, expr, ty_params),
         TypeExpr::MachineStates(machine, states) => {
-            sink.write_tag(25);
+            sink.write_tag(if states.in_args().is_empty() { 25 } else { 26 });
             encode_type_expr(sink, machine, ty_params);
-            sink.write_usize(states.len());
-            for state in states {
-                sink.write_str(state);
-            }
+            encode_admitted_states(sink, states);
         }
     }
 }
@@ -2088,19 +2089,49 @@ fn encode_generic_args(sink: &mut CanonSink, args: &[CoreGenericArg], ty_params:
     }
 }
 
-/// Appended only for signatures with state sets, so other declarations keep their digests.
-fn encode_state_sets(sink: &mut CanonSink, sets: Option<&SignatureStateSets>) {
-    let Some(sets) = sets else { return };
+fn encode_admitted_states(sink: &mut CanonSink, states: &AdmittedStates) {
+    let set = |sink: &mut CanonSink, states: &BTreeSet<String>| {
+        sink.write_usize(states.len());
+        for state in states {
+            sink.write_str(state);
+        }
+    };
+    set(sink, states);
+    if states.in_args().is_empty() {
+        return;
+    }
+    sink.write_usize(states.in_args().len());
+    for (path, states) in states.in_args() {
+        encode_path(sink, path);
+        set(sink, states);
+    }
+}
+
+fn encode_path(sink: &mut CanonSink, path: &[usize]) {
+    sink.write_usize(path.len());
+    for i in path {
+        sink.write_usize(*i);
+    }
+}
+
+/// Appended only for a machine with a state set in the signature of a rule, so other declarations
+/// keep their digests.
+fn encode_restricted_rules(sink: &mut CanonSink, rules: &[RuleSignature]) {
+    if rules.is_empty() {
+        return;
+    }
     sink.write_tag(25);
-    sink.write_usize(sets.len());
-    for (place, sets) in sets {
-        sink.write_str(place);
-        sink.write_usize(sets.len());
-        for (position, states) in sets {
-            sink.write_usize(*position);
-            sink.write_usize(states.len());
-            for state in states {
-                sink.write_str(state);
+    sink.write_usize(rules.len());
+    for RuleSignature { name, types } in rules {
+        sink.write_str(name);
+        sink.write_usize(types.len());
+        for t in types {
+            let sets = t.state_sets();
+            sink.write_usize(sets.len());
+            for (path, states) in sets {
+                encode_path(sink, &path);
+                sink.write_tag(if states.in_args().is_empty() { 25 } else { 26 });
+                encode_admitted_states(sink, &states);
             }
         }
     }

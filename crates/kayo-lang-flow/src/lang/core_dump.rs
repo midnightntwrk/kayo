@@ -97,7 +97,8 @@ fn signature(t: &D) -> Dump {
         D::Option(a) => app("Option", &signature(a)?),
         D::Set(a) => app("Set", &signature(a)?),
         D::Named(n, ts) => app(&format!("Named {n}"), &many(ts, signature)?),
-        D::Trace(_) | D::Pool(_) | D::MachineStates(..) => return Err("machine signature"),
+        D::MachineStates(m, _) => signature(m)?,
+        D::Trace(_) | D::Pool(_) => return Err("machine signature"),
         D::ConstNat(e) => nat(e),
         D::Unit | D::Bool | D::Str | D::Bytes | D::F32 | D::F64 => format!("{t:?}"),
         D::Int | D::I64 | D::U8 | D::U16 | D::U32 | D::U64 | D::U256 => {

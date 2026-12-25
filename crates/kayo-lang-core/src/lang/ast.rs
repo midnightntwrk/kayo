@@ -86,13 +86,7 @@ struct DeclTables {
     /// Identity of each package, by loader package id (`""` is the package being compiled).
     #[serde(skip)]
     packages: BTreeMap<String, PackageId>,
-    /// State sets that the signature of a declaration mentions and its lowered types omit.
-    #[serde(skip)]
-    state_sets: BTreeMap<DeclKey, SignatureStateSets>,
 }
-
-/// The state sets of each type in a signature that has any, by the place of the type.
-pub(crate) type SignatureStateSets = BTreeMap<String, super::typed_ir::StateSetsAt>;
 
 impl DeclModules {
     #[doc(hidden)]
@@ -152,15 +146,6 @@ impl DeclModules {
     #[must_use]
     pub fn source_name<'t>(&self, canonical: &'t str) -> std::borrow::Cow<'t, str> {
         self.respell(canonical, |source, _| source.to_owned())
-    }
-
-    pub(crate) fn set_state_sets(&mut self, sets: BTreeMap<DeclKey, SignatureStateSets>) {
-        self.0.state_sets = sets;
-    }
-
-    /// The state sets that digests of each declaration cover in addition to its lowered types.
-    pub(crate) fn state_sets(&self) -> &BTreeMap<DeclKey, SignatureStateSets> {
-        &self.0.state_sets
     }
 
     pub(crate) fn set_package(&mut self, loader_id: String, id: PackageId) {
@@ -330,7 +315,85 @@ pub enum TypeExpr {
     /// Machine type restricted to the named states: `Conn::Open`, `Fifo<4>::{Ready, Full}`.
     ///
     /// `Conn::Open` and `Conn::{Open}` are one type, and so are two spellings of one set.
-    MachineStates(Box<TypeExpr>, BTreeSet<String>),
+    MachineStates(Box<TypeExpr>, AdmittedStates),
+}
+
+/// The states that a [`TypeExpr::MachineStates`] admits.
+///
+/// Dereferences to the states of the machine itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize)]
+pub struct AdmittedStates {
+    own: BTreeSet<String>,
+    /// The proper state sets in the generic arguments of the machine, by the path of child indices
+    /// from the list of arguments to the restricted machine.
+    ///
+    /// Only a Core type has them. The name of the representation `struct` of `Sw<Conn::Open>`
+    /// replaces the arguments, and every state set of an argument has the same representation.
+    ///
+    /// `None` for an empty map, in a box that keeps [`TypeExpr`] small.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_args: Option<Box<StatesByPath>>,
+}
+
+/// State sets by the path of child indices to the restricted machine.
+type StatesByPath = BTreeMap<Vec<usize>, BTreeSet<String>>;
+
+impl AdmittedStates {
+    /// The states `own`, and the state sets `in_args` in the generic arguments.
+    #[must_use]
+    pub fn with_args(
+        own: BTreeSet<String>,
+        in_args: BTreeMap<Vec<usize>, BTreeSet<String>>,
+    ) -> Self {
+        let in_args = (!in_args.is_empty()).then(|| Box::new(in_args));
+        Self { own, in_args }
+    }
+
+    /// The state sets in the generic arguments that the representation of the machine omits.
+    #[must_use]
+    pub fn in_args(&self) -> &BTreeMap<Vec<usize>, BTreeSet<String>> {
+        static NONE: StatesByPath = BTreeMap::new();
+        self.in_args.as_deref().unwrap_or(&NONE)
+    }
+
+    /// The generic arguments `args` of the machine, restricted by [`Self::in_args`].
+    #[must_use]
+    pub fn restrict_args(&self, args: &[TypeExpr]) -> Vec<TypeExpr> {
+        let mut args = args.to_vec();
+        // A path precedes the longer paths that it starts, so the reverse order restricts a type
+        // before the type around it, and no restriction is on the way to a later place.
+        for (path, own) in self.in_args().iter().rev() {
+            let place = path.split_first().and_then(|(first, rest)| {
+                let arg = args.get_mut(*first)?;
+                rest.iter().try_fold(arg, |t, i| t.children_mut().nth(*i))
+            });
+            if let Some(place) = place {
+                let machine = std::mem::replace(place, TypeExpr::Unit);
+                *place = TypeExpr::MachineStates(Box::new(machine), own.clone().into());
+            }
+        }
+        args
+    }
+}
+
+impl From<BTreeSet<String>> for AdmittedStates {
+    fn from(own: BTreeSet<String>) -> Self {
+        Self::with_args(own, BTreeMap::new())
+    }
+}
+
+impl FromIterator<String> for AdmittedStates {
+    fn from_iter<I: IntoIterator<Item = String>>(states: I) -> Self {
+        states.into_iter().collect::<BTreeSet<_>>().into()
+    }
+}
+
+impl std::ops::Deref for AdmittedStates {
+    type Target = BTreeSet<String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.own
+    }
 }
 
 /// Canonical linear Presburger expression over `const N: Nat` generic parameters.
@@ -774,6 +837,66 @@ pub(crate) fn fmt_linear(
 }
 
 impl TypeExpr {
+    /// The type without its machine state sets: the type of the runtime representation, which
+    /// layouts, decoders and ABIs read.
+    #[must_use]
+    pub fn erased_states(&self) -> Self {
+        let mut t = self.clone();
+        t.erase_states();
+        t
+    }
+
+    /// Replaces every machine state set in the type by its machine.
+    pub fn erase_states(&mut self) {
+        while let Self::MachineStates(m, _) = self {
+            *self = std::mem::replace(&mut **m, Self::Unit);
+        }
+        self.children_mut().for_each(Self::erase_states);
+    }
+
+    /// The type without the state set of the machine itself; the types inside keep theirs.
+    #[must_use]
+    pub fn unrestricted(&self) -> &Self {
+        let mut t = self;
+        while let Self::MachineStates(m, _) = t {
+            t = m;
+        }
+        t
+    }
+
+    /// `true` when a machine state set restricts the type or a type inside it.
+    #[must_use]
+    pub fn has_state_sets(&self) -> bool {
+        let mut found = false;
+        super::instantiate::visit_types(self, &mut |t| {
+            found |= matches!(t, Self::MachineStates(..));
+        });
+        found
+    }
+
+    /// The state sets in the type, each with the path of child indices from the type to the
+    /// restricted machine. A state set itself adds no index.
+    pub(crate) fn state_sets(&self) -> BTreeMap<Vec<usize>, AdmittedStates> {
+        fn collect(
+            t: &mut TypeExpr,
+            path: &mut Vec<usize>,
+            out: &mut BTreeMap<Vec<usize>, AdmittedStates>,
+        ) {
+            if let TypeExpr::MachineStates(m, states) = t {
+                out.insert(path.clone(), states.clone());
+                return collect(m, path, out);
+            }
+            for (i, child) in t.children_mut().enumerate() {
+                path.push(i);
+                collect(child, path, out);
+                path.pop();
+            }
+        }
+        let mut out = BTreeMap::new();
+        collect(&mut self.clone(), &mut Vec::new(), &mut out);
+        out
+    }
+
     /// Direct components of the type, in source order.
     pub(crate) fn children_mut(&mut self) -> impl Iterator<Item = &mut Self> {
         let (first, second, rest): (_, _, &mut [Self]) = match self {
@@ -4057,6 +4180,47 @@ mod depth_tests {
         );
         let program = parse_program(&src).expect("program parses");
         assert_eq!(check_ast_depth(&program, budget()), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod state_set_tests {
+    use super::{AdmittedStates, TypeExpr};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn erased_states_has_no_state_set_at_any_depth() {
+        let named = |n: &str, args| TypeExpr::Named(n.to_owned(), args);
+        let set = |t: TypeExpr, s: &str| {
+            TypeExpr::MachineStates(Box::new(t), std::iter::once(s.to_owned()).collect())
+        };
+        let ty = |inner: TypeExpr| {
+            let sw = named("Sw", vec![inner.clone()]);
+            let pair = TypeExpr::Tuple(Box::new(inner.clone()), Box::new(sw), false);
+            TypeExpr::Map(Box::new(TypeExpr::U8), Box::new(TypeExpr::Option(Box::new(pair))))
+        };
+        let conn = named("Conn", Vec::new());
+        let restricted = ty(set(conn.clone(), "Open"));
+        assert!(restricted.has_state_sets());
+        assert_eq!(restricted.erased_states(), ty(conn.clone()));
+        assert_eq!(restricted.unrestricted(), &restricted);
+        assert_eq!(set(set(conn.clone(), "Open"), "Closed").erased_states(), conn);
+        assert_eq!(set(ty(conn.clone()), "A").unrestricted(), &ty(conn.clone()));
+        assert!(!ty(conn).has_state_sets());
+    }
+
+    #[test]
+    fn restrict_args_puts_each_state_set_at_its_path() {
+        let named = |n: &str, args| TypeExpr::Named(n.to_owned(), args);
+        let one = |s: &str| std::iter::once(s.to_owned()).collect::<BTreeSet<_>>();
+        let (conn, sw) = (named("Conn", Vec::new()), |t| named("Sw", vec![t]));
+        let in_args = BTreeMap::from([(vec![1], one("On")), (vec![1, 0], one("Open"))]);
+        let states = AdmittedStates::with_args(BTreeSet::new(), in_args);
+        let open = TypeExpr::MachineStates(Box::new(conn.clone()), one("Open").into());
+        assert_eq!(
+            states.restrict_args(&[TypeExpr::U8, sw(conn)]),
+            [TypeExpr::U8, TypeExpr::MachineStates(Box::new(sw(open)), one("On").into())]
+        );
     }
 }
 

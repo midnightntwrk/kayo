@@ -356,7 +356,7 @@ pub fn component_val_to_val(cv: &ComponentVal, ret_ty: &TypeExpr) -> Result<Val,
         }
         ComponentVal::Record(fs) => component_record_to_val(fs, ret_ty),
         ComponentVal::Variant(tag, payload) => {
-            let enum_name = match ret_ty {
+            let enum_name = match ret_ty.unrestricted() {
                 TypeExpr::Named(n, _) => n.clone(),
                 _ => "Variant".to_owned(),
             };
@@ -367,7 +367,7 @@ pub fn component_val_to_val(cv: &ComponentVal, ret_ty: &TypeExpr) -> Result<Val,
             Ok(Val::ctor(enum_name, tag.clone(), args))
         }
         ComponentVal::Enum(tag) => {
-            let enum_name = match ret_ty {
+            let enum_name = match ret_ty.unrestricted() {
                 TypeExpr::Named(n, _) => n.clone(),
                 _ => "Enum".to_owned(),
             };
@@ -403,7 +403,7 @@ pub(super) fn component_record_to_val(
     fs: &[(String, ComponentVal)],
     ret_ty: &TypeExpr,
 ) -> Result<Val, String> {
-    let name = match ret_ty {
+    let name = match ret_ty.unrestricted() {
         TypeExpr::Named(n, _) => n.clone(),
         _ => "Record".to_owned(),
     };

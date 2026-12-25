@@ -12,6 +12,7 @@ mod grammar_ddg;
 mod limits_tests;
 mod machine;
 mod pattern;
+mod state_sets;
 mod stdlib;
 mod type_gen;
 mod wasm_hooks;
@@ -29,6 +30,7 @@ pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};
 pub use machine::{
     INIT_RULE_NAME, MachineTraceRecorder, StepTraceEntry, TraceAction, TraceEnd,
 };
+pub use state_sets::{SOUNDNESS_FAULT_PREFIX, check_runtime_state_set, soundness_fault};
 pub use type_gen::{GuardDict, TypeGen};
 
 #[doc(hidden)]
@@ -46,7 +48,7 @@ use crate::lang::core_ir::TestDecl;
 use crate::lang::coverage::{CoverageSchema, InstanceNames, RichCaseCoverage, RichCoverageCollector};
 use crate::lang::ide_contract::CancelToken;
 use crate::lang::val::{Env, EvalFlow};
-use expr::{eval_call_fn, eval_expr};
+use expr::{eval_call_fn, eval_expr, finish_fn_call};
 pub use kayo_budget::NormativeLimits;
 use kayo_hooks::WasmHookRuntime;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -158,6 +160,7 @@ pub struct PreparedProgram<'p> {
     pub(super) laws: DeclIndex<'p, &'p LawDecl>,
     /// Local slot count per function, measured once at its first call, used to presize call frames.
     frame_lens: DeclIndex<'p, OnceLock<u32>>,
+    restricted_decls: state_sets::RestrictedDecls<'p>,
 }
 
 impl<'p> PreparedProgram<'p> {
@@ -194,6 +197,7 @@ impl<'p> PreparedProgram<'p> {
                 .iter()
                 .map(|f| (DeclName(&f.name), OnceLock::new()))
                 .collect(),
+            restricted_decls: state_sets::RestrictedDecls::of(program),
         }
     }
 
@@ -1233,12 +1237,15 @@ fn eval_query_in_world(world: &mut World<'_>, query_name: &str, args: Vec<Val>) 
     }
     let mut qenv = Env::new();
     for (p, v) in q.params.iter().zip(args) {
-        qenv.insert(p.id, coerce_type(&p.ty, v));
+        if let Err(fault) = world.bind_param(query_name, p, v, None, &mut qenv) {
+            return outcome_at(Boundary::Query, fault.into());
+        }
     }
-    match kayo_par::with_worker_stack(|| eval_expr(&q.body, world, &mut qenv)) {
-        EvalFlow::Ok(v) => EvalOutcome::Finished(coerce_type(&q.ret_ty, v)),
-        flow => outcome_at(Boundary::Query, flow),
-    }
+    let flow = match kayo_par::with_worker_stack(|| eval_expr(&q.body, world, &mut qenv)) {
+        flow @ EvalFlow::Ok(_) => finish_fn_call(query_name, &q.ret_ty, flow, world),
+        flow => flow,
+    };
+    outcome_at(Boundary::Query, flow)
 }
 
 fn initialize_constants(world: &World<'_>) -> Result<(), String> {

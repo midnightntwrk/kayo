@@ -728,11 +728,21 @@ impl CanonEncode for TypeExpr {
                 }
             }
             Self::MachineStates(machine, states) => {
-                sink.write_tag(23);
+                sink.write_tag(if states.in_args().is_empty() { 23 } else { 24 });
                 machine.canon_encode(sink);
                 sink.write_usize(states.len());
-                for state in states {
+                for state in states.iter() {
                     sink.write_str(state);
+                }
+                for (path, states) in states.in_args() {
+                    sink.write_usize(path.len());
+                    for i in path {
+                        sink.write_usize(*i);
+                    }
+                    sink.write_usize(states.len());
+                    for state in states {
+                        sink.write_str(state);
+                    }
                 }
             }
         }

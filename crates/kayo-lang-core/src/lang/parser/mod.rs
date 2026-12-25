@@ -375,7 +375,7 @@ impl Parser {
                 | TypeExpr::Bytes
         );
         if applied && self.eat(&TokenKind::ColonColon) {
-            return Ok(TypeExpr::MachineStates(Box::new(ty), self.parse_state_set()?));
+            return Ok(TypeExpr::MachineStates(Box::new(ty), self.parse_state_set()?.into()));
         }
         Ok(ty)
     }

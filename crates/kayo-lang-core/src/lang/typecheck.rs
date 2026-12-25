@@ -848,8 +848,8 @@ fn tape_states(decls: &Declarations<'_>) -> BTreeMap<(String, String), BTreeSet<
     let written = decls.tapes.iter().filter_map(|((machine, tape), t)| {
         let TypeExpr::MachineStates(of, states) = t else { return None };
         let TypeExpr::Named(of, _) = &**of else { return None };
-        let proper = decls.states.get(of.as_str()).is_some_and(|all| all != states);
-        proper.then(|| (((*machine).to_owned(), (*tape).to_owned()), states.clone()))
+        let proper = decls.states.get(of.as_str()).is_some_and(|all| *all != **states);
+        proper.then(|| (((*machine).to_owned(), (*tape).to_owned()), (**states).clone()))
     });
     written.collect()
 }
