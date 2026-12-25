@@ -1,6 +1,7 @@
 module
 
 meta import KayoPlausible
+import KayoPlausible
 import Lean.CoreM
 import Lean.Util.CollectAxioms
 import Lean.Util.Path
@@ -325,6 +326,367 @@ private meta def verdicts : List Verdict := [.holds, .fails, .vacuous, .unknown]
 #guard
   let report := (Witnessed.report (∀ x : Nat, (x == 0) → True) 100).getArgs.map (·.getAtomVal)
   report[0]! == "gaveUp" && report[1]! != "100" && report[2]! == "1000"
+
+open KayoPrelude
+
+private abbrev Halt : Type := End Iface.empty Iface.empty
+
+private instance : BEq Halt where
+  beq
+    | .abort a, .abort b => a == b
+    | .ret q _, _ => q.elim
+    | .call q, _ => q.elim
+    | _, .ret q _ => q.elim
+    | _, .call q => q.elim
+
+private instance : LawfulBEq Halt where
+  eq_of_beq {a b} h := by
+    cases a with
+    | ret q => exact q.elim
+    | call q => exact q.elim
+    | abort a =>
+      cases b with
+      | ret q => exact q.elim
+      | call q => exact q.elim
+      | abort b => exact congrArg End.abort (eq_of_beq (α := UInt16) h)
+  rfl {a} := by
+    cases a with
+    | ret q => exact q.elim
+    | call q => exact q.elim
+    | abort a => exact beq_self_eq_true (α := UInt16) a
+
+private abbrev liveSem : Sem Iface.empty Iface.empty Nat where
+  St := Nat
+  init _ _ := False
+  step s es s' := s = s' + 1 ∧ es = [s]
+  ret _ _ _ _ := False
+  abort s es c := s = 0 ∧ es = [] ∧ c = 0
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+private abbrev stuckSem : Sem Iface.empty Iface.empty Nat where
+  St := Nat
+  init _ _ := False
+  step _ _ _ := False
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+private abbrev forkSem : Sem Iface.empty Iface.empty Nat where
+  St := Nat
+  init _ _ := False
+  step s es s' := s = 0 ∧ ((es = [1] ∧ s' = 1) ∨ (es = [2] ∧ s' = 2))
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+private def liveStep : Nat → Option (List Nat × Nat)
+  | 0 => none
+  | n + 1 => some ([n + 1], n)
+
+private def liveTerm (code : UInt16) : Nat → Option (List Nat × Halt × Nat)
+  | 0 => some ([], .abort code, 0)
+  | _ + 1 => none
+
+private def liveModel : ExecSem Nat Nat Halt := { step := liveStep, term := liveTerm 0 }
+private def stubModel : ExecSem Nat Nat Halt := { step := fun _ => none }
+private def termStub : ExecSem Nat Nat Halt := { step := liveStep }
+private def forkModel : ExecSem Nat Nat Halt := { step := fun n => if n = 0 then some ([1], 1) else none }
+
+private theorem liveSem_term {s s' : Nat} {es : List Nat} {k : Halt} (h : liveSem.Term s es k s') :
+    s = 0 ∧ es = [] ∧ k = .abort 0 ∧ s' = 0 :=
+  match h with
+  | .ret h => h.elim
+  | .call h => h.elim
+  | .abort ⟨h1, h2, h3⟩ => ⟨h1, h2, congrArg End.abort h3, h1⟩
+
+private theorem liveModel_sound : liveModel.Sound liveSem where
+  step {s es s'} h := by
+    cases s with
+    | zero => cases h
+    | succ n =>
+      cases h
+      exact ⟨rfl, rfl⟩
+  term {s es k s'} h := by
+    cases s with
+    | zero =>
+      cases h
+      exact .abort ⟨rfl, rfl, rfl⟩
+    | succ n => cases h
+  step_complete h := by
+    obtain ⟨rfl, -⟩ := h
+    rfl
+  term_complete h := by
+    obtain ⟨rfl, -⟩ := liveSem_term h
+    rfl
+
+private theorem liveSem_det : liveSem.Det where
+  init_det _ _ _ h := h.elim
+  step_det _ _ _ _ _ h1 h2 := by
+    obtain ⟨rfl, rfl⟩ := h1
+    obtain ⟨h, rfl⟩ := h2
+    exact ⟨rfl, Nat.succ.inj h⟩
+  term_det _ _ _ _ _ _ _ h1 h2 := by
+    obtain ⟨-, rfl, rfl, rfl⟩ := liveSem_term h1
+    obtain ⟨-, rfl, rfl, rfl⟩ := liveSem_term h2
+    exact ⟨rfl, rfl, rfl⟩
+  step_term _ _ _ _ _ _ h1 h2 := by
+    obtain ⟨rfl, -⟩ := h1
+    exact Nat.succ_ne_zero _ (liveSem_term h2).1
+  after_det _ _ _ _ _ h := h.elim
+
+private theorem stuckSem_term {s s' : Nat} {es : List Nat} {k : Halt} (h : stuckSem.Term s es k s') :
+    False :=
+  match h with
+  | .ret h => h
+  | .call h => h
+  | .abort h => h
+
+private theorem stubModel_sound : stubModel.Sound stuckSem where
+  step h := by cases h
+  term h := by cases h
+  step_complete h := h.elim
+  term_complete h := (stuckSem_term h).elim
+
+private theorem stuckSem_det : stuckSem.Det where
+  init_det _ _ _ h := h.elim
+  step_det _ _ _ _ _ h := h.elim
+  term_det _ _ _ _ _ _ _ h := (stuckSem_term h).elim
+  step_term _ _ _ _ _ _ h := h.elim
+  after_det _ _ _ _ _ h := h.elim
+
+private theorem forkModel_sound : forkModel.Sound forkSem where
+  step {s es s'} h := by
+    cases s with
+    | zero =>
+      cases h
+      exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
+    | succ n => cases h
+  term h := by cases h
+  step_complete h := by
+    obtain ⟨rfl, -⟩ := h
+    rfl
+  term_complete h := by
+    cases h with
+    | ret h => exact h.elim
+    | call h => exact h.elim
+    | abort h => exact h.elim
+
+private structure ForwardOnly {E F : Iface} {Ev : Type} (S : Sem E F Ev)
+    (m : ExecSem S.St Ev (End E F)) : Prop where
+  step : ∀ {s es s'}, m.step s = some (es, s') → S.step s es s'
+  term : ∀ {s es k s'}, m.term s = some (es, k, s') → S.Term s es k s'
+
+example : ForwardOnly liveSem stubModel where
+  step h := by cases h
+  term h := by cases h
+example : stubModel.plus (fun _ => true) 8 1 [1] = some false := by decide
+example : liveSem.Plus 1 [1] 0 := .single ⟨rfl, rfl⟩
+example : ¬ stubModel.Sound liveSem :=
+  fun h => Bool.false_ne_true (h.step_complete (s := 1) (es := [1]) (s' := 0) ⟨rfl, rfl⟩)
+
+example : ExecSem.sameEnd termStub (fun _ _ _ => true) 8 (([], .abort 0, 0) : List Nat × Halt × Nat) 0
+    = some false := by decide
+example : ¬ termStub.Sound liveSem :=
+  fun h => Bool.false_ne_true
+    (h.term_complete (s := 0) (es := []) (k := .abort 0) (s' := 0) (.abort ⟨rfl, rfl, rfl⟩))
+
+example : forkModel.plus (fun _ => true) 8 0 [2] = some false := by decide
+example : forkSem.Plus 0 [2] 2 := .single ⟨rfl, .inr ⟨rfl, rfl⟩⟩
+example : ¬ forkSem.Det :=
+  fun h => absurd (h.step_det 0 [1] 1 [2] 2 ⟨rfl, .inl ⟨rfl, rfl⟩⟩ ⟨rfl, .inr ⟨rfl, rfl⟩⟩).2 (by decide)
+
+example : ¬ ∃ s', liveSem.Plus 1 [5] s' ∧ (fun _ => true) s' = true :=
+  ExecSem.plus_refute liveModel_sound liveSem_det (fun _ => true) 8 1 [5] (by decide)
+
+example : ¬ ∃ t', liveSem.EndsWith 0 [] (.abort 1) t' ∧ true = true :=
+  ExecSem.sameEnd_refute (A := Nat) (relCall := fun _ _ _ => true) (fuel := 8)
+    (e := ([], .abort 1, 0)) (t := 0) liveModel_sound liveSem_det (by decide)
+
+private def skipUp : SimUpCheck Nat Nat Nat Halt where
+  impl := { step := fun n => if n = 3 then some ([3], 1) else liveStep n, term := liveTerm 1 }
+  spec := liveModel
+  rel := (· == ·)
+
+example : ¬ ((∃ s2', liveSem.Plus 3 [3] s2' ∧ ((1 : Nat) == s2') = true)
+    ∨ (([3] : List Nat) = [] ∧ 0 < 0 ∧ ((1 : Nat) == 3) = true)) :=
+  SimUpCheck.step_refute (impl := liveSem) (c := skipUp) (fuel := 8) (s1 := 3) (s2 := 3)
+    liveModel_sound liveSem_det rfl (by decide)
+
+example : ¬ ∃ s2', liveSem.EndsWith 0 [] (.abort 1) s2' ∧ true = true :=
+  SimUpCheck.ends_refute (impl := liveSem) (c := skipUp) (fuel := 8) (s1 := 0) (s2 := 0)
+    liveModel_sound liveSem_det rfl (by decide)
+
+private def stubDown : SimDownCheck Nat Nat Nat Halt :=
+  { impl := stubModel, spec := liveModel, rel := fun _ _ => true }
+
+example : ¬ ∃ s1', stuckSem.EndsWith 2 [2, 1] (.abort 0) s1' ∧ true = true :=
+  SimDownCheck.ends_refute (spec := liveSem) (c := stubDown) (fuel := 8) (s1 := 2) (s2 := 2)
+    stubModel_sound stuckSem_det rfl (by decide)
+
+private abbrev atomicCrash (recover : Nat → List Nat → Nat → Prop) : CrashModel Nat Nat where
+  Disk := Nat
+  Rec := Nat
+  crash s d := d = s
+  recoverStart d r := r = d
+  recoverStep _ _ _ := False
+  recoverCrash r d := d = r
+  recoverDone := recover
+
+private abbrev liveCrash : CrashModel Nat Nat := atomicCrash fun d es s => es = [] ∧ s = d
+private abbrev deadCrash : CrashModel Nat Nat := atomicCrash fun _ _ _ => False
+
+example : liveCrash = .atomic Nat (fun s d => d = s) (fun d es s => es = [] ∧ s = d) := rfl
+example : deadCrash = .atomic Nat (fun s d => d = s) (fun _ _ _ => False) := rfl
+
+private abbrev phaseCrash : CrashModel Nat Nat where
+  Disk := Nat
+  Rec := Bool
+  crash s d := d = s
+  recoverStart _ _ := False
+  recoverStep r es r' := r = false ∧ es = [] ∧ r' = true
+  recoverCrash _ _ := False
+  recoverDone _ _ _ := False
+
+private def liveCrashModel : ExecCrashModel Nat Nat Nat Nat :=
+  .atomic (fun _ => true) some fun d => some ([], d)
+
+private def deadCrashModel : ExecCrashModel Nat Nat Nat Nat :=
+  .atomic (fun _ => true) some fun _ => none
+
+private def crashStub : ExecCrashModel Nat Nat Nat Nat where
+  enabled _ := false
+  crash _ := none
+  recoverStart _ := none
+  recoverCrash _ := none
+  recoverDone _ := none
+
+private def phaseStub : ExecCrashModel Nat Nat Bool Nat where
+  enabled _ := false
+  crash _ := none
+  recoverStart _ := none
+  recoverCrash _ := none
+  recoverDone _ := none
+
+private def crashSim (impl spec : ExecCrashModel Nat Nat Nat Nat) :
+    CrashSimCheck Nat Nat Nat Nat Nat Nat Nat :=
+  { impl, spec, rel := (· == ·), relDisk := (· == ·), relRec := (· == ·) }
+
+private def idSim := crashSim liveCrashModel liveCrashModel
+private def deadSim := crashSim liveCrashModel deadCrashModel
+
+private theorem liveSem_enabled (s : Nat) : liveSem.Enabled s := by
+  cases s with
+  | zero => exact .inr ⟨[], .abort 0, 0, .abort ⟨rfl, rfl, rfl⟩⟩
+  | succ n => exact .inl ⟨[n + 1], n, rfl, rfl⟩
+
+private theorem liveCrashModel_sound : liveCrashModel.Sound liveSem liveCrash where
+  enabled _ := liveSem_enabled _
+  crash h := by cases h; rfl
+  recoverStart h := by cases h; rfl
+  recoverStep h := by cases h
+  recoverCrash h := by cases h; rfl
+  recoverDone h := by cases h; exact ⟨rfl, rfl⟩
+  enabled_complete _ := rfl
+  crash_complete _ := rfl
+  recoverStart_complete _ := rfl
+  recoverStep_complete h := h.elim
+  recoverCrash_complete _ := rfl
+  recoverDone_complete _ := rfl
+
+private theorem deadCrashModel_sound : deadCrashModel.Sound liveSem deadCrash where
+  enabled _ := liveSem_enabled _
+  crash h := by cases h; rfl
+  recoverStart h := by cases h; rfl
+  recoverStep h := by cases h
+  recoverCrash h := by cases h; rfl
+  recoverDone h := by cases h
+  enabled_complete _ := rfl
+  crash_complete _ := rfl
+  recoverStart_complete _ := rfl
+  recoverStep_complete h := h.elim
+  recoverCrash_complete _ := rfl
+  recoverDone_complete h := h.elim
+
+private theorem liveCrash_det : CrashDet liveCrash where
+  crash_det h1 h2 := h1.trans h2.symm
+  recoverStart_det h1 h2 := h1.trans h2.symm
+  recoverStep_det h := h.elim
+  recoverCrash_det h1 h2 := h1.trans h2.symm
+  recoverDone_det h1 h2 := ⟨h1.1.trans h2.1.symm, h1.2.trans h2.2.symm⟩
+
+private theorem deadCrash_det : CrashDet deadCrash where
+  crash_det h1 h2 := h1.trans h2.symm
+  recoverStart_det h1 h2 := h1.trans h2.symm
+  recoverStep_det h := h.elim
+  recoverCrash_det h1 h2 := h1.trans h2.symm
+  recoverDone_det h := h.elim
+
+private structure ForwardOnlyCrash {E F : Iface} {Ev : Type} (S : Sem E F Ev)
+    (C : CrashModel S.St Ev) (m : ExecCrashModel S.St C.Disk C.Rec Ev) : Prop where
+  enabled : ∀ {s}, m.enabled s = true → S.Enabled s
+  crash : ∀ {s d}, m.crash s = some d → C.crash s d
+  recoverStart : ∀ {d r}, m.recoverStart d = some r → C.recoverStart d r
+  recoverStep : ∀ {r es r'}, m.recoverStep r = some (es, r') → C.recoverStep r es r'
+  recoverCrash : ∀ {r d}, m.recoverCrash r = some d → C.recoverCrash r d
+  recoverDone : ∀ {r es s}, m.recoverDone r = some (es, s) → C.recoverDone r es s
+
+example : ForwardOnlyCrash liveSem liveCrash crashStub where
+  enabled h := by cases h
+  crash h := by cases h
+  recoverStart h := by cases h
+  recoverStep h := by cases h
+  recoverCrash h := by cases h
+  recoverDone h := by cases h
+example : (crashSim liveCrashModel crashStub).crash 0 0 = some false := by decide
+example : (crashSim liveCrashModel crashStub).recover 8 [] 0 0 = some false := by decide
+example : ¬ crashStub.Sound liveSem liveCrash :=
+  fun h => Bool.false_ne_true (h.crash_complete (s := 0) (d := 0) rfl)
+
+example : ¬ ({ liveCrashModel with enabled := fun _ => false }
+    : ExecCrashModel Nat Nat Nat Nat).Sound liveSem liveCrash :=
+  fun h => Bool.false_ne_true (h.enabled_complete (liveSem_enabled 0))
+example : ¬ ({ liveCrashModel with crash := fun _ => none }
+    : ExecCrashModel Nat Nat Nat Nat).Sound liveSem liveCrash :=
+  fun h => Bool.false_ne_true (h.crash_complete (s := 0) (d := 0) rfl)
+example : ¬ ({ liveCrashModel with recoverStart := fun _ => none }
+    : ExecCrashModel Nat Nat Nat Nat).Sound liveSem liveCrash :=
+  fun h => Bool.false_ne_true (h.recoverStart_complete (d := 0) (r := 0) rfl)
+example : ¬ ({ liveCrashModel with recoverCrash := fun _ => none }
+    : ExecCrashModel Nat Nat Nat Nat).Sound liveSem liveCrash :=
+  fun h => Bool.false_ne_true (h.recoverCrash_complete (r := 0) (d := 0) rfl)
+example : ¬ ({ liveCrashModel with recoverDone := fun _ => none }
+    : ExecCrashModel Nat Nat Nat Nat).Sound liveSem liveCrash :=
+  fun h => Bool.false_ne_true (h.recoverDone_complete (r := 0) (es := []) (s := 0) ⟨rfl, rfl⟩)
+example : ¬ phaseStub.Sound liveSem phaseCrash :=
+  fun h => Bool.false_ne_true
+    (h.recoverStep_complete (r := false) (es := []) (r' := true) ⟨rfl, rfl, rfl⟩)
+
+example : ¬ ∃ d2, liveSem.Enabled 0 ∧ liveCrash.crash 0 d2 ∧ false = true :=
+  CrashSimCheck.crash_refute (impl := liveSem) (spec := liveSem) (Ci := liveCrash) (Cs := liveCrash)
+    (c := { crashSim liveCrashModel liveCrashModel with relDisk := fun _ _ => false })
+    (s1 := 0) (s2 := 0) liveCrashModel_sound liveCrash_det rfl (by decide)
+
+example : idSim.recover 8 [0] 3 3 = some true := by decide
+
+private theorem idSim_recoverSim : CrashSimCheck.RecoverSim liveCrash liveCrash idSim where
+  start _ d2 _ hD hs := ⟨d2, rfl, hs ▸ hD⟩
+  step _ _ _ _ _ h := h.elim
+  crash r1 r2 d1 hR hE hc := by
+    cases hc
+    cases eq_of_beq hR
+    exact ⟨r1, hE, rfl, beq_self_eq_true r1⟩
+  done r1 r2 es s1 hR hd := by
+    cases eq_of_beq hR
+    exact ⟨s1, hd, beq_self_eq_true s1⟩
+
+example : deadSim.recover 8 [] 0 0 = some false := by decide
+example : ¬ CrashSimCheck.RecoverSim liveCrash deadCrash deadSim :=
+  CrashSimCheck.recover_refute (impl := liveSem) (spec := liveSem) (Ci := liveCrash) (Cs := deadCrash) (c := deadSim)
+    (fuel := 8) (crashes := []) (d1 := 0) (d2 := 0)
+    liveCrashModel_sound deadCrashModel_sound deadCrash_det (by decide)
 
 end
 
