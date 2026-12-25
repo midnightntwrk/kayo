@@ -153,11 +153,12 @@ pub struct FuzzArgs {
     /// Measure the cost growth of functions on inputs of size `n, 2n, 4n, 8n` instead of fuzzing.
     #[arg(long, conflicts_with_all = ["adapter", "promote", "replay", "export_debug_rust"])]
     pub cliffs: bool,
-    /// Let `--cliffs` measure private functions of the root package too, not only `pub` ones.
+    /// Let `--cliffs` measure every function of the root package, not only the exports of the
+    /// entry module.
     #[arg(long, requires = "cliffs", conflicts_with = "cliffs_entry")]
     pub all_fns: bool,
-    /// Function that `--cliffs` measures, `pub` or private; without it, every `pub` function of
-    /// the root package.
+    /// Function that `--cliffs` measures, `pub` or private; without it, every function that the
+    /// entry module declares `pub` or re-exports with `pub import`.
     #[arg(long, value_name = "FN", requires = "cliffs")]
     pub cliffs_entry: Option<String>,
     /// Crash every `refinement` that declares `crash = { persist = ...; ... };` at each step, and
@@ -2882,16 +2883,23 @@ fn replay_adapter(args: &FuzzArgs, finding: &FuzzFinding) -> Result<Adapter, Cli
 }
 
 const PASSED: &str = "passed";
-/// Hint of a `--cliffs` run on a package without a `pub` function.
-const NO_PUB_FNS: &str = "no pub functions; pass --all-fns or --cliffs-entry <fn>";
+/// Hint of a `--cliffs` run on a package whose entry module exports no function.
+const NO_PUB_FNS: &str = "the entry module exports no functions; pass --all-fns or --cliffs-entry <fn>";
+
+/// Result of a function whose [`ScalingReport::vacuous_rejection`] is set.
+///
+/// [`ScalingReport::vacuous_rejection`]: kayo_dsl::lang::audit::cliffs::ScalingReport::vacuous_rejection
+const VACUOUS: &str =
+    "inconclusive (vacuous: every doubling returned Err/None at constant cost)";
 
 /// Report of `kayo fuzz --cliffs`.
 #[derive(Debug, Serialize)]
 struct CliffsSummary {
     schema: &'static str,
-    /// `passed`, `failed` for a cliff, or `inconclusive`.
+    /// `passed`, `failed` for a cliff, or `inconclusive` when a function was skipped or measured
+    /// only on vacuous rejections, or none was measured.
     verdict: &'static str,
-    /// `pub-fns`, `all-fns`, or the function that `--cliffs-entry` names.
+    /// `pub-fns` for the exports of the entry module, `all-fns`, or the function that `--cliffs-entry` names.
     scope: String,
     /// How to select functions when the scope has none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2954,7 +2962,8 @@ fn measure_cliffs(
     args: &FuzzArgs,
     record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
 ) -> Result<CliffsSummary, CliError> {
-    let core = load_package(&resolve_target(&args.target)?.entry)?.core;
+    let package = load_package(&resolve_target(&args.target)?.entry)?;
+    let core = &package.core;
     let mut hint = None;
     let entries: Vec<&FnDecl> = if let Some(name) = &args.cliffs_entry {
         let entry = core.fns.iter().find(|f| f.name == *name).ok_or_else(|| {
@@ -2967,17 +2976,18 @@ fn measure_cliffs(
         }
         vec![entry]
     } else {
+        let exports = package.program.entry_exports();
+        let in_scope = |name: &str| {
+            if args.all_fns {
+                is_root_package_decl(&core.decl_modules, DeclNamespace::Value, name)
+            } else {
+                exports.contains(&(DeclNamespace::Value, name.to_owned()))
+            }
+        };
         let mut selected: Vec<&FnDecl> = core
             .fns
             .iter()
-            .filter(|f| {
-                f.origin == FnOrigin::Source
-                    && is_root_package_decl(&core.decl_modules, DeclNamespace::Value, &f.name)
-                    && (args.all_fns
-                        || core
-                            .pub_decls
-                            .contains(&(DeclNamespace::Value, f.name.clone())))
-            })
+            .filter(|f| f.origin == FnOrigin::Source && in_scope(&f.name))
             .collect();
         if selected.is_empty() && !args.all_fns {
             hint = Some(NO_PUB_FNS);
@@ -3010,7 +3020,7 @@ fn measure_cliffs(
         };
         let report = match unmeasurable(f) {
             Some(reason) => Err(reason),
-            None => detect_cliffs(&core, &f.name, generate, &config).map_err(|e| e.to_string()),
+            None => detect_cliffs(core, &f.name, generate, &config).map_err(|e| e.to_string()),
         };
         match report {
             Ok(report) => out.entries.push(report),
@@ -3021,7 +3031,10 @@ fn measure_cliffs(
     }
     if out.entries.iter().any(|e| e.scaling.has_cliff()) {
         out.verdict = "failed";
-    } else if out.skipped.is_empty() && !out.entries.is_empty() {
+    } else if out.skipped.is_empty()
+        && !out.entries.is_empty()
+        && !out.entries.iter().any(|e| e.scaling.vacuous_rejection)
+    {
         out.verdict = PASSED;
     }
     let cliff_count = out
@@ -3105,11 +3118,17 @@ fn cliffs_receipt(
         .map(cliff_preview)
         .collect();
     findings_preview.extend(out.hint.map(str::to_owned));
+    let vacuous = out
+        .entries
+        .iter()
+        .filter(|e| e.scaling.vacuous_rejection)
+        .map(|e| format!("`{}`: {VACUOUS}", e.entry));
     let skipped = out
         .skipped
         .iter()
         .map(|(name, reason)| format!("skipped `{name}`: {reason}"));
-    findings_preview.extend(skipped.take(MAX_PREVIEW.saturating_sub(findings_preview.len())));
+    let unjudged = vacuous.chain(skipped);
+    findings_preview.extend(unjudged.take(MAX_PREVIEW.saturating_sub(findings_preview.len())));
     kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::Cliffs,
@@ -3122,9 +3141,10 @@ fn cliffs_receipt(
         max_exponent_tenths: max_exp_tenths,
         crash_depth: None,
         summary: format!(
-            "{} function(s) measured, {} cliff(s), {} skipped [{}]",
+            "{} function(s) measured, {} cliff(s), {} vacuous, {} skipped [{}]",
             out.entries.len(),
             cliff_count,
+            out.entries.iter().filter(|e| e.scaling.vacuous_rejection).count(),
             out.skipped.len(),
             out.verdict
         ),
@@ -3150,6 +3170,8 @@ impl CliffsSummary {
                 e.entry,
                 if e.scaling.has_cliff() {
                     "CLIFF"
+                } else if e.scaling.vacuous_rejection {
+                    VACUOUS
                 } else {
                     "no cliff"
                 },
@@ -5229,6 +5251,109 @@ pub fn size(xs: List<U64>) -> U64 { count(xs) }
         let report = measure_cliffs(&args, |_| {}).expect("all");
         assert_eq!((report.scope.as_str(), report.hint), ("all-fns", None));
         assert!(report.skipped.contains_key("choose"));
+    }
+
+    #[test]
+    fn fuzz_cliffs_measures_only_exports_of_the_entry_module() {
+        let main = "import helper::{internal_helper, clash};
+pub import helper::{reexported};
+pub import facade::{nested, same};
+fn private(n: Int) -> Int { n }
+pub fn api(n: Int) -> Int { internal_helper(private(n)) + clash(n) }
+";
+        let (dir, mut args) = spec_args(main);
+        let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).expect(name);
+        write(
+            "helper.kayo",
+            "pub fn internal_helper(n: Int) -> Int { n + 1 }
+pub fn reexported(n: Int) -> Int { n + 2 }
+pub fn clash(n: Int) -> Int { n + 3 }
+pub fn same(n: Int) -> Int { n + 4 }
+",
+        );
+        write(
+            "facade.kayo",
+            "pub import deep::{nested, same};
+pub fn unexported(n: Int) -> Int { n }
+",
+        );
+        write(
+            "deep.kayo",
+            "pub fn nested(n: Int) -> Int { n + 5 }
+pub fn same(n: Int) -> Int { n + 6 }
+",
+        );
+        args.cliffs = true;
+        let source_names = |args: &FuzzArgs| {
+            let report = measure_cliffs(args, |_| {}).expect("cliffs");
+            assert_eq!(report.verdict, PASSED, "{}", report.render());
+            let core = load_package(&args.target).expect("package").core;
+            let mut names: Vec<String> = report
+                .entries
+                .iter()
+                .map(|e| {
+                    let owner = core.decl_modules.get(DeclNamespace::Value, &e.entry);
+                    let source = core.decl_modules.source_name(&e.entry);
+                    format!("{}::{source}", owner.expect("owner"))
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            source_names(&args),
+            ["deep::nested", "deep::same", "helper::reexported", "main::api"]
+        );
+        args.all_fns = true;
+        assert_eq!(
+            source_names(&args),
+            [
+                "deep::nested",
+                "deep::same",
+                "facade::unexported",
+                "helper::clash",
+                "helper::internal_helper",
+                "helper::reexported",
+                "helper::same",
+                "main::api",
+                "main::private",
+            ]
+        );
+    }
+
+    #[test]
+    fn fuzz_cliffs_vacuous_rejection_is_inconclusive() {
+        use kayo_dsl::lang::campaign::CampaignStatus;
+        let source = "partial fn count(xs: List<U64>) -> U64 {
+    match xs { [] => 0, [_, rest @ ..] => 1 + count(rest) }
+}
+partial fn pairs(xs: List<U64>) -> U64 {
+    match xs { [] => 0, [_, rest @ ..] => count(rest) + pairs(rest) }
+}
+pub fn parse(s: Str) -> Result<U64, Str> { Result::Err(\"parse-error\") }
+pub fn size(xs: List<U64>) -> U64 { count(xs) }
+";
+        let measure = |source: &str| {
+            let (_dir, mut args) = spec_args(source);
+            args.cliffs = true;
+            let mut receipt = None;
+            let report = measure_cliffs(&args, |r| receipt = Some(r.clone())).expect("cliffs");
+            let (clean, out) = run(&args, false).expect("run");
+            assert_eq!(clean, report.verdict == PASSED, "{out}");
+            (report, receipt.expect("receipt"))
+        };
+        let (report, receipt) = measure(source);
+        assert_eq!(report.verdict, "inconclusive", "{}", report.render());
+        let line = format!("parse: {VACUOUS}");
+        assert!(report.render().contains(&line), "{}", report.render());
+        assert!(report.render().contains("size: no cliff"), "{}", report.render());
+        assert_eq!(receipt.status, CampaignStatus::Inconclusive);
+        assert_eq!(receipt.findings_preview, [format!("`parse`: {VACUOUS}")]);
+
+        let failing = format!("{source}pub fn slow(xs: List<U64>) -> U64 {{ pairs(xs) }}\n");
+        let (report, receipt) = measure(&failing);
+        assert_eq!(report.verdict, "failed", "{}", report.render());
+        assert_eq!(receipt.status, CampaignStatus::Findings { count: 1 });
     }
 
     #[test]

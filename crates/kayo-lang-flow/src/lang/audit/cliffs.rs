@@ -27,7 +27,7 @@ use crate::lang::core_ir::{
 use crate::lang::coverage::{CoverageSchema, RichCaseCoverage};
 use crate::lang::flow::KayoFlowEntryBudget;
 use crate::lang::lower::verify_core_with_tests;
-use crate::lang::val::mask_width;
+use crate::lang::val::{Val, mask_width};
 
 /// Limits that let a cliff be measured before the evaluation stops.
 pub const RAISED_LIMITS: NormativeLimits = NormativeLimits {
@@ -198,6 +198,9 @@ pub struct ScalingReport {
     /// The limit that ended the measurement early.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exhausted: Option<ExhaustedLimit>,
+    /// Whether every size returned `Result::Err` or `Option::None` without a cliff and without
+    /// growth of a counted cost, so that the points say nothing about accepted inputs.
+    pub vacuous_rejection: bool,
     /// Builtins and grammar operations the entry reaches, whose work call fuel does not count.
     pub uncounted_operations: BTreeSet<String>,
     /// Call fuel that linear growth from the smallest size stays within at the largest size.
@@ -452,6 +455,20 @@ fn trend(metric: CostMetric, points: &[ScalingPoint], config: &CliffConfig) -> S
     ScalingTrend { metric, exponents, growth }
 }
 
+/// Whether no counted cost is higher at the largest size than at the smallest.
+fn is_constant_cost(points: &[ScalingPoint]) -> bool {
+    let [first, .., last] = points else {
+        return false;
+    };
+    [
+        CostMetric::CallFuel,
+        CostMetric::MachineSteps,
+        CostMetric::GrammarReductions,
+    ]
+    .into_iter()
+    .all(|metric| last.cost.get(metric) <= first.cost.get(metric))
+}
+
 /// Measures the cost of `entry(generate(n)...)` at `n, 2n, 4n, ...` and its growth exponents.
 ///
 /// `generate` returns one literal Core-IR expression per parameter of `entry`.
@@ -473,6 +490,7 @@ pub fn measure_scaling_cliffs(
     let mut points: Vec<ScalingPoint> = Vec::new();
     let mut inputs = Vec::new();
     let mut exhausted = None;
+    let mut all_rejected = true;
     let mut size = config.initial_size;
     for step in 0..=config.doublings {
         if step > 0 {
@@ -482,7 +500,8 @@ pub fn measure_scaling_cliffs(
         probe.verify(&args)?;
         let run = probe.measure(&args, config.scaling_limits, 1, config.min_sample_micros)?;
         match run.outcome {
-            EvalOutcome::Finished(_) => {
+            EvalOutcome::Finished(value) => {
+                all_rejected &= matches!(value, Val::Err(_) | Val::None);
                 points.push(ScalingPoint { size, cost: run.cost });
                 inputs.push(args);
             }
@@ -513,17 +532,21 @@ pub fn measure_scaling_cliffs(
     let linear_call_fuel = smallest
         .saturating_mul(2_u64.saturating_pow(config.doublings))
         .saturating_mul(LINEAR_BUDGET_SLACK);
-    Ok(ScalingReport {
+    let mut report = ScalingReport {
         trends: CostMetric::ALL
             .into_iter()
             .map(|metric| trend(metric, &points, config))
             .collect(),
         points,
         exhausted,
+        vacuous_rejection: false,
         uncounted_operations: uncounted_operations(core, entry),
         linear_call_fuel,
         budget_snippet: render_budget_snippet(linear_call_fuel),
-    })
+    };
+    report.vacuous_rejection =
+        all_rejected && !report.has_cliff() && is_constant_cost(&report.points);
+    Ok(report)
 }
 
 /// The `budget` field of a `[[case]]` or `[[corpus]]` entry in `hillclimb.toml`.
@@ -806,6 +829,13 @@ grammar G: Lex <-> E {
     }
 }
 fn parses(s: Str) -> Bool { G_parse_str(s) is Option::Some(_) }
+fn err_const(xs: List<Int>) -> Result<Int, Str> { Result::Err("parse-error") }
+fn none_const(xs: List<Int>) -> Option<Int> { Option::None }
+fn ok_const(xs: List<Int>) -> Result<Int, Str> { Result::Ok(0) }
+fn err_linear(xs: List<Int>) -> Result<Int, Int> { Result::Err(count(xs)) }
+fn err_quadratic(xs: List<Int>) -> Result<Int, Int> { Result::Err(quadratic(xs)) }
+fn err_then_ok(n: Int) -> Result<Int, Str> { if n < 100 { Result::Err("small") } else { Result::Ok(n) } }
+fn parse(s: Str) -> Option<E> { G_parse_str(s) }
 "#;
 
     fn spec() -> CoreProgram {
@@ -908,6 +938,41 @@ fn parses(s: Str) -> Bool { G_parse_str(s) is Option::Some(_) }
         assert!((last(&report, CostMetric::GrammarReductions) - 1.0).abs() < 0.1, "{report:?}");
         assert!(report.points.iter().all(|p| p.cost.wall_micros > 0));
         assert!(report.uncounted_operations.contains("G_parse_str"));
+    }
+
+    #[test]
+    fn constant_cost_rejection_of_every_size_is_vacuous() {
+        let config = CliffConfig::default();
+        for entry in ["err_const", "none_const"] {
+            let report = scale(entry, ints, &config);
+            assert!(report.vacuous_rejection && !report.has_cliff(), "{entry}: {report:?}");
+        }
+        let text = |n: usize| vec![Expr::Str("a".repeat(n), CoreTy::Str)];
+        let report = scale("parse", text, &config);
+        assert!(report.vacuous_rejection, "{report:?}");
+    }
+
+    #[test]
+    fn accepted_or_input_dependent_results_are_not_vacuous() {
+        let config = CliffConfig::default();
+        for entry in ["ok_const", "err_linear"] {
+            let report = scale(entry, ints, &config);
+            assert!(!report.vacuous_rejection && !report.has_cliff(), "{entry}: {report:?}");
+        }
+        let report = scale("err_then_ok", |n| vec![int(n)], &config);
+        assert!(!report.vacuous_rejection, "{report:?}");
+    }
+
+    #[test]
+    fn superlinear_or_exhausted_rejection_is_a_cliff_and_not_vacuous() {
+        let config = CliffConfig::default();
+        let report = scale("err_quadratic", ints, &config);
+        assert_eq!(growth(&report, CostMetric::CallFuel), Growth::Quadratic);
+        assert!(report.has_cliff() && !report.vacuous_rejection, "{report:?}");
+
+        let limits = NormativeLimits { call_fuel: 50, ..RAISED_LIMITS };
+        let report = scale("err_linear", ints, &CliffConfig { scaling_limits: limits, ..config });
+        assert!(report.exhausted.is_some() && !report.vacuous_rejection, "{report:?}");
     }
 
     #[test]
