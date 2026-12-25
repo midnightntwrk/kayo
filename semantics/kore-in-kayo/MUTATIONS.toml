@@ -2713,3 +2713,28 @@ misunderstanding = "a value given to a ground join of equal keys is consistent"
   file = "refute_hooks.kayo"
   find = "(if hk_eqn_vars(e) == [] {"
   replace = "(if false {"
+
+[[mutation]]
+id = "float-floor-infinity-nan-unread"
+misunderstanding = "`FLOAT.floor` of an infinity has no settled NaN class under `float-floor-infinity = nan-and-negative-zero`"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "} else if rd_is(rs, \"float-floor-infinity\", \"nan-and-negative-zero\") {\n                spread(Spread::Nan(fp_p(x), fp_e(x)))"
+  replace = "} else if false {\n                spread(Spread::Nan(fp_p(x), fp_e(x)))"
+
+
+[[mutation]]
+id = "float-total-nan-unnamed-dropped"
+misunderstanding = "a total float hook with no stated value at `NaN` (`FLOAT.float2int`, `FLOAT.floor`) stays unknown rather than standing as one unnamed element (`t296`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "FD::S(Spread::TotalOne) => if List::len(args) > 0 && Set::contains(th.total, f) && total_spread_domain(dv_domain(th, r)) {\n            FloatOut::Val(app)"
+  replace = "FD::S(Spread::TotalOne) => if false {\n            FloatOut::Val(app)"
+
+[[mutation]]
+id = "string2float-literal-form-rejected-ignored"
+misunderstanding = "`STRING.string2float` leaves an excluded `float-literal-forms` form unknown instead of giving it no value (`t90`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "Option::Some((_, _, raw)) => if form_rejected(rs, raw) {\n                    spread(Spread::NoVal)"
+  replace = "Option::Some((_, _, _)) => if false {\n                    spread(Spread::NoVal)"

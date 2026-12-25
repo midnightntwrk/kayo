@@ -4389,6 +4389,42 @@ tags = ["core"]
 expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "run-explicit-c1560-float-floor-infinity"
+file = "corpus/smoke/run-explicit-c1560-float-floor-infinity.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblfloor{}(\\dv{SortF{}}(\"Infinity\")),Lblfloor{}(\\dv{SortF{}}(\"-Infinityf\")))]"
+budget = { call_fuel = 3_000_000 }
+
+
+[[case]]
+id = "run-explicit-c3486-float2int-nan-total"
+file = "corpus/smoke/run-explicit-c3486-float2int-nan-total.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(Lblf2i{}(\\dv{SortF{}}(\"NaNp53x11\"))),\\not{SortS{}}(Lblc{}(\\dv{SortN{}}(\"0\")))), \\and{SortS{}}(Lble{}(),\\ceil{SortS{},SortS{}}(\\and{SortS{}}(Lblc{}(Lblf2i{}(\\dv{SortF{}}(\"NaNp53x11\"))),Lblc{}(\\dv{SortN{}}(\"0\")))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c3488-floor-nan-total"
+file = "corpus/smoke/run-explicit-c3488-floor-nan-total.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(Lblfloor{}(\\dv{SortF{}}(\"NaNp53x11\"))),\\not{SortS{}}(Lblc{}(\\dv{SortF{}}(\"1.0p53x11\")))), \\and{SortS{}}(Lble{}(),\\ceil{SortS{},SortS{}}(\\and{SortS{}}(Lblc{}(Lblfloor{}(\\dv{SortF{}}(\"NaNp53x11\"))),Lblc{}(\\dv{SortF{}}(\"1.0p53x11\")))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-c8020-string2float-literal-forms-explicit"
+file = "corpus/smoke/open-c8020-string2float-literal-forms-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t90-float-literal-forms]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-c8021-string2float-prose-form-explicit"
+file = "corpus/smoke/open-c8021-string2float-prose-form-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t90-float-literal-forms]"
+budget = { call_fuel = 3_000_000 }
+
 [[group]]
 key = "malformed"
 label = "Malformed definitions"
@@ -5453,6 +5489,25 @@ id = "nomodel:ground-collection-law"
 category = "No-Model Ends"
 description = "An equation that gives a value to a ground collection join of equal keys contradicts the hook"
 cases = ["run-default-c3952-hookeqset-t35-set-ground-overlap"]
+
+[[obligation]]
+id = "hooks:float-floor-infinity-readings"
+category = "Builtin Hooks"
+description = "`FLOAT.floor` of an infinity yields a NaN under `float-floor-infinity = nan-and-negative-zero` (`t143`), keeping explicit mode settled to the unnamed application"
+cases = ["run-explicit-c1560-float-floor-infinity"]
+
+
+[[obligation]]
+id = "hooks:float-total-nan-unnamed"
+category = "Builtin Hooks"
+description = "Total `FLOAT.float2int` and integral rounding hooks (`FLOAT.floor`, `FLOAT.ceil`, `FLOAT.trunc`) at `NaN` denote an unnamed element (`t296`/`t143`) and split conditionally against concrete literals"
+cases = ["run-explicit-c3486-float2int-nan-total", "run-explicit-c3488-floor-nan-total"]
+
+[[obligation]]
+id = "hooks:string2float-literal-forms"
+category = "Builtin Hooks"
+description = "`STRING.string2float` rejects a literal form excluded by `float-literal-forms` (`productions` vs `prose-form`, `t90`) as having no value"
+cases = ["open-c8020-string2float-literal-forms-explicit", "open-c8021-string2float-prose-form-explicit"]
 
 [[property]]
 name = "t424-default-explicit-parting"
