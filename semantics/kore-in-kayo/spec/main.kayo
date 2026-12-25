@@ -486,7 +486,8 @@ test void_axiom_leaves_no_model {
 
 test priority_off_form_precedes_evaluation {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), \\implies{S{}}(\\top{S{}}(), b{}())) [priority{}(\"50\")]", "#default", "a{}()")), "unsupported:priority-off-form"));
-    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), \\implies{S{}}(\\top{S{}}(), b{}())) []", "#default", "a{}()")), "unsupported:connective"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), \\implies{S{}}(\\top{S{}}(), b{}())) []", "#default", "a{}()")), "finals:[b{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), \\implies{S{}}(a{}(), b{}())) []", "#default", "a{}()")), "unsupported:connective"));
     true
 }
 

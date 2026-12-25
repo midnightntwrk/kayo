@@ -61,6 +61,7 @@ instance : Repr Fire where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Pick (x : Pick) : String :=
   match x with
   | .Scanning => "ctor(Pick::Scanning" ++ String.intercalate ", " [] ++ ")"
+  | .Spanned a0 => "ctor(Pick::Spanned(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Found a0 a1 => "ctor(Pick::Found(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Halted a0 => "ctor(Pick::Halted(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon Pick := ⟨__kayo_canon_Pick⟩

@@ -1,6 +1,6 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSort};
 import matching::{Matches, empty_env, is_subsort, match_all};
-import theory::{Coll, Eqn, Prio, Shape, Theory, classify, direct_children, eqn_prio, has_vars, occurs, one_value_app, reading, replace_vars, var_key};
+import theory::{Coll, Eqn, Prio, Shape, Theory, classify, direct_children, eqn_prio, has_vars, occurs, one_value_app, plain, reading, replace_vars, var_key};
 import domain::{has_domain_values, hook_name, hook_strings};
 import priority::{parse_signed};
 import signature::{SymInfo, bare, has, has_attr, lit_body, simplification_attr};
@@ -365,12 +365,35 @@ fn hk_union_ids(a: List<Str>, b: List<Str>) -> List<Str> {
     List::fold(b, a, |acc, x| insert_sorted_uniq(x, acc))
 }
 
+fn hk_whole_equal(th: Theory, lhs: KorePattern) -> Option<KorePattern> {
+    match lhs {
+        KorePattern::App(KoreApp::App(f, _, [a, b])) => match (hook_of(th, f), Map::get(th.syms, f), if is_top(plain(a)) {
+            hk_hval(th, b)
+        } else if is_top(plain(b)) {
+            hk_hval(th, a)
+        } else {
+            HkHv::Unknown
+        }) {
+            (Option::Some("KEQUAL.eq"), Option::Some(SymInfo::Sym(_, _, r)), HkHv::Val(_)) => Option::Some(KorePattern::Dv(r, "\"true\"")),
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn hk_side(th: Theory, lhs: KorePattern) -> HkHv {
+    match hk_whole_equal(th, lhs) {
+        Option::Some(v) => HkHv::Val(v),
+        Option::None => hk_hval(th, lhs),
+    }
+}
+
 fn hk_witness_at(th: Theory, mk: HkMarks, e: Eqn, env: Map<Str, KorePattern>) -> List<Str> {
     match e {
         Eqn::Eqn(_, lhs, conds, rhs, rconds) => if rconds != [] {
             []
         } else if List::fold(conds, true, |acc, c| acc && hk_cond_truth(th, replace_vars(env, c)) == Option::Some(true)) {
-            match (hk_hval(th, replace_vars(env, lhs)), hk_hval(th, replace_vars(env, rhs))) {
+            match (hk_side(th, replace_vars(env, lhs)), hk_hval(th, replace_vars(env, rhs))) {
                 (HkHv::Val(a), HkHv::Val(b)) => if same_value(th, a, b) == Option::Some(false) {
                     [HK_T340]
                 } else {
@@ -494,7 +517,11 @@ fn hk_coll_eqn_ids(th: Theory, mk: HkMarks, ss: List<KoreSentence>, budget: Int)
         (ids, rest) => if List::fold(ids, false, |b, x| b || x == HK_T340) {
             (hk_union_ids(acc, hk_coll_law_ids(attrs)), rest)
         } else {
-            (acc, rest)
+            (if hk_eqn_vars(e) == [] {
+                hk_union_ids(acc, ids)
+            } else {
+                acc
+            }, rest)
         },
     }) {
         (ids, _) => ids,

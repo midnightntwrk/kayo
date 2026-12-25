@@ -28,20 +28,20 @@ import theory::{
     unit_value,
     var_key
 };
-import matching::{Env, Matches, empty_env, is_elem_var, match_call, match_in, one_way_head, subst_env, unsure_ticket, without_loose};
+import matching::{Env, Matches, empty_env, is_elem_var, match_call, match_in, spans, subst_env, unsure_ticket, without_loose};
 import pretty::{lit_codes, print_pat};
 import helpers::{insert_sorted_uniq};
 import validate::{T409};
-import values::{canon, held, inj_link, is_coll_ctor, is_value, linked_cast, one_value, same_value, surely_valued};
+import values::{canon, held, inj_link, is_coll_ctor, is_value, linked_cast, one_value, one_way_head, same_value, surely_valued};
 import symbolic::{closed_final, has_fresh, has_marked, only_marked, with_fresh};
 import builtins_scalar::{encode};
 import builtins_int::{HVal};
 import hooks::{AS_WRITTEN, HELD, HookOut, UNNAMED, dispatch, number_named};
 import builtins_world::{drops_residual, meets_standing, settled_value, standing};
-import builtins_float::{float_sort, float_unnamed, literal_datum, respell_floats};
-import builtins_rangemap::{has_choice, range_kept, range_step_open, range_touch};
+import builtins_float::{float_sort, float_unnamed, literal_datum, nan_items_same, respell_floats};
+import builtins_rangemap::{has_choice, range_kept, range_step_open};
 import unwritten::{written_out};
-import builtins_coll::{holds_unwritten, kept_residual, made_of, unnamed_value_key, unwritten_beside_held, unwritten_sorts};
+import builtins_coll::{KEYS_ASKED, holds_unwritten, kept_residual, made_of, needing, peeled, unnamed_value_key, unwritten_beside_held, unwritten_sorts};
 import readings::{find_entry, find_param, param_default, param_entry, param_key};
 
 const STEP_FUEL: Int = 1000;
@@ -82,6 +82,7 @@ pub enum StepOut {
 
 pub enum Pick {
     Scanning,
+    Spanned(KorePattern),
     Found(Prio, List<KorePattern>),
     Halted(KoreEnd),
 }
@@ -248,7 +249,7 @@ pub partial fn norm(th: Theory, fuel: Int, t: KorePattern) -> (Ev, Int) {
             KorePattern::App(KoreApp::App(f, ss, args)) => if hook_of(th, f) == Option::Some("KEQUAL.ite") && List::len(args) == 3 {
                 lazy_ite(th, inner - STEP_FUEL, t, f, ss, args)
             } else {
-                eval_app(th, inner, t, f, ss, args)
+                eval_app(th, inner, t, f, ss, args, false)
             },
             KorePattern::And(s, xs) => match norm_list(th, inner - STEP_FUEL, xs) {
                 (Evs::Halt(e), fl) => (Ev::Stop(e), fl),
@@ -291,14 +292,14 @@ partial fn lazy_ite(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<Kore
                     HookOut::Value(v) => if surely_valued(th, a) && surely_valued(th, b) {
                         norm(th, fl, v)
                     } else {
-                        eval_app(th, fl, t, f, ss, args)
+                        eval_app(th, fl, t, f, ss, args, false)
                     },
                     HookOut::Stop(e) => (Ev::Stop(e), fl),
-                    _ => eval_app(th, fl, t, f, ss, args),
+                    _ => eval_app(th, fl, t, f, ss, args, false),
                 }
             },
         },
-        _ => eval_app(th, fuel, t, f, ss, args),
+        _ => eval_app(th, fuel, t, f, ss, args, false),
     }
 }
 
@@ -336,7 +337,7 @@ fn stands_out(th: Theory, key: Str, out: HookOut) -> Bool {
 }
 
 partial fn held_equated(th: Theory, fuel: Int, f: Str, app: KorePattern) -> (Ev, Int) {
-    match apply_function(th, fuel, f, app) {
+    match apply_function(th, Map::get_or(th.eqns, f, []), fuel, f, app) {
         (Ev::Val(v), fl) => (Ev::Val(v), fl),
         (Ev::Stop(e), fl) => if e == unsupported("hook:" ++ Map::get_or(th.hooks, f, "?")) {
             (Ev::Val(app), fl)
@@ -404,8 +405,6 @@ fn flatten_all(ps: List<KorePattern>) -> List<KorePattern> {
     List::fold(ps, [], |acc, p| List::concat(acc, flatten_and(p)))
 }
 
-pub const NEEDS: Str = "#needs";
-
 pub const PROBING: Str = "#probing";
 
 fn same_absent(a: KorePattern, b: KorePattern) -> Bool {
@@ -449,14 +448,6 @@ fn dropped_literals(th: Theory, raw: KorePattern, v: KorePattern) -> List<KorePa
     }
 }
 
-fn needing(v: KorePattern, ns: List<KorePattern>) -> KorePattern {
-    if ns == [] {
-        v
-    } else {
-        KorePattern::App(KoreApp::App(NEEDS, [], List::concat([v], ns)))
-    }
-}
-
 fn unneeding(p: KorePattern) -> (KorePattern, List<KorePattern>) {
     match p {
         KorePattern::App(KoreApp::App("#needs", [], [v, ns @ ..])) => (v, ns),
@@ -485,13 +476,31 @@ fn written_call(th: Theory, t: KorePattern, args: List<KorePattern>) -> KorePatt
     }
 }
 
-partial fn eval_app(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> (Ev, Int) {
-    match norm_list(th, fuel - STEP_FUEL, args) {
+partial fn eval_app(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<KoreSort>, args: List<KorePattern>, read: Bool) -> (Ev, Int) {
+    match (if read {
+        (Evs::Vals(args), fuel - STEP_FUEL)
+    } else {
+        norm_list(th, fuel - STEP_FUEL, args)
+    }) {
         (Evs::Halt(e), fl) => (Ev::Stop(e), fl),
         (Evs::Vals(vs), fl) => if List::fold(vs, false, |acc, v| acc || is_bottom(v)) {
             match result_in(th.syms, t) {
                 Option::Some(s) => (Ev::Val(KorePattern::Bottom(s)), fl),
                 Option::None => (Ev::Stop(unsupported("off-sort")), fl),
+            }
+        } else if List::fold(vs, false, |acc, v| acc || unneeding(v) != (v, [])) {
+            let (ws, needs) = List::fold(vs, ([], []), |(xs, acc), v| {
+                let (w, ns) = unneeding(v);
+                (List::push(xs, w), List::fold(ns, acc, |a, n| noted(n, a)))
+            });
+            match eval_app(th, fl, KorePattern::App(KoreApp::App(f, ss, ws)), f, ss, ws, true) {
+                (Ev::Val(v), rest) => if is_bottom(v) {
+                    (Ev::Val(v), rest)
+                } else {
+                    let (w, ns) = unneeding(v);
+                    (Ev::Val(needing(w, List::fold(ns, needs, |a, n| noted(n, a)))), rest)
+                },
+                other => other,
             }
         } else {
             let app = inj_collapse(th, KorePattern::App(KoreApp::App(f, ss, vs)));
@@ -520,14 +529,14 @@ partial fn eval_app(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<Kore
                                 if stands_unread(th, key) {
                                     held_equated(th, fl, g, app)
                                 } else {
-                                    apply_function(th, fl, g, app)
+                                    apply_function(th, Map::get_or(th.eqns, g, []), fl, g, app)
                                 }
                             } else {
                                 (Ev::Stop(unsupported("hook:" ++ key)), fl)
                             },
                         },
                         Option::None => if Set::contains(th.funcs, g) || Map::contains(th.eqns, g) {
-                            apply_function(th, fl, g, app)
+                            apply_function(th, Map::get_or(th.eqns, g, []), fl, g, app)
                         } else {
                             (Ev::Val(app), fl)
                         },
@@ -543,7 +552,7 @@ partial fn written_agrees(th: Theory, fuel: Int, f: Str, app: KorePattern, v: Ko
     if !Map::contains(th.eqns, f) {
         (Ev::Val(v), fuel)
     } else {
-        match apply_function(th, fuel, f, app) {
+        match apply_function(new Theory { ..th, eqns: Map::remove(th.eqns, f) }, Map::get_or(th.eqns, f, []), fuel, f, app) {
             (Ev::Val(w), fl) => if (is_bottom(v) && is_bottom(w)) || (!is_bottom(v) && same_value(th, v, w) == Option::Some(true)) {
                 (Ev::Val(v), fl)
             } else {
@@ -617,16 +626,16 @@ fn unordered(th: Theory, id: Str) -> KoreEnd {
     }
 }
 
-partial fn apply_function(th: Theory, fuel: Int, f: Str, app: KorePattern) -> (Ev, Int) {
+partial fn apply_function(th: Theory, eqs: List<Eqn>, fuel: Int, f: Str, app: KorePattern) -> (Ev, Int) {
     match app {
         KorePattern::App(KoreApp::App(g, gs, [a, b])) => if a == b || !Set::contains(th.comm_heads, g) {
-            apply_written(th, nested_fuel(fuel, 3), f, app)
+            apply_written(th, eqs, nested_fuel(fuel, 3), f, app)
         } else {
-            match apply_written(th, nested_fuel(fuel, 3), f, app) {
+            match apply_written(th, eqs, nested_fuel(fuel, 3), f, app) {
                 (Ev::Val(v), fl) => if is_value(th, v) && !calls_out(th, v) {
                     (Ev::Val(v), fl)
                 } else {
-                    match apply_written(th, fl, f, KorePattern::App(KoreApp::App(g, gs, [b, a]))) {
+                    match apply_written(th, eqs, fl, f, KorePattern::App(KoreApp::App(g, gs, [b, a]))) {
                         (Ev::Val(w), rest) => (Ev::Val(if is_value(th, w) && !calls_out(th, w) {
                             w
                         } else {
@@ -638,7 +647,7 @@ partial fn apply_function(th: Theory, fuel: Int, f: Str, app: KorePattern) -> (E
                 other => other,
             }
         },
-        _ => apply_written(th, nested_fuel(fuel, 3), f, app),
+        _ => apply_written(th, eqs, nested_fuel(fuel, 3), f, app),
     }
 }
 
@@ -650,16 +659,45 @@ partial fn calls_out(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
-partial fn apply_written(th: Theory, fuel: Int, f: Str, app: KorePattern) -> (Ev, Int) {
-    let eqs = Map::get_or(th.eqns, f, []);
+partial fn settled_beside(th: Theory, fuel: Int, eqs: List<Eqn>, app: KorePattern, e: Eqn) -> Option<KorePattern> {
+    match e {
+        Eqn::Eqn(p, _, [_, ..], rhs, []) => if has_vars(rhs) {
+            Option::None
+        } else {
+            List::fold(eqs, Option::None, |acc, o| match (acc, o) {
+                (Option::None, Eqn::Eqn(q, _, _, other, [])) => if o == e || other != rhs || prio_value(q) != prio_value(p) {
+                    Option::None
+                } else {
+                    match try_eqn(th, fuel, app, o) {
+                        (Fire::Hit(_, v), _) => v,
+                        _ => Option::None,
+                    }
+                },
+                _ => acc,
+            })
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn apply_written(th: Theory, eqs: List<Eqn>, fuel: Int, f: Str, app: KorePattern) -> (Ev, Int) {
     let several = List::len(eqs) > 1;
-    let (pick, fl) = List::fold(eqs, (Pick::Scanning, fuel), |(acc, fu), e| match acc {
+    let first = match spanning_value(th, eqs, app) {
+        Option::Some(v) => Pick::Spanned(v),
+        Option::None => Pick::Scanning,
+    };
+    let (pick, fl) = List::fold(eqs, (first, fuel), |(acc, fu), e| match acc {
         Pick::Halted(_) => (acc, fu),
+        Pick::Spanned(_) => (acc, fu),
         Pick::Found(p, rs) => if prio_value(eqn_prio(e)) == prio_value(p) {
             match try_eqn(th, fu, app, e) {
                 (Fire::Hit(_, Option::Some(r)), rest) => (Pick::Found(p, List::push(rs, r)), rest),
                 (Fire::Many(hs), rest) => (Pick::Found(p, List::concat(rs, hit_values(hs))), rest),
-                (Fire::Halt(x), rest) => (Pick::Halted(x), rest),
+                (Fire::Halt(x), rest) => (if settled_beside(th, rest, eqs, app, e) == Option::None {
+                    Pick::Halted(x)
+                } else {
+                    acc
+                }, rest),
                 (_, rest) => (acc, rest),
             }
         } else {
@@ -683,7 +721,11 @@ partial fn apply_written(th: Theory, fuel: Int, f: Str, app: KorePattern) -> (Ev
                 },
                 (q, vs) => (Pick::Found(q, vs), rest),
             },
-            (Fire::Halt(x), rest) => (Pick::Halted(x), rest),
+            (Fire::Halt(x), rest) => (match settled_beside(th, rest, eqs, app, e) {
+                Option::Some(v) => Pick::Found(eqn_prio(e), [v]),
+                Option::None => Pick::Halted(x),
+            }, rest),
+            (Fire::Dead(p), rest) => (Pick::Found(p, []), rest),
             (_, rest) => (acc, rest),
         },
     });
@@ -693,6 +735,7 @@ partial fn apply_written(th: Theory, fuel: Int, f: Str, app: KorePattern) -> (Ev
         } else {
             (Ev::Stop(e), fl)
         },
+        Pick::Spanned(v) => norm(th, fl, v),
         Pick::Scanning => if hook_of(th, f) != Option::None {
             (Ev::Stop(unsupported("hook:" ++ Map::get_or(th.hooks, f, "?"))), fl)
         } else {
@@ -793,11 +836,83 @@ fn undecided_match(th: Theory, t: KorePattern) -> KoreEnd {
     }
 }
 
+fn is_top(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Top(_) => true,
+        _ => false,
+    }
+}
+
 fn total_head(th: Theory, app: KorePattern) -> Bool {
     match app {
         KorePattern::App(KoreApp::App(f, fs, _)) => Set::contains(th.total, f) && instance_valued(th.sentences, f, fs),
         _ => false,
     }
+}
+
+fn higher(p: Prio, q: Prio) -> Bool {
+    prio_value(p) < prio_value(q)
+}
+
+partial fn withdrawn(th: Theory, app: KorePattern, p: Prio, lhs: KorePattern) -> Option<Bool> {
+    List::fold(Map::get_or(th.eqns, app_head(app), []), Option::Some(false), |acc, e| match e {
+        Eqn::Eqn(q, head, conds, _, _) => if acc != Option::Some(false) || !higher(q, p) {
+            acc
+        } else {
+            match match_in(th, empty_env(), lhs, head) {
+                Matches::Envs([env]) => if conds == [] && !env.doubt && env.loose == [] {
+                    Option::Some(true)
+                } else {
+                    Option::None
+                },
+                Matches::Envs([]) => match match_in(th, empty_env(), head, lhs) {
+                    Matches::Envs([]) => Option::Some(false),
+                    _ => Option::None,
+                },
+                _ => Option::None,
+            }
+        },
+    })
+}
+
+partial fn span_fire(th: Theory, app: KorePattern, p: Prio, lhs: KorePattern, rhs: KorePattern) -> Fire {
+    match match_in(th, empty_env(), lhs, app) {
+        Matches::Envs([]) => Fire::Skip,
+        Matches::Envs([env]) => if env.doubt || env.loose != [] {
+            Fire::Halt(undecided_match(th, app))
+        } else {
+            match withdrawn(th, app, p, lhs) {
+                Option::None => Fire::Halt(unsupported(unsure_ticket(th))),
+                Option::Some(true) => Fire::Dead(p),
+                Option::Some(false) => if is_bottom(rhs) {
+                    if total_head(th, app) {
+                        Fire::Halt(unsupported("total-bottom"))
+                    } else {
+                        Fire::Hit(p, Option::Some(rhs))
+                    }
+                } else if total_head(th, app) && !is_top(rhs) {
+                    Fire::Hit(p, Option::Some(instantiate(env, rhs)))
+                } else {
+                    Fire::Dead(p)
+                },
+            }
+        },
+        _ => Fire::Halt(unsupported(unsure_ticket(th))),
+    }
+}
+
+partial fn spanning_value(th: Theory, eqs: List<Eqn>, app: KorePattern) -> Option<KorePattern> {
+    List::fold(eqs, Option::None, |acc, e| match (acc, e) {
+        (Option::None, Eqn::Eqn(p, lhs, [], rhs, [])) => if spans(lhs) && total_head(th, app) && !has_vars(rhs) {
+            match span_fire(th, app, p, lhs, rhs) {
+                Fire::Hit(_, v) => v,
+                _ => Option::None,
+            }
+        } else {
+            Option::None
+        },
+        _ => acc,
+    })
 }
 
 partial fn try_eqn(th: Theory, fuel: Int, app: KorePattern, e: Eqn) -> (Fire, Int) {
@@ -806,6 +921,8 @@ partial fn try_eqn(th: Theory, fuel: Int, app: KorePattern, e: Eqn) -> (Fire, In
             (Fire::Halt(unsupported("standing-match")), fuel)
         } else if held_unread(th, lhs, app) {
             (Fire::Halt(unsupported("held-dv")), fuel)
+        } else if conds == [] && posts == [] && spans(lhs) && Set::contains(th.funcs, app_head(app)) {
+            (span_fire(th, app, p, lhs, rhs), fuel)
         } else {
             match match_call(th, empty_env(), lhs, app) {
                 Matches::Unsure => (Fire::Halt(unsupported(unsure_ticket(th))), fuel),
@@ -912,7 +1029,9 @@ partial fn eqn_at(
 ) -> (Fire, Int) {
     match holds_all(th, fuel, env, conds) {
         (Truth::Holds, fl) => match holds_all(th, fl, env, posts) {
-            (Truth::Holds, rest) => if is_bottom(rhs) && total_head(th, app) {
+            (Truth::Holds, rest) => if is_top(rhs) {
+                (Fire::Halt(unsupported("eq-rhs")), rest)
+            } else if is_bottom(rhs) && total_head(th, app) {
                 (Fire::Halt(unsupported("total-bottom")), rest)
             } else if binds_many(th, env, lhs, rhs) {
                 (Fire::Halt(unsupported("undecided-condition")), rest)
@@ -995,10 +1114,41 @@ fn negate(t: Truth) -> Truth {
 }
 
 pub partial fn holds(th: Theory, fuel: Int, env: Env, c: KorePattern) -> (Truth, Int) {
+    if Map::contains(th.readings, KEYS_ASKED) {
+        holds(unasking(th), fuel, env, c)
+    } else {
+        holds_plain(th, fuel, env, c)
+    }
+}
+
+fn told_true(th: Theory, p: KorePattern, v: KorePattern) -> Bool {
+    is_predicate(p) && !is_top(p) && !is_bottom(p) && match v {
+        KorePattern::Dv(s, raw) => sort_hooked(th, s, "BOOL.Bool") && raw == "\"true\"",
+        _ => false,
+    }
+}
+
+partial fn holds_as_true(th: Theory, fuel: Int, env: Env, p: KorePattern) -> (Truth, Int) {
+    match reading(th, "requires-predicate-at-bool") {
+        Option::Some("can-evaluate-to-true") => holds(th, fuel, env, p),
+        Option::Some("evaluates-to-true") => (Truth::Fails, fuel),
+        _ => (Truth::Undecided(unsupported("reading:requires-predicate-at-bool")), fuel),
+    }
+}
+
+partial fn holds_plain(th: Theory, fuel: Int, env: Env, c: KorePattern) -> (Truth, Int) {
     match c {
         KorePattern::Top(_) => (Truth::Holds, fuel),
         KorePattern::Bottom(_) => (Truth::Fails, fuel),
-        KorePattern::Equals(_, _, a, b) => compare(th, fuel, env, a, b),
+        KorePattern::Equals(_, _, a, b) => if a == b {
+            (Truth::Holds, fuel)
+        } else if told_true(th, a, b) {
+            holds_as_true(th, fuel, env, a)
+        } else if told_true(th, b, a) {
+            holds_as_true(th, fuel, env, b)
+        } else {
+            compare(th, fuel, env, a, b)
+        },
         KorePattern::In(s, r, a, b) => if a == b {
             holds(th, fuel, env, KorePattern::Ceil(s, r, a))
         } else {
@@ -1698,8 +1848,6 @@ partial fn try_rule(th: Theory, fuel: Int, state: KorePattern, r: Rule) -> (Fire
             (Fire::Halt(unsupported("standing-match")), fuel)
         } else if held_unread(th, lhs, state) {
             (Fire::Halt(unsupported("held-dv")), fuel)
-        } else if th.range_on && range_touch(th, lhs, state) {
-            (Fire::Halt(unsupported("range-match")), fuel)
         } else {
             match match_in(th, empty_env(), lhs, state) {
                 Matches::Unsure => (Fire::Halt(unsupported(unsure_ticket(th))), fuel),
@@ -1810,6 +1958,7 @@ partial fn dropped_calls(th: Theory, fuel: Int, raw: KorePattern, v: KorePattern
         Evs::Halt(_) => (acc, fl),
         Evs::Vals(ds) => match norm(th, fl, t) {
             (Ev::Stop(e), more) => (Evs::Halt(e), more),
+            (Ev::Val(KorePattern::App(KoreApp::App("#needs", _, _))), more) => (acc, more),
             (Ev::Val(u), more) => (Evs::Vals(if is_bottom(u) {
                 noted(u, ds)
             } else {
@@ -1834,6 +1983,21 @@ partial fn drops_call(th: Theory, fuel: Int, raw: KorePattern, v: KorePattern) -
     }
 }
 
+fn asking(th: Theory) -> Theory {
+    new Theory { ..th, readings: Map::insert(th.readings, KEYS_ASKED, "on") }
+}
+
+fn unasking(th: Theory) -> Theory {
+    new Theory { ..th, readings: Map::remove(th.readings, KEYS_ASKED) }
+}
+
+fn key_unread(v: Ev) -> Bool {
+    match v {
+        Ev::Stop(KoreEnd::Unsupported(t)) => t == "coll-key",
+        _ => false,
+    }
+}
+
 partial fn kept_result(th: Theory, fuel: Int, raw: KorePattern) -> (Ev, Int) {
     match norm_or_hold(th, fuel, raw) {
         (Ev::Val(v), fl) => if is_bottom(v) || Map::contains(th.readings, UNNAMED) {
@@ -1843,7 +2007,10 @@ partial fn kept_result(th: Theory, fuel: Int, raw: KorePattern) -> (Ev, Int) {
                 (Evs::Halt(e), more) => (Ev::Stop(e), more),
                 (Evs::Vals(ds), more) => match List::filter(ds, |d| is_bottom(d)) {
                     [_, ..] => (Ev::Val(KorePattern::Bottom(x_sort(raw))), more),
-                    [] => (Ev::Val(needing(v, List::concat(dropped_literals(th, raw, v), ds))), more),
+                    [] => {
+                        let (w, ns) = unneeding(v);
+                        (Ev::Val(needing(w, List::concat(ns, List::concat(dropped_literals(th, raw, w), ds)))), more)
+                    },
                 },
             }
         },
@@ -1880,31 +2047,6 @@ partial fn replaced(p: KorePattern, x: KorePattern, y: KorePattern) -> KorePatte
             KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |q| replaced(q, x, y)))),
             _ => p,
         }
-    }
-}
-
-partial fn differing(xs: List<KorePattern>, ys: List<KorePattern>) -> List<(KorePattern, KorePattern)> {
-    match (xs, ys) {
-        ([x, xr @ ..], [y, yr @ ..]) => if x == y {
-            differing(xr, yr)
-        } else {
-            List::concat([(x, y)], differing(xr, yr))
-        },
-        _ => [],
-    }
-}
-
-partial fn peeled(th: Theory, a: KorePattern, b: KorePattern) -> (KorePattern, KorePattern) {
-    match (a, b) {
-        (KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::App(KoreApp::App(g, gs, ys))) => if f == g && fs == gs && List::len(xs) == List::len(ys) && one_way_head(th, f, fs) {
-            match differing(xs, ys) {
-                [(x, y)] => peeled(th, x, y),
-                _ => (a, b),
-            }
-        } else {
-            (a, b)
-        },
-        _ => (a, b),
     }
 }
 
@@ -1958,7 +2100,7 @@ fn float_call(th: Theory, p: KorePattern) -> Bool {
 
 partial fn unsure_parts(th: Theory, p: KorePattern, inside: Bool, acc: List<KorePattern>) -> List<KorePattern> {
     match p {
-        KorePattern::Dv(s, raw) => if inside && (held(th, p) || (float_sort(th, s) && literal_datum(th, raw) == Option::None)) {
+        KorePattern::Dv(s, raw) => if inside && (held(th, p) || (float_sort(th, s) && literal_datum(th, raw) == Option::None && nan_items_same(raw, raw) == Option::None)) {
             noted(p, acc)
         } else {
             acc
@@ -2016,7 +2158,15 @@ partial fn rule_at(th: Theory, fuel: Int, env: Env, p: Prio, conds: List<KorePat
             (Truth::Fails, fl) => (Fire::Skip, fl),
             (Truth::Undecided(x), fl) => (Fire::Halt(x), fl),
             (Truth::Holds, fl) => match holds_all(th, fl, env, posts) {
-                (verdict, rest) => match kept_result(th, rest, with_fresh(instantiate(env, rhs), List::map(List::concat(conds, posts), |c| instantiate(env, c)))) {
+                (verdict, rest) => match ({
+                    let made = with_fresh(instantiate(env, rhs), List::map(List::concat(conds, posts), |c| instantiate(env, c)));
+                    let (v, more) = kept_result(th, rest, made);
+                    if key_unread(v) {
+                        kept_result(asking(th), more, made)
+                    } else {
+                        (v, more)
+                    }
+                }) {
                     (Ev::Stop(x), more) => (Fire::Halt(x), more),
                     (Ev::Val(v), more) => {
                         if is_bottom(v) {
@@ -2249,6 +2399,13 @@ fn reached_key(r: Reached) -> Str {
     List::fold(sorted_prints(r.needs), print_pat(r.term), |acc, x| acc ++ " " ++ x)
 }
 
+fn head_stated(th: Theory, p: KorePattern) -> Bool {
+    List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Exists(_, v, KorePattern::Equals(_, _, w, KorePattern::App(KoreApp::App(g, _, _)))), _) => g == app_head(p) && w == KorePattern::ElemVar(v),
+        _ => false,
+    })
+}
+
 fn split_final(th: Theory, r: Reached, xs: List<KorePattern>) -> List<Reached> {
     let had = List::concat(may_miss(th, r.term, []), if Map::contains(th.readings, UNNAMED) {
         []
@@ -2267,11 +2424,15 @@ fn split_final(th: Theory, r: Reached, xs: List<KorePattern>) -> List<Reached> {
     });
     match result_in(th.syms, r.term) {
         Option::Some(s) => if reading(th, "rule-blocks-with-undefined-result") == Option::Some("undefined-rhs-does-not-block") && List::fold(news, xs != [], |acc, ts| acc && ts != []) {
-            let held_off = List::map(news, |ts| KorePattern::Not(s, match definedness(th, r.term, ts) {
-                [c] => c,
-                cs => KorePattern::And(s, cs),
-            }));
-            [new Reached { term: r.term, needs: List::concat(r.needs, held_off) }]
+            let held_off = List::map(news, |ts| match List::concat(definedness(th, r.term, List::filter(ts, |c| !stated_need(c))), List::map(List::filter(ts, |c| stated_need(c)), |c| resorted(s, c))) {
+                [c] => unmet_need(s, c),
+                cs => KorePattern::Not(s, KorePattern::And(s, cs)),
+            });
+            if List::fold(held_off, false, |acc, x| acc || has_pat(held_off, KorePattern::Not(s, x))) {
+                []
+            } else {
+                [new Reached { term: r.term, needs: List::concat(r.needs, held_off) }]
+            }
         } else {
             []
         },
@@ -2304,7 +2465,7 @@ pub partial fn explore(th: Theory, fuel: Int, queue: List<Reached>, seen: Set<St
                             Explored::Halt(unsupported("undecided-condition"))
                         } else if splits_raw(th, xs) {
                             Explored::Halt(unsupported("residual-dropped"))
-                        } else if (th.explicit && holds_unwritten(th, s)) || unwritten_beside_held(th, s) || List::fold(xs, false, |acc, x| acc || unwritten_beside_held(th, x) || range_step_open(th, x)) {
+                        } else if (th.explicit && holds_unwritten(th, s) && head_stated(th, s)) || List::fold(xs, false, |acc, x| acc || range_step_open(th, x)) {
                             Explored::Halt(unsupported(unwritten_ticket(th, List::push(xs, s), "unwritten-step")))
                         } else {
                             let needs = List::fold(may_miss(th, s, []), here.needs, |acc, t| noted(t, acc));
@@ -2367,17 +2528,35 @@ fn reached_end(th: Theory, rs: List<Reached>) -> KoreEnd {
 }
 
 fn needed_of(th: Theory, r: Reached) -> List<KorePattern> {
-    let made = List::filter(r.needs, |c| match c {
-        KorePattern::App(_) => true,
-        KorePattern::Dv(_, _) => true,
-        _ => false,
-    });
-    let stated = List::filter(r.needs, |c| match c {
+    let made = List::filter(r.needs, |c| !stated_need(c));
+    let stated = List::filter(r.needs, |c| stated_need(c));
+    List::concat(definedness(th, r.term, made), match result_in(th.syms, r.term) {
+        Option::Some(s) => List::map(stated, |c| resorted(s, c)),
+        Option::None => stated,
+    })
+}
+
+partial fn resorted(s: KoreSort, c: KorePattern) -> KorePattern {
+    match c {
+        KorePattern::Not(_, x) => KorePattern::Not(s, resorted(s, x)),
+        KorePattern::Ceil(a, _, x) => KorePattern::Ceil(a, s, x),
+        _ => c,
+    }
+}
+
+fn stated_need(p: KorePattern) -> Bool {
+    match p {
         KorePattern::App(_) => false,
         KorePattern::Dv(_, _) => false,
         _ => true,
-    });
-    List::concat(definedness(th, r.term, made), stated)
+    }
+}
+
+fn unmet_need(s: KoreSort, c: KorePattern) -> KorePattern {
+    match resorted(s, c) {
+        KorePattern::Not(_, x) => x,
+        x => KorePattern::Not(s, x),
+    }
 }
 
 fn closed_finals(th: Theory, finals: List<KorePattern>) -> KoreEnd {
@@ -2764,11 +2943,17 @@ fn open_world(th: Theory, start: KorePattern, rs: List<Reached>) -> List<Str> {
     }
 }
 
+fn stated_result(th: Theory, t: KorePattern) -> Bool {
+    List::fold(th.rules, false, |acc, r| acc || match r {
+        Rule::Rule(_, _, _, rhs, _, _) => rhs == t,
+    })
+}
+
 fn unwritten_end(th: Theory, s0: KorePattern, fs: List<Reached>) -> KoreEnd {
     let (gs, ids, all) = List::fold(fs, ([], [], true), |(acc, seen, ok), f| {
         let (t, more) = written_out(th, f.term);
         let kept = holds_unwritten(th, t);
-        let stands = !kept || (f.term == s0 && t == f.term) || (f.needs != [] && !held(th, t));
+        let stands = !kept || (f.term == s0 && t == f.term) || (f.needs != [] && !held(th, t)) || (t == f.term && stated_result(th, t) && held_literals(th, t, []) != [] && List::fold(held_literals(th, t, []), true, |acc, l| acc && named_literal(th, l)));
         (List::push(acc, new Reached { term: t, needs: f.needs }), List::concat(seen, List::filter(more, |i| !List::fold(seen, false, |hit, one_item| hit || one_item == i))), ok && stands)
     });
     if !all {

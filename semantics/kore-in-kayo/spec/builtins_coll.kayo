@@ -1,9 +1,10 @@
 import ast::{KoreApp, KoreEnd, KorePattern, KoreSort};
 import theory::{Coll, Theory, reading};
-import signature::{SymInfo, lit_body};
+import signature::{SymInfo, lit_body, result_in};
 import domain::{float_literal};
-import values::{coll_items, dv_domain, held, is_coll_ctor, same_value, sort_pats, surely_valued};
+import values::{coll_items, dv_domain, held, is_coll_ctor, one_way_head, same_value, sort_pats, surely_valued};
 import builtins_int::{HVal, int_literal};
+import builtins_float::{nan_items_same};
 import builtins_scalar::{encode};
 
 pub const T206: Str = "kk:t206-collection-order-choice";
@@ -214,10 +215,21 @@ pub fn value_of(p: KorePattern) -> KorePattern {
     }
 }
 
+fn same_item(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
+    match (same_value(th, x, y), x, y) {
+        (Option::None, KorePattern::Dv(s, raw), KorePattern::Dv(t, w)) => if s == t && dv_domain(th, s) == Option::Some("FLOAT.Float") {
+            nan_items_same(raw, w)
+        } else {
+            Option::None
+        },
+        (same, _, _) => same,
+    }
+}
+
 pub fn seek(th: Theory, x: KorePattern, elems: List<KorePattern>) -> Seek {
     List::fold(elems, Seek::Miss, |acc, e| match acc {
         Seek::Hit(_) => acc,
-        _ => match same_value(th, x, item_of(e)) {
+        _ => match same_item(th, x, item_of(e)) {
             Option::Some(true) => Seek::Hit(e),
             Option::Some(false) => acc,
             Option::None => Seek::Unsure,
@@ -647,6 +659,76 @@ fn member(th: Theory, x: KorePattern, es: List<KorePattern>) -> Option<Bool> {
     }
 }
 
+pub const NEEDS: Str = "#needs";
+
+pub const KEYS_ASKED: Str = "#keys-asked";
+
+pub fn needing(v: KorePattern, ns: List<KorePattern>) -> KorePattern {
+    if ns == [] {
+        v
+    } else {
+        KorePattern::App(KoreApp::App(NEEDS, [], List::concat([v], ns)))
+    }
+}
+
+partial fn differing(xs: List<KorePattern>, ys: List<KorePattern>) -> List<(KorePattern, KorePattern)> {
+    match (xs, ys) {
+        ([x, xr @ ..], [y, yr @ ..]) => if x == y {
+            differing(xr, yr)
+        } else {
+            List::concat([(x, y)], differing(xr, yr))
+        },
+        _ => [],
+    }
+}
+
+pub partial fn peeled(th: Theory, a: KorePattern, b: KorePattern) -> (KorePattern, KorePattern) {
+    match (a, b) {
+        (KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::App(KoreApp::App(g, gs, ys))) => if f == g && fs == gs && List::len(xs) == List::len(ys) && one_way_head(th, f, fs) {
+            match differing(xs, ys) {
+                [(x, y)] => peeled(th, x, y),
+                _ => (a, b),
+            }
+        } else {
+            (a, b)
+        },
+        _ => (a, b),
+    }
+}
+
+partial fn key_valued(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, ps)) => (!Set::contains(th.funcs, f) || Set::contains(th.total, f)) && List::fold(ps, true, |acc, x| acc && key_valued(th, x)),
+        _ => true,
+    }
+}
+
+fn key_apart(th: Theory, x: KorePattern, y: KorePattern) -> Option<KorePattern> {
+    let (a, b) = peeled(th, x, y);
+    match result_in(th.syms, a) {
+        Option::Some(s) => if key_valued(th, a) && key_valued(th, b) {
+            Option::Some(KorePattern::Not(s, KorePattern::Ceil(s, s, KorePattern::And(s, [a, b]))))
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn keys_apart(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>) -> Option<List<KorePattern>> {
+    List::fold(xs, Option::Some([]), |acc, x| List::fold(ys, acc, |out, y| match out {
+        Option::None => out,
+        Option::Some(ns) => if same_item(th, item_of(x), item_of(y)) == Option::None {
+            match key_apart(th, item_of(x), item_of(y)) {
+                Option::Some(n) => Option::Some(List::push(ns, n)),
+                Option::None => Option::None,
+            }
+        } else {
+            out
+        },
+    }))
+}
+
 fn disjoint_join(th: Theory, c: Coll, xs: List<KorePattern>, ys: List<KorePattern>) -> CollOut {
     let verdict = List::fold(xs, Seek::Miss, |acc, x| match acc {
         Seek::Hit(_) => acc,
@@ -658,7 +740,10 @@ fn disjoint_join(th: Theory, c: Coll, xs: List<KorePattern>, ys: List<KorePatter
     });
     match verdict {
         Seek::Hit(_) => CollOut::NoVal,
-        Seek::Unsure => CollOut::Halt(KoreEnd::Unsupported("coll-key")),
+        Seek::Unsure => match (Map::contains(th.readings, KEYS_ASKED), keys_apart(th, xs, ys)) {
+            (true, Option::Some(ns)) => CollOut::Val(needing(write_coll(c, List::concat(xs, ys)), ns)),
+            _ => CollOut::Halt(KoreEnd::Unsupported("coll-key")),
+        },
         Seek::Miss => CollOut::Val(write_coll(c, List::concat(xs, ys))),
     }
 }

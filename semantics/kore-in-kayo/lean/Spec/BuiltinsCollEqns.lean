@@ -1,6 +1,7 @@
 module
 public import Spec.BuiltinsColl
 public import Spec.BuiltinsBytesEqns
+public import Spec.BuiltinsFloatEqns
 public import Spec.BuiltinsIntEqns
 public import Spec.BuiltinsScalarEqns
 public import Spec.BuiltinsTextEqns
@@ -18,8 +19,9 @@ public import Spec.TheoryEqns
 public import Spec.ValidateEqns
 public import Spec.ValuesEqns
 public import Spec.BuiltinsCollEqnsf484235a
-public import Spec.BuiltinsCollEqnsb7b35e36
+public import Spec.BuiltinsCollEqnsaf2f1ed2
 public import Spec.BuiltinsCollEqns4c12db58
 public import Spec.BuiltinsCollEqns80e8a1aa
-public import Spec.BuiltinsCollEqns7b1b4bf9
+public import Spec.BuiltinsCollEqns5963891a
+public import Spec.BuiltinsCollEqns17a15e9f
 public import Spec.BuiltinsCollEqnsfbb4f44c

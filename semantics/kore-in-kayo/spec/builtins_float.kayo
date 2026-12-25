@@ -3502,11 +3502,19 @@ pub fn class_apart(x: FP, k: FD) -> Option<Bool> {
     }
 }
 
+const WRITTEN_OUT: Str = "#written";
+
+pub const PINNED_FLOATS: Str = "#pinned-floats";
+
+pub fn written_out_floats(th: Theory) -> Bool {
+    Map::contains(th.readings, WRITTEN_OUT) || Map::contains(th.readings, PINNED_FLOATS)
+}
+
 pub fn pins_float_args(th: Theory, f: Str, qs: List<KorePattern>) -> Bool {
     !List::fold(qs, false, |acc, q| acc || match q {
         KorePattern::Dv(_, _) => true,
         _ => false,
-    }) || !th.float_on || f == "inj" || Set::contains(th.funcs, f) || Set::contains(th.injective, f) || Set::contains(th.ctors, f) || !List::fold(qs, false, |acc, q| acc || match q {
+    }) || !th.float_on || !written_out_floats(th) || f == "inj" || Set::contains(th.funcs, f) || Set::contains(th.injective, f) || Set::contains(th.ctors, f) || !List::fold(qs, false, |acc, q| acc || match q {
         KorePattern::Dv(s, _) => float_sort(th, s),
         _ => false,
     })
@@ -3514,6 +3522,27 @@ pub fn pins_float_args(th: Theory, f: Str, qs: List<KorePattern>) -> Bool {
 
 fn may_coincide(x: FP, y: FP) -> Bool {
     fp_p(x) == fp_p(y) && fp_e(x) == fp_e(y) && (num_same(numeric(fp_v(x)), numeric(fp_v(y))) || is_nan_v(fp_v(x)) && is_nan_v(fp_v(y)))
+}
+
+fn nan_format(raw: Str) -> Option<(Int, Int)> {
+    match suffix_of(lit_body(raw)) {
+        Option::Some(("NaN", p, e)) => Option::Some((p, e)),
+        _ => Option::None,
+    }
+}
+
+pub fn nan_items_same(raw: Str, w: Str) -> Option<Bool> {
+    match (nan_format(raw), nan_format(w)) {
+        (Option::Some(x), Option::Some(y)) => Option::Some(x == y),
+        _ => Option::None,
+    }
+}
+
+fn reads_same_nan(th: Theory, raw: Str, ps: List<KorePattern>) -> Bool {
+    match ps {
+        [KorePattern::Dv(_, w)] => nan_items_same(raw, w) == Option::Some(true),
+        _ => false,
+    }
 }
 
 pub fn float_literal_meets(th: Theory, raw: Str, t: KorePattern) -> Option<Bool> {
@@ -3525,7 +3554,11 @@ pub fn float_literal_meets(th: Theory, raw: Str, t: KorePattern) -> Option<Bool>
                 (Option::Some(x), Option::Some(y)) => Option::Some(x == y),
                 _ => match (parse_float(th.readings, lit_body(raw)), parse_float(th.readings, lit_body(w))) {
                     (Option::Some(x), Option::Some(y)) => if may_coincide(x, y) {
-                        Option::None
+                        if nan_items_same(raw, w) == Option::Some(true) {
+                            Option::Some(true)
+                        } else {
+                            Option::None
+                        }
                     } else {
                         Option::Some(false)
                     },
@@ -3534,8 +3567,10 @@ pub fn float_literal_meets(th: Theory, raw: Str, t: KorePattern) -> Option<Bool>
             }
         },
         KorePattern::App(KoreApp::App(f, ss, ps)) => match Map::get(th.hooks, f) {
-            Option::Some(key) => if is_float_key(key) {
-                match literal_datum(th, raw) {
+            Option::Some(key) => if key == "STRING.string2float" && reads_same_nan(th, raw, ps) {
+                Option::Some(true)
+            } else if is_float_key(key) {
+                match parse_float(th.readings, lit_body(raw)) {
                     Option::Some(x) => match class_answer(th, f, ss, ps) {
                         Option::Some(k) => match class_apart(x, k) {
                             Option::Some(true) => Option::Some(false),
