@@ -316,7 +316,26 @@ fn adequacy_note(subject: &Subject) -> String {
         .collect();
     let laws = subject.law_q1.as_ref().map_or(0, |q| q.laws);
     if names.is_empty() {
-        format!("adequacy=law-only(Z3 law Q1:{laws} laws)")
+        let law_roots: Vec<String> = subject
+            .roots
+            .iter()
+            .filter(|k| {
+                matches!(
+                    k.0,
+                    kayo_dsl::lang::core_ir::DeclNamespace::Law
+                        | kayo_dsl::lang::core_ir::DeclNamespace::LawGroup
+                )
+            })
+            .map(crate::v2_pkg::stage_key)
+            .collect();
+        if law_roots.is_empty() {
+            format!("adequacy=law-only(Z3 law Q1:{laws} laws)")
+        } else {
+            format!(
+                "adequacy=law-only({}; Z3 law Q1:{laws} laws)",
+                law_roots.join(",")
+            )
+        }
     } else {
         format!("adequacy=Q0-Q7:{} law-Q1:{laws}", names.join(","))
     }
@@ -548,4 +567,45 @@ pub fn run(args: &SignOffArgs, json_output: bool) -> Result<(bool, String), CliE
         );
     }
     Ok((ok, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adequacy_note;
+    use crate::refine_cmd::{EvaluateOptions, SubjectArgs, evaluate_with};
+
+    #[test]
+    fn adequacy_note_records_law_root_for_law_only_slice() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("pkg.kayo");
+        std::fs::write(
+            &path,
+            "pub transparent fn inc(x: U64) -> U64 { U64::wrapping_add(x, 1) }\nlaw inc_eq: forall x: U64. inc(x) == U64::wrapping_add(x, 1);\n",
+        )
+        .expect("write");
+        let args = SubjectArgs {
+            path,
+            refinement: None,
+            law: Some("inc_eq".to_owned()),
+            comparator: None,
+            paranoid: Some(false),
+            discharge: Vec::new(),
+            secret: Vec::new(),
+            disclosure: None,
+            max_stutter: crate::refine_cmd::DEFAULT_MAX_STUTTER,
+        };
+        let subject = evaluate_with(
+            &args,
+            EvaluateOptions {
+                default_paranoid: false,
+                harness_q7: false,
+            },
+        )
+        .expect("evaluate");
+        let note = adequacy_note(&subject);
+        assert!(
+            note.starts_with("adequacy=law-only(law:inc_eq; "),
+            "expected law root in adequacy note, got: {note}"
+        );
+    }
 }

@@ -1284,6 +1284,12 @@ pub(super) fn lower(
     types: Option<&TypeCtx>,
     pkg: &str,
 ) -> Result<Lowered, LangError> {
+    if let Some(r) = core.refinements.iter().find(|r| r.crash.is_some()) {
+        return Err(error(format!(
+            "kayo2lean v2 does not lower crash refinement `{}` yet",
+            r.name
+        )));
+    }
     let plans = core
         .refinements
         .iter()

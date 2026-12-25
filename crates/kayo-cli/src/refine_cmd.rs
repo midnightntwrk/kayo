@@ -72,8 +72,11 @@ pub struct SubjectArgs {
     /// `.kayo` file, package directory, `kayo.toml`, or Lean v2 comparator JSON.
     pub path: PathBuf,
     /// Restrict the slice roots to one refinement.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "law")]
     pub refinement: Option<String>,
+    /// Restrict the slice roots to one standalone `law` or `law_group` by name.
+    #[arg(long, conflicts_with = "refinement")]
+    pub law: Option<String>,
     /// The package's own `kayo2lean v2` gate (`comparator.json` beside `kayo-v2.toml`), or a
     /// saved `--json` receipt (never accepted).
     #[arg(long)]
@@ -440,6 +443,11 @@ fn gate_subject(
             "--refinement selects a refinement of a .kayo package subject".to_owned(),
         ));
     }
+    if args.law.is_some() {
+        return Err(CliError::InvalidArgument(
+            "--law selects a law of a .kayo package subject".to_owned(),
+        ));
+    }
     if args.comparator.is_some() {
         return Err(CliError::InvalidArgument(
             "a comparator JSON subject cannot take --comparator".to_owned(),
@@ -484,7 +492,7 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         return gate_subject(args, paranoid, ct_requested, discharges);
     }
     let package = load_package(&args.path)?;
-    let roots = package.roots(args.refinement.as_deref())?;
+    let roots = package.roots_for(args.refinement.as_deref(), args.law.as_deref())?;
     let pins = package.import_pins(&roots);
     if args.comparator.is_none() && !discharges.is_empty() {
         return Err(CliError::InvalidArgument(
@@ -506,7 +514,7 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         .collect();
     if ct_requested && refinements.is_empty() {
         return Err(CliError::InvalidArgument(
-            "--secret and --disclosure apply to the implementation of a root refinement, and the package has none"
+            "--secret and --disclosure apply to the implementation of a root refinement, and the selected slice has none"
                 .to_owned(),
         ));
     }
@@ -1257,6 +1265,30 @@ fn take_turns<T>(mut queues: Vec<VecDeque<T>>, cap: usize) -> Vec<T> {
 /// `reachable` when a run shows it. An `inductive-cex` starts from a sampled pair that the `map`
 /// relates: the `map` admits a pair it does not preserve, so it is blamed.
 fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
+    let has_crash = core
+        .refinements
+        .iter()
+        .find(|r| r.name == refinement)
+        .is_some_and(|r| r.crash.is_some());
+    match d0_stutter_crash_free(core, refinement, max) {
+        Err(failure) => Err(failure),
+        Ok(StageOutcome::Passed { evidence }) if has_crash => Err(GateFailure::inconclusive(
+            GateId::D0,
+            format!(
+                "refinement `{refinement}` declares a `crash` clause, which stutter D0 does not check (crash-free check passed: {evidence}); run `kayo fuzz --crash-dst`"
+            ),
+        )),
+        Ok(StageOutcome::Skipped { reason }) if has_crash => Err(GateFailure::inconclusive(
+            GateId::D0,
+            format!(
+                "refinement `{refinement}` declares a `crash` clause, which stutter D0 does not check ({reason}); run `kayo fuzz --crash-dst`"
+            ),
+        )),
+        ok => ok,
+    }
+}
+
+fn d0_stutter_crash_free(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
     let skipped = |reason: String| Ok(StageOutcome::Skipped { reason });
     let fail = |detail: String| GateFailure::new(GateId::D0, BlameTarget::Toolchain, detail);
     let Some(r) = core.refinements.iter().find(|r| r.name == refinement) else {
@@ -1321,6 +1353,24 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
         unmatched,
         ..StutterRun::default()
     };
+    run_stutter_exploration(&stutter, &types, &labels, &mut reached, &mut run);
+    for name in &r.observes {
+        let quoted = format!("`{name}`");
+        if !run.compared.contains(name) && !run.unmatched.iter().any(|u| u.contains(&quoted)) {
+            run.unmatched
+                .push(format!("no step of {quoted} was compared"));
+        }
+    }
+    grade_stutter(&run, max)
+}
+
+fn run_stutter_exploration<'a>(
+    stutter: &Stutter<'a>,
+    types: &TypeGen<'_>,
+    labels: &[Label],
+    reached: &mut Frontier<'a>,
+    run: &mut StutterRun,
+) {
     let mut seen = BTreeSet::new();
     while run.pairs[0] < MAX_PAIRS {
         let Some(pair) = reached.pop() else {
@@ -1331,26 +1381,18 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
             continue;
         }
         run.pairs[0] += 1;
-        for label in &labels {
-            if let Some(next) = stutter.check(&mut run, &pair, label, Reachability::Reached) {
+        for label in labels {
+            if let Some(next) = stutter.check(run, &pair, label, Reachability::Reached) {
                 reached.push(next);
             }
         }
     }
-    for pair in stutter.sampled_pairs(&types) {
+    for pair in stutter.sampled_pairs(types) {
         run.pairs[1] += 1;
-        for label in &labels {
-            stutter.check(&mut run, &pair, label, Reachability::Unreached);
+        for label in labels {
+            stutter.check(run, &pair, label, Reachability::Unreached);
         }
     }
-    for name in &r.observes {
-        let quoted = format!("`{name}`");
-        if !run.compared.contains(name) && !run.unmatched.iter().any(|u| u.contains(&quoted)) {
-            run.unmatched
-                .push(format!("no step of {quoted} was compared"));
-        }
-    }
-    grade_stutter(&run, max)
 }
 
 /// [`d0_diff_fuzz`] of the observations, with the reachability of the counterexample.
@@ -1748,7 +1790,11 @@ fn package_view(pkg: &LoadedPackage, roots: &[DeclKey], pins: &[PinView]) -> Res
         .core
         .refinements
         .iter()
-        .filter(|r| pkg.is_root(&(DeclNamespace::Refinement, r.name.clone())))
+        .filter(|r| {
+            roots
+                .iter()
+                .any(|k| k.0 == DeclNamespace::Refinement && k.1 == r.name)
+        })
         .map(|r| RefinementView {
             name: r.name.clone(),
             impl_ty: type_name(&r.impl_ty),
@@ -1971,7 +2017,7 @@ fn plausible_search(
         ));
     }
     let pkg = load_package(&args.path)?;
-    let roots = pkg.roots(args.refinement.as_deref())?;
+    let roots = pkg.roots_for(args.refinement.as_deref(), args.law.as_deref())?;
     let pins: Vec<PinView> = pkg.import_pins(&roots).iter().map(PinView::from).collect();
     let name = lean_package_name(&pkg.name);
     let v2 = lean_v2_package(&pkg, &roots, &name)?;
@@ -2151,6 +2197,7 @@ fn build_with(
 ) -> Result<RefineReport, CliError> {
     let report = evaluate_report(args)?;
     if args.subject.refinement.is_none()
+        && args.subject.law.is_none()
         && let Some(package) = &report.package
     {
         record(&refine_receipt(args, &package.world1_digest, &report));
@@ -2580,6 +2627,159 @@ test i { Fast::init({ n: 4 }).total() }
         assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
     }
 
+    #[test]
+    fn d0_with_crash_clause_is_inconclusive() {
+        let src = r"
+abi Kv { rule get() -> U8; }
+machine Disk {
+    tapes { d: U8, }
+    rule read() -> U8 { d: v, } where { v }
+    rule power_loss(f: U8) { d: _ => f, }
+    rule faults() -> List<U8> { d: v, } where { [v] }
+    rule sync() { d: v => v, }
+}
+machine Spec : Kv {
+    tapes { v: U8, }
+    rule get() -> U8 { v: x, } where { x }
+}
+machine Impl : Kv {
+    tapes { disk: Disk, }
+    rule get() -> U8 { disk: d => d1, } where { let (d1, res) = d.read(); res }
+}
+fn m(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.disk.d == s.last.tapes.v
+}
+refinement R : Impl => Spec {
+    map = m;
+    observes = { get };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.faults;
+        barrier = disk.sync;
+    };
+}
+";
+        let core = kayo_dsl::lang::elaborate_spec(src).expect("elaborate");
+        let f = d0_stutter(&core, "R", 8).expect_err("crash refinement must not pass D0");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+        assert!(f.detail.contains("crash"), "{f}");
+
+        let buggy_src = format!(
+            "{}\ntest s0 {{ Spec::init({{ v: 0 }}) }}\ntest s1 {{ Spec::init({{ v: 1 }}).get() }}\ntest i0 {{ Impl::init({{ disk: Disk::init({{ d: 0 }}) }}).get() }}\n",
+            src.replace("let (d1, res) = d.read(); res", "let (d1, _) = d.read(); 77")
+        );
+        let buggy_core = kayo_dsl::lang::elaborate_spec(&buggy_src).expect("elaborate buggy");
+        let v = d0_stutter(&buggy_core, "R", 8).expect_err("crash-free bug must still fail D0");
+        assert_eq!(
+            v.kind,
+            FailureKind::Violation,
+            "crash clause must not discard a real crash-free D0 counterexample: {v}"
+        );
+    }
+
+    #[test]
+    fn refine_law_flag_slices_single_law_and_skips_campaign_receipt() {
+        let src = r#"
+pub enum Tok { Word(Str) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    WordTok: Str = "[a-z]+",
+}
+pub grammar G : Lex <-> Tok {
+    Tok { WordTok(w) <-> Tok::Word(w); }
+}
+pub transparent fn parse_ok(s: Str) -> Bool {
+    match G_parse_str(s) { Option::Some(_) => true, Option::None => false }
+}
+pub transparent fn inc(x: U64) -> U64 { U64::wrapping_add(x, 1) }
+law inc_eq: forall x: U64. inc(x) == U64::wrapping_add(x, 1);
+law_group Arith@"1.0" {
+    law add_zero: forall x: U64. U64::wrapping_add(x, 0) == x;
+    law inc_self: forall x: U64. inc(x) == inc(x);
+}
+pub abi NopAbi { rule nop(); }
+pub machine M : NopAbi { tapes { v: U64 } rule nop() { v: x => x } }
+refinement SelfRef : M => M { observes = { nop }; }
+"#;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("pkg.kayo");
+        let out = tmp.path().join("lean_out");
+        let out_grp = tmp.path().join("lean_grp");
+        std::fs::write(&path, src).expect("write");
+
+        let mut recorded = false;
+        let args = refine_args(
+            &path,
+            &["--law", "inc_eq", "--emit-lean", out.to_str().expect("utf8")],
+        );
+        let report = build_with(&args, |_| recorded = true).expect("law slice emits cleanly");
+        assert!(!recorded, "single-law slice must not record a whole-package receipt");
+        assert!(report.lean.is_some(), "expected Lean emission for grammar-free law slice");
+        assert!(
+            report
+                .package
+                .as_ref()
+                .expect("pkg")
+                .refinements
+                .is_empty(),
+            "--law slice must not report unrelated refinements"
+        );
+
+        let grp_args = refine_args(
+            &path,
+            &["--law", "Arith", "--emit-lean", out_grp.to_str().expect("utf8")],
+        );
+        let grp_report = build_with(&grp_args, |_| ()).expect("law_group slice emits cleanly");
+        assert_eq!(
+            grp_report.lean.as_ref().expect("lean").theorems.len(),
+            2,
+            "expected both theorems of Arith group"
+        );
+
+        let member_args = refine_args(&path, &["--law", "Arith::add_zero"]);
+        let err = build_with(&member_args, |_| ())
+            .expect_err("group::member must fail closed instead of silently widening")
+            .to_string();
+        assert!(err.contains("pass `--law Arith`"), "{err}");
+
+        let bad_args = refine_args(&path, &["--law", "missing_law"]);
+        let err = build_with(&bad_args, |_| ()).expect_err("unknown law must fail");
+        assert!(err.to_string().contains("unknown law `missing_law`"), "{err}");
+
+        let dep_dir = tmp.path().join("dep");
+        let app_dir = tmp.path().join("app");
+        std::fs::create_dir_all(&dep_dir).expect("mkdir dep");
+        std::fs::create_dir_all(&app_dir).expect("mkdir app");
+        std::fs::write(
+            dep_dir.join("kayo.toml"),
+            "[package]\nname = \"dep-pkg\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n",
+        )
+        .expect("dep manifest");
+        std::fs::write(
+            dep_dir.join("main.kayo"),
+            "pub transparent fn inc(x: U64) -> U64 { U64::wrapping_add(x, 1) }\nlaw dep_false: forall x: U64. inc(x) == x;\n",
+        )
+        .expect("dep main");
+        std::fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"app-pkg\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n[dependencies]\ndep-pkg = { path = \"../dep\" }\n",
+        )
+        .expect("app manifest");
+        std::fs::write(
+            app_dir.join("main.kayo"),
+            "import dep_pkg::main::{inc};\npub transparent fn f(x: U64) -> U64 { inc(x) }\n",
+        )
+        .expect("app main");
+        let dep_law_args = refine_args(&app_dir.join("kayo.toml"), &["--law", "dep_false"]);
+        let dep_err = build_with(&dep_law_args, |_| ())
+            .expect_err("dependency law must be rejected by --law")
+            .to_string();
+        assert!(
+            dep_err.contains("belongs to dependency package"),
+            "{dep_err}"
+        );
+    }
+
     fn refine_args(path: &Path, extra: &[&str]) -> RefineArgs {
         #[derive(clap::Parser)]
         struct Cli {
@@ -2779,6 +2979,7 @@ test t { id(3) }
     fn refine_gate_subject_rejects_every_package_option() {
         for extra in [
             &["--refinement", "R"][..],
+            &["--law", "L"],
             &["--secret", "key"],
             &["--comparator", "other.json"],
             &["--discharge", "p=t"],

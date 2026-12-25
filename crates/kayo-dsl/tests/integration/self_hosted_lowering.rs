@@ -2,9 +2,9 @@
 //! and `eval_kayo_source`.
 
 use kayo_dsl::lang::{
-    compile_project_or_path,
     core_eval::{EvalOutcome, Val, eval_fn_with_coverage, eval_program_all_tests},
     core_ir::CoreProgram,
+    elaborate_project_or_path,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -33,13 +33,11 @@ fn call_str_fn(core: &CoreProgram, fn_name: &str, arg: &str) -> Result<String, S
 fn self_hosted_lower_to_core_matches_eval_kayo_source() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let lang_core =
-        compile_project_or_path(&root.join("semantics/kayo-lang/spec/kayo.toml"))
-            .expect("compile kayo-lang")
-            .core;
+        elaborate_project_or_path(&root.join("semantics/kayo-lang/spec/kayo.toml"))
+            .expect("elaborate kayo-lang");
     let ir_core =
-        compile_project_or_path(&root.join("semantics/kayo-lang-ir/kayo.toml"))
-            .expect("compile kayo-lang-ir")
-            .core;
+        elaborate_project_or_path(&root.join("semantics/kayo-lang-ir/kayo.toml"))
+            .expect("elaborate kayo-lang-ir");
 
     let cases = [
         (
@@ -214,13 +212,11 @@ fn mirror_source(root: &Path, stem: &str) -> Option<PathBuf> {
 fn self_hosted_lowering_matches_pinned_core_mirrors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let lang_core =
-        compile_project_or_path(&root.join("semantics/kayo-lang/spec/kayo.toml"))
-            .expect("compile kayo-lang")
-            .core;
+        elaborate_project_or_path(&root.join("semantics/kayo-lang/spec/kayo.toml"))
+            .expect("elaborate kayo-lang");
     let ir_core =
-        compile_project_or_path(&root.join("semantics/kayo-lang-ir/kayo.toml"))
-            .expect("compile kayo-lang-ir")
-            .core;
+        elaborate_project_or_path(&root.join("semantics/kayo-lang-ir/kayo.toml"))
+            .expect("elaborate kayo-lang-ir");
     let mut pinned: Vec<PathBuf> = fs::read_dir(root.join("semantics/kayo-lang-ir/corpus"))
         .expect("read kayo-lang-ir corpus")
         .map(|entry| entry.expect("corpus entry").path())
@@ -228,22 +224,8 @@ fn self_hosted_lowering_matches_pinned_core_mirrors() {
         .collect();
     pinned.sort();
 
-    // Cases that require backward Hindley-Milner unification across unannotated `let` or
-    // collection literals (which single-pass top-down `lower_to_core.kayo` does not yet infer).
-    // Ratcheted strictly: any new drift fails, and any case fixed here must be removed.
-    let known_hm_inference_gaps: &[&str] = &[
-        "156-numeric-keys",
-        "160-composite-keys",
-        "161-refuse-let-overflow",
-        "162-refuse-let-underflow",
-        "163-refuse-branch-overflow",
-        "165-nested-keys",
-        "209-numeric-map-u256",
-        "210-numeric-map-u8",
-        "211-numeric-nested-map",
-        "218-refuse-map-get-or-overflow",
-        "43-collections-extended-and-patterns",
-    ];
+    // Ratcheted strictly: every pinned pure .core mirror that lowers must agree with self-hosted lowering.
+    let known_hm_inference_gaps: &[&str] = &[];
 
     let mut compared = 0_usize;
     let mut identical = 0_usize;
@@ -307,4 +289,101 @@ fn self_hosted_lowering_matches_pinned_core_mirrors() {
         fixed_gaps.is_empty(),
         "remove newly fixed cases from KNOWN_HM_INFERENCE_GAPS: {fixed_gaps:?}"
     );
+}
+
+#[test]
+fn self_hosted_hm_inference_matches_rust_on_conversions_builtins_and_binders() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lang_core =
+        elaborate_project_or_path(&root.join("semantics/kayo-lang/spec/kayo.toml"))
+            .expect("elaborate kayo-lang");
+    let ir_core =
+        elaborate_project_or_path(&root.join("semantics/kayo-lang-ir/kayo.toml"))
+            .expect("elaborate kayo-lang-ir");
+
+    let cases: &[(&str, &str)] = &[
+        (
+            "conv_u64_to_u8_list",
+            "fn f(a: U64) -> Bool { [U64::to_u8(a), 7] == [5, 7] }\ntest t { f(5) }\n",
+        ),
+        (
+            "conv_u64_to_u8_option",
+            "fn f(a: U64) -> Bool { Option::Some(U64::to_u8(a)) == Option::Some(5) }\ntest t { f(5) }\n",
+        ),
+        (
+            "conv_u64_to_u8_tuple",
+            "fn f(a: U64) -> Bool { (U64::to_u8(a), 1) == (5, 1) }\ntest t { f(5) }\n",
+        ),
+        (
+            "conv_u8_to_u32_list",
+            "fn f(a: U8) -> Bool { [U8::to_u32(a), 300] == [5, 300] }\ntest t { f(5) }\n",
+        ),
+        (
+            "conv_u8_to_u32_set",
+            "fn f(a: U8) -> Bool { Set::contains(Set::insert(Set::empty(), U8::to_u32(a)), 5) }\ntest t { f(5) }\n",
+        ),
+        (
+            "conv_u64_to_u8_let_lit",
+            "fn f(a: U64) -> Bool { let i = 5; U64::to_u8(a) == i }\ntest t { f(5) }\n",
+        ),
+        (
+            "conv_u64_to_u8_map_key",
+            "fn f(a: U64) -> Bool { Map::get_or(Map::insert(Map::empty(), U64::to_u8(a), true), 5, false) }\ntest t { f(5) }\n",
+        ),
+        (
+            "str_len_let_lit",
+            "fn f(s: Str) -> Bool { let n = 3; Str::len(s) == n }\ntest t { f(\"abc\") }\n",
+        ),
+        (
+            "bytes_len_let_lit",
+            "fn f(b: Bytes) -> Bool { let n = 2; Bytes::len(b) == n }\ntest t { f(Bytes::zeros(2)) }\n",
+        ),
+        (
+            "checked_add_option_let_lit",
+            "fn f(a: U8) -> Bool { let x = 11; U8::checked_add(a, 10) == Option::Some(x) }\ntest t { f(1) }\n",
+        ),
+        (
+            "repeated_pattern_binder",
+            "fn f(a: U8) -> Bool { match (a, 7) { (x, x) => true, _ => false } }\ntest t { f(7) }\n",
+        ),
+        (
+            "outer_let_shadowing_no_false_unify",
+            "fn f(a: U32) -> U32 { let x: U8 = 1; let x = 2; x + a }\ntest t { f(300) == 302 }\n",
+        ),
+        (
+            "signed_cmp_and_bits",
+            "fn f(a: U32) -> Bool { let b = 5; U32::lt_s(a, b) }\ntest t { f(3) }\n",
+        ),
+        (
+            "anon_struct_let_pat",
+            "struct P { y: U8 }\nfn f(p: P) -> Bool { let k = 5; let { y } = p; y == k }\ntest t { f(new P { y: 5 }) }\n",
+        ),
+        (
+            "anon_struct_match_pat",
+            "struct P { y: U8 }\nfn f(p: P) -> Bool { match p { { y } => y == 5 } }\ntest t { f(new P { y: 5 }) }\n",
+        ),
+        (
+            "anon_struct_nested_option",
+            "struct P { y: U8, z: U32 }\nfn f(o: Option<P>) -> Bool { match o { Option::Some({ y, z }) => y == 5 && z == 300, Option::None => false } }\ntest t { f(Option::Some(new P { y: 5, z: 300 })) }\n",
+        ),
+    ];
+
+    for (name, src) in cases {
+        let rust_core = kayo_dsl::lang::elaborate_spec(src)
+            .unwrap_or_else(|e| panic!("{name}: rust elaborate failed: {e:?}"));
+        let rust_outcomes = kayo_dsl::lang::core_eval::eval_program_all_tests(&rust_core);
+        assert_eq!(
+            rust_outcomes,
+            vec![("t".to_owned(), EvalOutcome::Finished(Val::Bool(true)))],
+            "{name}: expected Rust to evaluate test `t` to true"
+        );
+        let lowered = try_str_fn(&lang_core, "lower_kayo_to_core", src)
+            .unwrap_or_else(|e| panic!("{name}: self-hosted lowering failed: {e}"));
+        let got = eval_dump(&ir_core, &lowered);
+        assert_eq!(
+            got,
+            EvalOutcome::Finished(Val::Ok(Box::new(Val::str("bool(true)")))),
+            "{name}: self-hosted lowered core did not evaluate to Ok(\"bool(true)\"); got={got:?}\nlowered={lowered}"
+        );
+    }
 }
