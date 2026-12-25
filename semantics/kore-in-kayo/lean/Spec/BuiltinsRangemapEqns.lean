@@ -2,6 +2,7 @@ module
 public import Spec.BuiltinsRangemap
 public import Spec.BuiltinsBytesEqns
 public import Spec.BuiltinsCollEqns
+public import Spec.BuiltinsFloatEqns
 public import Spec.BuiltinsIntEqns
 public import Spec.BuiltinsScalarEqns
 public import Spec.BuiltinsTextEqns
@@ -18,8 +19,7 @@ public import Spec.SymbolicEqns
 public import Spec.TheoryEqns
 public import Spec.ValidateEqns
 public import Spec.ValuesEqns
-public import Spec.BuiltinsRangemapEqns06067f3f
-public import Spec.BuiltinsRangemapEqns090df103
+public import Spec.BuiltinsRangemapEqnsad5e4141
 public import Spec.BuiltinsRangemapEqns0c7434be
 public import Spec.BuiltinsRangemapEqnsfb3ca2f9
 public import Spec.BuiltinsRangemapEqnsff9d6b07

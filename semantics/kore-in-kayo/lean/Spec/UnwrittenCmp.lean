@@ -2,6 +2,7 @@ module
 public import Spec.UnwrittenDecls
 public import Spec.AstCmp
 public import Spec.BuiltinsCollCmp
+public import Spec.BuiltinsFloatCmp
 public import Spec.BuiltinsIntCmp
 public import Spec.BuiltinsScalarCmp
 public import Spec.HookViewsCmp

@@ -394,16 +394,22 @@ pub fn float_literal(t: Str) -> Bool {
     }
 }
 
+fn literal_outside(info: SortInfo, t: Str) -> Bool {
+    match info {
+        SortInfo::Sort(params, hooked, attrs) => if hook_name(attrs) == Option::Some("FLOAT.Float") {
+            List::len(params) == 0 && !float_literal(lit_body(t))
+        } else {
+            !domain_marked(hooked, attrs)
+        },
+    }
+}
+
 pub fn outside_domain(sig: Sig, p: KorePattern) -> Bool {
     match p {
-        KorePattern::Dv(KoreSort::Var(_), _) => true,
+        KorePattern::Dv(KoreSort::Var(_), t) => List::fold(Map::entries(sig.sorts), false, |acc, (_, info)| acc || literal_outside(info, t)),
         KorePattern::Dv(KoreSort::App(n, _), t) => match Map::get(sig.sorts, n) {
             Option::None => false,
-            Option::Some(SortInfo::Sort(params, hooked, attrs)) => if hook_name(attrs) == Option::Some("FLOAT.Float") {
-                List::len(params) == 0 && !float_literal(lit_body(t))
-            } else {
-                !domain_marked(hooked, attrs)
-            },
+            Option::Some(info) => literal_outside(info, t),
         },
         _ => false,
     }

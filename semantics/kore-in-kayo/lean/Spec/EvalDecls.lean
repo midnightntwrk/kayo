@@ -46,6 +46,7 @@ inductive Fire where
   | Halt : KoreEnd → Fire
 inductive Pick where
   | Scanning : Pick
+  | Spanned : KorePattern → Pick
   | Found : Prio → (List KorePattern) → Pick
   | Halted : KoreEnd → Pick
 inductive StepOut where

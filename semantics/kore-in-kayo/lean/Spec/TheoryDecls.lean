@@ -97,6 +97,7 @@ structure Reader where
   start : KorePattern
   live : (List KorePattern)
   steps : (List (KorePattern × KorePattern))
+  valued : (KayoSet String)
 inductive Shape where
   | RuleShape : Rule → Shape
   | EqnShape : String → Eqn → Shape
