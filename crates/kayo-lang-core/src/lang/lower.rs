@@ -2359,9 +2359,9 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         fn_generics.insert(f.name.as_str(), f.generic_params.as_slice());
     }
     for h in &core.hooks {
-        if h.kind != a::IfaceKind::Effect || !h.generic_params.is_empty() || !h.rules.is_empty() {
+        if h.kind != a::IfaceKind::Effect || !h.rules.is_empty() {
             return Err(invalid(&format!(
-                "core effect `{}` is not a plain effect interface",
+                "core effect `{}` is not a valid effect interface",
                 h.name
             )));
         }

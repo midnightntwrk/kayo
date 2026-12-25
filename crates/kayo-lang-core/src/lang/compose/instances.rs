@@ -1318,7 +1318,7 @@ pub(crate) mod bounded {
                 TopItem::Struct(d) => &d.generic_params,
                 TopItem::Enum(d) => &d.generic_params,
                 TopItem::Machine(d) => &d.generic_params,
-                TopItem::Abi(d) => &d.generic_params,
+                TopItem::Abi(d) | TopItem::Effect(d) => &d.generic_params,
                 TopItem::Refinement(d) => &d.generic_params,
                 _ => &[],
             };

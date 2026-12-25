@@ -172,8 +172,9 @@ pub fn emit_component_crate(
     );
 
     let has_test = !core.tests.is_empty();
+    let has_plain_hooks = core.hooks.iter().any(|h| h.generic_params.is_empty());
     let run_body = if has_test {
-        if core.hooks.is_empty() {
+        if !has_plain_hooks {
             "spec::__kayo_test_main()".to_owned()
         } else {
             "spec::__kayo_test_main_with_ext(Some(dispatch_wit_hook))".to_owned()
@@ -196,7 +197,7 @@ pub fn emit_component_crate(
     );
     lib_rs.push_str("}\n\nexport!(KayoSpecComponent);\n");
 
-    if !core.hooks.is_empty() {
+    if has_plain_hooks {
         emit_wit_hook_bridge(&mut lib_rs, core, &pkg_snake);
     }
 
@@ -228,7 +229,7 @@ fn emit_wit_hook_bridge(out: &mut String, core: &CoreProgram, pkg_snake: &str) {
     );
     out.push_str("    use spec::KayoHookWire;\n");
     out.push_str("    match (hook, op) {\n");
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let iface_snake = kayo_hooks::to_wit_kebab(&h.name).replace('-', "_");
         for f in &h.fns {
             if !is_wire_supported(&f.ret_ty, core)
@@ -401,7 +402,7 @@ fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
     for e in &core.enums {
         emit_enum(out, e, ctx);
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         emit_hook(out, h, core, ctx);
     }
     emit_global_hooks_struct(out, &core.hooks, ctx);
@@ -630,7 +631,7 @@ pub fn check_native_idents(core: &CoreProgram) -> Result<(), String> {
             }
         }
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         names.push(h.name.as_str());
         for f in &h.fns {
             names.push(f.name.as_str());
@@ -2650,7 +2651,7 @@ impl Drop for __KayoCallFrame { fn drop(&mut self) { self.0.set(self.0.get() - 1
         out.push_str("    __constants: alloc::rc::Rc<__KayoConstants>,\n");
         defaults.push_str(", __constants: Default::default()");
     }
-    for h in hooks {
+    for h in hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             out,
             "    pub {}: {}HookTable,",
@@ -2766,7 +2767,7 @@ fn emit_single_test_body(
         }
     }
     let mut ext_bind = String::new();
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             ext_bind,
             "    __kayo_hooks_owned.{}.__ext_dispatch = KayoExtHookSlot(__ext_cb);",

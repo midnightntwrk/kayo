@@ -237,7 +237,7 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
     src.push('\n');
     data.emit(core, &mut src);
     src.push_str("fn bind_hooks(hooks: &mut spec::__KayoHooks) {\nlet _ = &hooks;\n");
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             src,
             "hooks.{}.__ext_dispatch = spec::KayoExtHookSlot(Some(call_hook));",
@@ -827,7 +827,7 @@ fn json_driver(core: &CoreProgram) -> (String, BTreeSet<String>, BTreeSet<String
     src.push('\n');
     data.emit(core, &mut src);
     src.push_str("fn bind_hooks(hooks: &mut spec::__KayoHooks) {\nlet _ = &hooks;\n");
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         let _ = writeln!(
             src,
             "hooks.{}.__ext_dispatch = spec::KayoExtHookSlot(Some(call_hook));",
