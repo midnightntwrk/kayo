@@ -59,7 +59,7 @@ theorem ordered_perm (k : Kind) (xs : Rows Pat) : (ordered k xs).Perm xs := by
   · exact .refl _
   · exact List.mergeSort_perm _ _
 
-theorem ordered_sound {accept : Pat → Bool} {compare : Pat → Pat → Option Bool}
+theorem ordered_sound {k : Kind} {r : Roles} {accept : Pat → Bool} {compare : Pat → Pat → Option Bool}
     (g : Algebra M k r) (a : Items M ρ accept compare)
     {p : Pat} {xs : Rows Pat} (rows : read k r accept p = some xs)
     (ok : status k compare xs = some true) :

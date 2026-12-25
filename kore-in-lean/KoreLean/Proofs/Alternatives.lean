@@ -454,7 +454,7 @@ theorem limited (b : Basis ctx M) (text : ModelsText std ctx.sig c u M)
       · contradiction
     exact (eq _ ha).trans (eq _ hd).symm
 
-theorem checkedAt_sound (ok : checkedAt ctx s p = true) : Checked ctx.sig [] s p :=
+theorem checkedAt_sound {p : Pat} (ok : checkedAt ctx s p = true) : Checked ctx.sig [] s p :=
   Checked.of_patternOK (eq_of_beq (Bool.and_eq_true_iff.mp ok).1) (Bool.and_eq_true_iff.mp ok).2
 
 theorem guarded_impossible (b : Basis ctx M) (sep : Separates ctx M)

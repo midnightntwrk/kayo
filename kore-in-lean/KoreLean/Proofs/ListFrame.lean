@@ -36,7 +36,7 @@ private theorem atom (b : Basis ctx M) (sorted : ρ.Sorted ctx.sig KSort.var)
   exact ⟨z,Model.Sorted.of_patternOK b.model pat ty sorted _ hz,
     fun _ => Model.app_nullary.mpr (Model.app_nullary.mp hz)⟩
 
-private theorem chunk_live (b : Basis ctx M) (text : ModelsText std ctx.sig c u M)
+private theorem chunk_live {std : Standard} {c : Choice} {u : Formula → Nat} (b : Basis ctx M) (text : ModelsText std ctx.sig c u M)
     (sorted : ρ.Sorted ctx.sig KSort.var) (ok : chunk ctx s p = true) :
     ∃ z, ∀ η, M.denotes η p z := by
   unfold chunk at ok
@@ -82,7 +82,7 @@ theorem tail_inside (A : Algebra M .list r)
     exact cat [A.pack [(a,a)], A.pack xs] ⟨one,ih rest,trivial⟩ _ ((A.join _ _ first rest (.inl rfl) (.inl rfl) _).mpr
       ⟨.inl rfl,rfl⟩)
 
-private theorem impossible (b : Basis ctx M) (text : ModelsText std ctx.sig c u M)
+private theorem impossible {std : Standard} {c : Choice} {u : Formula → Nat} (b : Basis ctx M) (text : ModelsText std ctx.sig c u M)
     (sorted : ρ.Sorted ctx.sig KSort.var) (A : Algebra M .list r)
     (one : Refute.Unique M item) (z : M.Val) (hz : M.carrier item z)
     {o : Observation} {i : Input} (ok : check ctx o r i = true) : False := by

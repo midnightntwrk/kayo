@@ -2,6 +2,9 @@ name = "kore-in-lean"
 version = "0.1.0"
 defaultTargets = ["KoreLean", "kore-lean"]
 
+[leanOptions]
+autoImplicit = false
+
 [[lean_lib]]
 name = "KoreLean"
 

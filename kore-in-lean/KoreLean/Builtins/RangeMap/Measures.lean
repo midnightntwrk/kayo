@@ -98,7 +98,7 @@ theorem size_correct (b : Basis u choice M ρ) (checked : CheckedCall u.sig c)
 def includePair (x y : Segment) (same : Bool) : Bool :=
   decide (y.lo ≤ x.lo ∧ x.hi ≤ y.hi) && same
 
-theorem includePair_sound {x y : Segment} {same : Bool} (f : Pat → α)
+theorem includePair_sound {α : Sort _} {x y : Segment} {same : Bool} (f : Pat → α)
     (proper : x.lo < x.hi) (cmp : same = true ↔ f x.payload = f y.payload) :
     includePair x y same = true ↔
       ∀ i v, Binds (materialize f [x]) i v → Binds (materialize f [y]) i v := by

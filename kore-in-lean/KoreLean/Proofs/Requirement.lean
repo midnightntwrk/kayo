@@ -863,7 +863,7 @@ private structure AtSort (V : P1.Spec.Context) (params : List String) (env : Lis
   nodes : Under (fun _ => TypingRule V params) env p
   out : Result V p s
 
-variable {mode : Mode} {absorb : Bool} {isBool : KSort → Bool} {env : List Var} {p q : Pat} {op : Binary} {fn : String → Bool}
+variable {mode : Mode} {absorb : Bool} {isBool : KSort → Bool} {env : List Var} {p q : Pat} {op : Binary} {fn : String → Bool} {scope : List Var}
 
 private theorem AtSort.children (h : AtSort V params env s (.bin op s p q)) :
     AtSort V params env s p ∧ AtSort V params env s q := by

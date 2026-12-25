@@ -5,7 +5,7 @@ namespace KoreLean.Builtin.Collections.Sequence.Compact
 abbrev Runs := List (Nat × Pat)
 
 /-- Expansion occurs only in the specification. -/
-def expand (f : Pat → α) : Runs → Rows α
+def expand {α : Type} (f : Pat → α) : Runs → Rows α
   | [] => []
   | (n,p)::xs => List.replicate n (f p,f p) ++ expand f xs
 
@@ -17,18 +17,18 @@ def atIndex : Runs → Nat → Option Pat
   | [], _ => none
   | (n,p)::xs, i => if i < n then some p else atIndex xs (i - n)
 
-theorem expand_append (f : Pat → α) (xs ys : Runs) :
+theorem expand_append {α : Type} (f : Pat → α) (xs ys : Runs) :
     expand f (xs ++ ys) = expand f xs ++ expand f ys := by
   induction xs with
   | nil => rfl
   | cons x xs ih => simp [expand,ih]
 
-theorem length (f : Pat → α) (xs : Runs) : (expand f xs).length = count xs := by
+theorem length {α : Type} (f : Pat → α) (xs : Runs) : (expand f xs).length = count xs := by
   induction xs with
   | nil => rfl
   | cons x xs ih => simp [expand,count,ih]
 
-theorem index (f : Pat → α) (xs : Runs) (i : Nat) :
+theorem index {α : Type} (f : Pat → α) (xs : Runs) (i : Nat) :
     (expand f xs)[i]? = (atIndex xs i).map (fun p => (f p,f p)) := by
   induction xs generalizing i with
   | nil => rfl
@@ -297,7 +297,7 @@ theorem get_correct (b : Basis u choice M ρ c) (laws : RangeLaws u.sig choice M
 def members (xs : Runs) : Rows Pat :=
   (xs.filter fun e => e.1 != 0).map fun e => (e.2,e.2)
 
-theorem membership (f : Pat → α) (x : α) (xs : Runs) :
+theorem membership {α : Type} (f : Pat → α) (x : α) (xs : Runs) :
     x ∈ (liftRows f (members xs)).map Prod.fst ↔ x ∈ (expand f xs).map Prod.fst := by
   induction xs with
   | nil => simp [members,expand,liftRows]
