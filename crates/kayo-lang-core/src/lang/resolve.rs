@@ -217,7 +217,7 @@ pub(crate) struct Declarations<'a> {
     /// Copies of generic declarations, whose state sets and bounds were checked in the originals.
     pub(crate) copies: BTreeSet<String>,
     /// The `abi` in the header of each machine that has one.
-    pub(crate) machine_abis: BTreeMap<&'a str, &'a TypeExpr>,
+    pub(crate) machine_ifaces: BTreeMap<&'a str, &'a [TypeExpr]>,
     /// The effect row of each machine.
     pub(crate) machine_hooks: BTreeMap<&'a str, &'a [String]>,
     pub(crate) rules: BTreeMap<(&'a str, &'a str), &'a RuleDecl>,
@@ -508,8 +508,8 @@ impl<'a> Declarations<'a> {
                 TopItem::Machine(m) => {
                     this.machines.insert(&m.name);
                     this.machine_hooks.insert(&m.name, &m.hooks);
-                    if let Some(abi) = &m.abi {
-                        this.machine_abis.insert(&m.name, abi);
+                    if !m.ifaces.is_empty() {
+                        this.machine_ifaces.insert(&m.name, &m.ifaces);
                     }
                     if !m.generic_params.is_empty() {
                         this.machine_generics.insert(&m.name, &m.generic_params);
@@ -687,25 +687,29 @@ impl<'a> Declarations<'a> {
         let TypeExpr::Named(n, args) = arg else {
             return false;
         };
-        let mut declared = if let Some(own) = scope.get(n) {
-            own.clone()
-        } else if let Some(abi) = self.machine_abis.get(n.as_str()) {
-            (*abi).clone()
-        } else {
+        let mut bound = bound.clone();
+        spell_params(&mut bound);
+        super::typed_ir::drop_full_sets(&mut bound, &|m| self.states.get(m));
+        if let Some(own) = scope.get(n) {
+            let mut declared = own.clone();
+            spell_params(&mut declared);
+            super::typed_ir::drop_full_sets(&mut declared, &|m| self.states.get(m));
+            return declared == bound;
+        }
+        let Some(ifaces) = self.machine_ifaces.get(n.as_str()) else {
             return false;
         };
         let params = self.machine_generics.get(n.as_str()).copied().unwrap_or_default();
-        if !scope.contains_key(n)
-            && substitute(&mut declared, &GenericParam::names(params), args).is_err()
-        {
-            return false;
-        }
-        let mut bound = bound.clone();
-        for t in [&mut declared, &mut bound] {
-            spell_params(t);
-            super::typed_ir::drop_full_sets(t, &|m| self.states.get(m));
-        }
-        declared == bound
+        let param_names = GenericParam::names(params);
+        ifaces.iter().any(|iface| {
+            let mut declared = iface.clone();
+            if substitute(&mut declared, &param_names, args).is_err() {
+                return false;
+            }
+            spell_params(&mut declared);
+            super::typed_ir::drop_full_sets(&mut declared, &|m| self.states.get(m));
+            declared == bound
+        })
     }
 
     pub(crate) fn variant(&self, name: &str, v: &str) -> Option<&VariantKind> {
@@ -1261,8 +1265,8 @@ impl NameResolver<'_, '_> {
             TopItem::Machine(m) => {
                 self.generic_params(&m.generic_params)?;
                 self.enter_const_params(&m.generic_params);
-                if let Some(abi) = &m.abi {
-                    self.abi_ref(abi, m.span)?;
+                for iface in &m.ifaces {
+                    self.abi_ref(iface, m.span)?;
                 }
                 self.machine_header(&m.hooks, m.emits.as_ref(), m.span)?;
                 for (owner, tape) in self.decls.tapes.keys() {
@@ -1846,6 +1850,9 @@ impl NameResolver<'_, '_> {
     }
 
     fn rule(&mut self, r: &RuleDecl) -> Result<(), LangError> {
+        if let Some((target, span)) = &r.delegate {
+            self.visible(target, *span, &[Ns::Value, Ns::Query, Ns::Mapping, Ns::Grammar])?;
+        }
         if let Some(ty) = &r.ret_ty {
             self.ty(ty, r.span)?;
         }

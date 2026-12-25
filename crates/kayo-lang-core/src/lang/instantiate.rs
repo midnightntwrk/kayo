@@ -1298,8 +1298,8 @@ impl Dependence {
         };
         for m in generic() {
             let mut own = m.clone();
-            // The header names the implemented `abi`, whose laws are not laws of the machine.
-            own.abi = None;
+            // The header names implemented interfaces, whose laws are not laws of the machine.
+            own.ifaces.clear();
             let mut read = BTreeSet::new();
             for t in machine_types_mut(&mut own) {
                 stored_params(t, &out.flags.data, &mut read);
@@ -2160,7 +2160,7 @@ fn ty_mut(e: &mut Expr) -> &mut CoreTy {
 /// Every surface type declared by a machine (abi header, emits, tapes, states, rule signatures).
 fn machine_types_mut(m: &mut CoreMachine) -> Vec<&mut TypeExpr> {
     let mut out: Vec<&mut TypeExpr> = Vec::new();
-    out.extend(m.abi.iter_mut());
+    out.extend(m.ifaces.iter_mut());
     out.extend(m.emits.iter_mut());
     out.extend(m.tapes.iter_mut().map(|t| &mut t.ty));
     for v in &mut m.states {
@@ -2317,7 +2317,7 @@ fn instantiate_machine(
         name: template.name.clone(),
         params: CoreGenericParam::names(&template.generic_params),
         args: spec.args.iter().map(|a| declared_type(a, &templates.machines)).collect(),
-        abi: template.abi.clone(),
+        ifaces: template.ifaces.clone(),
         tapes: template.tapes.iter().map(|t| t.ty.clone()).collect(),
         states: template.states.clone(),
         emits: template.emits.clone(),

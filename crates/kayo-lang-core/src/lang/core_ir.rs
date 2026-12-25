@@ -309,8 +309,8 @@ pub struct CoreMachine {
     pub template: Option<Box<MachineTemplate>>,
     /// Generic parameters `<S: StepAbi, const N: Nat>`.
     pub generic_params: Vec<CoreGenericParam>,
-    /// Optional implemented `abi` (`: Abi`).
-    pub abi: Option<TypeExpr>,
+    /// Implemented `abi` and/or `effect` interfaces (`: Iface1, Iface2`).
+    pub ifaces: Vec<TypeExpr>,
     /// Allowed `extern hook` namespaces.
     pub hooks: Vec<String>,
     /// Optional emitted event type.
@@ -324,6 +324,45 @@ pub struct CoreMachine {
     /// Constants named by the type indices of this declaration, which hold their literal values.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub type_refs: BTreeSet<String>,
+}
+
+impl CoreMachine {
+    /// Whether this machine has no mutable tapes, typestates, hook capabilities, or emitted events.
+    #[must_use]
+    pub fn is_stateless(&self) -> bool {
+        self.tapes.is_empty()
+            && self.states.is_empty()
+            && self.hooks.is_empty()
+            && self.emits.is_none()
+    }
+
+    /// Implemented `abi` interfaces (`IfaceKind::Abi`) in declaration order.
+    pub fn abi_ifaces<'a>(
+        &'a self,
+        core: &'a CoreProgramData,
+    ) -> impl Iterator<Item = &'a TypeExpr> + 'a {
+        self.ifaces.iter().filter(|ty| core.is_abi_iface(ty))
+    }
+
+    /// Implemented `effect` interfaces (`IfaceKind::Effect`) in declaration order.
+    pub fn effect_ifaces<'a>(
+        &'a self,
+        core: &'a CoreProgramData,
+    ) -> impl Iterator<Item = &'a TypeExpr> + 'a {
+        self.ifaces.iter().filter(|ty| core.is_effect_iface(ty))
+    }
+
+    /// First implemented `abi` interface (`IfaceKind::Abi`), skipping any `effect` interfaces.
+    #[must_use]
+    pub fn primary_abi<'a>(&'a self, core: &'a CoreProgramData) -> Option<&'a TypeExpr> {
+        self.abi_ifaces(core).next()
+    }
+
+    /// Whether this machine implements at least one `effect` interface (`IfaceKind::Effect`).
+    #[must_use]
+    pub fn has_effect_iface(&self, core: &CoreProgramData) -> bool {
+        self.effect_ifaces(core).next().is_some()
+    }
 }
 
 /// Sealed lexical token specification inside a [`CoreGrammar`].
@@ -353,8 +392,8 @@ pub struct MachineTemplate {
     pub params: Vec<String>,
     /// The arguments of the instance, in source types without state sets.
     pub args: Vec<TypeExpr>,
-    /// The implemented `abi`.
-    pub abi: Option<TypeExpr>,
+    /// The implemented `abi` and/or `effect` interfaces.
+    pub ifaces: Vec<TypeExpr>,
     /// The declared type of each tape, in the order of [`CoreMachine::tapes`].
     pub tapes: Vec<TypeExpr>,
     /// The declared states.
@@ -906,6 +945,26 @@ pub struct CoreProgramData {
 }
 
 impl CoreProgramData {
+    /// Whether `ty` names a declared `abi` (`IfaceKind::Abi`) in this program.
+    #[must_use]
+    pub fn is_abi_iface(&self, ty: &TypeExpr) -> bool {
+        matches!(
+            ty,
+            TypeExpr::Named(name, _)
+                if self.abis.iter().any(|a| &a.name == name && a.kind == IfaceKind::Abi)
+        )
+    }
+
+    /// Whether `ty` names a declared `effect` (`IfaceKind::Effect`) in this program.
+    #[must_use]
+    pub fn is_effect_iface(&self, ty: &TypeExpr) -> bool {
+        matches!(
+            ty,
+            TypeExpr::Named(name, _)
+                if self.hooks.iter().any(|h| &h.name == name && h.kind == IfaceKind::Effect)
+        )
+    }
+
     /// Constants that the type indices of any declaration or test name.
     #[must_use]
     pub fn type_index_consts(&self) -> BTreeSet<&str> {

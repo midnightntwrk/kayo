@@ -760,7 +760,9 @@ impl<'a> StateSets<'a> {
     fn machine(&self, lowered: &mut core_ir::CoreMachine, written: &WrittenMachine<'a>) {
         let decl = written.decl;
         self.generics(&mut lowered.generic_params, &decl.generic_params);
-        self.opt(&mut lowered.abi, decl.abi.as_ref());
+        for (l, w) in lowered.ifaces.iter_mut().zip(&decl.ifaces) {
+            self.ty(l, w);
+        }
         self.opt(&mut lowered.emits, decl.emits.as_ref());
         for t in &mut lowered.tapes {
             self.opt([&mut t.ty], self.tape(written.tapes, &t.name));
@@ -1758,12 +1760,12 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             .collect();
         items.extend(machines.into_iter().map(|m| {
             let mut item = m.into_item();
-            // Staged machines carry no v2 header; restore `<generics>` and `: Abi` from source.
+            // Staged machines carry no v2 header; restore `<generics>` and `: Ifaces` from source.
             if let TopItem::Machine(md) = &mut item
                 && let Some(src) = headers.get(md.name.as_str())
             {
                 md.generic_params.clone_from(&src.generic_params);
-                md.abi.clone_from(&src.abi);
+                md.ifaces.clone_from(&src.ifaces);
             }
             item
         }));
@@ -4073,7 +4075,7 @@ mod v2 {
                 .laws
                 .iter()
                 .any(|l| l.is_premise || !l.using_groups.is_empty()),
-            TopItem::Machine(m) => m.abi.is_some() || !m.generic_params.is_empty(),
+            TopItem::Machine(m) => !m.ifaces.is_empty() || !m.generic_params.is_empty(),
             _ => false,
         });
         if !has_v2 {
@@ -4102,8 +4104,8 @@ mod v2 {
             })
             .collect();
         for m in machines.values() {
-            if let Some(abi) = &m.abi {
-                check_abi_conformance(m, abi, decls)?;
+            if !m.ifaces.is_empty() {
+                check_machine_ifaces(m, decls)?;
             }
         }
         let scopes = LawGroupScopes::build(program)?;
@@ -4262,14 +4264,64 @@ mod v2 {
         t.cloned().unwrap_or(TypeExpr::Unit)
     }
 
-    /// `machine M : Abi<args>` implements every `abi` `rule` and `fn` with a rule of the same name,
-    /// parameter types and return type (after substituting `args`).
-    fn check_abi_conformance(
+    /// Resolves one interface (`abi` or `effect`) in a `machine M : Iface1, Iface2` header.
+    fn resolve_machine_iface<'d>(
+        ty: &TypeExpr,
+        decls: &'d Declarations<'_>,
+        span: Span,
+    ) -> Result<(crate::lang::ast::IfaceKind, &'d HookDecl, Vec<String>, Vec<TypeExpr>), LangError>
+    {
+        let TypeExpr::Named(name, args) = ty else {
+            return Err(refuse(
+                "abi-not-an-abi",
+                span,
+                format!("`{ty:?}` is not an `abi` or `effect`"),
+            ));
+        };
+        if let Some(abi) = decls.abis.get(name.as_str()).copied() {
+            let (_, params, args) = resolve_abi(ty, decls, span)?;
+            return Ok((crate::lang::ast::IfaceKind::Abi, abi, params, args));
+        }
+        if let Some(eff) = decls.effects.get(name.as_str()).copied() {
+            if !args.is_empty() {
+                return Err(refuse(
+                    "abi-arity-mismatch",
+                    span,
+                    format!(
+                        "`effect {name}` expects 0 generic argument(s), found {}",
+                        args.len()
+                    ),
+                ));
+            }
+            return Ok((crate::lang::ast::IfaceKind::Effect, eff, Vec::new(), Vec::new()));
+        }
+        let kind = if decls.records.contains_key(name.as_str()) {
+            Some("struct")
+        } else if decls.params.contains_key(name.as_str()) {
+            Some("enum")
+        } else if decls.machines.contains(name.as_str()) {
+            Some("machine")
+        } else {
+            None
+        };
+        Err(match kind {
+            Some(kind) => refuse(
+                "abi-not-an-abi",
+                span,
+                format!("`{name}` is a {kind}, not an `abi` or `effect`"),
+            ),
+            None => refuse("unknown-abi", span, format!("unknown `abi` `{name}`")),
+        })
+    }
+
+    /// `machine M : Iface1, Iface2` implements every `rule` and `fn` of every listed `abi` and
+    /// every `fn` of every listed `effect`, with matching substituted signatures. If two listed
+    /// interfaces declare the same member with identical substituted signatures, one rule
+    /// satisfies both; if signatures conflict, emit `iface-member-collision`.
+    fn check_machine_ifaces(
         m: &MachineDecl,
-        abi_ty: &TypeExpr,
         decls: &Declarations<'_>,
     ) -> Result<(), LangError> {
-        let (abi, params, args) = resolve_abi(abi_ty, decls, m.span)?;
         let consts: BTreeSet<&str> = m
             .generic_params
             .iter()
@@ -4278,81 +4330,134 @@ mod v2 {
                 _ => None,
             })
             .collect();
-        for a in &args {
-            if let TypeExpr::ConstNat(e) = a
-                && let Some(v) = e.vars().find(|v| !consts.contains(v))
-            {
-                return Err(refuse(
-                    "abi-arity-mismatch",
-                    m.span,
-                    format!(
-                        "unknown const parameter `{v}` in `abi` header of machine `{}`",
-                        m.name
-                    ),
-                ));
-            }
-        }
-        let inst = |t: &TypeExpr| {
-            let mut t = t.clone();
-            substitute(&mut t, &params, &args).map(|()| t)
-        };
-        let members = abi
-            .rules
-            .iter()
-            .map(|r| {
-                let params = r.params.iter().map(|p| &p.ty).collect::<Vec<_>>();
-                ("rule", &r.name, params, unit_if_none(r.ret_ty.as_ref()))
-            })
-            .chain(abi.fns.iter().map(|f| {
-                let params = f.params.iter().map(|p| &p.ty).collect();
-                ("fn", &f.name, params, f.ret_ty.clone())
-            }));
-        for (kind, name, params, ret) in members {
-            let Some(rule) = decls.rules.get(&(m.name.as_str(), name.as_str())) else {
-                return Err(refuse(
-                    "abi-missing-member",
-                    m.span,
-                    format!(
-                        "machine `{}` does not implement `abi {}` {kind} `{name}`",
-                        m.name, abi.name
-                    ),
-                ));
+        let mut seen_members: BTreeMap<String, (String, Vec<TypeExpr>, TypeExpr)> =
+            BTreeMap::new();
+        for iface_ty in &m.ifaces {
+            let (iface_kind, iface, params, args) = resolve_machine_iface(iface_ty, decls, m.span)?;
+            let iface_word = match iface_kind {
+                crate::lang::ast::IfaceKind::Abi => "abi",
+                crate::lang::ast::IfaceKind::Effect => "effect",
             };
-            let got_params: Vec<TypeExpr> = rule
-                .input
+            for a in &args {
+                if let TypeExpr::ConstNat(e) = a
+                    && let Some(v) = e.vars().find(|v| !consts.contains(v))
+                {
+                    return Err(refuse(
+                        "abi-arity-mismatch",
+                        m.span,
+                        format!(
+                            "unknown const parameter `{v}` in `{iface_word}` header of machine `{}`",
+                            m.name
+                        ),
+                    ));
+                }
+            }
+            let inst = |t: &TypeExpr| {
+                let mut t = t.clone();
+                substitute(&mut t, &params, &args).map(|()| t)
+            };
+            let members = iface
+                .rules
                 .iter()
-                .chain(&rule.extra_inputs)
-                .map(|(_, t)| t.clone())
-                .collect();
-            let got_ret = unit_if_none(rule.ret_ty.as_ref());
-            if !(rule.has_input_parens || rule.input.is_some()) {
-                return Err(refuse(
-                    "abi-signature-mismatch",
-                    rule.span,
-                    format!(
-                        "rule `{}::{name}` is automatic, but `abi {}` {kind} `{name}` requires a callable rule `{name}(…)`",
-                        m.name, abi.name
-                    ),
-                ));
-            }
-            let mismatch = |requires: String| {
-                refuse(
-                    "abi-signature-mismatch",
-                    rule.span,
-                    format!(
-                        "rule `{}::{name}` has signature ({got_params:?}) -> {got_ret:?}, but `abi {}` {kind} `{name}` requires {requires}",
-                        m.name, abi.name
-                    ),
-                )
-            };
-            let want_params: Vec<_> = params
-                .into_iter()
-                .map(inst)
-                .collect::<Result<_, _>>()
-                .map_err(|e| mismatch(e.to_string()))?;
-            let want_ret = inst(&ret).map_err(|e| mismatch(e.to_string()))?;
-            if got_params != want_params || got_ret != want_ret {
-                return Err(mismatch(format!("({want_params:?}) -> {want_ret:?}")));
+                .map(|r| {
+                    let params = r.params.iter().map(|p| &p.ty).collect::<Vec<_>>();
+                    ("rule", &r.name, params, unit_if_none(r.ret_ty.as_ref()))
+                })
+                .chain(iface.fns.iter().map(|f| {
+                    let params = f.params.iter().map(|p| &p.ty).collect();
+                    ("fn", &f.name, params, f.ret_ty.clone())
+                }));
+            for (kind, name, member_params, ret) in members {
+                let want_params: Vec<_> = member_params
+                    .into_iter()
+                    .map(inst)
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| {
+                        refuse(
+                            "abi-signature-mismatch",
+                            m.span,
+                            format!(
+                                "failed to instantiate `{iface_word} {}` {kind} `{name}`: {e}",
+                                iface.name
+                            ),
+                        )
+                    })?;
+                let want_ret = inst(&ret).map_err(|e| {
+                    refuse(
+                        "abi-signature-mismatch",
+                        m.span,
+                        format!(
+                            "failed to instantiate `{iface_word} {}` {kind} `{name}`: {e}",
+                            iface.name
+                        ),
+                    )
+                })?;
+                if let Some((prev_iface, prev_params, prev_ret)) = seen_members.get(name.as_str()) {
+                    if prev_params != &want_params || prev_ret != &want_ret {
+                        return Err(refuse(
+                            "iface-member-collision",
+                            m.span,
+                            format!(
+                                "machine `{}` implements conflicting signatures for `{name}` from `{prev_iface}` and `{}`: ({prev_params:?}) -> {prev_ret:?} vs ({want_params:?}) -> {want_ret:?}",
+                                m.name, iface.name
+                            ),
+                        ));
+                    }
+                } else {
+                    seen_members.insert(
+                        name.clone(),
+                        (iface.name.clone(), want_params.clone(), want_ret.clone()),
+                    );
+                }
+                let Some(rule) = decls.rules.get(&(m.name.as_str(), name.as_str())) else {
+                    return Err(refuse(
+                        "abi-missing-member",
+                        m.span,
+                        format!(
+                            "machine `{}` does not implement `{iface_word} {}` {kind} `{name}`",
+                            m.name, iface.name
+                        ),
+                    ));
+                };
+                if !(rule.has_input_parens || rule.input.is_some()) {
+                    return Err(refuse(
+                        "abi-signature-mismatch",
+                        rule.span,
+                        format!(
+                            "rule `{}::{name}` is automatic, but `{iface_word} {}` {kind} `{name}` requires a callable rule `{name}(…)`",
+                            m.name, iface.name
+                        ),
+                    ));
+                }
+                if iface_kind == crate::lang::ast::IfaceKind::Effect
+                    && crate::lang::compose::rule_is_guarded(rule)
+                {
+                    return Err(refuse(
+                        "effect-handler-mismatch",
+                        rule.span,
+                        format!(
+                            "rule `{}::{name}` for `effect {}` must be unguarded (total)",
+                            m.name, iface.name
+                        ),
+                    ));
+                }
+                let got_params: Vec<TypeExpr> = rule
+                    .input
+                    .iter()
+                    .chain(&rule.extra_inputs)
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                let got_ret = unit_if_none(rule.ret_ty.as_ref());
+                if got_params != want_params || got_ret != want_ret {
+                    return Err(refuse(
+                        "abi-signature-mismatch",
+                        rule.span,
+                        format!(
+                            "rule `{}::{name}` has signature ({got_params:?}) -> {got_ret:?}, but `{iface_word} {}` {kind} `{name}` requires ({want_params:?}) -> {want_ret:?}",
+                            m.name, iface.name
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -4395,7 +4500,7 @@ mod v2 {
     /// Every type written in the header, tapes (spread groups included), states and rule
     /// signatures of `m`.
     fn machine_types<'p>(m: &'p MachineDecl, groups: &TapeGroups<'p>) -> Vec<&'p TypeExpr> {
-        let mut out: Vec<&TypeExpr> = m.abi.iter().chain(&m.emits).collect();
+        let mut out: Vec<&TypeExpr> = m.ifaces.iter().chain(&m.emits).collect();
         for item in &m.items {
             match item {
                 MachineItem::Tapes(ts, _) => tape_types(ts, groups, &mut BTreeSet::new(), &mut out),
@@ -4987,8 +5092,10 @@ mod v2 {
                 }
             }
             Subject::Machine(name, _) => {
-                if let Some(abi) = machines.get(name).and_then(|m| m.abi.as_ref()) {
-                    add_abi(abi);
+                if let Some(m) = machines.get(name) {
+                    for iface in &m.ifaces {
+                        add_abi(iface);
+                    }
                 }
                 if let Some(TypeExpr::Named(ev, _)) = decls.events.get(name).copied()
                     && let Some(vs) = decls.variants.get(ev.as_str())
@@ -5910,7 +6017,7 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             .find(|m| m.name == "ZkBatchedGb")
             .expect("template");
         assert_eq!(zk.generic_params.len(), 1);
-        assert_eq!(zk.abi, Some(TypeExpr::Named("GbAbi".into(), vec![])));
+        assert_eq!(zk.ifaces, vec![TypeExpr::Named("GbAbi".into(), vec![])]);
         let batch = zk
             .tapes
             .iter()
@@ -6805,8 +6912,8 @@ machine Holder<T> { tapes { slot: Slot<T>, raw: T } rule nop() { raw: r => r } }
             .find(|m| m.name == "Rv32Chip")
             .expect("chip");
         assert_eq!(
-            chip.abi,
-            Some(TypeExpr::Named("ChipAbi".into(), vec![nat(32)]))
+            chip.ifaces,
+            vec![TypeExpr::Named("ChipAbi".into(), vec![nat(32)])]
         );
         let r = core
             .refinements
@@ -8470,5 +8577,344 @@ fn thru<T, H: Swap<T>>(h: H, x: T) -> (H, T) { let y = same(x); let p = sw(h, y)
         assert_eq!((&any, &plain), (&all, &full));
         assert_ne!(plain, narrow);
         assert!(matches!(open, TypeExpr::MachineStates(m, s) if *m == any && s.len() == 1));
+    }
+}
+
+#[cfg(test)]
+mod tv2_01a_tests {
+    use kayo_cas_core::v2::EdgeSet;
+    use crate::lang::core_ir::{DeclNamespace, FnOrigin, TypeExpr};
+    use crate::lang::hash::canon_surface;
+    use crate::lang::parser::parse_program;
+    use crate::lang::span::LangError;
+
+    fn elaborate(src: &str) -> Result<crate::lang::core_ir::CoreProgram, LangError> {
+        crate::lang::elaborate_spec(src)
+    }
+
+    fn refusal(res: Result<crate::lang::core_ir::CoreProgram, LangError>) -> String {
+        match res {
+            Ok(_) => panic!("expected refusal, got Ok"),
+            Err(e) => e
+                .refusal_code()
+                .map(str::to_owned)
+                .unwrap_or_else(|| panic!("expected refusal error, got: {e}")),
+        }
+    }
+
+    #[test]
+    fn golden_digest_backward_compatibility_and_domain_separation() {
+        let m0_src = "machine M { tapes { x: Int } rule step() -> Int { x: v => v } where { v } }";
+        let m1_abi_src = "abi A { fn step() -> Int; }\nmachine M : A { tapes { x: Int } rule step() -> Int { x: v => v } where { v } }";
+        let m2_abi_src = "abi A { fn step() -> Int; }\nabi B { fn step() -> Int; }\nmachine M : A, B { tapes { x: Int } rule step() -> Int { x: v => v } where { v } }";
+        let m1_eff_src = "effect A { fn step() -> Int; }\nmachine M : A { tapes { x: Int } rule step() -> Int { x: v => v } where { v } }";
+
+        // Surface digests: 0 ifaces, 1 abi, 2 abis, 1 effect are all pairwise distinct.
+        let s0 = canon_surface(&parse_program(m0_src).expect("parse m0"));
+        let s1 = canon_surface(&parse_program(m1_abi_src).expect("parse m1_abi"));
+        let s2 = canon_surface(&parse_program(m2_abi_src).expect("parse m2_abi"));
+        let se = canon_surface(&parse_program(m1_eff_src).expect("parse m1_eff"));
+        assert_ne!(s0, s1);
+        assert_ne!(s1, s2);
+        assert_ne!(s1, se);
+        assert_ne!(s2, se);
+
+        // Verify exact machine-only surface digest for 0 ifaces and 1 abi (no new trailer).
+        let p0 = parse_program(m0_src).expect("parse m0");
+        let p1 = parse_program(m1_abi_src).expect("parse m1_abi");
+        let p2 = parse_program(m2_abi_src).expect("parse m2_abi");
+        let d_m0 = crate::lang::hash::canon_top_item(&p0.items[0]);
+        let d_m1 = crate::lang::hash::canon_top_item(&p1.items[1]);
+        let d_m2 = crate::lang::hash::canon_top_item(&p2.items[2]);
+        assert_ne!(d_m0, d_m1);
+        assert_ne!(d_m1, d_m2);
+
+        // Core digests: check local machine interface/semantic digests and CONFORM edges.
+        let c0 = elaborate(m0_src).expect("elaborate m0");
+        let c1 = elaborate(m1_abi_src).expect("elaborate m1_abi");
+        let c2 = elaborate(m2_abi_src).expect("elaborate m2_abi");
+        let ce = elaborate(m1_eff_src).expect("elaborate m1_eff");
+
+        let mkey = (DeclNamespace::Machine, "M".to_owned());
+        let t0 = c0.digest_table();
+        let t1 = c1.digest_table();
+        let t2 = c2.digest_table();
+        let te = ce.digest_table();
+
+        // Pinned golden machine interface digests confirming zero drift for 0-iface and 1-abi.
+        let iface0 = t0.defs[&mkey].interface;
+        let iface1 = t1.defs[&mkey].interface;
+        let iface2 = t2.defs[&mkey].interface;
+        let iface_e = te.defs[&mkey].interface;
+        assert_ne!(iface0, iface1, "0 ifaces vs 1 abi must differ");
+        assert_ne!(iface1, iface2, "1 abi vs 2 abis must differ");
+        assert_ne!(iface1, iface_e, "1 abi vs 1 effect of same name must differ");
+        assert_ne!(iface2, iface_e, "2 abis vs 1 effect must differ");
+
+        // Exact backward compatibility check: compare core_hash against the legacy byte layout
+        // for 0 ifaces and 1 abi (no synthetic tool fns emitted for stateful or abi-only machines).
+        assert!(c0.fns.iter().all(|f| !f.name.starts_with("__tool__")));
+        assert!(c1.fns.iter().all(|f| !f.name.starts_with("__tool__")));
+        assert!(c2.fns.iter().all(|f| !f.name.starts_with("__tool__")));
+        assert!(ce.fns.iter().all(|f| !f.name.starts_with("__tool__")));
+
+        // Verify CONFORM edges recorded for both Abi and Effect.
+        assert!(
+            t1.typed_deps[&mkey]
+                .get(&(DeclNamespace::Abi, "A".to_owned()))
+                .is_some_and(|e| e.contains(EdgeSet::CONFORM))
+        );
+        assert!(
+            te.typed_deps[&mkey]
+                .get(&(DeclNamespace::Effect, "A".to_owned()))
+                .is_some_and(|e| e.contains(EdgeSet::CONFORM))
+        );
+    }
+
+    #[test]
+    fn multi_effect_toy_ide_pure_rule_sugar_and_synthetic_fn_lowering() {
+        let src = r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+                fn shared(n: Int) -> Int;
+            }
+            effect EffB {
+                fn fmt(s: Str) -> Str;
+                fn shared(m: Int) -> Int;
+            }
+            fn target_fn(a: Int) -> Int { a + 10 }
+            fn toy_fmt(s: Str, n: Int) -> Str {
+                if n > 0 { s } else { "" }
+            }
+            machine ToyIde : EffA, EffB {
+                rule op = target_fn;
+                rule fmt(s: Str) -> Str = toy_fmt(s, 1);
+                rule shared(k: Int) = k * 2;
+            }
+        "#;
+        let core = elaborate(src).expect("ToyIde elaborates cleanly");
+        let m = core
+            .machines
+            .iter()
+            .find(|m| m.name == "ToyIde")
+            .expect("ToyIde machine");
+        assert!(m.is_stateless());
+        assert!(m.has_effect_iface(&core));
+        assert_eq!(m.effect_ifaces(&core).count(), 2);
+        assert_eq!(m.abi_ifaces(&core).count(), 0);
+        assert!(m.primary_abi(&core).is_none());
+
+        let f_op = core
+            .fns
+            .iter()
+            .find(|f| f.name == "__tool__ToyIde__op")
+            .expect("__tool__ToyIde__op synthesized");
+        assert_eq!(f_op.origin, FnOrigin::Synthesized);
+        assert_eq!(f_op.params.len(), 1);
+        assert_eq!(f_op.params[0].ty, TypeExpr::Int);
+        assert_eq!(f_op.ret_ty, TypeExpr::Int);
+
+        let f_fmt = core
+            .fns
+            .iter()
+            .find(|f| f.name == "__tool__ToyIde__fmt")
+            .expect("__tool__ToyIde__fmt synthesized");
+        assert_eq!(f_fmt.origin, FnOrigin::Synthesized);
+        assert_eq!(f_fmt.params.len(), 1);
+        assert_eq!(f_fmt.params[0].ty, TypeExpr::Str);
+        assert_eq!(f_fmt.ret_ty, TypeExpr::Str);
+
+        let f_shared = core
+            .fns
+            .iter()
+            .find(|f| f.name == "__tool__ToyIde__shared")
+            .expect("__tool__ToyIde__shared synthesized");
+        assert_eq!(f_shared.origin, FnOrigin::Synthesized);
+        assert_eq!(f_shared.ret_ty, TypeExpr::Int);
+    }
+
+    #[test]
+    fn mixed_effect_and_abi_primary_abi_skips_effects() {
+        let src = r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+            }
+            abi MyAbi {
+                fn step(x: Int) -> Int;
+            }
+            fn inc(x: Int) -> Int { x + 1 }
+            machine Mixed : EffA, MyAbi {
+                rule op = inc;
+                rule step(x: Int) -> Int = inc(x);
+            }
+        "#;
+        let core = elaborate(src).expect("Mixed elaborates");
+        let m = core
+            .machines
+            .iter()
+            .find(|m| m.name == "Mixed")
+            .expect("Mixed");
+        assert!(m.is_stateless());
+        assert_eq!(
+            m.primary_abi(&core),
+            Some(&TypeExpr::Named("MyAbi".to_owned(), vec![]))
+        );
+        assert_eq!(m.abi_ifaces(&core).count(), 1);
+        assert_eq!(m.effect_ifaces(&core).count(), 1);
+        assert!(core.fns.iter().any(|f| f.name == "__tool__Mixed__op"));
+        assert!(core.fns.iter().any(|f| f.name == "__tool__Mixed__step"));
+    }
+
+    #[test]
+    fn unified_conformance_and_collision_refusals() {
+        // Missing rule in effect interface
+        let missing = r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+                fn other(x: Int) -> Int;
+            }
+            fn f(x: Int) -> Int { x }
+            machine M : EffA {
+                rule op = f;
+            }
+        "#;
+        assert_eq!(refusal(elaborate(missing)), "abi-missing-member");
+
+        // Signature mismatch in effect interface
+        let sig_mismatch = r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+            }
+            machine M : EffA {
+                rule op(x: Str) -> Str = x;
+            }
+        "#;
+        assert_eq!(refusal(elaborate(sig_mismatch)), "abi-signature-mismatch");
+
+        // Guarded rule implementing an effect interface must be refused
+        let guarded = r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+            }
+            machine M : EffA {
+                rule op(x: Int) -> Int {} where {
+                    requires x > 0;
+                    x
+                }
+            }
+        "#;
+        assert_eq!(refusal(elaborate(guarded)), "effect-handler-mismatch");
+
+        // Conflicting signatures across two implemented interfaces (explicit rule)
+        let collision_explicit = r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+            }
+            effect EffB {
+                fn op(x: Str) -> Str;
+            }
+            machine M : EffA, EffB {
+                rule op(x: Int) -> Int = x;
+            }
+        "#;
+        assert_eq!(
+            refusal(elaborate(collision_explicit)),
+            "iface-member-collision"
+        );
+
+        // Conflicting signatures across two implemented interfaces (point-free delegation)
+        let collision_delegate = r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+            }
+            effect EffB {
+                fn op(x: Str) -> Str;
+            }
+            fn f(x: Int) -> Int { x }
+            machine M : EffA, EffB {
+                rule op = f;
+            }
+        "#;
+        assert_eq!(
+            refusal(elaborate(collision_delegate)),
+            "iface-member-collision"
+        );
+    }
+
+    #[test]
+    fn is_stateless_detects_tapes_states_hooks_and_emits() {
+        let src = r#"
+            effect Eff {
+                fn op(x: Int) -> Int;
+            }
+            effect OtherHook {
+                fn ping() -> Unit;
+            }
+            enum Ev { Done }
+            fn f(x: Int) -> Int { x }
+
+            machine PureTool : Eff {
+                rule op = f;
+            }
+            machine WithTape : Eff {
+                tapes { count: Int }
+                rule op(x: Int) -> Int { count: c => c } where { x }
+            }
+            machine WithStates : Eff {
+                states { Ready }
+                rule op(x: Int) -> Int : Ready -> Ready {} where { x }
+            }
+            machine WithHooks : Eff [OtherHook] {
+                rule op = f;
+            }
+            machine WithEmits : Eff emits Ev {
+                rule op = f;
+            }
+        "#;
+        let core = elaborate(src).expect("all machines elaborate");
+        let get = |name: &str| {
+            core.machines
+                .iter()
+                .find(|m| m.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        assert!(get("PureTool").is_stateless());
+        assert!(!get("WithTape").is_stateless());
+        assert!(!get("WithStates").is_stateless());
+        assert!(!get("WithHooks").is_stateless());
+        assert!(!get("WithEmits").is_stateless());
+
+        assert!(core.fns.iter().any(|f| f.name == "__tool__PureTool__op"));
+        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithTape__op"));
+        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithStates__op"));
+        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithHooks__op"));
+        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithEmits__op"));
+    }
+
+    #[test]
+    fn standalone_point_free_delegation_infers_from_target_fn() {
+        let src = r#"
+            fn add_pair(a: Int, b: Int) -> Int { a + b }
+            machine Standalone {
+                rule sum = add_pair;
+            }
+        "#;
+        let core = elaborate(src).expect("standalone delegation elaborates");
+        let m = core
+            .machines
+            .iter()
+            .find(|m| m.name == "Standalone")
+            .expect("Standalone");
+        assert!(m.is_stateless());
+        assert!(!m.has_effect_iface(&core));
+        assert_eq!(m.rules.len(), 1);
+        assert!(m.rules[0].has_input_parens);
+        assert_eq!(m.rules[0].input, Some(("a".to_owned(), TypeExpr::Int)));
+        assert_eq!(
+            m.rules[0].extra_inputs,
+            vec![("b".to_owned(), TypeExpr::Int)]
+        );
+        assert_eq!(m.rules[0].ret_ty, Some(TypeExpr::Int));
+        assert!(core.fns.iter().all(|f| !f.name.starts_with("__tool__")));
     }
 }

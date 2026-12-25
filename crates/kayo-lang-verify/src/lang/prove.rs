@@ -490,7 +490,7 @@ fn open_program<'a>(
     let missing = program
         .machines
         .iter()
-        .find(|m| !m.generic_params.is_empty() && m.abi.is_some() && !instance(&m.name));
+        .find(|m| !m.generic_params.is_empty() && m.primary_abi(&program).is_some() && !instance(&m.name));
     if let Some(m) = missing {
         return Err(no_closed_instance(&m.name));
     }
@@ -581,43 +581,45 @@ fn abi_laws(program: &CoreProgram) -> Result<Vec<LawDecl>, LangError> {
         .iter()
         .filter(|m| m.generic_params.is_empty())
     {
-        let Some(TypeExpr::Named(abi, args)) = &m.abi else {
-            continue;
-        };
-        let iface = program
-            .abis
-            .iter()
-            .find(|a| &a.name == abi && a.kind == super::core_ir::IfaceKind::Abi)
-            .ok_or_else(|| LangError::Backend {
-                backend: "z3-prove",
-                detail: format!("machine `{}` implements unknown abi `{abi}`", m.name),
-            })?;
-        let params: Vec<String> = iface
-            .generic_params
-            .iter()
-            .map(|g| g.name().to_owned())
-            .collect();
-        if params.len() != args.len() {
-            return Err(LangError::Backend {
-                backend: "z3-prove",
-                detail: format!(
-                    "machine `{}` implements abi `{abi}` with {} argument(s), expected {}",
-                    m.name,
-                    args.len(),
-                    params.len()
-                ),
-            });
-        }
-        for law in iface.laws.iter().filter(|l| !l.is_premise) {
-            let mut hoisted = law.clone();
-            hoisted.name = abi_law_name(abi, &m.name, &law.name);
-            if let LawBody::ForallVal { params: ps, .. } = &mut hoisted.body {
-                for p in ps {
-                    super::resolve::substitute(&mut p.ty, &params, args)
-                        .map_err(|e| e.at(crate::lang::span::Span::default()))?;
-                }
+        for iface_ty in m.abi_ifaces(program) {
+            let TypeExpr::Named(abi, args) = iface_ty else {
+                continue;
+            };
+            let iface = program
+                .abis
+                .iter()
+                .find(|a| &a.name == abi && a.kind == super::core_ir::IfaceKind::Abi)
+                .ok_or_else(|| LangError::Backend {
+                    backend: "z3-prove",
+                    detail: format!("machine `{}` implements unknown abi `{abi}`", m.name),
+                })?;
+            let params: Vec<String> = iface
+                .generic_params
+                .iter()
+                .map(|g| g.name().to_owned())
+                .collect();
+            if params.len() != args.len() {
+                return Err(LangError::Backend {
+                    backend: "z3-prove",
+                    detail: format!(
+                        "machine `{}` implements abi `{abi}` with {} argument(s), expected {}",
+                        m.name,
+                        args.len(),
+                        params.len()
+                    ),
+                });
             }
-            out.push(hoisted);
+            for law in iface.laws.iter().filter(|l| !l.is_premise) {
+                let mut hoisted = law.clone();
+                hoisted.name = abi_law_name(abi, &m.name, &law.name);
+                if let LawBody::ForallVal { params: ps, .. } = &mut hoisted.body {
+                    for p in ps {
+                        super::resolve::substitute(&mut p.ty, &params, args)
+                            .map_err(|e| e.at(crate::lang::span::Span::default()))?;
+                    }
+                }
+                out.push(hoisted);
+            }
         }
     }
     Ok(out)
@@ -4237,7 +4239,7 @@ fn stub_machine_decl(m: &super::core_ir::CoreMachine) -> ast::MachineDecl {
     ast::MachineDecl {
         name: m.name.clone(),
         generic_params: m.generic_params.iter().map(stub_generic_param).collect(),
-        abi: None,
+        ifaces: Vec::new(),
         hooks: m.hooks.clone(),
         emits: m.emits.as_ref().map(TypeExpr::erased_states),
         items: m_items,

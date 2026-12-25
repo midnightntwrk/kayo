@@ -592,7 +592,7 @@ fn reduce_rules(cur: &mut CoreProgram, fails: Fails<'_>) {
     let invoked = invoked_rules(cur);
     for i in 0..cur.machines.len() {
         let machine = &cur.machines[i];
-        if machine.abi.is_some() {
+        if !machine.ifaces.is_empty() {
             continue;
         }
         let removable: BTreeSet<String> = machine

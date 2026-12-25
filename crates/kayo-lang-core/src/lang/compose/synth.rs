@@ -442,6 +442,16 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                     ),
                 ));
             };
+            if !(h_rule.has_input_parens || h_rule.input.is_some()) {
+                return Err(LangError::refusal(
+                    "effect-handler-mismatch",
+                    span,
+                    format!(
+                        "handler rule `{h_mname}::{}` for effect `{eff_name}` must be a callable rule `{}(…)`",
+                        sig.name, sig.name
+                    ),
+                ));
+            }
             if rule_is_guarded(h_rule) {
                 return Err(LangError::refusal(
                     "effect-handler-mismatch",

@@ -14,7 +14,7 @@ use crate::lang::ast::{
 };
 use crate::lang::ast::{ConstNatExpr, ElseItem, GenericParam, HookBind, TapeDecl, TokenGroupEntry, TypeExpr, VariantKind};
 use crate::lang::span::{LangError, Span};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Desugar a parsed surface [`Program`] prior to resolution, typechecking, and Core lowering.
 ///
@@ -42,8 +42,205 @@ pub fn desugar_program(program: &Program) -> Result<Program, LangError> {
         decl_modules: program.decl_modules.clone(),
         pub_decls: program.pub_decls.clone(),
     };
+    resolve_rule_delegations(&mut out)?;
     crate::lang::ast::assign_node_ids(&mut out);
     Ok(out)
+}
+
+type RuleSig = (Vec<(String, TypeExpr)>, TypeExpr);
+
+/// Resolves point-free rule delegations (`rule op = target_fn;`) and pure expression rules with
+/// omitted return types (`rule op(x: T) = expr;`) across the whole post-qualify program, before
+/// typechecking and conformance.
+fn resolve_rule_delegations(program: &mut Program) -> Result<(), LangError> {
+    let has_pending = program.items.iter().any(|item| match item {
+        TopItem::Machine(m) => m.items.iter().any(|mi| match mi {
+            MachineItem::Rule(r) => r.delegate.is_some() || r.infer_ret_ty,
+            _ => false,
+        }),
+        _ => false,
+    });
+    if !has_pending {
+        return Ok(());
+    }
+
+    let mut ifaces: BTreeMap<String, (Vec<String>, BTreeMap<String, RuleSig>)> = BTreeMap::new();
+    let mut fns: BTreeMap<String, RuleSig> = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            TopItem::Abi(h) | TopItem::Effect(h) => {
+                let gparams = GenericParam::names(&h.generic_params);
+                let mut members = BTreeMap::new();
+                for f in &h.fns {
+                    let ps = f.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+                    members.insert(f.name.clone(), (ps, f.ret_ty.clone()));
+                }
+                for r in &h.rules {
+                    let ps = r.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+                    let ret = r.ret_ty.clone().unwrap_or(TypeExpr::Unit);
+                    members.insert(r.name.clone(), (ps, ret));
+                }
+                ifaces.insert(h.name.clone(), (gparams, members));
+            }
+            TopItem::Fn(f) => {
+                let ps = f.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+                fns.insert(f.name.clone(), (ps, f.ret_ty.clone()));
+            }
+            TopItem::Mapping(m) => {
+                fns.insert(
+                    format!("{}_decode", m.name),
+                    (
+                        vec![("v".to_owned(), m.src_ty.clone())],
+                        TypeExpr::Option(Box::new(m.dst_ty.clone())),
+                    ),
+                );
+                fns.insert(
+                    format!("{}_encode", m.name),
+                    (vec![("v".to_owned(), m.dst_ty.clone())], m.src_ty.clone()),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    let iface_sigs_for = |m_ifaces: &[TypeExpr], rule_name: &str| -> Vec<(String, RuleSig)> {
+        let mut found = Vec::new();
+        for iface_ty in m_ifaces {
+            let TypeExpr::Named(iname, iargs) = iface_ty else {
+                continue;
+            };
+            let Some((gparams, members)) = ifaces.get(iname) else {
+                continue;
+            };
+            let Some((mparams, mret)) = members.get(rule_name) else {
+                continue;
+            };
+            if gparams.len() != iargs.len() {
+                continue;
+            }
+            let mut sub_params = Vec::with_capacity(mparams.len());
+            let mut ok = true;
+            for (pn, pt) in mparams {
+                let mut t = pt.clone();
+                if crate::lang::resolve::substitute(&mut t, gparams, iargs).is_err() {
+                    ok = false;
+                    break;
+                }
+                sub_params.push((pn.clone(), t));
+            }
+            if !ok {
+                continue;
+            }
+            let mut sub_ret = mret.clone();
+            if crate::lang::resolve::substitute(&mut sub_ret, gparams, iargs).is_err() {
+                continue;
+            }
+            found.push((iname.clone(), (sub_params, sub_ret)));
+        }
+        found
+    };
+
+    for item in &mut program.items {
+        let TopItem::Machine(m) = item else { continue };
+        let m_name = m.name.clone();
+        let m_ifaces = m.ifaces.clone();
+        let m_span = m.span;
+        for mi in &mut m.items {
+            let MachineItem::Rule(r) = mi else { continue };
+            if let Some((target, target_span)) = r.delegate.take() {
+                let candidates = iface_sigs_for(&m_ifaces, &r.name);
+                let (raw_params, ret_ty) = if let Some((first_iface, (first_ps, first_ret))) =
+                    candidates.first()
+                {
+                    let first_ptys: Vec<&TypeExpr> = first_ps.iter().map(|(_, t)| t).collect();
+                    for (other_iface, (other_ps, other_ret)) in candidates.iter().skip(1) {
+                        let other_ptys: Vec<&TypeExpr> = other_ps.iter().map(|(_, t)| t).collect();
+                        if first_ptys != other_ptys || first_ret != other_ret {
+                            return Err(LangError::refusal(
+                                "iface-member-collision",
+                                m_span,
+                                format!(
+                                    "machine `{m_name}` implements conflicting signatures for `{}` from `{first_iface}` and `{other_iface}`: ({first_ptys:?}) -> {first_ret:?} vs ({other_ptys:?}) -> {other_ret:?}",
+                                    r.name
+                                ),
+                            ));
+                        }
+                    }
+                    (first_ps.clone(), first_ret.clone())
+                } else if let Some((fparams, fret)) = fns.get(&target) {
+                    (fparams.clone(), fret.clone())
+                } else {
+                    (Vec::new(), TypeExpr::Unit)
+                };
+
+                let mut seen = BTreeSet::new();
+                let mut params: Vec<(String, TypeExpr)> = Vec::with_capacity(raw_params.len());
+                for (idx, (orig, ty)) in raw_params.into_iter().enumerate() {
+                    let pname = if !orig.is_empty()
+                        && orig != "_"
+                        && orig != target
+                        && seen.insert(orig.clone())
+                    {
+                        orig
+                    } else {
+                        let mut fresh = format!("__p{idx}");
+                        while fresh == target || !seen.insert(fresh.clone()) {
+                            fresh.push('_');
+                        }
+                        fresh
+                    };
+                    params.push((pname, ty));
+                }
+                let args: Vec<Expr> = params
+                    .iter()
+                    .map(|(pname, _)| Expr::Var(pname.clone(), target_span))
+                    .collect();
+                let mut iter = params.into_iter();
+                r.has_input_parens = true;
+                r.input = iter.next();
+                r.extra_inputs = iter.collect();
+                r.ret_ty = Some(ret_ty);
+                r.diffs.clear();
+                r.where_clauses.clear();
+                r.ret_expr = Some(Expr::Call {
+                    callee: target,
+                    explicit_type_args: Vec::new(),
+                    args,
+                    span: target_span,
+                });
+                r.infer_ret_ty = false;
+            } else if r.infer_ret_ty {
+                r.infer_ret_ty = false;
+                if r.ret_ty.is_none() {
+                    let candidates = iface_sigs_for(&m_ifaces, &r.name);
+                    let ret_ty = if let Some((first_iface, (first_ps, first_ret))) =
+                        candidates.first()
+                    {
+                        let first_ptys: Vec<&TypeExpr> = first_ps.iter().map(|(_, t)| t).collect();
+                        for (other_iface, (other_ps, other_ret)) in candidates.iter().skip(1) {
+                            let other_ptys: Vec<&TypeExpr> =
+                                other_ps.iter().map(|(_, t)| t).collect();
+                            if first_ptys != other_ptys || first_ret != other_ret {
+                                return Err(LangError::refusal(
+                                    "iface-member-collision",
+                                    m_span,
+                                    format!(
+                                        "machine `{m_name}` implements conflicting signatures for `{}` from `{first_iface}` and `{other_iface}`: ({first_ptys:?}) -> {first_ret:?} vs ({other_ptys:?}) -> {other_ret:?}",
+                                        r.name
+                                    ),
+                                ));
+                            }
+                        }
+                        first_ret.clone()
+                    } else {
+                        TypeExpr::Unit
+                    };
+                    r.ret_ty = Some(ret_ty);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[expect(
@@ -390,15 +587,15 @@ fn desugar_machine(m: &MachineDecl) -> Result<MachineDecl, LangError> {
     }
     let mut generic_params = m.generic_params.clone();
     normalize_generic_params(&mut generic_params, &consts);
-    let mut abi = m.abi.clone();
+    let mut ifaces = m.ifaces.clone();
     let mut emits = m.emits.clone();
-    for t in abi.iter_mut().chain(emits.iter_mut()) {
+    for t in ifaces.iter_mut().chain(emits.iter_mut()) {
         normalize_const_nat(t, &consts);
     }
     Ok(MachineDecl {
         name: m.name.clone(),
         generic_params,
-        abi,
+        ifaces,
         hooks: m.hooks.clone(),
         emits,
         items,
@@ -1637,7 +1834,7 @@ fn edit_item_types(item: &mut TopItem, edit: &TypeEdit<'_>) {
         TopItem::Grammar(g) => edit_grammar_items(&mut g.items, edit),
         TopItem::Machine(m) => {
             edit_generics(&mut m.generic_params, edit);
-            m.abi.iter_mut().for_each(|t| edit_applied(t, edit));
+            m.ifaces.iter_mut().for_each(|t| edit_applied(t, edit));
             m.emits.iter_mut().for_each(edit);
             m.items.iter_mut().for_each(|i| edit_machine_item(i, edit));
         }

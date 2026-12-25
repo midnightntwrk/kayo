@@ -392,7 +392,7 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
         put(GRAMMAR_HASHERS.entry(&g.name, g, &known));
     }
     for m in &program.machines {
-        put(MACHINE_HASHERS.entry(&m.name, m, &known));
+        put(machine_entry(&m.name, m, &known));
     }
     for l in &program.laws {
         put(LAW_HASHERS.entry(&l.name, l, &known));
@@ -614,13 +614,31 @@ const GRAMMAR_HASHERS: DeclHashers<CoreGrammar> = DeclHashers {
     semantic: encode_grammar_semantic,
     deps: collect_grammar_deps,
 };
-const MACHINE_HASHERS: DeclHashers<CoreMachine> = DeclHashers {
-    ns: DeclNamespace::Machine,
-    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
-    interface: encode_machine_interface,
-    semantic: encode_machine_semantic,
-    deps: collect_machine_deps,
-};
+fn machine_entry(
+    name: &str,
+    m: &CoreMachine,
+    known: &DigestNames<'_>,
+) -> (DeclKey, LocalDeclEntry) {
+    let key = (DeclNamespace::Machine, name.to_owned());
+    let mut sink = DepSink::new(&known.keys, EdgeSet::IFACE.union(EdgeSet::SEM));
+    collect_machine_deps(m, &mut sink);
+    let mut deps = sink.out;
+    deps.remove(&key);
+    let spelling = known.spelling_for(&key, &deps).map(std::sync::Arc::new);
+    let iface = hash_interface(|sink| {
+        if let Some(spelling) = &spelling {
+            sink.spell_decls(std::sync::Arc::clone(spelling));
+        }
+        encode_machine_interface(sink, m, known.program);
+    });
+    let sem = hash_semantic(|sink| {
+        if let Some(spelling) = spelling {
+            sink.spell_decls(spelling);
+        }
+        encode_machine_semantic(sink, m, known.program);
+    });
+    (key, (iface, sem, deps))
+}
 const LAW_HASHERS: DeclHashers<LawDecl> = DeclHashers {
     ns: DeclNamespace::Law,
     edge: EdgeSet::SEM,
@@ -928,7 +946,7 @@ fn local_decl_entry(
             GRAMMAR_HASHERS.entry(name, find(&program.grammars, name, |d| &d.name)?, known)
         }
         DeclNamespace::Machine => {
-            MACHINE_HASHERS.entry(name, find(&program.machines, name, |d| &d.name)?, known)
+            machine_entry(name, find(&program.machines, name, |d| &d.name)?, known)
         }
         DeclNamespace::Law => {
             LAW_HASHERS.entry(name, find(&program.laws, name, |d| &d.name)?, known)
@@ -2775,12 +2793,12 @@ fn encode_rule_interface(sink: &mut CanonSink, r: &RuleDecl, ty_params: &TypePar
     }
 }
 
-fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
+fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine, program: &CoreProgramData) {
     let CoreMachine {
         name,
         template: _,
         generic_params,
-        abi,
+        ifaces,
         hooks,
         emits,
         tapes,
@@ -2816,11 +2834,19 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
     for r in rules {
         encode_rule_interface(sink, r, &ty_params);
     }
-    // Appended only for v2 machine headers so existing machines keep their digests.
-    if !generic_params.is_empty() || abi.is_some() {
+    let has_effect = ifaces.iter().any(|ty| program.is_effect_iface(ty));
+    if ifaces.len() >= 2 || has_effect {
+        sink.write_tag(2);
+        encode_generic_params(sink, generic_params, &ty_params);
+        sink.write_usize(ifaces.len());
+        for ty in ifaces {
+            sink.write_tag(u8::from(program.is_effect_iface(ty)));
+            encode_type_expr(sink, ty, &ty_params);
+        }
+    } else if !generic_params.is_empty() || !ifaces.is_empty() {
         sink.write_tag(1);
         encode_generic_params(sink, generic_params, &ty_params);
-        match abi {
+        match ifaces.first() {
             Some(ty) => {
                 sink.write_tag(1);
                 encode_type_expr(sink, ty, &ty_params);
@@ -2854,8 +2880,8 @@ fn encode_where_clause(
     }
 }
 
-fn encode_machine_semantic(sink: &mut CanonSink, m: &CoreMachine) {
-    encode_machine_interface(sink, m);
+fn encode_machine_semantic(sink: &mut CanonSink, m: &CoreMachine, program: &CoreProgramData) {
+    encode_machine_interface(sink, m, program);
     let ty_params = generic_param_renamer(&m.generic_params);
     for r in &m.rules {
         let mut renamer = AlphaRenamer::default();
@@ -4260,6 +4286,7 @@ fn collect_abi_ref_deps(ty: &TypeExpr, deps: &mut DepSink<'_>) {
     deps.with_extra(EdgeSet::CONFORM, |deps| {
         if let TypeExpr::Named(name, _) = ty {
             deps.record(DeclNamespace::Abi, name);
+            deps.record(DeclNamespace::Effect, name);
         }
         collect_type_expr_deps(ty, deps);
     });
@@ -4430,8 +4457,8 @@ fn collect_grammar_rule_deps(rule: &CoreGrammarRule, deps: &mut DepSink<'_>) {
 fn collect_machine_deps(m: &CoreMachine, deps: &mut DepSink<'_>) {
     deps.record_type_refs(&m.type_refs);
     collect_generic_param_deps(&m.generic_params, deps);
-    if let Some(abi) = &m.abi {
-        collect_abi_ref_deps(abi, deps);
+    for iface in &m.ifaces {
+        collect_abi_ref_deps(iface, deps);
     }
     for h in &m.hooks {
         deps.record_as(DeclNamespace::Effect, h, EdgeSet::HOOK_IFACE);
