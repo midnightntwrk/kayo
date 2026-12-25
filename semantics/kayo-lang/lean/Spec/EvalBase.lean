@@ -178,7 +178,7 @@ abbrev __kayo_req_vals_eq {ε : Type} (a : KVal) (b : KVal) : KayoBody kayo_same
     | .ret_vals_eq v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_same_config (m1 : String) (t1 : (KayoMap String KVal)) (s1 : KVal) (m2 : String) (t2 : (KayoMap String KVal)) (s2 : KVal) : KayoBody kayo_same_configIn kayo_same_configOut Empty Bool :=
-  (let f1 := (__kayo_fn_declared_tapes t1); (let f2 := (__kayo_fn_declared_tapes t2); (do let __k_sc_3 ← (do let __k_sc_2 ← (if (m1 == m2) then ((__kayo_req_vals_eq s1 s2)) else pure false); if __k_sc_2 then (pure (__kayo_fn_same_field_count f1 f2)) else pure false); if __k_sc_3 then ((__kayo_req_val_field_maps_eq (f1).entries f2)) else pure false)))
+  (let f1 := (__kayo_fn_declared_tapes_m7helpers t1); (let f2 := (__kayo_fn_declared_tapes_m7helpers t2); (do let __k_sc_3 ← (do let __k_sc_2 ← (if (m1 == m2) then ((__kayo_req_vals_eq s1 s2)) else pure false); if __k_sc_2 then (pure (__kayo_fn_same_field_count f1 f2)) else pure false); if __k_sc_3 then ((__kayo_req_val_field_maps_eq (f1).entries f2)) else pure false)))
 def __kayo_body_val_field_maps_eq (es : (List (String × KVal))) (other : (KayoMap String KVal)) : KayoBody kayo_same_configIn kayo_same_configOut Empty Bool :=
   (match es with | [] => (pure true) | ((k, v) :: rest) => (let __k_scrut_0 := (KayoMap.get other k); (match __k_scrut_0 with | (Option.some ov) => (do let __k_sc_1 ← ((__kayo_req_vals_eq v ov)); if __k_sc_1 then ((__kayo_req_val_field_maps_eq rest other)) else pure false) | Option.none => (pure false))))
 def __kayo_body_val_lists_eq (xs : (List KVal)) (ys : (List KVal)) : KayoBody kayo_same_configIn kayo_same_configOut Empty Bool :=

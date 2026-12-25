@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem rhs_parts_zero (r : KGrammarRhs) :
-    __kayo_fn_rhs_parts_fuel 0 r = .timeout := rfl
-
-theorem rhs_parts_raw_succ (__k : Nat) (r : KGrammarRhs) :
-    runFuel kayo_rhs_parts_step (__k + 1) (.call_rhs_parts r) =
-      tagOutcome kayo_rhs_partsOut.ret_rhs_parts (KayoProg.run (__kayo_body_rhs_parts r) (runFuel kayo_rhs_parts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_rhs_parts r) (runFuel kayo_rhs_parts_step __k) kayo_rhs_partsOut.ret_rhs_parts
-
-theorem rhs_parts_succ (__k : Nat) (r : KGrammarRhs) :
-    __kayo_fn_rhs_parts_fuel (__k + 1) r = KayoProg.run (__kayo_body_rhs_parts r) (runFuel kayo_rhs_parts_step __k) := by
-  unfold __kayo_fn_rhs_parts_fuel
-  rw [rhs_parts_raw_succ]
-  cases KayoProg.run (__kayo_body_rhs_parts r) (runFuel kayo_rhs_parts_step __k) <;> rfl
-
-theorem rhs_parts_dispatch (__k : Nat) (r : KGrammarRhs) :
-    runFuel kayo_rhs_parts_step __k (.call_rhs_parts r) = tagOutcome kayo_rhs_partsOut.ret_rhs_parts (__kayo_fn_rhs_parts_fuel __k r) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [rhs_parts_raw_succ, rhs_parts_succ]
-
-theorem rhs_parts_return_tag (__k : Nat) (r : KGrammarRhs) (__out : kayo_rhs_partsOut)
-    (__h : runFuel kayo_rhs_parts_step __k (.call_rhs_parts r) = .ok __out) :
-    ∃ __v : (List KExpr), __out = .ret_rhs_parts __v ∧ __kayo_fn_rhs_parts_fuel __k r = .ok __v := by
-  rw [rhs_parts_dispatch] at __h
-  cases __r : __kayo_fn_rhs_parts_fuel __k r <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem rhs_parts_request_eval {ε : Type} (__k : Nat) (r : KGrammarRhs) :
-    KayoProg.eval (__kayo_req_rhs_parts (ε := ε) r) (runFuel kayo_rhs_parts_step __k) =
-      match __kayo_fn_rhs_parts_fuel __k r with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_rhs_parts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, rhs_parts_dispatch]
-  cases __kayo_fn_rhs_parts_fuel __k r <;> rfl
-
-theorem rhs_parts_request_run (__k : Nat) (r : KGrammarRhs) :
-    KayoProg.run (__kayo_req_rhs_parts (ε := Empty) r) (runFuel kayo_rhs_parts_step __k) = __kayo_fn_rhs_parts_fuel __k r := by
-  unfold KayoProg.run
-  rw [rhs_parts_request_eval]
-  cases __kayo_fn_rhs_parts_fuel __k r <;> rfl
-
-
 theorem resolve_in_zero (t : KType) (solved : (KayoMap String KType)) :
     __kayo_fn_resolve_in_fuel 0 t solved = .timeout := rfl
 
@@ -98,50 +54,6 @@ theorem resolve_in_request_run (__k : Nat) (t : KType) (solved : (KayoMap String
   cases __kayo_fn_resolve_in_fuel __k t solved <;> rfl
 
 
-theorem grammar_parts_zero (ds : (List KGrammarItemDecl)) :
-    __kayo_fn_grammar_parts_fuel 0 ds = .timeout := rfl
-
-theorem grammar_parts_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) :
-    runFuel kayo_grammar_parts_step (__k + 1) (.call_grammar_parts ds) =
-      tagOutcome kayo_grammar_partsOut.ret_grammar_parts (KayoProg.run (__kayo_body_grammar_parts ds) (runFuel kayo_grammar_parts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_grammar_parts ds) (runFuel kayo_grammar_parts_step __k) kayo_grammar_partsOut.ret_grammar_parts
-
-theorem grammar_parts_succ (__k : Nat) (ds : (List KGrammarItemDecl)) :
-    __kayo_fn_grammar_parts_fuel (__k + 1) ds = KayoProg.run (__kayo_body_grammar_parts ds) (runFuel kayo_grammar_parts_step __k) := by
-  unfold __kayo_fn_grammar_parts_fuel
-  rw [grammar_parts_raw_succ]
-  cases KayoProg.run (__kayo_body_grammar_parts ds) (runFuel kayo_grammar_parts_step __k) <;> rfl
-
-theorem grammar_parts_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) :
-    runFuel kayo_grammar_parts_step __k (.call_grammar_parts ds) = tagOutcome kayo_grammar_partsOut.ret_grammar_parts (__kayo_fn_grammar_parts_fuel __k ds) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [grammar_parts_raw_succ, grammar_parts_succ]
-
-theorem grammar_parts_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (__out : kayo_grammar_partsOut)
-    (__h : runFuel kayo_grammar_parts_step __k (.call_grammar_parts ds) = .ok __out) :
-    ∃ __v : (List KExpr), __out = .ret_grammar_parts __v ∧ __kayo_fn_grammar_parts_fuel __k ds = .ok __v := by
-  rw [grammar_parts_dispatch] at __h
-  cases __r : __kayo_fn_grammar_parts_fuel __k ds <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem grammar_parts_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) :
-    KayoProg.eval (__kayo_req_grammar_parts (ε := ε) ds) (runFuel kayo_grammar_parts_step __k) =
-      match __kayo_fn_grammar_parts_fuel __k ds with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_grammar_parts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, grammar_parts_dispatch]
-  cases __kayo_fn_grammar_parts_fuel __k ds <;> rfl
-
-theorem grammar_parts_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) :
-    KayoProg.run (__kayo_req_grammar_parts (ε := Empty) ds) (runFuel kayo_grammar_parts_step __k) = __kayo_fn_grammar_parts_fuel __k ds := by
-  unfold KayoProg.run
-  rw [grammar_parts_request_eval]
-  cases __kayo_fn_grammar_parts_fuel __k ds <;> rfl
-
-
 theorem bounded_inits_zero (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) :
     __kayo_fn_bounded_inits_fuel 0 ps ts s = .timeout := rfl
 
@@ -184,6 +96,50 @@ theorem bounded_inits_request_run (__k : Nat) (ps : (List KGenericParam)) (ts : 
   unfold KayoProg.run
   rw [bounded_inits_request_eval]
   cases __kayo_fn_bounded_inits_fuel __k ps ts s <;> rfl
+
+
+theorem declare_unsupported_zero (env : VerifyEnv) (es : (List KExpr)) :
+    __kayo_fn_declare_unsupported_fuel 0 env es = .timeout := rfl
+
+theorem declare_unsupported_raw_succ (__k : Nat) (env : VerifyEnv) (es : (List KExpr)) :
+    runFuel kayo_declare_unsupported_step (__k + 1) (.call_declare_unsupported env es) =
+      tagOutcome kayo_declare_unsupportedOut.ret_declare_unsupported (KayoProg.run (__kayo_body_declare_unsupported env es) (runFuel kayo_declare_unsupported_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_declare_unsupported env es) (runFuel kayo_declare_unsupported_step __k) kayo_declare_unsupportedOut.ret_declare_unsupported
+
+theorem declare_unsupported_succ (__k : Nat) (env : VerifyEnv) (es : (List KExpr)) :
+    __kayo_fn_declare_unsupported_fuel (__k + 1) env es = KayoProg.run (__kayo_body_declare_unsupported env es) (runFuel kayo_declare_unsupported_step __k) := by
+  unfold __kayo_fn_declare_unsupported_fuel
+  rw [declare_unsupported_raw_succ]
+  cases KayoProg.run (__kayo_body_declare_unsupported env es) (runFuel kayo_declare_unsupported_step __k) <;> rfl
+
+theorem declare_unsupported_dispatch (__k : Nat) (env : VerifyEnv) (es : (List KExpr)) :
+    runFuel kayo_declare_unsupported_step __k (.call_declare_unsupported env es) = tagOutcome kayo_declare_unsupportedOut.ret_declare_unsupported (__kayo_fn_declare_unsupported_fuel __k env es) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [declare_unsupported_raw_succ, declare_unsupported_succ]
+
+theorem declare_unsupported_return_tag (__k : Nat) (env : VerifyEnv) (es : (List KExpr)) (__out : kayo_declare_unsupportedOut)
+    (__h : runFuel kayo_declare_unsupported_step __k (.call_declare_unsupported env es) = .ok __out) :
+    ∃ __v : VerifyEnv, __out = .ret_declare_unsupported __v ∧ __kayo_fn_declare_unsupported_fuel __k env es = .ok __v := by
+  rw [declare_unsupported_dispatch] at __h
+  cases __r : __kayo_fn_declare_unsupported_fuel __k env es <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem declare_unsupported_request_eval {ε : Type} (__k : Nat) (env : VerifyEnv) (es : (List KExpr)) :
+    KayoProg.eval (__kayo_req_declare_unsupported (ε := ε) env es) (runFuel kayo_declare_unsupported_step __k) =
+      match __kayo_fn_declare_unsupported_fuel __k env es with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_declare_unsupported KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, declare_unsupported_dispatch]
+  cases __kayo_fn_declare_unsupported_fuel __k env es <;> rfl
+
+theorem declare_unsupported_request_run (__k : Nat) (env : VerifyEnv) (es : (List KExpr)) :
+    KayoProg.run (__kayo_req_declare_unsupported (ε := Empty) env es) (runFuel kayo_declare_unsupported_step __k) = __kayo_fn_declare_unsupported_fuel __k env es := by
+  unfold KayoProg.run
+  rw [declare_unsupported_request_eval]
+  cases __kayo_fn_declare_unsupported_fuel __k env es <;> rfl
 
 
 end KayoSpec

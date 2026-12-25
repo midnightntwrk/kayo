@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem block_parts_zero (b : KBlock) :
-    __kayo_fn_block_parts_fuel 0 b = .timeout := rfl
-
-theorem block_parts_raw_succ (__k : Nat) (b : KBlock) :
-    runFuel kayo_block_parts_step (__k + 1) (.call_block_parts b) =
-      tagOutcome kayo_block_partsOut.ret_block_parts (KayoProg.run (__kayo_body_block_parts b) (runFuel kayo_block_parts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_block_parts b) (runFuel kayo_block_parts_step __k) kayo_block_partsOut.ret_block_parts
-
-theorem block_parts_succ (__k : Nat) (b : KBlock) :
-    __kayo_fn_block_parts_fuel (__k + 1) b = KayoProg.run (__kayo_body_block_parts b) (runFuel kayo_block_parts_step __k) := by
-  unfold __kayo_fn_block_parts_fuel
-  rw [block_parts_raw_succ]
-  cases KayoProg.run (__kayo_body_block_parts b) (runFuel kayo_block_parts_step __k) <;> rfl
-
-theorem block_parts_dispatch (__k : Nat) (b : KBlock) :
-    runFuel kayo_block_parts_step __k (.call_block_parts b) = tagOutcome kayo_block_partsOut.ret_block_parts (__kayo_fn_block_parts_fuel __k b) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [block_parts_raw_succ, block_parts_succ]
-
-theorem block_parts_return_tag (__k : Nat) (b : KBlock) (__out : kayo_block_partsOut)
-    (__h : runFuel kayo_block_parts_step __k (.call_block_parts b) = .ok __out) :
-    ∃ __v : (List KExpr), __out = .ret_block_parts __v ∧ __kayo_fn_block_parts_fuel __k b = .ok __v := by
-  rw [block_parts_dispatch] at __h
-  cases __r : __kayo_fn_block_parts_fuel __k b <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem block_parts_request_eval {ε : Type} (__k : Nat) (b : KBlock) :
-    KayoProg.eval (__kayo_req_block_parts (ε := ε) b) (runFuel kayo_block_parts_step __k) =
-      match __kayo_fn_block_parts_fuel __k b with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_block_parts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, block_parts_dispatch]
-  cases __kayo_fn_block_parts_fuel __k b <;> rfl
-
-theorem block_parts_request_run (__k : Nat) (b : KBlock) :
-    KayoProg.run (__kayo_req_block_parts (ε := Empty) b) (runFuel kayo_block_parts_step __k) = __kayo_fn_block_parts_fuel __k b := by
-  unfold KayoProg.run
-  rw [block_parts_request_eval]
-  cases __kayo_fn_block_parts_fuel __k b <;> rfl
-
-
 theorem settle_rhs_zero (r : KGrammarRhs) (s : Elab) :
     __kayo_fn_settle_rhs_fuel 0 r s = .timeout := rfl
 

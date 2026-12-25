@@ -56,6 +56,8 @@ structure VerifyEnv where
   fn_ret : (Option KType)
   callback_ret : (Option KType)
   in_rule : Bool
+  prunes : Bool
+  dead : Bool
   machine : String
   entries : (KayoMap String (KayoMap String (KayoMap String KType)))
 structure FnParts where

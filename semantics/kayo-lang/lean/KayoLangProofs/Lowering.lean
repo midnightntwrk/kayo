@@ -405,6 +405,8 @@ theorem lower_pattern_var {x : String} {ty : Option KType} {ctx : LowerCtx}
     simp only [entries, List.foldlM, KayoProg.eval_bind_op, KayoProg.eval_err, KayoProg.eval_pure,
       KayoProg.eval_lift, KayoProg.eval_kLift] at h
     ocases hb : __kayo_fn_pat_binds ctx.env.typing (.Var x) t KayoMap.empty at h
+    rename_i binds
+    ocases1 hw : __kayo_fn_with_types ctx.env binds at h
     cases h
     exact ⟨rfl, rfl, rfl, rfl⟩
 

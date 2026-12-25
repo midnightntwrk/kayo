@@ -11,8 +11,8 @@ def duplicateField := KPat.Struct "S" (.Cons (.Field "b" .Wild) (.Single (.Field
 
 set_option maxRecDepth 8192 in
 theorem nested_or_rejected :
-    __kayo_fn_pattern emptyEnv nestedOr (.Tuple .Bool (.Single .Bool)) .empty
-      (__kayo_fn_new_elab emptyEnv) = .ok (.error "or-pat-binder-mismatch") ∧
+    __kayo_fn_pat_binds emptyEnv nestedOr (.Tuple .Bool (.Single .Bool)) .empty =
+      .ok (.error "elab-verify-failed") ∧
     __kayo_fn_match_pat nestedOr (.Tuple (.Bool true) (.Bool false)) .empty = .ok none := by
   exact ⟨rfl, rfl⟩
 

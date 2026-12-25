@@ -78,10 +78,10 @@ Spec/ElaborateDecls.lean
 Spec/ElaborateEqns.lean
 Spec/ElaborateEqns219939cc.lean
 Spec/ElaborateEqns2c11556c.lean
+Spec/ElaborateEqns2c330392.lean
 Spec/ElaborateEqns3a19a092.lean
-Spec/ElaborateEqns3fc00a52.lean
+Spec/ElaborateEqns4d5efd44.lean
 Spec/ElaborateEqns5a2c166d.lean
-Spec/ElaborateEqns5e54b8a9.lean
 Spec/ElaborateEqns63907d51.lean
 Spec/ElaborateEqns70a57836.lean
 Spec/ElaborateEqns83bf2275.lean
@@ -90,9 +90,8 @@ Spec/ElaborateEqns875b31ae.lean
 Spec/ElaborateEqns87708f4b.lean
 Spec/ElaborateEqns8dfed29f.lean
 Spec/ElaborateEqns9a315bc5.lean
-Spec/ElaborateEqnsa23ee514.lean
-Spec/ElaborateEqnsb44d8f9a.lean
-Spec/ElaborateEqnsb8abc941.lean
+Spec/ElaborateEqnsb39198a9.lean
+Spec/ElaborateEqnsc08a1d74.lean
 Spec/ElaborateEqnsd31095fe.lean
 Spec/ElaborateEqnsd5297ef4.lean
 Spec/ElaborateEqnse6a7c55f.lean
@@ -190,9 +189,10 @@ Spec/UsefulnessCanon.lean
 Spec/UsefulnessCmp.lean
 Spec/UsefulnessDecls.lean
 Spec/UsefulnessEqns.lean
-Spec/UsefulnessEqns1ce4fd73.lean
-Spec/UsefulnessEqns88ff60c1.lean
+Spec/UsefulnessEqns61a0f146.lean
+Spec/UsefulnessEqns9346afae.lean
 Spec/UsefulnessEqnsa2bac13a.lean
+Spec/UsefulnessEqnsda24f252.lean
 Spec/Verify.lean
 Spec/VerifyCanon.lean
 Spec/VerifyCmp.lean

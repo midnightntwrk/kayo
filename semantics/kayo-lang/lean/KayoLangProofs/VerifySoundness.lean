@@ -77,12 +77,21 @@ theorem Keeps.unwrapped {env mid s : VerifyEnv} {r : KayoRes (Except String Veri
     (h : Sound (Keeps mid) r) (keeps : Keeps env mid) : Keeps env s :=
   Keeps.trans (h s (unwrapped_ok e)) keeps
 
-theorem bind_vars_keeps (env : VerifyEnv) (binds : KayoMap String KType) :
-    Keeps env (__kayo_fn_bind_vars env binds) := rfl
+theorem bind_vars_keeps {env s : VerifyEnv} {binds : KayoMap String KType}
+    (h : __kayo_fn_bind_vars env binds = .ok s) : Keeps env s := by
+  obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+  obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+  cases h
+  rfl
 
-theorem subject_env_keeps (env : VerifyEnv) (x : Option String) (t : KType) :
-    Keeps env (__kayo_fn_subject_env env x t) := by
-  cases x <;> rfl
+theorem subject_env_keeps {env s : VerifyEnv} {x : Option String} {t : KType}
+    (h : __kayo_fn_subject_env env x t = .ok s) : Keeps env s := by
+  cases x with
+  | some x => exact bind_vars_keeps (binds := KayoMap.empty.insert x t) h
+  | none =>
+    obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+    cases h
+    rfl
 
 theorem pat_scope_keeps {env s : VerifyEnv} {p : KPat} {t : KType}
     (h : __kayo_fn_pat_scope env p t = .ok (.ok s)) : Keeps env s := by
@@ -90,26 +99,24 @@ theorem pat_scope_keeps {env s : VerifyEnv} {p : KPat} {t : KType}
   · obtain ⟨_, bound, e⟩ := (KayoErr.bind_eq_ok_iff _ _ _).mp e
     obtain ⟨_, _, bound⟩ := (KayoErr.bind_eq_ok_iff _ _ _).mp bound
     cases e
-    cases bound
-    exact bind_vars_keeps _ _
+    exact bind_vars_keeps ((KayoErr.kLift_eq_ok_iff _ _).mp bound)
   · cases e
 
 theorem arm_scope_keeps {env s : VerifyEnv} {x : Option String} {p : KPat} {t : KType}
     (h : __kayo_fn_arm_scope_m6verify env x p t = .ok (.ok s)) : Keeps env s := by
   obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
-  exact (pat_scope_keeps h).trans (subject_env_keeps _ _ _)
+  obtain ⟨_, subject, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+  exact (pat_scope_keeps h).trans (subject_env_keeps subject)
 
 theorem where_true_keeps {env s : VerifyEnv} {e : KExpr}
     (h : __kayo_fn_where_true env e = .ok s) : Keeps env s := by
   obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
-  cases h
-  exact bind_vars_keeps _ _
+  exact bind_vars_keeps h
 
 theorem where_false_keeps {env s : VerifyEnv} {e : KExpr}
     (h : __kayo_fn_where_false env e = .ok s) : Keeps env s := by
   obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
-  cases h
-  exact bind_vars_keeps _ _
+  exact bind_vars_keeps h
 
 theorem lifted_ok {β : Type} {r : KayoRes β} {b : β}
     (e : (KayoLift.kLift r : KayoErr String β) = .ok b) : r = .ok b :=
@@ -283,14 +290,29 @@ theorem verify_elaborated_ok {decls entries e src} :
   · rintro ⟨agrees, verified⟩
     exact (KayoRes.bind_eq_ok_iff _ _ _).mpr ⟨true, agrees, verified⟩
 
-/-- Stage 2 accepts `checked` as an elaboration of the module `m` of a program with `decls`. -/
+theorem accept_elaborated_ok {decls entries e src}
+    (h : __kayo_fn_accept_elaborated decls entries e src = .ok (.ok ())) :
+    __kayo_fn_verify_elaborated decls entries e src = .ok (.ok ()) ∧
+      ∃ env, __kayo_fn_verify_env decls = .ok env ∧ __kayo_fn_program_covered env e = .ok true := by
+  unfold __kayo_fn_accept_elaborated at h
+  obtain ⟨⟨⟩, verified, h⟩ := eval_bind_ok (run_finish_ok h)
+  obtain ⟨covered, checks, h⟩ := eval_bind_ok h
+  obtain ⟨env, declared, covers⟩ := eval_bind_ok checks
+  cases covered with
+  | false => cases h
+  | true => exact ⟨eval_kLift_err_ok verified, env, eval_kLift_ok declared, eval_lift_ok covers⟩
+
+/-- Stage 2 accepts `checked` as an elaboration of the module `m` of a program with `decls`: it type
+checks, and each of its `match`es covers its subject. -/
 def Verified (decls : List (String × List KTopItem)) (m : String × KProgram)
     (checked : KChecked) : Prop :=
   ∃ own scope,
     __kayo_fn_strip_pub (__kayo_fn_program_items m.2) = .ok own ∧
     __kayo_fn_module_scope m.1 own decls = .ok scope ∧
     __kayo_fn_agrees_program checked.prog m.2 = .ok true ∧
-    __kayo_fn_verify_module scope checked.env.typing.entries checked.prog = .ok (.ok ())
+    __kayo_fn_verify_module scope checked.env.typing.entries checked.prog = .ok (.ok ()) ∧
+    ∃ env, __kayo_fn_verify_env scope = .ok env ∧
+      __kayo_fn_program_covered env checked.prog = .ok true
 
 /-- `R` relates the elements of two lists at each position. -/
 inductive Pointwise {α β : Type} (R : α → β → Prop) : List α → List β → Prop
@@ -314,8 +336,9 @@ theorem verify_modules_verified {decls mods done}
       obtain ⟨scope, inScope, h⟩ := eval_bind_ok (run_finish_ok h)
       obtain ⟨own, strips, inScope⟩ := eval_bind_ok inScope
       obtain ⟨⟨⟩, verified, h⟩ := eval_bind_ok h
-      obtain ⟨agrees, verified⟩ := verify_elaborated_ok.mp (eval_kLift_err_ok verified)
-      exact .cons ⟨own, scope, eval_kLift_ok strips, eval_lift_ok inScope, agrees, verified⟩
+      obtain ⟨verified, covered⟩ := accept_elaborated_ok (eval_lift_err_ok verified)
+      obtain ⟨agrees, verified⟩ := verify_elaborated_ok.mp verified
+      exact .cons ⟨own, scope, eval_kLift_ok strips, eval_lift_ok inScope, agrees, verified, covered⟩
         (ih (eval_lift_ok h))
 
 theorem check_resolved_modules_verified {mods written done}
