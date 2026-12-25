@@ -61,6 +61,7 @@ import check::{
     check_initial_states,
     check_member_laws,
     check_observer,
+    check_part,
     check_structural_items,
     check_tests_parity,
     check_tests_static,
@@ -68,9 +69,7 @@ import check::{
     check_top_items_parity,
     collect_decls,
     document_scope,
-    elaborated_module,
     empty_check_env,
-    fn_call_graph,
     module_scope,
     resolve_document_item,
     resolve_document_test,
@@ -179,9 +178,6 @@ partial fn format_type(ty: KType) -> Str {
         KType::Str => "Str",
         KType::Bytes => "Bytes",
         KType::Named(n) => n,
-        KType::LiteralRange(_, _) => "Int",
-        KType::Any => "_",
-        KType::Conflict => "!",
         KType::MachineStep(inner) => "Step<" ++ format_type(inner) ++ ">",
         KType::MachineTapes(inner) => "Tapes<" ++ format_type(inner) ++ ">",
         KType::MachineStates(inner, ids) => format_type(inner) ++ "::" ++ (match id_list_vec(ids) {
@@ -709,8 +705,8 @@ partial fn imports_known(todo: List<Option<Str>>, decls: List<(Str, List<KTopIte
     }
 }
 
-fn elaboration_diag(uri: Str, decls: List<KTopItem>, part: KProgram, part_sp: Span) -> List<IdeDiag> {
-    let r = elaborated_module(decls, part);
+fn elaboration_diag(uri: Str, decls: List<KTopItem>, env: CheckEnv, part: KProgram, part_sp: Span) -> List<IdeDiag> {
+    let r = check_part(decls, env, part);
     match r {
         Result::Ok(_) => [],
         Result::Err(code) => {
@@ -724,22 +720,23 @@ fn elaboration_diag(uri: Str, decls: List<KTopItem>, part: KProgram, part_sp: Sp
     }
 }
 
-// The errors that elaboration finds in the document `prog`, whose items are `items` with their names resolved.
-fn elaboration_diags(uri: Str, prog: KProgram, items: List<KTopItem>, scope: NatScope, ws: Workspace) -> List<IdeDiag> {
+// The errors that elaboration finds in the document `prog`, whose items are `items` with their names resolved and
+// whose environment is `env`.
+fn elaboration_diags(uri: Str, prog: KProgram, items: List<KTopItem>, env: CheckEnv, scope: NatScope, ws: Workspace) -> List<IdeDiag> {
     let KProgram::Program(pub_items, tests) = prog;
     if !imports_known(imported_modules(items), ws.decls, Set::empty()) {
         []
     } else {
         let decls = module_scope(module_of_uri(uri), items, ws.decls);
-        match elaborated_module(decls, KProgram::Program(items, List::map(tests, |t| resolved_or_written_test(t, scope)))) {
+        match check_part(decls, env, KProgram::Program(items, List::map(tests, |t| resolved_or_written_test(t, scope)))) {
             Result::Ok(_) => [],
             Result::Err(_) => {
                 let in_items = List::fold(pub_items, [], |acc, raw| {
                     let it = unwrap_pub_item(raw).1;
-                    acc ++ elaboration_diag(uri, decls, KProgram::Program(resolved_or_written([it], scope), []), pick_span(span_of(raw), span_of(it)))
+                    acc ++ elaboration_diag(uri, decls, env, KProgram::Program(resolved_or_written([it], scope), []), pick_span(span_of(raw), span_of(it)))
                 });
                 List::fold(tests, in_items, |acc, t| {
-                    acc ++ elaboration_diag(uri, decls, KProgram::Program([], [resolved_or_written_test(t, scope)]), span_of(t))
+                    acc ++ elaboration_diag(uri, decls, env, KProgram::Program([], [resolved_or_written_test(t, scope)]), span_of(t))
                 })
             },
         }
@@ -753,7 +750,6 @@ fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
             let items = resolved_or_written(unwrap_pub_items(pub_items), scope);
             let env0 = new CheckEnv {
                 ..collect_decls(items, ws.env),
-                fn_calls: fn_call_graph(items),
                 typing: verify_env(ws.items ++ items),
             };
             let mtapes = build_all_machine_tapes(items, ws.env);
@@ -765,7 +761,7 @@ fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
             let (env1, _, _, diags_items) = item_pass;
             let diags = List::fold(tests, diags_items, |acc, t| List::concat(acc, check_single_test(uri, t, scope, env1)));
             if diags == [] {
-                elaboration_diags(uri, prog, items, scope, ws)
+                elaboration_diags(uri, prog, items, env1, scope, ws)
             } else {
                 diags
             }

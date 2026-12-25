@@ -11,7 +11,7 @@
 import ast::{KExpr, KProgram, KType, KTypeList};
 import syntax::{KayoLang};
 import helpers::{KVal, KWidth, empty_decl_order, format_val};
-import check::{check_program, check_program_elaborated, check_program_typed, check_verified_corrupted, check_module_imports};
+import check::{check_program, check_program_typed, check_verified_corrupted, check_module_imports};
 import elaborate::{elab_calls, elab_calls_text};
 import verify::{agrees, verify_env, verify_expr};
 import eval_base::{checked_int, euclid_mod, clamp_int, eval_fixed_width_qual};
@@ -40,8 +40,7 @@ pub fn elab_calls_kayo_source(src: Str) -> Result<Str, Str> {
     match KayoLang_parse_str(src) {
         Option::None => Result::Err("parse-error"),
         Option::Some(prog) => {
-            let (_, elab) = check_program_elaborated(prog)?;
-            Result::Ok(elab_calls_text(elab_calls(elab)))
+            Result::Ok(elab_calls_text(elab_calls(check_program_typed(prog)?.prog)))
         },
     }
 }

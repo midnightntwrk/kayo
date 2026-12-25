@@ -149,6 +149,8 @@ pub struct VerifyEnv {
     bounds: Map<Str, Int>,
     generics: Map<Str, List<KGenericParam>>,
     structs: Map<Str, List<KFieldDecl>>,
+    // `linear` or `affine`, for each type that is declared so.
+    kinds: Map<Str, Str>,
     variants: Map<Str, List<KVariantDecl>>,
     fns: Map<Str, FnSig>,
     // Operations of every `effect`, by `effect::op`.
@@ -184,6 +186,7 @@ fn empty_verify_env() -> VerifyEnv {
         bounds: Map::empty(),
         generics: Map::empty(),
         structs: Map::empty(),
+        kinds: Map::empty(),
         variants: Map::empty(),
         fns: Map::empty(),
         ops: Map::empty(),
@@ -667,7 +670,7 @@ fn plain_sig(ps: List<KType>, ret: KType) -> FnSig {
 }
 
 // The name of `v`, and whether it is terminal.
-fn variant_tag(v: KVariantDecl) -> (Str, Bool) {
+pub fn variant_tag(v: KVariantDecl) -> (Str, Bool) {
     match v {
         KVariantDecl::Unit(n) | KVariantDecl::Tuple(n, _) | KVariantDecl::Struct(n, _) => (n, false),
         KVariantDecl::TermUnit(n) | KVariantDecl::TermTuple(n, _) | KVariantDecl::TermStruct(n, _) => (n, true),
@@ -689,6 +692,16 @@ fn host_sig(md: KMachineDecl) -> HostSig {
     }
 }
 
+// `ds` with the field `d`, unless `ds` declares its name.
+fn add_field(ds: List<KFieldDecl>, d: KFieldDecl) -> List<KFieldDecl> {
+    let KFieldDecl::Field(n, _) = d;
+    if find_field(ds, n) == Option::None {
+        List::push(ds, d)
+    } else {
+        ds
+    }
+}
+
 fn add_machine(md: KMachineDecl, env: VerifyEnv) -> VerifyEnv {
     let gps = machine_generics(md);
     let (n, ev, items) = machine_parts(md);
@@ -704,7 +717,7 @@ fn add_machine(md: KMachineDecl, env: VerifyEnv) -> VerifyEnv {
         },
     };
     List::fold(items, base, |acc, it| match it {
-        KMachineItem::Tapes(ts) => new VerifyEnv { ..acc, machines: Map::insert(acc.machines, n, Map::get_or(acc.machines, n, []) ++ tape_fields(ts, acc.tapes_groups)) },
+        KMachineItem::Tapes(ts) => new VerifyEnv { ..acc, machines: Map::insert(acc.machines, n, List::fold(tape_fields(ts, acc.tapes_groups), Map::get_or(acc.machines, n, []), |ds, d| add_field(ds, d))) },
         KMachineItem::States(vs) => new VerifyEnv { ..acc, variants: Map::insert(acc.variants, n, vs), machine_states: Map::insert(acc.machine_states, n, state_list(List::map(vs, |v| variant_tag(v).0))) },
         KMachineItem::Rule(rd) => {
             let (r, sig) = rule_sig(rd);
@@ -722,7 +735,9 @@ fn add_hook(h: Str, env: VerifyEnv, it: KHookItem) -> VerifyEnv {
 
 fn collect_item(env: VerifyEnv, it: KTopItem) -> VerifyEnv {
     match it {
-        KTopItem::Struct(n, gps, fs) | KTopItem::LinearStruct(n, gps, fs) | KTopItem::AffineStruct(n, gps, fs) => add_type(n, v2_generic_params(gps), new VerifyEnv { ..env, structs: Map::insert(env.structs, n, fs) }),
+        KTopItem::Struct(n, gps, fs) => add_type(n, v2_generic_params(gps), new VerifyEnv { ..env, structs: Map::insert(env.structs, n, fs), kinds: Map::remove(env.kinds, n) }),
+        KTopItem::LinearStruct(n, gps, fs) => add_type(n, v2_generic_params(gps), new VerifyEnv { ..env, structs: Map::insert(env.structs, n, fs), kinds: Map::insert(env.kinds, n, "linear") }),
+        KTopItem::AffineStruct(n, gps, fs) => add_type(n, v2_generic_params(gps), new VerifyEnv { ..env, structs: Map::insert(env.structs, n, fs), kinds: Map::insert(env.kinds, n, "affine") }),
         KTopItem::Enum(n, gps, vs) => add_type(n, v2_generic_params(gps), new VerifyEnv { ..env, variants: Map::insert(env.variants, n, vs) }),
         KTopItem::Const(n, t, _) => new VerifyEnv { ..env, vars: Map::insert(env.vars, n, t) },
         KTopItem::Machine(md) => add_machine(md, env),
@@ -1373,6 +1388,11 @@ fn integer_sig(w: KType, op: Str) -> Option<FnSig> {
     }
 }
 
+// Whether only an unsigned type of a fixed width has the operation `op`.
+pub fn is_fixed_width_op(op: Str) -> Bool {
+    integer_sig(KType::U8, op) != Option::None && integer_sig(KType::I64, op) == Option::None
+}
+
 // Signature of `ns::op` for a builtin type or an `effect` that takes no type arguments.
 pub fn plain_op_sig(env: VerifyEnv, ns: Str, op: Str) -> Option<FnSig> {
     match ns {
@@ -1398,7 +1418,7 @@ pub fn call_sig(env: VerifyEnv, f: Str) -> Option<FnSig> {
     }
 }
 
-fn pairs(names: List<Str>, ts: List<KType>, acc: Map<Str, KType>) -> Option<Map<Str, KType>> {
+pub fn pairs(names: List<Str>, ts: List<KType>, acc: Map<Str, KType>) -> Option<Map<Str, KType>> {
     match names {
         [] => if ts == [] {
             Option::Some(acc)
@@ -1498,7 +1518,7 @@ pub fn is_float(t: KType) -> Bool {
     t == KType::F32 || t == KType::F64
 }
 
-fn is_number(t: KType) -> Bool {
+pub fn is_number(t: KType) -> Bool {
     is_integer(t) || is_float(t)
 }
 
@@ -1583,6 +1603,28 @@ fn float_in(text: Str, t: KType) -> Bool {
         Option::Some(w) => t == w,
         Option::None => is_float(t),
     }
+}
+
+// Whether the literal `e` is a value of the type `t`.
+pub fn literal_fits(e: KExpr, t: KType) -> Bool {
+    match e {
+        KExpr::IntLit(n) => literal_in(n, t),
+        KExpr::HexLit(h) => hex_in(h, 1, t),
+        KExpr::FloatLit(s) | KExpr::Neg(KExpr::FloatLit(s)) => float_in(s, t),
+        KExpr::Neg(KExpr::IntLit(n)) => literal_in(0 - n, t),
+        KExpr::Neg(KExpr::HexLit(h)) => hex_in(h, 0 - 1, t),
+        _ => false,
+    }
+}
+
+// Whether `t` is an integer type of a fixed width.
+pub fn is_fixed(t: KType) -> Bool {
+    is_integer(t) && t != KType::Int
+}
+
+// Whether a `#[decreases]` measure of type `t` ranges over a well-founded order.
+pub fn is_measure(t: KType) -> Bool {
+    is_integer(t) && t != KType::I64 || elem_type(t) != Option::None
 }
 
 // ----- States of patterns -----
@@ -1784,7 +1826,7 @@ pub fn bit_type(width: Int) -> KType {
     }
 }
 
-fn bit_width(t: KType) -> Int {
+pub fn bit_width(t: KType) -> Int {
     match t {
         KType::U8 => 8,
         KType::U16 => 16,
@@ -1808,7 +1850,7 @@ fn bit_binds(env: VerifyEnv, bs: List<KBitField>, rest_bits: Int, acc: Map<Str, 
 }
 
 // `acc` with the types of the names that `p` binds in a value of type `t`.
-fn pat_binds(env: VerifyEnv, p: KPat, t: KType, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+pub fn pat_binds(env: VerifyEnv, p: KPat, t: KType, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
     match p {
         KPat::Wild => Result::Ok(acc),
         KPat::Var(x) => bind_name(env, acc, x, t),
@@ -1891,7 +1933,7 @@ fn pat_binds(env: VerifyEnv, p: KPat, t: KType, acc: Map<Str, KType>) -> Result<
     }
 }
 
-fn pats_binds(env: VerifyEnv, ps: KPatList, ts: List<KType>, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+pub fn pats_binds(env: VerifyEnv, ps: KPatList, ts: List<KType>, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
     match ps {
         KPatList::Nil => {
             let _ = holds(ts == [])?;
@@ -1908,7 +1950,7 @@ fn pats_binds(env: VerifyEnv, ps: KPatList, ts: List<KType>, acc: Map<Str, KType
     }
 }
 
-fn elem_pats_binds(env: VerifyEnv, es: KListPatElemList, elem: KType, whole: KType, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+pub fn elem_pats_binds(env: VerifyEnv, es: KListPatElemList, elem: KType, whole: KType, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
     match es {
         KListPatElemList::Nil | KListPatElemList::Single(KListPatElem::RestWild) => Result::Ok(acc),
         KListPatElemList::Single(KListPatElem::RestBind(x)) => bind_name(env, acc, x, whole),
@@ -1941,7 +1983,7 @@ fn arm_scope(env: VerifyEnv, x: Option<Str>, p: KPat, t: KType) -> Result<Verify
 }
 
 // `acc` with the names that the state pattern `p` binds in a state of the machine type `m`.
-fn state_pat_binds(env: VerifyEnv, p: KStatePat, m: KType, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+pub fn state_pat_binds(env: VerifyEnv, p: KStatePat, m: KType, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
     let n = ty_head(m).0;
     match p {
         KStatePat::Unit(tag) => pat_binds(env, KPat::CtorUnit(n, tag), m, acc),
@@ -2095,12 +2137,12 @@ pub fn init_names(fs: List<KFieldInit>) -> List<Str> {
 }
 
 // Whether `fs` gives each field of `ds` once, or a base that has the other fields if `spread` allows one.
-fn inits_complete(fs: List<KFieldInit>, ds: List<KFieldDecl>, spread: Bool) -> Bool {
+pub fn inits_complete(fs: List<KFieldInit>, ds: List<KFieldDecl>, spread: Bool) -> Bool {
     let names = init_names(fs);
     !has_dup(names) && (List::len(names) == List::len(ds) && List::len(fs) == List::len(ds) || spread && List::len(fs) == List::len(names) + 1)
 }
 
-fn callback_env(env: VerifyEnv, ret: KType) -> VerifyEnv {
+pub fn callback_env(env: VerifyEnv, ret: KType) -> VerifyEnv {
     new VerifyEnv { ..env, callback_ret: Option::Some(ret) }
 }
 
@@ -2109,7 +2151,7 @@ fn bind_var(env: VerifyEnv, x: Str, t: KType) -> VerifyEnv {
 }
 
 // The element type of the list or trace that the name `xs` has in scope.
-fn domain_type(env: VerifyEnv, xs: Str) -> Result<KType, Str> {
+pub fn domain_type(env: VerifyEnv, xs: Str) -> Result<KType, Str> {
     found(elem_type(found(Map::get(env.vars, xs))?))
 }
 
@@ -2369,31 +2411,31 @@ pub fn verify_expr(env: VerifyEnv, e: KExpr, want: Option<KType>) -> Result<KTyp
         KExpr::Shl(a, b) => {
             let t = verify_expr(env, a, want)?;
             let _ = verify_expr(env, b, Option::Some(t))?;
-            let _ = holds(is_integer(t) && t != KType::Int)?;
+            let _ = holds(is_fixed(t))?;
             Result::Ok(t)
         },
         KExpr::Shr(a, b) => {
             let t = verify_expr(env, a, want)?;
             let _ = verify_expr(env, b, Option::Some(t))?;
-            let _ = holds(is_integer(t) && t != KType::Int)?;
+            let _ = holds(is_fixed(t))?;
             Result::Ok(t)
         },
         KExpr::BitAnd(a, b) => {
             let t = verify_expr(env, a, want)?;
             let _ = verify_expr(env, b, Option::Some(t))?;
-            let _ = holds(is_integer(t) && t != KType::Int)?;
+            let _ = holds(is_fixed(t))?;
             Result::Ok(t)
         },
         KExpr::BitXor(a, b) => {
             let t = verify_expr(env, a, want)?;
             let _ = verify_expr(env, b, Option::Some(t))?;
-            let _ = holds(is_integer(t) && t != KType::Int)?;
+            let _ = holds(is_fixed(t))?;
             Result::Ok(t)
         },
         KExpr::BitOr(a, b) => {
             let t = verify_expr(env, a, want)?;
             let _ = verify_expr(env, b, Option::Some(t))?;
-            let _ = holds(is_integer(t) && t != KType::Int)?;
+            let _ = holds(is_fixed(t))?;
             Result::Ok(t)
         },
         KExpr::Eq(a, b) => {
@@ -2484,44 +2526,9 @@ pub fn verify_expr(env: VerifyEnv, e: KExpr, want: Option<KType>) -> Result<KTyp
 // The type of `x` at the arguments `ts` that `inst_form` gives it.
 fn verify_inst(env: VerifyEnv, ts: List<KType>, x: KExpr, want: Option<KType>) -> Result<KType, Str> {
     match x {
-        KExpr::IntLit(n) => match ts {
+        KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::FloatLit(_) | KExpr::Neg(KExpr::IntLit(_)) | KExpr::Neg(KExpr::HexLit(_)) | KExpr::Neg(KExpr::FloatLit(_)) => match ts {
             [t] => {
-                let _ = holds(literal_in(n, t))?;
-                expect(env, t, want)
-            },
-            _ => failed(),
-        },
-        KExpr::HexLit(h) => match ts {
-            [t] => {
-                let _ = holds(hex_in(h, 1, t))?;
-                expect(env, t, want)
-            },
-            _ => failed(),
-        },
-        KExpr::FloatLit(s) => match ts {
-            [t] => {
-                let _ = holds(float_in(s, t))?;
-                expect(env, t, want)
-            },
-            _ => failed(),
-        },
-        KExpr::Neg(KExpr::IntLit(n)) => match ts {
-            [t] => {
-                let _ = holds(literal_in(0 - n, t))?;
-                expect(env, t, want)
-            },
-            _ => failed(),
-        },
-        KExpr::Neg(KExpr::HexLit(h)) => match ts {
-            [t] => {
-                let _ = holds(hex_in(h, 0 - 1, t))?;
-                expect(env, t, want)
-            },
-            _ => failed(),
-        },
-        KExpr::Neg(KExpr::FloatLit(s)) => match ts {
-            [t] => {
-                let _ = holds(float_in(s, t))?;
+                let _ = holds(literal_fits(x, t))?;
                 expect(env, t, want)
             },
             _ => failed(),
@@ -2748,7 +2755,7 @@ fn verify_block(env: VerifyEnv, b: KBlock, want: Option<KType>) -> Result<KType,
 }
 
 // `env` after the clauses of the `where` block `b`, whose result expression has the type `ret`.
-fn verify_where(env: VerifyEnv, b: KBlock, ret: Option<KType>) -> Result<VerifyEnv, Str> {
+pub fn verify_where(env: VerifyEnv, b: KBlock, ret: Option<KType>) -> Result<VerifyEnv, Str> {
     match b {
         KBlock::Empty => Result::Ok(env),
         KBlock::Tail(e) => {
@@ -3525,7 +3532,7 @@ fn verify_attrs(env: VerifyEnv, xs: List<KAttr>) -> Result<Unit, Str> {
         [] => Result::Ok(()),
         [KAttr::Decreases(e), rest @ ..] => {
             let t = verify_expr(env, e, Option::None)?;
-            let _ = holds(is_integer(t) && t != KType::I64 || elem_type(t) != Option::None)?;
+            let _ = holds(is_measure(t))?;
             verify_attrs(env, rest)
         },
         [_, rest @ ..] => verify_attrs(env, rest),
@@ -3547,19 +3554,23 @@ fn verify_fn(env: VerifyEnv, f: FnParts) -> Result<Unit, Str> {
     Result::Ok(())
 }
 
-fn verify_law(env: VerifyEnv, l: KLawDecl) -> Result<Unit, Str> {
-    let (_, body) = law_parts(l);
-    let scope = match body {
-        KLawBody::Expr(_) => env,
-        KLawBody::ForallVals(ps, _) => param_env(env, ps),
+// The scope of the predicate of a law with the body `b`.
+pub fn law_scope(env: VerifyEnv, b: KLawBody) -> Result<VerifyEnv, Str> {
+    match b {
+        KLawBody::Expr(_) => Result::Ok(env),
+        KLawBody::ForallVals(ps, _) => Result::Ok(param_env(env, ps)),
         KLawBody::ForallSlice(es, m, _, _) | KLawBody::ForallSliceInst(es, m, _, _, _) => {
             let gps = Map::get_or(env.generics, m, []);
             let whole = own_type(m, gps);
             let binds = elem_pats_binds(env, es, KType::MachineStep(whole), ty_generic("Trace", [whole]), Map::empty())?;
-            bind_vars(with_params(env, List::filter(gps, |p| param_least(p) != Option::None)), binds)
+            Result::Ok(bind_vars(with_params(env, List::filter(gps, |p| param_least(p) != Option::None)), binds))
         },
-    };
-    let _ = verify_expr(scope, law_pred(body), Option::Some(KType::Bool))?;
+    }
+}
+
+fn verify_law(env: VerifyEnv, l: KLawDecl) -> Result<Unit, Str> {
+    let (_, body) = law_parts(l);
+    let _ = verify_expr(law_scope(env, body)?, law_pred(body), Option::Some(KType::Bool))?;
     Result::Ok(())
 }
 
@@ -3683,11 +3694,9 @@ pub fn rule_source(rd: KRuleDecl) -> Str {
     }
 }
 
-// The states that the rule `rd` of the machine type `m` can lead to, and the types of the tapes there. `env` is
-// the scope of the machine.
-pub fn rule_edge(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<(List<Str>, Map<Str, KType>), Str> {
-    let KRuleDecl::Rule(_, ps, rt, body, wh) = rd;
-    let decls = Map::get_or(env.machines, ty_head(m).0, []);
+// The scope of the `where` block of the rule `rd` of the machine type `m`. `env` is the scope of the machine.
+pub fn rule_scope(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<VerifyEnv, Str> {
+    let KRuleDecl::Rule(_, ps, _, body, _) = rd;
     let owned = entry_tapes(env, m, rule_source(rd));
     let diffs = rule_body_diffs(body);
     let from = match rule_body_trans(body) {
@@ -3695,12 +3704,20 @@ pub fn rule_edge(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<(List<Str>, 
         Option::None => Map::empty(),
     };
     let head = head_binds(env, diffs, owned, from)?;
-    let scope = param_env(bind_vars(bind_vars(env, head_tapes(env, diffs, owned)), head), rule_params_vec(ps));
+    Result::Ok(param_env(bind_vars(bind_vars(env, head_tapes(env, diffs, owned)), head), rule_params_vec(ps)))
+}
+
+// The states that the rule `rd` of the machine type `m` can lead to, and the types of the tapes there. `env` is
+// the scope of the machine.
+pub fn rule_edge(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<(List<Str>, Map<Str, KType>), Str> {
+    let KRuleDecl::Rule(_, _, rt, body, wh) = rd;
+    let decls = Map::get_or(env.machines, ty_head(m).0, []);
+    let scope = rule_scope(env, m, rd)?;
     let inner = match wh {
         Option::Some(b) => verify_where(scope, b, rt)?,
         Option::None => scope,
     };
-    let post = verify_writes(inner, diffs, decls, owned)?;
+    let post = verify_writes(inner, rule_body_diffs(body), decls, entry_tapes(env, m, rule_source(rd)))?;
     match rule_body_trans(body) {
         Option::Some((_, to)) => {
             let _ = verify_state(inner, m, to)?;
@@ -3892,6 +3909,26 @@ fn verify_syms(env: VerifyEnv, sigs: GrammarSigs, cur: KType, ss: List<KGrammarS
     }
 }
 
+// Whether the captures `vs`, whose types `env` gives where they have one, are operands of the types `ts`.
+fn captures_fit(env: VerifyEnv, vs: List<Str>, ts: List<KType>) -> Bool {
+    List::fold(zip_binds(vs, ts), true, |ok, b| ok && (match Map::get(env.vars, b.0) {
+        Option::Some(t) => ty_sub(env.machine_states, t, b.1),
+        Option::None => true,
+    }))
+}
+
+// Whether the captures in `env` are operands of the constructor that the result `r` of a production applies.
+pub fn production_fits(env: VerifyEnv, r: KGrammarRhs) -> Bool {
+    match r {
+        KGrammarRhs::Guarded(inner, _) => production_fits(env, inner),
+        KGrammarRhs::Ctor(n, tag, vs) => match find_variant(Map::get_or(env.variants, n, []), tag) {
+            Option::Some(Payload::Tuple(ts)) => captures_fit(env, id_list_vec(vs), ts),
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
 fn verify_guard(env: VerifyEnv, r: KGrammarRhs) -> Result<Unit, Str> {
     match r {
         KGrammarRhs::Guarded(inner, ss) => {
@@ -3903,7 +3940,9 @@ fn verify_guard(env: VerifyEnv, r: KGrammarRhs) -> Result<Unit, Str> {
 }
 
 fn verify_production(env: VerifyEnv, sigs: GrammarSigs, cur: KType, ss: List<KGrammarSym>, r: KGrammarRhs) -> Result<Unit, Str> {
-    verify_guard(verify_syms(env, sigs, cur, ss)?, r)
+    let scope = verify_syms(env, sigs, cur, ss)?;
+    let _ = holds(production_fits(scope, r))?;
+    verify_guard(scope, r)
 }
 
 fn verify_grammar(env: VerifyEnv, sigs: GrammarSigs, cur: KType, ds: List<KGrammarItemDecl>) -> Result<Unit, Str> {

@@ -1,0 +1,499 @@
+import ast::{KBitField, KFieldPat, KFieldPatList, KListPatElem, KPat};
+import helpers::{all_listed, field_pat_list_unpack, hex_integer, list_contains_str, list_pat_elem_list_vec, pat_list_vec, signed_pat};
+import verify::{VerifyEnv, variant_tag};
+
+// Exhaustiveness of `match` by Maranget usefulness.
+// Normalised patterns: `Wild`, constructor `Ctor(name, args)`, record `Rec(key, sorted fields)`.
+// Ctor names: `E::V`, `Option::Some`, `Result::Ok`, `true`, `false`, `()`, `(,)`, `[]`, `::`, `#lit:..`.
+// Column heads are strings: a ctor name, or `%` ++ record key (`%{}` for an anonymous record).
+// Rows are `(pats, guarded)`; guarded rows never cover a value but still shape the column heads.
+
+enum MPat {
+    Wild,
+    Ctor(Str, List<MPat>),
+    Rec(Str, List<(Str, MPat)>),
+}
+
+fn malt(p: MPat, binders: List<Str>, opaque: Bool) -> (MPat, (List<Str>, Bool)) {
+    (p, (binders, opaque))
+}
+
+fn malts_product(parts: List<List<(MPat, (List<Str>, Bool))>>) -> List<(List<MPat>, (List<Str>, Bool))> {
+    match parts {
+        [] => [([], ([], false))],
+        [first, rest @ ..] => malts_prefix_each(first, malts_product(rest)),
+    }
+}
+
+fn malts_prefix_each(heads: List<(MPat, (List<Str>, Bool))>, tails: List<(List<MPat>, (List<Str>, Bool))>) -> List<(List<MPat>, (List<Str>, Bool))> {
+    match heads {
+        [] => [],
+        [h, hs @ ..] => List::concat(malts_prefix_one(h, tails), malts_prefix_each(hs, tails)),
+    }
+}
+
+fn malts_prefix_one(h: (MPat, (List<Str>, Bool)), tails: List<(List<MPat>, (List<Str>, Bool))>) -> List<(List<MPat>, (List<Str>, Bool))> {
+    match tails {
+        [] => [],
+        [(ps, (bs, op)), rest @ ..] => match h {
+            (hp, (hbs, hop)) => List::concat([(List::concat([hp], ps), (List::concat(hbs, bs), hop || op))], malts_prefix_one(h, rest)),
+        },
+    }
+}
+
+fn ctor_malts(name: Str, parts: List<List<(MPat, (List<Str>, Bool))>>) -> List<(MPat, (List<Str>, Bool))> {
+    ctor_malts_wrap(name, malts_product(parts))
+}
+
+fn ctor_malts_wrap(name: Str, combos: List<(List<MPat>, (List<Str>, Bool))>) -> List<(MPat, (List<Str>, Bool))> {
+    match combos {
+        [] => [],
+        [(ps, meta), rest @ ..] => List::concat([(MPat::Ctor(name, ps), meta)], ctor_malts_wrap(name, rest)),
+    }
+}
+
+partial fn rec_malts(key: Str, fps: KFieldPatList) -> List<(MPat, (List<Str>, Bool))> {
+    let (fp_vec, _) = field_pat_list_unpack(fps);
+    let by_name = field_pats_by_name(fp_vec, Map::empty());
+    let entries = Map::entries(by_name);
+    rec_malts_wrap(key, entry_keys(entries), malts_product(entry_pat_malts(entries)))
+}
+
+fn field_pats_by_name(fps: List<KFieldPat>, acc: Map<Str, KPat>) -> Map<Str, KPat> {
+    match fps {
+        [] => acc,
+        [KFieldPat::Shorthand(f), rest @ ..] => field_pats_by_name(rest, if Map::contains(acc, f) {
+            acc
+        } else {
+            Map::insert(acc, f, KPat::Var(f))
+        }),
+        [KFieldPat::Field(f, p), rest @ ..] => field_pats_by_name(rest, if Map::contains(acc, f) {
+            acc
+        } else {
+            Map::insert(acc, f, p)
+        }),
+    }
+}
+
+fn entry_keys(es: List<(Str, KPat)>) -> List<Str> {
+    match es {
+        [] => [],
+        [(k, _), rest @ ..] => List::concat([k], entry_keys(rest)),
+    }
+}
+
+partial fn entry_pat_malts(es: List<(Str, KPat)>) -> List<List<(MPat, (List<Str>, Bool))>> {
+    match es {
+        [] => [],
+        [(_, p), rest @ ..] => List::concat([normalize_pat(p)], entry_pat_malts(rest)),
+    }
+}
+
+fn rec_malts_wrap(key: Str, names: List<Str>, combos: List<(List<MPat>, (List<Str>, Bool))>) -> List<(MPat, (List<Str>, Bool))> {
+    match combos {
+        [] => [],
+        [(ps, meta), rest @ ..] => List::concat([(MPat::Rec(key, zip_fields(names, ps)), meta)], rec_malts_wrap(key, names, rest)),
+    }
+}
+
+partial fn zip_fields(names: List<Str>, ps: List<MPat>) -> List<(Str, MPat)> {
+    match (names, ps) {
+        ([n, ns @ ..], [p, rest @ ..]) => List::concat([(n, p)], zip_fields(ns, rest)),
+        _ => [],
+    }
+}
+
+fn add_binder(alts: List<(MPat, (List<Str>, Bool))>, x: Str) -> List<(MPat, (List<Str>, Bool))> {
+    match alts {
+        [] => [],
+        [(p, (bs, op)), rest @ ..] => List::concat([(p, (List::concat([x], bs), op))], add_binder(rest, x)),
+    }
+}
+
+partial fn tuple_malts(ps: List<KPat>) -> List<(MPat, (List<Str>, Bool))> {
+    match ps {
+        [] => [malt(MPat::Ctor("()", []), [], false)],
+        [p] => normalize_pat(p),
+        [p, rest @ ..] => ctor_malts("(,)", [normalize_pat(p), tuple_malts(rest)]),
+    }
+}
+
+partial fn list_malts(es: List<KListPatElem>) -> List<(MPat, (List<Str>, Bool))> {
+    match es {
+        [] => [malt(MPat::Ctor("[]", []), [], false)],
+        [KListPatElem::RestWild] => [malt(MPat::Wild, [], false)],
+        [KListPatElem::RestBind(x)] => [malt(MPat::Wild, [x], false)],
+        [KListPatElem::RestWild, _, ..] | [KListPatElem::RestBind(_), _, ..] => [malt(MPat::Wild, [], true)],
+        [KListPatElem::Elem(p), rest @ ..] => ctor_malts("::", [normalize_pat(p), list_malts(rest)]),
+    }
+}
+
+pub fn bit_binders(bs: List<KBitField>) -> List<Str> {
+    match bs {
+        [] => [],
+        [KBitField::Var(x, _), rest @ ..] => List::concat([x], bit_binders(rest)),
+        [_, rest @ ..] => bit_binders(rest),
+    }
+}
+
+partial fn pats_malts(ps: List<KPat>) -> List<List<(MPat, (List<Str>, Bool))>> {
+    match ps {
+        [] => [],
+        [p, rest @ ..] => List::concat([normalize_pat(p)], pats_malts(rest)),
+    }
+}
+
+// One normalised row per `|` alternative, with that alternative's binders and opacity (`bits!`,
+// or a list rest that is not last).
+partial fn normalize_pat(p: KPat) -> List<(MPat, (List<Str>, Bool))> {
+    match p {
+        KPat::Wild => [malt(MPat::Wild, [], false)],
+        KPat::Var(x) => [malt(MPat::Wild, [x], false)],
+        KPat::At(x, inner) => add_binder(normalize_pat(inner), x),
+        KPat::Or(l, r) => List::concat(normalize_pat(l), normalize_pat(r)),
+        KPat::IntLit(n) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(n), []), [], false)],
+        KPat::DecLit(n) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(n), []), [], false)],
+        KPat::HexLit(h) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(hex_integer(h)), []), [], false)],
+        KPat::NegDecLit(_) | KPat::NegHexLit(_) | KPat::NegFloatLit(_) => normalize_pat(signed_pat(p)),
+        KPat::FloatLit(s) => [malt(MPat::Ctor("#lit:f:" ++ s, []), [], false)],
+        KPat::StrLit(s) => [malt(MPat::Ctor("#lit:s:" ++ s, []), [], false)],
+        KPat::BoolTrue => [malt(MPat::Ctor("true", []), [], false)],
+        KPat::BoolFalse => [malt(MPat::Ctor("false", []), [], false)],
+        KPat::Unit => [malt(MPat::Ctor("()", []), [], false)],
+        KPat::Tuple(p1, rest) => tuple_malts(List::concat([p1], pat_list_vec(rest))),
+        KPat::List(es) => list_malts(list_pat_elem_list_vec(es)),
+        KPat::CtorUnit(en, vn) => [malt(MPat::Ctor(en ++ "::" ++ vn, []), [], false)],
+        KPat::CtorTuple(en, vn, ps) => ctor_malts(en ++ "::" ++ vn, pats_malts(pat_list_vec(ps))),
+        KPat::CtorStruct(en, vn, fps) => ctor_malts(en ++ "::" ++ vn, [rec_malts(en ++ "::" ++ vn, fps)]),
+        KPat::Struct(sn, fps) => rec_malts(sn, fps),
+        KPat::AnonStruct(fps) => rec_malts("{}", fps),
+        KPat::Bits(bs) => [malt(MPat::Wild, bit_binders(bs), true)],
+    }
+}
+
+pub partial fn ctor_enum_name(c: Str, i: U64, n: U64) -> Str {
+    if i + 1 >= n {
+        ""
+    } else if Str::byte_at(c, i) == Option::Some(58) && Str::byte_at(c, i + 1) == Option::Some(58) {
+        Str::slice(c, 0, i)
+    } else {
+        ctor_enum_name(c, i + 1, n)
+    }
+}
+
+fn state_tags(env: VerifyEnv, n: Str) -> List<Str> {
+    List::map(Map::get_or(env.variants, n, []), |x| variant_tag(x).0)
+}
+
+fn ctor_family(c: Str, env: VerifyEnv) -> Str {
+    if c == "true" || c == "false" {
+        "bool"
+    } else if c == "Option::Some" || c == "Option::None" {
+        "option"
+    } else if c == "Result::Ok" || c == "Result::Err" {
+        "result"
+    } else if c == "[]" || c == "::" {
+        "list"
+    } else if c == "()" || c == "(,)" {
+        "single"
+    } else if Str::starts_with(c, "#lit:") {
+        "lit"
+    } else {
+        let en = ctor_enum_name(c, 0, Str::len(c));
+        if List::len(state_tags(env, en)) > 0 {
+            "enum:" ++ en
+        } else {
+            "unknown"
+        }
+    }
+}
+
+fn prefix_ctors(en: Str, vs: List<Str>) -> List<Str> {
+    match vs {
+        [] => [],
+        [v, rest @ ..] => List::concat([en ++ "::" ++ v], prefix_ctors(en, rest)),
+    }
+}
+
+fn family_ctors(fam: Str, env: VerifyEnv) -> List<Str> {
+    if fam == "bool" {
+        ["true", "false"]
+    } else if fam == "option" {
+        ["Option::Some", "Option::None"]
+    } else if fam == "result" {
+        ["Result::Ok", "Result::Err"]
+    } else if fam == "list" {
+        ["[]", "::"]
+    } else {
+        match Str::strip_prefix(fam, "enum:") {
+            Option::Some(en) => prefix_ctors(en, state_tags(env, en)),
+            Option::None => [],
+        }
+    }
+}
+
+fn heads_in_family(hs: List<Str>, fam: Str, env: VerifyEnv) -> Bool {
+    match hs {
+        [] => true,
+        [h, rest @ ..] => !Str::starts_with(h, "%") && ctor_family(h, env) == fam && heads_in_family(rest, fam, env),
+    }
+}
+
+fn all_rec_heads(hs: List<Str>) -> Bool {
+    match hs {
+        [] => true,
+        [h, rest @ ..] => Str::starts_with(h, "%") && all_rec_heads(rest),
+    }
+}
+
+// A column's heads are complete when every constructor of the column's type occurs among them.
+fn sig_complete(heads: List<Str>, env: VerifyEnv) -> Bool {
+    match heads {
+        [] => false,
+        [h, ..] => if Str::starts_with(h, "%") {
+            all_rec_heads(heads)
+        } else {
+            let fam = ctor_family(h, env);
+            if !heads_in_family(heads, fam, env) {
+                false
+            } else if fam == "single" {
+                true
+            } else if fam == "lit" || fam == "unknown" {
+                false
+            } else {
+                all_listed(family_ctors(fam, env), heads)
+            }
+        },
+    }
+}
+
+fn column_heads(rows: List<(List<MPat>, Bool)>, acc: List<Str>) -> List<Str> {
+    match rows {
+        [] => match acc {
+            ["%{}", h] | [h, "%{}"] => if Str::starts_with(h, "%") {
+                [h]
+            } else {
+                [h, "%{}"]
+            },
+            other => other,
+        },
+        [(ps, _), rest @ ..] => {
+            let h = match ps {
+                [MPat::Ctor(c, _), ..] => c,
+                [MPat::Rec(k, _), ..] => "%" ++ k,
+                _ => "",
+            };
+            column_heads(rest, if h == "" || list_contains_str(acc, h) {
+                acc
+            } else {
+                List::push(acc, h)
+            })
+        },
+    }
+}
+
+fn ctor_arity(c: Str, rows: List<(List<MPat>, Bool)>, best: U64) -> U64 {
+    match rows {
+        [] => best,
+        [([MPat::Ctor(c2, args), ..], _), rest @ ..] => {
+            let n = List::len(args);
+            ctor_arity(c, rest, if c2 == c && n > best {
+                n
+            } else {
+                best
+            })
+        },
+        [_, rest @ ..] => ctor_arity(c, rest, best),
+    }
+}
+
+fn rec_compatible(row_key: Str, head: Str) -> Bool {
+    head == "%" ++ row_key || row_key == "{}" && head != "%{}"
+}
+
+fn rec_field_names(head: Str, rows: List<(List<MPat>, Bool)>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+    match rows {
+        [] => acc,
+        [([MPat::Rec(k, fs), ..], _), rest @ ..] => rec_field_names(head, rest, if rec_compatible(k, head) {
+            add_field_names(fs, acc)
+        } else {
+            acc
+        }),
+        [_, rest @ ..] => rec_field_names(head, rest, acc),
+    }
+}
+
+fn add_field_names(fs: List<(Str, MPat)>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+    match fs {
+        [] => acc,
+        [(f, _), rest @ ..] => add_field_names(rest, Map::insert(acc, f, true)),
+    }
+}
+
+fn bool_map_keys(es: List<(Str, Bool)>) -> List<Str> {
+    match es {
+        [] => [],
+        [(k, _), rest @ ..] => List::concat([k], bool_map_keys(rest)),
+    }
+}
+
+partial fn wilds(n: U64) -> List<MPat> {
+    if n == 0 {
+        []
+    } else {
+        List::concat([MPat::Wild], wilds(n - 1))
+    }
+}
+
+fn pad_wilds(args: List<MPat>, n: U64) -> List<MPat> {
+    let taken = List::take(args, n);
+    List::concat(taken, wilds(n - List::len(taken)))
+}
+
+fn field_pat_or_wild(fs: List<(Str, MPat)>, name: Str) -> MPat {
+    match fs {
+        [] => MPat::Wild,
+        [(f, p), rest @ ..] => if f == name {
+            p
+        } else {
+            field_pat_or_wild(rest, name)
+        },
+    }
+}
+
+fn fields_in(fs: List<(Str, MPat)>, names: List<Str>) -> List<MPat> {
+    match names {
+        [] => [],
+        [n, rest @ ..] => List::concat([field_pat_or_wild(fs, n)], fields_in(fs, rest)),
+    }
+}
+
+fn head_args(first: MPat, head: Str, names: List<Str>) -> Option<List<MPat>> {
+    match first {
+        MPat::Ctor(c, args) => if c == head {
+            Option::Some(args)
+        } else {
+            Option::None
+        },
+        MPat::Rec(k, fs) => if rec_compatible(k, head) {
+            Option::Some(fields_in(fs, names))
+        } else {
+            Option::None
+        },
+        MPat::Wild => Option::None,
+    }
+}
+
+fn specialize_pats(ps: List<MPat>, head: Str, ar: U64, names: List<Str>) -> Option<List<MPat>> {
+    match ps {
+        [] => Option::None,
+        [MPat::Wild, rest @ ..] => Option::Some(List::concat(wilds(ar), rest)),
+        [first, rest @ ..] => match head_args(first, head, names) {
+            Option::Some(args) => Option::Some(List::concat(pad_wilds(args, ar), rest)),
+            Option::None => Option::None,
+        },
+    }
+}
+
+// `S(c, P)`: keep rows headed by `head` (or a wildcard) and expose their arguments.
+fn specialize_rows(rows: List<(List<MPat>, Bool)>, head: Str, ar: U64, names: List<Str>) -> List<(List<MPat>, Bool)> {
+    match rows {
+        [] => [],
+        [(ps, g), rest @ ..] => match specialize_pats(ps, head, ar, names) {
+            Option::Some(ps2) => List::concat([(ps2, g)], specialize_rows(rest, head, ar, names)),
+            Option::None => specialize_rows(rest, head, ar, names),
+        },
+    }
+}
+
+// `D(P)`: keep wildcard-headed rows and drop their first column.
+fn default_rows(rows: List<(List<MPat>, Bool)>) -> List<(List<MPat>, Bool)> {
+    match rows {
+        [] => [],
+        [([MPat::Wild, ps @ ..], g), rest @ ..] => List::concat([(ps, g)], default_rows(rest)),
+        [_, rest @ ..] => default_rows(rest),
+    }
+}
+
+fn any_unguarded(rows: List<(List<MPat>, Bool)>) -> Bool {
+    match rows {
+        [] => false,
+        [(_, g), rest @ ..] => !g || any_unguarded(rest),
+    }
+}
+
+fn head_arity_names(h: Str, rows: List<(List<MPat>, Bool)>) -> (U64, List<Str>) {
+    if Str::starts_with(h, "%") {
+        let names = bool_map_keys(Map::entries(rec_field_names(h, rows, Map::empty())));
+        (List::len(names), names)
+    } else {
+        (ctor_arity(h, rows, 0), [])
+    }
+}
+
+partial fn any_head_useful(hs: List<Str>, rows: List<(List<MPat>, Bool)>, qs: List<MPat>, env: VerifyEnv) -> Bool {
+    match hs {
+        [] => false,
+        [h, rest @ ..] => {
+            let (ar, names) = head_arity_names(h, rows);
+            match_useful(specialize_rows(rows, h, ar, names), List::concat(wilds(ar), qs), env) || any_head_useful(rest, rows, qs, env)
+        },
+    }
+}
+
+// Maranget's usefulness: some value matches `q` but no unguarded row of `rows`.
+partial fn match_useful(rows: List<(List<MPat>, Bool)>, q: List<MPat>, env: VerifyEnv) -> Bool {
+    match q {
+        [] => !any_unguarded(rows),
+        [MPat::Ctor(c, args), qs @ ..] => {
+            let base = ctor_arity(c, rows, 0);
+            let ar = if List::len(args) > base {
+                List::len(args)
+            } else {
+                base
+            };
+            match_useful(specialize_rows(rows, c, ar, []), List::concat(pad_wilds(args, ar), qs), env)
+        },
+        [MPat::Rec(k, fs), qs @ ..] => {
+            let h = "%" ++ k;
+            let names = bool_map_keys(Map::entries(add_field_names(fs, rec_field_names(h, rows, Map::empty()))));
+            match_useful(specialize_rows(rows, h, List::len(names), names), List::concat(fields_in(fs, names), qs), env)
+        },
+        [MPat::Wild, qs @ ..] => {
+            let hs = column_heads(rows, []);
+            if sig_complete(hs, env) {
+                any_head_useful(hs, rows, qs, env)
+            } else {
+                match_useful(default_rows(rows), qs, env)
+            }
+        },
+    }
+}
+
+fn repeated(xs: List<Str>) -> Bool {
+    match xs {
+        [] => false,
+        [x, rest @ ..] => list_contains_str(rest, x) || repeated(rest),
+    }
+}
+
+// A row may fail even when its shape matches: a guard, a repeated binder, `bits!`, or a list rest that is not last.
+fn arm_rows(alts: List<(MPat, (List<Str>, Bool))>, guarded: Bool) -> List<(List<MPat>, Bool)> {
+    match alts {
+        [] => [],
+        [(p, (bs, op)), rest @ ..] => List::concat([([p], guarded || op || repeated(bs))], arm_rows(rest, guarded)),
+    }
+}
+
+// The rows of `arms`, each a pattern and whether its arm has a guard.
+fn arms_rows(arms: List<(KPat, Bool)>) -> List<(List<MPat>, Bool)> {
+    match arms {
+        [] => [],
+        [(p, guarded), rest @ ..] => List::concat(arm_rows(normalize_pat(p), guarded), arms_rows(rest)),
+    }
+}
+
+// Whether the patterns of `arms` match every value of their type. An arm with a guard matches none.
+pub fn covers(env: VerifyEnv, arms: List<(KPat, Bool)>) -> Bool {
+    !match_useful(arms_rows(arms), [MPat::Wild], env)
+}

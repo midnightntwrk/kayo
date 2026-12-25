@@ -1088,3 +1088,24 @@ pub fn declared_tapes(tps: Map<Str, KVal>) -> Map<Str, KVal> {
         acc
     })
 }
+
+// Whether a call of a `fn` in `todo` reaches `target` in `graph` without a `fn` in `seen`.
+pub partial fn calls_reach(graph: Map<Str, List<Str>>, todo: List<Str>, target: Str, seen: List<Str>) -> Bool {
+    match todo {
+        [] => false,
+        [x, rest @ ..] => if x == target {
+            true
+        } else if list_contains_str(seen, x) {
+            calls_reach(graph, rest, target, seen)
+        } else {
+            calls_reach(graph, List::concat(Map::get_or(graph, x, []), rest), target, List::push(seen, x))
+        },
+    }
+}
+
+pub fn all_listed(want: List<Str>, have: List<Str>) -> Bool {
+    match want {
+        [] => true,
+        [w, rest @ ..] => list_contains_str(have, w) && all_listed(rest, have),
+    }
+}

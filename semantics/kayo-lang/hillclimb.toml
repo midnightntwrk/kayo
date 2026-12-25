@@ -4000,7 +4000,7 @@ id = "check:static-refusals-r4"
 category = "Static Checks"
 description = "Self-hosted static refusals: duplicate type parameters, measures on mutual recursion, one emit per rule, owned inputs of guarded rules, copyable pool members"
 cases = ["307-refuse-duplicate-type-param", "308-refuse-mutual-recursion-measure", "310-refuse-multiple-emits-per-rule", "311-refuse-guarded-rule-owned-input", "312-refuse-pool-member-not-copyable"]
-rules = ["fn::check_type_params_unique", "fn::check_mutual_recursion_measures", "fn::block_emit_count", "fn::params_hold_resource", "fn::check_pool_members"]
+rules = ["fn::check_type_params_unique", "fn::check_mutual_recursion_measures", "fn::block_emits", "fn::check_rule_resources", "fn::check_pool_members"]
 
 [[obligation]]
 id = "compose:pipe-and-soacs"
@@ -4096,7 +4096,7 @@ id = "check:match-usefulness"
 category = "Static Checks"
 description = "Maranget usefulness: nested/tuple/Option/Bool/list/struct/non-linear exhaustiveness"
 cases = ["102-refuse-match-in-call-arg", "103-refuse-nested-ctor-literal-match", "104-refuse-tuple-option-bool-match", "105-refuse-nonlinear-only-match", "106-match-exhaustive-structural"]
-rules = ["fn::match_useful", "fn::specialize_rows", "fn::default_rows", "fn::sig_complete", "fn::row_is_guarded"]
+rules = ["fn::match_useful", "fn::specialize_rows", "fn::default_rows", "fn::sig_complete", "fn::arm_rows"]
 
 [[obligation]]
 id = "core:u256-checked-saturating-div"
