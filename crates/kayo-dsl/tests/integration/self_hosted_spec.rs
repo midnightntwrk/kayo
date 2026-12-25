@@ -378,6 +378,11 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
     let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
     let proj = load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
     let core = check_and_elaborate(&proj.program).expect("elaborate self-hosted spec");
+    let session = kayo_dsl::lang::core_eval::PreparedProgram::new(&core);
+    let eval_limits = kayo_dsl::lang::core_eval::NormativeLimits {
+        call_fuel: 300_000,
+        ..kayo_dsl::lang::core_eval::NormativeLimits::DEFAULT
+    };
 
     let corpus_dir = repo_root().join("semantics/kayo-lang/corpus");
     let mut files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
@@ -407,7 +412,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
             Err(LangError::Parse { .. }) => "refused:parse-error".to_owned(),
             Err(e) => format!("err:{e}"),
         };
-        let (out, _, _) = eval_fn_with_coverage(&core, "eval_kayo_source", vec![Val::str(src)], &BTreeMap::new());
+        let out = session.eval_fn("eval_kayo_source", vec![Val::str(src)], eval_limits);
         let got: String = match out {
             EvalOutcome::Finished(Val::Ok(b)) => match *b {
                 Val::Str(s) => format!("ok:{s}"),
