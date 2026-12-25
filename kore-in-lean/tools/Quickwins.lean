@@ -85,7 +85,11 @@ private def kept (c : Convention) (law : String) : Bool :=
 #guard kept .setIdempotency otherLaw
 
 #guard Convention.all.all fun c =>
-  (c.without (request setLaw)).writtenCensus == [(request setLaw).start]
+  let bare := c.without (request setLaw)
+  if bare.definition == (request setLaw).definition then
+    bare.writtenCensus == [(request setLaw).start]
+  else
+    bare.writtenCensus.isEmpty
 
 open Lean Elab Command in
 run_cmd

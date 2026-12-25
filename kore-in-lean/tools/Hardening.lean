@@ -231,7 +231,8 @@ private def observe (r : Request) :=
   ctx.host ctx.sig ctx.readings default
 private def bareRequest := Refute.Convention.constructorApart.without request
 #guard observe request == .undefined && observe bareRequest == .unknown
-#guard bareRequest.writtenCensus.isEmpty
+#guard bareRequest.writtenCensus == request.writtenCensus
+#guard (Refute.Convention.rewritten request fun _ => none).writtenCensus.isEmpty
 
 -- D-16
 private def empty : Request := ⟨⟨[], []⟩, "M", call "a", [], [], .auto⟩

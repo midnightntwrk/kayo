@@ -628,7 +628,8 @@ def unmarked (c : Convention) (attrs : Attrs) : Attrs :=
 def rewritten (x : Request) (edit : Sentence → Option Sentence) : Request :=
   let modules := x.definition.modules.map fun m =>
     { m with sentences := m.sentences.filterMap edit }
-  { x with definition := { x.definition with modules := modules } }
+  if modules == x.definition.modules then x
+  else { x with definition := { x.definition with modules := modules }, writtenCensus := [] }
 
 /-- The request whose text writes no sentence of the convention's law. -/
 def unwritten (c : Convention) (x : Request) : Request :=
