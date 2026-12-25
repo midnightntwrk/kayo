@@ -3,8 +3,17 @@
 //!
 //! Nothing here calls a language model.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
+use kayo_lang_core::lang::manifest::KayoManifest;
+use kayo_lang_eval::lang::tool_registry::discover_project_tools;
+use kayo_lang_verify::lang::tool_judges::{
+    FrozenContractSnapshot, ToolJudgeConfig, format_judge_failure_summary,
+    judge_discovered_handler,
+};
+use kayo_lang_verify::lang::tool_verify::{ToolVerifyConfig, verify_project_tools};
 use serde::{Deserialize, Serialize};
 
 use super::law_search::search_laws;
@@ -14,6 +23,7 @@ use crate::lang::ast::{Program, TopItem};
 use crate::lang::backend::lean::obligations::Check;
 use crate::lang::check::check_and_elaborate;
 use crate::lang::core_ir::{CoreProgram, DeclNamespace, LawDecl};
+use crate::lang::flow::{KayoFlowManifest, is_kayo_flow_manifest, resolve_hillclimb_manifest};
 use crate::lang::parser::parse_program;
 use crate::lang::prove::{LawProofStatus, entry_non_vacuous, prove_slice_with_z3, z3_available};
 
@@ -30,8 +40,35 @@ pub enum WorklistKind {
     SurvivingMutant,
     /// Law that is refuted or not proved.
     OpenLaw,
+    /// Refuted tool effect law, failing built-in host judge, or surviving tool vacuity mutant.
+    ToolLawFailure,
     /// Any other failing or missing obligation.
     ObligationGap,
+}
+
+/// Structured detail attached to a [`WorklistKind::ToolLawFailure`] worklist item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolWorklistDetail {
+    /// `[tools]` entry key from `kayo.toml`.
+    pub tool: String,
+    /// Canonical tool handler machine name.
+    pub handler: String,
+    /// Effect interface or host judge name (e.g. `IdeCore`, `Formatter`, `SecurityAudit`).
+    pub effect: String,
+    /// Failing effect law name or host judge check name.
+    pub law: String,
+    /// Concrete counterexample when refuted or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counterexample: Option<String>,
+    /// Surviving degenerate vacuity mutant warnings for this handler, if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vacuity_mutant_warnings: Vec<String>,
+    /// Frozen `DefDigest.semantic` (`law_digest`) of the referenced effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub law_digest: Option<String>,
+    /// Signature-only `contract_digest` of the referenced effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_digest: Option<String>,
 }
 
 /// One prioritized gap.
@@ -50,6 +87,9 @@ pub struct WorklistItem {
     /// Relative path of the file to start from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_hint: Option<String>,
+    /// Optional structured tool verification / host judge failure detail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_detail: Option<ToolWorklistDetail>,
 }
 
 /// Compact gap worklist printed by `kayo hillclimb --next --json`.
@@ -71,27 +111,371 @@ impl NextWorklist {
     /// Lists the first `limit` gaps of `report` in severity order.
     #[must_use]
     pub fn from_report(report: &AuditReport, limit: usize) -> Self {
+        Self::from_report_with_tool_items(report, &[], limit)
+    }
+
+    /// Lists the first `limit` gaps of `report` merged with `tool_items` in severity order,
+    /// deduplicating by `id` (preferring richer [`ToolWorklistDetail`]-bearing entries).
+    #[must_use]
+    pub fn from_report_with_tool_items(
+        report: &AuditReport,
+        tool_items: &[WorklistItem],
+        limit: usize,
+    ) -> Self {
         let survivors = surviving_mutants(report);
-        let mut gaps: Vec<&GapItem> = report.gaps.iter().collect();
-        gaps.sort_by_key(|gap| gap.severity);
-        Self {
-            schema: NEXT_WORKLIST_SCHEMA.to_owned(),
-            spec_path: report.target.clone(),
-            gate_passed: report.gate_ok,
-            total_gaps: gaps.len(),
-            items: gaps
-                .into_iter()
-                .take(limit)
-                .map(|gap| WorklistItem {
+        let tool_by_id: BTreeMap<&str, &WorklistItem> = tool_items
+            .iter()
+            .map(|item| (item.id.as_str(), item))
+            .collect();
+        let mut seen_ids = BTreeSet::new();
+        let mut items: Vec<WorklistItem> = Vec::with_capacity(report.gaps.len() + tool_items.len());
+        for gap in &report.gaps {
+            seen_ids.insert(gap.id.clone());
+            if let Some(rich) = tool_by_id.get(gap.id.as_str()) {
+                items.push((*rich).clone());
+            } else {
+                items.push(WorklistItem {
                     id: gap.id.clone(),
                     kind: gap_kind(gap, &survivors),
                     severity: gap.severity,
                     summary: gap.summary.clone(),
                     suggested_action: gap.action.clone(),
                     source_hint: gap.file.clone(),
-                })
-                .collect(),
+                    tool_detail: None,
+                });
+            }
         }
+        for item in tool_items {
+            if seen_ids.insert(item.id.clone()) {
+                items.push(item.clone());
+            }
+        }
+        items.sort_by_key(|item| item.severity);
+        let total_gaps = items.len();
+        let has_tool_soundness = tool_items
+            .iter()
+            .any(|i| i.severity == GapSeverity::Soundness);
+        items.truncate(limit);
+        Self {
+            schema: NEXT_WORKLIST_SCHEMA.to_owned(),
+            spec_path: report.target.clone(),
+            gate_passed: report.gate_ok && !has_tool_soundness,
+            total_gaps,
+            items,
+        }
+    }
+}
+
+/// Aggregated result of running `tool_verify` + built-in host judges for `hillclimb --next`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolWorklistSummary {
+    /// Prioritized tool verification and host judge worklist items.
+    pub items: Vec<WorklistItem>,
+    /// Frozen effect contract snapshot (`law_digest` + `contract_digest`) captured during audit.
+    pub frozen_contracts: FrozenContractSnapshot,
+    /// `true` iff any effect law was refuted or any built-in host judge failed.
+    pub has_soundness_failure: bool,
+}
+
+/// Resolves the `kayo.toml` manifest path for `target` when it declares at least one `[tools]`
+/// entry; returns `None` immediately (zero extra overhead) for specs without `[tools]`.
+#[must_use]
+pub fn resolve_tools_manifest(target: &Path) -> Option<PathBuf> {
+    let direct_kayo = if target.is_dir() {
+        let k = target.join("kayo.toml");
+        k.is_file().then_some(k)
+    } else if target.file_name().is_some_and(|n| n == "kayo.toml") && target.is_file() {
+        Some(target.to_path_buf())
+    } else {
+        None
+    };
+    if let Some(kayo_toml) = direct_kayo
+        && let Ok(manifest) = KayoManifest::load(&kayo_toml)
+        && !manifest.tools.is_empty()
+    {
+        return Some(kayo_toml);
+    }
+
+    let resolved = resolve_hillclimb_manifest(target);
+    if is_kayo_flow_manifest(&resolved).ok() == Some(true)
+        && let Ok(flow) = KayoFlowManifest::load(&resolved)
+    {
+        let base_dir = resolved.parent().unwrap_or_else(|| Path::new("."));
+        let entry = base_dir.join(&flow.spec.entry);
+        let candidate = if entry.is_dir() {
+            entry.join("kayo.toml")
+        } else if entry.file_name().is_some_and(|n| n == "kayo.toml") {
+            entry
+        } else {
+            entry
+                .parent()
+                .map(|p| p.join("kayo.toml"))
+                .unwrap_or_default()
+        };
+        if candidate.is_file()
+            && let Ok(manifest) = KayoManifest::load(&candidate)
+            && !manifest.tools.is_empty()
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Runs `tool_verify::verify_project_tools` and built-in `tool_judges` whenever `target` resolves
+/// to a `kayo.toml` with `[tools]` handlers, returning actionable [`WorklistItem`] entries with
+/// handler/effect/law names, counterexamples, vacuity mutant warnings, and frozen `law_digest`s.
+///
+/// Specifications without `[tools]` return an empty [`ToolWorklistSummary`] immediately with zero
+/// extra compilation or proving overhead.
+///
+/// # Errors
+///
+/// Returns [`LangError`] if tool discovery, verification, or built-in host judge execution fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "collects effect-law refutations, surviving vacuity mutants, and failing host judges into one prioritized worklist"
+)]
+pub fn collect_tool_verify_worklist_items(
+    target: &Path,
+    verify_config: &ToolVerifyConfig,
+    judge_config: &ToolJudgeConfig,
+) -> Result<ToolWorklistSummary, LangError> {
+    let Some(manifest_path) = resolve_tools_manifest(target) else {
+        return Ok(ToolWorklistSummary::default());
+    };
+    let manifest = KayoManifest::load(&manifest_path)?;
+    let discovered = discover_project_tools(&manifest_path, None)?;
+    if discovered.is_empty() {
+        return Ok(ToolWorklistSummary::default());
+    }
+
+    let frozen_contracts = FrozenContractSnapshot::capture_handlers(&discovered);
+    let verify_report = verify_project_tools(&manifest_path, None, None, verify_config)?;
+    let mut items = Vec::new();
+    let mut has_soundness_failure = false;
+
+    for hrep in &verify_report.handlers {
+        let source_hint = manifest
+            .tools
+            .get(&hrep.tool)
+            .map(|p| p.display().to_string());
+        let vacuity_warnings = hrep.surviving_mutants.clone();
+        let mut had_law_failure = false;
+
+        for row in &hrep.laws {
+            if row.passed {
+                continue;
+            }
+            had_law_failure = true;
+            has_soundness_failure = true;
+            let frozen = frozen_contracts.effect_by_name(&row.effect);
+            let law_digest = frozen.map(|f| f.law_digest.clone());
+            let contract_digest = frozen.map(|f| f.contract_digest.clone());
+
+            let mut summary = format!(
+                "Tool handler `{}` refuted effect law `{}::{}`",
+                row.handler, row.effect, row.law
+            );
+            if let Some(ce) = &row.counterexample {
+                let _ = write!(summary, " (counterexample: {ce})");
+            }
+            if !vacuity_warnings.is_empty() {
+                let _ = write!(
+                    summary,
+                    " [vacuity mutant warning: {}]",
+                    vacuity_warnings.join(", ")
+                );
+            }
+            if let Some(ld) = &law_digest {
+                let _ = write!(summary, " [frozen law_digest={ld}]");
+            }
+
+            let action = match &law_digest {
+                Some(ld) => format!(
+                    "Repair handler `{}` body to satisfy `{}::{}` while keeping frozen effect law_digest `{ld}` unchanged",
+                    row.handler, row.effect, row.law
+                ),
+                None => format!(
+                    "Repair handler `{}` body to satisfy `{}::{}` without weakening the effect contract",
+                    row.handler, row.effect, row.law
+                ),
+            };
+
+            items.push(WorklistItem {
+                id: format!("tool::{}::{}::{}", row.handler, row.effect, row.law),
+                kind: WorklistKind::ToolLawFailure,
+                severity: GapSeverity::Soundness,
+                summary,
+                suggested_action: action,
+                source_hint: source_hint.clone(),
+                tool_detail: Some(ToolWorklistDetail {
+                    tool: row.tool.clone(),
+                    handler: row.handler.clone(),
+                    effect: row.effect.clone(),
+                    law: row.law.clone(),
+                    counterexample: row.counterexample.clone(),
+                    vacuity_mutant_warnings: vacuity_warnings.clone(),
+                    law_digest,
+                    contract_digest,
+                }),
+            });
+        }
+
+        if !had_law_failure && !vacuity_warnings.is_empty() {
+            let primary_effect = hrep
+                .laws
+                .first()
+                .map_or_else(|| "effect".to_owned(), |l| l.effect.clone());
+            let frozen = frozen_contracts.effect_by_name(&primary_effect);
+            let law_digest = frozen.map(|f| f.law_digest.clone());
+            let contract_digest = frozen.map(|f| f.contract_digest.clone());
+            let mut summary = format!(
+                "Tool handler `{}` has {} surviving vacuity mutant(s): {}",
+                hrep.handler,
+                vacuity_warnings.len(),
+                vacuity_warnings.join(", ")
+            );
+            if let Some(ld) = &law_digest {
+                let _ = write!(summary, " [frozen law_digest={ld}]");
+            }
+            items.push(WorklistItem {
+                id: format!("tool::{}::vacuity", hrep.handler),
+                kind: WorklistKind::ToolLawFailure,
+                severity: GapSeverity::Mutation,
+                summary,
+                suggested_action: format!(
+                    "Strengthen non-vacuous contract coverage or witness laws for `{}` to kill surviving degenerate mutants",
+                    hrep.handler
+                ),
+                source_hint,
+                tool_detail: Some(ToolWorklistDetail {
+                    tool: hrep.tool.clone(),
+                    handler: hrep.handler.clone(),
+                    effect: primary_effect,
+                    law: "vacuity_mutants".to_owned(),
+                    counterexample: None,
+                    vacuity_mutant_warnings: vacuity_warnings,
+                    law_digest,
+                    contract_digest,
+                }),
+            });
+        }
+    }
+
+    for h in &discovered {
+        let judge_reports = judge_discovered_handler(h, judge_config)?;
+        let source_hint = manifest
+            .tools
+            .get(&h.info.tool)
+            .map(|p| p.display().to_string());
+        for jrep in judge_reports {
+            if jrep.passed {
+                continue;
+            }
+            has_soundness_failure = true;
+            let frozen = frozen_contracts.effect_by_name(&jrep.judge);
+            let law_digest = frozen.map(|f| f.law_digest.clone());
+            let contract_digest = frozen.map(|f| f.contract_digest.clone());
+            let failed_checks: Vec<_> = jrep.checks.iter().filter(|c| !c.passed).collect();
+            if failed_checks.is_empty() {
+                let ce = format_judge_failure_summary(&jrep);
+                items.push(WorklistItem {
+                    id: format!("tool_judge::{}::{}", jrep.handler, jrep.judge),
+                    kind: WorklistKind::ToolLawFailure,
+                    severity: GapSeverity::Soundness,
+                    summary: format!(
+                        "Host judge `{}` failed for handler `{}`: {ce}",
+                        jrep.judge, jrep.handler
+                    ),
+                    suggested_action: format!(
+                        "Repair `{}` handler to satisfy built-in `{}` host judge invariants",
+                        jrep.handler, jrep.judge
+                    ),
+                    source_hint: source_hint.clone(),
+                    tool_detail: Some(ToolWorklistDetail {
+                        tool: jrep.tool.clone(),
+                        handler: jrep.handler.clone(),
+                        effect: jrep.judge.clone(),
+                        law: "host_judge".to_owned(),
+                        counterexample: (!ce.is_empty()).then_some(ce),
+                        vacuity_mutant_warnings: Vec::new(),
+                        law_digest,
+                        contract_digest,
+                    }),
+                });
+            } else {
+                for chk in failed_checks {
+                    let ce = chk.counterexample.clone().or_else(|| chk.detail.clone());
+                    let mut summary = format!(
+                        "Host judge `{}` check `{}` failed for handler `{}`",
+                        jrep.judge, chk.name, jrep.handler
+                    );
+                    if let Some(c) = &ce {
+                        let _ = write!(summary, " (counterexample: {c})");
+                    }
+                    if let Some(ld) = &law_digest {
+                        let _ = write!(summary, " [frozen law_digest={ld}]");
+                    }
+                    items.push(WorklistItem {
+                        id: format!("tool_judge::{}::{}::{}", jrep.handler, jrep.judge, chk.name),
+                        kind: WorklistKind::ToolLawFailure,
+                        severity: GapSeverity::Soundness,
+                        summary,
+                        suggested_action: format!(
+                            "Repair `{}` handler to pass built-in `{}` judge check `{}` without modifying frozen effect contracts",
+                            jrep.handler, jrep.judge, chk.name
+                        ),
+                        source_hint: source_hint.clone(),
+                        tool_detail: Some(ToolWorklistDetail {
+                            tool: jrep.tool.clone(),
+                            handler: jrep.handler.clone(),
+                            effect: jrep.judge.clone(),
+                            law: chk.name.clone(),
+                            counterexample: ce,
+                            vacuity_mutant_warnings: Vec::new(),
+                            law_digest: law_digest.clone(),
+                            contract_digest: contract_digest.clone(),
+                        }),
+                    });
+                }
+            }
+        }
+    }
+
+    items.sort_by_key(|item| item.severity);
+    Ok(ToolWorklistSummary {
+        items,
+        frozen_contracts,
+        has_soundness_failure,
+    })
+}
+
+/// Appends [`ToolWorklistSummary`] items as prioritized [`GapItem`] entries into `report` so
+/// both text `--next` and JSON reports reflect failing tool effect laws and host judges.
+pub fn apply_tool_worklist_to_report(report: &mut AuditReport, summary: &ToolWorklistSummary) {
+    if summary.items.is_empty() {
+        return;
+    }
+    for item in &summary.items {
+        let axis = if item.id.starts_with("tool_judge::") {
+            "tool-judges"
+        } else {
+            "tool-verify"
+        };
+        report.gaps.push(GapItem {
+            severity: item.severity,
+            axis: axis.to_owned(),
+            id: item.id.clone(),
+            file: item.source_hint.clone(),
+            summary: item.summary.clone(),
+            action: item.suggested_action.clone(),
+        });
+    }
+    report.gaps.sort_by_key(|g| g.severity);
+    if summary.has_soundness_failure {
+        report.soundness_ok = false;
+        report.gate_ok = false;
     }
 }
 
@@ -115,6 +499,7 @@ fn gap_kind(gap: &GapItem, survivors: &BTreeSet<&str>) -> WorklistKind {
         {
             WorklistKind::SurvivingMutant
         }
+        "tool-verify" | "tool-judges" => WorklistKind::ToolLawFailure,
         "z3-laws" | "laws" => WorklistKind::OpenLaw,
         "non-vacuity" if gap.id.starts_with("law_antecedent::") => WorklistKind::OpenLaw,
         "rule-obligations"
@@ -476,5 +861,193 @@ test witness { (abs(-2), unrelated(1)) }
         assert_eq!(json["items"][3]["kind"], "surviving_mutant");
         let parsed: NextWorklist = serde_json::from_value(json).expect("round trip");
         assert_eq!(parsed, worklist);
+    }
+
+    fn write_tools_project(tool_name: &str, tool_src: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            format!(
+                "[package]\nname = \"worklist-tool-demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+                 [tools]\n{tool_name} = \"tools/{tool_name}.kayo\"\n"
+            ),
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            dir.path().join("src/main.kayo"),
+            "pub fn inc(x: Int) -> Int { x + 1 }\ntest t { inc(1) }\n",
+        )
+        .expect("write main.kayo");
+        std::fs::write(dir.path().join(format!("tools/{tool_name}.kayo")), tool_src)
+            .expect("write tool file");
+        dir
+    }
+
+    const BROKEN_TOY_AUDIT: &str = r"
+pub effect SecurityAudit {
+    fn risk_score(depth: U64) -> U64;
+    fn is_safe(depth: U64) -> Bool;
+    law monotone_bonus: forall d: U64. (d < 100) ==> (risk_score(d) >= d);
+}
+
+fn compute_risk(depth: U64) -> U64 {
+    if depth > 0 { depth - 1 } else { 0 }
+}
+
+fn check_safe(depth: U64) -> Bool {
+    depth < 50
+}
+
+pub machine ToyAudit : SecurityAudit {
+    rule risk_score = compute_risk;
+    rule is_safe = check_safe;
+}
+";
+
+    const FIXED_TOY_AUDIT: &str = r"
+pub effect SecurityAudit {
+    fn risk_score(depth: U64) -> U64;
+    fn is_safe(depth: U64) -> Bool;
+    law monotone_bonus: forall d: U64. (d < 100) ==> (risk_score(d) >= d);
+}
+
+fn compute_risk(depth: U64) -> U64 {
+    if depth < 100 { depth + 1 } else { depth }
+}
+
+fn check_safe(depth: U64) -> Bool {
+    depth < 50
+}
+
+pub machine ToyAudit : SecurityAudit {
+    rule risk_score = compute_risk;
+    rule is_safe = check_safe;
+}
+";
+
+    const CHEATED_TOY_AUDIT: &str = r"
+pub effect SecurityAudit {
+    fn risk_score(depth: U64) -> U64;
+    fn is_safe(depth: U64) -> Bool;
+    law monotone_bonus: forall d: U64. true;
+}
+
+fn compute_risk(depth: U64) -> U64 {
+    if depth > 0 { depth - 1 } else { 0 }
+}
+
+fn check_safe(depth: U64) -> Bool {
+    depth < 50
+}
+
+pub machine ToyAudit : SecurityAudit {
+    rule risk_score = compute_risk;
+    rule is_safe = check_safe;
+}
+";
+
+    #[test]
+    fn tool_worklist_surfaces_failing_law_clears_on_repair_and_rejects_law_tampering() {
+        use kayo_lang_verify::lang::tool_judges::{
+            FrozenContractViolationKind, verify_frozen_contracts,
+        };
+        use kayo_lang_verify::lang::tool_verify::ToolVerifyBackend;
+
+        let dir = write_tools_project("audit", BROKEN_TOY_AUDIT);
+        let vcfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            cases: 12,
+            ..ToolVerifyConfig::default()
+        };
+        let jcfg = ToolJudgeConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            ..ToolJudgeConfig::default()
+        };
+
+        let broken = collect_tool_verify_worklist_items(dir.path(), &vcfg, &jcfg)
+            .expect("collect broken");
+        assert!(broken.has_soundness_failure, "{broken:?}");
+        let law_item = broken
+            .items
+            .iter()
+            .find(|i| i.kind == WorklistKind::ToolLawFailure && i.severity == GapSeverity::Soundness)
+            .expect("expected Soundness ToolLawFailure item");
+        let detail = law_item.tool_detail.as_ref().expect("tool_detail");
+        assert_eq!(detail.handler, "ToyAudit");
+        assert_eq!(detail.effect, "SecurityAudit");
+        assert_eq!(detail.law, "monotone_bonus");
+        assert!(detail.counterexample.is_some(), "expected concrete counterexample: {detail:?}");
+        let frozen_digest = detail
+            .law_digest
+            .as_deref()
+            .expect("frozen law_digest must be recorded");
+        assert!(law_item.summary.contains(frozen_digest), "{}", law_item.summary);
+
+        // Legitimate repair: fix handler body, keep effect contract frozen.
+        std::fs::write(dir.path().join("tools/audit.kayo"), FIXED_TOY_AUDIT).expect("write fix");
+        let fixed = collect_tool_verify_worklist_items(dir.path(), &vcfg, &jcfg)
+            .expect("collect fixed");
+        assert!(
+            !fixed.has_soundness_failure,
+            "repaired handler must clear Soundness law failure: {fixed:?}"
+        );
+        assert!(
+            !fixed
+                .items
+                .iter()
+                .any(|i| i.id == "tool::ToyAudit::SecurityAudit::monotone_bonus"),
+            "monotone_bonus item must be cleared: {fixed:?}"
+        );
+        let vacuity_item = fixed
+            .items
+            .iter()
+            .find(|i| i.id == "tool::ToyAudit::vacuity")
+            .expect("unconstrained is_safe should surface surviving vacuity mutant warning");
+        let vac_detail = vacuity_item.tool_detail.as_ref().expect("vacuity tool_detail");
+        assert!(
+            !vac_detail.vacuity_mutant_warnings.is_empty(),
+            "expected vacuity mutant warning for unconstrained is_safe: {vac_detail:?}"
+        );
+        assert_eq!(vac_detail.law_digest.as_deref(), Some(frozen_digest));
+        verify_frozen_contracts(&broken.frozen_contracts, &fixed.frozen_contracts)
+            .expect("legitimate handler repair must pass verify_frozen_contracts");
+
+        // Anti-cheat: replacing failing effect law with `true` keeps contract_digest unchanged
+        // but changes law_digest, so verify_frozen_contracts MUST reject it!
+        std::fs::write(dir.path().join("tools/audit.kayo"), CHEATED_TOY_AUDIT)
+            .expect("write cheat");
+        let cheated = collect_tool_verify_worklist_items(dir.path(), &vcfg, &jcfg)
+            .expect("collect cheated");
+        let err = verify_frozen_contracts(&broken.frozen_contracts, &cheated.frozen_contracts)
+            .expect_err("tampering effect law to `true` must be rejected");
+        assert!(
+            err.violations.iter().any(|v| matches!(
+                v,
+                FrozenContractViolationKind::LawDigestChanged {
+                    effect,
+                    contract_digest_unchanged: true,
+                    ..
+                } if effect.ends_with("::SecurityAudit")
+            )),
+            "expected LawDigestChanged with unchanged contract_digest: {err:?}"
+        );
+    }
+
+    #[test]
+    fn specs_without_tools_skip_tool_verification_with_zero_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = dir.path().join("plain.kayo");
+        std::fs::write(&spec, SPEC).expect("write");
+        assert!(resolve_tools_manifest(&spec).is_none());
+        let summary = collect_tool_verify_worklist_items(
+            &spec,
+            &ToolVerifyConfig::default(),
+            &ToolJudgeConfig::default(),
+        )
+        .expect("empty summary");
+        assert!(summary.items.is_empty());
+        assert!(!summary.has_soundness_failure);
     }
 }
