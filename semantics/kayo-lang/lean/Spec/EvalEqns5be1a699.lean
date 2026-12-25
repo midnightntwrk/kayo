@@ -5,6 +5,7 @@ public import Spec.ElaborateEqns
 public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
 public import Spec.KayoRegexRegexEqns
+public import Spec.UsefulnessEqns
 public import Spec.EvalEqns0827d0e6
 public import Spec.EvalEqns4161539b
 public import Spec.EvalEqnscfa0ca74

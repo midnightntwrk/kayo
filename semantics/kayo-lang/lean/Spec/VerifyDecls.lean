@@ -39,6 +39,7 @@ structure VerifyEnv where
   bounds : (KayoMap String Int)
   generics : (KayoMap String (List KGenericParam))
   structs : (KayoMap String (List KFieldDecl))
+  kinds : (KayoMap String String)
   variants : (KayoMap String (List KVariantDecl))
   fns : (KayoMap String FnSig)
   ops : (KayoMap String FnSig)
@@ -56,6 +57,7 @@ structure VerifyEnv where
   callback_ret : (Option KType)
   in_rule : Bool
   machine : String
+  entries : (KayoMap String (KayoMap String (KayoMap String KType)))
 structure FnParts where
   partiality : Bool
   transparency : Bool

@@ -79,9 +79,6 @@ inductive KType where
   | Str : KType
   | Bytes : KType
   | Named : String → KType
-  | LiteralRange : Int → Int → KType
-  | Any : KType
-  | Conflict : KType
   | MachineStep : KType → KType
   | MachineTapes : KType → KType
   | MachineStates : KType → KIdList → KType
@@ -225,6 +222,13 @@ inductive KGenericParam where
   | RefBound : String → KType → KType → KGenericParam
   | ConstNat : String → KGenericParam
   | ConstNatGe : String → Int → KGenericParam
+inductive KFieldDecl where
+  | Field : String → KType → KFieldDecl
+inductive KAttr where
+  | Flag : String → KAttr
+  | Arg : String → String → KAttr
+  | Decreases : KExpr → KAttr
+  | Stuck : String → String → String → String → String → KAttr
 inductive KOptRuleParams where
   | Params : (List KParam) → KOptRuleParams
 inductive KTapeDiff where
@@ -256,13 +260,6 @@ inductive KRuleBody where
   | TransBrace : KStatePat → String → (List KTapeOrInit) → KRuleSecondBrace → KRuleBody
 inductive KRuleDecl where
   | Rule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
-inductive KFieldDecl where
-  | Field : String → KType → KFieldDecl
-inductive KAttr where
-  | Flag : String → KAttr
-  | Arg : String → String → KAttr
-  | Decreases : KExpr → KAttr
-  | Stuck : String → String → String → String → String → KAttr
 inductive KTapeDecl where
   | Rw : String → KType → KTapeDecl
   | Ro : String → KType → KTapeDecl
@@ -291,17 +288,15 @@ inductive KMachineDecl where
 inductive KTokenDecl where
   | Spread : String → KTokenDecl
   | Token : (List KAttr) → String → (Option KType) → String → KTokenDecl
-inductive KMappingArm where
-  | Arm : KPat → KPat → KMappingArm
-inductive KGenericParams where
-  | None : KGenericParams
-  | Some : KGenericParamList → KGenericParams
 inductive KHookBind where
   | Bind : String → String → (List KExpr) → KExpr → KHookBind
 inductive KOptWith where
   | With : (List KHookBind) → KOptWith
 inductive KTestDecl where
   | Test : String → (Option KOptWith) → KBlock → KTestDecl
+inductive KGenericParams where
+  | None : KGenericParams
+  | Some : KGenericParamList → KGenericParams
 inductive KFnDecl where
   | Fn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
   | PartialFn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
@@ -378,6 +373,8 @@ end
 inductive KHookItem where
   | FnSig : (List KAttr) → String → (List KParam) → KType → KHookItem
   | Law : KLawDecl → KHookItem
+inductive KMappingArm where
+  | Arm : KPat → KPat → KMappingArm
 inductive KCrashRef where
   | Ref : String → String → KCrashRef
 inductive KCrashRefs where

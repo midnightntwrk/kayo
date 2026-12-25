@@ -9,6 +9,7 @@ public import Spec.KayoRegexAstDecls
 public import Spec.KayoRegexRegexDecls
 public import Spec.LimitsDecls
 public import Spec.TyformsDecls
+public import Spec.UsefulnessDecls
 public import Spec.VerifyDecls
 
 @[expose] public section

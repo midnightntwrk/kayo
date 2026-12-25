@@ -9,6 +9,7 @@ public import Spec.KayoRegexAstCmp
 public import Spec.KayoRegexRegexCmp
 public import Spec.LimitsCmp
 public import Spec.TyformsCmp
+public import Spec.UsefulnessCmp
 public import Spec.VerifyCmp
 
 @[expose] public section

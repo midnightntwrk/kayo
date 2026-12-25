@@ -9,6 +9,7 @@ public import Spec.KayoLangIrCoreAstDecls
 public import Spec.KayoRegexAstDecls
 public import Spec.KayoRegexRegexDecls
 public import Spec.TyformsDecls
+public import Spec.UsefulnessDecls
 public import Spec.VerifyDecls
 
 @[expose] public section
@@ -21,7 +22,6 @@ set_option maxRecDepth 16384
 namespace KayoSpec
 structure LowerCtx where
   vars : (KayoMap String Int)
-  types : (KayoMap String KType)
   next_id : Int
   consts : (KayoSet String)
   env : CheckEnv

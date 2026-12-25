@@ -94,6 +94,8 @@ def __kayo_fn_add_variant_ranks (e : String) (vs : (List (String × (List String
   (match vs with | [] => (pure (ranks, fields)) | ((vn, names) :: rest) => (do let __k_arg_0 ← (KayoLift.kLift (KayoInt.kAdd i (1 : Int))); KayoLift.kLift (__kayo_fn_add_variant_ranks e rest __k_arg_0 (KayoMap.insert ranks vn i) (KayoMap.insert fields (KayoConcat.kConcat (KayoConcat.kConcat e "::") vn) names))))
 @[expose] def __kayo_fn_turbofish_inst (n : String) (ts : KTypeList) (tail : KTurbofishTail) : KExpr :=
   (KExpr.Inst (__kayo_fn_type_list_vec ts) (match tail with | (KTurbofishTail.Call es) => (KExpr.Call n es) | (KTurbofishTail.QualCall op es) => (KExpr.QualCall n op es) | (KTurbofishTail.QualPath op) => (KExpr.QualPath n op) | (KTurbofishTail.QualStruct v fs) => (KExpr.QualStruct n v fs) | (KTurbofishTail.StructLit fs) => (KExpr.StructLit n fs) | (KTurbofishTail.MachineInit fs) => (KExpr.MachineInit n fs) | (KTurbofishTail.MachineRun fs) => (KExpr.MachineRun n fs)))
+@[expose] def __kayo_fn_all_listed (want : (List String)) («have» : (List String)) : KayoRes Bool :=
+  (match want with | [] => (pure true) | (w :: rest) => (do let __k_sc_0 ← (KayoLift.kLift (__kayo_fn_list_contains_str «have» w)); if __k_sc_0 then (KayoLift.kLift (__kayo_fn_all_listed rest «have»)) else pure false))
 @[expose] def __kayo_fn_effect_binds_vec (bs : KEffectBinds) : KayoRes (List (String × String)) :=
   (match bs with | (KEffectBinds.One (KEffectBind.Bind e h)) => (pure [(e, h)]) | (KEffectBinds.Many xs) => (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ([] : List (String × String))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let b := __fold_el_1; (do let __k_e_3 ← (match b with | (KEffectBind.Bind e h) => (pure (e, h))); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1))
 @[expose] def __kayo_fn_field_pat_list_unpack (xs : KFieldPatList) : ((List KFieldPat) × Bool) :=
@@ -592,10 +594,29 @@ end
   Id.run ((pure ({ ord with fields := (KayoMap.insert (ord).fields s names) } : DeclOrder)) : Id DeclOrder)
 @[expose] def __kayo_fn_v2_generic_params (g : KGenericParams) : (List KGenericParam) :=
   (match g with | (KGenericParams.None ) => [] | (KGenericParams.Some ps) => (__kayo_fn_v2_param_list ps))
-def __kayo_fn_vec_type_list (ts : (List KType)) : KayoRes KTypeList :=
-  (match ts with | [] => (pure KTypeList.Nil) | [t] => (pure (KTypeList.Single t)) | (t :: rest) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_vec_type_list rest)); pure (KTypeList.Cons t __k_ca_0)))
-@[expose] def __kayo_fn_inst_operands (n : String) (op : String) (ts : (List KType)) (arity : UInt64) : KayoRes (List KType) :=
-  (do let __k_lv_1 ← (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_vec_type_list ts)); pure (KType.Generic n __k_ca_0)); (let whole := __k_lv_1; (let __k_scrut_2 := (n, (op, ts)); (match __k_scrut_2 with | (_, ("empty", _)) | (_, ("None", _)) => (pure ([] : List KType)) | ("Option", ("Some", [t])) | ("Result", ("Ok", (t :: [_]))) | ("Result", ("Err", (_ :: [t]))) => (pure [t]) | ("List", ("push", [t])) | ("Set", ("insert", [t])) | ("Set", ("contains", [t])) | ("Set", ("remove", [t])) | ("Map", ("get", (t :: [_]))) | ("Map", ("contains", (t :: [_]))) | ("Map", ("remove", (t :: [_]))) => (pure [whole, t]) | ("List", ("concat", _)) | ("List", ("union", _)) | ("Set", ("concat", _)) | ("Set", ("union", _)) => (pure [whole, whole]) | ("List", ("get", _)) | ("List", ("take", _)) | ("List", ("drop", _)) => (pure [whole, KType.U64]) | ("List", ("get_or", [t])) | ("List", ("set", [t])) => (pure [whole, KType.U64, t]) | ("Map", ("insert", (k :: [v]))) | ("Map", ("get_or", (k :: [v]))) => (pure [whole, k, v]) | ("Option", ("unwrap_or", [t])) | ("Result", ("unwrap_or", (t :: [_]))) => (pure [whole, t]) | ("Map", ("reduce_by_key", (k :: [v]))) => (if (arity == (3 : UInt64)) then (pure [(KType.Generic "List" (KTypeList.Single (KType.Tuple k (KTypeList.Single KType.Any)))), v]) else (pure [KType.Any, KType.Any, v])) | _ => (pure [whole])))))
+@[expose] section
+inductive kayo_calls_reachIn where
+  | call_calls_reach (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String))
+inductive kayo_calls_reachOut where
+  | ret_calls_reach : Bool → kayo_calls_reachOut
+abbrev __kayo_req_calls_reach {ε : Type} (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) : KayoBody kayo_calls_reachIn kayo_calls_reachOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_calls_reach graph todo target seen)) fun
+    | .ret_calls_reach v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_calls_reach (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) : KayoBody kayo_calls_reachIn kayo_calls_reachOut Empty Bool :=
+  (match todo with | [] => (pure false) | (x :: rest) => (if (x == target) then (pure true) else (do let __k_if_0 ← (KayoLift.kLift (__kayo_fn_list_contains_str seen x)); if __k_if_0 then ((__kayo_req_calls_reach graph rest target seen)) else ((__kayo_req_calls_reach graph ((KayoMap.getOr graph x ([] : List String)) ++ rest) target (seen ++ [x]))))))
+def kayo_calls_reach_body : kayo_calls_reachIn → KayoBody kayo_calls_reachIn kayo_calls_reachOut Empty kayo_calls_reachOut
+  | .call_calls_reach graph todo target seen => do let v ← __kayo_body_calls_reach graph todo target seen; pure (.ret_calls_reach v)
+def kayo_calls_reach_step (r : kayo_calls_reachIn → Outcome kayo_calls_reachOut) (s : kayo_calls_reachIn) := (kayo_calls_reach_body s).run r
+theorem kayo_calls_reach_fuel_mono : FuelMono (runFuel kayo_calls_reach_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_calls_reach_body)
+def __kayo_fn_calls_reach_fuel (fuel : Nat) (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) : Outcome Bool := do
+  match ← runFuel kayo_calls_reach_step fuel (.call_calls_reach graph todo target seen) with
+  | .ret_calls_reach v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_calls_reach := @__kayo_fn_calls_reach_fuel
+def __kayo_fn_calls_reach (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) : Outcome Bool := __kayo_fn_calls_reach_fuel defaultFuel graph todo target seen
+end
 @[expose] def __kayo_fn_crash_fields_vec (fs : KCrashFields) : (List KCrashField) :=
   (match fs with | (KCrashFields.Nil ) => [] | (KCrashFields.Single f) => [f] | (KCrashFields.Cons f rest) => (f :: (__kayo_fn_crash_fields_vec rest)))
 termination_by structural fs
@@ -834,7 +855,5 @@ def __kayo_fn_format_val_list_fuel (fuel : Nat) (ord : DeclOrder) (xs : (List KV
 abbrev __kayo_worker_format_val_list := @__kayo_fn_format_val_list_fuel
 def __kayo_fn_format_val_list (ord : DeclOrder) (xs : (List KVal)) : Outcome String := __kayo_fn_format_val_list_fuel defaultFuel ord xs
 end
-def __kayo_fn_opt_with_binds (wh : (Option KOptWith)) : KayoRes (List KHookBind) :=
-  (match wh with | (Option.some (KOptWith.With bs)) => (pure bs) | Option.none => (pure ([] : List KHookBind)))
 
 end KayoSpec

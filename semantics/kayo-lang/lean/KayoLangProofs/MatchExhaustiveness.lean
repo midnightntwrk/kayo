@@ -1,11 +1,12 @@
 import Spec.Check
+import Spec.Usefulness
 
 open KayoSpec
 namespace KayoLangProofs
 
 abbrev Matrix := List (List MPat × Bool)
 
-theorem wild_always_useful_on_empty (env : CheckEnv) :
+theorem wild_always_useful_on_empty (env : VerifyEnv) :
     __kayo_fn_match_useful [] [.Wild] env = .ok true := by
   rfl
 
@@ -16,10 +17,15 @@ def emptyCheckEnv : CheckEnv :=
 
 theorem empty_check_env_ok : __kayo_fn_empty_check_env = .ok emptyCheckEnv := rfl
 
-def opEnv : CheckEnv :=
-  { emptyCheckEnv with enums := KayoMap.empty.insert "Op" ["Push", "Pop"] }
+def emptyEnv : VerifyEnv := __kayo_fn_empty_verify_env
+
+def opEnv : VerifyEnv :=
+  { emptyEnv with variants := KayoMap.empty.insert "Op" [.Tuple "Push" (.Single .Int), .Unit "Pop"] }
 
 def arm (p : KPat) : KMatchArm := .Arm p none .Unit
+
+def patterns (arms : List KMatchArm) : List (KPat × Bool) :=
+  arms.map fun | .Arm p wh _ => (p, wh.isSome)
 
 local instance : DecidableEq (Except String Unit) := fun x y => by
   cases x with
@@ -36,9 +42,9 @@ theorem ctor_payload_refines_variant :
       ([.Ctor "Op::Pop" []], false)] "Op::Push" 1 [] = .ok [([.Ctor "#lit:i:0" []], false)] ∧
     __kayo_fn_match_useful [([.Ctor "Op::Push" [.Ctor "#lit:i:0" []]], false)]
       [.Ctor "Op::Push" [.Wild]] opEnv = .ok true ∧
-    __kayo_fn_check_match_exhaustiveness
-      [arm (.CtorTuple "Op" "Push" (.Single (.IntLit 0))), arm (.CtorUnit "Op" "Pop")]
-      opEnv = .ok (.error "non-exhaustive-match") := by
+    __kayo_fn_covers opEnv
+      (patterns [arm (.CtorTuple "Op" "Push" (.Single (.IntLit 0))), arm (.CtorUnit "Op" "Pop")]) =
+      .ok false := by
   refine ⟨rfl, ?_, ?_⟩ <;> decide +kernel
 
 def somePair (b : KPat) := arm (.Tuple (.CtorTuple "Option" "Some" (.Single (.Var "x"))) (.Single b))
@@ -46,24 +52,22 @@ def nonePair := arm (.Tuple (.CtorUnit "Option" "None") (.Single .Wild))
 
 set_option maxRecDepth 8192 in
 theorem tuple_matrix_completeness :
-    __kayo_fn_check_match_exhaustiveness [somePair .BoolTrue, nonePair] emptyCheckEnv =
-      .ok (.error "non-exhaustive-match") ∧
-    __kayo_fn_check_match_exhaustiveness [somePair .BoolTrue, nonePair, somePair .BoolFalse]
-      emptyCheckEnv = .ok (.ok ()) := by
+    __kayo_fn_covers emptyEnv (patterns [somePair .BoolTrue, nonePair]) = .ok false ∧
+    __kayo_fn_covers emptyEnv (patterns [somePair .BoolTrue, nonePair, somePair .BoolFalse]) =
+      .ok true := by
   constructor <;> decide +kernel
 
-theorem guard_classification (b : KBlock) :
-    __kayo_fn_row_is_guarded ["x", "x"] false none = .ok true ∧
-    __kayo_fn_row_is_guarded [] false (some b) = .ok true ∧
-    __kayo_fn_match_coverage [.Arm .Wild (some b) .Unit] emptyCheckEnv =
-      .ok (false, []) := by
+theorem guard_classification (p : MPat) (b : KBlock) :
+    __kayo_fn_arm_rows [(p, ["x", "x"], false)] false = .ok [([p], true)] ∧
+    __kayo_fn_arm_rows [(p, [], false)] true = .ok [([p], true)] ∧
+    __kayo_fn_covers emptyEnv (patterns [.Arm .Wild (some b) .Unit]) = .ok false := by
   exact ⟨rfl, rfl, rfl⟩
 
 abbrev useful := __kayo_fn_match_useful_fuel
 abbrev heads := __kayo_fn_any_head_useful_fuel
 
 section
-variable {env : CheckEnv} {rs ds : Matrix} {fuel : Nat} {b : Bool}
+variable {env : VerifyEnv} {rs ds : Matrix} {fuel : Nat} {b : Bool}
   {qs ws : List MPat} {hs names : List String} {c : String} {ar : UInt64}
 
 theorem useful_nil (ok : useful fuel rs [] env = .ok b) :
@@ -371,7 +375,7 @@ theorem listed_mem (want : List String) (h : __kayo_fn_all_listed want hs = .ok 
       · exact lookup hs r
       · exact ih h m
 
-def InUniverse (env : CheckEnv) (c : String) : List String → Prop
+def InUniverse (env : VerifyEnv) (c : String) : List String → Prop
   | [] => True
   | h :: _ =>
     c = h ∨ (kayoStrStartsWith h "%" = false ∧
@@ -440,7 +444,7 @@ def Layout (rs : Matrix) (c : String) (names : List String) (arity : Nat) :=
   ∀ p ps g xs, (p :: ps, g) ∈ rs → __kayo_fn_head_args p c names = .ok (some xs) →
     xs.length = arity ∧ (∀ tag args, p = .Ctor tag args → names = [])
 
-inductive WellFormed (env : CheckEnv) : Matrix → List Value → Prop where
+inductive WellFormed (env : VerifyEnv) : Matrix → List Value → Prop where
   | nil {rs : Matrix} (width : ∀ ps g, (ps, g) ∈ rs → ps = []) : WellFormed env rs []
   | cons {rs : Matrix} {c : String} {names : List String} {args vs : List Value}
       (family : ∀ hs, __kayo_fn_column_heads rs [] = .ok hs → InUniverse env c hs)
@@ -452,7 +456,7 @@ inductive WellFormed (env : CheckEnv) : Matrix → List Value → Prop where
         __kayo_fn_specialize_rows rs c ar names = .ok ds → WellFormed env ds (args ++ vs)) :
       WellFormed env rs (.node c names args :: vs)
 
-variable {env : CheckEnv} {rs ds : Matrix} {fuel : Nat} {qs ws : List MPat}
+variable {env : VerifyEnv} {rs ds : Matrix} {fuel : Nat} {qs ws : List MPat}
   {names : List String} {c : String} {ar : UInt64} {vs args : List Value}
 
 theorem drop_wilds (args : List Value) {vs : List Value}
@@ -584,70 +588,55 @@ inductive Normalizes : List KMatchArm → Matrix → Prop where
   | nil : Normalizes [] []
   | cons {p wh body rest alts rows tail}
       (patterns : __kayo_fn_normalize_pat p = .ok alts)
-      (guards : __kayo_fn_arm_rows alts wh = .ok rows)
+      (guards : __kayo_fn_arm_rows alts wh.isSome = .ok rows)
       (later : Normalizes rest tail) :
       Normalizes (.Arm p wh body :: rest) (rows ++ tail)
 
-theorem coverage_rows {arms : List KMatchArm} {i : UInt64} {red out : List UInt64}
-    (ok : __kayo_fn_match_coverage_loop arms i rs red env = .ok (true, out)) :
-    ∃ tail, Normalizes arms tail ∧ __kayo_fn_match_useful (rs ++ tail) [.Wild] env = .ok false := by
-  induction arms generalizing i rs red with
-  | nil =>
-    refine ⟨[], .nil, ?_⟩
-    rw [List.append_nil]
-    rw [__kayo_fn_match_coverage_loop] at ok
-    simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval, Bind.bind, pure] at ok
-    cases u : __kayo_fn_match_useful rs [.Wild] env with
-    | ok v => rw [u] at ok; cases v <;> first | rfl | cases ok
-    | _ => rw [u] at ok; contradiction
+theorem coverage_rows {arms : List KMatchArm} {rows : Matrix}
+    (ok : __kayo_fn_arms_rows (patterns arms) = .ok rows) : Normalizes arms rows := by
+  induction arms generalizing rows with
+  | nil => cases ok; exact .nil
   | cons arm rest ih =>
     cases arm with
     | Arm p wh body =>
-      rw [__kayo_fn_match_coverage_loop] at ok
+      change __kayo_fn_arms_rows ((p, wh.isSome) :: patterns rest) = .ok rows at ok
+      rw [__kayo_fn_arms_rows] at ok
       simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift,
         Bind.bind, pure] at ok
       cases pat : __kayo_fn_normalize_pat p with
       | ok alts =>
         simp only [pat] at ok
-        cases g : __kayo_fn_arm_rows alts wh with
-        | ok rows =>
+        cases g : __kayo_fn_arm_rows alts wh.isSome with
+        | ok first =>
           simp only [g] at ok
-          cases ug : __kayo_fn_unguarded_rows rs with
-          | ok prior =>
-            simp only [ug] at ok
-            cases u : __kayo_fn_any_row_useful rows prior env with
-            | ok flag =>
-              simp only [u] at ok
-              cases inc : KayoInt.kAdd i 1 with
-              | ok j =>
-                have next : __kayo_fn_match_coverage_loop rest j (rs ++ rows)
-                    (if flag then red else red ++ [i]) env = .ok (true, out) := by
-                  cases flag <;> simp only [inc, Bool.false_eq_true, ↓reduceIte, KayoProg.eval] at *
-                  all_goals
-                    cases run : __kayo_fn_match_coverage_loop .. with
-                    | ok pair => rw [run] at ok; exact ok
-                    | _ => rw [run] at ok; contradiction
-                obtain ⟨tail, norm, no⟩ := ih next
-                exact ⟨rows ++ tail, .cons pat g norm, by rwa [← List.append_assoc]⟩
-              | refused => simp only [inc] at ok; cases flag <;> contradiction
-            | _ => rw [u] at ok; contradiction
-          | refused => rw [ug] at ok; contradiction
+          cases later : __kayo_fn_arms_rows (patterns rest) with
+          | ok tail =>
+            rw [later] at ok
+            cases ok
+            exact .cons pat g (ih later)
+          | _ => rw [later] at ok; contradiction
         | refused => rw [g] at ok; contradiction
       | _ => rw [pat] at ok; contradiction
 
-theorem match_coverage_sound {arms : List KMatchArm} {out : List UInt64} {v : Value}
+theorem match_coverage_sound {arms : List KMatchArm} {v : Value}
     (wf : ∀ rows, Normalizes arms rows → WellFormed env rows [v])
-    (ok : __kayo_fn_match_coverage arms env = .ok (true, out)) :
+    (ok : __kayo_fn_covers env (patterns arms) = .ok true) :
     ∃ rows p, Normalizes arms rows ∧ ([p], false) ∈ rows ∧ Matches [p] [v] := by
-  have loop : __kayo_fn_match_coverage_loop arms 0 [] [] env = .ok (true, out) := by
-    change (KayoBody.lift (__kayo_fn_match_coverage_loop arms 0 [] [] env) :
-      KayoBody Unit Unit Empty _).run (fun _ => .timeout) = .ok (true, out) at ok
-    simp only [KayoProg.run, KayoProg.eval_lift] at ok
-    cases r : __kayo_fn_match_coverage_loop arms 0 [] [] env with
-    | ok pair => rw [r] at ok; exact ok
-    | _ => rw [r] at ok; contradiction
-  obtain ⟨rs, norm, no⟩ := coverage_rows loop
-  obtain ⟨p, hit⟩ := match_useful_sound (wf rs norm) no
-  exact ⟨rs, p, norm, hit⟩
+  unfold __kayo_fn_covers at ok
+  simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, Bind.bind, pure] at ok
+  cases r : __kayo_fn_arms_rows (patterns arms) with
+  | ok rows =>
+    simp only [r] at ok
+    cases u : __kayo_fn_match_useful rows [.Wild] env with
+    | ok useful =>
+      rw [u] at ok
+      cases useful with
+      | true => cases ok
+      | false =>
+        have norm := coverage_rows r
+        obtain ⟨p, hit⟩ := match_useful_sound (wf rows norm) u
+        exact ⟨rows, p, norm, hit⟩
+    | _ => rw [u] at ok; contradiction
+  | _ => rw [r] at ok; contradiction
 
 end KayoLangProofs

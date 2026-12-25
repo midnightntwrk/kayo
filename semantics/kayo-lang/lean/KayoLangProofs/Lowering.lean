@@ -11,7 +11,7 @@ set_option linter.unusedSimpArgs false
 /-!
 Lowering from `kayo-lang` to the Core IR preserves evaluation on `FragExpr` and `FragBlock`.
 
-Covered: unit, booleans, strings, unbounded integers, variables and constants, `!`, unary `-`,
+Covered: unit, booleans, strings, unbounded integers with or without their type, variables and constants, `!`, unary `-`,
 `&&`, `||`, `==>`, `+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `if`, blocks, and `let x: T = rhs`
 with `T` one of `Int`, `Bool`, `Str`, `Unit`.
 Not covered: calls, fixed-width integers, `/`, `%`, shifts, bit operators, `==`, `!=`,
@@ -55,6 +55,8 @@ inductive FragExpr : KExpr → Prop
   | boolFalse : FragExpr .BoolFalse
   | str (s : String) : FragExpr (.StrLit s)
   | int (n : Int) : FragExpr (.IntLit n)
+  | intAt (n : Int) : FragExpr (.Inst [.Int] (.IntLit n))
+  | negAt (n : Int) : FragExpr (.Inst [.Int] (.Neg (.IntLit n)))
   | var (x : String) : FragExpr (.Var x)
   | not {a : KExpr} : FragExpr a → FragExpr (.Not a)
   | neg {a : KExpr} : FragExpr a → FragExpr (.Neg a)
@@ -231,19 +233,17 @@ theorem lower_arith_inv {l : Nat} {op : String} {a b : KExpr} {ctx : LowerCtx} {
     unfold __kayo_body_lower_arith at h
     simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
       KayoProg.eval_err, KayoProg.eval_pure, lower_expr_request_eval, KayoBody.lift,
-      KayoProg.eval_lift] at h
-    ocases1 hw : __kayo_fn_operand_ty a b ctx.expected ctx at h
+      KayoProg.eval_lift, KayoProg.eval_kLift] at h
+    ocases1 hw : __kayo_fn_infer a ctx at h
     rename_i ow
     cases ow with
-    | none => simp [KayoProg.eval_pure] at h
+    | none => simp [__kayo_fn_needed_m13lower_to_core, KayoProg.eval_pure] at h
     | some w =>
-      dsimp only at h
+      simp only [__kayo_fn_needed_m13lower_to_core] at h
       cases hm : __kayo_fn_width_name w with
-      | none => rw [hm] at h; simp [KayoProg.eval_pure] at h
+      | none => simp [hm, KayoProg.eval_pure] at h
       | some mode =>
-        rw [hm] at h
-        dsimp only at h
-        simp only [KayoProg.eval_bind_op, KayoProg.eval_err, KayoProg.eval_pure,
+        simp only [hm, KayoProg.eval_bind_op, KayoProg.eval_err, KayoProg.eval_pure,
           lower_expr_request_eval] at h
         ocases ha : __kayo_fn_lower_expr_fuel l' a (__kayo_fn_expecting_ty ctx w) at h
         ocases hb : __kayo_fn_lower_expr_fuel l' b (__kayo_fn_expecting_ty ctx w) at h
@@ -263,8 +263,8 @@ theorem lower_compare_inv {l : Nat} {op : String} {a b : KExpr} {ctx : LowerCtx}
     unfold __kayo_body_lower_compare at h
     simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
       KayoProg.eval_err, KayoProg.eval_pure, lower_expr_request_eval, KayoBody.lift,
-      KayoProg.eval_lift] at h
-    ocases1 hw : __kayo_fn_operand_ty a b none ctx at h
+      KayoProg.eval_lift, KayoProg.eval_kLift] at h
+    ocases1 hw : __kayo_fn_infer a ctx at h
     rename_i w
     ocases ha : __kayo_fn_lower_expr_fuel l' a (__kayo_fn_expecting ctx w) at h
     ocases hb : __kayo_fn_lower_expr_fuel l' b (__kayo_fn_expecting ctx w) at h
@@ -288,7 +288,7 @@ theorem lower_if_inv {l : Nat} {e cond : KExpr} {t : KBlock} {f : Option KExpr} 
     unfold __kayo_body_lower_if at h
     simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
       KayoProg.eval_err, KayoProg.eval_pure, lower_expr_request_eval, lower_block_request_eval,
-      KayoBody.lift, KayoProg.eval_lift] at h
+      KayoBody.lift, KayoProg.eval_lift, KayoProg.eval_kLift] at h
     ocases1 hh : __kayo_fn_expected_or_inferred e ctx at h
     rename_i hint
     ocases hc : __kayo_fn_lower_expr_fuel l' cond
@@ -305,7 +305,7 @@ theorem lower_if_inv {l : Nat} {e cond : KExpr} {t : KBlock} {f : Option KExpr} 
       exact ⟨l', hint, _, _, _, _, rfl, hc, ht, hf, rfl⟩
     | none =>
       simp only [KayoProg.eval_bind_op, KayoProg.eval_err, KayoProg.eval_pure,
-        KayoProg.eval_lift] at h
+        KayoProg.eval_lift, KayoProg.eval_kLift] at h
       ocases1 hty : __kayo_fn_expr_ty (__kayo_fn_expecting ctx hint).expected
         (__kayo_fn_expecting ctx hint) at h
       cases h
@@ -372,7 +372,7 @@ theorem lower_let_head_inv {l : Nat} {p : KPat} {ty : KType} {rhs : KExpr} {ctx 
     unfold __kayo_body_lower_let_head at h
     simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
       KayoProg.eval_err, KayoProg.eval_pure, lower_expr_request_eval, KayoBody.lift,
-      KayoProg.eval_lift] at h
+      KayoProg.eval_lift, KayoProg.eval_kLift] at h
     ocases hr : __kayo_fn_lower_expr_fuel l' rhs (__kayo_fn_expecting ctx (some ty)) at h
     ocases1 hs : __kayo_fn_sig_ty ty ctx.env.nat_bounds at h
     ocases hp : __kayo_fn_lower_pattern p (some ty) ctx at h
@@ -387,7 +387,7 @@ theorem lower_pattern_var {x : String} {ty : Option KType} {ctx : LowerCtx}
   unfold __kayo_fn_lower_pattern at h
   rw [hk, lower_pattern_succ] at h
   unfold __kayo_body_lower_pattern at h
-  have pat : __kayo_fn_lower_pat_in (.Var x) (__kayo_fn_known_opt ty)
+  have pat : __kayo_fn_lower_pat_in (.Var x) ty
       { outer := ctx, binders := KayoMap.empty, seed := KayoMap.empty } =
       .ok (.ok (.Bind (.Id ctx.next_id),
         { outer := { ctx with next_id := ctx.next_id + 1 },
@@ -396,11 +396,17 @@ theorem lower_pattern_var {x : String} {ty : Option KType} {ctx : LowerCtx}
     KayoProg.eval_err, KayoProg.eval_pure, KayoBody.lift, KayoProg.eval_lift, pat] at h
   have entries : (KayoMap.empty.insert x ctx.next_id : KayoMap String Int).entries =
       [(x, ctx.next_id)] := rfl
-  simp only [entries, List.foldlM, KayoProg.eval_bind_op, KayoProg.eval_pure] at h
-  ocases1 hl : __kayo_fn_inferred_locals (.Var x) (__kayo_fn_known_opt ty) ctx.env
-    (ctx.types.remove x) at h
-  cases h
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  cases ty with
+  | none =>
+    simp only [entries, List.foldlM, KayoProg.eval_bind_op, KayoProg.eval_pure] at h
+    cases h
+    exact ⟨rfl, rfl, rfl, rfl⟩
+  | some t =>
+    simp only [entries, List.foldlM, KayoProg.eval_bind_op, KayoProg.eval_err, KayoProg.eval_pure,
+      KayoProg.eval_lift, KayoProg.eval_kLift] at h
+    ocases hb : __kayo_fn_pat_binds ctx.env.typing (.Var x) t KayoMap.empty at h
+    cases h
+    exact ⟨rfl, rfl, rfl, rfl⟩
 
 theorem sig_ty_simple {ty : KType} (nats : KayoMap String Int) (simple : simpleTy ty) :
     ∃ atom, __kayo_fn_sig_ty ty nats = .ok (.Atom atom) ∧
@@ -436,7 +442,7 @@ theorem lower_var_inv {x : String} {ctx : LowerCtx} {c : CoreExpr}
   cases hg : ctx.vars.get x with
   | some id =>
     simp only [hg, KayoProg.run_bind, KayoBody.lift, KayoProg.run_lift, KayoProg.run_pure] at h
-    ocases1 ht : __kayo_fn_expr_ty (ctx.types.get x) ctx at h
+    ocases1 ht : __kayo_fn_expr_ty (ctx.env.typing.vars.get x) ctx at h
     cases h
     exact .inl ⟨id, _, rfl, rfl⟩
   | none =>
@@ -445,7 +451,7 @@ theorem lower_var_inv {x : String} {ctx : LowerCtx} {c : CoreExpr}
     | true =>
       simp only [hg, hc, ite_true, KayoProg.run_bind, KayoBody.lift, KayoProg.run_lift,
         KayoProg.run_pure] at h
-      ocases1 ht : __kayo_fn_expr_ty (ctx.types.get x) ctx at h
+      ocases1 ht : __kayo_fn_expr_ty (ctx.env.typing.vars.get x) ctx at h
       cases h
       exact .inr ⟨rfl, rfl, _, rfl⟩
 
@@ -880,7 +886,7 @@ theorem lower_neg_inv {a : KExpr} (fa : FragExpr a)
     unfold __kayo_body_lower_expr at hl
     simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
       KayoProg.eval_err, KayoProg.eval_pure, lower_expr_request_eval, KayoBody.lift,
-      KayoProg.eval_lift] at hl
+      KayoProg.eval_lift, KayoProg.eval_kLift] at hl
     ocases hla : __kayo_fn_lower_expr_fuel l _ ctx at hl
     ocases1 hh : __kayo_fn_expected_or_inferred _ ctx at hl
     ocases1 hty : __kayo_fn_expr_ty _ ctx at hl
@@ -924,6 +930,41 @@ theorem neg_ok (ih : ExprOk k) {a : KExpr} (fa : FragExpr a)
       | fault code code' =>
         cases hs
         exact ⟨m1 + 1, _, by ir_shape; exact Ir.eval_unary_error _ _ _ _ _ _ _ h1, .fault _ _⟩
+
+theorem at_ok (ih : ExprOk k) {a : KExpr} {n : Int} (lit : a = .IntLit n ∨ a = .Neg (.IntLit n))
+    (hl : KayoProg.run (__kayo_body_lower_expr (.Inst [.Int] a) ctx)
+      (runFuel kayo_lower_all_step l) = .ok (.ok c))
+    (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
+    (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Inst [.Int] a) w env effs)
+      (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
+    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+  have frag : FragExpr a := by
+    rcases lit with rfl | rfl
+    · exact .int n
+    · exact .neg (.int n)
+  unfold __kayo_body_lower_expr at hl
+  simp only [KayoBody.finish, KayoProg.run_finish, lower_inst_request_eval] at hl
+  ocases hi : __kayo_fn_lower_inst_fuel l [.Int] a ctx at hl
+  cases hl
+  cases l with
+  | zero => cases hi
+  | succ l' =>
+    have hla : __kayo_fn_lower_expr_fuel l' a (__kayo_fn_expecting_ty ctx .Int) = .ok (.ok c) := by
+      rw [lower_inst_succ] at hi
+      unfold __kayo_body_lower_inst at hi
+      rcases lit with rfl | rfl <;>
+        simp only [KayoBody.finish, KayoProg.run_finish, lower_expr_request_eval] at hi <;>
+        ocases he : __kayo_fn_lower_expr_fuel l' _ (__kayo_fn_expecting_ty ctx .Int) at hi <;>
+        cases hi <;> rfl
+    refine ih frag hla modes (sim.of_eq rfl rfl rfl) (effs := effs) ?_
+    unfold __kayo_body_eval_expr_eff at hs
+    rcases lit with rfl | rfl
+    · have at_int : __kayo_fn_literal_at .Int (.IntLit n) = .ok (.IntLit n) := rfl
+      simpa only [KayoProg.run_bind, KayoBody.lift, KayoProg.run_lift, KayoProg.run_kLift,
+        __kayo_fn_strip_inst, at_int, eval_expr_eff_request_run] using hs
+    · have at_int : __kayo_fn_literal_at .Int (.Neg (.IntLit n)) = .ok (.Neg (.IntLit n)) := rfl
+      simpa only [KayoProg.run_bind, KayoBody.lift, KayoProg.run_lift, KayoProg.run_kLift,
+        __kayo_fn_strip_inst, at_int, eval_expr_eff_request_run] using hs
 
 theorem if_ok (ihe : ExprOk k) (ihb : BlockOk k) {cnd : KExpr} {t : KBlock} {f : Option KExpr}
     (fc : FragExpr cnd) (ft : FragBlock t) (ff : ∀ x, f = some x → FragExpr x)
@@ -1175,6 +1216,8 @@ theorem all_ok (n : Nat) : ExprOk n ∧ BlockOk n := by
       | boolFalse => exact false_ok hl hs
       | str s => exact str_ok hl hs
       | int n => exact int_ok hl modes hs
+      | intAt n => exact at_ok ihe (.inl rfl) hl modes sim hs
+      | negAt n => exact at_ok ihe (.inr rfl) hl modes sim hs
       | var x => exact var_ok hl sim hs
       | not fa => exact not_ok ihe fa hl modes sim hs
       | neg fa => exact neg_ok ihe fa hl modes sim hs
@@ -1283,7 +1326,7 @@ theorem SimVal.unique {v : KVal} {a b : IrSpec.CoreVal} (ha : SimVal v a) (hb : 
 namespace Examples
 
 def ctx : LowerCtx :=
-  { vars := .empty, types := .empty, next_id := 0, consts := .empty,
+  { vars := .empty, next_id := 0, consts := .empty,
     env := emptyCheckEnv, expected := none }
 
 def world : IrSpec.World := { constants := .empty, functions := .empty, hooks := [], decls := [] }
@@ -1317,8 +1360,12 @@ theorem disagrees {x : IrSpec.CoreExpr} {flow : EvalFlow} {r : Except IrSpec.Exi
   cases eval'
   exact differ sim
 
+def int (n : Int) : KExpr := .Inst [.Int] (.IntLit n)
+
 def ifSum : KExpr :=
-  .If (.Wrap (.Lt (.IntLit 1) (.IntLit 2))) (.Tail (.Add (.IntLit 1) (.IntLit 2))) (some (.IntLit 0))
+  .If (.Wrap (.Lt (int 1) (int 2))) (.Tail (.Add (int 1) (int 2))) (some (int 0))
+
+example : __kayo_fn_verify_expr ctx.env.typing ifSum none = .ok (.ok .Int) := rfl
 
 example : ∃ c effs, __kayo_fn_lower_expr_fuel 8 ifSum ctx = .ok (.ok c) ∧
     source ifSum = .ok (.Ok (.Int .Int 3), effs) ∧ target c = .ok (.ok (.Num "Int" 3)) :=
@@ -1330,7 +1377,7 @@ example : ∃ c, __kayo_fn_lower_expr_fuel 8 ifSum ctx = .ok (.ok c) ∧
       ∃ c, __kayo_fn_lower_expr_fuel 8 ifSum ctx = .ok (.ok c) ∧ IntModes c :=
     ⟨_, rfl, by int_modes⟩
   have frag : FragExpr ifSum :=
-    (.ite (.lt (.int 1) (.int 2)) (.tail (.add (.int 1) (.int 2))) (.int 0))
+    (.ite (.lt (.intAt 1) (.intAt 2)) (.tail (.add (.intAt 1) (.intAt 2))) (.intAt 0))
   exact ⟨c, lowered, lower_expr_preserves_eval (out := (.Ok (.Int .Int 3), _)) frag lowered modes sim
     (rfl : source ifSum = _)⟩
 

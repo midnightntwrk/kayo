@@ -21,4 +21,6 @@ public import Spec.LowerToCoreEqns
 public import Spec.Main
 public import Spec.Syntax
 public import Spec.Tyforms
+public import Spec.Usefulness
+public import Spec.UsefulnessEqns
 public import Spec.Verify

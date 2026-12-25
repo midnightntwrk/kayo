@@ -25,9 +25,9 @@ def protects (name : String) : List KTapeDiff → Prop
   | .Write k _ _ :: rest => k ≠ name ∧ protects name rest
 
 theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (Bool × KType))
-    (env : CheckEnv) (emits : Bool) (hooks : KayoSet String) (ds : List KTapeDiff)
+    (env : CheckEnv) (ds : List KTapeDiff)
     (ro : decls.get name = some (true, ty))
-    (ok : __kayo_fn_check_rule_diffs ds decls env emits hooks = .ok (.ok ())) :
+    (ok : __kayo_fn_check_rule_diffs ds decls env = .ok (.ok ())) :
     protects name ds := by
   induction ds with
   | nil => trivial
@@ -35,17 +35,15 @@ theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (B
     cases d with
     | Read k p =>
       rw [__kayo_fn_check_rule_diffs] at ok
-      simp only [KayoProg.run, KayoProg.eval_finish, KayoProg.eval_bind, KayoProg.eval_err,
-        KayoProg.eval_lift, Bind.bind, pure] at ok
+      simp only [KayoProg.run, KayoProg.eval_finish, pure] at ok
       cases h : decls.contains k <;> rw [h] at ok
       · cases ok
       apply ih
-      cases ht : __kayo_fn_check_rule_diffs ds decls env emits hooks <;>
+      cases ht : __kayo_fn_check_rule_diffs ds decls env <;>
         rw [ht] at ok <;> first | exact ok | contradiction
     | Write k p rhs =>
       rw [__kayo_fn_check_rule_diffs] at ok
-      simp only [KayoProg.run, KayoProg.eval_finish, KayoProg.eval_bind, KayoProg.eval_err,
-        KayoProg.eval_lift, Bind.bind, pure] at ok
+      simp only [KayoProg.run, KayoProg.eval_finish, pure] at ok
       cases h : decls.get k with
       | none =>
         rw [h] at ok
@@ -57,17 +55,12 @@ theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (B
         case true => cases ok
         dsimp only at ok
         refine ⟨(fun e => by rw [e, ro] at h; cases h), ih ?_⟩
-        cases he : __kayo_fn_check_expr_static rhs { env with expected_ty := t } true true emits hooks with
+        cases he : __kayo_fn_check_expr rhs env with
         | ok r =>
           cases r <;> rw [he] at ok
           case error => cases ok
-          cases hc : __kayo_fn_check_expected rhs t env with
-          | ok rc =>
-            cases rc <;> rw [hc] at ok
-            case error => cases ok
-            cases ht : __kayo_fn_check_rule_diffs ds decls env emits hooks <;>
-              rw [ht] at ok <;> first | exact ok | contradiction
-          | _ => rw [hc] at ok; contradiction
+          cases ht : __kayo_fn_check_rule_diffs ds decls env <;>
+            rw [ht] at ok <;> first | exact ok | contradiction
         | _ => rw [he] at ok; contradiction
 
 abbrev Run := kayo_apply_rule_writes_effIn → Outcome kayo_apply_rule_writes_effOut
@@ -158,10 +151,10 @@ theorem writes_preserve (name : String) (tys : KayoMap String KType) (w : EvalWo
           exact (ih _ effs1 n rest call).trans (other_tape before k name pruned ne)
 
 theorem readonly_preserved (name : String) (ty : KType) (decls : KayoMap String (Bool × KType))
-    (ctx : CheckEnv) (emits : Bool) (hooks : KayoSet String) (ds : List KTapeDiff)
+    (ctx : CheckEnv) (ds : List KTapeDiff)
     (tys : KayoMap String KType) (w : EvalWorld) (env before after effs effs' : Tapes)
     (ro : decls.get name = some (true, ty))
-    (ok : __kayo_fn_check_rule_diffs ds decls ctx emits hooks = .ok (.ok ()))
+    (ok : __kayo_fn_check_rule_diffs ds decls ctx = .ok (.ok ()))
     (hit : __kayo_fn_apply_rule_writes_eff ds tys before w env effs = .ok (.ok after, effs')) :
     after.get name = before.get name := by
   unfold __kayo_fn_apply_rule_writes_eff __kayo_fn_apply_rule_writes_eff_fuel at hit
@@ -170,7 +163,7 @@ theorem readonly_preserved (name : String) (ty : KType) (decls : KayoMap String 
   change Outcome.ok _ = _ at ret
   cases ret
   exact writes_preserve name tys w env before after effs effs' ds defaultFuel
-    (checked_protects name ty decls ctx emits hooks ds ro ok) call
+    (checked_protects name ty decls ctx ds ro ok) call
 
 theorem first_enabled (sm : SealedMachine) (r : SealedRule) (rs : List SealedRule)
     (cur next value : KVal) (w : EvalWorld) (n : Nat) (auto : r.has_params = false)

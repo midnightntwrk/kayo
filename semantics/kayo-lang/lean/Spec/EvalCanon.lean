@@ -9,6 +9,7 @@ public import Spec.KayoRegexAstCanon
 public import Spec.KayoRegexRegexCanon
 public import Spec.LimitsCanon
 public import Spec.TyformsCanon
+public import Spec.UsefulnessCanon
 public import Spec.VerifyCanon
 
 @[expose] public section

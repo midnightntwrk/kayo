@@ -8,20 +8,17 @@ open Bridge
 
 def nestedOr := KPat.Tuple (.Or (.Var "x") .Wild) (.Single (.Var "x"))
 def duplicateField := KPat.Struct "S" (.Cons (.Field "b" .Wild) (.Single (.Field "b" .BoolTrue)))
-def recordEnv : CheckEnv :=
-  { emptyCheckEnv with struct_fields := KayoMap.empty.insert "S" [.Field "b" .Bool] }
 
 set_option maxRecDepth 8192 in
 theorem nested_or_rejected :
-    __kayo_fn_check_match_arms_static [arm nestedOr] none emptyCheckEnv
-      false false false .empty = .ok (.error "or-pat-binder-mismatch") ∧
+    __kayo_fn_pattern emptyEnv nestedOr (.Tuple .Bool (.Single .Bool)) .empty
+      (__kayo_fn_new_elab emptyEnv) = .ok (.error "or-pat-binder-mismatch") ∧
     __kayo_fn_match_pat nestedOr (.Tuple (.Bool true) (.Bool false)) .empty = .ok none := by
   exact ⟨rfl, rfl⟩
 
 set_option maxRecDepth 8192 in
 theorem duplicate_field_rejected :
-    __kayo_fn_check_match_arms_static [arm duplicateField] none recordEnv
-      false false false .empty = .ok (.error "duplicate-pattern-field") ∧
+    __kayo_fn_check_pattern duplicateField emptyCheckEnv = .ok (.error "duplicate-pattern-field") ∧
     __kayo_fn_match_pat duplicateField (.Struct "S" (KayoMap.empty.insert "b" (.Bool false)))
       .empty = .ok none := by
   exact ⟨rfl, rfl⟩
@@ -29,28 +26,29 @@ theorem duplicate_field_rejected :
 variable {env : CheckEnv} {p : KPat} {v : KVal} {t : Value} {xs : Names}
   {a : Alts} {wh : Option KBlock} {rows : Matrix} {m : MPat}
 
-theorem unguarded_origin (eq : __kayo_fn_arm_rows a wh = .ok rows)
+theorem unguarded_origin (eq : __kayo_fn_arm_rows a wh.isSome = .ok rows)
     (mem : ([m], false) ∈ rows) : wh = none ∧ Has a m := by
   induction a generalizing rows with
   | nil => cases eq; contradiction
   | cons head tail ih =>
     obtain ⟨q, bs, op⟩ := head
     rw [__kayo_fn_arm_rows] at eq
-    cases g : __kayo_fn_row_is_guarded bs op wh <;> rw [g] at eq <;> try contradiction
-    cases r : __kayo_fn_arm_rows tail wh <;> rw [r] at eq <;> try contradiction
-    cases eq
-    rcases List.mem_cons.mp mem with e | h
-    · cases e
-      cases wh with
-      | some => cases g
-      | none => exact ⟨rfl, _, .head _⟩
-    obtain ⟨w, i, hi⟩ := ih r h
-    exact ⟨w, i, .tail _ hi⟩
+    cases r : __kayo_fn_arm_rows tail wh.isSome <;> rw [r] at eq <;>
+      cases wh <;> cases op <;> cases q : __kayo_fn_repeated bs <;>
+      simp only [Option.isSome, Bind.bind, KayoRes.bind, pure, KayoLift.kLift, q, ↓reduceIte,
+        Bool.false_eq_true] at eq <;> try contradiction
+    all_goals cases eq
+    all_goals rcases List.mem_cons.mp mem with e | h
+    all_goals first | cases e | skip
+    all_goals first
+      | exact ⟨rfl, _, .head _⟩
+      | obtain ⟨w, i, hi⟩ := ih r h
+        exact ⟨w, i, .tail _ hi⟩
 
 theorem normalize_pat_matches_implies_eval_match_pat
     (wf : Fits env defaultFuel xs (pat p v t))
     (norm : __kayo_fn_normalize_pat p = .ok a)
-    (guard : __kayo_fn_arm_rows a wh = .ok rows)
+    (guard : __kayo_fn_arm_rows a wh.isSome = .ok rows)
     (mem : ([m], false) ∈ rows) (hit : Matches [m] [t]) :
     ∃ bound, __kayo_fn_match_pat p v .empty = .ok (some bound) := by
   have origin : FromPat p m := by
@@ -207,12 +205,10 @@ theorem dispatch_available {effs : Bindings} (core : CoreArms env v t arms) (ava
               by simpa using c, by simpa using h⟩
           · exact .inr ⟨code, ⟨.Arm p wh rhs :: pre, q, g, b, tail, by simp [eq], by simpa using c⟩, h⟩
 
-variable {red : List UInt64}
-
 theorem exhaustive_dispatch {effs : Bindings}
-    (layout : ∀ rs, Normalizes arms rs → WellFormed env rs [t])
+    (layout : ∀ rs, Normalizes arms rs → WellFormed env.typing rs [t])
     (core : CoreArms env v t arms)
-    (coverage : __kayo_fn_match_coverage arms env = .ok (true, red))
+    (coverage : __kayo_fn_covers env.typing (patterns arms) = .ok true)
     (fuel : arms.length ≤ defaultFuel) (guards : GuardsReady defaultFuel arms v w e) :
     Dispatched defaultFuel arms v w e effs (__kayo_fn_eval_match_arms_eff arms v w e effs) := by
   obtain ⟨_, _, norm, mem, hit⟩ := match_coverage_sound layout coverage
@@ -225,9 +221,9 @@ def BodiesSafe (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e effs : Bind
       .ok (.Refused "non-exhaustive-match", effs')
 
 theorem exhaustive_check_never_non_exhaustive {effs effs' : Bindings}
-    (layout : ∀ rs, Normalizes arms rs → WellFormed env rs [t])
+    (layout : ∀ rs, Normalizes arms rs → WellFormed env.typing rs [t])
     (core : CoreArms env v t arms)
-    (coverage : __kayo_fn_match_coverage arms env = .ok (true, red))
+    (coverage : __kayo_fn_covers env.typing (patterns arms) = .ok true)
     (fuel : arms.length ≤ defaultFuel) (guards : GuardsReady defaultFuel arms v w e)
     (safe : ¬ GuardRefused defaultFuel arms v w e "non-exhaustive-match")
     (bodies : BodiesSafe arms v w e effs) :
@@ -248,12 +244,11 @@ def boolArms := [arm .BoolTrue, arm .BoolFalse]
 
 set_option maxRecDepth 8192 in
 theorem boolean_dispatch (b : Bool) (w : EvalWorld) (e effs effs' : Bindings) :
-    __kayo_fn_check_match_arms_static boolArms (some .Bool) emptyCheckEnv
-      false false false .empty = .ok (.ok ()) ∧
-    __kayo_fn_match_coverage boolArms emptyCheckEnv = .ok (true, []) ∧
+    __kayo_fn_check_expr (.Match (.Wrap .BoolTrue) boolArms) emptyCheckEnv = .ok (.ok ()) ∧
+    __kayo_fn_covers emptyCheckEnv.typing (patterns boolArms) = .ok true ∧
     Selected defaultFuel boolArms (.Bool b) w e effs (__kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs) ∧
     __kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs ≠ .ok (.Refused "non-exhaustive-match", effs') := by
-  have coverage : __kayo_fn_match_coverage boolArms emptyCheckEnv = .ok (true, []) := by
+  have coverage : __kayo_fn_covers emptyCheckEnv.typing (patterns boolArms) = .ok true := by
     decide +kernel
   have unguarded (pre p g rhs tail) (eq : boolArms = pre ++ .Arm p (some g) rhs :: tail) : False := by
     have mem : KMatchArm.Arm p (some g) rhs ∈ boolArms := eq ▸ List.mem_append_right _ (.head _)
