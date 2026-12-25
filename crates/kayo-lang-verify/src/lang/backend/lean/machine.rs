@@ -1008,7 +1008,7 @@ fn emit_machine_step_and_proof(out: &mut String, m: &CoreMachine) {
         let call = format!("{n}_rule_{rn} hooks c");
         let _ = writeln!(
             out,
-            "  | rule_{rn} {{out : KayoStepOut {n}Cfg {ev}}} (hit : {call} = out.toRule) : {n}AutoFrom hooks c {rem} out"
+            "  | rule_{rn} {{out : KayoStepOut {n}Cfg {ev}}} (hit : {call} = KayoStepOut.toRule out) : {n}AutoFrom hooks c {rem} out"
         );
         let _ = writeln!(
             out,
@@ -1111,13 +1111,13 @@ section
 variable {{hooks : __KayoHooks}} {{c c' c₁ c₂ : {n}Cfg}} {{ev ev₁ ev₂ : Option {ev}}} {{code : String}}
 
 theorem {n}_auto_from_sound {{out : KayoStepOut {n}Cfg {ev}}}
-    (h : {n}_step_fn hooks c = out.toRule) : {n}AutoFrom hooks c {rule_count} out := by
+    (h : {n}_step_fn hooks c = KayoStepOut.toRule out) : {n}AutoFrom hooks c {rule_count} out := by
   unfold {n}_step_fn at h
 {sound_steps}  unfold {n}_step_from at h
   cases out <;> cases h
 
 theorem {n}_auto_from_complete {{k : Nat}} {{out : KayoStepOut {n}Cfg {ev}}}
-    (h : {n}AutoFrom hooks c k out) : {n}_step_from hooks c k = out.toRule := by
+    (h : {n}AutoFrom hooks c k out) : {n}_step_from hooks c k = KayoStepOut.toRule out := by
 {auto_complete_body}
 
 theorem {n}_step_sound (h : {n}_step_fn hooks c = .ok (c', ev)) : {n}AutoStep hooks c ev c' :=
@@ -1142,12 +1142,12 @@ theorem {n}_step_timeout_complete (h : {n}Step hooks c .auto .timeout) : {n}_ste
   | auto ha => exact {n}_auto_from_complete ha
 
 theorem {n}_labeled_step_sound {{lbl : {n}Label}} {{out : KayoStepOut {n}Cfg {ev}}}
-    (h : {n}_eval_label hooks c lbl = out.toRule) : {n}Step hooks c lbl out := by
+    (h : {n}_eval_label hooks c lbl = KayoStepOut.toRule out) : {n}Step hooks c lbl out := by
   cases lbl with
 {labeled_sound_arms}
 theorem {n}_labeled_step_complete {{lbl : {n}Label}} {{out : KayoStepOut {n}Cfg {ev}}}
     (h : {n}Step hooks c lbl out) :
-    {n}_eval_label hooks c lbl = out.toRule := by
+    {n}_eval_label hooks c lbl = KayoStepOut.toRule out := by
   unfold {n}_eval_label
   cases h with
 {complete_labeled}
