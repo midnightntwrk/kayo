@@ -5424,6 +5424,108 @@ law b_law: forall x: U64. add(0, x) == x using arith@"1.0.0";
     }
 
     #[test]
+    fn unreferenced_effect_premise_does_not_prove_bogus_law_on_both_paths() {
+        let core = elaborate_spec(
+            "effect Unref {
+                fn read(a: U8) -> U8;
+                premise bad: forall a: U8. false;
+            }
+            law bogus: 1 == 2;",
+        )
+        .expect("elaborate");
+        assert!(assumed_premises(&core).contains("Unref::bad"));
+        let roots = [(DeclNamespace::Law, "bogus".to_owned())];
+        let (_, admission) = z3_slice(&core, &roots).expect("slice");
+        assert_eq!(admission.admitted_laws, ["bogus"]);
+        assert!(
+            !admission.assumed_premises.contains(&"Unref::bad".to_owned()),
+            "{admission:?}"
+        );
+        if !z3_available() {
+            return;
+        }
+        let full = prove_core_laws_with_z3(&core).expect("z3 full");
+        assert!(!law_names(&full).contains(&"Unref::bad"));
+        assert_eq!(
+            status(&full, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            full.laws
+        );
+        let (sliced, _) = prove_slice_with_z3(&core, &roots).expect("z3 slice");
+        assert!(!law_names(&sliced).contains(&"Unref::bad"));
+        assert_eq!(
+            status(&sliced, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            sliced.laws
+        );
+    }
+
+    #[test]
+    fn machine_implementing_effect_passes_z3_program_without_injecting_effect_premises() {
+        let core = elaborate_spec(
+            "effect Eff {
+                fn op(a: U8) -> U8;
+                premise bad: forall a: U8. false;
+                law refl: forall a: U8. a == a;
+            }
+            pub abi Ping {
+                fn ping(a: U8) -> U8;
+                law abi_ok: forall a: U8. a == a;
+            }
+            machine M : Eff {
+                rule op(a: U8) -> U8 = a;
+            }
+            machine Both : Ping, Eff {
+                rule ping(a: U8) -> U8 = a;
+                rule op(a: U8) -> U8 = a;
+            }
+            law bogus: 1 == 2;",
+        )
+        .expect("elaborate");
+        let program = z3_program(&core).expect("z3_program accepts machine : Eff");
+        let assumed = assumed_premises(&program);
+        assert!(assumed.contains("Eff::bad"), "{assumed:?}");
+        let smt_names: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let hoisted_ping = abi_law_name("Ping", "Both", "abi_ok");
+        assert!(smt_names.contains(hoisted_ping.as_str()), "{smt_names:?}");
+        assert!(!smt_names.contains(abi_law_name("Eff", "M", "bad").as_str()));
+        assert!(!smt_names.contains(abi_law_name("Eff", "M", "refl").as_str()));
+
+        let roots = [
+            (DeclNamespace::Machine, "M".to_owned()),
+            (DeclNamespace::Law, "bogus".to_owned()),
+        ];
+        let (_, admission) = z3_slice(&core, &roots).expect("slice");
+        assert!(admission.admitted_laws.contains(&"bogus".to_owned()));
+        assert!(!admission.admitted_laws.contains(&"Eff::bad".to_owned()));
+
+        if !z3_available() {
+            return;
+        }
+        let full = prove_core_laws_with_z3(&core).expect("z3 full");
+        assert!(!law_names(&full).contains(&"Eff::bad"));
+        assert_eq!(
+            status(&full, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            full.laws
+        );
+        assert_eq!(status(&full, "Eff::refl"), LawProofStatus::Proved);
+        assert_eq!(status(&full, &hoisted_ping), LawProofStatus::Proved);
+
+        let (sliced, _) = prove_slice_with_z3(&core, &roots).expect("z3 slice");
+        assert!(!law_names(&sliced).contains(&"Eff::bad"));
+        assert_eq!(
+            status(&sliced, "bogus"),
+            LawProofStatus::Refuted,
+            "{:?}",
+            sliced.laws
+        );
+    }
+
+    #[test]
     fn z3_lowers_instantiated_const_nat_machines_and_refuses_open_templates() {
         let lanes = "machine Lanes<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } }
 law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
