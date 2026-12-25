@@ -2572,22 +2572,36 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         verify_expr(&t.body, &[], &empty, &ctx)?;
     }
     verify_core_v2(core, &ctx)?;
-    for l in core
+    for (l, owner_generics) in core
         .laws
         .iter()
-        .chain(core.hooks.iter().flat_map(|h| &h.laws))
-        .chain(core.abis.iter().flat_map(|h| &h.laws))
-        .chain(core.law_groups.iter().flat_map(|g| &g.laws))
+        .map(|l| (l, &[][..]))
+        .chain(
+            core.hooks
+                .iter()
+                .flat_map(|h| h.laws.iter().map(move |l| (l, h.generic_params.as_slice()))),
+        )
+        .chain(
+            core.abis
+                .iter()
+                .flat_map(|h| h.laws.iter().map(move |l| (l, h.generic_params.as_slice()))),
+        )
+        .chain(
+            core.law_groups
+                .iter()
+                .flat_map(|g| g.laws.iter().map(|l| (l, &[][..]))),
+        )
     {
         let mut scope: BTreeSet<u32> = l.inputs.values().copied().collect();
         match &l.body {
             LawBody::ForallVal { params, body } => {
                 for p in params {
+                    verify_type_expr(&p.ty, owner_generics, &ctx)?;
                     scope.insert(p.id);
                 }
-                verify_expr(body, &[], &scope, &ctx)?;
+                verify_expr(body, owner_generics, &scope, &ctx)?;
             }
-            LawBody::Expr(e) => verify_expr(e, &[], &scope, &ctx)?,
+            LawBody::Expr(e) => verify_expr(e, owner_generics, &scope, &ctx)?,
             LawBody::Steps { machine, body, .. } | LawBody::Runs { machine, body, .. } => {
                 let params = ctx.machines.get(machine.as_str()).copied().unwrap_or_default();
                 verify_expr(body, params, &scope, &ctx)?;

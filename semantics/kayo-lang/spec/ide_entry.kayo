@@ -1,5 +1,5 @@
 import ide::{diag, hover, refs, symbols};
-import kayo_ide::ide::{IdeCore, IdeDiag, IdeHover, IdeHoverProvider, IdeRef, IdeSymbol};
+import kayo_ide::ide::{IdeCore, IdeHoverProvider};
 
 pub machine KayoIde : IdeCore, IdeHoverProvider {
     rule diag = diag;

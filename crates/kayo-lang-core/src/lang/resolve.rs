@@ -1861,14 +1861,21 @@ impl NameResolver<'_, '_> {
     }
 
     fn rule(&mut self, r: &RuleDecl) -> Result<(), LangError> {
-        if let Some((target, span)) = &r.delegate {
+        if r.ret_expr.is_none()
+            && let Some((target, span)) = &r.delegate
+        {
             self.visible(target, *span, &[Ns::Value, Ns::Query, Ns::Mapping, Ns::Grammar])?;
         }
-        if let Some(ty) = &r.ret_ty {
+        if r.delegate.is_none()
+            && !r.infer_ret_ty
+            && let Some(ty) = &r.ret_ty
+        {
             self.ty(ty, r.span)?;
         }
         for (name, ty) in r.input.iter().chain(&r.extra_inputs) {
-            self.ty(ty, r.span)?;
+            if r.delegate.is_none() {
+                self.ty(ty, r.span)?;
+            }
             self.bind_name(name, r.span)?;
         }
         if let Some(st) = &r.state_trans {
@@ -2547,5 +2554,91 @@ mod tests {
             before.import_pins_for(&roots, "stdlib"),
             after.import_pins_for(&roots, "stdlib")
         );
+    }
+
+    #[test]
+    fn point_free_delegation_does_not_require_reimporting_effect_types() {
+        let ws = TempWorkspace::new("point-free-qual");
+        ws.write(
+            "impl_ide.kayo",
+            r"
+import kayo_ide::ide::{IdeDiag, IdeHover, IdeRef, IdeSymbol};
+
+pub fn my_diag(files: List<(Str, Str)>) -> List<IdeDiag> { [] }
+pub fn my_symbols(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }
+pub fn my_refs(files: List<(Str, Str)>) -> List<IdeRef> { [] }
+pub fn my_hover(files: List<(Str, Str)>, uri: Str, off: U64) -> Option<IdeHover> { Option::None }
+",
+        );
+        let entry = ws.write(
+            "entry.kayo",
+            r"
+import impl_ide::{my_diag, my_hover, my_refs, my_symbols};
+import kayo_ide::ide::{IdeCore, IdeHoverProvider};
+
+struct IdeDiag { local_shadow: U64 }
+
+pub machine MinimalIde : IdeCore, IdeHoverProvider {
+    rule diag = my_diag;
+    rule symbols = my_symbols;
+    rule refs = my_refs;
+    rule hover = my_hover;
+}
+",
+        );
+        let core = load(&entry)
+            .expect("point-free delegation should compile without importing IdeDiag/IdeSymbol/IdeRef/IdeHover");
+        assert!(core.fns.iter().any(|f| f.name == "__tool__MinimalIde__diag"));
+        assert!(core.fns.iter().any(|f| f.name == "__tool__MinimalIde__hover"));
+
+        let inferred_ret = ws.write(
+            "inferred_ret.kayo",
+            r"
+import impl_ide::{my_diag, my_refs, my_symbols};
+import kayo_ide::ide::{IdeCore};
+
+pub machine InferredRetIde : IdeCore {
+    rule diag(files: List<(Str, Str)>) = my_diag(files);
+    rule symbols = my_symbols;
+    rule refs = my_refs;
+}
+",
+        );
+        load(&inferred_ret)
+            .expect("omitted return type rule should inherit IdeCore return type without re-importing IdeDiag");
+
+        let explicit_missing_ret = ws.write(
+            "explicit_missing_ret.kayo",
+            r"
+import impl_ide::{my_diag, my_refs, my_symbols};
+import kayo_ide::ide::{IdeCore};
+
+pub machine BadExplicitRet : IdeCore {
+    rule diag(files: List<(Str, Str)>) -> List<IdeDiag> = my_diag(files);
+    rule symbols = my_symbols;
+    rule refs = my_refs;
+}
+",
+        );
+        let err = load(&explicit_missing_ret)
+            .expect_err("explicitly written unimported return type must still be rejected");
+        assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
+
+        let missing_iface_arg = ws.write(
+            "missing_iface_arg.kayo",
+            r"
+import impl_ide::{my_diag};
+import kayo_fmt::fmt::{Formatter};
+
+pub machine BadGenericArg : Formatter<IdeDiag> {
+    rule parse = my_diag;
+    rule unparse = my_diag;
+    rule fmt = my_diag;
+}
+",
+        );
+        let err = load(&missing_iface_arg)
+            .expect_err("unimported type argument on machine interface must still be rejected");
+        assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
     }
 }

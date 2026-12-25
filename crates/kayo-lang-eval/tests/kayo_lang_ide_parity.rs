@@ -9,40 +9,78 @@ use kayo_lang_core::lang::ide::{
     GenericDslEngine, IdeDiagnostic, IdeRange, IdeSeverity, WorkspaceEngine,
 };
 use kayo_lang_core::lang::ide_contract::IdeSemanticProvider;
+use kayo_lang_core::lang::manifest::{IdeManifestSpec, KayoManifest};
 use kayo_lang_eval::lang::core_eval::{EvalOutcome, eval_program_all_tests};
 use kayo_lang_eval::lang::ide_provider::{CoreEvalIdeProvider, ide_hooks_use_span_of};
-use kayo_lang_eval::lang::project::{LoadedProject, load_ide_project, load_project};
+use kayo_lang_eval::lang::project::load_project;
+use kayo_lang_eval::lang::tool_registry::{
+    DiscoveredToolHandler, discover_project_tools, select_handler_for_effect,
+};
 
-fn kayo_spec_project() -> &'static LoadedProject {
-    static PROJECT: OnceLock<LoadedProject> = OnceLock::new();
-    PROJECT.get_or_init(|| {
+struct SpecIdeFixture {
+    manifest: KayoManifest,
+    handler: DiscoveredToolHandler,
+    ide_spec: IdeManifestSpec,
+}
+
+fn kayo_spec_fixture() -> &'static SpecIdeFixture {
+    static FIXTURE: OnceLock<SpecIdeFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
         let spec_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang/spec");
-        load_ide_project(&spec_dir).expect("load semantics/kayo-lang/spec")
+        let manifest = KayoManifest::load(&spec_dir).expect("load semantics/kayo-lang/spec/kayo.toml");
+        let handlers = discover_project_tools(&spec_dir, Some("ide"))
+            .expect("discover [tools] ide in semantics/kayo-lang/spec");
+        let handler = select_handler_for_effect(&handlers, "IdeCore", None)
+            .expect("select IdeCore handler KayoIde")
+            .clone();
+        let synth = |rule: &str| {
+            handler
+                .info
+                .rules
+                .iter()
+                .find(|r| r.name == rule)
+                .and_then(|r| r.synthetic_fn.clone())
+                .unwrap_or_else(|| panic!("missing synthetic_fn for KayoIde::{rule}"))
+        };
+        let grammar_decl = manifest
+            .grammars
+            .first()
+            .expect("semantics/kayo-lang/spec/kayo.toml must declare [[grammar]]");
+        let ide_spec = IdeManifestSpec {
+            grammar: Some(grammar_decl.name.clone()),
+            extensions: grammar_decl.extensions.clone(),
+            diag: Some(synth("diag")),
+            symbols: Some(synth("symbols")),
+            refs: Some(synth("refs")),
+            hover: Some(synth("hover")),
+        };
+        SpecIdeFixture {
+            manifest,
+            handler,
+            ide_spec,
+        }
     })
 }
 
 fn build_generic_engine() -> GenericDslEngine {
-    let project = kayo_spec_project();
-    let ide_spec = project
-        .manifest
-        .ide
-        .clone()
-        .expect("semantics/kayo-lang/spec/kayo.toml must declare [ide]");
-    let grammar_name = ide_spec
+    let fixture = kayo_spec_fixture();
+    let grammar_name = fixture
+        .ide_spec
         .grammar
         .as_deref()
-        .expect("[ide] must declare grammar = \"KayoLang\"");
-    let grammar = project
+        .expect("[[grammar]] must declare KayoLang");
+    let grammar = fixture
+        .handler
         .core
         .grammars
         .iter()
         .find(|g| g.name == grammar_name)
         .cloned()
-        .expect("KayoLang grammar in CoreProgram");
+        .expect("KayoLang grammar in tool CoreProgram");
     let provider = CoreEvalIdeProvider::new(
-        Arc::new(project.core.clone()),
-        Some(ide_spec),
-        project.manifest.name.clone(),
+        Arc::clone(&fixture.handler.core),
+        Some(fixture.ide_spec.clone()),
+        fixture.manifest.name.clone(),
     );
     GenericDslEngine::with_providers(Some(grammar), Some(Arc::new(provider)), None)
 }
@@ -72,24 +110,54 @@ fn error_diags(diags: &[IdeDiagnostic]) -> Vec<&IdeDiagnostic> {
 
 #[test]
 fn kayo_spec_manifest_and_provider_capabilities() {
-    let project = kayo_spec_project();
-    let ide_spec = project
-        .manifest
-        .ide
-        .as_ref()
-        .expect("semantics/kayo-lang/spec [ide] section");
-    assert_eq!(ide_spec.grammar.as_deref(), Some("KayoLang"));
-    assert_eq!(ide_spec.extensions, vec!["kayo"]);
-    assert_eq!(ide_spec.diag.as_deref(), Some("ide::diag"));
-    assert_eq!(ide_spec.symbols.as_deref(), Some("ide::symbols"));
-    assert_eq!(ide_spec.refs.as_deref(), Some("ide::refs"));
-    assert_eq!(ide_spec.hover.as_deref(), Some("ide::hover"));
-    assert!(ide_hooks_use_span_of(&project.core, ide_spec));
+    let fixture = kayo_spec_fixture();
+    assert!(
+        fixture.manifest.ide.is_none(),
+        "semantics/kayo-lang/spec/kayo.toml must be pure [tools] with no legacy [ide] section"
+    );
+    assert_eq!(fixture.manifest.grammars.len(), 1);
+    assert_eq!(fixture.manifest.grammars[0].name, "KayoLang");
+    assert_eq!(fixture.manifest.grammars[0].extensions, vec!["kayo"]);
+    assert_eq!(
+        fixture
+            .manifest
+            .tools
+            .get("ide")
+            .and_then(|p| p.to_str()),
+        Some("ide_entry.kayo")
+    );
+    assert_eq!(fixture.handler.info.tool, "ide");
+    assert_eq!(fixture.handler.info.handler, "KayoIde");
+    assert!(fixture.handler.info.stateless);
+    assert!(fixture.handler.implements_effect("IdeCore"));
+    assert!(fixture.handler.implements_effect("IdeHoverProvider"));
+    assert_eq!(fixture.ide_spec.grammar.as_deref(), Some("KayoLang"));
+    assert_eq!(fixture.ide_spec.extensions, vec!["kayo"]);
+    assert_eq!(
+        fixture.ide_spec.diag.as_deref(),
+        Some("__tool__KayoIde__diag")
+    );
+    assert_eq!(
+        fixture.ide_spec.symbols.as_deref(),
+        Some("__tool__KayoIde__symbols")
+    );
+    assert_eq!(
+        fixture.ide_spec.refs.as_deref(),
+        Some("__tool__KayoIde__refs")
+    );
+    assert_eq!(
+        fixture.ide_spec.hover.as_deref(),
+        Some("__tool__KayoIde__hover")
+    );
+    assert!(ide_hooks_use_span_of(
+        &fixture.handler.core,
+        &fixture.ide_spec
+    ));
 
     let provider = CoreEvalIdeProvider::new(
-        Arc::new(project.core.clone()),
-        Some(ide_spec.clone()),
-        project.manifest.name.clone(),
+        Arc::clone(&fixture.handler.core),
+        Some(fixture.ide_spec.clone()),
+        fixture.manifest.name.clone(),
     );
     let caps = provider.capabilities();
     assert!(caps.has_grammar);
@@ -99,7 +167,7 @@ fn kayo_spec_manifest_and_provider_capabilities() {
     assert!(caps.has_refs);
     assert!(caps.has_hover);
 
-    let spec = load_project(&project.manifest.root_dir).expect("load semantics/kayo-lang/spec");
+    let spec = load_project(&fixture.manifest.root_dir).expect("load semantics/kayo-lang/spec");
     let outcomes = eval_program_all_tests(&spec.core);
     assert!(
         !outcomes.is_empty(),
