@@ -690,7 +690,12 @@ fn sample_input_args(r: &RuleDecl) -> Option<Vec<(Vec<Expr>, String)>> {
                 (Expr::Int(1, T::Int(IntWidth::I64)), " (Int64.ofInt 1)".to_owned()),
             ],
             TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
-                let lt = lean_type(ty);
+                let lt = match ty {
+                    TypeExpr::U8 => "UInt8",
+                    TypeExpr::U16 => "UInt16",
+                    TypeExpr::U32 => "UInt32",
+                    _ => "UInt64",
+                };
                 let w = IntWidth::from_type(ty);
                 vec![
                     (Expr::Int(0, T::Int(w)), format!(" (0 : {lt})")),
@@ -1478,7 +1483,14 @@ fn supply_predicate(core: &CoreProgram, m: &CoreMachine) -> Result<(String, Stri
                 .map(|k| format!("c.tapes.{}{widen}", lean_ident(k)))
                 .collect::<Vec<_>>()
                 .join(" + ");
-            return Ok((lean_type(&first.ty), format!("{sum} = supply{widen}")));
+            let ty_name = match first.ty {
+                TypeExpr::Int => "Int",
+                TypeExpr::U8 => "UInt8",
+                TypeExpr::U16 => "UInt16",
+                TypeExpr::U32 => "UInt32",
+                _ => "UInt64",
+            };
+            return Ok((ty_name.to_owned(), format!("{sum} = supply{widen}")));
         }
     }
     Err(error(
@@ -1785,7 +1797,7 @@ fn privacy(
     let ev = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     let obs = projection(m, cfg)?;
     let inputs = input_rule_entries(m);
     let simp = ordered_simp(n, rs);

@@ -39,8 +39,8 @@ pub(super) fn emit(out: &mut String, types: &TypeCtx, m: &MappingDecl) {
         return;
     }
     let n = &m.name;
-    let src = lean_type(&m.src_ty);
-    let dst = lean_type(&m.dst_ty);
+    let src = lean_type(types, &m.src_ty);
+    let dst = lean_type(types, &m.dst_ty);
     let decode = format!("__kayo_fn_{n}_decode");
     let encode = format!("__kayo_fn_{n}_encode");
     let bits = m.arms.iter().any(|a| matches!(a.lhs, Pat::Bits(_)));

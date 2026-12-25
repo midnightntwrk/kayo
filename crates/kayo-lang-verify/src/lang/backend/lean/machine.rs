@@ -159,7 +159,7 @@ pub(super) fn emit_lean_machine(
     types_emitted: bool,
 ) {
     if !types_emitted {
-        emit_machine_types(out, m, m.state_enum(&core.machines), &core.tape_groups);
+        emit_machine_types(out, core, m, m.state_enum(&core.machines), &core.tape_groups);
     }
     let repr = machine_repr_name(&m.name);
     let has_inst = core.structs.iter().any(|s| s.name == repr);
@@ -167,8 +167,8 @@ pub(super) fn emit_lean_machine(
         emit_instance_bridge(out, m);
     }
     emit_machine_rules(out, core, types, m);
-    emit_machine_step_and_proof(out, m);
-    emit_machine_runtime(out, m);
+    emit_machine_step_and_proof(out, core, m);
+    emit_machine_runtime(out, core, m);
     if has_inst && m.hooks.is_empty() {
         emit_instance_step_bridge(out, core, types, m);
     }
@@ -296,13 +296,13 @@ fn emit_instance_step_bridge(
         let mut arg_params = String::new();
         let mut arg_names = String::new();
         for (k, (_, ty)) in r.input.iter().chain(&r.extra_inputs).enumerate() {
-            let _ = write!(arg_params, " (arg{k} : {})", lean_type(ty));
+            let _ = write!(arg_params, " (arg{k} : {})", lean_type(core, ty));
             let _ = write!(arg_names, " arg{k}");
         }
         let ret_param = if has_ret {
             format!(
                 " (rv : {})",
-                lean_type(r.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit))
+                lean_type(core, r.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit))
             )
         } else {
             String::new()
@@ -411,6 +411,7 @@ theorem {n}__step_once_sound (hooks : __KayoHooks) (i i' : {inst})
 )]
 pub(super) fn emit_machine_types(
     out: &mut String,
+    core: &CoreProgram,
     m: &CoreMachine,
     state_owner: &str,
     tape_groups: &BTreeMap<String, Vec<CoreTape>>,
@@ -423,7 +424,7 @@ pub(super) fn emit_machine_types(
             out,
             "  {} : {}{ro_note}",
             lean_ident(&t.name),
-            lean_type(&t.ty)
+            lean_type(core, &t.ty)
         );
     }
     out.push_str("  deriving Repr, BEq\n\n");
@@ -495,7 +496,7 @@ pub(super) fn emit_machine_types(
     } else {
         let _ = writeln!(out, "inductive {mn}State where");
         for s in &m.states {
-            emit_lean_variant(out, s, &format!("{mn}State"), &[]);
+            emit_lean_variant(out, core, s, &format!("{mn}State"), &[]);
         }
         out.push_str("  deriving Repr, BEq\n\n");
         emit_state_canon(out, m);
@@ -561,7 +562,7 @@ pub(super) fn emit_machine_types(
     let ev_ty = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     let _ = writeln!(out, "structure {mn}Cfg where");
     let _ = writeln!(out, "  tapes : {mn}Tapes");
     let _ = writeln!(out, "  state : {mn}State");
@@ -652,15 +653,15 @@ fn emit_machine_rules(out: &mut String, core: &CoreProgram, types: &TypeCtx, m: 
     let ev_ty = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     for (idx, r) in m.rules.iter().enumerate() {
         let prefix = super::super::rule_arg_prefix(m, r);
         let mut input_params = String::new();
         if let Some((arg, ty)) = &r.input {
-            let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
+            let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(core, ty));
         }
         for (arg, ty) in &r.extra_inputs {
-            let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
+            let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(core, ty));
         }
         let rn = rule_fn_name(r, idx);
         let _ = writeln!(
@@ -689,15 +690,18 @@ pub(super) fn emit_v2_rule(
     let ev_ty = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
-    let ret_ty = r.ret_ty.as_ref().map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
+    let ret_ty = r
+        .ret_ty
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     let prefix = super::super::rule_arg_prefix(m, r);
     let mut input_params = String::new();
     if let Some((arg, ty)) = &r.input {
-        let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
+        let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(core, ty));
     }
     for (arg, ty) in &r.extra_inputs {
-        let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
+        let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(core, ty));
     }
     let body = emit_rule_body_with(core, types, m, r, true);
     format!(
@@ -953,12 +957,12 @@ use super::super::collect_pat_vars;
     clippy::too_many_lines,
     reason = "emits labeled Step relation, projections, soundness, completeness, and determinism proofs"
 )]
-fn emit_machine_step_and_proof(out: &mut String, m: &CoreMachine) {
+fn emit_machine_step_and_proof(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
     let n = &m.name;
     let ev = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     let auto_rules = m
         .rules
         .iter()
@@ -976,7 +980,7 @@ fn emit_machine_step_and_proof(out: &mut String, m: &CoreMachine) {
                 .input
                 .iter()
                 .chain(&r.extra_inputs)
-                .map(|(_, ty)| lean_type(ty))
+                .map(|(_, ty)| lean_type(core, ty))
                 .collect();
             (rule_fn_name(r, i), tys)
         })
@@ -1176,7 +1180,7 @@ abbrev {n}HandledPreserved (hooks : __KayoHooks) := Preserved ({n}HandledStepRel
 end
 "
     );
-    emit_readonly_proofs(out, m, &auto_rules, &input_rules);
+    emit_readonly_proofs(out, core, m, &auto_rules, &input_rules);
 }
 
 #[expect(
@@ -1185,6 +1189,7 @@ end
 )]
 fn emit_readonly_proofs(
     out: &mut String,
+    core: &CoreProgram,
     m: &CoreMachine,
     auto_rules: &[String],
     input_rules: &[(String, Vec<String>)],
@@ -1221,7 +1226,7 @@ fn emit_readonly_proofs(
         let mut params = String::new();
         let mut args = String::new();
         for (i, (_, ty)) in rule.input.iter().chain(&rule.extra_inputs).enumerate() {
-            let _ = write!(params, " (arg{i} : {})", lean_type(ty));
+            let _ = write!(params, " (arg{i} : {})", lean_type(core, ty));
             let _ = write!(args, " arg{i}");
         }
         let _ = writeln!(
@@ -1237,7 +1242,7 @@ theorem {n}_{rn}_readonly_input (hooks : __KayoHooks) (a b : {n}Cfg){params} (ev
     let ev_ty = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     let auto_ro_body = if auto_rules.is_empty() {
         "  cases ha".to_owned()
     } else {
@@ -1300,12 +1305,51 @@ theorem {n}_readonly_handled_star (hooks : __KayoHooks) (a b : {n}Cfg) (h : {n}H
     );
 }
 
-fn emit_machine_runtime(out: &mut String, m: &CoreMachine) {
+fn user_claims_name(core: &CoreProgram, name: &str) -> bool {
+    core.structs.iter().any(|s| s.name == name)
+        || core.enums.iter().any(|e| e.name == name)
+        || core.consts.iter().any(|c| c.name == name)
+}
+
+fn emit_machine_input_rule(
+    out: &mut String,
+    core: &CoreProgram,
+    mn: &str,
+    ev_ty: &str,
+    r: &RuleDecl,
+    idx: usize,
+) {
+    let rn = rule_fn_name(r, idx);
+    let rmethod = &r.name;
+    let mut param_sigs = String::new();
+    let mut param_args = String::new();
+    let mut param_names = Vec::new();
+    for (pname, pty) in r.input.iter().chain(&r.extra_inputs) {
+        let rp = lean_ident(pname);
+        let _ = write!(param_sigs, " ({rp} : {})", lean_type(core, pty));
+        let _ = write!(param_args, " {rp}");
+        param_names.push(pname.as_str());
+    }
+    let cfg_var = if param_names.contains(&"c") { "__kayo_cfg" } else { "c" };
+    let tr_var = if param_names.contains(&"tr") { "__kayo_tr" } else { "tr" };
+    let last_var = if param_names.contains(&"last") { "__kayo_last" } else { "last" };
+    let cur_var = if param_names.contains(&"cur") { "__kayo_cur" } else { "cur" };
+    let _ = writeln!(
+        out,
+        "def {mn}_input_step_{rmethod} (__kayo_hooks : __KayoHooks) ({cfg_var} : {mn}Cfg){param_sigs} : Outcome (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_rule_{rn} __kayo_hooks {cfg_var}{param_args} with\n  | .ok res => .ok (Option.some res)\n  | .timeout => .timeout\n  | .refused code => .refused code\n  | .propNone => .ok Option.none\n"
+    );
+    let _ = writeln!(
+        out,
+        "def {mn}_input_{rmethod} (__kayo_hooks : __KayoHooks) ({tr_var} : List {mn}StepRec){param_sigs} : Outcome (List {mn}StepRec) := do\n  let {last_var} ← KayoLift.kLift (kayoListLast {tr_var})\n  let {cur_var} : {mn}Cfg := {{ tapes := {last_var}.tapes, state := {last_var}.state }}\n  match (← {mn}_input_step_{rmethod} __kayo_hooks {cur_var}{param_args}) with\n  | Option.some (nxt, ev) => pure ({tr_var} ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}])\n  | Option.none => .refused \"input-rule-not-enabled\"\n"
+    );
+}
+
+fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
     let mn = &m.name;
     let ev_ty = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     let init_st = m
         .states
         .first()
@@ -1320,33 +1364,10 @@ fn emit_machine_runtime(out: &mut String, m: &CoreMachine) {
         "def {mn}_step_exec (hooks : __KayoHooks) (c : {mn}Cfg) : Outcome (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_step_fn hooks c with\n  | .ok r => .ok (Option.some r)\n  | .timeout => .timeout\n  | .refused code => .refused code\n  | .propNone => .ok Option.none\n"
     );
 
-    // Callable / input rules (0, 1, or N args)
     for (idx, r) in m.rules.iter().enumerate() {
-        if !r.has_input_parens && r.input.is_none() {
-            continue;
+        if r.has_input_parens || r.input.is_some() {
+            emit_machine_input_rule(out, core, mn, &ev_ty, r, idx);
         }
-        let rn = rule_fn_name(r, idx);
-        let rmethod = &r.name;
-        let mut param_sigs = String::new();
-        let mut param_args = String::new();
-        if let Some((pname, pty)) = &r.input {
-            let rp = lean_ident(pname);
-            let _ = write!(param_sigs, " ({rp} : {})", lean_type(pty));
-            let _ = write!(param_args, " {rp}");
-        }
-        for (pname, pty) in &r.extra_inputs {
-            let rp = lean_ident(pname);
-            let _ = write!(param_sigs, " ({rp} : {})", lean_type(pty));
-            let _ = write!(param_args, " {rp}");
-        }
-        let _ = writeln!(
-            out,
-            "def {mn}_input_step_{rmethod} (__kayo_hooks : __KayoHooks) (c : {mn}Cfg){param_sigs} : Outcome (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_rule_{rn} __kayo_hooks c{param_args} with\n  | .ok res => .ok (Option.some res)\n  | .timeout => .timeout\n  | .refused code => .refused code\n  | .propNone => .ok Option.none\n"
-        );
-        let _ = writeln!(
-            out,
-            "def {mn}_input_{rmethod} (__kayo_hooks : __KayoHooks) (tr : List {mn}StepRec){param_sigs} : Outcome (List {mn}StepRec) := do\n  let last ← KayoLift.kLift (kayoListLast tr)\n  let cur : {mn}Cfg := {{ tapes := last.tapes, state := last.state }}\n  match (← {mn}_input_step_{rmethod} __kayo_hooks cur{param_args}) with\n  | Option.some (nxt, ev) => pure (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}])\n  | Option.none => .refused \"input-rule-not-enabled\"\n"
-        );
     }
 
     // Multi-step loop + handler + resume
@@ -1362,9 +1383,14 @@ fn emit_machine_runtime(out: &mut String, m: &CoreMachine) {
         out,
         "def {mn}_resume (__kayo_hooks : __KayoHooks) (tr : List {mn}StepRec) : Outcome (List {mn}StepRec) :=\n  {mn}_run_loop __kayo_hooks 200000 tr (fun _ => .ok Option.none)\n"
     );
+    let trace_name = if user_claims_name(core, &format!("{mn}Trace")) {
+        format!("__kayo_{mn}Trace")
+    } else {
+        format!("{mn}Trace")
+    };
     let _ = writeln!(
         out,
-        r"def {mn}Trace (hooks : __KayoHooks) : List {mn}StepRec → Prop :=
+        r"def {trace_name} (hooks : __KayoHooks) : List {mn}StepRec → Prop :=
   KayoTrace (fun r => {{ tapes := r.tapes, state := r.state }}) (fun r => r.event) ({mn}Step hooks)
 
 def {mn}Run (hooks : __KayoHooks) : List {mn}StepRec → Prop :=

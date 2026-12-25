@@ -6,7 +6,7 @@
 //! specification may start where it has no start. Every place that quantifies over Lean values
 //! therefore states the predicate of their Kayo type, from [`Wf`].
 
-use super::{LeanUnsupported, hook_field, lean_ident, lean_type};
+use super::{LeanUnsupported, StepScope, hook_field, lean_ident, lean_type};
 use crate::lang::core_ir::{
     AdmittedStates, CoreMachine, CoreProgram, LawBody, LawDecl, TypeExpr, VariantKind,
 };
@@ -322,7 +322,7 @@ impl<'a> Wf<'a> {
             for ty in fields {
                 let n = self.var();
                 let part = self.of(ty, &n)?;
-                let _ = write!(binders, " ({n} : {})", lean_type(ty));
+                let _ = write!(binders, " ({n} : {})", lean_type(self.core, ty));
                 let bound = if undecidable || part.is_some() {
                     &n
                 } else {
@@ -368,7 +368,7 @@ impl<'a> Wf<'a> {
         sets: &AdmittedStates,
         t: &str,
     ) -> Result<Option<String>, LeanUnsupported> {
-        let refusal = || LeanUnsupported::StateSet(lean_type(repr));
+        let refusal = || LeanUnsupported::StateSet(lean_type(self.core, repr));
         let TypeExpr::Named(name, _) = repr else {
             return Err(refusal());
         };
@@ -456,7 +456,7 @@ impl<'a> Wf<'a> {
             }
             TypeExpr::Pool(inner) => match inner.unrestricted() {
                 TypeExpr::Named(..) if !self.pools => {
-                    return Err(LeanUnsupported::MachinePoolTape(lean_type(inner)));
+                    return Err(LeanUnsupported::MachinePoolTape(lean_type(self.core, inner)));
                 }
                 TypeExpr::Named(..) => {
                     self.of(&self.pool_map(inner), &format!("{t}.{POOL_FIELD}"))?
@@ -498,10 +498,7 @@ impl<'a> Wf<'a> {
             }
             TypeExpr::Named(n, args) => {
                 self.enter(ty)?;
-                let inner = if let Some(m) = n.strip_suffix("__Step").and_then(|m| self.machine(m))
-                {
-                    self.step_rec(m, &AdmittedStates::default(), t)?
-                } else if let Some(variants) = self.data(n, args) {
+                let inner = if let Some(variants) = self.data(n, args) {
                     if self.core.structs.iter().any(|s| &s.name == n) {
                         let mut parts = Vec::new();
                         for (f, fty) in &variants[0].1 {
@@ -511,8 +508,12 @@ impl<'a> Wf<'a> {
                     } else {
                         self.variants(&variants, t)?
                     }
+                } else if args.is_empty()
+                    && let Some(m) = self.core.machine_step_name(n).and_then(|m| self.machine(m))
+                {
+                    self.step_rec(m, &AdmittedStates::default(), t)?
                 } else {
-                    return Err(LeanUnsupported::StateSet(lean_type(ty)));
+                    return Err(LeanUnsupported::StateSet(lean_type(self.core, ty)));
                 };
                 self.visiting.pop();
                 inner
@@ -529,7 +530,7 @@ impl<'a> Wf<'a> {
 
     fn enter(&mut self, ty: &TypeExpr) -> Result<(), LeanUnsupported> {
         if self.visiting.contains(ty) {
-            return Err(LeanUnsupported::RecursiveCollection(lean_type(ty)));
+            return Err(LeanUnsupported::RecursiveCollection(lean_type(self.core, ty)));
         }
         self.visiting.push(ty.clone());
         Ok(())
@@ -571,7 +572,11 @@ impl<'a> Wf<'a> {
                 }
                 seen.push(ty.clone());
                 // A machine without a representation has no predicate, so `of` refuses it.
-                let machine = n.strip_suffix("__Step").unwrap_or(n);
+                let machine = if args.is_empty() {
+                    self.core.machine_step_name(n).unwrap_or(n)
+                } else {
+                    n
+                };
                 match (self.data(n, args), self.machine(machine)) {
                     (Some(variants), _) => {
                         let mut fields = variants.iter().flat_map(|(_, fs)| fs);

@@ -4,7 +4,7 @@
 
 use super::lean_type;
 use crate::lang::backend::lean::expr::lean_str_lit;
-use crate::lang::core_ir::CoreGrammar;
+use crate::lang::core_ir::{CoreGrammar, CoreProgram};
 use crate::lang::core_ir::{GrammarRhs, TypeExpr};
 use crate::lang::grammar_lr::{
     CfgAction, CfgGrammar, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
@@ -13,9 +13,13 @@ use crate::lang::grammar_lr::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub(super) fn try_emit_lean_grammar(out: &mut String, g: &CoreGrammar) -> Result<(), String> {
+pub(super) fn try_emit_lean_grammar(
+    out: &mut String,
+    core: &CoreProgram,
+    g: &CoreGrammar,
+) -> Result<(), String> {
     let mut grammar = String::new();
-    emit_lr(&mut grammar, g)?;
+    emit_lr(&mut grammar, core, g)?;
     emit_lean_highlight_fn(&mut grammar, g);
     out.push_str(&grammar);
     Ok(())
@@ -142,24 +146,24 @@ fn ast_type_expr(ty: &str) -> TypeExpr {
     }
 }
 
-fn lean_ast_type(ty: &str) -> String {
-    lean_type(&ast_type_expr(ty))
+fn lean_ast_type(core: &CoreProgram, ty: &str) -> String {
+    lean_type(core, &ast_type_expr(ty))
 }
 
-fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
+fn value_type(core: &CoreProgram, cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
     match s {
         CfgSym::Term(i) => match &cfg.terms[i] {
             CfgTerm::Tok(n) => g
                 .tokens
                 .iter()
                 .find(|t| &t.name == n)
-                .map_or_else(|| "String".into(), |t| lean_type(&t.ty)),
+                .map_or_else(|| "String".into(), |t| lean_type(core, &t.ty)),
             _ => "String".into(),
         },
         CfgSym::NonTerm(i) => {
             let nt = &cfg.nonterms[i];
             match nt.ebnf_kind {
-                EbnfNtKind::User => lean_ast_type(&nt.ast_ty),
+                EbnfNtKind::User => lean_ast_type(core, &nt.ast_ty),
                 EbnfNtKind::Opt => {
                     let e = cfg
                         .prods
@@ -167,12 +171,12 @@ fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
                         .find(|p| p.lhs == i && !p.rhs.is_empty())
                         .expect("option payload")
                         .rhs[0];
-                    format!("(Option {})", value_type(cfg, g, e))
+                    format!("(Option {})", value_type(core, cfg, g, e))
                 }
                 EbnfNtKind::Many0(e) | EbnfNtKind::Many1(e) | EbnfNtKind::Sep1(e, _) => {
-                    format!("(List {})", value_type(cfg, g, e))
+                    format!("(List {})", value_type(core, cfg, g, e))
                 }
-                EbnfNtKind::Sep0(j) => value_type(cfg, g, CfgSym::NonTerm(j)),
+                EbnfNtKind::Sep0(j) => value_type(core, cfg, g, CfgSym::NonTerm(j)),
             }
         }
     }
@@ -226,7 +230,7 @@ struct ValueTypePool {
 }
 
 impl ValueTypePool {
-    fn build(cfg: &CfgGrammar, g: &CoreGrammar) -> Self {
+    fn build(core: &CoreProgram, cfg: &CfgGrammar, g: &CoreGrammar) -> Self {
         let mut pool = Self {
             types: Vec::new(),
             by_type: BTreeMap::new(),
@@ -236,7 +240,7 @@ impl ValueTypePool {
             .map(CfgSym::NonTerm)
             .chain(cfg.tok_to_term.values().copied().map(CfgSym::Term))
         {
-            let ty = value_type(cfg, g, sym);
+            let ty = value_type(core, cfg, g, sym);
             let id = if let Some(&existing) = pool.by_type.get(&ty) {
                 existing
             } else {
@@ -358,7 +362,13 @@ fn emit_table(out: &mut String, t: &LrTable) -> Result<(), String> {
     clippy::too_many_lines,
     reason = "emits Lean token classifiers, skip DFAs, sorted literals, and Van Wyk scanTokens table"
 )]
-fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &ValueTypePool) {
+fn emit_tokens(
+    out: &mut String,
+    core: &CoreProgram,
+    g: &CoreGrammar,
+    cfg: &CfgGrammar,
+    pool: &ValueTypePool,
+) {
     let literals = cfg
         .lit_to_term
         .iter()
@@ -447,7 +457,7 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &Value
             crate::lang::grammar_lr::TokenDecoder::Int(width) => {
                 let n = match width {
                     crate::lang::core_ir::IntWidth::U256 => "kayoIntToU256 n".to_owned(),
-                    _ => format!("{}.ofNat n.toNat", lean_type(&spec.ty)),
+                    _ => format!("{}.ofNat n.toNat", lean_type(core, &spec.ty)),
                 };
                 let bound = match width {
                     crate::lang::core_ir::IntWidth::U256 => "2^256",
@@ -474,10 +484,10 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &Value
     );
 }
 
-fn emit_lr(out: &mut String, g: &CoreGrammar) -> Result<(), String> {
+fn emit_lr(out: &mut String, core: &CoreProgram, g: &CoreGrammar) -> Result<(), String> {
     let t = cached_lalr1_table(g);
     let cfg = &t.cfg;
-    let pool = ValueTypePool::build(cfg, g);
+    let pool = ValueTypePool::build(core, cfg, g);
     let n = &g.name;
     let ast = &g.ast_ty;
     let _ = writeln!(out, "namespace {n}LR");
@@ -512,11 +522,11 @@ fn emit_lr(out: &mut String, g: &CoreGrammar) -> Result<(), String> {
     out.push_str(parser_head);
     out.push('\n');
     emit_lean_tok_matcher_in_lr(out, g).map_err(|e| format!("grammar `{n}`: {e}"))?;
-    emit_tokens(out, g, cfg, &pool);
+    emit_tokens(out, core, g, cfg, &pool);
     out.push_str("\ndef choose ");
     out.push_str(parser_tail);
     let start_ctor = pool.ctor(CfgSym::NonTerm(1));
-    let ast_lean = lean_ast_type(ast);
+    let ast_lean = lean_ast_type(core, ast);
     let fuel_mult = 2 * t.state_count + cfg.prods.len();
     let _ = writeln!(
         out,
