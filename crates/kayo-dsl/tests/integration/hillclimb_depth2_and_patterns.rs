@@ -765,7 +765,7 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
     ];
 
     // Existential corpus mode (`cases` empty): c1 matches!
-    let (ok_ex, matched_ex, _) = evaluate_query_obligation(
+    let existential = evaluate_query_obligation(
         &q_core,
         "has_let",
         &[],
@@ -773,11 +773,11 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
         &cases,
         &BTreeMap::new(),
     );
-    assert!(ok_ex);
-    assert_eq!(matched_ex, vec!["query:has_let@c1".to_owned()]);
+    assert!(existential.holds);
+    assert_eq!(existential.matched, vec!["query:has_let@c1".to_owned()]);
 
     // Per-case claim mode: fails when c2 does not satisfy `has_let`!
-    let (ok_claim, _, missing_claim) = evaluate_query_obligation(
+    let claim = evaluate_query_obligation(
         &q_core,
         "has_let",
         &["c1".to_owned(), "c2".to_owned()],
@@ -785,8 +785,8 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
         &cases,
         &BTreeMap::new(),
     );
-    assert!(!ok_claim);
-    assert!(missing_claim.iter().any(|m| m.contains("c2")));
+    assert!(!claim.holds);
+    assert!(claim.missing.iter().any(|m| m.contains("c2")));
 
     // 3. `Obligation × Leg` matrix: pure relational join, zero extra leg execution!
     let obls = vec![
@@ -797,6 +797,7 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             reached: true,
             matched: vec!["query:has_let@c1".to_owned()],
             missing: Vec::new(),
+            soundness_faults: Vec::new(),
             witness_cases: vec!["c1".to_owned()],
             pin_all_witnesses: false,
             found_by: None,
@@ -809,6 +810,7 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             reached: true,
             matched: vec!["case:c2".to_owned()],
             missing: Vec::new(),
+            soundness_faults: Vec::new(),
             witness_cases: vec!["c2".to_owned()],
             pin_all_witnesses: false,
             found_by: None,
@@ -1782,6 +1784,7 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             reached: true,
             matched: vec!["rule:M::step".to_owned()],
             missing: Vec::new(),
+            soundness_faults: Vec::new(),
             witness_cases: vec!["refusal-case".to_owned()],
             pin_all_witnesses: false,
             found_by: None,
@@ -1794,6 +1797,7 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             reached: true,
             matched: vec!["refusal:KY0001 (refusal-case)".to_owned()],
             missing: Vec::new(),
+            soundness_faults: Vec::new(),
             witness_cases: Vec::new(),
             pin_all_witnesses: false,
             found_by: None,
@@ -1808,6 +1812,7 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             reached: true,
             matched: vec!["fmt_pattern:p@spec:syntax.kayo".to_owned()],
             missing: Vec::new(),
+            soundness_faults: Vec::new(),
             witness_cases: vec!["spec:syntax.kayo".to_owned()],
             pin_all_witnesses: false,
             found_by: None,
@@ -4132,6 +4137,7 @@ grammar G: Lex <-> Root {
         reached: true,
         matched: vec!["case:o1".to_owned(), "case:o2".to_owned()],
         missing: Vec::new(),
+        soundness_faults: Vec::new(),
         witness_cases: vec!["o1".to_owned(), "o2".to_owned()],
         pin_all_witnesses: false,
         found_by: None,
@@ -4774,6 +4780,7 @@ law other_m_law: forall x: Int . { x == x };
             "refusal:E1 (r1)".to_owned(),
         ],
         missing: Vec::new(),
+        soundness_faults: Vec::new(),
         witness_cases: vec!["f1".to_owned(), "r1".to_owned()],
         pin_all_witnesses: false,
         found_by: None,

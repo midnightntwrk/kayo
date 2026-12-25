@@ -61,6 +61,9 @@ pub fn check_runtime_state_set(
         (TypeExpr::List(t), Val::List(items)) => {
             items.iter().try_for_each(|v| check_runtime_state_set(v, t, program))
         }
+        (TypeExpr::Trace(machine), Val::List(steps)) => {
+            steps.iter().try_for_each(|step| check_step(step, machine, program))
+        }
         (TypeExpr::Set(t), Val::Set(items)) => {
             items.iter().try_for_each(|v| check_runtime_state_set(v, t, program))
         }
@@ -79,6 +82,7 @@ fn check_own_states(val: &Val, states: &AdmittedStates) -> Result<(), String> {
     }
     let state = match val {
         Val::Struct(s) => s.fields.get("__state").and_then(Val::variant_path),
+        Val::Step(s) => s.state.variant_path(),
         _ => None,
     };
     let Some((_, state)) = state else {
@@ -88,6 +92,47 @@ fn check_own_states(val: &Val, states: &AdmittedStates) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("machine value is in state `{state}`, expected one of {:?}", **states))
+}
+
+/// Checks the tapes, the state and the event of `step`, a step of a trace of `machine`.
+fn check_step(step: &Val, machine: &TypeExpr, program: &CoreProgram) -> Result<(), String> {
+    let Val::Step(s) = step else {
+        return check_runtime_state_set(step, machine, program);
+    };
+    let sets = match machine {
+        TypeExpr::MachineStates(_, sets) => sets.clone(),
+        TypeExpr::Named(_, args) => AdmittedStates::of_args(args),
+        _ => AdmittedStates::default(),
+    };
+    check_own_states(step, &sets)?;
+    let Some(m) = program.machines.iter().find(|m| m.name == s.machine) else {
+        return Ok(());
+    };
+    let own = || {
+        let tapes: Vec<_> = m.tapes.iter().map(|t| t.ty.clone()).collect();
+        (tapes, &m.states, &m.emits, &[][..], Vec::new())
+    };
+    // The instance has the types of its arguments without the state sets of the reference.
+    let (tapes, states, emits, params, args) = match &m.template {
+        Some(t) if !sets.in_args().is_empty() => {
+            (t.tapes.clone(), &t.states, &t.emits, &t.params[..], sets.restrict_args(&t.args))
+        }
+        _ => own(),
+    };
+    for (tape, ty) in m.tapes.iter().zip(&tapes) {
+        if let Some(v) = s.tapes.get(&tape.name) {
+            check_runtime_state_set(v, &member_type(ty, params, &args), program)
+                .map_err(|e| format!("tape `{}`: {e}", tape.name))?;
+        }
+    }
+    check_variant(&s.state, states, params, &args, program).map_err(|e| format!("state: {e}"))?;
+    match (emits, &s.event) {
+        (Some(ty), Val::Some(event)) => {
+            check_runtime_state_set(event, &member_type(ty, params, &args), program)
+                .map_err(|e| format!("event: {e}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn instance_of<'p>(val: &Val, program: &'p CoreProgram) -> Option<&'p MachineInst> {
@@ -182,8 +227,8 @@ fn check_variant(
     }
 }
 
-/// The `struct` and `enum` declarations of a program whose members have a machine state set at
-/// some depth.
+/// The `struct`, `enum` and machine declarations of a program whose members have a machine state set
+/// at some depth.
 #[derive(Default)]
 pub(super) struct RestrictedDecls<'p>(BTreeSet<&'p str>);
 
@@ -198,19 +243,31 @@ impl<'p> RestrictedDecls<'p> {
                 }
             }
             for e in &program.enums {
-                let restricted = e.variants.iter().any(|v| match &v.kind {
-                    VariantKind::Unit => false,
-                    VariantKind::Tuple(types) => types.iter().any(|t| found.restricts(t)),
-                    VariantKind::Struct(fields) => fields.iter().any(|f| found.restricts(&f.ty)),
-                });
-                if restricted {
+                if found.restricts_payload(&e.variants) {
                     found.0.insert(&e.name);
+                }
+            }
+            for m in &program.machines {
+                let restricted = m.tapes.iter().any(|t| found.restricts(&t.ty))
+                    || found.restricts_payload(&m.states)
+                    || m.emits.iter().any(|t| found.restricts(t));
+                if restricted {
+                    found.0.insert(&m.name);
+                    found.0.extend(m.template.iter().map(|t| t.name.as_str()));
                 }
             }
             if found.0.len() == before {
                 return found;
             }
         }
+    }
+
+    fn restricts_payload(&self, variants: &[VariantDecl]) -> bool {
+        variants.iter().any(|v| match &v.kind {
+            VariantKind::Unit => false,
+            VariantKind::Tuple(types) => types.iter().any(|t| self.restricts(t)),
+            VariantKind::Struct(fields) => fields.iter().any(|f| self.restricts(&f.ty)),
+        })
     }
 
     /// `true` when a value of `ty` can have a machine value with a state set.
@@ -220,7 +277,7 @@ impl<'p> RestrictedDecls<'p> {
             TypeExpr::Named(name, args) => {
                 self.0.contains(name.as_str()) || args.iter().any(|t| self.restricts(t))
             }
-            TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) => self.restricts(t),
+            TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Trace(t) => self.restricts(t),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 self.restricts(a) || self.restricts(b)
             }
@@ -498,6 +555,51 @@ pub(super) mod tests {
         assert_fault(&bad, "tape `timeout` of `Host`");
         let end = TraceEnd::from(eval_program(&bad));
         assert!(matches!(&end, TraceEnd::SoundnessFault(r) if r.contains("timeout")), "{end:?}");
+    }
+
+    #[test]
+    fn the_check_reaches_the_steps_of_a_trace() {
+        type Edit = fn(&mut CoreMachine);
+        let core = elaborate(
+            "machine Keep emits Conn { tapes { c: Conn } states { Idle, Busy(Conn) }
+                 rule tell(d: Conn): Idle -> Busy(d) { c: x => x } where { emit d; } }
+             fn f(t: Trace<Keep>) -> U8 { 1 }
+             test t { f(Keep::init({ c: Conn::init({ n: 1 }) }).tell(Conn::init({ n: 2 }))) }",
+        );
+        assert!(matches!(eval_program(&core), EvalOutcome::Finished(_)));
+        let edits: [(&str, Edit); 3] = [
+            ("tape `c`: ", |m| restrict(&mut m.tapes[0].ty, "Open")),
+            ("state: ", |m| {
+                let VariantKind::Tuple(types) = &mut m.states[1].kind else {
+                    panic!("{:?}", m.states[1])
+                };
+                restrict(&mut types[0], "Open");
+            }),
+            ("event: ", |m| restrict(m.emits.as_mut().expect("event type"), "Open")),
+        ];
+        for (place, edit) in edits {
+            let bad = corrupt(&core, |d| {
+                edit(d.machines.iter_mut().find(|m| m.name == "Keep").expect("Keep"));
+            });
+            let ty = &bad.fns.iter().find(|f| f.name == "f").expect("f").params[0].ty;
+            assert!(RestrictedDecls::of(&bad).restricts(ty));
+            assert!(!RestrictedDecls::of(&core).restricts(ty));
+            for (state, ok) in [("Open", true), ("Closed", false)] {
+                let step = Val::step(crate::lang::val::StepVal {
+                    machine: "Keep".to_owned(),
+                    tapes: BTreeMap::from([("c".to_owned(), conn(state))]),
+                    state: Val::ctor("Keep__State", "Busy", vec![conn(state)]),
+                    event: Val::Some(Box::new(conn(state))),
+                });
+                let trace = Val::List(vec![step].into());
+                let checked = check_runtime_state_set(&trace, ty, &bad);
+                assert_eq!(checked.is_ok(), ok, "{place}: {checked:?}");
+                if let Err(e) = checked {
+                    assert!(e.starts_with(place), "{e}");
+                }
+                check_runtime_state_set(&trace, ty, &core).expect("unrestricted");
+            }
+        }
     }
 
     const HOST: &str = "machine Host emits Conn {

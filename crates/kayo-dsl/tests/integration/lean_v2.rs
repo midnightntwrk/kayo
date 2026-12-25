@@ -892,7 +892,7 @@ test t { key_order() }
         "I64 must emit as Int64: {main_src}"
     );
     assert!(
-        main_src.contains("m.WF →"),
+        main_src.contains("KayoMap.WF m →"),
         "Map law parameter must carry unbundled WF hypothesis: {main_src}"
     );
     assert!(

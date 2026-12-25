@@ -255,11 +255,16 @@ fn row_guard(core: &CoreProgram, rows: &[Row]) -> Result<Option<String>, LeanUns
     let mut arms = Vec::new();
     for row in rows {
         let mut parts = Vec::new();
+        let mut binders = String::new();
         for (i, ty) in row.params.iter().enumerate() {
-            parts.extend(wf.of(ty, &format!("a{i}"))?);
+            let arg = format!("a{i}");
+            let part = wf.of(ty, &arg)?;
+            let _ = write!(binders, " {}", if part.is_some() { &arg } else { "_" });
+            parts.extend(part);
         }
         if !parts.is_empty() {
-            arms.push(format!("  | {} => {}", row_pattern(row), parts.join(" ∧ ")));
+            let row = lean_ident(&row.name);
+            arms.push(format!("  | .{row}{binders} => {}", parts.join(" ∧ ")));
         }
     }
     if arms.is_empty() {

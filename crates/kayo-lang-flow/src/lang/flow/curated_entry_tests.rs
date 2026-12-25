@@ -376,3 +376,110 @@ fn digest_tracks_every_module_and_override_but_not_the_checkout() {
     let widened = BTreeMap::from([(a.path().join("helper.kayo"), widened.to_owned())]);
     assert!(!base.covers(&widened), "a new import escapes the snapshot");
 }
+
+/// Case `a` runs only `f`, and case `b` passes a machine to `port`.
+const HOLDER: &str = "machine Conn { tapes { n: U8 } states { Closed, Open } \
+    rule open(): Closed -> Open { n: x => x } } \
+    fn port(c: Conn) -> Int { 5 } \
+    fn f(x: Int) -> Int { x + 1 } \
+    test a { f(1) } test b { port(Conn::init({ n: 1 })) }";
+
+#[test]
+fn a_fault_of_a_curated_mutant_is_reported_on_every_path_and_never_stored() {
+    use crate::lang::core_ir::TypeExpr;
+    let fx = Fixture::new(HOLDER, &["a", "b"]);
+    let faulty = |source: &str| {
+        let core = crate::lang::elaborate_spec(source).expect("mutant");
+        core.try_reseal(|d| {
+            let port = d.fns.iter_mut().find(|f| f.name == "port").expect("port");
+            let conn = Box::new(port.params[0].ty.clone());
+            let open = std::iter::once("Open".to_owned()).collect();
+            port.params[0].ty = TypeExpr::MachineStates(conn, open);
+        })
+        .expect("a state set is not checked again when a program is sealed")
+    };
+    let rows: BTreeMap<&str, &KayoFlowCaseReport> =
+        fx.baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let leg = CompareLeg::CoreEval;
+    let corpus = BaselineCorpus::new(&fx.loaded, None, Some(&fx.manifest), &rows, leg);
+    let baseline_world1 = fx.core.digest_table().world1_digest;
+    let kills = KillIndex {
+        cache: &fx.cache,
+        toolchain: &fx.toolchain,
+        baseline_world1,
+        base_world2: World2Digests::from_program(&fx.core),
+        corpus: &corpus,
+        baseline_by_id: &rows,
+        leg,
+        reuse: true,
+    };
+    let edit = fx.edit("m", HOLDER);
+    let guide = CandidateGuide::new(&fx.loaded, None);
+    let grade = |core: &CoreProgram, kills: Option<&KillIndex<'_>>, killers: &[(usize, usize)]| {
+        eval_single_mutation(
+            &edit,
+            &fx.loaded,
+            &rows,
+            corpus.digest,
+            leg,
+            false,
+            &guide,
+            kills,
+            core,
+            &MutantFingerprint::from_program(core),
+            None,
+            killers,
+            false,
+            &BTreeSet::new(),
+        )
+    };
+    let position = |id: &str| {
+        let vectors = fx.loaded.vectors.iter().enumerate();
+        let mut found = vectors.filter_map(|(si, (_, vs))| {
+            vs.iter().position(|v| v.id == id).map(|vi| (si, vi))
+        });
+        found.next().expect("vector")
+    };
+    // `a` cannot kill `scan`, and it kills `extra` before `b` is verified.
+    let scan = faulty(HOLDER);
+    let extra = faulty(&HOLDER.replace("x + 1", "x + 9"));
+    let known = faulty(&HOLDER.replace("{ 5 }", "{ 6 }"));
+    let fingerprint = MutantFingerprint::from_program(&known);
+    MutantKillWitness {
+        mutant_id: "m".into(),
+        baseline_world1_digest: baseline_world1,
+        mutant_world1_digest: fingerprint.world1_digest,
+        mutant_world2_digest: Some(fingerprint.world2_digest),
+        killer_case_id: "b".into(),
+        extra_killer_case_ids: Vec::new(),
+        extra_killers_corpus_digest: Some(corpus.digest),
+        kill_matrix_complete: false,
+        leg: leg.as_str().into(),
+        baseline_outcome: "finished:int(5)".into(),
+        mutant_outcome: "finished:int(6)".into(),
+        killer_dep_set_digest: None,
+    }
+    .store(&fx.cache, &fx.toolchain)
+    .expect("witness");
+    let killers = [position("a"), position("b")];
+    for (path, (graded, outcome)) in [
+        ("scan", grade(&scan, None, &[])),
+        ("extra", grade(&extra, None, &killers)),
+        ("witness", grade(&known, Some(&kills), &[])),
+    ] {
+        assert_eq!((graded.status.as_str(), graded.holds), (SOUNDNESS_FAULT, false), "{path}");
+        assert!(graded.killer_cases.is_empty(), "{path}");
+        let Some(CuratedMutantCacheEntry::SoundnessFault(reason)) = outcome else {
+            panic!("{path}: {outcome:?}")
+        };
+        assert!(reason.starts_with("b: parameter `c` of `port`"), "{path}: {reason}");
+        assert_eq!(graded.detail.as_ref(), Some(&reason), "{path}");
+        let entries = fx.entries(true);
+        let edits = std::slice::from_ref(&edit);
+        let campaign = schemata::Campaign::prepare(&fx.core, &fx.loaded, edits, 1, Some(entries));
+        let fault = CuratedMutantCacheEntry::SoundnessFault(reason);
+        campaign.record_curated(0, &fx.loaded, &edit, None, fault);
+        let again = schemata::Campaign::prepare(&fx.core, &fx.loaded, edits, 1, Some(entries));
+        assert!(!matches!(again.curated[0], schemata::CuratedMutant::Cached(_)), "{path}");
+    }
+}

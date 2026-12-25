@@ -291,6 +291,20 @@ pub(super) fn finalize_audit_report(
             });
         }
     }
+    for w in &coverage.waivers {
+        for reason in &w.soundness_faults {
+            let summary = format!("Waiver `{}` has a soundness fault: {reason}", w.id);
+            soundness_failures.push(summary.clone());
+            gaps.push(GapItem {
+                severity: GapSeverity::Soundness,
+                axis: "waivers".to_owned(),
+                id: w.id.clone(),
+                file: Some(target.clone()),
+                summary,
+                action: FAULT_ACTION.to_owned(),
+            });
+        }
+    }
     if !coverage.obligations.is_empty() {
         let ob_ok = coverage.obligations.iter().filter(|o| o.reached).count();
         let ob_miss = coverage.obligations.len().saturating_sub(ob_ok);
@@ -305,7 +319,23 @@ pub(super) fn finalize_audit_report(
             ob_miss,
             "coverage",
         ));
-        for o in coverage.obligations.iter().filter(|o| !o.reached) {
+        for o in &coverage.obligations {
+            for reason in &o.soundness_faults {
+                let summary = format!("Obligation `{}` has a soundness fault: {reason}", o.id);
+                soundness_failures.push(summary.clone());
+                gaps.push(GapItem {
+                    severity: GapSeverity::Soundness,
+                    axis: "declared-obligations".to_owned(),
+                    id: o.id.clone(),
+                    file: Some(target.clone()),
+                    summary,
+                    action: FAULT_ACTION.to_owned(),
+                });
+            }
+        }
+        for o in (coverage.obligations.iter())
+            .filter(|o| !o.reached && o.soundness_faults.is_empty())
+        {
             gaps.push(GapItem {
                 severity: GapSeverity::Coverage,
                 axis: "declared-obligations".to_owned(),
@@ -489,6 +519,21 @@ pub(super) fn finalize_audit_report(
             cur_uncovered,
             "mutations",
         ));
+        for row in &cur.entries {
+            let Some(reason) = &row.soundness_fault else {
+                continue;
+            };
+            let summary = format!("Replaying mutation `{}` has a soundness fault: {reason}", row.id);
+            soundness_failures.push(summary.clone());
+            gaps.push(GapItem {
+                severity: GapSeverity::Soundness,
+                axis: "curated-mutations".to_owned(),
+                id: row.id.clone(),
+                file: Some(cur.path.clone()),
+                summary,
+                action: FAULT_ACTION.to_owned(),
+            });
+        }
         for row in cur
             .entries
             .iter()
@@ -1367,6 +1412,10 @@ mod tests {
     use crate::lang::audit::LawsRequirement;
     use crate::lang::prove::ProofLawRow;
     use crate::lang::audit::review::{ReviewLedger, reconcile_case};
+    use crate::lang::audit::{
+        AuditReport, CuratedMutationRow, CuratedMutationSummary, ObligationRow, SOUNDNESS_FAULT,
+        SpecCoverageReport,
+    };
     use crate::lang::audit::{AxisStatus, CaseAuditEntry, CaseKind, GapSeverity, LegCell, LegCellStatus};
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -1574,9 +1623,88 @@ mod tests {
         assert_eq!(eligible, ["holds"]);
     }
 
+    fn finalized(
+        coverage: SpecCoverageReport,
+        curated: Option<CuratedMutationSummary>,
+        proofs: ProofAuditSummary,
+    ) -> AuditReport {
+        let plan = super::EffectiveExecutionPlan::resolve(
+            &crate::audit::PlanRequest::default(),
+            &crate::audit::ManifestPlanInputs::default(),
+        );
+        super::finalize_audit_report(
+            "t".to_owned(),
+            "t".to_owned(),
+            "REVIEW.toml".to_owned(),
+            "p".to_owned(),
+            "source".to_owned(),
+            None,
+            &super::FlowAuditMetadata::default(),
+            &plan,
+            Vec::new(),
+            false,
+            1,
+            vec![case("c1", "finished", true, &[("core-eval", LegCellStatus::Agree)])],
+            coverage,
+            super::MutationKillReport::default(),
+            curated,
+            Vec::new(),
+            Vec::new(),
+            proofs,
+        )
+    }
+
+    #[test]
+    fn a_fault_of_a_curated_mutant_or_a_query_fails_soundness_and_the_gate() {
+        let curated = |fault: Option<&str>| CuratedMutationSummary {
+            total: 1,
+            executed: true,
+            entries: vec![CuratedMutationRow {
+                id: "m".to_owned(),
+                status: if fault.is_some() { SOUNDNESS_FAULT } else { "killed" }.to_owned(),
+                holds: fault.is_none(),
+                soundness_fault: fault.map(str::to_owned),
+                ..CuratedMutationRow::default()
+            }],
+            ..CuratedMutationSummary::default()
+        };
+        let obligation = |faults: &[&str]| SpecCoverageReport {
+            obligations: vec![ObligationRow {
+                id: "o".to_owned(),
+                category: String::new(),
+                description: String::new(),
+                reached: faults.is_empty(),
+                matched: vec!["query:q@a".to_owned()],
+                missing: Vec::new(),
+                soundness_faults: faults.iter().map(|&f| f.to_owned()).collect(),
+                witness_cases: Vec::new(),
+                pin_all_witnesses: false,
+                found_by: None,
+                rationale: None,
+            }],
+            ..SpecCoverageReport::default()
+        };
+        let run = |coverage, curated| finalized(coverage, Some(curated), ProofAuditSummary::default());
+        let clean = run(obligation(&[]), curated(None));
+        assert!(clean.soundness_ok, "{:?}", clean.soundness_failures);
+        let faults = [
+            ("curated-mutations", "m", run(obligation(&[]), curated(Some("t: r")))),
+            ("declared-obligations", "o", run(obligation(&["t: r"]), curated(None))),
+        ];
+        for (axis, id, report) in faults {
+            assert!(!report.soundness_ok && !report.gate_ok, "{axis}");
+            for failures in [&report.soundness_failures, &report.gate_failures] {
+                assert!(failures.iter().any(|f| f.ends_with("has a soundness fault: t: r")));
+            }
+            let found: Vec<_> = report.gaps.iter().filter(|g| g.axis == axis).collect();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!((found[0].severity, found[0].id.as_str()), (GapSeverity::Soundness, id));
+        }
+    }
+
     #[test]
     fn explicit_laws_axis_credits_lean_kernel_verified_laws_and_separates_waivers() {
-        let mut proofs = ProofAuditSummary {
+        let proofs = ProofAuditSummary {
             laws_total: 4,
             laws_proved: 1,
             laws_unknown: 3,
@@ -1612,31 +1740,7 @@ mod tests {
             ],
             ..ProofAuditSummary::default()
         };
-        let flow = super::FlowAuditMetadata::default();
-        let plan = super::EffectiveExecutionPlan::resolve(
-            &crate::audit::PlanRequest::default(),
-            &crate::audit::ManifestPlanInputs::default(),
-        );
-        let report = super::finalize_audit_report(
-            "t".to_owned(),
-            "t".to_owned(),
-            "REVIEW.toml".to_owned(),
-            "p".to_owned(),
-            "source".to_owned(),
-            None,
-            &flow,
-            &plan,
-            Vec::new(),
-            false,
-            1,
-            vec![case("c1", "finished", true, &[("core-eval", LegCellStatus::Agree)])],
-            super::SpecCoverageReport::default(),
-            super::MutationKillReport::default(),
-            None,
-            Vec::new(),
-            Vec::new(),
-            std::mem::take(&mut proofs),
-        );
+        let report = finalized(SpecCoverageReport::default(), None, proofs);
         let ax = report
             .axes
             .iter()

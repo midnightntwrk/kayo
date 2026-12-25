@@ -42,6 +42,7 @@ pub fn register_fmt_corpus_resolver() {
     });
 }
 
+use crate::lang::audit::SOUNDNESS_FAULT;
 use crate::lang::ast::{DeclKey, Program};
 use crate::lang::cache::{
     ArtifactCache, AutoNonKillKey, CacheKey, MutantKillIndexKey, SpecOutcomeKey, ToolchainId,
@@ -1036,7 +1037,7 @@ pub struct KayoFlowMutationEntry {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub misunderstanding: String,
     /// `killed`, `survived`, `static_refused`, `static_refused_unpinned`, `non_viable`,
-    /// `budget_exceeded`, `incomplete`, `error`, or `not_run`.
+    /// `budget_exceeded`, `soundness-fault`, `incomplete`, `error`, or `not_run`.
     pub status: String,
     /// Whether the observed status matched `expect = "kill"` vs `expect = "survive"`.
     pub holds: bool,
@@ -2117,14 +2118,38 @@ fn soundness_fault(case: &KayoFlowCaseReport, leg: CompareLeg) -> Option<&str> {
     }
 }
 
+/// Result of comparing one case of a mutant with its baseline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MutantJudgment {
+    /// Whether the case distinguishes the mutant.
+    Judged(LegJudgment),
+    /// The mutant was checked after its edit and has this soundness fault, which is a defect of
+    /// Kayo and decides nothing about the mutant.
+    Fault(String),
+}
+
 /// Judges whether `mutant` is distinguished from `baseline` on `leg`. A completed run on both
-/// sides with differing outcomes is a kill, and so is a soundness fault of the mutant alone, which
-/// its edit may have caused. Anything else is inconclusive or a tool error.
-///
-/// A mutant that was checked after its edit has no such excuse, so callers report its fault instead
-/// of this judgment (see [`crate::lang::hillclimb::MutantCheck`]).
+/// sides with differing outcomes is a kill, and so is a soundness fault of a
+/// [`MutantCheck::Resealed`] mutant alone, which its edit may have caused. Anything else is
+/// inconclusive or a tool error.
 #[must_use]
 pub(crate) fn mutation_judgment(
+    baseline: &KayoFlowCaseReport,
+    mutant: &KayoFlowCaseReport,
+    leg: CompareLeg,
+    check: MutantCheck,
+) -> MutantJudgment {
+    match (check, soundness_fault(mutant, leg)) {
+        (MutantCheck::Elaborated, Some(reason)) => {
+            MutantJudgment::Fault(format!("{}: {reason}", mutant.id))
+        }
+        (MutantCheck::Elaborated, None) | (MutantCheck::Resealed, _) => {
+            MutantJudgment::Judged(leg_judgment(baseline, mutant, leg))
+        }
+    }
+}
+
+fn leg_judgment(
     baseline: &KayoFlowCaseReport,
     mutant: &KayoFlowCaseReport,
     leg: CompareLeg,
@@ -2181,20 +2206,33 @@ pub(crate) fn mutation_judgment(
     }
 }
 
+/// Why a case does not decide whether a mutant changed its outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unjudged {
+    /// The graded status of a run without a comparable outcome.
+    Undecided(&'static str),
+    /// A [`MutantJudgment::Fault`].
+    Fault(String),
+}
+
 fn mutation_changed(
     baseline: &KayoFlowCaseReport,
     mutant: &KayoFlowCaseReport,
     leg: CompareLeg,
-) -> Result<bool, &'static str> {
-    let judgment = mutation_judgment(baseline, mutant, leg);
+    check: MutantCheck,
+) -> Result<bool, Unjudged> {
+    let judgment = match mutation_judgment(baseline, mutant, leg, check) {
+        MutantJudgment::Judged(judgment) => judgment,
+        MutantJudgment::Fault(reason) => return Err(Unjudged::Fault(reason)),
+    };
     if judgment.is_kill() {
         return Ok(true);
     }
     match judgment.verdict {
         VerdictKind::Pass | VerdictKind::Waived | VerdictKind::Fail => Ok(false),
-        VerdictKind::Inconclusive => Err("incomplete"),
-        VerdictKind::ToolError => Err("error"),
-        VerdictKind::NotEvaluated => Err("not_run"),
+        VerdictKind::Inconclusive => Err(Unjudged::Undecided("incomplete")),
+        VerdictKind::ToolError => Err(Unjudged::Undecided("error")),
+        VerdictKind::NotEvaluated => Err(Unjudged::Undecided("not_run")),
     }
 }
 
@@ -2373,6 +2411,13 @@ fn grade_outcome(
             MutantKillClass::Inconclusive(status.clone()),
             false,
             Some(detail.clone()),
+        ),
+        CuratedMutantCacheEntry::SoundnessFault(reason) => graded(
+            SOUNDNESS_FAULT,
+            false,
+            MutantKillClass::Inconclusive(SOUNDNESS_FAULT.to_owned()),
+            false,
+            Some(reason.clone()),
         ),
     }
 }
@@ -2630,7 +2675,8 @@ impl KillIndex<'_> {
 
 /// Independently verifies proposed secondary killers (from native schemata or an older corpus
 /// witness) on `mut_leg` (`CoreEval`) before persisting them as `CoreEval` kill witnesses.
-/// Returns `(verified_extras, all_proposals_consistent)`, mapping each extra to its outcome.
+/// Returns `(verified_extras, all_proposals_consistent)`, mapping each extra to its outcome, or the
+/// first [`MutantJudgment::Fault`].
 ///
 /// `all_proposals_consistent` becomes `false` both if any native proposal fails to kill on
 /// `mut_leg` (false positive) AND if any `CoreEval`-confirmed killer (`primary_id` or a
@@ -2649,7 +2695,8 @@ fn verify_secondary_killers_on_leg(
     prior_extras: &[String],
     suggested_killers: &[(usize, usize)],
     suggested_complete: bool,
-) -> (BTreeMap<String, String>, bool) {
+    check: MutantCheck,
+) -> Result<(BTreeMap<String, String>, bool), String> {
     let suggested_ids: std::collections::BTreeSet<&str> = suggested_killers
         .iter()
         .filter_map(|&(si, vi)| loaded.vectors.get(si)?.1.get(vi).map(|v| v.id.as_str()))
@@ -2659,18 +2706,18 @@ fn verify_secondary_killers_on_leg(
     let mut verified: BTreeMap<String, String> = BTreeMap::new();
     let mut all_ok = !suggested_complete || suggested_ids.contains(primary_id);
 
-    let mut check_vector = |v: &PreparedVector, strict_proposal: bool| {
+    let mut check_vector = |v: &PreparedVector, strict_proposal: bool| -> Result<(), String> {
         if !seen.insert(v.id.clone()) {
-            return;
+            return Ok(());
         }
         let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
             if strict_proposal {
                 all_ok = false;
             }
-            return;
+            return Ok(());
         };
         if !base_case.holds {
-            return;
+            return Ok(());
         }
         let res = eval_single_vector(
             loaded,
@@ -2680,22 +2727,30 @@ fn verify_secondary_killers_on_leg(
             v,
             v.pinned_expect.as_deref(),
         );
-        if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
-            if !strict_proposal && suggested_complete && !suggested_ids.contains(v.id.as_str()) {
-                all_ok = false;
+        match mutation_changed(base_case, &res, mut_leg, check) {
+            Ok(true) => {
+                if !strict_proposal && suggested_complete && !suggested_ids.contains(v.id.as_str())
+                {
+                    all_ok = false;
+                }
+                let outcome = res.legs.get(mut_leg.as_str()).cloned().unwrap_or_default();
+                verified.insert(v.id.clone(), outcome);
             }
-            let outcome = res.legs.get(mut_leg.as_str()).cloned().unwrap_or_default();
-            verified.insert(v.id.clone(), outcome);
-        } else if strict_proposal {
-            all_ok = false;
+            Ok(false) | Err(Unjudged::Undecided(_)) => {
+                if strict_proposal {
+                    all_ok = false;
+                }
+            }
+            Err(Unjudged::Fault(reason)) => return Err(reason),
         }
+        Ok(())
     };
 
     for &(si, vi) in suggested_killers {
         if let Some((_, vecs)) = loaded.vectors.get(si)
             && let Some(v) = vecs.get(vi)
         {
-            check_vector(v, true);
+            check_vector(v, true)?;
         }
     }
     for id in prior_extras {
@@ -2705,10 +2760,10 @@ fn verify_secondary_killers_on_leg(
             .flat_map(|(_, vecs)| vecs.iter())
             .find(|v| v.id == *id)
         {
-            check_vector(v, false);
+            check_vector(v, false)?;
         }
     }
-    (verified, all_ok)
+    Ok((verified, all_ok))
 }
 
 #[expect(
@@ -2732,6 +2787,12 @@ fn eval_single_mutation(
     suggested_complete: bool,
     pinned_refusals: &std::collections::BTreeSet<String>,
 ) -> (KayoFlowMutationEntry, Option<CuratedMutantCacheEntry>) {
+    // Every curated mutant is an edit of the source.
+    let check = MutantCheck::Elaborated;
+    let faulted = |reason: String| {
+        let outcome = CuratedMutantCacheEntry::SoundnessFault(reason);
+        (grade_outcome(m, &outcome, pinned_refusals), Some(outcome))
+    };
     let ordered = std::cell::LazyCell::new(|| {
         curated_candidates(m, loaded, baseline_by_id, mut_leg, guide, fingerprint)
     });
@@ -2785,7 +2846,12 @@ fn eval_single_mutation(
             v.pinned_expect.as_deref(),
         );
         let got_val = res.legs.get(mut_leg.as_str());
-        if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
+        let kills = match mutation_changed(base_case, &res, mut_leg, check) {
+            Ok(changed) => changed,
+            Err(Unjudged::Undecided(_)) => false,
+            Err(Unjudged::Fault(reason)) => return faulted(reason),
+        };
+        if kills {
             let can_upgrade = !witness.kill_matrix_complete
                 && (suggested_complete
                     || suggested_killers.iter().any(|&(si, vi)| {
@@ -2802,7 +2868,7 @@ fn eval_single_mutation(
             // An exact corpus match without a richer schemata matrix is a 1-eval warm hit.
             // Otherwise verify the proposed and prior secondary killers before persisting them.
             if verified.extra_killers_corpus_digest != Some(corpus_digest) || can_upgrade {
-                let (extras, proposals_ok) = verify_secondary_killers_on_leg(
+                let (extras, proposals_ok) = match verify_secondary_killers_on_leg(
                     loaded,
                     patched_core,
                     baseline_by_id,
@@ -2811,7 +2877,11 @@ fn eval_single_mutation(
                     &verified.extra_killer_case_ids,
                     suggested_killers,
                     suggested_complete,
-                );
+                    check,
+                ) {
+                    Ok(extras) => extras,
+                    Err(reason) => return faulted(reason),
+                };
                 verified.mutant_world2_digest = Some(fingerprint.world2_digest);
                 verified.extra_killer_case_ids = extras.keys().cloned().collect();
                 verified.extra_killers_corpus_digest = Some(corpus_digest);
@@ -2858,16 +2928,10 @@ fn eval_single_mutation(
             v,
             v.pinned_expect.as_deref(),
         );
-        if let Some(reason) = soundness_fault(&res, mut_leg) {
-            let outcome = CuratedMutantCacheEntry::Inconclusive {
-                status: "soundness_fault".to_owned(),
-                detail: format!("{}: soundness fault: {reason}", v.id),
-            };
-            return (grade_outcome(m, &outcome, pinned_refusals), None);
-        }
         let got_val = res.legs.get(mut_leg.as_str());
-        match mutation_changed(base_case, &res, mut_leg) {
-            Err(status) => {
+        match mutation_changed(base_case, &res, mut_leg, check) {
+            Err(Unjudged::Fault(reason)) => return faulted(reason),
+            Err(Unjudged::Undecided(status)) => {
                 issue.get_or_insert_with(|| {
                     let detail = format!("{}: {:?}", v.id, res.detail);
                     match mutant_budget_reason(&res, mut_leg) {
@@ -2902,7 +2966,7 @@ fn eval_single_mutation(
         let (verified_extras, matrix_complete) = if full {
             (full_extra_killers, issue.is_none())
         } else {
-            let (extras, proposals_ok) = verify_secondary_killers_on_leg(
+            let (extras, proposals_ok) = match verify_secondary_killers_on_leg(
                 loaded,
                 patched_core,
                 baseline_by_id,
@@ -2911,7 +2975,11 @@ fn eval_single_mutation(
                 &[],
                 suggested_killers,
                 suggested_complete,
-            );
+                check,
+            ) {
+                Ok(extras) => extras,
+                Err(reason) => return faulted(reason),
+            };
             (extras, suggested_complete && proposals_ok && issue.is_none())
         };
         let outcome = CuratedMutantCacheEntry::Killed {
@@ -4737,6 +4805,10 @@ pub(crate) fn grade_auto(
                 .filter(|_| native_killer.is_none())?
                 .witness(&full_tag, fingerprint, ids)
         });
+        let check = campaign.auto_check(index);
+        let faulted = |tag, reason| {
+            (tag, None, Vec::new(), false, false, false, None, Some(reason))
+        };
         let mut killed_by_case: Option<String> = None;
         let mut issue = None;
         let mut reproducible = true;
@@ -4780,20 +4852,15 @@ pub(crate) fn grade_auto(
                 v,
                 v.pinned_expect.as_deref(),
             );
-            if campaign.auto_check(index) == MutantCheck::Elaborated
-                && let Some(reason) = soundness_fault(&res, CompareLeg::CoreEval)
-            {
-                let fault = Some(format!("{}: {reason}", v.id));
-                return (full_tag, None, Vec::new(), false, false, false, None, fault);
-            }
-            match mutation_changed(bc, &res, CompareLeg::CoreEval) {
+            match mutation_changed(bc, &res, CompareLeg::CoreEval, check) {
+                Err(Unjudged::Fault(reason)) => return faulted(full_tag, reason),
                 Ok(true) => {
                     killed_by_case = Some(v.id.clone());
                     primary_pair = Some((bc, res));
                     break;
                 }
                 Ok(false) => {}
-                Err(status) => {
+                Err(Unjudged::Undecided(status)) => {
                     reproducible &= stops_reproducibly(status, &res);
                     issue.get_or_insert_with(|| format!("{status} on {}: {:?}", v.id, res.detail));
                 }
@@ -4842,7 +4909,7 @@ pub(crate) fn grade_auto(
                     prior_all.push(prev_primary.clone());
                 }
                 prior_all.extend(cached_extras.iter().cloned());
-                let (extras, proposals_ok) = verify_secondary_killers_on_leg(
+                let (extras, proposals_ok) = match verify_secondary_killers_on_leg(
                     loaded,
                     &mutated_core,
                     &baseline_by_id,
@@ -4851,7 +4918,11 @@ pub(crate) fn grade_auto(
                     &prior_all,
                     suggested_extras,
                     suggested_complete,
-                );
+                    check,
+                ) {
+                    Ok(extras) => extras,
+                    Err(reason) => return faulted(full_tag, reason),
+                };
                 let all_prior_preserved =
                     prior_all.iter().all(|id| id == k || extras.contains_key(id));
                 let comp =
@@ -5096,8 +5167,13 @@ mod tests {
                 "{out:?}"
             );
             assert_eq!(
-                super::mutation_changed(&base, &grade_outcome(None, None, out), leg),
-                Err("incomplete")
+                super::mutation_changed(
+                    &base,
+                    &grade_outcome(None, None, out),
+                    leg,
+                    MutantCheck::Elaborated
+                ),
+                Err(super::Unjudged::Undecided("incomplete"))
             );
             for _ in 0..2 {
                 let (witness, _, hit) = eval_test_rich_coverage_cached(
@@ -5280,10 +5356,34 @@ mod tests {
         let grade = |out| grade_legs_pinned(None, None, false, &[], &[(leg, out)]);
         let fault = grade(CanonicalOutcome::SoundnessFault { reason: "r".to_owned() });
         let done = grade(text("ok:done(1)"));
-        let judge = |a, b| super::mutation_judgment(a, b, leg).verdict;
+        let judge = |a, b| super::leg_judgment(a, b, leg).verdict;
         assert_eq!(judge(&fault, &done), VerdictKind::ToolError);
         assert_eq!(judge(&fault, &fault), VerdictKind::ToolError);
         assert_eq!(judge(&done, &fault), VerdictKind::Fail);
+    }
+
+    #[test]
+    fn a_fault_of_a_checked_mutant_is_no_kill() {
+        use super::{MutantCheck, MutantJudgment, Unjudged, mutation_changed, mutation_judgment};
+        let leg = CompareLeg::CoreEval;
+        let grade = |out| grade_legs_pinned(None, None, false, &[], &[(leg, out)]);
+        let fault = grade(CanonicalOutcome::SoundnessFault { reason: "r".to_owned() });
+        let done = grade(text("ok:done(1)"));
+        let reason = format!("{}: r", fault.id);
+        for baseline in [&done, &fault] {
+            assert_eq!(
+                mutation_judgment(baseline, &fault, leg, MutantCheck::Elaborated),
+                MutantJudgment::Fault(reason.clone())
+            );
+            assert_eq!(
+                mutation_changed(baseline, &fault, leg, MutantCheck::Elaborated),
+                Err(Unjudged::Fault(reason.clone()))
+            );
+        }
+        assert_eq!(mutation_changed(&done, &fault, leg, MutantCheck::Resealed), Ok(true));
+        for check in [MutantCheck::Elaborated, MutantCheck::Resealed] {
+            assert_eq!(mutation_changed(&done, &done, leg, check), Ok(false));
+        }
     }
 
     #[test]
@@ -5474,7 +5574,7 @@ mod tests {
             grade_legs_pinned(None, None, false, &[], &[(CompareLeg::CoreEval, out.clone())])
         };
         let judgment =
-            super::mutation_judgment(&grade(&run), &grade(&stat), CompareLeg::CoreEval);
+            super::leg_judgment(&grade(&run), &grade(&stat), CompareLeg::CoreEval);
         assert!(judgment.is_kill(), "{judgment:?}");
     }
 
@@ -5498,7 +5598,7 @@ mod tests {
         let pinned =
             grade_legs_pinned(Some("incomplete:call-depth-limit:16"), None, false, &[], &legs);
         assert!(pinned.holds, "{pinned:?}");
-        let judgment = super::mutation_judgment(&pinned, &pinned, CompareLeg::CoreEval);
+        let judgment = super::leg_judgment(&pinned, &pinned, CompareLeg::CoreEval);
         assert_eq!(judgment.determination(), Determination::Inconclusive);
 
         let returned = [

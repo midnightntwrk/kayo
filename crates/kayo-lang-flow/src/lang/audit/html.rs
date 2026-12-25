@@ -4500,6 +4500,7 @@ mod tests {
                     reached: true,
                     matched: vec!["case:c1".to_owned()],
                     missing: Vec::new(),
+                    soundness_faults: Vec::new(),
                     witness_cases: vec!["c1".to_owned()],
                     pin_all_witnesses: false,
                     found_by: Some("kayo fuzz".to_owned()),

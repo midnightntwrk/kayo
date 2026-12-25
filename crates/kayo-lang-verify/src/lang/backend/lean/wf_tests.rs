@@ -4,8 +4,9 @@
 use super::const_generic_tests::{build_v1_with, lake_build_v2};
 use super::support::check_lean_support;
 use super::v2::V2Package;
+use super::wf::state_set_pred;
 use super::{LeanClosingPolicy, LeanProfile, LeanUnsupported, emit_lean_spec, lean_type};
-use crate::lang::core_ir::{AdmittedStates, CoreProgram, DeclNamespace, TypeExpr};
+use crate::lang::core_ir::{AdmittedStates, CoreProgram, DeclNamespace, LawBody, TypeExpr};
 use crate::lang::slice::SliceProfile;
 
 const CONN: &str =
@@ -100,11 +101,11 @@ fn a_law_over_a_state_set_holds_of_the_admitted_states_only() {
         ("generic", "(b.c.__state matches .Open ..) → "),
         (
             "map",
-            "m.WF → (∀ __wf1 ∈ m.entries, (__wf1.2.__state matches .Open ..)) → ",
+            "(KayoMap.WF m ∧ (∀ __wf1 ∈ m.entries, (__wf1.2.__state matches .Open ..))) → ",
         ),
         (
             "set",
-            "m.WF → (∀ __wf1 ∈ m.elems, (__wf1.__state matches .Open ..)) → ",
+            "(KayoSet.WF m ∧ (∀ __wf1 ∈ m.elems, (__wf1.__state matches .Open ..))) → ",
         ),
         ("any", ""),
         ("full", ""),
@@ -448,5 +449,212 @@ refinement R : Impl => Impl { }
     assert!(payload.contains(guard), "{payload}");
     if crate::lang::compare::lean_toolchain_available() {
         build_v2(&core, SWITCH_PROOFS);
+    }
+}
+
+/// A pool of machines whose own tapes have a state set.
+const POOLED: &str = "machine Host { tapes { p: Pool<Keep>, k: U64 } rule go() { k: x => x } }
+law pool: forall p: Pool<Keep>. true;
+law host: forall [a, b] in Host::steps. true;
+";
+
+const POOLED_PROOFS: &str = r"
+def keep (s : Conn__State) : Keep__Inst := ⟨⟨s, 0⟩, 0⟩
+def pool (s : Conn__State) : Pool__Keep := ⟨0, ⟨[(0, keep s)]⟩⟩
+example (p : Pool__Keep) : Decidable (∀ q ∈ p.items.entries, (q.2.c.__state matches .Open ..)) :=
+  inferInstance
+example : ∀ q ∈ (pool .Open).items.entries, (q.2.c.__state matches .Open ..) := by decide
+example : ¬ ∀ q ∈ (pool .Closed).items.entries, (q.2.c.__state matches .Open ..) := by decide
+theorem pool_holds : law_pool := fun _ _ => rfl
+theorem host_holds : law_host := fun _ _ _ _ _ _ _ _ => rfl
+";
+
+#[test]
+fn a_pool_of_machines_that_hold_restricted_machines_is_guarded() {
+    let lowered = core(&[CONN, KEEP, POOLED]);
+    let pool = || TypeExpr::Pool(Box::new(TypeExpr::Named("Keep".to_owned(), Vec::new())));
+    // The checker replaces a pool of machines by its `struct`, so this program is edited.
+    let edited = lowered
+        .try_reseal(|p| {
+            let host = p.machines.iter_mut().find(|m| m.name == "Host").expect("Host");
+            host.tapes[0].ty = pool();
+            let law = p.laws.iter_mut().find(|l| l.name == "pool").expect("law");
+            let LawBody::ForallVal { params, .. } = &mut law.body else {
+                panic!("{law:?}")
+            };
+            params[0].ty = pool();
+        })
+        .expect("reseal");
+    for core in [&lowered, &edited] {
+        let elements = "(∀ __wf1 ∈ p.items.entries, (__wf1.2.c.__state matches .Open ..))";
+        let guard = state_set_pred(core, &pool(), "p").expect("stated");
+        assert_eq!(guard.as_deref(), Some(elements));
+        let source = emit_lean_spec(core).expect("v1");
+        let statement = law(&source, "pool");
+        assert!(
+            statement.contains(&format!("(KayoMap.WF p.items ∧ {elements}) → ")),
+            "{statement}"
+        );
+        let host = law(&source, "host");
+        assert!(host.contains("KayoMap.WF c1.tapes.p.items ∧ (∀ __wf"), "{host}");
+        assert!(host.contains(".2.c.__state matches .Open ..)"), "{host}");
+        if crate::lang::compare::lean_toolchain_available() {
+            build_v1_with(core, POOLED_PROOFS);
+        }
+    }
+}
+
+/// Every effect of the program is in the hooks that a law quantifies over.
+const DIAL: &str = "effect Net { fn dial(a: U8) -> Conn::Open; fn seen(a: U8, b: U8) -> Option<Set<U8>>; fn ping() -> U8; }
+machine Host [Net] { tapes { c: Conn::Open } rule go() { c: _ => Net::dial(1) } }
+law kept: forall [a, b] in Host::steps. b.tapes.c is Conn::Open;
+law ran: forall [a, .., b] in Host::runs. true;
+";
+
+const DIAL_PROOFS: &str = r"
+theorem kept_holds : law_kept := by
+  rintro hooks ⟨⟨c⟩, st⟩ c2 ev0 ev lbl hc dial _ fired
+  cases fired with
+  | auto a => cases a
+  | input_go_0 hit =>
+    simp only [Host_rule_go_0, __kayo_hook_net_dial] at hit
+    cases found : hooks.net_dial.find? (fun p => p.1 == (1 : UInt8)) with
+    | none => simp [found] at hit; try cases hit
+    | some p =>
+      have open_ := dial p (List.mem_of_find?_eq_some found)
+      rcases p with ⟨a, ⟨s, n⟩⟩
+      cases s <;> simp at open_
+      simp [found] at hit
+      try cases hit
+      rfl
+theorem closed_hook_needs_the_guard :
+    ¬ ∀ p ∈ ({ net_dial := [(1, ⟨.Closed, 0⟩)] } : __KayoHooks).net_dial, (p.2.__state matches .Open ..) := by
+  decide
+theorem open_hook_is_admitted :
+    ∀ p ∈ ({ net_dial := [(1, ⟨.Open, 0⟩)] } : __KayoHooks).net_dial, (p.2.__state matches .Open ..) := by
+  decide
+";
+
+#[test]
+fn a_law_over_steps_or_runs_admits_only_declared_hook_results() {
+    let core = core(&[CONN, DIAL]);
+    let source = emit_lean_spec(&core).expect("v1");
+    for name in ["kept", "ran"] {
+        let statement = law(&source, name);
+        for (table, guard) in [
+            ("net_dial", ".2.__state matches .Open ..)) → "),
+            ("net_seen", " → KayoSet.WF __wf"),
+        ] {
+            let (_, rest) = statement
+                .split_once(&format!(" ∈ hooks.{table}, "))
+                .unwrap_or_else(|| panic!("{table}: {statement}"));
+            assert!(rest.contains(guard), "{statement}");
+        }
+        assert!(!statement.contains("hooks.net_ping"), "{statement}");
+    }
+    if crate::lang::compare::lean_toolchain_available() {
+        build_v1_with(&core, DIAL_PROOFS);
+    }
+}
+
+const NESTED: &str = "enum Slot { Empty, Full(Set<U8>) }
+premise canon: forall o: Option<Set<U8>>. true;
+law maps: forall l: List<Map<U8, U8>>. true;
+law slot: forall s: Slot. true;
+law plain: forall o: Option<U8>. true;
+";
+
+const NESTED_PROOFS: &str = r"
+def guard (o : Option (KayoSet UInt8)) : Prop := ∀ s, o = some s → KayoSet.WF s
+example : ¬ guard (some ⟨[2, 1]⟩) := fun h => by simpa [KayoSet.WF, KayoKeyOrd.kLt] using h _ rfl
+example : guard (some ⟨[1, 2]⟩) := by rintro _ ⟨⟩; simp [KayoSet.WF, KayoKeyOrd.kLt]
+theorem canon_holds : law_canon := fun _ _ => rfl
+";
+
+#[test]
+fn a_collection_inside_a_law_parameter_is_canonical() {
+    let core = core(&[NESTED]);
+    let source = emit_lean_spec(&core).expect("v1");
+    for (name, guard) in [
+        (
+            "canon",
+            "(∀ (__wf1 : (KayoSet UInt8)), o = some __wf1 → KayoSet.WF __wf1) → ",
+        ),
+        ("maps", "(∀ __wf1 ∈ l, KayoMap.WF __wf1) → "),
+        (
+            "slot",
+            "(∀ (__wf1 : (KayoSet UInt8)), s = .Full __wf1 → KayoSet.WF __wf1) → ",
+        ),
+        ("plain", ""),
+    ] {
+        let (_, statement) = law(&source, name).split_once("), ").expect("binder");
+        assert_eq!(
+            statement.split_once("__kayo_law_").expect("body").0,
+            guard,
+            "{name}"
+        );
+    }
+    if crate::lang::compare::lean_toolchain_available() {
+        build_v1_with(&core, NESTED_PROOFS);
+    }
+    let recursive = self::core(&["enum Json { Num(U8), Obj(Map<U8, Json>) }\nlaw json: forall j: Json. true;\n"]);
+    assert_eq!(
+        refusals(&recursive, LeanProfile::Exec),
+        LeanUnsupported::RecursiveCollection("Json".to_owned())
+    );
+}
+
+/// Two instances that differ only in the state sets of their arguments, and laws that admitted
+/// values refute.
+const SWITCHES: &str = "machine Sw<T> { tapes { v: T } rule go() { v: x => x } }
+law opened: forall s: Sw<Conn::Open>. s.v is Conn::Open;
+law closed: forall s: Sw<Conn::Closed>. s.v is Conn::Closed;
+law wrong: forall c: Conn::Open. c.n == 0;
+law crossed: forall s: Sw<Conn::Closed>. s.v is Conn::Open;
+";
+
+const SWITCHES_PROOFS: &str = r"
+theorem opened_holds : law_opened := by
+  rintro ⟨⟨s, n⟩⟩ h; cases s <;> first | rfl | cases h
+theorem closed_holds : law_closed := by
+  rintro ⟨⟨s, n⟩⟩ h; cases s <;> first | rfl | cases h
+theorem wrong_is_refuted : ¬ law_wrong := fun h => nomatch h ⟨.Open, 1⟩ rfl
+theorem crossed_is_refuted : ¬ law_crossed := fun h => nomatch h ⟨⟨.Closed, 0⟩⟩ rfl
+";
+
+#[test]
+fn instances_with_different_state_sets_have_their_own_satisfiable_guards() {
+    let core = core(&[CONN, SWITCHES]);
+    let core = LeanClosingPolicy::Executable.close(&core).expect("closes");
+    let source = emit_lean_spec(&core).expect("v1");
+    for (name, state) in [("opened", "Open"), ("closed", "Closed")] {
+        let statement = law(&source, name);
+        assert!(
+            statement.contains(&format!("(s.v.__state matches .{state} ..) → ")),
+            "{statement}"
+        );
+    }
+    if crate::lang::compare::lean_toolchain_available() {
+        build_v1_with(&core, SWITCHES_PROOFS);
+    }
+}
+
+#[test]
+fn a_row_guard_binds_only_the_restricted_parameters() {
+    let source = "abi Port { rule put(a: U8, d: Conn::Open, b: U8); }
+machine Impl : Port { tapes { c: Conn::Open } rule put(a: U8, d: Conn::Open, b: U8) { c: _ => d } }
+machine Spec : Port { tapes { c: Conn::Open, k: U64 } rule put(a: U8, d: Conn::Open, b: U8) { c: _ => d } }
+refinement R : Impl => Spec { observes = { put }; }
+";
+    let core = sliced(&core(&[CONN, source]), &[]);
+    if crate::lang::compare::lean_toolchain_available() {
+        let proofs = r"
+example (n x y : UInt8) : R.admitted (.put x ⟨.Open, n⟩ y) := rfl
+example (n x y : UInt8) : ¬ R.admitted (.put x ⟨.Closed, n⟩ y) := nofun
+";
+        let (dir, log) = lake_build_v2(&core, proofs, &["Fix.Spec", "Fix.Impl", "Fix.Proofs"]);
+        assert!(!log.contains("unused variable"), "{log}");
+        let spec = std::fs::read_to_string(dir.path().join("Fix/Spec.lean")).expect("spec");
+        assert!(spec.contains("| .put _ a1 _ => "), "{spec}");
     }
 }

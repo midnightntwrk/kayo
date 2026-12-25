@@ -1301,6 +1301,8 @@ fn audit_prepared_driver<'scope>(
                     killer_case: e.killer_case.clone(),
                     killer_cases: e.killer_cases.clone(),
                     kill_matrix_complete: e.kill_matrix_complete,
+                    soundness_fault: (e.status == super::SOUNDNESS_FAULT)
+                        .then(|| e.detail.clone().unwrap_or_default()),
                 })
                 .collect();
             cur.executed = true;
@@ -1529,6 +1531,7 @@ fn audit_prepared_driver<'scope>(
                     hits.len()
                 )]
             },
+            soundness_faults: Vec::new(),
             witness_cases: hits,
             pin_all_witnesses: min_req > 1,
             found_by: None,
@@ -1993,6 +1996,7 @@ fn prune_unreachable_rule_windows(
                     auto_lapsed: false,
                     stale_digest: false,
                     current_digest: None,
+                    soundness_faults: Vec::new(),
                     detail: format!("Z3-proved unreachable: {detail}"),
                 });
             }
@@ -4438,10 +4442,11 @@ pub(super) fn evaluate_obligations_extended(
     for spec in specs {
         let mut matched = Vec::new();
         let mut missing = Vec::new();
+        let mut soundness_faults = Vec::new();
         let mut witness_set: BTreeSet<String> = BTreeSet::new();
 
         if let Some(qname) = spec.query.as_deref() {
-            let (_, q_matched, q_missing) = super::patterns::evaluate_query_obligation(
+            let evaluated = super::patterns::evaluate_query_obligation(
                 base_core,
                 qname,
                 &spec.cases,
@@ -4449,13 +4454,14 @@ pub(super) fn evaluate_obligations_extended(
                 cases,
                 wasm_hooks,
             );
-            for m in &q_matched {
+            for m in &evaluated.matched {
                 if let Some((_, cid)) = m.split_once('@') {
                     witness_set.insert(cid.to_owned());
                 }
             }
-            matched.extend(q_matched);
-            missing.extend(q_missing);
+            matched.extend(evaluated.matched);
+            missing.extend(evaluated.missing);
+            soundness_faults = evaluated.soundness_faults;
         } else {
             for cid in &spec.cases {
                 if holding_cases.contains(cid.as_str()) {
@@ -4521,7 +4527,7 @@ pub(super) fn evaluate_obligations_extended(
                 missing.push(format!("rule:{rule}"));
             }
         }
-        let reached = missing.is_empty() && !matched.is_empty();
+        let reached = missing.is_empty() && !matched.is_empty() && soundness_faults.is_empty();
         if matched.is_empty() && missing.is_empty() {
             missing.push("no criteria declared".to_owned());
         }
@@ -4534,6 +4540,7 @@ pub(super) fn evaluate_obligations_extended(
             reached,
             matched,
             missing,
+            soundness_faults,
             witness_cases: witness_set.into_iter().collect(),
             pin_all_witnesses,
             found_by: spec.found_by.clone(),
@@ -4604,6 +4611,7 @@ pub(super) fn evaluate_obligations(
             reached,
             matched,
             missing,
+            soundness_faults: Vec::new(),
             witness_cases: witness_set.into_iter().collect(),
             pin_all_witnesses,
             found_by: spec.found_by.clone(),

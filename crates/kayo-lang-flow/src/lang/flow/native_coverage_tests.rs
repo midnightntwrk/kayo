@@ -618,6 +618,7 @@ fn inconclusive_mutants_never_earn_a_kill_or_survival() {
 
 #[test]
 fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
+    let check = MutantCheck::Elaborated;
     let leg = CompareLeg::CoreEval;
     let vector = PreparedVector {
         id: "t".into(),
@@ -647,7 +648,7 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
     };
     let base = refused(RefusalPhase::Runtime);
     assert_eq!(
-        mutation_changed(&base, &refused(RefusalPhase::Static), leg),
+        mutation_changed(&base, &refused(RefusalPhase::Static), leg, check),
         Ok(true)
     );
     assert_eq!(
@@ -656,9 +657,10 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
             &grade(CanonicalOutcome::Error {
                 message: "host".into()
             }),
-            leg
+            leg,
+            check
         ),
-        Err("error")
+        Err(Unjudged::Undecided("error"))
     );
     assert_eq!(
         mutation_changed(
@@ -666,14 +668,16 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
             &grade(CanonicalOutcome::NotRun {
                 reason: crate::lang::compare::NotRunReason::NoCases
             }),
-            leg
+            leg,
+            check
         ),
-        Err("not_run")
+        Err(Unjudged::Undecided("not_run"))
     );
 }
 
 #[test]
 fn budget_exhaustion_is_never_a_kill() {
+    let check = MutantCheck::Elaborated;
     assert_eq!(
         budget_reason("refused:call-fuel-exhausted"),
         Some("call-fuel-exhausted")
@@ -715,16 +719,16 @@ fn budget_exhaustion_is_never_a_kill() {
         code: "call-fuel-exhausted".into(),
         phase: RefusalPhase::Runtime,
     });
-    let judgment = mutation_judgment(&base, &exhausted, leg);
+    let judgment = super::leg_judgment(&base, &exhausted, leg);
     assert!(!judgment.is_kill(), "{judgment:?}");
     assert_eq!(judgment.verdict, kayo_verify::VerdictKind::Inconclusive);
-    assert_eq!(mutation_changed(&base, &exhausted, leg), Err("incomplete"));
+    assert_eq!(mutation_changed(&base, &exhausted, leg, check), Err(Unjudged::Undecided("incomplete")));
     assert_eq!(
         mutant_budget_reason(&exhausted, leg).as_deref(),
         Some("call-fuel-exhausted")
     );
     let other = grade(CanonicalOutcome::Finished { value: "2".into() });
-    assert_eq!(mutation_changed(&base, &other, leg), Ok(true));
+    assert_eq!(mutation_changed(&base, &other, leg, check), Ok(true));
 }
 
 #[test]
@@ -842,13 +846,13 @@ fn leg_judgments_never_count_tool_errors_or_skips_as_kills() {
         })
     };
     let base = finished("1");
-    let killed = super::mutation_judgment(&base, &finished("2"), leg);
+    let killed = super::leg_judgment(&base, &finished("2"), leg);
     assert!(killed.is_kill());
     assert_eq!(killed.kill_class, Some(KillClass::ValueDiff));
-    let survived = super::mutation_judgment(&base, &finished("1"), leg);
+    let survived = super::leg_judgment(&base, &finished("1"), leg);
     assert!(!survived.is_kill());
     assert_eq!(survived.verdict, VerdictKind::Pass);
-    let errored = super::mutation_judgment(
+    let errored = super::leg_judgment(
         &base,
         &grade(CanonicalOutcome::Error {
             message: "host".into(),

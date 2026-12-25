@@ -6,7 +6,7 @@
 //! specification may start where it has no start. Every place that quantifies over Lean values
 //! therefore states the predicate of their Kayo type, from [`Wf`].
 
-use super::{LeanUnsupported, lean_ident, lean_type};
+use super::{LeanUnsupported, hook_field, lean_ident, lean_type};
 use crate::lang::core_ir::{
     AdmittedStates, CoreMachine, CoreProgram, LawBody, LawDecl, TypeExpr, VariantKind,
 };
@@ -20,12 +20,27 @@ type Variants = Vec<(String, Vec<(String, TypeExpr)>)>;
 /// Field of the representation of a machine value that has its state.
 const STATE_FIELD: &str = "__state";
 
+/// Field of the representation of a pool of machines that has its elements.
+const POOL_FIELD: &str = "items";
+
+/// What [`Wf::reaches`] searches a type for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    /// A machine state set.
+    StateSets,
+    /// A `KayoMap` or `KayoSet`.
+    Collections,
+}
+
 /// The predicates that the values of a type satisfy.
 pub(super) struct Wf<'a> {
     core: &'a CoreProgram,
     /// Whether every `KayoMap` and `KayoSet` must be canonical (`KayoMap.WF`, `KayoSet.WF`), as
     /// the `BTreeMap` and `BTreeSet` of `CoreEval` are. Without it, a predicate is decidable.
     canonical: bool,
+    /// Whether a `Pool` of machines that no `struct` replaced has a predicate. The configuration of
+    /// a `Sem` refuses one.
+    pools: bool,
     visiting: Vec<TypeExpr>,
     fresh: usize,
 }
@@ -118,9 +133,17 @@ impl<'a> Wf<'a> {
         Self {
             core,
             canonical: true,
+            pools: false,
             visiting: Vec::new(),
             fresh: 0,
         }
+    }
+
+    /// The predicates of [`Self::canonical`] for the premises of a law.
+    const fn premises(core: &'a CoreProgram) -> Self {
+        let mut wf = Self::canonical(core);
+        wf.pools = true;
+        wf
     }
 
     /// Decidable predicates on machine states only.
@@ -128,6 +151,7 @@ impl<'a> Wf<'a> {
         Self {
             core,
             canonical: false,
+            pools: true,
             visiting: Vec::new(),
             fresh: 0,
         }
@@ -286,6 +310,10 @@ impl<'a> Wf<'a> {
         cases: &[(String, Vec<&TypeExpr>)],
         t: &str,
     ) -> Result<Option<String>, LeanUnsupported> {
+        // Only a payload with a collection has a predicate that is not decidable.
+        let undecidable = self.canonical
+            && (cases.iter().flat_map(|(_, fields)| fields))
+                .any(|ty| self.reaches(ty, Goal::Collections, &mut Vec::new()));
         let mut arms = Vec::new();
         for (ctor, fields) in cases {
             let mut inner = Vec::new();
@@ -295,7 +323,7 @@ impl<'a> Wf<'a> {
                 let n = self.var();
                 let part = self.of(ty, &n)?;
                 let _ = write!(binders, " ({n} : {})", lean_type(ty));
-                let bound = if self.canonical || part.is_some() {
+                let bound = if undecidable || part.is_some() {
                     &n
                 } else {
                     "_"
@@ -304,14 +332,14 @@ impl<'a> Wf<'a> {
                 inner.extend(part);
             }
             if let Some(inner) = conj(inner) {
-                arms.push(if self.canonical {
+                arms.push(if undecidable {
                     format!("(∀{binders}, {t} = {ctor}{args} → {inner})")
                 } else {
                     format!("| {ctor}{args} => decide {}", parens(&inner))
                 });
             }
         }
-        if self.canonical || arms.is_empty() {
+        if undecidable || arms.is_empty() {
             return Ok(conj(arms));
         }
         // Lean refuses a wildcard after the last constructor.
@@ -396,10 +424,10 @@ impl<'a> Wf<'a> {
     /// ([`CoreProgram::value_type`]), or `None` when every Lean value is admitted.
     ///
     /// # Errors
-    /// Returns an error for a recursive type or a `Pool` of machines that needs a predicate, and
-    /// for a state set of a machine without a representation.
+    /// Returns an error for a recursive type that needs a predicate, for a `Pool` of machines in
+    /// the configuration of a `Sem`, and for a state set of a machine without a representation.
     pub(super) fn of(&mut self, ty: &TypeExpr, t: &str) -> Result<Option<String>, LeanUnsupported> {
-        if !self.constrains(ty, &mut Vec::new()) {
+        if !self.constrains(ty) {
             return Ok(None);
         }
         Ok(match ty {
@@ -427,13 +455,13 @@ impl<'a> Wf<'a> {
                 conj(parts)
             }
             TypeExpr::Pool(inner) => match inner.unrestricted() {
-                TypeExpr::Named(..) => {
+                TypeExpr::Named(..) if !self.pools => {
                     return Err(LeanUnsupported::MachinePoolTape(lean_type(inner)));
                 }
-                other => self.of(
-                    &TypeExpr::Map(Box::new(TypeExpr::U64), Box::new(other.clone())),
-                    t,
-                )?,
+                TypeExpr::Named(..) => {
+                    self.of(&self.pool_map(inner), &format!("{t}.{POOL_FIELD}"))?
+                }
+                _ => self.of(&self.pool_map(inner), t)?,
             },
             TypeExpr::List(a) => self.all(a, t)?,
             TypeExpr::Trace(m) => match self.member(m) {
@@ -493,6 +521,12 @@ impl<'a> Wf<'a> {
         })
     }
 
+    /// The type of the elements of a `Pool` of `member` by their number.
+    fn pool_map(&self, member: &TypeExpr) -> TypeExpr {
+        let member = self.core.value_type(member);
+        TypeExpr::Map(Box::new(TypeExpr::U64), Box::new(member))
+    }
+
     fn enter(&mut self, ty: &TypeExpr) -> Result<(), LeanUnsupported> {
         if self.visiting.contains(ty) {
             return Err(LeanUnsupported::RecursiveCollection(lean_type(ty)));
@@ -502,17 +536,24 @@ impl<'a> Wf<'a> {
     }
 
     /// Whether a state set, or a collection that must be canonical, is reachable from `ty`.
-    fn constrains(&self, ty: &TypeExpr, seen: &mut Vec<TypeExpr>) -> bool {
+    fn constrains(&self, ty: &TypeExpr) -> bool {
+        self.reaches(ty, Goal::StateSets, &mut Vec::new())
+            || (self.canonical && self.reaches(ty, Goal::Collections, &mut Vec::new()))
+    }
+
+    /// Whether `goal` is reachable from `ty`, apart from the types in `seen`.
+    fn reaches(&self, ty: &TypeExpr, goal: Goal, seen: &mut Vec<TypeExpr>) -> bool {
+        let sets = goal == Goal::StateSets;
         match ty {
             TypeExpr::Map(a, b) => {
-                self.canonical || self.constrains(a, seen) || self.constrains(b, seen)
+                !sets || self.reaches(a, goal, seen) || self.reaches(b, goal, seen)
             }
-            TypeExpr::Set(a) => self.canonical || self.constrains(a, seen),
-            TypeExpr::Pool(m) => self.canonical || m.has_state_sets() || self.constrains(m, seen),
-            TypeExpr::MachineStates(..) => true,
-            TypeExpr::Option(a) | TypeExpr::List(a) => self.constrains(a, seen),
+            TypeExpr::Set(a) => !sets || self.reaches(a, goal, seen),
+            TypeExpr::Pool(m) => !sets || self.reaches(&self.core.value_type(m), goal, seen),
+            TypeExpr::MachineStates(a, _) => sets || self.reaches(a, goal, seen),
+            TypeExpr::Option(a) | TypeExpr::List(a) => self.reaches(a, goal, seen),
             TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, _) => {
-                self.constrains(a, seen) || self.constrains(b, seen)
+                self.reaches(a, goal, seen) || self.reaches(b, goal, seen)
             }
             TypeExpr::Trace(m) => match self.member(m) {
                 Some((mach, _)) => {
@@ -520,31 +561,33 @@ impl<'a> Wf<'a> {
                         return false;
                     }
                     seen.push(ty.clone());
-                    m.has_state_sets() || self.machine_constrains(mach, seen)
+                    (sets && m.has_state_sets()) || self.machine_reaches(mach, goal, seen)
                 }
-                None => self.constrains(m, seen),
+                None => self.reaches(m, goal, seen),
             },
             TypeExpr::Named(n, args) => {
                 if seen.contains(ty) {
                     return false;
                 }
                 seen.push(ty.clone());
-                if let Some(m) = n.strip_suffix("__Step").and_then(|m| self.machine(m)) {
-                    return self.machine_constrains(m, seen);
-                }
-                self.data(n, args).map_or_else(
-                    || ty.has_state_sets(),
-                    |variants| {
+                // A machine without a representation has no predicate, so `of` refuses it.
+                let machine = n.strip_suffix("__Step").unwrap_or(n);
+                match (self.data(n, args), self.machine(machine)) {
+                    (Some(variants), _) => {
                         let mut fields = variants.iter().flat_map(|(_, fs)| fs);
-                        fields.any(|(_, fty)| self.constrains(fty, seen))
-                    },
-                )
+                        fields.any(|(_, fty)| self.reaches(fty, goal, seen))
+                    }
+                    (None, Some(m)) => {
+                        (sets && ty.has_state_sets()) || self.machine_reaches(m, goal, seen)
+                    }
+                    (None, None) => sets && ty.has_state_sets(),
+                }
             }
             _ => false,
         }
     }
 
-    fn machine_constrains(&self, m: &CoreMachine, seen: &mut Vec<TypeExpr>) -> bool {
+    fn machine_reaches(&self, m: &CoreMachine, goal: Goal, seen: &mut Vec<TypeExpr>) -> bool {
         let states = m
             .states
             .iter()
@@ -558,7 +601,7 @@ impl<'a> Wf<'a> {
             .chain(m.emits.clone());
         types
             .into_iter()
-            .any(|t| self.constrains(&self.core.value_type(&t), seen))
+            .any(|t| self.reaches(&self.core.value_type(&t), goal, seen))
     }
 }
 
@@ -587,14 +630,31 @@ fn variant_fields(kind: &VariantKind) -> Vec<(String, TypeExpr)> {
     }
 }
 
+/// The premises on the results that the `hooks` of a law give, which `__kayo_hook_*` returns
+/// without a check.
+fn hook_premises(wf: &mut Wf<'_>) -> Result<Vec<String>, LeanUnsupported> {
+    let core = wf.core;
+    let mut premises = Vec::new();
+    for h in &core.hooks {
+        for f in &h.fns {
+            let p = wf.var();
+            let result = wf.of(&core.value_type(&f.ret_ty), &format!("{p}.2"))?;
+            premises.extend(
+                result.map(|r| format!("(∀ {p} ∈ hooks.{}, {r})", hook_field(&h.name, &f.name))),
+            );
+        }
+    }
+    Ok(premises)
+}
+
 /// The premises of the statement of `law`, each before its arrow: what the values that the law
 /// quantifies over satisfy.
 ///
 /// # Errors
-/// Returns the refusal of a state set that Lean cannot state.
+/// Returns the refusal of a type whose predicate Lean cannot state.
 pub(super) fn law_premises(core: &CoreProgram, law: &LawDecl) -> Result<String, LeanUnsupported> {
     let mut premises = Vec::new();
-    let mut wf = Wf::states(core);
+    let mut wf = Wf::premises(core);
     let any = AdmittedStates::default();
     let machine = |name: &str| core.machines.iter().find(|m| m.name == name);
     match &law.body {
@@ -602,9 +662,6 @@ pub(super) fn law_premises(core: &CoreProgram, law: &LawDecl) -> Result<String, 
         LawBody::ForallVal { params, .. } => {
             for p in params {
                 let pn = lean_ident(&p.name);
-                if matches!(p.ty, TypeExpr::Map(..) | TypeExpr::Set(..)) {
-                    premises.push(format!("{pn}.WF"));
-                }
                 premises.extend(wf.of(&core.value_type(&p.ty), &pn)?);
             }
         }
@@ -614,10 +671,12 @@ pub(super) fn law_premises(core: &CoreProgram, law: &LawDecl) -> Result<String, 
                 premises.extend(wf.state(m, &any, "c1.state")?);
                 premises.extend(wf.event(m, &any, "ev0")?);
                 premises.extend(wf.label(m, "lbl")?);
+                premises.extend(hook_premises(&mut wf)?);
             }
             premises.push(format!("{mn}Step hooks c1 lbl (.ok c2 ev)"));
         }
         LawBody::Runs { machine: mn, .. } => {
+            premises.extend(hook_premises(&mut wf)?);
             let (init, input) = match machine(mn) {
                 Some(m) => (wf.tapes(m, &any, "r.tapes")?, wf.label(m, "lbl")?),
                 None => (None, None),

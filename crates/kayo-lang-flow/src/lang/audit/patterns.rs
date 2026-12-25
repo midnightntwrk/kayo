@@ -110,6 +110,9 @@ pub struct WaiverAuditRow {
     /// Current live 1-hop digest (populated for `scope == Hub`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_digest: Option<String>,
+    /// Cases and reasons of the soundness faults of the replacement queries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub soundness_faults: Vec<String>,
     /// Concise diagnostic note.
     pub detail: String,
 }
@@ -270,6 +273,7 @@ pub fn reconcile_waivers_with_fmt_mode(
                     auto_lapsed,
                     stale_digest: false,
                     current_digest: None,
+                    soundness_faults: Vec::new(),
                     detail: w.reason.clone(),
                 });
             }
@@ -289,6 +293,7 @@ pub fn reconcile_waivers_with_fmt_mode(
                 let live_digest = hub_interface_digest(program, family, target);
                 let stale_digest = w.digest.as_deref() != Some(live_digest.as_str());
                 let mut hub_valid = true;
+                let mut soundness_faults = Vec::new();
 
                 if !target_exists {
                     hub_valid = false;
@@ -338,7 +343,7 @@ pub fn reconcile_waivers_with_fmt_mode(
                             "Hub waiver `{id}` invalid replacement query `{qname}`: {msg}"
                         ));
                     } else if !cases.is_empty() {
-                        let (ok, _, missing) = evaluate_query_obligation(
+                        let evaluated = evaluate_query_obligation(
                             program,
                             qname,
                             &[],
@@ -346,11 +351,12 @@ pub fn reconcile_waivers_with_fmt_mode(
                             cases,
                             wasm_hooks,
                         );
-                        if !ok {
+                        soundness_faults.extend(evaluated.soundness_faults);
+                        if !evaluated.holds {
                             hub_valid = false;
                             failures.push(format!(
                                 "Hub waiver `{id}` replacement query `{qname}` unsatisfied: {}",
-                                missing.join("; ")
+                                evaluated.missing.join("; ")
                             ));
                         }
                     }
@@ -382,6 +388,7 @@ pub fn reconcile_waivers_with_fmt_mode(
                     auto_lapsed: false,
                     stale_digest,
                     current_digest: Some(live_digest),
+                    soundness_faults,
                     detail: w.reason.clone(),
                 });
             }
@@ -1104,11 +1111,57 @@ fn bind_query_args(binding: QueryHarnessBinding, case: &CaseAuditEntry) -> Vec<V
     }
 }
 
+/// Result of [`evaluate_query_obligation`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueryObligation {
+    /// Whether the obligation holds. An obligation with a soundness fault does not hold.
+    pub holds: bool,
+    /// Witnesses of the obligation.
+    pub matched: Vec<String>,
+    /// Why the obligation does not hold.
+    pub missing: Vec<String>,
+    /// Evaluations that ended in [`EvalOutcome::SoundnessFault`], which are defects of Kayo
+    /// whatever the other evaluations returned.
+    pub soundness_faults: Vec<String>,
+}
+
+impl QueryObligation {
+    /// Records the outcome of the query on `label`. `claimed` names a result other than `true` as
+    /// missing.
+    fn record(&mut self, label: String, outcome: EvalOutcome, claimed: bool) {
+        let detail = match outcome {
+            EvalOutcome::Finished(Val::Bool(true)) => {
+                self.matched.push(label);
+                return;
+            }
+            EvalOutcome::SoundnessFault { reason } => {
+                self.missing.push(format!("{label} (soundness fault: {reason})"));
+                self.soundness_faults.push(format!("{label}: {reason}"));
+                return;
+            }
+            EvalOutcome::Finished(Val::Bool(false)) => "returned false".to_owned(),
+            other @ (EvalOutcome::Finished(_)
+            | EvalOutcome::Refused(_)
+            | EvalOutcome::Incomplete { .. }) => format!("{other:?}"),
+        };
+        if claimed {
+            self.missing.push(format!("{label} ({detail})"));
+        }
+    }
+
+    fn graded(mut self) -> Self {
+        self.holds = self.missing.is_empty();
+        self
+    }
+}
+
 /// Evaluates a harness-bound World-2 `query` obligation over `holds_cases`:
 /// - When `required_cases` is non-empty (**per-case claim mode**): EVERY listed case must exist,
 ///   have determination `Holds`, AND satisfy `query(args...) == Bool(true)`.
 /// - When `required_cases` is empty (**corpus existential mode**): at least `min_hits` (default `1`)
 ///   `Holds` cases must satisfy `query(args...) == Bool(true)` (deterministic witness order).
+///
+/// In both modes a soundness fault on any evaluated case fails the obligation.
 #[must_use]
 pub fn evaluate_query_obligation(
     program: &CoreProgram,
@@ -1117,89 +1170,55 @@ pub fn evaluate_query_obligation(
     min_hits: usize,
     cases: &[CaseAuditEntry],
     wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
-) -> (bool, Vec<String>, Vec<String>) {
+) -> QueryObligation {
+    let mut out = QueryObligation::default();
     let Ok(binding) = resolve_query_harness_binding(program, query_name, "source") else {
-        return (
-            false,
-            Vec::new(),
-            vec![format!("query:{query_name} (invalid harness signature)")],
-        );
+        out.missing
+            .push(format!("query:{query_name} (invalid harness signature)"));
+        return out.graded();
     };
-    let min_req = min_hits.max(1);
-    let mut matched = Vec::new();
-    let mut missing = Vec::new();
+    let eval = |args| eval_query_by_name(program, query_name, args, wasm_hooks);
 
     if binding == QueryHarnessBinding::Nullary && required_cases.is_empty() {
-        match eval_query_by_name(program, query_name, Vec::new(), wasm_hooks) {
-            EvalOutcome::Finished(Val::Bool(true)) => {
-                matched.push(format!("query:{query_name}"));
-                return (true, matched, missing);
-            }
-            EvalOutcome::Finished(Val::Bool(false)) => {
-                missing.push(format!("query:{query_name} (returned false)"));
-                return (false, matched, missing);
-            }
-            other => {
-                missing.push(format!("query:{query_name} ({other:?})"));
-                return (false, matched, missing);
-            }
-        }
+        out.record(format!("query:{query_name}"), eval(Vec::new()), true);
+        return out.graded();
     }
 
     if !required_cases.is_empty() {
         for cid in required_cases {
             let Some(case) = cases.iter().find(|c| c.id == *cid) else {
-                missing.push(format!("case:{cid} (not found)"));
+                out.missing.push(format!("case:{cid} (not found)"));
                 continue;
             };
             if !case.is_credit_eligible() {
-                missing.push(format!("case:{cid} (not Holds)"));
+                out.missing.push(format!("case:{cid} (not Holds)"));
                 continue;
             }
-            match eval_query_by_name(
-                program,
-                query_name,
-                bind_query_args(binding, case),
-                wasm_hooks,
-            ) {
-                EvalOutcome::Finished(Val::Bool(true)) => {
-                    matched.push(format!("query:{query_name}@{cid}"));
-                }
-                EvalOutcome::Finished(Val::Bool(false)) => {
-                    missing.push(format!("query:{query_name}@{cid} (returned false)"));
-                }
-                other => {
-                    missing.push(format!("query:{query_name}@{cid} ({other:?})"));
-                }
-            }
+            let outcome = eval(bind_query_args(binding, case));
+            out.record(format!("query:{query_name}@{cid}"), outcome, true);
         }
-        return (missing.is_empty(), matched, missing);
+        return out.graded();
     }
 
     // Corpus existential mode over deterministic sorted Holds cases.
+    let min_req = min_hits.max(1);
     let mut sorted_cases: Vec<&CaseAuditEntry> = cases
         .iter()
         .filter(|c| c.is_credit_eligible() && !c.source.trim().is_empty())
         .collect();
     sorted_cases.sort_by(|a, b| a.id.cmp(&b.id));
     for case in sorted_cases {
-        if let EvalOutcome::Finished(Val::Bool(true)) = eval_query_by_name(
-            program,
-            query_name,
-            bind_query_args(binding, case),
-            wasm_hooks,
-        ) {
-            matched.push(format!("query:{query_name}@{id}", id = case.id));
-        }
+        let outcome = eval(bind_query_args(binding, case));
+        out.record(format!("query:{query_name}@{}", case.id), outcome, false);
     }
-    if matched.len() < min_req {
-        missing.push(format!(
+    if out.matched.len() < min_req {
+        out.missing.push(format!(
             "query:{query_name} ({}/{} hits)",
-            matched.len(),
+            out.matched.len(),
             min_req
         ));
     }
-    (matched.len() >= min_req, matched, missing)
+    out.graded()
 }
 
 /// One row of the `Obligation × Leg` differential coverage matrix (zero instrumentation on
@@ -2053,10 +2072,48 @@ mod witness_tests {
             reached: true,
             matched: matched.iter().map(|&s| s.to_owned()).collect(),
             missing: Vec::new(),
+            soundness_faults: Vec::new(),
             witness_cases: witness_cases.iter().map(|&s| s.to_owned()).collect(),
             pin_all_witnesses: false,
             found_by: None,
             rationale: None,
+        }
+    }
+
+    #[test]
+    fn a_fault_of_any_evaluated_case_fails_a_query_obligation() {
+        use crate::lang::core_ir::TypeExpr;
+        let core = crate::lang::elaborate_spec(
+            "machine Conn { tapes { n: U8 } states { Closed, Open } rule open(): Closed -> Open { n: x => x } }
+             fn port(c: Conn) -> Bool { c.n == 1 }
+             query each(src: Str) -> Bool { if src == \"good\" { true } else { port(Conn::init({ n: 1 })) } }
+             query once() -> Bool { port(Conn::init({ n: 1 })) }",
+        )
+        .expect("spec");
+        let bad = core
+            .try_reseal(|d| {
+                let port = d.fns.iter_mut().find(|f| f.name == "port").expect("port");
+                let conn = Box::new(port.params[0].ty.clone());
+                let open = std::iter::once("Open".to_owned()).collect();
+                port.params[0].ty = TypeExpr::MachineStates(conn, open);
+            })
+            .expect("a state set is not checked again when a program is sealed");
+        let cases = ["good", "bad"].map(|source| CaseAuditEntry {
+            source: source.to_owned(),
+            ..case(source)
+        });
+        let claimed = ["good".to_owned(), "bad".to_owned()];
+        let modes: [(&str, &[String]); 3] = [("each", &[]), ("each", &claimed), ("once", &[])];
+        for (query, required) in modes {
+            let run = |core| {
+                super::evaluate_query_obligation(core, query, required, 1, &cases, &BTreeMap::new())
+            };
+            let good = run(&core);
+            assert!(good.holds && good.soundness_faults.is_empty(), "{good:?}");
+            let faulty = run(&bad);
+            assert!(!faulty.holds, "{faulty:?}");
+            assert_eq!(faulty.soundness_faults.len(), 1, "{faulty:?}");
+            assert_eq!(faulty.matched.len(), usize::from(query == "each"));
         }
     }
 

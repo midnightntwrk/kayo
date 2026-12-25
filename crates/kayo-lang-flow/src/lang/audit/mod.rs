@@ -744,6 +744,9 @@ pub struct ObligationRow {
     pub matched: Vec<String>,
     /// Exact missing items when `reached == false`.
     pub missing: Vec<String>,
+    /// Cases and reasons of the soundness faults of the `query` of this obligation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub soundness_faults: Vec<String>,
     /// Structured corpus witness case IDs (populated directly during evaluation so
     /// `Obligation × Leg` never string-parses formatted display strings!).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -768,7 +771,8 @@ pub struct CuratedMutationRow {
     /// Human-readable description of the semantic misunderstanding.
     #[serde(default)]
     pub description: String,
-    /// `killed`, `survived`, `static_refused`, `incomplete`, `error`, or `not_run`.
+    /// `killed`, `survived`, `static_refused`, `soundness-fault`, `incomplete`, `error`, or
+    /// `not_run`.
     pub status: String,
     /// Whether the observed result matched expectation.
     pub holds: bool,
@@ -780,6 +784,9 @@ pub struct CuratedMutationRow {
     /// `true` iff every in-cone candidate vector was evaluated for this mutant.
     #[serde(default)]
     pub kill_matrix_complete: bool,
+    /// Case and reason of the soundness fault of the mutant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soundness_fault: Option<String>,
 }
 
 /// Summary of an optional sibling curated `MUTATIONS.toml` catalog.

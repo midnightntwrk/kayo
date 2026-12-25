@@ -5,7 +5,7 @@
 //! each worker elaborates one mutant, extracts what it needs, and drops the program.
 use super::{
     BTreeMap, CandidateGuide, CanonicalOutcome, CasePins, CompareLeg, CoreProgram,
-    KayoFlowMutationInput, KayoFlowReport, LangError, LoadedFlowSpec, curated_candidates,
+    KayoFlowMutationInput, KayoFlowReport, LangError, LoadedFlowSpec, Unjudged, curated_candidates,
     elaborate_mutant, generate_auto, grade_vector_leg_outcomes, kills_on, resolve_vector_test,
 };
 use crate::lang::cache::{ArtifactCache, CuratedMutantCacheKey, ToolchainId};
@@ -427,13 +427,17 @@ impl<'a> Campaign<'a> {
             return;
         };
         // A live hook can exhaust limits shared with concurrent calls, and a tool error can be
-        // transient. Neither is a function of the key.
+        // transient. Neither is a function of the key. A soundness fault is a defect of Kayo.
         let reproducible = match &entry {
             CuratedMutantCacheEntry::BudgetExceeded { .. } => loaded.wasm_hooks.is_empty(),
             CuratedMutantCacheEntry::Inconclusive { status, .. } => {
                 status == "incomplete" && loaded.wasm_hooks.is_empty()
             }
-            _ => true,
+            CuratedMutantCacheEntry::SoundnessFault(_) => false,
+            CuratedMutantCacheEntry::Killed { .. }
+            | CuratedMutantCacheEntry::StaticRefused { .. }
+            | CuratedMutantCacheEntry::NonViable { .. }
+            | CuratedMutantCacheEntry::Survived => true,
         };
         if !reproducible
             || !loaded
@@ -716,10 +720,10 @@ impl<'a> Campaign<'a> {
                 &BTreeMap::from([(leg, vec![outcome])]),
                 0,
             );
-            match super::mutation_changed(rows[v.id.as_str()], &row, leg) {
+            match super::mutation_changed(rows[v.id.as_str()], &row, leg, MutantCheck::Elaborated) {
                 Ok(true) => Probe::Kills,
                 Ok(false) => Probe::Agrees,
-                Err(_) => Probe::Undecided,
+                Err(Unjudged::Undecided(_) | Unjudged::Fault(_)) => Probe::Undecided,
             }
         };
 

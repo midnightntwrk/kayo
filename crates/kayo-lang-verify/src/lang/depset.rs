@@ -890,6 +890,11 @@ pub enum CuratedMutantCacheEntry {
         /// Diagnostic detail.
         detail: String,
     },
+    /// A case of the checked mutant ended in [`EvalOutcome::SoundnessFault`], given by the case and
+    /// the reason. A defect of Kayo is no outcome of the mutant, so this one has no encoding and
+    /// [`CuratedMutantRecord::store`] fails on it.
+    #[serde(skip)]
+    SoundnessFault(String),
 }
 
 /// Stored [`CuratedMutantCacheEntry`] with the campaign state a later run needs to reuse it.
@@ -2480,6 +2485,14 @@ test t_run { last(Counter::run({ x: 0 })) }
             },
         };
         assert!(foreign.store(&cache, &tc, &key).is_err());
+        let fault = CuratedMutantRecord {
+            mutant_worlds: Some((digest(4), digest(5))),
+            hunt_settled: true,
+            entry: CuratedMutantCacheEntry::SoundnessFault(detail()),
+        };
+        assert!(fault.store(&cache, &tc, &moved).is_err());
+        let found = CuratedMutantRecord::lookup(&cache, &tc, &moved).expect("lookup");
+        assert_eq!(found, None);
     }
 
     #[test]

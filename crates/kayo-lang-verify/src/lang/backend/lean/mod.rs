@@ -1001,7 +1001,7 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
             for f in &h.fns {
                 let key_ty = lean_hook_key_type(&f.params);
                 let ret_ty = lean_type(&f.ret_ty);
-                let field = format!("{}_{}", h.name.to_ascii_lowercase(), f.name);
+                let field = hook_field(&h.name, &f.name);
                 let _ = writeln!(out, "  {field} : List ({key_ty} × {ret_ty}) := []");
             }
         }
@@ -1012,7 +1012,7 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
     for h in &core.hooks {
         for f in &h.fns {
             let ret_ty = lean_type(&f.ret_ty);
-            let field = format!("{}_{}", h.name.to_ascii_lowercase(), f.name);
+            let field = hook_field(&h.name, &f.name);
             let param_binders: Vec<String> = f
                 .params
                 .iter()
@@ -1031,6 +1031,11 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
             );
         }
     }
+}
+
+/// Field of `__KayoHooks` with the results of the operation `op` of `effect`.
+fn hook_field(effect: &str, op: &str) -> String {
+    format!("{}_{op}", effect.to_ascii_lowercase())
 }
 
 fn lean_hook_key_type(params: &[crate::lang::core_ir::Param]) -> String {
