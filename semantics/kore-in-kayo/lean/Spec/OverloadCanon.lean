@@ -11,6 +11,11 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+def __kayo_canon_Anywhere (x : Anywhere) : String :=
+  match x with
+  | .mk a0 a1 => "struct(Anywhere{" ++ String.intercalate ", " [("apart: " ++ (KayoCanon.kCanon a0)), ("fixed: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon Anywhere := ⟨__kayo_canon_Anywhere⟩
+instance : Repr Anywhere where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Inverse (x : Inverse) : String :=
   match x with
   | .mk a0 a1 a2 a3 => "struct(Inverse{" ++ String.intercalate ", " [("factor: " ++ (KayoCanon.kCanon a2)), ("generated: " ++ (KayoCanon.kCanon a3)), ("lower: " ++ (KayoCanon.kCanon a0)), ("upper: " ++ (KayoCanon.kCanon a1))] ++ "})"

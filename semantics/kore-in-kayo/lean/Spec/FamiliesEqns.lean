@@ -1,5 +1,6 @@
 module
 public import Spec.Families
+public import Spec.AnywhereEqns
 public import Spec.BuiltinsIntEqns
 public import Spec.DomainEqns
 public import Spec.FaultsEqns

@@ -1,5 +1,7 @@
 module
 public import Spec.Types
+public import Spec.Anywhere
+public import Spec.AnywhereEqns
 public import Spec.Ast
 public import Spec.BuiltinsBytes
 public import Spec.BuiltinsBytesEqns

@@ -1,4 +1,5 @@
 import signature::{
+    references,
     Sig,
     SortInfo,
     SymInfo,
@@ -33,7 +34,8 @@ import normalize::{T691, definition_empty_chain, norm_modules, norm_pat};
 import faults::{definition_fault, fault_code, pat_fault};
 import priority::{resolve_priority, unstated};
 import domain::{outside_domain};
-import readings::{READINGS_INADMISSIBLE, accepts_readings, lookup_reading};
+import mint_width::{suffix_outside};
+import readings::{READINGS_INADMISSIBLE, accepts_readings, lookup_reading, resolve_readings};
 import pretty::{print_lit, print_pat};
 
 pub const EMPTY_DEFINITION: Str = "kore:empty-definition";
@@ -219,14 +221,6 @@ pub partial fn free_vars(p: KorePattern) -> List<(Str, KoreSort)> {
         KorePattern::Mu(KoreSetVar::SetVar(n, s), x) => List::filter(free_vars(x), |(m, t)| !(m == n && t == s)),
         KorePattern::Nu(KoreSetVar::SetVar(n, s), x) => List::filter(free_vars(x), |(m, t)| !(m == n && t == s)),
         _ => List::fold(children(p), [], |acc, c| List::concat(acc, free_vars(c))),
-    }
-}
-
-pub partial fn references(p: KorePattern) -> List<Str> {
-    let inner = List::fold(children(p), [], |acc, c| List::concat(acc, references(c)));
-    match p {
-        KorePattern::App(KoreApp::App(f, _, _)) => List::concat([f], inner),
-        _ => inner,
     }
 }
 
@@ -707,12 +701,12 @@ partial fn no_outside(sig: Sig, p: KorePattern) -> Bool {
     !outside_domain(sig, p) && List::fold(children(p), true, |acc, c| acc && no_outside(sig, c))
 }
 
-pub fn domain_ok(sig: Sig, ss: List<KoreSentence>, reading: Option<Str>, start: KorePattern) -> Bool {
+pub fn domain_ok(sig: Sig, ss: List<KoreSentence>, reading: Option<Str>, rs: Map<Str, Str>, start: KorePattern) -> Bool {
     if reading != Option::Some("not-valid") {
         true
     } else {
         let written = List::concat([start], List::fold(ss, [], |acc, s| List::concat(acc, sentence_patterns(s))));
-        List::fold(written, true, |acc, p| acc && no_outside(sig, p))
+        List::fold(written, true, |acc, p| acc && no_outside(sig, p)) && !suffix_outside(ss, start, rs)
     }
 }
 
@@ -730,7 +724,10 @@ pub fn request_checks(mods: List<KoreModule>, root: Str, mode: KoreMode, rs: Lis
             Option::Some(T481)
         } else if priority_differs(ss, mode, rs, start) {
             Option::Some(T409)
-        } else if !domain_ok(sig, ss, lookup_reading(mode, rs, "dv-outside-domain"), start) {
+        } else if !domain_ok(sig, ss, lookup_reading(mode, rs, "dv-outside-domain"), match resolve_readings(mode, rs) {
+            Result::Ok(resolved) => resolved,
+            Result::Err(_) => Map::empty(),
+        }, start) {
             Option::Some(T815)
         } else {
             Option::None

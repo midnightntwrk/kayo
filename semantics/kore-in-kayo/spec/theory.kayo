@@ -13,16 +13,17 @@ import signature::{
     scope_sentences,
     sig_of_module,
     simplification_attr,
-    subst_sort
+    subst_sort,
+    references
 };
 import priority::{mark_digits, marks, resolve_priority};
 import pretty::{lit_codes};
 import builtins_int::{int_literal};
-import validate::{T409, checked, references};
+import validate::{T409, checked};
 import domain::{erase_dup_strs, hook_name, hook_strings};
 import mint_width::{Words, literal_ticket, respell_sentences, word_table};
 import hook_views::{JwView, build_view, has_unit};
-import overload::{Link, Overloads, attr_pairs, no_overloads, overload_link};
+import overload::{Anywhere, Link, Overloads, attr_pairs, no_anywhere, no_overloads, overload_link};
 
 pub const T03: Str = "kk:t03-applied-rule-blocks";
 
@@ -98,6 +99,7 @@ pub struct Theory {
     claimed: Set<Str>,
     facts: List<KorePattern>,
     sentences: List<KoreSentence>,
+    aside: List<KorePattern>,
     words: Words,
     jw: JwView,
     range_decls: List<KoreSentence>,
@@ -115,6 +117,8 @@ pub struct Theory {
     cast: Option<Str>,
     ovl: Overloads,
     stop: Option<KoreEnd>,
+    weighed: Bool,
+    anywhere: Anywhere,
 }
 
 pub enum Built {
@@ -1919,7 +1923,7 @@ fn instance_rules(resolved: Map<Str, Str>, funcs: Set<Str>, bodies: List<KorePat
 }
 
 pub enum Collected {
-    Collected(List<Rule>, Map<Str, List<Eqn>>, Bool, List<Str>, List<KoreSentence>),
+    Collected(List<Rule>, Map<Str, List<Eqn>>, Bool, List<Str>, List<KoreSentence>, List<KorePattern>),
 }
 
 pub struct Reader {
@@ -2402,6 +2406,14 @@ fn read_closed_piece(rd: Reader, direct: Bool, body: KorePattern, attrs: List<Ko
     }
 }
 
+fn says_nothing(body: KorePattern) -> Bool {
+    match body {
+        KorePattern::Equals(_, _, l, r) => l == r,
+        KorePattern::Implies(_, _, KorePattern::Equals(_, _, l, r)) => l == r,
+        _ => false,
+    }
+}
+
 fn read_stated_piece(rd: Reader, direct: Bool, body: KorePattern, attrs: List<KoreApp>) -> Shape {
     if !direct && held_back(rd, body, attrs) {
         Shape::Known(HELD_BACK)
@@ -2426,33 +2438,29 @@ fn read_stated_piece(rd: Reader, direct: Bool, body: KorePattern, attrs: List<Ko
 
 fn collect_piece(rd: Reader, params: List<Str>, direct: Bool, attrs: List<KoreApp>, acc: Collected, piece: KorePattern) -> Collected {
     match acc {
-        Collected::Collected(rules, eqns, bottom, unread, flat) => {
+        Collected::Collected(rules, eqns, bottom, unread, flat, aside) => {
             let body = step_sets(rd.resolved, oriented(piece, attrs));
             let kept = List::push(flat, KoreSentence::Axiom(params, body, attrs));
             match read_piece(rd, direct, body, attrs) {
                 Shape::RuleShape(r) => if List::len(params) > 0 {
                     match sort_instances(rd.sig, params, body) {
                         Option::Some(bodies) => match instance_rules(rd.resolved, rd.funcs, bodies, attrs, rules) {
-                            Option::Some(more) => Collected::Collected(more, eqns, bottom, unread, kept),
-                            Option::None => Collected::Collected(rules, eqns, bottom, List::push(unread, "parametric-rule"), kept),
+                            Option::Some(more) => Collected::Collected(more, eqns, bottom, unread, kept, aside),
+                            Option::None => Collected::Collected(rules, eqns, bottom, List::push(unread, "parametric-rule"), kept, aside),
                         },
-                        Option::None => Collected::Collected(rules, eqns, bottom, List::push(unread, "parametric-rule"), kept),
+                        Option::None => Collected::Collected(rules, eqns, bottom, List::push(unread, "parametric-rule"), kept, aside),
                     }
                 } else {
-                    Collected::Collected(insert_rule(r, rules), eqns, bottom, unread, kept)
+                    Collected::Collected(insert_rule(r, rules), eqns, bottom, unread, kept, aside)
                 },
-                Shape::EqnShape(f, e) => Collected::Collected(rules, Map::insert(eqns, f, insert_eqn(e, Map::get_or(eqns, f, []))), bottom, unread, kept),
-                Shape::Contradiction => Collected::Collected(rules, eqns, true, unread, kept),
+                Shape::EqnShape(f, e) => Collected::Collected(rules, Map::insert(eqns, f, insert_eqn(e, Map::get_or(eqns, f, []))), bottom, unread, kept, aside),
+                Shape::Contradiction => Collected::Collected(rules, eqns, true, unread, kept, aside),
                 Shape::Known(k) => if k == HELD_BACK {
-                    acc
+                    Collected::Collected(rules, eqns, bottom, unread, flat, List::push(aside, body))
                 } else {
-                    Collected::Collected(rules, eqns, bottom, unread, kept)
+                    Collected::Collected(rules, eqns, bottom, unread, kept, aside)
                 },
-                Shape::Unread(u) => Collected::Collected(rules, eqns, bottom, List::push(unread, u), if direct {
-                    kept
-                } else {
-                    flat
-                }),
+                Shape::Unread(u) => Collected::Collected(rules, eqns, bottom, List::push(unread, u), kept, aside),
             }
         },
     }
@@ -2466,14 +2474,14 @@ fn rule_ends(ss: List<KoreSentence>) -> List<(KorePattern, KorePattern)> {
 }
 
 fn collect(rd: Reader, aliases: Map<Str, AliasDef>, closed: Map<Str, AliasDef>, ss: List<KoreSentence>) -> Collected {
-    List::fold(ss, Collected::Collected([], Map::empty(), false, [], []), |acc, s| match acc {
-        Collected::Collected(rules, eqns, bottom, unread, flat) => match s {
+    List::fold(ss, Collected::Collected([], Map::empty(), false, [], [], []), |acc, s| match acc {
+        Collected::Collected(rules, eqns, bottom, unread, flat, aside) => match s {
             KoreSentence::Axiom(params, raw, attrs) => match expand_aliases(aliases, closed, raw) {
-                Option::None => Collected::Collected(rules, eqns, bottom, List::push(unread, "alias"), List::push(flat, s)),
+                Option::None => Collected::Collected(rules, eqns, bottom, List::push(unread, "alias"), List::push(flat, s), aside),
                 Option::Some(body) => if empty_axiom(params, body, attrs) {
-                    Collected::Collected(rules, eqns, true, unread, List::push(flat, s))
+                    Collected::Collected(rules, eqns, true, unread, List::push(flat, s), aside)
                 } else if simplification_attr(attrs) {
-                    Collected::Collected(rules, eqns, bottom, unread, List::push(flat, s))
+                    Collected::Collected(rules, eqns, bottom, unread, List::push(flat, s), aside)
                 } else {
                     let direct = direct_equation(rd.funcs, body);
                     match sentence_pieces(KoreSort::Var("R"), [], body) {
@@ -2481,12 +2489,12 @@ fn collect(rd: Reader, aliases: Map<Str, AliasDef>, closed: Map<Str, AliasDef>, 
                             flat
                         } else {
                             List::push(flat, s)
-                        }),
+                        }, aside),
                         pieces => List::fold(pieces, acc, |a, piece| collect_piece(rd, params, direct, attrs, a, piece)),
                     }
                 },
             },
-            _ => Collected::Collected(rules, eqns, bottom, unread, List::push(flat, s)),
+            _ => Collected::Collected(rules, eqns, bottom, unread, List::push(flat, s), aside),
         },
     })
 }
@@ -2762,7 +2770,7 @@ pub fn build_theory(nmods: List<KoreModule>, root: Str, mode: KoreMode, resolved
                 steps: ends,
             };
             match collect(rd, aliases, closed_aliases(aliases), ss) {
-                Collected::Collected(rules, eqns, bottom, unread, flat) => assemble(sig.symbols, funcs, ss, flat, rules, eqns, bottom, unread, mode, resolved, words, unit_reads(unit_table(respelt), respelt)),
+                Collected::Collected(rules, eqns, bottom, unread, flat, aside) => assemble(sig.symbols, funcs, ss, flat, aside, rules, eqns, bottom, unread, mode, resolved, words, unit_reads(unit_table(respelt), respelt)),
             }
         },
     }
@@ -2910,7 +2918,7 @@ fn equated_sides(funcs: Set<Str>, body: KorePattern) -> List<Str> {
 
 fn equated_names(funcs: Set<Str>, ss: List<KoreSentence>) -> Set<Str> {
     List::fold(ss, Set::empty(), |acc, s| match s {
-        KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) {
+        KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) || says_nothing(body) {
             acc
         } else {
             List::fold(equated_sides(funcs, body), acc, |a, n| Set::insert(a, n))
@@ -3066,7 +3074,7 @@ fn ctor_equated_in(ss: List<KoreSentence>) -> Bool {
         _ => acc,
     });
     List::fold(ss, false, |acc, s| acc || match s {
-        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && (ctor_pair(ctors, body) || match equated_carrier(body) {
+        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && !says_nothing(body) && (ctor_pair(ctors, body) || match equated_carrier(body) {
             Option::Some(r) => built_with_args(ss, r),
             Option::None => false,
         }),
@@ -3129,11 +3137,21 @@ fn open_literal_table(ss: List<KoreSentence>) -> Set<Str> {
     })
 }
 
+pub const EQUATED_CTOR: Str = "equated-constructor";
+
+fn weighed_stop(stop: Option<KoreEnd>) -> Bool {
+    match stop {
+        Option::Some(KoreEnd::Unsupported(t)) => t == EQUATED_CTOR,
+        _ => false,
+    }
+}
+
 fn assemble(
     syms: Map<Str, SymInfo>,
     funcs: Set<Str>,
     ss: List<KoreSentence>,
     flat: List<KoreSentence>,
+    aside: List<KorePattern>,
     rules: List<Rule>,
     eqns: Map<Str, List<Eqn>>,
     bottom: Bool,
@@ -3220,6 +3238,7 @@ fn assemble(
             claimed: claimed_table(hooks, flat),
             facts: hook_facts(hooks, eqns),
             sentences: flat,
+            aside: aside,
             words: words,
             jw: view,
             range_decls: ranges,
@@ -3241,6 +3260,8 @@ fn assemble(
             cast: cast_symbol(ss),
             ovl: no_overloads(),
             stop: stop2,
+            anywhere: no_anywhere(),
+            weighed: weighed_stop(stop2) && List::fold(unread, true, |acc, t| acc && t == EQUATED_CTOR),
         }, ss)
     }
 }

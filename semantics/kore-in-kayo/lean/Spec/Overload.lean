@@ -14,6 +14,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+@[expose] def __kayo_fn_apart_key_m8overload (f : String) (g : String) : String :=
+  Id.run ((pure (KayoConcat.kConcat (KayoConcat.kConcat f "|") g)) : Id String)
 @[expose] def __kayo_fn_link_key (wide : String) (narrow : String) : String :=
   Id.run ((pure (KayoConcat.kConcat (KayoConcat.kConcat wide ">") narrow)) : Id String)
 @[expose] def __kayo_fn_linked (o : Overloads) (wide : String) (narrow : String) : Bool :=
@@ -55,6 +57,10 @@ end
   (match (__kayo_fn_plain_sig syms f) with | (Option.some (_, r)) => (Option.some r) | Option.none => Option.none)
 @[expose] def __kayo_fn_touches (o : Overloads) (f : String) : Bool :=
   Id.run ((if (o).on then (if (KayoSet.contains (o).members f) then pure true else (pure (KayoSet.contains (o).fn_heads f))) else pure false) : Id Bool)
+@[expose] def __kayo_fn_attr_names (attrs : (List KoreApp)) (acc : (KayoSet String)) : (KayoSet String) :=
+  Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure acc); __k_fl_0.foldlM (fun out a => (match a with | (KoreApp.App n _ xs) => (if (n == "symbol-overload") then (do let __k_fl_2 ← (pure xs); let __k_fi_3 ← (pure out); __k_fl_2.foldlM (fun o x => (match x with | (KorePattern.App (KoreApp.App f _ _)) => (pure (KayoSet.insert o f)) | _ => (pure o))) __k_fi_3) else (pure out)))) __k_fi_1) : Id (KayoSet String))
+@[expose] def __kayo_fn_no_anywhere : Anywhere :=
+  Id.run ((pure ({ apart := ([] : List String), fixed := (KayoSet.empty : KayoSet String) } : Anywhere)) : Id Anywhere)
 @[expose] def __kayo_fn_attr_pairs (attrs : (List KoreApp)) : (List (String × String)) :=
   Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure ([] : List (String × String))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let a := __fold_el_1; (do let __k_scrut_3 ← (match a with | (KoreApp.App n [] ((KorePattern.App (KoreApp.App q [] [])) :: [(KorePattern.App (KoreApp.App p [] []))])) => (if (n == "symbol-overload") then (pure (Option.some (q, p))) else (pure Option.none)) | _ => (pure Option.none)); (match __k_scrut_3 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_1) : Id (List (String × String)))
 @[expose] section
@@ -88,7 +94,5 @@ def __kayo_fn_pair_in (ps : (List (String × String))) (q : String) (p : String)
   ((let pairs := (__kayo_fn_attr_pairs attrs); (do let __k_if_1 ← (if (pairs == ([] : List (String × String))) then pure true else (KayoBody.lift (__kayo_fn_simplification_attr attrs))); if __k_if_1 then (pure Link.Unlinked) else (match body with | (KorePattern.Equals _ _ (KorePattern.App (KoreApp.App q [] xs)) (KorePattern.App (KoreApp.App p fs ks))) => (do let __k_if_2 ← (if (KayoSet.contains funcs q) then pure true else (pure (KayoMap.contains hooks q))); if __k_if_2 then (pure Link.Unlinked) else (do let __k_if_3 ← (if (fs == ([] : List KoreSort)) then (pure (__kayo_fn_pair_in pairs q p)) else pure false); if __k_if_3 then (do let __k_if_5 ← (if ((__kayo_fn_plain_result syms q) != (__kayo_fn_plain_result syms p)) then pure true else (do let __k_nb_4 ← (KayoBody.lift (__kayo_fn_axiom_shape syms q xs p ks)); pure (!__k_nb_4))); if __k_if_5 then (pure Link.Unlinked) else (if (KayoSet.contains funcs p) then (pure (Link.Function q p)) else (if (KayoMap.contains hooks p) then (pure Link.Unlinked) else (pure (Link.Family q p))))) else (let __k_scrut_6 := (p, (fs, ks)); (match __k_scrut_6 with | ("inj", ((lo :: [hi]), [(KorePattern.App (KoreApp.App g [] vs))])) => (do let __k_if_11 ← (do let __k_sc_10 ← (do let __k_sc_9 ← (do let __k_sc_8 ← (do let __k_sc_7 ← (if (lo != hi) then (pure (__kayo_fn_pair_in pairs q g)) else pure false); if __k_sc_7 then (pure (KayoSet.contains funcs g)) else pure false); if __k_sc_8 then (pure ((__kayo_fn_plain_result syms g) == (Option.some lo))) else pure false); if __k_sc_9 then (pure ((__kayo_fn_plain_result syms q) == (Option.some hi))) else pure false); if __k_sc_10 then (KayoBody.lift (__kayo_fn_axiom_shape syms q xs g vs)) else pure false); if __k_if_11 then (pure (Link.Function q g)) else (pure Link.Unlinked)) | _ => (pure Link.Unlinked))))) | _ => (pure Link.Unlinked)))) : KayoBody Unit Unit Empty Link).run (fun _ => .timeout)
 @[expose] def __kayo_fn_no_overloads : Overloads :=
   Id.run ((pure ({ on := false, named := (KayoSet.empty : KayoSet String), members := (KayoSet.empty : KayoSet String), links := (KayoSet.empty : KayoSet String), parents := (KayoMap.empty : KayoMap String (List String)), closed := (KayoSet.empty : KayoSet String), «open» := (KayoSet.empty : KayoSet String), clean := (KayoSet.empty : KayoSet String), lawful := (KayoSet.empty : KayoSet String), commuting := (KayoSet.empty : KayoSet String), fn_heads := (KayoSet.empty : KayoSet String), inverse := (KayoMap.empty : KayoMap String Inverse), marked := (KayoSet.empty : KayoSet String) } : Overloads)) : Id Overloads)
-@[expose] def __kayo_fn_attr_names (attrs : (List KoreApp)) (acc : (KayoSet String)) : (KayoSet String) :=
-  Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure acc); __k_fl_0.foldlM (fun out a => (match a with | (KoreApp.App n _ xs) => (if (n == "symbol-overload") then (do let __k_fl_2 ← (pure xs); let __k_fi_3 ← (pure out); __k_fl_2.foldlM (fun o x => (match x with | (KorePattern.App (KoreApp.App f _ _)) => (pure (KayoSet.insert o f)) | _ => (pure o))) __k_fi_3) else (pure out)))) __k_fi_1) : Id (KayoSet String))
 
 end KayoSpec

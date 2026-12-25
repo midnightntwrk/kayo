@@ -133,8 +133,6 @@ pub struct EmitCtx<'a> {
     /// If compiling inside a recursive function with `#[decreases]`, its
     /// `(measure_owner, measure_var)`.
     pub self_decreases: Option<(String, String)>,
-    /// Current machine hook context variable name (when inside a machine rule).
-    pub hook_ctx_var: Option<String>,
     /// Fresh identifier counter.
     pub next_id: usize,
     /// Self tail-call target when compiling a function body.
@@ -172,7 +170,6 @@ impl<'a> EmitCtx<'a> {
             locals: BTreeMap::new(),
             try_mode,
             self_decreases: None,
-            hook_ctx_var: None,
             next_id: 0,
             tail_self: None,
             in_tail: false,
@@ -1680,9 +1677,8 @@ impl<'a> EmitCtx<'a> {
                 .enumerate()
                 .map(|(i, a)| self.emit_expr(a, ptys.get(i)))
                 .collect();
-            let hvar = self.hook_ctx_var.as_deref().unwrap_or("__kayo_hooks");
             return format!(
-                "{hvar}.{}.{}({})?",
+                "__kayo_hooks.{}.{}({})?",
                 bare_ident(&ns.to_ascii_lowercase()),
                 bare_ident(op),
                 rendered.join(", ")
@@ -2094,9 +2090,8 @@ impl<'a> EmitCtx<'a> {
         fields: &[(String, Expr)],
         hook_binds: &[HookBind],
     ) -> String {
-        let tapes_expr = self.emit_machine_tapes_lit(machine, fields);
-        let hooks_expr = self.emit_hook_binds_struct(machine, hook_binds);
-        format!("{machine}Trace::init({tapes_expr}, {hooks_expr})")
+        let (setup, _, tapes) = self.emit_machine_setup(machine, fields, hook_binds);
+        format!("({{ {setup}{machine}Trace::init({tapes}, __kayo_hooks.clone()) }})")
     }
 
     fn emit_machine_run(
@@ -2106,13 +2101,13 @@ impl<'a> EmitCtx<'a> {
         handle_arms: &[HandleArm],
         hook_binds: &[HookBind],
     ) -> String {
-        let tapes_expr = self.emit_machine_tapes_lit(machine, fields);
-        let hooks_expr = self.emit_hook_binds_struct(machine, hook_binds);
+        let (setup, frame, tapes) = self.emit_machine_setup(machine, fields, hook_binds);
+        let run_auto = format!("({{ {setup}{machine}Trace::run_auto({tapes}, {frame})? }})");
         if handle_arms.is_empty() {
-            return format!("{machine}Trace::run_auto({tapes_expr}, {hooks_expr})?");
+            return run_auto;
         }
         let Some(m) = self.types.machines.get(machine).cloned() else {
-            return format!("{machine}Trace::run_auto({tapes_expr}, {hooks_expr})?");
+            return run_auto;
         };
         let mut arms_code = String::new();
         for (idx, arm) in handle_arms.iter().enumerate() {
@@ -2166,12 +2161,12 @@ impl<'a> EmitCtx<'a> {
             self.locals = saved;
             let _ = write!(
                 arms_code,
-                "'{lbl}: {{ {pat_code} return {}(__tapes, __cur_st, {arg_e}, __hooks)?.map(Some).ok_or(\"input-rule-not-enabled\"); }} ",
+                "'{lbl}: {{ {pat_code} return {}(__tapes, __cur_st, {arg_e}, __kayo_hooks)?.map(Some).ok_or(\"input-rule-not-enabled\"); }} ",
                 prefixed_ident(&format!("__kayo_input_{machine}_"), &arm.rule_name)
             );
         }
         format!(
-            "{machine}Trace::run_handled({tapes_expr}, {hooks_expr}, |__tapes, __cur_st, __hooks| {{ {arms_code} Ok(None) }})?"
+            "({{ {setup}{machine}Trace::run_handled({tapes}, {frame}, |__tapes, __cur_st, __kayo_hooks| {{ {arms_code} Ok(None) }})? }})"
         )
     }
 
@@ -2202,9 +2197,17 @@ impl<'a> EmitCtx<'a> {
         code
     }
 
-    fn emit_hook_binds_struct(&mut self, _machine: &str, hook_binds: &[HookBind]) -> String {
+    /// Emit the local hook frame, then the tapes under it; returns `(setup, frame, tapes)`.
+    ///
+    /// `__kayo_hooks` always names the innermost active frame.
+    fn emit_machine_setup(
+        &mut self,
+        machine: &str,
+        fields: &[(String, Expr)],
+        hook_binds: &[HookBind],
+    ) -> (String, String, String) {
         let v = self.fresh("hctx");
-        let mut out = format!("{{ let mut {v} = __kayo_hooks.clone(); ");
+        let mut out = format!("let mut {v} = __kayo_hooks.clone(); ");
         let mut inner_counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         for hb in hook_binds {
             if let Some((ptys, rty)) = self
@@ -2238,15 +2241,17 @@ impl<'a> EmitCtx<'a> {
                 *slot += 1;
             }
         }
-        let _ = write!(out, "{v} }}");
-        out
+        let tapes = self.fresh("tapes");
+        let tapes_lit = self.emit_machine_tapes_lit(machine, fields);
+        let _ = write!(out, "let {tapes} = {{ let __kayo_hooks = &{v}; {tapes_lit} }}; ");
+        (out, v, tapes)
     }
 
     fn emit_method_call(&mut self, base: &Expr, method: &str, args: &[Expr]) -> String {
         let b_ty = base.ty().repr();
         let b = self.emit_expr(base, None);
         if method == "resume" && args.is_empty() {
-            return format!("({b}).resume()?");
+            return format!("({b}).__kayo_with_hooks(__kayo_hooks).resume()?");
         }
         let param_tys: Vec<TypeExpr> = match &b_ty {
             Some(TypeExpr::Trace(m)) => match m.as_ref() {
@@ -2276,7 +2281,7 @@ impl<'a> EmitCtx<'a> {
             .map(|(i, e)| self.emit_expr(e, param_tys.get(i)))
             .collect();
         format!(
-            "({b}).{}({})?",
+            "({b}).__kayo_with_hooks(__kayo_hooks).{}({})?",
             prefixed_ident("__kayo_rule_", method),
             rendered_args.join(", ")
         )

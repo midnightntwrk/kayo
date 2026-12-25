@@ -1,5 +1,6 @@
 module
 public import Spec.FamiliesDecls
+public import Spec.AnywhereCmp
 public import Spec.AstCmp
 public import Spec.BuiltinsIntCmp
 public import Spec.HookViewsCmp

@@ -1,0 +1,15 @@
+#run UNIT-LAW #default () {
+Lbld{}()
+}
+[]
+module UNIT-LAW
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lble{}() : SortS{} []
+  symbol Lbld{}() : SortS{} []
+  symbol Lblfin{}() : SortS{} []
+  symbol Lblk{}(SortS{}) : SortS{} []
+  symbol Lblc{}(SortS{}, SortS{}) : SortS{} [unit{}(Lble{}())]
+  axiom{R} \equals{SortS{}, R}(Lblk{}(Lblc{}(Lbla{}(), VarX:SortS{})), Lbld{}()) []
+  axiom{} \rewrites{SortS{}} (Lblk{}(Lbla{}()), Lblfin{}()) []
+endmodule []

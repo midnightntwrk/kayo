@@ -1,5 +1,6 @@
 module
 public import KayoPrelude
+public import Spec.AnywhereDecls
 public import Spec.AstDecls
 public import Spec.BuiltinsIntDecls
 public import Spec.HookViewsDecls

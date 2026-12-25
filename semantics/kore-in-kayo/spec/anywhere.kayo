@@ -1,0 +1,229 @@
+import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
+import signature::{SymInfo, bare, has_attr, simplification_attr};
+import theory::{flatten_and, open_sort};
+import hook_views::{has_unit};
+import overload::{Anywhere, apart_key, attr_names, no_anywhere};
+
+struct Root {
+    left: Option<Str>,
+    right: Option<Str>,
+    sort: KoreSort,
+}
+
+struct Decl {
+    name: Str,
+    args: List<KoreSort>,
+    result: KoreSort,
+    attrs: List<KoreApp>,
+}
+
+fn aw_equations(ss: List<KoreSentence>) -> List<(List<KorePattern>, KoreSort, KorePattern, KorePattern)> {
+    List::filter_map(ss, |s| match s {
+        KoreSentence::Axiom(_, body, attrs) => if !bare(attrs, "anywhere") || simplification_attr(attrs) {
+            Option::None
+        } else {
+            match body {
+                KorePattern::Equals(s, _, l, r) => Option::Some(([], s, aw_side(l), aw_side(r))),
+                KorePattern::Implies(_, p, KorePattern::Equals(s, _, l, r)) => Option::Some((aw_asked(p), s, aw_side(l), aw_side(r))),
+                _ => Option::None,
+            }
+        },
+        _ => Option::None,
+    })
+}
+
+fn aw_asked(p: KorePattern) -> List<KorePattern> {
+    List::filter(flatten_and(p), |q| match q {
+        KorePattern::Top(_) => false,
+        _ => true,
+    })
+}
+
+partial fn aw_side(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::And(_, xs) => match aw_asked(p) {
+            [x] => if List::len(xs) == 1 && x == p {
+                p
+            } else {
+                aw_side(x)
+            },
+            _ => p,
+        },
+        _ => p,
+    }
+}
+
+fn aw_root(p: KorePattern) -> Option<Str> {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => Option::Some(f),
+        _ => Option::None,
+    }
+}
+
+partial fn aw_holds(v: KoreElemVar, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::ElemVar(w) => v == w,
+        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, false, |acc, x| acc || aw_holds(v, x)),
+        KorePattern::And(_, ps) => List::fold(ps, false, |acc, x| acc || aw_holds(v, x)),
+        _ => false,
+    }
+}
+
+fn aw_named(p: KorePattern, side: KorePattern) -> Bool {
+    match p {
+        KorePattern::ElemVar(v) => aw_holds(v, side),
+        _ => false,
+    }
+}
+
+fn aw_binds(asked: List<KorePattern>, side: KorePattern) -> Bool {
+    aw_root(side) != Option::None && List::fold(asked, true, |acc, q| acc && match q {
+        KorePattern::In(_, _, a, b) => aw_named(a, side) || aw_named(b, side),
+        _ => true,
+    })
+}
+
+fn aw_key(asked: List<KorePattern>, l: KorePattern, r: KorePattern) -> Option<Str> {
+    let matched = if aw_binds(asked, l) != aw_binds(asked, r) {
+        if aw_binds(asked, l) {
+            l
+        } else {
+            r
+        }
+    } else if aw_root(l) == aw_root(r) {
+        l
+    } else {
+        KorePattern::StrLit("")
+    };
+    match matched {
+        KorePattern::App(KoreApp::App(f, [], _)) => Option::Some(f),
+        _ => Option::None,
+    }
+}
+
+fn aw_decls(ss: List<KoreSentence>) -> List<Decl> {
+    List::filter_map(ss, |s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), args, r, attrs) => Option::Some(new Decl { name: n, args: args, result: r, attrs: attrs }),
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), args, r, attrs) => Option::Some(new Decl { name: n, args: args, result: r, attrs: attrs }),
+        _ => Option::None,
+    })
+}
+
+fn aw_collapses(d: Decl) -> Bool {
+    has_unit(d.attrs) || bare(d.attrs, "idem")
+}
+
+fn aw_free(named: Set<Str>, d: Decl) -> Bool {
+    !has_attr(d.attrs, "function") && !has_attr(d.attrs, "hook") && !has_attr(d.attrs, "sortInjection") && !aw_collapses(d) && !Set::contains(named, d.name)
+}
+
+partial fn aw_class(roots: List<Root>, work: List<Str>, seen: Set<Str>) -> Set<Str> {
+    match work {
+        [] => seen,
+        [f, rest @ ..] => if Set::contains(seen, f) {
+            aw_class(roots, rest, seen)
+        } else {
+            aw_class(roots, List::fold(roots, rest, |acc, r| match (r.left, r.right) {
+                (Option::Some(a), Option::Some(b)) => if a == f {
+                    List::push(acc, b)
+                } else if b == f {
+                    List::push(acc, a)
+                } else {
+                    acc
+                },
+                _ => acc,
+            }), Set::insert(seen, f))
+        },
+    }
+}
+
+fn aw_same_sort(a: KoreSort, b: KoreSort) -> Bool {
+    a == b || open_sort(a) || open_sort(b)
+}
+
+fn aw_bounded(free: Set<Str>, class: Set<Str>, at: KoreSort, r: Root) -> Bool {
+    match (r.left, r.right) {
+        (Option::Some(a), Option::Some(b)) => !aw_same_sort(r.sort, at) || (Set::contains(free, a) && Set::contains(free, b)),
+        (Option::Some(a), Option::None) => !Set::contains(class, a) && !aw_same_sort(r.sort, at),
+        (Option::None, Option::Some(b)) => !Set::contains(class, b) && !aw_same_sort(r.sort, at),
+        _ => false,
+    }
+}
+
+fn aw_partner(named: Set<Str>, at: KoreSort, d: Decl) -> Bool {
+    d.result == at && bare(d.attrs, "constructor") && aw_free(named, d) && !(d.args == [at, at] && (bare(d.attrs, "comm") || bare(d.attrs, "assoc")))
+}
+
+fn aw_pairs(roots: List<Root>, decls: List<Decl>, named: Set<Str>, free: Set<Str>, f: Decl, acc: List<Str>) -> List<Str> {
+    let class = aw_class(roots, [f.name], Set::empty());
+    let bounded = List::fold(roots, true, |ok, r| ok && aw_bounded(free, class, f.result, r)) && List::fold(decls, true, |ok, d| ok && (!Set::contains(class, d.name) || aw_free(named, d)) && !(aw_collapses(d) && d.result == f.result));
+    if bounded {
+        List::fold(decls, acc, |m, d| if !Set::contains(class, d.name) && aw_partner(named, f.result, d) {
+            List::concat(m, [apart_key(f.name, d.name), apart_key(d.name, f.name)])
+        } else {
+            m
+        })
+    } else {
+        acc
+    }
+}
+
+fn aw_identity(asked: List<KorePattern>, l: KorePattern, r: KorePattern) -> Option<(Str, Str)> {
+    let point = match asked {
+        [KorePattern::In(_, _, KorePattern::ElemVar(v), KorePattern::App(KoreApp::App(c, [], [])))] => Option::Some((v, c)),
+        [KorePattern::In(_, _, KorePattern::App(KoreApp::App(c, [], [])), KorePattern::ElemVar(v))] => Option::Some((v, c)),
+        _ => Option::None,
+    };
+    match (point, l, r) {
+        (Option::Some((v, c)), KorePattern::App(KoreApp::App(f, [], [x])), KorePattern::App(KoreApp::App(g, [], [y]))) => {
+            let here = KorePattern::ElemVar(v);
+            let there = KorePattern::App(KoreApp::App(c, [], []));
+            if f == g && ((x == here && y == there) || (x == there && y == here)) {
+                Option::Some((f, c))
+            } else {
+                Option::None
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn anywhere_facts(ss: List<KoreSentence>) -> Anywhere {
+    let eqs = aw_equations(ss);
+    if eqs == [] {
+        no_anywhere()
+    } else {
+        let named = List::fold(ss, Set::empty(), |acc, s| match s {
+            KoreSentence::Axiom(_, _, attrs) => attr_names(attrs, acc),
+            _ => acc,
+        });
+        let decls = aw_decls(ss);
+        let free = List::fold(decls, Set::empty(), |acc, d| if aw_free(named, d) {
+            Set::insert(acc, d.name)
+        } else {
+            acc
+        });
+        let roots = List::map(eqs, |(_, s, l, r)| new Root { left: aw_root(l), right: aw_root(r), sort: s });
+        let keys = List::fold(eqs, Set::empty(), |acc, (asked, _, l, r)| match aw_key(asked, l, r) {
+            Option::Some(f) => Set::insert(acc, f),
+            Option::None => acc,
+        });
+        let pairs = List::fold(decls, [], |acc, d| if Set::contains(keys, d.name) && !has_attr(d.attrs, "function") && !bare(d.attrs, "constructor") {
+            aw_pairs(roots, decls, named, free, d, acc)
+        } else {
+            acc
+        });
+        let fixed = match eqs {
+            [(asked, _, l, r)] => match aw_identity(asked, l, r) {
+                Option::Some((f, c)) => if List::fold(pairs, false, |acc, k| acc || k == apart_key(f, c)) && !List::fold(decls, false, |acc, d| acc || (d.name == f && (bare(d.attrs, "comm") || bare(d.attrs, "assoc")))) {
+                    Set::insert(Set::empty(), f)
+                } else {
+                    Set::empty()
+                },
+                Option::None => Set::empty(),
+            },
+            _ => Set::empty(),
+        };
+        new Anywhere { apart: pairs, fixed: fixed }
+    }
+}

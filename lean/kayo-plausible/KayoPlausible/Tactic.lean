@@ -61,9 +61,21 @@ theorem isPrefixOf?_append {α : Type} [BEq α] [LawfulBEq α] :
       rfl
     · cases h
 
+theorem isPrefixOf?_self_append {α : Type} [BEq α] [LawfulBEq α] :
+    ∀ (l t : List α), l.isPrefixOf? (l ++ t) = some t
+  | [], _ => by simp [List.isPrefixOf?]
+  | _ :: l, t => by simp [List.isPrefixOf?, isPrefixOf?_self_append l t]
+
+/--
+The fields `step` and `term` justify a `some true` verdict.
+The `_complete` fields exclude a model that answers `none` on a state where `S` has a transition.
+Determinism of `S` is not part of this contract: each `_refute` theorem takes `S.Det`.
+-/
 structure Sound {E F : Iface} (S : Sem E F Ev) (m : ExecSem S.St Ev (End E F)) : Prop where
   step : ∀ {s es s'}, m.step s = some (es, s') → S.step s es s'
   term : ∀ {s es k s'}, m.term s = some (es, k, s') → S.Term s es k s'
+  step_complete : ∀ {s es s'}, S.step s es s' → (m.step s).isSome = true
+  term_complete : ∀ {s es k s'}, S.Term s es k s' → (m.term s).isSome = true
 
 section Sound
 
@@ -122,6 +134,117 @@ theorem sameEnd_sound [BEq Ev] [LawfulBEq Ev] [BEq (End E F)] [LawfulBEq (End E 
     simp only [Option.some.injEq, Bool.and_eq_true, beq_iff_eq] at hs
     obtain ⟨⟨rfl, rfl⟩, hc⟩ := hs
     exact ⟨t', ends_sound h fuel t hr, hc⟩
+
+theorem Sound.no_step (h : m.Sound S) {s s' : S.St} {es : List Ev} (hn : m.step s = none) :
+    ¬ S.step s es s' := fun hs => by
+  simpa [hn] using h.step_complete hs
+
+theorem Sound.no_term (h : m.Sound S) {s s' : S.St} {es : List Ev} {k : End E F}
+    (hn : m.term s = none) : ¬ S.Term s es k s' := fun ht => by
+  simpa [hn] using h.term_complete ht
+
+theorem Sound.step_exact (h : m.Sound S) (hd : S.Det) {s s' : S.St} {es : List Ev}
+    (hs : S.step s es s') : m.step s = some (es, s') := by
+  cases hm : m.step s with
+  | none => exact (h.no_step hm hs).elim
+  | some p =>
+    obtain ⟨he, ht⟩ := hd.step_det _ _ _ _ _ (h.step (es := p.1) (s' := p.2) hm) hs
+    rw [← he, ← ht]
+
+theorem Sound.term_exact (h : m.Sound S) (hd : S.Det) {s s' : S.St} {es : List Ev} {k : End E F}
+    (ht : S.Term s es k s') : m.term s = some (es, k, s') := by
+  cases hm : m.term s with
+  | none => exact (h.no_term hm ht).elim
+  | some p =>
+    obtain ⟨he, hk, hs⟩ :=
+      hd.term_det _ _ _ _ _ _ _ (h.term (es := p.1) (k := p.2.1) (s' := p.2.2) hm) ht
+    rw [← he, ← hk, ← hs]
+
+theorem plus_refute [BEq Ev] [LawfulBEq Ev] (h : m.Sound S) (hd : S.Det) (ok : S.St → Bool) :
+    ∀ fuel s es, m.plus ok fuel s es = some false → ¬ ∃ s', S.Plus s es s' ∧ ok s' = true
+  | 0, _, _, hp => by simp [plus] at hp
+  | fuel + 1, s, es, hp => by
+    intro ⟨t, ht, hokt⟩
+    simp only [plus] at hp
+    split at hp
+    · rename_i hn
+      cases ht with
+      | single hst => exact h.no_step hn hst
+      | cons hst _ _ => exact h.no_step hn hst
+    · rename_i es1 s' hs
+      have first : ∀ {e1 : List Ev} {s1 : S.St}, S.step s e1 s1 → es1 = e1 ∧ s' = s1 :=
+        fun hst => Prod.mk.inj (Option.some.inj (hs.symm.trans (h.step_exact hd hst)))
+      split at hp
+      · rename_i hpre
+        have stuck : ∀ {e1 es2 : List Ev} {s1 : S.St}, S.step s e1 s1 → es = e1 ++ es2 → False := by
+          intro e1 es2 s1 hst he
+          rw [he, ← (first hst).1, isPrefixOf?_self_append] at hpre
+          cases hpre
+        cases ht with
+        | single hst => exact stuck hst (List.append_nil _).symm
+        | cons hst _ he => exact stuck hst he
+      · rename_i rest hpre
+        have he := isPrefixOf?_append hpre
+        split at hp
+        · cases hp
+        · rename_i hok
+          cases ht with
+          | single hst =>
+            obtain ⟨hE, hS⟩ := first hst
+            rw [hE] at he
+            have hr : rest = [] := by simpa using he
+            exact hok (by simp [hr, hS, hokt])
+          | cons hst hpl he2 =>
+            obtain ⟨hE, hS⟩ := first hst
+            rw [he2, ← hE] at he
+            rw [← hS, List.append_cancel_left he] at hpl
+            exact plus_refute h hd ok fuel s' rest hp ⟨t, hpl, hokt⟩
+
+theorem ends_none (h : m.Sound S) (hd : S.Det) :
+    ∀ fuel s, m.ends fuel s = some none → ¬ ∃ es k s', S.EndsWith s es k s'
+  | 0, _, he => by simp [ends] at he
+  | fuel + 1, s, he => by
+    intro ⟨es, k, s', hw⟩
+    simp only [ends] at he
+    split at he
+    · cases he
+    · rename_i hnt
+      cases hw with
+      | intro hst hterm _ =>
+        split at he
+        · rename_i hn
+          cases hst with
+          | refl => exact h.no_term hnt hterm
+          | cons h1 _ _ => exact h.no_step hn h1
+        · rename_i es0 t hs
+          cases hst with
+          | refl => exact h.no_term hnt hterm
+          | cons h1 hrest _ =>
+            have ht := (Prod.mk.inj (Option.some.inj (hs.symm.trans (h.step_exact hd h1)))).2
+            rw [← ht] at hrest
+            match hr : m.ends fuel t, he with
+            | none, he => simp at he
+            | some (some _), he => simp at he
+            | some none, _ => exact ends_none h hd fuel t hr ⟨_, _, _, .intro hrest hterm rfl⟩
+
+/--
+The refuted diagram applies `relCall` to every end kind.
+It equals `ends_sim` only when `relCall` is `true` on `.ret` and `.abort` ends.
+-/
+theorem sameEnd_refute [BEq Ev] [LawfulBEq Ev] [BEq (End E F)] [LawfulBEq (End E F)] {A : Type}
+    (h : m.Sound S) (hd : S.Det) {relCall : End E F → A → S.St → Bool} {fuel : Nat}
+    {e : List Ev × End E F × A} {t : S.St} (hs : sameEnd m relCall fuel e t = some false) :
+    ¬ ∃ t', S.EndsWith t e.1 e.2.1 t' ∧ relCall e.2.1 e.2.2 t' = true := by
+  intro ⟨t', hw, hc⟩
+  unfold sameEnd at hs
+  split at hs
+  · cases hs
+  · rename_i hr
+    exact ends_none h hd fuel t hr ⟨_, _, _, hw⟩
+  · rename_i es k t2 hr
+    obtain ⟨h1, h2, h3⟩ := hd.endsWith_unique hw (ends_sound h fuel t hr)
+    rw [h2, h3] at hc
+    simp [h1, h2, hc] at hs
 
 end Sound
 
@@ -184,6 +307,23 @@ theorem SimUpCheck.step_sound {c : SimUpCheck impl.St spec.St Ev (End E F)}
       exact .inr ⟨hok.1.1, hok.1.2, hok.2⟩
     · exact .inl (ExecSem.plus_sound h _ fuel s2 es hc)
 
+theorem SimUpCheck.step_refute {c : SimUpCheck impl.St spec.St Ev (End E F)}
+    (h : c.spec.Sound spec) (hd : spec.Det) {fuel : Nat} {s1 s1' : impl.St} {s2 : spec.St}
+    {es : List Ev} (hs : c.impl.step s1 = some (es, s1')) (hc : c.step fuel s1 s2 = some false) :
+    ¬ ((∃ s2', spec.Plus s2 es s2' ∧ c.rel s1' s2' = true) ∨
+      (es = [] ∧ c.measure s1' < c.measure s1 ∧ c.rel s1' s2 = true)) := by
+  unfold SimUpCheck.step at hc
+  split at hc
+  · cases hc
+  · simp only [hs] at hc
+    split at hc
+    · cases hc
+    · rename_i hok
+      intro hor
+      rcases hor with hpl | ⟨he, hm, hr⟩
+      · exact ExecSem.plus_refute h hd _ fuel s2 es hc hpl
+      · exact hok (by simp [he, hm, hr])
+
 theorem SimUpCheck.ends_sound [BEq (End E F)] [LawfulBEq (End E F)]
     {c : SimUpCheck impl.St spec.St Ev (End E F)}
     (h : c.spec.Sound spec) {fuel : Nat} {s1 s1' : impl.St} {s2 : spec.St} {es : List Ev}
@@ -194,6 +334,22 @@ theorem SimUpCheck.ends_sound [BEq (End E F)] [LawfulBEq (End E F)]
   · cases hc
   · simp only [ht] at hc
     exact ExecSem.sameEnd_sound h hc
+
+/--
+The refuted diagram applies `relCall` to every end kind.
+It equals `SimUp.ends_sim` only when `relCall` is `true` on `.ret` and `.abort` ends.
+-/
+theorem SimUpCheck.ends_refute [BEq (End E F)] [LawfulBEq (End E F)]
+    {c : SimUpCheck impl.St spec.St Ev (End E F)}
+    (h : c.spec.Sound spec) (hd : spec.Det) {fuel : Nat} {s1 s1' : impl.St} {s2 : spec.St}
+    {es : List Ev} {k : End E F} (ht : c.impl.term s1 = some (es, k, s1'))
+    (hc : c.ends fuel s1 s2 = some false) :
+    ¬ ∃ s2', spec.EndsWith s2 es k s2' ∧ c.relCall k s1' s2' = true := by
+  unfold SimUpCheck.ends at hc
+  split at hc
+  · cases hc
+  · simp only [ht] at hc
+    exact ExecSem.sameEnd_refute h hd hc
 
 theorem SimDownCheck.ends_sound [BEq (End E F)] [LawfulBEq (End E F)]
     {c : SimDownCheck impl.St spec.St Ev (End E F)}
@@ -206,6 +362,22 @@ theorem SimDownCheck.ends_sound [BEq (End E F)] [LawfulBEq (End E F)]
   · cases hc
   · simp only [he] at hc
     exact ExecSem.sameEnd_sound h hc
+
+/--
+The refuted diagram applies `relCall` to every end kind.
+It equals `SimDown.ends_sim` only when `relCall` is `true` on `.ret` and `.abort` ends.
+-/
+theorem SimDownCheck.ends_refute [BEq (End E F)] [LawfulBEq (End E F)]
+    {c : SimDownCheck impl.St spec.St Ev (End E F)}
+    (h : c.impl.Sound impl) (hd : impl.Det) {fuel : Nat} {s1 : impl.St} {s2 s2' : spec.St}
+    {es : List Ev} {k : End E F} (he : c.spec.ends fuel s2 = some (some (es, k, s2')))
+    (hc : c.ends fuel s2 s1 = some false) :
+    ¬ ∃ s1', impl.EndsWith s1 es k s1' ∧ c.relCall k s2' s1' = true := by
+  unfold SimDownCheck.ends at hc
+  split at hc
+  · cases hc
+  · simp only [he] at hc
+    exact ExecSem.sameEnd_refute h hd hc
 
 end Sound
 
@@ -312,6 +484,19 @@ theorem ExecSem.enabled_sound {E F : Iface} {Ev : Type} {S : Sem E F Ev}
     | some p => exact .inr ⟨p.1, p.2.1, p.2.2, h.term ht⟩
     | none => simp [hs, ht] at he
 
+theorem ExecSem.enabled_complete {E F : Iface} {Ev : Type} {S : Sem E F Ev}
+    {m : ExecSem S.St Ev (End E F)} (h : m.Sound S) {s : S.St} (he : S.Enabled s) :
+    m.enabled s = true := by
+  unfold ExecSem.enabled
+  rcases he with ⟨_, _, hs⟩ | ⟨_, _, _, ht⟩
+  · simp [h.step_complete hs]
+  · simp [h.term_complete ht]
+
+/--
+The first six fields justify a `some true` verdict.
+The `_complete` fields exclude a model that answers `none` or `false` where `S` or `C` has a transition.
+Determinism of `C` is not part of this contract: each `_refute` theorem takes `CrashDet`.
+-/
 structure ExecCrashModel.Sound {E F : Iface} {Ev : Type} (S : Sem E F Ev)
     (C : CrashModel S.St Ev) (m : ExecCrashModel S.St C.Disk C.Rec Ev) : Prop where
   enabled : ∀ {s}, m.enabled s = true → S.Enabled s
@@ -320,6 +505,21 @@ structure ExecCrashModel.Sound {E F : Iface} {Ev : Type} (S : Sem E F Ev)
   recoverStep : ∀ {r es r'}, m.recoverStep r = some (es, r') → C.recoverStep r es r'
   recoverCrash : ∀ {r d}, m.recoverCrash r = some d → C.recoverCrash r d
   recoverDone : ∀ {r es s}, m.recoverDone r = some (es, s) → C.recoverDone r es s
+  enabled_complete : ∀ {s}, S.Enabled s → m.enabled s = true
+  crash_complete : ∀ {s d}, C.crash s d → (m.crash s).isSome = true
+  recoverStart_complete : ∀ {d r}, C.recoverStart d r → (m.recoverStart d).isSome = true
+  recoverStep_complete : ∀ {r es r'}, C.recoverStep r es r' → (m.recoverStep r).isSome = true
+  recoverCrash_complete : ∀ {r d}, C.recoverCrash r d → (m.recoverCrash r).isSome = true
+  recoverDone_complete : ∀ {r es s}, C.recoverDone r es s → (m.recoverDone r).isSome = true
+
+structure CrashDet {St Ev : Type} (C : CrashModel St Ev) : Prop where
+  crash_det : ∀ {s d1 d2}, C.crash s d1 → C.crash s d2 → d1 = d2
+  recoverStart_det : ∀ {d r1 r2}, C.recoverStart d r1 → C.recoverStart d r2 → r1 = r2
+  recoverStep_det : ∀ {r es1 r1 es2 r2}, C.recoverStep r es1 r1 → C.recoverStep r es2 r2 →
+    es1 = es2 ∧ r1 = r2
+  recoverCrash_det : ∀ {r d1 d2}, C.recoverCrash r d1 → C.recoverCrash r d2 → d1 = d2
+  recoverDone_det : ∀ {r es1 s1 es2 s2}, C.recoverDone r es1 s1 → C.recoverDone r es2 s2 →
+    es1 = es2 ∧ s1 = s2
 
 section CrashSound
 
@@ -337,6 +537,14 @@ theorem ExecCrashModel.Sound.recEnabled {S : Sem E F Ev} {C : CrashModel S.St Ev
     | some p => exact .inr ⟨p.1, p.2, h.recoverDone hd⟩
     | none => simp [hs, hd] at he
 
+theorem ExecCrashModel.Sound.recEnabled_complete {S : Sem E F Ev} {C : CrashModel S.St Ev}
+    {m : ExecCrashModel S.St C.Disk C.Rec Ev} (h : m.Sound S C) {r : C.Rec}
+    (he : C.RecEnabled r) : m.recEnabled r = true := by
+  unfold ExecCrashModel.recEnabled
+  rcases he with ⟨_, _, hs⟩ | ⟨_, _, hd⟩
+  · simp [h.recoverStep_complete hs]
+  · simp [h.recoverDone_complete hd]
+
 theorem CrashSimCheck.crash_sound
     {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
     (h : c.spec.Sound spec Cs) {s1 : impl.St} {s2 : spec.St} {d1 : Ci.Disk}
@@ -352,6 +560,23 @@ theorem CrashSimCheck.crash_sound
       simp only [Option.some.injEq, Bool.and_eq_true] at hc
       exact ⟨d2, h.enabled hc.1, h.crash hd2, hc.2⟩
 
+theorem CrashSimCheck.crash_refute
+    {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
+    (h : c.spec.Sound spec Cs) (hd : CrashDet Cs) {s1 : impl.St} {s2 : spec.St} {d1 : Ci.Disk}
+    (hd1 : c.impl.crash s1 = some d1) (hc : c.crash s1 s2 = some false) :
+    ¬ ∃ d2, spec.Enabled s2 ∧ Cs.crash s2 d2 ∧ c.relDisk d1 d2 = true := by
+  intro ⟨d2, hen, hcr, hrel⟩
+  unfold CrashSimCheck.crash at hc
+  split at hc
+  · cases hc
+  · simp only [hd1] at hc
+    split at hc
+    · rename_i hn
+      simpa [hn] using h.crash_complete hcr
+    · rename_i d2' hd2
+      rw [← hd.crash_det (h.crash hd2) hcr] at hrel
+      simp [h.enabled_complete hen, hrel] at hc
+
 def CrashSimCheck.implAt {I Di Ds Ri Rs : Type} : (Di × Ds) ⊕ (Ri × Rs) → CrashSt I Di Ri
   | .inl (d1, _) => .down d1
   | .inr (r1, _) => .recovering r1
@@ -359,6 +584,41 @@ def CrashSimCheck.implAt {I Di Ds Ri Rs : Type} : (Di × Ds) ⊕ (Ri × Rs) → 
 def CrashSimCheck.specAt {S Di Ds Ri Rs : Type} : (Di × Ds) ⊕ (Ri × Rs) → CrashSt S Ds Rs
   | .inl (_, d2) => .down d2
   | .inr (_, r2) => .recovering r2
+
+def CrashSimCheck.relAt {I S Di Ds Ri Rs Ev : Type} (c : CrashSimCheck I S Di Ds Ri Rs Ev) :
+    (Di × Ds) ⊕ (Ri × Rs) → Bool
+  | .inl (d1, d2) => c.relDisk d1 d2
+  | .inr (r1, r2) => c.relRec r1 r2
+
+/--
+The per-transition recovery diagram that `CrashSim.ofMeasure` consumes,
+with `D`, `Rr` and `measure` read from the checker `c`.
+-/
+structure CrashSimCheck.RecoverSim {I S Ev : Type} (Ci : CrashModel I Ev) (Cs : CrashModel S Ev)
+    (c : CrashSimCheck I S Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev) : Prop where
+  start : ∀ d1 d2 r1, c.relDisk d1 d2 = true → Ci.recoverStart d1 r1 →
+    ∃ r2, Cs.recoverStart d2 r2 ∧ c.relRec r1 r2 = true
+  step : ∀ r1 r2 es r1', c.relRec r1 r2 = true → Ci.recoverStep r1 es r1' →
+    (∃ r2', Cs.recoverStep r2 es r2' ∧ c.relRec r1' r2' = true) ∨
+    (es = [] ∧ c.measure r1' < c.measure r1 ∧ c.relRec r1' r2 = true)
+  crash : ∀ r1 r2 d1, c.relRec r1 r2 = true → Ci.RecEnabled r1 → Ci.recoverCrash r1 d1 →
+    ∃ d2, Cs.RecEnabled r2 ∧ Cs.recoverCrash r2 d2 ∧ c.relDisk d1 d2 = true
+  done : ∀ r1 r2 es s1, c.relRec r1 r2 = true → Ci.recoverDone r1 es s1 →
+    ∃ s2, Cs.recoverDone r2 es s2 ∧ c.rel s1 s2 = true
+
+def CrashSimCheck.RecoverSim.toCrashSim {sim : SimUp impl spec}
+    {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
+    (h : CrashSimCheck.RecoverSim Ci Cs c)
+    (hR : ∀ s1 s2, c.rel s1 s2 = true → ∃ i, sim.R i s1 s2)
+    (crash_sim : ∀ i s1 s2 d1, sim.R i s1 s2 → impl.Enabled s1 → Ci.crash s1 d1 →
+      ∃ d2, spec.Enabled s2 ∧ Cs.crash s2 d2 ∧ c.relDisk d1 d2 = true) :
+    CrashSim sim Ci Cs :=
+  CrashSim.ofMeasure (fun a b => c.relDisk a b = true) (fun a b => c.relRec a b = true) c.measure
+    crash_sim h.start h.step h.crash
+    fun r1 r2 es s1 hr hdn =>
+      let ⟨s2, hd2, hrel⟩ := h.done r1 r2 es s1 hr hdn
+      let ⟨i, hi⟩ := hR s1 s2 hrel
+      ⟨i, s2, hd2, hi⟩
 
 theorem CrashSimCheck.run_sound [BEq Ev] [LawfulBEq Ev]
     {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
@@ -448,6 +708,82 @@ theorem CrashSimCheck.run_sound [BEq Ev] [LawfulBEq Ev]
                     (Crash.Step.recoverStep (hs.recoverStep (hok.1 ▸ hst2))) hS rfl
               · cases h
 
+theorem CrashSimCheck.run_refute [BEq Ev] [LawfulBEq Ev]
+    {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
+    (hi : c.impl.Sound impl Ci) (hs : c.spec.Sound spec Cs) (hd : CrashDet Cs) :
+    ∀ (fuel : Nat) (crashes : List Nat) (p : (Ci.Disk × Cs.Disk) ⊕ (Ci.Rec × Cs.Rec)),
+      c.relAt p = true → c.run fuel crashes p = some false →
+      ¬ CrashSimCheck.RecoverSim Ci Cs c
+  | 0, _, _, _, h => by simp [CrashSimCheck.run] at h
+  | fuel + 1, crashes, .inl (d1, d2), hrel, h => by
+    intro hsim
+    simp only [CrashSimCheck.run] at h
+    split at h
+    · cases h
+    · rename_i r1 h1
+      obtain ⟨r2, hst, hrr⟩ := hsim.start d1 d2 r1 hrel (hi.recoverStart h1)
+      split at h
+      · rename_i hn
+        simpa [hn] using hs.recoverStart_complete hst
+      · rename_i r2' h2
+        rw [← hd.recoverStart_det (hs.recoverStart h2) hst] at hrr
+        split at h
+        · exact run_refute hi hs hd fuel _ (.inr (r1, r2')) hrr h hsim
+        · rename_i hno
+          exact hno hrr
+  | fuel + 1, crashes, .inr (r1, r2), hrel, h => by
+    intro hsim
+    simp only [CrashSimCheck.run] at h
+    split at h
+    · split at h
+      · cases h
+      · rename_i hen
+        split at h
+        · cases h
+        · rename_i d1 h1
+          obtain ⟨d2, hre, hcr, hdd⟩ := hsim.crash r1 r2 d1 hrel
+            (hi.recEnabled (by simpa using hen)) (hi.recoverCrash h1)
+          split at h
+          · rename_i hn
+            simpa [hn] using hs.recoverCrash_complete hcr
+          · rename_i d2' h2
+            rw [← hd.recoverCrash_det (hs.recoverCrash h2) hcr] at hdd
+            split at h
+            · exact run_refute hi hs hd fuel _ (.inl (d1, d2')) hdd h hsim
+            · rename_i hno
+              exact hno (by simp [hs.recEnabled_complete hre, hdd])
+    · split at h
+      · rename_i es s1 hd1
+        obtain ⟨s2, hdn, hr⟩ := hsim.done r1 r2 es s1 hrel (hi.recoverDone hd1)
+        split at h
+        · rename_i hn
+          simpa [hn] using hs.recoverDone_complete hdn
+        · rename_i es2 s2' hd2
+          obtain ⟨he, hs2⟩ := hd.recoverDone_det (hs.recoverDone hd2) hdn
+          rw [← hs2] at hr
+          simp [he, hr] at h
+      · split at h
+        · cases h
+        · rename_i es r1' hst
+          split at h
+          · rename_i hok
+            simp only [Bool.and_eq_true] at hok
+            exact run_refute hi hs hd fuel _ (.inr (r1', r2)) hok.2 h hsim
+          · rename_i hno
+            rcases hsim.step r1 r2 es r1' hrel (hi.recoverStep hst) with
+              ⟨r2', hst2, hrr⟩ | ⟨he, hm, hrr⟩
+            · split at h
+              · rename_i hn
+                simpa [hn] using hs.recoverStep_complete hst2
+              · rename_i es2 r2'' hst2'
+                obtain ⟨he, hr2⟩ := hd.recoverStep_det (hs.recoverStep hst2') hst2
+                rw [← hr2] at hrr
+                split at h
+                · exact run_refute hi hs hd fuel _ (.inr (r1', r2'')) hrr h hsim
+                · rename_i hno2
+                  exact hno2 (by simp [he, hrr])
+            · exact hno (by simp [he, hm, hrr])
+
 theorem CrashSimCheck.recover_sound [BEq Ev] [LawfulBEq Ev]
     {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
     (hi : c.impl.Sound impl Ci) (hs : c.spec.Sound spec Cs) {fuel : Nat} {crashes : List Nat}
@@ -461,6 +797,22 @@ theorem CrashSimCheck.recover_sound [BEq Ev] [LawfulBEq Ev]
   · cases hc
   · exact CrashSimCheck.run_sound hi hs fuel crashes (.inl (d1, d2)) hc
 
+/--
+The refuted property is the per-transition diagram `RecoverSim`.
+A `some false` verdict does not exclude a successful recovery under another crash schedule.
+-/
+theorem CrashSimCheck.recover_refute [BEq Ev] [LawfulBEq Ev]
+    {c : CrashSimCheck impl.St spec.St Ci.Disk Cs.Disk Ci.Rec Cs.Rec Ev}
+    (hi : c.impl.Sound impl Ci) (hs : c.spec.Sound spec Cs) (hd : CrashDet Cs) {fuel : Nat}
+    {crashes : List Nat} {d1 : Ci.Disk} {d2 : Cs.Disk}
+    (hc : c.recover fuel crashes d1 d2 = some false) : ¬ CrashSimCheck.RecoverSim Ci Cs c := by
+  unfold CrashSimCheck.recover at hc
+  split at hc
+  · cases hc
+  · rename_i hg
+    exact CrashSimCheck.run_refute hi hs hd fuel crashes (.inl (d1, d2))
+      (by simpa [CrashSimCheck.relAt] using hg) hc
+
 /-- info: 'KayoPlausible.ExecSem.enabled_sound' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms ExecSem.enabled_sound
@@ -472,6 +824,22 @@ theorem CrashSimCheck.recover_sound [BEq Ev] [LawfulBEq Ev]
 /-- info: 'KayoPlausible.CrashSimCheck.recover_sound' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in
 #print axioms CrashSimCheck.recover_sound
+
+/-- info: 'KayoPlausible.ExecSem.plus_refute' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms ExecSem.plus_refute
+
+/-- info: 'KayoPlausible.ExecSem.sameEnd_refute' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms ExecSem.sameEnd_refute
+
+/-- info: 'KayoPlausible.CrashSimCheck.crash_refute' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms CrashSimCheck.crash_refute
+
+/-- info: 'KayoPlausible.CrashSimCheck.recover_refute' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in
+#print axioms CrashSimCheck.recover_refute
 
 end CrashSound
 

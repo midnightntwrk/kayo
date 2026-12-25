@@ -1,5 +1,6 @@
 module
 public import Spec.ProbeDecls
+public import Spec.AnywhereCmp
 public import Spec.AstCmp
 public import Spec.BuiltinsCollCmp
 public import Spec.BuiltinsFloatCmp
@@ -40,6 +41,12 @@ def __kayo_cmp_Ask (x y : Ask) : Ordering :=
 instance : KayoCmp Ask := ⟨__kayo_cmp_Ask⟩
 instance : BEq Ask := ⟨fun x y => __kayo_cmp_Ask x y == .eq⟩
 instance : KayoKeyOrd Ask := ⟨fun x y => __kayo_cmp_Ask x y == .lt⟩
+def __kayo_cmp_Loose (x y : Loose) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp Loose := ⟨__kayo_cmp_Loose⟩
+instance : BEq Loose := ⟨fun x y => __kayo_cmp_Loose x y == .eq⟩
+instance : KayoKeyOrd Loose := ⟨fun x y => __kayo_cmp_Loose x y == .lt⟩
 def __kayo_cmp_Named (x y : Named) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 a4 a5 a6 a7 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (KayoCmp.kCmp a7 b7) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)

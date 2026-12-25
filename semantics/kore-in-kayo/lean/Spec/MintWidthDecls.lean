@@ -23,5 +23,8 @@ inductive Spelling where
   | Keep : Spelling
   | Respell : String → Spelling
   | Ticket : String → Spelling
+structure Suffixes where
+  known : Bool
+  all : (List Int)
 
 end KayoSpec

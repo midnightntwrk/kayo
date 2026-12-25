@@ -55,7 +55,7 @@ instance : KayoCanon Fm := ⟨__kayo_canon_Fm⟩
 instance : Repr Fm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Known (x : Known) : String :=
   match x with
-  | .mk a0 a1 a2 => "struct(Known{" ++ String.intercalate ", " [("apart: " ++ (KayoCanon.kCanon a1)), ("props: " ++ (KayoCanon.kCanon a2)), ("same: " ++ (KayoCanon.kCanon a0))] ++ "})"
+  | .mk a0 a1 a2 a3 => "struct(Known{" ++ String.intercalate ", " [("apart: " ++ (KayoCanon.kCanon a2)), ("joined: " ++ (KayoCanon.kCanon a1)), ("props: " ++ (KayoCanon.kCanon a3)), ("reps: " ++ (KayoCanon.kCanon a0))] ++ "})"
 instance : KayoCanon Known := ⟨__kayo_canon_Known⟩
 instance : Repr Known where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Node (x : Node) : String :=

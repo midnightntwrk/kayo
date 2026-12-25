@@ -41,7 +41,8 @@ inductive Fm where
   | All : (List Fm) → Fm
   | Any : (List Fm) → Fm
 structure Known where
-  same : (List (String × String))
+  reps : (KayoMap String String)
+  joined : Bool
   apart : (List (String × String))
   props : (KayoMap String Bool)
 structure Node where

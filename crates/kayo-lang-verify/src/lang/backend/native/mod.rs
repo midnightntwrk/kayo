@@ -2748,7 +2748,9 @@ mod tests {
     use super::{
         NATIVE_LIB_HEADER, TypeCtx, emit_batch_native_lib, emit_law, emit_lib_rs, emit_shard_lib,
     };
-    use crate::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks};
+    use crate::lang::compare::{
+        CanonicalOutcome, CompareLeg, RefusalPhase, evaluate_core_leg_batch_with_hooks,
+    };
     use crate::lang::stdlib_pure::{BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, MAX_LIST_ALLOC};
     use std::collections::BTreeMap;
 
@@ -3068,6 +3070,146 @@ mod tests {
              }
              test steps { same(C::init({ h: 1 }), C::init({ h: 2 })) }",
             &["bool(true)", "bool(false)"],
+        );
+    }
+
+    const HOOK_SCOPE_MACHINE: &str = "effect H { fn read(k: Int) -> Int; }
+         machine M [H] {
+             states { Start, Wait, terminal Done }
+             tapes { x: Int }
+             rule go: Start -> Wait { x: v => v + H::read(1) }
+             rule feed(k: Int): Wait -> Done { x: v => v + k + H::read(1) }
+         }
+         query rd(k: Int) -> Int { H::read(k) }
+         query adv(t: Trace<M>) -> Int { t.resume().last.tapes.x }
+         query adv_feed(t: Trace<M>) -> Int { t.feed(10).last.tapes.x }
+         ";
+
+    fn assert_hook_scope(tests: &str, expected: &[&str]) {
+        assert_parity(&format!("{HOOK_SCOPE_MACHINE}{tests}"), expected);
+    }
+
+    fn assert_hook_scope_refused(tests: &str, code: &str) {
+        let src = format!("{HOOK_SCOPE_MACHINE}{tests}");
+        let expected = [CanonicalOutcome::Refused {
+            code: code.to_owned(),
+            phase: RefusalPhase::Runtime,
+        }];
+        assert_eq!(outcomes(&src, CompareLeg::CoreEval), expected, "CoreEval");
+        assert_eq!(outcomes(&src, CompareLeg::Native), expected, "Native");
+    }
+
+    #[test]
+    fn tape_initializers_read_the_local_hooks() {
+        assert_hook_scope(
+            "test init with { H::read(1) => 3 } {
+                 let i = M::init({ x: H::read(1) }) with { H::read(1) => 7 }; i.first.tapes.x
+             }
+             test run with { H::read(1) => 3 } {
+                 let r = M::run({ x: H::read(1) }) with { H::read(1) => 7 }; r.last.tapes.x
+             }
+             test through_query with { H::read(1) => 3 } {
+                 let i = M::init({ x: rd(1) }) with { H::read(1) => 7 }; i.first.tapes.x
+             }",
+            &["int(7)", "int(14)", "int(7)"],
+        );
+    }
+
+    #[test]
+    fn handle_arm_arguments_read_the_local_hooks() {
+        assert_hook_scope(
+            "test direct with { H::read(1) => 3 } {
+                 let r = M::run({ x: 0 }) handle { Wait => feed(H::read(1)) } with { H::read(1) => 7 };
+                 r.last.tapes.x
+             }
+             test through_query with { H::read(1) => 3 } {
+                 let r = M::run({ x: 0 }) handle { Wait => feed(rd(1)) } with { H::read(1) => 7 };
+                 r.last.tapes.x
+             }",
+            &["int(21)", "int(21)"],
+        );
+    }
+
+    #[test]
+    fn nested_hook_overrides_extend_the_enclosing_local_hooks() {
+        assert_hook_scope(
+            "test in_tape with { H::read(1) => 3, H::read(2) => 5 } {
+                 let o = M::init({ x: {
+                     let i = M::init({ x: H::read(1) + H::read(2) }) with { H::read(1) => 100 };
+                     i.first.tapes.x
+                 } }) with { H::read(1) => 7, H::read(2) => 20 };
+                 o.first.tapes.x
+             }
+             test in_handle_arm with { H::read(1) => 3, H::read(2) => 5 } {
+                 let r = M::run({ x: 0 }) handle { Wait => feed({
+                     let i = M::init({ x: H::read(1) + H::read(2) }) with { H::read(1) => 100 };
+                     i.first.tapes.x
+                 }) } with { H::read(1) => 7, H::read(2) => 20 };
+                 r.last.tapes.x
+             }",
+            &["int(120)", "int(134)"],
+        );
+    }
+
+    #[test]
+    fn local_hooks_do_not_outlive_their_init_or_run() {
+        assert_hook_scope(
+            "test resume with { H::read(1) => 3 } {
+                 let i = M::init({ x: 0 }) with { H::read(1) => 7 }; i.resume().last.tapes.x
+             }
+             test input_rule with { H::read(1) => 3 } {
+                 let i = M::init({ x: 0 }) with { H::read(1) => 7 }; i.resume().feed(10).last.tapes.x
+             }
+             test after_run with { H::read(1) => 3 } {
+                 let r = M::run({ x: 0 }) with { H::read(1) => 7 }; r.feed(10).last.tapes.x
+             }",
+            &["int(3)", "int(16)", "int(20)"],
+        );
+        assert_hook_scope_refused(
+            "test unbound {
+                 let i = M::init({ x: 0 }) with { H::read(1) => 7 }; i.resume().last.tapes.x
+             }",
+            "hook-unbound",
+        );
+    }
+
+    #[test]
+    fn trace_methods_use_the_hooks_of_the_calling_scope() {
+        assert_hook_scope(
+            "test resume with { H::read(1) => 3 } {
+                 let t = M::init({ x: 0 });
+                 let o = M::init({ x: adv(t) }) with { H::read(1) => 7 };
+                 o.first.tapes.x
+             }
+             test input_rule with { H::read(1) => 3 } {
+                 let t = M::run({ x: 0 });
+                 let o = M::init({ x: adv_feed(t) }) with { H::read(1) => 7 };
+                 o.first.tapes.x
+             }",
+            &["int(7)", "int(20)"],
+        );
+    }
+
+    #[test]
+    fn hook_binds_are_evaluated_before_tape_initializers() {
+        assert_hook_scope_refused(
+            "test t { let i = M::init({ x: 1 / 0 }) with { H::read(1) => H::read(9) }; i.first.tapes.x }",
+            "hook-unbound",
+        );
+    }
+
+    #[test]
+    fn hook_binds_read_the_enclosing_hooks_and_the_first_duplicate_wins() {
+        assert_hook_scope(
+            "test independent with { H::read(2) => 4 } {
+                 let r = M::run({ x: 0 }) with { H::read(2) => 7, H::read(1) => H::read(2) };
+                 r.last.tapes.x
+             }
+             test duplicate with { H::read(1) => 3 } {
+                 let r = M::run({ x: 0 }) with { H::read(1) => 7, H::read(1) => 8 };
+                 r.last.tapes.x
+             }",
+            &["int(4)", "int(7)"],
         );
     }
 

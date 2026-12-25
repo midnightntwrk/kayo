@@ -62,6 +62,7 @@ structure Theory where
   claimed : (KayoSet String)
   facts : (List KorePattern)
   sentences : (List KoreSentence)
+  aside : (List KorePattern)
   words : Words
   jw : JwView
   range_decls : (List KoreSentence)
@@ -79,11 +80,13 @@ structure Theory where
   cast : (Option String)
   ovl : Overloads
   stop : (Option KoreEnd)
+  weighed : Bool
+  anywhere : Anywhere
 inductive Built where
   | Ready : Theory → (List KoreSentence) → Built
   | Stop : KoreEnd → Built
 inductive Collected where
-  | Collected : (List Rule) → (KayoMap String (List Eqn)) → Bool → (List String) → (List KoreSentence) → Collected
+  | Collected : (List Rule) → (KayoMap String (List Eqn)) → Bool → (List String) → (List KoreSentence) → (List KorePattern) → Collected
 structure Reader where
   sig : Sig
   funcs : (KayoSet String)

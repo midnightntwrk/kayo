@@ -4,7 +4,7 @@ import builtins_int::{bool_literal, bool_text, int_literal};
 import signature::{SymInfo, bare, has, has_attr, lit_body};
 import pretty::{lit_codes};
 import helpers::{str_lt};
-import overload::{common_parent, linked, plain_result, raised, sorts_of, touches};
+import overload::{apart_key, common_parent, linked, plain_result, raised, sorts_of, touches};
 import symbolic::{marked_name};
 
 pub fn is_coll_ctor(key: Str) -> Bool {
@@ -482,6 +482,21 @@ partial fn decomposes(th: Theory, f: Str, xs: List<KorePattern>, ys: List<KorePa
     }
 }
 
+pub fn with_anywhere(th: Theory) -> Theory {
+    if Map::get(th.readings, "kore-anywhere-apart") == Option::Some("congruence-apart") {
+        new Theory { ..th, apart: List::fold(th.anywhere.apart, th.apart, |acc, k| Set::insert(acc, k)) }
+    } else {
+        th
+    }
+}
+
+partial fn fixed_apart(th: Theory, f: Str, xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
+    Set::contains(th.anywhere.fixed, f) && match (xs, ys) {
+        ([KorePattern::App(KoreApp::App(a, [], []))], [KorePattern::App(KoreApp::App(b, [], []))]) => Set::contains(th.apart, apart_key(f, a)) && Set::contains(th.apart, apart_key(f, b)) && pairwise_apart(th, xs, ys),
+        _ => false,
+    }
+}
+
 pub partial fn apart(th: Theory, a: KorePattern, b: KorePattern) -> Bool {
     match (a, b) {
         (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => s == t && domain_apart(th, s, x, y),
@@ -492,7 +507,7 @@ pub partial fn apart(th: Theory, a: KorePattern, b: KorePattern) -> Bool {
                 let hg = head_key(g, gs);
                 let rigid = ctors_rigid(th) && Set::contains(th.ctors, f) && Set::contains(th.ctors, g);
                 if hf == hg {
-                    (linked_cast(th, f, fs) || Set::contains(th.injective, hf) || rigid) && !Set::contains(th.ovl.lawful, f) && decomposes(th, f, xs, ys) && pairwise_apart(th, xs, ys)
+                    fixed_apart(th, hf, xs, ys) || (linked_cast(th, f, fs) || Set::contains(th.injective, hf) || rigid) && !Set::contains(th.ovl.lawful, f) && decomposes(th, f, xs, ys) && pairwise_apart(th, xs, ys)
                 } else if touches(th.ovl, f) || touches(th.ovl, g) {
                     Set::contains(th.apart, hf ++ "|" ++ hg) || overload_apart(th, f, fs, xs, g, gs, ys)
                 } else {

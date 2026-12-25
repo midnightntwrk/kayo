@@ -1,10 +1,10 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
-import signature::{SymInfo, bare, distinct_vars, has, has_attr, lit_body, simplification_attr};
+import signature::{SymInfo, bare, distinct_vars, has, has_attr, lit_body, simplification_attr, references};
 import theory::{Eqn, Theory, apart_heads, direct_children, edge_image, flatten_and, injective_app, one_value_app, open_sort, stated_body};
 import overload::{Inverse, Link, Overloads, args_of, attr_names, attr_pairs, link_key, no_overloads, overload_link, plain_result, plain_sig};
-import validate::{references};
 import builtins_int::{int_literal};
-import values::{has_kore_sort};
+import anywhere::{anywhere_facts};
+import values::{has_kore_sort, with_anywhere};
 
 pub enum Meet {
     At(List<KoreSort>),
@@ -633,5 +633,6 @@ pub fn with_families(th: Theory, ss: List<KoreSentence>) -> Theory {
         _ => acc,
     });
     let o = overload_table(th.syms, th.funcs, th.hooks, th.sort_hooks, th.subsorts, th.eqns, th.sentences);
+    let th = with_anywhere(new Theory { ..th, anywhere: anywhere_facts(th.sentences) });
     new Theory { ..th, ovl: new Overloads { ..o, marked: marked }, stop: family_stop(th, o) }
 }

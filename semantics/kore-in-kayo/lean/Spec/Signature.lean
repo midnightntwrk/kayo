@@ -162,6 +162,29 @@ def __kayo_fn_sort_declared_fuel (fuel : Nat) (sorts : (KayoMap String SortInfo)
 abbrev __kayo_worker_sort_declared := @__kayo_fn_sort_declared_fuel
 def __kayo_fn_sort_declared (sorts : (KayoMap String SortInfo)) (s : KoreSort) : Outcome Bool := __kayo_fn_sort_declared_fuel defaultFuel sorts s
 end
+@[expose] section
+inductive kayo_referencesIn where
+  | call_references (p : KorePattern)
+inductive kayo_referencesOut where
+  | ret_references : (List String) → kayo_referencesOut
+abbrev __kayo_req_references {ε : Type} (p : KorePattern) : KayoBody kayo_referencesIn kayo_referencesOut ε (List String) :=
+  KayoBody.bind (KayoBody.request (.call_references p)) fun
+    | .ret_references v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_references (p : KorePattern) : KayoBody kayo_referencesIn kayo_referencesOut Empty (List String) :=
+  (do let __k_lv_3 ← (do let __k_fl_0 ← (pure (__kayo_fn_children p)); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun acc c => (do let __k_b_2 ← ((__kayo_req_references c)); pure (acc ++ __k_b_2))) __k_fi_1); (let inner := __k_lv_3; (match p with | (KorePattern.App (KoreApp.App f _ _)) => (pure ([f] ++ inner)) | _ => (pure inner))))
+def kayo_references_body : kayo_referencesIn → KayoBody kayo_referencesIn kayo_referencesOut Empty kayo_referencesOut
+  | .call_references p => do let v ← __kayo_body_references p; pure (.ret_references v)
+def kayo_references_step (r : kayo_referencesIn → Outcome kayo_referencesOut) (s : kayo_referencesIn) := (kayo_references_body s).run r
+theorem kayo_references_fuel_mono : FuelMono (runFuel kayo_references_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_references_body)
+def __kayo_fn_references_fuel (fuel : Nat) (p : KorePattern) : Outcome (List String) := do
+  match ← runFuel kayo_references_step fuel (.call_references p) with
+  | .ret_references v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_references := @__kayo_fn_references_fuel
+def __kayo_fn_references (p : KorePattern) : Outcome (List String) := __kayo_fn_references_fuel defaultFuel p
+end
 @[expose] def __kayo_fn_sentence_patterns (s : KoreSentence) : (List KorePattern) :=
   (match s with | (KoreSentence.AliasDecl _ _ _ _ r _) => [r] | (KoreSentence.Axiom _ p _) => [p] | (KoreSentence.Claim _ p _) => [p] | _ => [])
 @[expose] def __kayo_fn_module_name (m : KoreModule) : String :=

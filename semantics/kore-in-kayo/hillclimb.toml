@@ -92,7 +92,7 @@ cases = [
   "refuse-t751",
   "run-explicit-texts-t410",
   "undetermined-c402-setvar-rhs-both-sides",
-  "unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start",
+  "finals-c2067-kreadctor6-t12-premise-ticket-decides",
   "unsupported-c12882-owise-on-implies-top-left",
   "unsupported-functional-mark-is-total-explicit",
   "unsupported-start-set-variable",
@@ -1141,6 +1141,7 @@ id = "open-c1020-listoff-t356-make-explicit"
 file = "corpus/smoke/open-c1020-listoff-t356-make-explicit.kore"
 tags = ["core"]
 expect = "ok:open:[kk:t356-list-off-range]"
+budget = { call_fuel = 200_000 }
 
 [[case]]
 id = "open-c1203-kdparam-t207-free-other-sig-explicit"
@@ -2529,12 +2530,6 @@ tags = ["core"]
 expect = "ok:finals:[fin{}()]"
 
 [[case]]
-id = "run-default-c1266-kreadctor3-t12-ctor-equation-value"
-file = "corpus/smoke/run-default-c1266-kreadctor3-t12-ctor-equation-value.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}()]"
-
-[[case]]
 id = "run-default-c12700-onevalue-written-once"
 file = "corpus/smoke/run-default-c12700-onevalue-written-once.kore"
 tags = ["core"]
@@ -3178,12 +3173,6 @@ tags = ["core"]
 expect = "ok:unsupported:symbolic"
 
 [[case]]
-id = "unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start"
-file = "corpus/smoke/unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start.kore"
-tags = ["core"]
-expect = "ok:unsupported:undecided-match"
-
-[[case]]
 id = "finals-c11201-rat-add-foreign-nonlinear-meet"
 file = "corpus/smoke/finals-c11201-rat-add-foreign-nonlinear-meet.kore"
 tags = ["core"]
@@ -3723,6 +3712,174 @@ file = "corpus/smoke/run-explicit-equation-on-repeated-constructor.kore"
 tags = ["core"]
 expect = "ok:finals:[r{}(s{}(a{}()),s{}(a{}()))]"
 
+[[case]]
+id = "finals-c5181-lawprobe3-comm-ctor-nested-rewrite-lhs-under-wrapper-step"
+file = "corpus/smoke/finals-c5181-lawprobe3-comm-ctor-nested-rewrite-lhs-under-wrapper-step.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblfound{}()]"
+budget = { call_fuel = 200_000 }
+
+[[case]]
+id = "finals-c2067-kreadctor6-t12-premise-ticket-decides"
+file = "corpus/smoke/finals-c2067-kreadctor6-t12-premise-ticket-decides.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\not{SortS{}}(Lblk{}(Lbla{}())))]"
+
+[[case]]
+id = "finals-c8991-r11fix-anywhere-left"
+file = "corpus/smoke/finals-c8991-r11fix-anywhere-left.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "finals-c10610-law-general-injective-leaf-diagonal"
+file = "corpus/smoke/finals-c10610-law-general-injective-leaf-diagonal.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortTop{}}(fin{}(),\\ceil{SortTop{},SortTop{}}(\\and{SortTop{}}(top{}(p{}(a{}(),b{}())),\\exists{SortTop{}}(VarAlpha0:SortInt{},top{}(p{}(VarAlpha0:SortInt{},VarAlpha0:SortInt{})))))), \\and{SortTop{}}(top{}(p{}(a{}(),b{}())),\\not{SortTop{}}(\\exists{SortTop{}}(VarAlpha0:SortInt{},top{}(p{}(VarAlpha0:SortInt{},VarAlpha0:SortInt{})))))]"
+
+[[case]]
+id = "finals-unit-law-in-entailment"
+file = "corpus/smoke/finals-unit-law-in-entailment.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblfin{}(),\\not{SortS{}}(Lblk{}(Lbla{}())))]"
+
+[[case]]
+id = "finals-c8515-burneq-anywhere-extra"
+file = "corpus/smoke/finals-c8515-burneq-anywhere-extra.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbldone{}()]"
+budget = { call_fuel = 200_000 }
+
+[[case]]
+id = "run-explicit-c12972-kore-lean-mint-census-unrelated-drop-alias"
+file = "corpus/smoke/run-explicit-c12972-kore-lean-mint-census-unrelated-drop-alias.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortMInt{SortW{}}}(\"5p16\"),\\dv{SortMInt{SortW{}}}(\"5p16\"),\\dv{SortMInt{Sort8{}}}(\"5p8\"),\\dv{SortInt{}}(\"16\"))]"
+budget = { call_fuel = 200_000 }
+
+[[case]]
+id = "unsupported-c5040-convlaw3-idem-written-eq-apart-nomodel-explicit"
+file = "corpus/smoke/unsupported-c5040-convlaw3-idem-written-eq-apart-nomodel-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:equated-constructor"
+
+[[case]]
+id = "unsupported-c6451-n3zero2-overload-form-other-symbol"
+file = "corpus/smoke/unsupported-c6451-n3zero2-overload-form-other-symbol.kore"
+tags = ["core"]
+expect = "ok:unsupported:equated-constructor"
+budget = { call_fuel = 400_000 }
+
+[[case]]
+id = "unsupported-c5153-cycunit-hartsres2-unit-sort-fits-no-argument-acyclic"
+file = "corpus/smoke/unsupported-c5153-cycunit-hartsres2-unit-sort-fits-no-argument-acyclic.kore"
+tags = ["core"]
+expect = "ok:unsupported:undecided-match"
+
+[[case]]
+id = "unsupported-c10892-cc-open-beside-nojunk-one-explicit"
+file = "corpus/smoke/unsupported-c10892-cc-open-beside-nojunk-one-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:equated-constructor"
+
+[[case]]
+id = "finals-c11786-anywhere-premise-variable-second"
+file = "corpus/smoke/finals-c11786-anywhere-premise-variable-second.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblst{}(Lblf{}(Lblb{}()))]"
+
+[[case]]
+id = "open-c11816-anywhere-identity-bound-side-second-explicit"
+file = "corpus/smoke/open-c11816-anywhere-identity-bound-side-second-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t493-injective-attribute-alone, kk:t818-kore-anywhere-apart]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c7889-collwrite5-list-size-mint"
+file = "corpus/smoke/run-explicit-c7889-collwrite5-list-size-mint.kore"
+tags = ["core"]
+expect = "ok:finals:[sm{Sort8{}}(el{}(z{}()))]"
+
+[[case]]
+id = "unsupported-c1595-mintwidth-t800-nat-only-parts-explicit"
+file = "corpus/smoke/unsupported-c1595-mintwidth-t800-nat-only-parts-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:hook:MINT.uvalue"
+
+[[case]]
+id = "unsupported-c9723-getmint-byte-top-bit-unsigned-explicit"
+file = "corpus/smoke/unsupported-c9723-getmint-byte-top-bit-unsigned-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:mint-width"
+
+[[case]]
+id = "open-c5801-n1wit-t829-marks-width-signed-explicit"
+file = "corpus/smoke/open-c5801-n1wit-t829-marks-width-signed-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t815-dv-outside-domain, kk:t829-mint-literal-suffix-against-marks]"
+budget = { call_fuel = 400_000 }
+
+[[case]]
+id = "run-explicit-c10306-cc-open-third-constant-inside"
+file = "corpus/smoke/run-explicit-c10306-cc-open-third-constant-inside.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblk{}(Lbla{}()),Lblk{}(Lblc{}())))), \\and{SortT{}}(Lblk{}(Lblc{}()),\\not{SortT{}}(Lblk{}(Lbla{}())))]"
+
+[[case]]
+id = "open-c993-kdundesc-t468-sext-rest-explicit"
+file = "corpus/smoke/open-c993-kdundesc-t468-sext-rest-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks]"
+
+[[case]]
+id = "undetermined-c9314-r13det-width-metadata-explicit"
+file = "corpus/smoke/undetermined-c9314-r13det-width-metadata-explicit.kore"
+tags = ["core"]
+expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)"
+
+[[case]]
+id = "open-c1259-kdt397inst-t397-functional-instance-explicit"
+file = "corpus/smoke/open-c1259-kdt397inst-t397-functional-instance-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone]"
+
+[[case]]
+id = "run-explicit-c4261-hoursland3-t465-mint2bytes-instance-total"
+file = "corpus/smoke/run-explicit-c4261-hoursland3-t465-mint2bytes-instance-total.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbld{}()]"
+
+[[case]]
+id = "unsupported-c5570-varfix-ctor-comm-equated-cycle-conditioned-explicit"
+file = "corpus/smoke/unsupported-c5570-varfix-ctor-comm-equated-cycle-conditioned-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:undecided-match"
+
+[[case]]
+id = "finals-c1008-kvar-token-sort"
+file = "corpus/smoke/finals-c1008-kvar-token-sort.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbld{}(\\dv{SortV{}}(\"_5\"))]"
+
+[[case]]
+id = "run-explicit-c4475-unstg6-param-head-splits"
+file = "corpus/smoke/run-explicit-c4475-unstg6-param-head-splits.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\not{SortS{}}(Lblp{SortS{}}(Lbla{}())))]"
+
+[[case]]
+id = "unsupported-c4141-readand-hook-eq-right-and-top"
+file = "corpus/smoke/unsupported-c4141-readand-hook-eq-right-and-top.kore"
+tags = ["core"]
+expect = "ok:unsupported:hook-eq"
+
+[[case]]
+id = "unsupported-c4138-injapart-two-injections-inj-inj"
+file = "corpus/smoke/unsupported-c4138-injapart-two-injections-inj-inj.kore"
+tags = ["core"]
+expect = "ok:unsupported:undecided-match"
+
 [[group]]
 key = "malformed"
 label = "Malformed definitions"
@@ -4013,7 +4170,7 @@ rules = ["fn::hk_unwritable"]
 id = "end:unsupported"
 category = "End Kinds"
 description = "Requests outside the implemented fragment end in a named `unsupported:<ticket>`"
-cases = ["unsupported-c12474-float-exp-beyond-transcendental-box", "unsupported-c11900-t454-plain-bitwidth-two-suffix-explicit", "m4d-mint-width-two-suffix", "unsupported-c12882-owise-on-implies-top-left", "unsupported-c79-dd-t03-inadmissible-readings", "unsupported-functional-mark-is-total-explicit", "unsupported-start-set-variable", "unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start"]
+cases = ["unsupported-c12474-float-exp-beyond-transcendental-box", "unsupported-c11900-t454-plain-bitwidth-two-suffix-explicit", "m4d-mint-width-two-suffix", "unsupported-c12882-owise-on-implies-top-left", "unsupported-c79-dd-t03-inadmissible-readings", "unsupported-functional-mark-is-total-explicit", "unsupported-start-set-variable"]
 rules = ["fn::unsupported"]
 
 [[obligation]]
@@ -4310,7 +4467,7 @@ cases = ["run-default-c7870-collwrite4-range-concat-other-sort", "run-default-c1
 id = "hook:token"
 category = "Builtin Hooks"
 description = "`BYTES.decodeBytes`, `BYTES.encodeBytes`, `BYTES.bytes2hex`, `STRING.string2token` and `BUFFER` values"
-cases = ["hook-bytes-codec-several-units", "hook-bytes-decode-overlong-has-no-value", "open-t541-decode-overlong-explicit", "hook-bytes-c758-kdbytes6-t539-utf8-surrogate", "hook-bytes-c308-bytesslice-t477-bytes2hex-host", "hook-bytes-c309-bytesslice-t477-bytes2hex-letter", "hook-string-c1261-str2tok-t529-hooked-values", "hook-buffer-c1513-buffer-between-steps"]
+cases = ["hook-bytes-codec-several-units", "hook-bytes-decode-overlong-has-no-value", "open-t541-decode-overlong-explicit", "hook-bytes-c758-kdbytes6-t539-utf8-surrogate", "hook-bytes-c308-bytesslice-t477-bytes2hex-host", "hook-bytes-c309-bytesslice-t477-bytes2hex-letter", "hook-string-c1261-str2tok-t529-hooked-values", "hook-buffer-c1513-buffer-between-steps", "finals-c1008-kvar-token-sort"]
 
 [[obligation]]
 id = "hook:foreign-rat"
@@ -4461,6 +4618,36 @@ id = "open:t396-variable-equation"
 category = "P2 Rewriting"
 description = "`stated-laws-only` bears where an equation identifies all elements of a sort"
 cases = ["open-c5972-latent5b-couple-parametric-bound-decides-explicit"]
+
+[[obligation]]
+id = "p2:entailment-laws"
+category = "P2 Rewriting"
+description = "The entailment reads constructor laws, held-back equations and inhabited sorts, and no lawful overload is injective"
+cases = ["finals-c5181-lawprobe3-comm-ctor-nested-rewrite-lhs-under-wrapper-step", "finals-c2067-kreadctor6-t12-premise-ticket-decides", "finals-c8991-r11fix-anywhere-left", "finals-c10610-law-general-injective-leaf-diagonal", "finals-unit-law-in-entailment", "run-explicit-c4475-unstg6-param-head-splits"]
+
+[[obligation]]
+id = "p2:weighed-constructor-equations"
+category = "P2 Rewriting"
+description = "An equation between constructor terms is weighed where the entailment reads each written fact, and keeps its ticket elsewhere"
+cases = ["finals-c8515-burneq-anywhere-extra", "run-explicit-c12972-kore-lean-mint-census-unrelated-drop-alias", "unsupported-c5040-convlaw3-idem-written-eq-apart-nomodel-explicit", "unsupported-c6451-n3zero2-overload-form-other-symbol", "unsupported-c5153-cycunit-hartsres2-unit-sort-fits-no-argument-acyclic", "unsupported-c10892-cc-open-beside-nojunk-one-explicit"]
+
+[[obligation]]
+id = "theory:anywhere-apart"
+category = "Theory"
+description = "An `anywhere` equation parts the class of its symbol from each constructor that no such equation reaches (`t818`)"
+cases = ["finals-c11786-anywhere-premise-variable-second", "open-c11816-anywhere-identity-bound-side-second-explicit"]
+
+[[obligation]]
+id = "hook:mint-width-readings"
+category = "Builtin Hooks"
+description = "An MInt width is settled only where each reading of the attributes and literal suffixes gives it (`t800`, `t815`, `t829`)"
+cases = ["run-explicit-c7889-collwrite5-list-size-mint", "unsupported-c1595-mintwidth-t800-nat-only-parts-explicit", "unsupported-c9723-getmint-byte-top-bit-unsigned-explicit", "open-c5801-n1wit-t829-marks-width-signed-explicit"]
+
+[[obligation]]
+id = "p2:unread-points"
+category = "P2 Rewriting"
+description = "A ticket falls where no reading of an open point changes the end, and a call that may have no value names `t03` or `t397`"
+cases = ["run-explicit-c10306-cc-open-third-constant-inside", "open-c993-kdundesc-t468-sext-rest-explicit", "undetermined-c9314-r13det-width-metadata-explicit", "open-c1259-kdt397inst-t397-functional-instance-explicit", "run-explicit-c4261-hoursland3-t465-mint2bytes-instance-total", "unsupported-c5570-varfix-ctor-comm-equated-cycle-conditioned-explicit"]
 
 [[property]]
 name = "t424-default-explicit-parting"
@@ -4719,7 +4906,6 @@ name = "same-theory-reorder-c6903-acread2-t493-premise-equation-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c6903-acread2-t493-premise-equation-second", "c6902-acread2-t493-premise-equation-first"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c6903-acread2-t493-premise-equation-second--explicit"
@@ -5328,7 +5514,6 @@ name = "same-theory-reprint-c11469-width-injective-payload--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11469-width-injective-payload--explicit", "c11470-width-injective-payload-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12400-attr-form-overload-top-sort-parameter"
@@ -5349,7 +5534,6 @@ name = "same-theory-reprint-c12402-attr-form-overload-equation-sort-parameter"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12402-attr-form-overload-equation-sort-parameter", "c12403-attr-form-overload-equation-sort-parameter-twin"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12402-attr-form-overload-equation-sort-parameter--explicit"
@@ -5531,7 +5715,6 @@ name = "same-theory-reprint-c12419-attr-form-width-rule-simplification-sort-para
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12419-attr-form-width-rule-simplification-sort-parameter--explicit", "c11470-width-injective-payload-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12420-attr-form-width-rule-owise-payload"
@@ -5544,7 +5727,6 @@ name = "same-theory-reprint-c12420-attr-form-width-rule-owise-payload--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12420-attr-form-width-rule-owise-payload--explicit", "c11470-width-injective-payload-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12421-attr-form-width-sort-dv-payload"
@@ -5557,7 +5739,6 @@ name = "same-theory-reprint-c12421-attr-form-width-sort-dv-payload--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12421-attr-form-width-sort-dv-payload--explicit", "c11470-width-injective-payload-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12422-attr-form-width-symbol-overload-one-argument"
@@ -5570,7 +5751,6 @@ name = "same-theory-reprint-c12422-attr-form-width-symbol-overload-one-argument-
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12422-attr-form-width-symbol-overload-one-argument--explicit", "c11470-width-injective-payload-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12424-attr-form-binder-payload"
@@ -6127,7 +6307,6 @@ name = "same-theory-reorder-c11750-cc-one-value-variable-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11750-cc-one-value-variable-second", "c10891-cc-open-beside-nojunk-both"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11750-cc-one-value-variable-second--explicit"
@@ -6204,14 +6383,12 @@ name = "same-theory-reorder-c11782-cc-premise-variable-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11782-cc-premise-variable-second", "c11781-cc-premise-variable-first"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11782-cc-premise-variable-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11782-cc-premise-variable-second--explicit", "c11781-cc-premise-variable-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11791-in-variable-second-function-unvalued"
@@ -6248,7 +6425,6 @@ name = "same-theory-reorder-c11784-inverse-factor-premise-variable-second--expli
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11784-inverse-factor-premise-variable-second--explicit", "c1940-kdv2-t332-odd-terms-only--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11785-requires-predicate-literal-first"
@@ -6269,14 +6445,12 @@ name = "same-theory-reorder-c11786-anywhere-premise-variable-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11786-anywhere-premise-variable-second", "c5787-anywhere2-t818-root-class-apart"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11786-anywhere-premise-variable-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11786-anywhere-premise-variable-second--explicit", "c5787-anywhere2-t818-root-class-apart--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11787-entailed-ceil-member-first"
@@ -6309,14 +6483,12 @@ name = "same-theory-reorder-c11792-anywhere-identity-plain-variable-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11792-anywhere-identity-plain-variable-second", "c11789-anywhere-identity-plain-variable-first"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11792-anywhere-identity-plain-variable-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11792-anywhere-identity-plain-variable-second--explicit", "c11789-anywhere-identity-plain-variable-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11794-free-premise-variable-second"
@@ -6350,42 +6522,36 @@ name = "same-theory-reorder-c11814-ctor-premise-both-bound-mirrored"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11814-ctor-premise-both-bound-mirrored", "c11813-ctor-premise-both-bound-written"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11814-ctor-premise-both-bound-mirrored--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11814-ctor-premise-both-bound-mirrored--explicit", "c11813-ctor-premise-both-bound-written--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11815-anywhere-key-bound-side-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11815-anywhere-key-bound-side-second", "c5787-anywhere2-t818-root-class-apart"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11815-anywhere-key-bound-side-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11815-anywhere-key-bound-side-second--explicit", "c5787-anywhere2-t818-root-class-apart--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11816-anywhere-identity-bound-side-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11816-anywhere-identity-bound-side-second", "c11789-anywhere-identity-plain-variable-first"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11816-anywhere-identity-bound-side-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11816-anywhere-identity-bound-side-second--explicit", "c11789-anywhere-identity-plain-variable-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11817-ensures-term-second"
@@ -6625,28 +6791,24 @@ name = "same-theory-reprint-c12900-macro-form-payload-root-class"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12900-macro-form-payload-root-class", "c5787-anywhere2-t818-root-class-apart"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12900-macro-form-payload-root-class--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12900-macro-form-payload-root-class--explicit", "c5787-anywhere2-t818-root-class-apart--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12901-alias-rec-form-sort-parameter-root-class"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12901-alias-rec-form-sort-parameter-root-class", "c5787-anywhere2-t818-root-class-apart"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12901-alias-rec-form-sort-parameter-root-class--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12901-alias-rec-form-sort-parameter-root-class--explicit", "c5787-anywhere2-t818-root-class-apart--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12902-width-macro-payload"
@@ -6659,7 +6821,6 @@ name = "same-theory-reprint-c12902-width-macro-payload--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12902-width-macro-payload--explicit", "c11470-width-injective-payload-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12904-kept-free-macro-payload"
@@ -6718,28 +6879,24 @@ name = "same-theory-reprint-c12912-macro-root-class-member"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12912-macro-root-class-member", "c5787-anywhere2-t818-root-class-apart"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12912-macro-root-class-member--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12912-macro-root-class-member--explicit", "c5787-anywhere2-t818-root-class-apart--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12913-alias-root-class-member"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12913-alias-root-class-member", "c5787-anywhere2-t818-root-class-apart"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12913-alias-root-class-member--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12913-alias-root-class-member--explicit", "c5787-anywhere2-t818-root-class-apart--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12914-macro-form-payload-one-value"
