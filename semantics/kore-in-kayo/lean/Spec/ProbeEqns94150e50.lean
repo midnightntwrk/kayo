@@ -54,50 +54,6 @@ theorem inner_request_run (__k : Nat) (p : KorePattern) :
   cases __kayo_fn_inner_fuel __k p <;> rfl
 
 
-theorem stands_called_in_zero (a : Ask) («prefix» : String) (p : KorePattern) :
-    __kayo_fn_stands_called_in_fuel 0 a «prefix» p = .timeout := rfl
-
-theorem stands_called_in_raw_succ (__k : Nat) (a : Ask) («prefix» : String) (p : KorePattern) :
-    runFuel kayo_stands_called_in_step (__k + 1) (.call_stands_called_in a «prefix» p) =
-      tagOutcome kayo_stands_called_inOut.ret_stands_called_in (KayoProg.run (__kayo_body_stands_called_in a «prefix» p) (runFuel kayo_stands_called_in_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_stands_called_in a «prefix» p) (runFuel kayo_stands_called_in_step __k) kayo_stands_called_inOut.ret_stands_called_in
-
-theorem stands_called_in_succ (__k : Nat) (a : Ask) («prefix» : String) (p : KorePattern) :
-    __kayo_fn_stands_called_in_fuel (__k + 1) a «prefix» p = KayoProg.run (__kayo_body_stands_called_in a «prefix» p) (runFuel kayo_stands_called_in_step __k) := by
-  unfold __kayo_fn_stands_called_in_fuel
-  rw [stands_called_in_raw_succ]
-  cases KayoProg.run (__kayo_body_stands_called_in a «prefix» p) (runFuel kayo_stands_called_in_step __k) <;> rfl
-
-theorem stands_called_in_dispatch (__k : Nat) (a : Ask) («prefix» : String) (p : KorePattern) :
-    runFuel kayo_stands_called_in_step __k (.call_stands_called_in a «prefix» p) = tagOutcome kayo_stands_called_inOut.ret_stands_called_in (__kayo_fn_stands_called_in_fuel __k a «prefix» p) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [stands_called_in_raw_succ, stands_called_in_succ]
-
-theorem stands_called_in_return_tag (__k : Nat) (a : Ask) («prefix» : String) (p : KorePattern) (__out : kayo_stands_called_inOut)
-    (__h : runFuel kayo_stands_called_in_step __k (.call_stands_called_in a «prefix» p) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_stands_called_in __v ∧ __kayo_fn_stands_called_in_fuel __k a «prefix» p = .ok __v := by
-  rw [stands_called_in_dispatch] at __h
-  cases __r : __kayo_fn_stands_called_in_fuel __k a «prefix» p <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem stands_called_in_request_eval {ε : Type} (__k : Nat) (a : Ask) («prefix» : String) (p : KorePattern) :
-    KayoProg.eval (__kayo_req_stands_called_in (ε := ε) a «prefix» p) (runFuel kayo_stands_called_in_step __k) =
-      match __kayo_fn_stands_called_in_fuel __k a «prefix» p with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_stands_called_in KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, stands_called_in_dispatch]
-  cases __kayo_fn_stands_called_in_fuel __k a «prefix» p <;> rfl
-
-theorem stands_called_in_request_run (__k : Nat) (a : Ask) («prefix» : String) (p : KorePattern) :
-    KayoProg.run (__kayo_req_stands_called_in (ε := Empty) a «prefix» p) (runFuel kayo_stands_called_in_step __k) = __kayo_fn_stands_called_in_fuel __k a «prefix» p := by
-  unfold KayoProg.run
-  rw [stands_called_in_request_eval]
-  cases __kayo_fn_stands_called_in_fuel __k a «prefix» p <;> rfl
-
-
 theorem asks_value_zero (p : KorePattern) :
     __kayo_fn_asks_value_fuel 0 p = .timeout := rfl
 

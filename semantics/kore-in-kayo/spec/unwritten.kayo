@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
-import theory::{Theory, reading};
+import theory::{Rule, Theory, reading};
 import domain::{hook_strings};
 import helpers::{str_lt};
 import signature::{SymInfo, has_attr, simplification_attr};
@@ -403,5 +403,67 @@ pub fn written_out(th: Theory, p: KorePattern) -> (KorePattern, List<Str>) {
         collapsed(th, lone_sorts(th), q)
     } else {
         (q, [])
+    }
+}
+
+fn no_junk_stated(th: Theory) -> Bool {
+    let meaning = reading(th, "constructor-attribute-meaning");
+    meaning == Option::Some("constructors-unless-equated") || meaning == Option::Some("constructors-for-sort")
+}
+
+fn made_constant(th: Theory, s: KoreSort) -> Option<Str> {
+    List::fold(Map::entries(th.syms), Option::None, |acc, (f, info)| match info {
+        SymInfo::Sym([], [], r) => if r == s && Set::contains(th.ctors, f) {
+            Option::Some(f)
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
+fn sole_values(th: Theory) -> Map<Str, KorePattern> {
+    if !no_junk_stated(th) || th.rules == [] {
+        Map::empty()
+    } else {
+        List::fold(Map::entries(th.syms), Map::empty(), |acc, (f, info)| match info {
+            SymInfo::Sym([], [], s) => if !Set::contains(th.ctors, f) && !Map::contains(th.eqns, f) && has_value(th, f) && sole_generator(th, s) {
+                match made_constant(th, s) {
+                    Option::Some(c) => if has_value(th, c) || reading(th, "constructor-term-value-count") == Option::Some("one-value") {
+                        Map::insert(acc, f, KorePattern::App(KoreApp::App(c, [], [])))
+                    } else {
+                        acc
+                    },
+                    Option::None => acc,
+                }
+            } else {
+                acc
+            },
+            _ => acc,
+        })
+    }
+}
+
+partial fn renamed(names: Map<Str, KorePattern>, p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::App(KoreApp::App(f, [], [])) => Map::get_or(names, f, p),
+        KorePattern::App(KoreApp::App(f, ss, xs)) => KorePattern::App(KoreApp::App(f, ss, List::map(xs, |x| renamed(names, x)))),
+        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| renamed(names, x))),
+        KorePattern::Not(s, x) => KorePattern::Not(s, renamed(names, x)),
+        KorePattern::Equals(s, r, a, b) => KorePattern::Equals(s, r, renamed(names, a), renamed(names, b)),
+        KorePattern::In(s, r, a, b) => KorePattern::In(s, r, renamed(names, a), renamed(names, b)),
+        KorePattern::Ceil(s, r, x) => KorePattern::Ceil(s, r, renamed(names, x)),
+        _ => p,
+    }
+}
+
+pub fn on_sole_values(th: Theory, start: KorePattern) -> (Theory, KorePattern) {
+    let names = sole_values(th);
+    if names == Map::empty() {
+        (th, start)
+    } else {
+        (new Theory { ..th, rules: List::map(th.rules, |r| match r {
+            Rule::Rule(o, l, cs, x, ps, w) => Rule::Rule(o, renamed(names, l), List::map(cs, |c| renamed(names, c)), renamed(names, x), List::map(ps, |c| renamed(names, c)), w),
+        }) }, renamed(names, start))
     }
 }

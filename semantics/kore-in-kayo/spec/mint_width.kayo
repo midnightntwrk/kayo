@@ -77,10 +77,6 @@ pub fn word_fits(w: Int, i: Int) -> Bool {
     }
 }
 
-fn word_settled(w: Int, i: Int) -> Bool {
-    i >= 0 && int_bits(i) < w
-}
-
 pub fn print_word(x: Int, w: Int) -> Str {
     Int::to_str(x) ++ "p" ++ Int::to_str(w)
 }
@@ -462,6 +458,27 @@ pub fn width_of(ws: Words, s: KoreSort) -> Option<Int> {
     Map::get(ws.widths, word_key(s))
 }
 
+pub fn marked_width(ws: Words, ss: List<KoreSentence>, s: KoreSort) -> Option<Int> {
+    match (width_of(ws, s), s) {
+        (Option::None, KoreSort::App(_, [KoreSort::App(n, [])])) => {
+            let named = word_name_width(n);
+            let counted = List::fold(word_nullary_sorts(ss), Option::None, |acc, (m, attrs)| if m == n {
+                word_nat_width(attrs)
+            } else {
+                acc
+            });
+            word_admitted(if counted == Option::None || counted == named {
+                named
+            } else if named == Option::None {
+                counted
+            } else {
+                Option::None
+            })
+        },
+        (w, _) => w,
+    }
+}
+
 pub fn word_spelling(ws: Words, rs: Map<Str, Str>, s: KoreSort, text: Str) -> Spelling {
     let family = match s {
         KoreSort::App(f, [_]) => Set::contains(ws.families, f),
@@ -473,7 +490,7 @@ pub fn word_spelling(ws: Words, rs: Map<Str, Str>, s: KoreSort, text: Str) -> Sp
         match word_parts(text) {
             Option::None => Spelling::Keep,
             Option::Some((i, v)) => {
-                let inside = word_fits(v, i) && (word_settled(v, i) || word_residue(rs));
+                let inside = word_fits(v, i);
                 if inside && i >= 0 && print_word(i, v) == text {
                     Spelling::Keep
                 } else {

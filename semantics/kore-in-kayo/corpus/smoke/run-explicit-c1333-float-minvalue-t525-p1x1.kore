@@ -1,4 +1,4 @@
-#run C1333-FLOAT-MINVALUE-T525-P1X1 #default () {
+#run C1333-FLOAT-MINVALUE-T525-P1X1 #explicit () {
 Lblgo{}()
 
 }

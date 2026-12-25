@@ -971,7 +971,15 @@ fn decl_law_form(attrs: List<KoreApp>) -> Bool {
 }
 
 fn constructor_term(r: KoreSort, attrs: List<KoreApp>) -> Bool {
-    r != KoreSort::App("SortK", []) && !has_attr(attrs, "function") && !has_attr(attrs, "sortInjection") && !has_attr(attrs, "anywhere") && !bare(attrs, "macro") && !bare(attrs, "macro-rec") && !has_attr(attrs, "alias'Kywd'") && !has_attr(attrs, "alias-rec")
+    r != KoreSort::App("SortK", []) && term_symbol(attrs)
+}
+
+fn count_reaches(r: KoreSort, attrs: List<KoreApp>) -> Bool {
+    term_symbol(attrs) && (r != KoreSort::App("SortK", []) || bare(attrs, "constructor"))
+}
+
+fn term_symbol(attrs: List<KoreApp>) -> Bool {
+    !has_attr(attrs, "function") && !has_attr(attrs, "sortInjection") && !has_attr(attrs, "anywhere") && !bare(attrs, "macro") && !bare(attrs, "macro-rec") && !has_attr(attrs, "alias'Kywd'") && !has_attr(attrs, "alias-rec")
 }
 
 fn marked_function(attrs: List<KoreApp>, meaning: Option<Str>, inner: Option<Str>) -> Bool {
@@ -1021,10 +1029,10 @@ pub const BY_INJECTIVE: Int = 1;
 fn uncounted_table(ss: List<KoreSentence>, flat: List<KoreSentence>) -> Map<Str, Int> {
     let counted = List::fold(one_value_names(flat), Set::empty(), |acc, n| Set::insert(acc, n));
     List::fold(ss, Map::empty(), |acc, s| match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, r, attrs) => if has_attr(attrs, "function") || has_attr(attrs, "hook") || has_attr(attrs, "sortInjection") || Set::contains(counted, n) || (r == KoreSort::App("SortK", []) && (n == "kseq" || n == "dotk")) {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, r, attrs) => if has_attr(attrs, "function") || has_attr(attrs, "hook") || has_attr(attrs, "sortInjection") || Set::contains(counted, n) {
             acc
         } else {
-            Map::insert(acc, n, (if constructor_term(r, attrs) {
+            Map::insert(acc, n, (if count_reaches(r, attrs) {
                 BY_COUNT
             } else {
                 0
@@ -2499,7 +2507,29 @@ fn collect(rd: Reader, aliases: Map<Str, AliasDef>, closed: Map<Str, AliasDef>, 
     })
 }
 
-pub fn never_one(ss: List<KoreSentence>) -> List<Str> {
+pub fn covering(ss: List<KoreSentence>) -> List<(KoreSort, Str, List<KoreSort>)> {
+    List::filter_map(ss, |x| match x {
+        KoreSentence::Axiom(_, KorePattern::Or(s, [KorePattern::App(KoreApp::App(f, fs, [])), KorePattern::Bottom(_)]), attrs) => if simplification_attr(attrs) {
+            Option::None
+        } else {
+            Option::Some((s, f, fs))
+        },
+        _ => Option::None,
+    })
+}
+
+fn made_terms(ss: List<KoreSentence>) -> List<Str> {
+    List::filter_map(ss, |x| match x {
+        KoreSentence::SymbolDecl(KoreHead::Head(f, _), _, _, attrs) => if bare(attrs, "constructor") && term_symbol(attrs) {
+            Option::Some(f)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+pub fn never_one(ss: List<KoreSentence>, counted: Bool) -> List<Str> {
     let bodies = List::filter_map(ss, |x| match x {
         KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) {
             Option::None
@@ -2509,24 +2539,25 @@ pub fn never_one(ss: List<KoreSentence>) -> List<Str> {
         _ => Option::None,
     });
     let stated = List::filter_map(bodies, |b| match b {
-        KorePattern::Not(_, KorePattern::Equals(_, _, KorePattern::ElemVar(v), KorePattern::App(KoreApp::App(f, fs, xs)))) => if distinct_vars(List::push(xs, KorePattern::ElemVar(v))) {
+        KorePattern::Not(_, KorePattern::Equals(_, _, KorePattern::ElemVar(v), KorePattern::App(KoreApp::App(f, fs, xs)))) => if (counted || xs == []) && distinct_vars(List::push(xs, KorePattern::ElemVar(v))) {
             Option::Some(head_key(f, fs))
         } else {
             Option::None
         },
-        KorePattern::Not(_, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::ElemVar(v))) => if distinct_vars(List::push(xs, KorePattern::ElemVar(v))) {
+        KorePattern::Not(_, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::ElemVar(v))) => if (counted || xs == []) && distinct_vars(List::push(xs, KorePattern::ElemVar(v))) {
             Option::Some(head_key(f, fs))
         } else {
             Option::None
         },
         _ => Option::None,
     });
-    let covers = List::filter_map(bodies, |b| match b {
-        KorePattern::Or(s, [KorePattern::App(KoreApp::App(f, fs, [])), KorePattern::Bottom(_)]) => Option::Some((s, f, fs)),
-        _ => Option::None,
-    });
-    List::fold(covers, stated, |acc, (s, f, fs)| if List::fold(bodies, false, |hit, b| hit || match b {
-        KorePattern::Not(t, KorePattern::And(_, [KorePattern::App(KoreApp::App(g, _, [])), KorePattern::App(KoreApp::App(h, _, []))])) => t == s && g != h && g != f && h != f,
+    let made = if counted {
+        []
+    } else {
+        made_terms(ss)
+    };
+    List::fold(covering(ss), stated, |acc, (s, f, fs)| if List::fold(bodies, false, |hit, b| hit || match b {
+        KorePattern::Not(t, KorePattern::And(_, [KorePattern::App(KoreApp::App(g, _, [])), KorePattern::App(KoreApp::App(h, _, []))])) => t == s && g != h && g != f && h != f && (counted || (has(made, g) && has(made, h))),
         _ => false,
     }) {
         List::push(acc, head_key(f, fs))
@@ -2714,11 +2745,7 @@ fn counts_open(resolved: Map<Str, Str>) -> Bool {
 }
 
 fn unmet_equalities(resolved: Map<Str, Str>, ss: List<KoreSentence>) -> List<KoreSentence> {
-    let heads = if counts_open(resolved) {
-        []
-    } else {
-        never_one(ss)
-    };
+    let heads = never_one(ss, !counts_open(resolved));
     if heads == [] {
         ss
     } else {
@@ -3045,7 +3072,7 @@ fn ctor_pair(ctors: Set<Str>, body: KorePattern) -> Bool {
     }
 }
 
-pub fn equated_carrier(body: KorePattern) -> Option<KoreSort> {
+fn equated_carrier(body: KorePattern) -> Option<KoreSort> {
     match stated_body(body) {
         KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(x, s)), KorePattern::ElemVar(KoreElemVar::ElemVar(y, t))) => if x != y && s == t {
             Option::Some(s)
@@ -3202,11 +3229,7 @@ fn assemble(
             fn_marks: marked_names(syms, injective_table(ss, Map::insert(Map::empty(), "injective-function-symbol-meaning", "injectivity-unless-equated"))),
             cast_scope: cast_scope_table(ss, resolved),
             law_heads: law_head_table(ss, false),
-            manifold: List::fold(if counts_open(resolved) {
-                []
-            } else {
-                never_one(ss)
-            }, Set::empty(), |acc, k| Set::insert(acc, k)),
+            manifold: List::fold(never_one(ss, !counts_open(resolved)), Set::empty(), |acc, k| Set::insert(acc, k)),
             comm_heads: comm_functions(ss),
             uncounted_terms: uncounted_term_table(ss),
             uncounted: uncounted_table(ss, flat),

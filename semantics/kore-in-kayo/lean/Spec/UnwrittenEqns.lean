@@ -204,4 +204,48 @@ theorem uw_spread_request_run (__k : Nat) (th : Theory) (ways : (List String)) (
   cases __kayo_fn_uw_spread_fuel __k th ways found <;> rfl
 
 
+theorem renamed_zero (names : (KayoMap String KorePattern)) (p : KorePattern) :
+    __kayo_fn_renamed_fuel 0 names p = .timeout := rfl
+
+theorem renamed_raw_succ (__k : Nat) (names : (KayoMap String KorePattern)) (p : KorePattern) :
+    runFuel kayo_renamed_step (__k + 1) (.call_renamed names p) =
+      tagOutcome kayo_renamedOut.ret_renamed (KayoProg.run (__kayo_body_renamed names p) (runFuel kayo_renamed_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_renamed names p) (runFuel kayo_renamed_step __k) kayo_renamedOut.ret_renamed
+
+theorem renamed_succ (__k : Nat) (names : (KayoMap String KorePattern)) (p : KorePattern) :
+    __kayo_fn_renamed_fuel (__k + 1) names p = KayoProg.run (__kayo_body_renamed names p) (runFuel kayo_renamed_step __k) := by
+  unfold __kayo_fn_renamed_fuel
+  rw [renamed_raw_succ]
+  cases KayoProg.run (__kayo_body_renamed names p) (runFuel kayo_renamed_step __k) <;> rfl
+
+theorem renamed_dispatch (__k : Nat) (names : (KayoMap String KorePattern)) (p : KorePattern) :
+    runFuel kayo_renamed_step __k (.call_renamed names p) = tagOutcome kayo_renamedOut.ret_renamed (__kayo_fn_renamed_fuel __k names p) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [renamed_raw_succ, renamed_succ]
+
+theorem renamed_return_tag (__k : Nat) (names : (KayoMap String KorePattern)) (p : KorePattern) (__out : kayo_renamedOut)
+    (__h : runFuel kayo_renamed_step __k (.call_renamed names p) = .ok __out) :
+    ∃ __v : KorePattern, __out = .ret_renamed __v ∧ __kayo_fn_renamed_fuel __k names p = .ok __v := by
+  rw [renamed_dispatch] at __h
+  cases __r : __kayo_fn_renamed_fuel __k names p <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem renamed_request_eval {ε : Type} (__k : Nat) (names : (KayoMap String KorePattern)) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_renamed (ε := ε) names p) (runFuel kayo_renamed_step __k) =
+      match __kayo_fn_renamed_fuel __k names p with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_renamed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, renamed_dispatch]
+  cases __kayo_fn_renamed_fuel __k names p <;> rfl
+
+theorem renamed_request_run (__k : Nat) (names : (KayoMap String KorePattern)) (p : KorePattern) :
+    KayoProg.run (__kayo_req_renamed (ε := Empty) names p) (runFuel kayo_renamed_step __k) = __kayo_fn_renamed_fuel __k names p := by
+  unfold KayoProg.run
+  rw [renamed_request_eval]
+  cases __kayo_fn_renamed_fuel __k names p <;> rfl
+
+
 end KayoSpec
