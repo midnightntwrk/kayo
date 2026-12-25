@@ -1,0 +1,11 @@
+struct Foo__Step {
+    v: U8,
+}
+
+fn read_step(x: Foo__Step) -> U8 {
+    x.v
+}
+
+test t {
+    read_step(new Foo__Step { v: 9 })
+}

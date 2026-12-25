@@ -3453,6 +3453,26 @@ id = "syntax-refusal-enum-terminal-variant"
 file = "corpus/compiler/syntax-refusal-enum-terminal-variant.kayo"
 expect = "refused:parse-error"
 
+[[case]]
+id = "zero-variant-enum-never"
+file = "corpus/compiler/zero-variant-enum-never.kayo"
+expect = "ok:int(1)"
+
+[[case]]
+id = "user-struct-foo-step"
+file = "corpus/compiler/user-struct-foo-step.kayo"
+expect = "ok:int(9)"
+
+[[case]]
+id = "user-struct-door-trace"
+file = "corpus/compiler/user-struct-door-trace.kayo"
+expect = "ok:int(5)"
+
+[[case]]
+id = "nested-machine-state-pattern-payload"
+file = "corpus/compiler/nested-machine-state-pattern-payload.kayo"
+expect = "ok:tuple(int(6), int(15))"
+
 # `spec/check.kayo` has no termination checker: these pins fail as XPass once it refuses them.
 [[case]]
 id = "gap-non-terminating-recursion"
