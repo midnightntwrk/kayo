@@ -2,9 +2,10 @@
 //!
 //! A package `Pkg` has five modules:
 //! - `Pkg.Spec`: every contract, type, `pub transparent fn`, `abi` interface, `disclosed`
-//!   projection, law and premise statement, in one `@[expose] public section`.
-//! - `Pkg.Impl`: Reviewed definitions in an `@[expose] public section` and Subject definitions
-//!   in a plain `public section`, so their bodies stay hidden from every importer.
+//!   projection, and law and premise statement over them, in `@[expose] public section`s.
+//! - `Pkg.Impl`: Reviewed definitions in an `@[expose] public section`, Subject definitions
+//!   in a plain `public section`, so their bodies stay hidden from every importer, and in
+//!   `@[expose] public section`s the law and premise statements that name a Subject definition.
 //! - `Pkg.Proofs`: tactic-mode proofs; the only module with `import all Pkg.Impl`.
 //!   It is a scaffold written once and then owned by the prover.
 //! - `Pkg.Challenge`: generated and never edited; it states each frozen goal with `sorry`.
@@ -21,18 +22,19 @@
 //! Simp and grind attributes of a `law_group` are `scoped` to `Pkg.Laws.<group>`; a global
 //! `@[simp]` is rejected.
 
-use super::functions::{TypeCtx, emit_function};
+use super::functions::{TypeCtx, emit_function, emit_structural_group};
 use super::project::{Project, TOOLCHAIN, backend_error};
+use super::support::{LeanSupport, check_lean_support};
 use super::{
-    TopoValueItem, collect_expr_callees, collect_expr_consts, deferred_lean_consts,
-    emit_data_decls_topo, emit_lean_const, emit_lean_consts_filtered, emit_lean_hooks,
+    LeanClosingPolicy, LeanProfile, LeanUnsupported, TopoValueItem, collect_expr_callees,
+    collect_expr_consts, deferred_lean_consts, emit_data_decls_topo, emit_lean_const, emit_lean_consts_filtered, emit_lean_hooks,
     emit_lean_law, lean_const_nat, lean_ident, lean_type, order_fns_and_deferred_consts,
 };
 use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::{BackendOutput, EmittedFile};
 use crate::lang::core_eval::GuardDict;
 use crate::lang::core_ir::{
-    CoreGenericParam, CoreProgram, IfaceKind, IntWidth, LawBody, LawDecl,
+    CoreGenericParam, CoreProgram, Expr, FnDecl, IfaceKind, IntWidth, LawBody, LawDecl,
 };
 use crate::lang::span::LangError;
 use serde::{Deserialize, Serialize};
@@ -222,7 +224,7 @@ fn error(detail: impl Into<String>) -> LangError {
 pub struct V2Decl {
     /// Lean name the source defines, relative to the package namespace.
     pub name: String,
-    /// Lean source.
+    /// Lean source; empty when the `mutual` block of another declaration defines the name.
     pub source: String,
 }
 
@@ -235,6 +237,9 @@ pub struct V2Law {
     pub source: String,
     /// Whether the statement is an assumption (`premise`) rather than an obligation.
     pub is_premise: bool,
+    /// Module whose definitions the statement needs: `Pkg.Impl` when it names a Subject.
+    #[serde(default)]
+    pub side: SemSide,
 }
 
 /// `law_group name@"version"`.
@@ -285,12 +290,13 @@ pub struct V2Refinement {
     pub undef_codes: BTreeMap<String, u16>,
 }
 
-/// Which module a machine's `Sem` value lives in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Which module a machine's `Sem` value or a law statement lives in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SemSide {
     /// Exposed in `Pkg.Spec`.
+    #[default]
     Spec,
-    /// Hidden Subject in `Pkg.Impl`.
+    /// `Pkg.Impl`: a hidden Subject `Sem`, or an exposed statement over hidden Subjects.
     Subject,
 }
 
@@ -1280,43 +1286,22 @@ fn spec_source(pkg: &V2Package) -> String {
         );
     }
     section(&mut out, true, &pkg.name, &body, &opens(pkg));
-    let premises = source_lines(
-        pkg.laws
-            .iter()
-            .filter(|l| l.is_premise)
-            .map(|l| l.source.as_str()),
-    );
-    section(
-        &mut out,
-        true,
-        &format!("{}.Premises", pkg.name),
-        &premises,
-        &opens(pkg),
-    );
-    let laws = source_lines(
-        pkg.laws
-            .iter()
-            .filter(|l| !l.is_premise)
-            .map(|l| l.source.as_str()),
-    );
-    section(
-        &mut out,
-        true,
-        &format!("{}.Laws", pkg.name),
-        &laws,
-        &opens(pkg),
-    );
-    for g in &pkg.law_groups {
-        let body = source_lines(g.laws.iter().map(|l| l.source.as_str()));
-        section(
-            &mut out,
-            true,
-            &law_group_namespace(&pkg.name, &g.name),
-            &body,
-            &opens(pkg),
-        );
-    }
+    law_sections(&mut out, pkg, SemSide::Spec);
     out
+}
+
+/// The premise, law and `law_group` statements of `side`, each in its exposed namespace.
+fn law_sections(out: &mut String, pkg: &V2Package, side: SemSide) {
+    let opens = opens(pkg);
+    let mut emit = |ns: &str, laws: &[V2Law], keep: fn(&V2Law) -> bool| {
+        let kept = laws.iter().filter(|l| l.side == side && keep(l));
+        section(out, true, ns, &source_lines(kept.map(|l| l.source.as_str())), &opens);
+    };
+    emit(&format!("{}.Premises", pkg.name), &pkg.laws, |l| l.is_premise);
+    emit(&format!("{}.Laws", pkg.name), &pkg.laws, |l| !l.is_premise);
+    for g in &pkg.law_groups {
+        emit(&law_group_namespace(&pkg.name, &g.name), &g.laws, |_| true);
+    }
 }
 
 fn source_lines<'a>(sources: impl IntoIterator<Item = &'a str>) -> String {
@@ -1339,6 +1324,7 @@ fn impl_source(pkg: &V2Package) -> String {
         ),
     );
     section(&mut out, false, &pkg.name, &subject, &opens(pkg));
+    law_sections(&mut out, pkg, SemSide::Subject);
     out
 }
 
@@ -1817,64 +1803,88 @@ fn iface_decl(name: &str, generics: &[CoreGenericParam], rows: &[IfaceRow]) -> S
     out
 }
 
-fn law_source(core: &CoreProgram, types: &TypeCtx, law: &LawDecl) -> Result<String, LangError> {
-    if types.world_fuel.contains(&law.name) {
-        return Err(error(format!(
-            "law `{}` needs fuel, which kayo2lean v2 statements do not support",
-            law.name
-        )));
+fn v2_law(
+    core: &CoreProgram,
+    types: &TypeCtx,
+    subject_laws: &BTreeSet<&str>,
+    law: &LawDecl,
+) -> V2Law {
+    let mut source = String::new();
+    emit_lean_law(&mut source, core, types, law);
+    V2Law {
+        name: law.name.clone(),
+        source,
+        is_premise: law.is_premise,
+        side: if subject_laws.contains(law.name.as_str()) {
+            SemSide::Subject
+        } else {
+            SemSide::Spec
+        },
     }
-    let mut out = String::new();
-    emit_lean_law(&mut out, core, types, law);
-    Ok(out)
+}
+
+fn all_laws(core: &CoreProgram) -> impl Iterator<Item = &LawDecl> {
+    core.laws.iter().chain(core.law_groups.iter().flat_map(|g| &g.laws))
+}
+
+const fn law_body(law: &LawDecl) -> &Expr {
+    match &law.body {
+        LawBody::Expr(body)
+        | LawBody::ForallVal { body, .. }
+        | LawBody::Steps { body, .. }
+        | LawBody::Runs { body, .. } => body,
+    }
+}
+
+/// The laws whose statement names a non-transparent function, directly or through another law.
+fn laws_over_subjects(core: &CoreProgram) -> BTreeSet<&str> {
+    let hidden: BTreeSet<&str> =
+        core.fns.iter().filter(|f| !f.is_transparent).map(|f| f.name.as_str()).collect();
+    let calls: Vec<(&str, BTreeSet<String>)> = all_laws(core)
+        .map(|law| {
+            let mut calls = BTreeSet::new();
+            collect_expr_callees(law_body(law), &mut calls);
+            (law.name.as_str(), calls)
+        })
+        .collect();
+    let mut out: BTreeSet<&str> = BTreeSet::new();
+    loop {
+        let before = out.len();
+        for (name, calls) in &calls {
+            if calls.iter().any(|c| hidden.contains(c.as_str()) || out.contains(c.as_str())) {
+                out.insert(name);
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 impl V2Package {
     /// Lower `core` into package `name`.
     ///
     /// Generic machines are monomorphized first. Types, constants, effect hooks,
-    /// `pub transparent fn`s, law statements and every refinement interface go to `Spec`; every
-    /// other function is a hidden Subject in `Impl`. Bodies reuse the v1 Lean expression lowering
-    /// (`open KayoSpec`). Each machine a refinement relates gets a derived `Sem` (see
+    /// `pub transparent fn`s, the law statements over them and every refinement interface go to
+    /// `Spec`; every other function is a hidden Subject in `Impl`, followed by the law statements
+    /// that name one. A structurally recursive component is one `mutual` block. Bodies reuse the
+    /// v1 Lean expression lowering (`open KayoSpec`). Each machine a refinement relates gets a derived `Sem` (see
     /// [`sem`]): exposed in `Spec` when it is a specification side anywhere, hidden in `Impl`
     /// otherwise. [`Self::bind_sem`] overrides a derived `Sem`.
     ///
     /// # Errors
-    /// Returns an error for constructs the v2 layout does not lower yet: fuel-bounded or
-    /// mutually recursive function groups, data types that refer to machines, laws that need
-    /// fuel, and refinements whose machines cannot be lowered into a `Sem`.
+    /// Returns the [`LeanUnsupported`] construct that [`LeanProfile::Refine`] does not lower, and
+    /// an error for a transparent declaration that names a hidden one or an invalid refinement.
     #[expect(
         clippy::too_many_lines,
-        clippy::large_stack_frames,
         reason = "v2 Lean package assembly walks Spec/Impl/Refinement layers in one pass"
     )]
     pub fn from_core(core: &CoreProgram, name: &str) -> Result<Self, LangError> {
-        let uses = crate::lang::instantiate::InstantiationSpec::closed_uses(core);
-        let instantiated;
-        let core = if uses.is_empty() {
-            core
-        } else {
-            instantiated = core.instantiate(&uses)?;
-            &instantiated
-        };
-        super::machine::refuse_const_generic_laws(core)?;
-        super::reserved::refuse_reserved_binders(core)?;
-        check_v2_supported(core)?;
-        let types = TypeCtx::from_core(core);
-        let order = crate::lang::analyze::world2_order(core)?;
-        let mut planned = types.clone();
-        planned.plan_entry_fuel(core, &order);
-        if !planned.timeout.is_empty() {
-            return Err(error(
-                "kayo2lean v2 does not lower fuel-bounded functions yet",
-            ));
-        }
+        let core = &*LeanClosingPolicy::ClosedUses.close(core)?;
+        let LeanSupport { planned, .. } = *check_lean_support(core, LeanProfile::Refine)
+            .map_err(LeanUnsupported::into_error)?;
         let mut project = Project::default();
-        if !emit_data_decls_topo(&mut project, core).is_empty() {
-            return Err(error(
-                "kayo2lean v2 does not lower data types that refer to machines yet",
-            ));
-        }
+        emit_data_decls_topo(&mut project, core);
         project.flush_shared_types();
         emit_lean_hooks(&mut project.shared, core);
         let deferred_consts = deferred_lean_consts(core);
@@ -1892,47 +1902,32 @@ impl V2Package {
         let by_name: BTreeMap<&str, _> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
         let type_used = core.type_index_consts();
         let mut impl_consts: BTreeSet<&str> = BTreeSet::new();
-        let emit_v2_fn = |pkg: &mut Self, f: &crate::lang::core_ir::FnDecl| {
+        let emit_v2_group = |pkg: &mut Self, group: &[String]| {
+            let fs: Vec<&FnDecl> =
+                group.iter().filter_map(|n| by_name.get(n.as_str()).copied()).collect();
             let mut src = String::new();
-            emit_function(&mut src, core, &planned, f, false);
-            let src = strip_expose_attrs(&src);
-            let decl = V2Decl {
-                name: planned.fn_ident(&f.name),
-                source: src,
-            };
-            if f.is_transparent {
-                pkg.spec.push(decl);
-            } else {
-                pkg.impl_subject.push(decl);
+            let hidden = !fs.iter().all(|f| f.is_transparent);
+            match fs.as_slice() {
+                [] => return,
+                [f] => emit_function(&mut src, core, &planned, f, false),
+                fs => emit_structural_group(&mut src, core, &planned, fs, hidden),
             }
+            let side = if hidden { &mut pkg.impl_subject } else { &mut pkg.spec };
+            let mut source = strip_expose_attrs(&src);
+            side.extend(fs.iter().map(|f| V2Decl {
+                name: planned.fn_ident(&f.name),
+                source: std::mem::take(&mut source),
+            }));
         };
         if deferred_consts.is_empty() {
             for group in &planned.groups {
-                if planned.fuel.contains_key(&group[0]) || group.len() > 1 {
-                    return Err(error(format!(
-                        "kayo2lean v2 does not lower recursive group `{}` yet",
-                        group.join(", ")
-                    )));
-                }
-                let Some(f) = by_name.get(group[0].as_str()) else {
-                    continue;
-                };
-                emit_v2_fn(&mut pkg, f);
+                emit_v2_group(&mut pkg, group);
             }
         } else {
             for item in order_fns_and_deferred_consts(core, &planned.groups, &deferred_consts) {
                 match item {
                     TopoValueItem::FnGroup(i) => {
-                        let group = &planned.groups[i];
-                        if planned.fuel.contains_key(&group[0]) || group.len() > 1 {
-                            return Err(error(format!(
-                                "kayo2lean v2 does not lower recursive group `{}` yet",
-                                group.join(", ")
-                            )));
-                        }
-                        if let Some(f) = by_name.get(group[0].as_str()) {
-                            emit_v2_fn(&mut pkg, f);
-                        }
+                        emit_v2_group(&mut pkg, &planned.groups[i]);
                     }
                     TopoValueItem::Const(c) => {
                         let mut calls = BTreeSet::new();
@@ -1961,28 +1956,18 @@ impl V2Package {
             }
         }
         check_transparent_refs(core, &impl_consts)?;
-        for law in &core.laws {
-            pkg.laws.push(V2Law {
-                name: law.name.clone(),
-                source: law_source(core, &planned, law)?,
-                is_premise: law.is_premise,
-            });
-        }
-        for g in &core.law_groups {
-            let mut laws = Vec::new();
-            for law in &g.laws {
-                laws.push(V2Law {
-                    name: law.name.clone(),
-                    source: law_source(core, &planned, law)?,
-                    is_premise: law.is_premise,
-                });
-            }
-            pkg.law_groups.push(V2LawGroup {
+        let subject_laws = laws_over_subjects(core);
+        let lower = |law: &LawDecl| v2_law(core, &planned, &subject_laws, law);
+        pkg.laws = core.laws.iter().map(lower).collect();
+        pkg.law_groups = core
+            .law_groups
+            .iter()
+            .map(|g| V2LawGroup {
                 name: g.name.clone(),
                 version: g.version.clone(),
-                laws,
-            });
-        }
+                laws: g.laws.iter().map(lower).collect(),
+            })
+            .collect();
         pkg.proof_only_relations = core
             .relations
             .iter()
@@ -2000,23 +1985,9 @@ impl V2Package {
     }
 }
 
-/// Fail closed on Core IR constructs that `kayo2lean` v2 does not lower yet.
-/// (Crash refinements are rejected in [`sem::lower`], which covers both [`V2Package::from_core`]
-/// and [`refinement_challenge`].)
-fn check_v2_supported(core: &CoreProgram) -> Result<(), LangError> {
-    if let Some(g) = core.grammars.first() {
-        return Err(error(format!(
-            "kayo2lean v2 does not lower grammar `{}` yet",
-            g.name
-        )));
-    }
-    if let Some(m) = core.mappings.first() {
-        return Err(error(format!(
-            "kayo2lean v2 does not lower mapping `{}` yet",
-            m.name
-        )));
-    }
-    crate::lang::backend::check_backend_call_targets(core, "lean", false)
+/// The refusals of the Lean support gate that the refinements of `core` decide.
+pub(super) fn check_sem_support(core: &CoreProgram) -> Result<(), LeanUnsupported> {
+    sem::check_support(core)
 }
 
 /// `src` without the `@[expose]` attributes the v1 function lowering puts at the start of a
@@ -2113,17 +2084,9 @@ fn check_transparent_refs(
     if impl_consts.is_empty() {
         return Ok(());
     }
-    for law in core
-        .laws
-        .iter()
-        .chain(core.law_groups.iter().flat_map(|g| &g.laws))
-    {
-        let (LawBody::Expr(body)
-        | LawBody::ForallVal { body, .. }
-        | LawBody::Steps { body, .. }
-        | LawBody::Runs { body, .. }) = &law.body;
+    for law in all_laws(core) {
         let mut consts = BTreeSet::new();
-        collect_expr_consts(body, &mut consts);
+        collect_expr_consts(law_body(law), &mut consts);
         if let Some(c) = consts.iter().find(|c| impl_consts.contains(c.as_str())) {
             return Err(error(format!(
                 "law `{}` refers to hidden Subject const `{c}`, which reaches a non-transparent fn (E-transparent-private-ref)",
@@ -2202,14 +2165,7 @@ pub fn refinement_challenge(
     pkg_name: &str,
     name: &str,
 ) -> Result<(String, String), LangError> {
-    let uses = crate::lang::instantiate::InstantiationSpec::closed_uses(core);
-    let instantiated;
-    let core = if uses.is_empty() {
-        core
-    } else {
-        instantiated = core.instantiate(&uses)?;
-        &instantiated
-    };
+    let core = &*LeanClosingPolicy::ClosedUses.close(core)?;
     let r = sem::lower(core, None, pkg_name)?
         .refinements
         .into_iter()
@@ -2237,6 +2193,7 @@ pub fn refinement_challenge(
                     name: l.name.clone(),
                     source: String::new(),
                     is_premise: l.is_premise,
+                    side: SemSide::Spec,
                 })
                 .collect(),
         });
@@ -2289,6 +2246,7 @@ pub(crate) mod tests {
             name: name.to_owned(),
             source: format!("def law_{name} : Prop := {body}"),
             is_premise,
+            side: SemSide::Spec,
         }
     }
 
@@ -3252,6 +3210,7 @@ refinement PlainRefinesDoor : Plain => Door {
                 name: "c".to_owned(),
                 source: "def law_c : Prop := True".to_owned(),
                 is_premise: false,
+                side: SemSide::Spec,
             }],
         });
         pkg.law_groups.push(V2LawGroup {
@@ -3261,6 +3220,7 @@ refinement PlainRefinesDoor : Plain => Door {
                 name: "b_c".to_owned(),
                 source: "def law_b_c : Prop := True".to_owned(),
                 is_premise: false,
+                side: SemSide::Spec,
             }],
         });
         let err = emit_v2_package(&pkg, &opts(false))
@@ -3470,6 +3430,133 @@ law sp: forall o: Span. same_span(o) == same_span(o);
             enum_by_path["SpanEnumPkg/Gen.lean"]
         );
         assert_lake_builds_spec_and_gen(&enum_pkg, "SpanEnumPkg");
+    }
+}
+
+#[cfg(test)]
+mod subject_law_tests {
+    use super::super::audit::{
+        PARANOID_CHECKERS, build_v2_modules, lake_command, lake_lock, verify_refine_challenge,
+    };
+    use super::tests::opts;
+    use super::*;
+
+    /// Transparent and hidden mutually recursive pairs, with laws and premises over both.
+    const PARITY: &str = r#"
+pub enum Peano { Z, S(Peano) }
+pub transparent fn is_even(n: Peano) -> Bool { match n { Peano::Z => true, Peano::S(m) => is_odd(m) } }
+pub transparent fn is_odd(n: Peano) -> Bool { match n { Peano::Z => false, Peano::S(m) => is_even(m) } }
+fn even_impl(n: Peano) -> Bool { match n { Peano::Z => true, Peano::S(m) => odd_impl(m) } }
+fn odd_impl(n: Peano) -> Bool { match n { Peano::Z => false, Peano::S(m) => even_impl(m) } }
+law two_is_even: is_even(Peano::S(Peano::S(Peano::Z))) == true;
+law impl_of_zero: even_impl(Peano::Z) == true;
+premise impl_agrees: forall n: Peano. even_impl(n) == is_even(n);
+law_group impl_parity@"1.0.0" {
+    law spec_of_one: is_odd(Peano::S(Peano::Z)) == true;
+    law impl_of_one: odd_impl(Peano::S(Peano::Z)) == true;
+}
+"#;
+
+    fn package(dir: &std::path::Path) -> V2Package {
+        let core = crate::lang::elaborate_spec(PARITY).expect("elaborate");
+        let pkg = V2Package::from_core(&core, "Parity").expect("from_core");
+        write_v2_package(&pkg, &opts(false), dir).expect("write v2 package");
+        pkg
+    }
+
+    fn module(dir: &std::path::Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(format!("Parity/{name}.lean"))).expect(name)
+    }
+
+    #[test]
+    fn mutual_components_and_laws_follow_the_visibility_of_their_functions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg = package(dir.path());
+        let (spec, imp) = (module(dir.path(), "Spec"), module(dir.path(), "Impl"));
+        for (text, own, other) in [(&spec, "is_even", "even_impl"), (&imp, "even_impl", "is_even")] {
+            assert_eq!(text.matches("mutual\ndef __kayo_fn_").count(), 1, "{text}");
+            assert!(text.contains(&format!("def __kayo_fn_{own} ")), "{text}");
+            assert!(!text.contains(&format!("def __kayo_fn_{other} ")), "{text}");
+        }
+        for (law, side) in [
+            ("two_is_even", &spec),
+            ("spec_of_one", &spec),
+            ("impl_of_zero", &imp),
+            ("impl_agrees", &imp),
+            ("impl_of_one", &imp),
+        ] {
+            assert!(side.contains(&format!("def law_{law} ")), "{law}\n{side}");
+        }
+        assert!(!spec.contains("_impl"), "{spec}");
+        let subjects = pkg.manifest().expect("manifest").subject_roots;
+        for subject in ["even_impl", "odd_impl"] {
+            assert!(subjects.contains(&format!("Parity.__kayo_fn_{subject}")), "{subjects:?}");
+        }
+    }
+
+    #[test]
+    fn mutual_components_and_subject_laws_pass_six_kernels_and_stay_opaque() {
+        if !crate::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        package(dir);
+        let proofs = dir.join("Parity/Proofs.lean");
+        let scaffold = std::fs::read_to_string(&proofs).expect("scaffold");
+        assert_eq!(scaffold.matches("  sorry\n").count(), 4, "{scaffold}");
+        std::fs::write(&proofs, scaffold.replace("  sorry\n", "  exact rfl\n")).expect("write");
+        let verdict = verify_refine_challenge(dir, true, None).expect("accepted");
+        assert_eq!(verdict.summary.judgement, "accepted");
+        assert!(verdict.summary.sandboxed);
+        assert_eq!(verdict.summary.kernels.len(), PARANOID_CHECKERS.len());
+        for kernel in PARANOID_CHECKERS {
+            assert!(verdict.summary.kernels.iter().any(|k| k == kernel), "missing {kernel}");
+        }
+
+        let modules = ["Parity.Spec".to_owned(), "Parity.Impl".to_owned()];
+        build_v2_modules(dir, &modules).expect("build");
+        let probe = |name: &str, import: &str| {
+            let file = dir.join(name);
+            let text = format!(
+                "module\n\npublic import Parity.Spec\n{import}\n\ntheorem probe : Parity.Laws.law_impl_of_zero := by exact rfl\n"
+            );
+            std::fs::write(&file, text).expect("write");
+            kayo_process::run(&lake_command().args(["env", "lean", name]).current_dir(dir))
+                .expect("lean")
+        };
+        let revealed = probe("Revealed.lean", "public import Parity.Impl\nimport all Parity.Impl");
+        assert!(revealed.status.success(), "{}", String::from_utf8_lossy(&revealed.stdout));
+        let opaque = probe("Opaque.lean", "public import Parity.Impl");
+        assert!(!opaque.status.success());
+        assert!(
+            String::from_utf8_lossy(&opaque.stdout).contains("__kayo_fn_even_impl"),
+            "{}",
+            String::from_utf8_lossy(&opaque.stdout)
+        );
+    }
+
+    #[test]
+    fn a_changed_subject_law_is_not_the_frozen_statement() {
+        if !crate::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        package(dir);
+        let proofs = dir.join("Parity/Proofs.lean");
+        let scaffold = std::fs::read_to_string(&proofs).expect("scaffold");
+        let weakened = scaffold
+            .replace("  sorry\n", "  exact rfl\n")
+            .replacen(": Parity.Laws.law_impl_of_zero", ": Parity.Laws.law_two_is_even", 1);
+        assert_ne!(weakened, scaffold.replace("  sorry\n", "  exact rfl\n"), "{scaffold}");
+        std::fs::write(&proofs, weakened).expect("write");
+        let error = verify_refine_challenge(dir, true, None)
+            .expect_err("another statement was proved")
+            .to_string();
+        assert!(error.contains("law_impl_of_zero"), "{error}");
     }
 }
 

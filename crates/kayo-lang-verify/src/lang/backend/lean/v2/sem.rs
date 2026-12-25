@@ -33,6 +33,7 @@
 use super::{
     FIRST_DYNAMIC_UNDEF, SemSide, V2Decl, V2Refinement, V2Sem, V2Using, collect_calls, error,
 };
+use crate::lang::backend::lean::LeanUnsupported;
 use crate::lang::backend::lean::functions::TypeCtx;
 use crate::lang::backend::lean::machine::{emit_machine_types, emit_v2_rule};
 use crate::lang::backend::lean::{expr::lean_str_lit, lean_ident, lean_type};
@@ -55,54 +56,6 @@ const INPUT_NOT_ENABLED: &str = "input-rule-not-enabled";
 
 /// Refusal of a row the machine has no input rule for (`invoke_input_rule`).
 const UNKNOWN_INPUT: &str = "unknown-input-rule";
-
-/// Minimal rule monad of the v1 machine lowering, without any `@[simp]` registration.
-const RULE_PRELUDE: &str = "inductive KayoRule (α : Type) where
-  | ok : α → KayoRule α
-  | propNone : KayoRule α
-  | refused : String → KayoRule α
-  | timeout : KayoRule α
-
-instance : Monad KayoRule where
-  pure := .ok
-  bind r k := match r with
-    | .ok v => k v
-    | .propNone => .propNone
-    | .refused c => .refused c
-    | .timeout => .timeout
-
-instance : KayoLift KayoRule where
-  kLift
-    | .ok v => .ok v
-    | .refused c => .refused c
-  kRefuse := .refused
-
-def KayoRule.lift {α : Type} : Outcome α → KayoRule α
-  | .ok v => .ok v
-  | .timeout => .timeout
-  | .refused c => .refused c
-
-def KayoRule.unwrap {α : Type} : Option α → KayoRule α
-  | some v => .ok v
-  | none => .propNone
-
-def kayoDispatch {α : Type} (r : KayoRule α) (rest : Unit → KayoRule α) : KayoRule α :=
-  match r with
-  | .propNone => rest ()
-  | other => other
-
-def kayoInput {α : Type} (r : KayoRule α) : KayoRule α :=
-  match r with
-  | .propNone => .refused \"input-rule-not-enabled\"
-  | other => other
-
-def kayoAuto {σ ε ρ : Type} (r : KayoRule (σ × Option ε × ρ)) : KayoRule (σ × Option ε) :=
-  match r with
-  | .ok (c, e, _) => .ok (c, e)
-  | .propNone => .propNone
-  | .refused m => .refused m
-  | .timeout => .timeout
-";
 
 /// Machine-derived declarations of a package.
 #[derive(Default)]
@@ -201,12 +154,6 @@ fn resolve_side<'a>(
     if !m.generic_params.is_empty() {
         return Err(error(format!(
             "refinement `{refinement}` names generic machine `{}` without arguments",
-            m.name
-        )));
-    }
-    if !m.hooks.is_empty() {
-        return Err(error(format!(
-            "kayo2lean v2 does not lower machine `{}` with extern hooks into a Sem yet",
             m.name
         )));
     }
@@ -715,7 +662,7 @@ impl<'a> Wf<'a> {
     }
 
     /// `WF` of a step record of machine `m` bound to `t`.
-    fn step_rec(&mut self, m: &CoreMachine, t: &str) -> Result<Option<String>, LangError> {
+    fn step_rec(&mut self, m: &CoreMachine, t: &str) -> Result<Option<String>, LeanUnsupported> {
         let mut parts = Vec::new();
         for tape in &m.tapes {
             parts.extend(self.of(&tape.ty, &format!("{t}.tapes.{}", lean_ident(&tape.name)))?);
@@ -741,7 +688,7 @@ impl<'a> Wf<'a> {
         &mut self,
         variants: &[(String, Vec<(String, TypeExpr)>)],
         t: &str,
-    ) -> Result<Option<String>, LangError> {
+    ) -> Result<Option<String>, LeanUnsupported> {
         let mut parts = Vec::new();
         for (ctor, fields) in variants {
             let names: Vec<String> = fields.iter().map(|_| self.var()).collect();
@@ -771,7 +718,7 @@ impl<'a> Wf<'a> {
         clippy::too_many_lines,
         reason = "one arm per type constructor that can reach a map or set"
     )]
-    fn of(&mut self, ty: &TypeExpr, t: &str) -> Result<Option<String>, LangError> {
+    fn of(&mut self, ty: &TypeExpr, t: &str) -> Result<Option<String>, LeanUnsupported> {
         if !self.reaches_collection(ty, &mut Vec::new()) {
             return Ok(None);
         }
@@ -803,10 +750,7 @@ impl<'a> Wf<'a> {
             }
             TypeExpr::Pool(inner) => match inner.as_ref() {
                 TypeExpr::Named(..) => {
-                    return Err(error(format!(
-                        "kayo2lean v2 does not lower a `Pool<{}>` tape into a Sem configuration",
-                        lean_type(inner)
-                    )));
+                    return Err(LeanUnsupported::MachinePoolTape(lean_type(inner)));
                 }
                 other => self.of(
                     &TypeExpr::Map(Box::new(TypeExpr::U64), Box::new(other.clone())),
@@ -888,12 +832,9 @@ impl<'a> Wf<'a> {
         })
     }
 
-    fn enter(&mut self, ty: &TypeExpr) -> Result<(), LangError> {
+    fn enter(&mut self, ty: &TypeExpr) -> Result<(), LeanUnsupported> {
         if self.visiting.contains(ty) {
-            return Err(error(format!(
-                "kayo2lean v2 does not lower the recursive type `{}` into a Sem configuration: it reaches a `Map` or `Set` whose well-formedness `init` must constrain",
-                lean_type(ty)
-            )));
+            return Err(LeanUnsupported::RecursiveCollection(lean_type(ty)));
         }
         self.visiting.push(ty.clone());
         Ok(())
@@ -960,7 +901,7 @@ fn variant_fields(kind: &VariantKind) -> Vec<(String, TypeExpr)> {
 
 /// Well-formedness of a configuration of `m`: every map and set reachable from a tape is
 /// canonical. `None` when no tape reaches a map or set.
-fn cfg_wf(core: &CoreProgram, m: &CoreMachine) -> Result<Option<String>, LangError> {
+fn cfg_wf(core: &CoreProgram, m: &CoreMachine) -> Result<Option<String>, LeanUnsupported> {
     let mut wf = Wf::new(core);
     let mut parts = Vec::new();
     for tape in &m.tapes {
@@ -981,7 +922,7 @@ fn init_cond(
         Some(state) => format!("s.2 = .idle ∧ {state}"),
         None => "s.2 = .idle".to_owned(),
     };
-    if let Some(wf) = cfg_wf(core, m)? {
+    if let Some(wf) = cfg_wf(core, m).map_err(LeanUnsupported::into_error)? {
         let _ = writeln!(out, "\ndef {key}.wf (c : {mn}Cfg) : Prop :=\n  {wf}");
         let _ = write!(init, " ∧ {key}.wf s.1");
     }
@@ -1101,12 +1042,6 @@ impl<'a> Plan<'a> {
         let mut bounds = Vec::new();
         for g in &r.generic_params {
             match g {
-                CoreGenericParam::ConstNat { name, .. } => {
-                    return Err(error(format!(
-                        "kayo2lean v2 does not lower const-generic refinement `{}<{name}>` yet",
-                        r.name
-                    )));
-                }
                 CoreGenericParam::RefBound {
                     name,
                     impl_ty,
@@ -1132,7 +1067,7 @@ impl<'a> Plan<'a> {
                     }
                     bounds.push((name.clone(), bi, bs));
                 }
-                CoreGenericParam::Type { .. } => {}
+                CoreGenericParam::ConstNat { .. } | CoreGenericParam::Type { .. } => {}
             }
         }
         Ok(Self {
@@ -1241,16 +1176,11 @@ fn machine_prelude<'a>(
         .filter(|f| !f.is_transparent)
         .map(|f| f.name.as_str())
         .collect();
-    let mut source = format!("{RULE_PRELUDE}\n");
+    let mut source = String::new();
     super::super::emit_lean_tape_groups(&mut source, core);
     let mut reached = BTreeMap::new();
     for (name, m) in used {
         let r = reach(core, m);
-        if let Some(hook) = &r.hook {
-            return Err(error(format!(
-                "kayo2lean v2 does not lower machine `{name}` into a Sem: its rules reach {hook}"
-            )));
-        }
         if exposed.contains(name)
             && let Some(f) = r.fns.iter().find(|f| hidden.contains(f.as_str()))
         {
@@ -1270,26 +1200,63 @@ fn machine_prelude<'a>(
     ))
 }
 
+/// The part of the Lean support gate that the refinements of `core` (already monomorphized)
+/// decide. A refinement side that is not a closed machine or a parameter is left to [`lower`].
+pub(super) fn check_support(core: &CoreProgram) -> Result<(), LeanUnsupported> {
+    if let Some(r) = core.refinements.iter().find(|r| r.crash.is_some()) {
+        return Err(LeanUnsupported::CrashRefinement(r.name.clone()));
+    }
+    let mut checked = BTreeSet::new();
+    for r in &core.refinements {
+        let mut sides = vec![&r.impl_ty, &r.spec_ty];
+        for g in &r.generic_params {
+            match g {
+                CoreGenericParam::ConstNat { name, .. } => {
+                    return Err(LeanUnsupported::ConstGenericRefinement {
+                        refinement: r.name.clone(),
+                        parameter: name.clone(),
+                    });
+                }
+                CoreGenericParam::RefBound { impl_ty, spec_ty, .. } => {
+                    sides.extend([impl_ty, spec_ty]);
+                }
+                CoreGenericParam::Type { .. } => {}
+            }
+        }
+        for ty in sides {
+            let Ok(Side::Machine(m)) = resolve_side(core, &r.generic_params, ty, &r.name) else {
+                continue;
+            };
+            if !checked.insert(m.name.as_str()) {
+                continue;
+            }
+            if !m.hooks.is_empty() {
+                return Err(LeanUnsupported::MachineHooks(m.name.clone()));
+            }
+            if let Some(hook) = reach(core, m).hook {
+                return Err(LeanUnsupported::MachineReachesHook { machine: m.name.clone(), hook });
+            }
+            cfg_wf(core, m)?;
+        }
+    }
+    Ok(())
+}
+
 /// Lower every refinement of `core` (already monomorphized) into its interface, the rule
 /// functions and `Sem` of every machine it relates, and its goal. Without `types` only the goals
 /// and interfaces are produced.
 ///
 /// # Errors
-/// Returns an error for sides that are not closed machines or `abi`-bounded parameters,
-/// const-generic refinements, refinement-bound parameters over closed machines or equal to the
-/// goal, mismatched interfaces, missing or mistyped rules, machines that reach extern hooks,
+/// Returns the refusal of [`check_support`], and an error for sides that are not closed machines
+/// or `abi`-bounded parameters, refinement-bound parameters over closed machines or equal to the
+/// goal, mismatched interfaces, missing or mistyped rules,
 /// a first typestate with a payload, and exposed machines that call hidden Subject functions.
 pub(super) fn lower(
     core: &CoreProgram,
     types: Option<&TypeCtx>,
     pkg: &str,
 ) -> Result<Lowered, LangError> {
-    if let Some(r) = core.refinements.iter().find(|r| r.crash.is_some()) {
-        return Err(error(format!(
-            "kayo2lean v2 does not lower crash refinement `{}` yet",
-            r.name
-        )));
-    }
+    check_support(core).map_err(LeanUnsupported::into_error)?;
     let plans = core
         .refinements
         .iter()
@@ -1486,6 +1453,483 @@ refinement ImplRefinesSpec : Impl => Spec {
             imp.contains("  init _ s := s.2 = .idle ∧ ImplRefinesSpec.Impl.wf s.1\n")
                 && imp.contains("def ImplRefinesSpec.Impl.wf (c : ImplCfg) : Prop :=\n  KayoSet.WF c.tapes.seen\n"),
             "{imp}"
+        );
+    }
+}
+
+/// Runs action sequences on `CoreEval` and on the emitted `Sem` and compares every step.
+#[cfg(test)]
+mod parity_tests {
+    use super::super::{V2Package, tests::opts, write_v2_package};
+    use super::{Side, interface_rows, resolve_side, row_pattern, side_key};
+    use crate::lang::backend::lean::audit::lake_command;
+    use crate::lang::backend::lean::support::check_lean_support;
+    use crate::lang::backend::lean::{
+        LeanProfile, LeanUnsupported, expr::lean_str_lit, lean_ident, lean_type,
+    };
+    use crate::lang::canonical::canonicalize_val;
+    use crate::lang::compare::lean_toolchain_available;
+    use crate::lang::core_eval::{NormativeLimits, PreparedProgram};
+    use crate::lang::core_eval::checkpoint::{MachineSession, SessionStep};
+    use crate::lang::core_ir::{CoreProgram, IntWidth};
+    use crate::lang::val::{EvalOutcome, STUCK_REFUSAL, UNDEF_REFUSAL_PREFIX, Val};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Write as _;
+
+    /// Specification machines. The implementation of each has the suffix `Impl` and calls the
+    /// non-transparent `hidden` in place of `plus`.
+    const MACHINES: &str = r#"
+pub enum Move { Opened { by: U8 }, Pushed(Int), Closed }
+
+pub machine Counter {
+    tapes { x: Int, small: U8 }
+    rule add(by: Int) { x: n => plus(n, by), }
+    rule bump(by: U8) -> U8 { small: s => s + by, } where { s }
+    rule ratio(d: Int) -> Int { x: n, } where { n / d }
+    rule total() -> Int { x: n, } where { n }
+    rule label() -> Int { x: n, } where { if n == 7 { undef("seven") } else { n } }
+    rule positive() -> Bool { x: n, } where { requires n > 0; true }
+}
+
+pub machine Door emits Move {
+    tapes { count: U8, log: List<Int> }
+    states { Shut, Open { by: U8, pushes: Int }, terminal Broken(Int) }
+    rule open(who: U8) : Shut -> Open { by: who, pushes: 0 } {
+        count: c => c + 1,
+    } where {
+        requires who > 0;
+        emit Move::Opened { by: who };
+    }
+    rule push(force: Int) : Open { by, pushes } -> Open { by, pushes: plus(pushes, 1) } {
+        log: l => List::push(l, force),
+    } where {
+        requires pushes < 2;
+        emit Move::Pushed(force);
+    }
+    rule shut() : Open { by, pushes } -> Shut {
+        count: c => c - by,
+    } where {
+        emit Move::Closed;
+    }
+    rule kick(force: Int) : Shut -> Broken(plus(force, 1)) { count: c => c, }
+}
+
+pub machine Drain {
+    tapes { queue: List<U8>, sum: U8, rounds: Int }
+    rule pop {
+        queue: [h, rest @ ..] => rest,
+        sum: s => s + h,
+    } where {
+        requires h != 9;
+    }
+    rule carry {
+        queue: [],
+        sum: s => s - 10,
+        rounds: r => plus(r, 1),
+    } where {
+        requires s >= 10;
+    }
+    rule give(v: U8) { queue: q => List::push(q, v), }
+    rule rounds() -> Int { rounds: r, } where { r }
+}
+"#;
+
+    /// [`MACHINES`], their implementations and a refinement of each machine by its implementation.
+    fn source() -> String {
+        let (enums, machines) = MACHINES.split_once("pub machine").expect("machines");
+        let spec = format!("pub machine{machines}");
+        let mut imp = spec.replace("pub machine", "machine").replace("plus(", "hidden(");
+        let mut goals = String::new();
+        for m in ["Counter", "Door", "Drain"] {
+            imp = imp.replace(&format!("machine {m} "), &format!("machine {m}Impl "));
+            let _ = writeln!(goals, "refinement {m}R : {m}Impl => {m} {{\n}}");
+        }
+        format!(
+            "{enums}pub transparent fn plus(a: Int, b: Int) -> Int {{ a + b }}\nfn hidden(a: Int, b: Int) -> Int {{ b + a }}\n{spec}{imp}{goals}"
+        )
+    }
+
+    enum Act {
+        Call(&'static str, Vec<Val>),
+        Resume,
+    }
+
+    const fn call(rule: &'static str, args: Vec<Val>) -> Act {
+        Act::Call(rule, args)
+    }
+
+    const fn u8(n: u8) -> Val {
+        Val::Int(IntWidth::U8, n as i128)
+    }
+
+    fn int(n: i128) -> Val {
+        Val::Z(n.into())
+    }
+
+    fn u8s(items: &[u8]) -> Val {
+        Val::List(items.iter().map(|&n| u8(n)).collect())
+    }
+
+    /// A machine without `Impl`, its initial tapes and its actions, which end at a refusal.
+    type Script = (&'static str, Vec<(&'static str, Val)>, Vec<Act>);
+
+    fn scripts() -> Vec<Script> {
+        let counter = |x| vec![("x", int(x)), ("small", u8(250))];
+        let door = |count| vec![("count", u8(count)), ("log", Val::List(Vec::new().into()))];
+        let drain = |queue: &[u8], sum| {
+            vec![("queue", u8s(queue)), ("sum", u8(sum)), ("rounds", int(0))]
+        };
+        vec![
+            (
+                "Counter",
+                counter(-3),
+                vec![
+                    call("total", vec![]),
+                    call("add", vec![int(10)]),
+                    call("positive", vec![]),
+                    call("ratio", vec![int(-2)]),
+                    call("bump", vec![u8(5)]),
+                    call("add", vec![int(-14)]),
+                    call("ratio", vec![int(2)]),
+                    call("total", vec![]),
+                    call("bump", vec![u8(1)]),
+                ],
+            ),
+            ("Counter", counter(1), vec![call("ratio", vec![int(0)])]),
+            ("Counter", counter(0), vec![call("label", vec![]), call("positive", vec![])]),
+            ("Counter", counter(6), vec![call("add", vec![int(1)]), call("label", vec![])]),
+            (
+                "Door",
+                door(0),
+                vec![
+                    call("open", vec![u8(1)]),
+                    call("push", vec![int(-4)]),
+                    call("push", vec![int(9)]),
+                    call("shut", vec![]),
+                    call("open", vec![u8(3)]),
+                    call("shut", vec![]),
+                ],
+            ),
+            (
+                "Door",
+                door(7),
+                vec![
+                    call("open", vec![u8(2)]),
+                    call("push", vec![int(1)]),
+                    call("push", vec![int(2)]),
+                    call("push", vec![int(3)]),
+                ],
+            ),
+            ("Door", door(1), vec![call("open", vec![u8(0)])]),
+            ("Door", door(255), vec![call("open", vec![u8(1)])]),
+            ("Door", door(1), vec![call("kick", vec![int(4)]), call("open", vec![u8(1)])]),
+            ("Door", door(1), vec![call("shut", vec![])]),
+            (
+                "Drain",
+                drain(&[5, 20, 7], 1),
+                vec![
+                    Act::Resume,
+                    call("rounds", vec![]),
+                    Act::Resume,
+                    call("give", vec![u8(8)]),
+                    call("give", vec![u8(9)]),
+                    Act::Resume,
+                    call("give", vec![u8(1)]),
+                    Act::Resume,
+                ],
+            ),
+            ("Drain", drain(&[200, 100], 0), vec![call("rounds", vec![]), Act::Resume]),
+        ]
+    }
+
+    /// `kayo-val/1` text of a configuration.
+    fn show(tapes: &BTreeMap<String, Val>, state: &Val) -> String {
+        let tapes = Val::structure("Tapes", tapes.clone());
+        format!("{} in {}", canonicalize_val(&tapes), canonicalize_val(state))
+    }
+
+    /// Class of `reason` in the `Out` that ends the run, with the code of an `undef` label.
+    fn outcome(pkg: &V2Package, refinement: &str, reason: &str) -> String {
+        if reason == STUCK_REFUSAL {
+            return "stuck".to_owned();
+        }
+        let Some(label) = reason.strip_prefix(UNDEF_REFUSAL_PREFIX) else {
+            return "fail".to_owned();
+        };
+        let r = pkg.refinements.iter().find(|r| r.name == refinement).expect("refinement");
+        format!("undef {}", r.undef_codes[label])
+    }
+
+    fn core_log(
+        pkg: &V2Package,
+        core: &CoreProgram,
+        machine: &str,
+        (base, tapes, acts): &Script,
+    ) -> Vec<String> {
+        let prepared = PreparedProgram::new(core);
+        let tapes = tapes.iter().map(|(n, v)| ((*n).to_owned(), v.clone())).collect();
+        let mut session =
+            MachineSession::init(&prepared, machine, tapes, NormativeLimits::DEFAULT).expect("init");
+        let mut log = vec![show(session.tapes(), session.state())];
+        let refused = |end: &EvalOutcome| match end {
+            EvalOutcome::Refused(r) => {
+                format!("refused {r} as {}", outcome(pkg, &format!("{base}R"), r))
+            }
+            other => panic!("{machine}: {other:?}"),
+        };
+        let moved = |step: &Val| {
+            let Val::Step(step) = step else { panic!("{step:?}") };
+            format!("{} -> {}", canonicalize_val(&step.event), show(&step.tapes, &step.state))
+        };
+        for act in acts {
+            match act {
+                Act::Call(rule, args) => match session.try_fire(rule, args.clone()) {
+                    Ok(fired) => {
+                        let value = fired.returned.unwrap_or(Val::Unit);
+                        log.push(format!(
+                            "{rule} returns {} emits {}",
+                            canonicalize_val(&value),
+                            moved(&fired.state_after)
+                        ));
+                    }
+                    Err(end) => {
+                        log.push(format!("{rule} {}", refused(&end)));
+                        return log;
+                    }
+                },
+                Act::Resume => {
+                    let (steps, end) = session.resume();
+                    log.extend(steps.iter().map(|s| format!("auto emits {}", moved(s))));
+                    match end {
+                        SessionStep::Quiescent => log.push("quiescent".to_owned()),
+                        SessionStep::Stopped(end) => {
+                            log.push(format!("auto {}", refused(&end)));
+                            return log;
+                        }
+                        SessionStep::Stepped(_) => unreachable!("resume ends"),
+                    }
+                }
+            }
+        }
+        log
+    }
+
+    fn lean_value(v: &Val) -> String {
+        match v {
+            Val::Z(n) => format!("({n})"),
+            Val::Int(_, n) => format!("({n})"),
+            Val::List(items) => {
+                format!("[{}]", items.iter().map(lean_value).collect::<Vec<_>>().join(", "))
+            }
+            other => panic!("no Lean literal for {other:?}"),
+        }
+    }
+
+    /// Lean driver of `{key}.sem`. Each configuration carries a proof that the `Sem` reaches it,
+    /// and each refusal a proof that the `Sem` returns it.
+    fn driver(core: &CoreProgram, base: &str, machine: &str, auto: bool) -> String {
+        let r = core.refinements.iter().find(|r| r.name == format!("{base}R")).expect("refinement");
+        let side = |ty| resolve_side(core, &r.generic_params, ty, &r.name).expect("side");
+        let (imp, spec) = (side(&r.impl_ty), side(&r.spec_ty));
+        let (rows, _) = interface_rows(core, r, &imp, &spec).expect("rows");
+        let own = if machine == base { &spec } else { &imp };
+        assert!(matches!(own, Side::Machine(m) if m.name == machine));
+        let (ns, key) = (lean_ident(&r.name), side_key(&lean_ident(&r.name), own));
+        let mut row_names = String::new();
+        let mut values = String::new();
+        for row in &rows {
+            let pat = row_pattern(row);
+            let _ = writeln!(row_names, "  | {pat} => {}", lean_str_lit(&row.name));
+            let _ = writeln!(
+                values,
+                "  | {pat}, v => KayoCanon.kCanon (α := {}) v",
+                lean_type(&row.ret)
+            );
+        }
+        let (answered, refused_row) = if auto { (".inr (.inl ", ".inl ") } else { (".inr (", "(") };
+        let mut out = format!(
+            r#"
+namespace {machine}Run
+
+def name : {ns}.Row → String
+{row_names}
+def value : (row : {ns}.Row) → {ns}.Ret row → String
+{values}
+def conf (c : {machine}Cfg) : String := s!"{{KayoCanon.kCanon c.tapes}} in {{KayoCanon.kCanon c.state}}"
+
+def outcome : KayoPrelude.Out Unit → String
+  | .ok _ => "ok"
+  | .fail _ => "fail"
+  | .stuck => "stuck"
+  | .undef n => s!"undef {{n}}"
+
+structure At where
+  c : {machine}Cfg
+  reach : {key}.sem.Reach (c, .idle)
+
+def call (a : At) (row : {ns}.Row) : List String × Option At :=
+  have pending : {key}.sem.Reach (a.c, .call row) := .step a.reach (.inl ⟨row, rfl, rfl, rfl⟩)
+  match h : {key}.call a.c row with
+  | .ok (c', ev, v) =>
+    ([s!"{{name row}} returns {{value row v}} emits {{KayoCanon.kCanon ev}} -> {{conf c'}}"],
+      some ⟨c', .step pending ({answered}⟨row, c', ev, v, rfl, h, rfl, rfl⟩))⟩)
+  | .refused msg =>
+    have _ends : {key}.sem.ret () (a.c, .call row) [.refused msg] ({ns}.outcome msg) :=
+      .inr ⟨msg, rfl, rfl, {refused_row}⟨row, rfl, h⟩{close}⟩
+    ([s!"{{name row}} refused {{msg}} as {{outcome ({ns}.outcome msg)}}"], none)
+  | .propNone => (["no answer"], none)
+  | .timeout => (["timeout"], none)
+"#,
+            close = if auto { "" } else { ")" },
+        );
+        if auto {
+            let _ = write!(
+                out,
+                r#"
+def settle : Nat → (c : {machine}Cfg) → {key}.sem.Reach (c, .resume) → List String × Option At
+  | 0, _, _ => (["not quiescent"], none)
+  | n + 1, c, r =>
+    match h : {key}.auto c with
+    | .ok (c', ev) =>
+      let rest := settle n c' (.step r (.inr (.inr (.inr (.inl ⟨c', ev, rfl, h, rfl, rfl⟩)))))
+      (s!"auto emits {{KayoCanon.kCanon ev}} -> {{conf c'}}" :: rest.1, rest.2)
+    | .propNone =>
+      (["quiescent"], some ⟨c, .step r (.inr (.inr (.inr (.inr ⟨rfl, h, rfl, rfl⟩))))⟩)
+    | .refused msg =>
+      have _ends : {key}.sem.ret () (c, .resume) [.refused msg] ({ns}.outcome msg) :=
+        .inr ⟨msg, rfl, rfl, .inr ⟨rfl, h⟩⟩
+      ([s!"auto refused {{msg}} as {{outcome ({ns}.outcome msg)}}"], none)
+    | .timeout => (["timeout"], none)
+
+def resume (a : At) : List String × Option At :=
+  settle 100 a.c (.step a.reach (.inr (.inr (.inl ⟨rfl, rfl, rfl⟩))))
+"#
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "\ndef resume (_ : At) : List String × Option At := ([\"no automatic rule\"], none)"
+            );
+        }
+        let _ = write!(
+            out,
+            r"
+def run : List (Option {ns}.Row) → At → List String
+  | [], _ => []
+  | act :: acts, a =>
+    let (log, next) := match act with
+      | some row => call a row
+      | none => resume a
+    log ++ (match next with
+      | some b => run acts b
+      | none => [])
+
+end {machine}Run
+"
+        );
+        out
+    }
+
+    fn lean_script(index: usize, machine: &str, (base, tapes, acts): &Script) -> String {
+        let fields: Vec<String> =
+            tapes.iter().map(|(n, v)| format!("{n} := {}", lean_value(v))).collect();
+        let rows: Vec<String> = acts
+            .iter()
+            .map(|act| match act {
+                Act::Resume => "none".to_owned(),
+                Act::Call(rule, args) => {
+                    let mut row = vec![format!(".{rule}")];
+                    row.extend(args.iter().map(lean_value));
+                    format!("some ({})", row.join(" "))
+                }
+            })
+            .collect();
+        let state = if *base == "Door" { ".Shut" } else { "()" };
+        format!(
+            "\ndef start{index} : {machine}Run.At := ⟨⟨{{ {} }}, {state}⟩, by\n  refine .init (q := ()) True.intro ?_\n  first | exact rfl | exact ⟨rfl, rfl⟩⟩\n#eval do\n  IO.println \"@@{index}\"\n  for line in {machine}Run.conf start{index}.c :: {machine}Run.run [{}] start{index} do IO.println line\n",
+            fields.join(", "),
+            rows.join(", ")
+        )
+    }
+
+    #[test]
+    fn emitted_sem_agrees_with_core_eval_step_by_step() {
+        if !lean_toolchain_available() {
+            return;
+        }
+        let core = crate::lang::elaborate_spec(&source()).expect("elaborate");
+        let pkg = V2Package::from_core(&core, "Agree").expect("from_core");
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_v2_package(&pkg, &opts(false), dir.path()).expect("write v2 package");
+
+        let mut lean = "import Agree.Spec\nimport Agree.Impl\nset_option autoImplicit false\nset_option linter.unusedVariables false\nopen KayoSpec Agree\n".to_owned();
+        let scripts = scripts();
+        let mut runs: Vec<(String, &Script)> = Vec::new();
+        for base in ["Counter", "Door", "Drain"] {
+            for machine in [base.to_owned(), format!("{base}Impl")] {
+                lean.push_str(&driver(&core, base, &machine, base == "Drain"));
+                for script in scripts.iter().filter(|s| s.0 == base) {
+                    lean.push_str(&lean_script(runs.len(), &machine, script));
+                    runs.push((machine.clone(), script));
+                }
+            }
+        }
+        std::fs::write(dir.path().join("Agreement.lean"), &lean).expect("write");
+        let lake = |args: &[&str]| {
+            let out = kayo_process::run(&lake_command().args(args).current_dir(dir.path()))
+                .expect("lake");
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+            stdout
+        };
+        lake(&["build", "Agree.Spec", "Agree.Impl"]);
+        let stdout = lake(&["env", "lean", "Agreement.lean"]);
+        let logs: Vec<Vec<&str>> =
+            stdout.split("@@").skip(1).map(|run| run.lines().skip(1).collect()).collect();
+        assert_eq!(logs.len(), runs.len(), "{stdout}");
+
+        let mut seen = BTreeSet::new();
+        for (index, (machine, script)) in runs.iter().enumerate() {
+            let expected = core_log(&pkg, &core, machine, script);
+            assert_eq!(logs[index], expected, "script {index} of {machine}");
+            seen.extend(expected.iter().filter_map(|line| {
+                line.split_once("refused ").map(|(_, reason)| reason.to_owned())
+            }));
+        }
+        for reason in [
+            "div-by-zero as fail",
+            "input-rule-not-enabled as fail",
+            "int-overflow as fail",
+            "int-underflow as fail",
+            "undef:seven as undef 64",
+        ] {
+            assert!(seen.contains(reason), "{reason}: {seen:?}");
+        }
+    }
+
+    /// The `Sem` of a machine has no environment that answers an effect operation, so a machine
+    /// that declares one or reaches one is refused by name. The `undef` effect ends the run and is
+    /// lowered.
+    #[test]
+    fn effect_calls_other_than_undef_are_refused_by_name() {
+        let lowered = |hooks: &str, body: &str| {
+            let source = format!(
+                "effect Clock {{ fn now() -> Int; }}\nfn later(n: Int) -> Int {{ n + Clock::now() }}\npub machine A {{ tapes {{ x: Int }} rule tick() -> Int {{ x: n, }} where {{ n }} }}\nmachine B {hooks} {{ tapes {{ x: Int }} rule tick() -> Int {{ x: n, }} where {{ {body} }} }}\nrefinement R : B => A {{\n}}\n"
+            );
+            let core = crate::lang::elaborate_spec(&source).expect("elaborate");
+            check_lean_support(&core, LeanProfile::Refine).map(drop)
+        };
+        assert_eq!(lowered("", "undef(\"late\")"), Ok(()));
+        assert_eq!(
+            lowered("[Clock]", "n + Clock::now()"),
+            Err(LeanUnsupported::MachineHooks("B".to_owned()))
+        );
+        assert_eq!(
+            lowered("", "later(n)"),
+            Err(LeanUnsupported::MachineReachesHook {
+                machine: "B".to_owned(),
+                hook: "function `later`, which uses extern hooks".to_owned(),
+            })
         );
     }
 }

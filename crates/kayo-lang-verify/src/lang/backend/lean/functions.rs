@@ -2,16 +2,15 @@
 //! propagates to callers independently of the ordinary refusal effects.
 
 use super::{
-    CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, Project, TopoValueItem, TypeExpr,
+    CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, LeanUnsupported, Project, TopoValueItem, TypeExpr,
     collect_expr_callees, emit_lean_const, lean_fn_type_params, lean_ident, lean_type,
     order_fns_and_deferred_consts, tarjan_scc,
 };
-use crate::lang::analyze::StructuralMatch;
+use crate::lang::analyze::{BounceReason, StructuralMatch, lean_structural_shape_check};
 use crate::lang::core_hash::QualKey;
 use crate::lang::core_ir::{
     BinOp, BuiltinOp as B, CoreGenericParam, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp,
 };
-use crate::lang::span::LangError;
 use crate::lang::backend::native::types::TypeCtx as Types;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,6 +33,8 @@ pub(super) struct TypeCtx {
     pub fuel: BTreeMap<String, String>,
     /// Each member of a structural `mutual` block, with the least member of its block.
     pub structural: BTreeMap<String, String>,
+    /// Why each Core-structural function that Lean does not eliminate runs on fuel.
+    pub bounced: BTreeMap<String, BounceReason>,
     pub timeout: BTreeSet<String>,
     pub world_fuel: BTreeSet<String>,
     entry_functions: BTreeSet<String>,
@@ -83,6 +84,7 @@ impl TypeCtx {
         let mut groups = vec![];
         let mut fuel = BTreeMap::new();
         let mut structural = BTreeMap::new();
+        let mut bounced = BTreeMap::new();
         let mut timeout = BTreeSet::new();
         let mut pure = BTreeSet::new();
         let mut hook_fns = BTreeSet::new();
@@ -96,18 +98,25 @@ impl TypeCtx {
             if block {
                 structural.extend(group.iter().map(|n| ((*n).to_owned(), first.to_owned())));
             }
+            let recurses = group.len() > 1 || adj[first].contains(&first);
+            let core_structural = matches!(
+                core.fn_recursion.get(first),
+                Some(RecursionClass::Structural { .. })
+            );
+            let bounce = (recurses && core_structural && !block)
+                .then(|| lean_structural_shape_check(core, &group).err())
+                .flatten();
+            if let Some(reason) = &bounce {
+                bounced.extend(group.iter().map(|n| ((*n).to_owned(), reason.clone())));
+            }
             let recursive = (!block && group.len() > 1)
+                || bounce.is_some()
                 || recursive_contracts.contains(first)
                 || matches!(
                     core.fn_recursion.get(first),
                     Some(RecursionClass::Divergent | RecursionClass::DeclaredPartial)
                 )
-                || (adj[first].contains(&first)
-                    && !matches!(
-                        core.fn_recursion.get(first),
-                        Some(RecursionClass::Structural { .. })
-                    )
-                    && !measured.contains_key(first));
+                || (recurses && !core_structural && !measured.contains_key(first));
             for &name in &group {
                 if recursive {
                     fuel.insert(name.to_owned(), format!("kayo_{first}"));
@@ -168,6 +177,7 @@ impl TypeCtx {
             },
             fuel,
             structural,
+            bounced,
             timeout,
             world_fuel: BTreeSet::new(),
             entry_functions: BTreeSet::new(),
@@ -718,19 +728,19 @@ fn uses_indexed_data(core: &CoreProgram, e: &Expr) -> bool {
 /// const `Nat` parameter of a member would occur unbound in them.
 ///
 /// # Errors
-/// Returns [`LangError::Backend`] naming the first such function.
-pub(super) fn refuse_const_generic_fuel(core: &CoreProgram, t: &TypeCtx) -> Result<(), LangError> {
+/// Returns [`LeanUnsupported::ConstGenericFuelFn`] naming the first such function.
+pub(super) fn refuse_const_generic_fuel(
+    core: &CoreProgram,
+    t: &TypeCtx,
+) -> Result<(), LeanUnsupported> {
     match core
         .fns
         .iter()
         .find(|f| is_const_generic(f) && t.fuel.contains_key(&f.name))
     {
-        Some(f) => Err(LangError::Backend {
-            backend: "lean",
-            detail: format!(
-                "const-generic-fuel-fn: const-generic fn `{}` is in fuel group `{}`, which Lean v1 does not lower for an open const `Nat` parameter",
-                f.name, t.fuel[&f.name]
-            ),
+        Some(f) => Err(LeanUnsupported::ConstGenericFuelFn {
+            function: f.name.clone(),
+            group: t.fuel[&f.name].clone(),
         }),
         None => Ok(()),
     }
@@ -862,8 +872,15 @@ fn finish(t: &TypeCtx, f: &FnDecl, monad: LeanMonad, term: String) -> String {
 ///
 /// Each definition is a `match` on its decreasing parameter, so that Lean derives one case of
 /// `mutual_induct` per arm. The block is followed by an alias of `mutual_induct` per member and
-/// by checks that Lean derives `eq_def` and `mutual_induct`.
-fn emit_structural_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, fs: &[&FnDecl]) {
+/// by checks that Lean derives `eq_def` and `mutual_induct`. For `hidden` bodies `mutual_induct`
+/// is private, and so are its aliases.
+pub(super) fn emit_structural_group(
+    out: &mut String,
+    core: &CoreProgram,
+    t: &TypeCtx,
+    fs: &[&FnDecl],
+    hidden: bool,
+) {
     out.push_str("@[expose] section\nmutual\n");
     for &f in fs {
         let Some(RecursionClass::Structural { param_index, .. }) = core.fn_recursion.get(&f.name)
@@ -893,8 +910,13 @@ fn emit_structural_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, fs: 
     }
     out.push_str("end\n");
     let first = t.fn_ident(&fs[0].name);
+    let scope = if hidden { "private " } else { "" };
     for f in fs {
-        let _ = writeln!(out, "abbrev kayo_{}_mutual_induct := @{first}.mutual_induct", f.name);
+        let _ = writeln!(
+            out,
+            "{scope}abbrev kayo_{}_mutual_induct := @{first}.mutual_induct",
+            f.name
+        );
     }
     for f in fs {
         let _ = writeln!(
@@ -918,7 +940,7 @@ fn emit_fn_group(
     let out = project.source(Ns::Value, name);
     if t.structural.contains_key(name) {
         let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
-        emit_structural_group(out, core, t, &fs);
+        emit_structural_group(out, core, t, &fs, false);
         return;
     }
     if let Some(tag) = t.fuel.get(name) {

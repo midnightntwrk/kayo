@@ -2,6 +2,7 @@
 //! Structural `mutual` blocks of the Lean emitter, built and audited with Lean.
 
 use super::TypeCtx;
+use crate::lang::analyze::{BounceReason, lean_structural_shape_check};
 use crate::lang::backend::lean::audit::{self, AuditPolicy, Mode, PERMITTED_AXIOMS};
 use crate::lang::backend::lean::{LeanBackend, TOOLCHAIN, emit_lean_spec};
 use crate::lang::core_ir::{CoreProgram, LeanStructuralScc};
@@ -326,6 +327,61 @@ fn component_that_recurses_outside_of_below_falls_back_to_the_fuel_dispatcher() 
     }
 }
 
+const TREE: &str = "enum Tree { Leaf(Int), Node(List<Tree>), Bin(Tree, Tree), W(Wr) }
+struct Wr { inner: Tree, k: Int }
+";
+
+/// Single recursive functions that Lean 4.37 checks as they are.
+const SINGLES: &str = "fn first_if(e: Tree, b: Bool) -> Int { if b { 0 } else { match e { Tree::Bin(a, _) => first_if(a, b), _ => 1 } } }
+fn pattern(e: Tree) -> Int { match e { Tree::W(Wr { inner, k }) => pattern(inner) + k, _ => 0 } }
+fn const_fold(e: Tree) -> Int { match e { Tree::Bin(a, _) => List::fold([1, 2], 0, |c, x| c + x + const_fold(a)), _ => 1 } }
+fn heads(l: List<Tree>) -> Int { match l { [] => 0, [Tree::Node(k), r @ ..] => heads(k) + heads(r), [_, r @ ..] => heads(r) } }
+fn alias(e: Tree) -> Int { match e { Tree::Bin(a, _) => { let b = a; alias(b) }, _ => 1 } }
+";
+
+/// Single functions that the Core classifies as structural and that Lean 4.37 rejects as
+/// structural recursion.
+const BOUNCED: &str = "fn sum_tree(e: Tree) -> Int { match e { Tree::Node(xs) => List::fold(xs, 0, |a, x| a + sum_tree(x)), Tree::Leaf(n) => n, _ => 0 } }
+fn field(e: Tree) -> Int { match e { Tree::W(w) => field(w.inner), _ => 0 } }
+fn at_binder(e: Tree) -> Int { match e { Tree::Bin(y @ Tree::Bin(a, _), _) => at_binder(y) + at_binder(a), _ => 0 } }
+";
+
+#[test]
+fn single_function_that_breaks_a_rule_bounces_to_the_fuel_dispatcher() {
+    let core = core(&format!(
+        "{TREE}{SINGLES}{BOUNCED}test t {{ sum_tree(Tree::Node([Tree::Leaf(1), Tree::Leaf(2)])) }}\n"
+    ));
+    let types = TypeCtx::from_core(&core);
+    for name in ["first_if", "pattern", "const_fold", "heads", "alias"] {
+        assert_eq!(lean_structural_shape_check(&core, &[name]), Ok(block(&[name])), "{name}");
+        assert!(!types.fuel.contains_key(name), "{name}");
+    }
+    let bounced: BTreeSet<&str> = types.bounced.keys().map(String::as_str).collect();
+    assert_eq!(bounced, BTreeSet::from(["at_binder", "field", "sum_tree"]));
+    for (name, reason) in &types.bounced {
+        let expected = BounceReason::NotBelow { function: name.clone(), callee: name.clone() };
+        assert_eq!(reason, &expected);
+        assert_eq!(types.fuel.get(name), Some(&format!("kayo_{name}")));
+    }
+    let source = emit_lean_spec(&core).expect("v1");
+    assert!(source.contains("inductive kayo_sum_treeIn where"), "{source}");
+    check_v1(&source);
+}
+
+#[test]
+fn list_fold_over_the_children_of_a_tree_builds_with_fuel() {
+    let core = core(
+        "enum Tree { Leaf(Int), Node(List<Tree>) }
+fn sum_tree(e: Tree) -> Int { match e { Tree::Node(xs) => List::fold(xs, 0, |a, x| a + sum_tree(x)), Tree::Leaf(n) => n } }
+test t { sum_tree(Tree::Node([Tree::Leaf(1), Tree::Node([Tree::Leaf(2)])])) }
+",
+    );
+    let types = TypeCtx::from_core(&core);
+    assert!(matches!(types.bounced.get("sum_tree"), Some(BounceReason::NotBelow { .. })));
+    assert_eq!(types.fuel.get("sum_tree").map(String::as_str), Some("kayo_sum_tree"));
+    check_v1(&emit_lean_spec(&core).expect("v1"));
+}
+
 fn write(dir: &Path, file: &str, text: &str) {
     std::fs::write(dir.join(file), text).expect("write");
 }
@@ -411,6 +467,9 @@ fn spec_components_without_fuel_callees_become_structural_blocks() {
     for partial in ["check_hier_state_arms", "check_hier_state_expr"] {
         assert!(candidates.contains(partial), "{candidates:?}");
         assert!(types.fuel.contains_key(partial) && !types.structural.contains_key(partial));
+    }
+    for (member, reason) in &types.bounced {
+        assert!(types.fuel.values().filter(|g| **g == types.fuel[member]).count() > 1, "{reason}");
     }
     for member in types.structural.keys() {
         assert!(!types.timeout.contains(member) && !types.fuel.contains_key(member), "{member}");

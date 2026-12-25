@@ -2,11 +2,10 @@
 //! Machine configurations, lenses, computable rules, inductive `Step`, constructive zero-`sorry`
 //! `step_sound` proofs, trace runners, and refinement projections for `LeanLayer` (`A4`).
 
-use super::TypeCtx;
+use super::{ConstGenericUse, LeanUnsupported, TypeCtx};
 use crate::lang::backend::lean::expr::{
     LeanEmitCtx, LeanMonad, bind_state_pat_types, emit_state_expr_lean, state_pat_to_pat,
 };
-use crate::lang::span::LangError;
 use crate::lang::backend::lean::data::mentions_nat;
 use crate::lang::backend::lean::{emit_lean_variant, lean_ident, lean_type};
 use crate::lang::core_ir::{
@@ -102,8 +101,8 @@ fn expr_reads_const_param(e: &crate::lang::core_ir::Expr) -> bool {
 /// not a rule of the machine reads the parameter.
 ///
 /// # Errors
-/// Returns [`LangError::Backend`] naming the first such law.
-pub(super) fn refuse_const_generic_laws(core: &CoreProgram) -> Result<(), LangError> {
+/// Returns [`LeanUnsupported::ConstGenericMachine`] naming the first such law.
+pub(super) fn refuse_const_generic_laws(core: &CoreProgram) -> Result<(), LeanUnsupported> {
     let laws = core
         .laws
         .iter()
@@ -123,12 +122,9 @@ pub(super) fn refuse_const_generic_laws(core: &CoreProgram) -> Result<(), LangEr
             .map(CoreGenericParam::name)
             .collect();
         if expr_reads_const_param(body) || expr_mentions_nat(body, &nats) {
-            return Err(LangError::Backend {
-                backend: "lean",
-                detail: format!(
-                    "const-generic-machine: law `{}` over machine `{machine}` mentions a const `Nat` parameter of the machine, which Lean does not lower",
-                    law.name
-                ),
+            return Err(LeanUnsupported::ConstGenericMachine {
+                machine: machine.clone(),
+                mention: ConstGenericUse::Law(law.name.clone()),
             });
         }
     }
@@ -142,16 +138,13 @@ pub(super) fn refuse_const_generic_laws(core: &CoreProgram) -> Result<(), LangEr
 /// lowered as a closed machine.
 ///
 /// # Errors
-/// Returns [`LangError::Backend`] naming the first such machine or law.
-pub(super) fn refuse_const_generic(core: &CoreProgram) -> Result<(), LangError> {
+/// Returns [`LeanUnsupported::ConstGenericMachine`] naming the first such machine or law.
+pub(super) fn refuse_const_generic(core: &CoreProgram) -> Result<(), LeanUnsupported> {
     for m in &core.machines {
         if let Some(what) = const_nat_use(m) {
-            return Err(LangError::Backend {
-                backend: "lean",
-                detail: format!(
-                    "const-generic-machine: {what} of machine `{}` mentions a const `Nat` parameter of the machine, which Lean v1 does not lower",
-                    m.name
-                ),
+            return Err(LeanUnsupported::ConstGenericMachine {
+                machine: m.name.clone(),
+                mention: ConstGenericUse::Member(what),
             });
         }
     }

@@ -1,3 +1,11 @@
+module
+
+public import KayoPrelude.Machine
+
+@[expose] public section
+
+namespace KayoSpec
+
 inductive KayoRule (α : Type) where
   | ok : α → KayoRule α
   | propNone : KayoRule α
@@ -117,3 +125,23 @@ theorem kayoRule_lift_eq {α : Type} (r : Outcome α) :
 theorem kayoRule_unwrap_eq {α : Type} (r : Option α) :
     KayoRule.unwrap r = match r with | some v => .ok v | none => .propNone := by
   cases r <;> rfl
+
+end KayoSpec
+
+namespace KayoSpec
+
+def kayoInput {α : Type} (r : KayoRule α) : KayoRule α :=
+  match r with
+  | .propNone => .refused "input-rule-not-enabled"
+  | other => other
+
+def kayoAuto {σ ε ρ : Type} (r : KayoRule (σ × Option ε × ρ)) : KayoRule (σ × Option ε) :=
+  match r with
+  | .ok (c, e, _) => .ok (c, e)
+  | .propNone => .propNone
+  | .refused m => .refused m
+  | .timeout => .timeout
+
+end KayoSpec
+
+end

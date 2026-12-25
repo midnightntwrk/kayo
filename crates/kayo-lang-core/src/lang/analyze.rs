@@ -978,16 +978,103 @@ pub(crate) fn classify_lean_structural_sccs(core: &CoreProgramData) -> Vec<LeanS
     let families = DataFamilies::of(core);
     tarjan_scc(&nodes, &graph)
         .iter()
-        .filter_map(|scc| classify_lean_structural_scc(core, &fn_map, &families, scc))
+        .filter(|scc| scc.len() > 1)
+        .filter_map(|scc| classify_lean_structural_scc(core, &fn_map, &families, scc).ok())
         .collect()
 }
 
-/// Classifies one strongly connected component `scc` of the evaluation graph as a Lean 4
-/// structural `mutual` block.
+/// Why a recursive component is not emitted as Lean 4 structural recursion: the rule of
+/// [`classify_lean_structural_scc`] that it breaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BounceReason {
+    /// The component holds a declaration that is not a function.
+    NotAFunction,
+    /// Rule 1: the member is not structurally recursive in the Core.
+    NotStructural {
+        /// The member.
+        function: String,
+    },
+    /// A member of a `mutual` block has generic parameters or a precondition.
+    GenericOrGuarded {
+        /// The member.
+        function: String,
+    },
+    /// Rule 2: the member is not `let`s followed by a `match` on its decreasing parameter.
+    BodyShape {
+        /// The member.
+        function: String,
+    },
+    /// Rule 3: Lean does not eliminate the types of the decreasing parameters together.
+    ParameterFamily {
+        /// The least member.
+        function: String,
+    },
+    /// Rule 4: a call is inside a construct that hides the elimination.
+    HiddenCall {
+        /// The member that holds the call.
+        function: String,
+        /// The called member.
+        callee: String,
+    },
+    /// Rules 5 and 6: the decreasing argument of a call is not a binder below a constructor.
+    NotBelow {
+        /// The member that holds the call.
+        function: String,
+        /// The called member.
+        callee: String,
+    },
+}
+
+impl std::fmt::Display for BounceReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAFunction => write!(f, "the component holds a declaration that is not a fn"),
+            Self::NotStructural { function } => {
+                write!(f, "rule 1: `{function}` is not structurally recursive")
+            }
+            Self::GenericOrGuarded { function } => write!(
+                f,
+                "`{function}` has generic parameters or a precondition in a mutual component"
+            ),
+            Self::BodyShape { function } => write!(
+                f,
+                "rule 2: `{function}` is not `let`s followed by a `match` on its decreasing parameter"
+            ),
+            Self::ParameterFamily { function } => write!(
+                f,
+                "rule 3: the decreasing parameter of `{function}` is not of one recursive data family"
+            ),
+            Self::HiddenCall { function, callee } => write!(
+                f,
+                "rule 4: `{function}` calls `{callee}` inside a fold, quantifier, temporal match or machine run"
+            ),
+            Self::NotBelow { function, callee } => write!(
+                f,
+                "rules 5 and 6: `{function}` calls `{callee}` on a value that no pattern binds below a constructor"
+            ),
+        }
+    }
+}
+
+/// Checks the functions `group`, one strongly connected component of the call graph in name
+/// order, against the rules of [`classify_lean_structural_scc`].
 ///
-/// The component must have at least two members, and every member must be a function without
-/// generic parameters and without a precondition. The numbered rules are those of the Lean
-/// emitter:
+/// # Errors
+/// Returns the first rule that the component breaks.
+pub fn lean_structural_shape_check(
+    core: &CoreProgramData,
+    group: &[&str],
+) -> Result<LeanStructuralScc, BounceReason> {
+    let fn_map = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    let scc: Vec<EvalNode> = group.iter().map(|n| EvalNode::Fn((*n).to_owned())).collect();
+    classify_lean_structural_scc(core, &fn_map, &DataFamilies::of(core), &scc)
+}
+
+/// Classifies one strongly connected component `scc` of the evaluation graph as Lean 4
+/// structural recursion: one `mutual` block, or one definition for a single function.
+///
+/// Every member of a component of two or more must be a function without generic parameters and
+/// without a precondition. The numbered rules are those of the Lean emitter:
 ///
 /// 1. Every member is [`RecursionClass::Structural`], is not `partial` and has no `#[decreases]`.
 /// 2. The body of every member is a sequence of irrefutable `let`s followed by a `match` on its
@@ -1005,6 +1092,19 @@ pub(crate) fn classify_lean_structural_sccs(core: &CoreProgramData) -> Vec<LeanS
 /// 6. Every call into the component passes such a binder as the decreasing argument of the
 ///    callee, outside of a nested `match` or `let` that destructures the same binder.
 ///
+/// A single function is emitted without hoisting its `match`, and Lean decreases on a `List`
+/// parameter by size, so the rules differ for it:
+///
+/// - Rule 2 does not apply. A `match` on the decreasing parameter counts wherever it occurs,
+///   unless it is inside another `match` on that parameter whose binders decrease a call.
+/// - Rule 3 requires a `List`, or a type of a recursive data family with any arguments.
+/// - Rule 4 permits a `List::fold`, whose own binders are not strict subterms.
+/// - Rule 5 counts a `let` alias of a strict subterm, and no binder of a destructuring `let`.
+///   For a `List` parameter it also counts the binders inside an element pattern and the variable
+///   of an `@` pattern below a constructor.
+/// - Rule 6 permits a call on the scrutinee of a nested `match` when no call in that `match`
+///   decreases on its binders.
+///
 /// Rule 7, that no member calls a fuel-bounded function, is decided by the Lean backend, which
 /// owns the fuel plan.
 fn classify_lean_structural_scc(
@@ -1012,33 +1112,50 @@ fn classify_lean_structural_scc(
     fn_map: &BTreeMap<&str, &FnDecl>,
     families: &DataFamilies<'_>,
     scc: &[EvalNode],
-) -> Option<LeanStructuralScc> {
-    if scc.len() < 2 {
-        return None;
-    }
+) -> Result<LeanStructuralScc, BounceReason> {
+    let single = scc.len() == 1;
     let mut members = BTreeMap::new();
     for node in scc {
-        let f = *fn_map.get(node.as_fn()?)?;
+        let f = *node
+            .as_fn()
+            .and_then(|n| fn_map.get(n))
+            .ok_or(BounceReason::NotAFunction)?;
+        let function = || f.name.clone();
         let Some(RecursionClass::Structural { param_index, .. }) = core.fn_recursion.get(&f.name)
         else {
-            return None;
+            return Err(BounceReason::NotStructural { function: function() });
         };
-        if f.is_partial || f.decreases.is_some() || f.requires.is_some() || !f.generic_params.is_empty()
-        {
-            return None;
+        if f.is_partial || f.decreases.is_some() {
+            return Err(BounceReason::NotStructural { function: function() });
+        }
+        if !single && (f.requires.is_some() || !f.generic_params.is_empty()) {
+            return Err(BounceReason::GenericOrGuarded { function: function() });
         }
         members.insert(f.name.as_str(), (f, *param_index));
     }
+    let Some((&first, _)) = members.first_key_value() else {
+        return Err(BounceReason::NotAFunction);
+    };
     let params: Vec<&TypeExpr> = members.values().map(|(f, i)| &f.params[*i].ty).collect();
-    let heads = families.one_family(&params)?;
+    let binders = if single {
+        families.single_parameter(params[0])
+    } else {
+        families.one_family(&params).map(|heads| BinderRules { heads, at: false })
+    }
+    .ok_or_else(|| BounceReason::ParameterFamily { function: first.to_owned() })?;
     let targets: BTreeMap<&str, usize> = members.iter().map(|(&n, &(_, i))| (n, i)).collect();
-    let rules = StructuralRules { targets: &targets, heads };
-    members
-        .values()
-        .all(|&(f, i)| lean_structural_member(f, f.params[i].id, rules))
-        .then(|| LeanStructuralScc {
-            members: targets.iter().map(|(&n, &i)| (n.to_owned(), i)).collect(),
-        })
+    for &(f, i) in members.values() {
+        let rules = StructuralRules { function: &f.name, targets: &targets, binders, single };
+        let param = f.params[i].id;
+        if single {
+            lean_structural_calls(&f.body, &Below::of_parameter(param), false, rules)?;
+        } else {
+            lean_structural_member(f, param, rules)?;
+        }
+    }
+    Ok(LeanStructuralScc {
+        members: targets.iter().map(|(&n, &i)| (n.to_owned(), i)).collect(),
+    })
 }
 
 /// The shape that rule 2 of the Lean structural classification requires of a function body.
@@ -1075,37 +1192,83 @@ impl<'a> StructuralMatch<'a> {
 /// What rules 4 to 6 of [`classify_lean_structural_scc`] need to know about a component.
 #[derive(Clone, Copy)]
 struct StructuralRules<'a> {
+    /// The member under inspection.
+    function: &'a str,
     /// The decreasing parameter index of every member.
     targets: &'a BTreeMap<&'a str, usize>,
-    /// Whether a binder inside a `List` element pattern is a strict subterm: `false` in a plain
-    /// `List` component.
+    binders: BinderRules,
+    /// Whether the component is a single function.
+    single: bool,
+}
+
+/// Which binders of an arm pattern denote strict subterms, besides those of rule 5.
+#[derive(Clone, Copy)]
+struct BinderRules {
+    /// The binders inside a `List` element pattern.
     heads: bool,
+    /// The variable of an `@` pattern below a constructor.
+    at: bool,
+}
+
+/// The variables that Lean eliminates at one position of a function body.
+#[derive(Clone, Default)]
+struct Below {
+    /// Strict subterms of the decreasing parameter.
+    strict: StrictSet,
+    /// The decreasing parameter, where a `match` on it still yields strict subterms.
+    parameter: Option<u32>,
+    /// Variables whose own `match` holds this position.
+    matched: StrictSet,
+}
+
+impl Below {
+    fn of_parameter(param: u32) -> Self {
+        Self { parameter: Some(param), ..Self::default() }
+    }
+
+    /// Whether a `match` on the variable `id` yields strict subterms.
+    fn eliminates(&self, id: u32) -> bool {
+        !self.matched.contains(&id) && (self.parameter == Some(id) || self.strict.contains(&id))
+    }
+
+    /// This position below a pattern on the variable `id`.
+    fn destructured(&self, id: u32) -> Self {
+        let mut out = self.clone();
+        out.strict.remove(&id);
+        out.parameter = out.parameter.filter(|&p| p != id);
+        out
+    }
 }
 
 /// Rules 2 and 4 to 6 of [`classify_lean_structural_scc`] for the member `f`, whose decreasing
 /// parameter is `param`.
-fn lean_structural_member(f: &FnDecl, param: u32, rules: StructuralRules<'_>) -> bool {
-    let Some(StructuralMatch { lets, arms }) = StructuralMatch::of(&f.body, param) else {
-        return false;
-    };
+fn lean_structural_member(
+    f: &FnDecl,
+    param: u32,
+    rules: StructuralRules<'_>,
+) -> Result<(), BounceReason> {
+    let shape = || BounceReason::BodyShape { function: f.name.clone() };
+    let StructuralMatch { lets, arms } = StructuralMatch::of(&f.body, param).ok_or_else(shape)?;
     let mut outer = BTreeSet::new();
     for l in &lets {
         let Expr::Let { pat, value, .. } = l else {
-            return false;
+            return Err(shape());
         };
         pat_names(pat, &mut outer);
         expr_names(value, &mut outer);
-        if !lean_structural_calls(value, &StrictSet::new(), false, rules) {
-            return false;
-        }
+        lean_structural_calls(value, &Below::default(), false, rules)?;
     }
-    arms.iter().all(|(pat, arm)| {
+    for (pat, arm) in arms {
         let mut bound = BTreeSet::new();
         pat_names(pat, &mut bound);
-        let mut strict = StrictSet::new();
-        arm_binders(pat, false, rules.heads, &mut strict);
-        bound.is_disjoint(&outer) && lean_structural_calls(arm, &strict, false, rules)
-    })
+        if !bound.is_disjoint(&outer) {
+            return Err(shape());
+        }
+        let mut below = Below::default();
+        arm_binders(pat, false, rules.binders, &mut below.strict);
+        lean_structural_calls(arm, &below, false, rules)?;
+    }
+    Ok(())
 }
 
 /// Adds the names that `pat` binds or compares with to `out`.
@@ -1177,44 +1340,48 @@ fn expr_names(expr: &Expr, out: &mut BTreeSet<String>) {
 }
 
 /// The binders of the arm pattern `pat` that denote strict subterms of the matched value:
-/// those below a constructor. `below` tells whether `pat` itself is below one, and `heads`
-/// whether the binders inside a `List` element pattern count.
-fn arm_binders(pat: &Pat, below: bool, heads: bool, out: &mut StrictSet) {
+/// those below a constructor. `below` tells whether `pat` itself is below one.
+fn arm_binders(pat: &Pat, below: bool, rules: BinderRules, out: &mut StrictSet) {
     match pat {
         Pat::Bind(v) => {
             if below {
                 out.insert(v.id);
             }
         }
-        Pat::At(_, inner) => arm_binders(inner, below, heads, out),
+        Pat::At(v, inner) => {
+            if below && rules.at {
+                out.insert(v.id);
+            }
+            arm_binders(inner, below, rules, out);
+        }
         Pat::Or(a, b) => {
             let mut sa = StrictSet::new();
             let mut sb = StrictSet::new();
-            arm_binders(a, below, heads, &mut sa);
-            arm_binders(b, below, heads, &mut sb);
+            arm_binders(a, below, rules, &mut sa);
+            arm_binders(b, below, rules, &mut sb);
             out.extend(sa.intersection(&sb).copied());
         }
         Pat::Tuple(a, b) => {
-            arm_binders(a, true, heads, out);
-            arm_binders(b, true, heads, out);
+            arm_binders(a, true, rules, out);
+            arm_binders(b, true, rules, out);
         }
-        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) => arm_binders(p, true, heads, out),
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) => arm_binders(p, true, rules, out),
         Pat::ListSingle(p) => {
-            if heads {
-                arm_binders(p, true, heads, out);
+            if rules.heads {
+                arm_binders(p, true, rules, out);
             }
         }
         Pat::ListCons { head, tail } => {
-            if heads {
-                arm_binders(head, true, heads, out);
+            if rules.heads {
+                arm_binders(head, true, rules, out);
             }
-            arm_binders(tail, true, heads, out);
+            arm_binders(tail, true, rules, out);
         }
-        Pat::Ctor { args, .. } => args.iter().for_each(|a| arm_binders(a, true, heads, out)),
+        Pat::Ctor { args, .. } => args.iter().for_each(|a| arm_binders(a, true, rules, out)),
         Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
             for f in fields {
                 match f {
-                    FieldPat::Named(_, p) => arm_binders(p, true, heads, out),
+                    FieldPat::Named(_, p) => arm_binders(p, true, rules, out),
                     FieldPat::Shorthand(v) => {
                         out.insert(v.id);
                     }
@@ -1236,65 +1403,85 @@ fn arm_binders(pat: &Pat, below: bool, heads: bool, out: &mut StrictSet) {
     }
 }
 
-/// Whether every call into the component from `expr` passes a binder of `strict` as the
-/// decreasing argument of the callee, and none is at a `banned` position.
+/// Checks that every call into the component from `expr` passes a strict subterm of `below` as
+/// the decreasing argument of the callee, and that none is at a `banned` position.
 fn lean_structural_calls(
     expr: &Expr,
-    strict: &StrictSet,
+    below: &Below,
     banned: bool,
     rules: StructuralRules<'_>,
-) -> bool {
+) -> Result<(), BounceReason> {
     if let Some(node) = EvalNode::entered_by(expr)
-        && let Some(&index) = node.as_fn().and_then(|n| rules.targets.get(n))
+        && let Some((&callee, &index)) = node.as_fn().and_then(|n| rules.targets.get_key_value(n))
     {
+        let (function, callee) = (rules.function.to_owned(), callee.to_owned());
+        if banned {
+            return Err(BounceReason::HiddenCall { function, callee });
+        }
         let decreases = matches!(
             expr,
             Expr::Call { target: CalleeTarget::Fn(_), args, .. }
-                if matches!(args.get(index), Some(Expr::Var(v, _)) if strict.contains(&v.id))
+                if matches!(args.get(index), Some(Expr::Var(v, _)) if below.strict.contains(&v.id))
         );
-        if banned || !decreases {
-            return false;
+        if !decreases {
+            return Err(BounceReason::NotBelow { function, callee });
         }
     }
-    let nested = match expr {
-        Expr::Match { scrutinee, arms, .. } => match scrutinee.as_ref() {
-            Expr::Var(v, _) if strict.contains(&v.id) => Some((v.id, arms.as_slice())),
-            _ => None,
-        },
-        Expr::Let { pat, value, .. } if !matches!(pat, Pat::Bind(_) | Pat::Wild) => {
-            match value.as_ref() {
-                Expr::Var(v, _) if strict.contains(&v.id) => Some((v.id, [].as_slice())),
-                _ => None,
+    match expr {
+        Expr::Match { scrutinee, arms, .. } => {
+            if let Expr::Var(v, _) = scrutinee.as_ref()
+                && below.eliminates(v.id)
+            {
+                if rules.single {
+                    let mut opaque = below.clone();
+                    opaque.matched.insert(v.id);
+                    if arms
+                        .iter()
+                        .all(|(_, arm)| lean_structural_calls(arm, &opaque, banned, rules).is_ok())
+                    {
+                        return Ok(());
+                    }
+                }
+                let outer = below.destructured(v.id);
+                return arms.iter().try_for_each(|(pat, arm)| {
+                    let mut inner = outer.clone();
+                    arm_binders(pat, false, rules.binders, &mut inner.strict);
+                    lean_structural_calls(arm, &inner, banned, rules)
+                });
             }
         }
-        _ => None,
-    };
-    if let Some((scrutinee, arms)) = nested {
-        let mut outer = strict.clone();
-        outer.remove(&scrutinee);
-        if let Expr::Let { value, body, .. } = expr {
-            return lean_structural_calls(value, strict, banned, rules)
-                && lean_structural_calls(body, &outer, banned, rules);
+        Expr::Let { pat, value, body, .. } => {
+            if let Expr::Var(v, _) = value.as_ref()
+                && below.eliminates(v.id)
+            {
+                let inner = match pat {
+                    Pat::Bind(alias) if rules.single && below.strict.contains(&v.id) => {
+                        let mut inner = below.clone();
+                        inner.strict.insert(alias.id);
+                        inner
+                    }
+                    Pat::Bind(_) | Pat::Wild => below.clone(),
+                    _ if rules.single => below.clone(),
+                    _ => below.destructured(v.id),
+                };
+                return lean_structural_calls(body, &inner, banned, rules);
+            }
         }
-        return arms.iter().all(|(pat, arm)| {
-            let mut inner = outer.clone();
-            arm_binders(pat, false, rules.heads, &mut inner);
-            lean_structural_calls(arm, &inner, banned, rules)
-        });
+        _ => {}
     }
     let banned = banned
         || matches!(
             expr,
-            Expr::ListFold { .. }
-                | Expr::Quantifier { .. }
-                | Expr::TemporalMatch { .. }
-                | Expr::MachineRun { .. }
-        );
-    let mut ok = true;
+            Expr::Quantifier { .. } | Expr::TemporalMatch { .. } | Expr::MachineRun { .. }
+        )
+        || (!rules.single && matches!(expr, Expr::ListFold { .. }));
+    let mut result = Ok(());
     super::core_ir::for_each_child(expr, &mut |child| {
-        ok = ok && lean_structural_calls(child, strict, banned, rules);
+        if result.is_ok() {
+            result = lean_structural_calls(child, below, banned, rules);
+        }
     });
-    ok
+    result
 }
 
 /// The recursive families of data declarations: the strongly connected components of the
@@ -1378,6 +1565,18 @@ impl<'a> DataFamilies<'a> {
             _ => false,
         });
         held.then_some(true)
+    }
+
+    /// Rule 3 of [`classify_lean_structural_scc`] for the decreasing parameter type `ty` of a
+    /// single function.
+    fn single_parameter(&self, ty: &TypeExpr) -> Option<BinderRules> {
+        match ty {
+            TypeExpr::List(_) => Some(BinderRules { heads: true, at: true }),
+            TypeExpr::Named(n, _) if self.family.contains_key(n.as_str()) => {
+                Some(BinderRules { heads: true, at: false })
+            }
+            _ => None,
+        }
     }
 }
 
