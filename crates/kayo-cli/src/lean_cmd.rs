@@ -2,6 +2,7 @@
 
 use crate::CliError;
 use crate::adequacy_cmd::{INDUCTIVE_CEX, REACHABLE};
+use kayo_dsl::lang::audit::audit_lean_package;
 use kayo_dsl::lang::backend::lean::audit::{self, AuditPolicy, Mode};
 use kayo_dsl::lang::backend::lean::{
     LeanBackend, MetaConfig, MetaKind, MetaVerdict, SpecRoot, emit_meta_module,
@@ -187,11 +188,23 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
 /// Runs one Lake step and prints its log, on stderr when `quiet`.
 fn lake_step(dir: &Path, mode: Mode<'_>, policy: &AuditPolicy, quiet: bool) -> bool {
     let start = Instant::now();
-    let result = audit::run_with_policy(dir, mode, policy);
+    let result = if let Mode::Audit { paranoid } = mode {
+        let cache = crate::inspect_cmd::open_default_artifact_cache();
+        audit_lean_package(dir, paranoid, &policy.allow_kore_lean_roots, cache.as_deref()).map(
+            |(mut summary, cached)| {
+                if cached {
+                    summary.summary_line.push_str(" (cached verdict for unchanged inputs)");
+                }
+                summary
+            },
+        )
+    } else {
+        audit::run_with_policy(dir, mode, policy).map_err(|e| e.to_string())
+    };
     let took = format!("Lake step took {:.3}s", start.elapsed().as_secs_f64());
     let (log, ok) = match result {
         Ok(summary) => (summary.summary_line, true),
-        Err(e) => (e.to_string(), false),
+        Err(e) => (e, false),
     };
     if quiet {
         eprintln!("{took}\n{log}");

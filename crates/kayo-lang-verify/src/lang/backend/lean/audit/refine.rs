@@ -1213,7 +1213,7 @@ fn six_tuple_io(
         toolchain_id,
         comparator_cfg_digest,
         FrozenSixTuple::dep_manifest_digest(&lake_manifest),
-        stdlib_opaques(dir)?,
+        stdlib_opaques()?,
         Some(&package_owned),
     )
 }

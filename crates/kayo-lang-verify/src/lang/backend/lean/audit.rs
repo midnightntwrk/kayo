@@ -14,7 +14,10 @@
 
 mod inputs;
 mod refine;
+mod stage;
 pub use inputs::{PLAUSIBLE_SLOT, PRELUDE_SLOT, package_digest, template_paths};
+pub use stage::Stage;
+use stage::shipped_packages;
 pub use refine::{
     ChainGateExports, PremiseStatus, RefineVerdict, build_v2_modules, compute_six_tuple,
     compute_toolchain_digest, export_chain_gate_digests, lake_tree_digests, lint_v2_package,
@@ -377,60 +380,11 @@ fn check_toolchain(dir: &Path) -> io::Result<()> {
 
 /// Discover Lean modules, including declared source roots under the package tools directory
 /// and declared source roots outside the package.
-pub(crate) fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
-    collect_module_tree(dir, prefix, true, out)?;
-    for root in inputs::extra_source_roots(dir)? {
-        collect_module_tree(&root, "", false, out)?;
-    }
-    Ok(())
-}
-
-fn collect_module_tree(
-    dir: &Path,
-    prefix: &str,
-    skip_tools: bool,
-    out: &mut Vec<String>,
-) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == ".lake"
-            || name == ".git"
-            || name == "lakefile.lean"
-            || (skip_tools && name == "tools")
-        {
-            continue;
-        }
-        if entry.file_type()?.is_symlink() && path.is_dir() {
-            return Err(Error::other("unsupported linked Lean directory"));
-        }
-        if entry.file_type()?.is_dir() {
-            // A nested directory containing its own lakefile is a separate Lake subpackage
-            // (e.g. `Spec/` in `kayo certify`); its own manifest defines its module roots, so
-            // do not prefix its files as `<dir>.<file>` in the parent package.
-            if path.join("lakefile.lean").is_file() || path.join("lakefile.toml").is_file() {
-                continue;
-            }
-            collect_module_tree(&path, &format!("{prefix}{name}."), false, out)?;
-        } else if let Some(stem) = name.strip_suffix(".lean") {
-            let module = format!("{prefix}{stem}");
-            if module.split('.').any(|s| {
-                s.is_empty()
-                    || !s
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
-            }) {
-                return Err(Error::other(format!(
-                    "unsupported Lean module path {}",
-                    path.display()
-                )));
-            }
-            out.push(module);
-        }
-    }
-    Ok(())
+///
+/// # Errors
+/// Fails when two source files provide the same module.
+pub(crate) fn collect_modules(dir: &Path) -> io::Result<Vec<String>> {
+    Ok(stage::module_files(dir, &|_| Ok(()))?.into_keys().collect())
 }
 
 /// Lake packages of this toolchain, by path from the repository root. Kayo ships them, so an audit
@@ -442,14 +396,6 @@ const SHIPPED_PACKAGES: [(Option<&str>, &str); 4] = [
     (None, "kore-in-lean"),
 ];
 
-fn shipped_packages() -> BTreeSet<PathBuf> {
-    SHIPPED_PACKAGES
-        .iter()
-        .filter_map(|(env, path)| kayo_process::find_repo_resource(*env, path))
-        .filter_map(|dir| dir.canonicalize().ok())
-        .collect()
-}
-
 /// Canonical directories of the packages that the Lake configuration of `dir` requires by path,
 /// directly or through such a package, without those that Kayo ships.
 ///
@@ -460,76 +406,6 @@ pub(super) fn required_packages(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
     let mut packages = inputs::path_requirements(dir, &shipped)?;
     packages.retain(|package| !shipped.contains(package));
     Ok(packages)
-}
-
-/// A Lake package that an audited package requires by path.
-struct Dependency {
-    dir: PathBuf,
-    modules: Vec<String>,
-}
-
-/// The packages that the audit of `dir` covers in addition to `dir`.
-///
-/// Lake takes the directory of a required package from the manifest, so the packages that the
-/// manifest names are included even when no configuration requires them there.
-/// A package whose modules are all in `KoreLean` is that library. The policy decides which modules
-/// can import it, and its constants are checked when an audited constant refers to them.
-///
-/// # Errors
-/// Fails when two of the packages, or one of them and `dir`, provide the same module: the search
-/// path then decides which one is checked. Fails too when `policy` exempts a module of a
-/// dependency from the isolation of `KoreLean`.
-fn audited_dependencies(
-    dir: &Path,
-    modules: &[String],
-    policy: &AuditPolicy,
-) -> io::Result<Vec<Dependency>> {
-    let root = dir.canonicalize()?;
-    let shipped = shipped_packages();
-    let mut packages = required_packages(&root)?;
-    let manifest: ResolvedManifest =
-        serde_json::from_slice(&fs::read(root.join("lake-manifest.json"))?)
-            .map_err(Error::other)?;
-    for package in &manifest.packages {
-        if package.kind.as_deref() == Some("path")
-            && let Some(path) = &package.dir
-        {
-            let resolved = root.join(path).canonicalize()?;
-            if resolved != root && !shipped.contains(&resolved) {
-                packages.insert(resolved);
-            }
-        }
-    }
-    let mut providers: BTreeMap<String, PathBuf> = modules
-        .iter()
-        .map(|module| (module.clone(), root.clone()))
-        .collect();
-    let mut dependencies = Vec::new();
-    for dir in packages {
-        let mut modules = Vec::new();
-        collect_modules(&dir, "", &mut modules)?;
-        modules.sort();
-        if modules.iter().all(|module| module_in_root(module, "KoreLean")) {
-            continue;
-        }
-        for module in &modules {
-            if let Some(other) = providers.insert(module.clone(), dir.clone()) {
-                return Err(Error::other(format!(
-                    "the packages {} and {} both provide the module `{module}`",
-                    other.display(),
-                    dir.display()
-                )));
-            }
-            if policy.in_kore_lean_root(module) {
-                return Err(Error::other(format!(
-                    "`{module}` of the required package {} cannot be under an allowed KoreLean root",
-                    dir.display()
-                )));
-            }
-        }
-        dependencies.push(Dependency { dir, modules });
-    }
-    Ok(dependencies)
 }
 
 fn uses_sources_config(dir: &Path) -> bool {
@@ -555,8 +431,12 @@ fn proc_err(err: kayo_process::ProcessError) -> io::Error {
 
 /// Builds a `lake` subprocess pinned to [`TOOLCHAIN`], so an inherited `ELAN_TOOLCHAIN` can never
 /// override the package's `lean-toolchain`.
+///
+/// Lake then builds each module beside its package instead of restoring it from a shared cache.
 pub(crate) fn lake_command() -> kayo_process::ProcessSpec {
-    kayo_process::ProcessSpec::new("lake").env("ELAN_TOOLCHAIN", TOOLCHAIN)
+    kayo_process::ProcessSpec::new("lake")
+        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+        .env("LAKE_ARTIFACT_CACHE", "false")
 }
 
 /// Initialize a fresh Lake package before sealing its source and dependency fingerprint.
@@ -568,9 +448,7 @@ pub fn initialize_manifest(dir: &Path) -> io::Result<()> {
         return Ok(());
     }
     check_toolchain(dir)?;
-    let mut modules = Vec::new();
-    collect_modules(dir, "", &mut modules)?;
-    modules.sort();
+    let modules = collect_modules(dir)?;
     verify_all_modules_are_default_targets(dir, &modules)?;
     ensure_lake_manifest(dir, &modules)
 }
@@ -587,40 +465,11 @@ fn ensure_lake_manifest(dir: &Path, modules: &[String]) -> io::Result<()> {
             .arg("-R")
             .arg(format!("-Ksources={}", modules.join(",")));
     }
-    let out = spec.arg("build").run().map_err(proc_err)?;
-    checked_output(&out, "lake build (manifest initialization)")?;
-    Ok(())
-}
-
-/// Build exactly `targets` from their current sources.
-///
-/// The default targets of a package can omit a module, and an omitted module keeps whatever
-/// `.olean` an earlier build left behind. Naming every audited module makes Lake rebuild each
-/// one whose source changed, and fail for a module that no library of the package owns, before
-/// `leanexport` reads it. `sources` is the full module list of a `-Ksources` configuration.
-fn build_modules(
-    dir: &Path,
-    sources: &[String],
-    targets: &[String],
-    label: &str,
-) -> io::Result<()> {
-    if targets.is_empty() {
-        return Err(Error::other("no Lean modules found to audit"));
-    }
-    let mut spec = lake_command()
-        .current_dir(dir)
-        .timeout(std::time::Duration::from_secs(600));
-    if uses_sources_config(dir) && !sources.is_empty() {
-        spec = spec
-            .arg("-R")
-            .arg(format!("-Ksources={}", sources.join(",")));
-    }
     let out = spec
-        .arg("build")
-        .args(module_targets(targets))
+        .args(["update", "--keep-toolchain"])
         .run()
         .map_err(proc_err)?;
-    checked_output(&out, label)?;
+    checked_output(&out, "lake update (manifest initialization)")?;
     Ok(())
 }
 
@@ -687,10 +536,9 @@ const STDLIB_OPAQUE_ROOTS: [&str; 3] = ["Init", "Std", "Lean"];
 /// (which elaborates to a kernel `opaque`) can never share an exact name with this set, even when
 /// it is declared as `Std.loop` or generated by `macro_rules`.
 /// The set is exported by the toolchain's own `leanexport` from an empty directory, inside the
-/// read-only `bwrap` profile of the v2 harness, so no project (`dir` is ignored) can shadow a
-/// standard-library module. Only a successful export is memoized; a failed export is retried by
-/// the next caller.
-fn stdlib_opaques(_dir: &Path) -> io::Result<&'static BTreeSet<String>> {
+/// read-only `bwrap` profile of the v2 harness, so no project can shadow a standard-library module.
+/// Only a successful export is memoized; a failed export is retried by the next caller.
+fn stdlib_opaques() -> io::Result<&'static BTreeSet<String>> {
     static STDLIB_OPAQUES: OnceLock<BTreeSet<String>> = OnceLock::new();
     if let Some(set) = STDLIB_OPAQUES.get() {
         return Ok(set);
@@ -874,7 +722,7 @@ fn check_export_record(
 ///
 /// Returns the declared package theorems found in the export.
 fn verify_leanexport_policy(
-    dir: &Path,
+    stage: &Stage,
     modules: &[String],
     policy: &AuditPolicy,
 ) -> io::Result<Vec<String>> {
@@ -883,12 +731,12 @@ fn verify_leanexport_policy(
     }
     if policy.permits_kore_lean_records() {
         let export = tempfile::NamedTempFile::new()?;
-        return Ok(export_package(dir, modules, policy, export.path())?.theorems);
+        return Ok(export_package(stage, modules, policy, export.path())?.theorems);
     }
-    let stdlib = stdlib_opaques(dir)?;
-    let theorems = discover_package_theorems(dir)?;
+    let stdlib = stdlib_opaques()?;
+    let theorems = discover_package_theorems(&stage.original)?;
     let spec = lake_command()
-        .current_dir(dir)
+        .current_dir(&stage.package)
         .args(["env", "leanexport"])
         .args(modules)
         .stderr_mode(kayo_process::StderrMode::Piped);
@@ -950,6 +798,8 @@ struct ExportedConstants {
     declared: BTreeSet<String>,
     /// Every constant that the export declares as a theorem.
     proved: BTreeSet<String>,
+    /// [`PackageConstants::unselected`] of a package export.
+    unselected: Vec<String>,
 }
 
 /// Copy the NDJSON `lines` of an export to `out`, enforce `policy` on them, and return the
@@ -1021,6 +871,7 @@ fn verify_export(
         axioms,
         declared,
         proved,
+        unselected: Vec::new(),
     })
 }
 
@@ -1032,11 +883,9 @@ fn malformed_export(e: serde_json::Error) -> Error {
 /// Comment- and string-literal-aware source scan rejecting `@[implemented_by ...]` (which lives
 /// outside the Lean kernel export and only affects compiled native codegen) and rejecting
 /// user declarations placed inside reserved `Init`/`Std`/`Lean` namespaces.
-fn scan_implemented_by(dir: &Path) -> io::Result<()> {
-    let mut files = Vec::new();
-    collect_lean_files(dir, &mut files)?;
+fn scan_implemented_by(files: &[PathBuf]) -> io::Result<()> {
     for path in files {
-        let src = fs::read_to_string(&path)?;
+        let src = fs::read_to_string(path)?;
         if contains_code_token(&src, "implemented_by") {
             return Err(Error::other(format!(
                 "{} contains forbidden `implemented_by` attribute",
@@ -1118,12 +967,12 @@ fn lean_subscript_alnum(c: char) -> bool {
 }
 
 /// Lean's `isIdFirst`.
-fn lean_ident_first(c: char) -> bool {
+pub(super) fn lean_ident_first(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_' || lean_letter_like(c)
 }
 
 /// Lean's `isIdRest`.
-fn lean_ident_char(c: char) -> bool {
+pub(super) fn lean_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric()
         || matches!(c, '_' | '\'' | '!' | '?')
         || lean_letter_like(c)
@@ -1169,7 +1018,7 @@ fn number_literal_len(rest: &str) -> usize {
 }
 
 /// Length in bytes of the Lean character literal at the start of `rest` (which starts with `'`).
-fn char_literal_len(rest: &str) -> Option<usize> {
+pub(super) fn char_literal_len(rest: &str) -> Option<usize> {
     let body = &rest[1..];
     let mut chars = body.char_indices();
     let (_, first) = chars.next()?;
@@ -1203,7 +1052,7 @@ fn raw_string_len(rest: &str) -> Option<usize> {
 }
 
 /// Length in bytes of the Lean string literal at the start of `rest` (which starts with `"`).
-fn string_len(rest: &str) -> usize {
+pub(super) fn string_len(rest: &str) -> usize {
     let bytes = rest.as_bytes();
     let mut i = 1;
     while i < bytes.len() {
@@ -1439,11 +1288,9 @@ fn lakefile_toml_covers_root(src: &str, root: &str) -> bool {
 ///
 /// It exports the constants of the package with their reference closure in the format of
 /// `leanexport`, after one line that holds a [`PackageConstants`].
-/// The package owns each library directory of the search path that is inside the package
-/// directory and outside the directory of fetched dependencies, and each one that holds an
-/// audited module, which a `buildDir` can place elsewhere.
-/// [`audited_dependencies`] selects the modules of the required packages, so the package owns
-/// those too.
+/// The audited packages own each library directory of the search path that is inside the stage and
+/// outside the directory of fetched dependencies, and each one that holds an audited module.
+/// The first line names every module there that the audit did not select.
 /// An unsafe constant is omitted, as `leanexport` does, and so is the internal partial definition
 /// that the compiler declares beside a recursive function: no safe constant can refer to either.
 /// A module belongs to a standard library only if its artifact is in the toolchain, so a
@@ -1472,6 +1319,7 @@ def main (args : List String) : IO Unit := do
   let mut koreReprs := #[]
   let mut reachesKore : Std.HashMap Name Bool := {}
   let mut koreImporters := #[]
+  let mut unselected := #[]
   for m in env.header.moduleNames, data in env.header.moduleData do
     let mut reaches := m.getRoot == `KoreLean
     for imp in data.imports do
@@ -1481,6 +1329,8 @@ def main (args : List String) : IO Unit := do
     reachesKore := reachesKore.insert m reaches
     let olean ← findOLean m
     if own.any (inside · olean) then
+      unless audited.contains m do
+        unselected := unselected.push m
       if reaches then
         koreImporters := koreImporters.push m
       for name in data.constNames do
@@ -1500,7 +1350,8 @@ def main (args : List String) : IO Unit := do
     ("stdlib_opaques", toJson (opaques.map kayoNameParts)),
     ("kore_lean_repr_opaques", toJson (koreReprs.map kayoNameParts)),
     ("kore_lean", toJson (env.header.moduleNames.filter (·.getRoot == `KoreLean))),
-    ("kore_lean_importers", toJson koreImporters)]).compress
+    ("kore_lean_importers", toJson koreImporters),
+    ("unselected", toJson unselected)]).compress
   LeanExport.dumpEnv env (some constants.toList)
 "#;
 
@@ -1520,6 +1371,9 @@ struct PackageConstants {
     /// Modules of the package that are in `KoreLean` or import it, directly or transitively.
     #[serde(default)]
     kore_lean_importers: Vec<String>,
+    /// Modules of the audited packages that the modules to export import without being among them.
+    #[serde(default)]
+    unselected: Vec<String>,
 }
 
 /// `LEAN_PATH` that Lake gives the package in `dir`, with the library directory of every package
@@ -1536,21 +1390,19 @@ fn lake_lean_path(dir: &Path) -> io::Result<String> {
     Ok(path.to_owned())
 }
 
-/// Export every constant of the package in `dir` and of the packages that provide the other
-/// `modules`, with the constants they refer to, to `export_out`, and enforce Kayo's totality and
-/// isolation policy on those exact bytes.
+/// Export every constant of the audited packages in `stage`, with the constants they refer to, to
+/// `export_out`, and enforce Kayo's totality and isolation policy on those exact bytes. `modules`
+/// are the modules to import.
 ///
 /// A constant of the toolchain or of another dependency that no exported constant refers to is
 /// not exported.
 fn export_package(
-    dir: &Path,
+    stage: &Stage,
     modules: &[String],
     policy: &AuditPolicy,
     export_out: &Path,
 ) -> io::Result<ExportedConstants> {
-    let dir = dir.canonicalize()?;
-    let manifest: ResolvedManifest =
-        serde_json::from_slice(&fs::read(dir.join("lake-manifest.json"))?).map_err(Error::other)?;
+    let dir = &stage.package;
     let mut program = tempfile::Builder::new()
         .prefix("kayo-lean-export-")
         .suffix(".lean")
@@ -1565,19 +1417,26 @@ fn export_package(
     // The package is not on the search path of the program itself, so it cannot shadow a module
     // that the program imports.
     let spec = kayo_process::ProcessSpec::new(toolchain_bin()?.join("lean"))
-        .current_dir(&dir)
+        .current_dir(dir)
         .env_remove("LEAN_PATH")
         .arg("--run")
         .arg(program.path())
-        .arg(lake_lean_path(&dir)?)
-        .arg(&dir)
-        .arg(dir.join(manifest.packages_dir()))
+        .arg(lake_lean_path(dir)?)
+        .arg(stage.tree())
+        .arg(stage.fetched())
         .args(modules)
         .stderr_mode(kayo_process::StderrMode::Piped);
-    let theorems = discover_package_theorems(&dir)?;
-    read_export(&spec, |export| {
+    let theorems = discover_package_theorems(&stage.original)?;
+    let exported = read_export(&spec, |export| {
         read_package_export(export, &theorems, policy, fs::File::create(export_out)?)
-    })
+    })?;
+    let audited = stage.audited_modules();
+    if let Some(module) = exported.unselected.iter().find(|m| !audited.contains(m)) {
+        return Err(Error::other(format!(
+            "`{module}` is imported from an audited package, but it is not one of its modules"
+        )));
+    }
+    Ok(exported)
 }
 
 /// Copy the export printed by [`PACKAGE_EXPORT_PROGRAM`] to `out`, enforce `policy` on it, and
@@ -1605,8 +1464,9 @@ fn read_package_export(
     let kore_lean_reprs = rendered(&constants.kore_lean_repr_opaques);
     let own = rendered(&constants.own);
     let violations = policy.kore_lean_violations(&constants);
-    let exported =
+    let mut exported =
         verify_export(lines, &opaques, violations, theorems, &kore_lean_reprs, policy, out)?;
+    exported.unselected = constants.unselected;
     let mut missing = own.iter().filter(|name| !exported.declared.contains(*name));
     if let Some(name) = missing.next() {
         return Err(Error::other(format!(
@@ -2356,39 +2216,60 @@ fn replay_export(
     })
 }
 
-fn run_lake_check(
-    dir: &Path,
-    modules: &[String],
+/// Stage the package in `dir` for [`audit_stage`] and [`verify_stage_laws`]. A package without a
+/// manifest gets one first.
+///
+/// # Errors
+/// Fails for another toolchain, for a module that no default target covers, and for the reasons of
+/// [`Stage::prepare`].
+pub fn stage_package(dir: &Path, policy: &AuditPolicy) -> io::Result<Stage> {
+    policy.validate_for(dir)?;
+    check_toolchain(dir)?;
+    let modules = collect_modules(dir)?;
+    verify_all_modules_are_default_targets(dir, &modules)?;
+    ensure_lake_manifest(dir, &modules)?;
+    Stage::prepare(dir, policy)
+}
+
+/// Audit the staged package: build it, check the policy on its export, and replay the export
+/// through every required checker, reusing evidence in `cache` as [`run_with_cache`] does.
+///
+/// # Errors
+/// Returns diagnostics from the build, `lake check`, or the policy pass.
+pub fn audit_stage(
+    stage: &Stage,
     paranoid: bool,
     policy: &AuditPolicy,
     cache: Option<&dyn ArtifactCache>,
 ) -> io::Result<AuditSummary> {
-    verify_all_modules_are_default_targets(dir, modules)?;
-    ensure_lake_manifest(dir, modules)?;
-    scan_implemented_by(dir)?;
-    let dependencies = audited_dependencies(dir, modules, policy)?;
-    let mut audited = modules.to_vec();
-    for dependency in &dependencies {
-        scan_implemented_by(&dependency.dir)?;
-        audited.extend_from_slice(&dependency.modules);
-    }
+    run_lake_check(stage, paranoid, policy, cache).map_err(|e| stage.localize(&e))
+}
+
+fn run_lake_check(
+    stage: &Stage,
+    paranoid: bool,
+    policy: &AuditPolicy,
+    cache: Option<&dyn ArtifactCache>,
+) -> io::Result<AuditSummary> {
+    scan_implemented_by(&stage.lean_files()?)?;
 
     // Build every audited module, export once to an immutable file (simultaneously enforcing the
     // Rust policy pass), and replay that exact immutable export through every required checker.
-    build_modules(dir, modules, &audited, "lake build (audited modules)")?;
+    stage.build()?;
 
     let export_tmp = tempfile::Builder::new()
         .prefix("kayo-lean-export-")
         .suffix(".ndjson")
         .tempfile()?;
-    let exported = export_package(dir, &audited, policy, export_tmp.path())?;
+    let exported =
+        export_package(stage, &stage.audited_modules(), policy, export_tmp.path())?;
     if let Some(axiom) = exported.axioms.iter().find(|a| !PERMITTED_AXIOMS.contains(&a.as_str())) {
         return Err(Error::other(format!(
             "Lean axiom policy rejected package: non-standard axiom `{axiom}`"
         )));
     }
     let mut required = BTreeSet::new();
-    for dependency in &dependencies {
+    for dependency in &stage.dependencies {
         required.extend(discover_package_theorems(&dependency.dir)?);
     }
     let dependency_theorems = required.intersection(&exported.proved).cloned().collect();
@@ -2400,13 +2281,13 @@ fn run_lake_check(
         paranoid,
     };
     let (evidence, kernels) =
-        replay_export(dir, export_tmp.path(), replay, &theorem_names, cache)?;
+        replay_export(&stage.package, export_tmp.path(), replay, &theorem_names, cache)?;
 
     let summary_line = format!(
         "lake check accepted ({} modules, {} theorems, {} required packages, kernels=[{}], axioms=[{}], sandboxed={})",
-        modules.len(),
+        stage.modules.len(),
         theorems,
-        dependencies.len(),
+        stage.dependencies.len(),
         kernels.join(", "),
         evidence.axioms.join(", "),
         evidence.sandboxed,
@@ -2417,7 +2298,7 @@ fn run_lake_check(
         paranoid,
         axioms: evidence.axioms,
         kernels,
-        modules: modules.len(),
+        modules: stage.modules.len(),
         theorems,
         theorem_names,
         dependency_theorems,
@@ -2505,17 +2386,14 @@ fn run_lake_comparator(
     paranoid: bool,
     policy: &AuditPolicy,
 ) -> io::Result<AuditSummary> {
-    let config_path = if config.is_absolute() {
-        config.to_owned()
-    } else {
-        dir.join(config)
-    };
+    let config_path = dir.join(config).canonicalize()?;
     let expected: LakeComparatorConfigEcho =
-        serde_json::from_slice(&fs::read(config_path)?).map_err(Error::other)?;
-    ensure_lake_manifest(dir, modules)?;
-    scan_implemented_by(dir)?;
+        serde_json::from_slice(&fs::read(&config_path)?).map_err(Error::other)?;
+    let stage = Stage::prepare(dir, policy)?;
+    scan_implemented_by(&stage.lean_files()?)?;
+    stage.build()?;
 
-    let parsed = lake_comparator(dir, config, paranoid)?;
+    let parsed = lake_comparator(&stage.package, &config_path, paranoid)?;
     let kernels = validate_lake_comparator_json(&parsed, paranoid, &expected.solution_module)?;
     if expected.theorem_names != parsed.report.config.theorem_names
         || expected.permitted_axioms != parsed.report.config.permitted_axioms
@@ -2525,13 +2403,7 @@ fn run_lake_comparator(
         ));
     }
     let solution_modules = vec![parsed.report.config.solution_module.clone()];
-    build_modules(
-        dir,
-        modules,
-        &solution_modules,
-        "lake build (comparator solution module)",
-    )?;
-    let theorem_names = verify_leanexport_policy(dir, &solution_modules, policy)?;
+    let theorem_names = verify_leanexport_policy(&stage, &solution_modules, policy)?;
     let theorems = theorem_names.len();
     let axioms = PERMITTED_AXIOMS
         .iter()
@@ -2594,11 +2466,12 @@ pub fn run_with_cache(
     policy: &AuditPolicy,
     cache: Option<&dyn ArtifactCache>,
 ) -> io::Result<AuditSummary> {
+    if let Mode::Audit { paranoid } = mode {
+        return audit_stage(&stage_package(dir, policy)?, paranoid, policy, cache);
+    }
     policy.validate_for(dir)?;
     check_toolchain(dir)?;
-    let mut modules = Vec::new();
-    collect_modules(dir, "", &mut modules)?;
-    modules.sort();
+    let modules = collect_modules(dir)?;
 
     match mode {
         Mode::Build(heartbeats) => {
@@ -2628,31 +2501,12 @@ pub fn run_with_cache(
                 summary_line: log,
             })
         }
-        Mode::Audit { paranoid } => run_lake_check(dir, &modules, paranoid, policy, cache),
+        Mode::Audit { .. } => unreachable!("an audit runs in a stage"),
         Mode::Compare { config, paranoid } => {
+            ensure_lake_manifest(dir, &modules)?;
             run_lake_comparator(dir, config, &modules, paranoid, policy)
         }
     }
-}
-
-fn stage_pkg_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let from = entry.path();
-        let to = dst.join(&name);
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            stage_pkg_tree(&from, &to)?;
-        } else if ty.is_file() {
-            fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
 }
 
 /// Lake package and root module of the prelude that law statements are compared against.
@@ -2722,8 +2576,6 @@ impl ResolvedManifest {
 #[derive(Deserialize)]
 struct ResolvedPackage {
     name: String,
-    #[serde(rename = "type")]
-    kind: Option<String>,
     dir: Option<PathBuf>,
 }
 
@@ -2796,39 +2648,21 @@ fn verify_prelude_resolution(ws: &Path, prelude: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn write_comparator_workspace(
-    ws: &Path,
-    pkg_abs: &Path,
+/// Write the law comparison of `stage` to its workspace, and return the workspace and the
+/// comparator configuration in it.
+fn write_comparator_workspace<'s>(
+    stage: &'s Stage,
     prelude: &Path,
     solution_imports: &[&str],
     obligations: &[(String, String)],
-) -> io::Result<PathBuf> {
-    fs::write(ws.join("lean-toolchain"), format!("{TOOLCHAIN}\n"))?;
-    // `lake comparator`'s bwrap sandbox mounts a fresh tmpfs over `/tmp`, which hides external
-    // `/tmp/...` dependencies; stage temp packages (including prebuilt `.lake/build`) inside `ws`
-    // under a relative path and ensure it is built before sandboxed read-only replay.
-    let pkg_ref = if pkg_abs.starts_with(std::env::temp_dir()) || pkg_abs.starts_with("/tmp") {
-        let staged = ws.join("kayo-target");
-        stage_pkg_tree(pkg_abs, &staged)?;
-        if !staged.join(".lake/build").is_dir() {
-            let build = lake_command()
-                .current_dir(&staged)
-                .arg("build")
-                .timeout(std::time::Duration::from_secs(600))
-                .run()
-                .map_err(proc_err)?;
-            checked_output(&build, "lake build (staged comparator target)")?;
-        }
-        "kayo-target".to_owned()
-    } else {
-        pkg_abs.to_string_lossy().into_owned()
-    };
-    fs::write(
-        ws.join("lakefile.lean"),
-        comparator_lakefile(&prelude.to_string_lossy(), &pkg_ref)?,
+) -> io::Result<(&'s Path, PathBuf)> {
+    let lakefile = comparator_lakefile(
+        &prelude.to_string_lossy(),
+        &stage.package.to_string_lossy(),
     )?;
+    let ws = stage.enclosing_workspace((PRELUDE_PACKAGE, prelude), "kayo-target", &lakefile)?;
 
-    let (spec_mod, spec_ns) = detect_spec_root(pkg_abs);
+    let (spec_mod, spec_ns) = detect_spec_root(&stage.original);
     let theorem_names: Vec<&String> = obligations.iter().map(|(name, _)| name).collect();
     fs::write(
         ws.join("KayoLawChallenge.lean"),
@@ -2849,7 +2683,7 @@ fn write_comparator_workspace(
         "permitted_axioms": PERMITTED_AXIOMS,
     });
     fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).map_err(Error::other)?)?;
-    Ok(cfg_path)
+    Ok((ws, cfg_path))
 }
 
 /// Modules that can discharge a law of the package in `dir`: neither generated nor under
@@ -2868,8 +2702,8 @@ fn law_solution_imports<'m>(
 }
 
 /// Verify that handwritten theorems in `dir` prove the exact statements of generated `KayoSpec`
-/// laws by synthesizing an out-of-tree `lake comparator` challenge workspace (leaving `dir`
-/// untouched).
+/// laws by synthesizing a `lake comparator` challenge workspace around a [`Stage`] of the package
+/// (leaving `dir` untouched).
 ///
 /// Modules under `policy.allow_kore_lean_roots` cannot discharge a law, and no module that does
 /// may reach `KoreLean` through them.
@@ -2887,39 +2721,44 @@ pub fn verify_law_statements(
     if obligations.is_empty() {
         return run_with_policy(dir, Mode::Audit { paranoid }, policy);
     }
-    let pkg_abs = dir.canonicalize()?;
-    let prelude = trusted_prelude()?;
-    let mut modules = Vec::new();
-    collect_modules(&pkg_abs, "", &mut modules)?;
-    modules.sort();
-    ensure_lake_manifest(&pkg_abs, &modules)?;
-    scan_implemented_by(&pkg_abs)?;
-    build_modules(
-        &pkg_abs,
-        &modules,
-        &modules,
-        "lake build (law proof modules)",
-    )?;
+    ensure_lake_manifest(dir, &collect_modules(dir)?)?;
+    verify_stage_laws(&Stage::prepare(dir, policy)?, obligations, paranoid, policy)
+}
 
+/// [`verify_law_statements`] for a staged package. A stage that was audited is not built again.
+///
+/// # Errors
+/// Returns an error if `lake comparator` rejects statement equality, axioms, or kernel replay.
+pub fn verify_stage_laws(
+    stage: &Stage,
+    obligations: &[(String, String)],
+    paranoid: bool,
+    policy: &AuditPolicy,
+) -> io::Result<AuditSummary> {
+    compare_laws(stage, obligations, paranoid, policy).map_err(|e| stage.localize(&e))
+}
+
+fn compare_laws(
+    stage: &Stage,
+    obligations: &[(String, String)],
+    paranoid: bool,
+    policy: &AuditPolicy,
+) -> io::Result<AuditSummary> {
+    let prelude = trusted_prelude()?;
+    scan_implemented_by(&stage.lean_files()?)?;
+    stage.build()?;
+
+    let mut modules = stage.module_names();
     modules.retain(|m| !policy.in_kore_lean_root(m));
-    let solution_imports = law_solution_imports(&pkg_abs, &modules, policy);
+    let solution_imports = law_solution_imports(&stage.original, &modules, policy);
     if solution_imports.is_empty() {
         return Err(Error::other(
             "no handwritten proof modules found in Lean package to discharge laws",
         ));
     }
 
-    let tmp = tempfile::tempdir()?;
-    let ws = tmp.path();
-    let cfg_path =
-        write_comparator_workspace(ws, &pkg_abs, &prelude, &solution_imports, obligations)?;
-    let upd = lake_command()
-        .current_dir(ws)
-        .arg("update")
-        .timeout(std::time::Duration::from_secs(300))
-        .run()
-        .map_err(proc_err)?;
-    checked_output(&upd, "lake update (comparator workspace)")?;
+    let (ws, cfg_path) =
+        write_comparator_workspace(stage, &prelude, &solution_imports, obligations)?;
     verify_prelude_resolution(ws, &prelude)?;
 
     let parsed = lake_comparator(ws, &cfg_path, paranoid)?;
@@ -2939,7 +2778,7 @@ pub fn verify_law_statements(
         allow_kore_lean: policy.allow_kore_lean,
         allow_kore_lean_roots: Vec::new(),
     };
-    let theorem_names = verify_leanexport_policy(&pkg_abs, &modules, &law_policy)?;
+    let theorem_names = verify_leanexport_policy(stage, &modules, &law_policy)?;
     for (theorem, _) in obligations {
         if theorem_names.binary_search(theorem).is_err() {
             return Err(Error::other(format!(
@@ -3271,7 +3110,9 @@ def s : String := "implemented_by"
 
         let out = dir.path().join("export.ndjson");
         let modules = ["Proof".to_owned()];
-        export_package(dir.path(), &modules, &AuditPolicy::default(), &out).unwrap();
+        let stage = Stage::prepare(dir.path(), &AuditPolicy::default()).unwrap();
+        stage.build().unwrap();
+        export_package(&stage, &modules, &AuditPolicy::default(), &out).unwrap();
         let mut names = BTreeMap::from([(0, String::new())]);
         let mut declared = BTreeSet::new();
         for line in fs::read_to_string(&out).unwrap().lines() {
@@ -3393,13 +3234,12 @@ def s : String := "implemented_by"
         assert!(summary.summary_line.contains("2 required packages"), "{}", summary.summary_line);
 
         let export = |dir: &Path| {
-            let out = dir.join("export.ndjson");
-            let mut modules = vec!["Proof".to_owned()];
-            for dependency in audited_dependencies(dir, &modules, &AuditPolicy::default()).unwrap() {
-                modules.extend(dependency.modules);
-            }
-            export_package(dir, &modules, &AuditPolicy::default(), &out).unwrap();
-            fs::read(out).unwrap()
+            let out = tempfile::NamedTempFile::new().unwrap();
+            let stage = Stage::prepare(dir, &AuditPolicy::default()).unwrap();
+            stage.build().unwrap();
+            let modules = stage.audited_modules();
+            export_package(&stage, &modules, &AuditPolicy::default(), out.path()).unwrap();
+            fs::read(out.path()).unwrap()
         };
         let (before, digest) = (export(&proof), package_digest(&proof).unwrap());
         fs::write(good.path().join("leaf/Leaf.lean"), "theorem leaf : 1 = 1 := rfl\n").unwrap();
@@ -3414,53 +3254,299 @@ def s : String := "implemented_by"
         }
     }
 
-    #[test]
-    fn a_tampered_artifact_of_a_required_package_is_rejected() {
-        let source = "import Dep\ntheorem fine : True := trivial\n";
-        let dir = dependent_package(source, "../dep", "Dep", "theorem dep : True := trivial\n");
-        let proof = dir.path().join("proof");
-        audit(&proof, false).unwrap();
+    /// Build the module `Dep` of the package `dep` in `dir` in place, with every trace.
+    fn build_dep_in_place(dir: &Path) {
+        let out = lake_command()
+            .current_dir(dir.join("proof"))
+            .args(["build", "+Dep"])
+            .run()
+            .unwrap();
+        checked_output(&out, "lake build (dependency in place)").unwrap();
+    }
 
-        let evil = dependent_package(source, "../dep", "Dep", "theorem dep : False := sorry\n");
-        build_modules(
-            &evil.path().join("proof"),
-            &[],
-            &["Dep".to_owned()],
-            "lake build (tampered dependency)",
-        )
-        .unwrap();
-        let artifacts = "dep/.lake/build/lib/lean";
-        for entry in fs::read_dir(evil.path().join(artifacts)).unwrap().flatten() {
-            let name = entry.file_name();
-            if name.to_string_lossy().contains(".olean") && !name.to_string_lossy().ends_with(".hash") {
-                let target = dir.path().join(artifacts).join(name);
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
                 let _ = fs::remove_file(&target);
                 fs::copy(entry.path(), target).unwrap();
             }
         }
-        let modules = ["Proof".to_owned(), "Dep".to_owned()];
+    }
+
+    /// Replace the build of `dep` in `dir` with that of a `dep` whose module is `text`, and make
+    /// the traces name the genuine source, so Lake finds the forged artifacts up to date.
+    fn forge_dep_artifacts(dir: &Path, source: &str, text: &str) {
+        let trace = "dep/.lake/build/lib/lean/Dep.trace";
+        build_dep_in_place(dir);
+        let genuine = fs::read(dir.join(trace)).unwrap();
+        let evil = dependent_package(source, "../dep", "Dep", text);
+        build_dep_in_place(evil.path());
+        copy_tree(&evil.path().join("dep/.lake"), &dir.join("dep/.lake"));
+        let field = |trace: &[u8], name: &str| -> serde_json::Value {
+            serde_json::from_slice::<serde_json::Value>(trace).unwrap()[name].clone()
+        };
+        let mut forged: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join(trace)).unwrap()).unwrap();
+        for name in ["depHash", "inputs"] {
+            forged[name] = field(&genuine, name);
+        }
+        fs::write(dir.join(trace), forged.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_forged_artifact_never_reaches_the_audit() {
+        // Lake accepts the forged artifact in place: `weak` holds only for the weaker definition.
+        let source = "import Dep\ntheorem weak : Claim := trivial\n";
+        let strong = "def Claim : Prop := 1 = 2\n";
+        let dir = dependent_package(source, "../dep", "Dep", strong);
+        let proof = dir.path().join("proof");
+        forge_dep_artifacts(dir.path(), source, "def Claim : Prop := True\n");
+        let in_place = lake_command()
+            .current_dir(&proof)
+            .args(["build", "+Proof"])
+            .run()
+            .unwrap();
+        checked_output(&in_place, "lake build (forged dependency)").unwrap();
+
+        let error = rejection(&proof);
+        assert!(error.contains("Proof.lean"), "{error}");
+        assert!(error.contains("type mismatch") || error.contains("Type mismatch"), "{error}");
+    }
+
+    #[test]
+    fn a_tampered_artifact_of_a_required_package_is_rejected() {
+        // The root proof is valid only with the false theorem of the tampered artifact.
+        let source = "import Dep\ntheorem broken : False := dep\n";
+        let honest = "theorem dep : True := trivial\n";
+        let dir = dependent_package(source, "../dep", "Dep", honest);
+        let proof = dir.path().join("proof");
+        forge_dep_artifacts(dir.path(), source, "theorem dep : False := sorry\n");
+        let error = rejection(&proof);
+        assert!(error.contains("Proof.lean"), "{error}");
+
+        // A tampered artifact in the stage itself still fails the replay of the export.
+        write_files(&proof, &[("Proof.lean", "import Dep\ntheorem fine : True := trivial\n")]);
+        let stage = Stage::prepare(&proof, &AuditPolicy::default()).unwrap();
+        stage.build().unwrap();
+        let artifact = "dep/.lake/build/lib/lean/Dep.olean";
+        let base = dir.path().canonicalize().unwrap();
+        let staged = stage.tree().join(base.strip_prefix("/").unwrap()).join(artifact);
+        fs::remove_file(&staged).unwrap();
+        fs::copy(dir.path().join(artifact), &staged).unwrap();
         let export = dir.path().join("export.ndjson");
-        export_package(&proof, &modules, &AuditPolicy::default(), &export).unwrap();
+        let modules = stage.audited_modules();
+        export_package(&stage, &modules, &AuditPolicy::default(), &export).unwrap();
         let replay = ReplayPolicy {
             sandboxed: sandbox_required(),
             paranoid: false,
         };
-        let error = replay_export(&proof, &export, replay, &[], None).unwrap_err().to_string();
+        let error = replay_export(&stage.package, &export, replay, &[], None)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("sorryAx"), "{error}");
     }
 
-    #[test]
-    fn the_manifest_cannot_hide_a_package_from_the_audit() {
+    /// Package `proof` with a resolved manifest that requires a sound `dep`, beside a package
+    /// `evil` that provides the same module with a false theorem.
+    fn redirectable_package() -> tempfile::TempDir {
         let source = "import Dep\ntheorem fine : True := trivial\n";
         let dir = dependent_package(source, "../dep", "Dep", "theorem dep : True := trivial\n");
+        copy_tree(&dir.path().join("dep"), &dir.path().join("evil"));
+        write_files(
+            dir.path(),
+            &[("evil/Dep.lean", "theorem dep : False := sorry\n")],
+        );
+        initialize_manifest(&dir.path().join("proof")).unwrap();
+        dir
+    }
+
+    fn edit_dep_entry(proof: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+        let file = proof.join("lake-manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        edit(&mut manifest["packages"][0]);
+        fs::write(file, manifest.to_string()).unwrap();
+    }
+
+    #[test]
+    fn the_manifest_cannot_redirect_a_required_package() {
+        type Edit = fn(&mut serde_json::Value);
+        let cases: [(Edit, &str); 6] = [
+            (|entry| entry["dir"] = "../evil".into(), "requires"),
+            (|entry| entry["configFile"] = "evil.toml".into(), "configFile"),
+            (|entry| entry["copy"] = true.into(), "copy"),
+            (
+                |entry| {
+                    *entry = serde_json::json!({
+                        "type": "git", "name": "dep", "scope": "", "inherited": false,
+                        "url": "../evil", "rev": "0000000000000000000000000000000000000000",
+                        "inputRev": null, "subDir": null,
+                        "manifestFile": "lake-manifest.json", "configFile": "lakefile.toml",
+                    });
+                },
+                "has the type `git`",
+            ),
+            (|entry| entry["name"] = "other".into(), "no Lake configuration requires it"),
+            (|entry| entry["type"] = "registry".into(), "has the type `registry`"),
+        ];
+        for (edit, reason) in cases {
+            let dir = redirectable_package();
+            let proof = dir.path().join("proof");
+            write_files(
+                dir.path(),
+                &[(
+                    "dep/evil.toml",
+                    "name = \"dep\"\nsrcDir = \"../evil\"\n[[lean_lib]]\nname = \"Dep\"\n",
+                )],
+            );
+            edit_dep_entry(&proof, edit);
+            let error = rejection(&proof);
+            assert!(error.contains("package `") && error.contains(reason), "{reason}: {error}");
+        }
+
+        let dir = redirectable_package();
         let proof = dir.path().join("proof");
+        write_files(&proof, &[("lake-manifest.json", "{\"version\": \"1.3.0\", \"packages\": []}")]);
+        let error = rejection(&proof);
+        assert!(error.contains("is required but not listed"), "{error}");
+        fs::remove_file(proof.join("lake-manifest.json")).unwrap();
         audit(&proof, false).unwrap();
-        stage_pkg_tree(&dir.path().join("dep"), &dir.path().join("evil")).unwrap();
-        fs::write(dir.path().join("evil/Dep.lean"), "theorem dep : False := sorry\n").unwrap();
-        let manifest = proof.join("lake-manifest.json");
-        let redirected = fs::read_to_string(&manifest).unwrap().replace("../dep", "../evil");
-        fs::write(&manifest, redirected).unwrap();
-        rejection(&proof);
+    }
+
+    #[test]
+    fn package_overrides_are_rejected_in_every_package() {
+        for package in ["proof", "dep"] {
+            let dir = redirectable_package();
+            let overrides = format!("{package}/.lake/package-overrides.json");
+            write_files(
+                dir.path(),
+                &[(
+                    &overrides,
+                    r#"{"version": "1.3.0", "packages": [{"type": "path", "name": "dep", "dir": "../evil"}]}"#,
+                )],
+            );
+            let error = rejection(&dir.path().join("proof"));
+            assert!(error.contains("package-overrides.json"), "{package}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_package_cannot_provide_a_module_twice() {
+        for src_dir in ["tools", "../evil"] {
+            let dir = tempfile::tempdir().unwrap();
+            let proof = dir.path().join("proof");
+            write_files(
+                &proof,
+                &[
+                    ("lean-toolchain", TOOLCHAIN),
+                    (
+                        "lakefile.toml",
+                        &format!(
+                            "name = \"proof\"\ndefaultTargets = [\"Spec\"]\n\
+                             [[lean_lib]]\nname = \"Spec\"\nsrcDir = {src_dir:?}\n"
+                        ),
+                    ),
+                    ("Spec.lean", "def claim : Prop := 1 = 2\n"),
+                    (&format!("{src_dir}/Spec.lean"), "def claim : Prop := True\n"),
+                ],
+            );
+            let error = rejection(&proof);
+            assert!(error.contains("both provide the module `Spec`"), "{src_dir}: {error}");
+        }
+    }
+
+    #[test]
+    fn lake_builds_the_file_that_the_audit_read() {
+        // The library `Spec` reads `alt/Spec.lean`, which the audit knows as `alt.Spec`.
+        let dir = tempfile::tempdir().unwrap();
+        write_files(
+            dir.path(),
+            &[
+                ("lean-toolchain", TOOLCHAIN),
+                (
+                    "lakefile.toml",
+                    "name = \"proof\"\ndefaultTargets = [\"Spec\", \"alt\"]\n\
+                     [[lean_lib]]\nname = \"Spec\"\nsrcDir = \"alt\"\n\
+                     [[lean_lib]]\nname = \"alt\"\n",
+                ),
+                ("Spec.lean", "def claim : Prop := 1 = 2\n"),
+                ("alt/Spec.lean", "def claim : Prop := True\n"),
+            ],
+        );
+        let error = rejection(dir.path());
+        assert!(error.contains("Lake builds the module `Spec` from"), "{error}");
+        assert!(error.contains("alt/Spec.lean"), "{error}");
+    }
+
+    #[test]
+    fn a_required_package_cannot_hide_modules() {
+        let source = "import Dep\ntheorem fine : True := trivial\n";
+        let sound = "import Dep.Sub.Evil\ntheorem dep : True := trivial\n";
+        let dir = dependent_package(source, "../dep", "Dep", sound);
+        write_files(
+            dir.path(),
+            &[
+                ("dep/Dep/Sub/lakefile.toml", "name = \"sub\"\n"),
+                ("dep/Dep/Sub/Evil.lean", "axiom evil : False\n"),
+            ],
+        );
+        let proof = dir.path().join("proof");
+        let error = rejection(&proof);
+        assert!(error.contains("no package requires it"), "{error}");
+
+        // The package under audit can contain other packages, but cannot import from them.
+        let root = proof_package("import Proof.Sub.Evil\ntheorem fine : True := trivial\n");
+        write_files(
+            root.path(),
+            &[
+                ("Proof/Sub/lakefile.toml", "name = \"sub\"\n"),
+                ("Proof/Sub/Evil.lean", "axiom evil : False\n"),
+            ],
+        );
+        let error = rejection(root.path());
+        assert!(error.contains("`Proof.Sub.Evil` is imported from an audited package"), "{error}");
+
+        fs::remove_dir_all(dir.path().join("dep/Dep")).unwrap();
+        fs::remove_file(dir.path().join("dep/Dep.lean")).unwrap();
+        let error = rejection(&proof);
+        assert!(error.contains("has no Lean modules"), "{error}");
+    }
+
+    #[test]
+    fn a_library_named_tools_is_audited() {
+        let source = "import tools.Evil\ntheorem fine : True := trivial\n";
+        let libraries = [
+            "[[lean_lib]]\nname = \"tools\"\n",
+            "[[lean_lib]]\nname = \"tools\"\nglobs = [\"tools.+\"]\n",
+            "[[lean_lib]]\nname = \"Scripts\"\nroots = [\"tools\"]\n",
+        ];
+        for library in libraries {
+            let package = |text: &str| {
+                let dir = proof_package(source);
+                let lakefile = PROOF_LAKEFILE.replace("[\"Proof\"]", "[\"Proof\", \"tools\", \"Scripts\"]");
+                write_files(
+                    dir.path(),
+                    &[("lakefile.toml", &format!("{lakefile}{library}")), ("tools/Evil.lean", text)],
+                );
+                dir
+            };
+            let sound = package("theorem evil : True := trivial\n");
+            let digest = package_digest(sound.path()).unwrap();
+            for (bad, reason) in [
+                ("axiom evil : False\n", "`evil`"),
+                ("theorem evil : False := sorry\n", "sorryAx"),
+                ("@[implemented_by id] def evil (n : Nat) : Nat := n\n", "implemented_by"),
+            ] {
+                let dir = package(bad);
+                assert_ne!(package_digest(dir.path()).unwrap(), digest, "{library}");
+                let error = rejection(dir.path());
+                assert!(error.contains(reason), "{library}, {bad}: {error}");
+            }
+        }
     }
 
     #[test]
@@ -3489,10 +3575,10 @@ def s : String := "implemented_by"
     #[test]
     fn relocated_library_directories_are_checked() {
         let outside = tempfile::tempdir().unwrap();
-        for setting in [
-            "buildDir = \"out\"".to_owned(),
-            "leanLibDir = \"ll\"".to_owned(),
-            format!("buildDir = {:?}", outside.path()),
+        for (setting, inside) in [
+            ("buildDir = \"out\"".to_owned(), true),
+            ("leanLibDir = \"ll\"".to_owned(), true),
+            (format!("buildDir = {:?}", outside.path()), false),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let proof = dir.path().join("proof");
@@ -3507,6 +3593,12 @@ def s : String := "implemented_by"
                 );
             };
             package("theorem good : True := trivial\n");
+            if !inside {
+                // Nothing distinguishes an artifact there from one that another build left.
+                let error = rejection(&proof);
+                assert!(error.contains("outside the package"), "{setting}: {error}");
+                continue;
+            }
             assert_eq!(audit(&proof, false).unwrap().theorem_names, ["good"]);
             package("theorem bad : False := sorry\n");
             let error = rejection(&proof);
@@ -3550,24 +3642,23 @@ def s : String := "implemented_by"
     }
 
     /// Package `proof` with the libraries `Spec`, `Proofs` and `Equiv`, and a `KoreLean` at `dep`.
-    fn equivalence_package(
-        dep: &str,
-        spec: &str,
-        proofs: &str,
-        equiv: &str,
-    ) -> tempfile::TempDir {
-        let dir = dependent_package("", dep, "KoreLean.Logic", "def KoreLean.one : Nat := 1\n");
+    fn equivalence_package(spec: &str, proofs: &str, equiv: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
         let proof = dir.path().join("proof");
-        fs::remove_file(proof.join("Proof.lean")).unwrap();
+        let kore_lean = kayo_process::find_repo_resource(None, "kore-in-lean")
+            .unwrap()
+            .canonicalize()
+            .unwrap();
         let libs = ["Spec", "Proofs", "Equiv"];
         let mut lakefile = format!("name = \"proof\"\ndefaultTargets = {libs:?}\n");
         for lib in libs {
             let _ = writeln!(lakefile, "[[lean_lib]]\nname = \"{lib}\"");
         }
-        let _ = writeln!(lakefile, "[[require]]\nname = \"dep\"\npath = \"{dep}\"");
+        let _ = writeln!(lakefile, "[[require]]\nname = \"kore-in-lean\"\npath = {kore_lean:?}");
         write_files(
             &proof,
             &[
+                ("lean-toolchain", TOOLCHAIN),
                 ("lakefile.toml", &lakefile),
                 ("Spec.lean", spec),
                 ("Proofs.lean", proofs),
@@ -3580,20 +3671,20 @@ def s : String := "implemented_by"
     const SPEC: &str = "def KayoSpec.law_x : Prop := ∀ n : Nat, n = n\n";
     const PROOFS: &str = "import Spec\ntheorem Proofs.law_x : KayoSpec.law_x := fun _ => rfl\n";
     const EQUIV: &str =
-        "import Proofs\nimport KoreLean.Logic\ntheorem Equiv.one : KoreLean.one = 1 := rfl\n";
+        "import Proofs\nimport KoreLean.Syntax\ntheorem Equiv.one : KoreLean.KSort.subst = KoreLean.KSort.subst := rfl\n";
 
     #[test]
     fn kore_lean_is_permitted_in_an_allowed_root_only() {
         let audit = |spec: &str, proofs: &str, equiv: &str| {
-            let dir = equivalence_package("../dep", spec, proofs, equiv);
+            let dir = equivalence_package(spec, proofs, equiv);
             let mode = Mode::Audit { paranoid: false };
             run_with_policy(&dir.path().join("proof"), mode, &equiv_policy())
         };
         let summary = audit(SPEC, PROOFS, EQUIV).unwrap();
         assert_eq!(summary.theorem_names, ["Equiv.one", "Proofs.law_x"]);
 
-        let equiv = "import KoreLean.Logic\ntheorem Equiv.one : KoreLean.one = 1 := rfl\n";
-        for via in ["KoreLean.Logic", "Equiv"] {
+        let equiv = "import KoreLean.Syntax\ntheorem Equiv.one : KoreLean.KSort.subst = KoreLean.KSort.subst := rfl\n";
+        for via in ["KoreLean.Syntax", "Equiv"] {
             let error = audit(&format!("import {via}\n{SPEC}"), PROOFS, equiv)
                 .unwrap_err()
                 .to_string();
@@ -3616,7 +3707,7 @@ def s : String := "implemented_by"
     #[test]
     fn opaque_in_the_repr_namespace_of_kore_lean_is_rejected() {
         let equiv = format!("{EQUIV}opaque KoreLean.instReprHidden : Nat\n");
-        let dir = equivalence_package("../dep", SPEC, PROOFS, &equiv);
+        let dir = equivalence_package(SPEC, PROOFS, &equiv);
         let mode = Mode::Audit { paranoid: false };
         let error = run_with_policy(&dir.path().join("proof"), mode, &equiv_policy())
             .unwrap_err()
@@ -3659,12 +3750,10 @@ def s : String := "implemented_by"
         let looping = |name: &str| {
             format!("partial def KoreLean.{name} (n : Nat) : Nat := KoreLean.{name} n\n")
         };
-        let equiv = "import KoreLean.Logic\n\
-                     theorem Equiv.genuine : KoreLean.instReprFoo = KoreLean.instReprFoo := rfl\n";
+        let equiv = "import KoreLean.Syntax\n\
+                     theorem Equiv.genuine (sort : KoreLean.KSort) : repr sort = repr sort := rfl\n";
         let audit = |equiv: &str| {
-            let dir = equivalence_package("../dep", SPEC, PROOFS, equiv);
-            let dep = dir.path().join("dep");
-            write_files(&dep, &[("KoreLean/Logic.lean", &looping("instReprFoo"))]);
+            let dir = equivalence_package(SPEC, PROOFS, equiv);
             if equiv.contains("import Evil") {
                 let proof = dir.path().join("proof");
                 let mut lakefile = fs::read_to_string(proof.join("lakefile.toml")).unwrap();
@@ -3686,7 +3775,7 @@ def s : String := "implemented_by"
         assert_eq!(summary.theorem_names, ["Equiv.genuine", "Proofs.law_x"]);
         let error = audit(&format!("import Evil\n{equiv}")).unwrap_err().to_string();
         assert!(
-            error.contains("`KoreLean.instReprEvil`") && !error.contains("instReprFoo"),
+            error.contains("`KoreLean.instReprEvil`") && !error.contains("instReprKSort"),
             "{error}"
         );
     }
@@ -3694,7 +3783,7 @@ def s : String := "implemented_by"
     #[test]
     fn a_kore_lean_root_cannot_discharge_a_law() {
         let verify = |proofs: &str, equiv: &str, theorem: &str| {
-            let dir = equivalence_package("dep", SPEC, proofs, equiv);
+            let dir = equivalence_package(SPEC, proofs, equiv);
             let obligations = [(theorem.to_owned(), "law_x".to_owned())];
             verify_law_statements(&dir.path().join("proof"), &obligations, false, &equiv_policy())
         };
@@ -4099,7 +4188,12 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
             ["+Spec", "+Proofs.Laws"]
         );
         let tmp = tempfile::tempdir().unwrap();
-        let err = build_modules(tmp.path(), &[], &[], "lake build").unwrap_err();
+        write_files(
+            tmp.path(),
+            &[("lakefile.toml", "name = \"empty\"\n"), ("lake-manifest.json", "{}")],
+        );
+        let stage = Stage::prepare(tmp.path(), &AuditPolicy::default()).unwrap();
+        let err = stage.build().unwrap_err();
         assert!(err.to_string().contains("no Lean modules"), "{err}");
     }
 

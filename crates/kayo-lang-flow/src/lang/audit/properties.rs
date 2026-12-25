@@ -156,23 +156,51 @@ fn generated_library(
 pub(super) struct LiveAudit {
     digest: kayo_cas_core::ContentDigest,
     result: Result<audit::AuditSummary, String>,
+    /// The built package, unless the result is from a cache.
+    stage: Option<audit::Stage>,
 }
 
 fn audit_package(
     dir: &Path,
     policy: ProofPolicy<'_>,
     cache: Option<&dyn ArtifactCache>,
-) -> Result<audit::AuditSummary, String> {
+) -> Result<(audit::AuditSummary, audit::Stage), String> {
     let _timer = crate::lang::Profile::start("proof.audit");
-    audit::run_with_cache(
-        dir,
-        audit::Mode::Audit {
-            paranoid: policy.paranoid,
-        },
-        &policy.audit_policy(),
-        cache,
-    )
-    .map_err(|e| e.to_string())
+    let audit_policy = policy.audit_policy();
+    let stage = audit::stage_package(dir, &audit_policy).map_err(|e| e.to_string())?;
+    let summary = audit::audit_stage(&stage, policy.paranoid, &audit_policy, cache)
+        .map_err(|e| e.to_string())?;
+    Ok((summary, stage))
+}
+
+/// Audit of a Lean package, and whether its verdict is from `cache`.
+///
+/// A verdict applies to the digest of every input of the package and to the trust base, so a hit
+/// needs no build.
+///
+/// # Errors
+/// Returns why the audit rejects the package, or why its inputs cannot be read.
+pub fn audit_lean_package(
+    dir: &Path,
+    paranoid: bool,
+    kore_lean_roots: &[String],
+    cache: Option<&dyn ArtifactCache>,
+) -> Result<(audit::AuditSummary, bool), String> {
+    let policy = ProofPolicy::requested(paranoid, kore_lean_roots);
+    audit::initialize_manifest(dir).map_err(|e| e.to_string())?;
+    let digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
+    let verdicts = cache.map(|cache| ProofCache::new(cache, &digest, &BTreeMap::new(), policy));
+    if let Some((summary, _)) = verdicts.as_ref().and_then(ProofCache::load) {
+        return Ok((summary, true));
+    }
+    let (summary, _) = audit_package(dir, policy, cache)?;
+    if let Some(verdicts) = verdicts
+        && policy.evidence_gap(&summary).is_none()
+        && audit::package_digest(dir).is_ok_and(|now| now == digest)
+    {
+        verdicts.store(&summary, &BTreeMap::new());
+    }
+    Ok((summary, false))
 }
 
 pub(super) fn live_audit(
@@ -183,9 +211,14 @@ pub(super) fn live_audit(
     cache: Option<&dyn ArtifactCache>,
 ) -> Result<LiveAudit, String> {
     let policy = ProofPolicy::requested(paranoid, kore_lean_roots);
-    live_audit_with(dir, core, policy, cache, || {
-        audit_package(dir, policy, cache)
-    })
+    let mut stage = None;
+    let mut live = live_audit_with(dir, core, policy, cache, || {
+        let (summary, built) = audit_package(dir, policy, cache)?;
+        stage = Some(built);
+        Ok(summary)
+    })?;
+    live.stage = stage;
+    Ok(live)
 }
 
 fn live_audit_with(
@@ -205,6 +238,7 @@ fn live_audit_with(
         return Ok(LiveAudit {
             digest,
             result: Ok(summary),
+            stage: None,
         });
     }
     let result = run_audit();
@@ -215,7 +249,11 @@ fn live_audit_with(
     {
         cache.store(summary, &BTreeMap::new());
     }
-    Ok(LiveAudit { digest, result })
+    Ok(LiveAudit {
+        digest,
+        result,
+        stage: None,
+    })
 }
 
 #[derive(Default)]
@@ -828,14 +866,17 @@ impl Assertions {
             return Ok(hit);
         }
 
-        let summary = if let Some(live) = &self.live {
+        let fresh;
+        let (summary, stage) = if let Some(live) = &self.live {
             let checked = live.as_ref().map_err(Clone::clone)?;
             if checked.digest != pkg_digest {
                 return Err("Lean package changed during verification".into());
             }
-            checked.result.clone()?
+            (checked.result.clone()?, checked.stage.as_ref())
         } else {
-            audit_package(dir, policy, cache.as_ref().map(|c| c.cache))?
+            let (summary, stage) = audit_package(dir, policy, cache.as_ref().map(|c| c.cache))?;
+            fresh = stage;
+            (summary, Some(&fresh))
         };
         if let Some(gap) = policy.evidence_gap(&summary) {
             return Err(gap);
@@ -861,13 +902,13 @@ impl Assertions {
         }
         if !obligations_to_check.is_empty() {
             let timer = crate::lang::Profile::start("proof.statements");
-            audit::verify_law_statements(
-                dir,
-                &obligations_to_check,
-                self.paranoid,
-                &policy.audit_policy(),
-            )
-            .map_err(|e| e.to_string())?;
+            let (laws, audit_policy) = (&obligations_to_check, policy.audit_policy());
+            stage
+                .map_or_else(
+                    || audit::verify_law_statements(dir, laws, self.paranoid, &audit_policy),
+                    |stage| audit::verify_stage_laws(stage, laws, self.paranoid, &audit_policy),
+                )
+                .map_err(|e| e.to_string())?;
             drop(timer);
         }
         check_sources(dir, generated)?;

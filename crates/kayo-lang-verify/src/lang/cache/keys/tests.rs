@@ -716,7 +716,7 @@ fn package_audit_binds_sandbox_paranoid_and_sorted_statement_pairs() {
         key,
         legacy(
             "hillclimb-lean-package-audit",
-            7,
+            8,
             &[
                 &[1; 32],
                 &[1, 0],
