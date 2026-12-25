@@ -88,7 +88,9 @@ impl Project {
             &ProcessSpec::new(cli())
                 .current_dir(&self.0)
                 .args(["lean", op, "."])
-                .args(args),
+                .args(args)
+                // An audit builds the package from its sources.
+                .timeout(std::time::Duration::from_secs(300)),
         )
         .expect("kayo lean")
     }
