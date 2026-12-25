@@ -58,7 +58,7 @@ abbrev __kayo_req_word_markers {ε : Type} (s : String) (i : UInt64) («at» : U
     | .ret_word_markers v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_word_markers (s : String) (i : UInt64) («at» : UInt64) (n : Int) (__prev : Option Int) : KayoBody kayo_word_markersIn kayo_word_markersOut Empty (UInt64 × Int) :=
-  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure («at», n)) | (Option.some b) => (do let __k_if_1 ← (if (b == (112 : UInt8)) then pure true else (pure (b == (80 : UInt8)))); if __k_if_1 then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd n (1 : Int))); (__kayo_req_word_markers s __k_arg_2 i __k_arg_3 (some __dec))) else (do let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_word_markers s __k_arg_4 «at» n (some __dec))))))))
+  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure («at», n)) | (Option.some b) => (do let __k_if_1 ← (if (b == (112 : UInt8)) then pure true else (pure (b == (80 : UInt8)))); if __k_if_1 then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd n (1 : Int))); (__kayo_req_word_markers s __k_arg_2 i __k_arg_3 (Option.some __dec))) else (do let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_word_markers s __k_arg_4 «at» n (Option.some __dec))))))))
 def kayo_word_markers_body : kayo_word_markersIn → KayoBody kayo_word_markersIn kayo_word_markersOut Empty kayo_word_markersOut
   | .call_word_markers s i «at» n __prev => do let v ← __kayo_body_word_markers s i «at» n __prev; pure (.ret_word_markers v)
 def kayo_word_markers_step (r : kayo_word_markersIn → Outcome kayo_word_markersOut) (s : kayo_word_markersIn) := (kayo_word_markers_body s).run r
@@ -68,7 +68,7 @@ def __kayo_worker_word_markers (fuel : Nat) (s : String) (i : UInt64) («at» : 
   match ← runFuel kayo_word_markers_step fuel (.call_word_markers s i «at» n __prev) with
   | .ret_word_markers v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_fn_word_markers_fuel (fuel : Nat) (s : String) (i : UInt64) («at» : UInt64) (n : Int) : Outcome (UInt64 × Int) := __kayo_worker_word_markers fuel s i «at» n none
+def __kayo_fn_word_markers_fuel (fuel : Nat) (s : String) (i : UInt64) («at» : UInt64) (n : Int) : Outcome (UInt64 × Int) := __kayo_worker_word_markers fuel s i «at» n Option.none
 def __kayo_fn_word_markers (s : String) (i : UInt64) («at» : UInt64) (n : Int) : Outcome (UInt64 × Int) := __kayo_fn_word_markers_fuel defaultFuel s i «at» n
 end
 @[expose] def __kayo_fn_word_parts (text : String) : Outcome (Option (Int × Int)) :=

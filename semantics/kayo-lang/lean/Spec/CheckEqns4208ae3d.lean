@@ -1,0 +1,58 @@
+module
+public import Spec.Check
+
+public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+
+namespace KayoSpec
+open KayoSpec.RegexSpec
+
+theorem collect_machine_item_tape_names_zero (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    __kayo_fn_collect_machine_item_tape_names_fuel 0 mitems seen_groups acc = .timeout := rfl
+
+theorem collect_machine_item_tape_names_raw_succ (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    runFuel kayo_collect_machine_item_tape_names_step (__k + 1) (.call_collect_machine_item_tape_names mitems seen_groups acc) =
+      tagOutcome kayo_collect_machine_item_tape_namesOut.ret_collect_machine_item_tape_names (KayoProg.run (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) kayo_collect_machine_item_tape_namesOut.ret_collect_machine_item_tape_names
+
+theorem collect_machine_item_tape_names_succ (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    __kayo_fn_collect_machine_item_tape_names_fuel (__k + 1) mitems seen_groups acc = KayoProg.run (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) := by
+  unfold __kayo_fn_collect_machine_item_tape_names_fuel
+  rw [collect_machine_item_tape_names_raw_succ]
+  cases KayoProg.run (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) <;> rfl
+
+theorem collect_machine_item_tape_names_dispatch (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    runFuel kayo_collect_machine_item_tape_names_step __k (.call_collect_machine_item_tape_names mitems seen_groups acc) = tagOutcome kayo_collect_machine_item_tape_namesOut.ret_collect_machine_item_tape_names (__kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [collect_machine_item_tape_names_raw_succ, collect_machine_item_tape_names_succ]
+
+theorem collect_machine_item_tape_names_return_tag (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) (__out : kayo_collect_machine_item_tape_namesOut)
+    (__h : runFuel kayo_collect_machine_item_tape_names_step __k (.call_collect_machine_item_tape_names mitems seen_groups acc) = .ok __out) :
+    ∃ __v : (List String), __out = .ret_collect_machine_item_tape_names __v ∧ __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc = .ok __v := by
+  rw [collect_machine_item_tape_names_dispatch] at __h
+  cases __r : __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem collect_machine_item_tape_names_request_eval {ε : Type} (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    KayoProg.eval (__kayo_req_collect_machine_item_tape_names (ε := ε) mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) =
+      match __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_collect_machine_item_tape_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, collect_machine_item_tape_names_dispatch]
+  cases __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc <;> rfl
+
+theorem collect_machine_item_tape_names_request_run (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    KayoProg.run (__kayo_req_collect_machine_item_tape_names (ε := Empty) mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) = __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc := by
+  unfold KayoProg.run
+  rw [collect_machine_item_tape_names_request_eval]
+  cases __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc <;> rfl
+
+
+end KayoSpec

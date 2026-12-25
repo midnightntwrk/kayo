@@ -61,6 +61,16 @@ law continuation_bit_boundary: forall b: U8. varint_is_continuation(b) ==> b >= 
 
 law terminating_byte_unchanged: forall b: U8. !varint_is_continuation(b) ==> varint_payload(b) == b;
 
+law hex_nibble_upper_lower_eq: forall b: U8. (b >= 65 && b <= 70) ==> varint_hex_nibble(b) == varint_hex_nibble(b + 32);
+
+law hex_nibble_digit_exact: forall b: U8. (b >= 48 && b <= 57) ==> varint_hex_nibble(b) == Option::Some(b - 48);
+
+law hex_nibble_rejects_non_ascii: forall b: U8. b >= 128 ==> varint_hex_nibble(b) == Option::None;
+
+law payload_idempotent: forall b: U8. varint_payload(varint_payload(b)) == varint_payload(b);
+
+law encode_decode_exact_roundtrip: forall v: U64. varint_decode_exact(varint_encode_u64(v)) == Result::Ok(v);
+
 test smoke_varint {
     assert(eval_varint_case("decode \"00\"") == Result::Ok("0;"));
     assert(eval_varint_case("decode \"ac 02\"") == Result::Ok("300;"));

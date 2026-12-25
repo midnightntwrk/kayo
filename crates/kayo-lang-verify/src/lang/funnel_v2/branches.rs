@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::smt::{Encoder, LengthKind, SatAnswer, check_sat, query_digest};
+use super::smt::{Encoder, LengthKind, SatAnswer, check_sat, check_sat_batch, query_digest};
 use crate::lang::core_ir::{
     BuiltinOp, CalleeTarget, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FnOrigin,
     IntWidth, Pat, QualTarget, TypeExpr, VarId, for_each_child,
@@ -514,10 +514,10 @@ fn infer_private_len_invariants(core: &CoreProgram) -> BTreeMap<String, Vec<Priv
     out
 }
 
-fn dead_branch_query_with_invariants(
+fn build_dead_branch_encoder(
     branch: &BranchRecord,
     invariants: &[PrivateLenInvariant],
-) -> String {
+) -> Encoder {
     let mut enc = Encoder::default();
     for inv in invariants {
         let len_var = Expr::Var(
@@ -547,11 +547,12 @@ fn dead_branch_query_with_invariants(
         }
     }
     encode_facts(&mut enc, &branch.facts);
-    format!("; kayo Q4 dead-branch {}\n{}", branch.id, enc.script())
+    enc
 }
 
-/// Batch-proves which candidate branch IDs of `core` are unreachable via Z3 (`unsat`),
-/// incorporating sound closed-world `len == <Container>::len(x)` invariants for private helpers.
+/// Batch-proves which candidate branch IDs of `core` are unreachable via a single batched Z3
+/// session (`(push)` / `(pop)`), incorporating sound closed-world `len == <Container>::len(x)`
+/// invariants for private helpers.
 #[must_use]
 pub fn verify_dead_branches_with_z3(
     core: &CoreProgram,
@@ -562,7 +563,8 @@ pub fn verify_dead_branches_with_z3(
     }
     let universe = branch_universe(core, &[]);
     let priv_invs = infer_private_len_invariants(core);
-    let mut proofs = Vec::new();
+    let mut pending: Vec<(&BranchRecord, String)> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
     for record in &universe.branches {
         if !candidate_ids.contains(&record.id) {
             continue;
@@ -572,8 +574,20 @@ pub fn verify_dead_branches_with_z3(
             .strip_prefix("fn::")
             .and_then(|name| priv_invs.get(name))
             .map_or(&[][..], Vec::as_slice);
-        let query = dead_branch_query_with_invariants(record, invs);
-        if matches!(check_sat(&query), Ok(SatAnswer::Unsat)) {
+        let enc = build_dead_branch_encoder(record, invs);
+        if !enc.has_asserts() {
+            continue;
+        }
+        bodies.push(enc.body());
+        let query = format!("; kayo Q4 dead-branch {}\n{}", record.id, enc.script());
+        pending.push((record, query));
+    }
+    let Ok(answers) = check_sat_batch(&bodies, 2_000) else {
+        return Vec::new();
+    };
+    let mut proofs = Vec::new();
+    for ((record, query), answer) in pending.into_iter().zip(answers) {
+        if answer == SatAnswer::Unsat {
             proofs.push(DeadBranchProof {
                 branch: record.id.clone(),
                 query_digest: query_digest(DEAD_BRANCH_CONTEXT, &query),

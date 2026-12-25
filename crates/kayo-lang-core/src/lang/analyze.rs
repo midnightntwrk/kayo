@@ -1771,6 +1771,7 @@ mod tests {
                 "main",
                 "syntax",
                 "tyforms",
+                "usefulness",
                 "verify"
             ]
         );

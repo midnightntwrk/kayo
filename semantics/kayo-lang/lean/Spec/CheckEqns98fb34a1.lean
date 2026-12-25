@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem desugar_block_pipes_zero (b : KBlock) (cs : NatScope) :
     __kayo_fn_desugar_block_pipes_fuel 0 b cs = .timeout := rfl

@@ -50,6 +50,9 @@ fn   prec_bits_cmp_logic(a:U32,b:U32,c:U32)->Bool{
     imp
 }
 
+fn   chain_or(first_choice:Bool,second_choice:Bool,third_choice:Bool,fourth_choice:Bool)->Bool{first_choice
+||second_choice&&third_choice||third_choice&&fourth_choice||fourth_choice&&first_choice||second_choice&&fourth_choice}
+
 fn   prec_pipe_and_quant(xs:List<Int>)->Bool{
     let   sum=xs|>List::push(1)|>List::fold(0,|acc,n|acc+n);
     if   xs|>List::len>0{sum>0}else{false}

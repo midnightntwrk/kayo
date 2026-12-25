@@ -9,6 +9,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 
 theorem lower_fn_params_zero (ps : (List KParam)) (ctx : LowerCtx) (acc : (List Param)) :
     __kayo_fn_lower_fn_params_fuel 0 ps ctx acc = .timeout := rfl

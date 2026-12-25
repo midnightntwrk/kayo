@@ -1,0 +1,19 @@
+machine Conn {
+    tapes { n: U8 }
+    states { Init, terminal Closed }
+
+    rule ping(): Init -> Init { n: x => x + 1 }
+    rule close(): Init -> Closed { n: x => x }
+}
+
+fn add(p: Pool<Conn>, c: Conn::Init) -> Pool<Conn> { Pool::spawn(p, c) }
+
+machine Host {
+    tapes { p: Pool<Conn> }
+
+    rule go() { p: q => Pool::map_step(add(q, Conn::init({ n: 1 })), |_i, c| c.ping()).0 }
+}
+
+test members_are_live {
+    Pool::len(Host::init({ p: Pool::empty() }).go().go().last.tapes.p)
+}

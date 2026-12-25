@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem compute_nullable_and_first_zero (rules : (List CfgRule)) (rounds : UInt64) (nullable : (KayoSet String)) (firsts : (KayoMap String (List String))) :
     __kayo_fn_compute_nullable_and_first_fuel 0 rules rounds nullable firsts = .timeout := rfl

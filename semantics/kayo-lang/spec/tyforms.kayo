@@ -499,6 +499,36 @@ pub fn ty_list_join(machines: Map<Str, List<Str>>, xs: KTypeList, ys: KTypeList)
     }
 }
 
+// `t` with no state in its covariant positions: a value that does not exist.
+pub fn ty_unreached(machines: Map<Str, List<Str>>, t: KType) -> KType {
+    match t {
+        KType::Tuple(a, ts) => KType::Tuple(ty_unreached(machines, a), ty_list_unreached(machines, ts)),
+        KType::Generic("Map", KTypeList::Cons(k, KTypeList::Single(v))) => KType::Generic("Map", KTypeList::Cons(k, KTypeList::Single(ty_unreached(machines, v)))),
+        KType::Generic(n, ts) => if covariant(n) {
+            KType::Generic(n, ty_list_unreached(machines, ts))
+        } else {
+            stateless(machines, t)
+        },
+        _ => stateless(machines, t),
+    }
+}
+
+fn ty_list_unreached(machines: Map<Str, List<Str>>, ts: KTypeList) -> KTypeList {
+    match ts {
+        KTypeList::Nil => KTypeList::Nil,
+        KTypeList::Single(t) => KTypeList::Single(ty_unreached(machines, t)),
+        KTypeList::Cons(t, rest) => KTypeList::Cons(ty_unreached(machines, t), ty_list_unreached(machines, rest)),
+    }
+}
+
+fn stateless(machines: Map<Str, List<Str>>, t: KType) -> KType {
+    if Map::get_or(machines, ty_name(t), []) == [] {
+        t
+    } else {
+        with_states(t, Option::Some([]))
+    }
+}
+
 // ----- Substitution -----
 
 // `t` with the type `subst[n]` for each name `n`. The replacement is simultaneous.

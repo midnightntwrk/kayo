@@ -2,8 +2,8 @@ module
 public import KayoPrelude
 public import Spec.AstDecls
 public import Spec.HelpersDecls
-public import Spec.KayoRegexAstDecls
-public import Spec.KayoRegexRegexDecls
+public import RegexSpec.AstDecls
+public import RegexSpec.RegexDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -13,6 +13,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 inductive CfgAction where
   | Ctor : String → String → (List UInt64) → CfgAction
   | UnitCtor : String → String → CfgAction

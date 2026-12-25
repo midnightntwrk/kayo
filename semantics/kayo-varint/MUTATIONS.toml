@@ -45,3 +45,27 @@ misunderstanding = "Encoder forgets to set the high continuation bit (`+ 128`) o
 file = "varint.kayo"
 find = "varint_encode_loop(next, List::push(acc, low + 128))"
 replace = "varint_encode_loop(next, List::push(acc, low))"
+
+[[mutation]]
+id = "hex-nibble-drops-uppercase"
+misunderstanding = "Hex nibble parser rejects uppercase hex digits A-F"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "    } else if b >= 65 && b <= 70 {\n        Option::Some(b - 55)"
+replace = "    } else if false && b >= 65 && b <= 70 {\n        Option::Some(b - 55)"
+
+[[mutation]]
+id = "hex-parse-ignores-bad-low-nibble"
+misunderstanding = "Hex parser substitutes 0 instead of refusing an invalid low hex nibble"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "                        Option::Some(hi) => match varint_hex_nibble(b1) {\n                            Option::None => Result::Err(\"invalid-hex\"),"
+replace = "                        Option::Some(hi) => match varint_hex_nibble(b1) {\n                            Option::None => varint_parse_hex_loop(s, idx + 2, len, List::push(acc, hi * 16)),"
+
+[[mutation]]
+id = "encode-u64-ignores-overflow"
+misunderstanding = "Decimal U64 parser fails to reject 2^64 (18446744073709551616) before overflow"
+[[mutation.edit]]
+file = "varint.kayo"
+find = "if acc > 1844674407370955161 || (acc == 1844674407370955161 && digit > 5) {"
+replace = "if acc > 1844674407370955161 || (acc == 1844674407370955161 && digit > 6) {"

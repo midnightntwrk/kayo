@@ -80,11 +80,11 @@ inductive MiniEvmLabel where
   | auto
 
 inductive MiniEvmAutoFrom (hooks : __KayoHooks) (c : MiniEvmCfg) : Nat → KayoStepOut MiniEvmCfg EvmEvent → Prop where
-  | rule_exec_push_0 {out : KayoStepOut MiniEvmCfg EvmEvent} (hit : MiniEvm_rule_exec_push_0 hooks c = (KayoStepOut.toRule out)) : MiniEvmAutoFrom hooks c 3 out
+  | rule_exec_push_0 {out : KayoStepOut MiniEvmCfg EvmEvent} (hit : MiniEvm_rule_exec_push_0 hooks c = KayoStepOut.toRule out) : MiniEvmAutoFrom hooks c 3 out
   | skip_exec_push_0 {out : KayoStepOut MiniEvmCfg EvmEvent} (skip : MiniEvm_rule_exec_push_0 hooks c = .propNone) (next : MiniEvmAutoFrom hooks c 2 out) : MiniEvmAutoFrom hooks c 3 out
-  | rule_exec_add_1 {out : KayoStepOut MiniEvmCfg EvmEvent} (hit : MiniEvm_rule_exec_add_1 hooks c = (KayoStepOut.toRule out)) : MiniEvmAutoFrom hooks c 2 out
+  | rule_exec_add_1 {out : KayoStepOut MiniEvmCfg EvmEvent} (hit : MiniEvm_rule_exec_add_1 hooks c = KayoStepOut.toRule out) : MiniEvmAutoFrom hooks c 2 out
   | skip_exec_add_1 {out : KayoStepOut MiniEvmCfg EvmEvent} (skip : MiniEvm_rule_exec_add_1 hooks c = .propNone) (next : MiniEvmAutoFrom hooks c 1 out) : MiniEvmAutoFrom hooks c 2 out
-  | rule_exec_hash_2 {out : KayoStepOut MiniEvmCfg EvmEvent} (hit : MiniEvm_rule_exec_hash_2 hooks c = (KayoStepOut.toRule out)) : MiniEvmAutoFrom hooks c 1 out
+  | rule_exec_hash_2 {out : KayoStepOut MiniEvmCfg EvmEvent} (hit : MiniEvm_rule_exec_hash_2 hooks c = KayoStepOut.toRule out) : MiniEvmAutoFrom hooks c 1 out
   | skip_exec_hash_2 {out : KayoStepOut MiniEvmCfg EvmEvent} (skip : MiniEvm_rule_exec_hash_2 hooks c = .propNone) (next : MiniEvmAutoFrom hooks c 0 out) : MiniEvmAutoFrom hooks c 1 out
 
 inductive MiniEvmStep (hooks : __KayoHooks) : MiniEvmCfg → MiniEvmLabel → KayoStepOut MiniEvmCfg EvmEvent → Prop where
@@ -116,7 +116,7 @@ section
 variable {hooks : __KayoHooks} {c c' c₁ c₂ : MiniEvmCfg} {ev ev₁ ev₂ : Option EvmEvent} {code : String}
 
 theorem MiniEvm_auto_from_sound {out : KayoStepOut MiniEvmCfg EvmEvent}
-    (h : MiniEvm_step_fn hooks c = (KayoStepOut.toRule out)) : MiniEvmAutoFrom hooks c 3 out := by
+    (h : MiniEvm_step_fn hooks c = KayoStepOut.toRule out) : MiniEvmAutoFrom hooks c 3 out := by
   unfold MiniEvm_step_fn at h
   unfold MiniEvm_step_from at h
   dsimp only at h
@@ -137,7 +137,7 @@ theorem MiniEvm_auto_from_sound {out : KayoStepOut MiniEvmCfg EvmEvent}
   cases out <;> cases h
 
 theorem MiniEvm_auto_from_complete {k : Nat} {out : KayoStepOut MiniEvmCfg EvmEvent}
-    (h : MiniEvmAutoFrom hooks c k out) : MiniEvm_step_from hooks c k = (KayoStepOut.toRule out) := by
+    (h : MiniEvmAutoFrom hooks c k out) : MiniEvm_step_from hooks c k = KayoStepOut.toRule out := by
   induction h with
   | rule_exec_push_0 hit => rw [MiniEvm_step_from]; exact kayoDispatch_toRule.mpr (.inl hit)
   | skip_exec_push_0 skip _ ih => rw [MiniEvm_step_from]; exact kayoDispatch_toRule.mpr (.inr ⟨skip, ih⟩)
@@ -169,13 +169,13 @@ theorem MiniEvm_step_timeout_complete (h : MiniEvmStep hooks c .auto .timeout) :
   | auto ha => exact MiniEvm_auto_from_complete ha
 
 theorem MiniEvm_labeled_step_sound {lbl : MiniEvmLabel} {out : KayoStepOut MiniEvmCfg EvmEvent}
-    (h : MiniEvm_eval_label hooks c lbl = (KayoStepOut.toRule out)) : MiniEvmStep hooks c lbl out := by
+    (h : MiniEvm_eval_label hooks c lbl = KayoStepOut.toRule out) : MiniEvmStep hooks c lbl out := by
   cases lbl with
   | auto => exact .auto (MiniEvm_auto_from_sound h)
 
 theorem MiniEvm_labeled_step_complete {lbl : MiniEvmLabel} {out : KayoStepOut MiniEvmCfg EvmEvent}
     (h : MiniEvmStep hooks c lbl out) :
-    MiniEvm_eval_label hooks c lbl = (KayoStepOut.toRule out) := by
+    MiniEvm_eval_label hooks c lbl = KayoStepOut.toRule out := by
   unfold MiniEvm_eval_label
   cases h with
   | auto h => exact MiniEvm_auto_from_complete h

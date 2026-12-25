@@ -5,10 +5,11 @@ public import Spec.CheckCmp
 public import Spec.ElaborateCmp
 public import Spec.EvalBaseCmp
 public import Spec.HelpersCmp
-public import Spec.KayoRegexAstCmp
-public import Spec.KayoRegexRegexCmp
+public import RegexSpec.AstCmp
+public import RegexSpec.RegexCmp
 public import Spec.LimitsCmp
 public import Spec.TyformsCmp
+public import Spec.UsefulnessCmp
 public import Spec.VerifyCmp
 
 @[expose] public section
@@ -19,6 +20,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_tag_EvalFlow : EvalFlow → Nat
   | .Ok _ => 0
   | .PropNone => 1

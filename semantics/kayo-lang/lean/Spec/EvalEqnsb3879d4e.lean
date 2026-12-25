@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem first_step_zero (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) :
     __kayo_fn_first_step_fuel 0 sm ts fm w = .timeout := rfl

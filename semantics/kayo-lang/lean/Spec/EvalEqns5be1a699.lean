@@ -4,7 +4,8 @@ public import Spec.CheckEqns
 public import Spec.ElaborateEqns
 public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
-public import Spec.KayoRegexRegexEqns
+public import RegexSpec.RegexEqns
+public import Spec.UsefulnessEqns
 public import Spec.EvalEqns0827d0e6
 public import Spec.EvalEqns4161539b
 public import Spec.EvalEqnscfa0ca74
@@ -21,6 +22,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem eval_expr_step (k : Nat) (e : KExpr) (w : EvalWorld) (env : KayoMap String KVal) :
     __kayo_fn_eval_expr_fuel (k + 1) e w env =
