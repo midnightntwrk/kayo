@@ -1633,7 +1633,11 @@ impl WorkspaceEngine {
         }
         let minimal_roots: Vec<PathBuf> = recursive_roots
             .iter()
-            .filter(|r| !recursive_roots.iter().any(|other| other != *r && r.starts_with(other)))
+            .filter(|r| {
+                !recursive_roots
+                    .iter()
+                    .any(|other| other != *r && path_covered_by_recursive_scan(other, r))
+            })
             .cloned()
             .collect();
         for root in &minimal_roots {
@@ -1648,7 +1652,10 @@ impl WorkspaceEngine {
             .filter(|d| !is_broad_dir(d))
         {
             let canon = canonical_or_raw(dir);
-            if !recursive_roots.iter().any(|r| canon.starts_with(r)) {
+            if !minimal_roots
+                .iter()
+                .any(|r| path_covered_by_recursive_scan(r, &canon))
+            {
                 dirs.insert(canon);
             }
         }
@@ -2433,6 +2440,21 @@ fn push_kayo_candidate(
     Ok(())
 }
 
+fn is_skipped_scan_dir_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.starts_with('.') || matches!(n, "target" | "node_modules"))
+}
+
+fn path_covered_by_recursive_scan(root: &Path, candidate: &Path) -> bool {
+    let Ok(rel) = candidate.strip_prefix(root) else {
+        return false;
+    };
+    !rel.components().any(|c| match c {
+        std::path::Component::Normal(name) => is_skipped_scan_dir_name(name),
+        _ => false,
+    })
+}
+
 fn scan_kayo_dir_recursive(
     root: PathBuf,
     old_name: &str,
@@ -2451,10 +2473,7 @@ fn scan_kayo_dir_recursive(
             };
             let path = entry.path();
             if ft.is_dir() {
-                let skip = path
-                    .file_name()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .is_some_and(|n| n.starts_with('.') || matches!(n, "target" | "node_modules"));
+                let skip = path.file_name().is_some_and(is_skipped_scan_dir_name);
                 if !skip {
                     stack.push(path);
                 }
@@ -8961,6 +8980,63 @@ fn make(p: P) -> P {
                 .expect_err("closed sibling package app importing lib::m::{f} must block rename");
             assert!(
                 err.contains("unopened file") && err.contains("app"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // Case 6 (R3-M3): Workspace roots must not suppress scanning packages or files nested
+        // under skipped directories (.claude, target, node_modules).
+        for (label, rel_dir) in [
+            ("dot_dir_pkg", ".claude/worktrees/feat/lib"),
+            ("target_pkg", "target/pkg/lib"),
+        ] {
+            let ws = TempWorkspace::new(&format!("ide_r3_m3_{label}"));
+            ws.write(
+                &format!("{rel_dir}/kayo.toml"),
+                "[package]\nname = \"nested\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n",
+            );
+            let lib_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+            let lib_path = ws.write(&format!("{rel_dir}/m.kayo"), lib_src);
+            ws.write(
+                &format!("{rel_dir}/main.kayo"),
+                "import m::{f};\npub fn run(x: U64) -> U64 { f(x) }\n",
+            );
+            let lib_uri = file_uri_from_path(&lib_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.set_workspace_roots(vec![ws.0.clone()]);
+            engine.update_document(&lib_uri, lib_src.to_owned());
+            let err = engine
+                .rename_edits(&lib_uri, 1, 8, "f2")
+                .expect_err(&format!(
+                    "closed importer in {rel_dir} must block rename even with workspace root set"
+                ));
+            assert!(
+                err.contains("unopened file") && err.contains("main.kayo"),
+                "{label}: unexpected error: {err}"
+            );
+        }
+
+        // Standalone files (no nested kayo.toml) inside a skipped directory under workspace root
+        // must also fall back to scanning their own directory.
+        {
+            let ws = TempWorkspace::new("ide_r3_m3_dot_dir_standalone");
+            let lib_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+            let lib_path = ws.write(".claude/worktrees/feat/lib/m.kayo", lib_src);
+            ws.write(
+                ".claude/worktrees/feat/lib/user.kayo",
+                "import m::{f};\npub fn run(x: U64) -> U64 { f(x) }\n",
+            );
+            let lib_uri = file_uri_from_path(&lib_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.set_workspace_roots(vec![ws.0.clone()]);
+            engine.update_document(&lib_uri, lib_src.to_owned());
+            let err = engine
+                .rename_edits(&lib_uri, 1, 8, "f2")
+                .expect_err("standalone closed importer in .claude/ must block rename");
+            assert!(
+                err.contains("unopened file") && err.contains("user.kayo"),
                 "unexpected error: {err}"
             );
         }

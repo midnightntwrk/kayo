@@ -363,8 +363,12 @@ pub fn collect_tool_verify_worklist_items(
         }
     }
 
+    let effective_judge_config = judge_config
+        .clone()
+        .with_project_trusted_grammars(&manifest_path);
+
     for h in &discovered {
-        let judge_reports = judge_discovered_handler(h, judge_config)?;
+        let judge_reports = judge_discovered_handler(h, &effective_judge_config)?;
         let source_hint = manifest
             .tools
             .get(&h.info.tool)
@@ -1049,5 +1053,192 @@ pub machine ToyAudit : SecurityAudit {
         .expect("empty summary");
         assert!(summary.items.is_empty());
         assert!(!summary.has_soundness_failure);
+    }
+
+    #[test]
+    fn worklist_uses_world1_trusted_grammar_and_rejects_tools_decoy_grammar() {
+        use kayo_lang_verify::lang::tool_verify::ToolVerifyBackend;
+
+        let vcfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            cases: 8,
+            ..ToolVerifyConfig::default()
+        };
+        let jcfg = ToolJudgeConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            ..ToolJudgeConfig::default()
+        };
+
+        let world1_main = r#"
+pub enum Expr {
+    Num(Int),
+    Add(Expr, Expr),
+}
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar ExprG: Lex <-> Expr {
+    Expr {
+        Num(n) <-> Expr::Num(n);
+        a:Expr "+" b:Expr <-> Expr::Add(a, b);
+        precedence { left Expr::Add; }
+    }
+}
+"#;
+
+        let honest_dir = tempfile::tempdir().expect("tempdir honest");
+        std::fs::create_dir_all(honest_dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(honest_dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            honest_dir.path().join("kayo.toml"),
+            "[package]\nname = \"worklist-w1-honest\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"ExprG\"\nextensions = [\"expr\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(honest_dir.path().join("src/main.kayo"), world1_main)
+            .expect("write main.kayo");
+        std::fs::write(
+            honest_dir.path().join("tools/fmt.kayo"),
+            "pub effect Formatter {\n    fn fmt(s: Str) -> Str;\n    law trims_spaces: fmt(\" 1 \") == \"1\";\n}\n\
+             partial fn trim_left(s: Str) -> Str {\n\
+                 match Str::strip_prefix(s, \" \") {\n\
+                     Option::Some(r) => trim_left(r),\n\
+                     Option::None => match Str::strip_prefix(s, \"\\n\") {\n\
+                         Option::Some(r) => trim_left(r),\n\
+                         Option::None => s,\n\
+                     },\n\
+                 }\n\
+             }\n\
+             partial fn trim_right(s: Str) -> Str {\n\
+                 match Str::strip_suffix(s, \" \") {\n\
+                     Option::Some(r) => trim_right(r),\n\
+                     Option::None => match Str::strip_suffix(s, \"\\n\") {\n\
+                         Option::Some(r) => trim_right(r),\n\
+                         Option::None => s,\n\
+                     },\n\
+                 }\n\
+             }\n\
+             partial fn trim_fmt(s: Str) -> Str { trim_right(trim_left(s)) }\n\
+             pub machine HonestFmt : Formatter {\n    rule fmt = trim_fmt;\n}\n",
+        )
+        .expect("write honest fmt");
+
+        let honest_summary = collect_tool_verify_worklist_items(honest_dir.path(), &vcfg, &jcfg)
+            .expect("collect honest formatter");
+        assert!(
+            !honest_summary.has_soundness_failure,
+            "honest formatter using World-1 [[grammar]] without importing it must pass: {honest_summary:?}"
+        );
+        assert!(
+            honest_summary.items.is_empty(),
+            "expected zero worklist items for honest formatter: {honest_summary:?}"
+        );
+
+        let decoy_dir = tempfile::tempdir().expect("tempdir decoy");
+        std::fs::create_dir_all(decoy_dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(decoy_dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            decoy_dir.path().join("kayo.toml"),
+            "[package]\nname = \"worklist-w1-decoy\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"ExprG\"\nextensions = [\"expr\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(decoy_dir.path().join("src/main.kayo"), world1_main)
+            .expect("write main.kayo");
+        std::fs::write(
+            decoy_dir.path().join("tools/decoy.kayo"),
+            r#"
+pub enum Dummy { Unit }
+tokens DecoyLex {
+    #[skip] Any = "[^~]+",
+}
+grammar DecoyG: DecoyLex <-> Dummy {
+    Dummy {
+        "" <-> Dummy::Unit;
+    }
+}
+"#,
+        )
+        .expect("write decoy.kayo");
+        std::fs::write(
+            decoy_dir.path().join("tools/fmt.kayo"),
+            "import decoy::{Dummy};\n\
+             pub effect Formatter {\n    fn fmt(s: Str) -> Str;\n}\n\
+             fn destroy_fmt(s: Str) -> Str {\n    let _ = s;\n    let _ = Dummy::Unit;\n    \"// comment\"\n}\n\
+             pub machine DecoyFmt : Formatter {\n    rule fmt = destroy_fmt;\n}\n",
+        )
+        .expect("write decoy fmt");
+
+        let decoy_summary = collect_tool_verify_worklist_items(decoy_dir.path(), &vcfg, &jcfg)
+            .expect("collect decoy formatter");
+        assert!(
+            decoy_summary.has_soundness_failure,
+            "destructive formatter importing tools/decoy.kayo must be rejected: {decoy_summary:?}"
+        );
+        assert!(
+            decoy_summary.items.iter().any(|i| {
+                i.kind == WorklistKind::ToolLawFailure
+                    && i.severity == GapSeverity::Soundness
+                    && i.id == "tool_judge::DecoyFmt::Formatter::ast_roundtrip"
+            }),
+            "expected ast_roundtrip Soundness worklist failure for DecoyFmt: {decoy_summary:?}"
+        );
+
+        let no_w1_decoy_dir = tempfile::tempdir().expect("tempdir no w1 decoy");
+        std::fs::create_dir_all(no_w1_decoy_dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(no_w1_decoy_dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            no_w1_decoy_dir.path().join("kayo.toml"),
+            "[package]\nname = \"worklist-now1-decoy\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            no_w1_decoy_dir.path().join("src/main.kayo"),
+            "pub fn noop() -> U8 { 0 }\n",
+        )
+        .expect("write main.kayo");
+        std::fs::write(
+            no_w1_decoy_dir.path().join("tools/decoy.kayo"),
+            r#"
+pub enum Dummy { Unit }
+tokens DecoyLex {
+    #[skip] Any = "[^~]+",
+}
+grammar DecoyG: DecoyLex <-> Dummy {
+    Dummy {
+        "" <-> Dummy::Unit;
+    }
+}
+"#,
+        )
+        .expect("write decoy.kayo");
+        std::fs::write(
+            no_w1_decoy_dir.path().join("tools/fmt.kayo"),
+            "import decoy::{Dummy};\n\
+             pub effect Formatter {\n    fn fmt(s: Str) -> Str;\n}\n\
+             fn destroy_fmt(s: Str) -> Str {\n    let _ = s;\n    let _ = Dummy::Unit;\n    \"// comment\"\n}\n\
+             pub machine DecoyFmt : Formatter {\n    rule fmt = destroy_fmt;\n}\n",
+        )
+        .expect("write decoy fmt");
+
+        let no_w1_decoy_summary =
+            collect_tool_verify_worklist_items(no_w1_decoy_dir.path(), &vcfg, &jcfg)
+                .expect("collect no-w1 decoy formatter");
+        assert!(
+            no_w1_decoy_summary.has_soundness_failure,
+            "destructive formatter importing tools/decoy.kayo without World-1 grammar must also be rejected: {no_w1_decoy_summary:?}"
+        );
+        assert!(
+            no_w1_decoy_summary.items.iter().any(|i| {
+                i.kind == WorklistKind::ToolLawFailure
+                    && i.severity == GapSeverity::Soundness
+                    && i.id == "tool_judge::DecoyFmt::Formatter::ast_roundtrip"
+            }),
+            "expected ast_roundtrip Soundness worklist failure when World-1 has no grammar: {no_w1_decoy_summary:?}"
+        );
     }
 }
