@@ -360,7 +360,6 @@ fn emit_rule_variants(
 fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usize, ctx: &TypeCtx) {
     let mn = &m.name;
     let mut ectx = EmitCtx::new(ctx, TryMode::RuleWhere(idx));
-    ectx.hook_ctx_var = Some("__kayo_hooks".to_owned());
     let mut bound = BTreeSet::new();
     let fail_stmt = format!("break '__rule_{idx}");
     let mut body = String::new();
@@ -694,6 +693,9 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let _ = writeln!(
         out,
         "    pub fn init(tapes: {mn}Tapes, hooks: __KayoHooks) -> Self {{\n        Self {{ steps: vec![{mn}Step {{ tapes, state: {init_st}, event: None }}], hooks }}\n    }}"
+    );
+    out.push_str(
+        "    pub fn __kayo_with_hooks(mut self, hooks: &__KayoHooks) -> Self { self.hooks = hooks.clone(); self }\n",
     );
     let _ = writeln!(
         out,
