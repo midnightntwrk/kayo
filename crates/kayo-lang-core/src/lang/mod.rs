@@ -51,6 +51,7 @@ pub mod stage;
 pub mod stdlib_pure;
 pub mod syntax_tree;
 pub mod token;
+pub mod tool_contract;
 pub mod transform;
 pub mod trivia;
 pub mod typecheck;

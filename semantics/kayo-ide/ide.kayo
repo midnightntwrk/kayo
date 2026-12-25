@@ -38,3 +38,18 @@ pub struct IdeHover {
     span: Option<Span>,
     uri: Option<Str>,
 }
+
+pub effect IdeCore {
+    fn diag(files: List<(Str, Str)>) -> List<IdeDiag>;
+    fn symbols(files: List<(Str, Str)>) -> List<IdeSymbol>;
+    fn refs(files: List<(Str, Str)>) -> List<IdeRef>;
+    law deterministic: forall fs: List<(Str, Str)>. diag(fs) == diag(fs);
+}
+
+pub effect IdeHoverProvider {
+    fn hover(files: List<(Str, Str)>, uri: Str, off: U64) -> Option<IdeHover>;
+}
+
+pub effect IdeFormatProvider {
+    fn fmt(src: Str) -> Str;
+}

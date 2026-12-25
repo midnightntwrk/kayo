@@ -8,6 +8,7 @@ pub mod core_eval;
 pub mod ide_provider;
 pub mod project;
 pub mod reduce;
+pub mod tool_registry;
 
 use core_eval::{EvalOutcome, eval_program};
 
