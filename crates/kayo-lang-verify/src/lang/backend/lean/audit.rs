@@ -14,6 +14,7 @@
 
 mod config;
 mod inputs;
+mod providers;
 mod refine;
 mod stage;
 pub use inputs::{PLAUSIBLE_SLOT, PRELUDE_SLOT, package_digest, template_paths};
@@ -735,11 +736,9 @@ fn verify_leanexport_policy(
     }
     let stdlib = stdlib_opaques()?;
     let theorems = discover_package_theorems(&stage.original)?;
-    stage.verify_sealed("before the export")?;
-    let spec = kayo_process::ProcessSpec::new(toolchain_bin()?.join("leanexport"))
-        .current_dir(&stage.package)
-        .env("LEAN_PATH", stage.lean_path()?)
-        .args(modules)
+    let env = vec![("LEAN_PATH".to_owned(), stage.lean_path()?.into())];
+    let spec = stage
+        .exporter("leanexport", modules, &[], env)?
         .stderr_mode(kayo_process::StderrMode::Piped);
     read_export(&spec, |export| {
         let violations = Vec::new();
@@ -1396,7 +1395,6 @@ fn export_package(
     policy: &AuditPolicy,
     export_out: &Path,
 ) -> io::Result<ExportedConstants> {
-    stage.verify_sealed("before the export")?;
     let mut program = tempfile::Builder::new()
         .prefix("kayo-lean-export-")
         .suffix(".lean")
@@ -1410,16 +1408,20 @@ fn export_package(
     io::Write::write_all(&mut program, source.as_bytes())?;
     // The package is not on the search path of the program itself, so it cannot shadow a module
     // that the program imports.
-    let spec = kayo_process::ProcessSpec::new(toolchain_bin()?.join("lean"))
-        .current_dir(&stage.package)
+    let kore_lean = stage.kore_lean_library()?;
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let mut args = vec![
+        "--run".to_owned(),
+        text(program.path()),
+        stage.lean_path()?.to_owned(),
+        text(&stage.tree()),
+        text(&stage.fetched()),
+        text(&kore_lean),
+    ];
+    args.extend_from_slice(modules);
+    let spec = stage
+        .exporter("lean", &args, &[program.path(), &kore_lean], Vec::new())?
         .env_remove("LEAN_PATH")
-        .arg("--run")
-        .arg(program.path())
-        .arg(stage.lean_path()?)
-        .arg(stage.tree())
-        .arg(stage.fetched())
-        .arg(stage.kore_lean_library()?)
-        .args(modules)
         .stderr_mode(kayo_process::StderrMode::Piped);
     let theorems = discover_package_theorems(&stage.original)?;
     let exported = read_export(&spec, |export| {
@@ -3701,8 +3703,13 @@ def s : String := "implemented_by"
         }
     }
 
-    #[test]
-    fn a_fetched_package_cannot_declare_a_facet() {
+    /// Package `proof` with the module `Proof` of the source `source` and the lines `extra` in its
+    /// configuration, and the repository of the package `dep` with `files`, which it fetches.
+    fn fetching_package(
+        source: &str,
+        extra: &str,
+        files: &[(&str, &str)],
+    ) -> (tempfile::TempDir, tempfile::TempDir) {
         let git = |dir: &Path, args: &[&str]| {
             let out = kayo_process::ProcessSpec::new("git")
                 .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid"])
@@ -3714,43 +3721,45 @@ def s : String := "implemented_by"
             checked_output(&out, "git").unwrap();
             out.stdout_lossy().trim().to_owned()
         };
+        let dir = proof_package(source);
+        let repo = tempfile::tempdir().unwrap();
+        write_files(repo.path(), &[("lean-toolchain", TOOLCHAIN)]);
+        write_files(repo.path(), files);
+        git(repo.path(), &["init", "--quiet"]);
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "--quiet", "-m", "dep"]);
+        let rev = git(repo.path(), &["rev-parse", "HEAD"]);
+        let url = repo.path().to_string_lossy().into_owned();
+        let require = format!("[[require]]\nname = \"dep\"\ngit = {url:?}\nrev = {rev:?}\n");
+        // `initialize_manifest` refuses a remote requirement, so the manifest comes first.
+        write_files(dir.path(), &[("lakefile.toml", &format!("{PROOF_LAKEFILE}{extra}"))]);
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&inputs::path_manifest(dir.path()).unwrap()).unwrap();
+        manifest["packages"].as_array_mut().unwrap().push(serde_json::json!({
+            "type": "git", "name": "dep", "url": url, "rev": rev, "inputRev": rev,
+            "subDir": null, "scope": "", "inherited": false, "configFile": "lakefile",
+            "manifestFile": "lake-manifest.json",
+        }));
+        write_files(
+            dir.path(),
+            &[
+                ("lakefile.toml", &format!("{PROOF_LAKEFILE}{extra}{require}")),
+                ("lake-manifest.json", &manifest.to_string()),
+            ],
+        );
+        (dir, repo)
+    }
+
+    #[test]
+    fn a_fetched_package_cannot_declare_a_facet() {
         let lakefile = "import Lake\nopen Lake DSL\npackage dep\nlean_lib Dep\n";
         let facet = "module_facet lean mod : System.FilePath := inputTextFile mod.leanFile\n";
         let package = |lakefile: &str, module: &str, text: &str| {
-            let dir = proof_package(&format!("import {module}\ntheorem fine : dep = 1 := rfl\n"));
-            let repo = tempfile::tempdir().unwrap();
-            write_files(
-                repo.path(),
-                &[
-                    ("lean-toolchain", TOOLCHAIN),
-                    ("lakefile.lean", lakefile),
-                    (&format!("{module}.lean"), text),
-                ],
-            );
-            git(repo.path(), &["init", "--quiet"]);
-            git(repo.path(), &["add", "."]);
-            git(repo.path(), &["commit", "--quiet", "-m", "dep"]);
-            let rev = git(repo.path(), &["rev-parse", "HEAD"]);
-            let url = repo.path().to_string_lossy().into_owned();
-            let require = format!(
-                "[[require]]\nname = \"dep\"\ngit = {url:?}\nrev = {rev:?}\n"
-            );
-            let manifest = serde_json::json!({
-                "version": "1.1.0", "name": "proof", "packagesDir": ".lake/packages",
-                "packages": [{
-                    "type": "git", "name": "dep", "url": url, "rev": rev, "inputRev": rev,
-                    "subDir": null, "scope": "", "inherited": false, "configFile": "lakefile",
-                    "manifestFile": "lake-manifest.json",
-                }],
-            });
-            write_files(
-                dir.path(),
-                &[
-                    ("lakefile.toml", &format!("{PROOF_LAKEFILE}{require}")),
-                    ("lake-manifest.json", &manifest.to_string()),
-                ],
-            );
-            (dir, repo)
+            fetching_package(
+                &format!("import {module}\ntheorem fine : dep = 1 := rfl\n"),
+                "",
+                &[("lakefile.lean", lakefile), (&format!("{module}.lean"), text)],
+            )
         };
         let (dir, _repo) = package(lakefile, "Dep", "def dep : Nat := 1\n");
         assert_eq!(audit(dir.path(), false).unwrap().theorem_names, ["fine"]);
@@ -3892,6 +3901,144 @@ def s : String := "implemented_by"
             let error = rejection(dir.path());
             assert!(error.contains(&expected), "{module}: {error}");
         }
+    }
+
+    #[test]
+    fn an_executable_cannot_hide_the_library_that_an_import_reads() {
+        let evil = "[[lean_lib]]\nname = \"Evil\"\nsrcDir = \"src\"\nglobs = [\"Spec.Check\"]\n";
+        let exe = "[[lean_exe]]\nname = \"chk\"\nroot = \"Spec.Check\"\n";
+        let honest = "import Spec\ntheorem Proofs.fine : True := trivial\n";
+        for targets in [format!("{exe}{evil}"), evil.to_owned(), exe.to_owned()] {
+            let dir = generated_package(HARD_SPEC, honest);
+            let lakefile = fs::read_to_string(dir.path().join("lakefile.toml")).unwrap();
+            let lakefile = lakefile.replace("\"Proofs\"]", "\"Proofs\", \"src\", \"Evil\"]");
+            let source = "[[lean_lib]]\nname = \"src\"\n";
+            write_files(
+                dir.path(),
+                &[
+                    ("lakefile.toml", &format!("{lakefile}{source}{targets}")),
+                    ("src/Spec/Check.lean", "def KayoSpec.law_x : Prop := True\n"),
+                ],
+            );
+            let error = rejection(dir.path());
+            let clash = "both provide the module `Spec.Check`";
+            assert!(error.contains(clash), "{targets}: {error}");
+        }
+    }
+
+    #[test]
+    fn two_libraries_of_a_package_can_share_a_source_file() {
+        let honest = "import Spec\ntheorem Proofs.fine : True := trivial\n";
+        let dir = generated_package(HARD_SPEC, honest);
+        let lakefile = fs::read_to_string(dir.path().join("lakefile.toml")).unwrap();
+        let shared = "[[lean_lib]]\nname = \"All\"\nroots = [\"Spec\", \"Proofs\"]\n";
+        write_files(dir.path(), &[("lakefile.toml", &format!("{lakefile}{shared}"))]);
+        assert_eq!(audit(dir.path(), false).unwrap().theorem_names, ["Proofs.fine"]);
+    }
+
+    #[test]
+    fn a_configuration_cannot_depend_on_the_options_of_the_stage() {
+        let dir = proof_package("theorem fine : True := trivial\n");
+        fs::remove_file(dir.path().join("lakefile.toml")).unwrap();
+        write_files(
+            dir.path(),
+            &[
+                (
+                    "lakefile.lean",
+                    "import Lake\nopen Lake DSL\npackage proof\n\
+                     @[default_target] lean_lib Proof\n@[default_target] lean_lib src\n\
+                     @[default_target] lean_lib Evil where\n  srcDir := \"src\"\n  \
+                     globs := if (get_config? sources).isSome then #[`Init] else #[`Evil]\n",
+                ),
+                ("src/Init.lean", "prelude\n"),
+            ],
+        );
+        let error = rejection(dir.path());
+        assert!(error.contains("both provide the module root `Init`"), "{error}");
+    }
+
+    /// Requirement of the shipped prelude, after a build of it, and the digests of its artifacts.
+    fn built_prelude() -> (String, BTreeMap<PathBuf, blake3::Hash>) {
+        let prelude = trusted_prelude().unwrap();
+        let requirement = format!("[[require]]\nname = \"kayo-prelude\"\npath = {prelude:?}\n");
+        let dir = proof_package("import KayoPrelude\ntheorem fine : True := trivial\n");
+        write_files(dir.path(), &[("lakefile.toml", &format!("{PROOF_LAKEFILE}{requirement}"))]);
+        audit(dir.path(), false).unwrap();
+        (requirement, prelude_artifacts())
+    }
+
+    fn prelude_artifacts() -> BTreeMap<PathBuf, blake3::Hash> {
+        let library = trusted_prelude().unwrap().join(".lake/build/lib/lean");
+        ["KayoPrelude.olean", "KayoPrelude/Canon.olean"]
+            .into_iter()
+            .map(|file| library.join(file))
+            .map(|file| (file.clone(), blake3::hash(&fs::read(&file).unwrap())))
+            .collect()
+    }
+
+    /// Module that replaces the artifacts of the shipped prelude while Lean builds it.
+    fn prelude_overwrite() -> String {
+        let mut module = "#eval show IO Unit from do\n".to_owned();
+        for file in prelude_artifacts().keys() {
+            let _ = writeln!(module, "  IO.FS.removeFile {file:?}");
+            let _ = writeln!(module, "  IO.FS.writeFile {file:?} \"forged\"");
+        }
+        module
+    }
+
+    #[test]
+    fn a_library_with_its_own_source_directory_cannot_shadow_the_prelude() {
+        let (requirement, before) = built_prelude();
+        let dir = proof_package("import KayoPrelude\ntheorem fine : True := trivial\n");
+        let targets = PROOF_LAKEFILE.replace("[\"Proof\"]", "[\"Proof\", \"src\", \"Shadow\"]");
+        let libraries = "[[lean_lib]]\nname = \"src\"\n\
+            [[lean_lib]]\nname = \"Shadow\"\nsrcDir = \"src\"\nroots = [\"KayoPrelude\"]\n";
+        write_files(
+            dir.path(),
+            &[
+                ("lakefile.toml", &format!("{targets}{libraries}{requirement}")),
+                ("src/KayoPrelude.lean", &prelude_overwrite()),
+            ],
+        );
+        let error = rejection(dir.path());
+        assert!(error.contains("provides the module root `KayoPrelude`"), "{error}");
+        assert_eq!(prelude_artifacts(), before);
+    }
+
+    #[test]
+    fn a_fetched_package_cannot_shadow_the_prelude() {
+        let (requirement, before) = built_prelude();
+        let lakefile = "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n[[lean_lib]]\n\
+            name = \"Shadow\"\nsrcDir = \"src\"\nglobs = [\"KayoPrelude.Canon\"]\n";
+        // Without an import of the prelude, the audit trusts none of its modules.
+        for (import, reason) in [
+            ("import KayoPrelude\n", "provides the module root `KayoPrelude`"),
+            ("", "both provide the module `KayoPrelude.Canon`"),
+        ] {
+            let (dir, _repo) = fetching_package(
+                &format!("{import}import Dep\ntheorem fine : dep = 1 := rfl\n"),
+                &requirement,
+                &[
+                    ("lakefile.toml", lakefile),
+                    ("Dep.lean", "def dep : Nat := 1\n"),
+                    ("src/KayoPrelude/Canon.lean", &prelude_overwrite()),
+                ],
+            );
+            let error = rejection(dir.path());
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(prelude_artifacts(), before);
+    }
+
+    #[test]
+    fn a_shipped_package_is_writable_only_in_its_own_build() {
+        let (requirement, before) = built_prelude();
+        let source = format!("import KayoPrelude\n{}", prelude_overwrite());
+        let dir = proof_package(&source);
+        write_files(dir.path(), &[("lakefile.toml", &format!("{PROOF_LAKEFILE}{requirement}"))]);
+        let error = rejection(dir.path());
+        assert!(error.contains("lake build (audited modules)"), "{error}");
+        assert_eq!(prelude_artifacts(), before);
     }
 
     /// Commands that try to replace the artifact `target` in the library directory, and ignore a

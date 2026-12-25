@@ -9,18 +9,24 @@
 //!
 //! Lean runs code of a module while it builds it, so every build runs in the sandbox, and in an
 //! order that keeps the artifacts with trusted statements out of reach of handwritten modules:
-//! 1. the modules of the packages that Kayo ships, in place;
-//! 2. the generated modules, with the shipped packages read-only;
+//! 1. the modules of each package that Kayo ships, in place, from a workspace with only that
+//!    package and its requirements;
+//! 2. the generated modules;
 //! 3. the challenge of a comparison and the modules that it imports;
 //! 4. the other handwritten modules.
 //!
-//! All artifacts of the earlier steps are read-only in each step.
+//! All artifacts of the earlier steps are read-only in each step. A shipped package is writable
+//! only in its own build.
+//!
+//! Before the first step, [`Stage::check_providers`] reads the configurations that Lake loads and
+//! fails when they do not determine the file of each module.
 //!
 //! The digests of those artifacts are checked again before each use of the build.
 
 use super::{
     AuditPolicy, GENERATED, SHIPPED_PACKAGES, SpecRoot, TOOLCHAIN, checked_output, config, inputs,
-    lake_command, lean_code, private_cache, proc_err, refine, toolchain_bin, uses_sources_config,
+    lake_command, lean_code, private_cache, proc_err, providers, refine, toolchain_bin,
+    uses_sources_config,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -372,36 +378,12 @@ fn toolchain_roots() -> io::Result<BTreeSet<String>> {
     Ok(roots)
 }
 
-/// Fail when the package in `dir` with the modules `modules` can own a module under one of the
-/// toolchain roots `reserved`.
-///
-/// Lake resolves each import in the packages first, also the implicit one of `Init`, so such a
-/// module would run in the build of the trusted modules.
-fn refuse_toolchain_roots(
-    dir: &Path,
-    modules: &ModuleFiles,
-    reserved: &BTreeSet<String>,
-) -> io::Result<()> {
-    let declared = inputs::library_roots(dir)?;
-    let mut roots = modules
-        .keys()
-        .map(|module| module.split('.').next().unwrap_or(module))
-        .chain(declared.iter().map(String::as_str));
-    roots.find(|root| reserved.contains(*root)).map_or(Ok(()), |root| {
-        Err(Error::other(format!(
-            "the package {} and the Lean toolchain both provide the module root `{root}`",
-            dir.display()
-        )))
-    })
-}
-
 /// The packages that `root` requires by path: those that its audit covers, and those that Kayo
 /// ships.
 ///
 /// # Errors
 /// Fails when two of the packages, or one of them and `root`, provide the same module, when a
 /// package has no module, and when it contains a package that nothing requires.
-/// Fails for a module under a root of the Lean toolchain, except in a shipped package.
 /// Fails too when `policy` exempts a module of a dependency from the isolation of `KoreLean`.
 fn dependencies(
     root: &Path,
@@ -410,8 +392,6 @@ fn dependencies(
     policy: &AuditPolicy,
 ) -> io::Result<(Vec<Dependency>, Vec<Dependency>)> {
     let shipped = shipped_packages();
-    let reserved = toolchain_roots()?;
-    refuse_toolchain_roots(root, modules, &reserved)?;
     let required: BTreeSet<&Path> = paths.values().map(PathBuf::as_path).collect();
     let nested = |dir: &Path| {
         if dir == root || required.contains(dir) {
@@ -437,9 +417,6 @@ fn dependencies(
                 "the required package {} has no Lean modules",
                 dir.display()
             )));
-        }
-        if !ships {
-            refuse_toolchain_roots(dir, &modules, &reserved)?;
         }
         for module in modules.keys() {
             if let Some(other) = providers.insert(module.clone(), dir) {
@@ -619,6 +596,8 @@ pub struct Stage {
     shipped: Vec<Dependency>,
     /// Packages that the stage cloned.
     remotes: Vec<Dependency>,
+    /// Directory that Lake uses for each required package, by name.
+    packages: BTreeMap<String, PathBuf>,
     manifest: serde_json::Map<String, Value>,
     built: OnceLock<Build>,
 }
@@ -629,6 +608,23 @@ struct Build {
     lean_path: String,
     /// Digests of the artifacts that no handwritten module may change.
     sealed: BTreeMap<PathBuf, blake3::Hash>,
+}
+
+/// Modules that are built and sealed, and the digests of all sealed artifacts.
+struct Trusted {
+    modules: BTreeSet<String>,
+    sealed: BTreeMap<PathBuf, blake3::Hash>,
+}
+
+/// The build of one package that Kayo ships.
+struct ShippedBuild {
+    dir: PathBuf,
+    /// Modules to build.
+    modules: Vec<String>,
+    /// Directories of the package and of all packages that it requires.
+    members: BTreeSet<PathBuf>,
+    /// Those of the members that Kayo does not ship.
+    audited: Vec<PathBuf>,
 }
 
 impl Stage {
@@ -665,6 +661,7 @@ impl Stage {
             dependencies,
             shipped,
             remotes: Vec::new(),
+            packages: BTreeMap::new(),
             manifest: serde_json::Map::new(),
             built: OnceLock::new(),
         };
@@ -691,7 +688,7 @@ impl Stage {
         for remote in &remotes {
             let dir = remote.fetch(&stage.fetched(), &stage.original)?;
             let modules = library_modules(&dir)?;
-            stage.refuse_shadows(&remote.name, &dir, &modules)?;
+            stage.refuse_shadows(&remote.name, &modules)?;
             packages.insert(remote.name.clone(), dir.clone());
             stage.remotes.push(Dependency { dir, modules });
         }
@@ -710,6 +707,7 @@ impl Stage {
         }
         write_manifest(&stage.package, &manifest)?;
         stage.manifest = manifest;
+        stage.packages = packages;
         Ok(stage)
     }
 
@@ -743,9 +741,8 @@ impl Stage {
     }
 
     /// Fail when a module of the package `name`, fetched to `fetched`, is also one of an audited or
-    /// shipped package, or is under a root of the Lean toolchain.
-    fn refuse_shadows(&self, name: &str, fetched: &Path, modules: &ModuleFiles) -> io::Result<()> {
-        refuse_toolchain_roots(fetched, modules, &toolchain_roots()?)?;
+    /// shipped package.
+    fn refuse_shadows(&self, name: &str, modules: &ModuleFiles) -> io::Result<()> {
         let shipped = self.shipped.iter().map(|package| (&package.dir, &package.modules));
         for (dir, own) in self.audited_packages().chain(shipped) {
             if let Some(module) = modules.keys().find(|module| own.contains_key(*module)) {
@@ -833,10 +830,11 @@ impl Stage {
         Ok(self.lake(dir))
     }
 
-    /// Run Lake for the staged package in the sandbox, where only `writable` can change, and not
-    /// `sealed` inside it. Returns the standard output.
+    /// Run Lake in the directory `dir` of the stage in the sandbox, where only `writable` can
+    /// change, and not `sealed` inside it. Returns the standard output.
     fn sandboxed(
         &self,
+        dir: &Path,
         label: &str,
         args: &[String],
         writable: Vec<PathBuf>,
@@ -845,20 +843,48 @@ impl Stage {
         for dir in &writable {
             fs::create_dir_all(dir)?;
         }
-        let mut readable = vec![self.workspace.clone()];
-        readable.extend(self.shipped.iter().map(|package| package.dir.clone()));
         let mounts = refine::LakeMounts {
-            readable,
+            readable: self.readable(),
             writable,
             sealed,
             env: self.lake_env(),
             ..refine::LakeMounts::default()
         };
         let lake = toolchain_bin()?.join("lake");
-        let (spec, _) = refine::sandboxed_command(&self.package, &lake, args, &[], &self.cache(), &mounts)?;
+        let (spec, _) = refine::sandboxed_command(dir, &lake, args, &[], &self.cache(), &mounts)?;
         let out = spec.timeout(BUILD_TIMEOUT).run().map_err(proc_err)?;
         checked_output(&out, label)?;
         Ok(out.stdout_lossy())
+    }
+
+    /// Directories that a command for the stage reads.
+    fn readable(&self) -> Vec<PathBuf> {
+        let shipped = self.shipped.iter().map(|package| package.dir.clone());
+        std::iter::once(self.workspace.clone()).chain(shipped).collect()
+    }
+
+    /// Command of the toolchain executable `tool` that reads the artifacts of the build, in the
+    /// sandbox with nothing writable, after a check of those with trusted statements. It can also
+    /// read `inputs`, and has the environment `env`.
+    pub(super) fn exporter(
+        &self,
+        tool: &str,
+        args: &[String],
+        inputs: &[&Path],
+        env: Vec<(String, OsString)>,
+    ) -> io::Result<kayo_process::ProcessSpec> {
+        self.verify_sealed("before the export")?;
+        let mut readable = self.readable();
+        readable.extend(inputs.iter().filter(|input| input.exists()).map(|&input| input.to_owned()));
+        let mounts = refine::LakeMounts {
+            readable,
+            env,
+            ..refine::LakeMounts::default()
+        };
+        let tool = toolchain_bin()?.join(tool);
+        let (spec, _) =
+            refine::sandboxed_command(&self.package, &tool, args, &[], &self.cache(), &mounts)?;
+        Ok(spec)
     }
 
     /// Copies of the Lean sources of the audited packages.
@@ -932,47 +958,312 @@ impl Stage {
             None => BTreeSet::new(),
         };
         let shipped = self.shipped_modules()?;
+        self.check_providers(&shipped, &generated, &challenge)?;
         let lean_path = self.locate()?;
 
-        let builds: Vec<PathBuf> =
-            self.staged_packages().map(|(dir, _)| dir.join(BUILD)).collect();
-        let lake_build = |step: &str, modules: &[String], writable, sealed| {
-            if modules.is_empty() {
-                return Ok(());
-            }
-            let mut args = vec!["build".to_owned()];
-            args.extend(super::module_targets(modules));
-            self.sandboxed(&format!("lake build ({step} modules)"), &args, writable, sealed)?;
-            Ok::<(), Error>(())
-        };
-        let mut writable = builds.clone();
-        writable.extend(self.shipped.iter().map(|package| package.dir.join(BUILD)));
-        lake_build("shipped", &shipped, writable, Vec::new())?;
-        let mut sealed = self.seal(&shipped)?;
-        let mut trusted = BTreeSet::new();
-        for (step, modules) in [("generated", generated), ("challenge", challenge)] {
-            let names: Vec<String> = modules.difference(&trusted).cloned().collect();
-            let mounts = self.sealed_mounts(&trusted, sealed.keys());
-            lake_build(step, &names, builds.clone(), mounts)?;
-            let now = self.seal(&shipped)?;
-            if let Some((path, _)) = sealed.iter().find(|(path, hash)| now.get(*path) != Some(hash))
-            {
-                return Err(Error::other(format!(
-                    "the build of the {step} modules changed {}",
-                    path.display()
-                )));
-            }
-            sealed = now;
-            trusted.extend(modules);
+        let mut packages = self.shipped_packages(&shipped)?;
+        let mixed = packages.split_off(packages.partition_point(|package| package.audited.is_empty()));
+        for package in &packages {
+            self.build_shipped(package)?;
         }
-        let mounts = self.sealed_mounts(&trusted, sealed.keys());
-        lake_build("audited", &modules, builds, mounts)?;
+        let ready: Vec<String> =
+            packages.into_iter().flat_map(|package| package.modules).collect();
+        let mut trusted = Trusted {
+            modules: BTreeSet::new(),
+            sealed: self.seal(&ready)?,
+        };
+        if !mixed.is_empty() {
+            let support = self.shipped_support(&mixed, &generated)?;
+            self.build_trusted("generated", support, &ready, &mut trusted)?;
+            for package in &mixed {
+                self.build_shipped(package)?;
+            }
+            self.reseal("shipped", &shipped, &mut trusted)?;
+        }
+        self.build_trusted("generated", generated, &shipped, &mut trusted)?;
+        self.build_trusted("challenge", challenge, &shipped, &mut trusted)?;
+        self.build_staged("audited", &modules, &trusted)?;
 
-        let build = Build { lean_path, sealed };
+        let build = Build {
+            lean_path,
+            sealed: trusted.sealed,
+        };
         build.verify("the build of the handwritten modules")?;
         self.verify_artifacts(&build.lean_path, &shipped)?;
         let _ = self.built.set(build);
         Ok(())
+    }
+
+    /// Build `modules` in the stage, where the artifacts in `trusted` and all shipped packages are
+    /// read-only.
+    fn build_staged(&self, step: &str, modules: &[String], trusted: &Trusted) -> io::Result<()> {
+        if modules.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec!["build".to_owned()];
+        args.extend(super::module_targets(modules));
+        let writable = self.staged_packages().map(|(dir, _)| dir.join(BUILD)).collect();
+        let sealed = self.sealed_mounts(&trusted.modules, trusted.sealed.keys());
+        let label = format!("lake build ({step} modules)");
+        self.sandboxed(&self.package, &label, &args, writable, sealed)?;
+        Ok(())
+    }
+
+    /// Build those of `modules` that `trusted` lacks, and add them to it. `shipped` are the
+    /// shipped modules that are already built.
+    fn build_trusted(
+        &self,
+        step: &str,
+        modules: BTreeSet<String>,
+        shipped: &[String],
+        trusted: &mut Trusted,
+    ) -> io::Result<()> {
+        let names: Vec<String> = modules.difference(&trusted.modules).cloned().collect();
+        self.build_staged(step, &names, trusted)?;
+        self.reseal(step, shipped, trusted)?;
+        trusted.modules.extend(modules);
+        Ok(())
+    }
+
+    /// Seal the artifacts that the step `step` added.
+    ///
+    /// # Errors
+    /// Fails when the step changed an artifact that was already sealed.
+    fn reseal(&self, step: &str, shipped: &[String], trusted: &mut Trusted) -> io::Result<()> {
+        let now = self.seal(shipped)?;
+        if let Some((path, _)) =
+            trusted.sealed.iter().find(|(path, hash)| now.get(*path) != Some(hash))
+        {
+            return Err(Error::other(format!(
+                "the build of the {step} modules changed {}",
+                path.display()
+            )));
+        }
+        trusted.sealed = now;
+        Ok(())
+    }
+
+    /// The packages that provide the shipped modules `needed`, each after those that it requires,
+    /// and those with a requirement that Kayo does not ship last.
+    fn shipped_packages(&self, needed: &[String]) -> io::Result<Vec<ShippedBuild>> {
+        let mut builds = Vec::new();
+        for package in &self.shipped {
+            let modules: Vec<String> =
+                needed.iter().filter(|name| package.modules.contains_key(*name)).cloned().collect();
+            if modules.is_empty() {
+                continue;
+            }
+            let required = inputs::requirements(&package.dir)?;
+            if let Some(name) = required.fetched.first() {
+                return Err(Error::other(format!(
+                    "the shipped package {} requires the remote package `{name}`",
+                    package.dir.display()
+                )));
+            }
+            let mut members: BTreeSet<PathBuf> =
+                required.paths.values().map(|dir| self.resolved(dir)).collect();
+            members.insert(package.dir.clone());
+            let ships = |dir: &PathBuf| self.shipped.iter().any(|package| package.dir == *dir);
+            let audited = members.iter().filter(|dir| !ships(dir)).cloned().collect();
+            builds.push(ShippedBuild {
+                dir: package.dir.clone(),
+                modules,
+                members,
+                audited,
+            });
+        }
+        builds.sort_by_key(|build| (!build.audited.is_empty(), build.members.len()));
+        Ok(builds)
+    }
+
+    /// The generated modules that the shipped packages `builds` import, directly or through
+    /// others.
+    ///
+    /// # Errors
+    /// Fails when they import another module that Kayo does not ship: its code would run while the
+    /// artifacts of a shipped package are writable.
+    fn shipped_support(
+        &self,
+        builds: &[ShippedBuild],
+        generated: &BTreeSet<String>,
+    ) -> io::Result<BTreeSet<String>> {
+        let mut support = BTreeSet::new();
+        for package in &self.shipped {
+            let built = builds.iter().filter(|build| build.dir == package.dir);
+            for module in built.flat_map(|build| &build.modules) {
+                let Some(file) = package.modules.get(module) else {
+                    continue;
+                };
+                for import in imports(&fs::read_to_string(file)?) {
+                    support.extend(self.import_closure(&import)?.into_keys());
+                }
+            }
+        }
+        if let Some(module) = support.iter().find(|module| !generated.contains(*module)) {
+            return Err(Error::other(format!(
+                "a shipped package imports `{module}`, which is not generated"
+            )));
+        }
+        Ok(support)
+    }
+
+    /// Build a shipped package in place, from a workspace with only the package and its
+    /// requirements, where no other package is writable.
+    fn build_shipped(&self, build: &ShippedBuild) -> io::Result<()> {
+        let names = self.packages.iter().filter(|(_, dir)| build.members.contains(*dir));
+        let members: Vec<(&String, &PathBuf)> = names.collect();
+        let name = members
+            .iter()
+            .find(|(_, dir)| **dir == build.dir)
+            .map(|(name, _)| name.as_str())
+            .ok_or_else(|| Error::other(format!("{} is not required", build.dir.display())))?;
+        let workspace = self.workspace.join("shipped").join(name);
+        fs::create_dir_all(&workspace)?;
+        fs::write(workspace.join("lean-toolchain"), format!("{TOOLCHAIN}\n"))?;
+        let requirements: Vec<Value> = members
+            .iter()
+            .map(|(name, dir)| serde_json::json!({ "name": name, "path": dir }))
+            .collect();
+        let config = serde_json::json!({ "name": "kayo-shipped", "require": requirements });
+        let config = toml::to_string(&config).map_err(Error::other)?;
+        fs::write(workspace.join("lakefile.toml"), config)?;
+        let packages: Vec<Value> =
+            members.iter().map(|(name, dir)| path_entry(name, dir)).collect();
+        let manifest = serde_json::json!({
+            "version": "1.3.0",
+            "packagesDir": ".lake/packages",
+            "packages": packages,
+            "name": "«kayo-shipped»",
+            "lakeDir": ".lake",
+            "fixedToolchain": false,
+        });
+        fs::write(workspace.join("lake-manifest.json"), manifest.to_string())?;
+
+        let mut args = vec!["build".to_owned()];
+        args.extend(super::module_targets(&build.modules));
+        let writable = vec![workspace.join(".lake"), build.dir.join(BUILD)];
+        let label = format!("lake build (shipped package `{name}`)");
+        self.sandboxed(&workspace, &label, &args, writable, Vec::new())?;
+        Ok(())
+    }
+
+    /// Check that the staged configurations give each module one provider, which builds it from
+    /// the file that the audit covers.
+    ///
+    /// # Errors
+    /// Fails when a target can own a module under a root of the toolchain, or under a root of the
+    /// trusted modules `shipped`, `generated` and `challenge` that its package does not own.
+    /// Fails when a module has two providers, with two exceptions. Two libraries of one package can
+    /// provide it from the same file: the library `Spec` that Kayo emits has every module of
+    /// `-Ksources` as a root. Two executables of different packages can have the same root, because
+    /// no module can import it.
+    fn check_providers(
+        &self,
+        shipped: &[String],
+        generated: &BTreeSet<String>,
+        challenge: &BTreeSet<String>,
+    ) -> io::Result<()> {
+        let reserved = toolchain_roots()?;
+        let top = |module: &str| module.split('.').next().unwrap_or(module).to_owned();
+        let trusted_roots: BTreeSet<String> =
+            shipped.iter().chain(generated).chain(challenge).map(|module| top(module)).collect();
+        let mut packages = Vec::new();
+        let mut names = BTreeSet::new();
+        for (dir, modules) in self.staged_packages() {
+            let providers = providers::read(&dir)?;
+            let owned: BTreeSet<String> = modules
+                .keys()
+                .filter(|module| generated.contains(*module) || challenge.contains(*module))
+                .map(|module| top(module))
+                .collect();
+            let declared = providers.iter().flat_map(providers::Provider::top_levels);
+            let present = modules.keys().map(|module| top(module));
+            for root in declared.map(str::to_owned).chain(present) {
+                if reserved.contains(&root) {
+                    return Err(Error::other(format!(
+                        "the package {} and the Lean toolchain both provide the module root `{root}`",
+                        dir.display()
+                    )));
+                }
+                if trusted_roots.contains(&root) && !owned.contains(&root) {
+                    return Err(Error::other(format!(
+                        "the package {} provides the module root `{root}` of trusted modules in \
+                         another package",
+                        dir.display()
+                    )));
+                }
+            }
+            for provider in &providers {
+                provider.sources(&mut names)?;
+            }
+            names.extend(modules.keys().cloned());
+            packages.push((dir, modules, providers));
+        }
+        names.extend(self.shipped.iter().flat_map(|package| package.modules.keys().cloned()));
+
+        for module in &names {
+            let mut found: Vec<(&Path, &providers::Provider)> = Vec::new();
+            for (dir, _, providers) in &packages {
+                let own = providers.iter().filter(|provider| provider.provides(module));
+                found.extend(own.map(|provider| (dir.as_path(), provider)));
+            }
+            let ships = self.shipped.iter().find(|package| package.modules.contains_key(module));
+            if let (Some(package), Some((dir, provider))) = (ships, found.first()) {
+                return Err(Error::other(format!(
+                    "{} of {} and the shipped package {} both provide the module `{module}`",
+                    provider.label(),
+                    dir.display(),
+                    package.dir.display()
+                )));
+            }
+            for (at, (dir, provider)) in found.iter().enumerate() {
+                let clash = found[at + 1..].iter().find(|(other_dir, other)| {
+                    match (provider.executable, other.executable) {
+                        (true, true) => dir == other_dir,
+                        (false, false) => {
+                            dir != other_dir || provider.source(module) != other.source(module)
+                        }
+                        _ => true,
+                    }
+                });
+                if let Some((other_dir, other)) = clash {
+                    return Err(Error::other(format!(
+                        "{} of {} and {} of {} both provide the module `{module}`",
+                        provider.label(),
+                        dir.display(),
+                        other.label(),
+                        other_dir.display()
+                    )));
+                }
+            }
+            for (dir, modules, _) in &packages {
+                let Some(file) = modules.get(module).map(|file| self.staged_file(file)) else {
+                    continue;
+                };
+                // The executable of another package does not provide the module of this one.
+                let foreign = |owner: &Path, provider: &providers::Provider| {
+                    provider.executable && owner != dir.as_path()
+                };
+                let sources = found
+                    .iter()
+                    .filter(|(owner, provider)| !foreign(owner, provider))
+                    .map(|(_, provider)| provider.source(module));
+                if let Some(source) = sources.into_iter().find(|source| *source != file) {
+                    return Err(misplaced(module, &source, &file));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Location in the stage of the source `file` of a module: that of its copy, or `file` itself
+    /// in a fetched package.
+    fn staged_file(&self, file: &Path) -> PathBuf {
+        if file.starts_with(&self.workspace) {
+            file.to_owned()
+        } else {
+            self.mirror(file)
+        }
     }
 
     /// The finished build.
@@ -1202,7 +1493,7 @@ impl Stage {
         // Lake compiles the configuration of a shipped package into the workspace.
         let writable = || vec![self.package.join(".lake")];
         let located =
-            self.sandboxed("lake query (audited modules)", &args, writable(), Vec::new())?;
+            self.sandboxed(&self.package, "lake query (audited modules)", &args, writable(), Vec::new())?;
         let lines: Vec<&str> = located.lines().collect();
         if lines.len() != expected.len() {
             return Err(Error::other(format!(
@@ -1214,15 +1505,11 @@ impl Stage {
         for ((module, file), lean) in expected.into_iter().zip(lines) {
             let source = Path::new(lean).canonicalize()?;
             if source != self.mirror(file) {
-                return Err(Error::other(format!(
-                    "Lake builds the module `{module}` from {} instead of {}",
-                    source.display(),
-                    file.display()
-                )));
+                return Err(misplaced(module, &source, file));
             }
         }
         let args = ["env", "printenv", "LEAN_PATH"].map(str::to_owned);
-        let printed = self.sandboxed("lake env", &args, writable(), Vec::new())?;
+        let printed = self.sandboxed(&self.package, "lake env", &args, writable(), Vec::new())?;
         Ok(printed.lines().last().unwrap_or_default().to_owned())
     }
 
@@ -1333,6 +1620,14 @@ impl Build {
         }
         Ok(())
     }
+}
+
+fn misplaced(module: &str, source: &Path, expected: &Path) -> Error {
+    Error::other(format!(
+        "Lake builds the module `{module}` from {} instead of {}",
+        source.display(),
+        expected.display()
+    ))
 }
 
 fn path_entry(name: &str, dir: &Path) -> Value {

@@ -396,11 +396,6 @@ pub(super) fn executable_roots(dir: &Path) -> io::Result<BTreeSet<String>> {
     Ok(PackageInputs::load(dir)?.executable_roots)
 }
 
-/// First component of each module name that a library of the package in `dir` can own.
-pub(super) fn library_roots(dir: &Path) -> io::Result<BTreeSet<String>> {
-    Ok(PackageInputs::load(dir)?.library_roots)
-}
-
 /// Records the local inputs declared by the Lake input at `rel` (relative to `root`).
 ///
 /// Nested subpackage configurations resolve their paths against their own directory, so every
