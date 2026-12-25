@@ -1,5 +1,6 @@
-import ast::{KoreApp, KoreModule, KorePattern, KoreSentence, KoreSort};
-import pretty::{print_lit};
+import ast::{KoreApp, KoreElemVar, KoreModule, KorePattern, KoreSentence, KoreSetVar, KoreSort};
+import helpers::{join};
+import pretty::{print_app, print_lit, print_pat, print_sort};
 import signature::{children};
 
 pub const T691: Str = "kk:t691-assoc-chain";
@@ -149,4 +150,259 @@ pub fn norm_modules(mods: List<KoreModule>) -> List<KoreModule> {
     List::map(mods, |m| match m {
         KoreModule::Module(n, ss, attrs) => KoreModule::Module(n, norm_sentences(ss), norm_attrs(attrs)),
     })
+}
+
+struct AlphaEnv {
+    sorts: Map<Str, Str>,
+    elems: Map<Str, Str>,
+    sets: Map<Str, Str>,
+    next_s: Int,
+    next_e: Int,
+    next_v: Int,
+}
+
+fn empty_alpha() -> AlphaEnv {
+    new AlphaEnv {
+        sorts: Map::empty(),
+        elems: Map::empty(),
+        sets: Map::empty(),
+        next_s: 0,
+        next_e: 0,
+        next_v: 0,
+    }
+}
+
+partial fn alpha_sort(env: AlphaEnv, s: KoreSort) -> (KoreSort, AlphaEnv) {
+    match s {
+        KoreSort::Var(n) => match Map::get(env.sorts, n) {
+            Option::Some(m) => (KoreSort::Var(m), env),
+            Option::None => {
+                let m = "#s" ++ Int::to_str(env.next_s);
+                (KoreSort::Var(m), new AlphaEnv { ..env, sorts: Map::insert(env.sorts, n, m), next_s: env.next_s + 1 })
+            },
+        },
+        KoreSort::App(n, ss) => {
+            let (css, env1) = alpha_sorts(env, ss);
+            (KoreSort::App(n, css), env1)
+        },
+    }
+}
+
+partial fn alpha_sorts(env: AlphaEnv, ss: List<KoreSort>) -> (List<KoreSort>, AlphaEnv) {
+    List::fold(ss, ([], env), |(acc, e), s| {
+        let (cs, e1) = alpha_sort(e, s);
+        (List::push(acc, cs), e1)
+    })
+}
+
+fn alpha_elem(env: AlphaEnv, v: KoreElemVar) -> (KoreElemVar, AlphaEnv) {
+    match v {
+        KoreElemVar::ElemVar(n, s) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let k = n ++ ":" ++ print_sort(cs);
+            match Map::get(e1.elems, k) {
+                Option::Some(m) => (KoreElemVar::ElemVar(m, cs), e1),
+                Option::None => {
+                    let m = "#e" ++ Int::to_str(e1.next_e);
+                    (KoreElemVar::ElemVar(m, cs), new AlphaEnv { ..e1, elems: Map::insert(e1.elems, k, m), next_e: e1.next_e + 1 })
+                },
+            }
+        },
+    }
+}
+
+partial fn alpha_bind_elem(env: AlphaEnv, v: KoreElemVar, x: KorePattern) -> (KoreElemVar, KorePattern, AlphaEnv) {
+    match v {
+        KoreElemVar::ElemVar(n, s) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let k = n ++ ":" ++ print_sort(cs);
+            let prev = Map::get(e1.elems, k);
+            let m = "#e" ++ Int::to_str(e1.next_e);
+            let inner = new AlphaEnv { ..e1, elems: Map::insert(e1.elems, k, m), next_e: e1.next_e + 1 };
+            let (cx, e2) = alpha_pat(inner, x);
+            let elems = match prev {
+                Option::Some(old) => Map::insert(e2.elems, k, old),
+                Option::None => Map::remove(e2.elems, k),
+            };
+            (KoreElemVar::ElemVar(m, cs), cx, new AlphaEnv { ..e2, elems: elems })
+        },
+    }
+}
+
+partial fn alpha_pats(env: AlphaEnv, ps: List<KorePattern>) -> (List<KorePattern>, AlphaEnv) {
+    List::fold(ps, ([], env), |(acc, e), p| {
+        let (cp, e1) = alpha_pat(e, p);
+        (List::push(acc, cp), e1)
+    })
+}
+
+partial fn alpha_pat(env: AlphaEnv, p: KorePattern) -> (KorePattern, AlphaEnv) {
+    match p {
+        KorePattern::ElemVar(v) => {
+            let (cv, e1) = alpha_elem(env, v);
+            (KorePattern::ElemVar(cv), e1)
+        },
+        KorePattern::SetVar(KoreSetVar::SetVar(n, s)) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let k = n ++ ":" ++ print_sort(cs);
+            match Map::get(e1.sets, k) {
+                Option::Some(m) => (KorePattern::SetVar(KoreSetVar::SetVar(m, cs)), e1),
+                Option::None => {
+                    let m = "#v" ++ Int::to_str(e1.next_v);
+                    (KorePattern::SetVar(KoreSetVar::SetVar(m, cs)), new AlphaEnv { ..e1, sets: Map::insert(e1.sets, k, m), next_v: e1.next_v + 1 })
+                },
+            }
+        },
+        KorePattern::App(KoreApp::App(f, ss, ps)) => {
+            let (css, e1) = alpha_sorts(env, ss);
+            let (cps, e2) = alpha_pats(e1, ps);
+            (KorePattern::App(KoreApp::App(f, css, cps)), e2)
+        },
+        KorePattern::StrLit(_) => (p, env),
+        KorePattern::Top(s) => {
+            let (cs, e1) = alpha_sort(env, s);
+            (KorePattern::Top(cs), e1)
+        },
+        KorePattern::Bottom(s) => {
+            let (cs, e1) = alpha_sort(env, s);
+            (KorePattern::Bottom(cs), e1)
+        },
+        KorePattern::Not(s, x) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cx, e2) = alpha_pat(e1, x);
+            (KorePattern::Not(cs, cx), e2)
+        },
+        KorePattern::And(s, xs) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cxs, e2) = alpha_pats(e1, xs);
+            match cxs {
+                [KorePattern::Top(t), x] => (KorePattern::And(cs, [x, KorePattern::Top(t)]), e2),
+                _ => (KorePattern::And(cs, cxs), e2),
+            }
+        },
+        KorePattern::Or(s, xs) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cxs, e2) = alpha_pats(e1, xs);
+            (KorePattern::Or(cs, cxs), e2)
+        },
+        KorePattern::Implies(s, x, y) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cx, e2) = alpha_pat(e1, x);
+            let (cy, e3) = alpha_pat(e2, y);
+            (KorePattern::Implies(cs, cx, cy), e3)
+        },
+        KorePattern::Iff(s, x, y) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cx, e2) = alpha_pat(e1, x);
+            let (cy, e3) = alpha_pat(e2, y);
+            (KorePattern::Iff(cs, cx, cy), e3)
+        },
+        KorePattern::Exists(s, v, x) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cv, cx, e2) = alpha_bind_elem(e1, v, x);
+            (KorePattern::Exists(cs, cv, cx), e2)
+        },
+        KorePattern::Forall(s, v, x) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cv, cx, e2) = alpha_bind_elem(e1, v, x);
+            (KorePattern::Forall(cs, cv, cx), e2)
+        },
+        KorePattern::Mu(KoreSetVar::SetVar(n, s), x) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let k = n ++ ":" ++ print_sort(cs);
+            let prev = Map::get(e1.sets, k);
+            let m = "#v" ++ Int::to_str(e1.next_v);
+            let inner = new AlphaEnv { ..e1, sets: Map::insert(e1.sets, k, m), next_v: e1.next_v + 1 };
+            let (cx, e2) = alpha_pat(inner, x);
+            let sets = match prev {
+                Option::Some(old) => Map::insert(e2.sets, k, old),
+                Option::None => Map::remove(e2.sets, k),
+            };
+            (KorePattern::Mu(KoreSetVar::SetVar(m, cs), cx), new AlphaEnv { ..e2, sets: sets })
+        },
+        KorePattern::Nu(KoreSetVar::SetVar(n, s), x) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let k = n ++ ":" ++ print_sort(cs);
+            let prev = Map::get(e1.sets, k);
+            let m = "#v" ++ Int::to_str(e1.next_v);
+            let inner = new AlphaEnv { ..e1, sets: Map::insert(e1.sets, k, m), next_v: e1.next_v + 1 };
+            let (cx, e2) = alpha_pat(inner, x);
+            let sets = match prev {
+                Option::Some(old) => Map::insert(e2.sets, k, old),
+                Option::None => Map::remove(e2.sets, k),
+            };
+            (KorePattern::Nu(KoreSetVar::SetVar(m, cs), cx), new AlphaEnv { ..e2, sets: sets })
+        },
+        KorePattern::Ceil(a, r, x) => {
+            let (ca, e1) = alpha_sort(env, a);
+            let (cr, e2) = alpha_sort(e1, r);
+            let (cx, e3) = alpha_pat(e2, x);
+            (KorePattern::Ceil(ca, cr, cx), e3)
+        },
+        KorePattern::Floor(a, r, x) => {
+            let (ca, e1) = alpha_sort(env, a);
+            let (cr, e2) = alpha_sort(e1, r);
+            let (cx, e3) = alpha_pat(e2, x);
+            (KorePattern::Floor(ca, cr, cx), e3)
+        },
+        KorePattern::Equals(a, r, x, y) => {
+            let (ca, e1) = alpha_sort(env, a);
+            let (cr, e2) = alpha_sort(e1, r);
+            let (cx, e3) = alpha_pat(e2, x);
+            let (cy, e4) = alpha_pat(e3, y);
+            (KorePattern::Equals(ca, cr, cx, cy), e4)
+        },
+        KorePattern::In(a, r, x, y) => {
+            let (ca, e1) = alpha_sort(env, a);
+            let (cr, e2) = alpha_sort(e1, r);
+            let (cx, e3) = alpha_pat(e2, x);
+            let (cy, e4) = alpha_pat(e3, y);
+            (KorePattern::In(ca, cr, cx, cy), e4)
+        },
+        KorePattern::Next(s, x) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cx, e2) = alpha_pat(e1, x);
+            (KorePattern::Next(cs, cx), e2)
+        },
+        KorePattern::Rewrites(s, x, y) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let (cx, e2) = alpha_pat(e1, x);
+            let (cy, e3) = alpha_pat(e2, y);
+            (KorePattern::Rewrites(cs, cx, cy), e3)
+        },
+        KorePattern::Dv(s, v) => {
+            let (cs, e1) = alpha_sort(env, s);
+            (KorePattern::Dv(cs, v), e1)
+        },
+        KorePattern::LeftAssoc(_) => (p, env),
+        KorePattern::RightAssoc(_) => (p, env),
+    }
+}
+
+fn axiom_dedup_key(p: KorePattern, attrs: List<KoreApp>) -> Str {
+    let (cp, _) = alpha_pat(empty_alpha(), p);
+    print_pat(cp) ++ "|" ++ join(List::map(attrs, |a| print_app(a)), ",")
+}
+
+pub fn dedup_axioms(ss: List<KoreSentence>) -> List<KoreSentence> {
+    let axiom_count = List::fold(ss, 0, |acc, s| match s {
+        KoreSentence::Axiom(_, _, _) => acc + 1,
+        _ => acc,
+    });
+    if axiom_count <= 1 {
+        ss
+    } else {
+        let (kept, _) = List::fold(ss, ([], Set::empty()), |(acc, seen), s| match s {
+            KoreSentence::Axiom(_, p, attrs) => {
+                let k = axiom_dedup_key(p, attrs);
+                if Set::contains(seen, k) {
+                    (acc, seen)
+                } else {
+                    (List::push(acc, s), Set::insert(seen, k))
+                }
+            },
+            _ => (List::push(acc, s), seen),
+        });
+        kept
+    }
 }

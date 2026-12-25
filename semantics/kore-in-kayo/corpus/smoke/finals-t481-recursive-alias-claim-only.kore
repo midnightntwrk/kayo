@@ -1,0 +1,12 @@
+#run M #default () {
+a{}()
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} []
+  alias loop{}(S{}) : S{} where loop{}(X:S{}) := loop{}(X:S{}) []
+  axiom{R} \exists{R}(Val:S{}, \equals{S{}, R}(Val:S{}, a{}())) []
+  axiom{} \rewrites{S{}}(a{}(), loop{}(a{}())) [simplification{}()]
+endmodule []

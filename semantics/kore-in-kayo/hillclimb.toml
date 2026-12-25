@@ -263,6 +263,32 @@ tags = ["core"]
 expect = "ok:finals:[c{}(a{}(),a{}())]"
 
 [[case]]
+id = "finals-duplicate-equations-reprinted"
+file = "corpus/smoke/finals-duplicate-equations-reprinted.kore"
+tags = ["core"]
+expect = "ok:finals:[a{}()]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "finals-duplicate-equations-renamed"
+file = "corpus/smoke/finals-duplicate-equations-renamed.kore"
+tags = ["core"]
+expect = "ok:finals:[a{}()]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "finals-t481-recursive-alias-claim-only"
+file = "corpus/smoke/finals-t481-recursive-alias-claim-only.kore"
+tags = ["core"]
+expect = "ok:finals:[a{}()]"
+
+[[case]]
+id = "open-t481-recursive-alias-explicit"
+file = "corpus/smoke/open-t481-recursive-alias-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t481-recursive-alias]"
+
+[[case]]
 id = "finals-inj-closure-pair"
 file = "corpus/smoke/finals-inj-closure-pair.kore"
 tags = ["core"]
@@ -4523,9 +4549,17 @@ rules = ["fn::check_start"]
 [[obligation]]
 id = "p1:t481-recursive-alias"
 category = "P1 Refusals"
-description = "A default-mode start through a recursive alias refuses with `t481`"
-cases = ["refuse-t481"]
+description = "A recursive alias applied in default mode refuses with `t481`, stays open on `t481` in explicit mode, and is ignored when applied only in a `simplification` claim"
+cases = ["refuse-t481", "open-t481-recursive-alias-explicit", "finals-t481-recursive-alias-claim-only"]
 refusals = ["kk:t481-recursive-alias"]
+rules = ["fn::applies_any", "fn::demote_rec_claim"]
+
+[[obligation]]
+id = "p1:axiom-dedup"
+category = "P1 Normalization"
+description = "Duplicate, `\\top`-commuted, and alpha-renamed equation axioms collapse to one theory sentence without merging wrapped facts"
+cases = ["finals-duplicate-equations-reprinted", "finals-duplicate-equations-renamed", "run-default-c9468-ranked-equation-conclusion-wrapped-fact-first"]
+rules = ["fn::dedup_axioms", "fn::alpha_pat"]
 
 [[obligation]]
 id = "p1:t409-priority-not-numeral"
@@ -5785,42 +5819,36 @@ name = "same-theory-duplicate-c9456-duplicate-equations-twice"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9456-duplicate-equations-twice", "c9454-duplicate-equations-once"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c9456-duplicate-equations-twice--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9456-duplicate-equations-twice--explicit", "c9454-duplicate-equations-once--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c9455-duplicate-equations-reprinted"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9455-duplicate-equations-reprinted", "c9454-duplicate-equations-once"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c9455-duplicate-equations-reprinted--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9455-duplicate-equations-reprinted--explicit", "c9454-duplicate-equations-once--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c9466-duplicate-equations-renamed"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9466-duplicate-equations-renamed", "c9454-duplicate-equations-once"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c9466-duplicate-equations-renamed--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9466-duplicate-equations-renamed--explicit", "c9454-duplicate-equations-once--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c9469-ranked-equation-conclusion-wrapped-fact-last"
