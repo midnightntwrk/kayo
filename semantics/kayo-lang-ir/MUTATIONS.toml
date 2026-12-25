@@ -273,3 +273,27 @@ misunderstanding = "Core dump grammar entry expects the wrong format magic heade
 file = "core_syntax.kayo"
 find = '"core1" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest*'
 replace = '"core2" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest*'
+
+[[mutation]]
+id = "fw-sext-allows-zero-width"
+misunderstanding = "Sign extension at width 0 returns the input unchanged instead of refusing `sext-zero-width`"
+[[mutation.edit]]
+file = "eval_core.kayo"
+find = "    if m == 0 {\n        Result::Err(\"sext-zero-width\")"
+replace = "    if m < 0 {\n        Result::Err(\"sext-zero-width\")"
+
+[[mutation]]
+id = "fw-clamp-shift-no-upper-clamp"
+misunderstanding = "Saturating arithmetic right shift wraps shift counts instead of clamping at `n - 1`"
+[[mutation.edit]]
+file = "eval_core.kayo"
+find = "    } else if k > n - 1 {\n        n - 1"
+replace = "    } else if k > n - 1 {\n        0"
+
+[[mutation]]
+id = "float-total-order-neg-inverted"
+misunderstanding = "Negative F32 floats sort in raw unsigned bit order instead of inverted magnitude order"
+[[mutation.edit]]
+file = "eval_core.kayo"
+find = "        if bits >= 2147483648 {\n            4294967295 - bits"
+replace = "        if bits >= 2147483648 {\n            bits"

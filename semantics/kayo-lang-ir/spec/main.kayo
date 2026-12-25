@@ -42,7 +42,19 @@ pub fn eval_core_dump(dump: Str) -> Result<Str, Str> {
 
 law mask_u8_range: forall x: Int. residue(x, 0, 256) >= 0 && residue(x, 0, 256) < 256;
 
+law mask_u16_range: forall x: Int. residue(x, 0, 65536) >= 0 && residue(x, 0, 65536) < 65536;
+
+law mask_u32_range: forall x: Int. residue(x, 0, 4294967296) >= 0 && residue(x, 0, 4294967296) < 4294967296;
+
+law mask_u64_range: forall x: Int. residue(x, 0, 18446744073709551616) >= 0 && residue(x, 0, 18446744073709551616) < 18446744073709551616;
+
+law residue_idempotent_u8: forall x: Int. residue(residue(x, 0, 256), 0, 256) == residue(x, 0, 256);
+
 law narrow_u64_to_u8: forall x: Int. residue(residue(x, 0, 18446744073709551616), 0, 256) == residue(x, 0, 256);
+
+law narrow_u32_to_u16: forall x: Int. residue(residue(x, 0, 4294967296), 0, 65536) == residue(x, 0, 65536);
+
+law narrow_u16_to_u8: forall x: Int. residue(residue(x, 0, 65536), 0, 256) == residue(x, 0, 256);
 
 law signed_i64_range: forall x: Int. residue(x, (-9223372036854775808), 18446744073709551616) >= (-9223372036854775808) && residue(x, (-9223372036854775808), 18446744073709551616) <= 9223372036854775807;
 
