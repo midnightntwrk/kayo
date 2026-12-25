@@ -1,0 +1,10 @@
+// Covers single-byte hex nibbles (3,4,5,6,b,d,e), uppercase hex (A-F), underscore separators, and all statement token pairs.
+encode 52
+encode 86
+encode 59
+encode 93
+encode 110
+decode "AC 02"
+encode 1
+prefix "FF_7F 00"
+roundtrip 300

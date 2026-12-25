@@ -103,7 +103,7 @@ abbrev __kayo_req_digits_value {ε : Type} (s : String) (i : UInt64) (acc : Int)
     | .ret_digits_value v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_digits_value (s : String) (i : UInt64) (acc : Int) (__prev : Option Int) : KayoBody kayo_digits_valueIn kayo_digits_valueOut Empty (Option Int) :=
-  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure (Option.some acc)) | (Option.some b) => (do let __k_if_1 ← (if (decide (b >= (48 : UInt8))) then (pure (decide (b <= (57 : UInt8)))) else pure false); if __k_if_1 then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); let __k_arg_5 ← (do let __k_a_4 ← (do let __k_a_3 ← (KayoLift.kLift (KayoInt.kMul acc (10 : Int))); KayoLift.kLift (KayoInt.kAdd __k_a_3 (Int.ofNat b.toNat))); KayoLift.kLift (KayoInt.kSub __k_a_4 (48 : Int))); (__kayo_req_digits_value s __k_arg_2 __k_arg_5 (some __dec))) else (pure Option.none))))))
+  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure (Option.some acc)) | (Option.some b) => (do let __k_if_1 ← (if (decide (b >= (48 : UInt8))) then (pure (decide (b <= (57 : UInt8)))) else pure false); if __k_if_1 then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); let __k_arg_5 ← (do let __k_a_4 ← (do let __k_a_3 ← (KayoLift.kLift (KayoInt.kMul acc (10 : Int))); KayoLift.kLift (KayoInt.kAdd __k_a_3 (Int.ofNat b.toNat))); KayoLift.kLift (KayoInt.kSub __k_a_4 (48 : Int))); (__kayo_req_digits_value s __k_arg_2 __k_arg_5 (Option.some __dec))) else (pure Option.none))))))
 def kayo_digits_value_body : kayo_digits_valueIn → KayoBody kayo_digits_valueIn kayo_digits_valueOut Empty kayo_digits_valueOut
   | .call_digits_value s i acc __prev => do let v ← __kayo_body_digits_value s i acc __prev; pure (.ret_digits_value v)
 def kayo_digits_value_step (r : kayo_digits_valueIn → Outcome kayo_digits_valueOut) (s : kayo_digits_valueIn) := (kayo_digits_value_body s).run r
@@ -113,7 +113,7 @@ def __kayo_worker_digits_value (fuel : Nat) (s : String) (i : UInt64) (acc : Int
   match ← runFuel kayo_digits_value_step fuel (.call_digits_value s i acc __prev) with
   | .ret_digits_value v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_fn_digits_value_fuel (fuel : Nat) (s : String) (i : UInt64) (acc : Int) : Outcome (Option Int) := __kayo_worker_digits_value fuel s i acc none
+def __kayo_fn_digits_value_fuel (fuel : Nat) (s : String) (i : UInt64) (acc : Int) : Outcome (Option Int) := __kayo_worker_digits_value fuel s i acc Option.none
 def __kayo_fn_digits_value (s : String) (i : UInt64) (acc : Int) : Outcome (Option Int) := __kayo_fn_digits_value_fuel defaultFuel s i acc
 end
 @[expose] def __kayo_fn_unsigned_literal (s : String) : Outcome (Option Int) :=

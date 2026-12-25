@@ -142,13 +142,13 @@ section
 variable {hooks : __KayoHooks} {c c' c₁ c₂ : Sm83Cfg} {ev ev₁ ev₂ : Option CpuEvent} {code : String}
 
 theorem Sm83_auto_from_sound {out : KayoStepOut Sm83Cfg CpuEvent}
-    (h : Sm83_step_fn hooks c = (KayoStepOut.toRule out)) : Sm83AutoFrom hooks c 0 out := by
+    (h : Sm83_step_fn hooks c = KayoStepOut.toRule out) : Sm83AutoFrom hooks c 0 out := by
   unfold Sm83_step_fn at h
   unfold Sm83_step_from at h
   cases out <;> cases h
 
 theorem Sm83_auto_from_complete {k : Nat} {out : KayoStepOut Sm83Cfg CpuEvent}
-    (h : Sm83AutoFrom hooks c k out) : Sm83_step_from hooks c k = (KayoStepOut.toRule out) := by
+    (h : Sm83AutoFrom hooks c k out) : Sm83_step_from hooks c k = KayoStepOut.toRule out := by
   cases h
 
 theorem Sm83_step_sound (h : Sm83_step_fn hooks c = .ok (c', ev)) : Sm83AutoStep hooks c ev c' :=
@@ -173,7 +173,7 @@ theorem Sm83_step_timeout_complete (h : Sm83Step hooks c .auto .timeout) : Sm83_
   | auto ha => exact Sm83_auto_from_complete ha
 
 theorem Sm83_labeled_step_sound {lbl : Sm83Label} {out : KayoStepOut Sm83Cfg CpuEvent}
-    (h : Sm83_eval_label hooks c lbl = (KayoStepOut.toRule out)) : Sm83Step hooks c lbl out := by
+    (h : Sm83_eval_label hooks c lbl = KayoStepOut.toRule out) : Sm83Step hooks c lbl out := by
   cases lbl with
   | auto => exact .auto (Sm83_auto_from_sound h)
   | input_exec_step_0 =>
@@ -184,7 +184,7 @@ theorem Sm83_labeled_step_sound {lbl : Sm83Label} {out : KayoStepOut Sm83Cfg Cpu
 
 theorem Sm83_labeled_step_complete {lbl : Sm83Label} {out : KayoStepOut Sm83Cfg CpuEvent}
     (h : Sm83Step hooks c lbl out) :
-    Sm83_eval_label hooks c lbl = (KayoStepOut.toRule out) := by
+    Sm83_eval_label hooks c lbl = KayoStepOut.toRule out := by
   unfold Sm83_eval_label
   cases h with
   | auto h => exact Sm83_auto_from_complete h
@@ -366,13 +366,13 @@ section
 variable {hooks : __KayoHooks} {c c' c₁ c₂ : ZkSm83Cfg} {ev ev₁ ev₂ : Option CpuEvent} {code : String}
 
 theorem ZkSm83_auto_from_sound {out : KayoStepOut ZkSm83Cfg CpuEvent}
-    (h : ZkSm83_step_fn hooks c = (KayoStepOut.toRule out)) : ZkSm83AutoFrom hooks c 0 out := by
+    (h : ZkSm83_step_fn hooks c = KayoStepOut.toRule out) : ZkSm83AutoFrom hooks c 0 out := by
   unfold ZkSm83_step_fn at h
   unfold ZkSm83_step_from at h
   cases out <;> cases h
 
 theorem ZkSm83_auto_from_complete {k : Nat} {out : KayoStepOut ZkSm83Cfg CpuEvent}
-    (h : ZkSm83AutoFrom hooks c k out) : ZkSm83_step_from hooks c k = (KayoStepOut.toRule out) := by
+    (h : ZkSm83AutoFrom hooks c k out) : ZkSm83_step_from hooks c k = KayoStepOut.toRule out := by
   cases h
 
 theorem ZkSm83_step_sound (h : ZkSm83_step_fn hooks c = .ok (c', ev)) : ZkSm83AutoStep hooks c ev c' :=
@@ -397,7 +397,7 @@ theorem ZkSm83_step_timeout_complete (h : ZkSm83Step hooks c .auto .timeout) : Z
   | auto ha => exact ZkSm83_auto_from_complete ha
 
 theorem ZkSm83_labeled_step_sound {lbl : ZkSm83Label} {out : KayoStepOut ZkSm83Cfg CpuEvent}
-    (h : ZkSm83_eval_label hooks c lbl = (KayoStepOut.toRule out)) : ZkSm83Step hooks c lbl out := by
+    (h : ZkSm83_eval_label hooks c lbl = KayoStepOut.toRule out) : ZkSm83Step hooks c lbl out := by
   cases lbl with
   | auto => exact .auto (ZkSm83_auto_from_sound h)
   | input_exec_step_0 =>
@@ -408,7 +408,7 @@ theorem ZkSm83_labeled_step_sound {lbl : ZkSm83Label} {out : KayoStepOut ZkSm83C
 
 theorem ZkSm83_labeled_step_complete {lbl : ZkSm83Label} {out : KayoStepOut ZkSm83Cfg CpuEvent}
     (h : ZkSm83Step hooks c lbl out) :
-    ZkSm83_eval_label hooks c lbl = (KayoStepOut.toRule out) := by
+    ZkSm83_eval_label hooks c lbl = KayoStepOut.toRule out := by
   unfold ZkSm83_eval_label
   cases h with
   | auto h => exact ZkSm83_auto_from_complete h

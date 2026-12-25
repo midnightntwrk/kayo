@@ -77,12 +77,21 @@ theorem Keeps.unwrapped {env mid s : VerifyEnv} {r : KayoRes (Except String Veri
     (h : Sound (Keeps mid) r) (keeps : Keeps env mid) : Keeps env s :=
   Keeps.trans (h s (unwrapped_ok e)) keeps
 
-theorem bind_vars_keeps (env : VerifyEnv) (binds : KayoMap String KType) :
-    Keeps env (__kayo_fn_bind_vars env binds) := rfl
+theorem bind_vars_keeps {env s : VerifyEnv} {binds : KayoMap String KType}
+    (h : __kayo_fn_bind_vars env binds = .ok s) : Keeps env s := by
+  obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+  obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+  cases h
+  rfl
 
-theorem subject_env_keeps (env : VerifyEnv) (x : Option String) (t : KType) :
-    Keeps env (__kayo_fn_subject_env env x t) := by
-  cases x <;> rfl
+theorem subject_env_keeps {env s : VerifyEnv} {x : Option String} {t : KType}
+    (h : __kayo_fn_subject_env env x t = .ok s) : Keeps env s := by
+  cases x with
+  | some x => exact bind_vars_keeps (binds := KayoMap.empty.insert x t) h
+  | none =>
+    obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+    cases h
+    rfl
 
 theorem pat_scope_keeps {env s : VerifyEnv} {p : KPat} {t : KType}
     (h : __kayo_fn_pat_scope env p t = .ok (.ok s)) : Keeps env s := by
@@ -90,26 +99,24 @@ theorem pat_scope_keeps {env s : VerifyEnv} {p : KPat} {t : KType}
   · obtain ⟨_, bound, e⟩ := (KayoErr.bind_eq_ok_iff _ _ _).mp e
     obtain ⟨_, _, bound⟩ := (KayoErr.bind_eq_ok_iff _ _ _).mp bound
     cases e
-    cases bound
-    exact bind_vars_keeps _ _
+    exact bind_vars_keeps ((KayoErr.kLift_eq_ok_iff _ _).mp bound)
   · cases e
 
 theorem arm_scope_keeps {env s : VerifyEnv} {x : Option String} {p : KPat} {t : KType}
     (h : __kayo_fn_arm_scope_m6verify env x p t = .ok (.ok s)) : Keeps env s := by
   obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
-  exact (pat_scope_keeps h).trans (subject_env_keeps _ _ _)
+  obtain ⟨_, subject, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
+  exact (pat_scope_keeps h).trans (subject_env_keeps subject)
 
 theorem where_true_keeps {env s : VerifyEnv} {e : KExpr}
     (h : __kayo_fn_where_true env e = .ok s) : Keeps env s := by
   obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
-  cases h
-  exact bind_vars_keeps _ _
+  exact bind_vars_keeps h
 
 theorem where_false_keeps {env s : VerifyEnv} {e : KExpr}
     (h : __kayo_fn_where_false env e = .ok s) : Keeps env s := by
   obtain ⟨_, _, h⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
-  cases h
-  exact bind_vars_keeps _ _
+  exact bind_vars_keeps h
 
 theorem lifted_ok {β : Type} {r : KayoRes β} {b : β}
     (e : (KayoLift.kLift r : KayoErr String β) = .ok b) : r = .ok b :=
@@ -240,6 +247,12 @@ theorem eval_lift_err_ok {v : Outcome (Except ε α)} {a : α}
   split at unwrapped <;> cases unwrapped
   rfl
 
+theorem eval_lift_ok {v : Outcome α} {a : α}
+    (h : (KayoProg.lift v : KayoProg σ τ ε α).eval f = .ok (.ok a)) : v = .ok a := by
+  rw [KayoProg.eval_lift] at h
+  split at h <;> cases h
+  rfl
+
 theorem eval_kLift_ok {v : KayoRes α} {a : α}
     (h : (KayoLift.kLift v : KayoProg σ τ ε α).eval f = .ok (.ok a)) : v = .ok a := by
   rw [KayoProg.eval_kLift] at h
@@ -264,9 +277,10 @@ theorem run_finish_ok {x : KayoProg σ τ ε (Except ε α)} {a : α}
 
 end Program
 
-theorem verify_elaborated_ok {decls e src} :
-    __kayo_fn_verify_elaborated decls e src = .ok (.ok ()) ↔
-      __kayo_fn_agrees_program e src = .ok true ∧ __kayo_fn_verify_module decls e = .ok (.ok ()) := by
+theorem verify_elaborated_ok {decls entries e src} :
+    __kayo_fn_verify_elaborated decls entries e src = .ok (.ok ()) ↔
+      __kayo_fn_agrees_program e src = .ok true ∧
+        __kayo_fn_verify_module decls entries e = .ok (.ok ()) := by
   constructor
   · intro h
     obtain ⟨agreed, agrees, verified⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
@@ -276,58 +290,111 @@ theorem verify_elaborated_ok {decls e src} :
   · rintro ⟨agrees, verified⟩
     exact (KayoRes.bind_eq_ok_iff _ _ _).mpr ⟨true, agrees, verified⟩
 
-theorem elaborated_module_verified {decls prog e}
-    (h : __kayo_fn_elaborated_module decls prog = .ok (.ok e)) :
-    __kayo_fn_agrees_program e prog = .ok true ∧ __kayo_fn_verify_module decls e = .ok (.ok ()) := by
-  unfold __kayo_fn_elaborated_module at h
-  obtain ⟨elaborated, _, h⟩ := eval_bind_ok (run_finish_ok h)
+theorem accept_elaborated_ok {decls entries e src}
+    (h : __kayo_fn_accept_elaborated decls entries e src = .ok (.ok ())) :
+    __kayo_fn_verify_elaborated decls entries e src = .ok (.ok ()) ∧
+      ∃ env, __kayo_fn_verify_env decls = .ok env ∧ __kayo_fn_program_covered env e = .ok true := by
+  unfold __kayo_fn_accept_elaborated at h
+  obtain ⟨⟨⟩, verified, h⟩ := eval_bind_ok (run_finish_ok h)
+  obtain ⟨covered, checks, h⟩ := eval_bind_ok h
+  obtain ⟨env, declared, covers⟩ := eval_bind_ok checks
+  cases covered with
+  | false => cases h
+  | true => exact ⟨eval_kLift_err_ok verified, env, eval_kLift_ok declared, eval_lift_ok covers⟩
+
+/-- Stage 2 accepts `checked` as an elaboration of the module `m` of a program with `decls`: it type
+checks, and each of its `match`es covers its subject. -/
+def Verified (decls : List (String × List KTopItem)) (m : String × KProgram)
+    (checked : KChecked) : Prop :=
+  ∃ own scope,
+    __kayo_fn_strip_pub (__kayo_fn_program_items m.2) = .ok own ∧
+    __kayo_fn_module_scope m.1 own decls = .ok scope ∧
+    __kayo_fn_agrees_program checked.prog m.2 = .ok true ∧
+    __kayo_fn_verify_module scope checked.env.typing.entries checked.prog = .ok (.ok ()) ∧
+    ∃ env, __kayo_fn_verify_env scope = .ok env ∧
+      __kayo_fn_program_covered env checked.prog = .ok true
+
+/-- `R` relates the elements of two lists at each position. -/
+inductive Pointwise {α β : Type} (R : α → β → Prop) : List α → List β → Prop
+  | nil : Pointwise R [] []
+  | cons {a b as bs} : R a b → Pointwise R as bs → Pointwise R (a :: as) (b :: bs)
+
+theorem verify_modules_verified {decls mods done}
+    (h : __kayo_fn_verify_modules decls mods done = .ok (.ok ())) :
+    Pointwise (Verified decls) mods done := by
+  induction mods generalizing done with
+  | nil =>
+    unfold __kayo_fn_verify_modules at h
+    cases done with
+    | nil => exact .nil
+    | cons => cases run_finish_ok h
+  | cons m mods ih =>
+    unfold __kayo_fn_verify_modules at h
+    cases done with
+    | nil => cases run_finish_ok h
+    | cons c done =>
+      obtain ⟨scope, inScope, h⟩ := eval_bind_ok (run_finish_ok h)
+      obtain ⟨own, strips, inScope⟩ := eval_bind_ok inScope
+      obtain ⟨⟨⟩, verified, h⟩ := eval_bind_ok h
+      obtain ⟨verified, covered⟩ := accept_elaborated_ok (eval_lift_err_ok verified)
+      obtain ⟨agrees, verified⟩ := verify_elaborated_ok.mp verified
+      exact .cons ⟨own, scope, eval_kLift_ok strips, eval_lift_ok inScope, agrees, verified, covered⟩
+        (ih (eval_lift_ok h))
+
+theorem check_resolved_modules_verified {mods written done}
+    (h : __kayo_fn_check_resolved_modules mods written = .ok (.ok done)) :
+    ∃ decls, __kayo_fn_v2_module_decls mods = .ok decls ∧
+      Pointwise (Verified decls) mods done := by
+  unfold __kayo_fn_check_resolved_modules at h
+  obtain ⟨decls, declared, h⟩ := eval_bind_ok (run_finish_ok h)
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
   obtain ⟨⟨⟩, verified, h⟩ := eval_bind_ok h
-  cases h
-  exact verify_elaborated_ok.mp (eval_kLift_err_ok verified)
-
-def Verified (p e : KProgram) : Prop :=
-  ∃ resolved decls,
-    __kayo_fn_resolved_program p = .ok (.ok resolved) ∧
-    __kayo_fn_strip_pub (__kayo_fn_program_items resolved) = .ok decls ∧
-    __kayo_fn_agrees_program e resolved = .ok true ∧
-    __kayo_fn_verify_module decls e = .ok (.ok ())
-
-theorem check_program_elaborated_verified {p checked e}
-    (h : __kayo_fn_check_program_elaborated p = .ok (.ok (checked, e))) : Verified p e := by
-  unfold __kayo_fn_check_program_elaborated at h
-  obtain ⟨_, -, h⟩ := eval_bind_ok (run_finish_ok h)
-  obtain ⟨_, -, h⟩ := eval_bind_ok h
-  obtain ⟨_, -, h⟩ := eval_bind_ok h
-  obtain ⟨resolved, resolves, h⟩ := eval_bind_ok h
-  obtain ⟨decls, strips, h⟩ := eval_bind_ok h
-  obtain ⟨_, -, h⟩ := eval_bind_ok h
-  obtain ⟨_, -, h⟩ := eval_bind_ok h
-  obtain ⟨_, -, h⟩ := eval_bind_ok h
-  obtain ⟨_, -, h⟩ := eval_bind_ok h
-  obtain ⟨_, -, h⟩ := eval_bind_ok h
-  obtain ⟨elaborated, elaborates, h⟩ := eval_bind_ok h
   obtain ⟨_, -, h⟩ := eval_bind_ok h
   cases h
-  exact ⟨resolved, decls, eval_lift_err_ok resolves, eval_kLift_ok strips,
-    elaborated_module_verified (eval_lift_err_ok elaborates)⟩
+  exact ⟨decls, eval_kLift_ok declared, verify_modules_verified (eval_lift_err_ok verified)⟩
 
 theorem check_program_typed_verified {p checked}
     (h : __kayo_fn_check_program_typed p = .ok (.ok checked)) :
-    ∃ e, __kayo_fn_check_program_elaborated p = .ok (.ok (checked, e)) ∧ Verified p e := by
+    ∃ m mods decls,
+      __kayo_fn_resolve_modules [("", p)] = .ok (.ok (m :: mods)) ∧
+      __kayo_fn_v2_module_decls (m :: mods) = .ok decls ∧ Verified decls m checked := by
   unfold __kayo_fn_check_program_typed at h
-  obtain ⟨⟨c, e⟩, elaborated, h⟩ := eval_bind_ok (run_finish_ok h)
-  cases h
-  have accepted := eval_lift_err_ok elaborated
-  exact ⟨e, accepted, check_program_elaborated_verified accepted⟩
+  obtain ⟨_, -, h⟩ := eval_bind_ok (run_finish_ok h)
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨_, -, h⟩ := eval_bind_ok h
+  obtain ⟨done, checks, h⟩ := eval_bind_ok h
+  obtain ⟨_, checks, unwrapped⟩ := eval_bind_ok checks
+  obtain ⟨mods, resolves, checks⟩ := eval_bind_ok checks
+  rw [KayoProg.eval_err] at unwrapped
+  split at unwrapped <;> cases unwrapped
+  obtain ⟨decls, declared, verified⟩ := check_resolved_modules_verified (eval_lift_ok checks)
+  cases verified with
+  | nil => cases h
+  | cons first _ =>
+    cases h
+    exact ⟨_, _, decls, eval_lift_err_ok resolves, declared, first⟩
 
 theorem check_program_verified {p out}
     (h : __kayo_fn_check_program p = .ok (.ok out)) :
-    ∃ checked e,
-      __kayo_fn_check_program_elaborated p = .ok (.ok (checked, e)) ∧ Verified p e := by
+    ∃ checked m mods decls,
+      __kayo_fn_check_program_typed p = .ok (.ok checked) ∧
+      __kayo_fn_resolve_modules [("", p)] = .ok (.ok (m :: mods)) ∧
+      __kayo_fn_v2_module_decls (m :: mods) = .ok decls ∧ Verified decls m checked := by
   unfold __kayo_fn_check_program at h
-  obtain ⟨⟨checked, e⟩, elaborated, _⟩ := eval_bind_ok (run_finish_ok h)
-  have accepted := eval_lift_err_ok elaborated
-  exact ⟨checked, e, accepted, check_program_elaborated_verified accepted⟩
+  obtain ⟨_, typed, _⟩ := eval_bind_ok (run_finish_ok h)
+  obtain ⟨checked, typed, _⟩ := eval_bind_ok typed
+  have accepted := eval_lift_err_ok typed
+  exact ⟨checked, let ⟨m, mods, decls, r⟩ := check_program_typed_verified accepted
+    ⟨m, mods, decls, accepted, r⟩⟩
 
 section StateSets
 
@@ -550,12 +617,10 @@ theorem ids_cmp_refl : (ss : KIdList) → __kayo_cmp_KIdList ss ss = .eq
     simp only [__kayo_cmp_KIdList, KayoCmp.kCmp, str_cmp_refl, ids_cmp_refl rest]
 
 theorem type_cmp_refl : (a : KType) → __kayo_cmp_KType a a = .eq
-  | .Unit | .Bool | .U8 | .U16 | .U32 | .U64 | .I64 | .U256 | .F32 | .F64 | .Int | .Str | .Bytes
-  | .Any | .Conflict => rfl
+  | .Unit | .Bool | .U8 | .U16 | .U32 | .U64 | .I64 | .U256 | .F32 | .F64 | .Int | .Str
+  | .Bytes => rfl
   | .Named n => str_cmp_refl n
   | .NatLit n => int_cmp_refl n
-  | .LiteralRange lo hi => by
-    simp only [__kayo_cmp_KType, KayoCmp.kCmp, int_cmp_refl]
   | .MachineStep a | .MachineTapes a => by simp only [__kayo_cmp_KType, type_cmp_refl a]
   | .MachineStates a ss => by
     simp only [__kayo_cmp_KType, KayoCmp.kCmp, type_cmp_refl a, ids_cmp_refl ss]
@@ -598,7 +663,7 @@ end
 
 theorem ty_eq_refl : (a : KType) → NatRefl a → __kayo_fn_ty_eq a a = .ok true
   | .Unit, _ | .Bool, _ | .U8, _ | .U16, _ | .U32, _ | .U64, _ | .I64, _ | .U256, _ | .F32, _
-  | .F64, _ | .Int, _ | .Str, _ | .Bytes, _ | .Any, _ | .Conflict, _ | .LiteralRange _ _, _
+  | .F64, _ | .Int, _ | .Str, _ | .Bytes, _
   | .Named _, _ => by
     simp only [__kayo_fn_ty_eq, type_beq_refl, ↓reduceIte]
     rfl

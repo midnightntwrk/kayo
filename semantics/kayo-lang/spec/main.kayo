@@ -8,10 +8,10 @@
 //   - `eval.kayo`      : Complete operational semantics (`fn`, `machine`, `compose`, `law`, `query`)
 //   - `lower_to_core.kayo` : Typed lowering to the Core IR AST and its `core1` dump renderer
 
-import ast::{KExpr, KProgram, KType, KTypeList};
+import ast::{KExpr, KIdList, KProgram, KType, KTypeList};
 import syntax::{KayoLang};
 import helpers::{KVal, KWidth, empty_decl_order, format_val};
-import check::{check_program, check_program_elaborated, check_program_typed, check_verified_corrupted, check_module_imports};
+import check::{check_program, check_program_typed, check_verified_corrupted, check_module_imports};
 import elaborate::{elab_calls, elab_calls_text};
 import verify::{agrees, verify_env, verify_expr};
 import eval_base::{checked_int, euclid_mod, clamp_int, eval_fixed_width_qual};
@@ -40,8 +40,7 @@ pub fn elab_calls_kayo_source(src: Str) -> Result<Str, Str> {
     match KayoLang_parse_str(src) {
         Option::None => Result::Err("parse-error"),
         Option::Some(prog) => {
-            let (_, elab) = check_program_elaborated(prog)?;
-            Result::Ok(elab_calls_text(elab_calls(elab)))
+            Result::Ok(elab_calls_text(elab_calls(check_program_typed(prog)?.prog)))
         },
     }
 }
@@ -69,7 +68,7 @@ pub fn lower_kayo_to_core(src: Str) -> Result<Str, Str> {
 pub fn check_kayo_elaboration(elab: Str, src: Str) -> Result<Str, Str> {
     match (KayoLang_parse_str(elab), KayoLang_parse_str(src)) {
         (Option::Some(e), Option::Some(s)) => {
-            let _ = check_verified_corrupted(e, s)?;
+            let _ = check_verified_corrupted(Map::empty(), e, s)?;
             Result::Ok("ok")
         },
         _ => Result::Err("parse-error"),
@@ -86,6 +85,52 @@ fn elaboration(elab: Str, src: Str) -> Str {
     match check_kayo_elaboration(elaboration_prelude() ++ elab, elaboration_prelude() ++ src) {
         Result::Ok(text) | Result::Err(text) => text,
     }
+}
+
+// The program of the entry cases below. No rule of `Host` leads to `Lost`.
+fn entry_prelude() -> Str {
+    "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } } machine Host { tapes { c: Conn, n: U8 } states { A, B, Lost } rule open(): A -> B { c: Conn::Idle => c.open(), n: k => k } rule close(): B -> A { c: x => x.close(), n: k => k } }"
+}
+
+// The tapes of `Host` where `c` is in one of `ss` and `n` has the type `t`.
+fn host_tapes(ss: KIdList, t: KType) -> Map<Str, KType> {
+    Map::insert(Map::insert(Map::empty(), "c", KType::MachineStates(KType::Named("Conn"), ss)), "n", t)
+}
+
+// Names of the entry maps of `Host` that Stage 2 judges wrongly for the program `entry_prelude`.
+pub fn corrupted_entries_full() -> Result<List<Str>, Str> {
+    match KayoLang_parse_str(entry_prelude()) {
+        Option::Some(p) => Result::Ok(misjudged(corrupted_entries(check_program_typed(p)?.prog, p))),
+        Option::None => Result::Err("parse-error"),
+    }
+}
+
+fn corrupted_entries(elab: KProgram, src: KProgram) -> List<(Str, Bool, Str)> {
+    let idle = host_tapes(KIdList::Single("Idle"), KType::U8);
+    let open = host_tapes(KIdList::Single("Open"), KType::U8);
+    let no_state = host_tapes(KIdList::Nil, KType::U8);
+    let any = Map::insert(Map::insert(Map::empty(), "c", KType::Named("Conn")), "n", KType::U8);
+    let cases = [
+        ("entries", true, [("A", idle), ("B", open), ("Lost", idle)]),
+        ("entries-of-unreached-state", true, [("A", idle), ("B", open), ("Lost", any)]),
+        ("entries-without-unreached-state", true, [("A", idle), ("B", open)]),
+        ("entries-without-reached-state", false, [("A", idle)]),
+        ("entries-without-initial-state", false, [("B", open)]),
+        ("entry-too-narrow-at-init", false, [("A", no_state), ("B", open)]),
+        ("entry-too-narrow-after-rule", false, [("A", idle), ("B", no_state)]),
+        ("entry-too-wide-for-rule", false, [("A", idle), ("B", any)]),
+        ("entry-misses-tape", false, [("A", idle), ("B", Map::remove(open, "n"))]),
+        ("entry-misses-tape-of-unreached-state", false, [("A", idle), ("B", open), ("Lost", Map::remove(idle, "n"))]),
+        ("entry-has-other-tape", false, [("A", idle), ("B", open), ("Lost", Map::insert(idle, "m", KType::U8))]),
+        ("entry-type-of-unreached-state", false, [("A", idle), ("B", open), ("Lost", host_tapes(KIdList::Single("Idle"), KType::Str))]),
+    ];
+    List::map(cases, |c| {
+        let tapes_in = List::fold(c.2, Map::empty(), |acc, e| Map::insert(acc, e.0, e.1));
+        (c.0, c.1, match check_verified_corrupted(Map::insert(Map::empty(), "Host", tapes_in), elab, src) {
+            Result::Ok(_) => "ok",
+            Result::Err(code) => code,
+        })
+    })
 }
 
 fn probe_width(w: Str) -> KWidth {
@@ -222,12 +267,26 @@ pub fn corrupted_elaboration_full() -> List<Str> {
         ("changed-branch", false, elaboration("fn f(c: Bool, a: U8, b: U8) -> U8 { if c { a } else { b } }", "fn f(c: Bool, a: U8, b: U8) -> U8 { if c { a } else { a } }")),
         ("changed-pattern", false, elaboration("fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, _ => b } }", "fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, Opt::No => b } }")),
         ("dropped-arm", false, elaboration("fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x } }", "fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, Opt::No => b } }")),
+        ("dropped-arm-of-both", false, elaboration("fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x } }", "fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x } }")),
+        ("covered-match", true, elaboration("fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, Opt::No => b } }", "fn f(c: Opt<U8>, b: U8) -> U8 { match c { Opt::Yes(x) => x, Opt::No => b } }")),
+        ("open-match-in-argument", false, elaboration("fn g(a: U8) -> U8 { a } fn f(c: Bool, b: U8) -> U8 { g(match c { true => b }) }", "fn g(a: U8) -> U8 { a } fn f(c: Bool, b: U8) -> U8 { g(match c { true => b }) }")),
+        ("open-match-of-guard", false, elaboration("fn f(c: Bool, b: U8) -> U8 { match c { true => b, false where { requires b == b; } => b } }", "fn f(c: Bool, b: U8) -> U8 { match c { true => b, false where { requires b == b; } => b } }")),
+        ("open-match-in-test", false, elaboration("test t { match true { true => () } }", "test t { match true { true => () } }")),
+        ("open-match-in-rule", false, elaboration("machine M { tapes { k: Bool } rule go() { k: x => match x { true => x } } }", "machine M { tapes { k: Bool } rule go() { k: x => match x { true => x } } }")),
+        ("covered-state-match", true, elaboration("machine M { tapes { k: Bool } states { A, B } rule go(): A -> match k { true => A, false => B } { k: x => x } }", "machine M { tapes { k: Bool } states { A, B } rule go(): A -> match k { true => A, false => B } { k: x => x } }")),
+        ("open-state-match", false, elaboration("machine M { tapes { k: Bool } states { A, B } rule go(): A -> match k { true => B } { k: x => x } }", "machine M { tapes { k: Bool } states { A, B } rule go(): A -> match k { true => B } { k: x => x } }")),
+        ("open-nested-state-match", false, elaboration("machine M { tapes { k: Bool } states { A, B } rule go(): A -> if k { A } else { match k { true => B } } { k: x => x } }", "machine M { tapes { k: Bool } states { A, B } rule go(): A -> if k { A } else { match k { true => B } } { k: x => x } }")),
         ("changed-signature", false, elaboration("fn f(a: U8) -> U8 { a }", "fn f(a: U16) -> U16 { a }")),
         ("dropped-item", false, elaboration("fn f(a: U8) -> U8 { a }", "fn f(a: U8) -> U8 { a } fn g(a: U8) -> U8 { a }")),
         ("argument-type", false, elaboration("fn g(a: U8) -> U8 { a } fn f(a: Bool) -> U8 { g(a) }", "fn g(a: U8) -> U8 { a } fn f(a: Bool) -> U8 { g(a) }")),
         ("condition-type", false, elaboration("fn f(a: U8) -> U8 { if a { a } else { a } }", "fn f(a: U8) -> U8 { if a { a } else { a } }")),
         ("branch-types", false, elaboration("fn f(c: Bool, a: U8) -> U8 { if c { a } else { c } }", "fn f(c: Bool, a: U8) -> U8 { if c { a } else { c } }")),
         ("arm-types", false, elaboration("fn f(c: Bool, a: U8) -> U8 { match c { true => a, _ => c } }", "fn f(c: Bool, a: U8) -> U8 { match c { true => a, _ => c } }")),
+        ("pool-member", true, elaboration("machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } } fn add(p: Pool<Conn>, x: Conn::Init) -> Pool<Conn> { Pool::<Conn>::spawn(p, x) }", "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } } fn add(p: Pool<Conn>, x: Conn::Init) -> Pool<Conn> { Pool::spawn(p, x) }")),
+        ("pool-member-terminal", false, elaboration("machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } } fn add(p: Pool<Conn>, x: Conn) -> Pool<Conn> { Pool::<Conn>::spawn(p, x) }", "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } } fn add(p: Pool<Conn>, x: Conn) -> Pool<Conn> { Pool::spawn(p, x) }")),
+        ("pool-member-of-parameter", false, elaboration("fn add<T>(p: Pool<T>, x: T) -> Pool<T> { Pool::<T>::spawn(p, x) }", "fn add<T>(p: Pool<T>, x: T) -> Pool<T> { Pool::spawn(p, x) }")),
+        ("pool-member-of-bounded-parameter", false, elaboration("abi Tag { } machine Conn : Tag { tapes { n: U8 } states { Init, terminal Closed } rule close(): Init -> Closed { n: x => x } } fn add<S: Tag>(p: Pool<S>, x: S) -> Pool<S> { Pool::<S>::spawn(p, x) }", "abi Tag { } machine Conn : Tag { tapes { n: U8 } states { Init, terminal Closed } rule close(): Init -> Closed { n: x => x } } fn add<S: Tag>(p: Pool<S>, x: S) -> Pool<S> { Pool::spawn(p, x) }")),
+        ("pool-member-trace", false, elaboration("machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } } fn add(p: Pool<Trace<Conn>>, x: Trace<Conn>) -> Pool<Trace<Conn>> { Pool::<Trace<Conn>>::spawn(p, x) }", "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } } fn add(p: Pool<Trace<Conn>>, x: Trace<Conn>) -> Pool<Trace<Conn>> { Pool::spawn(p, x) }")),
         ("operand-types", false, elaboration("fn f(a: U8, b: U16) -> U8 { a + b }", "fn f(a: U8, b: U16) -> U8 { a + b }")),
     ];
     misjudged(programs ++ corrupted_elaboration_exprs())

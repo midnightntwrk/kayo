@@ -2095,7 +2095,7 @@ pub(super) fn lower_to_core(
 }
 
 /// For any stateless machine implementing at least one `IfaceKind::Effect`, lowers each unguarded
-/// rule `op` into a deterministic synthetic [`FnDecl`] named `__tool__<M>__<op>` so CoreEval,
+/// rule `op` into a deterministic synthetic [`FnDecl`] named `__tool__<M>__<op>` so `CoreEval`,
 /// Native, and Wasm can invoke stateless tool rules through the standard `fn` pipeline.
 fn synthesize_stateless_effect_tool_fns(core: &mut CoreProgramData) {
     let mut existing: BTreeSet<String> = core.fns.iter().map(|f| f.name.clone()).collect();

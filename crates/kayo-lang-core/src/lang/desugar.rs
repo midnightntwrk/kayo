@@ -52,6 +52,10 @@ type RuleSig = (Vec<(String, TypeExpr)>, TypeExpr);
 /// Resolves point-free rule delegations (`rule op = target_fn;`) and pure expression rules with
 /// omitted return types (`rule op(x: T) = expr;`) across the whole post-qualify program, before
 /// typechecking and conformance.
+#[expect(
+    clippy::too_many_lines,
+    reason = "single whole-program pass collecting interfaces/fns and lowering pure rule delegations"
+)]
 fn resolve_rule_delegations(program: &mut Program) -> Result<(), LangError> {
     let has_pending = program.items.iter().any(|item| match item {
         TopItem::Machine(m) => m.items.iter().any(|mi| match mi {

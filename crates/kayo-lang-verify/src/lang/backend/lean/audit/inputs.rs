@@ -1,6 +1,7 @@
 //! Source inputs shared by Lean policy scans and Lake package fingerprints.
 
-use super::{checked_output, lake_command, proc_err};
+use super::super::layout::GENERATED;
+use super::{checked_output, lean_code, proc_err, refine, toolchain_bin};
 use kayo_cas_core::update_len_prefixed;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,10 +10,13 @@ use std::io::{self, Error};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-type TranslateConfigMemo = Mutex<BTreeMap<(PathBuf, [u8; 32]), String>>;
+/// Translations by package directory, digest of the configuration and options.
+type TranslateConfigMemo = Mutex<BTreeMap<(PathBuf, [u8; 32], Vec<String>), String>>;
 
 #[derive(Deserialize)]
 struct Lakefile {
+    #[serde(default)]
+    name: String,
     #[serde(rename = "srcDir", default)]
     src_dir: PathBuf,
     #[serde(rename = "lean_lib", default)]
@@ -24,6 +28,23 @@ struct Lakefile {
 }
 
 impl Lakefile {
+    /// First component of each module name and glob that a library declares.
+    ///
+    /// Lake matches an import against these alone, whatever source files exist.
+    fn library_roots(&self) -> BTreeSet<String> {
+        let mut modules = Vec::new();
+        for library in &self.libraries {
+            modules.push(library.name.as_str());
+            for patterns in [&library.roots, &library.globs] {
+                strings(patterns, &mut modules);
+            }
+        }
+        modules
+            .into_iter()
+            .map(|module| bare_name(module.split('.').next().unwrap_or(module)).to_owned())
+            .collect()
+    }
+
     /// Source directories of the package and of each library and executable, relative to the
     /// directory of the configuration.
     fn source_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
@@ -33,10 +54,40 @@ impl Lakefile {
     }
 }
 
+/// Package directory that holds scripts unless a library owns modules in it.
+const TOOLS: &str = "tools";
+
+/// Every string in `value`, at any depth.
+fn strings<'v>(value: &'v toml::Value, out: &mut Vec<&'v str>) {
+    match value {
+        toml::Value::String(text) => out.push(text),
+        toml::Value::Array(items) => items.iter().for_each(|item| strings(item, out)),
+        toml::Value::Table(fields) => fields.values().for_each(|field| strings(field, out)),
+        _ => {}
+    }
+}
+
+/// A Lean name of one component without its `«»` quotes.
+pub(super) fn bare_name(name: &str) -> &str {
+    name.trim_matches(['«', '»'])
+}
+
+fn no_patterns() -> toml::Value {
+    toml::Value::Array(Vec::new())
+}
+
 #[derive(Deserialize)]
 struct Library {
+    #[serde(default)]
+    name: String,
+    #[serde(default = "no_patterns")]
+    roots: toml::Value,
+    #[serde(default = "no_patterns")]
+    globs: toml::Value,
     #[serde(rename = "srcDir", default)]
     src_dir: PathBuf,
+    /// Root module of an executable, when it is not its name.
+    root: Option<String>,
 }
 
 /// Local inputs outside a package tree that its configuration and sources name.
@@ -50,7 +101,7 @@ struct Edges {
 
 /// Whether a relative path can name a location outside the directory it is resolved against.
 /// A linked directory inside the tree is rejected by [`collect_tree`], so the test is lexical.
-fn leaves_package(path: &Path) -> bool {
+pub(super) fn leaves_package(path: &Path) -> bool {
     let mut depth = 0_usize;
     for part in path.components() {
         match part {
@@ -65,8 +116,21 @@ fn leaves_package(path: &Path) -> bool {
 
 #[derive(Deserialize)]
 struct Requirement {
+    #[serde(default)]
+    name: String,
     path: Option<PathBuf>,
     source: Option<Source>,
+}
+
+impl Requirement {
+    /// Directory of a requirement by path, relative to the package that states it.
+    fn dir(&self) -> Option<&Path> {
+        match (&self.path, &self.source) {
+            (Some(path), _) => Some(path),
+            (None, Some(Source::Path { dir })) => Some(dir),
+            (None, _) => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -89,6 +153,14 @@ struct PackageInputs {
     edges: Edges,
     tools_roots: BTreeSet<PathBuf>,
     external_roots: BTreeSet<PathBuf>,
+    /// First component of each module name that a library can own.
+    library_roots: BTreeSet<String>,
+    /// Requirements by name, with the directory of each requirement by path.
+    requirements: Vec<(String, Option<PathBuf>)>,
+    /// Name of the package, as its configuration writes it.
+    name: String,
+    /// Root modules of the executables.
+    executable_roots: BTreeSet<String>,
 }
 
 fn config_edges(config: Lakefile, edges: &mut Edges) {
@@ -113,7 +185,17 @@ fn toml_edges(src: &str, edges: &mut Edges) -> io::Result<()> {
 impl PackageInputs {
     fn add_toml(&mut self, root: &Path, src: &str) -> io::Result<()> {
         let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
-        let tools = root.join("tools");
+        let tools = root.join(TOOLS);
+        self.library_roots.extend(config.library_roots());
+        self.name.clone_from(&config.name);
+        self.executable_roots.extend(config.executables.iter().map(|exe| {
+            let root = exe.root.as_ref().unwrap_or(&exe.name);
+            root.split('.').map(bare_name).collect::<Vec<_>>().join(".")
+        }));
+        self.requirements.extend(config.require.iter().map(|req| {
+            let dir = req.dir().map(Path::to_owned);
+            (bare_name(&req.name).to_owned(), dir)
+        }));
         for relative in config.source_dirs() {
             let dir = root.join(relative);
             if dir.try_exists()? {
@@ -143,6 +225,12 @@ impl PackageInputs {
         }
         Ok(inputs)
     }
+
+    /// Whether the package reserves its directory `tools` for scripts, which no audited module can
+    /// import.
+    fn reserves_tools(&self) -> bool {
+        self.tools_roots.is_empty() && !self.library_roots.contains(TOOLS)
+    }
 }
 
 fn translate_config_memo() -> &'static TranslateConfigMemo {
@@ -151,13 +239,49 @@ fn translate_config_memo() -> &'static TranslateConfigMemo {
 }
 
 fn lean_config(root: &Path) -> io::Result<String> {
-    translate_config(root, &fs::read(root.join("lakefile.lean"))?)
+    translate_config(root, &fs::read(root.join("lakefile.lean"))?, &[])
 }
 
-/// TOML translation of `dir/lakefile.lean`, memoized per process on
-/// `(dir, blake3(lakefile.lean))` under the pinned toolchain.
-fn translate_config(dir: &Path, lakefile: &[u8]) -> io::Result<String> {
-    let key = (dir.to_owned(), *blake3::hash(lakefile).as_bytes());
+/// Fail when the `lakefile.lean` at `file` declares a facet.
+///
+/// The staged configuration has no facet either way. The check reports a package that relies on
+/// one, instead of building something else.
+fn refuse_facets(file: &Path, source: &str) -> io::Result<()> {
+    let code = lean_code(source, true);
+    let facet = code
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .find(|word| {
+            word.ends_with("_facet")
+                || ["FacetDecl", "FacetConfig", "FacetAttr"]
+                    .iter()
+                    .any(|part| word.contains(part))
+        });
+    facet.map_or(Ok(()), |word| {
+        Err(Error::other(format!(
+            "{} declares a custom Lake facet (`{word}`)",
+            file.display()
+        )))
+    })
+}
+
+/// TOML translation of `dir/lakefile.lean` under the Lake options `options`, memoized per process
+/// on the directory, the digest of the file and the options under the pinned toolchain.
+///
+/// The configuration is Lean code, so Lake elaborates it in the sandbox, where only the
+/// directory of the translation is writable.
+///
+/// # Errors
+/// Fails for a configuration that declares a facet or that Lake rejects.
+pub(super) fn translate_config(
+    dir: &Path,
+    lakefile: &[u8],
+    options: &[String],
+) -> io::Result<String> {
+    let key = (
+        dir.to_owned(),
+        *blake3::hash(lakefile).as_bytes(),
+        options.to_vec(),
+    );
     if let Some(hit) = translate_config_memo()
         .lock()
         .ok()
@@ -165,23 +289,111 @@ fn translate_config(dir: &Path, lakefile: &[u8]) -> io::Result<String> {
     {
         return Ok(hit);
     }
+    refuse_facets(&dir.join("lakefile.lean"), &String::from_utf8_lossy(lakefile))?;
     // A Lake path is a Lean term. Ask the pinned Lake to elaborate the local
     // configuration without resolving packages or updating the manifest.
     let tmp = tempfile::tempdir()?;
-    let config = tmp.path().join("lakefile.toml");
-    let out = lake_command()
-        .current_dir(dir)
-        .args(["-R", "-f", "lakefile.lean", "translate-config", "toml"])
-        .arg(&config)
+    let out_dir = tmp.path().canonicalize()?;
+    let config = out_dir.join("lakefile.toml");
+    let cache = out_dir.join("cache");
+    let dir = dir.canonicalize()?;
+    let dot_lake = dir.join(".lake");
+    fs::create_dir_all(&dot_lake)?;
+    let mut args: Vec<String> = ["-R", "-f", "lakefile.lean"].map(str::to_owned).to_vec();
+    args.extend_from_slice(options);
+    args.extend(["translate-config".to_owned(), "toml".to_owned()]);
+    args.push(config.to_string_lossy().into_owned());
+    let mounts = refine::LakeMounts {
+        writable: vec![out_dir],
+        scratch: vec![dot_lake],
+        ..refine::LakeMounts::default()
+    };
+    let lake = toolchain_bin()?.join("lake");
+    let (spec, _) = refine::sandboxed_command(&dir, &lake, &args, &[], &cache, &mounts)?;
+    let out = spec
         .timeout(std::time::Duration::from_secs(60))
         .run()
         .map_err(proc_err)?;
     checked_output(&out, "lake translate-config")?;
+    if !fs::symlink_metadata(&config)?.is_file() {
+        return Err(Error::other("lake translate-config wrote no regular file"));
+    }
     let translated = fs::read_to_string(config)?;
     if let Ok(mut memo) = translate_config_memo().lock() {
         memo.insert(key, translated.clone());
     }
     Ok(translated)
+}
+
+/// Manifest of the package in `dir`, whose requirements are all by path, as `lake update` writes
+/// it. No Lean code of the package runs.
+///
+/// # Errors
+/// Fails for an unreadable Lake configuration, and when Lake has to fetch a package.
+pub(super) fn path_manifest(dir: &Path) -> io::Result<String> {
+    let root = dir.canonicalize().map_err(|e| at(dir, &e))?;
+    let found = requirements(&root)?;
+    if let Some(name) = found.fetched.first() {
+        return Err(Error::other(format!(
+            "{} has no lake-manifest.json and requires the remote package `{name}`; \
+             run `lake update` first",
+            dir.display()
+        )));
+    }
+    let inputs = PackageInputs::load(&root).map_err(|e| at(&root, &e))?;
+    let direct: BTreeSet<&str> = inputs.requirements.iter().map(|(name, _)| name.as_str()).collect();
+    let packages: Vec<serde_json::Value> = found
+        .paths
+        .iter()
+        .filter(|(_, path)| **path != root)
+        .map(|(name, path)| {
+            let config = if path.join("lakefile.lean").exists() {
+                "lakefile.lean"
+            } else {
+                "lakefile.toml"
+            };
+            serde_json::json!({
+                "type": "path",
+                "scope": "",
+                "name": format!("«{name}»"),
+                "manifestFile": "lake-manifest.json",
+                "inherited": !direct.contains(name.as_str()),
+                "dir": relative_path(&root, path),
+                "copy": false,
+                "configFile": config,
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({
+        "version": "1.3.0",
+        "packagesDir": ".lake/packages",
+        "packages": packages,
+        "name": format!("«{}»", bare_name(&inputs.name)),
+        "lakeDir": ".lake",
+        "fixedToolchain": false,
+    });
+    serde_json::to_string_pretty(&manifest).map_err(Error::other)
+}
+
+/// Path of `target` from the directory `base`. Both are canonical.
+fn relative_path(base: &Path, target: &Path) -> PathBuf {
+    let shared = base
+        .components()
+        .zip(target.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let up = base.components().skip(shared).map(|_| Component::ParentDir);
+    let path: PathBuf = up.chain(target.components().skip(shared)).collect();
+    if path.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        path
+    }
+}
+
+/// Root modules of the executables of the package in `dir`.
+pub(super) fn executable_roots(dir: &Path) -> io::Result<BTreeSet<String>> {
+    Ok(PackageInputs::load(dir)?.executable_roots)
 }
 
 /// Records the local inputs declared by the Lake input at `rel` (relative to `root`).
@@ -196,7 +408,7 @@ fn dependencies(root: &Path, rel: &Path, bytes: &[u8], edges: &mut Edges) -> io:
             toml_edges(std::str::from_utf8(bytes).map_err(Error::other)?, &mut local)?;
         }
         Some("lakefile.lean") => {
-            toml_edges(&translate_config(&root.join(base), bytes)?, &mut local)?;
+            toml_edges(&translate_config(&root.join(base), bytes, &[])?, &mut local)?;
         }
         Some("lake-manifest.json") => {
             let manifest: Manifest = serde_json::from_slice(bytes).map_err(Error::other)?;
@@ -304,32 +516,162 @@ fn hash_included(h: &mut blake3::Hasher, file: &Path, source: &[u8]) -> io::Resu
     Ok(())
 }
 
-/// Declared source roots that the walk of the package tree does not reach: roots under the
-/// package `tools` directory and roots outside the package.
+/// Source roots of the package in `dir` that the walk of its tree does not reach under their own
+/// module names: roots under the package `tools` directory and roots outside the package.
 pub(super) fn extra_source_roots(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
-    let PackageInputs {
-        mut tools_roots,
-        external_roots,
-        ..
-    } = PackageInputs::load(dir)?;
-    tools_roots.extend(external_roots);
-    Ok(tools_roots)
+    Ok(source_roots(dir)?.extra)
+}
+
+/// Directories that hold the modules of a package.
+pub(super) struct SourceRoots {
+    /// Whether `tools` under the package directory holds only scripts.
+    pub(super) reserves_tools: bool,
+    pub(super) extra: BTreeSet<PathBuf>,
+}
+
+pub(super) fn source_roots(dir: &Path) -> io::Result<SourceRoots> {
+    let inputs = PackageInputs::load(dir)?;
+    // A library that owns `tools.*` reads the directory from the package root.
+    let reserves_tools = !inputs.library_roots.contains(TOOLS);
+    let mut extra = inputs.tools_roots;
+    extra.extend(inputs.external_roots);
+    Ok(SourceRoots {
+        reserves_tools,
+        extra,
+    })
+}
+
+/// Lake packages that a package requires, directly or through a package required by path.
+#[derive(Default)]
+pub(super) struct Requirements {
+    /// Canonical directory of each package required by path.
+    pub(super) paths: BTreeMap<String, PathBuf>,
+    /// Packages that Lake fetches.
+    pub(super) fetched: BTreeSet<String>,
+}
+
+/// Requirements of the package in `dir` by package name.
+///
+/// # Errors
+/// Fails for an unreadable Lake configuration, for a required directory that is missing, and for
+/// two requirements of one name that differ: Lake then takes only one of the packages.
+pub(super) fn requirements(dir: &Path) -> io::Result<Requirements> {
+    let root = dir.canonicalize().map_err(|e| at(dir, &e))?;
+    let mut found = Requirements::default();
+    let mut visited = BTreeSet::from([root.clone()]);
+    let mut pending = vec![root];
+    while let Some(package) = pending.pop() {
+        let inputs = PackageInputs::load(&package).map_err(|e| at(&package, &e))?;
+        for (name, path) in inputs.requirements {
+            let Some(path) = path else {
+                found.fetched.insert(name);
+                continue;
+            };
+            let joined = package.join(path);
+            let target = joined.canonicalize().map_err(|e| at(&joined, &e))?;
+            if let Some(other) = found.paths.insert(name.clone(), target.clone())
+                && other != target
+            {
+                return Err(Error::other(format!(
+                    "the package `{name}` is required from both {} and {}",
+                    other.display(),
+                    target.display()
+                )));
+            }
+            if visited.insert(target.clone()) {
+                pending.push(target);
+            }
+        }
+    }
+    if let Some(name) = found.fetched.iter().find(|name| found.paths.contains_key(*name)) {
+        return Err(Error::other(format!(
+            "the package `{name}` is required both by path and from a remote source"
+        )));
+    }
+    Ok(found)
+}
+
+/// Canonical directories of the Lake packages that the package in `dir` requires by path, directly
+/// or through such a package. The packages of `stop` are included, and their requirements are not
+/// followed.
+///
+/// # Errors
+/// Fails for an unreadable Lake configuration and for a required directory that is missing.
+pub(super) fn path_requirements(
+    dir: &Path,
+    stop: &BTreeSet<PathBuf>,
+) -> io::Result<BTreeSet<PathBuf>> {
+    let root = dir.canonicalize().map_err(|e| at(dir, &e))?;
+    let mut found = BTreeSet::new();
+    let mut pending = vec![root.clone()];
+    while let Some(package) = pending.pop() {
+        let inputs = PackageInputs::load(&package).map_err(|e| at(&package, &e))?;
+        for path in inputs.edges.packages {
+            let joined = package.join(path);
+            let target = joined.canonicalize().map_err(|e| at(&joined, &e))?;
+            if target != root && found.insert(target.clone()) && !stop.contains(&target) {
+                pending.push(target);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// File that makes Lake replace manifest entries of the package in `dir`.
+pub(super) fn overrides(dir: &Path) -> PathBuf {
+    dir.join(".lake/package-overrides.json")
+}
+
+pub(super) fn has_overrides(dir: &Path) -> bool {
+    fs::symlink_metadata(overrides(dir)).is_ok()
+}
+
+/// Whether `config_file` in a manifest entry is the configuration that Lake reads by default for
+/// the package in `dir`.
+pub(super) fn is_default_config(dir: &Path, config_file: Option<&Path>) -> bool {
+    let default = if dir.join("lakefile.lean").exists() {
+        "lakefile.lean"
+    } else {
+        "lakefile.toml"
+    };
+    config_file.is_none_or(|file| file == Path::new("lakefile") || file == Path::new(default))
 }
 
 pub(super) fn collect_inputs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     let inputs = PackageInputs::load(dir)?;
-    collect_tree(dir, inputs.tools_roots.is_empty(), out)?;
+    collect_tree(dir, inputs.reserves_tools(), out)?;
     for root in &inputs.external_roots {
         collect_tree(root, false, out)?;
     }
     Ok(())
 }
 
+/// The files that [`package_digest`] covers for the package in `dir`, without its requirements.
+pub(super) fn sealed_inputs(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
+    let mut files = Vec::new();
+    collect_inputs(dir, &mut files)?;
+    let mut sealed = BTreeSet::new();
+    for file in files {
+        if file.extension().is_some_and(|ext| ext == "lean") {
+            let source = fs::read(&file).map_err(|e| at(&file, &e))?;
+            let base = file.parent().unwrap_or(dir);
+            for path in included_paths(&String::from_utf8_lossy(&source))? {
+                let target = base.join(path);
+                if target.is_file() {
+                    sealed.insert(target);
+                }
+            }
+        }
+        sealed.insert(file);
+    }
+    Ok(sealed)
+}
+
 fn collect_tree(dir: &Path, skip_tools: bool, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".lake" || name == ".git" || (skip_tools && name == "tools") {
+        if name == ".lake" || name == ".git" || (skip_tools && name == TOOLS) {
             continue;
         }
         let path = entry.path();
@@ -350,6 +692,7 @@ fn collect_tree(dir: &Path, skip_tools: bool, out: &mut Vec<PathBuf>) -> io::Res
         } else if path.extension().is_some_and(|e| e == "lean" || e == "toml")
             || name == "lean-toolchain"
             || name == "lake-manifest.json"
+            || name == GENERATED
         {
             if !target.is_file() {
                 return Err(Error::other(format!(
@@ -428,14 +771,15 @@ pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
         h.update(&id.to_le_bytes());
         h.update(&[u8::from(source_root)]);
         let mut files = Vec::new();
-        let PackageInputs {
-            mut edges,
-            tools_roots,
-            ..
-        } = PackageInputs::load(&root).map_err(|e| at(&root, &e))?;
+        let inputs = PackageInputs::load(&root).map_err(|e| at(&root, &e))?;
         // Only a package root reserves `tools` for scripts. Every file of a source root is a module.
-        collect_tree(&root, !source_root && tools_roots.is_empty(), &mut files)
+        collect_tree(&root, !source_root && inputs.reserves_tools(), &mut files)
             .map_err(|e| at(&root, &e))?;
+        let mut edges = inputs.edges;
+        if !source_root {
+            // An audit rejects the file, so a verdict from before it was there does not apply.
+            h.update(&[u8::from(has_overrides(&root))]);
+        }
         files.sort();
         h.update(&(files.len() as u64).to_le_bytes());
         for file in files {
@@ -485,6 +829,12 @@ fn at(path: &Path, error: &Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scan(dir: &Path) -> io::Result<()> {
+        let mut files = Vec::new();
+        super::super::collect_lean_files(dir, &mut files)?;
+        super::super::scan_implemented_by(&files)
+    }
 
     #[test]
     fn package_digest_is_independent_of_the_checkout_location() -> io::Result<()> {
@@ -538,6 +888,24 @@ mod tests {
     }
 
     #[test]
+    fn a_package_override_invalidates_the_digest_of_every_dependent() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (root, dep) = (tmp.path().join("root"), tmp.path().join("dep"));
+        for dir in [&root, &dep] {
+            fs::create_dir_all(dir.join(".lake"))?;
+        }
+        fs::write(root.join("lakefile.toml"), "[[require]]\nname='dep'\npath='../dep'")?;
+        let clean = package_digest(&root)?;
+        for dir in [&root, &dep] {
+            fs::write(overrides(dir), "{}")?;
+            assert_ne!(clean, package_digest(&root)?, "{}", dir.display());
+            fs::remove_file(overrides(dir))?;
+        }
+        assert_eq!(clean, package_digest(&root)?);
+        Ok(())
+    }
+
+    #[test]
     fn dependency_tools_source_roots_invalidate_package_digest() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("root");
@@ -565,8 +933,7 @@ mod tests {
         ] {
             fs::write(dep.join(file), config)?;
             fs::write(&source, "def proof := 1")?;
-            let mut modules = Vec::new();
-            super::super::collect_modules(&dep, "", &mut modules)?;
+            let modules = super::super::collect_modules(&dep)?;
             assert_eq!(modules, ["Proof"]);
             let warm = package_digest(&root)?;
             assert_eq!(warm, package_digest(&root)?);
@@ -704,11 +1071,9 @@ require helper from
         collect_inputs(&root, &mut inputs)?;
         assert!(inputs.iter().any(|path| path.ends_with("shared/Shared.lean")));
         fs::write(&sources[0], "namespace Lean")?;
-        assert!(super::super::scan_implemented_by(&root).is_err());
+        assert!(scan(&root).is_err());
         fs::write(&sources[0], "def n := 3")?;
-        let mut modules = Vec::new();
-        super::super::collect_modules(&root, "", &mut modules)?;
-        modules.sort();
+        let modules = super::super::collect_modules(&root)?;
         assert_eq!(modules, ["Shared", "tools.Hidden"]);
 
         fs::write(root.join("lakefile.toml"), "srcDir='src'")?;
@@ -776,8 +1141,11 @@ require helper from
         translate_config_memo()
             .lock()
             .expect("memo")
-            .insert((dir.clone(), *blake3::hash(lakefile).as_bytes()), seeded.clone());
-        assert_eq!(translate_config(&dir, lakefile)?, seeded);
+            .insert(
+                (dir.clone(), *blake3::hash(lakefile).as_bytes(), Vec::new()),
+                seeded.clone(),
+            );
+        assert_eq!(translate_config(&dir, lakefile, &[])?, seeded);
         let mut edges = Edges::default();
         dependencies(tmp.path(), Path::new("pkg/lakefile.lean"), lakefile, &mut edges)?;
         assert_eq!(
@@ -831,13 +1199,13 @@ require helper from
             fs::write(dir.join(ignored).join("Ignore.lean"), "namespace Lean")?;
         }
         assert_eq!(empty, package_digest(dir)?);
-        super::super::scan_implemented_by(dir)?;
+        scan(dir)?;
         for included in ["target", ".hidden"] {
             let child = dir.join(included);
             fs::create_dir(&child)?;
             fs::write(child.join("Policy.lean"), "namespace Lean")?;
             assert_ne!(empty, package_digest(dir)?);
-            assert!(super::super::scan_implemented_by(dir).is_err());
+            assert!(scan(dir).is_err());
             fs::remove_dir_all(child)?;
         }
         Ok(())

@@ -1,8 +1,8 @@
-Spec/KInKayo.lean
-Spec/KInKayoCanon.lean
-Spec/KInKayoCmp.lean
-Spec/KInKayoDecls.lean
-Spec/Types.lean
-Spec/TypesCanon.lean
-Spec/TypesCmp.lean
-Spec/TypesDecls.lean
+MiniKSpec/KInKayo.lean
+MiniKSpec/KInKayoCanon.lean
+MiniKSpec/KInKayoCmp.lean
+MiniKSpec/KInKayoDecls.lean
+MiniKSpec/Types.lean
+MiniKSpec/TypesCanon.lean
+MiniKSpec/TypesCmp.lean
+MiniKSpec/TypesDecls.lean

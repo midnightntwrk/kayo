@@ -163,44 +163,36 @@ id = "emit-without-event-allowed"
 misunderstanding = "`emit` is permitted on machines/composes without an `emits` header"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                KStmt::Emit(val) => if !has_emits {"
-  replace = "                KStmt::Emit(val) => if false && !has_emits {"
+  find = "if env.place.has_emits {"
+  replace = "if true || env.place.has_emits {"
 
 [[mutation]]
 id = "query-in-where-allowed"
 misunderstanding = "World-2 downstream `query` is allowed inside a World-1 rule's `where` block"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if in_world1 && Set::contains(env.queries, f) {"
-  replace = "if false && in_world1 && Set::contains(env.queries, f) {"
+  find = "if env.place.in_world1 && Set::contains(env.queries, f) {"
+  replace = "if false && env.place.in_world1 && Set::contains(env.queries, f) {"
 
 [[mutation]]
 id = "undeclared-hook-allowed"
 misunderstanding = "machine rule can call an `extern hook` not listed in its `[Hooks]` header"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if in_rule && Set::contains(env.hooks, ns) && !Set::contains(allowed_hooks, ns) {"
-  replace = "if false && in_rule && Set::contains(env.hooks, ns) && !Set::contains(allowed_hooks, ns) {"
+  find = "if env.place.in_rule && Set::contains(env.hooks, ns) &&"
+  replace = "if false && env.place.in_rule && Set::contains(env.hooks, ns) &&"
 
 [[mutation]]
 id = "machine-run-in-world1-allowed"
 misunderstanding = "`Machine::run(...)` is silently allowed inside World-1 `fn` bodies"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if in_world1 {\n                Result::Err(\"machine-run-in-world1\")"
-  replace = "if false && in_world1 {\n                Result::Err(\"machine-run-in-world1\")"
+  find = "if env.place.in_world1 {\n                Result::Err(\"machine-run-in-world1\")"
+  replace = "if false && env.place.in_world1 {\n                Result::Err(\"machine-run-in-world1\")"
 
 [[mutation]]
 id = "result-try-in-rule-allowed"
 misunderstanding = "`?` on `Result` is silently permitted inside a machine rule (treated like `Option::None`)"
-  [[mutation.edit]]
-  file = "check.kayo"
-  find = "if in_rule && is_res {\n                Result::Err(\"result-try-in-rule\")"
-  replace = "if false && in_rule && is_res {\n                Result::Err(\"result-try-in-rule\")"
-  [[mutation.edit]]
-  file = "eval.kayo"
-  find = "                EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                    EvalFlow::Refused(\"result-try-in-rule\")\n                } else {"
-  replace = "                EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                    EvalFlow::PropNone\n                } else {"
   [[mutation.edit]]
   file = "elaborate.kayo"
   find = "if env.in_rule {\n            Result::Err(\"result-try-in-rule\")"
@@ -226,15 +218,19 @@ misunderstanding = "listing a missing constructor in `precedence { ... }` is sil
 id = "non-exhaustive-match-allowed"
 misunderstanding = "a non-exhaustive `match` is silently accepted"
   [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "(covers(env, rows), \"non-exhaustive-match\")"
+  replace = "(true || covers(env, rows), \"non-exhaustive-match\")"
+  [[mutation.edit]]
   file = "check.kayo"
-  find = "    if !exhaustive {"
-  replace = "    if false && !exhaustive {"
+  find = "if program_covered(verify_env(decls), elab) {"
+  replace = "if true || program_covered(verify_env(decls), elab) {"
 
 [[mutation]]
 id = "match-ctor-args-ignored"
 misunderstanding = "a constructor pattern covers its variant regardless of payload sub-patterns"
   [[mutation.edit]]
-  file = "check.kayo"
+  file = "usefulness.kayo"
   find = "Option::Some(args) => Option::Some(List::concat(pad_wilds(args, ar), rest)),"
   replace = "Option::Some(_) => Option::Some(List::concat(wilds(ar), rest)),"
 
@@ -242,25 +238,25 @@ misunderstanding = "a constructor pattern covers its variant regardless of paylo
 id = "match-sig-always-complete"
 misunderstanding = "any set of head constructors is treated as a complete signature"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "fn sig_complete(heads: List<Str>, env: CheckEnv) -> Bool {"
-  replace = "fn sig_complete(heads: List<Str>, env: CheckEnv) -> Bool { true }\nfn sig_complete_unused(heads: List<Str>, env: CheckEnv) -> Bool {"
+  file = "usefulness.kayo"
+  find = "fn sig_complete(heads: List<Str>, env: VerifyEnv) -> Bool {"
+  replace = "fn sig_complete(heads: List<Str>, env: VerifyEnv) -> Bool { true }\nfn sig_complete_unused(heads: List<Str>, env: VerifyEnv) -> Bool {"
 
 [[mutation]]
 id = "match-guarded-row-covers"
 misunderstanding = "non-linear / guarded rows count toward exhaustiveness"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "fn row_is_guarded(binders: List<Str>, opaque: Bool, wh: Option<KBlock>) -> Bool {"
-  replace = "fn row_is_guarded(binders: List<Str>, opaque: Bool, wh: Option<KBlock>) -> Bool { false }\nfn row_is_guarded_unused(binders: List<Str>, opaque: Bool, wh: Option<KBlock>) -> Bool {"
+  file = "usefulness.kayo"
+  find = "guarded || op || repeated(bs)"
+  replace = "false && (guarded || op || repeated(bs))"
 
 [[mutation]]
 id = "match-in-call-arg-unchecked"
 misunderstanding = "`match` inside call arguments is not statically checked"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "                check_exprs_static(es, call_expected_args(f, es, outer.expected_ty, env), env, in_world1, in_rule, has_emits, allowed_hooks)\n            }\n        },\n        KExpr::QualCall(ns, op, args) =>"
-  replace = "                Result::Ok(())\n            }\n        },\n        KExpr::QualCall(ns, op, args) =>"
+  file = "elaborate.kayo"
+  find = "let (xs, s2) = elab_args(env, er, pr, s1)?;"
+  replace = "let (xs, s2) = elab_args(env, er, pr, new Elab { ..s1, dues: s.dues })?;"
 
 [[mutation]]
 id = "match-var-equality-with-scope"
@@ -275,56 +271,60 @@ id = "non-exhaustive-mapping-allowed"
 misunderstanding = "bidirectional `mapping` missing an enum variant is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "Option::Some(vs) => if !all_variants_covered(vs, covered) {\n                Result::Err(\"non-exhaustive-mapping\")"
-  replace = "Option::Some(vs) => if false && !all_variants_covered(vs, covered) {\n                Result::Err(\"non-exhaustive-mapping\")"
+  find = "if missed == [] {"
+  replace = "if true || missed == [] {"
 
 [[mutation]]
 id = "bits-width-mismatch-allowed"
 misunderstanding = "`bits![...]` whose field widths do not sum to the source integer width is accepted"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "if sum_bit_fields(bs) != exp_w {"
-  replace = "if false && sum_bit_fields(bs) != exp_w {"
+  file = "elaborate.kayo"
+  find = "Due::Bits(width, t) => (bit_width(resolve(t, s)) == width,"
+  replace = "Due::Bits(width, t) => (true || bit_width(resolve(t, s)) == width,"
 
 [[mutation]]
 id = "shadowed-rule-allowed"
 misunderstanding = "a duplicate rule name inside one machine is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if Map::contains(rules, rname) {\n                    Result::Err(\"shadowed-rule\")"
-  replace = "if false && Map::contains(rules, rname) {\n                    Result::Err(\"shadowed-rule\")"
+  find = "if Set::contains(names, name) {\n                Result::Err(\"shadowed-rule\")"
+  replace = "if false && Set::contains(names, name) {\n                Result::Err(\"shadowed-rule\")"
 
 [[mutation]]
 id = "missing-state-transition-allowed"
 misunderstanding = "stateful machine allows rule omitting `: From -> To` transition"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "(true, Option::None) => Result::Err(\"missing-state-transition\"),"
-  replace = "(true, Option::None) => Result::Ok((Option::None, [])),"
+  find = "(false, Option::None) => Result::Err(\"missing-state-transition\"),"
+  replace = "(false, Option::None) => Result::Ok(()),"
 
 [[mutation]]
 id = "transition-from-terminal-allowed"
 misunderstanding = "rule transitioning out of a `terminal` state is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "else if Set::contains(terminals, fn_s) {\n                                Result::Err(\"transition-from-terminal-state\")"
-  replace = "else if false && Set::contains(terminals, fn_s) {\n                                Result::Err(\"transition-from-terminal-state\")"
+  find = "else if Set::contains(terminals, state_pat_name(from)) {"
+  replace = "else if false && Set::contains(terminals, state_pat_name(from)) {"
 
 [[mutation]]
 id = "private-submachine-tape-allowed"
 misunderstanding = "hierarchical `machine` is allowed to read private sub-machine tapes directly"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(SubValShape::Sub(_, _)) => Result::Err(\"private-submachine-tape\"),"
-  replace = "Option::Some(SubValShape::Sub(_, _)) => Result::Ok(SubValShape::Plain),"
+  file = "elaborate.kayo"
+  find = "if env.in_rule && is_machine_type(env, u) {"
+  replace = "if false {"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "let _ = holds(!env.in_rule || !is_machine_type(env, t))?;"
+  replace = "let _ = holds(true)?;"
 
 [[mutation]]
 id = "wrong-submachine-state-allowed"
 misunderstanding = "`compose` ignores sub-machine finite-state typestate checks"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(from) => if cur != [] && all_listed(cur, [from]) {"
-  replace = "Option::Some(from) => if true || cur != [] && all_listed(cur, [from]) {"
+  file = "verify.kayo"
+  find = "(Option::Some(s), false) => state_set_sub("
+  replace = "(Option::Some(s), false) => true || state_set_sub("
 
 [[mutation]]
 id = "linear-cannot-discard-allowed"
@@ -347,8 +347,8 @@ id = "linear-field-borrow-allowed"
 misunderstanding = "borrowing a linear field via `.field` is silently allowed"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "            if k == \"linear\" || k == \"affine\" {"
-  replace = "            if false && (k == \"linear\" || k == \"affine\") {"
+  find = "if Map::contains(env.struct_fields, ty_head(t).0) && kind_of_opt("
+  replace = "if false && Map::contains(env.struct_fields, ty_head(t).0) && kind_of_opt("
 
 [[mutation]]
 id = "mixed-grammar-style-allowed"
@@ -490,25 +490,25 @@ misunderstanding = "a `pub` declaration is dropped from the program instead of b
 id = "tuple-index-oob-allowed"
 misunderstanding = "out-of-bounds N-ary tuple projection `.3` on a 3-tuple is silently accepted"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "if i < 0 || Int::to_u64(i) >= arity {\n                        Result::Err(\"tuple-index-out-of-bounds\")"
-  replace = "if false && (i < 0 || Int::to_u64(i) >= arity) {\n                        Result::Err(\"tuple-index-out-of-bounds\")"
+  file = "verify.kayo"
+  find = "nth_type([a] ++ type_list_vec(ts), i),"
+  replace = "match nth_type([a] ++ type_list_vec(ts), i) {\n            Option::Some(u) => Option::Some(u),\n            Option::None => Option::Some(a),\n        },"
 
 [[mutation]]
 id = "unknown-effect-allowed"
 misunderstanding = "handling an undeclared effect on a sub-machine is silently accepted"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "        [(eff_name, h_var), rest @ ..] => if !Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name) {"
-  replace = "        [(eff_name, h_var), rest @ ..] => if false && (!Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name)) {"
+  file = "verify.kayo"
+  find = "if !list_contains_str(host_effects(env, n), eff) {"
+  replace = "if false {"
 
 [[mutation]]
 id = "effect-handler-mismatch-allowed"
 misunderstanding = "binding an effect handler machine missing a required effect operation is silently accepted"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "\n            Option::None => Result::Err(\"effect-handler-mismatch\"),"
-  replace = "\n            Option::None => check_effect_ops_match(rest, hm),"
+  file = "verify.kayo"
+  find = "            Option::None => false,\n        },\n        Option::None => true,\n    }))"
+  replace = "            Option::None => true,\n        },\n        Option::None => true,\n    }))"
 
 [[mutation]]
 id = "syntax-token-hex-drops-af"
@@ -602,9 +602,9 @@ misunderstanding = "`handle` arms cannot see outer bindings"
 id = "handle-arity-unchecked"
 misunderstanding = "`handle` arm rule calls are not arity-checked"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "fn_args: Map::insert(acc.fn_args, rname, cr.param_tys) }"
-  replace = "fn_args: acc.fn_args }"
+  file = "elaborate.kayo"
+  find = "            Result::Ok(([x] ++ xs, s2))\n        },\n        _ => Result::Err(\"ctor-arity-mismatch\"),"
+  replace = "            Result::Ok(([x] ++ xs, s2))\n        },\n        _ => Result::Ok(([], s)),"
 
 [[mutation]]
 id = "abi-missing-member-accepted"
@@ -730,25 +730,25 @@ misunderstanding = "`reboot` may name a state that carries a payload"
 id = "bits-width-unchecked-u16"
 misunderstanding = "`U16` mappings skip the `bits!` width-sum check"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "        KType::U16 => Option::Some(16),\n"
-  replace = ""
+  file = "elaborate.kayo"
+  find = "Due::Bits(width, t) => (bit_width(resolve(t, s)) == width,"
+  replace = "Due::Bits(width, t) => (resolve(t, s) == KType::U16 || bit_width(resolve(t, s)) == width,"
 
 [[mutation]]
 id = "bits-width-unchecked-i64"
 misunderstanding = "`I64` mappings skip the `bits!` width-sum check"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "        KType::I64 => Option::Some(64),\n"
-  replace = ""
+  file = "elaborate.kayo"
+  find = "Due::Bits(width, t) => (bit_width(resolve(t, s)) == width,"
+  replace = "Due::Bits(width, t) => (resolve(t, s) == KType::I64 || bit_width(resolve(t, s)) == width,"
 
 [[mutation]]
 id = "bits-on-int-accepted"
 misunderstanding = "`bits!` accepts an unbounded `Int` scrutinee"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(KType::Int) => Result::Err(\"bits-width-mismatch\"),"
-  replace = "Option::Some(KType::Int) => Result::Ok(()),"
+  file = "elaborate.kayo"
+  find = "Due::Bits(width, t) => (bit_width(resolve(t, s)) == width,"
+  replace = "Due::Bits(width, t) => (resolve(t, s) == KType::Int || bit_width(resolve(t, s)) == width,"
 
 [[mutation]]
 id = "enum-machine-namespace-split"
@@ -762,9 +762,9 @@ misunderstanding = "a `machine` may share its name with an `enum` or `struct`"
 id = "decreases-measure-unchecked"
 misunderstanding = "a `#[decreases(...)]` measure may have any type"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "if decreases_measure(component_type("
-  replace = "if true || decreases_measure(component_type("
+  file = "elaborate.kayo"
+  find = "(is_measure(resolve(t, s)), \"type-mismatch\")"
+  replace = "(true || is_measure(resolve(t, s)), \"type-mismatch\")"
 
 [[mutation]]
 id = "import-visibility-ignored"
@@ -800,35 +800,27 @@ misunderstanding = "nonterminal parameters `R(p: Int)` are not bound inside gram
 
 [[mutation]]
 id = "grammar-binder-type-dropped"
-misunderstanding = "typed nonterminal binders in grammar rules degrade to `Any` instead of checking against their nonterminal AST type"
+misunderstanding = "typed nonterminal binders in grammar rules have no type instead of the AST type of their nonterminal"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(t) => t,\n        Option::None => match Map::get(gctx.tok_types, nt) {"
-  replace = "Option::Some(_) => KType::Any,\n        Option::None => match Map::get(gctx.tok_types, nt) {"
-  [[mutation.edit]]
-  file = "elaborate.kayo"
-  find = "|acc, b| Map::insert(acc, b.0, b.1)) };\n            let (ys, inner, s5)"
-  replace = "|acc, b| Map::insert(acc, b.0, KType::Named(\"?\" ++ b.0))) };\n            let (ys, inner, s5)"
+  file = "verify.kayo"
+  find = "KGrammarSym::TypedCall(v, nt, _) => capture(v, capture_type(env, sigs, nt)),"
+  replace = "KGrammarSym::TypedCall(v, nt, _) => [],"
 
 [[mutation]]
 id = "grammar-nt-call-arity-dropped"
 misunderstanding = "parameterized nonterminal call arguments skip arity and parameter type checking"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(ptys) => check_arguments(args, ptys, env),"
-  replace = "Option::Some(_) => Result::Ok(()),"
+  file = "elaborate.kayo"
+  find = "Option::Some(ps) => elab_args(env, es, ps, s)?,"
+  replace = "Option::Some(_) => {\n                            let (zs, _, s3) = elab_each(env, es, [], s)?;\n                            (zs, s3)\n                        },"
 
 [[mutation]]
 id = "byte-read-len-type-unchecked"
 misunderstanding = "`Bytes::take(len)` accepts non-integer length arguments"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(t) => if is_int_like(t) {\n                    Result::Ok(())\n                } else {\n                    Result::Err(\"type-mismatch\")\n                },"
-  replace = "Option::Some(_) => Result::Ok(()),"
-  [[mutation.edit]]
   file = "elaborate.kayo"
-  find = "let (xs, s4) = elab_args(env, es, ps, s2)?;\n                    (KGrammarSym::ByteRead"
-  replace = "let (xs, _, s4) = elab_each(env, es, [], s2)?;\n                    (KGrammarSym::ByteRead"
+  find = "let (t, s3) = fresh(VarKind::Integer, acc.1);"
+  replace = "let (t, s3) = fresh(VarKind::Any, acc.1);"
 
 [[mutation]]
 id = "sh-run-fuel-500"
@@ -955,24 +947,24 @@ id = "sh-check-multiple-emits-allowed"
 misunderstanding = "a rule may emit several events per step"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                    let _ = (if block_emit_count(opt_wh) > 1 {"
-  replace = "                    let _ = (if false && block_emit_count(opt_wh) > 1 {"
+  find = "else if block_emits(b) > 1 {"
+  replace = "else if false && block_emits(b) > 1 {"
 
 [[mutation]]
 id = "sh-check-guarded-owned-input-allowed"
 misunderstanding = "a guarded rule may take an owned resource input"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                    let _ = (if has_resources(env) && is_guarded && params_hold_resource(ps_vec, env) {"
-  replace = "                    let _ = (if false && has_resources(env) && is_guarded && params_hold_resource(ps_vec, env) {"
+  find = "if rule_guarded(action, wh) && inputs != Map::empty() {"
+  replace = "if false && rule_guarded(action, wh) && inputs != Map::empty() {"
 
 [[mutation]]
 id = "sh-check-pool-member-resource-allowed"
 misunderstanding = "a `Pool<M>` member may hold a resource"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "        KType::Generic(\"Pool\", KTypeList::Single(m)) => type_resource_kind(m, env) != \"copy\","
-  replace = "        KType::Generic(\"Pool\", KTypeList::Single(_)) => false,"
+  find = "KType::Generic(\"Pool\", KTypeList::Single(m)) => type_resource_kind(m, env.typing) != \"copy\","
+  replace = "KType::Generic(\"Pool\", KTypeList::Single(_)) => false,"
 
 [[mutation]]
 id = "sh-check-len-consumes"
@@ -987,24 +979,24 @@ id = "sh-check-lossy-builtin-drops-linear"
 misunderstanding = "a lossy builtin may drop `linear` keys or values"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "    if builtin_drops_linear(n, op, args, locals, env) {"
-  replace = "    if false && builtin_drops_linear(n, op, args, locals, env) {"
+  find = "if builtin_drops_linear(n, op, args, env)? {"
+  replace = "if false && builtin_drops_linear(n, op, args, env)? {"
 
 [[mutation]]
 id = "sh-check-lent-callback-element-consumable"
 misunderstanding = "a `List::filter` predicate may consume the element the filter keeps"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                if builtin_lends_elements(n, op) && lent_binding_moved(pats, types, body, env) {"
-  replace = "                if false && builtin_lends_elements(n, op) && lent_binding_moved(pats, types, body, env) {"
+  find = "if builtin_lends_elements(n, op) && lent_binding_moved("
+  replace = "if false && builtin_lends_elements(n, op) && lent_binding_moved("
 
 [[mutation]]
 id = "sh-check-undetermined-const-refused"
 misunderstanding = "a const argument that nothing determines is a type error"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "                (Option::Some(_), false) => if a == KType::Any {"
-  replace = "                (Option::Some(_), false) => if false && a == KType::Any {"
+  file = "elaborate.kayo"
+  find = "KType::NatLit(Map::get_or(least, e.0, 0))) }, acc.1),"
+  replace = "KType::NatLit(Map::get_or(least, e.0, 0))) }, true),"
 
 [[mutation]]
 id = "sh-check-const-nat-bound-unbounded"
@@ -1018,17 +1010,17 @@ misunderstanding = "the least value of a const parameter may exceed a signed 64-
 id = "sh-check-machine-instance-args-dropped"
 misunderstanding = "all instances of a generic machine have one type"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "        KExpr::MachineInit(_, _) | KExpr::MachineRun(_, _) => Option::Some(container_type(\"Trace\", whole)),"
-  replace = "        KExpr::MachineInit(_, _) | KExpr::MachineRun(_, _) => infer_simple_expr_type(strip_inst(target), env, ls, cur_tapes),"
+  file = "elaborate.kayo"
+  find = "    let m = ty_applied(n, ts);\n    let ds = fields_subst(needed("
+  replace = "    let m = KType::Named(n);\n    let ds = fields_subst(needed("
 
 [[mutation]]
 id = "sh-check-inst-ctor-arity-ignored"
 misunderstanding = "`Option::<T>::None` may take an argument list"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "    let _ = check_inst_ctor_arity(target)?;\n"
-  replace = ""
+  file = "elaborate.kayo"
+  find = "} else if path == \"Option::None\" {"
+  replace = "} else if false && path == \"Option::None\" {"
 
 [[mutation]]
 id = "sh-eval-turbofish-operands-untyped"
@@ -1042,33 +1034,25 @@ misunderstanding = "the type that elaboration solves for a literal does not give
 id = "sh-check-open-const-nat-refused"
 misunderstanding = "an undetermined const argument inside arithmetic refuses the program"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "(Option::Some(min), true) => if v2_nat_open(a) {\n                    Result::Ok(())"
-  replace = "(Option::Some(min), true) => if v2_nat_open(a) {\n                    Result::Err(\"type-mismatch\")"
+  file = "elaborate.kayo"
+  find = "_ => Result::Ok(new Elab { ..s, pending: s.pending ++ [now] }),"
+  replace = "_ => mismatch(),"
 
 [[mutation]]
 id = "sh-check-open-const-nat-solves-any"
 misunderstanding = "an undetermined const argument inside arithmetic equals every const argument"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "    if v2_nat_open(t) {\n        true\n    } else if v2_nat_unknowns"
-  replace = "    if v2_nat_open(open) {\n        true\n    } else if v2_nat_unknowns"
-  [[mutation.edit]]
   file = "elaborate.kayo"
-  find = "                bind(n, nat_type(value), s)\n            } else {\n                mismatch()"
-  replace = "                bind(n, nat_type(value), s)\n            } else {\n                Result::Ok(s)"
+  find = "_ => Result::Ok(new Elab { ..s, pending: s.pending ++ [now] }),"
+  replace = "_ => Result::Ok(s),"
 
 [[mutation]]
 id = "sh-check-machine-state-untyped"
 misunderstanding = "the state of a machine instance has no type"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "                container_type(\"#state\", m)\n"
-  replace = "                KType::Any\n"
-  [[mutation.edit]]
   file = "verify.kayo"
-  find = "            ty_generic(\"#state\", [m])"
-  replace = "            ty_generic(\"#state\", [KType::Named(ty_head(m).0)])"
+  find = "            ty_generic(\"#state\", [m])\n"
+  replace = "            KType::Unit\n"
 
 [[mutation]]
 id = "sh-check-turbofish-trace-is-any-list"
@@ -1355,7 +1339,7 @@ id = "sh-trace-input-rule-always-enabled"
 misunderstanding = "an input rule of a trace is accepted in each last state"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "Option::Some(xs) => state_set_mem(s, xs),"
+  find = "Option::Some(xs) => env.prunes && xs == [] || state_set_mem(s, xs),"
   replace = "Option::Some(xs) => true || state_set_mem(s, xs),"
 
 [[mutation]]
@@ -1371,8 +1355,8 @@ id = "sh-abi-bound-partial-state-accepted"
 misunderstanding = "a machine meets a bound when a rule of the `abi` starts in one of its states only"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "always_callable(env, n, abi.items, allowed),"
-  replace = "true || always_callable(env, n, abi.items, allowed),"
+  find = "always_callable(env, n, abi.items, allowed)"
+  replace = "true || always_callable(env, n, abi.items, allowed)"
 
 [[mutation]]
 id = "sh-state-set-join-is-any"
@@ -1435,8 +1419,28 @@ id = "sh-machine-rule-ignores-holder"
 misunderstanding = "a rule needs the state of a machine that it holds from the type of the machine only"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "(Option::Some(s), false) => env.in_rule || state_set_sub("
-  replace = "(Option::Some(s), false) => state_set_sub("
+  find = "        Option::Some(states_of) => Map::get(states_of, s),"
+  replace = "        Option::Some(_) => Option::Some(declared_tapes(env, m)),"
+
+[[mutation]]
+id = "sh-machine-entry-not-joined"
+misunderstanding = "a machine enters a state with the tapes of the first rule that leads there only"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "needed(ty_join(env.machine_states, Map::get_or(out, e.0, e.1), e.1))?"
+  replace = "Map::get_or(out, e.0, e.1)"
+
+[[mutation]]
+id = "sh-machine-entry-unchecked"
+misunderstanding = "a rule can leave a tape in a state that the rules after it do not expect"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "needed(ty_join(env.machine_states, Map::get_or(out, e.0, e.1), e.1))?"
+  replace = "Map::get_or(out, e.0, e.1)"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "let _ = holds(tapes_sub(env, Map::entries(post), Map::entries(found(reached_tapes(env, m, s))?)))?;"
+  replace = "let _ = holds(true)?;"
 
 [[mutation]]
 id = "sh-metavar-keeps-actual-states"
@@ -1466,6 +1470,26 @@ misunderstanding = "an argument needs every effect of the machine that takes it"
 id = "sh-pool-spawn-needs-no-terminal"
 misunderstanding = "`Pool::spawn` refuses a machine in any state"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "found || Set::contains(cm.terminals, st)),\n        Option::None => false,"
-  replace = "found || cm.sts != []),\n        Option::None => false,"
+  file = "verify.kayo"
+  find = "is_machine_type(env, t) && terminal && state_set_sub("
+  replace = "is_machine_type(env, t) && state_set_sub("
+
+[[mutation]]
+id = "sh-pool-spawn-terminal-outside-rule"
+misunderstanding = "`Pool::spawn` outside a rule can add a machine in a terminal state"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "} else if can_be_terminal(env, member) {"
+  replace = "} else if env.in_rule && can_be_terminal(env, member) {"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "|| can_be_terminal(env, t),"
+  replace = "|| env.in_rule && can_be_terminal(env, t),"
+
+[[mutation]]
+id = "sh-entry-search-keeps-dead-code"
+misunderstanding = "a rule that never fires adds the states that its tests admit to the tapes"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "    if env.in_rule && !env.prunes && ss == Option::Some([]) {"
+  replace = "    if env.in_rule && ss == Option::Some([]) {"

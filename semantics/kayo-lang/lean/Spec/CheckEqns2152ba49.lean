@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem desugar_grammar_syms_pipes_zero (syms : (List KGrammarSym)) (cs : NatScope) :
     __kayo_fn_desugar_grammar_syms_pipes_fuel 0 syms cs = .timeout := rfl

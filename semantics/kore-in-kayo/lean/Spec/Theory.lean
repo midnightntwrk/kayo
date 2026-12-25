@@ -464,7 +464,7 @@ abbrev __kayo_req_alnum_from {ε : Type} (s : String) (i : UInt64) (__prev : Opt
     | .ret_alnum_from v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_alnum_from (s : String) (i : UInt64) (__prev : Option Int) : KayoBody kayo_alnum_fromIn kayo_alnum_fromOut Empty Bool :=
-  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure true) | (Option.some b) => (do let __k_if_3 ← (do let __k_sc_2 ← (do let __k_sc_1 ← (if (decide (b >= (48 : UInt8))) then (pure (decide (b <= (57 : UInt8)))) else pure false); if __k_sc_1 then pure true else (if (decide (b >= (65 : UInt8))) then (pure (decide (b <= (90 : UInt8)))) else pure false)); if __k_sc_2 then pure true else (if (decide (b >= (97 : UInt8))) then (pure (decide (b <= (122 : UInt8)))) else pure false)); if __k_if_3 then (do let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_alnum_from s __k_arg_4 (some __dec))) else (pure false))))))
+  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure true) | (Option.some b) => (do let __k_if_3 ← (do let __k_sc_2 ← (do let __k_sc_1 ← (if (decide (b >= (48 : UInt8))) then (pure (decide (b <= (57 : UInt8)))) else pure false); if __k_sc_1 then pure true else (if (decide (b >= (65 : UInt8))) then (pure (decide (b <= (90 : UInt8)))) else pure false)); if __k_sc_2 then pure true else (if (decide (b >= (97 : UInt8))) then (pure (decide (b <= (122 : UInt8)))) else pure false)); if __k_if_3 then (do let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_alnum_from s __k_arg_4 (Option.some __dec))) else (pure false))))))
 def kayo_alnum_from_body : kayo_alnum_fromIn → KayoBody kayo_alnum_fromIn kayo_alnum_fromOut Empty kayo_alnum_fromOut
   | .call_alnum_from s i __prev => do let v ← __kayo_body_alnum_from s i __prev; pure (.ret_alnum_from v)
 def kayo_alnum_from_step (r : kayo_alnum_fromIn → Outcome kayo_alnum_fromOut) (s : kayo_alnum_fromIn) := (kayo_alnum_from_body s).run r
@@ -474,7 +474,7 @@ def __kayo_worker_alnum_from (fuel : Nat) (s : String) (i : UInt64) (__prev : Op
   match ← runFuel kayo_alnum_from_step fuel (.call_alnum_from s i __prev) with
   | .ret_alnum_from v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_fn_alnum_from_fuel (fuel : Nat) (s : String) (i : UInt64) : Outcome Bool := __kayo_worker_alnum_from fuel s i none
+def __kayo_fn_alnum_from_fuel (fuel : Nat) (s : String) (i : UInt64) : Outcome Bool := __kayo_worker_alnum_from fuel s i Option.none
 def __kayo_fn_alnum_from (s : String) (i : UInt64) : Outcome Bool := __kayo_fn_alnum_from_fuel defaultFuel s i
 end
 def __kayo_fn_always_met (k : String) (p : KorePattern) : Outcome Bool :=

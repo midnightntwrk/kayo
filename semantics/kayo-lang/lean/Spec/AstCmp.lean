@@ -171,18 +171,15 @@ def __kayo_tag_KType : KType → Nat
   | .Str => 11
   | .Bytes => 12
   | .Named _ => 13
-  | .LiteralRange _ _ => 14
-  | .Any => 15
-  | .Conflict => 16
-  | .MachineStep _ => 17
-  | .MachineTapes _ => 18
-  | .MachineStates _ _ => 19
-  | .Generic _ _ => 20
-  | .Tuple _ _ => 21
-  | .NatLit _ => 22
-  | .NatAdd _ _ => 23
-  | .NatSub _ _ => 24
-  | .NatMul _ _ => 25
+  | .MachineStep _ => 14
+  | .MachineTapes _ => 15
+  | .MachineStates _ _ => 16
+  | .Generic _ _ => 17
+  | .Tuple _ _ => 18
+  | .NatLit _ => 19
+  | .NatAdd _ _ => 20
+  | .NatSub _ _ => 21
+  | .NatMul _ _ => 22
 def __kayo_tag_KTypeList : KTypeList → Nat
   | .Nil => 0
   | .Single _ => 1
@@ -204,18 +201,15 @@ def __kayo_cmp_KType (x y : KType) : Ordering :=
   | .Str => match y with | .Str => Ordering.eq | _ => compare 11 (__kayo_tag_KType y)
   | .Bytes => match y with | .Bytes => Ordering.eq | _ => compare 12 (__kayo_tag_KType y)
   | .Named a0 => match y with | .Named b0 => (KayoCmp.kCmp a0 b0) | _ => compare 13 (__kayo_tag_KType y)
-  | .LiteralRange a0 a1 => match y with | .LiteralRange b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 14 (__kayo_tag_KType y)
-  | .Any => match y with | .Any => Ordering.eq | _ => compare 15 (__kayo_tag_KType y)
-  | .Conflict => match y with | .Conflict => Ordering.eq | _ => compare 16 (__kayo_tag_KType y)
-  | .MachineStep a0 => match y with | .MachineStep b0 => (__kayo_cmp_KType a0 b0) | _ => compare 17 (__kayo_tag_KType y)
-  | .MachineTapes a0 => match y with | .MachineTapes b0 => (__kayo_cmp_KType a0 b0) | _ => compare 18 (__kayo_tag_KType y)
-  | .MachineStates a0 a1 => match y with | .MachineStates b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 19 (__kayo_tag_KType y)
-  | .Generic a0 a1 => match y with | .Generic b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KTypeList a1 b1) | o => o) | _ => compare 20 (__kayo_tag_KType y)
-  | .Tuple a0 a1 => match y with | .Tuple b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KTypeList a1 b1) | o => o) | _ => compare 21 (__kayo_tag_KType y)
-  | .NatLit a0 => match y with | .NatLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 22 (__kayo_tag_KType y)
-  | .NatAdd a0 a1 => match y with | .NatAdd b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KType a1 b1) | o => o) | _ => compare 23 (__kayo_tag_KType y)
-  | .NatSub a0 a1 => match y with | .NatSub b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KType a1 b1) | o => o) | _ => compare 24 (__kayo_tag_KType y)
-  | .NatMul a0 a1 => match y with | .NatMul b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KType a1 b1) | o => o) | _ => compare 25 (__kayo_tag_KType y)
+  | .MachineStep a0 => match y with | .MachineStep b0 => (__kayo_cmp_KType a0 b0) | _ => compare 14 (__kayo_tag_KType y)
+  | .MachineTapes a0 => match y with | .MachineTapes b0 => (__kayo_cmp_KType a0 b0) | _ => compare 15 (__kayo_tag_KType y)
+  | .MachineStates a0 a1 => match y with | .MachineStates b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 16 (__kayo_tag_KType y)
+  | .Generic a0 a1 => match y with | .Generic b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KTypeList a1 b1) | o => o) | _ => compare 17 (__kayo_tag_KType y)
+  | .Tuple a0 a1 => match y with | .Tuple b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KTypeList a1 b1) | o => o) | _ => compare 18 (__kayo_tag_KType y)
+  | .NatLit a0 => match y with | .NatLit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 19 (__kayo_tag_KType y)
+  | .NatAdd a0 a1 => match y with | .NatAdd b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KType a1 b1) | o => o) | _ => compare 20 (__kayo_tag_KType y)
+  | .NatSub a0 a1 => match y with | .NatSub b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KType a1 b1) | o => o) | _ => compare 21 (__kayo_tag_KType y)
+  | .NatMul a0 a1 => match y with | .NatMul b0 b1 => (match (__kayo_cmp_KType a0 b0) with | .eq => (__kayo_cmp_KType a1 b1) | o => o) | _ => compare 22 (__kayo_tag_KType y)
 termination_by structural x
 def __kayo_cmp_KTypeList (x y : KTypeList) : Ordering :=
   match x with
@@ -610,6 +604,26 @@ def __kayo_cmp_KGenericParam (x y : KGenericParam) : Ordering :=
 instance : KayoCmp KGenericParam := ⟨__kayo_cmp_KGenericParam⟩
 instance : BEq KGenericParam := ⟨fun x y => __kayo_cmp_KGenericParam x y == .eq⟩
 instance : KayoKeyOrd KGenericParam := ⟨fun x y => __kayo_cmp_KGenericParam x y == .lt⟩
+def __kayo_cmp_KFieldDecl (x y : KFieldDecl) : Ordering :=
+  match x with
+  | .Field a0 a1 => match y with | .Field b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp KFieldDecl := ⟨__kayo_cmp_KFieldDecl⟩
+instance : BEq KFieldDecl := ⟨fun x y => __kayo_cmp_KFieldDecl x y == .eq⟩
+instance : KayoKeyOrd KFieldDecl := ⟨fun x y => __kayo_cmp_KFieldDecl x y == .lt⟩
+def __kayo_tag_KAttr : KAttr → Nat
+  | .Flag _ => 0
+  | .Arg _ _ => 1
+  | .Decreases _ => 2
+  | .Stuck _ _ _ _ _ => 3
+def __kayo_cmp_KAttr (x y : KAttr) : Ordering :=
+  match x with
+  | .Flag a0 => match y with | .Flag b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KAttr y)
+  | .Arg a0 a1 => match y with | .Arg b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_KAttr y)
+  | .Decreases a0 => match y with | .Decreases b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_KAttr y)
+  | .Stuck a0 a1 a2 a3 a4 => match y with | .Stuck b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o) | _ => compare 3 (__kayo_tag_KAttr y)
+instance : KayoCmp KAttr := ⟨__kayo_cmp_KAttr⟩
+instance : BEq KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .eq⟩
+instance : KayoKeyOrd KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .lt⟩
 def __kayo_cmp_KOptRuleParams (x y : KOptRuleParams) : Ordering :=
   match x with
   | .Params a0 => match y with | .Params b0 => (KayoCmp.kCmp a0 b0)
@@ -705,26 +719,6 @@ def __kayo_cmp_KRuleDecl (x y : KRuleDecl) : Ordering :=
 instance : KayoCmp KRuleDecl := ⟨__kayo_cmp_KRuleDecl⟩
 instance : BEq KRuleDecl := ⟨fun x y => __kayo_cmp_KRuleDecl x y == .eq⟩
 instance : KayoKeyOrd KRuleDecl := ⟨fun x y => __kayo_cmp_KRuleDecl x y == .lt⟩
-def __kayo_cmp_KFieldDecl (x y : KFieldDecl) : Ordering :=
-  match x with
-  | .Field a0 a1 => match y with | .Field b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
-instance : KayoCmp KFieldDecl := ⟨__kayo_cmp_KFieldDecl⟩
-instance : BEq KFieldDecl := ⟨fun x y => __kayo_cmp_KFieldDecl x y == .eq⟩
-instance : KayoKeyOrd KFieldDecl := ⟨fun x y => __kayo_cmp_KFieldDecl x y == .lt⟩
-def __kayo_tag_KAttr : KAttr → Nat
-  | .Flag _ => 0
-  | .Arg _ _ => 1
-  | .Decreases _ => 2
-  | .Stuck _ _ _ _ _ => 3
-def __kayo_cmp_KAttr (x y : KAttr) : Ordering :=
-  match x with
-  | .Flag a0 => match y with | .Flag b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KAttr y)
-  | .Arg a0 a1 => match y with | .Arg b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_KAttr y)
-  | .Decreases a0 => match y with | .Decreases b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_KAttr y)
-  | .Stuck a0 a1 a2 a3 a4 => match y with | .Stuck b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o) | _ => compare 3 (__kayo_tag_KAttr y)
-instance : KayoCmp KAttr := ⟨__kayo_cmp_KAttr⟩
-instance : BEq KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .eq⟩
-instance : KayoKeyOrd KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .lt⟩
 def __kayo_tag_KTapeDecl : KTapeDecl → Nat
   | .Rw _ _ => 0
   | .Ro _ _ => 1
@@ -812,22 +806,6 @@ def __kayo_cmp_KTokenDecl (x y : KTokenDecl) : Ordering :=
 instance : KayoCmp KTokenDecl := ⟨__kayo_cmp_KTokenDecl⟩
 instance : BEq KTokenDecl := ⟨fun x y => __kayo_cmp_KTokenDecl x y == .eq⟩
 instance : KayoKeyOrd KTokenDecl := ⟨fun x y => __kayo_cmp_KTokenDecl x y == .lt⟩
-def __kayo_cmp_KMappingArm (x y : KMappingArm) : Ordering :=
-  match x with
-  | .Arm a0 a1 => match y with | .Arm b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
-instance : KayoCmp KMappingArm := ⟨__kayo_cmp_KMappingArm⟩
-instance : BEq KMappingArm := ⟨fun x y => __kayo_cmp_KMappingArm x y == .eq⟩
-instance : KayoKeyOrd KMappingArm := ⟨fun x y => __kayo_cmp_KMappingArm x y == .lt⟩
-def __kayo_tag_KGenericParams : KGenericParams → Nat
-  | .None => 0
-  | .Some _ => 1
-def __kayo_cmp_KGenericParams (x y : KGenericParams) : Ordering :=
-  match x with
-  | .None => match y with | .None => Ordering.eq | _ => compare 0 (__kayo_tag_KGenericParams y)
-  | .Some a0 => match y with | .Some b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KGenericParams y)
-instance : KayoCmp KGenericParams := ⟨__kayo_cmp_KGenericParams⟩
-instance : BEq KGenericParams := ⟨fun x y => __kayo_cmp_KGenericParams x y == .eq⟩
-instance : KayoKeyOrd KGenericParams := ⟨fun x y => __kayo_cmp_KGenericParams x y == .lt⟩
 def __kayo_cmp_KHookBind (x y : KHookBind) : Ordering :=
   match x with
   | .Bind a0 a1 a2 a3 => match y with | .Bind b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
@@ -846,6 +824,16 @@ def __kayo_cmp_KTestDecl (x y : KTestDecl) : Ordering :=
 instance : KayoCmp KTestDecl := ⟨__kayo_cmp_KTestDecl⟩
 instance : BEq KTestDecl := ⟨fun x y => __kayo_cmp_KTestDecl x y == .eq⟩
 instance : KayoKeyOrd KTestDecl := ⟨fun x y => __kayo_cmp_KTestDecl x y == .lt⟩
+def __kayo_tag_KGenericParams : KGenericParams → Nat
+  | .None => 0
+  | .Some _ => 1
+def __kayo_cmp_KGenericParams (x y : KGenericParams) : Ordering :=
+  match x with
+  | .None => match y with | .None => Ordering.eq | _ => compare 0 (__kayo_tag_KGenericParams y)
+  | .Some a0 => match y with | .Some b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KGenericParams y)
+instance : KayoCmp KGenericParams := ⟨__kayo_cmp_KGenericParams⟩
+instance : BEq KGenericParams := ⟨fun x y => __kayo_cmp_KGenericParams x y == .eq⟩
+instance : KayoKeyOrd KGenericParams := ⟨fun x y => __kayo_cmp_KGenericParams x y == .lt⟩
 def __kayo_tag_KFnDecl : KFnDecl → Nat
   | .Fn _ _ _ _ _ _ _ => 0
   | .PartialFn _ _ _ _ _ _ _ => 1
@@ -1064,6 +1052,12 @@ def __kayo_cmp_KHookItem (x y : KHookItem) : Ordering :=
 instance : KayoCmp KHookItem := ⟨__kayo_cmp_KHookItem⟩
 instance : BEq KHookItem := ⟨fun x y => __kayo_cmp_KHookItem x y == .eq⟩
 instance : KayoKeyOrd KHookItem := ⟨fun x y => __kayo_cmp_KHookItem x y == .lt⟩
+def __kayo_cmp_KMappingArm (x y : KMappingArm) : Ordering :=
+  match x with
+  | .Arm a0 a1 => match y with | .Arm b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp KMappingArm := ⟨__kayo_cmp_KMappingArm⟩
+instance : BEq KMappingArm := ⟨fun x y => __kayo_cmp_KMappingArm x y == .eq⟩
+instance : KayoKeyOrd KMappingArm := ⟨fun x y => __kayo_cmp_KMappingArm x y == .lt⟩
 def __kayo_cmp_KCrashRef (x y : KCrashRef) : Ordering :=
   match x with
   | .Ref a0 a1 => match y with | .Ref b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)

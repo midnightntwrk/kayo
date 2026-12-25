@@ -1,7 +1,7 @@
 //! Lower function components in dependency order. A potential timeout
 //! propagates to callers independently of the ordinary refusal effects.
 
-use super::{
+use super::{names,
     CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, LeanUnsupported, Project, TopoValueItem, TypeExpr,
     WithTypeParams, collect_expr_callees, emit_lean_const, lean_fn_type_params, lean_ident,
     lean_type, order_fns_and_deferred_consts, tarjan_scc,
@@ -1063,7 +1063,7 @@ pub(super) fn emit_structural_group(
 }
 
 fn emit_fn_group(
-    project: &mut Project,
+    project: &mut Project<'_>,
     core: &CoreProgram,
     t: &TypeCtx,
     math: &TypeCtx,
@@ -1072,17 +1072,29 @@ fn emit_fn_group(
 ) {
     let name = &group[0];
     let out = project.source(Ns::Value, name);
+    let start = out.len();
     if t.structural.contains_key(name) {
         let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
         emit_structural_group(out, core, t, &fs, false);
+        let text = names::declared(&out[start..]);
+        for name in group {
+            project.record_function(core, &text, name, names::STRUCTURAL);
+        }
         return;
     }
     if let Some(tag) = t.fuel.get(name) {
         let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
         emit_group(out, core, t, tag, &fs);
+        let text = names::declared(&out[start..]);
         let eqns = project.equation_group(name);
+        let start = eqns.len();
         for f in &fs {
             emit_dispatch_equations(eqns, t, tag, f);
+        }
+        let equations = names::declared(&eqns[start..]);
+        for name in group {
+            project.record_function(core, &text, name, names::DISPATCHED);
+            project.record_function(core, &equations, name, names::DISPATCH_EQUATIONS);
         }
         return;
     }
@@ -1094,10 +1106,12 @@ fn emit_fn_group(
     if t.timeout.contains(name) && t.entry_functions.contains(name) {
         emit_function(out, core, t, f, true);
     }
+    let text = names::declared(&out[start..]);
+    project.record_function(core, &text, name, names::FUNCTION);
 }
 
 pub(super) fn emit_lean_fns_topo(
-    project: &mut Project,
+    project: &mut Project<'_>,
     core: &CoreProgram,
     t: &TypeCtx,
     deferred_consts: &BTreeSet<&str>,
@@ -1122,7 +1136,11 @@ pub(super) fn emit_lean_fns_topo(
                     emit_fn_group(project, core, t, &math, &by_name, &t.groups[i]);
                 }
                 TopoValueItem::Const(c) => {
-                    emit_lean_const(project.source(Ns::Constant, &c.name), core, t, c, &type_used);
+                    let out = project.source(Ns::Constant, &c.name);
+                    let start = out.len();
+                    emit_lean_const(out, core, t, c, &type_used);
+                    let text = names::declared(&out[start..]);
+                    project.record(&text, Ns::Constant, &c.name, names::CONSTANT);
                 }
             }
         }
@@ -1141,12 +1159,14 @@ pub(super) fn emit_lean_fns_topo(
         ] {
             if language && t.fuel.contains_key(name) {
                 project.dependent_equations(name).push_str(equations);
+                project.record_fixed(equations);
             }
         }
         if t.ir_machine {
             project
                 .dependent_equations("run_machine_loop")
                 .push_str(MACHINE_EQNS);
+            project.record_fixed(MACHINE_EQNS);
         }
     }
 }

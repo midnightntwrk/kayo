@@ -117,7 +117,12 @@ expect = "refused:int-overflow"
 [[case]]
 id = "100-str-and-u256-stdlib"
 file = "corpus/100-str-and-u256-stdlib.core"
-expect = "ok:tuple(tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\")))))))), tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\"))))))))))"
+expect = "ok:tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\"))))))))"
+
+[[case]]
+id = "100b-u256-and-int-to-str-stdlib"
+file = "corpus/100b-u256-and-int-to-str-stdlib.core"
+expect = "ok:tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\")))))))))"
 
 [[case]]
 id = "106-match-exhaustive-structural"
@@ -659,6 +664,56 @@ id = "const-nat-generics"
 file = "corpus/const-nat-generics.core"
 expect = "ok:int(7)"
 
+[[case]]
+id = "refuse-unbound-const-param"
+file = "corpus/refuse-unbound-const-param.core"
+expect = "refused:unbound-const-param"
+
+[[case]]
+id = "123-fw-widths-sext-and-shifts"
+file = "corpus/123-fw-widths-sext-and-shifts.core"
+expect = "ok:tuple(tuple(tuple(tuple(int(15), int(31)), tuple(int(63), int(255))), tuple(tuple(int(5), int(5)), int(255))), tuple(tuple(tuple(int(128), int(255)), int(224)), tuple(tuple(none, none), int(0))))"
+
+[[case]]
+id = "124-floats-f32-f64-hex-and-escapes"
+file = "corpus/124-floats-f32-f64-hex-and-escapes.core"
+expect = "ok:tuple(tuple(tuple(f32(0x5acd0123), str(\"a\\rb\")), tuple(tuple(bool(true), bool(true)), tuple(bool(true), bool(true)))), tuple(tuple(tuple(f32(0xbf800000), f32(0x3f800000)), tuple(f32(0x40000000), f32(0x3f800000))), tuple(tuple(f64(0x4022000000000000), f64(0x3ff0000000000000)), tuple(tuple(bool(false), bool(false)), tuple(bool(true), bool(true))))))"
+
+[[case]]
+id = "125-ordering-before-all-types"
+file = "corpus/125-ordering-before-all-types.core"
+expect = "ok:tuple(tuple(tuple(list([tuple(bool(false), int(0)), tuple(bool(true), int(1))]), list([tuple(str(\"a\"), int(1)), tuple(str(\"ab\"), int(2)), tuple(str(\"b\"), int(3))])), tuple(list([tuple(bytes([1]), int(1)), tuple(bytes([1, 2]), int(2)), tuple(bytes([2]), int(3))]), list([tuple(some(int(1)), int(1)), tuple(some(int(2)), int(2)), tuple(none, int(3))]))), tuple(tuple(list([tuple(ok(int(1)), int(1)), tuple(ok(int(2)), int(2)), tuple(err(int(1)), int(3)), tuple(err(int(2)), int(4))]), list([tuple(tuple(int(1), int(1)), int(1)), tuple(tuple(int(1), int(2)), int(2)), tuple(tuple(int(2), int(0)), int(3))])), tuple(list([tuple(list([]), int(1)), tuple(list([int(1)]), int(2)), tuple(list([int(1), int(2)]), int(3))]), tuple(list([tuple(ctor(E::U), int(1)), tuple(ctor_struct(E::V{x: int(1)}), int(2)), tuple(ctor_struct(E::V{x: int(2)}), int(3))]), tuple(list([tuple(struct(A{x: int(1)}), int(1)), tuple(struct(A{x: int(2)}), int(2))]), list([tuple(set({int(1)}), int(1)), tuple(set({int(2)}), int(2))]))))))"
+
+[[case]]
+id = "126-assert-absent-and-concat-tail"
+file = "corpus/126-assert-absent-and-concat-tail.core"
+expect = "ok:tuple(tuple(unit, int(7)), tuple(list([int(1), int(2)]), tuple(bytes([1, 2]), str(\"ab\"))))"
+
+[[case]]
+id = "128-refuse-fw-sext-zero"
+file = "corpus/128-refuse-fw-sext-zero.core"
+expect = "refused:sext-zero-width"
+
+[[case]]
+id = "129-refuse-non-exhaustive-match"
+file = "corpus/129-refuse-non-exhaustive-match.core"
+expect = "refused:non-exhaustive-match"
+
+[[case]]
+id = "130-refuse-unknown-fn"
+file = "corpus/130-refuse-unknown-fn.core"
+expect = "refused:unknown-fn"
+
+[[case]]
+id = "131-refuse-tail-let-mismatch"
+file = "corpus/131-refuse-tail-let-mismatch.core"
+expect = "refused:let-pattern-mismatch"
+
+[[case]]
+id = "syntax-refusal-bad-arm"
+file = "corpus/syntax-refusal-bad-arm.core"
+expect = "refused:parse-error"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
@@ -786,7 +841,7 @@ rules = ["fn::patterns", "fn::fields_match", "fn::assign", "fn::project"]
 id = "str-bytes"
 category = "Data"
 description = "Slice strings and bytes, return optional lookups and round-trip big-endian U256 values"
-cases = ["41-u256-arith-and-bytes", "100-str-and-u256-stdlib", "operations"]
+cases = ["41-u256-arith-and-bytes", "100-str-and-u256-stdlib", "100b-u256-and-int-to-str-stdlib", "operations"]
 rules = ["fn::builtin", "fn::opt_text", "fn::opt_byte", "fn::byte", "fn::index"]
 
 [[obligation]]
@@ -819,6 +874,7 @@ cases = [
     "syntax-refusal-bad-field-expr",
     "syntax-refusal-bad-field-pat",
     "syntax-refusal-bad-variant",
+    "syntax-refusal-bad-arm",
     "pattern-slots",
 ]
 

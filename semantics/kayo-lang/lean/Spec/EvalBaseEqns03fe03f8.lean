@@ -1,7 +1,7 @@
 module
 public import Spec.EvalBase
 public import Spec.HelpersEqns
-public import Spec.KayoRegexRegexEqns
+public import RegexSpec.RegexEqns
 public import Spec.EvalBaseEqns534c6214
 public import Spec.EvalBaseEqnsdf0cd8b0
 public import Spec.EvalBaseEqns7cdaa3b0
@@ -23,6 +23,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem vals_eq_U256Val_Int (k : Nat) (a : KayoU256) (w : KWidth) (n : Int) :
     __kayo_fn_vals_eq_fuel (k + 1) (.U256Val a) (.Int w n) =

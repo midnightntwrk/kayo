@@ -73,7 +73,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     spec_files.sort();
-    assert_eq!(spec_files.len(), 14, "expected 14 self-hosted spec .kayo files");
+    assert_eq!(spec_files.len(), 15, "expected 15 self-hosted spec .kayo files");
     files.extend(spec_files);
 
     let mut parsed_ok = 0usize;
@@ -1756,10 +1756,13 @@ fn ddg_depth_limit_memo_never_reuses_shallow_entry_past_256() {
 
 #[test]
 fn self_hosted_corrupted_elaboration_full_suite() {
-    let (out, _, _) =
-        eval_fn_with_coverage(hosted_spec(), "corrupted_elaboration_full", vec![], &BTreeMap::new());
-    let EvalOutcome::Finished(Val::List(misjudged)) = out else {
-        panic!("corrupted_elaboration_full: {out:?}");
+    let outcome = |entry| eval_fn_with_coverage(hosted_spec(), entry, vec![], &BTreeMap::new()).0;
+    let EvalOutcome::Finished(Val::List(misjudged)) = outcome("corrupted_elaboration_full") else {
+        panic!("corrupted_elaboration_full: {:?}", outcome("corrupted_elaboration_full"));
     };
     assert!(misjudged.is_empty(), "misjudged cases: {misjudged:?}");
+    assert_eq!(
+        outcome("corrupted_entries_full"),
+        EvalOutcome::Finished(Val::Ok(Box::new(Val::List(Vec::new().into()))))
+    );
 }

@@ -23,6 +23,7 @@ mod native_runner;
 pub mod prove;
 pub mod selftest_frontend;
 pub mod selftest_prims;
+pub mod tool_judges;
 pub mod tool_provider;
 pub mod tool_verify;
 

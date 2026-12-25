@@ -1,0 +1,1 @@
+core1 test t (Int match (Int num 0) (wild) 123)

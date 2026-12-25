@@ -1,7 +1,7 @@
 module
 public import Spec.EvalBase
 public import Spec.HelpersEqns
-public import Spec.KayoRegexRegexEqns
+public import RegexSpec.RegexEqns
 public import Spec.EvalBaseEqns534c6214
 public import Spec.EvalBaseEqnsdf0cd8b0
 public import Spec.EvalBaseEqns7cdaa3b0

@@ -88,14 +88,13 @@ impl SelfHosted {
         }
     }
 
-    /// Coverage of the `match` that is the body of each `fn`, by `match_coverage` in `check.kayo`.
+    /// Coverage of the `match` that is the body of each `fn`, by `usefulness.kayo`.
     fn coverage(&self, src: &str) -> Vec<Coverage> {
         let program = parse_cst_lr(&self.core.grammars[0], src)
             .unwrap_or_else(|| panic!("the self-hosted parser refused:\n{src}"))
             .ast;
         let items = &fields(&program, "Program")[0];
-        let env = self.call("empty_check_env", vec![]);
-        let env = self.call("collect_decls", vec![items.clone(), env]);
+        let env = self.call("verify_env", vec![items.clone()]);
         let Val::List(items) = items else {
             panic!("items: {items:?}");
         };
@@ -107,10 +106,47 @@ impl SelfHosted {
             })
             .map(|decl| {
                 let body = &fields(&fields(decl, "Fn")[6], "Tail")[0];
-                let arms = fields(body, "Match")[1].clone();
-                decode_coverage(&self.call("match_coverage", vec![arms, env.clone()]))
+                self.match_coverage(&fields(body, "Match")[1], &env)
             })
             .collect()
+    }
+
+    /// An arm is redundant when none of its rows is useful after the unguarded rows before it.
+    fn match_coverage(&self, arms: &Val, env: &Val) -> Coverage {
+        let arms: Vec<Val> = list(arms)
+            .iter()
+            .map(|arm| {
+                let [pat, guard, _] = fields(arm, "Arm") else {
+                    panic!("arm: {arm:?}");
+                };
+                pair(pat.clone(), Val::Bool(*guard != Val::None))
+            })
+            .collect();
+        let mut unguarded = Vec::new();
+        let mut redundant = Vec::new();
+        for (i, arm) in arms.iter().enumerate() {
+            let rows = self.call("arms_rows", vec![Val::List(vec![arm.clone()].into())]);
+            let prior = Val::List(unguarded.clone().into());
+            let mut useful = false;
+            for row in list(&rows) {
+                let Val::Tuple(pats, guarded) = row else {
+                    panic!("row: {row:?}");
+                };
+                let args = vec![prior.clone(), (**pats).clone(), env.clone()];
+                useful |= boolean(&self.call("match_useful", args));
+                if !boolean(guarded) {
+                    unguarded.push(row.clone());
+                }
+            }
+            if !useful {
+                redundant.push(i);
+            }
+        }
+        let exhaustive = self.call("covers", vec![env.clone(), Val::List(arms.into())]);
+        Coverage {
+            exhaustive: boolean(&exhaustive),
+            redundant,
+        }
     }
 
     /// `ok` or the static refusal code of a whole program.
@@ -132,23 +168,22 @@ fn fields<'v>(v: &'v Val, variant: &str) -> &'v [Val] {
     }
 }
 
-fn decode_coverage(v: &Val) -> Coverage {
-    let Val::Tuple(exhaustive, redundant) = v else {
-        panic!("coverage: {v:?}");
-    };
-    let (Val::Bool(exhaustive), Val::List(redundant)) = (&**exhaustive, &**redundant) else {
-        panic!("coverage: {v:?}");
-    };
-    Coverage {
-        exhaustive: *exhaustive,
-        redundant: redundant
-            .iter()
-            .map(|i| match i {
-                Val::Int(_, n) => usize::try_from(*n).expect("arm index"),
-                other => panic!("arm index: {other:?}"),
-            })
-            .collect(),
+fn list(v: &Val) -> &[Val] {
+    match v {
+        Val::List(items) => items,
+        other => panic!("list: {other:?}"),
     }
+}
+
+fn boolean(v: &Val) -> bool {
+    match v {
+        Val::Bool(b) => *b,
+        other => panic!("bool: {other:?}"),
+    }
+}
+
+fn pair(a: Val, b: Val) -> Val {
+    Val::Tuple(Box::new(a), Box::new(b))
 }
 
 /// `ok` or the static refusal code of a whole program, by the Rust checker.

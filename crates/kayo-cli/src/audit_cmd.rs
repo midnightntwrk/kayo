@@ -12,8 +12,12 @@ use clap::Subcommand;
 use kayo_dsl::lang::ast::DeclModules;
 use kayo_dsl::lang::audit::html::{render_audit_html, render_audit_html_with_token};
 use kayo_dsl::lang::audit::next_worklist::{
-    LawGateVerdict, NextWorklist, elaborate_proposed_law, validate_proposed_law_against_mutants,
+    LawGateVerdict, NextWorklist, WorklistItem, apply_tool_worklist_to_report,
+    collect_tool_verify_worklist_items, elaborate_proposed_law,
+    validate_proposed_law_against_mutants,
 };
+use kayo_lang_verify::lang::tool_judges::ToolJudgeConfig;
+use kayo_lang_verify::lang::tool_verify::{ToolVerifyBackend, ToolVerifyConfig};
 use kayo_dsl::lang::audit::review::{
     CaseReviewStatus, approve_entries_with_outcomes, approve_format_only_entries,
     approve_from_commit, find_git_root, git_rev_short, git_user_name, is_safe_git_rev,
@@ -218,8 +222,38 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
             .as_ref()
             .map(|s| s as &dyn kayo_dsl::lang::cache::ArtifactCache),
     };
-    let report = run_audit_with_objects(p.target, &opts, &objects)
+    let audit_target = if p.target.file_name().is_some_and(|n| n == "kayo.toml") && p.target.is_file() {
+        p.target.parent().unwrap_or(p.target)
+    } else {
+        p.target
+    };
+    let mut report = run_audit_with_objects(audit_target, &opts, &objects)
         .map_err(|e| CliError::Lang(Box::new(e)))?;
+
+    let tool_backends = if p.fast {
+        vec![ToolVerifyBackend::Core]
+    } else {
+        let mut bs = vec![ToolVerifyBackend::Core];
+        if opts.legs.contains(&CompareLeg::Native) {
+            bs.push(ToolVerifyBackend::Native);
+        }
+        if cfg!(feature = "wasm-hooks") {
+            bs.push(ToolVerifyBackend::Wasm);
+        }
+        bs
+    };
+    let tool_verify_cfg = ToolVerifyConfig {
+        backends: tool_backends.clone(),
+        ..ToolVerifyConfig::default()
+    };
+    let tool_judge_cfg = ToolJudgeConfig {
+        backends: tool_backends,
+        ..ToolJudgeConfig::default()
+    };
+    let tool_summary =
+        collect_tool_verify_worklist_items(p.target, &tool_verify_cfg, &tool_judge_cfg)
+            .map_err(|e| CliError::Lang(Box::new(e)))?;
+    apply_tool_worklist_to_report(&mut report, &tool_summary);
 
     if let Some(html_path) = p.html_out {
         if let Some(parent) = html_path.parent()
@@ -240,7 +274,7 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     } else {
         report.soundness_ok
     };
-    let rendered = render_report(p, &report)?;
+    let rendered = render_report_with_tools(p, &report, &tool_summary.items)?;
     Ok((ok, rendered))
 }
 
@@ -333,7 +367,16 @@ fn check_law(target: &Path, law: &Path, json: bool) -> Result<(bool, String), Cl
     Ok((accepted, out))
 }
 
+#[cfg(test)]
 fn render_report(p: &AuditCmdParams<'_>, report: &AuditReport) -> Result<String, CliError> {
+    render_report_with_tools(p, report, &[])
+}
+
+fn render_report_with_tools(
+    p: &AuditCmdParams<'_>,
+    report: &AuditReport,
+    tool_items: &[WorklistItem],
+) -> Result<String, CliError> {
     if let Some(prune) = &report.prune {
         return Ok(if p.json_output {
             serde_json::to_string_pretty(prune)?
@@ -342,9 +385,11 @@ fn render_report(p: &AuditCmdParams<'_>, report: &AuditReport) -> Result<String,
         });
     }
     Ok(match (p.next, p.json_output) {
-        (true, true) => {
-            serde_json::to_string_pretty(&NextWorklist::from_report(report, p.next_limit))?
-        }
+        (true, true) => serde_json::to_string_pretty(&NextWorklist::from_report_with_tool_items(
+            report,
+            tool_items,
+            p.next_limit,
+        ))?,
         (true, false) => render_next_text(report, p.next_limit),
         (false, true) => serde_json::to_string_pretty(report)?,
         (false, false) => {
@@ -1261,5 +1306,165 @@ test run { (Count::run({ x: 0 }).last.tapes.x, weak(50)) }
             "POST /api/review HTTP/1.1\r\nHost: evil.example\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
         );
         assert!(!validate_review_post_csrf(&bad_host, token, host));
+    }
+
+    #[test]
+    fn hillclimb_next_surfaces_failing_tool_law_and_clears_after_valid_repair() {
+        use kayo_lang_verify::lang::tool_judges::{
+            FrozenContractSnapshot, FrozenContractViolationKind, verify_frozen_contracts,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"hillclimb-tools-demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            dir.path().join("src/main.kayo"),
+            "pub fn id(x: Int) -> Int { x }\ntest smoke { id(1) }\n",
+        )
+        .expect("write main.kayo");
+
+        let broken_ide = r#"
+pub struct Sym { name: Str, def_off: U64 }
+pub struct RefHit { use_off: U64, def_off: U64 }
+
+pub effect IdeCore {
+    fn symbols(files: List<(Str, Str)>) -> List<Sym>;
+    fn refs(files: List<(Str, Str)>) -> List<RefHit>;
+    law refs_hit_defs: forall fs: List<(Str, Str)>. (
+        let syms = symbols(fs);
+        let rs = refs(fs);
+        (forall r in rs. (exists s in syms. s.def_off == r.def_off))
+    );
+}
+
+fn do_symbols(files: List<(Str, Str)>) -> List<Sym> {
+    if List::len(files) == 0 { [] } else { [new Sym { name: "x", def_off: 0 }] }
+}
+
+fn do_refs(files: List<(Str, Str)>) -> List<RefHit> {
+    if List::len(files) == 0 { [] } else { [new RefHit { use_off: 0, def_off: 999 }] }
+}
+
+pub machine ToyIde : IdeCore {
+    rule symbols = do_symbols;
+    rule refs = do_refs;
+}
+"#;
+        let fixed_ide = r#"
+pub struct Sym { name: Str, def_off: U64 }
+pub struct RefHit { use_off: U64, def_off: U64 }
+
+pub effect IdeCore {
+    fn symbols(files: List<(Str, Str)>) -> List<Sym>;
+    fn refs(files: List<(Str, Str)>) -> List<RefHit>;
+    law refs_hit_defs: forall fs: List<(Str, Str)>. (
+        let syms = symbols(fs);
+        let rs = refs(fs);
+        (forall r in rs. (exists s in syms. s.def_off == r.def_off))
+    );
+}
+
+fn do_symbols(files: List<(Str, Str)>) -> List<Sym> {
+    if List::len(files) == 0 { [] } else { [new Sym { name: "x", def_off: 0 }] }
+}
+
+fn do_refs(files: List<(Str, Str)>) -> List<RefHit> {
+    if List::len(files) == 0 { [] } else { [new RefHit { use_off: 0, def_off: 0 }] }
+}
+
+pub machine ToyIde : IdeCore {
+    rule symbols = do_symbols;
+    rule refs = do_refs;
+}
+"#;
+        let cheated_ide = r#"
+pub struct Sym { name: Str, def_off: U64 }
+pub struct RefHit { use_off: U64, def_off: U64 }
+
+pub effect IdeCore {
+    fn symbols(files: List<(Str, Str)>) -> List<Sym>;
+    fn refs(files: List<(Str, Str)>) -> List<RefHit>;
+    law refs_hit_defs: forall fs: List<(Str, Str)>. true;
+}
+
+fn do_symbols(files: List<(Str, Str)>) -> List<Sym> {
+    if List::len(files) == 0 { [] } else { [new Sym { name: "x", def_off: 0 }] }
+}
+
+fn do_refs(files: List<(Str, Str)>) -> List<RefHit> {
+    if List::len(files) == 0 { [] } else { [new RefHit { use_off: 0, def_off: 999 }] }
+}
+
+pub machine ToyIde : IdeCore {
+    rule symbols = do_symbols;
+    rule refs = do_refs;
+}
+"#;
+
+        std::fs::write(dir.path().join("tools/ide.kayo"), broken_ide).expect("write broken ide");
+        let baseline = FrozenContractSnapshot::capture_project(dir.path(), None).expect("baseline");
+
+        let mut params = json_params(dir.path(), true);
+        params.no_mutations = true;
+        let (ok_broken, next_json) = run_hillclimb(&params).expect("hillclimb --next json");
+        assert!(!ok_broken, "broken ToyIde must fail hillclimb --next");
+        let worklist: NextWorklist = serde_json::from_str(&next_json).expect("NextWorklist");
+        let law_item = worklist
+            .items
+            .iter()
+            .find(|i| i.kind == WorklistKind::ToolLawFailure && i.id.contains("refs_hit_defs"))
+            .expect("expected ToolLawFailure for refs_hit_defs");
+        let detail = law_item.tool_detail.as_ref().expect("tool_detail");
+        assert_eq!(detail.handler, "ToyIde");
+        assert_eq!(detail.effect, "IdeCore");
+        assert_eq!(detail.law, "refs_hit_defs");
+        assert!(detail.counterexample.as_deref().is_some_and(|c| c.contains("fs =")));
+        assert!(detail.law_digest.is_some());
+
+        // Text `--next` output must also surface the failing tool law.
+        params.json_output = false;
+        let (_, next_text) = run_hillclimb(&params).expect("hillclimb --next text");
+        assert!(next_text.contains("ToyIde") && next_text.contains("refs_hit_defs"), "{next_text}");
+
+        // Legitimate repair clears the tool law failure and passes frozen contract verification.
+        std::fs::write(dir.path().join("tools/ide.kayo"), fixed_ide).expect("write fixed ide");
+        let fixed_snap = FrozenContractSnapshot::capture_project(dir.path(), None).expect("fixed");
+        verify_frozen_contracts(&baseline, &fixed_snap).expect("frozen contracts intact");
+        params.json_output = true;
+        let (ok_fixed, fixed_json) = run_hillclimb(&params).expect("hillclimb --next fixed");
+        assert!(ok_fixed, "repaired ToyIde must pass hillclimb --next: {fixed_json}");
+        let fixed_wl: NextWorklist = serde_json::from_str(&fixed_json).expect("fixed NextWorklist");
+        assert!(
+            !fixed_wl
+                .items
+                .iter()
+                .any(|i| i.kind == WorklistKind::ToolLawFailure && i.severity == GapSeverity::Soundness),
+            "soundness ToolLawFailure must be cleared after repair: {fixed_wl:?}"
+        );
+
+        // Anti-cheat: weakening IdeCore::refs_hit_defs to `true` keeps contract_digest unchanged
+        // but changes law_digest and MUST be rejected by verify_frozen_contracts.
+        std::fs::write(dir.path().join("tools/ide.kayo"), cheated_ide).expect("write cheat ide");
+        let cheated_snap =
+            FrozenContractSnapshot::capture_project(dir.path(), None).expect("cheated");
+        let err = verify_frozen_contracts(&baseline, &cheated_snap)
+            .expect_err("weakening effect law to `true` must fail verify_frozen_contracts");
+        assert!(
+            err.violations.iter().any(|v| matches!(
+                v,
+                FrozenContractViolationKind::LawDigestChanged {
+                    effect,
+                    contract_digest_unchanged: true,
+                    ..
+                } if effect.ends_with("::IdeCore")
+            )),
+            "{err:?}"
+        );
     }
 }

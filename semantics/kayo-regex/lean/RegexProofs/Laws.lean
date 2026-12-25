@@ -1,6 +1,6 @@
-import Spec.Main
+import RegexSpec.Main
 
-open KayoSpec
+open KayoSpec KayoSpec.RegexSpec
 namespace RegexProofs
 
 theorem word_byte_is_ascii : law_word_byte_is_ascii := by
@@ -121,67 +121,67 @@ theorem alt_idempotent (r : Re) :
     __kayo_fn_re_mk_alt r r = r := by
   cases r <;> simp [__kayo_fn_re_mk_alt, re_beq_refl]
 
-theorem law_word_byte_is_ascii : KayoSpec.law_word_byte_is_ascii := word_byte_is_ascii
-theorem law_escapeable_excludes_alnum : KayoSpec.law_escapeable_excludes_alnum := escapeable_excludes_alnum
-theorem law_hex_nibble_in_range : KayoSpec.law_hex_nibble_in_range := hex_nibble_in_range
-theorem law_escapeable_rejects_angle_brackets : KayoSpec.law_escapeable_rejects_angle_brackets := escapeable_rejects_angle_brackets
+theorem law_word_byte_is_ascii : KayoSpec.RegexSpec.law_word_byte_is_ascii := word_byte_is_ascii
+theorem law_escapeable_excludes_alnum : KayoSpec.RegexSpec.law_escapeable_excludes_alnum := escapeable_excludes_alnum
+theorem law_hex_nibble_in_range : KayoSpec.RegexSpec.law_hex_nibble_in_range := hex_nibble_in_range
+theorem law_escapeable_rejects_angle_brackets : KayoSpec.RegexSpec.law_escapeable_rejects_angle_brackets := escapeable_rejects_angle_brackets
 
-theorem law_escapeable_is_ascii : KayoSpec.law_escapeable_is_ascii := by
+theorem law_escapeable_is_ascii : KayoSpec.RegexSpec.law_escapeable_is_ascii := by
   intro b; revert b; decide
 
-theorem law_word_byte_escapeable_iff_underscore : KayoSpec.law_word_byte_escapeable_iff_underscore := by
+theorem law_word_byte_escapeable_iff_underscore : KayoSpec.RegexSpec.law_word_byte_escapeable_iff_underscore := by
   intro b; revert b; decide
 
-theorem law_hex_nibble_upper_lower_eq : KayoSpec.law_hex_nibble_upper_lower_eq := by
+theorem law_hex_nibble_upper_lower_eq : KayoSpec.RegexSpec.law_hex_nibble_upper_lower_eq := by
   intro b; revert b; decide
 
-theorem law_hex_nibble_digit_exact : KayoSpec.law_hex_nibble_digit_exact := by
+theorem law_hex_nibble_digit_exact : KayoSpec.RegexSpec.law_hex_nibble_digit_exact := by
   intro b; revert b; decide
 
-theorem law_hex_nibble_rejects_non_ascii : KayoSpec.law_hex_nibble_rejects_non_ascii := by
+theorem law_hex_nibble_rejects_non_ascii : KayoSpec.RegexSpec.law_hex_nibble_rejects_non_ascii := by
   intro b; revert b; decide
 
-theorem law_class_match_empty_neg : KayoSpec.law_class_match_empty_neg := by
+theorem law_class_match_empty_neg : KayoSpec.RegexSpec.law_class_match_empty_neg := by
   intro neg b
   cases neg <;> rfl
 
-theorem law_class_match_single_range_complement : KayoSpec.law_class_match_single_range_complement := by
+theorem law_class_match_single_range_complement : KayoSpec.RegexSpec.law_class_match_single_range_complement := by
   intro b lo hi
   simp only [__kayo_law_class_match_single_range_complement, __kayo_fn_re_class_match,
     __kayo_fn_re_byte_in_ranges, KayoLift.kLift, pure, Bind.bind, Outcome.bind, KayoRes.bind]
   cases decide (b ≥ lo) <;> cases decide (b ≤ hi) <;> simp
 
-theorem law_star_idempotent : KayoSpec.law_star_idempotent := by
+theorem law_star_idempotent : KayoSpec.RegexSpec.law_star_idempotent := by
   intro r; simp [__kayo_law_star_idempotent, star_idempotent, re_beq_refl]; rfl
 
-theorem law_plus_idempotent : KayoSpec.law_plus_idempotent := by
+theorem law_plus_idempotent : KayoSpec.RegexSpec.law_plus_idempotent := by
   intro r; simp [__kayo_law_plus_idempotent, plus_idempotent, re_beq_refl]; rfl
 
-theorem law_star_plus_absorbs : KayoSpec.law_star_plus_absorbs := by
+theorem law_star_plus_absorbs : KayoSpec.RegexSpec.law_star_plus_absorbs := by
   intro r; simp [__kayo_law_star_plus_absorbs, star_plus_absorbs, re_beq_refl]; rfl
 
-theorem law_plus_star_absorbs : KayoSpec.law_plus_star_absorbs := by
+theorem law_plus_star_absorbs : KayoSpec.RegexSpec.law_plus_star_absorbs := by
   intro r; simp [__kayo_law_plus_star_absorbs, plus_star_absorbs, re_beq_refl]; rfl
 
-theorem law_seq_eps_left : KayoSpec.law_seq_eps_left := by
+theorem law_seq_eps_left : KayoSpec.RegexSpec.law_seq_eps_left := by
   intro r; simp [__kayo_law_seq_eps_left, seq_eps_left, re_beq_refl]; rfl
 
-theorem law_seq_eps_right : KayoSpec.law_seq_eps_right := by
+theorem law_seq_eps_right : KayoSpec.RegexSpec.law_seq_eps_right := by
   intro r; simp [__kayo_law_seq_eps_right, seq_eps_right, re_beq_refl]; rfl
 
-theorem law_seq_empty_left : KayoSpec.law_seq_empty_left := by
+theorem law_seq_empty_left : KayoSpec.RegexSpec.law_seq_empty_left := by
   intro r; simp [__kayo_law_seq_empty_left, seq_empty_left]; rfl
 
-theorem law_seq_empty_right : KayoSpec.law_seq_empty_right := by
+theorem law_seq_empty_right : KayoSpec.RegexSpec.law_seq_empty_right := by
   intro r; simp [__kayo_law_seq_empty_right, seq_empty_right]; rfl
 
-theorem law_alt_empty_left : KayoSpec.law_alt_empty_left := by
+theorem law_alt_empty_left : KayoSpec.RegexSpec.law_alt_empty_left := by
   intro r; simp [__kayo_law_alt_empty_left, alt_empty_left, re_beq_refl]; rfl
 
-theorem law_alt_empty_right : KayoSpec.law_alt_empty_right := by
+theorem law_alt_empty_right : KayoSpec.RegexSpec.law_alt_empty_right := by
   intro r; simp [__kayo_law_alt_empty_right, alt_empty_right, re_beq_refl]; rfl
 
-theorem law_alt_idempotent : KayoSpec.law_alt_idempotent := by
+theorem law_alt_idempotent : KayoSpec.RegexSpec.law_alt_idempotent := by
   intro r; simp [__kayo_law_alt_idempotent, alt_idempotent, re_beq_refl]; rfl
 
 end RegexProofs

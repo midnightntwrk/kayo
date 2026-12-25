@@ -1,0 +1,58 @@
+module
+public import Spec.Check
+
+public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+
+namespace KayoSpec
+open KayoSpec.RegexSpec
+
+theorem try_ok_field_inits_zero (fs : (List KFieldInit)) (t : Bool) :
+    __kayo_fn_try_ok_field_inits_fuel 0 fs t = .timeout := rfl
+
+theorem try_ok_field_inits_raw_succ (__k : Nat) (fs : (List KFieldInit)) (t : Bool) :
+    runFuel kayo_try_ok_field_inits_step (__k + 1) (.call_try_ok_field_inits fs t) =
+      tagOutcome kayo_try_ok_field_initsOut.ret_try_ok_field_inits (KayoProg.run (__kayo_body_try_ok_field_inits fs t) (runFuel kayo_try_ok_field_inits_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_try_ok_field_inits fs t) (runFuel kayo_try_ok_field_inits_step __k) kayo_try_ok_field_initsOut.ret_try_ok_field_inits
+
+theorem try_ok_field_inits_succ (__k : Nat) (fs : (List KFieldInit)) (t : Bool) :
+    __kayo_fn_try_ok_field_inits_fuel (__k + 1) fs t = KayoProg.run (__kayo_body_try_ok_field_inits fs t) (runFuel kayo_try_ok_field_inits_step __k) := by
+  unfold __kayo_fn_try_ok_field_inits_fuel
+  rw [try_ok_field_inits_raw_succ]
+  cases KayoProg.run (__kayo_body_try_ok_field_inits fs t) (runFuel kayo_try_ok_field_inits_step __k) <;> rfl
+
+theorem try_ok_field_inits_dispatch (__k : Nat) (fs : (List KFieldInit)) (t : Bool) :
+    runFuel kayo_try_ok_field_inits_step __k (.call_try_ok_field_inits fs t) = tagOutcome kayo_try_ok_field_initsOut.ret_try_ok_field_inits (__kayo_fn_try_ok_field_inits_fuel __k fs t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [try_ok_field_inits_raw_succ, try_ok_field_inits_succ]
+
+theorem try_ok_field_inits_return_tag (__k : Nat) (fs : (List KFieldInit)) (t : Bool) (__out : kayo_try_ok_field_initsOut)
+    (__h : runFuel kayo_try_ok_field_inits_step __k (.call_try_ok_field_inits fs t) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_try_ok_field_inits __v ∧ __kayo_fn_try_ok_field_inits_fuel __k fs t = .ok __v := by
+  rw [try_ok_field_inits_dispatch] at __h
+  cases __r : __kayo_fn_try_ok_field_inits_fuel __k fs t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem try_ok_field_inits_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (t : Bool) :
+    KayoProg.eval (__kayo_req_try_ok_field_inits (ε := ε) fs t) (runFuel kayo_try_ok_field_inits_step __k) =
+      match __kayo_fn_try_ok_field_inits_fuel __k fs t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_try_ok_field_inits KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, try_ok_field_inits_dispatch]
+  cases __kayo_fn_try_ok_field_inits_fuel __k fs t <;> rfl
+
+theorem try_ok_field_inits_request_run (__k : Nat) (fs : (List KFieldInit)) (t : Bool) :
+    KayoProg.run (__kayo_req_try_ok_field_inits (ε := Empty) fs t) (runFuel kayo_try_ok_field_inits_step __k) = __kayo_fn_try_ok_field_inits_fuel __k fs t := by
+  unfold KayoProg.run
+  rw [try_ok_field_inits_request_eval]
+  cases __kayo_fn_try_ok_field_inits_fuel __k fs t <;> rfl
+
+
+end KayoSpec

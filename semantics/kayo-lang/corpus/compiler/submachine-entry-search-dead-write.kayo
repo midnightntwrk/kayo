@@ -1,0 +1,19 @@
+machine Conn {
+    tapes { n: U8 }
+    states { Idle, Half, Open }
+
+    rule open(): Idle -> Open { n: x => x + 1 }
+    rule halve(): Open -> Half { n: x => x }
+    rule close(): Open -> Idle { n: x => x }
+}
+
+machine Host {
+    tapes { c: Conn }
+
+    rule keep() { c: x => x } where { requires !(x is Conn::Idle); }
+    rule toggle() { c: x => if x is Conn::Idle { x.open() } else { x.close() } }
+}
+
+test half_is_never_entered {
+    Host::init({ c: Conn::init({ n: 1 }) }).toggle().keep().toggle().toggle().last.tapes.c.n
+}

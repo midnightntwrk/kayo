@@ -1,0 +1,1 @@
+core1 fn f false [] [] Int _ _ (Int let (num 1) Int (Int num 2) (Int num 0)) test t (Int call f)

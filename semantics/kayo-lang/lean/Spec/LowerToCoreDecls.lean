@@ -5,10 +5,11 @@ public import Spec.CheckDecls
 public import Spec.ElaborateDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
-public import Spec.KayoLangIrCoreAstDecls
-public import Spec.KayoRegexAstDecls
-public import Spec.KayoRegexRegexDecls
+public import IrSpec.CoreAstDecls
+public import RegexSpec.AstDecls
+public import RegexSpec.RegexDecls
 public import Spec.TyformsDecls
+public import Spec.UsefulnessDecls
 public import Spec.VerifyDecls
 
 @[expose] public section
@@ -19,9 +20,10 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 structure LowerCtx where
   vars : (KayoMap String Int)
-  types : (KayoMap String KType)
   next_id : Int
   consts : (KayoSet String)
   env : CheckEnv

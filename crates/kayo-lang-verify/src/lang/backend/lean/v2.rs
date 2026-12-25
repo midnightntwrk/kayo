@@ -1888,7 +1888,7 @@ impl V2Package {
         project.flush_shared_types();
         emit_lean_hooks(&mut project.shared, core);
         let deferred_consts = deferred_lean_consts(core);
-        emit_lean_consts_filtered(&mut project.shared, core, &planned, &deferred_consts);
+        emit_lean_consts_filtered(&mut project, core, &planned, &deferred_consts);
         let mut pkg = Self {
             name: name.to_owned(),
             v1_helpers: true,

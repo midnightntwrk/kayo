@@ -1,0 +1,2 @@
+// Invalid high hex nibble refused cleanly.
+decode "g0"

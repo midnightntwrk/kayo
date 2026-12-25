@@ -2,8 +2,8 @@ module
 public import Spec.EvalBaseDecls
 public import Spec.AstCmp
 public import Spec.HelpersCmp
-public import Spec.KayoRegexAstCmp
-public import Spec.KayoRegexRegexCmp
+public import RegexSpec.AstCmp
+public import RegexSpec.RegexCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -13,6 +13,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_tag_CfgAction : CfgAction → Nat
   | .Ctor _ _ _ => 0
   | .UnitCtor _ _ => 1

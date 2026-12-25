@@ -112,7 +112,8 @@ pub(super) fn run_kayo_corpus_audit(
     cache: Option<&dyn crate::lang::cache::ArtifactCache>,
 ) -> Result<AuditReport, LangError> {
     let prune_scope = super::prune::PruneScope::whole_corpus(opts)?;
-    let mut assertions = Assertions::with_paranoid(opts.paranoid);
+    let proof_dir = super::proofs::package_dir(target, None);
+    let mut assertions = Assertions::new(opts.paranoid, proof_dir.clone());
     let entry = if target.join("kayo.toml").is_file() {
         KayoManifest::load(target)?.entry_path()
     } else {
@@ -566,7 +567,7 @@ pub(super) fn run_kayo_corpus_audit(
         &flow_meta.audit,
         &mut proofs,
         ledger,
-        super::proofs::package_dir(target, None).as_deref(),
+        proof_dir.as_deref(),
         cache,
     );
     clock.record(|t| &mut t.proofs_ms);
@@ -1541,7 +1542,8 @@ fn audit_prepared_driver<'scope>(
 
     // Finalize Lean/Z3 proof assertions BEFORE waiver reconciliation so verified Lean theorems
     // (`zero_sorry = true`, `status = "proved"`) are visible to `compute_waiver_standing`.
-    let mut assertions = Assertions::with_paranoid(opts.paranoid);
+    let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
+    let mut assertions = Assertions::new(opts.paranoid, dir.clone());
     let timer = crate::lang::Profile::start("proof.assert");
     if let Some(job) = live {
         let (result, elapsed) = job.join().expect("Lean audit worker");
@@ -1549,7 +1551,6 @@ fn audit_prepared_driver<'scope>(
         assertions.live = Some(result);
     }
     assertions.inspect(&spec_label, base_core, &flow_meta.audit, &proofs, &sources);
-    let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
     let properties_checked = assertions.finish(
         &flow_meta.audit,
         &mut proofs,

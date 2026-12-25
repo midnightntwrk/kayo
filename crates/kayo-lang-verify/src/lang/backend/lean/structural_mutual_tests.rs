@@ -454,7 +454,7 @@ fn spec_components_without_fuel_callees_become_structural_blocks() {
             "list_elem_to_pat",
             "list_elems_to_pat_list",
         ],
-        vec!["state_expr_targets", "state_match_arms_targets"],
+        vec!["state_arm_targets", "state_targets"],
         vec!["state_match_arms_value", "state_value"],
     ] {
         assert!(blocks.contains(&expected), "{expected:?}\n{blocks:?}");
@@ -464,9 +464,8 @@ fn spec_components_without_fuel_callees_become_structural_blocks() {
         .iter()
         .flat_map(|scc| scc.members.iter().map(|(m, _)| m.as_str()))
         .collect();
-    for partial in ["check_hier_state_arms", "check_hier_state_expr"] {
-        assert!(candidates.contains(partial), "{candidates:?}");
-        assert!(types.fuel.contains_key(partial) && !types.structural.contains_key(partial));
+    for candidate in candidates {
+        assert!(types.structural.contains_key(candidate), "{candidate}");
     }
     for (member, reason) in &types.bounced {
         assert!(types.fuel.values().filter(|g| **g == types.fuel[member]).count() > 1, "{reason}");

@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem resolve_token_types_zero (ds : (List KGrammarItemDecl)) (cs : NatScope) :
     __kayo_fn_resolve_token_types_fuel 0 ds cs = .timeout := rfl

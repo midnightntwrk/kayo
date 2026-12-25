@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem check_all_ident_chars_zero (s : String) (idx : UInt64) (len : UInt64) :
     __kayo_fn_check_all_ident_chars_fuel 0 s idx len = .timeout := rfl
