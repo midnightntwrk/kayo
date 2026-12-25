@@ -186,12 +186,18 @@ struct Remote {
     sub_dir: PathBuf,
 }
 
+/// Whether a required package name contains only plain filename characters (no path separators or
+/// leading dot).
+fn is_safe_package_name(name: &str) -> bool {
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    !name.is_empty() && !name.starts_with('.') && name.chars().all(plain)
+}
+
 impl Remote {
     /// The package that a manifest entry of the type `git` names.
     fn parse(name: &str, entry: &Value) -> Result<Self, String> {
         let text = |field: &str| entry.get(field).and_then(Value::as_str);
-        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-        if name.is_empty() || name.starts_with('.') || !name.chars().all(plain) {
+        if !is_safe_package_name(name) {
             return Err("has an unsupported name".to_owned());
         }
         let rev = text("rev").unwrap_or_default();
@@ -258,14 +264,15 @@ struct Resolution {
     remotes: Vec<Remote>,
 }
 
-/// Check that Lake resolves the package in `root` from its configurations alone.
-///
-/// Lake takes the kind, the directory and the configuration file of a required package from the
-/// manifest, and lets `.lake/package-overrides.json` replace each manifest entry.
-/// It only warns when these contradict the configuration.
-fn resolve(root: &Path) -> io::Result<Resolution> {
-    let inputs::Requirements { mut paths, fetched } = inputs::requirements(root)?;
-    paths.retain(|_, dir| dir != root);
+fn validate_path_requirements(root: &Path, paths: &BTreeMap<String, PathBuf>) -> io::Result<()> {
+    for name in paths.keys() {
+        if !is_safe_package_name(name) {
+            return Err(Error::other(format!(
+                "{}: required package `{name}` has an unsupported name",
+                root.display()
+            )));
+        }
+    }
     for dir in std::iter::once(root).chain(paths.values().map(PathBuf::as_path)) {
         if inputs::has_overrides(dir) {
             return Err(Error::other(format!(
@@ -274,6 +281,18 @@ fn resolve(root: &Path) -> io::Result<Resolution> {
             )));
         }
     }
+    Ok(())
+}
+
+/// Check that Lake resolves the package in `root` from its configurations alone.
+///
+/// Lake takes the kind, the directory and the configuration file of a required package from the
+/// manifest, and lets `.lake/package-overrides.json` replace each manifest entry.
+/// It only warns when these contradict the configuration.
+fn resolve(root: &Path) -> io::Result<Resolution> {
+    let inputs::Requirements { mut paths, fetched } = inputs::requirements(root)?;
+    paths.retain(|_, dir| dir != root);
+    validate_path_requirements(root, &paths)?;
     let file = root.join("lake-manifest.json");
     let reject = |name: &str, reason: String| {
         Error::other(format!("{}: package `{name}` {reason}", file.display()))
@@ -290,6 +309,9 @@ fn resolve(root: &Path) -> io::Result<Resolution> {
     for entry in entries {
         let text = |field: &str| entry.get(field).and_then(Value::as_str);
         let name = inputs::bare_name(text("name").unwrap_or_default());
+        if !is_safe_package_name(name) {
+            return Err(reject(name, "has an unsupported name".to_owned()));
+        }
         if !listed.insert(name) {
             return Err(reject(name, "is listed twice".to_owned()));
         }
@@ -963,8 +985,10 @@ impl Stage {
 
         let mut packages = self.shipped_packages(&shipped)?;
         let mixed = packages.split_off(packages.partition_point(|package| package.audited.is_empty()));
+        let mut shipped_index = 0usize;
         for package in &packages {
-            self.build_shipped(package)?;
+            self.build_shipped(shipped_index, package)?;
+            shipped_index += 1;
         }
         let ready: Vec<String> =
             packages.into_iter().flat_map(|package| package.modules).collect();
@@ -976,7 +1000,8 @@ impl Stage {
             let support = self.shipped_support(&mixed, &generated)?;
             self.build_trusted("generated", support, &ready, &mut trusted)?;
             for package in &mixed {
-                self.build_shipped(package)?;
+                self.build_shipped(shipped_index, package)?;
+                shipped_index += 1;
             }
             self.reseal("shipped", &shipped, &mut trusted)?;
         }
@@ -1109,7 +1134,7 @@ impl Stage {
 
     /// Build a shipped package in place, from a workspace with only the package and its
     /// requirements, where no other package is writable.
-    fn build_shipped(&self, build: &ShippedBuild) -> io::Result<()> {
+    fn build_shipped(&self, index: usize, build: &ShippedBuild) -> io::Result<()> {
         let names = self.packages.iter().filter(|(_, dir)| build.members.contains(*dir));
         let members: Vec<(&String, &PathBuf)> = names.collect();
         let name = members
@@ -1117,7 +1142,7 @@ impl Stage {
             .find(|(_, dir)| **dir == build.dir)
             .map(|(name, _)| name.as_str())
             .ok_or_else(|| Error::other(format!("{} is not required", build.dir.display())))?;
-        let workspace = self.workspace.join("shipped").join(name);
+        let workspace = self.workspace.join("shipped").join(format!("pkg-{index}"));
         fs::create_dir_all(&workspace)?;
         fs::write(workspace.join("lean-toolchain"), format!("{TOOLCHAIN}\n"))?;
         let requirements: Vec<Value> = members
@@ -1220,10 +1245,7 @@ impl Stage {
                 let clash = found[at + 1..].iter().find(|(other_dir, other)| {
                     match (provider.executable, other.executable) {
                         (true, true) => dir == other_dir,
-                        (false, false) => {
-                            dir != other_dir || provider.source(module) != other.source(module)
-                        }
-                        _ => true,
+                        _ => dir != other_dir || provider.source(module) != other.source(module),
                     }
                 });
                 if let Some((other_dir, other)) = clash {

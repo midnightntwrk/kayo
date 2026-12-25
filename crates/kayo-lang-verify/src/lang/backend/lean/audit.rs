@@ -3908,7 +3908,7 @@ def s : String := "implemented_by"
         let evil = "[[lean_lib]]\nname = \"Evil\"\nsrcDir = \"src\"\nglobs = [\"Spec.Check\"]\n";
         let exe = "[[lean_exe]]\nname = \"chk\"\nroot = \"Spec.Check\"\n";
         let honest = "import Spec\ntheorem Proofs.fine : True := trivial\n";
-        for targets in [format!("{exe}{evil}"), evil.to_owned(), exe.to_owned()] {
+        for targets in [format!("{exe}{evil}"), evil.to_owned()] {
             let dir = generated_package(HARD_SPEC, honest);
             let lakefile = fs::read_to_string(dir.path().join("lakefile.toml")).unwrap();
             let lakefile = lakefile.replace("\"Proofs\"]", "\"Proofs\", \"src\", \"Evil\"]");
@@ -3924,6 +3924,56 @@ def s : String := "implemented_by"
             let clash = "both provide the module `Spec.Check`";
             assert!(error.contains(clash), "{targets}: {error}");
         }
+        // A package's own `lean_exe` sharing the exact same source file as its library (like
+        // `kayo lean obligations`'s `check-obligations`) is valid and must be accepted.
+        let dir = generated_package(HARD_SPEC, honest);
+        let lakefile = fs::read_to_string(dir.path().join("lakefile.toml")).unwrap();
+        let own_exe = "[[lean_exe]]\nname = \"chk\"\nroot = \"Proofs\"\n";
+        write_files(dir.path(), &[("lakefile.toml", &format!("{lakefile}{own_exe}"))]);
+        assert_eq!(audit(dir.path(), false).unwrap().theorem_names, ["Proofs.fine"]);
+    }
+
+    #[test]
+    fn a_requirement_name_cannot_escape_the_stage() {
+        let host = tempfile::tempdir().unwrap();
+        let pkg = host.path().join("pkg");
+        let victim = host.path().join("escape");
+        fs::create_dir_all(&pkg).unwrap();
+        let prelude = trusted_prelude().unwrap();
+        let lakefile = format!(
+            "name = \"pkg\"\ndefaultTargets = [\"Proofs\"]\n\
+             [[require]]\nname = \"../escape\"\npath = \"{}\"\n\
+             [[lean_lib]]\nname = \"Proofs\"\n",
+            prelude.display()
+        );
+        let manifest = serde_json::json!({
+            "version": "1.3.0",
+            "packagesDir": ".lake/packages",
+            "packages": [{
+                "type": "path",
+                "scope": "",
+                "name": "«../escape»",
+                "manifestFile": "lake-manifest.json",
+                "inherited": false,
+                "dir": prelude.to_string_lossy(),
+                "configFile": "lakefile.toml"
+            }],
+            "name": "pkg",
+            "lakeDir": ".lake",
+            "fixedToolchain": false
+        });
+        write_files(
+            &pkg,
+            &[
+                ("lean-toolchain", TOOLCHAIN),
+                ("lakefile.toml", &lakefile),
+                ("lake-manifest.json", &manifest.to_string()),
+                ("Proofs.lean", "import KayoPrelude\ntheorem Proofs.ok : True := trivial\n"),
+            ],
+        );
+        let error = rejection(&pkg);
+        assert!(error.contains("unsupported name"), "{error}");
+        assert!(!victim.exists(), "must not create files outside the stage");
     }
 
     #[test]
