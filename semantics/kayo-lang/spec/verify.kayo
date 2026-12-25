@@ -23,8 +23,6 @@ import ast::{
     KBitField,
     KBlock,
     KCondExpr,
-    KEffectBind,
-    KEffectBinds,
     KExpr,
     KFieldDecl,
     KFieldInit,
@@ -32,7 +30,6 @@ import ast::{
     KFieldPatList,
     KFnDecl,
     KGenericParam,
-    KGenericParamList,
     KGenericParams,
     KGrammarIdentTail,
     KGrammarItemDecl,
@@ -41,7 +38,6 @@ import ast::{
     KHandleArm,
     KHookBind,
     KHookItem,
-    KIdList,
     KLawBody,
     KLawDecl,
     KListElem,
@@ -53,7 +49,6 @@ import ast::{
     KMappingArm,
     KMatchArm,
     KOptCallArgs,
-    KOptRuleParams,
     KOptWith,
     KParam,
     KPat,
@@ -80,13 +75,12 @@ import helpers::{
     effect_binds_vec,
     id_list_vec,
     list_contains_str,
-    pat_list_vec,
     rule_body_diffs,
     rule_body_trans,
     rule_params_vec,
     type_list_vec,
     v2_generic_params,
-    v2_param_list,
+    v2_param_list
 };
 import tyforms::{
     args_fit,
@@ -179,6 +173,9 @@ pub struct VerifyEnv {
     in_rule: Bool,
     // The machine whose rule is being typed, or an empty name.
     machine: Str,
+    // The types that the tapes of a machine have in each of its states, by the machine and the state, which is
+    // an empty name in a machine without states. The tapes have their declared types in a state that is absent.
+    entries: Map<Str, Map<Str, Map<Str, KType>>>,
 }
 
 fn empty_verify_env() -> VerifyEnv {
@@ -204,6 +201,7 @@ fn empty_verify_env() -> VerifyEnv {
         callback_ret: Option::None,
         in_rule: false,
         machine: "",
+        entries: Map::empty(),
     }
 }
 
@@ -856,12 +854,6 @@ pub fn find_field(ds: List<KFieldDecl>, f: Str) -> Option<KType> {
     }
 }
 
-fn field_names(ds: List<KFieldDecl>) -> List<Str> {
-    List::map(ds, |d| match d {
-        KFieldDecl::Field(n, _) => n,
-    })
-}
-
 // The fields of the struct type, the machine type or the tapes type `t`.
 pub fn record_fields(env: VerifyEnv, t: KType) -> Option<List<KFieldDecl>> {
     let (m, ds) = match t {
@@ -1006,8 +998,7 @@ pub fn method_sig(env: VerifyEnv, t: KType, r: Str, arity: U64) -> Option<(List<
 
 // Whether the states of `t` let its method `r` be called: a machine has to be in the state that the rule starts
 // in, so a machine that can be in no state is refused, and the last state of a trace is unknown or can be that
-// state. In a rule, the states of a machine depend on the state of the machine that holds it, which
-// `check_hier_rule` tracks.
+// state.
 pub fn method_enabled(env: VerifyEnv, t: KType, r: Str) -> Bool {
     let (m, traced) = receiver_type(t);
     match Map::get(env.rules, ty_head(m).0 ++ "::" ++ r) {
@@ -1017,7 +1008,7 @@ pub fn method_enabled(env: VerifyEnv, t: KType, r: Str) -> Bool {
                 Option::Some(xs) => state_set_mem(s, xs),
                 Option::None => true,
             },
-            (Option::Some(s), false) => env.in_rule || state_set_sub(type_states(env.machine_states, m), type_states(env.machine_states, in_states(env, m, Option::Some([s])))) && type_states(env.machine_states, m) != Option::Some([]),
+            (Option::Some(s), false) => state_set_sub(type_states(env.machine_states, m), type_states(env.machine_states, in_states(env, m, Option::Some([s])))) && type_states(env.machine_states, m) != Option::Some([]),
         },
         Option::None => true,
     }
@@ -1242,7 +1233,7 @@ fn over(vars: List<Str>, params: List<KType>, ret: KType) -> Option<BuiltinSig> 
 }
 
 // The result of a `map_step` callback: a value and an output, or a bare machine for a `Unit` output.
-fn update_type(value: KType, output: KType) -> KType {
+pub fn update_type(value: KType, output: KType) -> KType {
     ty_generic("#update", [value, output])
 }
 
@@ -1444,11 +1435,50 @@ fn operands_fit(env: VerifyEnv, ts: List<KType>, formals: List<KType>) -> Bool {
     }
 }
 
+// Whether a machine of type `t` can be in a terminal state.
+pub fn can_be_terminal(env: VerifyEnv, t: KType) -> Bool {
+    let ss = type_states(env.machine_states, t);
+    List::fold(Map::get_or(env.variants, ty_head(t).0, []), false, |found, v| {
+        let (tag, terminal) = variant_tag(v);
+        found || is_machine_type(env, t) && terminal && state_set_sub(Option::Some([tag]), ss)
+    })
+}
+
+// The type that a member of a pool of `t` has in the callback of `Pool::map_step`. The pools of a rule hold no
+// machine in a terminal state.
+pub fn member_type(env: VerifyEnv, t: KType) -> KType {
+    if env.in_rule && is_machine_type(env, t) && plain_machine(t) == t {
+        in_states(env, t, Option::Some(List::filter_map(Map::get_or(env.variants, ty_head(t).0, []), |v| match variant_tag(v) {
+            (tag, false) => Option::Some(tag),
+            _ => Option::None,
+        })))
+    } else {
+        t
+    }
+}
+
+// The parameters `ps` of `ns::op` where `env` calls it.
+fn scoped_params(env: VerifyEnv, ns: Str, op: Str, ps: List<KType>) -> List<KType> {
+    match (ns, op, ps) {
+        ("Pool", "map_step", [p, KType::Generic("->", KTypeList::Cons(i, KTypeList::Cons(a, rest)))]) => [p, KType::Generic("->", KTypeList::Cons(i, KTypeList::Cons(member_type(env, a), rest)))],
+        _ => ps,
+    }
+}
+
+// Whether a call of `ns::op` on operands of the types `ts` puts a machine that can be in a terminal state in a
+// pool of a rule.
+fn spawns_terminal(env: VerifyEnv, ns: Str, op: Str, ts: List<KType>) -> Bool {
+    match (ns, op, ts) {
+        ("Pool", "spawn", [_, t]) => env.in_rule && can_be_terminal(env, t),
+        _ => false,
+    }
+}
+
 // The type of `ns::op` at the type arguments `ts` for operands of the types `actuals`.
 fn collection_result(env: VerifyEnv, ns: Str, op: Str, ts: List<KType>, actuals: List<KType>) -> Option<KType> {
     let s = collection_sig(ns, op, List::len(actuals))?;
     let subst = pairs(s.vars, ts, Map::empty())?;
-    if operands_fit(env, actuals, tys_subst(s.params, subst)) {
+    if operands_fit(env, actuals, scoped_params(env, ns, op, tys_subst(s.params, subst))) && !spawns_terminal(env, ns, op, actuals) {
         Option::Some(ty_subst(s.ret, subst))
     } else {
         Option::None
@@ -1598,10 +1628,21 @@ pub fn covered_states(p: KPat) -> Option<List<Str>> {
     }
 }
 
+// The states `ss` that a test leaves, or in a rule all the states `admitted` by the test if it leaves none: the
+// states of a tape depend on the rules that ran before, so a rule can have a branch that never runs.
+fn reachable(env: VerifyEnv, ss: Option<List<Str>>, admitted: Option<List<Str>>) -> Option<List<Str>> {
+    if env.in_rule && ss == Option::Some([]) {
+        admitted
+    } else {
+        ss
+    }
+}
+
 // The type of a value of type `t` that `p` matched.
 pub fn matched_type(env: VerifyEnv, p: KPat, t: KType) -> KType {
     if is_machine_type(env, t) {
-        in_states(env, t, state_set_inter(type_states(env.machine_states, t), matched_states(p)))
+        let ss = matched_states(p);
+        in_states(env, t, reachable(env, state_set_inter(type_states(env.machine_states, t), ss), ss))
     } else {
         t
     }
@@ -1612,7 +1653,7 @@ pub fn unmatched_type(env: VerifyEnv, p: KPat, t: KType) -> KType {
     if is_machine_type(env, t) {
         let all = Map::get_or(env.machine_states, ty_head(t).0, []);
         in_states(env, t, match covered_states(p) {
-            Option::Some(xs) => state_set_diff(all, type_states(env.machine_states, t), xs),
+            Option::Some(xs) => reachable(env, state_set_diff(all, type_states(env.machine_states, t), xs), state_set_diff(all, Option::None, xs)),
             Option::None => Option::Some([]),
         })
     } else {
@@ -2072,7 +2113,7 @@ fn domain_type(env: VerifyEnv, xs: Str) -> Result<KType, Str> {
     found(elem_type(found(Map::get(env.vars, xs))?))
 }
 
-fn is_machine_type(env: VerifyEnv, t: KType) -> Bool {
+pub fn is_machine_type(env: VerifyEnv, t: KType) -> Bool {
     Map::contains(env.machines, ty_head(t).0)
 }
 
@@ -2098,6 +2139,70 @@ pub fn handled_type(t: KType, hs: List<KType>) -> KType {
         ty_generic("Option", [out])
     } else {
         out
+    }
+}
+
+// The machine whose rule a call of type `t` runs.
+fn called_machine(t: KType) -> Str {
+    let u = match t {
+        KType::Generic("Option", KTypeList::Single(a)) => a,
+        _ => t,
+    };
+    ty_head(match u {
+        KType::Tuple(a, _) => a,
+        _ => u,
+    }).0
+}
+
+// Whether the machine type `h` has an unguarded rule for each operation of the effect `eff`, with its signature.
+fn handles_ops(env: VerifyEnv, eff: Str, h: KType) -> Bool {
+    let (n, ts) = ty_head(h);
+    let subst = decl_subst(env, n, ts);
+    List::fold(Map::entries(env.ops), true, |ok, e| ok && (match Str::strip_prefix(e.0, eff ++ "::") {
+        Option::Some(op) => match Map::get(env.rules, n ++ "::" ++ op) {
+            Option::Some(sig) => !sig.guarded && tys_eq(tys_subst(sig.params, subst), (e.1).params) && ty_eq((match sig.out {
+                Option::Some(t) => ty_subst(t, subst),
+                Option::None => KType::Unit,
+            }), (e.1).ret),
+            Option::None => false,
+        },
+        Option::None => true,
+    }))
+}
+
+// Checks the handlers `bs` of a call of a rule of the machine `n`: each one handles an effect in the row of `n`.
+// A handler has no states, because the rule can call it any number of times.
+fn check_handler_binds(env: VerifyEnv, n: Str, bs: List<(Str, Str)>) -> Result<Unit, Str> {
+    match bs {
+        [] => Result::Ok(()),
+        [(eff, h), rest @ ..] => if !list_contains_str(host_effects(env, n), eff) {
+            Result::Err("unknown-effect")
+        } else {
+            match Map::get(env.vars, h) {
+                Option::Some(t) => if !is_machine_type(env, t) {
+                    Result::Err("effect-handler-mismatch")
+                } else if Map::get_or(env.machine_states, ty_head(t).0, []) != [] {
+                    Result::Err("stateful-effect-handler")
+                } else if handles_ops(env, eff, t) {
+                    check_handler_binds(env, n, rest)
+                } else {
+                    Result::Err("effect-handler-mismatch")
+                },
+                Option::None => Result::Err("effect-handler-mismatch"),
+            }
+        },
+    }
+}
+
+// Checks the handlers `bs` of `x`, which has type `t`. A rule handles only the effects of a rule that it calls.
+pub fn check_handlers(env: VerifyEnv, x: KExpr, t: KType, bs: List<(Str, Str)>) -> Result<Unit, Str> {
+    if !env.in_rule {
+        Result::Ok(())
+    } else {
+        match x {
+            KExpr::MethodCall(_, _, _) => check_handler_binds(env, called_machine(t), bs),
+            _ => Result::Err("effect-handler-mismatch"),
+        }
     }
 }
 
@@ -2214,6 +2319,7 @@ pub fn verify_expr(env: VerifyEnv, e: KExpr, want: Option<KType>) -> Result<KTyp
         },
         KExpr::HandleEffect(x, bs) => {
             let t = verify_expr(env, x, Option::None)?;
+            let _ = holds(check_handlers(env, x, t, effect_binds_vec(bs)) == Result::Ok(()))?;
             expect(env, handled_type(t, handler_types(env, effect_binds_vec(bs))?), want)
         },
         KExpr::IsPat(x, p) => {
@@ -3509,17 +3615,17 @@ fn verify_state_arms(env: VerifyEnv, m: KType, x: Option<Str>, t: KType, arms: L
     }
 }
 
-fn head_binds(env: VerifyEnv, ds: List<KTapeDiff>, decls: List<KFieldDecl>, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+fn head_binds(env: VerifyEnv, ds: List<KTapeDiff>, owned: Map<Str, KType>, acc: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
     match ds {
         [] => Result::Ok(acc),
-        [KTapeDiff::Read(n, p), rest @ ..] => head_binds(env, rest, decls, pat_binds(env, p, matched_type(env, p, found(find_field(decls, n))?), acc)?),
-        [KTapeDiff::Write(n, p, _), rest @ ..] => head_binds(env, rest, decls, pat_binds(env, p, matched_type(env, p, found(find_field(decls, n))?), acc)?),
+        [KTapeDiff::Read(n, p), rest @ ..] => head_binds(env, rest, owned, pat_binds(env, p, matched_type(env, p, found(Map::get(owned, n))?), acc)?),
+        [KTapeDiff::Write(n, p, _), rest @ ..] => head_binds(env, rest, owned, pat_binds(env, p, matched_type(env, p, found(Map::get(owned, n))?), acc)?),
     }
 }
 
-// The types of the tapes `decls` in a rule whose head has the patterns `ds`.
-pub fn head_tapes(env: VerifyEnv, ds: List<KTapeDiff>, decls: List<KFieldDecl>) -> Map<Str, KType> {
-    List::fold(ds, field_binds(decls), |acc, d| {
+// The types that `owned` have in a rule whose head has the patterns `ds`.
+pub fn head_tapes(env: VerifyEnv, ds: List<KTapeDiff>, owned: Map<Str, KType>) -> Map<Str, KType> {
+    List::fold(ds, owned, |acc, d| {
         let (n, p) = match d {
             KTapeDiff::Read(n, p) | KTapeDiff::Write(n, p, _) => (n, p),
         };
@@ -3530,14 +3636,20 @@ pub fn head_tapes(env: VerifyEnv, ds: List<KTapeDiff>, decls: List<KFieldDecl>) 
     })
 }
 
-fn verify_writes(env: VerifyEnv, ds: List<KTapeDiff>, decls: List<KFieldDecl>) -> Result<Unit, Str> {
+// The types of the tapes `decls` after the writes `ds`, where they have the types `post` before. Only a tape of
+// a machine type changes its type.
+fn verify_writes(env: VerifyEnv, ds: List<KTapeDiff>, decls: List<KFieldDecl>, post: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
     match ds {
-        [] => Result::Ok(()),
-        [KTapeDiff::Read(_, _), rest @ ..] => verify_writes(env, rest, decls),
+        [] => Result::Ok(post),
+        [KTapeDiff::Read(_, _), rest @ ..] => verify_writes(env, rest, decls, post),
         [KTapeDiff::Write(n, _, e), rest @ ..] => {
             let t = found(find_field(decls, n))?;
-            let _ = verify_expr(env, e, Option::Some(t))?;
-            verify_writes(env, rest, decls)
+            let u = verify_expr(env, e, Option::Some(t))?;
+            verify_writes(env, rest, decls, if is_machine_type(env, t) {
+                Map::insert(post, n, u)
+            } else {
+                post
+            })
         },
     }
 }
@@ -3548,25 +3660,78 @@ pub fn field_binds(ds: List<KFieldDecl>) -> Map<Str, KType> {
     })
 }
 
-// A rule of the machine type `m`. `env` is the scope of the machine.
-fn verify_rule(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<Unit, Str> {
+// The types of the tapes of the machine type `m` in the state `s`.
+pub fn entry_tapes(env: VerifyEnv, m: KType, s: Str) -> Map<Str, KType> {
+    let n = ty_head(m).0;
+    Map::get_or(Map::get_or(env.entries, n, Map::empty()), s, field_binds(Map::get_or(env.machines, n, [])))
+}
+
+// The state that `init` leaves the machine type `m` in, or an empty name.
+pub fn initial_state(env: VerifyEnv, m: KType) -> Str {
+    match Map::get_or(env.variants, ty_head(m).0, []) {
+        [v, ..] => variant_tag(v).0,
+        [] => "",
+    }
+}
+
+// The state that the rule `rd` starts in, or an empty name.
+pub fn rule_source(rd: KRuleDecl) -> Str {
+    let KRuleDecl::Rule(_, _, _, body, _) = rd;
+    match rule_body_trans(body) {
+        Option::Some((p, _)) => state_pat_tag(p),
+        Option::None => "",
+    }
+}
+
+// The states that the rule `rd` of the machine type `m` can lead to, and the types of the tapes there. `env` is
+// the scope of the machine.
+pub fn rule_edge(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<(List<Str>, Map<Str, KType>), Str> {
     let KRuleDecl::Rule(_, ps, rt, body, wh) = rd;
     let decls = Map::get_or(env.machines, ty_head(m).0, []);
+    let owned = entry_tapes(env, m, rule_source(rd));
     let diffs = rule_body_diffs(body);
     let from = match rule_body_trans(body) {
         Option::Some((p, _)) => state_pat_binds(env, p, m, Map::empty())?,
         Option::None => Map::empty(),
     };
-    let head = head_binds(env, diffs, decls, from)?;
-    let scope = param_env(bind_vars(bind_vars(env, head_tapes(env, diffs, decls)), head), rule_params_vec(ps));
+    let head = head_binds(env, diffs, owned, from)?;
+    let scope = param_env(bind_vars(bind_vars(env, head_tapes(env, diffs, owned)), head), rule_params_vec(ps));
     let inner = match wh {
         Option::Some(b) => verify_where(scope, b, rt)?,
         Option::None => scope,
     };
-    let _ = verify_writes(inner, diffs, decls)?;
+    let post = verify_writes(inner, diffs, decls, owned)?;
     match rule_body_trans(body) {
-        Option::Some((_, to)) => verify_state(inner, m, to),
-        Option::None => Result::Ok(()),
+        Option::Some((_, to)) => {
+            let _ = verify_state(inner, m, to)?;
+            Result::Ok((state_targets(to), post))
+        },
+        Option::None => {
+            let _ = holds(initial_state(env, m) == "")?;
+            Result::Ok(([""], post))
+        },
+    }
+}
+
+// Whether tapes of the types `xs` have the types `ys`, which name the same tapes.
+fn tapes_sub(env: VerifyEnv, xs: List<(Str, KType)>, ys: List<(Str, KType)>) -> Bool {
+    match xs {
+        [] => ys == [],
+        [(n, t), xr @ ..] => match ys {
+            [(m, u), yr @ ..] => n == m && ty_sub(env.machine_states, t, u) && tapes_sub(env, xr, yr),
+            [] => false,
+        },
+    }
+}
+
+// Whether a machine of type `m` can enter each state in `ss` with tapes of the types `post`.
+fn verify_entries(env: VerifyEnv, m: KType, ss: List<Str>, post: Map<Str, KType>) -> Result<Unit, Str> {
+    match ss {
+        [] => Result::Ok(()),
+        [s, rest @ ..] => {
+            let _ = holds(tapes_sub(env, Map::entries(post), Map::entries(entry_tapes(env, m, s))))?;
+            verify_entries(env, m, rest, post)
+        },
     }
 }
 
@@ -3574,11 +3739,25 @@ fn verify_machine_items(env: VerifyEnv, m: KType, items: List<KMachineItem>) -> 
     match items {
         [] => Result::Ok(()),
         [KMachineItem::Rule(rd), rest @ ..] => {
-            let _ = verify_rule(env, m, rd)?;
+            let (ss, post) = rule_edge(env, m, rd)?;
+            let _ = verify_entries(env, m, ss, post)?;
             verify_machine_items(env, m, rest)
         },
         [_, rest @ ..] => verify_machine_items(env, m, rest),
     }
+}
+
+// Whether `env.entries` holds of the machine type `m` when it starts and after each rule in `items`.
+fn verify_machine(env: VerifyEnv, m: KType, items: List<KMachineItem>) -> Result<Unit, Str> {
+    let _ = verify_entries(env, m, [initial_state(env, m)], field_binds(starting_fields(env, Map::get_or(env.machines, ty_head(m).0, []))))?;
+    verify_machine_items(env, m, items)
+}
+
+// The scope of the rules of the machine `md`, and its type.
+pub fn machine_scope(env: VerifyEnv, md: KMachineDecl) -> (VerifyEnv, KType) {
+    let gps = machine_generics(md);
+    let (n, _, _) = machine_parts(md);
+    (new VerifyEnv { ..with_params(env, gps), in_rule: true, machine: n }, own_type(n, gps))
 }
 
 fn verify_arm(env: VerifyEnv, src: KType, dst: KType, arm: KMappingArm) -> Result<Unit, Str> {
@@ -3773,9 +3952,8 @@ fn verify_item(env: VerifyEnv, it: KTopItem) -> Result<Unit, Str> {
             Result::Ok(())
         },
         KTopItem::Machine(md) => {
-            let gps = machine_generics(md);
-            let (n, _, items) = machine_parts(md);
-            verify_machine_items(new VerifyEnv { ..with_params(env, gps), in_rule: true, machine: n }, own_type(n, gps), items)
+            let (scope, m) = machine_scope(env, md);
+            verify_machine(scope, m, machine_parts(md).2)
         },
         KTopItem::Effect(n, hs) => verify_laws(new VerifyEnv { ..env, effect_scope: n }, List::filter_map(hs, |h| match h {
             KHookItem::Law(l) => Option::Some(l),
@@ -3827,24 +4005,20 @@ fn verify_tests(env: VerifyEnv, ts: List<KTestDecl>) -> Result<Unit, Str> {
 }
 
 // Whether every expression of the elaborated program `p` has the type that its annotations give it, where
-// `decls` declares the names in scope. The `map` expressions of a `refinement` have no annotations and are not
-// typed.
-fn verify_module(decls: List<KTopItem>, p: KProgram) -> Result<Unit, Str> {
+// `decls` declares the names in scope and `entries` gives the types of the tapes of its machines in each state.
+// The `map` expressions of a `refinement` have no annotations and are not typed.
+fn verify_module(decls: List<KTopItem>, entries: Map<Str, Map<Str, Map<Str, KType>>>, p: KProgram) -> Result<Unit, Str> {
     let KProgram::Program(items, tests) = p;
-    let env = verify_env(decls);
+    let env = new VerifyEnv { ..verify_env(decls), entries: entries };
     let _ = verify_items(env, items)?;
     verify_tests(env, tests)
 }
 
-pub fn verify_program(p: KProgram) -> Result<Unit, Str> {
-    let KProgram::Program(items, _) = p;
-    verify_module(items, p)
-}
-
-// Whether `elab` is an elaboration of `src` that type checks where `decls` declares the names in scope.
-pub fn verify_elaborated(decls: List<KTopItem>, elab: KProgram, src: KProgram) -> Result<Unit, Str> {
+// Whether `elab` is an elaboration of `src` that type checks where `decls` declares the names in scope and
+// `entries` gives the types of the tapes of its machines in each state.
+pub fn verify_elaborated(decls: List<KTopItem>, entries: Map<Str, Map<Str, Map<Str, KType>>>, elab: KProgram, src: KProgram) -> Result<Unit, Str> {
     if agrees_program(elab, src) {
-        verify_module(decls, elab)
+        verify_module(decls, entries, elab)
     } else {
         failed()
     }

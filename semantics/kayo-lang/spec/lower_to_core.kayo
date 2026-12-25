@@ -91,7 +91,6 @@ import check::{
     substitute_type,
     type_arg,
     v2_nat_form,
-    v2_nat_value,
     variant_name,
     with_generics
 };

@@ -8,7 +8,6 @@ import ast::{
     KFieldDecl,
     KFieldInit,
     KFieldPat,
-    KFieldPatList,
     KFnDecl,
     KGenericParam,
     KGenericParams,
@@ -59,14 +58,13 @@ import check::{
     CheckEnv,
     NatScope,
     build_all_machine_tapes,
-    check_hier_machine,
     check_initial_states,
     check_member_laws,
     check_observer,
     check_structural_items,
     check_tests_parity,
     check_tests_static,
-    check_top_items_loop,
+    check_top_items,
     check_top_items_parity,
     collect_decls,
     document_scope,
@@ -79,9 +77,7 @@ import check::{
     resolve_reexports,
     resolve_tests_names,
     resolve_top_items_names,
-    v2_machine_name,
-    v2_machine_sig,
-    with_generics
+    v2_machine_sig
 };
 import verify::{verify_env};
 
@@ -619,7 +615,7 @@ fn check_single_top_item(
             match r_res {
                 Result::Err(code) => (cur_env, next_tapes, next_tokens, [make_err_diag(uri, code, span_of(r_res), item_sp)]),
                 Result::Ok(_) => {
-                    let r_chk = check_top_items_loop([item], cur_env);
+                    let r_chk = check_top_items([item], cur_env);
                     let (env_after, diags1) = match r_chk {
                         Result::Ok(env2) => (env2, []),
                         Result::Err(code) => (cur_env, [make_err_diag(uri, code, span_of(r_chk), item_sp)]),
@@ -767,23 +763,7 @@ fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
                 (next_env, next_tapes, next_tokens, List::concat(diags, item_diags))
             });
             let (env1, _, _, diags_items) = item_pass;
-            let diags_hier = List::fold(pub_items, diags_items, |acc, raw_item| {
-                let item_sp = pick_span(span_of(raw_item), span_of(unwrap_pub_item(raw_item).1));
-                match unwrap_pub_item(raw_item).1 {
-                    KTopItem::Machine(md) => match Map::get(env1.machines, v2_machine_name(md)) {
-                        Option::Some(cm) => {
-                            let r_h = check_hier_machine(cm.tps, cm.sts, cm.rule_decls, with_generics(v2_machine_sig(md).0, env1));
-                            match r_h {
-                                Result::Ok(_) => acc,
-                                Result::Err(code) => List::push(acc, make_err_diag(uri, code, span_of(r_h), item_sp)),
-                            }
-                        },
-                        Option::None => acc,
-                    },
-                    _ => acc,
-                }
-            });
-            let diags = List::fold(tests, diags_hier, |acc, t| List::concat(acc, check_single_test(uri, t, scope, env1)));
+            let diags = List::fold(tests, diags_items, |acc, t| List::concat(acc, check_single_test(uri, t, scope, env1)));
             if diags == [] {
                 elaboration_diags(uri, prog, items, scope, ws)
             } else {

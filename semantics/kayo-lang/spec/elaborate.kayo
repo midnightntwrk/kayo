@@ -57,7 +57,6 @@ import helpers::{effect_binds_vec, rule_body_diffs, rule_body_trans, rule_params
 import tyforms::{
     NatForm,
     bind_args,
-    is_nat_type,
     nat_form,
     nat_ge,
     nat_sub,
@@ -73,10 +72,9 @@ import tyforms::{
     ty_list,
     ty_subst,
     type_states,
-    tys_subst,
+    tys_subst
 };
 import verify::{
-    BuiltinSig,
     FnParts,
     FnSig,
     GrammarSigs,
@@ -89,10 +87,14 @@ import verify::{
     builtin_type,
     built_type,
     call_sig,
+    can_be_terminal,
+    check_handlers,
     collection_sig,
     decl_subst,
     declared_abi,
     elem_type,
+    entry_tapes,
+    field_binds,
     field_type,
     fields_subst,
     find_field,
@@ -108,16 +110,19 @@ import verify::{
     hook_binds,
     ident_rule,
     index_type,
+    initial_state,
     initial_type,
     is_float,
     is_integer,
+    is_machine_type,
     last_type,
     law_parts,
     law_pred,
     law_with,
-    machine_generics,
     machine_parts,
+    machine_scope,
     matched_type,
+    member_type,
     method_enabled,
     method_sig,
     own_type,
@@ -125,6 +130,8 @@ import verify::{
     payload_at,
     plain_op_sig,
     record_fields,
+    rule_edge,
+    rule_source,
     source_sigs,
     starting_fields,
     stmts_block,
@@ -133,6 +140,7 @@ import verify::{
     sym_binds,
     ty_head,
     unwrapped_pub,
+    update_type,
     verify_env,
     where_false,
     where_true,
@@ -177,7 +185,8 @@ struct Elab {
     tries: List<KType>,
     bounds: Map<Str, Int>,
     uses: List<BoundUse>,
-    // The variables of bounded parameters, which stand for a machine in the states of the operand only.
+    // The variables that stand for a machine in the states of the operand only: those of bounded parameters, and in
+    // a rule that of `Option::None`, which holds no machine.
     exact: Set<Str>,
     // All states of every machine, in order.
     machines: Map<Str, List<Str>>,
@@ -643,7 +652,11 @@ partial fn joined(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
                     },
                 },
                 _ => match var_name(b) {
-                    Option::Some(_) => unify(b, widened(a), s),
+                    Option::Some(n) => unify(b, if Set::contains(s.exact, n) {
+                        a
+                    } else {
+                        widened(a)
+                    }, s),
                     Option::None => unify(b, a, s),
                 },
             },
@@ -1168,7 +1181,11 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
             Result::Ok((applied(ts, KExpr::Call(f, xs)), t, bounded_inits(sig.generics, ts, s2)?))
         },
         KExpr::QualPath(n, op) => {
-            let (sig, ts, s1) = qualified(env, n, op, 0, s)?;
+            let (sig, ts, s0) = qualified(env, n, op, 0, s)?;
+            let s1 = match (env.in_rule, n, op, ts) {
+                (true, "Option", "None", [KType::Named(v)]) => new Elab { ..s0, exact: Set::insert(s0.exact, v) },
+                _ => s0,
+            };
             let (_, t, s2) = elab_call(env, sig, ts, given, [], want, s1)?;
             Result::Ok((applied(ts, e), t, s2))
         },
@@ -1199,15 +1216,37 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
                 };
                 Result::Ok((KExpr::Inst(ts, KExpr::QualCall(n, op, [x])), ty_generic(n, ts), s2))
             },
-            _ => {
-                let (sig, ts, s1) = qualified(env, n, op, List::len(es), s)?;
-                let (xs, t, s2) = elab_call(env, sig, ts, given, es, want, s1)?;
-                Result::Ok((applied(ts, KExpr::QualCall(n, op, xs)), t, s2))
+            ("List", "fold", [xs, a, f], []) => elab_fold(env, xs, a, f, want, s),
+            ("Pool", "map_step", [p, f], []) => {
+                let (a, s1) = fresh(VarKind::Any, s);
+                let (b, s2) = fresh(VarKind::Any, s1);
+                let pool = ty_generic("Pool", [a]);
+                let (x, _, s3) = elab(env, p, Option::Some(pool), s2)?;
+                let (g, _, s4) = elab(env, f, Option::Some(ty_fn([KType::U64, member_type(env, resolve(a, s3))], update_type(a, b))), s3)?;
+                Result::Ok((KExpr::Inst([a, b], KExpr::QualCall(n, op, [x, g])), resolve(tuple_of([pool, ty_generic("List", [tuple_of([KType::U64, b])])]), s4), s4))
             },
+            ("Pool", "spawn", [p, a], []) => {
+                let (v, s1) = fresh(VarKind::Any, s);
+                let pool = ty_generic("Pool", [v]);
+                let (x, _, s2) = elab(env, p, Option::Some(pool), wanted(pool, want, s1)?)?;
+                let (y, t, s3) = elab(env, a, Option::None, s2)?;
+                let (_, s4) = unify(t, v, s3)?;
+                if env.in_rule && can_be_terminal(env, resolve(t, s4)) {
+                    Result::Err("pool-spawn-terminal")
+                } else {
+                    Result::Ok((KExpr::Inst([v], KExpr::QualCall(n, op, [x, y])), resolve(pool, s4), s4))
+                }
+            },
+            _ => elab_operation(env, n, op, given, es, want, s),
         },
         KExpr::Field(a, f) => {
             let (x, t, s1) = elab(env, a, Option::None, s)?;
             let (u, s2) = traced(t, s1);
+            let _ = (if env.in_rule && is_machine_type(env, u) {
+                Result::Err("private-submachine-tape")
+            } else {
+                Result::Ok(())
+            })?;
             Result::Ok((KExpr::Field(x, f), needed(field_type(env, u, f))?, s2))
         },
         KExpr::Index(a, i) => {
@@ -1217,7 +1256,14 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
         KExpr::MethodCall(a, r, es) => {
             let (x, t, s1) = elab(env, a, Option::None, s)?;
             let (u, s2) = traced(t, s1);
-            let (ps, ret) = needed(method_sig(env, u, r, List::len(es)))?;
+            let (ps, ret) = (match method_sig(env, u, r, List::len(es)) {
+                Option::Some(sig) => Result::Ok(sig),
+                Option::None => if is_machine_type(env, u) {
+                    Result::Err("unknown-submachine-rule")
+                } else {
+                    mismatch()
+                },
+            })?;
             let _ = enabled(method_enabled(env, u, r))?;
             let (xs, s3) = elab_args(env, es, ps, s2)?;
             Result::Ok((KExpr::MethodCall(x, r, xs), ret, s3))
@@ -1229,6 +1275,7 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
         },
         KExpr::HandleEffect(a, bs) => {
             let (x, t, s1) = elab(env, a, Option::None, s)?;
+            let _ = check_handlers(env, a, resolve(t, s1), effect_binds_vec(bs))?;
             let hs = List::filter_map(effect_binds_vec(bs), |b| Map::get(env.vars, b.1));
             Result::Ok((KExpr::HandleEffect(x, bs), handled_type(resolve(t, s1), hs), s1))
         },
@@ -1377,6 +1424,39 @@ fn wants_machine(env: VerifyEnv, want: Option<KType>) -> Bool {
     match want {
         Option::Some(w) => Map::contains(env.machines, ty_head(w).0),
         Option::None => false,
+    }
+}
+
+partial fn elab_operation(env: VerifyEnv, n: Str, op: Str, given: List<KType>, es: List<KExpr>, want: Option<KType>, s: Elab) -> Result<(KExpr, KType, Elab), Str> {
+    let (sig, ts, s1) = qualified(env, n, op, List::len(es), s)?;
+    let (xs, t, s2) = elab_call(env, sig, ts, given, es, want, s1)?;
+    Result::Ok((applied(ts, KExpr::QualCall(n, op, xs)), t, s2))
+}
+
+// Elaborates `List::fold(xs, init, f)`. The states of a machine in the accumulator are those of `init` and those
+// that `f` leaves it in.
+partial fn elab_fold(env: VerifyEnv, xs: KExpr, init: KExpr, f: KExpr, want: Option<KType>, s: Elab) -> Result<(KExpr, KType, Elab), Str> {
+    let (_, t, s1) = elab(env, init, Option::None, s)?;
+    let start = resolve(t, s1);
+    if widened(start) == start || has_open(start) {
+        elab_operation(env, "List", "fold", [], [xs, init, f], want, s)
+    } else {
+        let (_, us, s2) = elab(env, xs, Option::None, s)?;
+        let a = resolve(element(us, s2)?.0, s2);
+        elab_operation(env, "List", "fold", [a, fold_type(env, a, start, f, s2)?], [xs, init, f], Option::None, s)
+    }
+}
+
+// The least type from `acc` on that `f` preserves as the accumulator of a fold over elements of type `a`.
+partial fn fold_type(env: VerifyEnv, a: KType, acc: KType, f: KExpr, s: Elab) -> Result<KType, Str> {
+    let (r, s1) = fresh(VarKind::Any, s);
+    let n = needed(var_name(r))?;
+    let (_, _, s2) = elab(env, f, Option::Some(ty_fn([acc, a], r)), new Elab { ..s1, exact: Set::insert(s1.exact, n) })?;
+    let (next, _) = joined(acc, r, s2)?;
+    if next == acc {
+        Result::Ok(acc)
+    } else {
+        fold_type(env, a, next, f, s)
     }
 }
 
@@ -1845,10 +1925,6 @@ fn solved_all(s: Elab) -> Result<Elab, Str> {
     }
 }
 
-fn plain_types(ts: List<KType>) -> List<KType> {
-    List::map(ts, |t| plain_type(t))
-}
-
 // `t` as a program can spell it: a `map_step` callback returns a pair.
 partial fn plain_type(t: KType) -> KType {
     match t {
@@ -2243,6 +2319,7 @@ fn elab_body(env: VerifyEnv, m: KType, decls: List<KFieldDecl>, b: KRuleBody, s:
 fn elab_rule(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<KRuleDecl, Str> {
     let KRuleDecl::Rule(n, ps, rt, body, wh) = rd;
     let decls = Map::get_or(env.machines, ty_head(m).0, []);
+    let owned = entry_tapes(env, m, rule_source(rd));
     let from = match rule_body_trans(body) {
         Option::Some((p, _)) => state_scope(env, p, m, new_elab(env))?,
         Option::None => (Map::empty(), new_elab(env)),
@@ -2252,10 +2329,10 @@ fn elab_rule(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<KRuleDecl, Str> 
         let (tape, p) = match d {
             KTapeDiff::Read(t, p) | KTapeDiff::Write(t, p, _) => (t, p),
         };
-        let (own, s2) = pattern(env, p, matched_type(env, p, needed(find_field(decls, tape))?), Map::empty(), s)?;
+        let (own, s2) = pattern(env, p, matched_type(env, p, needed(Map::get(owned, tape))?), Map::empty(), s)?;
         join_binds(own, binds, s2)
     })?;
-    let scope = bind_vars(bind_vars(bind_vars(env, head_tapes(env, rule_body_diffs(body), decls)), head), param_binds(rule_params_vec(ps)));
+    let scope = bind_vars(bind_vars(bind_vars(env, head_tapes(env, rule_body_diffs(body), owned)), head), param_binds(rule_params_vec(ps)));
     let (clauses, inner, s3) = elab_opt_where(scope, wh, rt, s1)?;
     let (out, s4) = elab_body(inner, m, decls, body, s3)?;
     let s5 = finished(env, s4)?;
@@ -2270,6 +2347,70 @@ fn elab_machine_items(env: VerifyEnv, m: KType, items: List<KMachineItem>) -> Re
             _ => Result::Ok(out ++ [it]),
         }
     })
+}
+
+// The types `ts` of the tapes of a machine that enters each state in `ss` with them, joined into `acc`.
+partial fn joined_entries(env: VerifyEnv, ss: List<Str>, ts: Map<Str, KType>, acc: Map<Str, Map<Str, KType>>) -> Result<Map<Str, Map<Str, KType>>, Str> {
+    match ss {
+        [] => Result::Ok(acc),
+        [st, rest @ ..] => {
+            let old = Map::get_or(acc, st, ts);
+            let new_tapes = List::fold(Map::entries(ts), Result::Ok(old), |prev, e| {
+                let out = prev?;
+                Result::Ok(Map::insert(out, e.0, needed(ty_join(env.machine_states, Map::get_or(out, e.0, e.1), e.1))?))
+            })?;
+            joined_entries(env, rest, ts, Map::insert(acc, st, new_tapes))
+        },
+    }
+}
+
+// `cur` with the types that the tapes have after each rule in `rds` that starts in a state of `cur`.
+fn entries_after(env: VerifyEnv, m: KType, rds: List<KRuleDecl>, cur: Map<Str, Map<Str, KType>>) -> Result<Map<Str, Map<Str, KType>>, Str> {
+    let scope = new VerifyEnv { ..env, entries: Map::insert(env.entries, ty_head(m).0, cur) };
+    List::fold(rds, Result::Ok(cur), |acc, rd| {
+        let out = acc?;
+        if Map::contains(cur, rule_source(rd)) {
+            let (ss, post) = rule_edge(scope, m, elab_rule(scope, m, rd)?)?;
+            joined_entries(env, ss, post, out)
+        } else {
+            Result::Ok(out)
+        }
+    })
+}
+
+// The least types from `cur` on that the rules `rds` preserve. A refused rule ends the search, because
+// elaboration at the types found so far also refuses it.
+partial fn stable_entries(env: VerifyEnv, m: KType, rds: List<KRuleDecl>, cur: Map<Str, Map<Str, KType>>) -> Map<Str, Map<Str, KType>> {
+    match entries_after(env, m, rds, cur) {
+        Result::Ok(next) => if next == cur {
+            cur
+        } else {
+            stable_entries(env, m, rds, next)
+        },
+        Result::Err(_) => cur,
+    }
+}
+
+// `env` with the types that the tapes of the machine `it` have in each state that it can reach.
+fn with_entries(env: VerifyEnv, it: KTopItem) -> VerifyEnv {
+    match unwrapped_pub(it) {
+        KTopItem::Machine(md) => {
+            let (scope, m) = machine_scope(env, md);
+            let (n, _, items) = machine_parts(md);
+            let decls = Map::get_or(env.machines, n, []);
+            if List::fold(Map::entries(field_binds(decls)), false, |found, d| found || Map::get_or(env.machine_states, ty_head(d.1).0, []) != []) {
+                let start = Map::insert(Map::empty(), initial_state(env, m), field_binds(starting_fields(scope, decls)));
+                let rds = List::filter_map(items, |x| match x {
+                    KMachineItem::Rule(rd) => Option::Some(rd),
+                    _ => Option::None,
+                });
+                new VerifyEnv { ..env, entries: Map::insert(env.entries, n, stable_entries(scope, m, rds, start)) }
+            } else {
+                env
+            }
+        },
+        _ => env,
+    }
 }
 
 partial fn elab_syms(env: VerifyEnv, sigs: GrammarSigs, cur: KType, ss: List<KGrammarSym>, s: Elab) -> Result<(List<KGrammarSym>, VerifyEnv, Elab), Str> {
@@ -2396,12 +2537,10 @@ partial fn elab_item(env: VerifyEnv, it: KTopItem) -> Result<KTopItem, Str> {
             Result::Ok(KTopItem::Query(n, ps, ret, settle_block(x, finished(scope, s)?)))
         },
         KTopItem::Machine(md) => {
-            let gps = machine_generics(md);
-            let (n, _, _) = machine_parts(md);
-            let scope = new VerifyEnv { ..with_params(env, gps), in_rule: true, machine: n };
+            let (scope, whole) = machine_scope(env, md);
             Result::Ok(KTopItem::Machine(match md {
-                KMachineDecl::Machine(at, m, sees, ev, items) => KMachineDecl::Machine(at, m, sees, ev, elab_machine_items(scope, own_type(n, gps), items)?),
-                KMachineDecl::Typed(at, m, sg, sees, ev, items) => KMachineDecl::Typed(at, m, sg, sees, ev, elab_machine_items(scope, own_type(n, gps), items)?),
+                KMachineDecl::Machine(at, m, sees, ev, items) => KMachineDecl::Machine(at, m, sees, ev, elab_machine_items(scope, whole, items)?),
+                KMachineDecl::Typed(at, m, sg, sees, ev, items) => KMachineDecl::Typed(at, m, sg, sees, ev, elab_machine_items(scope, whole, items)?),
             }))
         },
         KTopItem::Effect(n, hs) => {
@@ -2455,11 +2594,17 @@ fn elab_test(env: VerifyEnv, t: KTestDecl) -> Result<KTestDecl, Str> {
     }, settle_block(x, s3)))
 }
 
+// An elaborated program, with the types that the tapes of its machines have in each state.
+pub struct Elaboration {
+    prog: KProgram,
+    entries: Map<Str, Map<Str, Map<Str, KType>>>,
+}
+
 // `p` with the type arguments, literal types and carriers that inference gives it, where `decls` declares the
 // names in scope.
-pub fn elaborate_program(decls: List<KTopItem>, p: KProgram) -> Result<KProgram, Str> {
+pub fn elaborate_program(decls: List<KTopItem>, p: KProgram) -> Result<Elaboration, Str> {
     let KProgram::Program(items, tests) = p;
-    let env = verify_env(decls);
+    let env = List::fold(items, verify_env(decls), |acc, it| with_entries(acc, it));
     let xs = List::fold(items, Result::Ok([]), |acc, it| {
         let out = acc?;
         Result::Ok(out ++ [elab_item(env, it)?])
@@ -2468,7 +2613,7 @@ pub fn elaborate_program(decls: List<KTopItem>, p: KProgram) -> Result<KProgram,
         let out = acc?;
         Result::Ok(out ++ [elab_test(env, t)?])
     })?;
-    Result::Ok(KProgram::Program(xs, ts))
+    Result::Ok(new Elaboration { prog: KProgram::Program(xs, ts), entries: env.entries })
 }
 
 // ----- Calls of generic declarations -----

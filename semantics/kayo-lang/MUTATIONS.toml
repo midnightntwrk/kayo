@@ -314,17 +314,21 @@ misunderstanding = "rule transitioning out of a `terminal` state is silently acc
 id = "private-submachine-tape-allowed"
 misunderstanding = "hierarchical `machine` is allowed to read private sub-machine tapes directly"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(SubValShape::Sub(_, _)) => Result::Err(\"private-submachine-tape\"),"
-  replace = "Option::Some(SubValShape::Sub(_, _)) => Result::Ok(SubValShape::Plain),"
+  file = "elaborate.kayo"
+  find = "if env.in_rule && is_machine_type(env, u) {"
+  replace = "if false {"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "let _ = holds(!env.in_rule || !is_machine_type(env, t))?;"
+  replace = "let _ = holds(true)?;"
 
 [[mutation]]
 id = "wrong-submachine-state-allowed"
 misunderstanding = "`compose` ignores sub-machine finite-state typestate checks"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "Option::Some(from) => if all_listed(cur, [from]) {"
-  replace = "Option::Some(from) => if true || all_listed(cur, [from]) {"
+  file = "verify.kayo"
+  find = "(Option::Some(s), false) => state_set_sub("
+  replace = "(Option::Some(s), false) => true || state_set_sub("
 
 [[mutation]]
 id = "linear-cannot-discard-allowed"
@@ -498,17 +502,17 @@ misunderstanding = "out-of-bounds N-ary tuple projection `.3` on a 3-tuple is si
 id = "unknown-effect-allowed"
 misunderstanding = "handling an undeclared effect on a sub-machine is silently accepted"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "        [(eff_name, h_var), rest @ ..] => if !Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name) {"
-  replace = "        [(eff_name, h_var), rest @ ..] => if false && (!Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name)) {"
+  file = "verify.kayo"
+  find = "if !list_contains_str(host_effects(env, n), eff) {"
+  replace = "if false {"
 
 [[mutation]]
 id = "effect-handler-mismatch-allowed"
 misunderstanding = "binding an effect handler machine missing a required effect operation is silently accepted"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "\n            Option::None => Result::Err(\"effect-handler-mismatch\"),"
-  replace = "\n            Option::None => check_effect_ops_match(rest, hm),"
+  file = "verify.kayo"
+  find = "            Option::None => false,\n        },\n        Option::None => true,\n    }))"
+  replace = "            Option::None => true,\n        },\n        Option::None => true,\n    }))"
 
 [[mutation]]
 id = "syntax-token-hex-drops-af"
@@ -1435,8 +1439,28 @@ id = "sh-machine-rule-ignores-holder"
 misunderstanding = "a rule needs the state of a machine that it holds from the type of the machine only"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "(Option::Some(s), false) => env.in_rule || state_set_sub("
-  replace = "(Option::Some(s), false) => state_set_sub("
+  find = "    Map::get_or(Map::get_or(env.entries, n, Map::empty()), s, field_binds(Map::get_or(env.machines, n, [])))"
+  replace = "    field_binds(Map::get_or(env.machines, n, []))"
+
+[[mutation]]
+id = "sh-machine-entry-not-joined"
+misunderstanding = "a machine enters a state with the tapes of the first rule that leads there only"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "needed(ty_join(env.machine_states, Map::get_or(out, e.0, e.1), e.1))?"
+  replace = "Map::get_or(out, e.0, e.1)"
+
+[[mutation]]
+id = "sh-machine-entry-unchecked"
+misunderstanding = "a rule can leave a tape in a state that the rules after it do not expect"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "needed(ty_join(env.machine_states, Map::get_or(out, e.0, e.1), e.1))?"
+  replace = "Map::get_or(out, e.0, e.1)"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "let _ = holds(tapes_sub(env, Map::entries(post), Map::entries(entry_tapes(env, m, s))))?;"
+  replace = "let _ = holds(true)?;"
 
 [[mutation]]
 id = "sh-metavar-keeps-actual-states"
@@ -1466,6 +1490,6 @@ misunderstanding = "an argument needs every effect of the machine that takes it"
 id = "sh-pool-spawn-needs-no-terminal"
 misunderstanding = "`Pool::spawn` refuses a machine in any state"
   [[mutation.edit]]
-  file = "check.kayo"
-  find = "found || Set::contains(cm.terminals, st)),\n        Option::None => false,"
-  replace = "found || cm.sts != []),\n        Option::None => false,"
+  file = "verify.kayo"
+  find = "is_machine_type(env, t) && terminal && state_set_sub("
+  replace = "is_machine_type(env, t) && state_set_sub("
