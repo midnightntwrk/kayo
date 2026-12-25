@@ -33,6 +33,9 @@ corpora = ["flow", "flow-explicit", "legacy"]
 [domain.symbolic]
 cases = ["def-empty-module", "lex-empty-string", "lex-line-comment-at-end", "parse-error-doc-zero-modules", "parse-error-lex-identifier-digit-first", "parse-error-run-start-two", "refuse-t691", "run-default-right-assoc"]
 
+[domain.kore_lean]
+cases = ["def-empty-module", "lex-empty-string", "parse-error-lex-string-unterminated", "refuse-def-t415-later-module", "refuse-t691", "run-default-owise-below-default"]
+
 [domain.lean]
 cases = [
   "def-all-sentences",
@@ -116,6 +119,11 @@ role = "spec"
 domain = "symbolic"
 
 [[subject]]
+kind = "kore-lean"
+role = "spec"
+domain = "kore_lean"
+
+[[subject]]
 kind = "lean"
 role = "spec"
 domain = "lean"
@@ -147,7 +155,7 @@ name = "static-check"
 kind = "check"
 eval = "check_kore_source"
 compare = ["result"]
-subjects = ["core-eval", "native", "symbolic", "lean"]
+subjects = ["core-eval", "native", "symbolic", "kore-lean", "lean"]
 domain = "core"
 
 [[projection]]
