@@ -54,6 +54,7 @@ structure GkSt where
   live : (List KorePattern)
   neq : (List (KorePattern × KorePattern))
   held : (List (KorePattern × KorePattern))
+  parts : (KayoMap KorePattern (KayoSet KorePattern))
   bad : Bool
 
 end KayoSpec

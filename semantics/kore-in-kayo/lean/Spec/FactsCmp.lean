@@ -67,7 +67,7 @@ instance : BEq Fm := ⟨fun x y => __kayo_cmp_Fm x y == .eq⟩
 instance : KayoKeyOrd Fm := ⟨fun x y => __kayo_cmp_Fm x y == .lt⟩
 def __kayo_cmp_Known (x y : Known) : Ordering :=
   match x with
-  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
 instance : KayoCmp Known := ⟨__kayo_cmp_Known⟩
 instance : BEq Known := ⟨fun x y => __kayo_cmp_Known x y == .eq⟩
 instance : KayoKeyOrd Known := ⟨fun x y => __kayo_cmp_Known x y == .lt⟩

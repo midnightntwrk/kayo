@@ -40,16 +40,16 @@ namespace KayoSpec
   Id.run ((if is_given then (pure SOURCE_GIVEN) else (do let __k_if_0 ← (if default_mode then (pure has_default) else pure false); if __k_if_0 then (pure SOURCE_DEFAULT) else (pure SOURCE_ABSENT))) : Id Int)
 @[expose] def __kayo_fn_lookup_reading (mode : KoreMode) (rs : (List KoreReading)) (key : String) : KayoRes (Option String) :=
   (let «given» := (__kayo_fn_explicit_reading rs key); (do let __k_lv_2 ← (if (__kayo_fn_is_default_mode mode) then (let __k_scrut_1 := (__kayo_fn_find_param key); (match __k_scrut_1 with | (Option.some p) => (KayoLift.kLift (__kayo_fn_param_default p)) | Option.none => (pure Option.none))) else (pure Option.none)); (let fallback := __k_lv_2; (let source := (__kayo_fn_reading_source (__kayo_fn_is_default_mode mode) («given» != Option.none) (fallback != Option.none)); (if (source == SOURCE_GIVEN) then (pure «given») else (if (source == SOURCE_DEFAULT) then (pure fallback) else (pure Option.none)))))))
-@[expose] def __kayo_fn_param_entry (p : KoreParam) : String :=
-  (match p with | (KoreParam.Param _ e _ _ _) => e)
 @[expose] def __kayo_fn_param_key (p : KoreParam) : String :=
   (match p with | (KoreParam.Param k _ _ _ _) => k)
-@[expose] def __kayo_fn_find_entry (id : String) : (Option KoreParam) :=
-  Id.run ((do let __k_fl_0 ← (pure (__kayo_fn_registry )); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc p => (let __k_scrut_2 := (acc, p); (match __k_scrut_2 with | (Option.none, (KoreParam.Param _ e _ _ _)) => (if (e == id) then (pure (Option.some p)) else (pure Option.none)) | _ => (pure acc)))) __k_fi_1) : Id (Option KoreParam))
 @[expose] def __kayo_fn_execution_defaults : KayoRes (KayoMap String String) :=
   (do let __k_fl_0 ← (pure (__kayo_fn_registry )); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String String)); __k_fl_0.foldlM (fun m p => (do let __k_scrut_2 ← (KayoLift.kLift (__kayo_fn_param_default p)); (match __k_scrut_2 with | (Option.some v) => (pure (KayoMap.insert m (__kayo_fn_param_key p) v)) | Option.none => (pure m)))) __k_fi_1)
 @[expose] def __kayo_fn_resolve_readings (mode : KoreMode) (rs : (List KoreReading)) : KayoRes (Except String (KayoMap String String)) :=
   (if (!(__kayo_fn_accepts_readings rs)) then (pure (Except.error READINGS_INADMISSIBLE)) else (do let __k_lv_0 ← (if (__kayo_fn_is_default_mode mode) then (KayoLift.kLift (__kayo_fn_execution_defaults )) else (pure (KayoMap.empty : KayoMap String String))); (let base := __k_lv_0; (do let __k_arg_3 ← (do let __k_fl_1 ← (pure rs); let __k_fi_2 ← (pure base); __k_fl_1.foldlM (fun m r => (pure (KayoMap.insert m (__kayo_fn_reading_key r) (__kayo_fn_reading_value r)))) __k_fi_2); pure (Except.ok __k_arg_3)))))
+@[expose] def __kayo_fn_param_entry (p : KoreParam) : String :=
+  (match p with | (KoreParam.Param _ e _ _ _) => e)
+@[expose] def __kayo_fn_find_entry (id : String) : (Option KoreParam) :=
+  Id.run ((do let __k_fl_0 ← (pure (__kayo_fn_registry )); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc p => (let __k_scrut_2 := (acc, p); (match __k_scrut_2 with | (Option.none, (KoreParam.Param _ e _ _ _)) => (if (e == id) then (pure (Option.some p)) else (pure Option.none)) | _ => (pure acc)))) __k_fi_1) : Id (Option KoreParam))
 @[expose] def __kayo_fn_reading_of (rs : (KayoMap String String)) (key : String) : (Option String) :=
   Id.run ((pure (KayoMap.get rs key)) : Id (Option String))
 def __kayo_law_value_allowed_is_exact (__kayo_hooks : __KayoHooks) (a : Bool) (p : Bool) (n : Bool) : Outcome Bool :=

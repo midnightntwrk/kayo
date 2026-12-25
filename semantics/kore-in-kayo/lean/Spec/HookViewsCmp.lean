@@ -17,11 +17,11 @@ def __kayo_cmp_JwView (x y : JwView) : Ordering :=
 instance : KayoCmp JwView := ⟨__kayo_cmp_JwView⟩
 instance : BEq JwView := ⟨fun x y => __kayo_cmp_JwView x y == .eq⟩
 instance : KayoKeyOrd JwView := ⟨fun x y => __kayo_cmp_JwView x y == .lt⟩
-def __kayo_cmp_Decl (x y : Decl) : Ordering :=
+def __kayo_cmp_Decl_m10hook_views (x y : Decl_m10hook_views) : Ordering :=
   match x with
   | .Decl a0 a1 a2 a3 a4 a5 => match y with | .Decl b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp Decl := ⟨__kayo_cmp_Decl⟩
-instance : BEq Decl := ⟨fun x y => __kayo_cmp_Decl x y == .eq⟩
-instance : KayoKeyOrd Decl := ⟨fun x y => __kayo_cmp_Decl x y == .lt⟩
+instance : KayoCmp Decl_m10hook_views := ⟨__kayo_cmp_Decl_m10hook_views⟩
+instance : BEq Decl_m10hook_views := ⟨fun x y => __kayo_cmp_Decl_m10hook_views x y == .eq⟩
+instance : KayoKeyOrd Decl_m10hook_views := ⟨fun x y => __kayo_cmp_Decl_m10hook_views x y == .lt⟩
 
 end KayoSpec

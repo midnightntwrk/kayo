@@ -1,5 +1,6 @@
 module
 public import Spec.FamiliesDecls
+public import Spec.AnywhereCanon
 public import Spec.AstCanon
 public import Spec.BuiltinsIntCanon
 public import Spec.HookViewsCanon

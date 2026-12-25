@@ -46,7 +46,7 @@ instance : KayoCanon GkCx := ⟨__kayo_canon_GkCx⟩
 instance : Repr GkCx where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_GkSt (x : GkSt) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 => "struct(GkSt{" ++ String.intercalate ", " [("bad: " ++ (KayoCanon.kCanon a4)), ("held: " ++ (KayoCanon.kCanon a3)), ("live: " ++ (KayoCanon.kCanon a1)), ("neq: " ++ (KayoCanon.kCanon a2)), ("rules: " ++ (KayoCanon.kCanon a0))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 => "struct(GkSt{" ++ String.intercalate ", " [("bad: " ++ (KayoCanon.kCanon a5)), ("held: " ++ (KayoCanon.kCanon a3)), ("live: " ++ (KayoCanon.kCanon a1)), ("neq: " ++ (KayoCanon.kCanon a2)), ("parts: " ++ (KayoCanon.kCanon a4)), ("rules: " ++ (KayoCanon.kCanon a0))] ++ "})"
 instance : KayoCanon GkSt := ⟨__kayo_canon_GkSt⟩
 instance : Repr GkSt where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

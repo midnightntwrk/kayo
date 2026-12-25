@@ -240,6 +240,14 @@ pub fn local_sorts(p: KorePattern) -> List<KoreSort> {
     }
 }
 
+pub partial fn references(p: KorePattern) -> List<Str> {
+    let inner = List::fold(children(p), [], |acc, c| List::concat(acc, references(c)));
+    match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => List::concat([f], inner),
+        _ => inner,
+    }
+}
+
 pub fn children(p: KorePattern) -> List<KorePattern> {
     match p {
         KorePattern::App(KoreApp::App(_, _, ps)) => ps,

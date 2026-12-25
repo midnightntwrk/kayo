@@ -31,5 +31,11 @@ def __kayo_cmp_Spelling (x y : Spelling) : Ordering :=
 instance : KayoCmp Spelling := ⟨__kayo_cmp_Spelling⟩
 instance : BEq Spelling := ⟨fun x y => __kayo_cmp_Spelling x y == .eq⟩
 instance : KayoKeyOrd Spelling := ⟨fun x y => __kayo_cmp_Spelling x y == .lt⟩
+def __kayo_cmp_Suffixes (x y : Suffixes) : Ordering :=
+  match x with
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp Suffixes := ⟨__kayo_cmp_Suffixes⟩
+instance : BEq Suffixes := ⟨fun x y => __kayo_cmp_Suffixes x y == .eq⟩
+instance : KayoKeyOrd Suffixes := ⟨fun x y => __kayo_cmp_Suffixes x y == .lt⟩
 
 end KayoSpec

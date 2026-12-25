@@ -135,6 +135,7 @@ pub struct GkSt {
     live: List<KorePattern>,
     neq: List<(KorePattern, KorePattern)>,
     held: List<(KorePattern, KorePattern)>,
+    parts: Map<KorePattern, Set<KorePattern>>,
     bad: Bool,
 }
 
@@ -143,7 +144,7 @@ fn gk_on(cx: GkCx, id: Str) -> Bool {
 }
 
 fn gk_start() -> GkSt {
-    new GkSt { rules: [], live: [], neq: [], held: [], bad: false }
+    new GkSt { rules: [], live: [], neq: [], held: [], parts: Map::empty(), bad: false }
 }
 
 fn gk_termlike(p: KorePattern) -> Bool {
@@ -237,7 +238,7 @@ fn gk_one(cx: GkCx, st: GkSt, p: KorePattern) -> Bool {
 }
 
 fn gk_cast_heads(cx: GkCx, h: Str, g: Str, gs: List<KoreSort>) -> Bool {
-    linked_cast(cx.th, g, gs) && List::fold(gs, true, |acc, s| acc && rf_ground_sort(s)) && h != "inj" && Set::contains(cx.th.cast_scope, h) && !Set::contains(cx.kb.family, h)
+    g == "inj" && h != "inj" && Set::contains(cx.th.cast_scope, h) && !Set::contains(cx.kb.family, h) && linked_cast(cx.th, g, gs) && List::fold(gs, true, |acc, s| acc && rf_ground_sort(s))
 }
 
 fn gk_casts_part(cx: GkCx, hs: List<KoreSort>, gs: List<KoreSort>) -> Bool {
@@ -272,28 +273,53 @@ fn gk_one_way(cx: GkCx, h: Str, hs: List<KoreSort>) -> Bool {
     }
 }
 
-partial fn gk_sep(cx: GkCx, st: GkSt, depth: Int, a: KorePattern, b: KorePattern) -> Bool {
-    if a == b {
-        false
+fn gk_sep(cx: GkCx, st: GkSt, depth: Int, a: KorePattern, b: KorePattern) -> Bool {
+    gk_sep_from(cx, st, depth, [(a, b)], Set::empty())
+}
+
+partial fn gk_sep_from(cx: GkCx, st: GkSt, depth: Int, level: List<(KorePattern, KorePattern)>, seen: Set<(KorePattern, KorePattern)>) -> Bool {
+    let (hit, next, met) = List::fold(level, (false, [], seen), |(done, out, been), (a, b)| if done || a == b || Set::contains(been, (a, b)) {
+        (done, out, been)
     } else if List::fold(st.neq, false, |acc, (x, y)| acc || (x == a && y == b) || (x == b && y == a)) {
-        true
+        (true, out, been)
     } else {
         let bs = gk_members(st, b);
-        List::fold(gk_members(st, a), false, |acc, x| acc || List::fold(bs, false, |c, y| c || gk_sep_by(cx, st, depth, x, y)))
+        let (found, below) = List::fold(gk_members(st, a), (false, out), |acc, x| List::fold(bs, acc, |(f, o), y| if f {
+            (f, o)
+        } else if gk_apart_now(cx, x, y) {
+            (true, o)
+        } else if depth > 0 && gk_descends(cx, x, y) {
+            (false, gk_zip(o, payload(x), payload(y)))
+        } else {
+            (false, o)
+        }));
+        (found, below, Set::insert(Set::insert(been, (a, b)), (b, a)))
+    });
+    hit || (next != [] && gk_sep_from(cx, st, depth - 1, next, met))
+}
+
+partial fn gk_zip(acc: List<(KorePattern, KorePattern)>, ps: List<KorePattern>, qs: List<KorePattern>) -> List<(KorePattern, KorePattern)> {
+    match (ps, qs) {
+        ([p, pr @ ..], [q, qr @ ..]) => gk_zip(if p == q {
+            acc
+        } else {
+            List::push(acc, (p, q))
+        }, pr, qr),
+        _ => acc,
     }
 }
 
-partial fn gk_sep_by(cx: GkCx, st: GkSt, depth: Int, x: KorePattern, y: KorePattern) -> Bool {
+fn gk_descends(cx: GkCx, x: KorePattern, y: KorePattern) -> Bool {
     match (x, y) {
-        (KorePattern::Dv(s, _), KorePattern::Dv(t, _)) => s == t && gk_on(cx, GK_T405) && same_value(cx.th, x, y) == Option::Some(false),
-        (KorePattern::App(KoreApp::App(h, hs, ps)), KorePattern::App(KoreApp::App(g, gs, qs))) => gk_head_sep(cx, h, hs, g, gs) || (depth > 0 && h == g && hs == gs && gk_one_way(cx, h, hs) && gk_args_sep(cx, st, depth - 1, ps, qs)),
+        (KorePattern::App(KoreApp::App(h, hs, _)), KorePattern::App(KoreApp::App(g, gs, _))) => h == g && hs == gs && gk_one_way(cx, h, hs),
         _ => false,
     }
 }
 
-partial fn gk_args_sep(cx: GkCx, st: GkSt, depth: Int, ps: List<KorePattern>, qs: List<KorePattern>) -> Bool {
-    match (ps, qs) {
-        ([p, pr @ ..], [q, qr @ ..]) => gk_sep(cx, st, depth, p, q) || gk_args_sep(cx, st, depth, pr, qr),
+fn gk_apart_now(cx: GkCx, x: KorePattern, y: KorePattern) -> Bool {
+    match (x, y) {
+        (KorePattern::Dv(s, _), KorePattern::Dv(t, _)) => s == t && gk_on(cx, GK_T405) && same_value(cx.th, x, y) == Option::Some(false),
+        (KorePattern::App(KoreApp::App(h, hs, _)), KorePattern::App(KoreApp::App(g, gs, _))) => gk_head_sep(cx, h, hs, g, gs),
         _ => false,
     }
 }
@@ -557,8 +583,8 @@ fn gk_heavier(a: KorePattern, b: KorePattern) -> Bool {
     x > y || (x == y && pat_cmp(a, b) > 0)
 }
 
-partial fn gk_contains(p: KorePattern, x: KorePattern) -> Bool {
-    p == x || List::fold(direct_children(p), false, |acc, c| acc || gk_contains(c, x))
+partial fn gk_parts(acc: Set<KorePattern>, p: KorePattern) -> Set<KorePattern> {
+    List::fold(direct_children(p), Set::insert(acc, p), |a, c| gk_parts(a, c))
 }
 
 fn gk_fail(st: GkSt) -> GkSt {
@@ -578,9 +604,12 @@ partial fn gk_merge(cx: GkCx, st: GkSt, fuel: Int, a: KorePattern, b: KorePatter
         } else {
             (y, x)
         };
-        let kept = List::filter(st.rules, |(l, r)| !gk_contains(l, big) && !gk_contains(r, big));
-        let moved = List::filter(st.rules, |(l, r)| gk_contains(l, big) || gk_contains(r, big));
-        let base = new GkSt { ..st, rules: List::push(kept, (big, low)) };
+        let (kept, moved) = List::fold(st.rules, ([], []), |(ks, ms), (l, r)| if Set::contains(Map::get_or(st.parts, l, Set::empty()), big) {
+            (ks, List::push(ms, (l, r)))
+        } else {
+            (List::push(ks, (l, r)), ms)
+        });
+        let base = new GkSt { ..st, rules: List::push(kept, (big, low)), parts: Map::insert(List::fold(moved, st.parts, |acc, (l, _)| Map::remove(acc, l)), big, gk_parts(gk_parts(Set::empty(), big), low)) };
         gk_settle(cx, List::fold(moved, base, |acc, (l, r)| gk_merge(cx, acc, fuel - 1, l, r)))
     }
 }
@@ -697,10 +726,44 @@ partial fn gk_match_args(cx: GkCx, st: GkSt, fuel: Int, xs: List<KorePattern>, y
     }
 }
 
-fn gk_same_call(cx: GkCx, a: KorePattern, b: KorePattern) -> Bool {
-    match (a, b) {
-        (KorePattern::App(KoreApp::App(h, hs, xs)), KorePattern::App(KoreApp::App(g, gs, ys))) => h == g && hs == gs && xs != ys && gk_one_way(cx, h, hs),
+fn gk_class_heads(ms: List<KorePattern>) -> List<((Str, List<KoreSort>), List<KorePattern>)> {
+    Map::entries(List::fold(ms, Map::empty(), |acc, m| match m {
+        KorePattern::App(KoreApp::App(h, hs, _)) => Map::insert(acc, (h, hs), List::push(Map::get_or(acc, (h, hs), []), m)),
+        _ => acc,
+    }))
+}
+
+fn gk_heads_part(cx: GkCx, ms: List<KorePattern>) -> Bool {
+    let heads = gk_class_heads(ms);
+    List::fold(heads, false, |acc, ((h, hs), _)| acc || List::fold(heads, false, |c, ((g, gs), _)| c || ((h, hs) != (g, gs) && gk_head_sep(cx, h, hs, g, gs))))
+}
+
+fn gk_tokens_clash(cx: GkCx, ms: List<KorePattern>) -> Bool {
+    let ds = List::filter(ms, |m| match m {
+        KorePattern::Dv(_, _) => true,
         _ => false,
+    });
+    List::fold(ds, false, |acc, x| acc || List::fold(ds, false, |c, y| c || (x != y && gk_apart_now(cx, x, y))))
+}
+
+fn gk_one_way_groups(cx: GkCx, ms: List<KorePattern>) -> List<List<KorePattern>> {
+    List::filter_map(gk_class_heads(ms), |((h, hs), xs)| if List::len(xs) > 1 && gk_one_way(cx, h, hs) {
+        Option::Some(xs)
+    } else {
+        Option::None
+    })
+}
+
+partial fn gk_group_pairs(cx: GkCx, st: GkSt, xs: List<KorePattern>) -> GkSt {
+    match xs {
+        [x, rest @ ..] => gk_group_pairs(cx, List::fold(rest, st, |b, y| if b.bad {
+            b
+        } else if gk_sep_from(cx, b, 2, gk_zip([], payload(x), payload(y)), Set::empty()) {
+            gk_fail(b)
+        } else {
+            gk_match_args(cx, b, 40, payload(x), payload(y))
+        }), rest),
+        _ => st,
     }
 }
 
@@ -715,15 +778,11 @@ fn gk_classes(cx: GkCx, st: GkSt) -> GkSt {
         } else {
             gk_enliven(cx, b, k)
         }));
-        List::fold(ms, woken, |a, x| List::fold(ms, a, |b, y| if b.bad || x == y {
-            b
-        } else if gk_sep_by(cx, b, 3, x, y) {
-            gk_fail(b)
-        } else if gk_same_call(cx, x, y) {
-            gk_match_args(cx, b, 40, payload(x), payload(y))
+        if woken.bad || gk_heads_part(cx, ms) || gk_tokens_clash(cx, ms) {
+            gk_fail(woken)
         } else {
-            b
-        }))
+            List::fold(gk_one_way_groups(cx, ms), woken, |a, g| gk_group_pairs(cx, a, g))
+        }
     })
 }
 
