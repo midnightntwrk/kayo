@@ -45,9 +45,7 @@ use kayo_dsl::lang::instantiate::InstantiationSpec;
 use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, StepVal, Val};
 use kayo_lang_verify::lang::backend::lean::meta::Reachability;
-use kayo_lang_verify::lang::core_eval::{
-    INIT_RULE_NAME, MachineTraceRecorder, StepTraceEntry, TraceAction,
-};
+use kayo_lang_verify::lang::core_eval::{MachineTraceRecorder, TraceAction};
 use kayo_lang_verify::lang::funnel_v2::{
     BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, OracleRow,
     OracleSource, OracleVerdict, StageOutcome, d0_diff_fuzz, d1_plausible_oracle,
@@ -1082,7 +1080,10 @@ fn trace_matches_divergence(
     trace: &MachineTraceRecorder,
     divergence: &RefinementDivergence,
 ) -> bool {
-    let trailing_resume = matches!(divergence.actions.last(), Some(ReplayAction::Resume));
+    let trailing_resume = matches!(
+        divergence.actions.last(),
+        Some(ReplayAction::Resume | ReplayAction::ResumeSteps { .. })
+    );
     if !trace_ends_equivalent(trace.end(), &divergence.expected_end, trailing_resume) {
         return false;
     }
@@ -1098,109 +1099,24 @@ fn trace_matches_divergence(
     step.tapes == divergence.expected_final_tapes && step.state == divergence.expected_final_state
 }
 
-fn replay_divergence_with_exact_resume_steps(
-    effective_core: &CoreProgram,
-    machine: &CoreMachine,
-    divergence: &RefinementDivergence,
-) -> Result<MachineTraceRecorder, CliError> {
-    let machine_name = machine.name.clone();
-    let callable_core = effective_core.try_reseal(|d| {
-        d.tests.clear();
-        if let Some(m) = d.machines.iter_mut().find(|m| m.name == machine_name) {
-            for r in &mut m.rules {
-                r.has_input_parens = true;
-            }
-        }
-    })?;
-    let prepared = PreparedProgram::new(&callable_core);
-    let mut session = match MachineSession::init(
-        &prepared,
-        &machine.name,
-        divergence.init_tapes.clone(),
-        divergence.limits,
-    ) {
-        Ok(s) => s,
-        Err(end) => {
-            return Ok(MachineTraceRecorder::from_parts(Vec::new(), TraceEnd::from(end)));
-        }
-    };
-    let init_step = Val::step(StepVal {
-        machine: machine.name.clone(),
-        tapes: session.tapes().clone(),
-        state: session.state().clone(),
-        event: Val::None,
-    });
-    let mut steps = vec![StepTraceEntry {
-        step_index: 0,
-        rule_name: INIT_RULE_NAME.to_owned(),
-        inputs: Vec::new(),
-        state_after: init_step,
-        emitted_events: Vec::new(),
-    }];
-    let auto_rules: Vec<&str> = machine
-        .rules
+fn bounded_resume_actions(divergence: &RefinementDivergence) -> Vec<ReplayAction> {
+    divergence
+        .actions
         .iter()
-        .filter(|r| !is_input_rule(r))
-        .map(|r| r.name.as_str())
-        .collect();
-    let mut end = TraceEnd::Ok;
-    let stuck_code = "input-rule-not-enabled";
-
-    'actions: for (idx, action) in divergence.actions.iter().enumerate() {
-        match action {
-            ReplayAction::Invoke { rule, args } => match session.fire(rule, args.clone()) {
-                Ok(fired) => {
-                    steps.push(StepTraceEntry {
-                        step_index: steps.len(),
-                        rule_name: rule.clone(),
-                        inputs: args.clone(),
-                        state_after: fired.state_after,
-                        emitted_events: fired.events,
-                    });
-                }
-                Err(outcome) => {
-                    end = TraceEnd::from(outcome);
-                    break 'actions;
-                }
-            },
+        .enumerate()
+        .map(|(idx, action)| match action {
             ReplayAction::Resume => {
-                let max_auto = divergence
-                    .resume_steps
-                    .get(idx)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(usize::try_from(divergence.limits.machine_steps).unwrap_or(usize::MAX));
-                for _ in 0..max_auto {
-                    let mut stepped = false;
-                    for &auto_rule in &auto_rules {
-                        match session.fire(auto_rule, Vec::new()) {
-                            Ok(fired) => {
-                                steps.push(StepTraceEntry {
-                                    step_index: steps.len(),
-                                    rule_name: auto_rule.to_owned(),
-                                    inputs: Vec::new(),
-                                    state_after: fired.state_after,
-                                    emitted_events: fired.events,
-                                });
-                                stepped = true;
-                                break;
-                            }
-                            Err(EvalOutcome::Refused(code))
-                                if code == stuck_code || code == STUCK_REFUSAL => {}
-                            Err(outcome) => {
-                                end = TraceEnd::from(outcome);
-                                break 'actions;
-                            }
-                        }
+                if let Some(Some(steps)) = divergence.resume_steps.get(idx) {
+                    ReplayAction::ResumeSteps {
+                        max_steps: *steps as u64,
                     }
-                    if !stepped {
-                        break;
-                    }
+                } else {
+                    ReplayAction::Resume
                 }
             }
-        }
-    }
-    Ok(MachineTraceRecorder::from_parts(steps, end))
+            other => other.clone(),
+        })
+        .collect()
 }
 
 fn annotate_divergence_itf_meta(
@@ -1208,19 +1124,6 @@ fn annotate_divergence_itf_meta(
     divergence: &RefinementDivergence,
     used_exact_resume_steps: bool,
 ) {
-    if used_exact_resume_steps
-        && let Some(actions_arr) = itf
-            .pointer_mut("/#meta/kayo/replay/actions")
-            .and_then(serde_json::Value::as_array_mut)
-    {
-        for (item, opt_steps) in actions_arr.iter_mut().zip(&divergence.resume_steps) {
-            if let (Some(obj), Some(steps)) = (item.as_object_mut(), opt_steps)
-                && obj.get("kind").and_then(serde_json::Value::as_str) == Some("resume")
-            {
-                obj.insert("max_steps".to_owned(), serde_json::json!(steps));
-            }
-        }
-    }
     if let Some(kayo) = itf
         .get_mut("#meta")
         .and_then(serde_json::Value::as_object_mut)
@@ -1291,15 +1194,6 @@ pub fn export_refinement_divergence_itf(
         }
         _ => Cow::Borrowed(core),
     };
-    let replay_meta = ReplayItfMeta::from_run(
-        core,
-        &machine.name,
-        divergence.init_tapes.clone(),
-        divergence.init_state.clone(),
-        divergence.limits,
-        divergence.actions.clone(),
-        BTreeMap::new(),
-    )?;
     let trace_actions: Vec<TraceAction<'_>> = divergence
         .actions
         .iter()
@@ -1313,23 +1207,55 @@ pub fn export_refinement_divergence_itf(
         &BTreeMap::new(),
         divergence.limits,
     );
-    let (trace, used_exact_resume_steps) = if trace_matches_divergence(&direct_trace, divergence) {
-        (direct_trace, false)
-    } else {
-        let exact = replay_divergence_with_exact_resume_steps(&effective_core, machine, divergence)?;
-        if !trace_matches_divergence(&exact, divergence) {
-            return Err(CliError::InvalidArgument(format!(
-                "divergence replay for `{}` failed to reproduce recorded step {} (expected {} state(s) ending {:?}, got {} state(s) ending {:?})",
-                divergence.refinement,
-                divergence.step,
-                divergence.expected_step_count,
-                divergence.expected_end,
-                exact.steps().len(),
-                exact.end(),
-            )));
-        }
-        (exact, true)
-    };
+    let (trace, effective_actions, effective_limits, used_exact_resume_steps) =
+        if trace_matches_divergence(&direct_trace, divergence) {
+            (
+                direct_trace,
+                divergence.actions.clone(),
+                divergence.limits,
+                false,
+            )
+        } else {
+            let exact_actions = bounded_resume_actions(divergence);
+            let exact_limits = if divergence.expected_end == TraceEnd::Ok {
+                NormativeLimits::DEFAULT
+            } else {
+                divergence.limits
+            };
+            let exact_trace_actions: Vec<TraceAction<'_>> = exact_actions
+                .iter()
+                .map(ReplayAction::to_trace_action)
+                .collect();
+            let exact = MachineTraceRecorder::record(
+                &effective_core,
+                &machine.name,
+                divergence.init_tapes.clone(),
+                &exact_trace_actions,
+                &BTreeMap::new(),
+                exact_limits,
+            );
+            if !trace_matches_divergence(&exact, divergence) {
+                return Err(CliError::InvalidArgument(format!(
+                    "divergence replay for `{}` failed to reproduce recorded step {} (expected {} state(s) ending {:?}, got {} state(s) ending {:?})",
+                    divergence.refinement,
+                    divergence.step,
+                    divergence.expected_step_count,
+                    divergence.expected_end,
+                    exact.steps().len(),
+                    exact.end(),
+                )));
+            }
+            (exact, exact_actions, exact_limits, true)
+        };
+    let replay_meta = ReplayItfMeta::from_run(
+        core,
+        &machine.name,
+        divergence.init_tapes.clone(),
+        divergence.init_state.clone(),
+        effective_limits,
+        effective_actions,
+        BTreeMap::new(),
+    )?;
     let mut itf = export_replay_itf_json(&trace, &replay_meta);
     annotate_divergence_itf_meta(&mut itf, divergence, used_exact_resume_steps);
     Ok(itf)
@@ -1456,7 +1382,7 @@ fn state_dedup_key(c: &Reached<'_>, trace_sensitive: bool) -> String {
     if trace_sensitive {
         return format!("{:?}", c.steps);
     }
-    format!("{:?}|{:?}", c.session.tapes(), c.session.state())
+    format!("{:?}", c.steps.last())
 }
 
 fn frontier_state_key(entry: &FrontierEntry<'_>, trace_sensitive: bool) -> String {
@@ -5164,6 +5090,60 @@ test i0 { Impl::init({ n: 0, k: 0 }) }
             itf["#meta"]["kayo"]["replay"]["actions"][0]["max_steps"], 1,
             "first resume action must record exact max_steps=1: {itf:#}"
         );
+        assert_eq!(
+            itf["#meta"]["kayo"]["replay"]["schema"],
+            kayo_lang_verify::lang::itf_replay::REPLAY_SCHEMA_V2,
+            "bounded resume ITF must use schema v2: {itf:#}"
+        );
+        let replayed = kayo_lang_verify::lang::itf_replay::replay_itf_trace(&core, &itf, None)
+            .expect("exported intermediate-resume divergence ITF must replay cleanly");
+        assert_eq!(
+            replayed.steps().len(),
+            states.len(),
+            "replayed step count must match exported states"
+        );
+    }
+
+    #[test]
+    fn d0_non_history_spec_dedup_preserves_distinct_last_events_regardless_of_rule_order() {
+        let mk_spec = |ra_first: bool| {
+            let spec_rules = if ra_first {
+                "    rule ra { x: v => v + 1 } where { requires v == 0; emit Ev::A; }\n\
+                 rule rb { x: v => v + 1 } where { requires v == 0; emit Ev::B; }"
+            } else {
+                "    rule rb { x: v => v + 1 } where { requires v == 0; emit Ev::B; }\n\
+                 rule ra { x: v => v + 1 } where { requires v == 0; emit Ev::A; }"
+            };
+            format!(
+                r"
+pub enum Ev {{ A, B }}
+machine Spec emits Ev {{
+    tapes {{ x: U64 }}
+{spec_rules}
+}}
+machine Impl emits Ev {{
+    tapes {{ x: U64 }}
+    rule rb {{ x: v => v + 1 }} where {{ requires v == 0; emit Ev::B; }}
+}}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {{
+    i.last.tapes.x == s.last.tapes.x && i.last.event == s.last.event
+}}
+refinement EvRefines : Impl => Spec {{ map = agree; observes = {{}}; }}
+test s0 {{ Spec::init({{ x: 0 }}) }}
+test i0 {{ Impl::init({{ x: 0 }}) }}
+"
+            )
+        };
+        for (label, ra_first) in [("ra_first", true), ("rb_first", false)] {
+            let src = mk_spec(ra_first);
+            let core = kayo_dsl::lang::elaborate_spec(&src).expect("elaborate event order spec");
+            let outcome = d0_frontier_search(&core, "EvRefines", FrontierConfig::default());
+            assert!(
+                matches!(outcome.verdict, FrontierVerdict::Explained),
+                "{label}: D0 must explain Impl regardless of Spec rule order, got {:?}",
+                outcome.verdict
+            );
+        }
     }
 
     #[test]

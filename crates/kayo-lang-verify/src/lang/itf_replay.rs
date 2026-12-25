@@ -30,8 +30,12 @@ use super::stdlib_pure::eval_float_qual;
 use super::u256::KayoU256;
 use super::val::{EvalFlow, Val};
 
-/// Schema identifier embedded in `#meta.kayo.replay.schema`.
+/// Schema identifier embedded in `#meta.kayo.replay.schema` for unbounded-resume replays.
 pub const REPLAY_SCHEMA_V1: &str = "kayo-replay/1";
+
+/// Schema identifier embedded in `#meta.kayo.replay.schema` when any `resume` action carries
+/// an explicit `max_steps` bound.
+pub const REPLAY_SCHEMA_V2: &str = "kayo-replay/2";
 
 const DOMAIN_MACHINE_EXEC_DIGEST: &[u8] = b"kayo-dsl:v1:machine-exec-digest\0";
 
@@ -47,6 +51,11 @@ pub enum ReplayAction {
     },
     /// Runs automatic rules to quiescence (`TraceAction::Resume { handle_arms: &[] }`).
     Resume,
+    /// Runs at most `max_steps` automatic rules (`TraceAction::ResumeSteps`).
+    ResumeSteps {
+        /// Maximum number of automatic steps to take in this resume segment.
+        max_steps: u64,
+    },
 }
 
 impl ReplayAction {
@@ -68,6 +77,10 @@ impl ReplayAction {
                 args: args.clone(),
             },
             Self::Resume => TraceAction::Resume { handle_arms: &[] },
+            Self::ResumeSteps { max_steps } => TraceAction::ResumeSteps {
+                handle_arms: &[],
+                max_steps: *max_steps,
+            },
         }
     }
 }
@@ -144,8 +157,10 @@ pub enum ReplayError {
     /// The JSON document is not a valid ADR-015 ITF trace with `#meta.kayo.replay`.
     #[error("malformed replay ITF: {0}")]
     Malformed(String),
-    /// `#meta.kayo.replay.schema` is not [`REPLAY_SCHEMA_V1`].
-    #[error("unsupported replay schema `{found}` (expected `{REPLAY_SCHEMA_V1}`)")]
+    /// `#meta.kayo.replay.schema` is not [`REPLAY_SCHEMA_V1`] or [`REPLAY_SCHEMA_V2`].
+    #[error(
+        "unsupported replay schema `{found}` (expected `{REPLAY_SCHEMA_V1}` or `{REPLAY_SCHEMA_V2}`)"
+    )]
     UnsupportedSchema {
         /// Schema string found in the trace.
         found: String,
@@ -593,6 +608,10 @@ fn encode_replay_action(action: &ReplayAction) -> Value {
         ReplayAction::Resume => json!({
             "kind": "resume",
         }),
+        ReplayAction::ResumeSteps { max_steps } => json!({
+            "kind": "resume",
+            "max_steps": max_steps,
+        }),
     }
 }
 
@@ -603,8 +622,17 @@ fn encode_replay_meta(replay: &ReplayItfMeta) -> Value {
         .map(|(k, v)| (k.clone(), itf_value(v)))
         .collect();
     let actions: Vec<Value> = replay.actions.iter().map(encode_replay_action).collect();
+    let schema = if replay
+        .actions
+        .iter()
+        .any(|a| matches!(a, ReplayAction::ResumeSteps { .. }))
+    {
+        REPLAY_SCHEMA_V2
+    } else {
+        REPLAY_SCHEMA_V1
+    };
     let mut obj = Map::new();
-    obj.insert("schema".to_owned(), json!(REPLAY_SCHEMA_V1));
+    obj.insert("schema".to_owned(), json!(schema));
     obj.insert("machine".to_owned(), json!(replay.machine));
     obj.insert("machine_digest".to_owned(), json!(replay.machine_digest));
     obj.insert("init_tapes".to_owned(), Value::Object(init_tapes));
@@ -828,7 +856,17 @@ fn decode_actions(
             }
         };
         match kind {
-            "resume" => actions.push(ReplayAction::Resume),
+            "resume" => match obj.get("max_steps") {
+                None | Some(Value::Null) => actions.push(ReplayAction::Resume),
+                Some(v) => {
+                    let max_steps = v.as_u64().ok_or_else(|| {
+                        ReplayError::Malformed(format!(
+                            "resume action at index {idx} `max_steps` must be a non-negative integer"
+                        ))
+                    })?;
+                    actions.push(ReplayAction::ResumeSteps { max_steps });
+                }
+            },
             "invoke" => {
                 let rule_name = obj.get("rule").and_then(Value::as_str).ok_or_else(|| {
                     ReplayError::Malformed(format!(
@@ -1010,7 +1048,7 @@ pub fn replay_itf_trace(
         .get("schema")
         .and_then(Value::as_str)
         .ok_or_else(|| ReplayError::Malformed("missing `#meta.kayo.replay.schema`".to_owned()))?;
-    if schema != REPLAY_SCHEMA_V1 {
+    if schema != REPLAY_SCHEMA_V1 && schema != REPLAY_SCHEMA_V2 {
         return Err(ReplayError::UnsupportedSchema {
             found: schema.to_owned(),
         });
@@ -1377,6 +1415,52 @@ mod tests {
         assert_eq!(itf["#meta"]["kayo"]["replay"]["init_state"], "B");
         let replayed = replay_itf_trace(&core, &itf, None).expect("replay from state B");
         assert_eq!(replayed, recorded);
+    }
+
+    #[test]
+    fn itf_replay_honors_bounded_resume_steps_with_schema_v2() {
+        let spec = "
+            machine TickPoke {
+                tapes { n: U64, k: U64 }
+                rule tick { n: v => v + 1 } where { requires v < 3; }
+                rule poke() { k: _ => if n == 1 { 50 } else { 1 } }
+            }
+        ";
+        let core = crate::lang::elaborate_spec(spec).expect("elaborate TickPoke");
+        let init_tapes = BTreeMap::from([
+            ("n".to_owned(), Val::Int(IntWidth::U64, 0)),
+            ("k".to_owned(), Val::Int(IntWidth::U64, 0)),
+        ]);
+        let actions = vec![
+            ReplayAction::ResumeSteps { max_steps: 1 },
+            ReplayAction::invoke("poke", vec![]),
+        ];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let recorded = MachineTraceRecorder::record(
+            &core,
+            "TickPoke",
+            init_tapes.clone(),
+            &trace_actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "TickPoke",
+            init_tapes,
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            BTreeMap::new(),
+        )
+        .expect("meta");
+        let itf = export_replay_itf_json(&recorded, &meta);
+        assert_eq!(itf["#meta"]["kayo"]["replay"]["schema"], REPLAY_SCHEMA_V2);
+        assert_eq!(itf["#meta"]["kayo"]["replay"]["actions"][0]["max_steps"], 1);
+        let replayed = replay_itf_trace(&core, &itf, None).expect("replay bounded resume");
+        assert_eq!(replayed, recorded);
+        assert_eq!(replayed.steps().len(), 3);
     }
 
     #[cfg(feature = "wasm-hooks")]
