@@ -32,9 +32,9 @@ use super::super::v2::{
 };
 use super::{
     AuditSummary, BUNDLED_KERNELS, PERMITTED_AXIOMS, ResolvedManifest, Sandbox, check_toolchain,
-    checked_output, collect_lean_files, declares_module, executable_digest, lake_comparator,
-    module_targets, proc_err, sandbox_required, stdlib_opaques, toolchain_bin, trusted_prelude,
-    validate_lake_comparator_json, verify_prelude_resolution,
+    checked_output, collect_lean_files, declares_module, executable_digest, lake_command,
+    lake_comparator, module_targets, private_cache, proc_err, sandbox_required, stdlib_opaques,
+    toolchain_bin, trusted_prelude, validate_lake_comparator_json, verify_prelude_resolution,
 };
 use crate::lang::cache::FrozenSixTuple;
 use crate::lang::span::LangError;
@@ -433,15 +433,17 @@ fn resolved_package_dirs(stage: &Path) -> io::Result<Vec<PathBuf>> {
 pub(super) struct LakeMounts<'a> {
     /// Directories bound read-only in addition to the toolchain, the resolved dependencies and
     /// the working directory.
-    readable: Vec<PathBuf>,
+    pub(super) readable: Vec<PathBuf>,
     /// Directories bound writable.
-    writable: Vec<PathBuf>,
+    pub(super) writable: Vec<PathBuf>,
+    /// Files and directories bound read-only on top of `writable`.
+    pub(super) sealed: Vec<PathBuf>,
     /// Files bound read-only on top of `writable`.
-    frozen: Option<&'a BTreeMap<PathBuf, String>>,
+    pub(super) frozen: Option<&'a BTreeMap<PathBuf, String>>,
     /// Directories replaced by an empty, discarded tmpfs.
-    scratch: Vec<PathBuf>,
+    pub(super) scratch: Vec<PathBuf>,
     /// Environment variables set for the tool, on top of the profile's own.
-    env: Vec<(String, OsString)>,
+    pub(super) env: Vec<(String, OsString)>,
 }
 
 /// Run `lake <args>` in `dir` under the `lake comparator` sandbox profile: read-only root,
@@ -468,6 +470,20 @@ fn sandboxed_lake(
     Ok((out, sandboxed))
 }
 
+/// Directory beside the stage `dir` that stands for the artifact cache of Lake.
+///
+/// The stage is in a private temporary directory, where nothing creates it.
+fn cache_dir(dir: &Path) -> PathBuf {
+    dir.with_file_name("cache")
+}
+
+/// Lake command for `lake comparator` in `stage`.
+fn comparator_command(stage: &Path) -> kayo_process::ProcessSpec {
+    private_cache(cache_dir(stage))
+        .into_iter()
+        .fold(lake_command().current_dir(stage), |spec, (name, value)| spec.env(name, value))
+}
+
 /// Process running the toolchain executable `tool` with `args` in `dir` under the profile of
 /// [`sandboxed_lake`], and whether it is sandboxed.
 pub(super) fn sandboxed_tool(
@@ -476,20 +492,41 @@ pub(super) fn sandboxed_tool(
     args: &[String],
     mounts: &LakeMounts<'_>,
 ) -> io::Result<(kayo_process::ProcessSpec, bool)> {
+    let resolved = if dir.join("lake-manifest.json").is_file() {
+        resolved_package_dirs(dir)?
+    } else {
+        Vec::new()
+    };
+    sandboxed_command(dir, tool, args, &resolved, &cache_dir(dir), mounts)
+}
+
+/// [`sandboxed_tool`] with the directories `resolved` bound read-only instead of those that the
+/// manifest of `dir` names, and with the empty or missing directory `cache` as the artifact cache
+/// of Lake.
+pub(super) fn sandboxed_command(
+    dir: &Path,
+    tool: &Path,
+    args: &[String],
+    resolved: &[PathBuf],
+    cache: &Path,
+    mounts: &LakeMounts<'_>,
+) -> io::Result<(kayo_process::ProcessSpec, bool)> {
     let bin = toolchain_bin()?;
+    let mut env = private_cache(cache.to_owned());
+    env.extend(mounts.env.iter().cloned());
     if !sandbox_required() {
         let mut spec = kayo_process::ProcessSpec::new(tool)
             .current_dir(dir)
             .env("ELAN_TOOLCHAIN", TOOLCHAIN)
             .args(args);
-        for (key, value) in &mounts.env {
+        for (key, value) in &env {
             spec = spec.env(key, value);
         }
         return Ok((spec, false));
     }
     let sandbox = Sandbox::resolve().map_err(|e| {
         other(format!(
-            "every lake run of the v2 harness must run inside bwrap and no sandbox is available ({e}); set {}=1 only to opt out explicitly",
+            "every lake run on audited code must run inside bwrap and no sandbox is available ({e}); set {}=1 only to opt out explicitly",
             super::KAYO_LEAN_NO_SANDBOX_ENV
         ))
     })?;
@@ -504,9 +541,7 @@ pub(super) fn sandboxed_tool(
         .map(OsString::from),
     );
     let mut readable = vec![toolchain_root];
-    if dir.join("lake-manifest.json").is_file() {
-        readable.extend(resolved_package_dirs(dir)?);
-    }
+    readable.extend(resolved.iter().cloned());
     readable.extend(mounts.readable.iter().cloned());
     readable.push(dir.to_path_buf());
     let mut bind = |flag: &str, path: &Path| {
@@ -527,6 +562,9 @@ pub(super) fn sandboxed_tool(
             bind("--ro-bind", path);
         }
     }
+    for path in &mounts.sealed {
+        bind("--ro-bind", path);
+    }
     for path in &mounts.scratch {
         bwrap_cmd.extend([OsString::from("--tmpfs"), path.as_os_str().to_owned()]);
     }
@@ -534,7 +572,7 @@ pub(super) fn sandboxed_tool(
     let mut path_dirs = vec![bin.clone()];
     path_dirs.extend(std::env::split_paths(&path_var));
     let path_var = std::env::join_paths(path_dirs).map_err(Error::other)?;
-    for (key, value) in &mounts.env {
+    for (key, value) in &env {
         bwrap_cmd.extend([OsString::from("--setenv"), key.into(), value.clone()]);
     }
     bwrap_cmd.extend(
@@ -1379,7 +1417,7 @@ fn judge(
 
     let cfg_path = stage.join("comparator.json");
     check_comparator_echo(&cfg_path, &manifest)?;
-    let parsed = lake_comparator(stage, &cfg_path, paranoid)?;
+    let parsed = lake_comparator(comparator_command(stage), &cfg_path, paranoid)?;
     check_frozen(stage, pkg, &frozen, "lake comparator")?;
     let kernels = validate_lake_comparator_json(&parsed, paranoid, &manifest.solution_module)?;
     if parsed.report.config.theorem_names != manifest.theorems
@@ -1457,7 +1495,7 @@ pub fn raw_refine_comparator(dir: &Path, paranoid: bool) -> io::Result<Vec<Strin
     })?;
     let stage = &prepared.staging.dir;
     let cfg_path = stage.join("comparator.json");
-    let parsed = lake_comparator(stage, &cfg_path, paranoid)?;
+    let parsed = lake_comparator(comparator_command(stage), &cfg_path, paranoid)?;
     check_frozen(
         stage,
         &prepared.manifest.package,

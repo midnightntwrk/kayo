@@ -1,7 +1,7 @@
 //! Source inputs shared by Lean policy scans and Lake package fingerprints.
 
 use super::super::layout::GENERATED;
-use super::{checked_output, lake_command, proc_err};
+use super::{checked_output, lean_code, proc_err, refine, toolchain_bin};
 use kayo_cas_core::update_len_prefixed;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,10 +10,13 @@ use std::io::{self, Error};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-type TranslateConfigMemo = Mutex<BTreeMap<(PathBuf, [u8; 32]), String>>;
+/// Translations by package directory, digest of the configuration and options.
+type TranslateConfigMemo = Mutex<BTreeMap<(PathBuf, [u8; 32], Vec<String>), String>>;
 
 #[derive(Deserialize)]
 struct Lakefile {
+    #[serde(default)]
+    name: String,
     #[serde(rename = "srcDir", default)]
     src_dir: PathBuf,
     #[serde(rename = "lean_lib", default)]
@@ -80,6 +83,8 @@ struct Library {
     globs: toml::Value,
     #[serde(rename = "srcDir", default)]
     src_dir: PathBuf,
+    /// Root module of an executable, when it is not its name.
+    root: Option<String>,
 }
 
 /// Local inputs outside a package tree that its configuration and sources name.
@@ -93,7 +98,7 @@ struct Edges {
 
 /// Whether a relative path can name a location outside the directory it is resolved against.
 /// A linked directory inside the tree is rejected by [`collect_tree`], so the test is lexical.
-fn leaves_package(path: &Path) -> bool {
+pub(super) fn leaves_package(path: &Path) -> bool {
     let mut depth = 0_usize;
     for part in path.components() {
         match part {
@@ -149,6 +154,10 @@ struct PackageInputs {
     owns_tools: bool,
     /// Requirements by name, with the directory of each requirement by path.
     requirements: Vec<(String, Option<PathBuf>)>,
+    /// Name of the package, as its configuration writes it.
+    name: String,
+    /// Root modules of the executables.
+    executable_roots: BTreeSet<String>,
 }
 
 fn config_edges(config: Lakefile, edges: &mut Edges) {
@@ -175,6 +184,11 @@ impl PackageInputs {
         let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
         let tools = root.join(TOOLS);
         self.owns_tools |= config.owns_tools();
+        self.name.clone_from(&config.name);
+        self.executable_roots.extend(config.executables.iter().map(|exe| {
+            let root = exe.root.as_ref().unwrap_or(&exe.name);
+            root.split('.').map(bare_name).collect::<Vec<_>>().join(".")
+        }));
         self.requirements.extend(config.require.iter().map(|req| {
             let dir = req.dir().map(Path::to_owned);
             (bare_name(&req.name).to_owned(), dir)
@@ -222,13 +236,49 @@ fn translate_config_memo() -> &'static TranslateConfigMemo {
 }
 
 fn lean_config(root: &Path) -> io::Result<String> {
-    translate_config(root, &fs::read(root.join("lakefile.lean"))?)
+    translate_config(root, &fs::read(root.join("lakefile.lean"))?, &[])
 }
 
-/// TOML translation of `dir/lakefile.lean`, memoized per process on
-/// `(dir, blake3(lakefile.lean))` under the pinned toolchain.
-fn translate_config(dir: &Path, lakefile: &[u8]) -> io::Result<String> {
-    let key = (dir.to_owned(), *blake3::hash(lakefile).as_bytes());
+/// Fail when the `lakefile.lean` at `file` declares a facet.
+///
+/// The staged configuration has no facet either way. The check reports a package that relies on
+/// one, instead of building something else.
+fn refuse_facets(file: &Path, source: &str) -> io::Result<()> {
+    let code = lean_code(source, true);
+    let facet = code
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .find(|word| {
+            word.ends_with("_facet")
+                || ["FacetDecl", "FacetConfig", "FacetAttr"]
+                    .iter()
+                    .any(|part| word.contains(part))
+        });
+    facet.map_or(Ok(()), |word| {
+        Err(Error::other(format!(
+            "{} declares a custom Lake facet (`{word}`)",
+            file.display()
+        )))
+    })
+}
+
+/// TOML translation of `dir/lakefile.lean` under the Lake options `options`, memoized per process
+/// on the directory, the digest of the file and the options under the pinned toolchain.
+///
+/// The configuration is Lean code, so Lake elaborates it in the sandbox, where only the
+/// directory of the translation is writable.
+///
+/// # Errors
+/// Fails for a configuration that declares a facet or that Lake rejects.
+pub(super) fn translate_config(
+    dir: &Path,
+    lakefile: &[u8],
+    options: &[String],
+) -> io::Result<String> {
+    let key = (
+        dir.to_owned(),
+        *blake3::hash(lakefile).as_bytes(),
+        options.to_vec(),
+    );
     if let Some(hit) = translate_config_memo()
         .lock()
         .ok()
@@ -236,23 +286,111 @@ fn translate_config(dir: &Path, lakefile: &[u8]) -> io::Result<String> {
     {
         return Ok(hit);
     }
+    refuse_facets(&dir.join("lakefile.lean"), &String::from_utf8_lossy(lakefile))?;
     // A Lake path is a Lean term. Ask the pinned Lake to elaborate the local
     // configuration without resolving packages or updating the manifest.
     let tmp = tempfile::tempdir()?;
-    let config = tmp.path().join("lakefile.toml");
-    let out = lake_command()
-        .current_dir(dir)
-        .args(["-R", "-f", "lakefile.lean", "translate-config", "toml"])
-        .arg(&config)
+    let out_dir = tmp.path().canonicalize()?;
+    let config = out_dir.join("lakefile.toml");
+    let cache = out_dir.join("cache");
+    let dir = dir.canonicalize()?;
+    let dot_lake = dir.join(".lake");
+    fs::create_dir_all(&dot_lake)?;
+    let mut args: Vec<String> = ["-R", "-f", "lakefile.lean"].map(str::to_owned).to_vec();
+    args.extend_from_slice(options);
+    args.extend(["translate-config".to_owned(), "toml".to_owned()]);
+    args.push(config.to_string_lossy().into_owned());
+    let mounts = refine::LakeMounts {
+        writable: vec![out_dir],
+        scratch: vec![dot_lake],
+        ..refine::LakeMounts::default()
+    };
+    let lake = toolchain_bin()?.join("lake");
+    let (spec, _) = refine::sandboxed_command(&dir, &lake, &args, &[], &cache, &mounts)?;
+    let out = spec
         .timeout(std::time::Duration::from_secs(60))
         .run()
         .map_err(proc_err)?;
     checked_output(&out, "lake translate-config")?;
+    if !fs::symlink_metadata(&config)?.is_file() {
+        return Err(Error::other("lake translate-config wrote no regular file"));
+    }
     let translated = fs::read_to_string(config)?;
     if let Ok(mut memo) = translate_config_memo().lock() {
         memo.insert(key, translated.clone());
     }
     Ok(translated)
+}
+
+/// Manifest of the package in `dir`, whose requirements are all by path, as `lake update` writes
+/// it. No Lean code of the package runs.
+///
+/// # Errors
+/// Fails for an unreadable Lake configuration, and when Lake has to fetch a package.
+pub(super) fn path_manifest(dir: &Path) -> io::Result<String> {
+    let root = dir.canonicalize().map_err(|e| at(dir, &e))?;
+    let found = requirements(&root)?;
+    if let Some(name) = found.fetched.first() {
+        return Err(Error::other(format!(
+            "{} has no lake-manifest.json and requires the remote package `{name}`; \
+             run `lake update` first",
+            dir.display()
+        )));
+    }
+    let inputs = PackageInputs::load(&root).map_err(|e| at(&root, &e))?;
+    let direct: BTreeSet<&str> = inputs.requirements.iter().map(|(name, _)| name.as_str()).collect();
+    let packages: Vec<serde_json::Value> = found
+        .paths
+        .iter()
+        .filter(|(_, path)| **path != root)
+        .map(|(name, path)| {
+            let config = if path.join("lakefile.lean").exists() {
+                "lakefile.lean"
+            } else {
+                "lakefile.toml"
+            };
+            serde_json::json!({
+                "type": "path",
+                "scope": "",
+                "name": format!("«{name}»"),
+                "manifestFile": "lake-manifest.json",
+                "inherited": !direct.contains(name.as_str()),
+                "dir": relative_path(&root, path),
+                "copy": false,
+                "configFile": config,
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({
+        "version": "1.3.0",
+        "packagesDir": ".lake/packages",
+        "packages": packages,
+        "name": format!("«{}»", bare_name(&inputs.name)),
+        "lakeDir": ".lake",
+        "fixedToolchain": false,
+    });
+    serde_json::to_string_pretty(&manifest).map_err(Error::other)
+}
+
+/// Path of `target` from the directory `base`. Both are canonical.
+fn relative_path(base: &Path, target: &Path) -> PathBuf {
+    let shared = base
+        .components()
+        .zip(target.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let up = base.components().skip(shared).map(|_| Component::ParentDir);
+    let path: PathBuf = up.chain(target.components().skip(shared)).collect();
+    if path.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        path
+    }
+}
+
+/// Root modules of the executables of the package in `dir`.
+pub(super) fn executable_roots(dir: &Path) -> io::Result<BTreeSet<String>> {
+    Ok(PackageInputs::load(dir)?.executable_roots)
 }
 
 /// Records the local inputs declared by the Lake input at `rel` (relative to `root`).
@@ -267,7 +405,7 @@ fn dependencies(root: &Path, rel: &Path, bytes: &[u8], edges: &mut Edges) -> io:
             toml_edges(std::str::from_utf8(bytes).map_err(Error::other)?, &mut local)?;
         }
         Some("lakefile.lean") => {
-            toml_edges(&translate_config(&root.join(base), bytes)?, &mut local)?;
+            toml_edges(&translate_config(&root.join(base), bytes, &[])?, &mut local)?;
         }
         Some("lake-manifest.json") => {
             let manifest: Manifest = serde_json::from_slice(bytes).map_err(Error::other)?;
@@ -1000,8 +1138,11 @@ require helper from
         translate_config_memo()
             .lock()
             .expect("memo")
-            .insert((dir.clone(), *blake3::hash(lakefile).as_bytes()), seeded.clone());
-        assert_eq!(translate_config(&dir, lakefile)?, seeded);
+            .insert(
+                (dir.clone(), *blake3::hash(lakefile).as_bytes(), Vec::new()),
+                seeded.clone(),
+            );
+        assert_eq!(translate_config(&dir, lakefile, &[])?, seeded);
         let mut edges = Edges::default();
         dependencies(tmp.path(), Path::new("pkg/lakefile.lean"), lakefile, &mut edges)?;
         assert_eq!(
