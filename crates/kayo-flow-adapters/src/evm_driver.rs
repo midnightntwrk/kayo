@@ -17,11 +17,13 @@ use kayo_lang_verify::lang::adapter_proto::{
     ActionPayload, StepAdapter, StepEffect, StepOutcome,
 };
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::marker::PhantomData;
 use std::path::Path;
 
 /// A 256-bit unsigned integer parsed from a `0x`-prefixed hex or a decimal string; limbs are
@@ -80,12 +82,6 @@ impl U256 {
         Ok(v)
     }
 
-    /// Whether a fork up to Osaka assigns this address to a precompile, which has no code and may
-    /// have no account.
-    fn is_precompile(self) -> bool {
-        matches!(self.0, [0, 0, 0, 0x1..=0x11 | 0x100])
-    }
-
     /// Canonical `evm.kayo` literal: `0` or minimal lowercase hex.
     fn to_kayo(self) -> String {
         let Some(first) = self.0.iter().position(|&limb| limb != 0) else {
@@ -117,6 +113,74 @@ impl std::fmt::Display for U256 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.to_kayo())
     }
+}
+
+/// A [`U256`] of at most 160 bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct Address(U256);
+
+impl Address {
+    /// Whether a fork up to Osaka assigns this address to a precompile, which has no code and may
+    /// have no account.
+    fn is_precompile(self) -> bool {
+        matches!(self.0.0, [0, 0, 0, 0x1..=0x11 | 0x100])
+    }
+}
+
+impl TryFrom<String> for Address {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        U256::address(&s).map(Self)
+    }
+}
+
+impl From<Address> for String {
+    fn from(v: Address) -> Self {
+        v.0.into()
+    }
+}
+
+impl std::fmt::Display for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Deserializes a map, rejecting keys that are equal after canonicalisation (e.g. `"0x01"` and
+/// `"1"`).
+fn unique_keys<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    K: Deserialize<'de> + Ord + Copy + std::fmt::Display,
+    V: Deserialize<'de>,
+{
+    struct UniqueKeys<K, V>(PhantomData<(K, V)>);
+
+    impl<'de, K, V> Visitor<'de> for UniqueKeys<K, V>
+    where
+        K: Deserialize<'de> + Ord + Copy + std::fmt::Display,
+        V: Deserialize<'de>,
+    {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map with unique keys")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry::<K, V>()? {
+                if out.insert(key, value).is_some() {
+                    return Err(A::Error::custom(format!("duplicate key {key}")));
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_map(UniqueKeys(PhantomData))
 }
 
 /// Hard forks defined by `semantics/evm/schedule.kayo`.
@@ -207,8 +271,8 @@ struct EvmVectorFile {
     fork: Fork,
     #[serde(default)]
     env: EvmEnvJson,
-    #[serde(default)]
-    pre: BTreeMap<String, EvmAccountJson>,
+    #[serde(default, deserialize_with = "unique_keys")]
+    pre: BTreeMap<Address, EvmAccountJson>,
     tx: EvmTxJson,
     post: EvmPostJson,
 }
@@ -251,16 +315,16 @@ struct EvmAccountJson {
     nonce: u64,
     #[serde(default)]
     code: String,
-    #[serde(default)]
-    storage: BTreeMap<String, U256>,
+    #[serde(default, deserialize_with = "unique_keys")]
+    storage: BTreeMap<U256, U256>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvmTxJson {
     #[serde(default = "default_caller")]
-    caller: String,
-    to: String,
+    caller: Address,
+    to: Address,
     #[serde(default)]
     value: U256,
     #[serde(default = "default_gas")]
@@ -271,7 +335,7 @@ struct EvmTxJson {
     is_static: bool,
 }
 
-fn default_caller() -> String { "0x1111".to_owned() }
+const fn default_caller() -> Address { Address(U256([0, 0, 0, 0x1111])) }
 const fn default_gas() -> u64 { 200_000 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,9 +350,13 @@ struct EvmPostJson {
     #[serde(default)]
     stack_top: Option<U256>,
     /// Optional expected storage slot values (`addr -> (slot -> value)`).
-    #[serde(default)]
-    storage: BTreeMap<String, BTreeMap<String, U256>>,
+    #[serde(default, deserialize_with = "unique_keys")]
+    storage: BTreeMap<Address, Slots>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Slots(#[serde(deserialize_with = "unique_keys")] BTreeMap<U256, U256>);
 
 fn backend_err(detail: impl Into<String>) -> LangError {
     LangError::Backend {
@@ -303,33 +371,19 @@ fn decode_hex_bytes(s: &str) -> Result<Vec<u8>, String> {
     if hex.is_empty() {
         return Ok(Vec::new());
     }
-    if !hex.len().is_multiple_of(2) {
+    let (pairs, []) = hex.as_bytes().as_chunks::<2>() else {
         return Err(format!("odd-length hex string `{s}`"));
-    }
-    let mut out = Vec::with_capacity(hex.len() / 2);
-    for chunk in hex.as_bytes().as_chunks::<2>().0 {
-        let pair = std::str::from_utf8(chunk).map_err(|e| e.to_string())?;
-        let byte = u8::from_str_radix(pair, 16).map_err(|e| format!("bad hex `{s}`: {e}"))?;
-        out.push(byte);
-    }
-    Ok(out)
-}
-
-/// Re-keys a string-keyed JSON map by canonical value, rejecting keys that collide after
-/// canonicalisation (e.g. `"0x01"` and `"1"`).
-fn canonical_keys<V>(
-    map: BTreeMap<String, V>,
-    parse: fn(&str) -> Result<U256, String>,
-    what: &str,
-) -> Result<BTreeMap<U256, V>, String> {
-    let mut out = BTreeMap::new();
-    for (raw, v) in map {
-        let key = parse(&raw)?;
-        if out.insert(key, v).is_some() {
-            return Err(format!("duplicate {what} `{raw}` (canonical {key})"));
-        }
-    }
-    Ok(out)
+    };
+    let digit = |c: u8| {
+        char::from(c)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+            .ok_or_else(|| format!("bad hex `{s}`"))
+    };
+    pairs
+        .iter()
+        .map(|&[hi, lo]| Ok(digit(hi)? << 4 | digit(lo)?))
+        .collect()
 }
 
 fn emit_bytes_expr(bytes: &[u8]) -> String {
@@ -385,20 +439,18 @@ fn evm_test_name(base_id: &str) -> String {
 }
 
 fn build_evm_test(base_id: &str, vec_file: EvmVectorFile) -> Result<String, String> {
-    let to_addr = U256::address(&vec_file.tx.to)?;
-    let caller_addr = U256::address(&vec_file.tx.caller)?;
+    let to_addr = vec_file.tx.to;
+    let caller_addr = vec_file.tx.caller;
     let call_val = vec_file.tx.value;
     let calldata_bytes = decode_hex_bytes(&vec_file.tx.data)?;
-    let pre = canonical_keys(vec_file.pre, U256::address, "pre-state address")?;
 
     let mut target_code_bytes = None;
     let mut s = String::new();
     let _ = writeln!(s, "test {} {{", evm_test_name(base_id));
     let mut accts_expr = "Map::empty()".to_owned();
-    for (idx, (addr, acct)) in pre.into_iter().enumerate() {
+    for (idx, (addr, acct)) in vec_file.pre.into_iter().enumerate() {
         let code_bs = decode_hex_bytes(&acct.code)?;
-        let storage = canonical_keys(acct.storage, U256::parse, "storage slot")?;
-        let stor_expr = emit_storage_expr(&storage);
+        let stor_expr = emit_storage_expr(&acct.storage);
         let _ = writeln!(
             s,
             "    let acct_{idx} = new Account {{ balance: {}, nonce: {}, code: {}, code_hash: {}, storage: {stor_expr}, orig_storage: {stor_expr} }};",
@@ -464,10 +516,9 @@ fn append_evm_post_checks(
         );
         checks.push("ok_stack".to_owned());
     }
-    let storage = canonical_keys(post.storage, U256::address, "post-state address")?;
     let mut sidx = 0_usize;
-    for (addr, slots) in storage {
-        for (slot, val) in canonical_keys(slots, U256::parse, "storage slot")? {
+    for (addr, Slots(slots)) in post.storage {
+        for (slot, val) in slots {
             let _ = writeln!(
                 s,
                 "    let ok_s_{sidx} = Map::get_or(get_account(tr.last.tapes.accounts, {addr}).storage, {slot}, 0) == {val};"
@@ -500,7 +551,8 @@ pub fn project_evm_outcome(out: &CanonicalOutcome) -> String {
 pub struct EvmState {
     fork: Fork,
     env: EvmEnvJson,
-    pre: BTreeMap<String, EvmAccountJson>,
+    #[serde(deserialize_with = "unique_keys")]
+    pre: BTreeMap<Address, EvmAccountJson>,
 }
 
 /// `transact` action exchanged over `kayo-adapter/1`.
@@ -521,12 +573,8 @@ impl StepAdapter for EvmStepAdapter {
 
     fn decode_state(&self, state: &Value) -> Result<EvmState, String> {
         let state: EvmState = from_json(state)?;
-        for (address, account) in &state.pre {
-            U256::address(address)?;
+        for account in state.pre.values() {
             decode_hex_bytes(&account.code)?;
-            for slot in account.storage.keys() {
-                U256::parse(slot)?;
-            }
         }
         Ok(state)
     }
@@ -540,8 +588,6 @@ impl StepAdapter for EvmStepAdapter {
             return Err(unknown_action(action));
         };
         let tx: EvmTxJson = from_json(tx)?;
-        U256::address(&tx.caller)?;
-        U256::address(&tx.to)?;
         decode_hex_bytes(&tx.data)?;
         Ok(EvmTransact(tx))
     }
@@ -683,7 +729,7 @@ mod tests {
                 "fork": "Prague",
                 "env": { "chain_id": 1, "number": 2, "timestamp": 3, "base_fee": 4 },
                 "pre": { "0x2222": {
-                    "balance": balance, "nonce": 1, "code": "0x6001", "storage": { "1": "0xab" },
+                    "balance": balance, "nonce": 1, "code": "0x6001", "storage": { "0x1": "0xab" },
                 } },
             }),
         };
@@ -717,5 +763,67 @@ mod tests {
             .step(&mut state, &EvmTransact(tx))
             .expect("step");
         assert!(matches!(effect.outcome, StepOutcome::Incomplete { .. }));
+    }
+
+    #[test]
+    fn hex_bytes_reject_signs() {
+        for bad in ["0x+f", "+f", "0xab+1", "-f", "0xg0"] {
+            assert!(decode_hex_bytes(bad).is_err(), "must refuse `{bad}`");
+        }
+        assert_eq!(decode_hex_bytes("0xAb"), Ok(vec![0xab]));
+        assert_eq!(decode_hex_bytes(""), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn duplicate_json_keys_are_rejected() {
+        let account = r#""0x2222": { "balance": "0", "nonce": 1, "code": "0x600160005500" }"#;
+        let status = r#""status": "Success""#;
+        assert!(BASE.contains(account) && BASE.contains(status));
+        for (at, with) in [
+            (account, r#""0x2222": {}, "0x2222": {}"#),
+            (account, r#""0x2222": {}, "0x02222": {}"#),
+            (account, r#""0x2222": { "storage": { "1": "1", "1": "2" } }"#),
+            (account, r#""0x2222": { "storage": { "0x01": "1", "1": "2" } }"#),
+            (status, r#""status": "Success", "storage": { "0x2222": {}, "0x2222": {} }"#),
+            (status, r#""status": "Success", "storage": { "0x2222": {}, "8738": {} }"#),
+            (status, r#""status": "Success", "storage": { "0x2222": { "1": "1", "1": "2" } }"#),
+            (status, r#""status": "Success", "storage": { "0x2222": { "0x01": "1", "1": "2" } }"#),
+        ] {
+            let err = build(&BASE.replace(at, with)).expect_err(with);
+            assert!(err.contains("duplicate"), "{with}: {err}");
+        }
+    }
+
+    #[test]
+    fn adapter_payloads_canonicalize_addresses_and_slots() {
+        let state = |address: &str, slot: &str| {
+            json!({
+                "fork": "Prague",
+                "env": { "chain_id": 1, "number": 2, "timestamp": 3, "base_fee": 4 },
+                "pre": { address: {
+                    "balance": "0", "nonce": 1, "code": "", "storage": { slot: "0xab" },
+                } },
+            })
+        };
+        let canonical = state("0x2222", "0x1");
+        for (address, slot) in [("0x2222", "0x1"), ("0x002222", "0x1"), ("8738", "1")] {
+            let decoded = EvmStepAdapter.decode_state(&state(address, slot)).expect("state");
+            assert_eq!(EvmStepAdapter.encode_state(&decoded).expect("json"), canonical);
+        }
+        let transact = |caller: &str, to: &str| ActionPayload {
+            rule: "transact".to_owned(),
+            inputs: vec![json!({
+                "caller": caller, "to": to, "value": "0", "gas_limit": 9, "data": "", "is_static": false,
+            })],
+        };
+        let decoded = EvmStepAdapter.decode_action(&transact("0x001111", "8738")).expect("action");
+        assert_eq!(
+            EvmStepAdapter.encode_action(&decoded).expect("json"),
+            transact("0x1111", "0x2222")
+        );
+        let wide = format!("0x1{}", "0".repeat(40));
+        assert!(EvmStepAdapter.decode_state(&state(&wide, "0x1")).is_err());
+        assert!(EvmStepAdapter.decode_action(&transact(&wide, "0x1")).is_err());
+        assert!(EvmStepAdapter.decode_action(&transact("0x1", &wide)).is_err());
     }
 }
