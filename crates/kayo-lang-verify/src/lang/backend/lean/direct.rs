@@ -4,7 +4,7 @@
 
 use super::{
     TypeCtx,
-    expr::{LeanEmitCtx, lean_str_lit},
+    expr::{LeanEmitCtx, binds_lean_pattern_name, lean_str_lit},
     lean_ident, lean_type,
 };
 use crate::lang::core_ir::{BinOp, Expr, FnDecl, Pat, TypeExpr};
@@ -116,6 +116,9 @@ impl Direct<'_> {
             Expr::Match {
                 scrutinee, arms, ..
             } => {
+                if arms.iter().any(|(p, _)| binds_lean_pattern_name(p)) {
+                    return None;
+                }
                 let mut text = format!("(match {} with", self.emit(scrutinee)?);
                 for (p, a) in arms {
                     let pat = LeanEmitCtx::native_pat(self.types, p, &mut BTreeSet::new())?;

@@ -63,6 +63,31 @@ impl Term {
     }
 }
 
+/// Atomic names that a Lean pattern resolves to a constant instead of binding.
+const LEAN_PATTERN_NAMES: [&str; 5] = ["none", "some", "rfl", "isTrue", "isFalse"];
+
+fn is_lean_pattern_name(v: &VarId) -> bool {
+    LEAN_PATTERN_NAMES.contains(&v.name_hint.as_str())
+}
+
+pub(super) fn binds_lean_pattern_name(p: &Pat) -> bool {
+    let mut found = false;
+    for_each_pat_var(p, &mut |v| found |= is_lean_pattern_name(v));
+    found
+}
+
+fn renamed_ident(v: &VarId) -> String {
+    lean_ident(&format!("{}__{}", v.name_hint, v.id))
+}
+
+fn pattern_ident(v: &VarId) -> String {
+    if is_lean_pattern_name(v) {
+        renamed_ident(v)
+    } else {
+        lean_ident(v)
+    }
+}
+
 fn signed_int(v: &str) -> String {
     format!("(Int.ofNat {v}.val)")
 }
@@ -86,10 +111,18 @@ impl<'a> LeanEmitCtx<'a> {
 
     fn var_name(&self, v: &crate::lang::core_ir::VarId) -> String {
         if self.renamed.contains(&v.id) {
-            lean_ident(&format!("{}__{}", v.name_hint, v.id))
+            renamed_ident(v)
         } else {
             lean_ident(v)
         }
+    }
+
+    fn rename_pattern_names(&mut self, pat: &Pat) {
+        for_each_pat_var(pat, &mut |v| {
+            if is_lean_pattern_name(v) {
+                self.renamed.insert(v.id);
+            }
+        });
     }
 
     fn reference(&self, e: &Expr) -> Option<String> {
@@ -830,6 +863,7 @@ impl<'a> LeanEmitCtx<'a> {
             if let Some(ty) = &sty {
                 self.types.bind_pat_types(pat, ty, &mut self.locals);
             }
+            self.rename_pattern_names(pat);
             let body = self.emit_expr(arm, eff);
             self.locals = saved;
             let pattern = crate::lang::core_ir::expand_or(pat)
@@ -953,9 +987,9 @@ impl<'a> LeanEmitCtx<'a> {
     ) -> Option<String> {
         Some(match p {
             Pat::Wild => "_".to_owned(),
-            Pat::Bind(n) if bound.insert(n.name_hint.clone()) => lean_ident(n),
+            Pat::Bind(n) if bound.insert(n.name_hint.clone()) => pattern_ident(n),
             Pat::At(n, p) if bound.insert(n.name_hint.clone()) => {
-                format!("({}@{})", lean_ident(n), Self::native_pat(types, p, bound)?)
+                format!("({}@{})", pattern_ident(n), Self::native_pat(types, p, bound)?)
             }
             Pat::Bool(b) => b.to_string(),
             Pat::Str(s) => lean_str_lit(s),
@@ -1010,7 +1044,7 @@ impl<'a> LeanEmitCtx<'a> {
                     let (name, sub) = match field {
                         FieldPat::Named(n, p) => (n, Self::native_pat(types, p, bound)?),
                         FieldPat::Shorthand(n) if bound.insert(n.name_hint.clone()) => {
-                            (&n.name_hint, lean_ident(n))
+                            (&n.name_hint, pattern_ident(n))
                         }
                         FieldPat::Shorthand(_) => return None,
                         FieldPat::Rest => continue,
@@ -1029,7 +1063,11 @@ impl<'a> LeanEmitCtx<'a> {
                             Self::native_pat(types, pat, bound)?
                         )),
                         FieldPat::Shorthand(n) if bound.insert(n.name_hint.clone()) => {
-                            ps.push(lean_ident(n));
+                            ps.push(if is_lean_pattern_name(n) {
+                                format!("{} := {}", lean_ident(n), renamed_ident(n))
+                            } else {
+                                lean_ident(n)
+                            });
                         }
                         FieldPat::Rest => (),
                         FieldPat::Shorthand(_) => return None,
@@ -2300,7 +2338,8 @@ impl<'a> LeanEmitCtx<'a> {
             live.extend(&arm.captures);
             collect_consts_into(&arm.arg, &mut live_consts);
             for_each_pat_var(&pat, &mut |v| {
-                if live_consts.contains(&v.name_hint)
+                if is_lean_pattern_name(v)
+                    || live_consts.contains(&v.name_hint)
                     || live
                         .iter()
                         .any(|x| x.id != v.id && x.name_hint == v.name_hint)
@@ -2718,11 +2757,14 @@ impl<'a> LeanEmitCtx<'a> {
         if args.is_empty() {
             return format!("(match {val_var} with | {owner}.{variant} => {ok_k}{fallback})");
         }
-        let arg_tys = self
-            .types
-            .enum_tuples
-            .get(&(enum_name.to_owned(), variant.to_owned()))
-            .cloned();
+        let arg_tys = if let Some(m) = self.types.machines.get(enum_name) {
+            Some(m.state_tuple(variant).to_vec())
+        } else {
+            self.types
+                .enum_tuples
+                .get(&(enum_name.to_owned(), variant.to_owned()))
+                .cloned()
+        };
         let vars: Vec<String> = (0..args.len()).map(|_| self.fresh("cv")).collect();
         let mut bound_stages: Vec<BTreeSet<String>> = Vec::with_capacity(args.len() + 1);
         let mut cur_b = bound.clone();
@@ -3170,15 +3212,19 @@ pub(super) fn emit_state_expr_lean(
         } => {
             let ordered = m.state_fields(v);
             let mut lets = Vec::new();
-            let mut vars = Vec::new();
-            for fd in ordered {
-                if let Some((_, e)) = fs.iter().find(|(k, _)| k == &fd.name) {
+            let mut values = BTreeMap::new();
+            for (name, e) in fs {
+                if let Some(fd) = ordered.iter().find(|fd| &fd.name == name) {
                     let sv = ectx.fresh("st");
                     let ee = ectx.emit_expr(e, Some(&fd.ty));
                     lets.push(format!("let {sv} ← {ee}"));
-                    vars.push(sv);
+                    values.insert(name, sv);
                 }
             }
+            let vars: Vec<_> = ordered
+                .iter()
+                .filter_map(|fd| values.get(&fd.name).map(String::as_str))
+                .collect();
             format!(
                 "(do {}; pure ({mn}State.{v} {}))",
                 lets.join("; "),
@@ -3214,6 +3260,7 @@ pub(super) fn emit_state_expr_lean(
                 if let Some(ty) = &sty {
                     ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
                 }
+                ectx.rename_pattern_names(pat);
                 let body = emit_state_expr_lean(ectx, m, arm_st);
                 ectx.locals = saved;
                 let pattern = crate::lang::core_ir::expand_or(pat)
@@ -3553,4 +3600,273 @@ mod tests {
         assert!(spec.contains("(let k := __k_sv_"), "{spec}");
         assert_lean_matches_core_eval(&core);
     }
+
+    fn assert_lean_outcomes(
+        core: &crate::lang::core_ir::CoreProgram,
+        refusals: &[(&str, &str)],
+    ) {
+        use crate::lang::compare::CanonicalOutcome;
+        if !lean_toolchain_available() {
+            return;
+        }
+        for (test, legs) in compare_core_all_tests(core, &[CompareLeg::CoreEval, CompareLeg::Lean])
+        {
+            let expected = refusals.iter().find(|(t, _)| *t == test).map(|(_, c)| *c);
+            match (&legs[&CompareLeg::CoreEval], expected) {
+                (CanonicalOutcome::Finished { .. }, None) => {}
+                (CanonicalOutcome::Refused { code, .. }, Some(want)) => {
+                    assert_eq!(code, want, "{test}: {legs:?}");
+                }
+                _ => panic!("{test}: {legs:?}"),
+            }
+            assert_eq!(
+                legs[&CompareLeg::CoreEval],
+                legs[&CompareLeg::Lean],
+                "{test}: {legs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_pattern_binders_named_like_constructors_bind() {
+        let core = crate::lang::elaborate_spec(
+            "enum E { V(U8), W { v: U8 } }\n\
+             fn direct(x: Option<U8>) -> U8 { match x { Option::Some(none) => none, Option::None => 0 } }\n\
+             fn general(x: Option<U8>) -> U8 { match x { Option::Some(some) => some + 1, Option::None => 0 } }\n\
+             fn proof(x: Option<U8>) -> U8 { match x { Option::Some(rfl) => rfl, Option::None => 0 } }\n\
+             fn decidable(e: E) -> U8 { match e { E::V(isTrue) => isTrue, E::W { v: isFalse } => isFalse } }\n\
+             fn whole(x: Option<U8>) -> Option<U8> { match x { none @ Option::Some(_) => none, some => some } }\n\
+             test direct_some { direct(Option::Some(7)) }\ntest direct_none { direct(Option::None) }\n\
+             test general_some { general(Option::Some(7)) }\ntest general_none { general(Option::None) }\n\
+             test proof_some { proof(Option::Some(7)) }\ntest proof_none { proof(Option::None) }\n\
+             test decidable_v { decidable(E::V(3)) }\ntest decidable_w { decidable(E::W { v: 4 }) }\n\
+             test whole_some { whole(Option::Some(9)) }\ntest whole_none { whole(Option::None) }\n",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        for name in ["none", "some", "rfl"] {
+            assert!(spec.contains(&format!("(Option.some {name}__")), "{spec}");
+            assert!(!spec.contains(&format!("(Option.some {name})")), "{spec}");
+        }
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn renamed_struct_shorthand_keeps_the_field_name() {
+        let core = crate::lang::elaborate_spec(
+            "struct P { none: U8, b: U8 }\n\
+             enum E { V { some: U8 }, W }\n\
+             fn f(p: P) -> U8 { match p { P { none, .. } => none } }\n\
+             fn g(e: E) -> U8 { match e { E::V { some } => some, E::W => 0 } }\n\
+             fn h(p: P) -> U8 { match p { P { none, b } => none + b } }\n\
+             test tf { f(new P { none: 3, b: 4 }) }\n\
+             test tg { (g(E::V { some: 5 }), g(E::W)) }\n\
+             test th { h(new P { none: 3, b: 4 }) }\n",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("{ none := none__"), "{spec}");
+        assert!(spec.contains("(some := some__"), "{spec}");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn renamed_binders_agree_in_or_and_guarded_arms() {
+        let core = crate::lang::elaborate_spec(
+            "fn alts(p: (U8, Option<U8>)) -> U8 { match p { (none, Option::None) | (_, Option::Some(none)) => none } }\n\
+             fn guarded(p: (I64, U8)) -> U8 { match p { (-1, none) => none, (0, some) => some + 1, (_, none) => none + 2 } }\n\
+             fn repeated(p: (U8, U8)) -> U8 { match p { (none, none) => none, (some, none) => some - none } }\n\
+             test alts_all { (alts((1, Option::None)), alts((1, Option::Some(2)))) }\n\
+             test guarded_all { (guarded((-1, 5)), (guarded((0, 5)), guarded((3, 5)))) }\n\
+             test repeated_all { (repeated((4, 4)), repeated((9, 4))) }\n",
+        )
+        .expect("elaborates");
+        assert_lean_outcomes(&core, &[]);
+        let spec = emitted_spec(&core);
+        assert!(!spec.contains("(let none := "), "{spec}");
+    }
+
+    #[test]
+    fn state_target_match_binders_named_like_constructors_bind() {
+        let core = crate::lang::elaborate_spec(
+            "machine M {\n    states { A, B(U8) }\n    tapes { x: Option<U8> }\n\
+             rule go(): A -> match v { Option::Some(none) => B(none), Option::None => A } { x: v }\n}\n\
+             test hit { M::init({ x: Option::Some(7) }).go() }\n\
+             test miss { M::init({ x: Option::None }).go() }\n",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("(Option.some none__"), "{spec}");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn handle_arm_binders_named_like_constructors_are_renamed() {
+        let arms = "handle { Wait { k: some, n: 1 } => feed(some), Wait { k, .. } => feed(k + 1) }; t.last.tapes.a }\n";
+        let core = handle_arm_spec(
+            false,
+            &format!(
+                "test first {{ let t = W::run({{ a: 1, n: 1 }}) {arms}\
+                 test second {{ let t = W::run({{ a: 1, n: 2 }}) {arms}"
+            ),
+        );
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("(let some__"), "{spec}");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn state_target_fields_evaluate_in_source_order() {
+        let core = crate::lang::elaborate_spec(
+            "machine M {\n    states { A, B { x: U8, y: U8 } }\n    tapes { n: U8, z: U8 }\n\
+             rule go(): A -> B { y: nn / zz, x: nn + 1 } { n: nn, z: zz }\n}\n\
+             test both_refuse { M::init({ n: 255, z: 0 }).go() }\n\
+             test add_refuses { M::init({ n: 255, z: 1 }).go() }\n\
+             test placed { M::init({ n: 6, z: 2 }).go() }\n",
+        )
+        .expect("elaborates");
+        assert_lean_outcomes(
+            &core,
+            &[("both_refuse", "div-by-zero"), ("add_refuses", "int-overflow")],
+        );
+        let spec = emitted_spec(&core);
+        let div = spec.find("(KayoInt.kDiv nn zz)").expect("division");
+        let add = spec.find("(KayoInt.kAdd nn (1 : UInt8))").expect("addition");
+        assert!(div < add, "{spec}");
+    }
+
+    #[test]
+    fn tuple_state_literal_patterns_use_the_payload_type() {
+        let machine = |name: &str, payload: &str, pat: &str| {
+            format!(
+                "machine {name} {{\n    states {{ Idle, Busy({payload}), terminal Done }}\n    tapes {{ v: {payload}, out: U8 }}\n\
+                 rule start: Idle -> Busy(x) {{ v: x }}\n\
+                 rule hit: Busy({pat}) -> Done {{ out: _ => 1 }}\n\
+                 rule miss: Busy(_) -> Done {{ out: _ => 2 }}\n}}\n"
+            )
+        };
+        let core = crate::lang::elaborate_spec(&format!(
+            "{}{}{}\
+             test byte_hit {{ B::run({{ v: 7, out: 0 }}).last.tapes.out }}\n\
+             test byte_miss {{ B::run({{ v: 3, out: 0 }}).last.tapes.out }}\n\
+             test signed_hit {{ S::run({{ v: -7, out: 0 }}).last.tapes.out }}\n\
+             test signed_miss {{ S::run({{ v: 7, out: 0 }}).last.tapes.out }}\n\
+             test nested_hit {{ N::run({{ v: Option::Some(7), out: 0 }}).last.tapes.out }}\n\
+             test nested_miss {{ N::run({{ v: Option::Some(3), out: 0 }}).last.tapes.out }}\n",
+            machine("B", "U8", "7"),
+            machine("S", "I64", "-7"),
+            machine("N", "Option<U8>", "Option::Some(7)"),
+        ))
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("(7 : UInt8)"), "{spec}");
+        assert!(!spec.contains("(7 : Int)"), "{spec}");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn struct_literals_keep_source_order_and_base_first() {
+        let core = crate::lang::elaborate_spec(
+            "struct P { x: U8, y: U8 }\n\
+             fn swapped(n: U8, z: U8) -> P { new P { y: n / z, x: n + 1 } }\n\
+             fn base(z: U8) -> P { new P { x: 1 / z, y: 2 } }\n\
+             fn update(n: U8, z: U8) -> P { new P { ..base(z), x: n + 1 } }\n\
+             test swapped_both { swapped(255, 0) }\n\
+             test swapped_ok { swapped(6, 2) }\n\
+             test update_both { update(255, 0) }\n\
+             test update_field { update(255, 1) }\n\
+             test update_ok { update(6, 1) }\n",
+        )
+        .expect("elaborates");
+        assert_lean_outcomes(
+            &core,
+            &[
+                ("swapped_both", "div-by-zero"),
+                ("update_both", "div-by-zero"),
+                ("update_field", "int-overflow"),
+            ],
+        );
+    }
+
+    #[test]
+    fn let_binders_named_none_keep_their_spelling() {
+        let core = crate::lang::elaborate_spec(
+            "fn f(xs: List<U8>) -> U8 { let none = 1 + 1; List::fold(xs, none, |t, x| t + x) }\n\
+             test t { f([1, 2]) }\n",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("(let none := "), "{spec}");
+        assert!(!spec.contains("none__"), "{spec}");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn mutual_partial_calls_with_a_none_binder() {
+        let core = crate::lang::elaborate_spec(
+            "#[decreases(n)]\npartial fn ping(n: Int, x: Option<Int>) -> Int { if n <= 0 { 0 } else { match x { Option::Some(none) => none + pong(n - 1, Option::Some(none)), Option::None => 1 } } }\n\
+             #[decreases(n)]\npartial fn pong(n: Int, x: Option<Int>) -> Int { if n <= 0 { 0 } else { ping(n - 1, x) } }\n\
+             test t { ping(5, Option::Some(3)) }\n\
+             test u { ping(5, Option::None) }\n",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        let body = spec
+            .lines()
+            .find(|l| l.contains("(__kayo_req_pong "))
+            .expect("call to pong");
+        assert!(body.contains("(Option.some none__"), "{body}");
+        let call = &body[body.find("(__kayo_req_pong ").expect("call")..];
+        assert!(call.contains(" none)"), "{call}");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn non_colliding_v2_emission_is_pinned() {
+        let core = crate::lang::elaborate_spec(
+            "pub enum Shape { Dot, Box(U8), Pair { l: U8, r: U8 } }\n\
+             pub struct P { a: U8, b: U8 }\n\
+             pub transparent fn area(s: Shape) -> U8 { match s { Shape::Dot => 0, Shape::Box(n) => n, Shape::Pair { l, r } => if l < r { l } else { r } } }\n\
+             pub transparent fn build(x: U8) -> P { new P { b: x + 1, a: 1 } }\n\
+             pub transparent fn first(p: P) -> U8 { match p { P { a, .. } => a } }\n\
+             pub machine Base {\n    tapes { n: U8, m: U8 }\n    states { Idle, Pos { x: U8, y: U8 }, Busy(U8), terminal Done }\n\
+             rule step(): Idle -> Pos { x: nn + 1, y: mm / nn } { n: nn, m: mm }\n\
+             rule go(): Pos { x, y } -> Busy(x) { n: _ => y }\n\
+             rule fin(): Busy(k) -> Done { n: _ => build(k).a }\n}\n\
+             machine Impl {\n    tapes { n: U8, m: U8 }\n    states { Idle, Pos { x: U8, y: U8 }, Busy(U8), terminal Done }\n\
+             rule step(): Idle -> Pos { x: nn + 1, y: mm / nn } { n: nn, m: mm }\n\
+             rule go(): Pos { x, y } -> Busy(x) { n: _ => y }\n\
+             rule fin(): Busy(k) -> Done { n: _ => 1 }\n}\n\
+             refinement ImplRefinesBase : Impl => Base {\n}\n",
+        )
+        .expect("elaborates");
+        let pkg = crate::lang::backend::lean::v2::V2Package::from_core(&core, "Pin").expect("v2");
+        let source: String = pkg
+            .spec
+            .iter()
+            .map(|d| d.source.as_str())
+            .chain(pkg.sems.iter().map(|s| s.source.as_str()))
+            .collect();
+        let lines: Vec<&str> = source.lines().collect();
+        let pinned: String = lines
+            .windows(2)
+            .filter(|w| w[0].starts_with("def __kayo_fn_") || w[0].starts_with("def Base_v2rule_"))
+            .map(|w| format!("{}\n{}\n", w[0], w[1]))
+            .collect();
+        assert_eq!(pinned, PINNED_V2, "{pinned}");
+    }
+
+    const PINNED_V2: &str = r"def __kayo_fn_area (s : Shape) : UInt8 :=
+  (match s with | (Shape.Dot ) => (0 : UInt8) | (Shape.Box n) => n | (Shape.Pair (l := l) (r := r) ..) => (if (decide (l < r)) then l else r))
+def __kayo_fn_build (x : UInt8) : KayoRes P :=
+  (do let __k_sf_0 ← (KayoLift.kLift (KayoInt.kAdd x (1 : UInt8))); pure ({ b := __k_sf_0, a := (1 : UInt8) } : P))
+def __kayo_fn_first (p : P) : UInt8 :=
+  (match p with | { a, .. } => a)
+def Base_v2rule_step_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : BaseCfg) : KayoRule (BaseCfg × Option Unit × Unit) :=
+  (let n := __kayo_cfg.tapes.n; let m := __kayo_cfg.tapes.m; (match __kayo_cfg.state with | BaseState.Idle => (let nn := __kayo_cfg.tapes.n; (let mm := __kayo_cfg.tapes.m; (do let __k_nst_0 ← (do let __k_st_1 ← (KayoLift.kLift (KayoInt.kAdd nn (1 : UInt8))); let __k_st_2 ← (KayoLift.kLift (KayoInt.kDiv mm nn)); pure (BaseState.Pos __k_st_1 __k_st_2)); pure ({ tapes := __kayo_cfg.tapes, state := __k_nst_0 }, Option.none, ())))) | _ => KayoRule.propNone))
+def Base_v2rule_go_1 (__kayo_hooks : __KayoHooks) (__kayo_cfg : BaseCfg) : KayoRule (BaseCfg × Option Unit × Unit) :=
+  (let n := __kayo_cfg.tapes.n; let m := __kayo_cfg.tapes.m; (match __kayo_cfg.state with | BaseState.Pos __k_sv_3 __k_sv_4 => (let x := __k_sv_3; (let y := __k_sv_4; (do let __k_nst_0 ← (do let __k_st_1 ← (pure x); pure (BaseState.Busy __k_st_1)); let __k_nt_2 ← (pure y); pure ({ tapes := { __kayo_cfg.tapes with n := __k_nt_2 }, state := __k_nst_0 }, Option.none, ())))) | _ => KayoRule.propNone))
+def Base_v2rule_fin_2 (__kayo_hooks : __KayoHooks) (__kayo_cfg : BaseCfg) : KayoRule (BaseCfg × Option Unit × Unit) :=
+  (let n := __kayo_cfg.tapes.n; let m := __kayo_cfg.tapes.m; (match __kayo_cfg.state with | BaseState.Busy __k_cv_3 => (let k := __k_cv_3; (do let __k_nst_0 ← (pure BaseState.Done); let __k_nt_1 ← (do let __k_fb_2 ← (KayoLift.kLift (__kayo_fn_build k)); pure (__k_fb_2).a); pure ({ tapes := { __kayo_cfg.tapes with n := __k_nt_1 }, state := __k_nst_0 }, Option.none, ()))) | _ => KayoRule.propNone))
+";
 }
