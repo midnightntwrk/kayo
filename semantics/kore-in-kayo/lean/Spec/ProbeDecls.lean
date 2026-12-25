@@ -1,5 +1,6 @@
 module
 public import KayoPrelude
+public import Spec.AnywhereDecls
 public import Spec.AstDecls
 public import Spec.BuiltinsCollDecls
 public import Spec.BuiltinsFloatDecls
@@ -40,6 +41,10 @@ structure Ask where
   rs : (List KoreReading)
   start : KorePattern
   base : KoreEnd
+structure Loose where
+  calls : (List String)
+  marked : (List String)
+  plain : (List String)
 structure Named where
   keys : (List String)
   ids : (List String)

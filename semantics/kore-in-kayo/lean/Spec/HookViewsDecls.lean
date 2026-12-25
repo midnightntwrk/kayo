@@ -33,7 +33,7 @@ structure JwView where
   sc_binder : (KayoSet String)
   sc_fn : (KayoSet String)
   sc_term : (KayoSet String)
-inductive Decl where
-  | Decl : String → (List String) → (List KoreSort) → KoreSort → (List KoreApp) → Bool → Decl
+inductive Decl_m10hook_views where
+  | Decl : String → (List String) → (List KoreSort) → KoreSort → (List KoreApp) → Bool → Decl_m10hook_views
 
 end KayoSpec

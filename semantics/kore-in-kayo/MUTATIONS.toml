@@ -1965,3 +1965,203 @@ misunderstanding = "a definition may hold no module"
   file = "syntax.kayo"
   find = "mods:KoreModule+ <-> KoreDoc::Def"
   replace = "mods:KoreModule* <-> KoreDoc::Def"
+
+[[mutation]]
+id = "attribute-law-unstated-in-entailment"
+misunderstanding = "the `comm`, `assoc` and `idem` attributes of a constructor give the entailment no equation"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "            List::concat(List::concat(acc, fc_laws(f, r, attrs)), fc_units(th, f, r))"
+  replace = "            List::concat(acc, fc_units(th, f, r))"
+
+[[mutation]]
+id = "unit-attribute-unstated-in-entailment"
+misunderstanding = "the `unit` attribute of a constructor gives the entailment no equation"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "            List::concat(List::concat(acc, fc_laws(f, r, attrs)), fc_units(th, f, r))"
+  replace = "            List::concat(acc, fc_laws(f, r, attrs))"
+
+[[mutation]]
+id = "held-back-equation-forgotten"
+misunderstanding = "an equation of a premise that the reader holds back states nothing to the entailment"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "List::concat(th.sentences, List::map(th.aside, |p| KoreSentence::Axiom([], p, [])))"
+  replace = "th.sentences"
+
+[[mutation]]
+id = "sort-without-term-empty"
+misunderstanding = "a sort that no ground term of the theory reaches has no element"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "fc_images(th, fc_sorts(axs), fc_inhabited(th, q, axs, us0))"
+  replace = "fc_images(th, fc_sorts(axs), us0)"
+
+[[mutation]]
+id = "lawful-overload-injective"
+misunderstanding = "an overloaded constructor that obeys `comm`, `assoc`, `idem` or `unit` is injective"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "    !Set::contains(th.ovl.lawful, f) && (linked_cast(th, f, fs)"
+  replace = "    (linked_cast(th, f, fs)"
+
+[[mutation]]
+id = "equated-constructor-stops-search"
+misunderstanding = "an equation between constructor terms ends each request on its ticket"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "    if !th.weighed || th.stop == Option::None"
+  replace = "    if true || th.stop == Option::None"
+
+[[mutation]]
+id = "void-injective-reading-kept"
+misunderstanding = "explicit mode answers although the injective reading leaves the theory no model"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "    if th.explicit && refined != e && leaves_ticket(e) && cd_void_reading(th) {"
+  replace = "    if false {"
+
+[[mutation]]
+id = "injective-point-not-counted-beside"
+misunderstanding = "an injective attribute that decides the end only beside another point is not named"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "List::concat(needed, List::filter(unread, |p| cd_bears_beside(th, start, needed, p)))"
+  replace = "needed"
+
+[[mutation]]
+id = "anywhere-class-not-apart"
+misunderstanding = "an `anywhere` equation leaves its symbol unparted from the constructors that no such equation reaches"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "anywhere: anywhere_facts(th.sentences)"
+  replace = "anywhere: th.anywhere"
+
+[[mutation]]
+id = "anywhere-class-single-symbol"
+misunderstanding = "two symbols that an `anywhere` equation relates are apart"
+  [[mutation.edit]]
+  file = "anywhere.kayo"
+  find = "                (Option::Some(a), Option::Some(b)) => if a == f {"
+  replace = "                (Option::Some(a), Option::Some(b)) => if false {"
+
+[[mutation]]
+id = "mint-width-by-name-in-explicit-mode"
+misunderstanding = "a width that two attribute readings leave open is the one of the sort name"
+  [[mutation.edit]]
+  file = "mint_width.kayo"
+  find = "    if known || List::fold(modes, true, |acc, m| acc && word_width_under(m, rs, lits, n, attrs) == first) {"
+  replace = "    if true {"
+
+[[mutation]]
+id = "mint-width-undecided-in-explicit-mode"
+misunderstanding = "explicit mode never settles a width, although each reading gives one width"
+  [[mutation.edit]]
+  file = "mint_width.kayo"
+  find = "    if known || List::fold(modes, true, |acc, m| acc && word_width_under(m, rs, lits, n, attrs) == first) {"
+  replace = "    if known {"
+
+[[mutation]]
+id = "mint-suffix-outside-accepted"
+misunderstanding = "a literal whose suffix differs from the marked width is a value under every reading of `t815`"
+  [[mutation.edit]]
+  file = "mint_width.kayo"
+  find = "            (Option::Some(w), Option::Some((_, v))) => v != w,"
+  replace = "            (Option::Some(w), Option::Some((_, v))) => false,"
+
+[[mutation]]
+id = "mint-half-range-settled"
+misunderstanding = "a literal at or above half the range needs no reading of its residue"
+  [[mutation.edit]]
+  file = "mint_width.kayo"
+  find = "    i >= 0 && int_bits(i) < w\n}\n\npub fn print_word"
+  replace = "    i >= 0 && int_bits(i) <= w\n}\n\npub fn print_word"
+
+[[mutation]]
+id = "unread-hook-value-ticketed"
+misunderstanding = "explicit mode keeps the ticket of a hook call that no reading changes"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "        if n.keys == [] && t.steps > 0 && leaves_ticket(plain) && end_known(a.base) && read_params(a, unread_params(a.rs, old)) == [] {"
+  replace = "        if false {"
+
+[[mutation]]
+id = "unread-hook-partial-value-unmentioned"
+misunderstanding = "a hook call that may have no value leaves the end closed on `t03`"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "List::fold(ps, false, |acc, p| acc || calls_any(loose.calls, p)) {"
+  replace = "false {"
+
+[[mutation]]
+id = "unread-functional-hook-unmentioned"
+misunderstanding = "a hook call that only `functional` gives a value leaves the end closed on `t397`"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "List::fold(ps, false, |acc, p| acc || calls_any(loose.marked, p)) {"
+  replace = "false {"
+
+[[mutation]]
+id = "total-hooked-function-counts-bare"
+misunderstanding = "a hooked symbol with `function` and `total` counts as `total` alone (`t464`)"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "                if has_attr(attrs, \"function\") {\n                    new Traits { ..more, bare_total: t.bare_total }\n                } else {\n                    more\n                }"
+  replace = "                more"
+
+[[mutation]]
+id = "unread-search-ticketed"
+misunderstanding = "explicit mode keeps the ticket of a search whose end every reading gives"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "has(SWEPT, ticket) && !unswept_scope("
+  replace = "false && !unswept_scope("
+
+[[mutation]]
+id = "swept-equated-scope-taken"
+misunderstanding = "an equated constructor changes no end that the readings give one by one"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "has(SWEPT, ticket) && !unswept_scope(scope_sentences(nmods, root))"
+  replace = "has(SWEPT, ticket)"
+
+[[mutation]]
+id = "reflexive-equation-equates"
+misunderstanding = "an equation of a constructor term with itself equates constructors"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "!simplification_attr(attrs) && !says_nothing(body) && (ctor_pair"
+  replace = "!simplification_attr(attrs) && (ctor_pair"
+
+[[mutation]]
+id = "unreached-equation-weighed"
+misunderstanding = "an equation between constructor terms over variables and function calls is weighed as if it were ground"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "        KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), attrs) => simplification_attr(attrs) || cn_sides_reach(th, l, r),\n"
+  replace = "        KoreSentence::Axiom(_, KorePattern::Equals(_, _, _, _), _) => true,\n"
+
+[[mutation]]
+id = "void-facts-weighed"
+misunderstanding = "facts that no model satisfies are weighed like others"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "    }) && !void_facts(th)\n}"
+  replace = "    })\n}"
+
+[[mutation]]
+id = "unread-unit-bounds-nothing"
+misunderstanding = "a `unit` attribute that names no readable unit is no law on its constructor"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "List::fold(th.sentences, false, |acc, s| acc || cn_unit_unread(th, s)) || "
+  replace = ""
+
+[[mutation]]
+id = "unapplied-alias-blocks-width"
+misunderstanding = "an alias that no sentence applies leaves each MInt width open"
+  [[mutation.edit]]
+  file = "mint_width.kayo"
+  find = "KoreSentence::AliasDecl(KoreHead::Head(n, _), _, _, _, rhs, _) => Set::contains(applied, n) && "
+  replace = "KoreSentence::AliasDecl(KoreHead::Head(_, _), _, _, _, rhs, _) => "

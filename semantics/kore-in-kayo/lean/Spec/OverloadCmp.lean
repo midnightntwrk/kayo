@@ -11,6 +11,12 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+def __kayo_cmp_Anywhere (x y : Anywhere) : Ordering :=
+  match x with
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp Anywhere := ⟨__kayo_cmp_Anywhere⟩
+instance : BEq Anywhere := ⟨fun x y => __kayo_cmp_Anywhere x y == .eq⟩
+instance : KayoKeyOrd Anywhere := ⟨fun x y => __kayo_cmp_Anywhere x y == .lt⟩
 def __kayo_cmp_Inverse (x y : Inverse) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)

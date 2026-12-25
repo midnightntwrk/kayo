@@ -1,5 +1,5 @@
-import ast::{KoreApp, KorePattern, KoreSentence, KoreSort};
-import signature::{lit_body};
+import ast::{KoreApp, KoreHead, KorePattern, KoreSentence, KoreSort};
+import signature::{lit_body, references};
 import builtins_int::{int_bits, int_literal, pow2};
 import domain::{hook_name};
 import hook_views::{ground};
@@ -77,6 +77,10 @@ pub fn word_fits(w: Int, i: Int) -> Bool {
     }
 }
 
+fn word_settled(w: Int, i: Int) -> Bool {
+    i >= 0 && int_bits(i) < w
+}
+
 pub fn print_word(x: Int, w: Int) -> Str {
     Int::to_str(x) ++ "p" ++ Int::to_str(w)
 }
@@ -142,28 +146,74 @@ fn word_nat_marked(attrs: List<KoreApp>) -> Bool {
     })
 }
 
-fn word_resolve(rs: Map<Str, Str>, by_name: Option<Int>, by_nat: Option<Int>) -> Option<Int> {
-    let mode = Map::get(rs, "mint-kore-width");
-    if by_name == by_nat {
-        by_name
-    } else if mode == Option::Some("by-name") {
-        by_name
-    } else if mode == Option::Some("by-nat") {
-        by_nat
+struct Suffixes {
+    known: Bool,
+    all: List<Int>,
+}
+
+fn word_marks(mode: Str, n: Str, attrs: List<KoreApp>) -> Option<Int> {
+    let named = word_name_width(n);
+    let counted = word_nat_width(attrs);
+    if mode == "by-name" {
+        named
+    } else if mode == "by-nat" {
+        counted
+    } else if named == counted {
+        named
     } else {
         Option::None
     }
 }
 
-fn word_marked(literals: Option<Int>, rs: Map<Str, Str>, n: Str, attrs: List<KoreApp>) -> Option<Int> {
-    match word_resolve(rs, word_name_width(n), word_nat_width(attrs)) {
-        Option::Some(w) => Option::Some(w),
-        Option::None => if word_silent(n) && (Map::get(rs, "mint-kore-width") == Option::Some("by-name") || !word_nat_marked(attrs)) {
-            literals
+fn word_unmarked(mode: Str, n: Str, attrs: List<KoreApp>) -> Bool {
+    let named = word_silent(n) || (mode != "by-name" && word_name_width(n) != Option::None);
+    let counted = !word_nat_marked(attrs) || (mode != "by-nat" && word_nat_width(attrs) != Option::None) || mode == "by-name";
+    named && counted
+}
+
+fn word_width_under(mode: Str, rs: Map<Str, Str>, lits: Suffixes, n: Str, attrs: List<KoreApp>) -> Option<Int> {
+    let sole = if lits.known {
+        word_sole(lits.all)
+    } else {
+        Option::None
+    };
+    match word_marks(mode, n, attrs) {
+        Option::Some(w) => match Map::get(rs, "mint-literal-suffix-against-marks") {
+            Option::Some("marks-width") => Option::Some(w),
+            level => if lits.known && List::fold(lits.all, true, |acc, v| acc && v == w) {
+                Option::Some(w)
+            } else if level == Option::Some("literal-width") {
+                sole
+            } else {
+                Option::None
+            },
+        },
+        Option::None => if word_unmarked(mode, n, attrs) {
+            sole
         } else {
             Option::None
         },
     }
+}
+
+fn word_width(rs: Map<Str, Str>, lits: Suffixes, n: Str, attrs: List<KoreApp>) -> Option<Int> {
+    let modes = ["by-name", "by-nat", "rest"];
+    let mode = Map::get_or(rs, "mint-kore-width", "");
+    let known = List::fold(modes, false, |acc, m| acc || m == mode);
+    let first = word_width_under(if known {
+        mode
+    } else {
+        "by-name"
+    }, rs, lits, n, attrs);
+    if known || List::fold(modes, true, |acc, m| acc && word_width_under(m, rs, lits, n, attrs) == first) {
+        first
+    } else {
+        Option::None
+    }
+}
+
+fn word_suffixes(blocked: Bool, c: Map<Str, List<Int>>, key: Str) -> Suffixes {
+    new Suffixes { known: !blocked, all: Map::get_or(c, key, []) }
 }
 
 fn word_sole(xs: List<Int>) -> Option<Int> {
@@ -207,9 +257,9 @@ fn word_bodies(ss: List<KoreSentence>) -> List<KorePattern> {
     })
 }
 
-fn word_parametric(ss: List<KoreSentence>) -> Bool {
+fn word_parametric(applied: Set<Str>, ss: List<KoreSentence>) -> Bool {
     List::fold(ss, false, |acc, s| acc || match s {
-        KoreSentence::AliasDecl(_, _, _, _, rhs, _) => List::fold(word_dvs_of(rhs, []), false, |a, (t, text)| a || (!ground(t) && word_parts(text) != Option::None)),
+        KoreSentence::AliasDecl(KoreHead::Head(n, _), _, _, _, rhs, _) => Set::contains(applied, n) && List::fold(word_dvs_of(rhs, []), false, |a, (t, text)| a || (!ground(t) && word_parts(text) != Option::None)),
         _ => false,
     })
 }
@@ -343,7 +393,7 @@ fn word_nested(fams: Set<Str>, ps: List<KorePattern>) -> List<KoreSort> {
 
 fn word_table_of(fam_list: List<Str>, ss: List<KoreSentence>, start: KorePattern, rs: Map<Str, Str>) -> Words {
     let fams = List::fold(fam_list, Set::empty(), |a, m| Set::insert(a, m));
-    let blocked = word_parametric(ss);
+    let blocked = word_parametric(List::fold(List::push(word_bodies(ss), start), Set::empty(), |acc, p| List::fold(references(p), acc, |a, f| Set::insert(a, f))), ss);
     let text = word_census(fams, word_bodies(ss), Map::empty());
     let full = word_census(fams, [start], text);
     let sorts = word_nullary_sorts(ss);
@@ -358,12 +408,27 @@ fn word_table_of(fam_list: List<Str>, ss: List<KoreSentence>, start: KorePattern
             word_conflicts(fam_list, sorts, full)
         },
     };
-    if Map::get(rs, "mint-literal-suffix-against-marks") != Option::Some("marks-width") {
-        empty
-    } else {
-        let nested = List::fold(word_unary_families(ss), empty, |acc, m| List::fold(word_nested(fams, List::push(word_bodies(ss), start)), acc, |ws, y| match (word_admitted(word_literal_width(blocked, full, word_key(y))), word_admitted(word_literal_width(blocked, text, word_key(y)))) {
-            (Option::Some(w), before) => {
-                let key = word_key(KoreSort::App(m, [y]));
+    let nested = List::fold(word_unary_families(ss), empty, |acc, m| List::fold(word_nested(fams, List::push(word_bodies(ss), start)), acc, |ws, y| match (word_admitted(word_literal_width(blocked, full, word_key(y))), word_admitted(word_literal_width(blocked, text, word_key(y)))) {
+        (Option::Some(w), before) => {
+            let key = word_key(KoreSort::App(m, [y]));
+            new Words {
+                ..ws,
+                widths: Map::insert(ws.widths, key, w),
+                unsettled: if before != Option::None && before != Option::Some(w) {
+                    Set::insert(ws.unsettled, key)
+                } else {
+                    ws.unsettled
+                },
+            }
+        },
+        _ => ws,
+    }));
+    List::fold(word_unary_families(ss), nested, |acc, m| List::fold(sorts, acc, |ws, (n, attrs)| {
+        let key = word_key(KoreSort::App(m, [KoreSort::App(n, [])]));
+        let arg = word_key(KoreSort::App(n, []));
+        match word_admitted(word_width(rs, word_suffixes(blocked, full, arg), n, attrs)) {
+            Option::Some(w) => {
+                let before = word_admitted(word_width(rs, word_suffixes(blocked, text, arg), n, attrs));
                 new Words {
                     ..ws,
                     widths: Map::insert(ws.widths, key, w),
@@ -374,26 +439,17 @@ fn word_table_of(fam_list: List<Str>, ss: List<KoreSentence>, start: KorePattern
                     },
                 }
             },
-            _ => ws,
-        }));
-        List::fold(word_unary_families(ss), nested, |acc, m| List::fold(sorts, acc, |ws, (n, attrs)| {
-            let key = word_key(KoreSort::App(m, [KoreSort::App(n, [])]));
-            let arg = word_key(KoreSort::App(n, []));
-            match word_admitted(word_marked(word_literal_width(blocked, full, arg), rs, n, attrs)) {
-                Option::Some(w) => {
-                    let before = word_admitted(word_marked(word_literal_width(blocked, text, arg), rs, n, attrs));
-                    new Words {
-                        ..ws,
-                        widths: Map::insert(ws.widths, key, w),
-                        unsettled: if before != Option::None && before != Option::Some(w) {
-                            Set::insert(ws.unsettled, key)
-                        } else {
-                            ws.unsettled
-                        },
-                    }
-                },
-                Option::None => ws,
-            }
+            Option::None => ws,
+        }
+    }))
+}
+
+pub fn suffix_outside(ss: List<KoreSentence>, start: KorePattern, rs: Map<Str, Str>) -> Bool {
+    Map::get(rs, "mint-literal-suffix-against-marks") == Option::Some("marks-width") && {
+        let ws = word_table(ss, start, rs);
+        ws.present && List::fold(List::push(word_bodies(ss), start), false, |acc, p| acc || List::fold(word_dvs_of(p, []), false, |out, (s, text)| out || match (width_of(ws, s), word_parts(text)) {
+            (Option::Some(w), Option::Some((_, v))) => v != w,
+            _ => false,
         }))
     }
 }
@@ -417,7 +473,7 @@ pub fn word_spelling(ws: Words, rs: Map<Str, Str>, s: KoreSort, text: Str) -> Sp
         match word_parts(text) {
             Option::None => Spelling::Keep,
             Option::Some((i, v)) => {
-                let inside = word_fits(v, i);
+                let inside = word_fits(v, i) && (word_settled(v, i) || word_residue(rs));
                 if inside && i >= 0 && print_word(i, v) == text {
                     Spelling::Keep
                 } else {
@@ -429,7 +485,7 @@ pub fn word_spelling(ws: Words, rs: Map<Str, Str>, s: KoreSort, text: Str) -> Sp
                         Spelling::Keep
                     } else {
                         match Map::get(rs, OUT_OF_RANGE) {
-                            Option::None => Spelling::Ticket("reading:" ++ OUT_OF_RANGE),
+                            Option::None => Spelling::Ticket("mint-width"),
                             Option::Some(r) => if r == "residue" {
                                 Spelling::Ticket("mint-width")
                             } else {

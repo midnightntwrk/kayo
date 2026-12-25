@@ -382,6 +382,48 @@ def OWISE_PRIORITY : Int :=
   | .ok v => v
   | .refused _ => default
 
+def JSON_SORT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "SortJSON") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def JSONS_SORT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "SortJSONs") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def JKEY_SORT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "SortJSONKey") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def MINT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "MINT.MInt") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def MAX_WIDTH : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (16777216 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def PRINT_WIDTH : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (16384 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def OUT_OF_RANGE : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "mint-literal-out-of-range") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def READINGS_INADMISSIBLE : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "unsupported:readings-inadmissible") : KayoRes String) with
@@ -508,48 +550,6 @@ def NESTING : String :=
   | .ok v => v
   | .refused _ => default
 
-def JSON_SORT : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "SortJSON") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def JSONS_SORT : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "SortJSONs") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def JKEY_SORT : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "SortJSONKey") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def MINT : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "MINT.MInt") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def MAX_WIDTH : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (16777216 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def PRINT_WIDTH : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (16384 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def OUT_OF_RANGE : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "mint-literal-out-of-range") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def T03 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t03-applied-rule-blocks") : KayoRes String) with
@@ -649,6 +649,12 @@ def MAX_SORT_INSTANCES : Int :=
 def HELD_BACK : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "held-back") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def EQUATED_CTOR : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "equated-constructor") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
@@ -1384,6 +1390,18 @@ def T400 : String :=
   | .ok v => v
   | .refused _ => default
 
+def T332 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t332-ovl-fun-lhs-int") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T818 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t818-kore-anywhere-apart") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def T493 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t493-injective-attribute-alone") : KayoRes String) with
@@ -1597,6 +1615,18 @@ def T804 : String :=
 def NO_DATUM : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "float-min-value-off-domain") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def NAMELESS : (List String) :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure ["STRING.floatFormat", "FLOAT.max", "FLOAT.min", "FLOAT.maxValue"]) : KayoRes (List String)) with
+  | .ok v => v
+  | .refused _ => default
+
+def SWEPT : (List String) :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure ["undecided-match", "coll-match", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent"]) : KayoRes (List String)) with
   | .ok v => v
   | .refused _ => default
 

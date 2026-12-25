@@ -1,5 +1,6 @@
 module
 public import Spec.ProbeDecls
+public import Spec.AnywhereCanon
 public import Spec.AstCanon
 public import Spec.BuiltinsCollCanon
 public import Spec.BuiltinsFloatCanon
@@ -39,6 +40,11 @@ def __kayo_canon_Ask (x : Ask) : String :=
   | .mk a0 a1 a2 a3 a4 => "struct(Ask{" ++ String.intercalate ", " [("base: " ++ (KayoCanon.kCanon a4)), ("nmods: " ++ (KayoCanon.kCanon a0)), ("root: " ++ (KayoCanon.kCanon a1)), ("rs: " ++ (KayoCanon.kCanon a2)), ("start: " ++ (KayoCanon.kCanon a3))] ++ "})"
 instance : KayoCanon Ask := ⟨__kayo_canon_Ask⟩
 instance : Repr Ask where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_Loose (x : Loose) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(Loose{" ++ String.intercalate ", " [("calls: " ++ (KayoCanon.kCanon a0)), ("marked: " ++ (KayoCanon.kCanon a1)), ("plain: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon Loose := ⟨__kayo_canon_Loose⟩
+instance : Repr Loose where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Named (x : Named) : String :=
   match x with
   | .mk a0 a1 a2 a3 a4 a5 a6 a7 => "struct(Named{" ++ String.intercalate ", " [("blocks: " ++ (KayoCanon.kCanon a4)), ("free: " ++ (KayoCanon.kCanon a6)), ("ids: " ++ (KayoCanon.kCanon a1)), ("keys: " ++ (KayoCanon.kCanon a0)), ("none: " ++ (KayoCanon.kCanon a3)), ("open: " ++ (KayoCanon.kCanon a7)), ("unsure: " ++ (KayoCanon.kCanon a5)), ("valued: " ++ (KayoCanon.kCanon a2))] ++ "})"

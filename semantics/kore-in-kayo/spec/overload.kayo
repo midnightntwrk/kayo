@@ -30,6 +30,19 @@ pub struct Overloads {
     marked: Set<Str>,
 }
 
+pub struct Anywhere {
+    apart: List<Str>,
+    fixed: Set<Str>,
+}
+
+pub fn no_anywhere() -> Anywhere {
+    new Anywhere { apart: [], fixed: Set::empty() }
+}
+
+pub fn apart_key(f: Str, g: Str) -> Str {
+    f ++ "|" ++ g
+}
+
 pub fn no_overloads() -> Overloads {
     new Overloads {
         on: false,

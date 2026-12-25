@@ -11,6 +11,9 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+structure Anywhere where
+  apart : (List String)
+  fixed : (KayoSet String)
 structure Inverse where
   lower : KoreSort
   upper : KoreSort

@@ -49,7 +49,7 @@ instance : BEq GkCx := ⟨fun x y => __kayo_cmp_GkCx x y == .eq⟩
 instance : KayoKeyOrd GkCx := ⟨fun x y => __kayo_cmp_GkCx x y == .lt⟩
 def __kayo_cmp_GkSt (x y : GkSt) : Ordering :=
   match x with
-  | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
+  | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
 instance : KayoCmp GkSt := ⟨__kayo_cmp_GkSt⟩
 instance : BEq GkSt := ⟨fun x y => __kayo_cmp_GkSt x y == .eq⟩
 instance : KayoKeyOrd GkSt := ⟨fun x y => __kayo_cmp_GkSt x y == .lt⟩
