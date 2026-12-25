@@ -31,10 +31,12 @@ mod mapping;
 pub(crate) mod prelude;
 pub(crate) mod project;
 mod reserved;
+mod support;
 
 #[cfg(test)]
 mod const_generic_tests;
 pub use project::TOOLCHAIN;
+pub use support::{ConstGenericUse, LeanClosingPolicy, LeanProfile, LeanUnsupported};
 
 use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad};
@@ -50,6 +52,8 @@ use crate::lang::span::LangError;
 use crate::lang::typed_ir::{machine_repr_name, pool_repr_name};
 use functions::{TypeCtx, emit_lean_fns_topo};
 use project::Project;
+use support::{LeanSupport, check_lean_support};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -58,33 +62,47 @@ pub struct LeanBackend;
 
 impl Backend for LeanBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
-        emit_lean_package(core, emit_lean_spec(core)?)
+        let support =
+            check_lean_support(core, LeanProfile::Exec).map_err(LeanUnsupported::into_error)?;
+        emit_lean_package(core, core, LeanClosingPolicy::Open, &support)
     }
 }
 
 impl LeanBackend {
-    /// Emit a Lean package for `compile_spec`, closing const-generic fuel fns through
-    /// `core.executable()` while preserving the source program's manifest digests.
+    /// Emit a Lean package for `compile_spec`.
+    ///
+    /// The source program is lowered as written. When it uses a const parameter where Lean needs
+    /// a closed declaration, its [`LeanClosingPolicy::Executable`] program is lowered instead.
+    /// The manifest identifies the source program and records the policy.
     pub(crate) fn emit_compiled(core: &CoreProgram) -> Result<BackendOutput, LangError> {
-        let spec_lean = match emit_lean_spec(core) {
-            Ok(lean) => lean,
-            Err(LangError::Backend {
-                backend: "lean",
-                ref detail,
-            }) if detail.starts_with("const-generic-fuel-fn:")
-                || detail.starts_with("const-generic-machine:") =>
-            {
-                emit_lean_spec(core.executable()?)?
+        match check_lean_support(core, LeanProfile::Exec) {
+            Ok(support) => emit_lean_package(core, core, LeanClosingPolicy::Open, &support),
+            Err(
+                LeanUnsupported::ConstGenericFuelFn { .. }
+                | LeanUnsupported::ConstGenericMachine { .. },
+            ) => {
+                let policy = LeanClosingPolicy::Executable;
+                let closed = policy.close(core)?;
+                let support = check_lean_support(&closed, LeanProfile::Exec)
+                    .map_err(LeanUnsupported::into_error)?;
+                emit_lean_package(core, &closed, policy, &support)
             }
-            Err(err) => return Err(err),
-        };
-        emit_lean_package(core, spec_lean)
+            Err(e) => Err(e.into_error()),
+        }
     }
 }
 
-fn emit_lean_package(core: &CoreProgram, spec_lean: String) -> Result<BackendOutput, LangError> {
+/// The package of `source`, whose `Spec.lean` lowers `emitted`, the program of `source` under
+/// `policy`.
+fn emit_lean_package(
+    source: &CoreProgram,
+    emitted: &CoreProgram,
+    policy: LeanClosingPolicy,
+    support: &LeanSupport,
+) -> Result<BackendOutput, LangError> {
+    let (spec_lean, _) = supported_source(emitted, support)?;
     let lakefile = "import Lake\nopen Lake DSL\n\npackage «kayo-spec» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nlean_lib «Spec»\n".to_owned();
-    let manifest = emit_lean_manifest_json(core)?;
+    let manifest = emit_lean_manifest_json(source, emitted, policy)?;
     Ok(BackendOutput {
         files: vec![
             EmittedFile {
@@ -103,7 +121,11 @@ fn emit_lean_package(core: &CoreProgram, spec_lean: String) -> Result<BackendOut
     })
 }
 
-fn emit_lean_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
+fn emit_lean_manifest_json(
+    core: &CoreProgram,
+    emitted: &CoreProgram,
+    policy: LeanClosingPolicy,
+) -> Result<String, LangError> {
     let table = core.digest_table();
     let def_digests: serde_json::Map<String, serde_json::Value> = table
         .defs
@@ -121,7 +143,9 @@ fn emit_lean_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "format": "kayo-lean-manifest/1",
+        "closing_policy": policy.name(),
         "semantic_digest": core.semantic_digest,
+        "emitted_semantic_digest": emitted.semantic_digest,
         "def_digests": def_digests,
     }))
     .map_err(|e| LangError::Backend {
@@ -130,27 +154,52 @@ fn emit_lean_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
     })
 }
 
+/// Declarations of `KayoPrelude.Rule` for a package that declares the rule monad in its own
+/// namespace.
+pub(crate) const RULE_MONAD: &str = {
+    const MODULE: &str =
+        include_str!("../../../../../../lean/kayo-prelude/KayoPrelude/Rule.lean");
+    const OPEN: &str = "\nnamespace KayoSpec\n\n";
+    let (_, body) = MODULE.split_at(find(MODULE, OPEN) + OPEN.len());
+    body.split_at(find(body, "\nend KayoSpec\n")).0
+};
+
+/// Offset of the first `needle` in `text`; the build fails when there is none.
+const fn find(text: &str, needle: &str) -> usize {
+    let (text, needle) = (text.as_bytes(), needle.as_bytes());
+    let mut at = 0;
+    loop {
+        assert!(at + needle.len() <= text.len(), "marker is missing");
+        let mut i = 0;
+        while i < needle.len() && text[at + i] == needle[i] {
+            i += 1;
+        }
+        if i == needle.len() {
+            return at;
+        }
+        at += 1;
+    }
+}
+
 fn emit_lean_spec_world1(
     out: &mut String,
     core: &CoreProgram,
-    types: &TypeCtx,
+    support: &LeanSupport,
 ) -> Result<(), LangError> {
     prelude::standalone(out);
     out.replace_range(..prelude::OPTIONS.len(), project::options());
     let mut project = Project::default();
-    emit_world(&mut project, core, types)?;
+    emit_world(&mut project, core, support)?;
     out.push_str(&project.shared);
     Ok(())
 }
 
-fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Result<(), LangError> {
-    let order = crate::lang::analyze::world2_order(core)?;
-    let mut planned = types.clone();
-    planned.plan_entry_fuel(core, &order);
-    let types = &planned;
-    functions::refuse_const_generic_fuel(core, types)?;
-    machine::refuse_const_generic(core)?;
-    reserved::refuse_reserved_binders(core)?;
+fn emit_world(
+    project: &mut Project,
+    core: &CoreProgram,
+    support: &LeanSupport,
+) -> Result<(), LangError> {
+    let LeanSupport { planned: types, order, .. } = support;
     let query_needs_err_try = core
         .queries
         .iter()
@@ -167,7 +216,7 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     project.flush_shared_types();
     let early_types = !deferred.is_empty();
     if !core.machines.is_empty() || query_needs_opt_try {
-        project.shared.push_str(include_str!("Rule.lean"));
+        project.shared.push_str(RULE_MONAD);
     }
     emit_lean_tape_groups(&mut project.shared, core);
     if early_types {
@@ -215,7 +264,7 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     }
     let queries: BTreeMap<_, _> = core.queries.iter().map(|q| (q.name.as_str(), q)).collect();
     let laws: BTreeMap<_, _> = core.laws.iter().map(|l| (l.name.as_str(), l)).collect();
-    for name in &order {
+    for name in order {
         let name = name.as_str();
         if let Some(q) = queries.get(name) {
             emit_lean_query(project.source(Ns::Query, name), core, types, q);
@@ -254,18 +303,27 @@ fn emit_grammar_sections(out: &mut String, grammar: &str) {
     out.push_str(after);
 }
 
+#[cfg(test)]
 fn emit_lean_spec(core: &CoreProgram) -> Result<String, LangError> {
     single_source(core).map(|(source, _)| source)
 }
 
 /// `Spec.lean` for the first test of `core`, and the length of its World-1 prefix.
 pub(crate) fn single_source(core: &CoreProgram) -> Result<(String, usize), LangError> {
-    let types = TypeCtx::from_core(core);
+    let support =
+        check_lean_support(core, LeanProfile::Exec).map_err(LeanUnsupported::into_error)?;
+    supported_source(core, &support)
+}
+
+fn supported_source(
+    core: &CoreProgram,
+    support: &LeanSupport,
+) -> Result<(String, usize), LangError> {
     let mut out = String::with_capacity(16_384);
-    emit_lean_spec_world1(&mut out, core, &types)?;
+    emit_lean_spec_world1(&mut out, core, support)?;
     let boundary = out.len();
     // 11. World-2 isolated test entrypoint (`core.tests.first()` only!)
-    emit_lean_test_main(&mut out, core, &types);
+    emit_lean_test_main(&mut out, core, &support.types);
     out.push_str("end KayoSpec\n");
     Ok((out, boundary))
 }
@@ -287,10 +345,8 @@ pub fn emit_batch_lean_spec(
 ///
 /// # Errors
 /// Returns the [`LangError`] of [`CoreProgram::executable`].
-pub(crate) fn lean_exec_program(
-    core: &CoreProgram,
-) -> Result<std::borrow::Cow<'_, CoreProgram>, LangError> {
-    core.executable().map(std::borrow::Cow::Borrowed)
+pub(crate) fn lean_exec_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError> {
+    LeanClosingPolicy::Executable.close(core)
 }
 
 pub(crate) fn batch_source(
@@ -298,22 +354,23 @@ pub(crate) fn batch_source(
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<(String, usize), LangError> {
     let with_tests;
-    let (core, batch_tests): (&CoreProgram, Vec<&crate::lang::core_ir::TestDecl>) = if core
-        .executable()
-        .is_ok_and(|closed| std::ptr::eq(closed, core))
-    {
-        (core, tests.to_vec())
-    } else {
-        with_tests = core.with_tests(tests.iter().copied().cloned().collect())?;
-        let closed = with_tests.executable()?;
-        (closed, closed.tests.iter().collect())
-    };
-    let types = TypeCtx::from_core(core);
+    let closed;
+    let (core, batch_tests): (&CoreProgram, Vec<&crate::lang::core_ir::TestDecl>) =
+        if lean_exec_program(core).is_ok_and(|closed| std::ptr::eq(closed.as_ref(), core)) {
+            (core, tests.to_vec())
+        } else {
+            with_tests = core.with_tests(tests.iter().copied().cloned().collect())?;
+            closed = lean_exec_program(&with_tests)?;
+            (&closed, closed.tests.iter().collect())
+        };
+    let support =
+        check_lean_support(core, LeanProfile::Exec).map_err(LeanUnsupported::into_error)?;
+    let types = &support.types;
     let mut out = String::with_capacity(16_384);
-    emit_lean_spec_world1(&mut out, core, &types)?;
+    emit_lean_spec_world1(&mut out, core, &support)?;
     let boundary = out.len();
     for (idx, test) in batch_tests.iter().enumerate() {
-        let mut ectx = LeanEmitCtx::new(core, &types, LeanMonad::Res);
+        let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
         let hooks_e = ectx.emit_hooks_override(&test.hook_binds);
         let body_e = ectx.emit_expr(&test.body, None);
         let _ = writeln!(
@@ -731,6 +788,25 @@ fn core_references_span(core: &CoreProgram) -> bool {
         }
     });
     found
+}
+
+/// The data types of `core` that refer to a machine, directly or through another data type.
+fn machine_data_types(core: &CoreProgram) -> Vec<&str> {
+    let mut late: BTreeSet<_> = core.machines.iter().map(|m| m.name.as_str()).collect();
+    let deps = build_data_dep_graph(&data_items(core), &late);
+    let mut out = Vec::new();
+    loop {
+        let next: Vec<&str> = deps
+            .iter()
+            .filter(|(name, edges)| !late.contains(*name) && edges.iter().any(|e| late.contains(e)))
+            .map(|(&name, _)| name)
+            .collect();
+        if next.is_empty() {
+            return out;
+        }
+        late.extend(next.iter().copied());
+        out.extend(next);
+    }
 }
 
 fn emit_data_decls_topo<'a>(

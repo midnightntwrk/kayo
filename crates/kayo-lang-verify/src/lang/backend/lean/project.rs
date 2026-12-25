@@ -3,7 +3,8 @@
 
 use super::cdc::{CdcBounds, CdcUnit, cdc_shard_units, unit_digest};
 use super::{
-    BackendOutput, CoreProgram, EmittedFile, LangError, LeanBackend, TypeCtx, emit_lean_test_main,
+    BackendOutput, CoreProgram, EmittedFile, LangError, LeanBackend, LeanProfile, LeanUnsupported,
+    check_lean_support, emit_lean_test_main,
     emit_world, expr::lean_str_lit, prelude,
 };
 use crate::lang::core_ir::DeclNamespace as Ns;
@@ -559,12 +560,13 @@ impl LeanBackend {
                 .ok_or_else(|| backend_error(&"non-UTF8 prelude path"))?,
         );
         let mut project = Project::new(core);
-        let types = TypeCtx::from_core(core);
-        emit_world(&mut project, core, &types)?;
+        let support =
+            check_lean_support(core, LeanProfile::Exec).map_err(LeanUnsupported::into_error)?;
+        emit_world(&mut project, core, &support)?;
         emit_lean_test_main(
             project.files.entry(project.main.clone()).or_default(),
             core,
-            &types,
+            &support.types,
         );
         let mut files = vec![];
         let mut add = |path: &str, contents: String| {

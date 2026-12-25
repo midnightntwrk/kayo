@@ -9,3 +9,4 @@ public import KayoPrelude.Prob
 public import KayoPrelude.Leak
 public import KayoPrelude.Hooks
 public import KayoPrelude.Tactics
+public import KayoPrelude.Rule

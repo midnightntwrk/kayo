@@ -7,7 +7,7 @@
 //! never masquerade as passing tests.
 
 use crate::lang::core_ir::{TestDecl, TypeExpr};
-use crate::lang::backend::lean::{batch_source, single_source};
+use crate::lang::backend::lean::{LeanClosingPolicy, batch_source, single_source};
 use crate::lang::backend::native::{
     NativeBackend, NativeEmitReport, check_native_idents, emit_batch_native_lib_with_limits,
     emit_shard_lib,
@@ -1518,7 +1518,7 @@ const LEAN_NAMESPACE_CLOSE: &str = "end KayoSpec\n";
 /// Runtime of rule bodies, emitted verbatim into every file that needs it. It adds methods to
 /// prelude types, which Lean finds only in the namespace of the type, so a shard declares it once
 /// beside the prelude.
-const LEAN_RULE_RUNTIME: &str = include_str!("backend/lean/Rule.lean");
+const LEAN_RULE_RUNTIME: &str = crate::lang::backend::lean::RULE_MONAD;
 
 /// Body of an emitted test file that can join a shard.
 struct LeanCase {
@@ -3976,7 +3976,7 @@ pub fn lean_toolchain_available() -> bool {
 
 /// Gated `Spec.lean` for the first test of `core`, and the length of its World-1 prefix.
 fn lean_test_source(core: &CoreProgram) -> Result<(String, usize), CanonicalOutcome> {
-    let core = super::backend::lean::lean_exec_program(core).map_err(|e| no_closed_program(&e))?;
+    let core = LeanClosingPolicy::Executable.close(core).map_err(|e| no_closed_program(&e))?;
     let (spec_lean, boundary) = single_source(&core).map_err(|e| CanonicalOutcome::Error {
         message: format!("LeanBackend::emit failed: {e}"),
     })?;
