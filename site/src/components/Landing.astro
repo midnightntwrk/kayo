@@ -1,0 +1,455 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import Logo from "./Logo.astro";
+import { config } from "virtual:nimbus/config";
+import { withBase } from "@cloudflare/nimbus-docs/runtime";
+
+const base = import.meta.env.BASE_URL;
+const href = (path: string) => withBase(path, base);
+const installCmd = "cargo build --release -p kayo-cli";
+const mcpUrl = new URL(href("/mcp"), config.site).href;
+
+const targets = [
+  {
+    id: "native",
+    label: "Native Rust",
+    file: "native/src/lib.rs",
+    meta: "Zero-interpreter AOT · #![no_std] · Wasm Component",
+    highlights: ["Typed tapes", "Checked arithmetic", "Session-typed states", "O(1) streaming queries", "wasm32 / Pulley"],
+    href: href("/verification/backends/"),
+  },
+  {
+    id: "lean",
+    label: "Lean 4",
+    file: "lean/Spec.lean",
+    meta: "Lean 4.37.0 · 0 sorry · 0 axioms · 0 native_decide",
+    highlights: ["Computable step_fn", "Inductive Step", "step_sound & complete", "Deterministic theorem", "KoreLean.Bridge"],
+    href: href("/kore/kore-in-lean/"),
+  },
+  {
+    id: "kore",
+    label: "Standard KORE",
+    file: "symbolic/definition.kore",
+    meta: "Reference-K 7.1.337 KORE · Native symbolic engine",
+    highlights: ["Sort & symbol parity", "Priority dispatch", "Simplification axioms", "Wasmtime hooks", "KoreLean replay"],
+    href: href("/kore/specification/"),
+  },
+  {
+    id: "z3",
+    label: "Z3 SMT",
+    file: "kayo dsl prove",
+    meta: "1-step M::steps laws · Guard disjointness · Overflow bounds",
+    highlights: ["Pure equational laws", "Inductive M::steps", "Pairwise disjointness", "Checked-int bounds", "Concrete counterexamples"],
+    href: href("/verification/smt-proving/"),
+  },
+] as const;
+
+const pillars = [
+  {
+    num: "01",
+    title: "One spec, five canonical legs",
+    body: "Author semantics once in kayo-lang and compile through a single sealed, span-free CoreProgram IR into CoreEval, Native Rust/WASM, Standard KORE, KoreLean, and Lean 4 with automated differential parity.",
+  },
+  {
+    num: "02",
+    title: "Atomic three-tape machines",
+    body: "Separate readonly inputs, read-write work tapes, and write-only emitted events. Simultaneous before => after rules eliminate imperative mutation bugs and compile to session-typed coroutines.",
+  },
+  {
+    num: "03",
+    title: "Certified proofs & SMT discharge",
+    body: "Discharge pure laws, 1-step M::steps invariants, rule guard disjointness, noninterference, and overflow bounds via Z3 — then lift full mechanized proofs in zero-sorry Lean 4.37.0.",
+  },
+  {
+    num: "04",
+    title: "Self-hosted language workbench",
+    body: "Every grammar block drives LR(1) parsing, lossless CST formatting (kayo fmt), LSP 3.17 (kayo lsp), VS Code & Neovim bundles, and mutation-driven conformance gates via kayo hillclimb.",
+  },
+] as const;
+
+const capabilityCards = [
+  {
+    name: "kayo-lang",
+    tag: "World 1 / World 2",
+    summary: "Pure total functions, linear & affine resources, atomic tape machines, one-shot effects, and bidirectional mapping/grammar codecs.",
+    href: href("/language/overview/"),
+  },
+  {
+    name: "SMT & Hillclimbing",
+    tag: "kayo hillclimb --gate",
+    summary: "Nine declarative specification assertions, conic mutation testing, content-hashed REVIEW.toml sign-offs, and Z3 counterexample replay.",
+    href: href("/verification/hillclimb/"),
+  },
+  {
+    name: "KORE & KoreLean",
+    tag: "Lean 4.37.0 · 2,918 cases",
+    summary: "Normative KORE model theory, 7 classified ends, certified certificate replay (Exec.verify), and zero-sorry Stage-3 proof bridges.",
+    href: href("/kore/specification/"),
+  },
+] as const;
+---
+
+<div class="ky-landing relative overflow-x-clip">
+  {/* Subtle Midnight cobalt horizon wash */}
+  <div class="ky-hero-wash pointer-events-none absolute inset-x-0 top-0 h-[32rem]" aria-hidden="true"></div>
+
+  {/* ---- Hero ---- */}
+  <section class="relative mx-auto max-w-[72rem] px-4 md:px-8 pt-14 pb-12 md:pt-22 md:pb-16">
+    <div class="max-w-3xl">
+      <p class="font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground mb-5 flex items-center gap-2.5">
+        <span class="inline-block h-px w-4 bg-primary" aria-hidden="true"></span>
+        <span>Rust &amp; Lean 4 · Executable Semantics Engine</span>
+      </p>
+
+      <h1 class="text-foreground font-semibold tracking-[-0.038em] leading-[1.03] text-[2.5rem] sm:text-[3.25rem] md:text-[3.85rem] mb-5">
+        One specification. Every obligation knocked out.
+      </h1>
+
+      <p class="text-base sm:text-lg leading-relaxed text-muted-foreground max-w-2xl mb-8">
+        Write executable semantics once in <code class="font-mono text-[0.92em] text-foreground/90 bg-muted px-1.5 py-0.5 rounded-sm border border-border">.kayo</code> — then compile to zero-interpreter Rust/WASM, standard KORE, Z3 SMT obligations, and zero-<code class="font-mono text-[0.92em] text-foreground/90 bg-muted px-1.5 py-0.5 rounded-sm border border-border">sorry</code> Lean 4 proofs.
+      </p>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <a
+          href={href("/getting-started/quickstart/")}
+          class="inline-flex items-center gap-2 h-10 px-4 rounded-lg bg-primary text-primary-foreground text-sm font-medium no-underline transition-colors hover:bg-primary-hover"
+        >
+          <span>Get Started</span>
+          <Icon name="ph:arrow-right" class="w-4 h-4" />
+        </a>
+
+        <a
+          href={href("/language/overview/")}
+          class="inline-flex items-center gap-2 h-10 px-4 rounded-lg border border-border bg-card text-foreground text-sm font-medium no-underline transition-colors hover:bg-accent hover:border-border-strong"
+        >
+          <span>Explore kayo-lang</span>
+        </a>
+
+        <div class="flex items-center gap-2 h-10 max-w-full rounded-lg border border-border bg-card ps-3.5 pe-1.5 font-mono text-xs text-muted-foreground">
+          <span class="text-brand select-none" aria-hidden="true">$</span>
+          <code class="truncate text-foreground/90 select-all">{installCmd}</code>
+          <button
+            type="button"
+            data-ky-copy={installCmd}
+            aria-label="Copy build command"
+            title="Copy build command"
+            class="inline-flex items-center justify-center h-7 px-2 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0"
+          >
+            <span data-ky-copy-label class="font-sans text-[0.75rem] font-medium">Copy</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  {/* ---- Interactive 4-Target Showcase ---- */}
+  <section aria-label="Multi-backend lowering showcase" class="relative mx-auto max-w-[72rem] px-4 md:px-8 pb-20 md:pb-28">
+    <div data-ky-showcase class="rounded-lg border border-border bg-card shadow-sm overflow-hidden">
+      {/* Top chrome bar with target switcher */}
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 sm:px-4">
+        <div role="tablist" aria-label="Target backend" class="flex items-center gap-1 -mb-px overflow-x-auto">
+          {targets.map((t, i) => (
+            <button
+              type="button"
+              role="tab"
+              id={`ky-tab-${t.id}`}
+              aria-selected={i === 0 ? "true" : "false"}
+              aria-controls={`ky-panel-${t.id}`}
+              tabindex={i === 0 ? "0" : "-1"}
+              data-ky-tab={t.id}
+              data-ky-meta={t.meta}
+              class:list={[
+                "relative px-3 py-2.5 font-mono text-xs font-medium tracking-tight transition-colors cursor-pointer border-b-2 whitespace-nowrap",
+                i === 0
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              ]}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <span data-ky-meta-display class="hidden md:inline font-mono text-[0.72rem] text-muted-foreground">
+          {targets[0].meta}
+        </span>
+      </div>
+
+      {/* Split panes: single source on the left, target output on the right */}
+      <div class="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-border">
+        <div class="min-w-0 flex flex-col">
+          <div class="flex items-center justify-between px-4 py-2 border-b border-border bg-muted/30 font-mono text-[0.72rem] text-muted-foreground">
+            <span>token_bank.kayo</span>
+            <span class="uppercase tracking-wider text-[0.65rem]">kayo-lang</span>
+          </div>
+          <div class="ky-code-pane flex-1 overflow-x-auto">
+            <slot name="source-kayo" />
+          </div>
+        </div>
+
+        <div class="min-w-0 flex flex-col bg-background/40">
+          {targets.map((t, i) => (
+            <div
+              id={`ky-panel-${t.id}`}
+              role="tabpanel"
+              aria-labelledby={`ky-tab-${t.id}`}
+              data-ky-panel={t.id}
+              hidden={i !== 0}
+              class="flex-1 flex flex-col min-w-0"
+            >
+              <div class="flex items-center justify-between px-4 py-2 border-b border-border bg-muted/30 font-mono text-[0.72rem] text-muted-foreground">
+                <span>{t.file}</span>
+                <span class="uppercase tracking-wider text-[0.65rem] text-brand">{t.label}</span>
+              </div>
+              <div class="ky-code-pane flex-1 overflow-x-auto">
+                {t.id === "native" && <slot name="out-native" />}
+                {t.id === "lean" && <slot name="out-lean" />}
+                {t.id === "kore" && <slot name="out-kore" />}
+                {t.id === "z3" && <slot name="out-z3" />}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Bottom target highlights bar */}
+      {targets.map((t, i) => (
+        <div
+          data-ky-footer={t.id}
+          hidden={i !== 0}
+          class="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/40 px-4 py-2.5 text-xs"
+        >
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[0.72rem] text-muted-foreground">
+            {t.highlights.map((h) => (
+              <span class="inline-flex items-center gap-1.5">
+                <span class="h-1 w-1 rounded-full bg-brand" aria-hidden="true"></span>
+                <span>{h}</span>
+              </span>
+            ))}
+          </div>
+          <a
+            href={t.href}
+            class="inline-flex items-center gap-1 font-mono text-[0.72rem] font-medium text-foreground hover:text-brand no-underline transition-colors shrink-0"
+          >
+            <span>{t.label} guide</span>
+            <Icon name="ph:arrow-right" class="w-3.5 h-3.5" />
+          </a>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  {/* ---- Core Pillars ---- */}
+  <section class="mx-auto max-w-[72rem] px-4 md:px-8 pb-20 md:pb-28">
+    <div class="mb-8">
+      <p class="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground mb-2">Architecture</p>
+      <h2 class="text-2xl sm:text-3xl font-semibold tracking-[-0.025em] text-foreground">
+        Built from first principles for executable formal methods.
+      </h2>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-px rounded-lg border border-border bg-border overflow-hidden">
+      {pillars.map((p) => (
+        <div class="bg-card p-6 sm:p-8 flex flex-col gap-3">
+          <span class="font-mono text-xs font-medium text-brand tracking-wider">{p.num}</span>
+          <h3 class="text-base sm:text-lg font-semibold tracking-[-0.015em] text-foreground m-0">
+            {p.title}
+          </h3>
+          <p class="text-sm leading-relaxed text-muted-foreground m-0">
+            {p.body}
+          </p>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  {/* ---- Explore Sections ---- */}
+  <section class="mx-auto max-w-[72rem] px-4 md:px-8 pb-20">
+    <div class="flex flex-wrap items-end justify-between gap-4 mb-8">
+      <div>
+        <p class="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground mb-2">Platform</p>
+        <h2 class="text-2xl sm:text-3xl font-semibold tracking-[-0.025em] text-foreground">
+          From surface grammar to kernel-checked proofs.
+        </h2>
+      </div>
+      <a
+        href={href("/reference/architecture/")}
+        class="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground no-underline transition-colors"
+      >
+        <span>Crate layering (L0–L6)</span>
+        <Icon name="ph:arrow-right" class="w-4 h-4" />
+      </a>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {capabilityCards.map((c) => (
+        <a
+          href={c.href}
+          class="group rounded-lg border border-border bg-card p-6 no-underline transition-colors hover:border-border-strong hover:bg-accent/40 flex flex-col justify-between gap-5"
+        >
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-base font-semibold text-foreground m-0">{c.name}</h3>
+              <Icon name="ph:arrow-up-right" class="w-4 h-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
+            </div>
+            <p class="font-mono text-xs text-brand m-0">{c.tag}</p>
+            <p class="text-sm leading-relaxed text-muted-foreground m-0">{c.summary}</p>
+          </div>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  {/* ---- Footer ---- */}
+  <footer class="border-t border-border">
+    <div class="mx-auto max-w-[72rem] px-4 md:px-8 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 text-xs text-muted-foreground">
+      <div class="flex items-center gap-2.5">
+        <Logo class="h-5 w-5 text-brand shrink-0" />
+        <span class="font-mono font-semibold tracking-[0.12em] uppercase text-foreground">KAYO</span>
+        <span class="text-border-strong" aria-hidden="true">·</span>
+        <span>Knocking Out Obligations · MIT / Apache-2.0</span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <a href={href("/getting-started/quickstart/")} class="text-muted-foreground hover:text-foreground no-underline transition-colors">Quickstart</a>
+        <a href={href("/language/overview/")} class="text-muted-foreground hover:text-foreground no-underline transition-colors">kayo-lang</a>
+        <a href={href("/kore/specification/")} class="text-muted-foreground hover:text-foreground no-underline transition-colors">KORE</a>
+        <a href={href("/reference/cli/")} class="text-muted-foreground hover:text-foreground no-underline transition-colors">CLI</a>
+        {config.github && (
+          <a href={config.github} target="_blank" rel="noopener" class="text-muted-foreground hover:text-foreground no-underline transition-colors">GitHub</a>
+        )}
+        <a href={href("/llms.txt")} class="font-mono text-muted-foreground hover:text-foreground no-underline transition-colors">llms.txt</a>
+        <button
+          type="button"
+          data-ky-copy={mcpUrl}
+          class="font-mono text-muted-foreground hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0"
+          title={`Copy MCP endpoint (${mcpUrl})`}
+        >
+          <span data-ky-copy-label>Copy MCP URL</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<style>
+  .ky-hero-wash {
+    background: radial-gradient(
+      ellipse 65% 58% at 18% 0%,
+      color-mix(in oklch, var(--nb-primary) 14%, transparent) 0%,
+      color-mix(in oklch, var(--nb-brand) 5%, transparent) 42%,
+      transparent 74%
+    );
+  }
+
+  .ky-code-pane :global(.nb-code-figure) {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .ky-code-pane :global(.nb-code-figure::before) {
+    display: none;
+  }
+
+  .ky-code-pane :global(.nb-code-figure > pre.astro-code),
+  .ky-code-pane :global(pre.astro-code) {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    padding: 1rem 1.25rem;
+    font-size: 0.8125rem;
+    line-height: 1.45rem;
+    background: transparent;
+  }
+</style>
+
+<script>
+  import { mount } from "@cloudflare/nimbus-docs/client";
+
+  mount("[data-ky-showcase]", (root) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-ky-tab]"));
+    const panels = Array.from(root.querySelectorAll<HTMLElement>("[data-ky-panel]"));
+    const footers = Array.from(root.querySelectorAll<HTMLElement>("[data-ky-footer]"));
+    const metaEl = root.querySelector<HTMLElement>("[data-ky-meta-display]");
+
+    const activate = (id: string) => {
+      for (const tab of tabs) {
+        const active = tab.dataset.kyTab === id;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+        tab.classList.toggle("border-primary", active);
+        tab.classList.toggle("text-foreground", active);
+        tab.classList.toggle("border-transparent", !active);
+        tab.classList.toggle("text-muted-foreground", !active);
+        if (active && metaEl && tab.dataset.kyMeta) {
+          metaEl.textContent = tab.dataset.kyMeta;
+        }
+      }
+      for (const panel of panels) {
+        panel.hidden = panel.dataset.kyPanel !== id;
+      }
+      for (const footer of footers) {
+        footer.hidden = footer.dataset.kyFooter !== id;
+      }
+    };
+
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => {
+        if (tab.dataset.kyTab) activate(tab.dataset.kyTab);
+      }, { signal });
+
+      tab.addEventListener("keydown", (event) => {
+        let next = -1;
+        if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = tabs.length - 1;
+        if (next >= 0) {
+          event.preventDefault();
+          const target = tabs[next];
+          if (target?.dataset.kyTab) {
+            activate(target.dataset.kyTab);
+            target.focus();
+          }
+        }
+      }, { signal });
+    });
+
+    return () => controller.abort();
+  });
+
+  mount(".ky-landing", (root) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    root.querySelectorAll<HTMLButtonElement>("[data-ky-copy]").forEach((btn) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      btn.addEventListener("click", async () => {
+        const text = btn.dataset.kyCopy;
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          const label = btn.querySelector<HTMLElement>("[data-ky-copy-label]");
+          if (label) {
+            const original = label.dataset.orig ?? label.textContent ?? "Copy";
+            label.dataset.orig = original;
+            label.textContent = "Copied";
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => {
+              label.textContent = original;
+            }, 1600);
+          }
+        } catch {
+          // Clipboard blocked; ignore silently.
+        }
+      }, { signal });
+    });
+
+    return () => controller.abort();
+  });
+</script>

@@ -1,0 +1,157 @@
+---
+title: Kayo
+description: Executable semantics, differential verification, SMT proving, and Lean 4 extraction from a single .kayo specification.
+mode: custom
+sidebar: false
+tableOfContents: false
+---
+
+import Landing from "@/components/Landing.astro";
+
+<Landing>
+  <div slot="source-kayo">
+```kayo
+// Atomic state machine with checked U64 arithmetic
+machine TokenBank {
+    tapes {
+        alice: U64,
+        bob: U64,
+        gas: U64,
+    }
+
+    rule transfer_one {
+        alice: a => a - 1,
+        bob:   b => b + 1,
+        gas:   g => g - 2,
+    } where {
+        requires a > 0;
+        requires g >= 2;
+    }
+}
+
+// 1-step inductive law: conservation + strict progress
+law conservation_and_progress:
+    forall [s1, s2] in TokenBank::steps.
+        (s1.tapes.alice + s1.tapes.bob
+            == s2.tapes.alice + s2.tapes.bob)
+        && (s2.tapes.gas < s1.tapes.gas);
+
+test bank_smoke {
+    let t = TokenBank::run({ alice: 3, bob: 7, gas: 10 });
+    assert(conservation_and_progress(t));
+    t.last.tapes
+}
+```
+  </div>
+
+  <div slot="out-native">
+```rust
+// Emitted by NativeLayer (zero-interpreter Rust / WASM)
+pub struct TokenBankTapes {
+    pub alice: Arc<u64>,
+    pub bob: Arc<u64>,
+    pub gas: Arc<u64>,
+}
+
+pub fn __kayo_step_TokenBank(
+    tapes: &TokenBankTapes,
+    state: &(),
+    hooks: &__KayoHooks,
+) -> Result<Option<(TokenBankTapes, (), Option<()>)>, &'static str> {
+    let (a, b, g) = (*tapes.alice, *tapes.bob, *tapes.gas);
+    if a > 0 && g >= 2 {
+        return Ok(Some((
+            TokenBankTapes {
+                alice: Arc::new(__kayo_sub(a, 1)?),
+                bob:   Arc::new(__kayo_add(b, 1)?),
+                gas:   Arc::new(__kayo_sub(g, 2)?),
+            },
+            *state,
+            None,
+        )));
+    }
+    Ok(None)
+}
+
+impl TokenBankTrace {
+    pub fn run_auto(tapes: TokenBankTapes, hooks: __KayoHooks)
+        -> Result<Self, &'static str> { /* ... */ }
+}
+```
+  </div>
+
+  <div slot="out-lean">
+```lean
+-- Emitted by LeanLayer (Lean 4.37.0, 0 sorry, 0 axioms)
+inductive TokenBankStep (hooks : __KayoHooks) :
+    TokenBankCfg → TokenBankLabel →
+    KayoStepOut TokenBankCfg Unit → Prop where
+  | auto {c out} (h : TokenBankAutoFrom hooks c 1 out) :
+      TokenBankStep hooks c .auto out
+
+theorem TokenBank_step_sound
+    (h : TokenBank_step_fn hooks c = .ok (c', ev)) :
+    TokenBankAutoStep hooks c ev c' :=
+  .auto (TokenBank_auto_from_sound h)
+
+theorem TokenBank_deterministic (hooks : __KayoHooks) :
+    Deterministic (TokenBankStepRel hooks) := by
+  rintro a b d ⟨_, h⟩ ⟨_, k⟩
+  exact (TokenBank_step_deterministic h k).1
+
+def law_conservation_and_progress : Prop :=
+  ∀ hooks c1 c2 ev0 ev lbl,
+    TokenBankStep hooks c1 lbl (.ok c2 ev) →
+    __kayo_law_conservation_and_progress hooks [
+      { tapes := c1.tapes, state := c1.state, event := ev0 },
+      { tapes := c2.tapes, state := c2.state, event := ev }
+    ] = Outcome.ok true
+```
+  </div>
+
+  <div slot="out-kore">
+```kore
+// Emitted by SymbolicLayer (Reference-K 7.1.337 KORE)
+symbol LblR'TokenBank'0{}(
+  SortVal{}, SortVal{}, SortVal{}, SortInt{}
+) : SortVal{} [function{}()]
+
+symbol LblRun'TokenBank{}(
+  SortVal{}, SortVal{}, SortVal{}, SortVal{}, SortInt{}
+) : SortVal{} [function{}()]
+
+axiom{R} \implies{R}(\top{R}(), \equals{SortVal{}, R}(
+  LblRunL'TokenBank'K{}(
+    LblStepOk{}(Vart2:SortVal{}, Vars2:SortVal{}, Vare2:SortVal{}),
+    Vart:SortVal{}, Vars:SortVal{}, Varacc:SortVal{},
+    Varh:SortVal{}, Vard:SortInt{}
+  ),
+  LblRunL'TokenBank{}(
+    Vart2:SortVal{}, Vars2:SortVal{}, Vare2:SortVal{},
+    Varh:SortVal{}, Vard:SortInt{}
+  )
+)) [priority{}("20")]
+```
+  </div>
+
+  <div slot="out-z3">
+```text
+$ kayo dsl prove token_bank.kayo
+
+dsl prove (Z3): 1 laws (0 proved, 1 refuted)
+              | 0 overlaps (0 z3-disjoint)
+              | bounds (2 safe, 1 possible-overflow)
+
+  [law Refuted] conservation_and_progress:
+    TokenBank::transfer_one counterexample:
+      alice = 2, bob = 18446744073709551614, gas = 2
+
+  [bounds warn] TokenBank::transfer_one (U64::Add):
+    alice = 1, bob = 18446744073709551615, gas = 2
+
+# Z3 immediately caught a U64::MAX overflow in `bob + 1`!
+# Adding `requires b < 18446744073709551615;` discharges
+# both the conservation law and all arithmetic bounds.
+```
+  </div>
+</Landing>

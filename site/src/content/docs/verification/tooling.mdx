@@ -1,0 +1,81 @@
+---
+title: Formatter, LSP & Workbench Tooling
+description: Lossless SyntaxArena CST formatting, polyglot LSP 3.17, semantic diffs, and compiler-owned diagnostics.
+---
+
+Kayo treats language tooling as a first-class compiler output rather than an afterthought. Both `kayo-lang` itself and every user-defined DSL with a `grammar` block share the same lossless `SyntaxArena` CST and incremental `DefDigest { I, S, T }` engine.
+
+## Self-checking CST formatter (`kayo fmt`)
+
+`kayo fmt` uses a 3-stage flat 8-byte `FmtOp` streaming pipeline over `SyntaxArena` + embedded AOT `KLT3` tables (for `kayo-lang`) or compiled `grammar` tables (for any `--spec` DSL). Rather than reflowing lines with a max-width Wadler-Lindig layout engine, it follows `gofmt`/`zig fmt` author-steered layout paired with structural `smashed-line` lints (`--expand-smashed`, `--sort-imports`).
+
+Every format run is guarded by a **6-part runtime self-checking oracle**:
+
+1. Re-parse validity
+2. Token-spelling fidelity (preserving `0xFF`, `|>`, bigint literals, raw slices)
+3. AST equivalence across separator edits
+4. Comment-attachment fidelity (Zero-Drop Trivia Conservation across `//`, `#`, `--`, `;`, `%`, `/* */`, `(* *)`, `{- -}`)
+5. Verbatim `kayo-fmt: off..on` region byte fidelity
+6. Zero-alloc streaming Pass-2 idempotence (`VerifySink`)
+
+```bash
+# Format changed files and fail if anything needs formatting
+kayo fmt --check --changed
+
+# Format a custom DSL declared in kayo.toml [[grammar]]
+kayo fmt --spec semantics/kayo-lang-ir/kayo.toml path/to/file.core
+
+# Machine-readable diagnostics and LintTextEdit quick-fixes
+kayo fmt --check --json path/to/file.kayo
+```
+
+A single-file atomic stat + BLAKE3 `CleanIndexStore` gives zero-read warm hits across clean files, and `kayo fmt` automatically excludes `driver = "source"` test corpora so raw parser fixtures are never mangled.
+
+## Language Server (`kayo lsp`) & 1-shot inspection (`kayo inspect`)
+
+`kayo lsp` and `kayo inspect` run on the same `wasm32`-clean `lang::ide` workspace engine:
+
+```bash
+# Start LSP 3.17 over stdio (native .kayo or custom --spec/--grammar)
+kayo lsp --stdio
+kayo lsp --stdio --spec path/to/kayo.toml --grammar MyGrammar
+
+# 1-shot structured inspection for humans or AI agents
+kayo inspect path/to/file.kayo
+```
+
+Incremental updates use Tarjan-SCC `DefDigest { interface, semantic, transitive }` plus `reverse_cone` early cutoff — editing a function body whose interface digest is unchanged avoids cascading downstream checks.
+
+## Semantic diffing (`kayo diff` & `kayo resolve`)
+
+Compare two versions of a specification at the declaration level rather than raw text lines:
+
+```bash
+# Declaration-level diff over DefDigest { I, S, T } + reverse-cone blast radius
+kayo diff old_spec/ new_spec/
+
+# Classify imported name changes as DropIn, Recheck, or Breaking
+kayo resolve old_spec/ new_spec/
+```
+
+## Compiler-owned diagnostics (`kayo explain`)
+
+Every static compiler refusal has a canonical `KY####` diagnostic code cross-checked against `semantics/kayo-lang/corpus/refusal-matrix.toml`:
+
+```bash
+# List all registered diagnostic codes
+kayo explain --list
+
+# Show detailed explanation and corpus-exercised refusal examples
+kayo explain KY0001
+```
+
+## Editor bundles (`kayo dsl editor-bundle`)
+
+Generate TextMate grammars, Tree-sitter `grammar.js` + `queries/highlights.scm`, VS Code extensions, and Neovim plugins from any `grammar` block:
+
+```bash
+kayo dsl editor-bundle path/to/kayo.toml --out editors --ext .mydsl
+```
+
+`kayo hillclimb --gate` validates generated TextMate and Tree-sitter bundles directly against Purdom '72 synthesized grammar sentences (`verify_tooling_with_purdom`), checking DFA word boundaries, scope priority, comment rules, and balanced `highlights.scm` S-expressions.

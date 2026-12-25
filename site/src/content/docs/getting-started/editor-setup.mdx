@@ -1,0 +1,70 @@
+---
+title: Editor & IDE Setup
+description: Configure VS Code, Neovim, kayo lsp, and kayo fmt for kayo-lang or any user-defined grammar DSL.
+---
+
+Kayo ships a unified language workbench built directly on its lossless `SyntaxArena` CST and `DefDigest { I, S, T }` incremental engine. Every editor capability works both for `.kayo` itself and for any user-defined DSL that declares a `grammar` block.
+
+## VS Code syntax highlighting
+
+A generated VS Code extension for `.kayo` lives in `editors/vscode/kayo-lang/`. Symlink it into your local extensions folder so regenerations update in place:
+
+```bash
+ln -sfn "$(pwd)/editors/vscode/kayo-lang" \
+  ~/.vscode/extensions/kayo-generated.kayo-lang-syntax-0.1.0
+```
+
+Reload VS Code (`Developer: Reload Window`) to activate highlighting. Whenever you edit `semantics/kayo-lang/spec/syntax.kayo`, regenerate the bundles:
+
+```bash
+kayo dsl editor-bundle semantics/kayo-lang/spec/kayo.toml --out editors --ext .kayo
+```
+
+## Generating bundles for custom DSLs
+
+Any `.kayo` file or `kayo.toml` project containing a `grammar` block can emit ready-to-install VS Code (TextMate `.tmLanguage.json` + `language-configuration.json`) and Neovim (Tree-sitter `grammar.js` + `queries/highlights.scm` + `plugin/*.lua`) bundles:
+
+```bash
+kayo dsl editor-bundle path/to/kayo.toml --out editors --ext .mydsl
+```
+
+## Language Server (`kayo lsp`)
+
+Launch the LSP 3.17 server over stdio:
+
+```bash
+# Default mode: kayo-lang (.kayo)
+kayo lsp --stdio
+
+# Polyglot mode: serve any user grammar defined in a spec
+kayo lsp --stdio --spec path/to/kayo.toml --grammar MyGrammar
+```
+
+`kayo lsp` provides:
+
+- Live diagnostics, `O(log N)` hover, and go-to-definition over `SyntaxArena`
+- Full-document and UTF-16 `rangeFormatting` (including resilient formatting on broken files)
+- Code actions (`smashed-line` expansion quick-fix and `source.organizeImports`)
+- Incremental invalidation via `DefDigest { interface, semantic, transitive }` and reverse-cone early cutoff
+
+## Formatter (`kayo fmt`)
+
+Kayo includes an author-steered, `zig fmt`-style formatter backed by a 6-part runtime self-checking oracle (re-parse, token-spelling fidelity, AST equivalence, comment-attachment fidelity, verbatim `// kayo-fmt: off..on` fidelity, and Pass-2 idempotence):
+
+```bash
+# Format files in place
+kayo fmt path/to/spec/
+
+# Check formatting without modifying files
+kayo fmt --check --changed
+
+# Format via stdin (for editor format-on-save hooks)
+kayo fmt --stdin --stdin-filepath path/to/file.kayo
+
+# Format a custom DSL using its own grammar + format { ... } block
+kayo fmt --spec semantics/kayo-lang-ir/kayo.toml --grammar CoreDump file.core
+```
+
+<Aside type="tip">
+Use `// kayo-fmt: off` and `// kayo-fmt: on` (or your DSL's native comment syntax) to preserve hand-aligned tables verbatim. Kayo's oracle verifies byte-for-byte preservation of every verbatim region.
+</Aside>

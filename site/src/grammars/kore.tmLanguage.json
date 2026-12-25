@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "KORE",
+  "scopeName": "source.kore",
+  "patterns": [
+    {
+      "match": "//[^\\n]*",
+      "name": "comment.line.double-slash.kore"
+    },
+    {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block.kore"
+    },
+    {
+      "match": "\"(?:[^\"\\\\]|\\\\.)*\"",
+      "name": "string.quoted.double.kore"
+    },
+    {
+      "match": "\\\\(?:top|bottom|not|and|or|implies|iff|exists|forall|mu|nu|ceil|floor|equals|in|next|rewrites|dv|left-assoc|right-assoc)\\b",
+      "name": "keyword.operator.logical.kore"
+    },
+    {
+      "match": "\\b(?:module|endmodule|import|sort|hooked-sort|symbol|hooked-symbol|alias|axiom|claim|where)\\b",
+      "name": "keyword.control.kore"
+    },
+    {
+      "match": "\\bSort[A-Za-z0-9'_-]*\\b",
+      "name": "entity.name.type.kore"
+    },
+    {
+      "match": "\\bLbl[A-Za-z0-9'_-]*\\b",
+      "name": "entity.name.function.kore"
+    },
+    {
+      "match": "\\b(?:Var|@)[A-Za-z0-9'_-]*\\b",
+      "name": "variable.other.kore"
+    },
+    {
+      "match": "\\b(?:constructor|functional|total|injective|function|simplification|priority|owise|main|hook|subsort|assoc|comm|idem|unit|element|concat|format|symbol-overload)\\b",
+      "name": "meta.attribute.kore"
+    },
+    {
+      "match": ":=",
+      "name": "keyword.operator.assignment.kore"
+    }
+  ]
+}
