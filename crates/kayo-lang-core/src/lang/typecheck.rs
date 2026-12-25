@@ -4426,7 +4426,9 @@ impl<'a> TypeChecker<'a, '_> {
                 ..
             } => {
                 let es = args.as_deref().unwrap_or_default();
-                if args.is_none() && signature(ns, op, 0).is_some() {
+                if args.is_none()
+                    && (signature(ns, op, 0).is_some() || self.effect(ns, op).is_some())
+                {
                     return Err(mismatch(sp, format!("expected arguments for {ns}::{op}")));
                 }
                 let sig = self.qualified(ns, op, es.len(), explicit_type_args, sp)?;
@@ -5088,6 +5090,32 @@ mod refinement_tests {
             Some("type-mismatch")
         );
         assert_eq!(refused("#[decreases(n)] fn f(n: U64) -> U64 { n }"), None);
+    }
+
+    #[test]
+    fn bare_nullary_effect_call_is_refused() {
+        assert_eq!(
+            refused(
+                "effect Clk { fn tick() -> Int; }
+                 machine M [Clk] { tapes { x: Int } rule r() { x: _ => Clk::tick } }"
+            ),
+            Some("type-mismatch")
+        );
+        assert_eq!(
+            refused(
+                "effect Clk { fn tick() -> Int; }
+                 machine M [Clk] { tapes { x: Int } rule r() { x: _ => Clk::tick() } }"
+            ),
+            None
+        );
+        assert_eq!(
+            refused("fn f() -> Map<Int, Int> { Map::empty }"),
+            Some("type-mismatch")
+        );
+        assert_eq!(
+            refused("enum E { Unit } fn f() -> E { E::Unit }"),
+            None
+        );
     }
 }
 

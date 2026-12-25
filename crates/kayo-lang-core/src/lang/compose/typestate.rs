@@ -11,7 +11,7 @@ use super::synth::{
 };
 use super::{SubmachineContext, TapeKind, rule_is_guarded, state_enum_name};
 use crate::lang::ast::{
-    Expr, FieldPat, Pat, RuleDecl, StateExpr, StatePat, TypeExpr, WhereClause,
+    Expr, FieldPat, Pat, RuleDecl, StateExpr, StatePat, TypeExpr, VariantKind, WhereClause,
 };
 use crate::lang::check::state_pat_name;
 use crate::lang::core_ir::CoreTape;
@@ -710,10 +710,23 @@ fn try_lower_submachine_diff_pat(
         } if is_source_name(enum_name, mname, ctx.machines) => {
             let mut s = BTreeSet::new();
             s.insert(variant.clone());
+            let payload_tys = m.states.iter().find(|st| st.name == *variant).and_then(|st| {
+                match &st.kind {
+                    VariantKind::Tuple(tys) => Some(tys.as_slice()),
+                    _ => None,
+                }
+            });
+            let lowered_args = args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| {
+                    lower_submachine_payload_pat(arg, payload_tys.and_then(|tys| tys.get(i)), ctx)
+                })
+                .collect();
             let inner = Pat::Ctor {
                 enum_name: state_enum,
                 variant: variant.clone(),
-                args: args.clone(),
+                args: lowered_args,
                 span: *span,
             };
             let struct_pat = Pat::Struct {
@@ -731,10 +744,32 @@ fn try_lower_submachine_diff_pat(
         } if is_source_name(enum_name, mname, ctx.machines) => {
             let mut s = BTreeSet::new();
             s.insert(variant.clone());
+            let payload_fields = m.states.iter().find(|st| st.name == *variant).and_then(|st| {
+                match &st.kind {
+                    VariantKind::Struct(fs) => Some(fs.as_slice()),
+                    _ => None,
+                }
+            });
+            let lowered_fields = fields
+                .iter()
+                .map(|f| match f {
+                    FieldPat::Named(fname, fpat) => {
+                        let fty = payload_fields
+                            .and_then(|fs| fs.iter().find(|fd| fd.name == *fname))
+                            .map(|fd| &fd.ty);
+                        FieldPat::Named(
+                            fname.clone(),
+                            lower_submachine_payload_pat(fpat, fty, ctx),
+                        )
+                    }
+                    FieldPat::Shorthand(fname) => FieldPat::Shorthand(fname.clone()),
+                    FieldPat::Rest => FieldPat::Rest,
+                })
+                .collect();
             let inner = Pat::CtorStruct {
                 enum_name: state_enum,
                 variant: variant.clone(),
-                fields: fields.clone(),
+                fields: lowered_fields,
                 span: *span,
             };
             let struct_pat = Pat::Struct {
@@ -752,8 +787,105 @@ fn try_lower_submachine_diff_pat(
     }
 }
 
+fn lower_submachine_payload_pat(
+    pat: &Pat,
+    ty: Option<&TypeExpr>,
+    ctx: &SubmachineContext<'_>,
+) -> Pat {
+    if let Some(ty) = ty {
+        if let TypeExpr::MachineStates(inner, _) = ty {
+            return lower_submachine_payload_pat(pat, Some(inner), ctx);
+        }
+        match type_to_kind(ty, ctx) {
+            TapeKind::SubMachine(inner_m) => {
+                if let Some((lp, _)) = try_lower_submachine_diff_pat(pat, &inner_m, ctx) {
+                    return lp;
+                }
+                match pat {
+                    Pat::Or(a, b, span) => {
+                        return Pat::Or(
+                            Box::new(lower_submachine_payload_pat(a, Some(ty), ctx)),
+                            Box::new(lower_submachine_payload_pat(b, Some(ty), ctx)),
+                            *span,
+                        );
+                    }
+                    Pat::At(v, inner, span) => {
+                        return Pat::At(
+                            v.clone(),
+                            Box::new(lower_submachine_payload_pat(inner, Some(ty), ctx)),
+                            *span,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            TapeKind::OptSubMachine(_) | TapeKind::OptTuple(_) => match (pat, ty) {
+                (Pat::Some(inner, span), TypeExpr::Option(inner_ty)) => {
+                    return Pat::Some(
+                        Box::new(lower_submachine_payload_pat(inner, Some(inner_ty), ctx)),
+                        *span,
+                    );
+                }
+                (Pat::At(v, inner, span), _) => {
+                    return Pat::At(
+                        v.clone(),
+                        Box::new(lower_submachine_payload_pat(inner, Some(ty), ctx)),
+                        *span,
+                    );
+                }
+                (Pat::Or(a, b, span), _) => {
+                    return Pat::Or(
+                        Box::new(lower_submachine_payload_pat(a, Some(ty), ctx)),
+                        Box::new(lower_submachine_payload_pat(b, Some(ty), ctx)),
+                        *span,
+                    );
+                }
+                _ => {}
+            },
+            TapeKind::Tuple(_) => match (pat, ty) {
+                (Pat::Tuple(a, b, more, span), TypeExpr::Tuple(ta, tb, _)) => {
+                    return Pat::Tuple(
+                        Box::new(lower_submachine_payload_pat(a, Some(ta), ctx)),
+                        Box::new(lower_submachine_payload_pat(b, Some(tb), ctx)),
+                        *more,
+                        *span,
+                    );
+                }
+                (Pat::TupleList(ps, span), TypeExpr::Tuple(..)) => {
+                    let mut tys = Vec::new();
+                    flatten_tuple_ty(ty, &mut tys);
+                    let lowered = ps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| lower_submachine_payload_pat(p, tys.get(i), ctx))
+                        .collect();
+                    return Pat::TupleList(lowered, *span);
+                }
+                (Pat::At(v, inner, span), _) => {
+                    return Pat::At(
+                        v.clone(),
+                        Box::new(lower_submachine_payload_pat(inner, Some(ty), ctx)),
+                        *span,
+                    );
+                }
+                (Pat::Or(a, b, span), _) => {
+                    return Pat::Or(
+                        Box::new(lower_submachine_payload_pat(a, Some(ty), ctx)),
+                        Box::new(lower_submachine_payload_pat(b, Some(ty), ctx)),
+                        *span,
+                    );
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    lowered_pat(pat, ctx)
+}
+
 fn type_to_kind(ty: &TypeExpr, ctx: &SubmachineContext<'_>) -> TapeKind {
     match ty {
+        TypeExpr::MachineStates(inner, _) => type_to_kind(inner, ctx),
         TypeExpr::Named(m, args) => {
             if let Some(m) = submachine(m, args, ctx.machines) {
                 return TapeKind::SubMachine(m);
@@ -2687,5 +2819,101 @@ fn lower_type_for_submachines(ty: &TypeExpr, ctx: &SubmachineContext<'_>) -> Typ
             *more,
         ),
         _ => ty.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::core_ir::{CoreFieldPat, CorePat};
+
+    fn pat_contains_unlowered_enum(pat: &CorePat, name: &str) -> bool {
+        match pat {
+            CorePat::Ctor {
+                enum_name, args, ..
+            } => enum_name == name || args.iter().any(|p| pat_contains_unlowered_enum(p, name)),
+            CorePat::CtorStruct {
+                enum_name, fields, ..
+            } => {
+                enum_name == name
+                    || fields.iter().any(|f| {
+                        matches!(f, CoreFieldPat::Named(_, p) if pat_contains_unlowered_enum(p, name))
+                    })
+            }
+            CorePat::Struct { fields, .. } => fields.iter().any(|f| {
+                matches!(f, CoreFieldPat::Named(_, p) if pat_contains_unlowered_enum(p, name))
+            }),
+            CorePat::At(_, p)
+            | CorePat::Some(p)
+            | CorePat::Ok(p)
+            | CorePat::Err(p)
+            | CorePat::ListSingle(p) => pat_contains_unlowered_enum(p, name),
+            CorePat::Or(a, b) | CorePat::Tuple(a, b) | CorePat::ListCons { head: a, tail: b } => {
+                pat_contains_unlowered_enum(a, name) || pat_contains_unlowered_enum(b, name)
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn nested_submachine_patterns_in_diff_pat_are_lowered() {
+        let src = r"
+machine Inner {
+    tapes { x: Int }
+    states { Idle, Active(Int) }
+    rule go() : Idle -> Active(1) { x: v => v + 1 }
+}
+
+machine Mid {
+    tapes { n: Int }
+    states {
+        Empty,
+        Holding(Inner),
+        Wrapped { child: Inner, tag: Int },
+        Opt(Option<Inner>),
+        Pair((Inner, Int))
+    }
+    rule hold(i: Inner) : Empty -> Holding(i) { n: v => v }
+    rule wrap(i: Inner) : Empty -> Wrapped { child: i, tag: 7 } { n: v => v }
+    rule opt(i: Inner) : Empty -> Opt(Option::Some(i)) { n: v => v }
+    rule pair(i: Inner) : Empty -> Pair((i, 3)) { n: v => v }
+}
+
+machine Outer {
+    tapes { m: Mid, out: Int }
+    states { S0, S1 }
+    rule r_tuple() : S0 -> S1 {
+        m: Mid::Holding(Inner::Active(v)) => m,
+        out: _ => v,
+    }
+    rule r_struct() : S0 -> S1 {
+        m: Mid::Wrapped { child: Inner::Idle, tag } => m,
+        out: _ => tag,
+    }
+    rule r_opt() : S0 -> S1 {
+        m: Mid::Opt(Option::Some(Inner::Active(v))) => m,
+        out: _ => v,
+    }
+    rule r_pair() : S0 -> S1 {
+        m: Mid::Pair((Inner::Idle, k)) => m,
+        out: _ => k,
+    }
+}
+";
+        let core = crate::lang::elaborate_spec(src).expect("nested submachine diff patterns seal");
+        let outer = core
+            .machines
+            .iter()
+            .find(|m| m.name == "Outer")
+            .expect("Outer machine");
+        for rule in &outer.rules {
+            for diff in &rule.diffs {
+                assert!(
+                    !pat_contains_unlowered_enum(&diff.pat, "Inner"),
+                    "rule {} still contains unlowered Inner pattern: {:?}",
+                    rule.name,
+                    diff.pat
+                );
+            }
+        }
     }
 }

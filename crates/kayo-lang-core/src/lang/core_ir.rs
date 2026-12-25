@@ -1005,6 +1005,8 @@ pub struct CoreProgram {
     #[serde(skip)]
     digests: Option<std::sync::Arc<super::core_hash::CoreDigestTable>>,
     #[serde(skip)]
+    inherited_recursion: Option<Arc<BTreeMap<String, RecursionClass>>>,
+    #[serde(skip)]
     executable: ExecutableCache,
     #[serde(skip)]
     lean_structural: LeanStructuralCache,
@@ -1100,8 +1102,8 @@ impl CoreProgram {
         recursion: &BTreeMap<String, RecursionClass>,
     ) -> Result<Self, super::LangError> {
         Self::refresh_mutated_grammars(&self.data.grammars, &mut data.grammars);
-        let sealed = Self::seal_with_table(data, false, None, Some(recursion))?;
-        // The closed form of a closed program is the program itself.
+        let sealed =
+            Self::seal_with_table(data, false, None, Some(Arc::new(recursion.clone())))?;
         let _ = sealed.executable.0.set(Ok(None));
         Ok(sealed)
     }
@@ -1142,7 +1144,7 @@ impl CoreProgram {
         mut data: CoreProgramData,
         build_smt_plan: bool,
         precomputed: Option<super::core_hash::CoreDigestTable>,
-        inherited: Option<&BTreeMap<String, RecursionClass>>,
+        inherited: Option<Arc<BTreeMap<String, RecursionClass>>>,
     ) -> Result<Self, super::LangError> {
         super::lower::order_and_check_const_cycles(&mut data)?;
         super::const_eval::refresh_nat_values(&mut data);
@@ -1169,17 +1171,31 @@ impl CoreProgram {
         data.semantic_digest = table.world1_digest.to_string();
         data.fn_effects = analysis.fn_effects;
         data.fn_recursion = analysis.fn_recursion;
-        for (name, class) in &mut data.fn_recursion {
-            if *class == RecursionClass::Divergent
-                && let Some(admitted) = inherited.and_then(|classes| classes.get(name))
-            {
-                class.clone_from(admitted);
+        let inherited_recursion = if let Some(classes) = inherited {
+            let mut used = BTreeMap::new();
+            for (name, class) in &mut data.fn_recursion {
+                if *class == RecursionClass::Divergent
+                    && let Some(admitted) = classes.get(name)
+                {
+                    class.clone_from(admitted);
+                    used.insert(name.clone(), admitted.clone());
+                }
             }
-        }
+            if used.is_empty() {
+                None
+            } else if *classes == used {
+                Some(classes)
+            } else {
+                Some(Arc::new(used))
+            }
+        } else {
+            None
+        };
         super::analyze::compute_module_digests_with_table(&mut data, &table);
         let mut sealed = Self {
             data,
             digests: Some(table),
+            inherited_recursion,
             executable: ExecutableCache::default(),
             lean_structural: LeanStructuralCache::default(),
         };
@@ -1280,6 +1296,28 @@ impl CoreProgram {
         }
     }
 
+    fn unchanged_inherited_recursion(
+        &self,
+        draft: &CoreProgramData,
+    ) -> Option<Arc<BTreeMap<String, RecursionClass>>> {
+        let inherited = self.inherited_recursion.as_ref()?;
+        let mut kept = BTreeMap::new();
+        for (name, class) in inherited.iter() {
+            let old = self.data.fns.iter().find(|f| f.name == *name);
+            let new = draft.fns.iter().find(|f| f.name == *name);
+            if old.is_some() && old == new {
+                kept.insert(name.clone(), class.clone());
+            }
+        }
+        if kept.is_empty() {
+            None
+        } else if kept.len() == inherited.len() {
+            Some(Arc::clone(inherited))
+        } else {
+            Some(Arc::new(kept))
+        }
+    }
+
     /// Apply a controlled transformation to a cloned [`CoreProgramData`] and re-seal it,
     /// verifying all Core-IR invariants and recomputing digests, effects, and SMT plans.
     ///
@@ -1294,7 +1332,8 @@ impl CoreProgram {
         edit(&mut draft);
         self.refresh_type_index_consts(&mut draft)?;
         Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
-        Self::seal(draft)
+        let inherited = self.unchanged_inherited_recursion(&draft);
+        Self::seal_with_table(draft, true, None, inherited)
     }
 
     /// Same as [`CoreProgram::try_reseal`], leaving the SMT plan without laws, bounds and pairs.
@@ -1313,7 +1352,8 @@ impl CoreProgram {
         mutate(&mut draft);
         self.refresh_type_index_consts(&mut draft)?;
         Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
-        Self::seal_with_options(draft, false)
+        let inherited = self.unchanged_inherited_recursion(&draft);
+        Self::seal_with_table(draft, false, None, inherited)
     }
 
     /// Same contract and result as [`CoreProgram::try_reseal`],
@@ -1343,7 +1383,8 @@ impl CoreProgram {
             let changed = super::core_hash::changed_decl_keys(&self.data, &draft);
             super::core_hash::compute_digest_table_delta(&draft, old, &changed)
         });
-        Self::seal_with_table(draft, true, delta, None)
+        let inherited = self.unchanged_inherited_recursion(&draft);
+        Self::seal_with_table(draft, true, delta, inherited)
     }
 
     /// Return a verified [`CoreProgram`] with replaced World-2 `tests` while preserving World-1
@@ -1358,6 +1399,7 @@ impl CoreProgram {
         Ok(Self {
             data: draft,
             digests: self.digests.clone(),
+            inherited_recursion: self.inherited_recursion.clone(),
             executable: ExecutableCache::default(),
             lean_structural: LeanStructuralCache::default(),
         })
@@ -1777,5 +1819,104 @@ grammar SiblingG: NumLex <-> NumAst {
         );
         // Original CoreProgram's cached runtime must remain completely untouched.
         assert_eq!(core.grammars[0].fmt_policy_blake3(), orig_policy);
+    }
+
+    #[test]
+    fn executable_reseal_preserves_inherited_recursion_without_masking_new_divergence() {
+        let src = r"
+#[decreases(k)]
+fn swap<const A: Nat, const B: Nat>(k: U8) -> Int {
+    if (k == 0) { A } else { swap::<B, A>(k - 1) }
+}
+fn plain(x: Int) -> Int { x }
+test t { swap::<1, 2>(3) + plain(1) }
+";
+        let parsed = crate::lang::parser::parse_program(src).expect("parse");
+        let core = crate::lang::check_and_elaborate(&parsed).expect("elaborate");
+        let exe = core.executable().expect("closes");
+
+        exe.try_reseal(|_| {}).expect("try_reseal preserves inherited recursion");
+        exe.try_reseal_without_smt_plan(|_| {})
+            .expect("try_reseal_without_smt_plan preserves inherited recursion");
+        exe.reseal_delta(|_| {})
+            .expect("reseal_delta preserves inherited recursion");
+        exe.with_tests(vec![])
+            .expect("with_tests")
+            .try_reseal(|_| {})
+            .expect("try_reseal after with_tests preserves inherited recursion");
+
+        let make_plain_diverge = |d: &mut super::CoreProgramData| {
+            let f = d
+                .fns
+                .iter_mut()
+                .find(|f| f.name == "plain")
+                .expect("plain fn");
+            let x_var = super::CoreExpr::Var(
+                super::VarId {
+                    id: f.params[0].id,
+                    name_hint: f.params[0].name.clone(),
+                },
+                super::CoreTy::Int(super::IntWidth::Int),
+            );
+            f.body = super::CoreExpr::Call {
+                builtin: None,
+                target: super::CalleeTarget::Fn("plain".to_owned()),
+                callee: "plain".to_owned(),
+                generic_args: Vec::new(),
+                args: vec![x_var],
+                result_ty: super::CoreTy::Int(super::IntWidth::Int),
+            };
+        };
+        let err_exe = exe
+            .try_reseal(make_plain_diverge)
+            .expect_err("newly divergent non-inherited fn in executable must be refused");
+        assert_eq!(err_exe.refusal_code(), Some("non-terminating-recursion"));
+
+        let err_core = core
+            .try_reseal(make_plain_diverge)
+            .expect_err("newly divergent fn in base program must be refused");
+        assert_eq!(err_core.refusal_code(), Some("non-terminating-recursion"));
+
+        let break_swap = |d: &mut super::CoreProgramData| {
+            let f = d
+                .fns
+                .iter_mut()
+                .find(|f| f.name == "swap__1__2")
+                .expect("swap__1__2 fn");
+            f.decreases = None;
+            let k_var = super::CoreExpr::Var(
+                super::VarId {
+                    id: f.params[0].id,
+                    name_hint: f.params[0].name.clone(),
+                },
+                super::CoreTy::Int(super::IntWidth::U8),
+            );
+            f.body = super::CoreExpr::Call {
+                builtin: None,
+                target: super::CalleeTarget::Fn("swap__2__1".to_owned()),
+                callee: "swap__2__1".to_owned(),
+                generic_args: Vec::new(),
+                args: vec![k_var],
+                result_ty: super::CoreTy::Int(super::IntWidth::Int),
+            };
+        };
+        assert_eq!(
+            exe.try_reseal(break_swap)
+                .expect_err("mutating inherited fn to diverge must be refused by try_reseal")
+                .refusal_code(),
+            Some("non-terminating-recursion")
+        );
+        assert_eq!(
+            exe.try_reseal_without_smt_plan(break_swap)
+                .expect_err("mutating inherited fn to diverge must be refused by try_reseal_without_smt_plan")
+                .refusal_code(),
+            Some("non-terminating-recursion")
+        );
+        assert_eq!(
+            exe.reseal_delta(break_swap)
+                .expect_err("mutating inherited fn to diverge must be refused by reseal_delta")
+                .refusal_code(),
+            Some("non-terminating-recursion")
+        );
     }
 }

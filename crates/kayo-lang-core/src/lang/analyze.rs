@@ -1163,13 +1163,32 @@ fn expr_names(expr: &Expr, out: &mut BTreeSet<String>) {
         Expr::Var(v, _) => {
             out.insert(v.name_hint.clone());
         }
+        Expr::Const(name, _) | Expr::ConstParam { name, .. } => {
+            out.insert(name.clone());
+        }
         Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => pat_names(pat, out),
         Expr::Match { arms, .. } => arms.iter().for_each(|(pat, _)| pat_names(pat, out)),
         Expr::ListFold { acc_var, elem_var, .. } => {
             out.extend([acc_var.name_hint.clone(), elem_var.name_hint.clone()]);
         }
-        Expr::Quantifier { var, .. } => {
-            out.insert(var.name_hint.clone());
+        Expr::Quantifier { var, list_id, .. } => {
+            out.extend([var.name_hint.clone(), list_id.name_hint.clone()]);
+        }
+        Expr::TemporalMatch { s1, mid, s2, clauses, .. } => {
+            out.extend([
+                s1.name_hint.clone(),
+                mid.name_hint.clone(),
+                s2.name_hint.clone(),
+            ]);
+            for clause in clauses {
+                match clause {
+                    super::core_ir::QueryClause::Requires(_) => {}
+                    super::core_ir::QueryClause::RequiresForall { var, list_id, .. } => {
+                        out.extend([var.name_hint.clone(), list_id.name_hint.clone()]);
+                    }
+                    super::core_ir::QueryClause::Let(pat, _) => pat_names(pat, out),
+                }
+            }
         }
         _ => {}
     }
@@ -1816,5 +1835,64 @@ mod termination_ids {
             "enum Peano { Z, S(Peano) }
              fn h(n: Peano) -> U8 { let n = Peano::S(n); match n { Peano::Z => 0, Peano::S(m) => h(m) } }",
         );
+    }
+
+    #[test]
+    fn hoisted_let_name_collision_covers_const_quantifier_and_temporal_match() {
+        let members = |src: &str| -> Vec<Vec<String>> {
+            let core = crate::lang::elaborate_spec(src).expect("elaborate");
+            core.lean_structural_sccs()
+                .iter()
+                .map(|scc| scc.members.iter().map(|(n, _)| n.clone()).collect())
+                .collect()
+        };
+
+        let const_collide = "enum Tree { Leaf, Kids(List<Tree>) }
+            const ts: Int = 1;
+            fn f(t: Tree) -> Int { let y = ts; match t { Tree::Kids(ts) => g(ts) + y, _ => 0 } }
+            fn g(xs: List<Tree>) -> Int { match xs { [] => 0, [h, tl @ ..] => f(h) + g(tl) } }";
+        assert!(members(const_collide).is_empty(), "const name collides with arm binder");
+
+        let quant_collide = "enum Tree { Leaf, Kids(List<Tree>) }
+            fn f(ts: List<Int>, t: Tree) -> Int {
+                let ok = (forall e in ts. e >= 0);
+                match t { Tree::Kids(ts) => if ok { g(ts) } else { 0 }, _ => 0 }
+            }
+            fn g(xs: List<Tree>) -> Int { match xs { [] => 0, [h, tl @ ..] => f([], h) + g(tl) } }";
+        assert!(members(quant_collide).is_empty(), "quantifier list_id collides with arm binder");
+
+        for binder in ["s1", "mid", "s2", "loc", "elem"] {
+            let temporal_collide = format!(
+                "enum Tree {{ Leaf, Kids(List<Tree>) }}
+                 machine M {{ tapes {{ n: Int }} rule tick() {{ n: v => v + 1 }} }}
+                 fn f(tr: Trace<M>, t: Tree) -> Int {{
+                     let hit = match (tr) {{
+                         [.., s1, mid @ .., s2, ..] where {{
+                             let loc = 0;
+                             requires forall elem in mid. elem.tapes.n >= loc;
+                         }} => true,
+                         _ => false,
+                     }};
+                     match t {{ Tree::Kids({binder}) => if hit {{ g(tr, {binder}) }} else {{ 0 }}, _ => 0 }}
+                 }}
+                 fn g(tr: Trace<M>, xs: List<Tree>) -> Int {{
+                     match xs {{ [] => 0, [h, tl @ ..] => f(tr, h) + g(tr, tl) }}
+                 }}"
+            );
+            assert!(
+                members(&temporal_collide).is_empty(),
+                "temporal match binder `{binder}` collides with arm binder"
+            );
+        }
+
+        let mut names = std::collections::BTreeSet::new();
+        super::expr_names(
+            &crate::lang::core_ir::CoreExpr::ConstParam {
+                name: "N".to_owned(),
+                ty: crate::lang::core_ir::CoreTy::Int(crate::lang::core_ir::IntWidth::Int),
+            },
+            &mut names,
+        );
+        assert!(names.contains("N"));
     }
 }
