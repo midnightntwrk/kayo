@@ -1,6 +1,9 @@
 name = "«kayo-varint-proofs»"
 defaultTargets = ["Spec", "VarintProofs"]
 
+[leanOptions]
+autoImplicit = false
+
 [[require]]
 name = "«kayo-prelude»"
 path = "../../../lean/kayo-prelude"

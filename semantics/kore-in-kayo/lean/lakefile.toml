@@ -1,6 +1,9 @@
 name = "«kore-in-kayo-spec»"
 defaultTargets = ["Spec", "Proofs", "Equiv"]
 
+[leanOptions]
+autoImplicit = false
+
 [[require]]
 name = "«kayo-prelude»"
 path = "../../../lean/kayo-prelude"

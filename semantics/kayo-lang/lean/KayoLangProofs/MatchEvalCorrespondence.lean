@@ -92,9 +92,12 @@ theorem covered_arm_available (core : CoreArms env v t arms) (norm : Normalizes 
 inductive Choice (k : Nat) (p : KPat) (v : KVal) (w : EvalWorld) (e : Bindings) :
     Option KBlock → Except String (Option Bindings) → Prop where
   | miss {wh : Option KBlock} : __kayo_fn_match_pat p v .empty = .ok none → Choice k p v w e wh (.ok none)
-  | plain : __kayo_fn_match_pat p v .empty = .ok (some bound) →
+  | plain {bound localEnv : KayoMap String KVal} :
+      __kayo_fn_match_pat p v .empty = .ok (some bound) →
       __kayo_fn_merge_str_maps e bound = .ok localEnv → Choice k p v w e none (.ok (some localEnv))
-  | guarded : __kayo_fn_match_pat p v .empty = .ok (some bound) →
+  | guarded {bound localEnv : KayoMap String KVal} {b : KBlock}
+      {result : Except String (Option (KayoMap String KVal))} :
+      __kayo_fn_match_pat p v .empty = .ok (some bound) →
       __kayo_fn_merge_str_maps e bound = .ok localEnv →
       __kayo_fn_eval_where_guard_fuel k b w localEnv = .ok result →
       Choice k p v w e (some b) result

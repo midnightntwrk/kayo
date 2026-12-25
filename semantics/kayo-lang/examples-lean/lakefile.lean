@@ -1,7 +1,9 @@
 import Lake
 open Lake DSL
 
-package «example-proofs»
+package «example-proofs» where
+  leanOptions := #[⟨`autoImplicit, false⟩]
+
 require «kayo-prelude» from "../../../lean/kayo-prelude"
 
 @[default_target]

@@ -421,10 +421,14 @@ inductive Value where
 
 inductive Matches : List MPat → List Value → Prop where
   | nil : Matches [] []
-  | wild : Matches ps vs → Matches (.Wild :: ps) (v :: vs)
-  | ctor : ps.length = args.length → Matches (ps ++ qs) (args ++ vs) →
+  | wild {ps : List MPat} {vs : List Value} {v : Value} :
+      Matches ps vs → Matches (.Wild :: ps) (v :: vs)
+  | ctor {ps qs : List MPat} {args vs : List Value} {c : String} :
+      ps.length = args.length → Matches (ps ++ qs) (args ++ vs) →
       Matches (.Ctor c ps :: qs) (.node c [] args :: vs)
-  | record : __kayo_fn_rec_compatible key c = true →
+  | record {key c : String} {fs : List (String × MPat)} {names : List String}
+      {ps qs : List MPat} {args vs : List Value} :
+      __kayo_fn_rec_compatible key c = true →
       __kayo_fn_fields_in fs names = .ok ps → ps.length = args.length →
       Matches (ps ++ qs) (args ++ vs) →
       Matches (.Rec key fs :: qs) (.node c names args :: vs)

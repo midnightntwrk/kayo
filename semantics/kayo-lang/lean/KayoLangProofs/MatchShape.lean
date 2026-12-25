@@ -21,63 +21,100 @@ def Binders (env : CheckEnv) (p : KPat) (xs : Names) :=
   __kayo_fn_check_pattern p env = .ok (.ok xs)
 
 inductive Fits (env : CheckEnv) : Nat → Names → Job → Prop where
-  | wild : Fits env (k + 1) [] (pat .Wild v t)
-  | var : Fits env (k + 1) [x] (pat (.Var x) v t)
-  | atPat : x ∉ xs → Fits env k xs (pat p v t) → Fits env (k + 1) (x :: xs) (pat (.At x p) v t)
-  | either : xs.Perm ys → Fits env k xs (pat p v t) → Fits env k ys (pat q v t) →
+  | wild {k : Nat} {v : KVal} {t : Value} : Fits env (k + 1) [] (pat .Wild v t)
+  | var {k : Nat} {x : String} {v : KVal} {t : Value} : Fits env (k + 1) [x] (pat (.Var x) v t)
+  | atPat {xs : Names} {x : String} {k : Nat} {p : KPat} {v : KVal} {t : Value} :
+      x ∉ xs → Fits env k xs (pat p v t) → Fits env (k + 1) (x :: xs) (pat (.At x p) v t)
+  | either {k : Nat} {xs : Names} {p : KPat} {v : KVal} {t : Value} {ys : Names} {q : KPat} :
+      xs.Perm ys → Fits env k xs (pat p v t) → Fits env k ys (pat q v t) →
       Fits env (k + 1) xs (pat (.Or p q) v t)
-  | unit : Fits env (k + 1) [] (pat .Unit .Unit (.node "()" [] []))
-  | yes : Fits env (k + 1) [] (pat .BoolTrue (.Bool b) (.node (if b then "true" else "false") [] []))
-  | no : Fits env (k + 1) [] (pat .BoolFalse (.Bool b) (.node (if b then "true" else "false") [] []))
-  | int : Fits env (k + 1) [] (pat (.IntLit n) (.Int w m) (.node ("#lit:i:" ++ toString m) [] []))
-  | str : Fits env (k + 1) [] (pat (.StrLit s) (.Str (kayoStrUnescapeLit t)) (.node ("#lit:s:" ++ t) [] []))
-  | tuplePat : Fits env k xs (tuple (p :: __kayo_fn_pat_list_vec rest) v t) →
+  | unit {k : Nat} : Fits env (k + 1) [] (pat .Unit .Unit (.node "()" [] []))
+  | yes {k : Nat} {b : Bool} :
+      Fits env (k + 1) [] (pat .BoolTrue (.Bool b) (.node (if b then "true" else "false") [] []))
+  | no {k : Nat} {b : Bool} :
+      Fits env (k + 1) [] (pat .BoolFalse (.Bool b) (.node (if b then "true" else "false") [] []))
+  | int {k : Nat} {n : Int} {w : KWidth} {m : Int} :
+      Fits env (k + 1) [] (pat (.IntLit n) (.Int w m) (.node ("#lit:i:" ++ toString m) [] []))
+  | str {k : Nat} {s t : String} :
+      Fits env (k + 1) [] (pat (.StrLit s) (.Str (kayoStrUnescapeLit t)) (.node ("#lit:s:" ++ t) [] []))
+  | tuplePat {k : Nat} {xs : Names} {p : KPat} {rest : KPatList} {v : KVal} {t : Value} :
+      Fits env k xs (tuple (p :: __kayo_fn_pat_list_vec rest) v t) →
       Fits env (k + 1) xs (pat (.Tuple p rest) v t)
-  | last : Fits env k xs (pat p v t) → Fits env (k + 1) xs (tuple [p] v t)
-  | pair : Separate xs ys → Fits env k xs (pat p v t) → Fits env k ys (tuple (q :: ps) w u) →
+  | last {k : Nat} {xs : Names} {p : KPat} {v : KVal} {t : Value} :
+      Fits env k xs (pat p v t) → Fits env (k + 1) xs (tuple [p] v t)
+  | pair {xs ys : Names} {k : Nat} {p : KPat} {v : KVal} {t : Value} {q : KPat} {ps : List KPat}
+      {w : KVal} {u : Value} :
+      Separate xs ys → Fits env k xs (pat p v t) → Fits env k ys (tuple (q :: ps) w u) →
       Fits env (k + 1) (xs ++ ys) (tuple (p :: q :: ps) (.Tuple v w) (.node "(,)" [] [t, u]))
-  | listPat : Fits env k xs (elems (__kayo_fn_list_pat_elem_list_vec es) vs t) →
+  | listPat {k : Nat} {xs : Names} {es : KListPatElemList} {vs : List KVal} {t : Value} :
+      Fits env k xs (elems (__kayo_fn_list_pat_elem_list_vec es) vs t) →
       Fits env (k + 1) xs (pat (.List es) (.List vs) t)
-  | nil : Fits env (k + 1) [] (elems [] [] (.node "[]" [] []))
-  | excess : UInt64.ofNat (v :: vs).length ≠ 0 →
+  | nil {k : Nat} : Fits env (k + 1) [] (elems [] [] (.node "[]" [] []))
+  | excess {v : KVal} {vs : List KVal} {k : Nat} {t u : Value} : UInt64.ofNat (v :: vs).length ≠ 0 →
       Fits env (k + 1) [] (elems [] (v :: vs) (.node "::" [] [t, u]))
-  | short : __kayo_fn_list_pat_elem_list_vec es = .Elem p :: ps →
+  | short {es : KListPatElemList} {ps : List KListPatElem} {p : KPat} {xs : Names} {k : Nat} :
+      __kayo_fn_list_pat_elem_list_vec es = .Elem p :: ps →
       Binders env (.List es) xs → Fits env (k + 1) xs (elems (.Elem p :: ps) [] (.node "[]" [] []))
-  | rest : Fits env (k + 1) [] (elems [.RestWild] vs t)
-  | bindRest : Fits env (k + 2) [x] (elems [.RestBind x] vs t)
-  | cons : Separate xs ys → Fits env k xs (pat p v t) → Fits env k ys (elems ps vs u) →
+  | rest {k : Nat} {vs : List KVal} {t : Value} : Fits env (k + 1) [] (elems [.RestWild] vs t)
+  | bindRest {k : Nat} {x : String} {vs : List KVal} {t : Value} :
+      Fits env (k + 2) [x] (elems [.RestBind x] vs t)
+  | cons {xs ys : Names} {k : Nat} {p : KPat} {v : KVal} {t : Value} {ps : List KListPatElem}
+      {vs : List KVal} {u : Value} :
+      Separate xs ys → Fits env k xs (pat p v t) → Fits env k ys (elems ps vs u) →
       Fits env (k + 1) (xs ++ ys) (elems (.Elem p :: ps) (v :: vs) (.node "::" [] [t, u]))
-  | ctorUnit : Variant env en vn 0 → Variant env en other vs.length → vs.length = ts.length →
+  | ctorUnit {en vn other : String} {k : Nat} {vs : List KVal} {ts : List Value} :
+      Variant env en vn 0 → Variant env en other vs.length → vs.length = ts.length →
       Fits env (k + 1) [] (pat (.CtorUnit en vn) (.Ctor en other vs) (.node (en ++ "::" ++ other) [] ts))
-  | ctorTuple : Variant env en vn vs.length → (__kayo_fn_pat_list_vec ps).length = vs.length →
+  | ctorTuple {en vn : String} {ps : KPatList} {k : Nat} {xs : Names} {vs : List KVal}
+      {ts : List Value} :
+      Variant env en vn vs.length → (__kayo_fn_pat_list_vec ps).length = vs.length →
       Fits env k xs (args (__kayo_fn_pat_list_vec ps) vs ts) →
       Fits env (k + 1) xs (pat (.CtorTuple en vn ps) (.Ctor en vn vs) (.node (en ++ "::" ++ vn) [] ts))
-  | other : vn ≠ alt → Variant env en vn (__kayo_fn_pat_list_vec ps).length →
+  | other {vn alt en : String} {ps : KPatList} {xs : Names} {k : Nat} {vs : List KVal}
+      {ts : List Value} :
+      vn ≠ alt → Variant env en vn (__kayo_fn_pat_list_vec ps).length →
       Variant env en alt vs.length → vs.length = ts.length → Binders env (.CtorTuple en vn ps) xs →
       Fits env (k + 1) xs (pat (.CtorTuple en vn ps) (.Ctor en alt vs) (.node (en ++ "::" ++ alt) [] ts))
-  | noArgs : Fits env (k + 1) [] (args [] [] [])
-  | arg : Separate xs ys → Fits env k xs (pat p v t) → Fits env k ys (args ps vs ts) →
+  | noArgs {k : Nat} : Fits env (k + 1) [] (args [] [] [])
+  | arg {xs ys : Names} {k : Nat} {p : KPat} {v : KVal} {t : Value} {ps : List KPat}
+      {vs : List KVal} {ts : List Value} :
+      Separate xs ys → Fits env k xs (pat p v t) → Fits env k ys (args ps vs ts) →
       Fits env (k + 1) (xs ++ ys) (args (p :: ps) (v :: vs) (t :: ts))
-  | noneVal : Fits env (k + 1) [] (pat (.CtorUnit "Option" "None") .NoneVal (.node "Option::None" [] []))
-  | someVal : __kayo_fn_pat_list_vec ps = [p] → Fits env k xs (pat p v t) →
+  | noneVal {k : Nat} :
+      Fits env (k + 1) [] (pat (.CtorUnit "Option" "None") .NoneVal (.node "Option::None" [] []))
+  | someVal {ps : KPatList} {p : KPat} {k : Nat} {xs : Names} {v : KVal} {t : Value} :
+      __kayo_fn_pat_list_vec ps = [p] → Fits env k xs (pat p v t) →
       Fits env (k + 1) xs (pat (.CtorTuple "Option" "Some" ps) (.SomeVal v) (.node "Option::Some" [] [t]))
-  | okVal : __kayo_fn_pat_list_vec ps = [p] → Fits env k xs (pat p v t) →
+  | okVal {ps : KPatList} {p : KPat} {k : Nat} {xs : Names} {v : KVal} {t : Value} :
+      __kayo_fn_pat_list_vec ps = [p] → Fits env k xs (pat p v t) →
       Fits env (k + 1) xs (pat (.CtorTuple "Result" "Ok" ps) (.OkVal v) (.node "Result::Ok" [] [t]))
-  | errVal : __kayo_fn_pat_list_vec ps = [p] → Fits env k xs (pat p v t) →
+  | errVal {ps : KPatList} {p : KPat} {k : Nat} {xs : Names} {v : KVal} {t : Value} :
+      __kayo_fn_pat_list_vec ps = [p] → Fits env k xs (pat p v t) →
       Fits env (k + 1) xs (pat (.CtorTuple "Result" "Err" ps) (.ErrVal v) (.node "Result::Err" [] [t]))
-  | notNone : Fits env (k + 1) [] (pat (.CtorUnit "Option" "None") (.SomeVal v) (.node "Option::Some" [] [t]))
-  | notSome : Binders env (.CtorTuple "Option" "Some" ps) xs →
+  | notNone {k : Nat} {v : KVal} {t : Value} :
+      Fits env (k + 1) [] (pat (.CtorUnit "Option" "None") (.SomeVal v) (.node "Option::Some" [] [t]))
+  | notSome {ps : KPatList} {xs : Names} {k : Nat} :
+      Binders env (.CtorTuple "Option" "Some" ps) xs →
       Fits env (k + 1) xs (pat (.CtorTuple "Option" "Some" ps) .NoneVal (.node "Option::None" [] []))
-  | notOk : Binders env (.CtorTuple "Result" "Ok" ps) xs →
+  | notOk {ps : KPatList} {xs : Names} {k : Nat} {v : KVal} {t : Value} :
+      Binders env (.CtorTuple "Result" "Ok" ps) xs →
       Fits env (k + 1) xs (pat (.CtorTuple "Result" "Ok" ps) (.ErrVal v) (.node "Result::Err" [] [t]))
-  | notErr : Binders env (.CtorTuple "Result" "Err" ps) xs →
+  | notErr {ps : KPatList} {xs : Names} {k : Nat} {v : KVal} {t : Value} :
+      Binders env (.CtorTuple "Result" "Err" ps) xs →
       Fits env (k + 1) xs (pat (.CtorTuple "Result" "Err" ps) (.OkVal v) (.node "Result::Ok" [] [t]))
-  | named : RecordLayout env s fps vals ns vs → Fits env k xs (fields (unpack fps) vals (ns.zip vs)) →
+  | named {s : String} {fps : KFieldPatList} {vals : Bindings} {ns : Names} {vs : List Value}
+      {k : Nat} {xs : Names} :
+      RecordLayout env s fps vals ns vs → Fits env k xs (fields (unpack fps) vals (ns.zip vs)) →
       Fits env (k + 1) xs (pat (.Struct s fps) (.Struct s vals) (.node ("%" ++ s) ns vs))
-  | anon : RecordLayout env s fps vals ns vs → Fits env k xs (fields (unpack fps) vals (ns.zip vs)) →
+  | anon {s : String} {fps : KFieldPatList} {vals : Bindings} {ns : Names} {vs : List Value}
+      {k : Nat} {xs : Names} :
+      RecordLayout env s fps vals ns vs → Fits env k xs (fields (unpack fps) vals (ns.zip vs)) →
       Fits env (k + 1) xs (pat (.AnonStruct fps) (.Struct s vals) (.node ("%" ++ s) ns vs))
-  | done : Fits env (k + 1) [] (fields [] vals layout)
-  | field : Separate xs ys → vals.get (entry f).1 = some v → ((entry f).1, t) ∈ layout →
+  | done {k : Nat} {vals : Bindings} {layout : List (String × Value)} :
+      Fits env (k + 1) [] (fields [] vals layout)
+  | field {xs ys : Names} {v : KVal} {layout : List (String × Value)} {f : KFieldPat} {t : Value}
+      {k : Nat} {fs : List KFieldPat} {vals : Bindings} :
+      Separate xs ys → vals.get (entry f).1 = some v → ((entry f).1, t) ∈ layout →
       Fits env k xs (pat (entry f).2 v t) → Fits env k ys (fields fs vals layout) →
       Fits env (k + 1) (xs ++ ys) (fields (f :: fs) vals layout)
 

@@ -11,7 +11,8 @@ abbrev normRun := runFuel kayo_normalize_pat_step
 
 inductive Paired {α β : Type} (R : α → β → Prop) : List α → List β → Prop where
   | nil : Paired R [] []
-  | cons : R a b → Paired R as bs → Paired R (a :: as) (b :: bs)
+  | cons {a : α} {b : β} {as : List α} {bs : List β} :
+      R a b → Paired R as bs → Paired R (a :: as) (b :: bs)
 
 def Has (a : Alts) (p : MPat) := ∃ info, (p, info) ∈ a
 

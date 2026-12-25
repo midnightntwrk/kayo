@@ -1,6 +1,9 @@
 name = "«kayo-regex-proofs»"
 defaultTargets = ["Spec", "RegexProofs"]
 
+[leanOptions]
+autoImplicit = false
+
 [[require]]
 name = "«kayo-prelude»"
 path = "../../../lean/kayo-prelude"

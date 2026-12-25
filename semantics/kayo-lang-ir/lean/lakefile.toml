@@ -1,6 +1,9 @@
 name = "«core-ir-proofs»"
 defaultTargets = ["IrSpec", "CoreIrProofs"]
 
+[leanOptions]
+autoImplicit = false
+
 [[require]]
 name = "«kayo-prelude»"
 path = "../../../lean/kayo-prelude"

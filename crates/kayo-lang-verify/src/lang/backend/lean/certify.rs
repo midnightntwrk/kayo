@@ -974,7 +974,9 @@ fn lakefile(name: &str, evidence: &Evidence, prelude: &Path, bridge: &Path) -> S
     format!(
         r#"import Lake
 open Lake DSL
-package «kayo-spec-bridge»
+package «kayo-spec-bridge» where
+  leanOptions := #[⟨`autoImplicit, false⟩]
+
 require «kayo-prelude» from {}
 require «kayo-bridge» from {}
 require «kayo-spec» from "Spec"
@@ -1101,4 +1103,51 @@ pub fn certify(
         constructors,
         files,
     })
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test fixtures assert expected success directly")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lakefile_disables_auto_implicit_for_the_bridge_package() {
+        let cases = [
+            (Evidence::KoreLeanVerified, "roots := #[`Bridge.M]\n"),
+            (
+                Evidence::Effect(String::new()),
+                "roots := #[`Bridge.M, `Bridge.MEffectCert]\n",
+            ),
+        ];
+        for (evidence, core_roots) in cases {
+            let text = lakefile(
+                "M",
+                &evidence,
+                Path::new("/p/kayo-prelude"),
+                Path::new("/p/kayo-bridge"),
+            );
+            assert!(
+                text.contains(
+                    "package «kayo-spec-bridge» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nrequire «kayo-prelude» from "
+                ),
+                "{text}"
+            );
+            assert_eq!(text.matches("autoImplicit").count(), 1, "{text}");
+            assert_eq!(text.matches("@[default_target]").count(), 2, "{text}");
+            assert!(text.contains(core_roots), "{text}");
+            let package_block = text
+                .split("@[default_target]")
+                .next()
+                .unwrap()
+                .lines()
+                .skip_while(|line| !line.starts_with("package "))
+                .skip(1);
+            for line in package_block.filter(|line| !line.trim().is_empty()) {
+                assert!(
+                    line.starts_with("  ") || line.starts_with("require "),
+                    "{line}"
+                );
+            }
+        }
+    }
 }
