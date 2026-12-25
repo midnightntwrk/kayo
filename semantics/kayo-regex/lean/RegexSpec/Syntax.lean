@@ -1,6 +1,6 @@
 module
-public import Spec.Types
-public import Spec.Ast
+public import RegexSpec.Types
+public import RegexSpec.Ast
 
 public section
 set_option autoImplicit false
@@ -9,7 +9,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 namespace RegexCaseLR
 def hexDigit (c : Char) : Bool :=
   c.isDigit || c == '_' || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
@@ -366,4 +366,4 @@ def __kayo_fn_RegexCase_highlight (toks : List String) : List (String × String)
     (t, cls))
 
 
-end KayoSpec
+end KayoSpec.RegexSpec

@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem v2_tape_types_zero (ts : (List KTapeDecl)) (groups : (KayoMap String (List KTapeDecl))) (seen : (KayoSet String)) (acc : (List KType)) :
     __kayo_fn_v2_tape_types_fuel 0 ts groups seen acc = .timeout := rfl

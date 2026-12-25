@@ -18,6 +18,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 @[expose] def __kayo_fn_check_kayo_elaboration («elab» : String) (src : String) : Outcome (Except String String) :=
   (KayoBody.finish ((let __k_scrut_0 := ((__kayo_fn_KayoLang_parse_str «elab»), (__kayo_fn_KayoLang_parse_str src)); (match __k_scrut_0 with | ((Option.some e), (Option.some s)) => (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_check_verified_corrupted (KayoMap.empty : KayoMap String (KayoMap String (KayoMap String KType))) e s)); KayoBody.err __k_tr_1); (pure (Except.ok "ok"))) | _ => (pure (Except.error "parse-error")))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
 def __kayo_fn_parse_kayo_modules (srcs : (List (String × String))) : KayoRes (Except String (List (String × KProgram))) :=

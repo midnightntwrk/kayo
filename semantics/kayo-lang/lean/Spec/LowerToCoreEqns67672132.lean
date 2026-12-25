@@ -9,6 +9,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 
 theorem sig_ty_zero (t : KType) (nats : (KayoMap String Int)) :
     __kayo_fn_sig_ty_fuel 0 t nats = .timeout := rfl

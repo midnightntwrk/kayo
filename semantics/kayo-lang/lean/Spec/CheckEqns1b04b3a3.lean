@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem linear_value_zero (e : KExpr) (scope : (KayoMap String String)) (values : (KayoMap String Int)) :
     __kayo_fn_linear_value_fuel 0 e scope values = .timeout := rfl

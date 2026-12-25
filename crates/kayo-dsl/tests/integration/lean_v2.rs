@@ -58,8 +58,13 @@ impl Project {
     }
     fn build(&self) -> String {
         let start = Instant::now();
-        let out = kayo_process::run(&ProcessSpec::new("lake").current_dir(&self.0).arg("build"))
-            .expect("lake build");
+        let out = kayo_process::run(
+            &ProcessSpec::new("lake")
+                .current_dir(&self.0)
+                .arg("build")
+                .timeout(std::time::Duration::from_secs(300)),
+        )
+        .expect("lake build");
         eprintln!(
             "{} build {:?}\n{}",
             self.0.display(),
@@ -83,7 +88,9 @@ impl Project {
             &ProcessSpec::new(cli())
                 .current_dir(&self.0)
                 .args(["lean", op, "."])
-                .args(args),
+                .args(args)
+                // An audit builds the package from its sources.
+                .timeout(std::time::Duration::from_secs(300)),
         )
         .expect("kayo lean")
     }

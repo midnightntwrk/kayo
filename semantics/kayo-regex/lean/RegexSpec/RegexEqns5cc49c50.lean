@@ -1,5 +1,5 @@
 module
-public import Spec.KayoRegexRegex
+public import RegexSpec.Regex
 
 public section
 set_option autoImplicit false
@@ -8,7 +8,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 
 theorem re_parse_class_loop_zero (pat : String) (idx : UInt64) (len : UInt64) (first : Bool) (neg : Bool) (acc : (List (UInt8 × UInt8))) (has_non_ascii : Bool) (mb_atoms : (List Re)) (neg_mb : (List (List UInt8))) :
     __kayo_fn_re_parse_class_loop_fuel 0 pat idx len first neg acc has_non_ascii mb_atoms neg_mb = .timeout := rfl
@@ -142,4 +142,4 @@ theorem re_balanced_alt_request_run (__k : Nat) (xs : (List Re)) :
   cases __kayo_fn_re_balanced_alt_fuel __k xs <;> rfl
 
 
-end KayoSpec
+end KayoSpec.RegexSpec

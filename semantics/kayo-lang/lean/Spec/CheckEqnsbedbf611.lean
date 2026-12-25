@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem lambda_params_dup_zero (ps : (List KPat)) (seen : (KayoSet String)) :
     __kayo_fn_lambda_params_dup_fuel 0 ps seen = .timeout := rfl

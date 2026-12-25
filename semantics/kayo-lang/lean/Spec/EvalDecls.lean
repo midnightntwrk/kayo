@@ -5,8 +5,8 @@ public import Spec.CheckDecls
 public import Spec.ElaborateDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
-public import Spec.KayoRegexAstDecls
-public import Spec.KayoRegexRegexDecls
+public import RegexSpec.AstDecls
+public import RegexSpec.RegexDecls
 public import Spec.LimitsDecls
 public import Spec.TyformsDecls
 public import Spec.UsefulnessDecls
@@ -20,6 +20,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 inductive EvalFlow where
   | Ok : KVal → EvalFlow
   | PropNone : EvalFlow

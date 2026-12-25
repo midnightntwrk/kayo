@@ -5,7 +5,7 @@ public import Spec.EvalBaseCanon
 public import Spec.Types
 public import Spec.Ast
 public import Spec.Helpers
-public import Spec.KayoRegexRegex
+public import RegexSpec.Regex
 
 public section
 set_option autoImplicit false
@@ -15,6 +15,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_fn_add_lit (lit : String) (lits : (KayoSet String)) (lit_list : (List String)) : ((KayoSet String) × (List String)) :=
   Id.run ((if (KayoSet.contains lits lit) then (pure (lits, lit_list)) else (pure ((KayoSet.insert lits lit), (lit_list ++ [lit])))) : Id ((KayoSet String) × (List String)))
 def __kayo_fn_add_lr0_items (idxs : (List UInt64)) (seen : (KayoSet (UInt64 × UInt64))) (queue : (List (UInt64 × UInt64))) : KayoRes ((KayoSet (UInt64 × UInt64)) × (List (UInt64 × UInt64))) :=

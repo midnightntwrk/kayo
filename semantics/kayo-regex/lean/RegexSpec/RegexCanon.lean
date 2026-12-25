@@ -1,6 +1,6 @@
 module
-public import Spec.RegexDecls
-public import Spec.AstCanon
+public import RegexSpec.RegexDecls
+public import RegexSpec.AstCanon
 
 @[expose] public section
 set_option autoImplicit false
@@ -9,7 +9,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 def __kayo_canon_ReBraceQuant (x : ReBraceQuant) : String :=
   match x with
   | .NotQuant => "ctor(ReBraceQuant::NotQuant" ++ String.intercalate ", " [] ++ ")"
@@ -62,4 +62,4 @@ def __kayo_canon_ReStepRes (x : ReStepRes) : String :=
 instance : KayoCanon ReStepRes := ⟨__kayo_canon_ReStepRes⟩
 instance : Repr ReStepRes where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
-end KayoSpec
+end KayoSpec.RegexSpec

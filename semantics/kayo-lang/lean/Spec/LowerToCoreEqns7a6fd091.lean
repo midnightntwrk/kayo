@@ -9,6 +9,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 
 theorem ones_zero (k : Int) (x : CoreExpr) :
     __kayo_fn_ones_fuel 0 k x = .timeout := rfl

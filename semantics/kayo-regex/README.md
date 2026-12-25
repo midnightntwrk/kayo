@@ -32,4 +32,7 @@ bash semantics/kayo-regex/lean/generate.sh && (cd semantics/kayo-regex/lean && l
 - `semantics/kayo-lang/spec/check.kayo` imports `kayo_regex::regex::{re_is_valid_token_regex};`, and
 - `semantics/kayo-lang/spec/eval_base.kayo` imports `kayo_regex::regex::{Re, re_compile, re_matches_compiled, re_matches_exact, re_longest_prefix_at};`.
 
+The Lean package `semantics/kayo-regex/lean` holds the library `RegexSpec` in the namespace `KayoSpec.RegexSpec`.
+`semantics/kayo-lang/lean` requires it through Lake and imports its modules, so both packages use the same Lean types.
+
 `semantics/kayo-regex/` is the sole executable Kayo source of truth for the portable token-regex dialect.

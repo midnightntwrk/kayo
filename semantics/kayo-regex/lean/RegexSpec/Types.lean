@@ -8,7 +8,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 def defaultFuel : Nat := 4096
 
 inductive KayoProg (σ τ ε α : Type) : Type where
@@ -293,4 +293,4 @@ structure __KayoHooks where
 def __KayoHooks.empty : __KayoHooks := {}
 
 
-end KayoSpec
+end KayoSpec.RegexSpec

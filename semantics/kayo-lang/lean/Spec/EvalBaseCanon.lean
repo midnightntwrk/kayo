@@ -2,8 +2,8 @@ module
 public import Spec.EvalBaseDecls
 public import Spec.AstCanon
 public import Spec.HelpersCanon
-public import Spec.KayoRegexAstCanon
-public import Spec.KayoRegexRegexCanon
+public import RegexSpec.AstCanon
+public import RegexSpec.RegexCanon
 
 @[expose] public section
 set_option autoImplicit false
@@ -13,6 +13,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_canon_CfgAction (x : CfgAction) : String :=
   match x with
   | .Ctor a0 a1 a2 => "ctor(CfgAction::Ctor(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"

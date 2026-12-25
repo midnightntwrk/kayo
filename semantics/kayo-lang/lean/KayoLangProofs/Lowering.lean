@@ -2,7 +2,6 @@ import Spec.LowerToCoreEqns
 import Spec.EvalEqns
 import Spec.EvalBaseEqns
 import Spec.HelpersEqns
-import KayoLangProofs.CoreIr
 import KayoLangProofs.LoweringIr
 import KayoLangProofs.MatchExhaustiveness
 
@@ -20,6 +19,7 @@ Refusals map to IR faults; fault codes are not compared.
 -/
 
 open KayoSpec
+open KayoSpec.IrSpec (CoreExpr CorePat CoreTy Node Signed VarId)
 namespace KayoLangProofs.Lowering
 
 inductive SimVal : KVal → IrSpec.CoreVal → Prop
@@ -464,7 +464,7 @@ theorem checked_num_node_eq (t : KType) (n : Int) :
     simp only [neg, decide_true, decide_false, ite_true, ite_false, Bool.false_eq_true] <;> rfl
 
 theorem number_lower_signed (n : Int) :
-    IrSpec.__kayo_fn_number (CoreIr.signed (__kayo_fn_lower_signed n)) = n := by
+    IrSpec.__kayo_fn_number ((__kayo_fn_lower_signed n)) = n := by
   unfold __kayo_fn_lower_signed
   by_cases neg : n < 0
   · simp only [neg, decide_true, ite_true]
@@ -474,14 +474,11 @@ theorem number_lower_signed (n : Int) :
     rfl
 
 theorem int_shape {t : KType} {n : Int} (modes : IntModes (__kayo_fn_num_node t n)) :
-    CoreIr.expr (__kayo_fn_num_node t n) =
-      .Typed (.Atom "Int") (.Num (CoreIr.signed (__kayo_fn_lower_signed n))) := by
+    (__kayo_fn_num_node t n) =
+      .Typed (.Atom "Int") (.Num ((__kayo_fn_lower_signed n))) := by
   unfold __kayo_fn_num_node __kayo_fn_typed at modes ⊢
   cases modes with
-  | num _ hty =>
-    simp only [CoreIr.expr, CoreIr.node]
-    rw [hty]
-    simp [CoreIr.ty]
+  | num _ hty => exact congrArg (CoreExpr.Typed · _) hty
 
 def arithPairs : List (String × String) := [("+", "Add"), ("-", "Sub"), ("*", "Mul")]
 
@@ -505,27 +502,21 @@ theorem compare_sim {sop iop : String} (pair : (sop, iop) ∈ comparePairs) {a b
     refine ⟨_, _, rfl, rfl, ?_⟩ <;>
     first | exact .fault _ _ | exact .value (.bool _)
 
-theorem expr_typed (t : CoreTy) (n : Node) :
-    CoreIr.expr (.Typed t n) = .Typed (CoreIr.ty t) (CoreIr.node n) := by
-  simp [CoreIr.expr]
-
-macro "ir_shape" : tactic =>
-  `(tactic| simp only [__kayo_fn_typed, expr_typed, CoreIr.node, CoreIr.varId, CoreIr.signed,
-      CoreIr.pat, CoreIr.ty])
+macro "ir_shape" : tactic => `(tactic| try simp only [__kayo_fn_typed])
 
 def ExprOk (n : Nat) : Prop :=
   ∀ {e : KExpr}, FragExpr e → ∀ {lf : Nat} {ctx : LowerCtx} {c : CoreExpr},
     __kayo_fn_lower_expr_fuel lf e ctx = .ok (.ok c) → IntModes c →
     ∀ {w : EvalWorld} {env : KayoMap String KVal} {iw : IrSpec.World} {ienv : IrSpec.Env},
     SimEnv ctx w env iw ienv → ∀ {effs : KayoMap String KVal} {out : EvalFlow × KayoMap String KVal},
-    __kayo_fn_eval_expr_eff_fuel n e w env effs = .ok out → IrEvals (CoreIr.expr c) ienv iw out.1
+    __kayo_fn_eval_expr_eff_fuel n e w env effs = .ok out → IrEvals c ienv iw out.1
 
 def BlockOk (n : Nat) : Prop :=
   ∀ {b : KBlock}, FragBlock b → ∀ {lf : Nat} {ctx : LowerCtx} {c : CoreExpr},
     __kayo_fn_lower_block_fuel lf b ctx = .ok (.ok c) → IntModes c →
     ∀ {w : EvalWorld} {env : KayoMap String KVal} {iw : IrSpec.World} {ienv : IrSpec.Env},
     SimEnv ctx w env iw ienv → ∀ {effs : KayoMap String KVal} {out : EvalFlow × KayoMap String KVal},
-    __kayo_fn_eval_block_eff_fuel n b w env effs = .ok out → IrEvals (CoreIr.expr c) ienv iw out.1
+    __kayo_fn_eval_block_eff_fuel n b w env effs = .ok out → IrEvals c ienv iw out.1
 
 section Cases
 
@@ -545,7 +536,7 @@ theorem and_ok (ih : ExprOk k) {a b : KExpr} (fa : FragExpr a) (fb : FragExpr b)
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.And a b) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, lower_logical_request_eval] at hl
   ocases hlog : __kayo_fn_lower_logical_fuel l "And" a b ctx at hl
@@ -583,7 +574,7 @@ theorem or_ok (ih : ExprOk k) {a b : KExpr} (fa : FragExpr a) (fb : FragExpr b)
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Or a b) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, lower_logical_request_eval] at hl
   ocases hlog : __kayo_fn_lower_logical_fuel l "Or" a b ctx at hl
@@ -621,7 +612,7 @@ theorem implies_ok (ih : ExprOk k) {a b : KExpr} (fa : FragExpr a) (fb : FragExp
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Implies a b) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, lower_logical_request_eval] at hl
   ocases hlog : __kayo_fn_lower_logical_fuel l "Implies" a b ctx at hl
@@ -659,7 +650,7 @@ theorem not_ok (ih : ExprOk k) {a : KExpr} (fa : FragExpr a)
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Not a) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
     KayoProg.eval_err, KayoProg.eval_pure, lower_expr_request_eval] at hl
@@ -693,7 +684,7 @@ theorem strict_ok (ih : ∀ m, m < k → ExprOk m) {sop iop mode : String} {a b 
     (ma : IntModes la) (mb : IntModes lb)
     (sa : SimEnv ca w env iw ienv) (sb : SimEnv cb w env iw ienv)
     (hs : __kayo_fn_eval_bin_eff_fuel k sop a b w env effs = .ok out) :
-    IrEvals (.Typed t (.Binary iop mode (CoreIr.expr la) (CoreIr.expr lb))) ienv iw out.1 := by
+    IrEvals (.Typed t (.Binary iop mode la lb)) ienv iw out.1 := by
   cases k with
   | zero => cases hs
   | succ k' =>
@@ -731,7 +722,7 @@ theorem arith_ok (ih : ∀ m, m < k → ExprOk m) {sop iop : String} {a b : KExp
     (hl : __kayo_fn_lower_arith_fuel l iop a b ctx = .ok (.ok c))
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : __kayo_fn_eval_bin_eff_fuel k sop a b w env effs = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   obtain ⟨l', ty, mode, la, lb, rfl, hm, hla, hlb, rfl⟩ := lower_arith_inv hl
   have strict : iop ∈ Ir.strictOps := by
     simp only [arithPairs, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at pair
@@ -745,7 +736,6 @@ theorem arith_ok (ih : ∀ m, m < k → ExprOk m) {sop iop : String} {a b : KExp
       · cases ty <;> simp [__kayo_fn_width_name, Id.run, pure] at hm
       · cases ty <;> simp [__kayo_fn_width_name, Id.run, pure] at hm
     subst int
-    simp only [expr_typed, CoreIr.node]
     exact strict_ok ih fa fb strict (arith_sim pair) hla hlb ma mb (sim.of_eq rfl rfl rfl)
       (sim.of_eq rfl rfl rfl) hs
 
@@ -754,7 +744,7 @@ theorem compare_ok (ih : ∀ m, m < k → ExprOk m) {sop iop : String} {a b : KE
     (hl : __kayo_fn_lower_compare_fuel l iop a b ctx = .ok (.ok c))
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : __kayo_fn_eval_bin_eff_fuel k sop a b w env effs = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   obtain ⟨l', ty, la, lb, rfl, hla, hlb, rfl⟩ := lower_compare_inv hl
   have strict : iop ∈ Ir.strictOps := by
     simp only [comparePairs, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at pair
@@ -762,7 +752,6 @@ theorem compare_ok (ih : ∀ m, m < k → ExprOk m) {sop iop : String} {a b : KE
   unfold __kayo_fn_typed at modes ⊢
   cases modes with
   | binary _ _ _ ma mb =>
-    simp only [expr_typed, CoreIr.node]
     exact strict_ok ih fa fb strict (compare_sim pair) hla hlb ma mb (sim.of_eq rfl rfl rfl)
       (sim.of_eq rfl rfl rfl) hs
 
@@ -771,7 +760,7 @@ theorem unit_ok
       .ok (.ok c))
     (hs : KayoProg.run (__kayo_body_eval_expr_eff .Unit w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   cases hl
   cases hs
   exact ⟨1, _, Ir.eval_unit 0 _ _ _, .value .unit⟩
@@ -781,7 +770,7 @@ theorem true_ok
       .ok (.ok c))
     (hs : KayoProg.run (__kayo_body_eval_expr_eff .BoolTrue w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   cases hl
   cases hs
   exact ⟨1, _, Ir.eval_true 0 _ _ _, .value (.bool true)⟩
@@ -791,7 +780,7 @@ theorem false_ok
       .ok (.ok c))
     (hs : KayoProg.run (__kayo_body_eval_expr_eff .BoolFalse w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   cases hl
   cases hs
   exact ⟨1, _, Ir.eval_false 0 _ _ _, .value (.bool false)⟩
@@ -801,7 +790,7 @@ theorem str_ok {s : String}
       .ok (.ok c))
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.StrLit s) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   cases hl
   cases hs
   exact ⟨1, _, Ir.eval_text 0 _ _ _ _, .value (.str _)⟩
@@ -812,7 +801,7 @@ theorem int_ok {n : Int}
     (modes : IntModes c)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.IntLit n) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoProg.eval_kLift,
     KayoProg.eval_pure, checked_num_node_eq] at hl
@@ -827,7 +816,7 @@ theorem var_ok {x : String}
     (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Var x) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, KayoBody.lift, KayoProg.eval_lift] at hl
   ocases hv : __kayo_fn_lower_var x ctx at hl
@@ -901,7 +890,7 @@ theorem neg_ok (ih : ExprOk k) {a : KExpr} (fa : FragExpr a)
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Neg a) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_eval_expr_eff at hs
   simp only [KayoProg.run_bind, eval_expr_eff_request_run] at hs
   scases ha : __kayo_fn_eval_expr_eff_fuel k a w env effs at hs
@@ -975,7 +964,7 @@ theorem if_ok (ihe : ExprOk k) (ihb : BlockOk k) {cnd : KExpr} {t : KBlock} {f :
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.If (.Wrap cnd) t f) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, lower_if_request_eval] at hl
   ocases hif : __kayo_fn_lower_if_fuel l (.If (.Wrap cnd) t f) cnd t f ctx at hl
@@ -1029,7 +1018,7 @@ theorem block_expr_ok (ihb : BlockOk k) {b : KBlock} (fb : FragBlock b)
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Block b) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, lower_block_request_eval] at hl
   ocases hb : __kayo_fn_lower_block_fuel l b ctx at hl
@@ -1052,7 +1041,7 @@ theorem let_ok (ih : ExprOk k) {x : String} {ty : KType} {rhs : KExpr} {body : K
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Let (.Var x) (some ty) rhs body) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_expr at hl
   simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
     KayoProg.eval_err, KayoProg.eval_pure, lower_let_head_request_eval, lower_expr_request_eval,
@@ -1099,7 +1088,7 @@ theorem let_stmt_ok (ih : ExprOk k) (ihb : BlockOk k) {x : String} {ty : KType} 
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_block_eff (.StmtSeq (.Let (.Var x) (some ty) rhs) rest) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_block at hl
   simp only [KayoBody.finish, KayoProg.run_finish, KayoProg.eval_bind_op, KayoBody.err,
     KayoProg.eval_err, KayoProg.eval_pure, lower_let_head_request_eval, lower_expr_request_eval, lower_block_request_eval,
@@ -1144,7 +1133,7 @@ theorem empty_ok
       .ok (.ok c))
     (hs : KayoProg.run (__kayo_body_eval_block_eff .Empty w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   cases hl
   cases hs
   exact ⟨1, _, Ir.eval_unit 0 _ _ _, .value .unit⟩
@@ -1155,7 +1144,7 @@ theorem tail_ok (ih : ExprOk k) {e : KExpr} (fe : FragExpr e)
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_block_eff (.Tail e) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   unfold __kayo_body_lower_block at hl
   simp only [KayoBody.finish, KayoProg.run_finish, lower_expr_request_eval] at hl
   ocases he : __kayo_fn_lower_expr_fuel l e ctx at hl
@@ -1171,7 +1160,7 @@ theorem seq_ok (ih : ExprOk k) (ihb : BlockOk k) {e : KExpr} {rest : KBlock}
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_block_eff (.ExprSeq e rest) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   obtain ⟨ty, le, lr, hle, hlr, rfl⟩ := lower_seq_inv hl
   cases modes with
   | bind _ _ _ me mr =>
@@ -1284,7 +1273,7 @@ theorem lower_expr_preserves_eval {e : KExpr} (frag : FragExpr e)
     (lowered : __kayo_fn_lower_expr_fuel lf e ctx = .ok (.ok c)) (modes : IntModes c)
     (sim : SimEnv ctx w env iw ienv)
     (evaled : __kayo_fn_eval_expr_eff_fuel n e w env effs = .ok out) :
-    IrAgrees (CoreIr.expr c) ienv iw out.1 :=
+    IrAgrees c ienv iw out.1 :=
   ((all_ok n).1 frag lowered modes sim evaled).agrees
 
 theorem lower_block_preserves_eval {b : KBlock} (frag : FragBlock b)
@@ -1293,7 +1282,7 @@ theorem lower_block_preserves_eval {b : KBlock} (frag : FragBlock b)
     (lowered : __kayo_fn_lower_block_fuel lf b ctx = .ok (.ok c)) (modes : IntModes c)
     (sim : SimEnv ctx w env iw ienv)
     (evaled : __kayo_fn_eval_block_eff_fuel n b w env effs = .ok out) :
-    IrAgrees (CoreIr.expr c) ienv iw out.1 :=
+    IrAgrees c ienv iw out.1 :=
   ((all_ok n).2 frag lowered modes sim evaled).agrees
 
 theorem lower_expr_preserves_default_eval {e : KExpr} (frag : FragExpr e)
@@ -1302,7 +1291,7 @@ theorem lower_expr_preserves_default_eval {e : KExpr} (frag : FragExpr e)
     (lowered : __kayo_fn_lower_expr e ctx = .ok (.ok c)) (modes : IntModes c)
     (sim : SimEnv ctx w env iw ienv)
     (evaled : __kayo_fn_eval_expr_eff e w env effs = .ok out) :
-    IrAgrees (CoreIr.expr c) ienv iw out.1 :=
+    IrAgrees c ienv iw out.1 :=
   lower_expr_preserves_eval frag lowered modes sim evaled
 
 theorem SimFlow.value_eq {v : KVal} {r : Except IrSpec.Exit IrSpec.CoreVal}
@@ -1324,12 +1313,33 @@ theorem SimVal.unique {v : KVal} {a b : IrSpec.CoreVal} (ha : SimVal v a) (hb : 
     a = b := by
   cases ha <;> cases hb <;> rfl
 
+def evalLowered (checked : KChecked) : Outcome (Except String String) := do
+  match ← __kayo_fn_lower_program_typed checked with
+  | .ok p => IrSpec.__kayo_fn_eval_program p
+  | .error e => pure (.error e)
+
+theorem lowering_refusal_propagates {checked : KChecked} {e : String}
+    (h : __kayo_fn_lower_program_typed checked = .ok (.error e)) :
+    evalLowered checked = .ok (.error e) := by
+  rw [evalLowered, h]
+  rfl
 
 namespace Examples
 
 def ctx : LowerCtx :=
   { vars := .empty, next_id := 0, consts := .empty,
     env := emptyCheckEnv, expected := none }
+
+/-- A program whose only test binds a hook, which the lowering refuses. -/
+def hookBinding : KChecked :=
+  { prog := .Program [] [.Test "t" (some (.With [.Bind "H" "h" [] .Unit])) (.Tail .Unit)]
+    env := emptyCheckEnv }
+
+theorem hookBinding_refused :
+    __kayo_fn_lower_program_typed hookBinding = .ok (.error "unsupported:test-hook-binds") := rfl
+
+example : evalLowered hookBinding = .ok (.error "unsupported:test-hook-binds") :=
+  lowering_refusal_propagates hookBinding_refused
 
 def world : IrSpec.World := { constants := .empty, functions := .empty, hooks := [], decls := [] }
 
@@ -1339,7 +1349,7 @@ abbrev source (e : KExpr) : Outcome (EvalFlow × KayoMap String KVal) :=
   __kayo_fn_eval_expr_eff_fuel 8 e __kayo_fn_empty_eval_world .empty .empty
 
 abbrev target (c : CoreExpr) : Outcome (Except IrSpec.Exit IrSpec.CoreVal) :=
-  IrSpec.__kayo_fn_eval_fuel 8 (CoreIr.expr c) env world
+  IrSpec.__kayo_fn_eval_fuel 8 c env world
 
 theorem sim : SimEnv ctx __kayo_fn_empty_eval_world .empty world env :=
   ⟨fun _ _ h => (by cases h), fun _ _ => rfl, fun _ _ h => (by cases h)⟩
@@ -1374,7 +1384,7 @@ example : ∃ c effs, __kayo_fn_lower_expr_fuel 8 ifSum ctx = .ok (.ok c) ∧
   ⟨_, _, rfl, rfl, rfl⟩
 
 example : ∃ c, __kayo_fn_lower_expr_fuel 8 ifSum ctx = .ok (.ok c) ∧
-    IrAgrees (CoreIr.expr c) env world (.Ok (.Int .Int 3)) := by
+    IrAgrees c env world (.Ok (.Int .Int 3)) := by
   obtain ⟨c, lowered, modes⟩ :
       ∃ c, __kayo_fn_lower_expr_fuel 8 ifSum ctx = .ok (.ok c) ∧ IntModes c :=
     ⟨_, rfl, by int_modes⟩
@@ -1392,7 +1402,7 @@ example : ∃ c effs, __kayo_fn_lower_expr_fuel 8 letProduct ctx = .ok (.ok c) �
   ⟨_, _, rfl, rfl, rfl⟩
 
 example : ∃ c, __kayo_fn_lower_expr_fuel 8 letProduct ctx = .ok (.ok c) ∧
-    IrAgrees (CoreIr.expr c) env world (.Ok (.Int .Int (-10))) := by
+    IrAgrees c env world (.Ok (.Int .Int (-10))) := by
   obtain ⟨c, lowered, modes⟩ :
       ∃ c, __kayo_fn_lower_expr_fuel 8 letProduct ctx = .ok (.ok c) ∧ IntModes c :=
     ⟨_, rfl, by int_modes⟩
@@ -1409,7 +1419,7 @@ example : ∃ c effs, __kayo_fn_lower_expr_fuel 8 notOne ctx = .ok (.ok c) ∧
   ⟨_, _, rfl, rfl, rfl⟩
 
 example : ∃ c, __kayo_fn_lower_expr_fuel 8 notOne ctx = .ok (.ok c) ∧
-    IrAgrees (CoreIr.expr c) env world (.Refused "not-non-bool") := by
+    IrAgrees c env world (.Refused "not-non-bool") := by
   obtain ⟨c, lowered, modes⟩ :
       ∃ c, __kayo_fn_lower_expr_fuel 8 notOne ctx = .ok (.ok c) ∧ IntModes c :=
     ⟨_, rfl, by int_modes⟩
@@ -1427,14 +1437,14 @@ example : ¬ FragExpr wideByte := fun frag => by cases frag
 
 example : ∃ c code effs v, __kayo_fn_lower_expr_fuel 8 wideByte ctx = .ok (.ok c) ∧
     source wideByte = .ok (.Refused code, effs) ∧ target c = .ok (.ok v) ∧
-    ¬ IrAgrees (CoreIr.expr c) env world (.Refused code) :=
+    ¬ IrAgrees c env world (.Refused code) :=
   ⟨_, _, _, _, rfl, rfl, rfl, disagrees rfl (fun sim => (by cases sim))⟩
 
 def byteCtx : LowerCtx := { ctx with expected := some .U8 }
 
 example : ∃ c effs v, __kayo_fn_lower_expr_fuel 8 (.IntLit 300) byteCtx = .ok (.ok c) ∧
     ¬ IntModes c ∧ source (.IntLit 300) = .ok (.Ok (.Int .Int 300), effs) ∧
-    target c = .ok (.ok v) ∧ ¬ IrAgrees (CoreIr.expr c) env world (.Ok (.Int .Int 300)) :=
+    target c = .ok (.ok v) ∧ ¬ IrAgrees c env world (.Ok (.Int .Int 300)) :=
   ⟨_, _, _, rfl, fun modes => (by cases modes with | num _ ty => simp at ty), rfl, rfl,
     disagrees rfl (fun sim => (by cases sim with | value val => exact absurd val.num_mode (by decide)))⟩
 
@@ -1467,5 +1477,11 @@ info: 'KayoLangProofs.Lowering.lower_expr_preserves_default_eval' depends on axi
 -/
 #guard_msgs in
 #print axioms lower_expr_preserves_default_eval
+
+/--
+info: 'KayoLangProofs.Lowering.lowering_refusal_propagates' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms lowering_refusal_propagates
 
 end KayoLangProofs.Lowering

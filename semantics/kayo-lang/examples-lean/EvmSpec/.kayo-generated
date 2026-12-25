@@ -1,5 +1,5 @@
-Spec/Source34FlagshipMiniEvm.lean
-Spec/Source34FlagshipMiniEvmCanon.lean
-Spec/Source34FlagshipMiniEvmCmp.lean
-Spec/Source34FlagshipMiniEvmDecls.lean
-Spec/Types.lean
+EvmSpec/Source34FlagshipMiniEvm.lean
+EvmSpec/Source34FlagshipMiniEvmCanon.lean
+EvmSpec/Source34FlagshipMiniEvmCmp.lean
+EvmSpec/Source34FlagshipMiniEvmDecls.lean
+EvmSpec/Types.lean

@@ -3,7 +3,7 @@
 use super::{
     CoreProgram, DataItem, EmittedFile, LangError, LeanBackend, LeanUnsupported, build_data_dep_graph,
     collect_named_types, data, data_items, expr::lean_str_lit, lean_ident,
-    lean_type, lean_type_app, project::backend_error, tarjan_scc, wf::state_set_pred,
+    SpecRoot, lean_type, lean_type_app, project::backend_error, tarjan_scc, wf::state_set_pred,
 };
 use crate::lang::cache::{
     ArtifactCache, LeanObligationsKey, detect_external_tools, load_outcome_record,
@@ -689,7 +689,11 @@ require «kayo-plausible» from {path}
 /// Returns generation or filesystem errors.
 pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
     let (package, prelude, plausible) = build_package(core, report)?;
-    LeanBackend::write_project(instantiate(package, &prelude, &plausible), dir)?;
+    LeanBackend::write_project(
+        instantiate(package, &prelude, &plausible),
+        &SpecRoot::default(),
+        dir,
+    )?;
     Ok(())
 }
 
@@ -863,7 +867,7 @@ fn run_package(
             .prefix("kayo-obligations-stage-")
             .tempdir_in(&cache_root)
             .map_err(|e| backend_error(&e))?;
-        LeanBackend::write_project(package, stage.path())?;
+        LeanBackend::write_project(package, &SpecRoot::default(), stage.path())?;
         let build_out = kayo_process::run(
             &super::audit::lake_command()
                 .current_dir(stage.path())

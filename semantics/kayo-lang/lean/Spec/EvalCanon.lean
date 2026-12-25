@@ -5,8 +5,8 @@ public import Spec.CheckCanon
 public import Spec.ElaborateCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
-public import Spec.KayoRegexAstCanon
-public import Spec.KayoRegexRegexCanon
+public import RegexSpec.AstCanon
+public import RegexSpec.RegexCanon
 public import Spec.LimitsCanon
 public import Spec.TyformsCanon
 public import Spec.UsefulnessCanon
@@ -20,6 +20,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_canon_EvalFlow (x : EvalFlow) : String :=
   match x with
   | .Ok a0 => "ctor(EvalFlow::Ok(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"

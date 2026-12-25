@@ -374,7 +374,7 @@ pub fn validate_core_eval_trace_in_lean(
         path: "TraceValidation.lean".to_owned(),
         contents: module_src,
     });
-    LeanBackend::write_project(pkg, dir.path())?;
+    LeanBackend::write_project(pkg, &super::SpecRoot::default(), dir.path())?;
     let out = kayo_process::run(
         &super::audit::lake_command()
             .current_dir(dir.path())
@@ -417,7 +417,7 @@ pub fn assert_false_law_unprovable_in_lean(
     let check_src = format!(
         "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\ntheorem should_fail : law_{law_name} := by\n  {tactic_attempt}\n"
     );
-    LeanBackend::write_project(pkg, dir.path())?;
+    LeanBackend::write_project(pkg, &super::SpecRoot::default(), dir.path())?;
     fs::write(dir.path().join("FalseLawCheck.lean"), check_src).map_err(|e| backend_error(&e))?;
     let out = kayo_process::run(
         &super::audit::lake_command()

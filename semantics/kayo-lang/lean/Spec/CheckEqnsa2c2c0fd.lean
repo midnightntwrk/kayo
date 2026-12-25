@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem v2_state_expr_names_zero (se : KStateExpr) (acc : (KayoSet String)) :
     __kayo_fn_v2_state_expr_names_fuel 0 se acc = .timeout := rfl

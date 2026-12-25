@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem bind_field_pats_names_set_zero (fs : (List KFieldPat)) (acc : (KayoSet String)) :
     __kayo_fn_bind_field_pats_names_set_fuel 0 fs acc = .timeout := rfl

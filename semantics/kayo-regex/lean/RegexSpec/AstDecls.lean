@@ -8,7 +8,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 inductive Re where
   | Empty : Re
   | Eps : Re
@@ -35,4 +35,4 @@ inductive RegexStmt where
 inductive RegexDoc where
   | Doc : (List RegexStmt) → RegexDoc
 
-end KayoSpec
+end KayoSpec.RegexSpec

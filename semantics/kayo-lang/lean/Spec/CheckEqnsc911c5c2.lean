@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem resolve_machine_types_zero (mitems : (List KMachineItem)) (cs : NatScope) :
     __kayo_fn_resolve_machine_types_fuel 0 mitems cs = .timeout := rfl

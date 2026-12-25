@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem visible_args_zero (ps : (List KGenericParam)) (args : (List KType)) (env : CheckEnv) :
     __kayo_fn_visible_args_fuel 0 ps args env = .timeout := rfl

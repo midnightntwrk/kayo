@@ -1,6 +1,6 @@
 module
-public import Spec.RegexDecls
-public import Spec.AstCmp
+public import RegexSpec.RegexDecls
+public import RegexSpec.AstCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -9,7 +9,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 def __kayo_tag_ReBraceQuant : ReBraceQuant → Nat
   | .NotQuant => 0
   | .Valid _ _ _ => 1
@@ -87,4 +87,4 @@ instance : KayoCmp ReStepRes := ⟨__kayo_cmp_ReStepRes⟩
 instance : BEq ReStepRes := ⟨fun x y => __kayo_cmp_ReStepRes x y == .eq⟩
 instance : KayoKeyOrd ReStepRes := ⟨fun x y => __kayo_cmp_ReStepRes x y == .lt⟩
 
-end KayoSpec
+end KayoSpec.RegexSpec

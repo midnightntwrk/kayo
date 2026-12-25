@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem measured_fn_in_cycle_zero (graph : (KayoMap String (List String))) (nodes : (List (String × (Bool × (List String))))) :
     __kayo_fn_measured_fn_in_cycle_fuel 0 graph nodes = .timeout := rfl

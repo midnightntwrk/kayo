@@ -968,7 +968,7 @@ pub struct LeanPackageAuditKey<'a> {
 }
 
 impl LeanPackageAuditKey<'_> {
-    namespace!("hillclimb-lean-package-audit", 7);
+    namespace!("hillclimb-lean-package-audit", 8);
 
     /// Key under this process's trust base for the evidence policy
     /// ([`crate::lang::backend::lean::audit::trust_base_digest`]); an unresolvable trust base keys

@@ -1,6 +1,6 @@
 module
 public import KayoPrelude
-public import Spec.AstDecls
+public import RegexSpec.AstDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -9,7 +9,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 inductive ReBraceQuant where
   | NotQuant : ReBraceQuant
   | Valid : UInt64 → (Option UInt64) → UInt64 → ReBraceQuant
@@ -58,4 +58,4 @@ inductive ReStepRes where
   | More : ReStepState → ReStepRes
   | Done : Bool → ReStepRes
 
-end KayoSpec
+end KayoSpec.RegexSpec
