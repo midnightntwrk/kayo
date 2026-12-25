@@ -1982,7 +1982,7 @@ fn build_rule_fn_body(
     )
 }
 
-/// Rewrite repeated variable binders across tape diffs into fresh `__kayo_eq_{k}` binders and
+/// Rewrite repeated variable binders across tape diffs into fresh `__eq_{k}` binders and
 /// collect `(fresh_var, orig_var)` equality guards so cross-diff `Pat::EqVar` semantics are
 /// preserved identically to `CoreMachine` rules.
 #[expect(
@@ -2000,7 +2000,7 @@ fn rewrite_cross_diff_eq_pat(
             if seen.insert(n.clone()) {
                 pat.clone()
             } else {
-                let fresh = format!("__kayo_eq_{}", *eq_counter);
+                let fresh = format!("__eq_{}", *eq_counter);
                 *eq_counter += 1;
                 eqs.push((fresh.clone(), n.clone()));
                 Pat::Var(fresh, *sp)
@@ -2010,7 +2010,7 @@ fn rewrite_cross_diff_eq_pat(
             let outer = if seen.insert(n.clone()) {
                 n.clone()
             } else {
-                let fresh = format!("__kayo_eq_{}", *eq_counter);
+                let fresh = format!("__eq_{}", *eq_counter);
                 *eq_counter += 1;
                 eqs.push((fresh.clone(), n.clone()));
                 fresh
@@ -2096,7 +2096,7 @@ fn rewrite_cross_diff_eq_pat(
                         if seen.insert(name.clone()) {
                             b.clone()
                         } else {
-                            let fresh = format!("__kayo_eq_{}", *eq_counter);
+                            let fresh = format!("__eq_{}", *eq_counter);
                             *eq_counter += 1;
                             eqs.push((fresh.clone(), name.clone()));
                             BitField::Var {
@@ -2148,7 +2148,7 @@ fn rewrite_cross_diff_fields(
                 if seen.insert(n.clone()) {
                     FieldPat::Shorthand(n.clone())
                 } else {
-                    let fresh = format!("__kayo_eq_{}", *eq_counter);
+                    let fresh = format!("__eq_{}", *eq_counter);
                     *eq_counter += 1;
                     eqs.push((fresh.clone(), n.clone()));
                     FieldPat::Named(n.clone(), Pat::Var(fresh, sp))

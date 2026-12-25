@@ -70,7 +70,7 @@ pub fn compile_path(entry: &Path) -> Result<CompiledSpec, LangError> {
 fn compile_core(core: CoreProgram) -> Result<CompiledSpec, LangError> {
     let native = NativeBackend.emit(&core)?;
     let symbolic = SymbolicBackend.emit(&core)?;
-    let lean = LeanBackend.emit(&core)?;
+    let lean = LeanBackend::emit_compiled(&core)?;
     let tooling = ToolingBackend.emit(&core)?;
     Ok(CompiledSpec {
         core,

@@ -58,26 +58,49 @@ pub struct LeanBackend;
 
 impl Backend for LeanBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
-        let spec_lean = emit_lean_spec(core)?;
-        let lakefile = "import Lake\nopen Lake DSL\n\npackage «kayo-spec» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nlean_lib «Spec»\n".to_owned();
-        let manifest = emit_lean_manifest_json(core)?;
-        Ok(BackendOutput {
-            files: vec![
-                EmittedFile {
-                    path: "lakefile.lean".to_owned(),
-                    contents: lakefile,
-                },
-                EmittedFile {
-                    path: "Spec.lean".to_owned(),
-                    contents: spec_lean,
-                },
-                EmittedFile {
-                    path: "manifest.json".to_owned(),
-                    contents: manifest,
-                },
-            ],
-        })
+        emit_lean_package(core, emit_lean_spec(core)?)
     }
+}
+
+impl LeanBackend {
+    /// Emit a Lean package for `compile_spec`, closing const-generic fuel fns through
+    /// `core.executable()` while preserving the source program's manifest digests.
+    pub(crate) fn emit_compiled(core: &CoreProgram) -> Result<BackendOutput, LangError> {
+        let spec_lean = match emit_lean_spec(core) {
+            Ok(lean) => lean,
+            Err(LangError::Backend {
+                backend: "lean",
+                ref detail,
+            }) if detail.starts_with("const-generic-fuel-fn:")
+                || detail.starts_with("const-generic-machine:") =>
+            {
+                emit_lean_spec(core.executable()?)?
+            }
+            Err(err) => return Err(err),
+        };
+        emit_lean_package(core, spec_lean)
+    }
+}
+
+fn emit_lean_package(core: &CoreProgram, spec_lean: String) -> Result<BackendOutput, LangError> {
+    let lakefile = "import Lake\nopen Lake DSL\n\npackage «kayo-spec» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nlean_lib «Spec»\n".to_owned();
+    let manifest = emit_lean_manifest_json(core)?;
+    Ok(BackendOutput {
+        files: vec![
+            EmittedFile {
+                path: "lakefile.lean".to_owned(),
+                contents: lakefile,
+            },
+            EmittedFile {
+                path: "Spec.lean".to_owned(),
+                contents: spec_lean,
+            },
+            EmittedFile {
+                path: "manifest.json".to_owned(),
+                contents: manifest,
+            },
+        ],
+    })
 }
 
 fn emit_lean_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
