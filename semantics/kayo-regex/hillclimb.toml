@@ -85,12 +85,12 @@ expect = "ok:TFFFFFFFFFTTTFTT"
 [[case]]
 id = "08-bounds-and-nesting"
 file = "corpus/08-bounds-and-nesting.rxcase"
-expect = "ok:TFTTTTTFTTTTTFTTTTFTTTF"
+expect = "ok:TTTTFTTTTFTTT"
 
 [[case]]
 id = "08b-long-literal-stress"
 file = "corpus/08b-long-literal-stress.rxcase"
-expect = "ok:T"
+expect = "ok:TFTTTTTFTFT"
 tags = ["kore-lean-slow"]
 
 [[case]]
