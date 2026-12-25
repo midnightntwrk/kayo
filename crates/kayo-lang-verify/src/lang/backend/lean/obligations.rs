@@ -346,7 +346,7 @@ fn draw(field: &TypeExpr, available: &BTreeSet<&str>, params: &[String]) -> Opti
     }
     match field {
         TypeExpr::List(_) => Some("[]".into()),
-        TypeExpr::Option(_) => Some("none".into()),
+        TypeExpr::Option(_) => Some("Option.none".into()),
         TypeExpr::Map(..) => Some("KayoMap.empty".into()),
         TypeExpr::Set(_) => Some("KayoSet.empty".into()),
         TypeExpr::Tuple(a, b, ..) => Some(format!(

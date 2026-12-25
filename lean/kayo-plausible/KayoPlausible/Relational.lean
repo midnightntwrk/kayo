@@ -79,7 +79,7 @@ def onStep (law : State → State → Option Bool) (render : State → State →
   g.onPaths (fun (s, n) => edge step s n) law render
 
 def invariant (inv : State → Bool) (render : State → State → String) : Property :=
-  g.onPaths (fun (s, n) => if inv s then edge step s n else some (s, s))
+  g.onPaths (fun (s, n) => some (if inv s then (edge step s n).getD (s, s) else (s, s)))
     (fun s t => some (inv s && inv t)) render
 
 end StepGen

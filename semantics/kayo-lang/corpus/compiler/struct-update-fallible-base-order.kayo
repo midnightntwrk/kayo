@@ -1,0 +1,12 @@
+struct S {
+    a: U64,
+    b: U64,
+}
+
+fn f(xs: List<S>, o: Option<U64>) -> Option<S> {
+    Option::Some(new S { ..xs.first, a: o? })
+}
+
+test struct_update_fallible_base_first {
+    f([], Option::None)
+}

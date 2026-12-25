@@ -95,7 +95,7 @@ fn a_law_over_a_state_set_holds_of_the_admitted_states_only() {
         ("held", "(c.__state matches .Held ..) → "),
         (
             "option",
-            "((match o with | some __wf1 => decide (__wf1.__state matches .Open ..) | _ => true) = true) → ",
+            "((match o with | Option.some __wf1 => decide (__wf1.__state matches .Open ..) | _ => true) = true) → ",
         ),
         ("list", "(∀ __wf1 ∈ l, (__wf1.__state matches .Open ..)) → "),
         ("generic", "(b.c.__state matches .Open ..) → "),
@@ -562,6 +562,7 @@ premise canon: forall o: Option<Set<U8>>. true;
 law maps: forall l: List<Map<U8, U8>>. true;
 law slot: forall s: Slot. true;
 law plain: forall o: Option<U8>. true;
+law shadow: forall some: U8, o: Option<Set<U8>>. true;
 ";
 
 const NESTED_PROOFS: &str = r"
@@ -569,6 +570,7 @@ def guard (o : Option (KayoSet UInt8)) : Prop := ∀ s, o = some s → KayoSet.W
 example : ¬ guard (some ⟨[2, 1]⟩) := fun h => by simpa [KayoSet.WF, KayoKeyOrd.kLt] using h _ rfl
 example : guard (some ⟨[1, 2]⟩) := by rintro _ ⟨⟩; simp [KayoSet.WF, KayoKeyOrd.kLt]
 theorem canon_holds : law_canon := fun _ _ => rfl
+theorem shadow_holds : law_shadow := fun _ _ _ => rfl
 ";
 
 #[test]
@@ -578,7 +580,7 @@ fn a_collection_inside_a_law_parameter_is_canonical() {
     for (name, guard) in [
         (
             "canon",
-            "(∀ (__wf1 : (KayoSet UInt8)), o = some __wf1 → KayoSet.WF __wf1) → ",
+            "(∀ (__wf1 : (KayoSet UInt8)), o = Option.some __wf1 → KayoSet.WF __wf1) → ",
         ),
         ("maps", "(∀ __wf1 ∈ l, KayoMap.WF __wf1) → "),
         (

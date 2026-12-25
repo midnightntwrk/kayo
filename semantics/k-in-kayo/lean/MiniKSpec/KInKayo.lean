@@ -551,10 +551,10 @@ def MiniKCompiler_init_trace (tapes : MiniKCompilerTapes) : List MiniKCompilerSt
 
 def MiniKCompiler_step_exec (hooks : __KayoHooks) (c : MiniKCompilerCfg) : Outcome (Option (MiniKCompilerCfg × Option KEvent)) :=
   match MiniKCompiler_step_fn hooks c with
-  | .ok r => .ok (some r)
+  | .ok r => .ok (Option.some r)
   | .timeout => .timeout
   | .refused code => .refused code
-  | .propNone => .ok none
+  | .propNone => .ok Option.none
 
 def MiniKCompiler_run_loop (__kayo_hooks : __KayoHooks) (n : Nat) (tr : List MiniKCompilerStepRec) (handler : MiniKCompilerCfg → Outcome (Option (MiniKCompilerCfg × Option KEvent))) : Outcome (List MiniKCompilerStepRec) :=
   kayoRunLoop (fun r => { tapes := r.tapes, state := r.state }) (fun c ev => { tapes := c.tapes, state := c.state, event := ev }) (MiniKCompiler_step_exec __kayo_hooks) handler n tr

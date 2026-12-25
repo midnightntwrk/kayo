@@ -1,0 +1,25 @@
+const k: Int = 5;
+
+enum Ex {
+    Leaf(Int),
+    Not(Ex),
+}
+
+fn a(e: Ex) -> Int {
+    let j = k;
+    match e {
+        Ex::Leaf(k) => j,
+        Ex::Not(x) => b(x),
+    }
+}
+
+fn b(e: Ex) -> Int {
+    match e {
+        Ex::Not(x) => a(x),
+        _ => 0,
+    }
+}
+
+test hoisted_let_const_captured_by_arm_binder {
+    a(Ex::Leaf(1))
+}

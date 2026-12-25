@@ -113,7 +113,7 @@ pub fn refine_end(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
 partial fn count_masks(th: Theory, p: KorePattern, acc: List<Int>) -> List<Int> {
     match p {
         KorePattern::App(KoreApp::App(f, _, ps)) => List::fold(if Set::contains(th.funcs, f) && !cn_built_coll(th, f) {
-            []
+            called_value(th, p)
         } else {
             ps
         }, match Map::get(th.uncounted, f) {
@@ -126,6 +126,21 @@ partial fn count_masks(th: Theory, p: KorePattern, acc: List<Int>) -> List<Int> 
         }, |a, x| count_masks(th, x, a)),
         KorePattern::And(_, xs) => List::fold(xs, acc, |a, x| count_masks(th, x, a)),
         _ => acc,
+    }
+}
+
+fn called_value(th: Theory, p: KorePattern) -> List<KorePattern> {
+    if has_vars(p) {
+        []
+    } else {
+        match norm(th, MAX_FUEL, p) {
+            (Ev::Val(v), _) => if v == p {
+                []
+            } else {
+                [v]
+            },
+            _ => [],
+        }
     }
 }
 

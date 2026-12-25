@@ -1264,18 +1264,6 @@ def GK_T493 : String :=
   | .ok v => v
   | .refused _ => default
 
-def GK_T746 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t746-definedness-equality-membership") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def GK_T745 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t745-propositional-connectives-quantifiers") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def GK_T810 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t810-mint-carrier") : KayoRes String) with
@@ -1474,6 +1462,12 @@ def T448 : String :=
   | .ok v => v
   | .refused _ => default
 
+def T538 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t538-bytes-mint-signedness") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def T464 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t464-total-attribute-alone") : KayoRes String) with
@@ -1576,18 +1570,6 @@ def NUMERAL : String :=
   | .ok v => v
   | .refused _ => default
 
-def T532 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t532-float-atan2") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T843 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t843-float-root-inexact") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def ZERO : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "float-zero-literal-sign") : KayoRes String) with
@@ -1600,24 +1582,6 @@ def T290 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T145 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t145-float-arith-two-formats") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T804 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t804-float-inexact-arithmetic") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def NO_DATUM : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "float-min-value-off-domain") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def NAMELESS : (List String) :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure ["STRING.floatFormat", "FLOAT.max", "FLOAT.min", "FLOAT.maxValue"]) : KayoRes (List String)) with
@@ -1626,7 +1590,7 @@ def NAMELESS : (List String) :=
 
 def SWEPT : (List String) :=
   let __kayo_hooks := __KayoHooks.empty
-  match ((pure ["undecided-match", "coll-match", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent"]) : KayoRes (List String)) with
+  match ((pure ["undecided-match", "equated-constructor", "coll-match", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent"]) : KayoRes (List String)) with
   | .ok v => v
   | .refused _ => default
 

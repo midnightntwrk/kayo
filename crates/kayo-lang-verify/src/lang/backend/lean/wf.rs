@@ -479,7 +479,7 @@ impl<'a> Wf<'a> {
                 conj(parts.into_iter().flatten().collect())
             }
             TypeExpr::Option(a) => self.cases(
-                &[("some".to_owned(), vec![a]), ("none".to_owned(), vec![])],
+                &[("Option.some".to_owned(), vec![a]), ("Option.none".to_owned(), vec![])],
                 t,
             )?,
             TypeExpr::Result(ok, err) => self.cases(

@@ -1,0 +1,19 @@
+struct Q {
+    y: I64,
+}
+
+struct P {
+    p: Q,
+    y: I64,
+}
+
+fn f(p: P) -> U8 {
+    match p {
+        P { p, y: -1 } => 1,
+        _ => 2,
+    }
+}
+
+test struct_pattern_binder_captures_scrutinee {
+    f(new P { p: new Q { y: -1 }, y: 5 })
+}

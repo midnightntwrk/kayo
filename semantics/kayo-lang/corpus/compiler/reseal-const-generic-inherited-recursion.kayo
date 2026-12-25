@@ -1,0 +1,26 @@
+machine Counter<const N: Nat> {
+    tapes {
+        x: Int,
+    }
+
+    rule add {
+        x: v => v + 1,
+    } where {
+        requires v < 3;
+    }
+}
+
+#[decreases(k)]
+fn swap<const A: Nat, const B: Nat>(k: Int) -> Int {
+    if k <= 0 {
+        A * 10 + B
+    } else {
+        swap::<B, A>(k - 1)
+    }
+}
+
+law add_zero: forall a: Int. a + 0 == a;
+
+test reseal_inherited_recursion {
+    (Counter::<4>::run({ x: 1 }).last.tapes.x, swap::<1, 2>(3))
+}

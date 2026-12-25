@@ -40,6 +40,7 @@ pub(super) struct LeanEmitCtx<'a> {
     pub function: Option<&'a str>,
     pub law_fuel_param: bool,
     pub in_contract: bool,
+    pub measured_old: Option<String>,
     pub next_id: usize,
     renamed: BTreeSet<u32>,
 }
@@ -108,8 +109,12 @@ impl Term {
 /// Atomic names that a Lean pattern resolves to a constant instead of binding.
 const LEAN_PATTERN_NAMES: [&str; 5] = ["none", "some", "rfl", "isTrue", "isFalse"];
 
+pub(super) fn is_lean_pattern_name_str(name: &str) -> bool {
+    LEAN_PATTERN_NAMES.contains(&name)
+}
+
 fn is_lean_pattern_name(v: &VarId) -> bool {
-    LEAN_PATTERN_NAMES.contains(&v.name_hint.as_str())
+    is_lean_pattern_name_str(&v.name_hint)
 }
 
 pub(super) fn binds_lean_pattern_name(p: &Pat) -> bool {
@@ -144,6 +149,7 @@ impl<'a> LeanEmitCtx<'a> {
             function: None,
             law_fuel_param: false,
             in_contract: false,
+            measured_old: None,
             needs_res: false,
             needs_coercion: false,
             next_id: 0,
@@ -1199,7 +1205,9 @@ impl<'a> LeanEmitCtx<'a> {
         let mut result = format!("match {} with", lean_ident(&param.name));
         for (pat, arm) in shape.arms {
             let saved = self.locals.clone();
+            let saved_renamed = self.renamed.clone();
             self.types.bind_pat_types(pat, &param.ty, &mut self.locals);
+            self.rename_pattern_names(pat);
             let arm = shape.lets.iter().rev().fold(arm.clone(), |body, l| match l {
                 Expr::Let { pat, ty, value, result_ty, .. } => Expr::Let {
                     pat: pat.clone(),
@@ -1212,6 +1220,7 @@ impl<'a> LeanEmitCtx<'a> {
             });
             let body = self.emit_expr(&arm, Some(ret));
             self.locals = saved;
+            self.renamed = saved_renamed;
             let alts: Vec<String> = crate::lang::core_ir::expand_or(pat)
                 .iter()
                 .filter_map(|alt| Self::native_pat(self.types, alt, &mut BTreeSet::new()))
@@ -2426,11 +2435,34 @@ impl<'a> LeanEmitCtx<'a> {
             );
             let args = vars.join(" ");
             let here = self.function.unwrap_or_default();
+            let here_fn = self.core.fns.iter().find(|f| f.name == here);
+            let same_measure_owner = has_dec
+                && !self.in_contract
+                && here_fn.is_some_and(|hf| {
+                    hf.decreases.is_some()
+                        && callee_fn.is_some_and(|cf| hf.measure_owner() == cf.measure_owner())
+                });
+            let cross_owner_call = same_measure_owner && here != callee;
             let call = if self.types.ir_machine
                 && here == "run_core_machine"
                 && callee == "run_machine_loop"
             {
                 format!("__kayo_fn_{callee}_fuel irMachineDispatcherFuel{hooks} {args}")
+            } else if cross_owner_call && self.types.fuel.contains_key(callee) {
+                let fuel = if self.law_fuel_param {
+                    "__kayo_fuel"
+                } else {
+                    "defaultFuel"
+                };
+                format!("__kayo_worker_{callee} {fuel}{hooks} {args} (Option.some __dec)")
+            } else if cross_owner_call && self.types.cross_measured.contains(callee) {
+                if self.law_fuel_param && self.types.timeout.contains(callee) {
+                    format!(
+                        "__kayo_worker_{callee}_fuel __kayo_fuel{hooks} {args} (Option.some __dec)"
+                    )
+                } else {
+                    format!("__kayo_worker_{callee}{hooks} {args} (Option.some __dec)")
+                }
             } else if self.law_fuel_param && self.types.timeout.contains(callee) {
                 format!("__kayo_fn_{callee}_fuel __kayo_fuel{hooks} {args}")
             } else {
@@ -2452,20 +2484,11 @@ impl<'a> LeanEmitCtx<'a> {
                 && self.types.fuel.get(here) == self.types.fuel.get(callee)
             {
                 if has_dec {
-                    let owner = |name: &str| {
-                        self.core
-                            .fns
-                            .iter()
-                            .find(|f| f.name == name)
-                            .map(crate::lang::core_ir::FnDecl::measure_owner)
-                    };
                     vars.push(
-                        if owner(here).unwrap_or(here) == owner(callee).unwrap_or(callee)
-                            && !self.in_contract
-                        {
-                            "(some __dec)".into()
+                        if same_measure_owner {
+                            "(Option.some __dec)".into()
                         } else {
-                            "none".into()
+                            "Option.none".into()
                         },
                     );
                 }
@@ -2496,9 +2519,11 @@ impl<'a> LeanEmitCtx<'a> {
                     .iter()
                     .find(|f| f.name == here)
                     .expect("known recursive function");
-                let old = self.var_name(&crate::lang::core_ir::VarId {
-                    id: f.params[i].id,
-                    name_hint: f.params[i].name.clone(),
+                let old = self.measured_old.clone().unwrap_or_else(|| {
+                    self.var_name(&crate::lang::core_ir::VarId {
+                        id: f.params[i].id,
+                        name_hint: f.params[i].name.clone(),
+                    })
                 });
                 let measure = format!("KayoMeasure.kMeasure {}", vars[i]);
                 let code = format!(
@@ -2826,7 +2851,7 @@ impl<'a> LeanEmitCtx<'a> {
             let ea = self.emit_expr(&arm.arg, arg_ty.as_ref());
             self.locals = saved_locals;
             let invoke = format!(
-                "(do let {av} ← {ea}; let stepResult ← {machine}_input_step_{} {hvar} {cfg_v} {av}; match stepResult with | some pair => pure (some pair) | none => .refused \"input-rule-not-enabled\")",
+                "(do let {av} ← {ea}; let stepResult ← {machine}_input_step_{} {hvar} {cfg_v} {av}; match stepResult with | Option.some pair => pure (Option.some pair) | Option.none => .refused \"input-rule-not-enabled\")",
                 arm.rule_name
             );
             let mut bound = BTreeSet::new();
@@ -2993,14 +3018,32 @@ impl<'a> LeanEmitCtx<'a> {
                     format!("(if {val_var} == {rx} then {inner_k} else {fail_k})")
                 } else {
                     bound.insert(x.name_hint.clone());
-                    let inner_k = self.emit_pat_cps(val_var, inner, ty, bound, ok_k, fail_k);
+                    let inner_val = if mentions_ident(val_var, &rx) {
+                        rx.as_str()
+                    } else {
+                        val_var
+                    };
+                    let inner_k = self.emit_pat_cps(inner_val, inner, ty, bound, ok_k, fail_k);
                     format!("(let {rx} := {val_var}; {inner_k})")
                 }
             }
             Pat::Or(p1, p2) => {
+                let mut shadows = false;
+                for_each_pat_var(p1, &mut |v| {
+                    if mentions_ident(val_var, &self.var_name(v)) {
+                        shadows = true;
+                    }
+                });
                 let mut b2 = bound.clone();
-                let alt2 = self.emit_pat_cps(val_var, p2, ty, &mut b2, ok_k, fail_k);
-                self.emit_pat_cps(val_var, p1, ty, bound, ok_k, &alt2)
+                if shadows {
+                    let tmp = self.fresh("or");
+                    let alt2 = self.emit_pat_cps(&tmp, p2, ty, &mut b2, ok_k, fail_k);
+                    let step = self.emit_pat_cps(&tmp, p1, ty, bound, ok_k, &alt2);
+                    format!("(let {tmp} := {val_var}; {step})")
+                } else {
+                    let alt2 = self.emit_pat_cps(val_var, p2, ty, &mut b2, ok_k, fail_k);
+                    self.emit_pat_cps(val_var, p1, ty, bound, ok_k, &alt2)
+                }
             }
             Pat::Some(p) => {
                 let inner_ty = match ty {
@@ -3344,6 +3387,24 @@ impl<'a> LeanEmitCtx<'a> {
         ok_k: &str,
         fail_k: &str,
     ) -> String {
+        let mut shadows = false;
+        let mut check_var = |v: &VarId| {
+            if mentions_ident(val_var, &self.var_name(v)) {
+                shadows = true;
+            }
+        };
+        for fp in fields {
+            match fp {
+                FieldPat::Rest => {}
+                FieldPat::Shorthand(f) => check_var(f),
+                FieldPat::Named(_, p) => for_each_pat_var(p, &mut check_var),
+            }
+        }
+        let (target_var, wrap) = if shadows {
+            (self.fresh("sp"), true)
+        } else {
+            (val_var.to_owned(), false)
+        };
         let inst = ty.and_then(|ty| self.value_instance(ty));
         let struct_name = name.or(match ty {
             Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
@@ -3351,7 +3412,7 @@ impl<'a> LeanEmitCtx<'a> {
         });
         let decl = struct_name.and_then(|n| self.core.structs.iter().find(|s| s.name == n));
         let member = |this: &Self, field: &str| {
-            let fv = format!("({val_var}).{}", lean_ident(field));
+            let fv = format!("({target_var}).{}", lean_ident(field));
             let declared = decl.and_then(|d| d.fields.iter().find(|f| f.name == field));
             match (&inst, declared) {
                 (Some(inst), Some(f)) => this.at_normal(inst, &fv, &f.ty),
@@ -3376,7 +3437,11 @@ impl<'a> LeanEmitCtx<'a> {
                 }
             }
         }
-        acc
+        if wrap {
+            format!("(let {target_var} := {val_var}; {acc})")
+        } else {
+            acc
+        }
     }
 
     fn variant_count(&self, enum_name: &str) -> usize {
@@ -3832,6 +3897,80 @@ pub(super) fn captures(v: &crate::lang::core_ir::VarId, body: &Expr) -> bool {
     let mut found = matches!(body,Expr::Var(x,_) if x.id<v.id && x.name_hint==v.name_hint);
     crate::lang::core_ir::for_each_child(body, &mut |e| found = found || captures(v, e));
     found
+}
+
+pub(super) fn expr_binds_name(e: &Expr, name: &str, exclude_id: u32) -> bool {
+    let matches_var = |v: &VarId| v.name_hint == name && v.id != exclude_id;
+    let pat_binds = |pat: &Pat| {
+        let mut found = false;
+        for_each_pat_var(pat, &mut |v| found |= matches_var(v));
+        found
+    };
+    let mut found = match e {
+        Expr::Let { pat, .. } => pat_binds(pat),
+        Expr::Match { arms, .. } => arms.iter().any(|(p, _)| pat_binds(p)),
+        Expr::Quantifier { var, .. } => matches_var(var),
+        Expr::ListFold {
+            acc_var, elem_var, ..
+        } => matches_var(acc_var) || matches_var(elem_var),
+        Expr::MachineRun {
+            machine,
+            handle_arms,
+            ..
+        } => handle_arms
+            .iter()
+            .any(|arm| pat_binds(&state_pat_to_pat(machine, &arm.state_pat))),
+        Expr::TemporalMatch {
+            s1,
+            mid,
+            s2,
+            clauses,
+            ..
+        } => {
+            matches_var(s1)
+                || matches_var(mid)
+                || matches_var(s2)
+                || clauses.iter().any(|c| match c {
+                    QueryClause::Let(pat, _) => pat_binds(pat),
+                    QueryClause::RequiresForall { var, .. } => matches_var(var),
+                    QueryClause::Requires(_) => false,
+                })
+        }
+        _ => false,
+    };
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        if !found {
+            found = expr_binds_name(child, name, exclude_id);
+        }
+    });
+    found
+}
+
+fn mentions_ident(expr: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    if ident.starts_with('«') {
+        return expr.contains(ident);
+    }
+    let bytes = expr.as_bytes();
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'\'';
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_id(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_id(bytes[i]) {
+                i += 1;
+            }
+            let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+            if !preceded_by_dot && &expr[start..i] == ident {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
 }
 
 fn collect_consts_into(e: &Expr, out: &mut BTreeSet<String>) {
@@ -4318,7 +4457,212 @@ mod tests {
             .expect("call to pong");
         assert!(body.contains("(Option.some none__"), "{body}");
         let call = &body[body.find("(__kayo_req_pong ").expect("call")..];
-        assert!(call.contains(" none)"), "{call}");
+        assert!(call.contains(" Option.none)"), "{call}");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn option_constructors_are_qualified_under_user_none_and_some_binders() {
+        let core = crate::lang::elaborate_spec(
+            "partial fn try_none(none: Int, x: Option<Int>) -> Option<Int> {\n\
+                 if none <= 0 { let v = x?; Option::Some(v + none) } else { try_none(none - 1, x) }\n\
+             }\n\
+             #[decreases(none)]\n\
+             partial fn dec_none(none: Int) -> Int {\n\
+                 if none <= 0 { 0 } else { dec_none(none - 1) }\n\
+             }\n\
+             #[decreases(n)]\n\
+             partial fn dec_some(n: Int, some: Int) -> Int {\n\
+                 if n <= 0 { some } else { dec_some(n - 1, some + 1) }\n\
+             }\n\
+             partial fn collide(none: Int, none__: Int) -> Int {\n\
+                 if none <= 0 { none__ } else { collide(none - 1, none__ + 1) }\n\
+             }\n\
+             test t_try_some { try_none(2, Option::Some(7)) }\n\
+             test t_try_none { try_none(2, Option::None) }\n\
+             test t_dec_none { dec_none(3) }\n\
+             test t_dec_some { dec_some(3, 10) }\n\
+             test t_collide { collide(3, 10) }\n",
+        )
+        .expect("elaborates");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn mutual_structural_scc_renames_lean_pattern_names() {
+        let core = crate::lang::elaborate_spec(
+            "enum Ex { Leaf(Int), Not(Ex), Both(Ex, Ex) }\n\
+             fn eval_a(e: Ex) -> Int {\n\
+                 match e {\n\
+                     Ex::Leaf(none) => none,\n\
+                     Ex::Not(x) => eval_b(x),\n\
+                     Ex::Both(a, b) => eval_a(a) + eval_b(b),\n\
+                 }\n\
+             }\n\
+             fn eval_b(e: Ex) -> Int {\n\
+                 match e {\n\
+                     Ex::Leaf(some) => some + 1,\n\
+                     Ex::Not(x) => eval_a(x),\n\
+                     Ex::Both(a, b) => eval_b(a) + eval_a(b),\n\
+                 }\n\
+             }\n\
+             enum Tree { Leaf(Int), Node(List<Tree>) }\n\
+             fn sum_tree(t: Tree) -> Int {\n\
+                 match t {\n\
+                     Tree::Leaf(none) => none,\n\
+                     Tree::Node(cs) => sum_list(cs),\n\
+                 }\n\
+             }\n\
+             fn sum_list(cs: List<Tree>) -> Int {\n\
+                 match cs {\n\
+                     [] => 0,\n\
+                     [h, rest @ ..] => sum_tree(h) + sum_list(rest),\n\
+                 }\n\
+             }\n\
+             test ex_a { eval_a(Ex::Both(Ex::Leaf(4), Ex::Not(Ex::Leaf(5)))) }\n\
+             test ex_b { eval_b(Ex::Leaf(9)) }\n\
+             test tree { sum_tree(Tree::Node([Tree::Leaf(3), Tree::Node([Tree::Leaf(4), Tree::Leaf(5)])])) }\n",
+        )
+        .expect("elaborates");
+        let types = crate::lang::backend::lean::TypeCtx::from_core(&core);
+        assert!(types.structural.contains_key("eval_a"));
+        assert!(types.structural.contains_key("sum_tree"));
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn struct_pattern_cps_does_not_capture_scrutinee_on_shadowing() {
+        let core = crate::lang::elaborate_spec(
+            "struct P { p: Int, y: Int }\n\
+             struct Inner { p: Int, y: Int }\n\
+             struct Outer { p: Inner, z: Int }\n\
+             fn f(p: P) -> Int { match p { P { p, y: -1 } => p + 1, _ => 2 } }\n\
+             fn g(p: Outer) -> Int { match p { Outer { p: Inner { p, y: -1 }, z: 0 } => p, _ => 9 } }\n\
+             fn h(p: P) -> Int { match p { P { p, y: -1 } | P { p, y: 1 } => p, _ => 0 } }\n\
+             test f_hit { f(new P { p: 10, y: -1 }) }\n\
+             test f_miss { f(new P { p: 10, y: 3 }) }\n\
+             test g_hit { g(new Outer { p: new Inner { p: 7, y: -1 }, z: 0 }) }\n\
+             test g_miss { g(new Outer { p: new Inner { p: 7, y: -1 }, z: 1 }) }\n\
+             test h_first { h(new P { p: 5, y: -1 }) }\n\
+             test h_second { h(new P { p: 6, y: 1 }) }\n\
+             test h_miss { h(new P { p: 6, y: 2 }) }\n",
+        )
+        .expect("elaborates");
+        assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn measured_function_termination_check_survives_shadowing() {
+        let core = crate::lang::elaborate_spec(
+            "#[decreases(n)]\n\
+             fn shadow_let(n: Int) -> Int {\n\
+                 if n <= 0 { 0 } else { let n = n - 1; shadow_let(n) }\n\
+             }\n\
+             #[decreases(n)]\n\
+             fn shadow_match(n: Int) -> Int {\n\
+                 if n <= 0 { 0 } else {\n\
+                     match Option::Some(n - 1) {\n\
+                         Option::Some(n) => shadow_match(n),\n\
+                         Option::None => 0,\n\
+                     }\n\
+                 }\n\
+             }\n\
+             #[decreases(n)]\n\
+             fn shadow_bad(n: Int) -> Int {\n\
+                 if n <= 0 { 0 } else { let n = n; shadow_bad(n) }\n\
+             }\n\
+             #[decreases(n)]\n\
+             fn shadow_inc(n: Int) -> Int {\n\
+                 if n <= 0 { 0 } else { let n = n + 1; shadow_inc(n) }\n\
+             }\n\
+             #[decreases(n)]\n\
+             fn shadow_neg(n: Int) -> Int {\n\
+                 if n <= 0 { 0 } else { let n = -1; shadow_neg(n) }\n\
+             }\n\
+             #[decreases(xs)]\n\
+             fn shadow_list(xs: List<Int>) -> Int {\n\
+                 match xs {\n\
+                     [] => 0,\n\
+                     [_, xs @ ..] => 1 + shadow_list(xs),\n\
+                 }\n\
+             }\n\
+             test ok_let { shadow_let(4) }\n\
+             test ok_match { shadow_match(4) }\n\
+             test ok_list { shadow_list([1, 2, 3]) }\n\
+             test bad { shadow_bad(4) }\n\
+             test inc { shadow_inc(4) }\n\
+             test neg { shadow_neg(4) }\n",
+        )
+        .expect("elaborates");
+        let types = crate::lang::backend::lean::TypeCtx::from_core(&core);
+        assert!(types.measured.contains_key("shadow_let"));
+        assert!(types.measured.contains_key("shadow_match"));
+        assert!(types.measured.contains_key("shadow_inc"));
+        assert!(types.measured.contains_key("shadow_list"));
+        assert_lean_outcomes(
+            &core,
+            &[
+                ("bad", "decreases-not-decreasing"),
+                ("inc", "decreases-not-decreasing"),
+                ("neg", "decreases-negative"),
+            ],
+        );
+    }
+
+    #[test]
+    fn shared_measure_owner_propagates_across_acyclic_generic_instances() {
+        let core = crate::lang::elaborate_spec(
+            "fn tag<T, const N: Nat>(x: T) -> Int { N }\n\
+             #[decreases(n)]\n\
+             fn hop_bad<T>(n: Int, done: Bool, x: T) -> Int {\n\
+                 if done { tag::<T, 1>(x) + n } else { hop_bad::<Bool>(n, true, true) }\n\
+             }\n\
+             #[decreases(n)]\n\
+             fn hop_ok<T>(n: Int, done: Bool, x: T) -> Int {\n\
+                 if done { tag::<T, 1>(x) + n } else { hop_ok::<Bool>(n - 1, true, true) }\n\
+             }\n\
+             #[decreases(n)]\n\
+             fn rec_bad<T>(n: Int, done: Bool, x: T) -> Int {\n\
+                 if done || n <= 0 { tag::<T, 2>(x) } else { rec_bad::<Bool>(n, true, true) }\n\
+             }\n\
+             #[decreases(n + 1)]\n\
+             partial fn fuel_bad<T>(n: Int, done: Bool, x: T) -> Int {\n\
+                 if done || n <= 0 { tag::<T, 3>(x) } else { fuel_bad::<Bool>(n, true, true) }\n\
+             }\n\
+             #[decreases(n + 1)]\n\
+             partial fn fuel_ok<T>(n: Int, done: Bool, x: T) -> Int {\n\
+                 if done || n <= 0 { tag::<T, 3>(x) } else { fuel_ok::<Bool>(n - 1, true, true) }\n\
+             }\n\
+             test t_hop_bad { hop_bad::<Int>(3, false, 0) }\n\
+             test t_hop_ok { hop_ok::<Int>(3, false, 0) }\n\
+             test t_rec_bad { rec_bad::<Int>(3, false, 0) }\n\
+             test t_fuel_bad { fuel_bad::<Int>(3, false, 0) }\n\
+             test t_fuel_ok { fuel_ok::<Int>(3, false, 0) }\n",
+        )
+        .expect("elaborates");
+        let exe = core.executable().expect("closes");
+        assert_lean_outcomes(
+            exe,
+            &[
+                ("t_hop_bad", "decreases-not-decreasing"),
+                ("t_rec_bad", "decreases-not-decreasing"),
+                ("t_fuel_bad", "decreases-not-decreasing"),
+            ],
+        );
+    }
+
+    #[test]
+    fn empty_struct_variant_canon_matches_core_eval() {
+        let core = crate::lang::elaborate_spec(
+            "enum E { U {}, K, S { a: U8 }, T(U8) }\n\
+             test u { E::U {} }\n\
+             test k { E::K }\n\
+             test s { E::S { a: 1 } }\n\
+             test t { E::T(2) }\n",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("ctor_struct(E::U{"), "{spec}");
         assert_lean_outcomes(&core, &[]);
     }
 

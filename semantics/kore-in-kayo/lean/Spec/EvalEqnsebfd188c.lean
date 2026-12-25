@@ -186,48 +186,48 @@ theorem ground_ctor_request_run (__k : Nat) (th : Theory) (p : KorePattern) :
   cases __kayo_fn_ground_ctor_fuel __k th p <;> rfl
 
 
-theorem unread_calls_zero (th : Theory) (p : KorePattern) (fixed : Bool) (acc : (List String)) :
-    __kayo_fn_unread_calls_fuel 0 th p fixed acc = .timeout := rfl
+theorem stray_zero (env : Env) (keys : (List String)) (p : KorePattern) :
+    __kayo_fn_stray_fuel 0 env keys p = .timeout := rfl
 
-theorem unread_calls_raw_succ (__k : Nat) (th : Theory) (p : KorePattern) (fixed : Bool) (acc : (List String)) :
-    runFuel kayo_unread_calls_step (__k + 1) (.call_unread_calls th p fixed acc) =
-      tagOutcome kayo_unread_callsOut.ret_unread_calls (KayoProg.run (__kayo_body_unread_calls th p fixed acc) (runFuel kayo_unread_calls_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_unread_calls th p fixed acc) (runFuel kayo_unread_calls_step __k) kayo_unread_callsOut.ret_unread_calls
+theorem stray_raw_succ (__k : Nat) (env : Env) (keys : (List String)) (p : KorePattern) :
+    runFuel kayo_stray_step (__k + 1) (.call_stray env keys p) =
+      tagOutcome kayo_strayOut.ret_stray (KayoProg.run (__kayo_body_stray env keys p) (runFuel kayo_stray_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_stray env keys p) (runFuel kayo_stray_step __k) kayo_strayOut.ret_stray
 
-theorem unread_calls_succ (__k : Nat) (th : Theory) (p : KorePattern) (fixed : Bool) (acc : (List String)) :
-    __kayo_fn_unread_calls_fuel (__k + 1) th p fixed acc = KayoProg.run (__kayo_body_unread_calls th p fixed acc) (runFuel kayo_unread_calls_step __k) := by
-  unfold __kayo_fn_unread_calls_fuel
-  rw [unread_calls_raw_succ]
-  cases KayoProg.run (__kayo_body_unread_calls th p fixed acc) (runFuel kayo_unread_calls_step __k) <;> rfl
+theorem stray_succ (__k : Nat) (env : Env) (keys : (List String)) (p : KorePattern) :
+    __kayo_fn_stray_fuel (__k + 1) env keys p = KayoProg.run (__kayo_body_stray env keys p) (runFuel kayo_stray_step __k) := by
+  unfold __kayo_fn_stray_fuel
+  rw [stray_raw_succ]
+  cases KayoProg.run (__kayo_body_stray env keys p) (runFuel kayo_stray_step __k) <;> rfl
 
-theorem unread_calls_dispatch (__k : Nat) (th : Theory) (p : KorePattern) (fixed : Bool) (acc : (List String)) :
-    runFuel kayo_unread_calls_step __k (.call_unread_calls th p fixed acc) = tagOutcome kayo_unread_callsOut.ret_unread_calls (__kayo_fn_unread_calls_fuel __k th p fixed acc) := by
+theorem stray_dispatch (__k : Nat) (env : Env) (keys : (List String)) (p : KorePattern) :
+    runFuel kayo_stray_step __k (.call_stray env keys p) = tagOutcome kayo_strayOut.ret_stray (__kayo_fn_stray_fuel __k env keys p) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [unread_calls_raw_succ, unread_calls_succ]
+  | succ k => rw [stray_raw_succ, stray_succ]
 
-theorem unread_calls_return_tag (__k : Nat) (th : Theory) (p : KorePattern) (fixed : Bool) (acc : (List String)) (__out : kayo_unread_callsOut)
-    (__h : runFuel kayo_unread_calls_step __k (.call_unread_calls th p fixed acc) = .ok __out) :
-    ∃ __v : (List String), __out = .ret_unread_calls __v ∧ __kayo_fn_unread_calls_fuel __k th p fixed acc = .ok __v := by
-  rw [unread_calls_dispatch] at __h
-  cases __r : __kayo_fn_unread_calls_fuel __k th p fixed acc <;> rw [__r] at __h <;> cases __h
+theorem stray_return_tag (__k : Nat) (env : Env) (keys : (List String)) (p : KorePattern) (__out : kayo_strayOut)
+    (__h : runFuel kayo_stray_step __k (.call_stray env keys p) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_stray __v ∧ __kayo_fn_stray_fuel __k env keys p = .ok __v := by
+  rw [stray_dispatch] at __h
+  cases __r : __kayo_fn_stray_fuel __k env keys p <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem unread_calls_request_eval {ε : Type} (__k : Nat) (th : Theory) (p : KorePattern) (fixed : Bool) (acc : (List String)) :
-    KayoProg.eval (__kayo_req_unread_calls (ε := ε) th p fixed acc) (runFuel kayo_unread_calls_step __k) =
-      match __kayo_fn_unread_calls_fuel __k th p fixed acc with
+theorem stray_request_eval {ε : Type} (__k : Nat) (env : Env) (keys : (List String)) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_stray (ε := ε) env keys p) (runFuel kayo_stray_step __k) =
+      match __kayo_fn_stray_fuel __k env keys p with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_unread_calls KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, unread_calls_dispatch]
-  cases __kayo_fn_unread_calls_fuel __k th p fixed acc <;> rfl
+  unfold __kayo_req_stray KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, stray_dispatch]
+  cases __kayo_fn_stray_fuel __k env keys p <;> rfl
 
-theorem unread_calls_request_run (__k : Nat) (th : Theory) (p : KorePattern) (fixed : Bool) (acc : (List String)) :
-    KayoProg.run (__kayo_req_unread_calls (ε := Empty) th p fixed acc) (runFuel kayo_unread_calls_step __k) = __kayo_fn_unread_calls_fuel __k th p fixed acc := by
+theorem stray_request_run (__k : Nat) (env : Env) (keys : (List String)) (p : KorePattern) :
+    KayoProg.run (__kayo_req_stray (ε := Empty) env keys p) (runFuel kayo_stray_step __k) = __kayo_fn_stray_fuel __k env keys p := by
   unfold KayoProg.run
-  rw [unread_calls_request_eval]
-  cases __kayo_fn_unread_calls_fuel __k th p fixed acc <;> rfl
+  rw [stray_request_eval]
+  cases __kayo_fn_stray_fuel __k env keys p <;> rfl
 
 
 end KayoSpec

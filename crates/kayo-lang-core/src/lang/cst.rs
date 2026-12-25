@@ -2425,6 +2425,11 @@ pub(crate) fn parse_grammar_cst_with_runtime(
     parse_grammar_cst_with_runtime_and_lr_hits(rt, src, build_ast, None)
 }
 
+fn lr_step_budget(rt: &CompiledGrammarRuntime, byte_len: usize) -> usize {
+    let factor = rt.table.cfg.prods.len().clamp(16, 256);
+    byte_len.saturating_mul(factor).max(256)
+}
+
 /// Fast zero-allocation LR(1) acceptance predicate: aborts immediately on the first
 /// `PackedAction::Error` or missing `goto` with ZERO `SyntaxArena` allocation and ZERO 500-node
 /// CPCT+ error recovery BFS (`GGEN-1` / `GGEN-4` negative probe & mutant classification fast path).
@@ -2441,7 +2446,7 @@ pub(crate) fn accepts_grammar_str(rt: &CompiledGrammarRuntime, src: &str) -> boo
     }
     let mut cached_la: Option<(u32, Option<(usize, usize)>)> = None;
     let mut steps = 0usize;
-    let max_steps = src.len().saturating_mul(16).max(256);
+    let max_steps = lr_step_budget(rt, src.len());
 
     while steps < max_steps {
         steps += 1;
@@ -2558,7 +2563,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
     let mut lex_switched = false;
     let mut cpct_repairs = 0usize;
     let mut steps = 0usize;
-    let max_steps = src.len().saturating_mul(16).max(256);
+    let max_steps = lr_step_budget(rt, src.len());
 
     while steps < max_steps {
         steps += 1;
@@ -3955,7 +3960,7 @@ fn replay_lr_prefix_to_offset(
     let mut cached_la: Option<(u32, Option<(usize, usize)>)> = None;
     let mut repairs = 0usize;
     let mut steps = 0usize;
-    let max_steps = cursor.saturating_mul(16).max(256);
+    let max_steps = lr_step_budget(rt, cursor);
 
     while tok_start < cursor && steps < max_steps {
         steps += 1;
@@ -5496,5 +5501,63 @@ grammar TG: TLex <-> Tie {
                 (deep_orig_two, deep_orig_two + 1)
             );
         }
+    }
+
+    #[test]
+    fn lr_step_budget_scales_with_grammar_size_across_all_three_paths() {
+        use std::fmt::Write as _;
+        let n_opts = 18;
+        let mut enum_decls = String::new();
+        let mut opt_decls = String::new();
+        let mut item_lhs = String::new();
+        let mut item_fields = String::new();
+        let mut item_args = String::new();
+        for i in 0..n_opts {
+            let _ = writeln!(enum_decls, "enum O{i} {{ T }}");
+            let _ = writeln!(opt_decls, "    O{i} {{ \"b{i}\" <-> O{i}::T; }}");
+            let _ = write!(item_lhs, "o{i}:O{i}? ");
+            if i > 0 {
+                item_fields.push_str(", ");
+                item_args.push_str(", ");
+            }
+            let _ = write!(item_fields, "Option<O{i}>");
+            let _ = write!(item_args, "o{i}");
+        }
+        let spec = format!(
+            "{enum_decls}enum Item {{ A({item_fields}) }}
+enum Doc {{ Items(List<Item>) }}
+tokens Lex {{
+    #[skip] Ws = \"[ \\t\\r\\n]+\",
+}}
+grammar BigOpt: Lex <-> Doc {{
+    Doc {{
+        xs:Item* \"end\" \"!\" <-> Doc::Items(xs);
+    }}
+    Item {{
+        {item_lhs}\";\" <-> Item::A({item_args});
+    }}
+{opt_decls}}}"
+        );
+        let g = first_grammar(&spec);
+        let full_input = format!("{}end!", ";".repeat(40));
+
+        assert!(
+            grammar_accepts_str(&g, &full_input),
+            "accepts_grammar_str should accept valid input requiring >16 LR steps per byte"
+        );
+        let res = parse_grammar_cst_resilient(&g, &full_input);
+        assert!(
+            res.diagnostics.is_empty(),
+            "parse_grammar_cst should parse cleanly without step budget exhaustion: {:?}",
+            res.diagnostics
+        );
+        let prefix = format!("{}end", ";".repeat(40));
+        let completions = expected_terminals_at(&g, &prefix, prefix.len());
+        let labels: Vec<&str> = completions.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["!"],
+            "completion prefix replay must reach `end` without exhausting step budget"
+        );
     }
 }

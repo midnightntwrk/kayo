@@ -309,7 +309,7 @@ fn emit_instance_step_bridge(
         };
         let ok_inner = if has_ret { "(i', rv)" } else { "i'" };
         let ok_opt = if is_opt {
-            format!("some {ok_inner}")
+            format!("Option.some {ok_inner}")
         } else {
             ok_inner.to_owned()
         };
@@ -372,9 +372,9 @@ theorem {n}__call_{}_sound (hooks : __KayoHooks) (i i' : {inst}){arg_params}{ret
         let step_fn_id = types.fn_ident(&step_name);
         let step_is_pure = types.pure.contains(&step_name);
         let rhs_ok = if step_is_pure {
-            "some i'"
+            "Option.some i'"
         } else {
-            ".ok (some i')"
+            ".ok (Option.some i')"
         };
         let mut rule_unfolds = String::new();
         for &(idx, r) in &auto_rules {
@@ -1317,7 +1317,7 @@ fn emit_machine_runtime(out: &mut String, m: &CoreMachine) {
 
     let _ = writeln!(
         out,
-        "def {mn}_step_exec (hooks : __KayoHooks) (c : {mn}Cfg) : Outcome (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_step_fn hooks c with\n  | .ok r => .ok (some r)\n  | .timeout => .timeout\n  | .refused code => .refused code\n  | .propNone => .ok none\n"
+        "def {mn}_step_exec (hooks : __KayoHooks) (c : {mn}Cfg) : Outcome (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_step_fn hooks c with\n  | .ok r => .ok (Option.some r)\n  | .timeout => .timeout\n  | .refused code => .refused code\n  | .propNone => .ok Option.none\n"
     );
 
     // Callable / input rules (0, 1, or N args)

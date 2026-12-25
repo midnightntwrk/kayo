@@ -1,0 +1,16 @@
+query q(n: Int) -> Int {
+    n
+}
+
+#[decreases(q(n))]
+fn f(n: Int) -> Int {
+    if n <= 0 {
+        0
+    } else {
+        f(n - 1)
+    }
+}
+
+test measure_calls_query {
+    f(0)
+}

@@ -221,10 +221,10 @@ def Sm83_init_trace (tapes : Sm83Tapes) : List Sm83StepRec :=
 
 def Sm83_step_exec (hooks : __KayoHooks) (c : Sm83Cfg) : Outcome (Option (Sm83Cfg × Option CpuEvent)) :=
   match Sm83_step_fn hooks c with
-  | .ok r => .ok (some r)
+  | .ok r => .ok (Option.some r)
   | .timeout => .timeout
   | .refused code => .refused code
-  | .propNone => .ok none
+  | .propNone => .ok Option.none
 
 def Sm83_input_step_exec_step (__kayo_hooks : __KayoHooks) (c : Sm83Cfg) : Outcome (Option (Sm83Cfg × Option CpuEvent)) :=
   match Sm83_rule_exec_step_0 __kayo_hooks c with
@@ -445,10 +445,10 @@ def ZkSm83_init_trace (tapes : ZkSm83Tapes) : List ZkSm83StepRec :=
 
 def ZkSm83_step_exec (hooks : __KayoHooks) (c : ZkSm83Cfg) : Outcome (Option (ZkSm83Cfg × Option CpuEvent)) :=
   match ZkSm83_step_fn hooks c with
-  | .ok r => .ok (some r)
+  | .ok r => .ok (Option.some r)
   | .timeout => .timeout
   | .refused code => .refused code
-  | .propNone => .ok none
+  | .propNone => .ok Option.none
 
 def ZkSm83_input_step_exec_step (__kayo_hooks : __KayoHooks) (c : ZkSm83Cfg) : Outcome (Option (ZkSm83Cfg × Option CpuEvent)) :=
   match ZkSm83_rule_exec_step_0 __kayo_hooks c with

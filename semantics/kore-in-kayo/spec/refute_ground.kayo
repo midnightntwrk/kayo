@@ -47,6 +47,8 @@ import refute::{
 import refute_hooks::{HkHv, hk_hooked_value, hk_samples, is_top};
 import builtins_coll::{payload};
 import hook_views::{ground};
+import builtins_int::{int_bits, pow2};
+import mint_width::{MINT, Words, marked_width};
 
 const GK_T02: Str = "kk:t02-step-successors";
 
@@ -75,10 +77,6 @@ const GK_T421: Str = "kk:t421-next-control";
 const GK_T465: Str = "kk:t465-total-with-function";
 
 const GK_T493: Str = "kk:t493-injective-attribute-alone";
-
-const GK_T746: Str = "kk:t746-definedness-equality-membership";
-
-const GK_T745: Str = "kk:t745-propositional-connectives-quantifiers";
 
 const GK_T810: Str = "kk:t810-mint-carrier";
 
@@ -517,7 +515,7 @@ partial fn gk_some(cx: GkCx, st: GkSt, s: KoreSort, v: KoreElemVar, raw: KorePat
         KorePattern::Top(_) => KorePattern::Top(s),
         _ => match v {
             KoreElemVar::ElemVar(n, t) => match gk_cases(cx, t) {
-                Option::Some(cs) => if gk_on(cx, GK_T745) && gk_predicate(body) {
+                Option::Some(cs) => if gk_predicate(body) {
                     let parts = List::map(cs, |c| gk_norm(cx, st, replace_vars(Map::insert(Map::empty(), var_key(n, t), c), raw)));
                     match gk_join(s, parts) {
                         KorePattern::Bottom(_) => KorePattern::Bottom(s),
@@ -1687,7 +1685,7 @@ fn gk_without_entry(cx: GkCx, id: Str) -> GkCx {
 }
 
 fn gk_entries() -> List<Str> {
-    [GK_T745, GK_T407, GK_T493, GK_T396, GK_T465, GK_T399, GK_T401, GK_T405, GK_T406, GK_T100, GK_T34, GK_T35, GK_T413]
+    [GK_T407, GK_T493, GK_T396, GK_T465, GK_T399, GK_T401, GK_T405, GK_T406, GK_T100, GK_T34, GK_T35, GK_T413]
 }
 
 fn gk_moot(cx: GkCx, id: Str) -> Bool {
@@ -1701,8 +1699,6 @@ fn gk_moot(cx: GkCx, id: Str) -> Bool {
         cx.kb.stable == Set::empty()
     } else if id == GK_T493 {
         !cx.kb.inj_on || cx.kb.ainj == Set::empty()
-    } else if id == GK_T745 {
-        cx.covers == []
     } else {
         false
     }
@@ -1719,21 +1715,7 @@ fn gk_needed(cx: GkCx) -> List<Str> {
             (now, List::push(ids, id))
         }
     });
-    if List::fold(needed, false, |acc, x| acc || x == GK_T745) && List::fold(cx.th.sentences, false, |acc, s| acc || match s {
-        KoreSentence::Axiom(_, body, _) => gk_self_member(body),
-        _ => false,
-    }) {
-        List::push(needed, GK_T746)
-    } else {
-        needed
-    }
-}
-
-partial fn gk_self_member(p: KorePattern) -> Bool {
-    match p {
-        KorePattern::In(_, _, KorePattern::ElemVar(v), KorePattern::ElemVar(w)) => v == w,
-        _ => List::fold(direct_children(p), false, |acc, x| acc || gk_self_member(x)),
-    }
+    needed
 }
 
 fn gk_open_count(ids: List<Str>) -> Int {
@@ -1805,24 +1787,29 @@ fn gk_routes(cx: GkCx) -> List<Str> {
     })
 }
 
-fn gk_width_count(s: Str) -> Int {
-    match s {
-        "Sort1" => 2,
-        "Sort2" => 4,
-        "Sort3" => 8,
-        _ => 0,
+fn gk_word_count(ws: Words, ss: List<KoreSentence>, s: KoreSort) -> Option<Int> {
+    match marked_width(ws, ss, s) {
+        Option::Some(w) => if w < int_bits(GK_DECL_CAP) {
+            Option::Some(pow2(w))
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
     }
 }
 
-fn gk_carrier(ss: List<KoreSentence>, s: KoreSort) -> Option<(Int, Str)> {
+fn gk_carrier(ws: Words, ss: List<KoreSentence>, s: KoreSort) -> Option<(Int, Str)> {
     List::fold(ss, Option::None, |acc, x| match (x, s) {
         (KoreSentence::HookedSortDecl(n, [], attrs), KoreSort::App(m, [])) => if n == m && hook_name(attrs) == Option::Some("BOOL.Bool") {
             Option::Some((2, GK_T405))
         } else {
             acc
         },
-        (KoreSentence::HookedSortDecl(n, [_], attrs), KoreSort::App(m, [KoreSort::App(w, [])])) => if n == m && hook_name(attrs) == Option::Some("MINT.MInt") && gk_width_count(w) > 0 {
-            Option::Some((gk_width_count(w), GK_T810))
+        (KoreSentence::HookedSortDecl(n, [_], attrs), KoreSort::App(m, [_])) => if n == m && hook_name(attrs) == Option::Some(MINT) {
+            match gk_word_count(ws, ss, s) {
+                Option::Some(most) => Option::Some((most, GK_T810)),
+                Option::None => acc,
+            }
         } else {
             acc
         },
@@ -1833,7 +1820,7 @@ fn gk_carrier(ss: List<KoreSentence>, s: KoreSort) -> Option<(Int, Str)> {
 fn gk_crowded(cx: GkCx, ss: List<KoreSentence>) -> List<Str> {
     let st = gk_start();
     let cs = List::filter_map(ss, |x| match x {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, []), [], r, _) => match gk_carrier(ss, r) {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, []), [], r, _) => match gk_carrier(cx.th.words, ss, r) {
             Option::Some((most, id)) => Option::Some((KorePattern::App(KoreApp::App(n, [], [])), r, most, id)),
             Option::None => Option::None,
         },

@@ -2956,19 +2956,19 @@ fn builtin_span_fields() -> &'static [FieldDecl] {
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn lookup_data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
-    if let Some(s) = core.structs.iter().find(|s| s.name == name) {
-        return Some(Data::Struct {
-            params: s.generic_param_names(),
-            fields: &s.fields,
-        });
-    }
-    if let Some(e) = core.enums.iter().find(|e| e.name == name) {
-        return Some(Data::Variants {
-            owner: &e.name,
-            params: e.generic_param_names(),
-            variants: &e.variants,
-        });
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DataKey {
+    User(String),
+    MachineTapes(String),
+    MachineState(String),
+    MachineStep(String),
+    BuiltinSpan,
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn resolve_data_key(core: &CoreProgram, name: &str) -> Option<DataKey> {
+    if core.structs.iter().any(|s| s.name == name) || core.enums.iter().any(|e| e.name == name) {
+        return Some(DataKey::User(name.to_owned()));
     }
     let machine = |suffix: &str| {
         let owner = name.strip_suffix(suffix)?;
@@ -2977,44 +2977,121 @@ fn lookup_data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
             .find(|m| m.name == owner && m.generic_params.is_empty())
     };
     if let Some(m) = machine("State").filter(|m| !m.states.is_empty()) {
-        return Some(Data::Variants {
-            owner: &m.name,
-            params: Vec::new(),
-            variants: &m.states,
-        });
+        return Some(DataKey::MachineState(m.name.clone()));
     }
-    machine("Tapes")
-        .map(Data::Tapes)
-        .or_else(|| machine("__Step").map(Data::Step))
-        .or_else(|| {
-            (name == "Span").then(|| Data::Struct {
+    if let Some(m) = machine("Tapes") {
+        return Some(DataKey::MachineTapes(m.name.clone()));
+    }
+    if let Some(m) = machine("__Step") {
+        return Some(DataKey::MachineStep(m.name.clone()));
+    }
+    (name == "Span").then_some(DataKey::BuiltinSpan)
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn lookup_data_by_key<'a>(core: &'a CoreProgram, key: &DataKey) -> Option<Data<'a>> {
+    match key {
+        DataKey::User(name) => {
+            if let Some(s) = core.structs.iter().find(|s| s.name == *name) {
+                return Some(Data::Struct {
+                    params: s.generic_param_names(),
+                    fields: &s.fields,
+                });
+            }
+            core.enums
+                .iter()
+                .find(|e| e.name == *name)
+                .map(|e| Data::Variants {
+                    owner: &e.name,
+                    params: e.generic_param_names(),
+                    variants: &e.variants,
+                })
+        }
+        DataKey::MachineState(mname) => core
+            .machines
+            .iter()
+            .find(|m| m.name == *mname && m.generic_params.is_empty() && !m.states.is_empty())
+            .map(|m| Data::Variants {
+                owner: &m.name,
                 params: Vec::new(),
-                fields: builtin_span_fields(),
-            })
-        })
+                variants: &m.states,
+            }),
+        DataKey::MachineTapes(mname) => core
+            .machines
+            .iter()
+            .find(|m| m.name == *mname && m.generic_params.is_empty())
+            .map(Data::Tapes),
+        DataKey::MachineStep(mname) => core
+            .machines
+            .iter()
+            .find(|m| m.name == *mname && m.generic_params.is_empty())
+            .map(Data::Step),
+        DataKey::BuiltinSpan => Some(Data::Struct {
+            params: Vec::new(),
+            fields: builtin_span_fields(),
+        }),
+    }
 }
 
 #[cfg(feature = "wasm-hooks")]
 #[derive(Default)]
-struct DataTypes(BTreeSet<String>);
+struct DataTypes(BTreeSet<DataKey>);
 
 #[cfg(feature = "wasm-hooks")]
 impl DataTypes {
     fn add(&mut self, core: &CoreProgram, ty: &TypeExpr) -> bool {
-        let mut names = self.0.clone();
-        let supported = collect_data_types(core, ty, &[], &mut names);
+        let mut keys = self.0.clone();
+        let supported = collect_data_types(core, ty, &[], &mut keys);
         if supported {
-            self.0 = names;
+            self.0 = keys;
         }
         supported
     }
 
     fn emit(&self, core: &CoreProgram, out: &mut String) {
-        for name in &self.0 {
-            let Some(data) = lookup_data(core, name) else {
+        for key in &self.0 {
+            let Some(data) = lookup_data_by_key(core, key) else {
                 continue;
             };
-            emit_data_decoder(out, name, &data);
+            emit_data_decoder(out, key, &data);
+        }
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn collect_data_key(core: &CoreProgram, key: DataKey, keys: &mut BTreeSet<DataKey>) -> bool {
+    let Some(data) = lookup_data_by_key(core, &key) else {
+        return false;
+    };
+    if !keys.insert(key) {
+        return true;
+    }
+    match data {
+        Data::Struct { params, fields, .. } => fields
+            .iter()
+            .all(|f| collect_data_types(core, &f.ty, &params, keys)),
+        Data::Variants {
+            params, variants, ..
+        } => variants.iter().all(|v| match &v.kind {
+            VariantKind::Unit => true,
+            VariantKind::Tuple(ts) => ts
+                .iter()
+                .all(|t| collect_data_types(core, t, &params, keys)),
+            VariantKind::Struct(fs) => fs
+                .iter()
+                .all(|f| collect_data_types(core, &f.ty, &params, keys)),
+        }),
+        Data::Tapes(m) => m
+            .tapes
+            .iter()
+            .all(|t| collect_data_types(core, &t.ty, &[], keys)),
+        Data::Step(m) => {
+            collect_data_key(core, DataKey::MachineTapes(m.name.clone()), keys)
+                && (m.states.is_empty()
+                    || collect_data_key(core, DataKey::MachineState(m.name.clone()), keys))
+                && m.emits
+                    .iter()
+                    .all(|t| collect_data_types(core, t, &[], keys))
         }
     }
 }
@@ -3024,7 +3101,7 @@ fn collect_data_types(
     core: &CoreProgram,
     ty: &TypeExpr,
     params: &[String],
-    names: &mut BTreeSet<String>,
+    keys: &mut BTreeSet<DataKey>,
 ) -> bool {
     use TypeExpr as T;
     match ty {
@@ -3042,11 +3119,10 @@ fn collect_data_types(
         | T::Str
         | T::Bytes => true,
         T::Option(t) | T::List(t) | T::Set(t) | T::MachineStates(t, _) => {
-            collect_data_types(core, t, params, names)
+            collect_data_types(core, t, params, keys)
         }
         T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
-            collect_data_types(core, a, params, names)
-                && collect_data_types(core, b, params, names)
+            collect_data_types(core, a, params, keys) && collect_data_types(core, b, params, keys)
         }
         T::Trace(_) | T::Pool(_) | T::ConstNat(_) => false,
         T::Named(name, args) => {
@@ -3055,45 +3131,14 @@ fn collect_data_types(
             }
             if !args
                 .iter()
-                .all(|a| collect_data_types(core, a, params, names))
+                .all(|a| collect_data_types(core, a, params, keys))
             {
                 return false;
             }
-            let Some(data) = lookup_data(core, name) else {
+            let Some(key) = resolve_data_key(core, name) else {
                 return false;
             };
-            if !names.insert(name.clone()) {
-                return true;
-            }
-            match data {
-                Data::Struct { params, fields } => fields
-                    .iter()
-                    .all(|f| collect_data_types(core, &f.ty, &params, names)),
-                Data::Variants {
-                    params, variants, ..
-                } => variants.iter().all(|v| match &v.kind {
-                    VariantKind::Unit => true,
-                    VariantKind::Tuple(ts) => ts
-                        .iter()
-                        .all(|t| collect_data_types(core, t, &params, names)),
-                    VariantKind::Struct(fs) => fs
-                        .iter()
-                        .all(|f| collect_data_types(core, &f.ty, &params, names)),
-                }),
-                Data::Tapes(m) => m
-                    .tapes
-                    .iter()
-                    .all(|t| collect_data_types(core, &t.ty, &[], names)),
-                Data::Step(m) => {
-                    let part = |suffix: &str| T::Named(format!("{}{suffix}", m.name), Vec::new());
-                    collect_data_types(core, &part("Tapes"), &[], names)
-                        && (m.states.is_empty()
-                            || collect_data_types(core, &part("State"), &[], names))
-                        && m.emits
-                            .iter()
-                            .all(|t| collect_data_types(core, t, &[], names))
-                }
-            }
+            collect_data_key(core, key, keys)
         }
     }
 }
@@ -3111,15 +3156,18 @@ fn field_inits<'a>(names: impl Iterator<Item = &'a str>) -> (String, usize) {
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn emit_data_decoder(out: &mut String, name: &str, data: &Data<'_>) {
+fn emit_data_decoder(out: &mut String, key: &DataKey, data: &Data<'_>) {
     let params = match data {
         Data::Struct { params, .. } | Data::Variants { params, .. } => params.as_slice(),
         Data::Tapes(_) | Data::Step(_) => &[],
     };
-    let rust_name = name
-        .strip_suffix("__Step")
-        .filter(|_| matches!(data, Data::Step(_)))
-        .map_or_else(|| name.to_owned(), |m| format!("{m}Step"));
+    let rust_name = match key {
+        DataKey::User(name) => crate::lang::backend::native::types::mangle_user_type(name),
+        DataKey::MachineTapes(m) => format!("{m}Tapes"),
+        DataKey::MachineState(m) => format!("{m}State"),
+        DataKey::MachineStep(m) => format!("{m}Step"),
+        DataKey::BuiltinSpan => "Span".to_owned(),
+    };
     let (bounds, generics) = if params.is_empty() {
         (String::new(), String::new())
     } else {
@@ -3138,10 +3186,15 @@ fn emit_data_decoder(out: &mut String, name: &str, data: &Data<'_>) {
     );
     match data {
         Data::Struct { fields, .. } => {
+            let wire_name = match key {
+                DataKey::User(name) => name.as_str(),
+                DataKey::BuiltinSpan => "Span",
+                _ => unreachable!("struct decoder key"),
+            };
             let (inits, count) = field_inits(fields.iter().map(|f| f.name.as_str()));
             let _ = writeln!(
                 out,
-                "        let fields = named(value, \"struct\", {name:?})?;\n        if fields.len() != {count} {{ return None; }}\n        Some(Self {inits})"
+                "        let fields = named(value, \"struct\", {wire_name:?})?;\n        if fields.len() != {count} {{ return None; }}\n        Some(Self {inits})"
             );
         }
         Data::Tapes(m) => {

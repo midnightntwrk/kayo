@@ -1333,7 +1333,7 @@ fn wrap_query_body(monad: LeanMonad, ret_ty: &TypeExpr, body: String) -> String 
     match monad {
         LeanMonad::Res => body,
         LeanMonad::Opt => format!(
-            "match ({body} : KayoRule {ty}) with | .ok v => .ok v | .propNone => .ok none | .refused c => .refused c | .timeout => .timeout"
+            "match ({body} : KayoRule {ty}) with | .ok v => .ok v | .propNone => .ok Option.none | .refused c => .refused c | .timeout => .timeout"
         ),
         LeanMonad::Err => {
             let err = if let TypeExpr::Result(_, e) = ret_ty {

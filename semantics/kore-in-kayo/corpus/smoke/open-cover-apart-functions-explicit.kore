@@ -1,0 +1,16 @@
+#run M #explicit () {
+Lblgo{}(Lblm{}())
+
+}
+[]
+module M
+  sort SortA{} []
+  sort SortC{} []
+  symbol Lbla{}() : SortA{} [function{}()]
+  symbol Lblb{}() : SortA{} [function{}()]
+  symbol Lblm{}() : SortA{} [anywhere{}(), total{}()]
+  symbol Lblgo{}(SortA{}) : SortC{} [constructor{}(), functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) []
+  axiom{} \or{SortA{}}(Lblm{}(), \bottom{SortA{}}()) []
+  axiom{} \rewrites{SortC{}}(\and{SortC{}}(Lblgo{}(X:SortA{}), \equals{SortA{}, SortC{}}(X:SortA{}, Lblm{}())), \bottom{SortC{}}()) []
+endmodule []

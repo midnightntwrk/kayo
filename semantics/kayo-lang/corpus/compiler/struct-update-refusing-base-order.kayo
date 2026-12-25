@@ -1,0 +1,12 @@
+struct S {
+    a: U64,
+    b: U64,
+}
+
+fn f(xs: List<S>, d: U64) -> S {
+    new S { ..xs.last, a: 1 / d }
+}
+
+test struct_update_refusing_base_first {
+    f([], 0)
+}

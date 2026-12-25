@@ -255,10 +255,10 @@ def MiniEvm_init_trace (tapes : MiniEvmTapes) : List MiniEvmStepRec :=
 
 def MiniEvm_step_exec (hooks : __KayoHooks) (c : MiniEvmCfg) : Outcome (Option (MiniEvmCfg × Option EvmEvent)) :=
   match MiniEvm_step_fn hooks c with
-  | .ok r => .ok (some r)
+  | .ok r => .ok (Option.some r)
   | .timeout => .timeout
   | .refused code => .refused code
-  | .propNone => .ok none
+  | .propNone => .ok Option.none
 
 def MiniEvm_run_loop (__kayo_hooks : __KayoHooks) (n : Nat) (tr : List MiniEvmStepRec) (handler : MiniEvmCfg → Outcome (Option (MiniEvmCfg × Option EvmEvent))) : Outcome (List MiniEvmStepRec) :=
   kayoRunLoop (fun r => { tapes := r.tapes, state := r.state }) (fun c ev => { tapes := c.tapes, state := c.state, event := ev }) (MiniEvm_step_exec __kayo_hooks) handler n tr

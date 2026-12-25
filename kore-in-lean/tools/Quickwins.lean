@@ -91,6 +91,63 @@ private def kept (c : Convention) (law : String) : Bool :=
   else
     bare.writtenCensus.isEmpty
 
+private def substHostResult (attrs : String) : Option Builtin.Result := do
+  let decls := r#"  sort SortKItem{} []
+  sort SortExp{} []
+  hooked-sort SortKVar{} [hook{}("KVAR.KVar")]
+  hooked-sort SortInt{} [hook{}("INT.Int")]
+  symbol inj{X,Y}(X) : Y [sortInjection{}()]
+  symbol Lble{}() : SortExp{} [constructor{}(), functional{}()]
+  hooked-symbol Lblsubst{S}(S, SortKItem{}, SortKItem{}) : S ["# ++ attrs ++ r#", hook{}("SUBSTITUTION.substOne")]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{},R}(V:SortKItem{}, inj{SortInt{},SortKItem{}}(X:SortInt{}))) [subsort{SortInt{},SortKItem{}}()]
+"#
+  let req ← (Parser.request (text decls) "TEST" "Lble{}()").toOption
+  let sig := req.signature
+  let exp := KSort.app "SortExp" []
+  let intSort := KSort.app "SortInt" []
+  let item := Builtin.Collections.item
+  let castInt := fun n => Pat.app (injection intSort item).head [.dv intSort n]
+  let args := [.app ⟨"Lble", []⟩ [], castInt "0", castInt "1"]
+  let call ← Builtin.call? sig ⟨"Lblsubst", [exp]⟩ args
+  let rs : Readings := [
+    ("substitution-variable-position", "variable-last"),
+    ("binder-middle-variable-position", "variable-last"),
+    ("substitution-uncovered-argument", "uncovered-no-value")
+  ]
+  return Builtin.Substitution.host sig rs call
+
+#guard substHostResult "function{}(), total{}()" == some .unknown
+#guard substHostResult "function{}(), functional{}()" == some .unknown
+#guard substHostResult "function{}()" == some .undefined
+
+private def diamondBranches (withMeetSubsort : Bool) : Option Bool := do
+  let subMeet := if withMeetSubsort then
+    r#"  axiom{R} \exists{R}(V:A{}, \equals{A{},R}(V:A{}, inj{M{},A{}}(X:M{}))) [subsort{M{},A{}}()]
+  axiom{R} \exists{R}(V:B{}, \equals{B{},R}(V:B{}, inj{M{},B{}}(X:M{}))) [subsort{M{},B{}}()]
+"#
+  else ""
+  let decls := r#"  sort M{} []
+  sort A{} []
+  sort B{} []
+  sort S{} []
+  symbol inj{X,Y}(X) : Y [sortInjection{}()]
+  symbol m{}(M{}) : S{} [constructor{}(), functional{}()]
+  symbol a{}(A{}) : S{} [constructor{}(), functional{}()]
+  symbol b{}(B{}) : S{} [constructor{}(), functional{}()]
+  symbol g{}(S{}) : S{} [constructor{}(), functional{}()]
+  axiom{} \top{S{}}() [symbol-overload{}(g{}(),m{}())]
+  axiom{} \top{S{}}() [symbol-overload{}(g{}(),a{}())]
+  axiom{} \top{S{}}() [symbol-overload{}(g{}(),b{}())]
+  axiom{R} \exists{R}(V:S{}, \equals{S{},R}(V:S{}, inj{A{},S{}}(X:A{}))) [subsort{A{},S{}}()]
+  axiom{R} \exists{R}(V:S{}, \equals{S{},R}(V:S{}, inj{B{},S{}}(X:B{}))) [subsort{B{},S{}}()]
+"# ++ subMeet
+  let req ← (Parser.request (text decls) "TEST" "g{}(a{}(X:A{}))").toOption
+  let sig := req.signature
+  return OverloadPolicy.branches sig "a" "b"
+
+#guard diamondBranches true == some false
+#guard diamondBranches false == some true
+
 open Lean Elab Command in
 run_cmd
   let env ← getEnv

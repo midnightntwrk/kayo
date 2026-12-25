@@ -1217,7 +1217,7 @@ refinement ImplRefinesSpec : Impl => Spec {
             "∀ __wf2 ∈ c.tapes.nested, ",
             "KayoSet.WF __wf2.1.s",
             "__wf2.2 = .Holds __wf",
-            "= some __wf",
+            "= Option.some __wf",
             "→ KayoMap.WF __wf",
         ] {
             assert!(spec.contains(nested), "missing `{nested}` in {spec}");

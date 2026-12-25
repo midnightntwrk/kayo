@@ -233,12 +233,16 @@ def Effect (M : Model) (ρ : Valuation M) (h : Head) (ps : List Pat) : Answer �
     ∃ z, (∀ y, M.rel h xs y ↔ y = z) ∧
     ∀ p, a = .term p → ∀ y, M.denotes ρ p y ↔ y = z
 
+def allowsUncovered (sig : Signature) (h : Head) : Bool :=
+  (sig.symbols[h.name]?).all fun d => !bare d.attrs "total" && !bare d.attrs "functional"
+
 structure Laws (sig : Signature) (choice : Choice) (M : Model) : Prop where
   tokens : Interprets domain sig M
   substitution : ∀ v, domainName? sig v = some domain.hook → selected choice →
     ∀ h ts s key, Named sig h ts s key → ∀ ps, ready sig h s ps = true →
     ps.map sig.result? = ts.map some →
-    ∀ rs, ExtendsReadings choice rs → ∀ a, Graph rs sig (edges sig) s key ts ps a → ∀ ρ, Effect M ρ h ps a
+    ∀ rs, ExtendsReadings choice rs → ∀ a, Graph rs sig (edges sig) s key ts ps a →
+    (a = .uncovered → allowsUncovered sig h = true) → ∀ ρ, Effect M ρ h ps a
 
 theorem Laws.absent {sig : Signature} {choice : Choice} {M : Model}
     (no : ∀ s, domainName? sig s ≠ some domain.hook) : Laws sig choice M :=
@@ -256,7 +260,9 @@ def host : Host := fun sig rs c =>
     | some v =>
       if domainName? sig v = some domain.hook ∧ enabled rs ∧ ready sig c.op.head c.op.result c.args = true then
         match graph? rs sig (edges sig) c.op.result c.key c.op.args c.args with
-        | some a => result c a.val
+        | some a =>
+          if a.val == .uncovered && !allowsUncovered sig c.op.head then .unknown
+          else result c a.val
         | none => .unknown
       else .unknown
     | none => .unknown
@@ -287,38 +293,46 @@ theorem plugin_sound : plugin.Sound := by
         obtain ⟨dom,⟨first,mid,last⟩,good⟩ := active
         split
         next a _ =>
-          have effect := spec.2.substitution v dom ⟨ext _ _ first,ext _ _ mid,ext _ _ last⟩
-            _ _ _ _ checked.symbol _ good checked.profile rs ext _ a.property ρ
-          obtain ⟨a,_⟩ := a
-          cases a with
-          | uncovered =>
-            rintro ⟨z,hz⟩
-            rw [Model.denotes,Model.denote,Head.subst_id] at hz
-            obtain ⟨xs,den,r⟩ := hz
-            exact effect xs den z r
-          | guarded s p v =>
-            obtain ⟨k,args,⟨l,hl⟩,inside,keep⟩ := effect
-            intro z
-            rw [args,Model.denotes,Model.denote,Head.subst_id,Model.denotes,Model.denote,
-              Model.binary,Model.denote]
-            simp only [Model.testRegion,KSort.subst_id]
-            constructor
-            · rintro ⟨xs,den,rel⟩
-              simp only [Model.denoteArgs] at den
-              obtain ⟨i,_,rfl,hi,j,_,rfl,hj,m,_,rfl,hm,rfl⟩ := den
-              obtain rfl := (keep i j m hi hj hm z).mp rel
-              exact ⟨hi,inside i hi,j,hj⟩
-            · rintro ⟨hz,_,j,hj⟩
-              refine ⟨[z,j,l],?_,(keep z j l hz hj hl z).mpr rfl⟩
-              simp only [Model.denoteArgs]
-              exact ⟨_,_,rfl,hz,_,_,rfl,hj,_,_,rfl,hl,rfl⟩
-          | capture =>
-            obtain ⟨_,args,z,rel,_⟩ := effect
-            exact ⟨fun _ => Iff.rfl,z,app args rel⟩
-          | term p =>
-            obtain ⟨_,args,z,rel,value⟩ := effect
-            have whole := app (c := c) args rel
-            exact ⟨fun y => (whole y).trans (value p rfl y).symm,z,whole⟩
+          split
+          · exact True.intro
+          next hok =>
+            have hallow : a.val = .uncovered → allowsUncovered sig c.op.head = true := by
+              intro hu
+              simp only [hu, beq_self_eq_true, Bool.true_and, Bool.not_eq_true',
+                Bool.not_eq_false] at hok
+              exact hok
+            have effect := spec.2.substitution v dom ⟨ext _ _ first,ext _ _ mid,ext _ _ last⟩
+              _ _ _ _ checked.symbol _ good checked.profile rs ext _ a.property hallow ρ
+            obtain ⟨a,_⟩ := a
+            cases a with
+            | uncovered =>
+              rintro ⟨z,hz⟩
+              rw [Model.denotes,Model.denote,Head.subst_id] at hz
+              obtain ⟨xs,den,r⟩ := hz
+              exact effect xs den z r
+            | guarded s p v =>
+              obtain ⟨k,args,⟨l,hl⟩,inside,keep⟩ := effect
+              intro z
+              rw [args,Model.denotes,Model.denote,Head.subst_id,Model.denotes,Model.denote,
+                Model.binary,Model.denote]
+              simp only [Model.testRegion,KSort.subst_id]
+              constructor
+              · rintro ⟨xs,den,rel⟩
+                simp only [Model.denoteArgs] at den
+                obtain ⟨i,_,rfl,hi,j,_,rfl,hj,m,_,rfl,hm,rfl⟩ := den
+                obtain rfl := (keep i j m hi hj hm z).mp rel
+                exact ⟨hi,inside i hi,j,hj⟩
+              · rintro ⟨hz,_,j,hj⟩
+                refine ⟨[z,j,l],?_,(keep z j l hz hj hl z).mpr rfl⟩
+                simp only [Model.denoteArgs]
+                exact ⟨_,_,rfl,hz,_,_,rfl,hj,_,_,rfl,hl,rfl⟩
+            | capture =>
+              obtain ⟨_,args,z,rel,_⟩ := effect
+              exact ⟨fun _ => Iff.rfl,z,app args rel⟩
+            | term p =>
+              obtain ⟨_,args,z,rel,value⟩ := effect
+              have whole := app (c := c) args rel
+              exact ⟨fun y => (whole y).trans (value p rfl y).symm,z,whole⟩
         next => exact True.intro
       next => exact True.intro
     next => exact True.intro

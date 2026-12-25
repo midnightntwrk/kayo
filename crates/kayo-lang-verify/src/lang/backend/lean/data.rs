@@ -581,12 +581,17 @@ impl Traversal<'_> {
                         .map(|p| p.1)
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let is_struct_variant = matches!(
+                        item,
+                        DataItem::Enum(e)
+                            if matches!(e.variants[idx].kind, VariantKind::Struct(_))
+                    );
                     let (start, end) = if matches!(item, DataItem::Struct(_)) {
                         (format!("struct({name}{{"), "})")
+                    } else if is_struct_variant {
+                        (format!("ctor_struct({name}::{ctor}{{"), "})")
                     } else if fields.is_empty() {
                         (format!("ctor({name}::{ctor}"), ")")
-                    } else if fields[0].0.is_some() {
-                        (format!("ctor_struct({name}::{ctor}{{"), "})")
                     } else {
                         (format!("ctor({name}::{ctor}("), "))")
                     };

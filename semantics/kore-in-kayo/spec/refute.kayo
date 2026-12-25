@@ -1592,7 +1592,7 @@ partial fn rf_mentions_head(name: Str, p: KorePattern) -> Bool {
 }
 
 fn rf_complete_at(ds: List<RfGd>, axs: List<(KorePattern, List<KoreApp>)>, s: KoreSort) -> Bool {
-    List::fold(ds, true, |acc, d| acc && (bare(d.attrs, "constructor") || (d.params == [] && d.result != s) || List::fold(axs, true, |b, (body, attrs)| b && (!(has_attr(attrs, "anywhere") || (bare(d.attrs, "anywhere") && rf_is_or(body))) || !rf_mentions_head(d.name, body)))))
+    List::fold(ds, true, |acc, d| acc && (bare(d.attrs, "constructor") || (d.params == [] && d.result != s) || List::fold(axs, true, |b, (body, _)| b && (!(bare(d.attrs, "anywhere") && rf_is_or(body)) || !rf_mentions_head(d.name, body)))))
 }
 
 fn rf_covered(ds: List<RfGd>, axs: List<(KorePattern, List<KoreApp>)>, s: KoreSort) -> Bool {
@@ -1649,10 +1649,7 @@ fn rf_gen_small(kb: RfKb, ds: List<RfGd>, axs: List<(KorePattern, List<KoreApp>)
 }
 
 fn rf_gen_excluded(kb: RfKb, ds: List<RfGd>, axs: List<(KorePattern, List<KoreApp>)>) -> Bool {
-    List::fold(ds, false, |acc, h| acc || match rf_gen_const(h) {
-        Option::Some((_, s)) => Set::contains(kb.wfun, h.name) && rf_covered(ds, axs, s) && List::fold(ds, true, |b, d| b && (!rf_generator(d) || (rf_sort_ground(d.result) && d.result != s) || (d.params == [] && (Set::contains(kb.apart, d.name ++ "|" ++ h.name))))),
-        Option::None => false,
-    })
+    List::fold(ds, false, |acc, h| acc || (h.params == [] && !rf_generator(h) && Set::contains(kb.wfun, h.name) && rf_covered(ds, axs, h.result) && List::fold(ds, true, |b, d| b && (!rf_generator(d) || (rf_sort_ground(d.result) && d.result != h.result) || (d.params == [] && Set::contains(kb.apart, d.name ++ "|" ++ h.name))))))
 }
 
 partial fn rf_cover_heads(bound: List<KorePattern>, p: KorePattern) -> Option<List<(Str, List<KoreSort>)>> {
@@ -1781,7 +1778,8 @@ fn rf_gen_omitted(ss: List<KoreSentence>) -> Bool {
 }
 
 fn rf_gen_ready(th: Theory, ss: List<KoreSentence>) -> Bool {
-    th.rules == [] && rf_gen_eligible(th, List::filter_map(ss, |s| rf_gd_of(s)), ss)
+    let ds = List::filter_map(ss, |s| rf_gd_of(s));
+    (th.rules == [] || List::fold(ds, false, |acc, d| acc || (d.params == [] && !rf_generator(d)))) && rf_gen_eligible(th, ds, ss)
 }
 
 fn rf_gen_written(kb: RfKb, ss: List<KoreSentence>) -> Bool {
@@ -2004,6 +2002,30 @@ fn rf_carrier_claims(ss: List<KoreSentence>) -> List<KorePattern> {
     }
 }
 
+fn rf_generator_count(ds: List<RfGd>, sorts: Int, s: KoreSort) -> Int {
+    List::fold(ds, 0, |n, d| if !rf_generator(d) || d.result != s {
+        n
+    } else if d.params == [] {
+        n + 1
+    } else {
+        n + sorts
+    })
+}
+
+fn rf_crowded(th: Theory, ss: List<KoreSentence>, shaped: List<KorePattern>) -> Bool {
+    let mode = Map::get(th.readings, "constructor-attribute-meaning");
+    let ds = List::filter_map(ss, |x| rf_gd_of(x));
+    let sorts = List::fold(ss, 0, |n, x| match x {
+        KoreSentence::SortDecl(_, [], _) => n + 1,
+        KoreSentence::HookedSortDecl(_, [], _) => n + 1,
+        _ => n,
+    });
+    mode != Option::None && mode != Option::Some("stated-laws-only") && List::fold(shaped, false, |acc, l| acc || match rf_cb_pair(l) {
+        Option::Some(s) => rf_cb_plain_sort(ss, s) && rf_generator_count(ds, sorts, s) >= 2,
+        Option::None => false,
+    })
+}
+
 fn rf_carrier(kb: RfKb, ss: List<KoreSentence>, shaped: List<KorePattern>) -> Bool {
     let collapse = List::fold(shaped, false, |acc, b| acc || match rf_cb_excess(kb, ss, b) {
         Option::Some(s) => rf_cb_plain_sort(ss, s) && List::fold(shaped, false, |c, l| c || rf_cb_limit(kb, ss, l) == Option::Some(s)),
@@ -2042,6 +2064,8 @@ pub fn refute(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<
                 Option::Some(KoreEnd::NoModel(["kk:t401-inj-ctor-distinct", RF_T836]))
             } else if shaped != [] && rf_carrier(kb, ss, shaped) {
                 Option::Some(KoreEnd::NoModel([RF_T842]))
+            } else if shaped != [] && rf_crowded(th, ss, shaped) {
+                Option::Some(KoreEnd::NoModel([RF_T396, RF_T842]))
             } else if rf_no_base(th, ss) {
                 Option::Some(KoreEnd::NoModel([RF_T396, RF_T710]))
             } else if ready && rf_gen_written(kb, ss) {

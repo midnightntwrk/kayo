@@ -1,0 +1,20 @@
+#run M #explicit () {
+Lblgo{}(Lblm{}())
+
+}
+[]
+module M
+  // a and b are one element each (functional{}()) and apart; m() is all of A (\or(m(), \bottom) holds)
+  sort SortA{} []
+  sort SortC{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}()]
+  // anywhere{}() and total{}(): no one-value fact (kk:t490-anywhere-symbol-attribute, kk:t400-ctor-functional (3))
+  symbol Lblm{}() : SortA{} [anywhere{}(), total{}()]
+  symbol Lblgo{}(SortA{}) : SortC{} [constructor{}(), functional{}()]
+  symbol Lbldone{}() : SortC{} [constructor{}(), functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) []
+  axiom{} \or{SortA{}}(Lblm{}(), \bottom{SortA{}}()) []
+  // go(X) => done where X is not m()
+  axiom{} \rewrites{SortC{}}(\and{SortC{}}(Lblgo{}(X:SortA{}), \not{SortC{}}(\equals{SortA{}, SortC{}}(X:SortA{}, Lblm{}()))), Lbldone{}()) []
+endmodule []

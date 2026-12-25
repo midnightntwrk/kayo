@@ -8,6 +8,7 @@ abbrev Evaluator := Request → Nat → Option End
 
 def Answers (e : Evaluator) (x : Request) (a : End) : Prop := ∃ n, e x n = some a
 
+/-- Conditional soundness over realizing frames (`Realizes std x`); model existence (`P3`) is discharged separately when needed. -/
 def P2 (std : Standard) (x : Request) (fs : List Pat) : Prop :=
   ∀ w : Frame, w.Realizes std x →
   ∀ s, x.signature.result? x.start = some s →

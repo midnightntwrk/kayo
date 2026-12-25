@@ -1,0 +1,22 @@
+enum Tree {
+    Leaf(Int),
+    Kids(List<Tree>),
+}
+
+fn f(none: Int, t: Tree) -> Int {
+    match t {
+        Tree::Leaf(none) => none,
+        Tree::Kids(ts) => g(ts, none),
+    }
+}
+
+fn g(ts: List<Tree>, k: Int) -> Int {
+    match ts {
+        [] => k,
+        [h, t @ ..] => f(k, h) + g(t, k),
+    }
+}
+
+test hoisted_match_lean_pattern_rename {
+    f(7, Tree::Leaf(3))
+}

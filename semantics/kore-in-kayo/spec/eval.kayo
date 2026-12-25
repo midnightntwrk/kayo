@@ -468,6 +468,23 @@ pub fn has_pat(ps: List<KorePattern>, p: KorePattern) -> Bool {
     List::fold(ps, false, |acc, x| acc || x == p)
 }
 
+fn written_call(th: Theory, t: KorePattern, args: List<KorePattern>) -> KorePattern {
+    match t {
+        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::fold(ps, [], |acc, p| {
+            let v = List::get_or(args, List::len(acc), p);
+            List::push(acc, match v {
+                KorePattern::App(KoreApp::App(g, _, _)) => if is_coll_ctor(Map::get_or(th.hooks, g, "")) {
+                    v
+                } else {
+                    p
+                },
+                _ => p,
+            })
+        }))),
+        _ => t,
+    }
+}
+
 partial fn eval_app(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> (Ev, Int) {
     match norm_list(th, fuel - STEP_FUEL, args) {
         (Evs::Halt(e), fl) => (Ev::Stop(e), fl),
@@ -495,7 +512,7 @@ partial fn eval_app(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<Kore
                                 (Ev::Val(app), fl)
                             },
                             HookOut::Raw => (Ev::Val(if Map::contains(th.readings, AS_WRITTEN) {
-                                t
+                                written_call(th, t, vs)
                             } else {
                                 app
                             }), fl),
@@ -2695,41 +2712,15 @@ pub fn open_start(th: Theory, start: KorePattern) -> Bool {
     only_marked(start) && !varied_call(th, start) && !th.jw_on && !th.range_on
 }
 
-fn world_point(key: Str) -> List<Str> {
-    if familied(key) && key != "STRING.category" {
-        []
-    } else if key == "STRING.category" {
-        ["kk:t793-string-category-results"]
-    } else if key == "KREFLECTION.sort" || key == "KREFLECTION.getKLabel" {
-        ["kk:t792-kreflection-sort-getsymbol"]
-    } else if key == "KREFLECTION.printKORE" {
-        ["kk:t741-kreflection-unparsekore"]
-    } else if Str::starts_with(key, "IO.") || Str::starts_with(key, "FFI.") || Str::starts_with(key, "SUBSTITUTION.") {
-        []
-    } else if Str::starts_with(key, "KREFLECTION.") {
-        ["kk:t775-kreflection-world"]
-    } else if Str::starts_with(key, "TIMER.") {
-        ["kk:t781-timer-world"]
-    } else if Str::starts_with(key, "UNIFICATION.") {
-        ["kk:t789-unification-world-results"]
-    } else {
-        ["kk:t468-rand-uuid-results"]
-    }
-}
-
-partial fn unread_calls(th: Theory, p: KorePattern, fixed: Bool, acc: List<Str>) -> List<Str> {
+partial fn unread_calls(th: Theory, p: KorePattern, acc: List<Str>) -> List<Str> {
     match p {
         KorePattern::App(KoreApp::App(f, ss, ps)) => match hook_of(th, f) {
             Option::Some(key) => if !is_coll_ctor(key) && !Set::contains(th.total, f) && !held(th, p) && !range_kept(th, p) && stands_out(th, key, dispatch(th, key, f, ss, ps)) {
-                cite(if fixed {
-                    [T03]
-                } else {
-                    List::concat([T03], world_point(key))
-                }, acc)
+                cite([T03], acc)
             } else {
-                List::fold(ps, acc, |a, x| unread_calls(th, x, fixed, a))
+                List::fold(ps, acc, |a, x| unread_calls(th, x, a))
             },
-            Option::None => List::fold(ps, acc, |a, x| unread_calls(th, x, Set::contains(th.ctors, f) && Set::contains(th.total, f), a)),
+            Option::None => List::fold(ps, acc, |a, x| unread_calls(th, x, a)),
         },
         _ => acc,
     }
@@ -2739,7 +2730,7 @@ fn world_points(th: Theory, start: KorePattern, r: Reached, acc: List<Str>) -> L
     let had = may_miss(th, start, []);
     let made = List::filter(r.needs, |q| !held_within(had, q));
     let blocks = !Map::contains(th.readings, "rule-blocks-with-undefined-result");
-    let gone = List::fold(made, acc, |a, q| unread_calls(th, q, false, if blocks && may_miss(th, q, []) == [q] {
+    let gone = List::fold(made, acc, |a, q| unread_calls(th, q, if blocks && may_miss(th, q, []) == [q] {
         cite([T03, T13], a)
     } else {
         a
@@ -2747,7 +2738,7 @@ fn world_points(th: Theory, start: KorePattern, r: Reached, acc: List<Str>) -> L
     if r.term == start {
         gone
     } else {
-        unread_calls(th, r.term, false, gone)
+        unread_calls(th, r.term, gone)
     }
 }
 

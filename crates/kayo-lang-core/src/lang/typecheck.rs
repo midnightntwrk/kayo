@@ -4426,7 +4426,13 @@ impl<'a> TypeChecker<'a, '_> {
                 ..
             } => {
                 let es = args.as_deref().unwrap_or_default();
-                if args.is_none() && signature(ns, op, 0).is_some() {
+                let nullary_effect = self
+                    .d
+                    .effects
+                    .get(ns.as_str())
+                    .and_then(|e| e.fns.iter().find(|f| f.name == *op))
+                    .is_some_and(|f| f.params.is_empty());
+                if args.is_none() && (signature(ns, op, 0).is_some() || nullary_effect) {
                     return Err(mismatch(sp, format!("expected arguments for {ns}::{op}")));
                 }
                 let sig = self.qualified(ns, op, es.len(), explicit_type_args, sp)?;
@@ -5088,6 +5094,39 @@ mod refinement_tests {
             Some("type-mismatch")
         );
         assert_eq!(refused("#[decreases(n)] fn f(n: U64) -> U64 { n }"), None);
+    }
+
+    #[test]
+    fn bare_nullary_effect_call_is_refused() {
+        assert_eq!(
+            refused(
+                "effect Clk { fn tick() -> Int; }
+                 machine M [Clk] { tapes { x: Int } rule r() { x: _ => Clk::tick } }"
+            ),
+            Some("type-mismatch")
+        );
+        assert_eq!(
+            refused(
+                "effect Clk { fn tick() -> Int; }
+                 machine M [Clk] { tapes { x: Int } rule r() { x: _ => Clk::tick() } }"
+            ),
+            None
+        );
+        assert_eq!(
+            refused(
+                "effect Bus { fn read(addr: U8) -> U8; }
+                 machine M [Bus] { tapes { x: U8 } rule r { x: _ => Bus::read } }"
+            ),
+            Some("ctor-arity-mismatch")
+        );
+        assert_eq!(
+            refused("fn f() -> Map<Int, Int> { Map::empty }"),
+            Some("type-mismatch")
+        );
+        assert_eq!(
+            refused("enum E { Unit } fn f() -> E { E::Unit }"),
+            None
+        );
     }
 }
 

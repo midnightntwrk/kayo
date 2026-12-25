@@ -1168,17 +1168,45 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     if unresolved.is_none() {
         v2::check(program, &typed.decls)?;
         if let Some(s) = super::compose::specialize_bounded(program, typed.types())? {
-            for item in &program.items {
-                if let TopItem::Fn(f) = item
-                    && s.templates.contains(&f.name)
-                {
-                    super::compose::check_body_linearity(
-                        &f.params,
-                        f.decreases.iter().chain(&f.requires),
-                        &f.body,
-                        &typed.resources,
-                        &typed.decls,
-                    )?;
+            if !s.templates.is_empty() {
+                let template_pre = collect_prepass(program);
+                for item in &program.items {
+                    if let TopItem::Fn(f) = item
+                        && s.templates.contains(&f.name)
+                    {
+                        check_world1_expr(
+                            &f.body,
+                            &template_pre.world2_names,
+                            &template_pre.decl_hooks,
+                            None,
+                            f.span,
+                        )?;
+                        if let Some(req) = &f.requires {
+                            check_world1_expr(
+                                req,
+                                &template_pre.world2_names,
+                                &template_pre.decl_hooks,
+                                None,
+                                f.span,
+                            )?;
+                        }
+                        if let Some(dec) = &f.decreases {
+                            check_world1_expr(
+                                dec,
+                                &template_pre.world2_names,
+                                &template_pre.decl_hooks,
+                                None,
+                                f.span,
+                            )?;
+                        }
+                        super::compose::check_body_linearity(
+                            &f.params,
+                            f.decreases.iter().chain(&f.requires),
+                            &f.body,
+                            &typed.resources,
+                            &typed.decls,
+                        )?;
+                    }
                 }
             }
             copies = s.copies;
@@ -1402,6 +1430,9 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
                     if let Some(req) = &f.requires {
                         check_world1_expr(req, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
                     }
+                    if let Some(dec) = &f.decreases {
+                        check_world1_expr(dec, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
+                    }
                     super::compose::check_body_linearity(
                         &f.params,
                         f.decreases.iter().chain(&f.requires),
@@ -1573,6 +1604,9 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             check_world1_expr(&f.body, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
             if let Some(req) = &f.requires {
                 check_world1_expr(req, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
+            }
+            if let Some(dec) = &f.decreases {
+                check_world1_expr(dec, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
             }
             super::compose::check_body_linearity(
                 &f.params,
@@ -5501,6 +5535,46 @@ mod world1_tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn decreases_measure_is_world1_checked_on_both_paths() {
+        let check_code = |src: &str| {
+            let parsed = crate::lang::parser::parse_program(src).expect("parse");
+            super::check_and_elaborate(&parsed)
+                .err()
+                .and_then(|e| e.refusal_code())
+        };
+        let query_measure = "query q(n: Int) -> Int { n }
+            #[decreases(q(n))]
+            fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n - 1) } }";
+        let with_machine = format!(
+            "machine M {{ tapes {{ x: Int }} rule tick() {{ x: v => v + 1 }} }}\n{query_measure}"
+        );
+        assert_eq!(check_code(query_measure), Some("query-in-where"));
+        assert_eq!(check_code(&with_machine), Some("query-in-where"));
+
+        let init_measure = "machine N { tapes { x: Int } rule tick() { x: v => v + 1 } }
+            #[decreases({ let _t = N::init({ x: 0 }); n })]
+            fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n - 1) } }";
+        assert_eq!(check_code(init_measure), Some("machine-run-in-world1"));
+
+        let run_measure = "machine N { tapes { x: Int } rule tick() { x: v => v + 1 } }
+            #[decreases({ let _t = N::run({ x: 0 }); n })]
+            fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n - 1) } }";
+        assert_eq!(check_code(run_measure), Some("machine-run-in-world1"));
+
+        let uncalled_abi_query = "abi Stepper { rule step(); }
+            query q(n: Int) -> Int { n }
+            #[decreases(q(n))]
+            fn drive<M: Stepper>(n: Int, m: M) -> M { if n <= 0 { m } else { drive(n - 1, m.step()) } }";
+        assert_eq!(check_code(uncalled_abi_query), Some("query-in-where"));
+
+        let uncalled_abi_run = "abi Stepper { rule step(); }
+            machine N { tapes { x: Int } rule tick() { x: v => v + 1 } }
+            #[decreases({ let _t = N::run({ x: 0 }); n })]
+            fn drive<M: Stepper>(n: Int, m: M) -> M { if n <= 0 { m } else { drive(n - 1, m.step()) } }";
+        assert_eq!(check_code(uncalled_abi_run), Some("machine-run-in-world1"));
     }
 }
 

@@ -42,6 +42,7 @@ pub(super) struct TypeCtx {
     pub pure: BTreeSet<String>,
     pub hook_fns: BTreeSet<String>,
     pub measured: BTreeMap<String, usize>,
+    pub cross_measured: BTreeSet<String>,
 }
 
 impl std::ops::Deref for TypeCtx {
@@ -149,6 +150,24 @@ impl TypeCtx {
             }
             groups.push(group.into_iter().map(str::to_owned).collect());
         }
+        let mut cross_measured = BTreeSet::new();
+        for f in &core.fns {
+            if f.decreases.is_none() {
+                continue;
+            }
+            let owner = f.measure_owner();
+            for &callee_name in &adj[f.name.as_str()] {
+                if callee_name == f.name.as_str() || fuel.contains_key(callee_name) {
+                    continue;
+                }
+                if let Some(&cf) = by_name.get(callee_name)
+                    && cf.decreases.is_some()
+                    && cf.measure_owner() == owner
+                {
+                    cross_measured.insert(callee_name.to_owned());
+                }
+            }
+        }
         let mut types = Self {
             mathematical: true,
             enums: crate::lang::usefulness::enum_sigs(&core.enums, &core.machines),
@@ -184,6 +203,7 @@ impl TypeCtx {
             pure,
             hook_fns,
             measured,
+            cross_measured,
         };
         types.refine_pure_functions(core);
         // Keep the pure equations used by mathematical proofs. Runtime calls use
@@ -775,6 +795,46 @@ fn function_ctx<'a>(
     ctx
 }
 
+fn call_signature(f: &FnDecl, t: &TypeCtx) -> String {
+    let mut vs = String::new();
+    for p in &f.generic_params {
+        if let CoreGenericParam::ConstNat { name, min } = p {
+            let _ = write!(vs, " {}", lean_ident(name));
+            if *min > 0 {
+                let _ = write!(vs, " {}", super::lean_bound_hyp(name));
+            }
+        }
+    }
+    if t.hook_fns.contains(&f.name) {
+        vs.push_str(" __kayo_hooks");
+    }
+    for p in &f.params {
+        let _ = write!(vs, " {}", lean_ident(&p.name));
+    }
+    vs
+}
+
+fn pat_signature(f: &FnDecl, t: &TypeCtx) -> String {
+    let mut vs = String::new();
+    if t.hook_fns.contains(&f.name) {
+        vs.push_str(" __kayo_hooks");
+    }
+    for (i, p) in f.params.iter().enumerate() {
+        if super::expr::is_lean_pattern_name_str(&p.name) {
+            let _ = write!(vs, " __k_p_{i}");
+        } else {
+            let _ = write!(vs, " {}", lean_ident(&p.name));
+        }
+    }
+    vs
+}
+
+fn body_shadows_measured_param(t: &TypeCtx, f: &FnDecl) -> Option<usize> {
+    let &i = t.measured.get(&f.name)?;
+    let p = &f.params[i];
+    super::expr::expr_binds_name(&f.body, &p.name, p.id).then_some(i)
+}
+
 fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String {
     let monad = fn_monad(core, f);
     // The direct equations apply a callee to its value arguments only and cast no index.
@@ -788,7 +848,15 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
     }
     let mut ctx = function_ctx(core, t, f, monad);
     ctx.law_fuel_param = entry_fuel;
+    let shadowed_measure = body_shadows_measured_param(t, f);
+    if shadowed_measure.is_some() {
+        ctx.measured_old = Some("__kayo_old_measure".to_owned());
+    }
     let mut term = ctx.emit_expr(&f.body, Some(&f.ret_ty));
+    if let Some(i) = shadowed_measure {
+        let param_v = lean_ident(&f.params[i].name);
+        term = format!("(let __kayo_old_measure := {param_v}; {term})");
+    }
     // Calls in a contract run before the current invocation has a measure.
     ctx.in_contract = true;
     if let Some(d) = &f.decreases {
@@ -821,7 +889,7 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
             .map_or_else(|| "Unit Unit".to_owned(), |tag| format!("{tag}In {tag}Out"));
         let finished = match monad {
             LeanMonad::Opt => {
-                format!("KayoBody.finish ({term} : KayoBody {args} Unit {ty}) (fun _ => none)")
+                format!("KayoBody.finish ({term} : KayoBody {args} Unit {ty}) (fun _ => Option.none)")
             }
             LeanMonad::Err => {
                 format!("KayoBody.finish ({term} : KayoBody {args} {err} {ty}) Except.error")
@@ -833,6 +901,61 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
         } else {
             format!("({finished} : KayoBody Unit Unit Empty {ty}).run (fun _ => .timeout)")
         }
+    } else {
+        finish(t, f, monad, term)
+    }
+}
+
+fn body_with_prev(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String {
+    let monad = fn_monad(core, f);
+    let mut ctx = function_ctx(core, t, f, monad);
+    ctx.law_fuel_param = entry_fuel;
+    let vs = call_signature(f, t);
+    let target = if entry_fuel {
+        format!("__kayo_fn_{}_fuel __kayo_fuel{vs}", f.name)
+    } else {
+        format!("{}{vs}", t.fn_ident(&f.name))
+    };
+    let mut term = if t.timeout.contains(&f.name) {
+        format!("KayoBody.lift ({target})")
+    } else if monad == LeanMonad::Res {
+        target
+    } else {
+        format!("KayoLift.kLift ({target})")
+    };
+    ctx.in_contract = true;
+    if let Some(d) = &f.decreases {
+        let m = ctx.emit_expr(d, None);
+        term = format!(
+            "(if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse \"decreases-not-decreasing\" else {term})"
+        );
+        term = format!(
+            "(do let __raw ← {m}; let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse \"decreases-negative\" else {term})"
+        );
+    }
+    if let Some(req) = &f.requires {
+        let r = ctx.emit_expr(req, Some(&TypeExpr::Bool));
+        term = format!(
+            "(do let __req ← {r}; if __req then {term} else KayoLift.kRefuse \"fn-requires-failed\")"
+        );
+    }
+    let ty = lean_type(&f.ret_ty);
+    let err = if let TypeExpr::Result(_, e) = &f.ret_ty {
+        lean_type(e)
+    } else {
+        "Unit".into()
+    };
+    if t.timeout.contains(&f.name) {
+        let finished = match monad {
+            LeanMonad::Opt => {
+                format!("KayoBody.finish ({term} : KayoBody Unit Unit Unit {ty}) (fun _ => Option.none)")
+            }
+            LeanMonad::Err => {
+                format!("KayoBody.finish ({term} : KayoBody Unit Unit {err} {ty}) Except.error")
+            }
+            LeanMonad::Res => term,
+        };
+        format!("({finished} : KayoBody Unit Unit Empty {ty}).run (fun _ => .timeout)")
     } else {
         finish(t, f, monad, term)
     }
@@ -1018,8 +1141,47 @@ pub(super) fn emit_lean_fns_topo(
 }
 
 fn all_self_calls_fix_all_params(f: &FnDecl) -> bool {
-    fn visit(e: &Expr, f: &FnDecl, saw_call: &mut bool, all_fixed: &mut bool) {
+    fn resolve(aliases: &BTreeMap<u32, u32>, mut id: u32) -> u32 {
+        while let Some(&next) = aliases.get(&id) {
+            if next == id {
+                break;
+            }
+            id = next;
+        }
+        id
+    }
+    fn visit(
+        e: &Expr,
+        f: &FnDecl,
+        aliases: &mut BTreeMap<u32, u32>,
+        saw_call: &mut bool,
+        all_fixed: &mut bool,
+    ) {
         if !*all_fixed {
+            return;
+        }
+        if let Expr::Let {
+            pat: Pat::Bind(v),
+            value,
+            body,
+            ..
+        } = e
+        {
+            visit(value, f, aliases, saw_call, all_fixed);
+            let prev = if let Expr::Var(rhs, _) = value.as_ref() {
+                aliases.insert(v.id, resolve(aliases, rhs.id))
+            } else {
+                None
+            };
+            visit(body, f, aliases, saw_call, all_fixed);
+            match prev {
+                Some(old) => {
+                    aliases.insert(v.id, old);
+                }
+                None => {
+                    aliases.remove(&v.id);
+                }
+            }
             return;
         }
         if let Expr::Call { callee, args, .. } = e
@@ -1028,7 +1190,7 @@ fn all_self_calls_fix_all_params(f: &FnDecl) -> bool {
             *saw_call = true;
             let fixed = args.len() == f.params.len()
                 && args.iter().zip(&f.params).all(|(a, p)| {
-                    matches!(a, Expr::Var(v, _) if v.id == p.id)
+                    matches!(a, Expr::Var(v, _) if resolve(aliases, v.id) == p.id)
                 });
             if !fixed {
                 *all_fixed = false;
@@ -1036,12 +1198,13 @@ fn all_self_calls_fix_all_params(f: &FnDecl) -> bool {
             }
         }
         crate::lang::core_ir::for_each_child(e, &mut |child| {
-            visit(child, f, saw_call, all_fixed);
+            visit(child, f, aliases, saw_call, all_fixed);
         });
     }
+    let mut aliases = BTreeMap::new();
     let mut saw_call = false;
     let mut all_fixed = true;
-    visit(&f.body, f, &mut saw_call, &mut all_fixed);
+    visit(&f.body, f, &mut aliases, &mut saw_call, &mut all_fixed);
     saw_call && all_fixed
 }
 
@@ -1080,9 +1243,14 @@ pub(super) fn emit_function(
         && matches!(core.fn_recursion.get(name), Some(RecursionClass::Measure))
     {
         let v = lean_ident(&f.params[i].name);
+        let decreasing = if body_shadows_measured_param(t, f).is_some() {
+            "all_goals (try dsimp +zetaDelta at *); first | omega | (simp [KayoMeasure.kMeasure] at *; try omega)"
+        } else {
+            "all_goals first | omega | simp [KayoMeasure.kMeasure]"
+        };
         let _ = writeln!(
             out,
-            "termination_by (KayoMeasure.kMeasure {v}).toNat\ndecreasing_by all_goals first | omega | simp [KayoMeasure.kMeasure]"
+            "termination_by (KayoMeasure.kMeasure {v}).toNat\ndecreasing_by {decreasing}"
         );
     } else if let Some(RecursionClass::Structural {
         param_name,
@@ -1091,6 +1259,24 @@ pub(super) fn emit_function(
         && !matches!(f.params[*param_index].ty, TypeExpr::List(_))
     {
         let _ = writeln!(out, "termination_by structural {}", lean_ident(param_name));
+    }
+    if t.cross_measured.contains(name) && !t.mathematical {
+        let worker_term = body_with_prev(core, t, f, entry_fuel);
+        let worker_ident = if entry_fuel {
+            format!("__kayo_worker_{name}_fuel (__kayo_fuel : Nat)")
+        } else {
+            format!("__kayo_worker_{name}")
+        };
+        if is_const_generic(f) {
+            out.push_str("set_option linter.unusedVariables false in\n");
+        }
+        if core.pub_decls.contains(&(Ns::Value, name.clone())) || name == "malt" {
+            out.push_str("@[expose] ");
+        }
+        let _ = writeln!(
+            out,
+            "def {worker_ident}{ps} (__prev : Option Int) : {wrap}{ty} :=\n  {worker_term}"
+        );
     }
 }
 
@@ -1154,12 +1340,12 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         "def {tag}_body : {tag}In → KayoBody {tag}In {tag}Out Empty {tag}Out"
     );
     for f in fs {
-        let (_, vs) = signature(f, t);
+        let pvs = pat_signature(f, t);
         let prev = if f.decreases.is_some() { " __prev" } else { "" };
         let n = &f.name;
         let _ = writeln!(
             out,
-            "  | .call_{n}{vs}{prev} => do let v ← __kayo_body_{n}{vs}{prev}; pure (.ret_{n} v)"
+            "  | .call_{n}{pvs}{prev} => do let v ← __kayo_body_{n}{pvs}{prev}; pure (.ret_{n} v)"
         );
     }
     let _ = writeln!(
@@ -1171,7 +1357,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
     }
     for f in fs {
         let (ps, vs) = signature(f, t);
-        let prev = if f.decreases.is_some() { " none" } else { "" };
+        let prev = if f.decreases.is_some() { " Option.none" } else { "" };
         let n = &f.name;
         let ty = lean_type(&f.ret_ty);
         let mut fuel = String::from("fuel");

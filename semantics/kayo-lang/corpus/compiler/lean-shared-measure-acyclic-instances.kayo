@@ -1,0 +1,16 @@
+fn g<T, const N: Nat>(x: T) -> Int {
+    N
+}
+
+#[decreases(m)]
+fn f<A>(a: A, k: Int, m: Int) -> Int {
+    if k <= 0 {
+        g::<A, 3>(a)
+    } else {
+        f::<Int>(1, k - 1, m)
+    }
+}
+
+test lean_shared_measure_acyclic_instances {
+    f::<Bool>(true, 1, 5)
+}

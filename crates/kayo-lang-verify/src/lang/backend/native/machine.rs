@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 /// Emit all types, typestate handles, compiled atomic step/input functions, and `<M>Trace` for `m`.
 pub fn emit_machine_native(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     emit_tapes_and_state(out, m, ctx);
-    emit_step_struct(out, m);
+    emit_step_struct(out, m, ctx);
     emit_step_and_input_fns(out, m, ctx);
     emit_trace_type(out, m, ctx);
     emit_typestate_handles(out, m, ctx);
@@ -30,7 +30,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
             out,
             "    pub {}: alloc::sync::Arc<{}>,",
             rust_ident(&t.name),
-            rust_type(&t.ty)
+            rust_type(&t.ty, ctx)
         );
     }
     out.push_str("}\n");
@@ -50,10 +50,14 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
             )
         })
         .collect();
+    let joined = if parts.is_empty() {
+        "\"\"".to_owned()
+    } else {
+        format!("[{}].join(\", \")", parts.join(", "))
+    };
     let _ = writeln!(
         out,
-        "        format!(\"struct(Tapes{{{{{{}}}}}})\", [{}].join(\", \"))",
-        parts.join(", ")
+        "        format!(\"struct(Tapes{{{{{{}}}}}})\", {joined})",
     );
     out.push_str("    }\n}\n");
     let _ = writeln!(
@@ -80,7 +84,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
         let _ = writeln!(out, "pub enum {mn}State {{");
         for s in &m.states {
-            emit_state_variant(out, s);
+            emit_state_variant(out, s, ctx);
         }
         out.push_str("}\n");
         emit_state_canon(out, m);
@@ -88,13 +92,13 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     }
 }
 
-fn emit_state_variant(out: &mut String, v: &VariantDecl) {
+fn emit_state_variant(out: &mut String, v: &VariantDecl, ctx: &TypeCtx) {
     match &v.kind {
         VariantKind::Unit => {
             let _ = writeln!(out, "    {},", v.name);
         }
         VariantKind::Tuple(ts) => {
-            let mapped: Vec<String> = ts.iter().map(rust_type).collect();
+            let mapped: Vec<String> = ts.iter().map(|t| rust_type(t, ctx)).collect();
             let _ = writeln!(out, "    {}({}),", v.name, mapped.join(", "));
         }
         VariantKind::Struct(fs) => {
@@ -104,7 +108,7 @@ fn emit_state_variant(out: &mut String, v: &VariantDecl) {
                     out,
                     "        {}: {},",
                     rust_ident(&f.name),
-                    rust_type(&f.ty)
+                    rust_type(&f.ty, ctx)
                 );
             }
             out.push_str("    },\n");
@@ -130,13 +134,17 @@ fn emit_state_canon(out: &mut String, m: &CoreMachine) {
                 let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
                 let canons: Vec<String> =
                     vars.iter().map(|v| format!("{v}.kayo_canon()")).collect();
+                let joined = if canons.is_empty() {
+                    "\"\"".to_owned()
+                } else {
+                    format!("[{}].join(\", \")", canons.join(", "))
+                };
                 let _ = writeln!(
                     out,
-                    "            Self::{}({}) => format!(\"ctor({shown}::{}({{}}))\", [{}].join(\", \")),",
+                    "            Self::{}({}) => format!(\"ctor({shown}::{}({{}}))\", {joined}),",
                     s.name,
                     vars.join(", "),
                     s.name,
-                    canons.join(", ")
                 );
             }
             VariantKind::Struct(fs) => {
@@ -153,13 +161,17 @@ fn emit_state_canon(out: &mut String, m: &CoreMachine) {
                         )
                     })
                     .collect();
+                let joined = if canons.is_empty() {
+                    "\"\"".to_owned()
+                } else {
+                    format!("[{}].join(\", \")", canons.join(", "))
+                };
                 let _ = writeln!(
                     out,
-                    "            Self::{} {{ {} }} => format!(\"ctor_struct({shown}::{}{{{{{{}}}}}})\", [{}].join(\", \")),",
+                    "            Self::{} {{ {} }} => format!(\"ctor_struct({shown}::{}{{{{{{}}}}}})\", {joined}),",
                     s.name,
                     pats.join(", "),
                     s.name,
-                    canons.join(", ")
                 );
             }
         }
@@ -231,14 +243,17 @@ fn emit_state_json(out: &mut String, mn: &str, states: &[VariantDecl]) {
     out.push_str("        }\n    }\n}\n\n");
 }
 
-fn emit_step_struct(out: &mut String, m: &CoreMachine) {
+fn emit_step_struct(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let mn = &m.name;
     let st_ty = if m.states.is_empty() {
         "()".to_owned()
     } else {
         format!("{mn}State")
     };
-    let ev_ty = m.emits.as_ref().map_or_else(|| "()".to_owned(), rust_type);
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "()".to_owned(), |ty| rust_type(ty, ctx));
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {mn}Step {{");
     let _ = writeln!(out, "    pub tapes: {mn}Tapes,");
@@ -263,11 +278,15 @@ fn emit_step_struct(out: &mut String, m: &CoreMachine) {
             )
         })
         .collect();
+    let joined = if parts.is_empty() {
+        "\"\"".to_owned()
+    } else {
+        format!("[{}].join(\", \")", parts.join(", "))
+    };
     let _ = writeln!(
         out,
-        "        format!(\"step({}, state={{}}, tapes={{{{{{}}}}}}, event={{}})\", self.state.kayo_canon(), [{}].join(\", \"), self.event.kayo_canon())",
+        "        format!(\"step({}, state={{}}, tapes={{{{{{}}}}}}, event={{}})\", self.state.kayo_canon(), {joined}, self.event.kayo_canon())",
         m.source_name(),
-        parts.join(", ")
     );
     out.push_str("    }\n}\n");
     let _ = writeln!(
@@ -283,7 +302,10 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     } else {
         format!("{mn}State")
     };
-    let ev_ty = m.emits.as_ref().map_or_else(|| "()".to_owned(), rust_type);
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "()".to_owned(), |ty| rust_type(ty, ctx));
 
     // Compiled automatic 1-step function (`__kayo_step_<M>`)
     let _ = writeln!(
@@ -307,10 +329,10 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         let prefix = super::super::rule_arg_prefix(m, rule);
         let mut param_sigs = Vec::new();
         if let Some((pname, pty)) = &rule.input {
-            param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty)));
+            param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty, ctx)));
         }
         for (pname, pty) in &rule.extra_inputs {
-            param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty)));
+            param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty, ctx)));
         }
         let extra_params = if param_sigs.is_empty() {
             String::new()
@@ -667,7 +689,10 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     } else {
         format!("{mn}State")
     };
-    let ev_ty = m.emits.as_ref().map_or_else(|| "()".to_owned(), rust_type);
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "()".to_owned(), |ty| rust_type(ty, ctx));
 
     out.push_str("#[derive(Debug, Clone)]\n");
     let _ = writeln!(out, "pub struct {mn}Trace {{");
@@ -737,7 +762,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         let mut param_sigs = Vec::new();
         let mut param_args = Vec::new();
         for (i, (_, pty)) in rule.input.iter().chain(&rule.extra_inputs).enumerate() {
-            param_sigs.push(format!("__a{i}: {}", rust_type(pty)));
+            param_sigs.push(format!("__a{i}: {}", rust_type(pty, ctx)));
             param_args.push(format!("__a{i}"));
         }
         let sig_str = if param_sigs.is_empty() {
@@ -780,7 +805,7 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
             VariantKind::Unit => {}
             VariantKind::Tuple(ts) => {
                 for (i, ty) in ts.iter().enumerate() {
-                    let _ = writeln!(out, "    pub field_{i}: {},", rust_type(ty));
+                    let _ = writeln!(out, "    pub field_{i}: {},", rust_type(ty, ctx));
                 }
             }
             VariantKind::Struct(fs) => {
@@ -789,7 +814,7 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
                         out,
                         "    pub {}: {},",
                         rust_ident(&f.name),
-                        rust_type(&f.ty)
+                        rust_type(&f.ty, ctx)
                     );
                 }
             }
@@ -963,7 +988,7 @@ fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine, ctx: &TypeCtx
                 let _ = writeln!(
                     out,
                     "    pub fn {rn}(self, {rp}: {}) -> {to_h} {{\n        {run}let hooks = __KayoHooks::default();\n        let st = {from_state_ctor};\n        let tapes = match {input_fn}(&self.tapes, &st, {rp}, &hooks) {{\n            Ok(Some((nt, _, _))) => nt,\n            _ => self.tapes,\n        }};\n        {to_h} {{ tapes }}\n    }}\n}}\n",
-                    rust_type(pty)
+                    rust_type(pty, ctx)
                 );
             }
         }

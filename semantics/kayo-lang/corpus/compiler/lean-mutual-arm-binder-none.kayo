@@ -1,0 +1,22 @@
+enum Ex {
+    Leaf(Option<U8>),
+    Not(Ex),
+}
+
+fn a(e: Ex) -> Option<U8> {
+    match e {
+        Ex::Leaf(none) => none,
+        Ex::Not(x) => b(x),
+    }
+}
+
+fn b(e: Ex) -> Option<U8> {
+    match e {
+        Ex::Leaf(n) => n,
+        Ex::Not(x) => a(x),
+    }
+}
+
+test lean_structural_mutual_binder_rename {
+    (a(Ex::Leaf(Option::Some(7))), b(Ex::Leaf(Option::Some(7))))
+}
