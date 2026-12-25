@@ -29,6 +29,7 @@ mod grammar;
 mod layout;
 mod machine;
 mod mapping;
+mod names;
 pub(crate) mod prelude;
 pub(crate) mod project;
 mod reserved;
@@ -40,7 +41,7 @@ mod const_generic_tests;
 #[cfg(test)]
 mod wf_tests;
 pub use layout::{LeanLayout, SpecRoot};
-pub use project::TOOLCHAIN;
+pub use project::{GeneratedLibrary, TOOLCHAIN};
 pub use support::{ConstGenericUse, LeanClosingPolicy, LeanProfile, LeanUnsupported};
 
 use crate::lang::ast::ConstNatExpr;

@@ -3,6 +3,7 @@
 
 use super::cdc::{CdcBounds, CdcUnit, cdc_shard_units, unit_digest};
 use super::layout::{External, ExternalModule, GENERATED, LeanLayout, SpecRoot};
+use super::names::{self, Binders, ImportedNames};
 use super::{
     BackendOutput, CoreProgram, EmittedFile, LangError, LeanBackend, LeanProfile, LeanUnsupported,
     check_lean_support, emit_lean_test_main,
@@ -242,6 +243,7 @@ pub(super) struct Project<'l> {
     equations: BTreeMap<String, Vec<EquationUnit>>,
     files: BTreeMap<String, String>,
     main: String,
+    imported: ImportedNames,
 }
 impl<'l> Project<'l> {
     pub fn is_modular(&self) -> bool {
@@ -412,8 +414,33 @@ impl<'l> Project<'l> {
             core,
             &support.types,
         );
-        layout.check(core, &project)?;
+        let imported = layout.check(core, &project)?;
+        project.qualify(core, &imported)?;
+        project.imported = imported;
         Ok(project)
+    }
+
+    /// Replace the references to imported declarations by the names in their libraries.
+    fn qualify(&mut self, core: &CoreProgram, imported: &ImportedNames) -> Result<(), LangError> {
+        let layout = self.layout;
+        let own = |id: &str| layout.is_none_or(|layout| layout.external(id).is_none());
+        let parts = self.parts.iter_mut().filter(|(id, _)| own(id));
+        let files = self.files.iter_mut().filter(|(id, _)| own(id));
+        let equations = self.equations.iter_mut().filter(|(id, _)| own(id));
+        let texts = std::iter::once(&mut self.shared)
+            .chain(parts.flat_map(|(_, p)| [&mut p.decls, &mut p.cmp, &mut p.canon]))
+            .chain(files.map(|(_, text)| text))
+            .chain(equations.flat_map(|(_, units)| units.iter_mut().map(|unit| &mut unit.body)));
+        let binders = Binders::new(core);
+        for text in texts {
+            if let Some(name) = imported.redeclared(&names::declared(text).idents) {
+                return Err(names::clash(name));
+            }
+            *text = imported
+                .qualify(text, &binders)
+                .map_err(|name| names::clash(&name))?;
+        }
+        Ok(())
     }
 }
 
@@ -727,6 +754,26 @@ fn is_generated_module(root: &SpecRoot, path: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+/// Generated library of a program, with the Lean names of the declarations of the program.
+#[derive(Debug)]
+pub struct GeneratedLibrary {
+    /// Emitted modules.
+    pub output: BackendOutput,
+    namespace: String,
+    imported: ImportedNames,
+}
+
+impl GeneratedLibrary {
+    /// Qualified Lean name of the declaration that this backend emits as `name`: in the library
+    /// that owns it when the program imports it, and in this library otherwise.
+    #[must_use]
+    pub fn qualified_name(&self, name: &str) -> String {
+        self.imported
+            .target(name)
+            .unwrap_or_else(|| format!("{}.{name}", self.namespace))
+    }
+}
+
 impl LeanBackend {
     /// Construct a pinned Lake package using the local prelude.
     ///
@@ -788,8 +835,25 @@ require «kayo-prelude» from {dep}
         core: &CoreProgram,
         layout: &LeanLayout,
     ) -> Result<BackendOutput, LangError> {
-        let files = Project::emit(core, layout)?.sources(core);
-        Ok(BackendOutput { files })
+        Ok(Self::generate_library(core, layout)?.output)
+    }
+
+    /// [`Self::emit_library`] with the names of its declarations.
+    ///
+    /// # Errors
+    /// Fails for an unsupported program and for a declaration that an imported package lacks.
+    pub fn generate_library(
+        core: &CoreProgram,
+        layout: &LeanLayout,
+    ) -> Result<GeneratedLibrary, LangError> {
+        let project = Project::emit(core, layout)?;
+        Ok(GeneratedLibrary {
+            output: BackendOutput {
+                files: project.sources(core),
+            },
+            namespace: layout.root().namespace(),
+            imported: project.imported,
+        })
     }
 
     /// Write only changed sources, preserving Lake artifacts and user proofs.

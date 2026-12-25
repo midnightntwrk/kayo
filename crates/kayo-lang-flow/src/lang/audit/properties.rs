@@ -5,7 +5,7 @@ use super::{
     AuditSettings, AxisScore, GapItem, GapSeverity, ProofAuditSummary, review::ReviewLedger,
 };
 use crate::lang::{
-    backend::lean::{LeanBackend, LeanLayout, SpecRoot, audit, obligations},
+    backend::lean::{GeneratedLibrary, LeanBackend, LeanLayout, SpecRoot, audit, obligations},
     cache::{
         ArtifactCache, CacheKey, LeanPackageAuditKey, load_outcome_record, store_outcome_record,
     },
@@ -130,11 +130,8 @@ impl AuditSettings {
 
 const NO_PROOF_PACKAGE: &str = "missing Lean proof package (lean/)";
 
-fn check_sources(
-    dir: &Path,
-    generated: &crate::lang::backend::BackendOutput,
-) -> Result<(), String> {
-    for file in &generated.files {
+fn check_sources(dir: &Path, generated: &GeneratedLibrary) -> Result<(), String> {
+    for file in &generated.output.files {
         if std::fs::read_to_string(dir.join(&file.path)).as_ref().ok() != Some(&file.contents) {
             return Err(format!("missing or stale generated module {}", file.path));
         }
@@ -143,13 +140,10 @@ fn check_sources(
 }
 
 /// The generated library of `core` in the proof package `dir`.
-fn generated_library(
-    core: &CoreProgram,
-    dir: &Path,
-) -> Result<crate::lang::backend::BackendOutput, String> {
+fn generated_library(core: &CoreProgram, dir: &Path) -> Result<GeneratedLibrary, String> {
     let root = SpecRoot::detect(dir).unwrap_or_default();
     LeanLayout::for_package(core, root, dir)
-        .and_then(|layout| LeanBackend::emit_library(core, &layout))
+        .and_then(|layout| LeanBackend::generate_library(core, &layout))
         .map_err(|e| e.to_string())
 }
 
@@ -271,7 +265,7 @@ pub(super) struct Assertions {
     packages: Vec<(
         String,
         String,
-        Result<crate::lang::backend::BackendOutput, String>,
+        Result<GeneratedLibrary, String>,
     )>,
     statements: BTreeMap<String, String>,
 }
@@ -753,20 +747,12 @@ impl Assertions {
             lean_row.failures.push(detail);
         } else if wants_audit {
             let result = self.verify(dir, &s.lean_kore_equiv_roots, cache);
-            let spec_ns = dir.map_or_else(
-                || "KayoSpec".to_owned(),
-                |d| audit::detect_spec_root(d).1,
-            );
+            let library = self.packages.first().and_then(|(.., library)| library.as_ref().ok());
             for theorem in &mut proofs.lean_theorems {
                 theorem.zero_sorry = result.as_ref().is_ok_and(|(summary, _)| {
-                    let primary = format!("{spec_ns}.{}", theorem.theorem_name);
-                    let fallback = format!("KayoSpec.{}", theorem.theorem_name);
-                    summary.theorem_names.binary_search(&primary).is_ok()
-                        || summary.theorem_names.binary_search(&fallback).is_ok()
-                        || summary
-                            .dependency_theorems
-                            .iter()
-                            .any(|name| is_library_theorem(name, &theorem.theorem_name))
+                    library.is_some_and(|library| {
+                        is_proved(summary, &library.qualified_name(&theorem.theorem_name))
+                    })
                 });
                 theorem.status = if theorem.zero_sorry {
                     "proved"
@@ -1107,11 +1093,11 @@ impl<'a> ProofCache<'a> {
     }
 }
 
-/// Whether `name` is the theorem `theorem` in the namespace of a generated library.
-fn is_library_theorem(name: &str, theorem: &str) -> bool {
-    name.strip_prefix("KayoSpec.").is_some_and(|name| {
-        name == theorem || name.split_once('.').is_some_and(|(_, rest)| rest == theorem)
-    })
+/// Whether the audit found a proof of the theorem with the qualified name `name`.
+fn is_proved(summary: &audit::AuditSummary, name: &str) -> bool {
+    [&summary.theorem_names, &summary.dependency_theorems]
+        .into_iter()
+        .any(|proved| proved.binary_search_by(|proved| proved.as_str().cmp(name)).is_ok())
 }
 
 /// Why the package in `dir` cannot grant `lean_kore_equiv_roots`, whatever proofs the audit runs.
@@ -1475,13 +1461,62 @@ mod tests {
     }
 
     #[test]
-    fn library_theorems_are_matched_by_their_whole_name() {
-        for name in ["KayoSpec.f_fuel_mono", "KayoSpec.LibSpec.f_fuel_mono"] {
-            assert!(is_library_theorem(name, "f_fuel_mono"), "{name}");
+    fn a_theorem_is_proved_only_in_the_library_that_owns_it() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let write = |path: &str, text: &str| {
+            let path = workspace.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            std::fs::write(path, text).expect("write");
+        };
+        let manifest = |name: &str| {
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n")
+        };
+        let recursive = "partial fn down(n: Int) -> Int { if n <= 0 { 0 } else { down(n - 2) } }\n";
+        write("lib/kayo.toml", &manifest("lib-pkg"));
+        write("lib/main.kayo", &format!("import util::{{lower}};\n{recursive}pub partial fn both(n: Int) -> Int {{ down(n) + lower(n) }}\n"));
+        write("lib/util.kayo", &format!("{recursive}pub partial fn lower(n: Int) -> Int {{ down(n) }}\n"));
+        write("lib/lean/lakefile.toml", "name = \"lib-proofs\"\n");
+        write(
+            "app/kayo.toml",
+            &format!("{}[dependencies]\nlib-pkg = {{ path = \"../lib\" }}\n", manifest("app")),
+        );
+        write("app/main.kayo", &format!("import lib_pkg::main::{{both}};\n{recursive}pub partial fn all(n: Int) -> Int {{ both(n) + down(n) }}\n"));
+        write(
+            "app/lean/lakefile.toml",
+            "name = \"app-proofs\"\n[[require]]\nname = \"lib-proofs\"\npath = \"../../lib/lean\"\n",
+        );
+        let core = |package: &str| {
+            crate::lang::elaborate_project_or_path(&workspace.path().join(package)).expect("core")
+        };
+        let lean = |package: &str| workspace.path().join(package).join("lean");
+        let root = SpecRoot::new("LibSpec").expect("root");
+        LeanBackend::write_library(&core("lib"), root, &lean("lib")).expect("library");
+
+        let library = generated_library(&core("app"), &lean("app")).expect("generated");
+        let owned = [
+            ("kayo_down_fuel_mono", "KayoSpec.kayo_down_fuel_mono"),
+            ("kayo_down_p7lib_pkg4main_fuel_mono", "KayoSpec.LibSpec.kayo_down_fuel_mono"),
+            ("kayo_down_p7lib_pkg4util_fuel_mono", "KayoSpec.LibSpec.kayo_down_m4util_fuel_mono"),
+        ];
+        let mut summary = accepted(ProofPolicy::requested(false, &[]));
+        for (theorem, name) in owned {
+            assert_eq!(library.qualified_name(theorem), name);
+            assert!(!is_proved(&summary, name));
         }
-        for name in ["LibProofs.f_fuel_mono", "KayoSpec.A.B.f_fuel_mono", "KayoSpec.A.gf_fuel_mono"] {
-            assert!(!is_library_theorem(name, "f_fuel_mono"), "{name}");
+        // A handwritten theorem of a dependency has the leaf name, but not the owner.
+        summary.dependency_theorems = [
+            "KayoSpec.LibSpec.Zz.kayo_down_fuel_mono",
+            "KayoSpec.Zz.kayo_down_fuel_mono",
+            "LibProofs.kayo_down_fuel_mono",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for (theorem, _) in owned {
+            assert!(!is_proved(&summary, &library.qualified_name(theorem)), "{theorem}");
         }
+        summary.dependency_theorems = vec!["KayoSpec.LibSpec.kayo_down_fuel_mono".to_owned()];
+        let proved = owned.map(|(theorem, _)| is_proved(&summary, &library.qualified_name(theorem)));
+        assert_eq!(proved, [false, true, false]);
     }
 
     fn accepted(policy: ProofPolicy<'_>) -> audit::AuditSummary {

@@ -4,6 +4,7 @@
 //! modules of that dependency. Every other dependency is emitted into the library of the package.
 
 use super::audit;
+use super::names::{self, Exports, ImportedNames, LocalKey};
 use super::project::{Project, backend_error};
 use super::{CoreProgram, EmittedFile};
 use crate::lang::ast::{DeclKey, PackageId};
@@ -97,8 +98,13 @@ pub(super) struct External {
     dir: PathBuf,
     /// Directories of the Lean packages that this one imports, by package identifier.
     dependencies: BTreeMap<String, PathBuf>,
+    /// Lines of the generated modules, without the namespaces of the packages that it imports.
     lines: BTreeSet<String>,
     defs: BTreeMap<DeclKey, DefDigest>,
+    /// Canonical names in the library of the declarations of this package.
+    names: BTreeMap<LocalKey, String>,
+    /// Identifiers that the generated modules declare.
+    declared: names::Declared,
 }
 
 /// Library root of an emitted package and the packages that it imports.
@@ -207,13 +213,20 @@ impl LeanLayout {
     ///
     /// The transitive digest of a declaration covers its package, its body and its callees. The
     /// text of a declaration also depends on the program that contains it, so the emitted lines
-    /// are compared too.
+    /// are compared too, under the names that the package gives its declarations.
+    ///
+    /// Returns those names.
     ///
     /// # Errors
     /// Returns the first declaration or line that the imported package does not have.
-    pub(super) fn check(&self, core: &CoreProgram, project: &Project) -> Result<(), LangError> {
+    pub(super) fn check(
+        &self,
+        core: &CoreProgram,
+        project: &Project,
+    ) -> Result<ImportedNames, LangError> {
+        let mut imported = ImportedNames::default();
         if self.externals.is_empty() {
-            return Ok(());
+            return Ok(imported);
         }
         let table = core.digest_table();
         for (key, qualified) in &table.qual_keys {
@@ -222,7 +235,7 @@ impl LeanLayout {
             };
             let reason = if matches!(key.0, Ns::Machine | Ns::Effect | Ns::Tapes | Ns::Query) {
                 "depends on types that each library declares for itself"
-            } else if external.defs.get(key).map(|def| def.transitive)
+            } else if external.digest_of(core, key, &qualified.module).map(|def| def.transitive)
                 != table.defs.get(key).map(|def| def.transitive)
             {
                 "differs from the declaration in that package"
@@ -240,15 +253,41 @@ impl LeanLayout {
                 ));
             }
         }
+        let here: BTreeMap<&str, _> = self
+            .externals
+            .keys()
+            .map(|id| (id.as_str(), names::package_names(core, id)))
+            .collect();
+        for (id, text) in project.imported_text() {
+            let (package, module) = QualKey::split_module_id(id);
+            let Some(external) = self.externals.get(package) else {
+                continue;
+            };
+            let others: Vec<_> = self
+                .externals
+                .iter()
+                .filter(|(other, _)| *other != package)
+                .map(|(_, other)| &other.declared)
+                .collect();
+            let exports = Exports {
+                namespace: external.root.namespace(),
+                names: &external.names,
+                declared: &external.declared,
+            };
+            imported
+                .insert(module, text, &here[package], &exports, &others)
+                .map_err(|name| external.refusal(&name, "has no counterpart in that package"))?;
+        }
         for (id, text) in project.imported_text() {
             let Some((external, _)) = self.external(id) else {
                 continue;
             };
+            let text = imported.respell(text);
             if let Some(line) = text.lines().find(|line| !external.lines.contains(*line)) {
                 return Err(external.refusal(id, &format!("lacks the line `{line}`")));
             }
         }
-        Ok(())
+        Ok(imported)
     }
 }
 
@@ -272,6 +311,7 @@ impl External {
                 dir.display()
             )));
         }
+        let text: String = files.iter().map(|file| file.contents.as_str()).collect();
         let external = Self {
             modules: project.exported_modules(),
             shared_types: project.has_types(""),
@@ -279,10 +319,16 @@ impl External {
                 name: manifest.name.clone(),
                 version: manifest.version.clone(),
             },
-            lines: files
-                .iter()
-                .flat_map(|file| file.contents.lines().map(str::to_owned))
-                .collect(),
+            lines: names::unqualified_lines(
+                &text,
+                &layout
+                    .externals
+                    .values()
+                    .map(|external| external.root.namespace())
+                    .collect(),
+            ),
+            names: names::package_names(&core, QualKey::ROOT_PKG),
+            declared: names::declared(&text),
             defs: core.digest_table().defs,
             dependencies: layout
                 .externals
@@ -298,6 +344,13 @@ impl External {
             }
         }
         Ok(external)
+    }
+
+    /// Digest that the package has for the declaration `key` of `core` in its module `module`.
+    fn digest_of(&self, core: &CoreProgram, key: &DeclKey, module: &str) -> Option<&DefDigest> {
+        let source = core.decl_modules.source_name(&key.1).into_owned();
+        let name = self.names.get(&(module.to_owned(), key.0, source))?;
+        self.defs.get(&(key.0, name.clone()))
     }
 
     fn refusal(&self, name: &str, reason: &str) -> LangError {
@@ -414,6 +467,117 @@ mod tests {
         let summary = audit::run_with_policy(&dir, mode, &audit::AuditPolicy::default()).unwrap();
         assert!(summary.theorem_names.contains(&"covers".to_owned()));
         assert!(summary.summary_line.contains("1 required packages"), "{}", summary.summary_line);
+    }
+
+    /// Package `lib-pkg` whose modules both declare `helper`, `LIMIT` and `Mode`.
+    const LIB_MAIN: &str = "import util::{twice};\n\
+        pub enum Shape { Dot, Box(Int) }\n\
+        pub enum Mode { Idle }\n\
+        pub const LIMIT: Int = 4;\n\
+        fn helper(n: Int) -> Int { n * n }\n\
+        pub fn area(s: Shape) -> Int { match s { Shape::Dot => 0, Shape::Box(n) => helper(n) + twice(n) + LIMIT } }\n\
+        pub fn idle(m: Mode) -> Int { match m { Mode::Idle => 0 } }\n\
+        partial fn down(n: Int) -> Int { if n <= 0 { 0 } else { down(n - 2) } }\n\
+        pub partial fn sink(n: Int) -> Int { down(n) }\n";
+    const LIB_UTIL: &str = "pub enum Mode { On, Off(Int) }\n\
+        pub const LIMIT: Int = 3;\n\
+        #[decreases(n)]\n\
+        fn helper(n: Int) -> Int { if n <= 0 { 0 } else { helper(n - 1) + LIMIT } }\n\
+        pub fn twice(n: Int) -> Int { helper(n) + helper(n) }\n\
+        pub fn mode(m: Mode) -> Int { match m { Mode::On => 1, Mode::Off(n) => n } }\n\
+        partial fn down(n: Int) -> Int { if n <= 0 { 0 } else { down(n - 1) } }\n\
+        pub partial fn drain(n: Int) -> Int { down(n) }\n";
+
+    /// Emit `app` with the source `source` against a `lib-pkg` whose modules share names, and
+    /// audit its Lean package with the module `Same` of the text `proof`.
+    fn colliding(source: &str, proof: &str) -> (String, audit::AuditSummary) {
+        let ws = Workspace::new(true);
+        ws.write("lib/main.kayo", LIB_MAIN);
+        ws.write("lib/util.kayo", LIB_UTIL);
+        ws.write("app/main.kayo", source);
+        ws.emit("lib", "LibSpec").unwrap();
+        ws.emit("app", "Spec").unwrap();
+        assert_eq!(ws.emit("app", "Spec").unwrap(), 0);
+        ws.write("app/lean/Same.lean", proof);
+        let dir = ws.0.path().join("app/lean");
+        let lakefile = fs::read_to_string(dir.join("lakefile.toml")).unwrap();
+        let lakefile = lakefile.replacen("[\"Spec\"]", "[\"Spec\", \"Same\"]", 1);
+        ws.write("app/lean/lakefile.toml", &format!("{lakefile}[[lean_lib]]\nname = \"Same\"\n"));
+        let mode = audit::Mode::Audit { paranoid: false };
+        let summary = audit::run_with_policy(&dir, mode, &audit::AuditPolicy::default()).unwrap();
+        (ws.sources(), summary)
+    }
+
+    #[test]
+    fn a_name_shared_with_an_imported_package_denotes_its_own_declaration() {
+        let ws = Workspace::new(true);
+        ws.write("lib/main.kayo", &format!("{}fn helper(n: Int) -> Int {{ n * n }}\n", LIB.replace("n * n", "helper(n)")));
+        ws.write("app/main.kayo", &format!("{APP}fn helper(n: Int) -> Int {{ n + UNIT }}\npub fn next(n: Int) -> Int {{ helper(n) }}\n"));
+        ws.emit("lib", "LibSpec").unwrap();
+        ws.emit("app", "Spec").unwrap();
+        assert!(ws.sources().contains("def __kayo_fn_helper "));
+
+        let (sources, summary) = colliding(
+            "import lib_pkg::main::{Shape, area, sink};\n\
+             import lib_pkg::util::{Mode, mode, LIMIT};\n\
+             pub struct Tile { shape: Shape, m: Mode }\n\
+             fn helper(n: Int) -> Int { n + 1 + LIMIT }\n\
+             pub fn cover(t: Tile) -> Int { helper(area(t.shape)) + mode(t.m) }\n\
+             partial fn down(n: Int) -> Int { if n <= 0 { 0 } else { down(n - 3) } }\n\
+             pub partial fn deep(n: Int) -> Int { down(sink(n)) }\n\
+             test t { cover(new Tile { shape: Shape::Box(3), m: Mode::On }) }\n",
+            "import Spec\n\
+             theorem mode_is_imported (t : KayoSpec.Tile) : \
+             (t.m : KayoSpec.LibSpec.Mode_m4util) = t.m := rfl\n\
+             theorem own_helper : KayoSpec.__kayo_fn_helper 2 = 6 := by decide\n",
+        );
+        assert!(sources.contains("KayoSpec.LibSpec.Mode_m4util"), "{sources}");
+        assert!(sources.contains("KayoSpec.LibSpec.LIMIT_m4util"), "{sources}");
+        assert!(!sources.contains("_p7lib_pkg"), "{sources}");
+        assert!(summary.theorem_names.contains(&"own_helper".to_owned()));
+        assert!(summary.theorem_names.contains(&"mode_is_imported".to_owned()));
+    }
+
+    #[test]
+    fn a_name_shared_by_two_modules_of_an_imported_package_is_resolved() {
+        // Both modules are loaded, so neither declaration keeps its source name here.
+        let (sources, _) = colliding(
+            "import lib_pkg::main::{Shape, area, idle, Mode};\n\
+             pub fn cover(s: Shape, m: Mode) -> Int { area(s) + idle(m) }\n",
+            "import Spec\n\
+             theorem mode_is_imported (s : KayoSpec.LibSpec.Shape) : \
+             KayoSpec.__kayo_fn_cover s .Idle = KayoSpec.__kayo_fn_cover s .Idle := rfl\n",
+        );
+        assert!(!sources.contains("_p7lib_pkg"), "{sources}");
+
+        // Only `util` is loaded, so its declarations keep their source names here alone.
+        let (sources, summary) = colliding(
+            "import lib_pkg::util::{Mode, mode, twice, drain, LIMIT};\n\
+             pub struct Knob { m: Mode }\n\
+             pub fn cover(k: Knob) -> Int { mode(k.m) + twice(LIMIT) }\n\
+             pub partial fn deep(n: Int) -> Int { drain(n) + LIMIT }\n",
+            "import Spec\n\
+             theorem mode_is_imported (k : KayoSpec.Knob) : \
+             (k.m : KayoSpec.LibSpec.Mode_m4util) = k.m := rfl\n",
+        );
+        assert!(sources.contains("KayoSpec.LibSpec.LIMIT_m4util"), "{sources}");
+        assert!(summary.theorem_names.contains(&"mode_is_imported".to_owned()));
+    }
+
+    #[test]
+    fn a_local_name_that_hides_a_renamed_import_is_refused() {
+        let ws = Workspace::new(true);
+        ws.write("lib/main.kayo", LIB_MAIN);
+        ws.write("lib/util.kayo", LIB_UTIL);
+        ws.write(
+            "app/main.kayo",
+            "import lib_pkg::util::{LIMIT};\n\
+             fn shadow(LIMIT: Int) -> Int { LIMIT }\n\
+             pub fn cover(n: Int) -> Int { shadow(n) + LIMIT }\n",
+        );
+        ws.emit("lib", "LibSpec").unwrap();
+        let error = ws.emit("app", "Spec").unwrap_err().to_string();
+        assert!(error.contains("`LIMIT` denotes a declaration of an imported"), "{error}");
     }
 
     #[test]
