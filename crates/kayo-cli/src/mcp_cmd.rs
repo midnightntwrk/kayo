@@ -2,19 +2,32 @@
 //! Slim synchronous, document-stateless JSON-RPC 2.0 `kayo mcp --stdio` server backed by
 //! `kayo inspect`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
+use kayo_dsl::lang::core_eval::NormativeLimits;
+use kayo_dsl::lang::core_ir::{CoreProgram, IfaceKind, TypeExpr};
+use kayo_dsl::lang::manifest::KayoManifest;
+use kayo_dsl::lang::tool_contract::{EffectContractId, ToolRuleInfo, extract_tool_handlers};
+use kayo_dsl::lang::{LoadMode, load_and_elaborate_with_mode_confined};
 use kayo_lang_verify::lang::prove::{TRY_LAW_DEFAULT_RLIMIT, TRY_LAW_MAX_RLIMIT};
+use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
+use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::CliError;
 use crate::inspect_cmd::{
-    self, InspectArgs, LoadedSpecEngine, load_spec_engine_with_sandbox_confined,
+    self, InspectArgs, LoadedSpecEngine, check_path_confined, collect_dep_manifest_bytes_confined,
+    collect_tool_module_files_and_digest, load_spec_engine_with_sandbox_confined,
+    read_bounded_bytes,
 };
 use crate::lsp_cmd::{IdeSandbox, read_bounded_line, validate_ide_sandbox};
+
+const BUILTIN_IDE_EFFECTS: &[&str] = &["IdeCore", "IdeHoverProvider", "IdeFormatProvider"];
 
 const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] = &[
     "2025-11-25",
@@ -142,6 +155,8 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
         protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
         pinned_digest: None,
         loaded_spec: None,
+        custom_tools: Vec::new(),
+        custom_tool_files: BTreeMap::new(),
     };
 
     loop {
@@ -209,6 +224,24 @@ impl RpcError {
     }
 }
 
+type WatchedToolFiles = BTreeMap<PathBuf, [u8; 32]>;
+
+struct PinnedSpecBundle {
+    loaded: LoadedSpecEngine,
+    custom_tools: Vec<DynamicMcpTool>,
+    custom_tool_files: WatchedToolFiles,
+    spec_digest: String,
+}
+
+struct DynamicMcpTool {
+    mcp_name: String,
+    schema: Value,
+    handler: DiscoveredToolHandler,
+    rule_name: String,
+    params: Vec<(String, bool)>,
+    stateless: bool,
+}
+
 struct McpSession<'a> {
     args: &'a McpArgs,
     workspace_root: Option<PathBuf>,
@@ -217,6 +250,8 @@ struct McpSession<'a> {
     protocol_version: &'static str,
     pinned_digest: Option<String>,
     loaded_spec: Option<LoadedSpecEngine>,
+    custom_tools: Vec<DynamicMcpTool>,
+    custom_tool_files: WatchedToolFiles,
 }
 
 impl McpSession<'_> {
@@ -264,7 +299,7 @@ impl McpSession<'_> {
         let outcome = match method {
             "initialize" => self.handle_initialize(params),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tool_schemas() })),
+            "tools/list" => Ok(json!({ "tools": self.list_tool_schemas() })),
             "tools/call" => self.handle_tools_call(params),
             "shutdown" => Ok(Value::Null),
             _ => Err(RpcError::new(
@@ -283,6 +318,60 @@ impl McpSession<'_> {
         })
     }
 
+    fn list_tool_schemas(&self) -> Value {
+        let mut tools = match tool_schemas() {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        };
+        for dyn_tool in &self.custom_tools {
+            tools.push(dyn_tool.schema.clone());
+        }
+        Value::Array(tools)
+    }
+
+    fn load_pinned_spec_bundle(
+        &self,
+        spec_path: &Path,
+        is_reload: bool,
+    ) -> Result<PinnedSpecBundle, RpcError> {
+        let map_err = |e: CliError| {
+            let msg = e.to_string();
+            if msg.contains("escapes configured `--workspace-root`") {
+                RpcError::invalid_params(msg)
+            } else if is_reload {
+                RpcError::spec_drift(json!({
+                    "pinned_digest": self.pinned_digest,
+                    "error": msg,
+                }))
+            } else {
+                RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
+            }
+        };
+        let loaded = load_spec_engine_with_sandbox_confined(
+            spec_path,
+            self.args.grammar.as_deref(),
+            self.args.sandbox,
+            self.args.wasm_fuel,
+            self.args.wasm_max_memory_bytes,
+            self.pinned_spec_confined_root.as_deref(),
+        )
+        .map_err(map_err)?;
+        let (custom_tools, custom_tool_files) =
+            discover_custom_mcp_tools_confined(spec_path, self.pinned_spec_confined_root.as_deref())
+                .map_err(map_err)?;
+        let spec_digest = compute_effective_spec_digest(
+            &loaded.fingerprint.spec_digest,
+            &custom_tools,
+            &custom_tool_files,
+        );
+        Ok(PinnedSpecBundle {
+            loaded,
+            custom_tools,
+            custom_tool_files,
+            spec_digest,
+        })
+    }
+
     fn handle_initialize(&mut self, params: Option<&Value>) -> Result<Value, RpcError> {
         let requested_version = params
             .and_then(|p| p.get("protocolVersion"))
@@ -291,31 +380,22 @@ impl McpSession<'_> {
         let mut meta = JsonMap::new();
 
         if let Some(spec_path) = self.args.spec.as_deref() {
-            let loaded = load_spec_engine_with_sandbox_confined(
-                spec_path,
-                self.args.grammar.as_deref(),
-                self.args.sandbox,
-                self.args.wasm_fuel,
-                self.args.wasm_max_memory_bytes,
-                self.pinned_spec_confined_root.as_deref(),
-            )
-            .map_err(|e| {
-                let msg = e.to_string();
-                if msg.contains("escapes configured `--workspace-root`") {
-                    RpcError::invalid_params(msg)
-                } else {
-                    RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
-                }
-            })?;
-            let spec_digest = loaded.fingerprint.spec_digest.clone();
-            let world1_digest = loaded.fingerprint.world1_digest.clone();
-            meta.insert("spec_digest".to_owned(), Value::String(spec_digest.clone()));
+            let bundle = self.load_pinned_spec_bundle(spec_path, false)?;
+            let world1_digest = bundle.loaded.fingerprint.world1_digest.clone();
+            meta.insert(
+                "spec_digest".to_owned(),
+                Value::String(bundle.spec_digest.clone()),
+            );
             meta.insert("world1_digest".to_owned(), Value::String(world1_digest));
-            self.pinned_digest = Some(spec_digest);
-            self.loaded_spec = Some(loaded);
+            self.pinned_digest = Some(bundle.spec_digest);
+            self.loaded_spec = Some(bundle.loaded);
+            self.custom_tools = bundle.custom_tools;
+            self.custom_tool_files = bundle.custom_tool_files;
         } else {
             self.pinned_digest = None;
             self.loaded_spec = None;
+            self.custom_tools.clear();
+            self.custom_tool_files.clear();
         }
 
         self.protocol_version = negotiate_protocol_version(requested_version);
@@ -332,6 +412,24 @@ impl McpSession<'_> {
             },
             "_meta": Value::Object(meta),
         }))
+    }
+
+    fn format_tool_ok(&self, payload: Value) -> Result<Value, RpcError> {
+        let text = serde_json::to_string(&payload)
+            .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
+        let mut result = JsonMap::new();
+        result.insert(
+            "content".to_owned(),
+            json!([{ "type": "text", "text": text }]),
+        );
+        if self.protocol_version >= STRUCTURED_CONTENT_MIN_VERSION {
+            result.insert("structuredContent".to_owned(), payload);
+        }
+        result.insert("isError".to_owned(), Value::Bool(false));
+        if let Some(digest) = &self.pinned_digest {
+            result.insert("_meta".to_owned(), json!({ "spec_digest": digest }));
+        }
+        Ok(Value::Object(result))
     }
 
     fn handle_tools_call(&mut self, params: Option<&Value>) -> Result<Value, RpcError> {
@@ -360,39 +458,120 @@ impl McpSession<'_> {
             }
         };
 
-        validate_tool_arguments(name, arguments)?;
-        self.verify_spec_pin(arguments)?;
-        let inspect_args = self.build_inspect_args(name, arguments)?;
+        if is_builtin_mcp_tool(name) {
+            validate_tool_arguments(name, arguments)?;
+            self.verify_spec_pin(arguments)?;
+            let inspect_args = self.build_inspect_args(name, arguments)?;
 
-        match inspect_cmd::inspect_report_json_with_loaded(&inspect_args, self.loaded_spec.as_mut())
-        {
-            Ok((_clean, payload)) => {
-                let text = serde_json::to_string(&payload)
-                    .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
-                let mut result = JsonMap::new();
-                result.insert(
-                    "content".to_owned(),
-                    json!([{ "type": "text", "text": text }]),
+            return match inspect_cmd::inspect_report_json_with_loaded(
+                &inspect_args,
+                self.loaded_spec.as_mut(),
+            ) {
+                Ok((_clean, payload)) => self.format_tool_ok(payload),
+                Err(err) => {
+                    let text = err.to_string();
+                    if text.contains("escapes configured `--workspace-root`") {
+                        return Err(RpcError::invalid_params(text));
+                    }
+                    Ok(json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": true,
+                    }))
+                }
+            };
+        }
+
+        self.verify_spec_pin(arguments)?;
+        self.call_dynamic_tool(name, arguments)
+    }
+
+    fn call_dynamic_tool(
+        &self,
+        name: &str,
+        arguments: &JsonMap<String, Value>,
+    ) -> Result<Value, RpcError> {
+        let Some(dyn_tool) = self.custom_tools.iter().find(|t| t.mcp_name == name) else {
+            return Err(RpcError::invalid_params(format!("unknown tool `{name}`")));
+        };
+
+        for key in arguments.keys() {
+            let k = key.as_str();
+            if k == "expected_spec_digest" || k == "allow_reload" {
+                continue;
+            }
+            if k == "tapes" && !dyn_tool.stateless {
+                continue;
+            }
+            if !dyn_tool.params.iter().any(|(pname, _)| pname == k) {
+                return Err(RpcError::invalid_params(format!(
+                    "unknown argument `{key}` for tool `{name}`"
+                )));
+            }
+        }
+
+        let mut positional = Vec::with_capacity(dyn_tool.params.len());
+        for (pname, is_optional) in &dyn_tool.params {
+            if let Some(val) = arguments.get(pname) {
+                positional.push(val.clone());
+            } else if *is_optional {
+                positional.push(Value::Null);
+            } else {
+                return Err(RpcError::invalid_params(format!(
+                    "missing required argument `{pname}` for tool `{name}`"
+                )));
+            }
+        }
+
+        let tapes_val = if dyn_tool.stateless {
+            None
+        } else {
+            match arguments.get("tapes") {
+                None | Some(Value::Null) => None,
+                Some(v @ Value::Object(_)) => Some(v),
+                Some(_) => {
+                    return Err(RpcError::invalid_params(
+                        "argument `tapes` must be a JSON object",
+                    ));
+                }
+            }
+        };
+
+        let tool_sandbox = match self.args.sandbox {
+            IdeSandbox::Core => ToolSandbox::Core,
+            IdeSandbox::Wasm => ToolSandbox::Wasm,
+            IdeSandbox::Native => ToolSandbox::Auto,
+        };
+
+        match call_tool_rule(
+            &dyn_tool.handler,
+            &dyn_tool.rule_name,
+            &Value::Array(positional),
+            tapes_val,
+            tool_sandbox,
+            NormativeLimits::DEFAULT,
+        ) {
+            Ok(outcome) => {
+                let mut payload = JsonMap::new();
+                payload.insert(
+                    "tool".to_owned(),
+                    Value::String(dyn_tool.handler.info.tool.clone()),
                 );
-                if self.protocol_version >= STRUCTURED_CONTENT_MIN_VERSION {
-                    result.insert("structuredContent".to_owned(), payload);
+                payload.insert(
+                    "handler".to_owned(),
+                    Value::String(dyn_tool.handler.info.handler.clone()),
+                );
+                payload.insert("rule".to_owned(), Value::String(dyn_tool.rule_name.clone()));
+                payload.insert("backend".to_owned(), Value::String(outcome.backend));
+                payload.insert("result".to_owned(), outcome.result);
+                if let Some(next_tapes) = outcome.next_tapes {
+                    payload.insert("next_tapes".to_owned(), next_tapes);
                 }
-                result.insert("isError".to_owned(), Value::Bool(false));
-                if let Some(digest) = &self.pinned_digest {
-                    result.insert("_meta".to_owned(), json!({ "spec_digest": digest }));
-                }
-                Ok(Value::Object(result))
+                self.format_tool_ok(Value::Object(payload))
             }
-            Err(err) => {
-                let text = err.to_string();
-                if text.contains("escapes configured `--workspace-root`") {
-                    return Err(RpcError::invalid_params(text));
-                }
-                Ok(json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": true,
-                }))
-            }
+            Err(err) => Ok(json!({
+                "content": [{ "type": "text", "text": err.to_string() }],
+                "isError": true,
+            })),
         }
     }
 
@@ -410,9 +589,11 @@ impl McpSession<'_> {
             return Ok(());
         };
 
-        // Fast single-pass on-disk hash check against the cached LoadedSpecEngine fingerprint.
+        // Fast single-pass on-disk hash check against the cached LoadedSpecEngine fingerprint
+        // and any discovered custom [tools] files.
         if let (Some(loaded), Some(pinned)) = (self.loaded_spec.as_ref(), self.pinned_digest.as_ref())
             && loaded.fingerprint.is_unchanged_on_disk()
+            && custom_tool_files_unchanged(&self.custom_tool_files)
         {
             if let Some(exp) = expected
                 && exp != pinned.as_str()
@@ -435,38 +616,21 @@ impl McpSession<'_> {
             })));
         }
 
-        let reloaded = load_spec_engine_with_sandbox_confined(
-            spec_path,
-            self.args.grammar.as_deref(),
-            self.args.sandbox,
-            self.args.wasm_fuel,
-            self.args.wasm_max_memory_bytes,
-            self.pinned_spec_confined_root.as_deref(),
-        )
-        .map_err(|e| {
-            let msg = e.to_string();
-            if msg.contains("escapes configured `--workspace-root`") {
-                RpcError::invalid_params(msg)
-            } else {
-                RpcError::spec_drift(json!({
-                    "pinned_digest": self.pinned_digest,
-                    "error": msg,
-                }))
-            }
-        })?;
-        let new_digest = reloaded.fingerprint.spec_digest.clone();
+        let bundle = self.load_pinned_spec_bundle(spec_path, true)?;
 
         if let Some(exp) = expected
-            && exp != new_digest.as_str()
+            && exp != bundle.spec_digest.as_str()
         {
             return Err(RpcError::spec_drift(json!({
-                "pinned_digest": new_digest,
+                "pinned_digest": bundle.spec_digest,
                 "expected_spec_digest": exp,
             })));
         }
 
-        self.pinned_digest = Some(new_digest);
-        self.loaded_spec = Some(reloaded);
+        self.pinned_digest = Some(bundle.spec_digest);
+        self.loaded_spec = Some(bundle.loaded);
+        self.custom_tools = bundle.custom_tools;
+        self.custom_tool_files = bundle.custom_tool_files;
         Ok(())
     }
 
@@ -643,6 +807,390 @@ impl McpSession<'_> {
             _ => Err(RpcError::invalid_params(format!("unknown tool `{tool}`"))),
         }
     }
+}
+
+fn is_builtin_mcp_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "kayo_capabilities"
+            | "kayo_inspect"
+            | "kayo_symbol"
+            | "kayo_query"
+            | "kayo_try_law"
+            | "kayo_diff_spec"
+    )
+}
+
+fn sanitize_mcp_tool_name(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn custom_tool_files_unchanged(files: &BTreeMap<PathBuf, [u8; 32]>) -> bool {
+    for (path, expected) in files {
+        let Ok(bytes) = fs::read(path) else {
+            return false;
+        };
+        if blake3::hash(&bytes).as_bytes() != expected {
+            return false;
+        }
+    }
+    true
+}
+
+fn compute_effective_spec_digest(
+    base_digest: &str,
+    custom_tools: &[DynamicMcpTool],
+    custom_tool_files: &BTreeMap<PathBuf, [u8; 32]>,
+) -> String {
+    if custom_tools.is_empty() {
+        return base_digest.to_owned();
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-mcp:spec-with-custom-tools:v1\0");
+    hasher.update(base_digest.as_bytes());
+    hasher.update(&(custom_tool_files.len() as u64).to_le_bytes());
+    for hash in custom_tool_files.values() {
+        hasher.update(hash);
+    }
+    for t in custom_tools {
+        hasher.update(b"\0");
+        hasher.update(t.mcp_name.as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn type_expr_to_json_schema(
+    core: &CoreProgram,
+    ty: &TypeExpr,
+    type_label: Option<&str>,
+    visiting: &mut BTreeSet<String>,
+) -> Value {
+    let mut schema = match ty {
+        TypeExpr::Unit => json!({ "type": "null" }),
+        TypeExpr::Bool => json!({ "type": "boolean" }),
+        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
+            json!({ "type": "integer", "minimum": 0 })
+        }
+        TypeExpr::I64 | TypeExpr::Int => json!({ "type": "integer" }),
+        TypeExpr::U256 => json!({ "type": ["integer", "string"] }),
+        TypeExpr::F32 | TypeExpr::F64 => json!({ "type": "number" }),
+        TypeExpr::Str => json!({ "type": "string" }),
+        TypeExpr::Bytes => json!({
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+        }),
+        TypeExpr::Option(inner) => {
+            let inner_schema = type_expr_to_json_schema(core, inner, None, visiting);
+            json!({ "anyOf": [inner_schema, { "type": "null" }] })
+        }
+        TypeExpr::List(inner) | TypeExpr::Set(inner) | TypeExpr::Trace(inner) => {
+            let item_schema = type_expr_to_json_schema(core, inner, None, visiting);
+            json!({ "type": "array", "items": item_schema })
+        }
+        TypeExpr::Tuple(_, _, _) => json!({ "type": "array" }),
+        TypeExpr::Map(k, v) => {
+            let val_schema = type_expr_to_json_schema(core, v, None, visiting);
+            if matches!(k.as_ref(), TypeExpr::Str) {
+                json!({ "type": "object", "additionalProperties": val_schema })
+            } else {
+                json!({ "type": "array" })
+            }
+        }
+        TypeExpr::Named(name, _) => {
+            if let Some(st) = core.structs.iter().find(|s| s.name == *name)
+                && visiting.insert(st.name.clone())
+            {
+                let mut props = JsonMap::new();
+                for f in &st.fields {
+                    props.insert(
+                        f.name.clone(),
+                        type_expr_to_json_schema(core, &f.ty, None, visiting),
+                    );
+                }
+                visiting.remove(&st.name);
+                json!({ "type": "object", "properties": Value::Object(props) })
+            } else {
+                json!({})
+            }
+        }
+        TypeExpr::Result(_, _)
+        | TypeExpr::Pool(_)
+        | TypeExpr::ConstNat(_)
+        | TypeExpr::MachineStates(_, _) => json!({}),
+    };
+    if let Some(label) = type_label
+        && let Some(obj) = schema.as_object_mut()
+    {
+        obj.insert(
+            "description".to_owned(),
+            Value::String(format!("Kayo parameter of type `{label}`.")),
+        );
+    }
+    schema
+}
+
+fn build_dynamic_tool_schema(
+    mcp_name: &str,
+    source_handler_name: &str,
+    core: &CoreProgram,
+    rule: &ToolRuleInfo,
+    custom_effects: &[&EffectContractId],
+    stateless: bool,
+    handler_name: &str,
+) -> (Value, Vec<(String, bool)>) {
+    let rule_decl = core
+        .machines
+        .iter()
+        .find(|m| m.name == handler_name)
+        .and_then(|m| {
+            m.rules
+                .iter()
+                .find(|r| r.name == rule.name && r.else_of.is_none() && !r.is_autonomous())
+        });
+    let typed_params: Vec<(&str, &TypeExpr)> = rule_decl.map_or_else(Vec::new, |rd| {
+        rd.input
+            .iter()
+            .chain(&rd.extra_inputs)
+            .map(|(n, t)| (n.as_str(), t))
+            .collect()
+    });
+
+    let mut prop_entries: Vec<(String, Value)> = Vec::with_capacity(rule.params.len() + 1);
+    let mut required_names: Vec<String> = Vec::new();
+    let mut param_meta: Vec<(String, bool)> = Vec::with_capacity(rule.params.len());
+
+    for (idx, (pname, pty_str)) in rule.params.iter().enumerate() {
+        let mut visiting = BTreeSet::new();
+        let (schema, is_optional) = if let Some((_, ty)) = typed_params.get(idx) {
+            (
+                type_expr_to_json_schema(core, ty, Some(pty_str), &mut visiting),
+                matches!(ty, TypeExpr::Option(_)),
+            )
+        } else {
+            (
+                json!({ "description": format!("Kayo parameter of type `{pty_str}`.") }),
+                pty_str.starts_with("Option<"),
+            )
+        };
+        if !is_optional {
+            required_names.push(pname.clone());
+        }
+        param_meta.push((pname.clone(), is_optional));
+        prop_entries.push((pname.clone(), schema));
+    }
+
+    if !stateless {
+        prop_entries.push((
+            "tapes".to_owned(),
+            json!({
+                "type": "object",
+                "description": "Optional initial tape values for stateful handler execution."
+            }),
+        ));
+    }
+
+    let eff_desc = custom_effects
+        .iter()
+        .map(|e| {
+            format!(
+                "{}::{} (contract_digest: {})",
+                e.package, e.effect, e.contract_digest
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let description = format!(
+        "Invoke [tools] handler `{source_handler_name}::{}` -> `{}` implementing {eff_desc}.",
+        rule.name, rule.ret_ty
+    );
+
+    let prop_refs: Vec<(&str, Value)> = prop_entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    let req_refs: Vec<&str> = required_names.iter().map(String::as_str).collect();
+    let schema = tool_def(mcp_name, &description, &prop_refs, &req_refs);
+    (schema, param_meta)
+}
+
+#[expect(
+    clippy::large_stack_frames,
+    clippy::too_many_lines,
+    reason = "discovers confined custom [tools] handlers, tracks watched module files, and builds dynamic MCP schemas"
+)]
+fn discover_custom_mcp_tools_confined(
+    spec_path: &Path,
+    confined_root: Option<&Path>,
+) -> Result<(Vec<DynamicMcpTool>, WatchedToolFiles), CliError> {
+    let is_manifest = spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
+    if !is_manifest {
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+    let manifest_path = if spec_path.is_dir() {
+        spec_path.join("kayo.toml")
+    } else {
+        spec_path.to_path_buf()
+    };
+    check_path_confined(&manifest_path, confined_root)?;
+    let manifest_bytes = read_bounded_bytes(&manifest_path).map_err(|e| {
+        CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+    })?;
+    let manifest_str = String::from_utf8(manifest_bytes).map_err(|e| {
+        CliError::InvalidArgument(format!(
+            "spec `{}`: kayo.toml is not valid UTF-8: {e}",
+            spec_path.display()
+        ))
+    })?;
+    let root_dir = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let manifest = KayoManifest::parse(&manifest_str, root_dir)
+        .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
+    if manifest.tools.is_empty() {
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+
+    let dep_manifests = collect_dep_manifest_bytes_confined(&manifest, confined_root, true)?;
+    let mut watched_files: BTreeMap<PathBuf, [u8; 32]> = BTreeMap::new();
+    for (dep_path, bytes) in &dep_manifests {
+        watched_files.insert(dep_path.clone(), *blake3::hash(bytes).as_bytes());
+    }
+
+    let mut raw_entries: Vec<(String, DiscoveredToolHandler, Vec<EffectContractId>, ToolRuleInfo)> =
+        Vec::new();
+
+    for (tool_name, tool_entry_path) in manifest.tool_entries() {
+        check_path_confined(&tool_entry_path, confined_root)?;
+        let (program, core) = load_and_elaborate_with_mode_confined(
+            &tool_entry_path,
+            &BTreeMap::new(),
+            confined_root,
+            LoadMode::Tool,
+        )
+        .map_err(|e| {
+            CliError::InvalidArgument(format!(
+                "spec `{}` (tool `{tool_name}`): {e}",
+                spec_path.display()
+            ))
+        })?;
+        let core = Arc::new(core);
+        let handlers = extract_tool_handlers(&tool_name, &program, &core);
+        let mut entry_has_custom = false;
+
+        for info in handlers {
+            let custom_effects: Vec<EffectContractId> = info
+                .effects
+                .iter()
+                .filter(|eff| !BUILTIN_IDE_EFFECTS.contains(&eff.effect.as_str()))
+                .cloned()
+                .collect();
+            if custom_effects.is_empty() {
+                continue;
+            }
+            entry_has_custom = true;
+
+            let custom_eff_names: BTreeSet<&str> =
+                custom_effects.iter().map(|e| e.effect.as_str()).collect();
+            let mut custom_rule_names: BTreeSet<&str> = BTreeSet::new();
+            for hook in &core.hooks {
+                if hook.kind == IfaceKind::Effect {
+                    let eff_src = core.decl_modules.source_name(&hook.name);
+                    if custom_eff_names.contains(eff_src.as_ref()) {
+                        for sig in &hook.fns {
+                            custom_rule_names.insert(sig.name.as_str());
+                        }
+                    }
+                }
+            }
+
+            let source_handler_name = core.decl_modules.source_name(&info.handler).into_owned();
+            let rules_to_expose: Vec<ToolRuleInfo> = info
+                .rules
+                .iter()
+                .filter(|r| custom_rule_names.is_empty() || custom_rule_names.contains(r.name.as_str()))
+                .cloned()
+                .collect();
+            let discovered = DiscoveredToolHandler {
+                info,
+                core: Arc::clone(&core),
+            };
+            for rule in rules_to_expose {
+                raw_entries.push((
+                    source_handler_name.clone(),
+                    discovered.clone(),
+                    custom_effects.clone(),
+                    rule,
+                ));
+            }
+        }
+
+        if entry_has_custom {
+            let (_, mod_files, _) = collect_tool_module_files_and_digest(
+                &manifest,
+                &tool_entry_path,
+                &program,
+                confined_root,
+            );
+            watched_files.extend(mod_files);
+        }
+    }
+
+    if raw_entries.is_empty() {
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+
+    let mut base_name_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (src_h, _, _, rule) in &raw_entries {
+        let base = sanitize_mcp_tool_name(&format!("tool__{src_h}__{}", rule.name));
+        *base_name_counts.entry(base).or_insert(0) += 1;
+    }
+
+    let mut tools = Vec::with_capacity(raw_entries.len());
+    for (src_h, discovered, custom_effects, rule) in raw_entries {
+        let base = sanitize_mcp_tool_name(&format!("tool__{src_h}__{}", rule.name));
+        let mcp_name = if base_name_counts.get(&base).copied().unwrap_or(0) > 1 {
+            sanitize_mcp_tool_name(&format!(
+                "tool__{}__{src_h}__{}",
+                discovered.info.tool, rule.name
+            ))
+        } else {
+            base
+        };
+        let eff_refs: Vec<&EffectContractId> = custom_effects.iter().collect();
+        let stateless = discovered.info.stateless;
+        let (schema, params) = build_dynamic_tool_schema(
+            &mcp_name,
+            &src_h,
+            &discovered.core,
+            &rule,
+            &eff_refs,
+            stateless,
+            &discovered.info.handler,
+        );
+        tools.push(DynamicMcpTool {
+            mcp_name,
+            schema,
+            handler: discovered,
+            rule_name: rule.name,
+            params,
+            stateless,
+        });
+    }
+
+    Ok((tools, watched_files))
 }
 
 fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
@@ -1206,6 +1754,8 @@ mod tests {
             protocol_version: "2025-06-18",
             pinned_digest: Some("pinned".to_owned()),
             loaded_spec: None,
+            custom_tools: Vec::new(),
+            custom_tool_files: BTreeMap::new(),
         };
         let params = json!({"protocolVersion": "2024-11-05"});
         assert!(session.handle_initialize(Some(&params)).is_err());

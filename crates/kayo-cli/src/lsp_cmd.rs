@@ -10,11 +10,12 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use clap::Args;
 use kayo_dsl::lang::cache::ArtifactCache;
-use kayo_dsl::lang::core_ir::CoreProgram;
+use kayo_dsl::lang::core_ir::{CoreProgram, DeclNamespace};
 use kayo_dsl::lang::ide::{
-    CancelToken, CompletionCandidate, GenericDslEngine, IdeCodeLens, IdeDiagnostic, IdeInlayHint,
-    IdeLocation, IdeRange, IdeSemanticProvider, IdeSymbol, IdeVerifyOverlayProvider,
-    LineIndex, WorkspaceEngine, uri_to_local_path,
+    CancelToken, CompletionCandidate, GenericDslEngine, IdeCapabilities, IdeCodeLens,
+    IdeDiagnostic, IdeHover, IdeInlayHint, IdeLocation, IdeProviderError, IdeRange,
+    IdeSemanticOutput, IdeSemanticProvider, IdeSymbol, IdeVerifyOverlayProvider, LineIndex,
+    WorkspaceEngine, uri_to_local_path,
 };
 use kayo_dsl::lang::ide_native::NativeIdeProvider;
 use kayo_dsl::lang::ide_provider::CoreEvalIdeProvider;
@@ -22,8 +23,10 @@ use kayo_dsl::lang::ide_verify::CachedVerifyOverlayProvider;
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::CliError;
+#[cfg(test)]
+use crate::inspect_cmd::load_spec_engine_with_sandbox;
 use crate::inspect_cmd::{
-    LoadedSpecEngine, load_spec_engine_with_sandbox, open_default_artifact_cache,
+    LoadedSpecEngine, load_spec_engine_with_options_confined, open_default_artifact_cache,
     read_bounded_utf8,
 };
 use crate::lsp_watch::{SpecReloadEvent, SpecWatcher};
@@ -71,6 +74,9 @@ pub struct LspArgs {
     /// Grammar name to select when `--spec` defines multiple `grammar` declarations (`FMT-28a`).
     #[arg(long)]
     pub grammar: Option<String>,
+    /// Explicit `[tools]` `IdeCore` handler name (`<Handler>` or `<tool>::<Handler>`) when `--spec` exports multiple `IdeCore` handlers.
+    #[arg(long)]
+    pub handler: Option<String>,
     /// Watch `--spec` files and hot-reload the generic DSL engine on changes.
     #[arg(long)]
     pub watch_spec: bool,
@@ -95,6 +101,100 @@ pub(crate) fn validate_ide_sandbox(sandbox: IdeSandbox) -> Result<(), CliError> 
     Ok(())
 }
 
+fn hook_names_stateful_machine_rule(core: &CoreProgram, raw_name: &str) -> bool {
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    if core.queries.iter().any(|q| q.name == name) || core.fns.iter().any(|f| f.name == name) {
+        return false;
+    }
+    if let Some((machine_raw, rule_name)) = name.rsplit_once("::") {
+        let m_trim = machine_raw.trim();
+        let r_trim = rule_name.trim();
+        return core.machines.iter().any(|m| {
+            (m.name == m_trim || core.decl_modules.source_name(&m.name) == m_trim)
+                && m.rules
+                    .iter()
+                    .any(|r| r.name == r_trim && r.else_of.is_none() && !r.is_autonomous())
+        });
+    }
+    let _ = DeclNamespace::Machine;
+    false
+}
+
+fn ide_spec_uses_stateful_machine_rule(
+    core: &CoreProgram,
+    ide_spec: &kayo_dsl::lang::manifest::IdeManifestSpec,
+) -> bool {
+    [
+        ide_spec.diag.as_deref(),
+        ide_spec.symbols.as_deref(),
+        ide_spec.refs.as_deref(),
+        ide_spec.hover.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|h| hook_names_stateful_machine_rule(core, h))
+}
+
+struct StatefulRefusingIdeProvider {
+    inner: CoreEvalIdeProvider,
+    sandbox: IdeSandbox,
+}
+
+impl StatefulRefusingIdeProvider {
+    const fn new(inner: CoreEvalIdeProvider, sandbox: IdeSandbox) -> Self {
+        Self { inner, sandbox }
+    }
+
+    fn refusal(&self) -> IdeProviderError {
+        let label = match self.sandbox {
+            IdeSandbox::Native => "native",
+            IdeSandbox::Wasm => "wasm",
+            IdeSandbox::Core => "core",
+        };
+        IdeProviderError::Unsupported(format!(
+            "stateful IDE tool handler cannot execute under strict `--sandbox {label}`; re-run with `--sandbox core`"
+        ))
+    }
+}
+
+impl IdeSemanticProvider for StatefulRefusingIdeProvider {
+    fn capabilities(&self) -> IdeCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn analyze(
+        &self,
+        _docs: &BTreeMap<String, String>,
+        _focus_uri: Option<&str>,
+        _cancel: &CancelToken,
+    ) -> Result<IdeSemanticOutput, IdeProviderError> {
+        Err(self.refusal())
+    }
+
+    fn hover(
+        &self,
+        _docs: &BTreeMap<String, String>,
+        _uri: &str,
+        _line: u32,
+        _col: u32,
+        _cancel: &CancelToken,
+    ) -> Result<Option<IdeHover>, IdeProviderError> {
+        Err(self.refusal())
+    }
+
+    fn eval_query(
+        &self,
+        _query_name: &str,
+        _args: &[Value],
+        _cancel: &CancelToken,
+    ) -> Result<Value, IdeProviderError> {
+        Err(self.refusal())
+    }
+}
+
 /// Builds an [`IdeSemanticProvider`] for the requested [`IdeSandbox`] and optional Wasm limits.
 pub(crate) fn build_ide_semantic_provider(
     core: Arc<CoreProgram>,
@@ -105,6 +205,14 @@ pub(crate) fn build_ide_semantic_provider(
     wasm_max_memory_bytes: Option<usize>,
 ) -> Result<Arc<dyn IdeSemanticProvider>, CliError> {
     validate_ide_sandbox(sandbox)?;
+    if ide_spec
+        .as_ref()
+        .is_some_and(|spec| ide_spec_uses_stateful_machine_rule(&core, spec))
+        && sandbox != IdeSandbox::Core
+    {
+        let inner = CoreEvalIdeProvider::new(core, ide_spec, spec_name);
+        return Ok(Arc::new(StatefulRefusingIdeProvider::new(inner, sandbox)));
+    }
     match sandbox {
         IdeSandbox::Native => Ok(Arc::new(NativeIdeProvider::new(core, ide_spec, spec_name))),
         IdeSandbox::Core => Ok(Arc::new(CoreEvalIdeProvider::new(
@@ -158,11 +266,9 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
     // elaboration are detected on the first watch poll (zero startup race).
     let watcher = if args.watch_spec {
         args.spec.as_ref().map(|p| {
-            SpecWatcher::new(p.clone(), args.grammar.clone()).with_sandbox(
-                args.sandbox,
-                args.wasm_fuel,
-                args.wasm_max_memory_bytes,
-            )
+            SpecWatcher::new(p.clone(), args.grammar.clone())
+                .with_handler(args.handler.clone())
+                .with_sandbox(args.sandbox, args.wasm_fuel, args.wasm_max_memory_bytes)
         })
     } else {
         None
@@ -171,6 +277,7 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
     let loaded = load_generic_loaded_with_sandbox(
         args.spec.as_deref(),
         args.grammar.as_deref(),
+        args.handler.as_deref(),
         args.sandbox,
         args.wasm_fuel,
         args.wasm_max_memory_bytes,
@@ -199,13 +306,14 @@ pub(crate) fn load_generic_engine(
     spec: Option<&Path>,
     grammar_name: Option<&str>,
 ) -> Result<Option<GenericDslEngine>, CliError> {
-    load_generic_loaded_with_sandbox(spec, grammar_name, IdeSandbox::Native, None, None)
+    load_generic_loaded_with_sandbox(spec, grammar_name, None, IdeSandbox::Native, None, None)
         .map(|opt| opt.map(|l| l.engine))
 }
 
 fn load_generic_loaded_with_sandbox(
     spec: Option<&Path>,
     grammar_name: Option<&str>,
+    handler_name: Option<&str>,
     sandbox: IdeSandbox,
     wasm_fuel: Option<u64>,
     wasm_max_memory_bytes: Option<usize>,
@@ -217,14 +325,21 @@ fn load_generic_loaded_with_sandbox(
                 "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
             ));
         }
+        if handler_name.is_some() {
+            return Err(CliError::InvalidArgument(
+                "`--handler <Name>` requires `--spec <spec>`".to_owned(),
+            ));
+        }
         return Ok(None);
     };
-    load_spec_engine_with_sandbox(
+    load_spec_engine_with_options_confined(
         spec_path,
         grammar_name,
+        handler_name,
         sandbox,
         wasm_fuel,
         wasm_max_memory_bytes,
+        None,
     )
     .map(Some)
 }
@@ -3721,5 +3836,95 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
         let edits = fmt_resp["result"].as_array().expect("edits array");
         assert_eq!(edits.len(), 1, "{fmt_resp}");
         assert_eq!(edits[0]["newText"], json!("FMT:hello"), "{fmt_resp}");
+    }
+
+    #[test]
+    fn lsp_handler_selects_stateful_ide_core_on_core_and_refuses_cleanly_on_native() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let manifest = write_grammarless_tools_fixture(
+            tmp.path(),
+            "stateful-lsp",
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> { [] }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             pub machine ToyIde : IdeCore { rule diag = d; rule symbols = s; rule refs = r; }\n\
+             pub machine CachedIde : IdeCore {\n\
+                 tapes { count: U64 }\n\
+                 rule diag(files: List<(Str, Str)>) -> List<IdeDiag> { count: c => c + 1 } where {\n\
+                     [new IdeDiag {\n\
+                         span: span_of(files),\n\
+                         message: \"stateful-ok\",\n\
+                         severity: \"warning\",\n\
+                         code: Option::Some(\"ST\"),\n\
+                         hint: Option::None,\n\
+                         uri: Option::None,\n\
+                         related: [],\n\
+                     }]\n\
+                 }\n\
+                 rule symbols(files: List<(Str, Str)>) -> List<IdeSymbol> { count: c => c + 1 } where { [] }\n\
+                 rule refs(files: List<(Str, Str)>) -> List<IdeRef> { count: c => c + 1 } where { [] }\n\
+             }\n",
+        );
+
+        let loaded_core = load_generic_loaded_with_sandbox(
+            Some(&manifest),
+            None,
+            Some("CachedIde"),
+            IdeSandbox::Core,
+            None,
+            None,
+        )
+        .expect("load CachedIde on Core")
+        .expect("Some loaded");
+        let uri = "file:///doc.bin";
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"bin","version":1,"text":"hi"}}
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+        let mut reader = Cursor::new(input.clone());
+        let mut out = Vec::new();
+        serve_lsp_loop_loaded(&mut reader, &mut out, loaded_core).expect("serve stateful core");
+        let msgs = parse_frames(&out);
+        let pub_diag = msgs
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("textDocument/publishDiagnostics")))
+            .expect("publishDiagnostics");
+        assert_eq!(
+            pub_diag["params"]["diagnostics"][0]["message"],
+            json!("stateful-ok"),
+            "{pub_diag}"
+        );
+
+        // Under strict `--sandbox native`, loads cleanly and publishes explicit refusal diagnostic.
+        let loaded_native = load_generic_loaded_with_sandbox(
+            Some(&manifest),
+            None,
+            Some("CachedIde"),
+            IdeSandbox::Native,
+            None,
+            None,
+        )
+        .expect("load CachedIde on Native without failing at load time")
+        .expect("Some loaded");
+        let mut reader_n = Cursor::new(input);
+        let mut out_n = Vec::new();
+        serve_lsp_loop_loaded(&mut reader_n, &mut out_n, loaded_native)
+            .expect("serve stateful native refusal");
+        let msgs_n = parse_frames(&out_n);
+        let pub_diag_n = msgs_n
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("textDocument/publishDiagnostics")))
+            .expect("publishDiagnostics on native");
+        assert!(
+            pub_diag_n["params"]["diagnostics"][0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("stateful") && m.contains("--sandbox core")),
+            "expected explicit stateful refusal on native: {pub_diag_n}"
+        );
     }
 }

@@ -13,7 +13,7 @@ use kayo_dsl::lang::module_sources::ModuleSources;
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
 
 use crate::CliError;
-use crate::inspect_cmd::{LoadedSpecEngine, load_spec_engine_with_sandbox};
+use crate::inspect_cmd::{LoadedSpecEngine, load_spec_engine_with_options_confined};
 use crate::lsp_cmd::IdeSandbox;
 
 /// Default polling interval for `--watch-spec` content-hash scans.
@@ -54,6 +54,7 @@ pub struct SpecWatcher {
     extra_watch_roots: Vec<PathBuf>,
     extra_watch_files: Vec<PathBuf>,
     grammar: Option<String>,
+    handler: Option<String>,
     sandbox: IdeSandbox,
     wasm_fuel: Option<u64>,
     wasm_max_memory_bytes: Option<usize>,
@@ -81,6 +82,7 @@ impl SpecWatcher {
             extra_watch_roots,
             extra_watch_files,
             grammar,
+            handler: None,
             sandbox: IdeSandbox::Native,
             wasm_fuel: None,
             wasm_max_memory_bytes: None,
@@ -88,6 +90,13 @@ impl SpecWatcher {
             last_poll: Instant::now(),
             hashes,
         }
+    }
+
+    /// Configures the optional explicit `[tools]` `IdeCore` handler name preserved across hot-reloads.
+    #[must_use]
+    pub fn with_handler(mut self, handler: Option<String>) -> Self {
+        self.handler = handler;
+        self
     }
 
     /// Configures the sandbox backend and optional Wasm limits preserved across hot-reloads.
@@ -144,7 +153,18 @@ impl SpecWatcher {
     /// Immediately scans watched spec files and dependency paths for content-hash changes and,
     /// when changed, reloads into a fresh [`GenericDslEngine`].
     pub fn poll_reload_now(&mut self) -> SpecReloadEvent {
-        self.poll_reload_with_loader(load_spec_engine_with_sandbox)
+        let handler = self.handler.clone();
+        self.poll_reload_with_loader(move |spec, grammar, sandbox, fuel, mem| {
+            load_spec_engine_with_options_confined(
+                spec,
+                grammar,
+                handler.as_deref(),
+                sandbox,
+                fuel,
+                mem,
+                None,
+            )
+        })
     }
 
     fn poll_reload_with_loader<F>(&mut self, load_fn: F) -> SpecReloadEvent
@@ -655,7 +675,9 @@ mod tests {
         // Save A triggers reload; while reload runs, format-on-save writes B.
         write_toy_isa_spec(dir.path(), "MID:");
         let first = watcher.poll_reload_with_loader(|spec, grammar, sandbox, fuel, mem| {
-            let loaded = load_spec_engine_with_sandbox(spec, grammar, sandbox, fuel, mem)?;
+            let loaded = load_spec_engine_with_options_confined(
+                spec, grammar, None, sandbox, fuel, mem, None,
+            )?;
             write_toy_isa_spec(dir.path(), "FINAL:");
             Ok(loaded)
         });

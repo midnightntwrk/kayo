@@ -9,10 +9,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use kayo_budget::NormativeLimits;
-use kayo_lang_core::lang::ast::DeclModules;
+use kayo_lang_core::lang::ast::{BinOp, DeclModules};
 use kayo_lang_core::lang::core_ir::{
-    CoreProgram, CoreTy, DeclNamespace, Expr, FnDecl, FnOrigin, IfaceKind, IntWidth, LawBody,
-    LawDecl, Param, TypeExpr, VarId, VariantKind,
+    CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl, FnOrigin, IfaceKind, IntWidth,
+    LawBody, LawDecl, Param, Pat, QualTarget, TypeExpr, VarId, VariantKind, for_each_child,
 };
 use kayo_lang_core::lang::grammar_gen::cached_default_synthesis;
 use kayo_lang_core::lang::slice::SliceProfile;
@@ -21,7 +21,7 @@ use kayo_lang_core::lang::u256::KayoU256;
 use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StructVal, Val};
 use kayo_lang_eval::lang::core_eval::PreparedProgram;
 use kayo_lang_eval::lang::tool_registry::{
-    DiscoveredToolHandler, discover_project_tools, val_to_json,
+    DiscoveredToolHandler, call_stateful_tool_rule_core, discover_project_tools, val_to_json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -1203,19 +1203,775 @@ fn prepare_native_target_core(
     Ok(Arc::new(verify_core.clone()))
 }
 
+fn expr_contains_effect_hook(expr: &Expr, effects: &BTreeSet<String>) -> bool {
+    if let Expr::QualCall {
+        target: QualTarget::Hook { effect, .. },
+        ..
+    } = expr
+        && effects.contains(effect)
+    {
+        return true;
+    }
+    let mut found = false;
+    for_each_child(expr, &mut |child| {
+        if !found && expr_contains_effect_hook(child, effects) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn core_ty_to_type_expr(ty: &CoreTy) -> TypeExpr {
+    match ty {
+        CoreTy::Unit => TypeExpr::Unit,
+        CoreTy::Bool => TypeExpr::Bool,
+        CoreTy::Str => TypeExpr::Str,
+        CoreTy::Bytes => TypeExpr::Bytes,
+        CoreTy::Int(IntWidth::U8) => TypeExpr::U8,
+        CoreTy::Int(IntWidth::U16) => TypeExpr::U16,
+        CoreTy::Int(IntWidth::U32) => TypeExpr::U32,
+        CoreTy::Int(IntWidth::U64) => TypeExpr::U64,
+        CoreTy::Int(IntWidth::I64) => TypeExpr::I64,
+        CoreTy::Int(IntWidth::U256) => TypeExpr::U256,
+        CoreTy::Int(IntWidth::Int) => TypeExpr::Int,
+        CoreTy::Float(FloatWidth::F32) => TypeExpr::F32,
+        CoreTy::Float(FloatWidth::F64) => TypeExpr::F64,
+        CoreTy::Pair(a, b) => TypeExpr::Tuple(
+            Box::new(core_ty_to_type_expr(a)),
+            Box::new(core_ty_to_type_expr(b)),
+            false,
+        ),
+        CoreTy::List(inner) => TypeExpr::List(Box::new(core_ty_to_type_expr(inner))),
+        CoreTy::Option(inner) => TypeExpr::Option(Box::new(core_ty_to_type_expr(inner))),
+        CoreTy::Result(ok, err) => TypeExpr::Result(
+            Box::new(core_ty_to_type_expr(ok)),
+            Box::new(core_ty_to_type_expr(err)),
+        ),
+        CoreTy::Map(k, v) => TypeExpr::Map(
+            Box::new(core_ty_to_type_expr(k)),
+            Box::new(core_ty_to_type_expr(v)),
+        ),
+        CoreTy::Set(inner) => TypeExpr::Set(Box::new(core_ty_to_type_expr(inner))),
+        CoreTy::Struct(name, args) | CoreTy::Enum(name, args) => {
+            TypeExpr::Named(name.clone(), args.iter().map(core_ty_to_type_expr).collect())
+        }
+        CoreTy::MachineState(m)
+        | CoreTy::Trace(m)
+        | CoreTy::Step(m)
+        | CoreTy::Tapes(m) => TypeExpr::Named(m.name.clone(), Vec::new()),
+        CoreTy::TypeParam(name) => TypeExpr::Named(name.clone(), Vec::new()),
+        CoreTy::Nat(expr) => TypeExpr::ConstNat(expr.clone()),
+    }
+}
+
+fn collect_referenced_var_ids(expr: &Expr, out: &mut BTreeSet<u32>) {
+    match expr {
+        Expr::Var(var, _) => {
+            out.insert(var.id);
+        }
+        Expr::Quantifier { list_id, pred, .. } => {
+            out.insert(list_id.id);
+            collect_referenced_var_ids(pred, out);
+        }
+        _ => {
+            for_each_child(expr, &mut |child| collect_referenced_var_ids(child, out));
+        }
+    }
+}
+
+fn match_stateful_pat(
+    pat: &Pat,
+    val: &Val,
+    ty: &TypeExpr,
+    bindings: &mut BTreeMap<u32, (TypeExpr, Val)>,
+) -> bool {
+    match (pat, val) {
+        (Pat::Wild, _) | (Pat::None, Val::None) => true,
+        (Pat::Bool(b), Val::Bool(v)) => b == v,
+        (Pat::Str(s), Val::Str(v)) => s == v.as_str(),
+        (Pat::Int(n), Val::Int(_, v)) => n == v,
+        (Pat::Int(n), Val::Z(z)) => z.to_string() == n.to_string(),
+        (Pat::Bind(var), v) => {
+            bindings.insert(var.id, (ty.clone(), v.clone()));
+            true
+        }
+        (Pat::At(var, inner), v) => {
+            bindings.insert(var.id, (ty.clone(), v.clone()));
+            match_stateful_pat(inner, v, ty, bindings)
+        }
+        (Pat::Or(a, b), v) => {
+            let mut copy = bindings.clone();
+            if match_stateful_pat(a, v, ty, &mut copy) {
+                *bindings = copy;
+                true
+            } else {
+                match_stateful_pat(b, v, ty, bindings)
+            }
+        }
+        (Pat::Some(inner), Val::Some(v)) => {
+            let inner_ty = match ty {
+                TypeExpr::Option(t) => t.as_ref(),
+                _ => ty,
+            };
+            match_stateful_pat(inner, v, inner_ty, bindings)
+        }
+        (Pat::Ok(inner), Val::Ok(v)) => {
+            let inner_ty = match ty {
+                TypeExpr::Result(t, _) => t.as_ref(),
+                _ => ty,
+            };
+            match_stateful_pat(inner, v, inner_ty, bindings)
+        }
+        (Pat::Err(inner), Val::Err(v)) => {
+            let inner_ty = match ty {
+                TypeExpr::Result(_, t) => t.as_ref(),
+                _ => ty,
+            };
+            match_stateful_pat(inner, v, inner_ty, bindings)
+        }
+        (Pat::Tuple(pa, pb), Val::Tuple(va, vb)) => {
+            let (ta, tb) = match ty {
+                TypeExpr::Tuple(a, b, _) => (a.as_ref(), b.as_ref()),
+                _ => (ty, ty),
+            };
+            match_stateful_pat(pa, va, ta, bindings) && match_stateful_pat(pb, vb, tb, bindings)
+        }
+        (
+            Pat::Ctor {
+                enum_name,
+                variant,
+                args,
+                ..
+            },
+            Val::Ctor(cv),
+        ) => {
+            cv.enum_name == *enum_name
+                && cv.variant == *variant
+                && args.len() == cv.args.len()
+                && args
+                    .iter()
+                    .zip(&cv.args)
+                    .all(|(p, v)| match_stateful_pat(p, v, ty, bindings))
+        }
+        _ => false,
+    }
+}
+
+struct StatefulLawEvaluator<'a> {
+    handler: &'a DiscoveredToolHandler,
+    implemented_effects: &'a BTreeSet<String>,
+    limits: NormativeLimits,
+    next_tmp_id: u32,
+}
+
+impl<'a> StatefulLawEvaluator<'a> {
+    const fn new(
+        handler: &'a DiscoveredToolHandler,
+        implemented_effects: &'a BTreeSet<String>,
+        limits: NormativeLimits,
+    ) -> Self {
+        Self {
+            handler,
+            implemented_effects,
+            limits,
+            next_tmp_id: 1_000_000,
+        }
+    }
+
+    const fn alloc_tmp_var(&mut self) -> VarId {
+        let id = self.next_tmp_id;
+        self.next_tmp_id = self.next_tmp_id.saturating_add(1);
+        VarId {
+            id,
+            name_hint: String::new(),
+        }
+    }
+
+    fn eval_pure_expr(
+        &self,
+        expr: &Expr,
+        env: &BTreeMap<u32, (TypeExpr, Val)>,
+    ) -> EvalOutcome {
+        match expr {
+            Expr::Unit(_) => return EvalOutcome::Finished(Val::Unit),
+            Expr::Bool(b, _) => return EvalOutcome::Finished(Val::Bool(*b)),
+            Expr::Str(s, _) => return EvalOutcome::Finished(Val::str(s.clone())),
+            Expr::None(_) => return EvalOutcome::Finished(Val::None),
+            Expr::Var(var, _) => {
+                if let Some((_, val)) = env.get(&var.id) {
+                    return EvalOutcome::Finished(val.clone());
+                }
+            }
+            _ => {}
+        }
+
+        let mut referenced = BTreeSet::new();
+        collect_referenced_var_ids(expr, &mut referenced);
+        let mut params = Vec::new();
+        let mut args = Vec::new();
+        for id in referenced {
+            if let Some((ty, val)) = env.get(&id) {
+                params.push(Param {
+                    name: format!("__v{id}"),
+                    id,
+                    ty: ty.clone(),
+                });
+                args.push(val.clone());
+            }
+        }
+        let fn_name = "__kayo_stateful_law_chunk".to_owned();
+        let decl = FnDecl {
+            name: fn_name.clone(),
+            origin: FnOrigin::Synthesized,
+            generic_params: Vec::new(),
+            is_transparent: false,
+            is_partial: false,
+            decreases: None,
+            decreases_owner: None,
+            requires: None,
+            params,
+            ret_ty: core_ty_to_type_expr(expr.ty()),
+            body: expr.clone(),
+            type_refs: BTreeSet::new(),
+        };
+        let scratch = match build_verify_core(&self.handler.core, vec![decl]) {
+            Ok(c) => c,
+            Err(err) => return EvalOutcome::Refused(err.to_string()),
+        };
+        PreparedProgram::new(&scratch).eval_fn(&fn_name, args, self.limits)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        clippy::large_stack_frames,
+        reason = "evaluates effect laws containing stateful handler calls across CoreExpr forms"
+    )]
+    fn eval_expr(
+        &mut self,
+        expr: &Expr,
+        env: &BTreeMap<u32, (TypeExpr, Val)>,
+    ) -> EvalOutcome {
+        if !expr_contains_effect_hook(expr, self.implemented_effects) {
+            return self.eval_pure_expr(expr, env);
+        }
+
+        match expr {
+            Expr::QualCall {
+                target: QualTarget::Hook { effect, op },
+                args,
+                ..
+            } if self.implemented_effects.contains(effect) => {
+                let mut arg_vals = Vec::new();
+                if let Some(arg_exprs) = args {
+                    for arg_expr in arg_exprs {
+                        match self.eval_expr(arg_expr, env) {
+                            EvalOutcome::Finished(v) => arg_vals.push(v),
+                            other => return other,
+                        }
+                    }
+                }
+                match call_stateful_tool_rule_core(
+                    &self.handler.core,
+                    &self.handler.info,
+                    op,
+                    &arg_vals,
+                    None,
+                    None,
+                    self.limits,
+                ) {
+                    Ok(res) => EvalOutcome::Finished(res.returned),
+                    Err(err) => EvalOutcome::Refused(err.to_string()),
+                }
+            }
+            Expr::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } => match self.eval_expr(lhs, env) {
+                EvalOutcome::Finished(Val::Bool(false)) => EvalOutcome::Finished(Val::Bool(false)),
+                EvalOutcome::Finished(Val::Bool(true)) => self.eval_expr(rhs, env),
+                EvalOutcome::Finished(other) => {
+                    EvalOutcome::Refused(format!("non-Bool lhs in &&: {}", val_to_json(&other)))
+                }
+                other => other,
+            },
+            Expr::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => match self.eval_expr(lhs, env) {
+                EvalOutcome::Finished(Val::Bool(true)) => EvalOutcome::Finished(Val::Bool(true)),
+                EvalOutcome::Finished(Val::Bool(false)) => self.eval_expr(rhs, env),
+                EvalOutcome::Finished(other) => {
+                    EvalOutcome::Refused(format!("non-Bool lhs in ||: {}", val_to_json(&other)))
+                }
+                other => other,
+            },
+            Expr::Binary {
+                op: BinOp::Implies,
+                lhs,
+                rhs,
+                ..
+            } => match self.eval_expr(lhs, env) {
+                EvalOutcome::Finished(Val::Bool(false)) => EvalOutcome::Finished(Val::Bool(true)),
+                EvalOutcome::Finished(Val::Bool(true)) => self.eval_expr(rhs, env),
+                EvalOutcome::Finished(other) => {
+                    EvalOutcome::Refused(format!("non-Bool lhs in ==>: {}", val_to_json(&other)))
+                }
+                other => other,
+            },
+            Expr::Binary {
+                op,
+                lhs,
+                rhs,
+                mode,
+                result_ty,
+            } => {
+                let lv = match self.eval_expr(lhs, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let rv = match self.eval_expr(rhs, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let tl = self.alloc_tmp_var();
+                let tr = self.alloc_tmp_var();
+                let mut local = env.clone();
+                local.insert(tl.id, (core_ty_to_type_expr(lhs.ty()), lv));
+                local.insert(tr.id, (core_ty_to_type_expr(rhs.ty()), rv));
+                let synth = Expr::Binary {
+                    op: *op,
+                    lhs: Box::new(Expr::Var(tl, lhs.ty().clone())),
+                    rhs: Box::new(Expr::Var(tr, rhs.ty().clone())),
+                    mode: *mode,
+                    result_ty: result_ty.clone(),
+                };
+                self.eval_pure_expr(&synth, &local)
+            }
+            Expr::Unary {
+                op,
+                expr: inner,
+                result_ty,
+            } => {
+                let iv = match self.eval_expr(inner, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let ti = self.alloc_tmp_var();
+                let mut local = env.clone();
+                local.insert(ti.id, (core_ty_to_type_expr(inner.ty()), iv));
+                let synth = Expr::Unary {
+                    op: *op,
+                    expr: Box::new(Expr::Var(ti, inner.ty().clone())),
+                    result_ty: result_ty.clone(),
+                };
+                self.eval_pure_expr(&synth, &local)
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => match self.eval_expr(cond, env) {
+                EvalOutcome::Finished(Val::Bool(true)) => self.eval_expr(then_br, env),
+                EvalOutcome::Finished(Val::Bool(false)) => self.eval_expr(else_br, env),
+                EvalOutcome::Finished(other) => {
+                    EvalOutcome::Refused(format!("non-Bool if condition: {}", val_to_json(&other)))
+                }
+                other => other,
+            },
+            Expr::Let {
+                pat,
+                ty,
+                value,
+                body,
+                result_ty,
+            } => {
+                let val = match self.eval_expr(value, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let val_ty = ty
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| core_ty_to_type_expr(value.ty()));
+                if !expr_contains_effect_hook(body, self.implemented_effects) {
+                    let tv = self.alloc_tmp_var();
+                    let mut local = env.clone();
+                    local.insert(tv.id, (val_ty, val));
+                    let synth = Expr::Let {
+                        pat: pat.clone(),
+                        ty: ty.clone(),
+                        value: Box::new(Expr::Var(tv, value.ty().clone())),
+                        body: body.clone(),
+                        result_ty: result_ty.clone(),
+                    };
+                    return self.eval_pure_expr(&synth, &local);
+                }
+                let mut local = env.clone();
+                if !match_stateful_pat(pat, &val, &val_ty, &mut local) {
+                    return EvalOutcome::Refused("let pattern did not match".to_owned());
+                }
+                self.eval_expr(body, &local)
+            }
+            Expr::Match {
+                scrutinee,
+                arms,
+                result_ty,
+                site,
+            } => {
+                let sv = match self.eval_expr(scrutinee, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let scr_ty = core_ty_to_type_expr(scrutinee.ty());
+                if !arms
+                    .iter()
+                    .any(|(_, b)| expr_contains_effect_hook(b, self.implemented_effects))
+                {
+                    let ts = self.alloc_tmp_var();
+                    let mut local = env.clone();
+                    local.insert(ts.id, (scr_ty, sv));
+                    let synth = Expr::Match {
+                        scrutinee: Box::new(Expr::Var(ts, scrutinee.ty().clone())),
+                        arms: arms.clone(),
+                        result_ty: result_ty.clone(),
+                        site: *site,
+                    };
+                    return self.eval_pure_expr(&synth, &local);
+                }
+                for (pat, arm_body) in arms {
+                    let mut local = env.clone();
+                    if match_stateful_pat(pat, &sv, &scr_ty, &mut local) {
+                        return self.eval_expr(arm_body, &local);
+                    }
+                }
+                EvalOutcome::Refused("non-exhaustive match in stateful effect law".to_owned())
+            }
+            Expr::Quantifier {
+                universal,
+                var,
+                list_id,
+                pred,
+                ..
+            } => {
+                let Some((list_ty, list_val)) = env.get(&list_id.id) else {
+                    return EvalOutcome::Refused(format!(
+                        "unbound quantified list `{}`",
+                        list_id.name_hint
+                    ));
+                };
+                let elem_ty = match list_ty {
+                    TypeExpr::List(inner) | TypeExpr::Set(inner) | TypeExpr::Trace(inner) => {
+                        inner.as_ref().clone()
+                    }
+                    other => other.clone(),
+                };
+                let items: Vec<Val> = match list_val {
+                    Val::List(xs) => xs.iter().cloned().collect(),
+                    Val::Set(xs) => xs.iter().cloned().collect(),
+                    other => {
+                        return EvalOutcome::Refused(format!(
+                            "quantified collection is not a list/set: {}",
+                            val_to_json(other)
+                        ));
+                    }
+                };
+                for item in items {
+                    let mut local = env.clone();
+                    local.insert(var.id, (elem_ty.clone(), item));
+                    match self.eval_expr(pred, &local) {
+                        EvalOutcome::Finished(Val::Bool(b)) => {
+                            if *universal && !b {
+                                return EvalOutcome::Finished(Val::Bool(false));
+                            }
+                            if !*universal && b {
+                                return EvalOutcome::Finished(Val::Bool(true));
+                            }
+                        }
+                        EvalOutcome::Finished(other) => {
+                            return EvalOutcome::Refused(format!(
+                                "quantifier body returned non-Bool: {}",
+                                val_to_json(&other)
+                            ));
+                        }
+                        other => return other,
+                    }
+                }
+                EvalOutcome::Finished(Val::Bool(*universal))
+            }
+            Expr::Call {
+                generic_args,
+                builtin,
+                target,
+                callee,
+                args,
+                result_ty,
+            } => {
+                let mut local = env.clone();
+                let mut new_args = Vec::with_capacity(args.len());
+                for a in args {
+                    let v = match self.eval_expr(a, env) {
+                        EvalOutcome::Finished(v) => v,
+                        other => return other,
+                    };
+                    let tv = self.alloc_tmp_var();
+                    local.insert(tv.id, (core_ty_to_type_expr(a.ty()), v));
+                    new_args.push(Expr::Var(tv, a.ty().clone()));
+                }
+                let synth = Expr::Call {
+                    generic_args: generic_args.clone(),
+                    builtin: *builtin,
+                    target: target.clone(),
+                    callee: callee.clone(),
+                    args: new_args,
+                    result_ty: result_ty.clone(),
+                };
+                self.eval_pure_expr(&synth, &local)
+            }
+            Expr::QualCall {
+                ns,
+                owner,
+                op,
+                builtin,
+                target,
+                args,
+                result_ty,
+            } => {
+                let mut local = env.clone();
+                let new_args = match args {
+                    Some(arg_exprs) => {
+                        let mut vars = Vec::with_capacity(arg_exprs.len());
+                        for a in arg_exprs {
+                            let v = match self.eval_expr(a, env) {
+                                EvalOutcome::Finished(v) => v,
+                                other => return other,
+                            };
+                            let tv = self.alloc_tmp_var();
+                            local.insert(tv.id, (core_ty_to_type_expr(a.ty()), v));
+                            vars.push(Expr::Var(tv, a.ty().clone()));
+                        }
+                        Some(vars)
+                    }
+                    None => None,
+                };
+                let synth = Expr::QualCall {
+                    ns: ns.clone(),
+                    owner: *owner,
+                    op: op.clone(),
+                    builtin: *builtin,
+                    target: target.clone(),
+                    args: new_args,
+                    result_ty: result_ty.clone(),
+                };
+                self.eval_pure_expr(&synth, &local)
+            }
+            Expr::Field {
+                base,
+                field,
+                result_ty,
+            } => {
+                let bv = match self.eval_expr(base, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let tb = self.alloc_tmp_var();
+                let mut local = env.clone();
+                local.insert(tb.id, (core_ty_to_type_expr(base.ty()), bv));
+                let synth = Expr::Field {
+                    base: Box::new(Expr::Var(tb, base.ty().clone())),
+                    field: field.clone(),
+                    result_ty: result_ty.clone(),
+                };
+                self.eval_pure_expr(&synth, &local)
+            }
+            Expr::IsPat {
+                expr: inner,
+                pat,
+                result_ty,
+            } => {
+                let iv = match self.eval_expr(inner, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let ti = self.alloc_tmp_var();
+                let mut local = env.clone();
+                local.insert(ti.id, (core_ty_to_type_expr(inner.ty()), iv));
+                let synth = Expr::IsPat {
+                    expr: Box::new(Expr::Var(ti, inner.ty().clone())),
+                    pat: pat.clone(),
+                    result_ty: result_ty.clone(),
+                };
+                self.eval_pure_expr(&synth, &local)
+            }
+            Expr::Some(inner, result_ty) => {
+                let iv = match self.eval_expr(inner, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let _ = result_ty;
+                EvalOutcome::Finished(Val::Some(Box::new(iv)))
+            }
+            Expr::Ok(inner, _) => {
+                let iv = match self.eval_expr(inner, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                EvalOutcome::Finished(Val::Ok(Box::new(iv)))
+            }
+            Expr::Err(inner, _) => {
+                let iv = match self.eval_expr(inner, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                EvalOutcome::Finished(Val::Err(Box::new(iv)))
+            }
+            Expr::Tuple(a, b, _) => {
+                let av = match self.eval_expr(a, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                let bv = match self.eval_expr(b, env) {
+                    EvalOutcome::Finished(v) => v,
+                    other => return other,
+                };
+                EvalOutcome::Finished(Val::Tuple(Box::new(av), Box::new(bv)))
+            }
+            Expr::List(items, _) => {
+                let mut vals = Vec::with_capacity(items.len());
+                for item in items {
+                    match self.eval_expr(item, env) {
+                        EvalOutcome::Finished(v) => vals.push(v),
+                        other => return other,
+                    }
+                }
+                EvalOutcome::Finished(Val::List(vals.into()))
+            }
+            _ => EvalOutcome::Incomplete {
+                reason: "unsupported expression form wrapping stateful effect call".to_owned(),
+            },
+        }
+    }
+}
+
+struct StatefulLawCtx<'a> {
+    handler: &'a DiscoveredToolHandler,
+    implemented_effects: &'a BTreeSet<String>,
+    grammar_strings: &'a [String],
+    config: &'a ToolVerifyConfig,
+}
+
+fn eval_stateful_law_core(
+    ctx: &StatefulLawCtx<'_>,
+    law: &LawDecl,
+    ty_params: &[String],
+    ty_args: &[TypeExpr],
+    seed: u64,
+) -> ToolEvidenceBadge {
+    let (mut params, body) = match &law.body {
+        LawBody::Expr(body) => (Vec::new(), body),
+        LawBody::ForallVal { params, body } => (params.clone(), body),
+        LawBody::Steps { .. } | LawBody::Runs { .. } => {
+            return ToolEvidenceBadge::Unknown {
+                reason: "stateful handler step/run law is not supported by tool verify".to_owned(),
+            };
+        }
+    };
+    if !ty_params.is_empty() && ty_params.len() == ty_args.len() {
+        for p in &mut params {
+            if let Err(err) = kayo_lang_core::lang::resolve::substitute(&mut p.ty, ty_params, ty_args)
+            {
+                return ToolEvidenceBadge::Unknown {
+                    reason: format!("effect generic substitution failed: {err:?}"),
+                };
+            }
+        }
+    }
+
+    let (cases, exhaustive_domain) = generate_law_cases(
+        &ctx.handler.core,
+        ctx.grammar_strings,
+        &params,
+        ctx.config.cases,
+        seed,
+    );
+    let mut evaluator =
+        StatefulLawEvaluator::new(ctx.handler, ctx.implemented_effects, ctx.config.limits);
+    let mut evaluated = 0_usize;
+    let mut first_unknown: Option<String> = None;
+
+    for args in &cases {
+        evaluated += 1;
+        let mut env = BTreeMap::new();
+        for (p, v) in params.iter().zip(args) {
+            env.insert(p.id, (p.ty.clone(), v.clone()));
+        }
+        match evaluator.eval_expr(body, &env) {
+            EvalOutcome::Finished(Val::Bool(true)) => {}
+            EvalOutcome::Finished(Val::Bool(false)) => {
+                return ToolEvidenceBadge::Refuted {
+                    counterexample: format_args_counterexample(&params, args),
+                };
+            }
+            EvalOutcome::Finished(other) => {
+                return ToolEvidenceBadge::Unknown {
+                    reason: format!("law body returned non-Bool value: {}", val_to_json(&other)),
+                };
+            }
+            EvalOutcome::Refused(code) => {
+                return ToolEvidenceBadge::Refuted {
+                    counterexample: format!(
+                        "refused({code}) at {}",
+                        format_args_counterexample(&params, args)
+                    ),
+                };
+            }
+            EvalOutcome::Incomplete { reason } => {
+                first_unknown.get_or_insert(format!("incomplete: {reason}"));
+            }
+            EvalOutcome::SoundnessFault { reason } => {
+                return ToolEvidenceBadge::Refuted {
+                    counterexample: format!("soundness fault: {reason}"),
+                };
+            }
+        }
+    }
+
+    if let Some(reason) = first_unknown {
+        return ToolEvidenceBadge::Unknown { reason };
+    }
+    if exhaustive_domain && !params.is_empty() {
+        ToolEvidenceBadge::Bounded
+    } else {
+        ToolEvidenceBadge::Fuzzed { cases: evaluated }
+    }
+}
+
 fn verify_stateful_handler_laws(
     handler: &DiscoveredToolHandler,
     config: &ToolVerifyConfig,
 ) -> ToolHandlerVerifyReport {
     let mut rows = Vec::new();
+    let grammar_strings = collect_grammar_strings(&handler.core);
     if let Some(m) = handler
         .core
         .machines
         .iter()
         .find(|m| m.name == handler.info.handler)
     {
+        let implemented_effects: BTreeSet<String> = m
+            .effect_ifaces(&handler.core)
+            .filter_map(|iface_ty| match iface_ty {
+                TypeExpr::Named(eff, _) => Some(eff.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut law_idx: u64 = 0;
         for iface_ty in m.effect_ifaces(&handler.core) {
-            let TypeExpr::Named(eff_name, _) = iface_ty else {
+            let TypeExpr::Named(eff_name, ty_args) = iface_ty else {
                 continue;
             };
             let Some(hook) = handler
@@ -1226,35 +1982,52 @@ fn verify_stateful_handler_laws(
             else {
                 continue;
             };
+            let ty_params: Vec<String> = hook
+                .generic_params
+                .iter()
+                .map(|g| g.name().to_owned())
+                .collect();
             let eff_display = handler
                 .core
                 .decl_modules
                 .source_name(&hook.name)
                 .into_owned();
             for law in hook.laws.iter().filter(|l| !l.is_premise) {
+                let seed = 0x57a7_ef01_u64 ^ law_idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                law_idx = law_idx.saturating_add(1);
                 let mut backends = BTreeMap::new();
+                let law_ctx = StatefulLawCtx {
+                    handler,
+                    implemented_effects: &implemented_effects,
+                    grammar_strings: &grammar_strings,
+                    config,
+                };
                 for backend in &config.backends {
                     let badge = match backend {
-                        ToolVerifyBackend::Core => ToolEvidenceBadge::Unknown {
-                            reason: "stateful handler effect laws are not hoisted to pure functions"
-                                .to_owned(),
-                        },
+                        ToolVerifyBackend::Core => {
+                            eval_stateful_law_core(&law_ctx, law, &ty_params, ty_args, seed)
+                        }
                         ToolVerifyBackend::Native | ToolVerifyBackend::Wasm => {
                             ToolEvidenceBadge::NotRun {
-                                reason: "stateful handler requires CoreEval".to_owned(),
+                                reason: "stateful handler".to_owned(),
                             }
                         }
                     };
                     backends.insert(backend.as_str().to_owned(), badge);
                 }
+                let counterexample = backends.values().find_map(|b| match b {
+                    ToolEvidenceBadge::Refuted { counterexample } => Some(counterexample.clone()),
+                    _ => None,
+                });
+                let passed = counterexample.is_none();
                 rows.push(ToolLawVerifyRow {
                     tool: handler.info.tool.clone(),
                     handler: handler.info.handler.clone(),
                     effect: eff_display.clone(),
                     law: law.name.clone(),
                     backends,
-                    passed: true,
-                    counterexample: None,
+                    passed,
+                    counterexample,
                 });
             }
         }
@@ -1964,6 +2737,107 @@ pub machine SpanTool : SpanInspector {
                 Some(ToolEvidenceBadge::NotRun { reason }) if reason.contains("span_of")
             ),
             "Wasm MUST report honest NotRun mentioning span_of: {row:?}"
+        );
+    }
+
+    #[test]
+    fn stateful_handler_contract_laws_fuzz_refute_and_report_not_run_on_native_and_wasm() {
+        let src = r"
+pub effect Counter {
+    fn bump(delta: U64) -> U64;
+    law det: forall d: U64. bump(d) == bump(d);
+    law monotone: forall d: U64. bump(d) >= d;
+}
+
+pub machine GoodCounter : Counter {
+    tapes { count: U64 }
+    rule bump(delta: U64) -> U64 { count: c => c + delta } where { c + delta }
+}
+";
+        let dir = write_tool_project("counter", src);
+        let cfg = ToolVerifyConfig {
+            backends: vec![
+                ToolVerifyBackend::Core,
+                ToolVerifyBackend::Native,
+                ToolVerifyBackend::Wasm,
+            ],
+            cases: 12,
+            ..ToolVerifyConfig::default()
+        };
+        let report =
+            verify_project_tools(dir.path(), None, None, &cfg).expect("verify stateful good");
+        assert!(report.passed, "{report:?}");
+        assert_eq!(report.total_laws, 2);
+        assert_eq!(report.passed_laws, 2);
+        assert_eq!(report.refuted_laws, 0);
+        let handler = &report.handlers[0];
+        assert!(!handler.stateless);
+        for row in &handler.laws {
+            assert!(
+                matches!(
+                    row.backends.get("core"),
+                    Some(ToolEvidenceBadge::Fuzzed { cases }) if *cases == 12
+                ),
+                "stateful law `{}` should report Fuzzed(12) on core: {:?}",
+                row.law,
+                row.backends
+            );
+            assert_eq!(
+                row.backends.get("native"),
+                Some(&ToolEvidenceBadge::NotRun {
+                    reason: "stateful handler".to_owned(),
+                }),
+                "stateful law `{}` must report NotRun on native: {:?}",
+                row.law,
+                row.backends
+            );
+            assert_eq!(
+                row.backends.get("wasm"),
+                Some(&ToolEvidenceBadge::NotRun {
+                    reason: "stateful handler".to_owned(),
+                }),
+                "stateful law `{}` must report NotRun on wasm: {:?}",
+                row.law,
+                row.backends
+            );
+        }
+
+        let broken_src = r"
+pub effect Counter {
+    fn bump(delta: U64) -> U64;
+    law strictly_greater: forall d: U64. bump(d) > d;
+}
+
+pub machine BrokenCounter : Counter {
+    tapes { count: U64 }
+    rule bump(delta: U64) -> U64 { count: c => c + delta } where { c + delta }
+}
+";
+        let broken_dir = write_tool_project("broken_counter", broken_src);
+        let broken_report = verify_project_tools(broken_dir.path(), None, None, &cfg)
+            .expect("verify stateful broken");
+        assert!(!broken_report.passed, "broken stateful law must fail: {broken_report:?}");
+        assert_eq!(broken_report.refuted_laws, 1);
+        let broken_row = &broken_report.handlers[0].laws[0];
+        assert!(!broken_row.passed);
+        assert!(
+            matches!(
+                broken_row.backends.get("core"),
+                Some(ToolEvidenceBadge::Refuted { counterexample }) if counterexample.contains("d =")
+            ),
+            "expected concrete counterexample for broken stateful law: {broken_row:?}"
+        );
+        assert_eq!(
+            broken_row.backends.get("native"),
+            Some(&ToolEvidenceBadge::NotRun {
+                reason: "stateful handler".to_owned(),
+            })
+        );
+        assert_eq!(
+            broken_row.backends.get("wasm"),
+            Some(&ToolEvidenceBadge::NotRun {
+                reason: "stateful handler".to_owned(),
+            })
         );
     }
 }

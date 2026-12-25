@@ -153,6 +153,9 @@ pub struct InspectArgs {
     /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
     #[arg(long)]
     pub grammar: Option<String>,
+    /// Explicit `[tools]` `IdeCore` handler name (`<Handler>` or `<tool>::<Handler>`) when `--spec` exports multiple `IdeCore` handlers.
+    #[arg(long)]
+    pub handler: Option<String>,
     /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
     #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
     pub sandbox: IdeSandbox,
@@ -323,6 +326,11 @@ fn execute_inspect_with_loaded(
     if args.spec.is_none() && args.grammar.is_some() {
         return Err(CliError::InvalidArgument(
             "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
+        ));
+    }
+    if args.spec.is_none() && args.handler.is_some() {
+        return Err(CliError::InvalidArgument(
+            "`--handler <Name>` requires `--spec <spec>`".to_owned(),
         ));
     }
 
@@ -846,9 +854,10 @@ fn load_spec_engine_for_args(
     spec_path: &Path,
     args: &InspectArgs,
 ) -> Result<LoadedSpecEngine, CliError> {
-    load_spec_engine_with_sandbox_confined(
+    load_spec_engine_with_options_confined(
         spec_path,
         args.grammar.as_deref(),
+        args.handler.as_deref(),
         args.sandbox,
         args.wasm_fuel,
         args.wasm_max_memory_bytes,
@@ -856,6 +865,7 @@ fn load_spec_engine_for_args(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn load_spec_engine_with_sandbox(
     spec_path: &Path,
     grammar_name: Option<&str>,
@@ -863,9 +873,10 @@ pub(crate) fn load_spec_engine_with_sandbox(
     wasm_fuel: Option<u64>,
     wasm_max_memory_bytes: Option<usize>,
 ) -> Result<LoadedSpecEngine, CliError> {
-    load_spec_engine_with_sandbox_confined(
+    load_spec_engine_with_options_confined(
         spec_path,
         grammar_name,
+        None,
         sandbox,
         wasm_fuel,
         wasm_max_memory_bytes,
@@ -873,7 +884,26 @@ pub(crate) fn load_spec_engine_with_sandbox(
     )
 }
 
-fn check_path_confined(path: &Path, confined_root: Option<&Path>) -> Result<(), CliError> {
+pub(crate) fn load_spec_engine_with_sandbox_confined(
+    spec_path: &Path,
+    grammar_name: Option<&str>,
+    sandbox: IdeSandbox,
+    wasm_fuel: Option<u64>,
+    wasm_max_memory_bytes: Option<usize>,
+    confined_root: Option<&Path>,
+) -> Result<LoadedSpecEngine, CliError> {
+    load_spec_engine_with_options_confined(
+        spec_path,
+        grammar_name,
+        None,
+        sandbox,
+        wasm_fuel,
+        wasm_max_memory_bytes,
+        confined_root,
+    )
+}
+
+pub(crate) fn check_path_confined(path: &Path, confined_root: Option<&Path>) -> Result<(), CliError> {
     let Some(root) = confined_root else {
         return Ok(());
     };
@@ -895,9 +925,10 @@ fn check_path_confined(path: &Path, confined_root: Option<&Path>) -> Result<(), 
     clippy::too_many_lines,
     reason = "loads and elaborates a user specification project once with atomic composite fingerprint and CAS"
 )]
-pub(crate) fn load_spec_engine_with_sandbox_confined(
+pub(crate) fn load_spec_engine_with_options_confined(
     spec_path: &Path,
     grammar_name: Option<&str>,
+    handler_name: Option<&str>,
     sandbox: IdeSandbox,
     wasm_fuel: Option<u64>,
     wasm_max_memory_bytes: Option<usize>,
@@ -958,9 +989,13 @@ pub(crate) fn load_spec_engine_with_sandbox_confined(
             manifest.name.clone()
         };
 
-        if let Some(discovered) =
-            try_discover_ide_tool_confined(&manifest, grammar_name, confined, spec_path)?
-        {
+        if let Some(discovered) = try_discover_ide_tool_confined(
+            &manifest,
+            grammar_name,
+            handler_name,
+            confined,
+            spec_path,
+        )? {
             (
                 discovered.core,
                 Some(discovered.ide_spec),
@@ -975,6 +1010,12 @@ pub(crate) fn load_spec_engine_with_sandbox_confined(
                 discovered.dep_manifests,
             )
         } else {
+            if let Some(explicit) = handler_name {
+                return Err(CliError::InvalidArgument(format!(
+                    "spec `{}`: `--handler {explicit}` requires `[tools]` exporting a matching `IdeCore` handler",
+                    spec_path.display()
+                )));
+            }
             if manifest.ide.is_some() {
                 eprintln!(
                     "warning: `[ide]` in `{}` is deprecated; migrate to `[tools]` with `pub machine <Name> : IdeCore`",
@@ -1012,6 +1053,12 @@ pub(crate) fn load_spec_engine_with_sandbox_confined(
             )
         }
     } else {
+        if let Some(explicit) = handler_name {
+            return Err(CliError::InvalidArgument(format!(
+                "spec `{}`: `--handler {explicit}` requires a `kayo.toml` manifest with `[tools]`",
+                spec_path.display()
+            )));
+        }
         check_path_confined(spec_path, confined)?;
         let (_, sources) = ModuleSources::load_confined(spec_path, confined).map_err(|e| {
             CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
@@ -1122,32 +1169,33 @@ fn handler_implements_effect(handler: &ToolHandlerInfo, effect: &str) -> bool {
     handler.effects.iter().any(|e| e.effect == effect)
 }
 
-fn require_stateless_tool_rule(
+fn matches_handler_override(core: &CoreProgram, handler: &ToolHandlerInfo, explicit: &str) -> bool {
+    let source_name = core.decl_modules.source_name(&handler.handler);
+    handler.handler == explicit
+        || source_name == explicit
+        || format!("{}::{}", handler.tool, handler.handler) == explicit
+        || format!("{}::{source_name}", handler.tool) == explicit
+}
+
+fn resolve_ide_tool_rule(
     handler: &ToolHandlerInfo,
     rule_name: &str,
     spec_path: &Path,
 ) -> Result<String, CliError> {
-    if !handler.stateless {
+    let Some(rule) = handler.rules.iter().find(|r| r.name == rule_name) else {
         return Err(CliError::InvalidArgument(format!(
-            "spec `{}`: IDE tool handler `{}::{}` must be stateless (no tapes, typestates, hooks, or events)",
+            "spec `{}`: IDE tool handler `{}::{}` is missing rule `{rule_name}`",
             spec_path.display(),
             handler.tool,
             handler.handler
         )));
+    };
+    if handler.stateless
+        && let Some(synth_fn) = &rule.synthetic_fn
+    {
+        return Ok(synth_fn.clone());
     }
-    handler
-        .rules
-        .iter()
-        .find(|r| r.name == rule_name)
-        .and_then(|r| r.synthetic_fn.clone())
-        .ok_or_else(|| {
-            CliError::InvalidArgument(format!(
-                "spec `{}`: IDE tool handler `{}::{}` is missing stateless rule `{rule_name}`",
-                spec_path.display(),
-                handler.tool,
-                handler.handler
-            ))
-        })
+    Ok(format!("{}::{rule_name}", handler.handler))
 }
 
 fn resolve_tool_grammar_and_extensions(
@@ -1205,7 +1253,7 @@ fn resolve_tool_grammar_and_extensions(
     }
 }
 
-fn collect_tool_module_files_and_digest(
+pub(crate) fn collect_tool_module_files_and_digest(
     manifest: &KayoManifest,
     entry_path: &Path,
     program: &Program,
@@ -1287,11 +1335,12 @@ fn collect_tool_module_files_and_digest(
 #[expect(
     clippy::large_stack_frames,
     clippy::too_many_lines,
-    reason = "tool-first discovery scans [tools] entries, enforces uniqueness, and synthesizes IdeManifestSpec + IdeFormatProvider"
+    reason = "tool-first discovery scans [tools] entries, enforces uniqueness or --handler selection, and synthesizes IdeManifestSpec + IdeFormatProvider"
 )]
 fn try_discover_ide_tool_confined(
     manifest: &KayoManifest,
     grammar_override: Option<&str>,
+    handler_override: Option<&str>,
     confined: Option<&Path>,
     spec_path: &Path,
 ) -> Result<Option<DiscoveredIdeTool>, CliError> {
@@ -1334,7 +1383,43 @@ fn try_discover_ide_tool_confined(
         }
     }
 
-    if ide_core_matches.len() > 1 {
+    if let Some(explicit) = handler_override {
+        let all_candidates: Vec<String> = ide_core_matches
+            .iter()
+            .map(|&(ti, hi)| {
+                let h = &loaded_tools[ti].handlers[hi];
+                format!("{}::{}", h.tool, h.handler)
+            })
+            .collect();
+        ide_core_matches.retain(|&(ti, hi)| {
+            matches_handler_override(&loaded_tools[ti].core, &loaded_tools[ti].handlers[hi], explicit)
+        });
+        if ide_core_matches.is_empty() {
+            let suffix = if all_candidates.is_empty() {
+                " (no `IdeCore` tool handlers discovered)".to_owned()
+            } else {
+                format!(" (available: {})", all_candidates.join(", "))
+            };
+            return Err(CliError::InvalidArgument(format!(
+                "spec `{}`: no `IdeCore` tool handler matching `{explicit}`{suffix}",
+                spec_path.display()
+            )));
+        }
+        if ide_core_matches.len() > 1 {
+            let candidates: Vec<String> = ide_core_matches
+                .iter()
+                .map(|&(ti, hi)| {
+                    let h = &loaded_tools[ti].handlers[hi];
+                    format!("{}::{}", h.tool, h.handler)
+                })
+                .collect();
+            return Err(CliError::InvalidArgument(format!(
+                "spec `{}`: multiple `IdeCore` tool handlers match `{explicit}` ({}); specify `--handler <tool>::<Handler>`",
+                spec_path.display(),
+                candidates.join(", ")
+            )));
+        }
+    } else if ide_core_matches.len() > 1 {
         let candidates: Vec<String> = ide_core_matches
             .iter()
             .map(|&(ti, hi)| {
@@ -1343,7 +1428,7 @@ fn try_discover_ide_tool_confined(
             })
             .collect();
         return Err(CliError::InvalidArgument(format!(
-            "spec `{}` exports multiple `IdeCore` tool handlers ({}); export exactly one",
+            "spec `{}` exports multiple `IdeCore` tool handlers ({}); specify `--handler <Name>`",
             spec_path.display(),
             candidates.join(", ")
         )));
@@ -1352,11 +1437,11 @@ fn try_discover_ide_tool_confined(
     if let Some(&(t_idx, h_idx)) = ide_core_matches.first() {
         let entry = &loaded_tools[t_idx];
         let handler = &entry.handlers[h_idx];
-        let diag = require_stateless_tool_rule(handler, "diag", spec_path)?;
-        let symbols = require_stateless_tool_rule(handler, "symbols", spec_path)?;
-        let refs = require_stateless_tool_rule(handler, "refs", spec_path)?;
+        let diag = resolve_ide_tool_rule(handler, "diag", spec_path)?;
+        let symbols = resolve_ide_tool_rule(handler, "symbols", spec_path)?;
+        let refs = resolve_ide_tool_rule(handler, "refs", spec_path)?;
         let hover = if handler_implements_effect(handler, "IdeHoverProvider") {
-            Some(require_stateless_tool_rule(handler, "hover", spec_path)?)
+            Some(resolve_ide_tool_rule(handler, "hover", spec_path)?)
         } else {
             let sibling_hovers: Vec<&ToolHandlerInfo> = entry
                 .handlers
@@ -1364,12 +1449,12 @@ fn try_discover_ide_tool_confined(
                 .filter(|h| handler_implements_effect(h, "IdeHoverProvider"))
                 .collect();
             match sibling_hovers.as_slice() {
-                [only] => Some(require_stateless_tool_rule(only, "hover", spec_path)?),
+                [only] => Some(resolve_ide_tool_rule(only, "hover", spec_path)?),
                 _ => None,
             }
         };
         let ide_format_fn = if handler_implements_effect(handler, "IdeFormatProvider") {
-            Some(require_stateless_tool_rule(handler, "fmt", spec_path)?)
+            Some(resolve_ide_tool_rule(handler, "fmt", spec_path)?)
         } else {
             let sibling_fmts: Vec<&ToolHandlerInfo> = entry
                 .handlers
@@ -1377,7 +1462,7 @@ fn try_discover_ide_tool_confined(
                 .filter(|h| handler_implements_effect(h, "IdeFormatProvider"))
                 .collect();
             match sibling_fmts.as_slice() {
-                [only] => Some(require_stateless_tool_rule(only, "fmt", spec_path)?),
+                [only] => Some(resolve_ide_tool_rule(only, "fmt", spec_path)?),
                 _ => None,
             }
         };
@@ -1429,7 +1514,7 @@ fn try_discover_ide_tool_confined(
     if let [(t_idx, h_idx)] = fmt_matches.as_slice() {
         let entry = &loaded_tools[*t_idx];
         let handler = &entry.handlers[*h_idx];
-        let fmt_fn = require_stateless_tool_rule(handler, "fmt", spec_path)?;
+        let fmt_fn = resolve_ide_tool_rule(handler, "fmt", spec_path)?;
         let (grammar, extensions) = resolve_tool_grammar_and_extensions(
             manifest,
             &entry.core,
@@ -1505,11 +1590,24 @@ fn ide_hook_resolves_in_core(core: &CoreProgram, raw_name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    decl_resolves_in_list(core, DeclNamespace::Query, name, &core.queries, |q| {
+    if decl_resolves_in_list(core, DeclNamespace::Query, name, &core.queries, |q| {
         q.name.as_str()
     }) || decl_resolves_in_list(core, DeclNamespace::Value, name, &core.fns, |f| {
         f.name.as_str()
-    })
+    }) {
+        return true;
+    }
+    if let Some((machine_raw, rule_name)) = name.rsplit_once("::") {
+        let m_trim = machine_raw.trim();
+        let r_trim = rule_name.trim();
+        return core.machines.iter().any(|m| {
+            (m.name == m_trim || core.decl_modules.source_name(&m.name) == m_trim)
+                && m.rules
+                    .iter()
+                    .any(|r| r.name == r_trim && r.else_of.is_none() && !r.is_autonomous())
+        });
+    }
+    false
 }
 
 fn decl_resolves_in_list<T>(
@@ -1542,7 +1640,7 @@ fn decl_resolves_in_list<T>(
         .any(|it| core.decl_modules.source_name(item_name(it)) == raw)
 }
 
-fn collect_dep_manifest_bytes_confined(
+pub(crate) fn collect_dep_manifest_bytes_confined(
     root: &KayoManifest,
     confined_root: Option<&Path>,
     include_dev_deps: bool,
@@ -2751,6 +2849,168 @@ law double_eq: forall x: Int . double(x) == x * 2;
         assert_eq!(
             q_val["query_result"],
             json!(["duplicate binding: x", "undefined variable: y"])
+        );
+    }
+
+    #[test]
+    fn inspect_handler_selects_between_multiple_ide_core_handlers_and_runs_stateful_handler() {
+        let tmp = tempdir().expect("tempdir");
+        let spec_dir = tmp.path().join("multi_ide");
+        fs::create_dir_all(spec_dir.join("src")).expect("mkdir src");
+        fs::create_dir_all(spec_dir.join("tools")).expect("mkdir tools");
+        fs::write(
+            spec_dir.join("kayo.toml"),
+            "[package]\nname = \"multi-ide\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(spec_dir.join("src/main.kayo"), "pub fn noop() -> U8 { 0 }\n")
+            .expect("write main.kayo");
+        fs::write(
+            spec_dir.join("tools/ide.kayo"),
+            r#"
+import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};
+
+fn toy_diag(files: List<(Str, Str)>) -> List<IdeDiag> {
+    [new IdeDiag {
+        span: span_of(files),
+        message: "from ToyIde",
+        severity: "warning",
+        code: Option::Some("TOY"),
+        hint: Option::None,
+        uri: Option::None,
+        related: [],
+    }]
+}
+fn toy_symbols(files: List<(Str, Str)>) -> List<IdeSymbol> {
+    [new IdeSymbol {
+        name: "toy_sym",
+        kind: "function",
+        span: span_of(files),
+        selection_span: Option::Some(span_of(files)),
+        uri: Option::None,
+        detail: Option::None,
+        container: Option::None,
+    }]
+}
+fn toy_refs(files: List<(Str, Str)>) -> List<IdeRef> { [] }
+
+pub machine ToyIde : IdeCore {
+    rule diag = toy_diag;
+    rule symbols = toy_symbols;
+    rule refs = toy_refs;
+}
+
+pub machine CachedIde : IdeCore {
+    tapes { count: U64 }
+    rule diag(files: List<(Str, Str)>) -> List<IdeDiag> { count: c => c + 1 } where {
+        [new IdeDiag {
+            span: span_of(files),
+            message: "from CachedIde",
+            severity: "warning",
+            code: Option::Some("CACHED"),
+            hint: Option::None,
+            uri: Option::None,
+            related: [],
+        }]
+    }
+    rule symbols(files: List<(Str, Str)>) -> List<IdeSymbol> { count: c => c + 1 } where {
+        [new IdeSymbol {
+            name: "cached_sym",
+            kind: "function",
+            span: span_of(files),
+            selection_span: Option::Some(span_of(files)),
+            uri: Option::None,
+            detail: Option::None,
+            container: Option::None,
+        }]
+    }
+    rule refs(files: List<(Str, Str)>) -> List<IdeRef> { count: c => c + 1 } where { [] }
+}
+"#,
+        )
+        .expect("write tools/ide.kayo");
+
+        let sample = tmp.path().join("sample.dsl");
+        fs::write(&sample, "hello\n").expect("write sample.dsl");
+
+        // Ambiguous without `--handler` lists both candidates.
+        let ambig = inspect_report_json(&InspectArgs {
+            file: Some(sample.clone()),
+            spec: Some(spec_dir.clone()),
+            diagnostics: true,
+            sandbox: IdeSandbox::Core,
+            ..InspectArgs::default()
+        })
+        .expect_err("ambiguous IdeCore handlers must error");
+        let ambig_msg = ambig.to_string();
+        assert!(
+            ambig_msg.contains("ToyIde") && ambig_msg.contains("CachedIde"),
+            "expected both candidates: {ambig_msg}"
+        );
+
+        // `--handler ToyIde` selects the stateless handler.
+        let (clean_toy, toy_report) = inspect_report_json(&InspectArgs {
+            file: Some(sample.clone()),
+            spec: Some(spec_dir.clone()),
+            handler: Some("ToyIde".to_owned()),
+            diagnostics: true,
+            symbols: true,
+            sandbox: IdeSandbox::Core,
+            ..InspectArgs::default()
+        })
+        .expect("inspect --handler ToyIde");
+        assert!(clean_toy);
+        assert_eq!(toy_report["diagnostics"][0]["message"], json!("from ToyIde"));
+        assert_eq!(toy_report["symbols"][0]["name"], json!("toy_sym"));
+
+        // `--handler CachedIde --sandbox core` runs the stateful IdeCore handler via CoreEval!
+        let (clean_cached, cached_report) = inspect_report_json(&InspectArgs {
+            file: Some(sample.clone()),
+            spec: Some(spec_dir.clone()),
+            handler: Some("CachedIde".to_owned()),
+            diagnostics: true,
+            symbols: true,
+            sandbox: IdeSandbox::Core,
+            ..InspectArgs::default()
+        })
+        .expect("inspect --handler CachedIde --sandbox core");
+        assert!(clean_cached);
+        assert_eq!(
+            cached_report["diagnostics"][0]["message"],
+            json!("from CachedIde")
+        );
+        assert_eq!(cached_report["symbols"][0]["name"], json!("cached_sym"));
+
+        // Under strict `--sandbox native`, stateful CachedIde loads cleanly (`--capabilities` works)
+        // and refuses cleanly at execution time with an explicit message (never failing at load time).
+        let (clean_caps, caps_val) = inspect_report_json(&InspectArgs {
+            spec: Some(spec_dir.clone()),
+            handler: Some("CachedIde".to_owned()),
+            capabilities: true,
+            sandbox: IdeSandbox::Native,
+            ..InspectArgs::default()
+        })
+        .expect("stateful CachedIde --capabilities must not fail at load time");
+        assert!(clean_caps);
+        assert_eq!(caps_val["has_diag"], json!(true));
+        assert_eq!(caps_val["has_symbols"], json!(true));
+
+        let (clean_native, native_report) = inspect_report_json(&InspectArgs {
+            file: Some(sample),
+            spec: Some(spec_dir),
+            handler: Some("CachedIde".to_owned()),
+            diagnostics: true,
+            sandbox: IdeSandbox::Native,
+            ..InspectArgs::default()
+        })
+        .expect("stateful CachedIde under --sandbox native must not fail at load time");
+        assert!(!clean_native);
+        assert!(
+            native_report["diagnostics"][0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("stateful") && m.contains("--sandbox core")),
+            "expected explicit stateful refusal diagnostic: {native_report}"
         );
     }
 }

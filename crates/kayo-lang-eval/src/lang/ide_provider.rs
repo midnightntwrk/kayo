@@ -21,6 +21,7 @@ use kayo_lang_core::lang::ide_contract::{
     IdeSemanticProvider,
 };
 use kayo_lang_core::lang::manifest::IdeManifestSpec;
+use kayo_lang_core::lang::tool_contract::ToolHandlerInfo;
 use kayo_lang_core::lang::u256::KayoU256;
 use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StepVal, StructVal, Val, mask_width};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
@@ -652,10 +653,11 @@ fn project_one_ref(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum HookKind {
     Query,
     Fn,
+    MachineRule { machine: String, rule: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -697,6 +699,40 @@ fn resolve_hook(core: &CoreProgram, raw_name: &str) -> Option<ResolvedHook> {
             canonical_name: f.name.clone(),
             params: f.params.clone(),
             ret_ty: f.ret_ty.clone(),
+        });
+    }
+    if let Some((machine_raw, rule_name)) = name.rsplit_once("::")
+        && let Some(machine) = resolve_decl_in_list(
+            core,
+            DeclNamespace::Machine,
+            machine_raw.trim(),
+            &core.machines,
+            |m| m.name.as_str(),
+        )
+        && let Some(rule) = machine
+            .rules
+            .iter()
+            .find(|r| r.name == rule_name.trim() && r.else_of.is_none() && !r.is_autonomous())
+    {
+        let params = rule
+            .input
+            .iter()
+            .chain(&rule.extra_inputs)
+            .enumerate()
+            .map(|(i, (pname, ty))| Param {
+                name: pname.clone(),
+                id: u32::try_from(i).unwrap_or(u32::MAX),
+                ty: ty.clone(),
+            })
+            .collect();
+        return Some(ResolvedHook {
+            kind: HookKind::MachineRule {
+                machine: machine.name.clone(),
+                rule: rule.name.clone(),
+            },
+            canonical_name: format!("{}::{}", machine.name, rule.name),
+            params,
+            ret_ty: rule.ret_ty.clone().unwrap_or(TypeExpr::Unit),
         });
     }
     None
@@ -975,6 +1011,7 @@ impl<'a> SpanOfGraph<'a> {
         let start = match hook.kind {
             HookKind::Query => CallNode::Query(hook.canonical_name),
             HookKind::Fn => CallNode::Fn(hook.canonical_name),
+            HookKind::MachineRule { machine, rule } => CallNode::MachineRule(machine, rule),
         };
         self.node_uses_span_of(start)
     }
@@ -1015,6 +1052,7 @@ pub fn fn_or_rule_uses_span_of(core: &CoreProgram, name: &str) -> bool {
         let start = match hook.kind {
             HookKind::Query => CallNode::Query(hook.canonical_name),
             HookKind::Fn => CallNode::Fn(hook.canonical_name),
+            HookKind::MachineRule { machine, rule } => CallNode::MachineRule(machine, rule),
         };
         return graph.node_uses_span_of(start);
     }
@@ -1256,9 +1294,16 @@ pub fn validate_array_or_null<'a>(
     }
 }
 
+#[derive(Debug, Clone)]
+struct StatefulMachineState {
+    tapes: BTreeMap<String, Val>,
+    state: Val,
+}
+
 /// `CoreEval`-backed implementation of [`IdeSemanticProvider`] supporting grammar-backed
-/// CST (`span_of`-aware) hooks, multi-document `List<(Str, Str)>` hooks, and ad-hoc World-2
-/// query/function evaluation with cooperative [`CancelToken`] preemption.
+/// CST (`span_of`-aware) hooks, multi-document `List<(Str, Str)>` hooks, stateful `[tools]`
+/// machine rule sessions, and ad-hoc World-2 query/function evaluation with cooperative
+/// [`CancelToken`] preemption.
 #[derive(Debug, Clone)]
 pub struct CoreEvalIdeProvider {
     core: Arc<CoreProgram>,
@@ -1272,6 +1317,7 @@ pub struct CoreEvalIdeProvider {
     hover_hook: Option<ResolvedHook>,
     limits: NormativeLimits,
     files_cache: Arc<std::sync::Mutex<Option<FilesListCache>>>,
+    machine_states: Arc<std::sync::Mutex<BTreeMap<String, StatefulMachineState>>>,
 }
 
 impl CoreEvalIdeProvider {
@@ -1302,6 +1348,7 @@ impl CoreEvalIdeProvider {
             hover_hook,
             limits: NormativeLimits::DEFAULT,
             files_cache: Arc::new(std::sync::Mutex::new(None)),
+            machine_states: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -1337,6 +1384,10 @@ impl CoreEvalIdeProvider {
         cancel: &CancelToken,
         expected_gen: u64,
     ) -> Result<JsonValue, IdeProviderError> {
+        if matches!(hook.kind, HookKind::MachineRule { .. }) {
+            let val = self.eval_hook_direct(hook, vec![docs_to_val(docs)], cancel, expected_gen)?;
+            return Ok(val_to_json(&val));
+        }
         if let Ok(guard) = self.files_cache.lock()
             && let Some(entry) = guard.as_ref()
             && entry.table.matches_docs(docs)
@@ -1413,9 +1464,12 @@ impl CoreEvalIdeProvider {
         cancel: &CancelToken,
         expected_gen: u64,
     ) -> Result<Val, IdeProviderError> {
+        if cancel.is_stale(expected_gen) || cancel.is_cancelled() {
+            return Err(IdeProviderError::Cancelled);
+        }
         let hooks = BTreeMap::new();
-        let outcome = match hook.kind {
-            HookKind::Query => eval_query_with_cancel(
+        match &hook.kind {
+            HookKind::Query => outcome_to_result(eval_query_with_cancel(
                 &self.core,
                 &hook.canonical_name,
                 args,
@@ -1423,8 +1477,8 @@ impl CoreEvalIdeProvider {
                 self.limits,
                 cancel.clone(),
                 expected_gen,
-            ),
-            HookKind::Fn => eval_fn_with_cancel(
+            )),
+            HookKind::Fn => outcome_to_result(eval_fn_with_cancel(
                 &self.core,
                 &hook.canonical_name,
                 args,
@@ -1432,9 +1486,43 @@ impl CoreEvalIdeProvider {
                 self.limits,
                 cancel.clone(),
                 expected_gen,
-            ),
-        };
-        outcome_to_result(outcome)
+            )),
+            HookKind::MachineRule { machine, rule } => {
+                let info = ToolHandlerInfo {
+                    tool: String::new(),
+                    handler: machine.clone(),
+                    stateless: false,
+                    effects: Vec::new(),
+                    rules: Vec::new(),
+                };
+                let mut states = self
+                    .machine_states
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (prev_tapes, prev_state) = states.get(machine).map_or((None, None), |st| {
+                    (Some(st.tapes.clone()), Some(st.state.clone()))
+                });
+                let res = crate::lang::tool_registry::call_stateful_tool_rule_core(
+                    &self.core,
+                    &info,
+                    rule,
+                    &args,
+                    prev_tapes,
+                    prev_state,
+                    self.limits,
+                )
+                .map_err(|err| IdeProviderError::SpecError(err.to_string()))?;
+                states.insert(
+                    machine.clone(),
+                    StatefulMachineState {
+                        tapes: res.next_tapes,
+                        state: res.next_state,
+                    },
+                );
+                drop(states);
+                Ok(res.returned)
+            }
+        }
     }
 
     fn eval_synthetic_test(
@@ -1481,22 +1569,22 @@ impl CoreEvalIdeProvider {
         let ast_ty = named_core_ty(&self.core, &grammar.ast_ty);
         let cst_ty = CoreTy::Struct("Cst".to_owned(), vec![ast_ty.clone()]);
 
-        let build_slot = |slot: Option<(&ResolvedHook, AnalyzeInputMode)>| -> (Expr, CoreTy) {
+        let build_slot = |slot: Option<(&ResolvedHook, AnalyzeInputMode)>| -> Result<(Expr, CoreTy), IdeProviderError> {
             let Some((hook, mode)) = slot else {
-                return (Expr::Unit(CoreTy::Unit), CoreTy::Unit);
+                return Ok((Expr::Unit(CoreTy::Unit), CoreTy::Unit));
             };
             let arg_expr = match mode {
                 AnalyzeInputMode::GrammarCst => Expr::Var(cst_var.clone(), cst_ty.clone()),
                 _ => Expr::Var(doc_var.clone(), ast_ty.clone()),
             };
             let ret_ty = type_expr_to_core_ty(&self.core, &hook.ret_ty);
-            let call = hook_call_expr(hook, vec![arg_expr], ret_ty.clone());
-            (call, ret_ty)
+            let call = hook_call_expr(hook, vec![arg_expr], ret_ty.clone())?;
+            Ok((call, ret_ty))
         };
 
-        let (diag_expr, diag_ty) = build_slot(slots.diag);
-        let (sym_expr, sym_ty) = build_slot(slots.symbols);
-        let (ref_expr, ref_ty) = build_slot(slots.refs);
+        let (diag_expr, diag_ty) = build_slot(slots.diag)?;
+        let (sym_expr, sym_ty) = build_slot(slots.symbols)?;
+        let (ref_expr, ref_ty) = build_slot(slots.refs)?;
 
         let right_ty = CoreTy::Pair(Box::new(sym_ty), Box::new(ref_ty));
         let right_pair = Expr::Tuple(Box::new(sym_expr), Box::new(ref_expr), right_ty.clone());
@@ -1746,7 +1834,7 @@ impl CoreEvalIdeProvider {
         call_args.push(first_arg);
         call_args.extend(extra_args);
         let ret_ty = type_expr_to_core_ty(&self.core, &hook.ret_ty);
-        let call = hook_call_expr(hook, call_args, ret_ty.clone());
+        let call = hook_call_expr(hook, call_args, ret_ty.clone())?;
         let match_expr =
             wrap_with_parse_cst(grammar, src, &cst_var, &doc_var, &ast_ty, &cst_ty, call, ret_ty);
         let val = self.eval_synthetic_test(match_expr, cancel, expected_gen)?;
@@ -1807,7 +1895,7 @@ impl CoreEvalIdeProvider {
         }
 
         let ret_ty = type_expr_to_core_ty(&self.core, &hook.ret_ty);
-        let call = hook_call_expr(hook, arg_exprs, ret_ty.clone());
+        let call = hook_call_expr(hook, arg_exprs, ret_ty.clone())?;
         let match_expr =
             wrap_with_parse_cst(grammar, src, &cst_var, &doc_var, &ast_ty, &cst_ty, call, ret_ty);
         let out = self.eval_synthetic_test(match_expr, cancel, expected_gen)?;
@@ -2234,19 +2322,29 @@ fn core_int_expr(value: u64, ty: &TypeExpr) -> Expr {
     Expr::Int(mask_width(width, i128::from(value)), CoreTy::Int(width))
 }
 
-fn hook_call_expr(hook: &ResolvedHook, args: Vec<Expr>, result_ty: CoreTy) -> Expr {
-    let target = match hook.kind {
+fn hook_call_expr(
+    hook: &ResolvedHook,
+    args: Vec<Expr>,
+    result_ty: CoreTy,
+) -> Result<Expr, IdeProviderError> {
+    let target = match &hook.kind {
         HookKind::Query => CalleeTarget::Query(hook.canonical_name.clone()),
         HookKind::Fn => CalleeTarget::Fn(hook.canonical_name.clone()),
+        HookKind::MachineRule { .. } => {
+            return Err(IdeProviderError::Unsupported(format!(
+                "grammar AST/CST wrapper is not supported for stateful machine rule `{}`",
+                hook.canonical_name
+            )));
+        }
     };
-    Expr::Call {
+    Ok(Expr::Call {
         generic_args: Vec::new(),
         builtin: None,
         target,
         callee: hook.canonical_name.clone(),
         args,
         result_ty,
-    }
+    })
 }
 
 #[expect(
