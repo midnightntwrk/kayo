@@ -27,6 +27,7 @@ pub mod revoke_cmd;
 pub mod selftest_cmd;
 pub mod signoff_cmd;
 pub mod tlog_cmd;
+pub mod tools_cmd;
 pub mod trace_cmd;
 pub mod trust_ledger;
 pub mod v2_pkg;
@@ -890,6 +891,8 @@ pub enum Command {
     Revoke(revoke_cmd::RevokeArgs),
     /// Inspect or deterministically replay an ADR-015 `.itf.json` trace.
     Trace(trace_cmd::TraceArgs),
+    /// Discover and invoke `[tools]` effect handler machines across `CoreEval`, Native, and Wasm.
+    Tools(tools_cmd::ToolsArgs),
 }
 
 #[derive(Debug, Serialize)]
@@ -1190,7 +1193,8 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         | Command::Fuzz(_)
         | Command::SignOff(_)
         | Command::Revoke(_)
-        | Command::Trace(_) => {
+        | Command::Trace(_)
+        | Command::Tools(_) => {
             let (clean, rendered) = dispatch_v2(&cli.command, cli.json)?;
             print!("{rendered}");
             Ok(clean)
@@ -1208,6 +1212,7 @@ fn dispatch_v2(command: &Command, json: bool) -> Result<(bool, String), CliError
         Command::SignOff(args) => signoff_cmd::run(args, json),
         Command::Revoke(args) => revoke_cmd::run(args, json),
         Command::Trace(args) => trace_cmd::run(args, json),
+        Command::Tools(args) => tools_cmd::run(args, json),
         _ => Err(CliError::InvalidArgument("not a v2 subcommand".to_owned())),
     }
 }

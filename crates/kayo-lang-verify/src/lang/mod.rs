@@ -3,7 +3,7 @@
 //! [`kayo_lang_core`] and [`kayo_lang_eval`].
 
 pub use kayo_lang_core::lang::*;
-pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, ide_provider, project};
+pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, ide_provider, project, tool_registry};
 
 pub mod adapter_proto;
 pub mod backend;
@@ -23,6 +23,7 @@ mod native_runner;
 pub mod prove;
 pub mod selftest_frontend;
 pub mod selftest_prims;
+pub mod tool_provider;
 
 use backend::lean::LeanBackend;
 use backend::native::NativeBackend;

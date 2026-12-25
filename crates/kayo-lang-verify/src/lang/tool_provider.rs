@@ -1,0 +1,1075 @@
+#![forbid(unsafe_code)]
+//! Unified `kayo:tool-provider@0.1` multi-backend (`CoreEval` / Native / Wasm) dispatch and
+//! descriptor discovery for `[tools]` effect handler machines.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use kayo_budget::NormativeLimits;
+use kayo_lang_core::lang::core_ir::{
+    BuiltinOp, CalleeTarget, CoreProgram, DeclNamespace, Expr, FnDecl, LawBody, for_each_child,
+};
+use kayo_lang_core::lang::slice::SliceProfile;
+use kayo_lang_core::lang::span::{LangError, Span};
+use kayo_lang_core::lang::tool_contract::{EffectContractId, ToolHandlerInfo, ToolRuleInfo};
+use kayo_lang_eval::lang::tool_registry::{
+    DiscoveredToolHandler, call_stateful_tool_rule_core, call_tool_rule_json,
+    discover_project_tools, json_args_to_vals, json_tapes_to_vals, val_to_json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map as JsonMap, Value as JsonValue};
+
+use super::native_runner::{NativeJsonOutcome, NativeJsonSession, supports_native_json_fn};
+
+#[cfg(feature = "wasm-hooks")]
+use kayo_lang_core::lang::ide_contract::{CancelToken, IdeProviderError, IdeSemanticProvider};
+
+/// Execution sandbox backend policy for invoking a `[tools]` handler rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolSandbox {
+    /// Prefer compiled Native execution for eligible stateless rules; fall back to `CoreEval`
+    /// for stateful handlers or rules requiring host CST `span_of`.
+    #[default]
+    Auto,
+    /// Direct `CoreEval` execution (supports both stateless and stateful handlers).
+    Core,
+    /// Strict compiled Native execution (refuses stateful handlers or `span_of` rules).
+    Native,
+    /// Strict Wasmtime WebAssembly Component execution (refuses stateful handlers or `span_of`
+    /// rules, never silently downgrading to `CoreEval`).
+    Wasm,
+}
+
+impl ToolSandbox {
+    /// Canonical lowercase backend selector string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Core => "core",
+            Self::Native => "native",
+            Self::Wasm => "wasm",
+        }
+    }
+}
+
+impl fmt::Display for ToolSandbox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Result of executing one tool handler rule, tagging the exact backend that ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallOutcome {
+    /// Exact backend that executed the call: `"core"`, `"native"`, or `"wasm"`.
+    pub backend: String,
+    /// JSON-encoded return value of the rule.
+    pub result: JsonValue,
+    /// JSON object of updated tape values for stateful handlers (`None` for stateless handlers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_tapes: Option<JsonValue>,
+}
+
+/// Per-rule backend execution support flags reported by [`describe_tool_handlers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolBackendSupport {
+    /// `CoreEval` support (always `true`).
+    pub core: bool,
+    /// Compiled Native runner support (`true` iff stateless, synthesized fn present, no
+    /// transitive `span_of`, and supported by `native_runner`).
+    pub native: bool,
+    /// Sandboxed Wasmtime Component support (`true` iff Native-eligible and Wasm runtime support
+    /// is compiled in and compatible with the Wasm component path).
+    pub wasm: bool,
+}
+
+/// Callable rule descriptor enriched with per-backend support flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRuleDescriptorJson {
+    /// Rule name.
+    pub name: String,
+    /// Synthesized `__tool__<Handler>__<rule>` function name when the handler is stateless and
+    /// the function exists in `core.fns`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthetic_fn: Option<String>,
+    /// Ordered `(param_name, formatted_type)` parameter descriptors.
+    pub params: Vec<(String, String)>,
+    /// Formatted return type (`"Unit"` when omitted).
+    pub ret_ty: String,
+    /// Per-backend execution eligibility flags.
+    pub backends: ToolBackendSupport,
+}
+
+/// Discovered `[tools]` handler descriptor enriched with per-rule [`ToolBackendSupport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolHandlerDescriptorJson {
+    /// Tool entry key declared under `[tools]` in `kayo.toml`.
+    pub tool: String,
+    /// Canonical machine name in `core.machines`.
+    pub handler: String,
+    /// Whether the machine has no tapes, typestates, hooks, or emitted events.
+    pub stateless: bool,
+    /// Effects (`IfaceKind::Effect`) implemented by this handler, in declaration order.
+    pub effects: Vec<EffectContractId>,
+    /// Callable rules exposed by this handler with backend eligibility metadata.
+    pub rules: Vec<ToolRuleDescriptorJson>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum CallNode {
+    Fn(String),
+    Query(String),
+    Const(String),
+    Law(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeEligibility<'a> {
+    Eligible(&'a str),
+    StatefulHandler,
+    MissingSyntheticFn,
+    UsesSpanOf,
+    UnsupportedNativeRunner,
+}
+
+/// Returns `true` iff function `fn_name` in `core` transitively calls
+/// [`CalleeTarget::Builtin`]`(`[`BuiltinOp::SpanOf`]`)`.
+#[must_use]
+pub fn fn_uses_span_of(core: &CoreProgram, fn_name: &str) -> bool {
+    let fns: BTreeMap<&str, &FnDecl> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    if !fns.contains_key(fn_name) {
+        return false;
+    }
+    let queries: BTreeMap<&str, &Expr> = core
+        .queries
+        .iter()
+        .map(|q| (q.name.as_str(), &q.body))
+        .collect();
+    let consts: BTreeMap<&str, &Expr> = core
+        .consts
+        .iter()
+        .map(|c| (c.name.as_str(), &c.value))
+        .collect();
+    let laws: BTreeMap<&str, &Expr> = core
+        .laws
+        .iter()
+        .map(|l| {
+            let body = match &l.body {
+                LawBody::Expr(e)
+                | LawBody::ForallVal { body: e, .. }
+                | LawBody::Steps { body: e, .. }
+                | LawBody::Runs { body: e, .. } => e,
+            };
+            (l.name.as_str(), body)
+        })
+        .collect();
+
+    let start = CallNode::Fn(fn_name.to_owned());
+    let mut visited = BTreeSet::from([start.clone()]);
+    let mut worklist = vec![start];
+
+    while let Some(node) = worklist.pop() {
+        let found = match &node {
+            CallNode::Fn(name) => fns.get(name.as_str()).is_some_and(|f| {
+                scan_expr_for_span_of(&f.body, &mut visited, &mut worklist)
+                    || f.requires
+                        .as_ref()
+                        .is_some_and(|req| scan_expr_for_span_of(req, &mut visited, &mut worklist))
+                    || f.decreases
+                        .as_ref()
+                        .is_some_and(|dec| scan_expr_for_span_of(dec, &mut visited, &mut worklist))
+            }),
+            CallNode::Query(name) => queries
+                .get(name.as_str())
+                .is_some_and(|body| scan_expr_for_span_of(body, &mut visited, &mut worklist)),
+            CallNode::Const(name) => consts
+                .get(name.as_str())
+                .is_some_and(|val| scan_expr_for_span_of(val, &mut visited, &mut worklist)),
+            CallNode::Law(name) => laws
+                .get(name.as_str())
+                .is_some_and(|body| scan_expr_for_span_of(body, &mut visited, &mut worklist)),
+        };
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+fn scan_expr_for_span_of(
+    expr: &Expr,
+    visited: &mut BTreeSet<CallNode>,
+    worklist: &mut Vec<CallNode>,
+) -> bool {
+    match expr {
+        Expr::Call { target, .. } => match target {
+            CalleeTarget::Builtin(BuiltinOp::SpanOf) => return true,
+            CalleeTarget::Fn(callee) => {
+                let next = CallNode::Fn(callee.clone());
+                if visited.insert(next.clone()) {
+                    worklist.push(next);
+                }
+            }
+            CalleeTarget::Query(callee) => {
+                let next = CallNode::Query(callee.clone());
+                if visited.insert(next.clone()) {
+                    worklist.push(next);
+                }
+            }
+            CalleeTarget::Law(callee) => {
+                let next = CallNode::Law(callee.clone());
+                if visited.insert(next.clone()) {
+                    worklist.push(next);
+                }
+            }
+            CalleeTarget::Mapping { mapping, dir } => {
+                let next = CallNode::Fn(format!("{mapping}{}", dir.suffix()));
+                if visited.insert(next.clone()) {
+                    worklist.push(next);
+                }
+            }
+            CalleeTarget::Grammar { .. } | CalleeTarget::Builtin(_) => {}
+        },
+        Expr::Const(name, _) => {
+            let next = CallNode::Const(name.clone());
+            if visited.insert(next.clone()) {
+                worklist.push(next);
+            }
+        }
+        _ => {}
+    }
+    let mut found = false;
+    for_each_child(expr, &mut |child| {
+        if !found && scan_expr_for_span_of(child, visited, worklist) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn expr_contains_span_of(expr: &Expr) -> bool {
+    if matches!(
+        expr,
+        Expr::Call {
+            target: CalleeTarget::Builtin(BuiltinOp::SpanOf),
+            ..
+        }
+    ) {
+        return true;
+    }
+    let mut found = false;
+    for_each_child(expr, &mut |child| {
+        if !found && expr_contains_span_of(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn program_contains_span_of(core: &CoreProgram) -> bool {
+    let mut found = false;
+    core.for_each_expr(|expr| {
+        if !found && expr_contains_span_of(expr) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn check_native_eligibility<'a>(
+    core: &CoreProgram,
+    handler: &ToolHandlerInfo,
+    rule: &'a ToolRuleInfo,
+) -> NativeEligibility<'a> {
+    if !handler.stateless {
+        return NativeEligibility::StatefulHandler;
+    }
+    let Some(fn_name) = rule.synthetic_fn.as_deref() else {
+        return NativeEligibility::MissingSyntheticFn;
+    };
+    if fn_uses_span_of(core, fn_name) {
+        return NativeEligibility::UsesSpanOf;
+    }
+    if !supports_native_json_fn(core, fn_name) {
+        return NativeEligibility::UnsupportedNativeRunner;
+    }
+    NativeEligibility::Eligible(fn_name)
+}
+
+/// Computes [`ToolBackendSupport`] for one rule of `handler` in `core`.
+#[must_use]
+pub fn rule_backend_support(
+    core: &CoreProgram,
+    handler: &ToolHandlerInfo,
+    rule: &ToolRuleInfo,
+) -> ToolBackendSupport {
+    let native = matches!(
+        check_native_eligibility(core, handler, rule),
+        NativeEligibility::Eligible(_)
+    );
+    let wasm = native && cfg!(feature = "wasm-hooks");
+    ToolBackendSupport {
+        core: true,
+        native,
+        wasm,
+    }
+}
+
+/// Builds a [`ToolHandlerDescriptorJson`] for an already-discovered handler.
+#[must_use]
+pub fn describe_discovered_handler(discovered: &DiscoveredToolHandler) -> ToolHandlerDescriptorJson {
+    let rules = discovered
+        .info
+        .rules
+        .iter()
+        .map(|rule| ToolRuleDescriptorJson {
+            name: rule.name.clone(),
+            synthetic_fn: rule.synthetic_fn.clone(),
+            params: rule.params.clone(),
+            ret_ty: rule.ret_ty.clone(),
+            backends: rule_backend_support(&discovered.core, &discovered.info, rule),
+        })
+        .collect();
+    ToolHandlerDescriptorJson {
+        tool: discovered.info.tool.clone(),
+        handler: discovered.info.handler.clone(),
+        stateless: discovered.info.stateless,
+        effects: discovered.info.effects.clone(),
+        rules,
+    }
+}
+
+/// Discovers all `pub` effect-implementing tool handlers across `[tools]` entries of the project
+/// at `path` (or only `only_tool` when given), enriched with per-rule [`ToolBackendSupport`].
+///
+/// Strictly loads `[tools]` entries and never scans World-1 `[package] entry`.
+///
+/// # Errors
+///
+/// Returns [`LangError`] if manifest or tool discovery/elaboration fails.
+pub fn describe_tool_handlers(
+    path: &Path,
+    only_tool: Option<&str>,
+) -> Result<Vec<ToolHandlerDescriptorJson>, LangError> {
+    let discovered = discover_project_tools(path, only_tool)?;
+    Ok(discovered.iter().map(describe_discovered_handler).collect())
+}
+
+fn extract_positional_args<'a>(
+    handler: &ToolHandlerInfo,
+    rule: &ToolRuleInfo,
+    args_json: &'a JsonValue,
+) -> Result<&'a [JsonValue], LangError> {
+    match args_json {
+        JsonValue::Array(items) => Ok(items.as_slice()),
+        JsonValue::Null if rule.params.is_empty() => Ok(&[]),
+        other if rule.params.len() == 1 => Ok(std::slice::from_ref(other)),
+        _ => Err(LangError::refusal(
+            "invalid-tool-args",
+            Span::default(),
+            format!(
+                "tool rule `{}::{}` expects a JSON array of {} positional argument(s)",
+                handler.handler,
+                rule.name,
+                rule.params.len()
+            ),
+        )),
+    }
+}
+
+fn parse_tapes_object<'a>(
+    handler: &ToolHandlerInfo,
+    tapes_json: Option<&'a JsonValue>,
+) -> Result<Option<&'a JsonMap<String, JsonValue>>, LangError> {
+    let Some(raw) = tapes_json else {
+        return Ok(None);
+    };
+    let Some(obj) = raw.as_object() else {
+        return Err(LangError::refusal(
+            "invalid-tool-tapes",
+            Span::default(),
+            format!(
+                "tapes for tool handler `{}` must be a JSON object",
+                handler.handler
+            ),
+        ));
+    };
+    Ok(Some(obj))
+}
+
+fn refuse_stateless_tapes(
+    handler: &ToolHandlerInfo,
+    tapes_obj: Option<&JsonMap<String, JsonValue>>,
+) -> Result<(), LangError> {
+    if let Some(obj) = tapes_obj
+        && let Some(first_key) = obj.keys().next()
+    {
+        return Err(LangError::refusal(
+            "unknown-tool-tape",
+            Span::default(),
+            format!(
+                "stateless tool handler `{}` has no tape `{first_key}`",
+                handler.handler
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn sandbox_refusal_error(
+    sandbox_label: &str,
+    handler: &ToolHandlerInfo,
+    rule_name: &str,
+    reason: NativeEligibility<'_>,
+) -> LangError {
+    let detail = match reason {
+        NativeEligibility::StatefulHandler => format!(
+            "{sandbox_label} sandbox refused for stateful handler `{}::{rule_name}`: \
+             {sandbox_label} execution only supports stateless handlers; use `--sandbox core` or `--sandbox auto`",
+            handler.handler
+        ),
+        NativeEligibility::MissingSyntheticFn => format!(
+            "{sandbox_label} sandbox refused for `{}::{rule_name}`: \
+             no synthesized stateless entry function is available",
+            handler.handler
+        ),
+        NativeEligibility::UsesSpanOf => format!(
+            "{sandbox_label} sandbox refused for `{}::{rule_name}`: \
+             rule transitively calls `span_of`, which requires CoreEval CST spans",
+            handler.handler
+        ),
+        NativeEligibility::UnsupportedNativeRunner => format!(
+            "{sandbox_label} sandbox refused for `{}::{rule_name}`: \
+             parameter types or grammar are not supported by the {sandbox_label} compiler path",
+            handler.handler
+        ),
+        NativeEligibility::Eligible(_) => unreachable!("called only for ineligible rules"),
+    };
+    LangError::refusal("tool-sandbox-refused", Span::default(), detail)
+}
+
+fn target_core_for_fn(core: &Arc<CoreProgram>, fn_name: &str) -> Result<Arc<CoreProgram>, LangError> {
+    let has_cst = !core.grammars.is_empty() || core.structs.iter().any(|s| s.name == "Cst");
+    if has_cst && program_contains_span_of(core) {
+        let sliced = core.try_slice(
+            &[(DeclNamespace::Value, fn_name.to_owned())],
+            SliceProfile::Native,
+        )?;
+        return Ok(Arc::new(sliced));
+    }
+    Ok(Arc::clone(core))
+}
+
+fn call_tool_rule_core_impl(
+    discovered: &DiscoveredToolHandler,
+    rule: &ToolRuleInfo,
+    args_slice: &[JsonValue],
+    tapes_obj: Option<&JsonMap<String, JsonValue>>,
+    limits: NormativeLimits,
+) -> Result<ToolCallOutcome, LangError> {
+    if discovered.info.stateless && rule.synthetic_fn.is_some() {
+        refuse_stateless_tapes(&discovered.info, tapes_obj)?;
+        let result = call_tool_rule_json(
+            &discovered.core,
+            &discovered.info,
+            &rule.name,
+            args_slice,
+            limits,
+        )?;
+        return Ok(ToolCallOutcome {
+            backend: "core".to_owned(),
+            result,
+            next_tapes: None,
+        });
+    }
+
+    let vals = json_args_to_vals(&discovered.core, &discovered.info, &rule.name, args_slice)?;
+    let init_tapes = match tapes_obj {
+        Some(obj) => Some(json_tapes_to_vals(&discovered.core, &discovered.info, obj)?),
+        None => None,
+    };
+    let stateful = call_stateful_tool_rule_core(
+        &discovered.core,
+        &discovered.info,
+        &rule.name,
+        &vals,
+        init_tapes,
+        None,
+        limits,
+    )?;
+    let next_tapes = JsonValue::Object(
+        stateful
+            .next_tapes
+            .iter()
+            .map(|(k, v)| (k.clone(), val_to_json(v)))
+            .collect(),
+    );
+    Ok(ToolCallOutcome {
+        backend: "core".to_owned(),
+        result: val_to_json(&stateful.returned),
+        next_tapes: Some(next_tapes),
+    })
+}
+
+fn call_tool_rule_native_impl(
+    discovered: &DiscoveredToolHandler,
+    rule: &ToolRuleInfo,
+    fn_name: &str,
+    args_slice: &[JsonValue],
+    tapes_obj: Option<&JsonMap<String, JsonValue>>,
+    limits: NormativeLimits,
+) -> Result<ToolCallOutcome, LangError> {
+    refuse_stateless_tapes(&discovered.info, tapes_obj)?;
+    let vals = json_args_to_vals(&discovered.core, &discovered.info, &rule.name, args_slice)?;
+    let target_core = target_core_for_fn(&discovered.core, fn_name)?;
+    let session = NativeJsonSession::compile(&target_core).map_err(|detail| LangError::Backend {
+        backend: "native",
+        detail,
+    })?;
+    if !session.supports_fn(fn_name) {
+        return Err(LangError::refusal(
+            "tool-sandbox-refused",
+            Span::default(),
+            format!(
+                "native sandbox does not expose entry `{fn_name}` for `{}::{}`",
+                discovered.info.handler, rule.name
+            ),
+        ));
+    }
+    let outcome = session
+        .invoke_fn_json(fn_name, &vals, limits)
+        .map_err(|detail| LangError::Backend {
+            backend: "native",
+            detail,
+        })?;
+    match outcome {
+        NativeJsonOutcome::Finished { value } => Ok(ToolCallOutcome {
+            backend: "native".to_owned(),
+            result: value,
+            next_tapes: None,
+        }),
+        NativeJsonOutcome::Refused { code, .. } => Err(LangError::refusal(
+            "tool-eval-refused",
+            Span::default(),
+            format!(
+                "tool rule `{}::{}` refused in native sandbox: {code}",
+                discovered.info.handler, rule.name
+            ),
+        )),
+        NativeJsonOutcome::Incomplete { reason } => Err(LangError::refusal(
+            "tool-eval-incomplete",
+            Span::default(),
+            format!(
+                "tool rule `{}::{}` did not complete in native sandbox: {reason}",
+                discovered.info.handler, rule.name
+            ),
+        )),
+        NativeJsonOutcome::Error { message } => Err(LangError::Backend {
+            backend: "native",
+            detail: message,
+        }),
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+fn call_tool_rule_wasm_impl(
+    discovered: &DiscoveredToolHandler,
+    rule: &ToolRuleInfo,
+    fn_name: &str,
+    args_slice: &[JsonValue],
+    tapes_obj: Option<&JsonMap<String, JsonValue>>,
+) -> Result<ToolCallOutcome, LangError> {
+    refuse_stateless_tapes(&discovered.info, tapes_obj)?;
+    let _validated = json_args_to_vals(&discovered.core, &discovered.info, &rule.name, args_slice)?;
+    let target_core = target_core_for_fn(&discovered.core, fn_name)?;
+    let provider = super::ide_wasm::WasmComponentIdeProvider::new(
+        target_core,
+        None,
+        discovered.info.handler.clone(),
+    )
+    .with_strict_sandbox(true);
+    let cancel = CancelToken::new();
+    let result = provider
+        .eval_query(fn_name, args_slice, &cancel)
+        .map_err(|err| match err {
+            IdeProviderError::BudgetExceeded(reason) => LangError::refusal(
+                "tool-eval-incomplete",
+                Span::default(),
+                format!(
+                    "tool rule `{}::{}` did not complete in wasm sandbox: {reason}",
+                    discovered.info.handler, rule.name
+                ),
+            ),
+            IdeProviderError::SpecError(msg) => LangError::refusal(
+                "tool-eval-refused",
+                Span::default(),
+                format!(
+                    "tool rule `{}::{}` refused in wasm sandbox: {msg}",
+                    discovered.info.handler, rule.name
+                ),
+            ),
+            IdeProviderError::Unsupported(msg) => LangError::refusal(
+                "tool-sandbox-refused",
+                Span::default(),
+                msg,
+            ),
+            IdeProviderError::Cancelled => LangError::refusal(
+                "tool-eval-cancelled",
+                Span::default(),
+                format!(
+                    "tool rule `{}::{}` cancelled in wasm sandbox",
+                    discovered.info.handler, rule.name
+                ),
+            ),
+            IdeProviderError::SoundnessFault(reason) => LangError::refusal(
+                "tool-eval-soundness-fault",
+                Span::default(),
+                format!(
+                    "tool rule `{}::{}` soundness fault in wasm sandbox: {reason}",
+                    discovered.info.handler, rule.name
+                ),
+            ),
+        })?;
+    if !provider.ran_in_wasm() {
+        return Err(LangError::Backend {
+            backend: "wasm",
+            detail: format!(
+                "wasm sandbox invariant violated: `{}::{}` did not execute inside Wasmtime",
+                discovered.info.handler, rule.name
+            ),
+        });
+    }
+    Ok(ToolCallOutcome {
+        backend: "wasm".to_owned(),
+        result,
+        next_tapes: None,
+    })
+}
+
+#[cfg(not(feature = "wasm-hooks"))]
+fn call_tool_rule_wasm_impl(
+    discovered: &DiscoveredToolHandler,
+    rule: &ToolRuleInfo,
+    _fn_name: &str,
+    _args_slice: &[JsonValue],
+    _tapes_obj: Option<&JsonMap<String, JsonValue>>,
+) -> Result<ToolCallOutcome, LangError> {
+    Err(LangError::refusal(
+        "tool-sandbox-refused",
+        Span::default(),
+        format!(
+            "wasm sandbox refused for `{}::{}`: `--sandbox wasm` requires building with `--features wasm-hooks`",
+            discovered.info.handler, rule.name
+        ),
+    ))
+}
+
+/// Invokes `rule_name` on `discovered` under the requested [`ToolSandbox`] and [`NormativeLimits`].
+///
+/// - [`ToolSandbox::Core`] executes via `CoreEval` (both stateless and stateful handlers).
+/// - [`ToolSandbox::Native`] compiles and invokes the synthesized stateless function via
+///   `native_runner`, refusing stateful handlers or `span_of`-calling rules without silent fallback.
+/// - [`ToolSandbox::Wasm`] compiles and invokes the synthesized stateless function inside Wasmtime
+///   via the `ide_wasm` WebAssembly Component pipeline, refusing stateful handlers or `span_of`
+///   rules without silent fallback.
+/// - [`ToolSandbox::Auto`] selects `Native` when eligible and stateless, else `Core`, always
+///   reporting the exact backend that executed in [`ToolCallOutcome::backend`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on unknown rule, invalid JSON arguments/tapes, strict sandbox refusal,
+/// compilation failure, or runtime refusal/budget exhaustion.
+pub fn call_tool_rule(
+    discovered: &DiscoveredToolHandler,
+    rule_name: &str,
+    args_json: &JsonValue,
+    tapes_json: Option<&JsonValue>,
+    sandbox: ToolSandbox,
+    limits: NormativeLimits,
+) -> Result<ToolCallOutcome, LangError> {
+    let Some(rule) = discovered.info.rules.iter().find(|r| r.name == rule_name) else {
+        return Err(LangError::refusal(
+            "unknown-tool-rule",
+            Span::default(),
+            format!(
+                "tool handler `{}` has no callable rule `{rule_name}`",
+                discovered.info.handler
+            ),
+        ));
+    };
+    let args_slice = extract_positional_args(&discovered.info, rule, args_json)?;
+    let tapes_obj = parse_tapes_object(&discovered.info, tapes_json)?;
+
+    match sandbox {
+        ToolSandbox::Core => {
+            call_tool_rule_core_impl(discovered, rule, args_slice, tapes_obj, limits)
+        }
+        ToolSandbox::Native => {
+            match check_native_eligibility(&discovered.core, &discovered.info, rule) {
+                NativeEligibility::Eligible(fn_name) => call_tool_rule_native_impl(
+                    discovered, rule, fn_name, args_slice, tapes_obj, limits,
+                ),
+                ineligible => Err(sandbox_refusal_error(
+                    "native",
+                    &discovered.info,
+                    rule_name,
+                    ineligible,
+                )),
+            }
+        }
+        ToolSandbox::Wasm => {
+            match check_native_eligibility(&discovered.core, &discovered.info, rule) {
+                NativeEligibility::Eligible(fn_name) => {
+                    call_tool_rule_wasm_impl(discovered, rule, fn_name, args_slice, tapes_obj)
+                }
+                ineligible => Err(sandbox_refusal_error(
+                    "wasm",
+                    &discovered.info,
+                    rule_name,
+                    ineligible,
+                )),
+            }
+        }
+        ToolSandbox::Auto => {
+            match check_native_eligibility(&discovered.core, &discovered.info, rule) {
+                NativeEligibility::Eligible(fn_name) => call_tool_rule_native_impl(
+                    discovered, rule, fn_name, args_slice, tapes_obj, limits,
+                ),
+                _ => call_tool_rule_core_impl(discovered, rule, args_slice, tapes_obj, limits),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kayo_lang_eval::lang::tool_registry::select_handler_for_effect;
+    use serde_json::json;
+
+    const AUDIT_TOOL_SRC: &str = r#"
+pub effect Audit {
+    fn audit(label: Str, count: U64) -> Str;
+    fn check_span(src: Str) -> U64;
+}
+
+fn do_audit(label: Str, count: U64) -> Str {
+    if count == 0 {
+        Str::concat(label, ":empty")
+    } else {
+        Str::concat(label, ":ok")
+    }
+}
+
+fn helper_span(src: Str) -> U64 {
+    let sp = span_of(src);
+    sp.start + sp.end
+}
+
+fn do_check_span(src: Str) -> U64 {
+    helper_span(src)
+}
+
+pub machine ToyAudit : Audit {
+    rule audit = do_audit;
+    rule check_span = do_check_span;
+}
+
+machine PrivateAudit : Audit {
+    rule audit = do_audit;
+    rule check_span = do_check_span;
+}
+"#;
+
+    const STATEFUL_COUNTER_SRC: &str = r"
+pub effect Counter {
+    fn bump(delta: U64) -> U64;
+}
+
+pub machine StatefulCounter : Counter {
+    tapes { count: U64 }
+    rule bump(delta: U64) -> U64 { count: c => c + delta } where { c + delta }
+}
+";
+
+    const WORLD1_MAIN_SRC: &str = r"
+pub effect World1Only {
+    fn ping(x: U64) -> U64;
+}
+fn id_u64(x: U64) -> U64 { x }
+pub machine World1Handler : World1Only {
+    rule ping = id_u64;
+}
+";
+
+    fn write_test_project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"tool-provider-test\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\naudit = \"tools/audit.kayo\"\ncounter = \"tools/counter.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(dir.path().join("src/main.kayo"), WORLD1_MAIN_SRC)
+            .expect("write src/main.kayo");
+        std::fs::write(dir.path().join("tools/audit.kayo"), AUDIT_TOOL_SRC)
+            .expect("write tools/audit.kayo");
+        std::fs::write(dir.path().join("tools/counter.kayo"), STATEFUL_COUNTER_SRC)
+            .expect("write tools/counter.kayo");
+        dir
+    }
+
+    #[test]
+    fn describe_tool_handlers_reports_per_rule_backends_and_hides_private_and_world1() {
+        let dir = write_test_project();
+        let descs = describe_tool_handlers(dir.path(), None).expect("describe_tool_handlers");
+
+        let names: Vec<&str> = descs.iter().map(|d| d.handler.as_str()).collect();
+        assert_eq!(names, vec!["ToyAudit", "StatefulCounter"]);
+
+        let audit = &descs[0];
+        assert!(audit.stateless);
+        let audit_rule = audit
+            .rules
+            .iter()
+            .find(|r| r.name == "audit")
+            .expect("audit rule");
+        assert!(audit_rule.backends.core);
+        assert!(audit_rule.backends.native);
+        assert_eq!(audit_rule.backends.wasm, cfg!(feature = "wasm-hooks"));
+
+        let span_rule = audit
+            .rules
+            .iter()
+            .find(|r| r.name == "check_span")
+            .expect("check_span rule");
+        assert!(span_rule.backends.core);
+        assert!(
+            !span_rule.backends.native,
+            "transitive span_of must disable native backend"
+        );
+        assert!(
+            !span_rule.backends.wasm,
+            "transitive span_of must disable wasm backend"
+        );
+
+        let counter = &descs[1];
+        assert!(!counter.stateless);
+        assert_eq!(
+            counter.rules[0].backends,
+            ToolBackendSupport {
+                core: true,
+                native: false,
+                wasm: false,
+            }
+        );
+    }
+
+    #[test]
+    fn stateless_handler_executes_identically_across_core_native_auto_and_wasm() {
+        let dir = write_test_project();
+        let discovered = discover_project_tools(dir.path(), Some("audit")).expect("discover");
+        let handler =
+            select_handler_for_effect(&discovered, "Audit", None).expect("select Audit handler");
+        let args = json!(["kayo", 3]);
+
+        let core_out = call_tool_rule(
+            handler,
+            "audit",
+            &args,
+            None,
+            ToolSandbox::Core,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("core call");
+        assert_eq!(core_out.backend, "core");
+        assert_eq!(core_out.result, json!("kayo:ok"));
+        assert_eq!(core_out.next_tapes, None);
+
+        let native_out = call_tool_rule(
+            handler,
+            "audit",
+            &args,
+            None,
+            ToolSandbox::Native,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("native call");
+        assert_eq!(native_out.backend, "native");
+        assert_eq!(native_out.result, core_out.result);
+        assert_eq!(native_out.next_tapes, None);
+
+        let auto_out = call_tool_rule(
+            handler,
+            "audit",
+            &args,
+            None,
+            ToolSandbox::Auto,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("auto call");
+        assert_eq!(auto_out.backend, "native");
+        assert_eq!(auto_out.result, core_out.result);
+
+        #[cfg(feature = "wasm-hooks")]
+        {
+            let wasm_out = call_tool_rule(
+                handler,
+                "audit",
+                &args,
+                None,
+                ToolSandbox::Wasm,
+                NormativeLimits::DEFAULT,
+            )
+            .expect("strict wasm call");
+            assert_eq!(wasm_out.backend, "wasm");
+            assert_eq!(wasm_out.result, core_out.result);
+            assert_eq!(wasm_out.next_tapes, None);
+        }
+
+        #[cfg(not(feature = "wasm-hooks"))]
+        {
+            let err = call_tool_rule(
+                handler,
+                "audit",
+                &args,
+                None,
+                ToolSandbox::Wasm,
+                NormativeLimits::DEFAULT,
+            )
+            .expect_err("strict wasm without wasm-hooks must refuse");
+            assert!(
+                err.to_string().contains("wasm-hooks"),
+                "expected wasm-hooks refusal, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn stateful_handler_runs_in_core_and_auto_and_refuses_strict_native_and_wasm() {
+        let dir = write_test_project();
+        let discovered = discover_project_tools(dir.path(), Some("counter")).expect("discover");
+        let handler = select_handler_for_effect(&discovered, "Counter", None)
+            .expect("select Counter handler");
+
+        let core_out = call_tool_rule(
+            handler,
+            "bump",
+            &json!([5]),
+            Some(&json!({ "count": 10 })),
+            ToolSandbox::Core,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("stateful core call");
+        assert_eq!(core_out.backend, "core");
+        assert_eq!(core_out.result, json!(15));
+        assert_eq!(core_out.next_tapes, Some(json!({ "count": 15 })));
+
+        let auto_out = call_tool_rule(
+            handler,
+            "bump",
+            &json!([7]),
+            None,
+            ToolSandbox::Auto,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("stateful auto call routes to core");
+        assert_eq!(auto_out.backend, "core");
+        assert_eq!(auto_out.result, json!(7));
+        assert_eq!(auto_out.next_tapes, Some(json!({ "count": 7 })));
+
+        let native_err = call_tool_rule(
+            handler,
+            "bump",
+            &json!([5]),
+            None,
+            ToolSandbox::Native,
+            NormativeLimits::DEFAULT,
+        )
+        .expect_err("strict native must refuse stateful handler");
+        assert!(
+            native_err.to_string().contains("stateful"),
+            "expected stateful refusal error, got: {native_err}"
+        );
+
+        let wasm_err = call_tool_rule(
+            handler,
+            "bump",
+            &json!([5]),
+            None,
+            ToolSandbox::Wasm,
+            NormativeLimits::DEFAULT,
+        )
+        .expect_err("strict wasm must refuse stateful handler");
+        assert!(
+            wasm_err.to_string().contains("stateful"),
+            "expected stateful refusal error, got: {wasm_err}"
+        );
+    }
+
+    #[test]
+    fn span_of_rule_runs_in_core_and_auto_and_refuses_strict_native_and_wasm() {
+        let dir = write_test_project();
+        let discovered = discover_project_tools(dir.path(), Some("audit")).expect("discover");
+        let handler =
+            select_handler_for_effect(&discovered, "Audit", None).expect("select Audit handler");
+
+        let core_out = call_tool_rule(
+            handler,
+            "check_span",
+            &json!(["hello"]),
+            None,
+            ToolSandbox::Core,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("span_of core call");
+        assert_eq!(core_out.backend, "core");
+        assert_eq!(core_out.result, json!(0));
+
+        let auto_out = call_tool_rule(
+            handler,
+            "check_span",
+            &json!(["hello"]),
+            None,
+            ToolSandbox::Auto,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("span_of auto call routes to core");
+        assert_eq!(auto_out.backend, "core");
+        assert_eq!(auto_out.result, json!(0));
+
+        let native_err = call_tool_rule(
+            handler,
+            "check_span",
+            &json!(["hello"]),
+            None,
+            ToolSandbox::Native,
+            NormativeLimits::DEFAULT,
+        )
+        .expect_err("strict native must refuse span_of rule");
+        assert!(
+            native_err.to_string().contains("span_of"),
+            "expected span_of refusal, got: {native_err}"
+        );
+
+        let wasm_err = call_tool_rule(
+            handler,
+            "check_span",
+            &json!(["hello"]),
+            None,
+            ToolSandbox::Wasm,
+            NormativeLimits::DEFAULT,
+        )
+        .expect_err("strict wasm must refuse span_of rule");
+        assert!(
+            wasm_err.to_string().contains("span_of"),
+            "expected span_of refusal, got: {wasm_err}"
+        );
+    }
+}
