@@ -58,8 +58,13 @@ impl Project {
     }
     fn build(&self) -> String {
         let start = Instant::now();
-        let out = kayo_process::run(&ProcessSpec::new("lake").current_dir(&self.0).arg("build"))
-            .expect("lake build");
+        let out = kayo_process::run(
+            &ProcessSpec::new("lake")
+                .current_dir(&self.0)
+                .arg("build")
+                .timeout(std::time::Duration::from_secs(300)),
+        )
+        .expect("lake build");
         eprintln!(
             "{} build {:?}\n{}",
             self.0.display(),
