@@ -1,0 +1,46 @@
+effect Mem {
+    fn read(addr: U16) -> U8;
+}
+
+machine Ram {
+    tapes {
+        cells: List<U8>,
+    }
+
+    states {
+        On,
+        terminal Off,
+    }
+
+    rule read(addr: U16) -> U8: On -> On {
+        cells: r,
+    } where {
+        List::get_or(r, U16::to_u64(addr), 0)
+    }
+}
+
+machine Cpu [Mem] {
+    tapes {
+        a: U8,
+    }
+
+    rule step() {
+        a: _ => v,
+    } where {
+        let v = Mem::read(0);
+    }
+}
+
+machine Board {
+    tapes {
+        cpu: Cpu,
+        ram: Ram,
+    }
+
+    rule cycle() {
+        cpu: c => c1,
+        ram: m => m1,
+    } where {
+        let (c1, m1) = handle c.step() with Mem => m;
+    }
+}

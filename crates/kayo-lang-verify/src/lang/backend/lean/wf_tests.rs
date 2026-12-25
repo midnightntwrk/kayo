@@ -340,19 +340,21 @@ fn a_pool_or_trace_of_a_restricted_machine_is_one_of_the_machine() {
     let conn = || TypeExpr::Named("Conn".to_owned(), Vec::new());
     let pool = |m| TypeExpr::Pool(Box::new(m));
     let trace = |m| TypeExpr::Trace(Box::new(m));
+    let first =
+        "query last(t: Trace<Conn>, p: Pool<Conn>) -> U8 { List::fold(t, 0, |a, s| s.tapes.n) }\n";
+    let core = core(&[CONN, first]);
     for m in [conn(), conn_open()] {
-        assert_eq!(lean_type(&trace(m.clone())), "(List ConnStepRec)");
-        assert_eq!(lean_type(&pool(m.clone())), lean_type(&pool(conn())));
-        assert!(!lean_type(&pool(m.clone())).contains("KayoMap"));
+        assert_eq!(lean_type(&core, &trace(m.clone())), "(List ConnStepRec)");
+        assert_eq!(
+            lean_type(&core, &pool(m.clone())),
+            lean_type(&core, &pool(conn()))
+        );
+        assert!(!lean_type(&core, &pool(m.clone())).contains("KayoMap"));
         assert!(matches!(
             refusals(&with_tape(pool(m)), LeanProfile::Refine),
             LeanUnsupported::MachinePoolTape(_)
         ));
     }
-
-    let first =
-        "query last(t: Trace<Conn>, p: Pool<Conn>) -> U8 { List::fold(t, 0, |a, s| s.tapes.n) }\n";
-    let core = core(&[CONN, first]);
     let edited = core
         .try_reseal(|p| {
             p.queries[0].params[0].ty = trace(conn_open());

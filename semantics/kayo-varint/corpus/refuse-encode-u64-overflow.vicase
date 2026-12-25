@@ -1,0 +1,2 @@
+// Decimal input exceeding U64::MAX (2^64) refused cleanly during encode.
+encode 18446744073709551616

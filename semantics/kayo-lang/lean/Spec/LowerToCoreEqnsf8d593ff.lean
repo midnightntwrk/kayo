@@ -9,6 +9,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 
 theorem variant_sig_zero (vd : KVariantDecl) (nats : (KayoMap String Int)) :
     __kayo_fn_variant_sig_fuel 0 vd nats = .timeout := rfl

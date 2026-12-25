@@ -928,7 +928,7 @@ theorem at_ok (ih : ExprOk k) {a : KExpr} {n : Int} (lit : a = .IntLit n ∨ a =
     (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
     (hs : KayoProg.run (__kayo_body_eval_expr_eff (.Inst [.Int] a) w env effs)
       (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
-    IrEvals (CoreIr.expr c) ienv iw out.1 := by
+    IrEvals c ienv iw out.1 := by
   have frag : FragExpr a := by
     rcases lit with rfl | rfl
     · exact .int n

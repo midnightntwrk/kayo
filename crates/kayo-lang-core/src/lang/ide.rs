@@ -13,8 +13,11 @@ use std::sync::{Arc, OnceLock};
 use kayo_cas_core::ArtifactCache;
 use serde::{Deserialize, Serialize};
 
-use crate::lang::ast::{Program, TopItem};
-use crate::lang::check::check_and_elaborate;
+use crate::lang::ast::{
+    ElseItem, Expr, GenericParam, GrammarItem, GrammarItemDecl, HookBind, LawBody, LawDecl,
+    MachineItem, Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat, TopItem, WhereClause,
+};
+use crate::lang::check::{check_and_elaborate, check_and_elaborate_with_options};
 use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::cst::{
@@ -28,6 +31,7 @@ pub use crate::lang::ide_contract::{
     IdeRelatedInfo, IdeSemanticOutput, IdeSemanticProvider, IdeVerifyOverlayProvider,
     TryLawRequest, TryLawVerdict,
 };
+use crate::lang::desugar::desugar_program;
 use crate::lang::diagnostics::lookup_diagnostic;
 use crate::lang::fmt::{
     FormatError, LintTextEdit, format_kayo_range_from_parsed, format_kayo_resilient_from_parsed,
@@ -35,7 +39,8 @@ use crate::lang::fmt::{
 };
 use crate::lang::parser::parse_program;
 use crate::lang::resolve::{
-    LocalBinderSite, OccurrenceKind, ResolvedIndex, ResolvedOccurrence, ResolvedTarget,
+    Declarations, LocalBinderSite, OccurrenceKind, ResolvedIndex, ResolvedOccurrence,
+    ResolvedTarget, collect_field_pat_spans, collect_pat_spans, resolve as resolve_program_strict,
     resolve_program_index,
 };
 use crate::lang::span::{LangError, Span};
@@ -1055,9 +1060,11 @@ impl WorkspaceEngine {
         };
 
         let mut raw_edits: BTreeMap<String, BTreeMap<(usize, usize), String>> = BTreeMap::new();
+        let mut shorthand_edits: BTreeMap<String, BTreeMap<(usize, usize), usize>> =
+            BTreeMap::new();
         let mut cache = BTreeMap::new();
 
-        match &target {
+        let subject = match &target {
             ResolvedTarget::Local { name, def_span } => {
                 let mut seen_narrowed = BTreeSet::new();
                 let binder_key = (
@@ -1071,7 +1078,8 @@ impl WorkspaceEngine {
                         "cannot safely rename `{name}`: binding is not a tracked local binder"
                     ));
                 };
-                for &site in sites {
+                let mut first_site_shorthand_span = None;
+                for (site_idx, &site) in sites.iter().enumerate() {
                     let Some(((ds, de), expand_shorthand)) =
                         narrow_local_binder(&doc.text, site, name)
                     else {
@@ -1085,6 +1093,13 @@ impl WorkspaceEngine {
                         ));
                     }
                     let replacement = if expand_shorthand {
+                        if site_idx == 0 {
+                            first_site_shorthand_span = Some((ds, de));
+                        }
+                        shorthand_edits
+                            .entry(doc.uri.clone())
+                            .or_default()
+                            .insert((ds, de), name.len() + 2);
                         format!("{name}: {new_name}")
                     } else {
                         new_name.to_owned()
@@ -1111,6 +1126,10 @@ impl WorkspaceEngine {
                         ));
                     }
                     let replacement = if expand_shorthand {
+                        shorthand_edits
+                            .entry(doc.uri.clone())
+                            .or_default()
+                            .insert((s, e), name.len() + 2);
                         format!("{name}: {new_name}")
                     } else {
                         new_name.to_owned()
@@ -1120,6 +1139,12 @@ impl WorkspaceEngine {
                         .or_default()
                         .insert((s, e), replacement);
                 }
+                RenameSubject::Local {
+                    uri: doc.uri.clone(),
+                    old_name: name.clone(),
+                    def_span: *def_span,
+                    first_site_shorthand_span,
+                }
             }
             ResolvedTarget::Decl {
                 module,
@@ -1127,20 +1152,22 @@ impl WorkspaceEngine {
                 name,
                 def_span,
             } => {
+                let doc_program = doc.linked_program.as_ref().unwrap_or(&doc.partial_program);
+                let source_name = doc_program.decl_modules.source_name(name).into_owned();
                 if *namespace == DeclNamespace::LawGroup {
                     return Err(format!(
-                        "cannot safely rename `law_group` `{name}`: law_group references are not tracked for rename"
+                        "cannot safely rename `law_group` `{source_name}`: law_group references are not tracked for rename"
                     ));
                 }
                 let Some(site) = def_site(doc, module) else {
-                    return Err(format!("cannot locate definition site for `{name}`"));
+                    return Err(format!("cannot locate definition site for `{source_name}`"));
                 };
                 if let DefSite::File(site_path) = &site {
                     if let Some(def_doc) = self.open_doc_at(site_path)
                         && doc_has_blocking_errors(def_doc)
                     {
                         return Err(format!(
-                            "cannot safely rename `{name}`: defining document `{}` has parse, link, or resolution errors",
+                            "cannot safely rename `{source_name}`: defining document `{}` has parse, link, or resolution errors",
                             def_doc.uri
                         ));
                     }
@@ -1150,6 +1177,10 @@ impl WorkspaceEngine {
                         .and_then(std::ffi::OsStr::to_str)
                         .unwrap_or("");
                     for other in self.docs.values() {
+                        let other_program = other
+                            .linked_program
+                            .as_ref()
+                            .unwrap_or(&other.partial_program);
                         let is_dependent = other
                             .link
                             .module_files
@@ -1164,7 +1195,7 @@ impl WorkspaceEngine {
                                         name: n,
                                         ..
                                     } if ns == namespace
-                                        && n == name
+                                        && other_program.decl_modules.source_name(n) == source_name
                                         && def_site(other, m).as_ref() == Some(&site)
                                 )
                             })
@@ -1176,7 +1207,7 @@ impl WorkspaceEngine {
                                 && other.text.contains(module_stem));
                         if is_dependent && doc_has_blocking_errors(other) {
                             return Err(format!(
-                                "cannot safely rename `{name}`: open dependent `{}` has parse, link, or resolution errors",
+                                "cannot safely rename `{source_name}`: open dependent `{}` has parse, link, or resolution errors",
                                 other.uri
                             ));
                         }
@@ -1184,21 +1215,37 @@ impl WorkspaceEngine {
                 }
                 self.cache_site(&site, &mut cache);
                 let Some(def_view) = self.site_view(&site, &cache) else {
-                    return Err(format!("cannot read defining document for `{name}`"));
+                    return Err(format!("cannot read defining document for `{source_name}`"));
                 };
-                let Some((ds, de)) = decl_name_span(def_view.text, *def_span, *namespace, name)
+                let def_uri = def_view.uri.to_owned();
+                if let DefSite::File(site_path) = &site {
+                    let key = (*namespace, source_name.clone());
+                    let is_pub = self.open_doc_at(site_path).map_or_else(
+                        || parse_program(def_view.text).is_ok_and(|p| p.pub_decls.contains(&key)),
+                        |d| d.partial_program.pub_decls.contains(&key),
+                    );
+                    if is_pub {
+                        self.check_closed_disk_importers(site_path, &source_name)?;
+                    }
+                }
+                let Some((ds, de)) =
+                    decl_name_span(def_view.text, *def_span, *namespace, &source_name)
                 else {
                     return Err(format!(
-                        "cannot safely rename `{name}`: definition span does not contain an exact `{name}` declaration header"
+                        "cannot safely rename `{source_name}`: definition span does not contain an exact `{source_name}` declaration header"
                     ));
                 };
                 raw_edits
-                    .entry(def_view.uri.to_owned())
+                    .entry(def_uri.clone())
                     .or_default()
                     .insert((ds, de), new_name.to_owned());
 
                 let others = self.docs.values().filter(|d| d.uri != doc.uri);
                 for holder in std::iter::once(doc).chain(others) {
+                    let holder_program = holder
+                        .linked_program
+                        .as_ref()
+                        .unwrap_or(&holder.partial_program);
                     let mut holder_seen = BTreeSet::new();
                     for occ in &holder.resolved.occurrences {
                         let ResolvedTarget::Decl {
@@ -1211,40 +1258,44 @@ impl WorkspaceEngine {
                             continue;
                         };
                         if ns != namespace
-                            || n != name
+                            || holder_program.decl_modules.source_name(n) != source_name
                             || def_site(holder, m).as_ref() != Some(&site)
                         {
                             continue;
                         }
                         let Some(occ_site) = def_site(holder, &occ.module) else {
                             return Err(format!(
-                                "cannot safely rename `{name}`: missing site for occurrence module `{}`",
+                                "cannot safely rename `{source_name}`: missing site for occurrence module `{}`",
                                 occ.module
                             ));
                         };
                         self.cache_site(&occ_site, &mut cache);
                         let Some(view) = self.site_view(&occ_site, &cache) else {
                             return Err(format!(
-                                "cannot safely rename `{name}`: cannot read source for occurrence module `{}`",
+                                "cannot safely rename `{source_name}`: cannot read source for occurrence module `{}`",
                                 occ.module
                             ));
                         };
                         let Some(((s, e), expand_shorthand)) =
-                            narrow_occurrence(view.text, occ, name)
+                            narrow_occurrence(view.text, occ, &source_name)
                         else {
                             return Err(format!(
-                                "cannot safely rename `{name}`: occurrence in `{}` cannot be narrowed uniquely to `{name}`",
+                                "cannot safely rename `{source_name}`: occurrence in `{}` cannot be narrowed uniquely to `{source_name}`",
                                 view.uri
                             ));
                         };
                         if !holder_seen.insert((view.uri.to_owned(), s, e)) {
                             return Err(format!(
-                                "cannot safely rename `{name}`: multiple occurrences in `{}` narrow to the same token",
+                                "cannot safely rename `{source_name}`: multiple occurrences in `{}` narrow to the same token",
                                 view.uri
                             ));
                         }
                         let replacement = if expand_shorthand {
-                            format!("{name}: {new_name}")
+                            shorthand_edits
+                                .entry(view.uri.to_owned())
+                                .or_default()
+                                .insert((s, e), source_name.len() + 2);
+                            format!("{source_name}: {new_name}")
                         } else {
                             new_name.to_owned()
                         };
@@ -1253,15 +1304,20 @@ impl WorkspaceEngine {
                             && prev != &replacement
                         {
                             return Err(format!(
-                                "cannot safely rename `{name}`: conflicting edits at the same span in `{}`",
+                                "cannot safely rename `{source_name}`: conflicting edits at the same span in `{}`",
                                 view.uri
                             ));
                         }
                         entry.insert((s, e), replacement);
                     }
                 }
+                RenameSubject::Decl {
+                    def_uri,
+                    namespace: *namespace,
+                    old_name: source_name,
+                }
             }
-        }
+        };
 
         let cursor_in_origin_edit = raw_edits.get(&doc.uri).is_some_and(|spans| {
             spans
@@ -1272,8 +1328,11 @@ impl WorkspaceEngine {
             return Err("no renameable symbol at position".to_owned());
         }
 
+        let mut edited_texts: BTreeMap<String, String> = BTreeMap::new();
+        let mut edited_programs: BTreeMap<String, Program> = BTreeMap::new();
+        let mut edit_maps: BTreeMap<String, EditOffsetMap> = BTreeMap::new();
         let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
-        for (edit_uri, spans) in raw_edits {
+        for (edit_uri, spans) in &raw_edits {
             let mut prev_end: Option<usize> = None;
             for &(s, e) in spans.keys() {
                 if let Some(pe) = prev_end
@@ -1287,7 +1346,7 @@ impl WorkspaceEngine {
             }
             let view = self
                 .docs
-                .get(&edit_uri)
+                .get(edit_uri)
                 .map(|d| SourceView {
                     uri: &d.uri,
                     text: &d.text,
@@ -1295,7 +1354,7 @@ impl WorkspaceEngine {
                     symbols: &d.symbols,
                 })
                 .or_else(|| {
-                    cache.values().find(|d| d.uri == edit_uri).map(|d| SourceView {
+                    cache.values().find(|d| &d.uri == edit_uri).map(|d| SourceView {
                         uri: &d.uri,
                         text: &d.text,
                         index: &d.index,
@@ -1303,19 +1362,627 @@ impl WorkspaceEngine {
                     })
                 })
                 .ok_or_else(|| format!("missing source view for `{edit_uri}`"))?;
-            let edited = apply_byte_edits(view.text, &spans);
-            if let Err(err) = parse_program(&edited) {
+            let edited = apply_byte_edits(view.text, spans);
+            let parsed = parse_program(&edited).map_err(|err| {
+                format!("cannot safely rename: edited `{edit_uri}` fails to parse: {err}")
+            })?;
+            edit_maps.insert(
+                edit_uri.clone(),
+                EditOffsetMap::new(spans, shorthand_edits.get(edit_uri)),
+            );
+            edited_texts.insert(edit_uri.clone(), edited);
+            edited_programs.insert(edit_uri.clone(), parsed);
+            let list = spans
+                .iter()
+                .map(|(&(s, e), rep)| (view.range(s, e), rep.clone()))
+                .collect();
+            edits_by_uri.insert(edit_uri.clone(), list);
+        }
+
+        self.validate_rename_semantics(
+            &subject,
+            new_name,
+            &edited_texts,
+            &edited_programs,
+            &edit_maps,
+            &cache,
+        )?;
+
+        Ok(edits_by_uri)
+    }
+
+    fn canonical_module_uri(&self, link: &WorkspaceLink, doc_uri: &str, module: &str) -> String {
+        if module == link.root_module {
+            return doc_uri.to_owned();
+        }
+        if let Some(path) = link.module_files.get(module) {
+            if let Some(open) = self.open_doc_at(path) {
+                return open.uri.clone();
+            }
+            return file_uri_from_path(path);
+        }
+        format!("module:{module}")
+    }
+
+    fn check_closed_disk_importers(&self, site_path: &Path, old_name: &str) -> Result<(), String> {
+        if !site_path.is_file() {
+            return Ok(());
+        }
+        let mut watched: BTreeSet<PathBuf> = BTreeSet::new();
+        watched.insert(site_path.to_path_buf());
+        loop {
+            let mut added = false;
+            for open in self.docs.values() {
+                let Some(open_path) = open.link.path.as_deref() else {
+                    continue;
+                };
+                if watched.contains(open_path) {
+                    continue;
+                }
+                let open_dir = open_path.parent().unwrap_or_else(|| Path::new("."));
+                let reexports = open.partial_program.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        TopItem::Import {
+                            is_pub: true,
+                            package: None,
+                            module,
+                            names,
+                            ..
+                        } if (names.is_empty() || names.iter().any(|n| n == old_name))
+                            && watched.contains(&canonical_or_raw(
+                                &open_dir.join(format!("{module}.kayo")),
+                            ))
+                    )
+                });
+                if reexports {
+                    watched.insert(open_path.to_path_buf());
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+
+        let candidates = self.collect_closed_kayo_candidates(site_path);
+        for cand in candidates {
+            let canon = canonical_or_raw(&cand);
+            if watched.contains(&canon) || self.open_doc_at(&canon).is_some() {
+                continue;
+            }
+            self.check_closed_candidate(&canon, &watched, old_name)?;
+        }
+        Ok(())
+    }
+
+    fn check_closed_candidate(
+        &self,
+        canon: &Path,
+        watched: &BTreeSet<PathBuf>,
+        old_name: &str,
+    ) -> Result<(), String> {
+        let Ok(text) = std::fs::read_to_string(canon) else {
+            return Ok(());
+        };
+        if !text.contains("import") {
+            return Ok(());
+        }
+        if let Ok(prog) = parse_program(&text) {
+            let cand_dir = canon.parent().unwrap_or_else(|| Path::new("."));
+            for item in &prog.items {
+                let TopItem::Import {
+                    package,
+                    module,
+                    names,
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                if !names.is_empty() && !names.iter().any(|n| n == old_name) {
+                    continue;
+                }
+                if package.is_none() {
+                    let target = canonical_or_raw(&cand_dir.join(format!("{module}.kayo")));
+                    if watched.contains(&target) {
+                        return Err(format!(
+                            "cannot safely rename `{old_name}`: unopened file `{}` imports it",
+                            canon.display()
+                        ));
+                    }
+                } else if watched.iter().any(|w| {
+                    w.file_stem().and_then(std::ffi::OsStr::to_str) == Some(module.as_str())
+                }) {
+                    let imports_watched = match crate::lang::load_program_and_sources_confined(
+                        canon,
+                        &BTreeMap::new(),
+                        self.confined_root.as_deref(),
+                    ) {
+                        Ok((_, sources)) => sources
+                            .iter()
+                            .any(|s| watched.contains(&canonical_or_raw(&s.file))),
+                        Err(_) => true,
+                    };
+                    if imports_watched {
+                        return Err(format!(
+                            "cannot safely rename `{old_name}`: unopened file `{}` imports it",
+                            canon.display()
+                        ));
+                    }
+                }
+            }
+        } else {
+            let mentions_watched = watched.iter().any(|w| {
+                w.parent() == canon.parent()
+                    && w.file_stem()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .is_some_and(|stem| text.contains(stem))
+            });
+            if mentions_watched && text.contains(old_name) {
                 return Err(format!(
-                    "cannot safely rename: edited `{edit_uri}` fails to parse: {err}"
+                    "cannot safely rename `{old_name}`: unopened file `{}` appears to import it and has parse errors",
+                    canon.display()
                 ));
             }
-            let list = spans
-                .into_iter()
-                .map(|((s, e), rep)| (view.range(s, e), rep))
-                .collect();
-            edits_by_uri.insert(edit_uri, list);
         }
-        Ok(edits_by_uri)
+        Ok(())
+    }
+
+    fn collect_closed_kayo_candidates(&self, site_path: &Path) -> Vec<PathBuf> {
+        const MAX_SCAN: usize = 2048;
+        let mut out = Vec::new();
+        if let Some(root) = &self.confined_root {
+            let mut stack = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if out.len() >= MAX_SCAN {
+                        return out;
+                    }
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    let path = entry.path();
+                    if ft.is_dir() {
+                        let skip = path
+                            .file_name()
+                            .and_then(std::ffi::OsStr::to_str)
+                            .is_some_and(|n| {
+                                n.starts_with('.') || matches!(n, "target" | "node_modules")
+                            });
+                        if !skip {
+                            stack.push(path);
+                        }
+                    } else if ft.is_file()
+                        && path.extension().and_then(std::ffi::OsStr::to_str) == Some("kayo")
+                    {
+                        out.push(path);
+                    }
+                }
+            }
+            return out;
+        }
+
+        let temp_dir = canonical_or_raw(&std::env::temp_dir());
+        let is_broad_dir = |dir: &Path| {
+            let canon = canonical_or_raw(dir);
+            canon.parent().is_none() || canon == temp_dir
+        };
+        let mut dirs = BTreeSet::new();
+        if let Some(parent) = site_path.parent()
+            && !is_broad_dir(parent)
+        {
+            dirs.insert(canonical_or_raw(parent));
+        }
+        for open in self.docs.values() {
+            if let Some(parent) = open.link.path.as_deref().and_then(Path::parent)
+                && !is_broad_dir(parent)
+            {
+                dirs.insert(canonical_or_raw(parent));
+            }
+        }
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if out.len() >= MAX_SCAN {
+                    return out;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                let path = entry.path();
+                if ft.is_file()
+                    && path.extension().and_then(std::ffi::OsStr::to_str) == Some("kayo")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        out
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "validates post-edit resolution, static checks, binding equivalence, and local shadowing across open and cached documents"
+    )]
+    fn validate_rename_semantics(
+        &self,
+        subject: &RenameSubject,
+        new_name: &str,
+        edited_texts: &BTreeMap<String, String>,
+        edited_programs: &BTreeMap<String, Program>,
+        edit_maps: &BTreeMap<String, EditOffsetMap>,
+        cache: &BTreeMap<PathBuf, DiskSource>,
+    ) -> Result<(), String> {
+        let mut post_overrides: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let mut pre_overrides: BTreeMap<PathBuf, String> = BTreeMap::new();
+        for doc in self.docs.values() {
+            if let Some(path) = &doc.link.path {
+                pre_overrides.insert(path.clone(), doc.text.clone());
+                post_overrides.insert(path.clone(), doc.text.clone());
+            }
+        }
+        let mut edited_paths: BTreeSet<PathBuf> = BTreeSet::new();
+        for (edit_uri, edited_text) in edited_texts {
+            let path = self
+                .docs
+                .get(edit_uri)
+                .and_then(|d| d.link.path.clone())
+                .or_else(|| {
+                    cache
+                        .iter()
+                        .find(|(_, d)| &d.uri == edit_uri)
+                        .map(|(p, _)| p.clone())
+                })
+                .or_else(|| uri_to_local_path(edit_uri).map(|p| canonical_or_raw(&p)));
+            if let Some(p) = path {
+                edited_paths.insert(p.clone());
+                post_overrides.insert(p, edited_text.clone());
+            }
+        }
+
+        for holder in self.docs.values() {
+            let affected = edited_texts.contains_key(&holder.uri)
+                || holder
+                    .link
+                    .module_files
+                    .values()
+                    .any(|p| edited_paths.contains(p));
+            if !affected {
+                continue;
+            }
+            let pre_program = holder
+                .linked_program
+                .as_ref()
+                .unwrap_or(&holder.partial_program);
+            let post_partial = edited_programs
+                .get(&holder.uri)
+                .unwrap_or(&holder.partial_program);
+            let needs_linked = holder.linked_program.is_some() || program_has_imports(post_partial);
+            let (post_program, post_link) = if needs_linked
+                && let Some(path) = holder.link.path.as_deref()
+            {
+                let (prog, _) = crate::lang::load_program_and_sources_confined(
+                    path,
+                    &post_overrides,
+                    self.confined_root.as_deref(),
+                )
+                .map_err(|err| {
+                    format!(
+                        "cannot safely rename to `{new_name}`: post-edit loading failed for `{}`: {err}",
+                        holder.uri
+                    )
+                })?;
+                let link = workspace_link_for_loaded(path, &prog);
+                (prog, link)
+            } else {
+                (post_partial.clone(), holder.link.clone())
+            };
+            self.validate_document_binding_preservation(
+                &holder.uri,
+                pre_program,
+                &holder.resolved,
+                &holder.link,
+                &post_program,
+                &post_link,
+                subject,
+                new_name,
+                edit_maps,
+            )?;
+        }
+
+        for (disk_path, disk) in cache {
+            if self.docs.contains_key(&disk.uri) || !edited_texts.contains_key(&disk.uri) {
+                continue;
+            }
+            let pre_partial = parse_program(&disk.text).map_err(|err| {
+                format!(
+                    "cannot safely rename to `{new_name}`: failed to parse `{}`: {err}",
+                    disk.uri
+                )
+            })?;
+            let post_partial = edited_programs
+                .get(&disk.uri)
+                .ok_or_else(|| format!("missing edited program for `{}`", disk.uri))?;
+            let (pre_program, pre_link) = if program_has_imports(&pre_partial) {
+                let (prog, _) = crate::lang::load_program_and_sources_confined(
+                    disk_path,
+                    &pre_overrides,
+                    self.confined_root.as_deref(),
+                )
+                .map_err(|err| {
+                    format!(
+                        "cannot safely rename to `{new_name}`: failed to load `{}`: {err}",
+                        disk.uri
+                    )
+                })?;
+                let link = workspace_link_for_loaded(disk_path, &prog);
+                (prog, link)
+            } else {
+                let link = WorkspaceLink {
+                    path: Some(disk_path.clone()),
+                    root_module: "main".to_owned(),
+                    module_files: BTreeMap::new(),
+                };
+                (pre_partial, link)
+            };
+            let pre_resolved = resolve_program_index(&pre_program);
+            let (post_program, post_link) = if program_has_imports(post_partial) {
+                let (prog, _) = crate::lang::load_program_and_sources_confined(
+                    disk_path,
+                    &post_overrides,
+                    self.confined_root.as_deref(),
+                )
+                .map_err(|err| {
+                    format!(
+                        "cannot safely rename to `{new_name}`: post-edit loading failed for `{}`: {err}",
+                        disk.uri
+                    )
+                })?;
+                let link = workspace_link_for_loaded(disk_path, &prog);
+                (prog, link)
+            } else {
+                let link = WorkspaceLink {
+                    path: Some(disk_path.clone()),
+                    root_module: "main".to_owned(),
+                    module_files: BTreeMap::new(),
+                };
+                (post_partial.clone(), link)
+            };
+            self.validate_document_binding_preservation(
+                &disk.uri,
+                &pre_program,
+                &pre_resolved,
+                &pre_link,
+                &post_program,
+                &post_link,
+                subject,
+                new_name,
+                edit_maps,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "strict resolution, elaboration, binding bijection, and local-shadowing check for one document"
+    )]
+    fn validate_document_binding_preservation(
+        &self,
+        doc_uri: &str,
+        pre_program: &Program,
+        pre_resolved: &ResolvedIndex,
+        pre_link: &WorkspaceLink,
+        post_program: &Program,
+        post_link: &WorkspaceLink,
+        subject: &RenameSubject,
+        new_name: &str,
+        edit_maps: &BTreeMap<String, EditOffsetMap>,
+    ) -> Result<(), String> {
+        let post_desugared = desugar_program(post_program).map_err(|err| {
+            format!("cannot safely rename to `{new_name}`: desugaring `{doc_uri}` failed: {err}")
+        })?;
+        let post_decls = Declarations::new(&post_desugared);
+        let post_table = resolve_program_strict(&post_desugared, &post_decls).map_err(|err| {
+            format!(
+                "cannot safely rename to `{new_name}`: name resolution failed in `{doc_uri}`: {err}"
+            )
+        })?;
+        let post_resolved = &post_table.index;
+
+        check_and_elaborate_with_options(post_program, false).map_err(|err| {
+            format!(
+                "cannot safely rename to `{new_name}`: static check failed in `{doc_uri}`: {err}"
+            )
+        })?;
+
+        let mut expected_occs: BTreeMap<(String, usize, usize), BTreeMap<CanonTarget, usize>> =
+            BTreeMap::new();
+        for occ in &pre_resolved.occurrences {
+            let occ_uri = self.canonical_module_uri(pre_link, doc_uri, &occ.module);
+            let (occ_start, occ_end) =
+                map_span_in(edit_maps, &occ_uri, occ.span.start, occ.span.end);
+            let exp_target = match &occ.target {
+                ResolvedTarget::Local { name, def_span } => {
+                    let is_subject = matches!(
+                        subject,
+                        RenameSubject::Local {
+                            uri: s_uri,
+                            old_name,
+                            def_span: s_def,
+                            ..
+                        } if s_uri == &occ_uri && old_name == name && *s_def == *def_span
+                    );
+                    let (def_start, def_end) = match subject {
+                        RenameSubject::Local {
+                            first_site_shorthand_span: Some((ss, se)),
+                            ..
+                        } if is_subject => map_span_in(edit_maps, &occ_uri, *ss, *se),
+                        _ => map_span_in(edit_maps, &occ_uri, def_span.start, def_span.end),
+                    };
+                    CanonTarget::Local {
+                        uri: occ_uri.clone(),
+                        name: if is_subject {
+                            new_name.to_owned()
+                        } else {
+                            name.clone()
+                        },
+                        def_start,
+                        def_end,
+                    }
+                }
+                ResolvedTarget::Decl {
+                    module,
+                    namespace,
+                    name,
+                    def_span,
+                } => {
+                    let def_uri = self.canonical_module_uri(pre_link, doc_uri, module);
+                    let src_name = pre_program.decl_modules.source_name(name);
+                    let is_subject = matches!(
+                        subject,
+                        RenameSubject::Decl {
+                            def_uri: s_uri,
+                            namespace: s_ns,
+                            old_name,
+                        } if s_uri == &def_uri && s_ns == namespace && old_name == src_name.as_ref()
+                    );
+                    let (def_start, def_end) =
+                        map_span_in(edit_maps, &def_uri, def_span.start, def_span.end);
+                    CanonTarget::Decl {
+                        uri: def_uri,
+                        namespace: *namespace,
+                        name: if is_subject {
+                            new_name.to_owned()
+                        } else {
+                            src_name.into_owned()
+                        },
+                        def_start,
+                        def_end,
+                    }
+                }
+            };
+            *expected_occs
+                .entry((occ_uri, occ_start, occ_end))
+                .or_default()
+                .entry(exp_target)
+                .or_insert(0) += 1;
+        }
+
+        let mut actual_occs: BTreeMap<(String, usize, usize), BTreeMap<CanonTarget, usize>> =
+            BTreeMap::new();
+        for occ in &post_resolved.occurrences {
+            let occ_uri = self.canonical_module_uri(post_link, doc_uri, &occ.module);
+            let act_target = match &occ.target {
+                ResolvedTarget::Local { name, def_span } => CanonTarget::Local {
+                    uri: occ_uri.clone(),
+                    name: name.clone(),
+                    def_start: def_span.start,
+                    def_end: def_span.end,
+                },
+                ResolvedTarget::Decl {
+                    module,
+                    namespace,
+                    name,
+                    def_span,
+                } => {
+                    let def_uri = self.canonical_module_uri(post_link, doc_uri, module);
+                    let src_name = post_program.decl_modules.source_name(name).into_owned();
+                    CanonTarget::Decl {
+                        uri: def_uri,
+                        namespace: *namespace,
+                        name: src_name,
+                        def_start: def_span.start,
+                        def_end: def_span.end,
+                    }
+                }
+            };
+            *actual_occs
+                .entry((occ_uri, occ.span.start, occ.span.end))
+                .or_default()
+                .entry(act_target)
+                .or_insert(0) += 1;
+        }
+
+        if expected_occs != actual_occs {
+            return Err(format!(
+                "cannot safely rename to `{new_name}`: rename would capture or alter bindings in `{doc_uri}`"
+            ));
+        }
+
+        let mut expected_binders: BTreeMap<(String, String, usize, usize), usize> =
+            BTreeMap::new();
+        for ((module, name, _, _), (def_span, sites)) in &pre_resolved.local_binders {
+            let binder_uri = self.canonical_module_uri(pre_link, doc_uri, module);
+            let is_subject = matches!(
+                subject,
+                RenameSubject::Local {
+                    uri: s_uri,
+                    old_name,
+                    def_span: s_def,
+                    ..
+                } if s_uri == &binder_uri && old_name == name && *s_def == *def_span
+            );
+            let (def_start, def_end) = match subject {
+                RenameSubject::Local {
+                    first_site_shorthand_span: Some((ss, se)),
+                    ..
+                } if is_subject => map_span_in(edit_maps, &binder_uri, *ss, *se),
+                _ => map_span_in(edit_maps, &binder_uri, def_span.start, def_span.end),
+            };
+            let exp_name = if is_subject {
+                new_name.to_owned()
+            } else {
+                name.clone()
+            };
+            *expected_binders
+                .entry((binder_uri, exp_name, def_start, def_end))
+                .or_insert(0) += sites.len();
+        }
+
+        let mut actual_binders: BTreeMap<(String, String, usize, usize), usize> = BTreeMap::new();
+        for ((module, name, _, _), (def_span, sites)) in &post_resolved.local_binders {
+            let binder_uri = self.canonical_module_uri(post_link, doc_uri, module);
+            *actual_binders
+                .entry((binder_uri, name.clone(), def_span.start, def_span.end))
+                .or_insert(0) += sites.len();
+        }
+
+        if expected_binders != actual_binders {
+            return Err(format!(
+                "cannot safely rename to `{new_name}`: rename would collide local bindings in `{doc_uri}`"
+            ));
+        }
+
+        let pre_desugared = desugar_program(pre_program).unwrap_or_else(|_| pre_program.clone());
+        let pre_decls = Declarations::new(&pre_desugared);
+        let pre_shadowed: BTreeSet<(String, usize, usize, String)> =
+            collect_local_shadowed_calls(&pre_desugared, &pre_decls)
+                .into_iter()
+                .map(|(module, span, callee)| {
+                    let call_uri = self.canonical_module_uri(pre_link, doc_uri, &module);
+                    let (ms, me) = map_span_in(edit_maps, &call_uri, span.start, span.end);
+                    (call_uri, ms, me, callee)
+                })
+                .collect();
+        for (module, span, callee) in collect_local_shadowed_calls(&post_desugared, &post_decls) {
+            let call_uri = self.canonical_module_uri(post_link, doc_uri, &module);
+            if !pre_shadowed.contains(&(call_uri, span.start, span.end, callee.clone())) {
+                return Err(format!(
+                    "cannot safely rename to `{new_name}`: call `{callee}(...)` in `{doc_uri}` would be shadowed by a local binding in scope"
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     fn open_doc_at(&self, path: &Path) -> Option<&DocumentSnapshot> {
@@ -1557,6 +2224,678 @@ fn apply_byte_edits(text: &str, spans: &BTreeMap<(usize, usize), String>) -> Str
         out.replace_range(s..e, rep);
     }
     out
+}
+
+#[derive(Debug, Clone)]
+enum RenameSubject {
+    Local {
+        uri: String,
+        old_name: String,
+        def_span: Span,
+        first_site_shorthand_span: Option<(usize, usize)>,
+    },
+    Decl {
+        def_uri: String,
+        namespace: DeclNamespace,
+        old_name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum CanonTarget {
+    Local {
+        uri: String,
+        name: String,
+        def_start: usize,
+        def_end: usize,
+    },
+    Decl {
+        uri: String,
+        namespace: DeclNamespace,
+        name: String,
+        def_start: usize,
+        def_end: usize,
+    },
+}
+
+struct EditSpanEntry {
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    new_end: usize,
+    delta: isize,
+    shorthand_prefix_len: Option<usize>,
+}
+
+struct EditOffsetMap {
+    entries: Vec<EditSpanEntry>,
+}
+
+impl EditOffsetMap {
+    fn new(
+        spans: &BTreeMap<(usize, usize), String>,
+        shorthand: Option<&BTreeMap<(usize, usize), usize>>,
+    ) -> Self {
+        let mut entries = Vec::with_capacity(spans.len());
+        let mut shift: isize = 0;
+        for (&(old_start, old_end), rep) in spans {
+            let old_s = isize::try_from(old_start).unwrap_or(0);
+            let old_len = isize::try_from(old_end.saturating_sub(old_start)).unwrap_or(0);
+            let rep_len = isize::try_from(rep.len()).unwrap_or(0);
+            let new_start = usize::try_from(old_s + shift).unwrap_or(0);
+            let new_end = new_start + rep.len();
+            let delta = rep_len - old_len;
+            let shorthand_prefix_len = shorthand.and_then(|m| m.get(&(old_start, old_end)).copied());
+            entries.push(EditSpanEntry {
+                old_start,
+                old_end,
+                new_start,
+                new_end,
+                delta,
+                shorthand_prefix_len,
+            });
+            shift += delta;
+        }
+        Self { entries }
+    }
+
+    fn map_span(&self, old_start: usize, old_end: usize) -> (usize, usize) {
+        if let Ok(idx) = self.entries.binary_search_by_key(&old_start, |e| e.old_start) {
+            let entry = &self.entries[idx];
+            if entry.old_end == old_end {
+                let start = entry.new_start + entry.shorthand_prefix_len.unwrap_or(0);
+                return (start, entry.new_end);
+            }
+        }
+        let mut start_shift: isize = 0;
+        let mut end_shift: isize = 0;
+        for entry in &self.entries {
+            if entry.old_end <= old_start {
+                start_shift += entry.delta;
+            }
+            if entry.old_end <= old_end {
+                end_shift += entry.delta;
+            }
+        }
+        let mapped_start =
+            usize::try_from(isize::try_from(old_start).unwrap_or(0) + start_shift).unwrap_or(0);
+        let mapped_end =
+            usize::try_from(isize::try_from(old_end).unwrap_or(0) + end_shift).unwrap_or(0);
+        (mapped_start, mapped_end)
+    }
+}
+
+fn map_span_in(
+    edit_maps: &BTreeMap<String, EditOffsetMap>,
+    uri: &str,
+    start: usize,
+    end: usize,
+) -> (usize, usize) {
+    edit_maps
+        .get(uri)
+        .map_or((start, end), |m| m.map_span(start, end))
+}
+
+fn program_has_imports(program: &Program) -> bool {
+    program
+        .items
+        .iter()
+        .any(|item| matches!(item, TopItem::Import { .. } | TopItem::UseLawGroup(_)))
+}
+
+fn workspace_link_for_loaded(entry: &Path, program: &Program) -> WorkspaceLink {
+    let base = entry.parent().unwrap_or_else(|| Path::new("."));
+    let root = entry
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("main")
+        .to_owned();
+    let mut module_files = BTreeMap::new();
+    for m in &program.modules {
+        if m.id != root && !m.id.contains("::") {
+            module_files.insert(m.id.clone(), canonical_or_raw(&base.join(&m.rel_path)));
+        }
+    }
+    WorkspaceLink {
+        path: Some(canonical_or_raw(entry)),
+        root_module: root,
+        module_files,
+    }
+}
+
+fn collect_local_shadowed_calls(
+    program: &Program,
+    decls: &Declarations<'_>,
+) -> Vec<(String, Span, String)> {
+    let mut out = Vec::new();
+    let owner = |id| program.modules.iter().find(|m| m.items.contains(&id));
+    for (id, item) in program.items.iter().enumerate() {
+        let module = owner(id).map_or("main", |m| m.id.as_str());
+        let mut walker = LocalCallShadowWalker {
+            program,
+            decls,
+            module,
+            locals: BTreeSet::new(),
+            out: &mut out,
+        };
+        walker.item(item);
+    }
+    let test_module = program.modules.last().map_or("main", |m| m.id.as_str());
+    let mut walker = LocalCallShadowWalker {
+        program,
+        decls,
+        module: test_module,
+        locals: BTreeSet::new(),
+        out: &mut out,
+    };
+    for t in &program.tests {
+        walker.binds(&t.hook_binds);
+        walker.expr(&t.body);
+    }
+    out
+}
+
+struct LocalCallShadowWalker<'a, 'o> {
+    program: &'a Program,
+    decls: &'a Declarations<'a>,
+    module: &'a str,
+    locals: BTreeSet<String>,
+    out: &'o mut Vec<(String, Span, String)>,
+}
+
+impl LocalCallShadowWalker<'_, '_> {
+    fn enter_const_params(&mut self, params: &[GenericParam]) {
+        for p in params {
+            if let GenericParam::ConstNat { name, .. } = p {
+                self.locals.insert(name.clone());
+            }
+        }
+    }
+
+    fn bind_pat(&mut self, pat: &Pat) {
+        let mut spans = BTreeMap::new();
+        collect_pat_spans(pat, &mut spans);
+        self.locals.extend(spans.into_keys());
+    }
+
+    fn bind_state_pat(&mut self, pat: &StatePat, span: Span) {
+        match pat {
+            StatePat::Unit(_) => {}
+            StatePat::Tuple(_, ps) => {
+                for p in ps {
+                    self.bind_pat(p);
+                }
+            }
+            StatePat::Struct(_, fields) => {
+                let mut spans = BTreeMap::new();
+                collect_field_pat_spans(fields, span, &mut spans);
+                self.locals.extend(spans.into_keys());
+            }
+        }
+    }
+
+    fn with_scope(&mut self, f: impl FnOnce(&mut Self)) {
+        let saved = self.locals.clone();
+        f(self);
+        self.locals = saved;
+    }
+
+    fn item(&mut self, item: &TopItem) {
+        match item {
+            TopItem::Const { value, .. } => self.expr(value),
+            TopItem::Fn(f) => self.with_scope(|this| {
+                this.enter_const_params(&f.generic_params);
+                for p in &f.params {
+                    this.locals.insert(p.name.clone());
+                }
+                if let Some(req) = &f.requires {
+                    this.expr(req);
+                }
+                if let Some(dec) = &f.decreases {
+                    this.expr(dec);
+                }
+                this.expr(&f.body);
+            }),
+            TopItem::Query(q) => self.with_scope(|this| {
+                for p in &q.params {
+                    this.locals.insert(p.name.clone());
+                }
+                this.expr(&q.body);
+            }),
+            TopItem::Machine(m) => self.with_scope(|this| {
+                this.enter_const_params(&m.generic_params);
+                for (owner, tape) in this.decls.tapes.keys() {
+                    if *owner == m.name {
+                        this.locals.insert((*tape).to_owned());
+                    }
+                }
+                for mi in &m.items {
+                    if let MachineItem::Rule(r) = mi {
+                        this.with_scope(|rule_this| rule_this.rule(r));
+                    }
+                }
+            }),
+            TopItem::Law(l) => self.with_scope(|this| this.law(l)),
+            TopItem::Effect(h) | TopItem::Abi(h) => {
+                for l in &h.laws {
+                    self.with_scope(|this| this.law(l));
+                }
+            }
+            TopItem::LawGroup(g) => {
+                for l in &g.laws {
+                    self.with_scope(|this| this.law(l));
+                }
+            }
+            TopItem::Grammar(g) => self.grammar(&g.items),
+            TopItem::Refinement(r) => {
+                if let Some(e) = &r.map_expr {
+                    self.expr(e);
+                }
+            }
+            TopItem::Struct(_)
+            | TopItem::Enum(_)
+            | TopItem::Mapping(_)
+            | TopItem::TapesGroup { .. }
+            | TopItem::TokensGroup { .. }
+            | TopItem::Relation(_)
+            | TopItem::Import { .. }
+            | TopItem::UseLawGroup(_) => {}
+        }
+    }
+
+    fn law(&mut self, l: &LawDecl) {
+        match &l.body {
+            LawBody::ForallVal { params, body } => {
+                for p in params {
+                    self.locals.insert(p.name.clone());
+                }
+                self.expr(body);
+            }
+            LawBody::Expr(e) => self.expr(e),
+            LawBody::Steps {
+                machine,
+                s1,
+                s2,
+                body,
+                ..
+            } => {
+                if let Some(params) = self.decls.machine_generics.get(machine.as_str()).copied() {
+                    self.enter_const_params(params);
+                }
+                self.locals.insert(s1.clone());
+                self.locals.insert(s2.clone());
+                self.expr(body);
+            }
+            LawBody::Runs {
+                machine,
+                first,
+                mid,
+                last,
+                body,
+                ..
+            } => {
+                if let Some(params) = self.decls.machine_generics.get(machine.as_str()).copied() {
+                    self.enter_const_params(params);
+                }
+                for v in [first, last].into_iter().chain(mid) {
+                    self.locals.insert(v.clone());
+                }
+                self.expr(body);
+            }
+        }
+    }
+
+    fn grammar(&mut self, items: &[GrammarItemDecl]) {
+        for item in items {
+            match item {
+                GrammarItemDecl::NonTermBlock { items, params, .. } => self.with_scope(|this| {
+                    for p in params {
+                        this.locals.insert(p.name.clone());
+                    }
+                    this.grammar(items);
+                }),
+                GrammarItemDecl::Rule { items, guard, .. } => self.with_scope(|this| {
+                    for sym in items {
+                        match sym {
+                            GrammarItem::Lit(_) => {}
+                            GrammarItem::TokCap { var, .. } | GrammarItem::NonTerm(var) => {
+                                this.locals.insert(var.clone());
+                            }
+                            GrammarItem::TokVariant { vars, .. } => {
+                                for v in vars {
+                                    this.locals.insert(v.clone());
+                                }
+                            }
+                            GrammarItem::ByteRead { var, len_expr, .. } => {
+                                if let Some(e) = len_expr.as_deref() {
+                                    this.expr(e);
+                                }
+                                this.locals.insert(var.clone());
+                            }
+                            GrammarItem::TypedNonTerm { var, args, .. } => {
+                                for a in args {
+                                    this.expr(a);
+                                }
+                                this.locals.insert(var.clone());
+                            }
+                        }
+                    }
+                    if let Some(g) = guard.as_deref() {
+                        this.expr(g);
+                    }
+                }),
+                GrammarItemDecl::InlineToken(_)
+                | GrammarItemDecl::Precedence { .. }
+                | GrammarItemDecl::Format { .. } => {}
+            }
+        }
+    }
+
+    fn rule(&mut self, r: &RuleDecl) {
+        for (name, _) in r.input.iter().chain(&r.extra_inputs) {
+            self.locals.insert(name.clone());
+        }
+        if let Some(st) = &r.state_trans {
+            self.bind_state_pat(&st.from, st.span);
+        }
+        for d in &r.diffs {
+            self.bind_pat(&d.pat);
+        }
+        for wc in &r.where_clauses {
+            match wc {
+                WhereClause::Let(p, e, _) => {
+                    self.expr(e);
+                    self.bind_pat(p);
+                }
+                WhereClause::Requires(e, _) | WhereClause::Emit(e, _) => self.expr(e),
+                WhereClause::RequiresElse(e, arm, _) => {
+                    self.expr(e);
+                    self.with_scope(|this| this.else_arm(arm));
+                }
+                WhereClause::LetElse(p, e, arm, _) => {
+                    self.expr(e);
+                    self.with_scope(|this| this.else_arm(arm));
+                    self.bind_pat(p);
+                }
+            }
+        }
+        for d in &r.diffs {
+            if let Some(after) = &d.after {
+                self.expr(after);
+            }
+        }
+        if let Some(ret) = &r.ret_expr {
+            self.expr(ret);
+        }
+        if let Some(st) = &r.state_trans {
+            self.state_expr(&st.to);
+        }
+    }
+
+    fn else_arm(&mut self, arm: &crate::lang::ast::ElseArm) {
+        for item in &arm.items {
+            match item {
+                ElseItem::Let(p, e, _) => {
+                    self.expr(e);
+                    self.bind_pat(p);
+                }
+                ElseItem::Emit(e, _) | ElseItem::Update(_, e, _) => self.expr(e),
+                ElseItem::Goto(st, _) => self.state_expr(st),
+            }
+        }
+    }
+
+    fn state_expr(&mut self, se: &StateExpr) {
+        match se {
+            StateExpr::Unit(_) => {}
+            StateExpr::Tuple(_, es) => {
+                for e in es {
+                    self.expr(e);
+                }
+            }
+            StateExpr::Struct(_, fs) => {
+                for (_, e) in fs {
+                    self.expr(e);
+                }
+            }
+            StateExpr::Match { scrutinee, arms } => {
+                self.expr(scrutinee);
+                for (p, st) in arms {
+                    self.with_scope(|this| {
+                        this.bind_pat(p);
+                        this.state_expr(st);
+                    });
+                }
+            }
+            StateExpr::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                self.expr(cond);
+                self.state_expr(then_st);
+                self.state_expr(else_st);
+            }
+        }
+    }
+
+    fn binds(&mut self, hbs: &[HookBind]) {
+        for hb in hbs {
+            for a in &hb.args {
+                self.expr(a);
+            }
+            self.expr(&hb.result);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive traversal over every Expr variant"
+    )]
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for (p, b) in arms {
+                    self.with_scope(|this| {
+                        this.bind_pat(p);
+                        this.expr(b);
+                    });
+                }
+            }
+            Expr::Pipe { lhs: a, rhs: b, .. }
+            | Expr::Tuple(a, b, _, _)
+            | Expr::Binary { lhs: a, rhs: b, .. }
+            | Expr::ListCons {
+                head: a, tail: b, ..
+            } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::TupleList(es, _) | Expr::List(es, _) => {
+                for x in es {
+                    self.expr(x);
+                }
+            }
+            Expr::Let {
+                pat, value, body, ..
+            } => {
+                self.expr(value);
+                self.with_scope(|this| {
+                    this.bind_pat(pat);
+                    this.expr(body);
+                });
+            }
+            Expr::IsPat { expr, .. }
+            | Expr::Some(expr, _)
+            | Expr::Ok(expr, _)
+            | Expr::Err(expr, _)
+            | Expr::Field { base: expr, .. }
+            | Expr::Try(expr, _)
+            | Expr::Unary { expr, .. }
+            | Expr::Discard(expr, _) => self.expr(expr),
+            Expr::Lambda { params, body, .. } => self.with_scope(|this| {
+                for p in params {
+                    this.bind_pat(p);
+                }
+                this.expr(body);
+            }),
+            Expr::ListFold {
+                list,
+                init,
+                acc_var,
+                elem_var,
+                body,
+                ..
+            } => {
+                self.expr(list);
+                self.expr(init);
+                self.with_scope(|this| {
+                    this.locals.insert(acc_var.clone());
+                    this.locals.insert(elem_var.clone());
+                    this.expr(body);
+                });
+            }
+            Expr::Forall { var, pred, .. } | Expr::Exists { var, pred, .. } => {
+                self.with_scope(|this| {
+                    this.locals.insert(var.clone());
+                    this.expr(pred);
+                });
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => {
+                self.expr(cond);
+                self.expr(then_br);
+                self.expr(else_br);
+            }
+            Expr::TemporalMatch {
+                trace,
+                s1,
+                mid,
+                s2,
+                clauses,
+                then_br,
+                else_br,
+                ..
+            } => {
+                self.expr(trace);
+                self.with_scope(|this| {
+                    for v in [s1, mid, s2] {
+                        this.locals.insert(v.clone());
+                    }
+                    for c in clauses {
+                        match c {
+                            QueryClause::Requires(e, _) => this.expr(e),
+                            QueryClause::RequiresForall { var, pred, .. } => {
+                                this.with_scope(|inner| {
+                                    inner.locals.insert(var.clone());
+                                    inner.expr(pred);
+                                });
+                            }
+                            QueryClause::Let(p, e, _) => {
+                                this.expr(e);
+                                this.bind_pat(p);
+                            }
+                        }
+                    }
+                    this.expr(then_br);
+                });
+                self.expr(else_br);
+            }
+            Expr::MachineInit {
+                fields, hook_binds, ..
+            } => {
+                for (_, f) in fields {
+                    self.expr(f);
+                }
+                self.binds(hook_binds);
+            }
+            Expr::MachineRun {
+                fields,
+                handle_arms,
+                hook_binds,
+                ..
+            } => {
+                for (_, f) in fields {
+                    self.expr(f);
+                }
+                for h in handle_arms {
+                    self.with_scope(|this| {
+                        this.bind_state_pat(&h.state_pat, h.span);
+                        this.expr(&h.arg);
+                    });
+                }
+                self.binds(hook_binds);
+            }
+            Expr::QualCall { args, .. } => {
+                for a in args.iter().flatten() {
+                    self.expr(a);
+                }
+            }
+            Expr::Call {
+                callee, args, span, ..
+            } => {
+                let source_callee = self.program.decl_modules.source_name(callee);
+                if self.locals.contains(source_callee.as_ref()) {
+                    self.out
+                        .push((self.module.to_owned(), *span, source_callee.into_owned()));
+                }
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Expr::MethodCall { base, args, .. } => {
+                self.expr(base);
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Expr::HandleEffect {
+                expr: inner,
+                handlers,
+                ..
+            } => {
+                self.expr(inner);
+                for (_, h) in handlers {
+                    self.expr(h);
+                }
+            }
+            Expr::CtorStruct { fields, .. } => {
+                for (_, f) in fields {
+                    self.expr(f);
+                }
+            }
+            Expr::StructLit { base, fields, .. } => {
+                if let Some(b) = base.as_deref() {
+                    self.expr(b);
+                }
+                for (_, f) in fields {
+                    self.expr(f);
+                }
+            }
+            Expr::Assert { cond, rest, .. } => {
+                self.expr(cond);
+                if let Some(r) = rest.as_deref() {
+                    self.expr(r);
+                }
+            }
+            Expr::Unconstrained(..)
+            | Expr::Unit(_)
+            | Expr::Int(_, _)
+            | Expr::BigInt(_, _)
+            | Expr::Float(_, _)
+            | Expr::Bool(_, _)
+            | Expr::Str(_, _)
+            | Expr::None(_)
+            | Expr::Var(_, _) => {}
+        }
+    }
 }
 
 const fn is_ident_byte(b: u8) -> bool {
@@ -6887,5 +8226,376 @@ fn broken() -> Int {
             engine.try_rename_edits(uri, 5, 4, "%z").is_err(),
             "renaming with cursor on `ret` keyword must refuse"
         );
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "covers capture, shadowing, duplicate, generated-name, and closed-file rename checks")]
+    fn workspace_engine_rename_edits_refuses_capture_shadowing_and_collisions() {
+        // Bug A: match-pattern capture (`fn f(x: U8, b: U8) -> U8 { match b { a => x } }`)
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///bug_a_match.kayo";
+            let src = "fn f(x: U8, b: U8) -> U8 { match b { a => x } }\n";
+            engine.update_document(uri, src.to_owned());
+
+            let col_x_param = u32::try_from(src.find("x: U8").expect("x param") + 1).expect("col");
+            let col_x_use = u32::try_from(src.rfind('x').expect("x use") + 1).expect("col");
+            let col_a_pat = u32::try_from(src.find("a =>").expect("a pat") + 1).expect("col");
+
+            assert!(
+                engine.rename_edits(uri, 1, col_x_param, "a").is_err(),
+                "renaming `x` -> `a` from param must refuse match-pattern capture"
+            );
+            assert!(
+                engine.rename_edits(uri, 1, col_x_use, "a").is_err(),
+                "renaming `x` -> `a` from use must refuse match-pattern capture"
+            );
+            assert!(
+                engine.rename_edits(uri, 1, col_a_pat, "x").is_err(),
+                "renaming match binder `a` -> `x` must refuse capturing outer `x`"
+            );
+
+            let ok = engine
+                .rename_edits(uri, 1, col_x_use, "z")
+                .expect("non-capturing rename `x` -> `z` succeeds");
+            assert_eq!(
+                apply_edits(src, &ok[uri]),
+                "fn f(z: U8, b: U8) -> U8 { match b { a => z } }\n"
+            );
+        }
+
+        // Local capture variants: `let`, unused params, unused tuple binders, fold lambda, shorthand.
+        {
+            let mut engine = WorkspaceEngine::new();
+
+            let let_uri = "file:///bug_a_let.kayo";
+            let let_src = "fn f(x: U8) -> U8 {\n    let a = 1;\n    x + a\n}\n";
+            engine.update_document(let_uri, let_src.to_owned());
+            assert!(
+                engine.rename_edits(let_uri, 1, 6, "a").is_err(),
+                "renaming param `x` -> `a` must refuse capture by `let a`"
+            );
+            assert!(
+                engine.rename_edits(let_uri, 2, 9, "x").is_err(),
+                "renaming `let a` -> `x` must refuse capturing param `x`"
+            );
+
+            let unused_uri = "file:///bug_a_unused_params.kayo";
+            let unused_src = "fn f(x: U8, y: U8) -> U8 { 1 }\n";
+            engine.update_document(unused_uri, unused_src.to_owned());
+            assert!(
+                engine.rename_edits(unused_uri, 1, 6, "y").is_err(),
+                "renaming unused param `x` -> `y` must refuse duplicate param"
+            );
+
+            let pat_uri = "file:///bug_a_unused_pat.kayo";
+            let pat_src = "fn f(p: (U8, U8)) -> U8 { let (x, y) = p; 1 }\n";
+            engine.update_document(pat_uri, pat_src.to_owned());
+            let col_x = u32::try_from(pat_src.find("(x,").expect("x") + 2).expect("col");
+            assert!(
+                engine.rename_edits(pat_uri, 1, col_x, "y").is_err(),
+                "renaming unused tuple binder `x` -> `y` must refuse duplicate pattern binder"
+            );
+
+            let fold_uri = "file:///bug_a_fold.kayo";
+            let fold_src = "fn total(xs: List<Int>, y: Int) -> Int {\n    List::fold(xs, 0, |acc, x| acc + x + y)\n}\n";
+            engine.update_document(fold_uri, fold_src.to_owned());
+            let col_y = u32::try_from(
+                fold_src.lines().nth(1).expect("line 2").rfind('y').expect("y") + 1,
+            )
+            .expect("col");
+            let col_x = u32::try_from(
+                fold_src.lines().nth(1).expect("line 2").find("|acc, x|").expect("x") + 7,
+            )
+            .expect("col");
+            assert!(
+                engine.rename_edits(fold_uri, 2, col_y, "x").is_err(),
+                "renaming outer `y` -> `x` must refuse capture by fold lambda param `x`"
+            );
+            assert!(
+                engine.rename_edits(fold_uri, 2, col_x, "y").is_err(),
+                "renaming fold param `x` -> `y` must refuse capturing outer `y`"
+            );
+
+            let sh_uri = "file:///bug_a_shorthand.kayo";
+            let sh_src = "struct P { x: Int, y: Int }\nfn f(p: P, y: Int) -> Int {\n    let P { x } = p;\n    x + y\n}\n";
+            engine.update_document(sh_uri, sh_src.to_owned());
+            assert!(
+                engine.rename_edits(sh_uri, 4, 5, "y").is_err(),
+                "renaming shorthand `x` -> `y` must refuse capturing param `y`"
+            );
+            assert!(
+                engine.rename_edits(sh_uri, 4, 9, "x").is_err(),
+                "renaming param `y` -> `x` must refuse capture by shorthand `let P {{ x }}`"
+            );
+        }
+
+        // Bug B: param/local shadowing top-level function / pipe / const.
+        {
+            let mut engine = WorkspaceEngine::new();
+
+            let call_uri = "file:///bug_b_param.kayo";
+            let call_src = "fn f(x: U8) -> U8 { x }\nfn g(h: U8) -> U8 { f(h) }\n";
+            engine.update_document(call_uri, call_src.to_owned());
+            assert!(
+                engine.rename_edits(call_uri, 1, 4, "h").is_err(),
+                "renaming `fn f` -> `h` must refuse when caller has param `h` producing `h(h)`"
+            );
+
+            let let_call_uri = "file:///bug_b_let.kayo";
+            let let_call_src = "fn f(x: U8) -> U8 { x }\nfn g(x: U8) -> U8 { let h = x; f(h) }\n";
+            engine.update_document(let_call_uri, let_call_src.to_owned());
+            assert!(
+                engine.rename_edits(let_call_uri, 1, 4, "h").is_err(),
+                "renaming `fn f` -> `h` must refuse when local `let h` is in scope at `f(h)`"
+            );
+
+            let pipe_uri = "file:///bug_b_pipe.kayo";
+            let pipe_src = "fn f(x: U8) -> U8 { x }\nfn g(h: U8) -> U8 { h |> f }\n";
+            engine.update_document(pipe_uri, pipe_src.to_owned());
+            assert!(
+                engine.rename_edits(pipe_uri, 1, 4, "h").is_err(),
+                "renaming `fn f` -> `h` must refuse when piped `h |> f` has param `h` in scope"
+            );
+
+            let rev_uri = "file:///bug_b_reverse.kayo";
+            let rev_src = "fn h(x: U8) -> U8 { x }\nfn g(a: U8) -> U8 { h(a) }\n";
+            engine.update_document(rev_uri, rev_src.to_owned());
+            assert!(
+                engine.rename_edits(rev_uri, 2, 6, "h").is_err(),
+                "renaming param `a` -> `h` must refuse shadowing call `h(a)`"
+            );
+
+            let const_uri = "file:///bug_b_const.kayo";
+            let const_src = "const C: U8 = 1;\nfn g(h: U8) -> U8 { C + h }\n";
+            engine.update_document(const_uri, const_src.to_owned());
+            assert!(
+                engine.rename_edits(const_uri, 1, 7, "h").is_err(),
+                "renaming `const C` -> `h` must refuse capture by param `h`"
+            );
+            assert!(
+                engine.rename_edits(const_uri, 2, 6, "C").is_err(),
+                "renaming param `h` -> `C` must refuse capturing `const C`"
+            );
+        }
+
+        // Bug C: duplicate declarations, cross-namespace collisions, and reserved names.
+        {
+            let mut engine = WorkspaceEngine::new();
+
+            let dup_uri = "file:///bug_c_dup.kayo";
+            let dup_src = "fn f(x: U8) -> U8 { x }\nfn g(x: U8) -> U8 { x }\n";
+            engine.update_document(dup_uri, dup_src.to_owned());
+            assert!(
+                engine.rename_edits(dup_uri, 1, 4, "g").is_err(),
+                "renaming `fn f` -> `g` onto existing `fn g` must refuse"
+            );
+            assert!(
+                engine.rename_edits(dup_uri, 1, 4, "span_of").is_err(),
+                "renaming `fn f` -> reserved `span_of` must refuse"
+            );
+            assert!(
+                engine.rename_edits(dup_uri, 1, 4, "undef").is_err(),
+                "renaming `fn f` -> reserved `undef` must refuse"
+            );
+
+            let cross_ns_uri = "file:///bug_c_cross_ns.kayo";
+            let cross_ns_src = "struct S { a: Int }\nenum E { A }\nfn f(x: U8) -> U8 { x }\nquery q(x: U8) -> U8 { x }\n";
+            engine.update_document(cross_ns_uri, cross_ns_src.to_owned());
+            assert!(
+                engine.rename_edits(cross_ns_uri, 1, 8, "E").is_err(),
+                "renaming `struct S` -> `E` onto existing `enum E` must refuse"
+            );
+            assert!(
+                engine.rename_edits(cross_ns_uri, 1, 8, "Nat").is_err(),
+                "renaming `struct S` -> reserved `Nat` must refuse"
+            );
+            assert!(
+                engine.rename_edits(cross_ns_uri, 3, 4, "q").is_err(),
+                "renaming `fn f` -> `q` onto existing `query q` must refuse"
+            );
+        }
+
+        // Generated-name collisions (`grammar` `_parse_str` and `mapping` `_encode`).
+        {
+            let mut engine = WorkspaceEngine::new();
+
+            let gram_uri = "file:///bug_gen_grammar.kayo";
+            let gram_src = "\
+enum Atom { Num(Int) }
+grammar G : Str <-> Atom {
+    token NUM: Int = \"[0-9]+\";
+    NUM(n) <-> Atom::Num(n);
+}
+fn f(s: Str) -> Int { 1 }
+const c: Int = 1;
+fn H_parse_str(s: Str) -> Int { 2 }
+";
+            engine.update_document(gram_uri, gram_src.to_owned());
+            assert!(
+                engine.rename_edits(gram_uri, 6, 4, "G_parse_str").is_err(),
+                "renaming `fn f` -> `G_parse_str` must refuse generated-name collision"
+            );
+            assert!(
+                engine.rename_edits(gram_uri, 7, 7, "G_parse_str").is_err(),
+                "renaming `const c` -> `G_parse_str` must refuse generated-name collision"
+            );
+            assert!(
+                engine.rename_edits(gram_uri, 2, 9, "H").is_err(),
+                "renaming `grammar G` -> `H` must refuse collision with `fn H_parse_str`"
+            );
+
+            let map_uri = "file:///bug_gen_mapping.kayo";
+            let map_src = "\
+mapping M : U8 <-> U8 {
+    0 <-> 1,
+}
+fn f(x: U8) -> U8 { x }
+";
+            engine.update_document(map_uri, map_src.to_owned());
+            assert!(
+                engine.rename_edits(map_uri, 4, 4, "M_encode").is_err(),
+                "renaming `fn f` -> `M_encode` must refuse mapping generated-name collision"
+            );
+        }
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "tests cross-file collisions, closed disk importers, and valid renames")]
+    fn workspace_engine_rename_edits_cross_file_validation_and_valid_cases() {
+        // 1. Cross-file collision: renaming `a::f` -> `g` when `b.kayo` imports `a::{f}` and defines `fn g`.
+        {
+            let ws = TempWorkspace::new("rename_xfile_collision");
+            let a_src = "pub fn f(x: Int) -> Int {\n    x + 1\n}\n";
+            let b_src = "import a::{f};\n\nfn g(x: Int) -> Int {\n    x + 2\n}\n\npub fn main(x: Int) -> Int {\n    f(x) + g(x)\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let b_path = ws.write("b.kayo", b_src);
+            let a_uri = file_uri_from_path(&a_path);
+            let b_uri = file_uri_from_path(&b_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&a_uri, a_src.to_owned());
+            engine.update_document(&b_uri, b_src.to_owned());
+
+            assert!(
+                engine.rename_edits(&a_uri, 1, 8, "g").is_err(),
+                "cross-file rename `a::f` -> `g` must refuse collision with `b::g`"
+            );
+            assert!(
+                engine.rename_edits(&b_uri, 3, 4, "f").is_err(),
+                "renaming `b::g` -> `f` must refuse collision with imported `a::f`"
+            );
+
+            // Non-colliding cross-file rename succeeds cleanly.
+            let ok = engine
+                .rename_edits(&a_uri, 1, 8, "inc")
+                .expect("non-colliding cross-file rename succeeds");
+            assert_eq!(apply_edits(a_src, &ok[&a_uri]), "pub fn inc(x: Int) -> Int {\n    x + 1\n}\n");
+            assert_eq!(
+                apply_edits(b_src, &ok[&b_uri]),
+                "import a::{inc};\n\nfn g(x: Int) -> Int {\n    x + 2\n}\n\npub fn main(x: Int) -> Int {\n    inc(x) + g(x)\n}\n"
+            );
+        }
+
+        // 2. Cross-file param shadowing: `b.kayo` has `fn caller(h: Int) -> Int { f(h) }`.
+        {
+            let ws = TempWorkspace::new("rename_xfile_shadow");
+            let a_src = "pub fn f(x: Int) -> Int {\n    x + 1\n}\n";
+            let b_src = "import a::{f};\n\npub fn caller(h: Int) -> Int {\n    f(h)\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let b_path = ws.write("b.kayo", b_src);
+            let a_uri = file_uri_from_path(&a_path);
+            let b_uri = file_uri_from_path(&b_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&a_uri, a_src.to_owned());
+            engine.update_document(&b_uri, b_src.to_owned());
+
+            assert!(
+                engine.rename_edits(&a_uri, 1, 8, "h").is_err(),
+                "cross-file rename `a::f` -> `h` must refuse param shadowing in `b.kayo`"
+            );
+        }
+
+        // 3. Closed on-disk file importing renamed public symbol must refuse; unrelated closed file succeeds.
+        {
+            let ws = TempWorkspace::new("rename_closed_importer");
+            let a_src = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n\npub fn other(x: Int) -> Int {\n    x + 2\n}\n\nfn priv_fn(x: Int) -> Int {\n    x + 3\n}\n";
+            let b_src = "import a::{helper};\n\npub fn caller(y: Int) -> Int {\n    helper(y)\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let _b_path = ws.write("b.kayo", b_src);
+            let a_uri = file_uri_from_path(&a_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&a_uri, a_src.to_owned());
+
+            assert!(
+                engine.rename_edits(&a_uri, 1, 9, "bump").is_err(),
+                "renaming `pub fn helper` must refuse while closed `b.kayo` on disk imports it"
+            );
+
+            let ok_other = engine
+                .rename_edits(&a_uri, 5, 9, "other2")
+                .expect("renaming `pub fn other` not imported by closed `b.kayo` succeeds");
+            assert!(apply_edits(a_src, &ok_other[&a_uri]).contains("pub fn other2("));
+
+            let ok_priv = engine
+                .rename_edits(&a_uri, 9, 5, "priv2")
+                .expect("renaming private `fn priv_fn` succeeds even with closed sibling files");
+            assert!(apply_edits(a_src, &ok_priv[&a_uri]).contains("fn priv2("));
+        }
+
+        // 4. Valid non-capturing shorthand struct field + local + top-level renames succeed cleanly.
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///valid_shorthand_and_top.kayo";
+            let src = "\
+struct P {
+    x: Int,
+}
+
+fn make(p: P) -> P {
+    let P { x } = p;
+    new P { x }
+}
+";
+            engine.update_document(uri, src.to_owned());
+
+            let sh_edits = engine
+                .rename_edits(uri, 7, 13, "y")
+                .expect("valid shorthand rename `x` -> `x: y` succeeds");
+            let sh_out = apply_edits(src, &sh_edits[uri]);
+            assert!(sh_out.contains("let P { x: y } = p;"), "pattern expanded: {sh_out}");
+            assert!(sh_out.contains("new P { x: y }"), "literal expanded: {sh_out}");
+
+            let fn_edits = engine
+                .rename_edits(uri, 5, 4, "build")
+                .expect("valid top-level fn rename succeeds");
+            assert!(apply_edits(src, &fn_edits[uri]).contains("fn build(p: P) -> P"));
+        }
+
+        // 5. Non-colliding cross-file rename where another open file has a same-named fn WITHOUT importing it.
+        {
+            let ws = TempWorkspace::new("rename_xfile_non_importing");
+            let a_src = "pub fn f(x: Int) -> Int {\n    x + 1\n}\n\npub fn other(x: Int) -> Int {\n    f(x)\n}\n";
+            let b_src = "import a::{other};\n\nfn g(x: Int) -> Int {\n    other(x)\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let b_path = ws.write("b.kayo", b_src);
+            let a_uri = file_uri_from_path(&a_path);
+            let b_uri = file_uri_from_path(&b_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&a_uri, a_src.to_owned());
+            engine.update_document(&b_uri, b_src.to_owned());
+
+            let ok = engine
+                .rename_edits(&a_uri, 1, 8, "g")
+                .expect("renaming `a::f` -> `g` succeeds when `b.kayo` does not import `a::f`");
+            assert_eq!(
+                apply_edits(a_src, &ok[&a_uri]),
+                "pub fn g(x: Int) -> Int {\n    x + 1\n}\n\npub fn other(x: Int) -> Int {\n    g(x)\n}\n"
+            );
+            assert!(!ok.contains_key(&b_uri));
+        }
     }
 }

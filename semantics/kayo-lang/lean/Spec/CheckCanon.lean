@@ -4,8 +4,8 @@ public import Spec.AstCanon
 public import Spec.ElaborateCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
-public import Spec.KayoRegexAstCanon
-public import Spec.KayoRegexRegexCanon
+public import RegexSpec.AstCanon
+public import RegexSpec.RegexCanon
 public import Spec.TyformsCanon
 public import Spec.UsefulnessCanon
 public import Spec.VerifyCanon
@@ -18,6 +18,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_canon_Place (x : Place) : String :=
   match x with
   | .mk a0 a1 a2 a3 => "struct(Place{" ++ String.intercalate ", " [("has_emits: " ++ (KayoCanon.kCanon a2)), ("hooks: " ++ (KayoCanon.kCanon a3)), ("in_rule: " ++ (KayoCanon.kCanon a1)), ("in_world1: " ++ (KayoCanon.kCanon a0))] ++ "})"

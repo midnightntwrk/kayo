@@ -134,7 +134,7 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
         (Val::Int(width, n), _) if int_width_type(*width) == *ty => Some(match width {
             IntWidth::I64 => format!("(Int64.ofInt ({n}))"),
             IntWidth::U256 => format!("(KayoU256.ofNat {})", u128::try_from(*n).ok()?),
-            _ => format!("({n} : {})", lean_type(ty)),
+            _ => format!("({n} : {})", lean_type(core, ty)),
         }),
         (Val::U256(n), TypeExpr::U256) => Some(format!("(KayoU256.ofNat {n})")),
         (Val::F32(x), TypeExpr::F32) => Some(format!("(KayoF32.fromBits 0x{:08x})", x.to_bits())),
@@ -152,12 +152,12 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
         (Val::Ok(inner), TypeExpr::Result(ok_ty, _)) => Some(format!(
             "(Except.ok {} : {})",
             encode_val_lean(core, inner, ok_ty)?,
-            lean_type(ty)
+            lean_type(core, ty)
         )),
         (Val::Err(inner), TypeExpr::Result(_, err_ty)) => Some(format!(
             "(Except.error {} : {})",
             encode_val_lean(core, inner, err_ty)?,
-            lean_type(ty)
+            lean_type(core, ty)
         )),
         (Val::Tuple(a, b), TypeExpr::Tuple(ta, tb, _)) => {
             let la = encode_val_lean(core, a, ta)?;
@@ -175,7 +175,7 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
             Some(format!("[{}]", encode_all(core, xs.iter(), &step_ty)?.join(", ")))
         }
         (Val::Map(entries), TypeExpr::Map(key_ty, val_ty)) => {
-            let mut out = format!("(KayoMap.empty : {})", lean_type(ty));
+            let mut out = format!("(KayoMap.empty : {})", lean_type(core, ty));
             for (k, v) in entries.iter() {
                 let lk = encode_val_lean(core, k, key_ty)?;
                 let lv = encode_val_lean(core, v, val_ty)?;
@@ -184,7 +184,7 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
             Some(out)
         }
         (Val::Set(elems), TypeExpr::Set(elem_ty)) => {
-            let mut out = format!("(KayoSet.empty : {})", lean_type(ty));
+            let mut out = format!("(KayoSet.empty : {})", lean_type(core, ty));
             for elem in elems.iter() {
                 out = format!("(KayoSet.insert {out} {})", encode_val_lean(core, elem, elem_ty)?);
             }
@@ -200,7 +200,7 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
                 .zip(parts)
                 .map(|(f, enc)| format!("{} := {enc}", lean_ident(&f.name)))
                 .collect();
-            Some(format!("({{ {} }} : {})", assigns.join(", "), lean_type(ty)))
+            Some(format!("({{ {} }} : {})", assigns.join(", "), lean_type(core, ty)))
         }
         (Val::Ctor(cv), TypeExpr::Named(n, args)) if &cv.enum_name == n => {
             let CtorVal { enum_name, variant, args: vals } = &**cv;
@@ -216,7 +216,7 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
             let machine = &step.machine;
             let m = core.machines.iter().find(|m| m.name == *machine)?;
             let (_, _, rec) = encode_step_rec(core, m, val)?;
-            Some(format!("({rec} : {})", lean_type(ty)))
+            Some(format!("({rec} : {machine}StepRec)"))
         }
         _ => None,
     }
@@ -308,7 +308,7 @@ pub fn emit_trace_validation_module(core: &CoreProgram) -> Result<(String, Strin
     let ev_ty = m
         .emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type);
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
     let mut lean = String::from(
         "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\nnamespace TraceValidation\n\n",
     );

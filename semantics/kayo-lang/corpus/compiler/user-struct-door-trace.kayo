@@ -1,0 +1,19 @@
+struct DoorTrace {
+    v: U8,
+}
+
+machine Door {
+    tapes {
+        n: U8,
+    }
+
+    rule go {
+        n: x => x,
+    } where {
+        requires x < 1;
+    }
+}
+
+test t {
+    (new DoorTrace { v: 5 }).v
+}

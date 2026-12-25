@@ -1,0 +1,3 @@
+// Formatter EOF blank line + long smashed line (> 140 chars).
+decode "00" decode "01" decode "02" decode "03" decode "04" decode "05" decode "06" decode "07" decode "08" decode "09" decode "0a" decode "0b" decode "0c"
+

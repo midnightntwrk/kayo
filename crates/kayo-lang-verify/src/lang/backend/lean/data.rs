@@ -4,11 +4,11 @@
 //! constructor fields of the decreasing argument.
 
 use super::{
-    DataItem, collect_named_types, const_nat_names, emit_lean_variant, is_const_nat,
-    lean_canon_binders, lean_ident, lean_implicit_binders, lean_type, lean_type_app,
+    DataItem, WithTypeParams, collect_named_types, const_nat_names, emit_lean_variant,
+    is_const_nat, lean_canon_binders, lean_ident, lean_implicit_binders, lean_type, lean_type_app,
     lean_type_params,
 };
-use crate::lang::core_ir::{CoreGenericParam, TypeExpr, VariantKind};
+use crate::lang::core_ir::{CoreGenericParam, CoreProgram, TypeExpr, VariantKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -58,33 +58,46 @@ pub(super) fn generics<'a>(item: &DataItem<'a>) -> &'a [CoreGenericParam] {
 
 pub(super) fn emit(
     out: &mut String,
+    core: &CoreProgram,
     scc: &[&str],
     items: &BTreeMap<&str, DataItem<'_>>,
     recursive: bool,
 ) {
-    emit_decls(out, scc, items);
-    emit_traversal(out, scc, items, recursive, TraversalKind::Cmp);
-    emit_traversal(out, scc, items, recursive, TraversalKind::Canon);
+    emit_decls(out, core, scc, items);
+    emit_traversal(out, core, scc, items, recursive, TraversalKind::Cmp);
+    emit_traversal(out, core, scc, items, recursive, TraversalKind::Canon);
 }
 
-pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_>>) {
+pub(super) fn emit_decls(
+    out: &mut String,
+    core: &CoreProgram,
+    scc: &[&str],
+    items: &BTreeMap<&str, DataItem<'_>>,
+) {
     if scc.len() > 1 {
         out.push_str("mutual\n");
     }
     for &name in scc {
         let ps = params(&items[name]);
-        let tps = lean_type_params(generics(&items[name]));
+        let gs = generics(&items[name]);
+        let tps = lean_type_params(gs);
+        let scope = WithTypeParams { scope: core, params: gs };
         match items[name] {
             DataItem::Struct(s) => {
                 let _ = writeln!(out, "structure {name}{tps} where");
                 for f in &s.fields {
-                    let _ = writeln!(out, "  {} : {}", lean_ident(&f.name), lean_type(&f.ty));
+                    let _ = writeln!(
+                        out,
+                        "  {} : {}",
+                        lean_ident(&f.name),
+                        lean_type(&scope, &f.ty)
+                    );
                 }
             }
             DataItem::Enum(e) => {
                 let _ = writeln!(out, "inductive {name}{tps} where");
                 for v in &e.variants {
-                    emit_lean_variant(out, v, name, &ps);
+                    emit_lean_variant(out, &scope, v, name, &ps);
                 }
             }
         }
@@ -92,7 +105,7 @@ pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, 
     if scc.len() > 1 {
         out.push_str("end\n");
     }
-    emit_casts(out, scc, items);
+    emit_casts(out, core, scc, items);
 }
 
 /// Whether `ty` mentions one of the const `Nat` parameters `nats`.
@@ -325,11 +338,15 @@ impl<'a> Cast<'a> {
     }
 
     /// Constructor and projection equations of a transported type.
-    fn equations(&self, out: &mut String, items: &BTreeMap<&str, DataItem<'_>>) {
+    fn equations(&self, out: &mut String, core: &CoreProgram, items: &BTreeMap<&str, DataItem<'_>>) {
         if self.fieldwise() {
             return;
         }
         let Self { name, types, app, .. } = self;
+        let scope = WithTypeParams {
+            scope: core,
+            params: generics(self.item),
+        };
         let nats1 = self.nat_binders(1);
         let hyps = self.hyps(0);
         let args = self.hyp_args(0);
@@ -339,7 +356,7 @@ impl<'a> Cast<'a> {
             let mut given = String::new();
             let mut moved = String::new();
             for (i, (_, ty)) in fields.iter().enumerate() {
-                let _ = write!(binders, " (__kayo_a{i} : {})", lean_type(ty));
+                let _ = write!(binders, " (__kayo_a{i} : {})", lean_type(&scope, ty));
                 let _ = write!(given, " __kayo_a{i}");
                 let _ = write!(moved, " {}", self.transport(&format!("__kayo_a{i}"), ty, items));
             }
@@ -383,14 +400,19 @@ fn hyp(name: &str, level: usize) -> String {
 /// Every generated declaration and binder name starts with the `__kayo_` prefix.
 /// The prefix is reserved by convention only: the frontend does not refuse a source identifier
 /// that starts with it, and such an identifier may collide with a generated name.
-fn emit_casts(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_>>) {
+fn emit_casts(
+    out: &mut String,
+    core: &CoreProgram,
+    scc: &[&str],
+    items: &BTreeMap<&str, DataItem<'_>>,
+) {
     let casts: Vec<Cast<'_>> =
         scc.iter().filter_map(|&name| Cast::new(name, &items[name])).collect();
     for cast in &casts {
         cast.definitions(out);
     }
     for cast in &casts {
-        cast.equations(out, items);
+        cast.equations(out, core, items);
     }
 }
 
@@ -400,6 +422,7 @@ fn emit_casts(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_
 )]
 pub(super) fn emit_traversal(
     out: &mut String,
+    core: &CoreProgram,
     scc: &[&str],
     items: &BTreeMap<&str, DataItem<'_>>,
     recursive: bool,
@@ -463,6 +486,26 @@ pub(super) fn emit_traversal(
             );
             continue;
         }
+        if let DataItem::Enum(e) = item
+            && e.variants.is_empty()
+        {
+            let fun = gen_ctx.function(name);
+            match kind {
+                TraversalKind::Cmp => {
+                    let _ = writeln!(
+                        out,
+                        "def {fun}{binders} ({lhs} {rhs} : {app}) : Ordering :=\n  nomatch {lhs}"
+                    );
+                }
+                TraversalKind::Canon => {
+                    let _ = writeln!(
+                        out,
+                        "def {fun}{binders} ({lhs} : {app}) : String :=\n  nomatch {lhs}"
+                    );
+                }
+            }
+            continue;
+        }
         gen_ctx.header(out, name, &app, &binders, "String");
         gen_ctx.branches(out, name, item);
         if recursive {
@@ -472,7 +515,7 @@ pub(super) fn emit_traversal(
     let mut i = 0;
     while i < gen_ctx.nested.len() {
         let t = gen_ctx.nested[i].clone();
-        gen_ctx.container(out, i, &t, generics(&items[scc[0]]));
+        gen_ctx.container(out, core, i, &t, generics(&items[scc[0]]));
         i += 1;
     }
     if recursive {
@@ -669,11 +712,19 @@ impl Traversal<'_> {
         clippy::too_many_lines,
         reason = "emits Canon and linear Ordering structural container helpers in one match"
     )]
-    fn container(&mut self, out: &mut String, i: usize, t: &TypeExpr, ps: &[CoreGenericParam]) {
+    fn container(
+        &mut self,
+        out: &mut String,
+        core: &CoreProgram,
+        i: usize,
+        t: &TypeExpr,
+        ps: &[CoreGenericParam],
+    ) {
         let name = format!("{}_nested{i}", self.scc[0]);
         let func = self.function(&name);
         let binders = self.binders(ps);
-        let ty = lean_type(t);
+        let scope = WithTypeParams { scope: core, params: ps };
+        let ty = lean_type(&scope, t);
         let (lhs, rhs) = self.subjects;
         match self.kind {
             TraversalKind::Cmp => {
@@ -765,7 +816,7 @@ impl Traversal<'_> {
                         let _ = writeln!(
                             out,
                             "def {func}_entries{binders} ({lhs} : List {}) : List String :=\n  match {lhs} with\n  | [] => []",
-                            lean_type(&elem)
+                            lean_type(&scope, &elem)
                         );
                         let key = self.apply(l, "a", "");
                         if let TypeExpr::Map(_, r) = t {

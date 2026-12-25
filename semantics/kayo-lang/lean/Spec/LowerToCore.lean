@@ -4,7 +4,7 @@ public import Spec.LowerToCoreCmp
 public import Spec.LowerToCoreCanon
 public import Spec.Types
 public import Spec.Ast
-public import Spec.KayoLangIrCoreAst
+public import IrSpec.CoreAst
 public import Spec.Syntax
 public import Spec.Check
 public import Spec.Tyforms
@@ -19,6 +19,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 def __kayo_fn_with_types (env : CheckEnv) (binds : (KayoMap String KType)) : KayoRes CheckEnv :=
   (do let __k_sf_0 ← (KayoLift.kLift (__kayo_fn_bind_vars (env).typing binds)); pure ({ env with typing := __k_sf_0 } : CheckEnv))
 def __kayo_fn_bind_fresh (ctx : LowerCtx) (name : String) (ty : KType) : KayoRes (Int × LowerCtx) :=

@@ -1959,23 +1959,14 @@ fn eval_field_access(v: KVal, fname: Str) -> EvalFlow {
     match (v, fname) {
         (KVal::Tuple(a, _), "0") => EvalFlow::Ok(a),
         (KVal::Tuple(_, b), "1") => EvalFlow::Ok(b),
-        (KVal::List(steps), "last") => {
-            let n = List::len(steps);
-            if n == 0 {
-                EvalFlow::Refused("missing-field")
-            } else {
-                EvalFlow::Ok(List::get_or(steps, n - 1, KVal::Unit))
-            }
-        },
-        (KVal::List(steps), "first") => if List::len(steps) == 0 {
-            EvalFlow::Refused("missing-field")
-        } else {
-            EvalFlow::Ok(List::get_or(steps, 0, KVal::Unit))
-        },
         (KVal::List(steps), f) => {
             let n = List::len(steps);
             if n == 0 {
                 EvalFlow::Refused("missing-field")
+            } else if held_instance(v) == Option::None && f == "last" {
+                EvalFlow::Ok(List::get_or(steps, n - 1, KVal::Unit))
+            } else if held_instance(v) == Option::None && f == "first" {
+                EvalFlow::Ok(List::get_or(steps, 0, KVal::Unit))
             } else {
                 match List::get_or(steps, n - 1, KVal::Unit) {
                     KVal::Step(_, sub_tps, _, _) => match Map::get(sub_tps, f) {
@@ -2912,48 +2903,60 @@ partial fn coerce_payload(args: List<KVal>, tys: List<KType>) -> List<KVal> {
     }
 }
 
-partial fn eval_state_match_arms(arms: List<KStateMatchArm>, sv: KVal, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_state_match_arms_eff(arms: List<KStateMatchArm>, sv: KVal, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match arms {
-        [] => EvalFlow::Refused("non-exhaustive-match"),
+        [] => (EvalFlow::Refused("non-exhaustive-match"), effs),
         [KStateMatchArm::Arm(p, st), rest @ ..] => match match_lexical(p, sv, env) {
-            Option::Some(env2) => eval_state_expr(st, sm, w, env2),
-            Option::None => eval_state_match_arms(rest, sv, sm, w, env),
+            Option::Some(env2) => eval_state_expr_eff(st, sm, w, env2, effs),
+            Option::None => eval_state_match_arms_eff(rest, sv, sm, w, env, effs),
         },
     }
 }
 
-partial fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_state_expr_eff(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match se {
-        KStateExpr::Unit(sn) => EvalFlow::Ok(KVal::Ctor(sm.state_owner, sn, [])),
-        KStateExpr::Tuple(sn, args_l) => match eval_expr_list(args_l, w, env) {
-            Result::Ok(args) => match state_variant(sn, sm.sts) {
-                Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) => EvalFlow::Ok(KVal::Ctor(sm.state_owner, sn, coerce_payload(args, type_list_vec(ts)))),
-                _ => EvalFlow::Refused("invalid-state-payload"),
-            },
-            Result::Err(fl) => fl,
+        KStateExpr::Unit(sn) => (EvalFlow::Ok(KVal::Ctor(sm.state_owner, sn, [])), effs),
+        KStateExpr::Tuple(sn, args_l) => {
+            let (rs, effs1) = eval_expr_list_eff(args_l, w, env, effs);
+            (match rs {
+                Result::Ok(args) => match state_variant(sn, sm.sts) {
+                    Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) => EvalFlow::Ok(KVal::Ctor(sm.state_owner, sn, coerce_payload(args, type_list_vec(ts)))),
+                    _ => EvalFlow::Refused("invalid-state-payload"),
+                },
+                Result::Err(fl) => fl,
+            }, effs1)
         },
-        KStateExpr::Struct(sn, fs) => match eval_field_inits(fs, w, env, Map::empty()) {
-            Result::Ok(fm) => match state_variant(sn, sm.sts) {
-                Option::Some(KVariantDecl::Struct(_, ds)) | Option::Some(KVariantDecl::TermStruct(_, ds)) => EvalFlow::Ok(KVal::CtorStruct(sm.state_owner, sn, coerce_field_map(fm, field_decls_to_map(ds, Map::empty())))),
-                _ => EvalFlow::Refused("invalid-state-payload"),
-            },
-            Result::Err(fl) => fl,
+        KStateExpr::Struct(sn, fs) => {
+            let (rs, effs1) = eval_field_inits_eff(fs, w, env, Map::empty(), effs);
+            (match rs {
+                Result::Ok(fm) => match state_variant(sn, sm.sts) {
+                    Option::Some(KVariantDecl::Struct(_, ds)) | Option::Some(KVariantDecl::TermStruct(_, ds)) => EvalFlow::Ok(KVal::CtorStruct(sm.state_owner, sn, coerce_field_map(fm, field_decls_to_map(ds, Map::empty())))),
+                    _ => EvalFlow::Refused("invalid-state-payload"),
+                },
+                Result::Err(fl) => fl,
+            }, effs1)
         },
-        KStateExpr::If(KCondExpr::Wrap(c), t, f) => match eval_expr(c, w, env) {
-            EvalFlow::Ok(KVal::Bool(true)) => eval_state_expr(t, sm, w, env),
-            EvalFlow::Ok(KVal::Bool(false)) => eval_state_expr(f, sm, w, env),
-            EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool"),
-            other => other,
+        KStateExpr::If(KCondExpr::Wrap(c), t, f) => {
+            let (rc, effs1) = eval_expr_eff(c, w, env, effs);
+            match rc {
+                EvalFlow::Ok(KVal::Bool(true)) => eval_state_expr_eff(t, sm, w, env, effs1),
+                EvalFlow::Ok(KVal::Bool(false)) => eval_state_expr_eff(f, sm, w, env, effs1),
+                EvalFlow::Ok(_) => (EvalFlow::Refused("if-non-bool"), effs1),
+                other => (other, effs1),
+            }
         },
-        KStateExpr::Match(KCondExpr::Wrap(scr), arms) => match eval_expr(scr, w, env) {
-            EvalFlow::Ok(sv) => eval_state_match_arms(arms, sv, sm, w, env),
-            other => other,
+        KStateExpr::Match(KCondExpr::Wrap(scr), arms) => {
+            let (rs, effs1) = eval_expr_eff(scr, w, env, effs);
+            match rs {
+                EvalFlow::Ok(sv) => eval_state_match_arms_eff(arms, sv, sm, w, env, effs1),
+                other => (other, effs1),
+            }
         },
     }
 }
 
-fn match_rule_diffs(diffs: List<KTapeDiff>, tps: Map<Str, KVal>, locals: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
-    let patterns = match_tape_patterns(diffs, tps, Map::empty())?;
+fn match_rule_diffs(diffs: List<KTapeDiff>, tps: Map<Str, KVal>, from_binds: Map<Str, KVal>, locals: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    let patterns = match_tape_patterns(diffs, tps, from_binds)?;
     let scope = List::fold(Map::entries(locals), merge_str_maps(tps, patterns), |env, entry| {
         let (name, value) = entry;
         match Str::strip_prefix(name, "#readonly:") {
@@ -2983,7 +2986,7 @@ fn match_tape_patterns(diffs: List<KTapeDiff>, tps: Map<Str, KVal>, env: Map<Str
 }
 
 enum WhereOutcome {
-    Matched(Map<Str, KVal>, KVal, KVal),
+    Matched(Map<Str, KVal>, KVal, Option<KExpr>),
     Rollback,
     Refused(Str),
     Incomplete(Str),
@@ -3212,38 +3215,38 @@ partial fn eval_submachine_method_call(sub_val: KVal, rname: Str, args: List<KVa
                 let last_s = List::get_or(steps, n - 1, KVal::Unit);
                 match last_s {
                     KVal::Step(mname, _, _, _) => match Map::get(w.machines, mname) {
-                        Option::Some(sm) => if rname == "run" && List::len(args) == 0 {
-                            machine_run_loop(sm, steps, last_s, [], w, Map::empty(), w.limits.machine_steps)
-                        } else {
-                            match find_sealed_rule(sm.rls, rname) {
-                                Option::Some(r) => {
-                                    let guarded = r.guarded;
-                                    let has_ret = r.ret_ty != Option::None && r.ret_ty != Option::Some(KType::Unit);
-                                    match try_fire_rule(sm, r, args, last_s, w) {
-                                        RuleFireResult::Fired(ns, rv) => {
-                                            let next_sub = KVal::List(List::push(steps, ns));
-                                            let base_v = if has_ret {
-                                                KVal::Tuple(next_sub, rv)
-                                            } else {
-                                                next_sub
-                                            };
-                                            EvalFlow::Ok(if guarded {
-                                                KVal::SomeVal(base_v)
-                                            } else {
-                                                base_v
-                                            })
-                                        },
-                                        RuleFireResult::NotEnabled => if guarded {
-                                            EvalFlow::Ok(KVal::NoneVal)
+                        Option::Some(sm) => match find_sealed_rule(sm.rls, rname) {
+                            Option::Some(r) => {
+                                let guarded = r.guarded;
+                                let has_ret = r.ret_ty != Option::None && r.ret_ty != Option::Some(KType::Unit);
+                                match try_fire_rule(sm, r, args, last_s, w) {
+                                    RuleFireResult::Fired(ns, rv) => {
+                                        let next_sub = KVal::List(List::push(steps, ns));
+                                        let base_v = if has_ret {
+                                            KVal::Tuple(next_sub, rv)
                                         } else {
-                                            EvalFlow::Refused("assertion-failed")
-                                        },
-                                        RuleFireResult::Refused(c) => EvalFlow::Refused(c),
-                                        RuleFireResult::Incomplete(c) => EvalFlow::Incomplete(c),
-                                    }
-                                },
-                                Option::None => EvalFlow::Refused("unknown-submachine-rule"),
-                            }
+                                            next_sub
+                                        };
+                                        EvalFlow::Ok(if guarded {
+                                            KVal::SomeVal(base_v)
+                                        } else {
+                                            base_v
+                                        })
+                                    },
+                                    RuleFireResult::NotEnabled => if guarded {
+                                        EvalFlow::Ok(KVal::NoneVal)
+                                    } else {
+                                        EvalFlow::Refused("assertion-failed")
+                                    },
+                                    RuleFireResult::Refused(c) => EvalFlow::Refused(c),
+                                    RuleFireResult::Incomplete(c) => EvalFlow::Incomplete(c),
+                                }
+                            },
+                            Option::None => if rname == "run" && List::len(args) == 0 {
+                                machine_run_loop(sm, steps, last_s, [], w, Map::empty(), w.limits.machine_steps)
+                            } else {
+                                EvalFlow::Refused("unknown-submachine-rule")
+                            },
                         },
                         Option::None => EvalFlow::Refused("unknown-machine"),
                     },
@@ -3406,28 +3409,13 @@ partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emi
         new EvalWorld { ..w, in_rule_mode: true }
     };
     match b {
-        KBlock::Empty => (WhereOutcome::Matched(env, emitted, KVal::Unit), effs),
-        KBlock::Tail(e) => {
-            let (r, effs1) = eval_expr_eff(e, rw, env, effs);
-            let out = match r {
-                EvalFlow::Ok(v) => WhereOutcome::Matched(env, emitted, v),
-                EvalFlow::PropNone => WhereOutcome::Rollback,
-                EvalFlow::PropErr(_) => WhereOutcome::Refused("result-try-in-rule"),
-                EvalFlow::SelfTail(_) => WhereOutcome::Refused("self-tail-outside-fn"),
-                EvalFlow::Refused(c) => WhereOutcome::Refused(c),
-                EvalFlow::Incomplete(c) => WhereOutcome::Incomplete(c),
-            };
-            (out, effs1)
-        },
+        KBlock::Empty => (WhereOutcome::Matched(env, emitted, Option::None), effs),
+        KBlock::Tail(e) => (WhereOutcome::Matched(env, emitted, Option::Some(e)), effs),
         KBlock::ExprSeq(e, rest) => {
-            let (r, effs1) = eval_expr_eff(e, rw, env, effs);
-            match r {
-                EvalFlow::Ok(_) => eval_rule_where_eff(rest, rw, env, emitted, effs1),
-                EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
-                EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
-                EvalFlow::SelfTail(_) => (WhereOutcome::Refused("self-tail-outside-fn"), effs1),
-                EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
-                EvalFlow::Incomplete(c) => (WhereOutcome::Incomplete(c), effs1),
+            let (out, effs1) = eval_rule_where_eff(rest, rw, env, emitted, effs);
+            match out {
+                WhereOutcome::Matched(env2, ev2, Option::None) => (WhereOutcome::Matched(env2, ev2, Option::Some(e)), effs1),
+                other => (other, effs1),
             }
         },
         KBlock::StmtSeq(s, rest) => match s {
@@ -3521,59 +3509,75 @@ partial fn try_fire_rule_eff(sm: SealedMachine, r: SealedRule, args: List<KVal>,
             let w = new EvalWorld { ..w, generic_args: step_generic_args(tps) };
             let ro_env = bind_readonly_tapes(Map::entries(tps), sm.ro_tps, const_param_values(w.generic_args));
             let env0 = bind_fn_params(r.params, args, ro_env);
-            let env1_opt = match r.trans {
-                Option::None => Option::Some(env0),
-                Option::Some((from_p, _)) => match_state_pat(from_p, sm.state_owner, cur_st, env0),
+            let from_opt = match r.trans {
+                Option::None => Option::Some(Map::empty()),
+                Option::Some((from_p, _)) => match_state_pat(from_p, sm.state_owner, cur_st, Map::empty()),
             };
-            match env1_opt {
+            match from_opt {
                 Option::None => (RuleFireResult::NotEnabled, effs),
-                Option::Some(env1) => match match_rule_diffs(r.diffs, tps, env1) {
-                    Option::None => (RuleFireResult::NotEnabled, effs),
-                    Option::Some(env2) => {
-                        let rw = if w.in_rule_mode {
-                            w
-                        } else {
-                            new EvalWorld { ..w, in_rule_mode: true }
-                        };
-                        let (wh_res, effs1) = match r.wh {
-                            Option::None => (WhereOutcome::Matched(env2, KVal::NoneVal, KVal::Unit), effs),
-                            Option::Some(wb) => eval_rule_where_eff(wb, rw, env2, KVal::NoneVal, effs),
-                        };
-                        match wh_res {
-                            WhereOutcome::Rollback => (RuleFireResult::NotEnabled, effs1),
-                            WhereOutcome::Refused(c) => (RuleFireResult::Refused(c), effs1),
-                            WhereOutcome::Incomplete(c) => (RuleFireResult::Incomplete(c), effs1),
-                            WhereOutcome::Matched(env3, ev, ret_raw) => {
-                                let next_st_fl = match r.trans {
-                                    Option::None => EvalFlow::Ok(cur_st),
-                                    Option::Some((_, to_e)) => eval_state_expr(to_e, sm, w, env3),
-                                };
-                                match next_st_fl {
-                                    EvalFlow::Ok(next_st) => {
-                                        let (wr, effs2) = apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1);
-                                        match wr {
-                                            Result::Err(EvalFlow::Refused(c)) => (RuleFireResult::Refused(c), effs2),
-                                            Result::Err(EvalFlow::Incomplete(c)) => (RuleFireResult::Incomplete(c), effs2),
-                                            Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs2),
-                                            Result::Err(EvalFlow::PropErr(_)) => (RuleFireResult::Refused("result-try-in-rule"), effs2),
-                                            Result::Err(EvalFlow::SelfTail(_)) => (RuleFireResult::Refused("self-tail-outside-fn"), effs2),
-                                            Result::Err(EvalFlow::Ok(_)) => (RuleFireResult::NotEnabled, effs2),
-                                            Result::Ok(new_tps) => {
-                                                let ret_v = match r.ret_ty {
-                                                    Option::Some(rt) => coerce_val_type(rt, ret_raw),
-                                                    Option::None => ret_raw,
-                                                };
-                                                (RuleFireResult::Fired(KVal::Step(sm.name, new_tps, next_st, ev), ret_v), effs2)
-                                            },
-                                        }
-                                    },
-                                    EvalFlow::Refused(c) => (RuleFireResult::Refused(c), effs1),
-                                    EvalFlow::Incomplete(c) => (RuleFireResult::Incomplete(c), effs1),
-                                    _ => (RuleFireResult::NotEnabled, effs1),
-                                }
-                            },
-                        }
-                    },
+                Option::Some(from_binds) => {
+                    let env1 = merge_str_maps(env0, from_binds);
+                    match match_rule_diffs(r.diffs, tps, from_binds, env1) {
+                        Option::None => (RuleFireResult::NotEnabled, effs),
+                        Option::Some(env2) => {
+                            let rw = if w.in_rule_mode {
+                                w
+                            } else {
+                                new EvalWorld { ..w, in_rule_mode: true }
+                            };
+                            let (wh_res, effs1) = match r.wh {
+                                Option::None => (WhereOutcome::Matched(env2, KVal::NoneVal, Option::None), effs),
+                                Option::Some(wb) => eval_rule_where_eff(wb, rw, env2, KVal::NoneVal, effs),
+                            };
+                            match wh_res {
+                                WhereOutcome::Rollback => (RuleFireResult::NotEnabled, effs1),
+                                WhereOutcome::Refused(c) => (RuleFireResult::Refused(c), effs1),
+                                WhereOutcome::Incomplete(c) => (RuleFireResult::Incomplete(c), effs1),
+                                WhereOutcome::Matched(env3, ev, ret_expr_opt) => {
+                                    let (next_st_fl, effs2) = match r.trans {
+                                        Option::None => (EvalFlow::Ok(cur_st), effs1),
+                                        Option::Some((_, to_e)) => eval_state_expr_eff(to_e, sm, rw, env3, effs1),
+                                    };
+                                    match next_st_fl {
+                                        EvalFlow::Ok(next_st) => {
+                                            let (wr, effs3) = apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs2);
+                                            match wr {
+                                                Result::Err(EvalFlow::Refused(c)) => (RuleFireResult::Refused(c), effs3),
+                                                Result::Err(EvalFlow::Incomplete(c)) => (RuleFireResult::Incomplete(c), effs3),
+                                                Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs3),
+                                                Result::Err(EvalFlow::PropErr(_)) => (RuleFireResult::Refused("result-try-in-rule"), effs3),
+                                                Result::Err(EvalFlow::SelfTail(_)) => (RuleFireResult::Refused("self-tail-outside-fn"), effs3),
+                                                Result::Err(EvalFlow::Ok(_)) => (RuleFireResult::NotEnabled, effs3),
+                                                Result::Ok(new_tps) => {
+                                                    let (ret_fl, effs4) = match ret_expr_opt {
+                                                        Option::None => (EvalFlow::Ok(KVal::Unit), effs3),
+                                                        Option::Some(re) => eval_expr_eff(re, rw, env3, effs3),
+                                                    };
+                                                    match ret_fl {
+                                                        EvalFlow::Ok(ret_raw) => {
+                                                            let ret_v = match r.ret_ty {
+                                                                Option::Some(rt) => coerce_val_type(rt, ret_raw),
+                                                                Option::None => ret_raw,
+                                                            };
+                                                            (RuleFireResult::Fired(KVal::Step(sm.name, new_tps, next_st, ev), ret_v), effs4)
+                                                        },
+                                                        EvalFlow::PropNone => (RuleFireResult::NotEnabled, effs4),
+                                                        EvalFlow::PropErr(_) => (RuleFireResult::Refused("result-try-in-rule"), effs4),
+                                                        EvalFlow::SelfTail(_) => (RuleFireResult::Refused("self-tail-outside-fn"), effs4),
+                                                        EvalFlow::Refused(c) => (RuleFireResult::Refused(c), effs4),
+                                                        EvalFlow::Incomplete(c) => (RuleFireResult::Incomplete(c), effs4),
+                                                    }
+                                                },
+                                            }
+                                        },
+                                        EvalFlow::Refused(c) => (RuleFireResult::Refused(c), effs2),
+                                        EvalFlow::Incomplete(c) => (RuleFireResult::Incomplete(c), effs2),
+                                        _ => (RuleFireResult::NotEnabled, effs2),
+                                    }
+                                },
+                            }
+                        },
+                    }
                 },
             }
         },

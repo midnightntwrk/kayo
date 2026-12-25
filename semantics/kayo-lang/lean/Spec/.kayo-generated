@@ -26,6 +26,7 @@ Spec/CheckEqns3bf7f145.lean
 Spec/CheckEqns3fb20587.lean
 Spec/CheckEqns4208ae3d.lean
 Spec/CheckEqns42e72430.lean
+Spec/CheckEqns4888476c.lean
 Spec/CheckEqns4b5a6ff8.lean
 Spec/CheckEqns4d6acf72.lean
 Spec/CheckEqns4e2626a5.lean
@@ -49,7 +50,6 @@ Spec/CheckEqns8839c559.lean
 Spec/CheckEqns8a29e185.lean
 Spec/CheckEqns900b8f95.lean
 Spec/CheckEqns96599965.lean
-Spec/CheckEqns96aa9136.lean
 Spec/CheckEqns96cb1bfa.lean
 Spec/CheckEqns96cc8141.lean
 Spec/CheckEqns98fb34a1.lean
@@ -57,7 +57,7 @@ Spec/CheckEqns991f08ee.lean
 Spec/CheckEqns995c3730.lean
 Spec/CheckEqns999293a1.lean
 Spec/CheckEqns99f663fc.lean
-Spec/CheckEqnsa2c2c0fd.lean
+Spec/CheckEqnsa3aa0f76.lean
 Spec/CheckEqnsbedbf611.lean
 Spec/CheckEqnsbf7604b0.lean
 Spec/CheckEqnsbf88e5d5.lean
@@ -125,9 +125,10 @@ Spec/EvalEqns0827d0e6.lean
 Spec/EvalEqns4161539b.lean
 Spec/EvalEqns5be1a699.lean
 Spec/EvalEqns65ae3bc0.lean
-Spec/EvalEqnsb5d945de.lean
+Spec/EvalEqns889a1949.lean
+Spec/EvalEqnsb3879d4e.lean
 Spec/EvalEqnscfa0ca74.lean
-Spec/EvalEqnse4d2b55a.lean
+Spec/EvalEqnse811a99f.lean
 Spec/Helpers.lean
 Spec/HelpersCanon.lean
 Spec/HelpersCmp.lean

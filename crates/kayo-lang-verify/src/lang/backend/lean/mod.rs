@@ -229,6 +229,7 @@ fn emit_world(
         for m in topo_sort_machines(&core.machines) {
             machine::emit_machine_types(
                 &mut project.shared,
+                core,
                 m,
                 m.state_enum(&core.machines),
                 &core.tape_groups,
@@ -236,7 +237,7 @@ fn emit_world(
         }
         let items = data_items(core);
         for (scc, recursive) in deferred {
-            data::emit(&mut project.shared, &scc, &items, recursive);
+            data::emit(&mut project.shared, core, &scc, &items, recursive);
         }
     }
     emit_lean_hooks(&mut project.shared, core);
@@ -249,9 +250,11 @@ fn emit_world(
     crate::lang::backend::check_backend_call_targets(core, "lean", false)?;
     for g in &core.grammars {
         let mut grammar = String::new();
-        grammar::try_emit_lean_grammar(&mut grammar, g).map_err(|detail| LangError::Backend {
-            backend: "lean",
-            detail,
+        grammar::try_emit_lean_grammar(&mut grammar, core, g).map_err(|detail| {
+            LangError::Backend {
+                backend: "lean",
+                detail,
+            }
         })?;
         emit_grammar_sections(project.source(Ns::Grammar, &g.name), &grammar);
         project.record(&names::declared(&grammar), Ns::Grammar, &g.name, names::GRAMMAR);
@@ -646,9 +649,10 @@ fn emit_builtin_span_if_used(project: &mut Project<'_>, core: &CoreProgram) {
     };
     let span_items = BTreeMap::from([("Span", DataItem::Struct(&span_decl))]);
     let parts = project.type_targets(None);
-    data::emit_decls(&mut parts.decls, &["Span"], &span_items);
+    data::emit_decls(&mut parts.decls, core, &["Span"], &span_items);
     data::emit_traversal(
         &mut parts.cmp,
+        core,
         &["Span"],
         &span_items,
         false,
@@ -656,6 +660,7 @@ fn emit_builtin_span_if_used(project: &mut Project<'_>, core: &CoreProgram) {
     );
     data::emit_traversal(
         &mut parts.canon,
+        core,
         &["Span"],
         &span_items,
         false,
@@ -827,6 +832,7 @@ fn machine_data_types(core: &CoreProgram) -> Vec<&str> {
 /// Emit the types `scc` and their instances into the module `owner`, or into the shared types.
 fn emit_owned_data(
     project: &mut Project<'_>,
+    core: &CoreProgram,
     owner: Option<&str>,
     scc: &[&str],
     items: &BTreeMap<&str, DataItem<'_>>,
@@ -834,9 +840,9 @@ fn emit_owned_data(
 ) {
     let parts = project.type_targets(owner);
     let starts = [parts.decls.len(), parts.cmp.len(), parts.canon.len()];
-    data::emit_decls(&mut parts.decls, scc, items);
-    data::emit_traversal(&mut parts.cmp, scc, items, recursive, data::TraversalKind::Cmp);
-    data::emit_traversal(&mut parts.canon, scc, items, recursive, data::TraversalKind::Canon);
+    data::emit_decls(&mut parts.decls, core, scc, items);
+    data::emit_traversal(&mut parts.cmp, core, scc, items, recursive, data::TraversalKind::Cmp);
+    data::emit_traversal(&mut parts.canon, core, scc, items, recursive, data::TraversalKind::Canon);
     let texts = [&parts.decls, &parts.cmp, &parts.canon];
     let texts = std::array::from_fn::<_, 3, _>(|i| names::declared(&texts[i][starts[i]..]));
     for text in &texts {
@@ -931,7 +937,7 @@ fn emit_data_decls_topo<'a>(
             for &name in &scc {
                 placed_owner.insert(name, owner);
             }
-            emit_owned_data(project, owner, &scc, &items, recursive);
+            emit_owned_data(project, core, owner, &scc, &items, recursive);
         }
     }
     deferred
@@ -979,7 +985,7 @@ fn lean_tape_group_type(ty: &TypeExpr, core: &CoreProgram) -> String {
             lean_tape_group_type(a, core),
             lean_tape_group_type(b, core)
         ),
-        other => lean_type(other),
+        other => lean_type(core, other),
     }
 }
 
@@ -1008,8 +1014,8 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
             let sig = f
                 .params
                 .iter()
-                .map(|p| lean_type(&p.ty))
-                .chain(std::iter::once(lean_type(&f.ret_ty)))
+                .map(|p| lean_type(core, &p.ty))
+                .chain(std::iter::once(lean_type(core, &f.ret_ty)))
                 .collect::<Vec<_>>()
                 .join(" → ");
             let _ = writeln!(out, "  {} : {sig}", lean_ident(&f.name));
@@ -1023,8 +1029,8 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
     } else {
         for h in &core.hooks {
             for f in &h.fns {
-                let key_ty = lean_hook_key_type(&f.params);
-                let ret_ty = lean_type(&f.ret_ty);
+                let key_ty = lean_hook_key_type(core, &f.params);
+                let ret_ty = lean_type(core, &f.ret_ty);
                 let field = hook_field(&h.name, &f.name);
                 let _ = writeln!(out, "  {field} : List ({key_ty} × {ret_ty}) := []");
             }
@@ -1035,13 +1041,13 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
 
     for h in &core.hooks {
         for f in &h.fns {
-            let ret_ty = lean_type(&f.ret_ty);
+            let ret_ty = lean_type(core, &f.ret_ty);
             let field = hook_field(&h.name, &f.name);
             let param_binders: Vec<String> = f
                 .params
                 .iter()
                 .enumerate()
-                .map(|(i, p)| format!("(a{i} : {})", lean_type(&p.ty)))
+                .map(|(i, p)| format!("(a{i} : {})", lean_type(core, &p.ty)))
                 .collect();
             let key_expr = lean_hook_key_expr(f.params.len());
             let binders_s = if param_binders.is_empty() {
@@ -1062,14 +1068,14 @@ fn hook_field(effect: &str, op: &str) -> String {
     format!("{}_{op}", effect.to_ascii_lowercase())
 }
 
-fn lean_hook_key_type(params: &[crate::lang::core_ir::Param]) -> String {
+fn lean_hook_key_type(core: &CoreProgram, params: &[crate::lang::core_ir::Param]) -> String {
     match params {
         [] => "Unit".to_owned(),
-        [p] => lean_type(&p.ty),
+        [p] => lean_type(core, &p.ty),
         ps => {
-            let mut acc = lean_type(&ps[ps.len() - 1].ty);
+            let mut acc = lean_type(core, &ps[ps.len() - 1].ty);
             for p in ps[..ps.len() - 1].iter().rev() {
-                acc = format!("({} × {acc})", lean_type(&p.ty));
+                acc = format!("({} × {acc})", lean_type(core, &p.ty));
             }
             acc
         }
@@ -1274,7 +1280,7 @@ fn emit_lean_const(
     type_used: &BTreeSet<&str>,
 ) {
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
-    let ty_s = lean_type(&c.ty);
+    let ty_s = lean_type(core, &c.ty);
     let rhs = ectx.emit_expr(&c.value, Some(&c.ty));
     let _ = writeln!(
         out,
@@ -1378,8 +1384,8 @@ fn expr_contains_try(e: &crate::lang::core_ir::Expr) -> bool {
     found
 }
 
-fn wrap_query_body(monad: LeanMonad, ret_ty: &TypeExpr, body: String) -> String {
-    let ty = lean_type(ret_ty);
+fn wrap_query_body(core: &CoreProgram, monad: LeanMonad, ret_ty: &TypeExpr, body: String) -> String {
+    let ty = lean_type(core, ret_ty);
     match monad {
         LeanMonad::Res => body,
         LeanMonad::Opt => format!(
@@ -1387,7 +1393,7 @@ fn wrap_query_body(monad: LeanMonad, ret_ty: &TypeExpr, body: String) -> String 
         ),
         LeanMonad::Err => {
             let err = if let TypeExpr::Result(_, e) = ret_ty {
-                lean_type(e)
+                lean_type(core, e)
             } else {
                 "Unit".to_owned()
             };
@@ -1412,25 +1418,25 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     let mut params = vec!["(__kayo_hooks : __KayoHooks)".to_owned()];
     for p in &q.params {
         ectx.locals.insert(p.name.clone(), p.ty.clone());
-        params.push(format!("({} : {})", lean_ident(&p.name), lean_type(&p.ty)));
+        params.push(format!("({} : {})", lean_ident(&p.name), lean_type(core, &p.ty)));
     }
-    let body = wrap_query_body(monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
+    let body = wrap_query_body(core, monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
     let _ = writeln!(
         out,
         "def __kayo_query_{} {} : Outcome {} :=\n  {body}\n",
         q.name,
         params.join(" "),
-        lean_type(&q.ret_ty)
+        lean_type(core, &q.ret_ty)
     );
     if types.world_fuel.contains(&q.name) {
         ectx.law_fuel_param = true;
-        let body = wrap_query_body(monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
+        let body = wrap_query_body(core, monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
         let _ = writeln!(
             out,
             "def __kayo_query_{}_fuel (__kayo_fuel : Nat) {} : Outcome {} :=\n  {body}\n",
             q.name,
             params.join(" "),
-            lean_type(&q.ret_ty)
+            lean_type(core, &q.ret_ty)
         );
     }
 }
@@ -1484,7 +1490,7 @@ fn emit_lean_law(
             for p in params {
                 ectx.locals.insert(p.name.clone(), p.ty.clone());
                 let pn = lean_ident(&p.name);
-                let pt = lean_type(&p.ty);
+                let pt = lean_type(core, &p.ty);
                 ps.push(format!("({pn} : {pt})"));
                 prop_ps.push(format!("({pn} : {pt})"));
                 arg_names.push(pn);
@@ -1537,7 +1543,7 @@ fn emit_lean_law(
                 .iter()
                 .find(|m| m.name == *machine)
                 .and_then(|m| m.emits.as_ref())
-                .map_or_else(|| "Unit".to_owned(), lean_type);
+                .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t));
             ectx.locals.insert(s1.clone(), st_ty.clone());
             ectx.locals.insert(s2.clone(), st_ty);
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
@@ -1639,7 +1645,13 @@ fn collect_expr_callees(expr: &crate::lang::core_ir::Expr, out: &mut BTreeSet<St
     crate::lang::core_ir::for_each_child(expr, &mut |child| collect_expr_callees(child, out));
 }
 
-pub(super) fn emit_lean_variant(out: &mut String, v: &VariantDecl, owner: &str, tps: &[String]) {
+pub(super) fn emit_lean_variant(
+    out: &mut String,
+    scope: &impl StepScope,
+    v: &VariantDecl,
+    owner: &str,
+    tps: &[String],
+) {
     let owner_app = lean_type_app(owner, tps);
     match &v.kind {
         VariantKind::Unit => {
@@ -1648,7 +1660,7 @@ pub(super) fn emit_lean_variant(out: &mut String, v: &VariantDecl, owner: &str, 
         VariantKind::Tuple(ts) => {
             let sig = ts
                 .iter()
-                .map(lean_type)
+                .map(|t| lean_type(scope, t))
                 .chain(std::iter::once(owner_app))
                 .collect::<Vec<_>>()
                 .join(" → ");
@@ -1657,7 +1669,7 @@ pub(super) fn emit_lean_variant(out: &mut String, v: &VariantDecl, owner: &str, 
         VariantKind::Struct(fs) => {
             let sig = fs
                 .iter()
-                .map(|f| format!("({} : {})", lean_ident(&f.name), lean_type(&f.ty)))
+                .map(|f| format!("({} : {})", lean_ident(&f.name), lean_type(scope, &f.ty)))
                 .chain(std::iter::once(owner_app))
                 .collect::<Vec<_>>()
                 .join(" → ");
@@ -1775,15 +1787,57 @@ fn lean_type_app(name: &str, tps: &[String]) -> String {
 /// Lean terms that replace const `Nat` parameters while a declared type is rendered.
 pub(super) type NatAtoms = BTreeMap<String, String>;
 
-pub(super) fn lean_type(ty: &TypeExpr) -> String {
-    lean_type_subst(ty, &NatAtoms::new())
+pub(super) trait StepScope {
+    fn is_machine_step(&self, name: &str) -> bool;
+
+    fn machine_step_name<'a>(&self, name: &'a str) -> Option<&'a str> {
+        self.is_machine_step(name)
+            .then(|| name.strip_suffix("__Step"))
+            .flatten()
+    }
+}
+
+impl StepScope for CoreProgram {
+    fn is_machine_step(&self, name: &str) -> bool {
+        name.strip_suffix("__Step").is_some_and(|m| {
+            self.machines.iter().any(|mc| mc.name == m)
+                && !self.structs.iter().any(|s| s.name == name)
+                && !self.enums.iter().any(|e| e.name == name)
+        })
+    }
+}
+
+impl StepScope for TypeCtx {
+    fn is_machine_step(&self, name: &str) -> bool {
+        name.strip_suffix("__Step")
+            .is_some_and(|m| self.machines.contains_key(m) && !self.is_user_type(name))
+    }
+}
+
+pub(super) struct WithTypeParams<'a, S: StepScope + ?Sized> {
+    pub scope: &'a S,
+    pub params: &'a [CoreGenericParam],
+}
+
+impl<S: StepScope + ?Sized> StepScope for WithTypeParams<'_, S> {
+    fn is_machine_step(&self, name: &str) -> bool {
+        !self.params.iter().any(|p| p.name() == name) && self.scope.is_machine_step(name)
+    }
+}
+
+pub(super) fn lean_type(scope: &impl StepScope, ty: &TypeExpr) -> String {
+    lean_type_subst(scope, ty, &NatAtoms::new())
 }
 
 /// [`lean_type`] of `ty` with every const `Nat` parameter of `atoms` replaced by its term, without
 /// renormalizing: the result is the type Lean computes when it instantiates a declaration whose
 /// explicit `Nat` binders receive these terms.
-pub(super) fn lean_type_subst(ty: &TypeExpr, atoms: &NatAtoms) -> String {
-    let go = |t: &TypeExpr| lean_type_subst(t, atoms);
+pub(super) fn lean_type_subst(
+    scope: &impl StepScope,
+    ty: &TypeExpr,
+    atoms: &NatAtoms,
+) -> String {
+    let go = |t: &TypeExpr| lean_type_subst(scope, t, atoms);
     match ty {
         TypeExpr::Unit => "Unit".to_owned(),
         TypeExpr::Bool => "Bool".to_owned(),
@@ -1815,7 +1869,9 @@ pub(super) fn lean_type_subst(ty: &TypeExpr, atoms: &NatAtoms) -> String {
         TypeExpr::Map(k, v) => format!("(KayoMap {} {})", go(k), go(v)),
         TypeExpr::Tuple(a, b, ..) => format!("({} × {})", go(a), go(b)),
         TypeExpr::Named(n, args) => {
-            if let Some(m) = n.strip_suffix("__Step") {
+            if args.is_empty()
+                && let Some(m) = scope.machine_step_name(n)
+            {
                 return format!("{m}StepRec");
             }
             if args.is_empty() {
@@ -2031,6 +2087,7 @@ fn closed_index(lean: &str) -> bool {
 /// same instance of a const-generic data type up to those indices.
 fn data_index_pairs(
     core: &CoreProgram,
+    scope: &impl StepScope,
     from: (&TypeExpr, &NatAtoms),
     to: (&TypeExpr, &NatAtoms),
 ) -> Option<(String, Vec<(String, String)>)> {
@@ -2048,7 +2105,10 @@ fn data_index_pairs(
     }
     let mut pairs = Vec::new();
     for ((g, f), t) in generics.iter().zip(from_args).zip(to_args) {
-        let rendered = (lean_type_subst(f, from.1), lean_type_subst(t, to.1));
+        let rendered = (
+            lean_type_subst(scope, f, from.1),
+            lean_type_subst(scope, t, to.1),
+        );
         if is_const_nat(g) {
             pairs.push(rendered);
         } else if rendered.0 != rendered.1 {
@@ -2066,16 +2126,17 @@ fn data_index_pairs(
 /// type-level `cast`.
 pub(super) fn lean_index_cast(
     core: &CoreProgram,
+    scope: &impl StepScope,
     term: &str,
     from: (&TypeExpr, &NatAtoms),
     to: (&TypeExpr, &NatAtoms),
 ) -> String {
-    let from_lean = lean_type_subst(from.0, from.1);
-    let target = lean_type_subst(to.0, to.1);
-    if differs_in_closed_indices(from, to) {
+    let from_lean = lean_type_subst(scope, from.0, from.1);
+    let target = lean_type_subst(scope, to.0, to.1);
+    if differs_in_closed_indices(scope, from, to) {
         return term.to_owned();
     }
-    if let Some((_, pairs)) = data_index_pairs(core, from, to) {
+    if let Some((_, pairs)) = data_index_pairs(core, scope, from, to) {
         return v2::index_cast(
             &format!(".{}", data::CAST),
             term,
@@ -2086,7 +2147,7 @@ pub(super) fn lean_index_cast(
     }
     if let (TypeExpr::List(f), TypeExpr::List(t)) = (from.0, to.0)
         && let Some((name, pairs)) =
-            data_index_pairs(core, (f.as_ref(), from.1), (t.as_ref(), to.1))
+            data_index_pairs(core, scope, (f.as_ref(), from.1), (t.as_ref(), to.1))
     {
         return v2::index_cast(
             &format!("{name}.{}", data::CAST_LIST),
@@ -2107,12 +2168,20 @@ pub(super) fn lean_index_cast(
 
 /// Whether the Lean renderings of `from` and `to` are equal up to closed indices, which Lean
 /// evaluates during unification.
-fn differs_in_closed_indices(from: (&TypeExpr, &NatAtoms), to: (&TypeExpr, &NatAtoms)) -> bool {
-    let (from_lean, to_lean) = (lean_type_subst(from.0, from.1), lean_type_subst(to.0, to.1));
+fn differs_in_closed_indices(
+    scope: &impl StepScope,
+    from: (&TypeExpr, &NatAtoms),
+    to: (&TypeExpr, &NatAtoms),
+) -> bool {
+    let (from_lean, to_lean) = (
+        lean_type_subst(scope, from.0, from.1),
+        lean_type_subst(scope, to.0, to.1),
+    );
     if from_lean == to_lean || (closed_index(&from_lean) && closed_index(&to_lean)) {
         return true;
     }
-    let both = |f: &TypeExpr, t: &TypeExpr| differs_in_closed_indices((f, from.1), (t, to.1));
+    let both =
+        |f: &TypeExpr, t: &TypeExpr| differs_in_closed_indices(scope, (f, from.1), (t, to.1));
     match (from.0, to.0) {
         (TypeExpr::Named(f, fs), TypeExpr::Named(t, ts)) => {
             f == t

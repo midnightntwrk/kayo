@@ -2009,7 +2009,7 @@ fn strip_expose_attrs(src: &str) -> String {
 
 fn abi_decls(core: &CoreProgram) -> Vec<V2Decl> {
     let mut decls = Vec::new();
-    let value = |t: &crate::lang::core_ir::TypeExpr| lean_type(&core.value_type(t));
+    let value = |t: &crate::lang::core_ir::TypeExpr| lean_type(core, &core.value_type(t));
     for abi in core.abis.iter().filter(|a| a.kind == IfaceKind::Abi) {
         let mut rows: Vec<IfaceRow> = abi
             .fns
@@ -2114,9 +2114,10 @@ fn plausible_types(core: &CoreProgram) -> Vec<V2Plausible> {
         });
     }
     for e in &core.enums {
-        if e.variants
-            .iter()
-            .all(|v| matches!(v.kind, crate::lang::core_ir::VariantKind::Unit))
+        if !e.variants.is_empty()
+            && e.variants
+                .iter()
+                .all(|v| matches!(v.kind, crate::lang::core_ir::VariantKind::Unit))
             && e.generic_params.is_empty()
         {
             out.push(V2Plausible::Enum {
@@ -2125,7 +2126,61 @@ fn plausible_types(core: &CoreProgram) -> Vec<V2Plausible> {
             });
         }
     }
-    for s in core.structs.iter().filter(|s| s.generic_params.is_empty()) {
+    let mut skipped: BTreeSet<&str> = core
+        .enums
+        .iter()
+        .filter(|e| e.variants.is_empty())
+        .map(|e| e.name.as_str())
+        .collect();
+    if !skipped.is_empty() {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for s in &core.structs {
+                if skipped.contains(s.name.as_str()) {
+                    continue;
+                }
+                let mut deps = BTreeSet::new();
+                for f in &s.fields {
+                    super::collect_named_types(&f.ty, &mut deps);
+                }
+                if deps.iter().any(|d| skipped.contains(d.as_str())) {
+                    skipped.insert(s.name.as_str());
+                    changed = true;
+                }
+            }
+            for e in &core.enums {
+                if skipped.contains(e.name.as_str()) {
+                    continue;
+                }
+                let mut deps = BTreeSet::new();
+                for v in &e.variants {
+                    match &v.kind {
+                        crate::lang::core_ir::VariantKind::Unit => {}
+                        crate::lang::core_ir::VariantKind::Tuple(ts) => {
+                            for t in ts {
+                                super::collect_named_types(t, &mut deps);
+                            }
+                        }
+                        crate::lang::core_ir::VariantKind::Struct(fs) => {
+                            for f in fs {
+                                super::collect_named_types(&f.ty, &mut deps);
+                            }
+                        }
+                    }
+                }
+                if deps.iter().any(|d| skipped.contains(d.as_str())) {
+                    skipped.insert(e.name.as_str());
+                    changed = true;
+                }
+            }
+        }
+    }
+    for s in core
+        .structs
+        .iter()
+        .filter(|s| s.generic_params.is_empty() && !skipped.contains(s.name.as_str()))
+    {
         out.push(V2Plausible::Struct {
             name: s.name.clone(),
             fields: s.fields.iter().map(|f| f.name.clone()).collect(),
@@ -3433,6 +3488,27 @@ law sp: forall o: Span. same_span(o) == same_span(o);
             enum_by_path["SpanEnumPkg/Gen.lean"]
         );
         assert_lake_builds_spec_and_gen(&enum_pkg, "SpanEnumPkg");
+    }
+
+    #[test]
+    fn v2_gen_skips_uninhabited_enums_and_structs_referencing_them() {
+        let src = r"
+pub enum Never {}
+pub enum WrapEnum { A(Never) }
+pub struct Wrap { x: Option<Never> }
+pub struct Outer { w: Wrap, e: WrapEnum }
+pub struct Keep { n: U8 }
+pub transparent fn keep_n(k: Keep) -> U8 { k.n }
+law keep_id: forall k: Keep. keep_n(k) == k.n;
+";
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        let pkg = V2Package::from_core(&core, "NeverPkg").expect("lower");
+        let gen_src = gen_source(&pkg);
+        assert!(!gen_src.contains("Arbitrary NeverPkg.Never"), "{gen_src}");
+        assert!(!gen_src.contains("Arbitrary NeverPkg.Wrap"), "{gen_src}");
+        assert!(!gen_src.contains("Arbitrary NeverPkg.Outer"), "{gen_src}");
+        assert!(gen_src.contains("Arbitrary NeverPkg.Keep"), "{gen_src}");
+        assert_lake_builds_spec_and_gen(&pkg, "NeverPkg");
     }
 }
 

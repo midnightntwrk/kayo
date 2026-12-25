@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem try_ok_hook_items_zero (hs : (List KHookItem)) :
     __kayo_fn_try_ok_hook_items_fuel 0 hs = .timeout := rfl

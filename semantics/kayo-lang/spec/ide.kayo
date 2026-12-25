@@ -71,6 +71,7 @@ import check::{
     document_scope,
     empty_check_env,
     module_scope,
+    private_siblings,
     resolve_document_item,
     resolve_document_test,
     resolve_reexports,
@@ -746,14 +747,31 @@ fn elaboration_diags(uri: Str, prog: KProgram, items: List<KTopItem>, env: Check
 fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
     match prog {
         KProgram::Program(pub_items, tests) => {
-            let scope = document_scope(module_of_uri(uri), prog, ws.mods);
+            let mod_name = module_of_uri(uri);
+            let scope = document_scope(mod_name, prog, ws.mods);
             let items = resolved_or_written(unwrap_pub_items(pub_items), scope);
             let env0 = new CheckEnv {
                 ..collect_decls(items, ws.env),
                 typing: verify_env(ws.items ++ items),
             };
+            let diags_imports = if imports_known(imported_modules(items), ws.decls, Set::empty()) {
+                let r_imp = check_imports_visible(pub_items, ws.mods);
+                match r_imp {
+                    Result::Ok(_) => [],
+                    Result::Err(code) => [make_err_diag(uri, code, span_of(r_imp), span_of(prog))],
+                }
+            } else {
+                []
+            };
+            let diags_dups = {
+                let r_dup = check_callable_names(items);
+                match r_dup {
+                    Result::Ok(_) => diags_imports,
+                    Result::Err(code) => List::push(diags_imports, make_err_diag(uri, code, span_of(r_dup), span_of(prog))),
+                }
+            };
             let mtapes = build_all_machine_tapes(items, ws.env);
-            let item_pass = List::fold(pub_items, (env0, ws.tape_groups, ws.token_groups, []), |acc, raw_item| {
+            let item_pass = List::fold(pub_items, (env0, ws.tape_groups, ws.token_groups, diags_dups), |acc, raw_item| {
                 let (cur_env, s_tapes, s_tokens, diags) = acc;
                 let (next_env, next_tapes, next_tokens, item_diags) = check_single_top_item(uri, raw_item, scope, cur_env, mtapes, s_tapes, s_tokens);
                 (next_env, next_tapes, next_tokens, List::concat(diags, item_diags))
@@ -1282,19 +1300,43 @@ fn walk_tapes_refs(
     })
 }
 
+partial fn expand_tape_names(
+    ts: List<KTapeDecl>,
+    tapes_groups: Map<Str, List<KTapeDecl>>,
+    visiting: Set<Str>,
+    acc: Set<Str>,
+) -> Set<Str> {
+    List::fold(ts, acc, |s2, td| match td {
+        KTapeDecl::Rw(n, _) | KTapeDecl::Ro(n, _) => Set::insert(s2, n),
+        KTapeDecl::Spread(g) => if Set::contains(visiting, g) {
+            s2
+        } else {
+            expand_tape_names(Map::get_or(tapes_groups, g, []), tapes_groups, Set::insert(visiting, g), s2)
+        },
+    })
+}
+
+fn collect_workspace_tapes_groups(docs: List<ParsedDoc>) -> Map<Str, List<KTapeDecl>> {
+    List::fold(docs, Map::empty(), |acc, doc| match doc {
+        ParsedDoc::Ok(_, KProgram::Program(items, _)) => List::fold(items, acc, |m, raw| match unwrap_pub_item(raw).1 {
+            KTopItem::TapesGroup(n, ts) => Map::insert(m, n, ts),
+            _ => m,
+        }),
+        ParsedDoc::ParseErr(_) => acc,
+    })
+}
+
 fn walk_machine_refs(
     uri: Str,
     mitems: List<KMachineItem>,
     tparams: Set<Str>,
+    tapes_groups: Map<Str, List<KTapeDecl>>,
     local_defs: Map<Str, DeclInfo>,
     global_defs: Map<Str, DeclInfo>,
     acc: List<IdeRef>,
 ) -> List<IdeRef> {
     let tape_names = List::fold(mitems, tparams, |s, mi| match mi {
-        KMachineItem::Tapes(ts) => List::fold(ts, s, |s2, td| match td {
-            KTapeDecl::Rw(n, _) | KTapeDecl::Ro(n, _) => Set::insert(s2, n),
-            KTapeDecl::Spread(_) => s2,
-        }),
+        KMachineItem::Tapes(ts) => expand_tape_names(ts, tapes_groups, Set::empty(), s),
         _ => s,
     });
     List::fold(mitems, acc, |a, mi| match mi {
@@ -1333,6 +1375,7 @@ fn walk_machine_refs(
 fn walk_top_item_refs(
     uri: Str,
     raw_item: KTopItem,
+    tapes_groups: Map<Str, List<KTapeDecl>>,
     local_defs: Map<Str, DeclInfo>,
     global_defs: Map<Str, DeclInfo>,
     acc: List<IdeRef>,
@@ -1367,7 +1410,7 @@ fn walk_top_item_refs(
                 let tp = generics_set(ps);
                 let acc1 = walk_generics_refs(uri, ps, local_defs, global_defs, acc);
                 let acc2 = walk_opt_type_refs(uri, abi, tp, local_defs, global_defs, acc1);
-                walk_machine_refs(uri, mitems, tp, local_defs, global_defs, acc2)
+                walk_machine_refs(uri, mitems, tp, tapes_groups, local_defs, global_defs, acc2)
             },
         },
         KTopItem::Effect(_, hs) => List::fold(hs, acc, |a, h| match h {
@@ -1421,12 +1464,13 @@ fn walk_top_item_refs(
 fn collect_doc_refs(
     uri: Str,
     prog: KProgram,
+    tapes_groups: Map<Str, List<KTapeDecl>>,
     global_defs: Map<Str, DeclInfo>,
 ) -> List<IdeRef> {
     let local_defs = index_decls(collect_doc_decls(uri, prog), Map::empty());
     match prog {
         KProgram::Program(items, tests) => {
-            let item_refs = List::fold(items, [], |acc, raw| walk_top_item_refs(uri, raw, local_defs, global_defs, acc));
+            let item_refs = List::fold(items, [], |acc, raw| walk_top_item_refs(uri, raw, tapes_groups, local_defs, global_defs, acc));
             List::fold(tests, item_refs, |acc, t| match t {
                 KTestDecl::Test(_, opt_with, body) => {
                     let acc1 = match opt_with {
@@ -1448,9 +1492,10 @@ fn collect_doc_refs(
 pub fn refs(files: List<(Str, Str)>) -> List<IdeRef> {
     let docs = parse_files(files);
     let global_defs = build_global_decl_index(docs);
+    let tapes_groups = collect_workspace_tapes_groups(docs);
     List::fold(docs, [], |acc, doc| match doc {
         ParsedDoc::ParseErr(_) => acc,
-        ParsedDoc::Ok(uri, prog) => List::concat(acc, collect_doc_refs(uri, prog, global_defs)),
+        ParsedDoc::Ok(uri, prog) => List::concat(acc, collect_doc_refs(uri, prog, tapes_groups, global_defs)),
     })
 }
 
@@ -1533,6 +1578,7 @@ fn make_hover(uri: Str, sp: Span, detail: Str) -> IdeHover {
 pub fn hover(files: List<(Str, Str)>, uri: Str, offset: U64) -> Option<IdeHover> {
     let docs = parse_files(files);
     let global_defs = build_global_decl_index(docs);
+    let tapes_groups = collect_workspace_tapes_groups(docs);
     let target_prog = List::fold(docs, Option::None, |found, doc| match found {
         Option::Some(_) => found,
         Option::None => match doc {
@@ -1547,7 +1593,7 @@ pub fn hover(files: List<(Str, Str)>, uri: Str, offset: U64) -> Option<IdeHover>
     match target_prog {
         Option::None => Option::None,
         Option::Some(prog) => {
-            let doc_refs = collect_doc_refs(uri, prog, global_defs);
+            let doc_refs = collect_doc_refs(uri, prog, tapes_groups, global_defs);
             match find_tightest_ref_at(doc_refs, offset) {
                 Option::Some(r) => {
                     let ref_name = match r.name {

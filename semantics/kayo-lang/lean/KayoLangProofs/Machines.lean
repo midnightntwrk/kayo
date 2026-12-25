@@ -213,15 +213,16 @@ theorem machine_budget_exhausted (sm : SealedMachine) (steps : List KVal) (cur :
     hit, KayoProg.run_pure, decide_eq_true_eq, exhausted, ↓reduceIte]
 
 theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
-    (machine : String) (tps ro params matched bindings effs effs1 : Tapes) (st ev : KVal)
+    (machine : String) (tps ro params from_binds merged bindings effs effs1 : Tapes) (st ev : KVal)
     (w : EvalWorld) (block : KBlock) (n : Nat)
     (reads : __kayo_fn_bind_readonly_tapes tps.entries sm.ro_tps
       (__kayo_fn_const_param_values (__kayo_fn_step_generic_args tps)) = .ok ro)
     (bound : __kayo_fn_bind_fn_params r.params args ro = .ok params)
     (state : (match r.trans with
-      | none => Outcome.ok (some params)
-      | some (pat, _) => __kayo_fn_match_state_pat pat sm.state_owner st params) = .ok (some matched))
-    (diffs : __kayo_fn_match_rule_diffs r.diffs tps matched = .ok (some bindings))
+      | none => Outcome.ok (some (KayoMap.empty : Tapes))
+      | some (pat, _) => __kayo_fn_match_state_pat pat sm.state_owner st (KayoMap.empty : Tapes)) = .ok (some from_binds))
+    (merge : __kayo_fn_merge_str_maps params from_binds = .ok merged)
+    (diffs : __kayo_fn_match_rule_diffs r.diffs tps from_binds merged = .ok (some bindings))
     (guard : r.wh = some block)
     (failed : __kayo_fn_eval_rule_where_eff_fuel n block
       (if w.in_rule_mode = true then { w with generic_args := __kayo_fn_step_generic_args tps }
@@ -245,15 +246,15 @@ theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
     cases state
     cases hmode : w.in_rule_mode <;>
       simp only [hmode, Bool.false_eq_true, ↓reduceIte, run_bind, run_bind_fn, run_pure,
-        ok_bind, run_request, diffs, guard, KayoProg.run_lift] at call ⊢ <;>
+        ok_bind, run_request, merge, diffs, guard, KayoProg.run_lift, KayoProg.run_kLift] at call ⊢ <;>
       rw [call] <;> rfl
   | some pair =>
     rcases pair with ⟨pat, target⟩
     rw [trans] at state
-    change __kayo_fn_match_state_pat pat sm.state_owner st params = _ at state
+    change __kayo_fn_match_state_pat pat sm.state_owner st (KayoMap.empty : Tapes) = _ at state
     cases hmode : w.in_rule_mode <;>
       simp only [hmode, Bool.false_eq_true, ↓reduceIte, state, run_bind, run_bind_fn, run_pure,
-        ok_bind, run_request, diffs, guard, KayoProg.run_lift] at call ⊢ <;>
+        ok_bind, run_request, merge, diffs, guard, KayoProg.run_lift, KayoProg.run_kLift] at call ⊢ <;>
       rw [call] <;> rfl
 
 end KayoLangProofs

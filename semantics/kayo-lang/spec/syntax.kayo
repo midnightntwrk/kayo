@@ -130,7 +130,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "struct" Ident(n) gps:KOptGenericParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::Struct(n, gps, fs);
         "linear" "struct" Ident(n) gps:KOptGenericParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::LinearStruct(n, gps, fs);
         "affine" "struct" Ident(n) gps:KOptGenericParams "{" fs:{KFieldDecl ","?}* "}" <-> KTopItem::AffineStruct(n, gps, fs);
-        "enum" Ident(n) gps:KOptGenericParams "{" vs:{KVariantDecl ","?}* "}" <-> KTopItem::Enum(n, gps, vs);
+        "enum" Ident(n) gps:KOptGenericParams "{" vs:{KEnumVariantDecl ","?}* "}" <-> KTopItem::Enum(n, gps, vs);
         f:KFnDecl <-> KTopItem::Fn(f);
         m:KMachineDecl <-> KTopItem::Machine(m);
         "effect" Ident(n) "{" hs:KHookItem* "}" <-> KTopItem::Effect(n, hs);
@@ -235,10 +235,14 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         Ident(n) ":" ty:KType <-> KFieldDecl::Field(n, ty);
     }
 
-    KVariantDecl {
+    KEnumVariantDecl -> KVariantDecl {
         Ident(n) <-> KVariantDecl::Unit(n);
         Ident(n) "(" ts:KTypeList ")" <-> KVariantDecl::Tuple(n, ts);
         Ident(n) "{" fs:{KFieldDecl ","?}* "}" <-> KVariantDecl::Struct(n, fs);
+    }
+
+    KVariantDecl {
+        v:KEnumVariantDecl <-> v;
         "terminal" Ident(n) <-> KVariantDecl::TermUnit(n);
         "terminal" Ident(n) "(" ts:KTypeList ")" <-> KVariantDecl::TermTuple(n, ts);
         "terminal" Ident(n) "{" fs:{KFieldDecl ","?}* "}" <-> KVariantDecl::TermStruct(n, fs);
@@ -271,8 +275,8 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "[" hs:KIdList "]" <-> hs;
     }
 
-    KOptEmits -> Str {
-        "emits" Ident(ev) <-> ev;
+    KOptEmits -> KType {
+        "emits" ty:KType <-> ty;
     }
 
     KMachineDecl {
@@ -329,8 +333,8 @@ pub grammar KayoLang: KayoLex <-> KProgram {
     KRuleBody {
         "{" ds:{KTapeDiff ","?}* "}" <-> KRuleBody::Plain(ds);
         ":" from:KStatePat "->" Ident(to) "(" args:{KExpr ","?}* ")" "{" ds:{KTapeDiff ","?}* "}" <-> KRuleBody::TransTuple(from, to, args, ds);
-        ":" from:KStatePat "->" "if" c:KCondExpr "{" t:KStateExpr "}" "else" "{" f:KStateExpr "}" "{" ds:{KTapeDiff ","?}* "}" <-> KRuleBody::TransIf(from, c, t, f, ds);
-        ":" from:KStatePat "->" "match" scr:KCondExpr "{" arms:{KStateMatchArm ","}+ "}" "{" ds:{KTapeDiff ","?}* "}" <-> KRuleBody::TransMatch(from, scr, arms, ds);
+        ":" from:KStatePat "->" "if" c:KCondExpr "{" t:KStateExpr "}" "else" f:KStateElse "{" ds:{KTapeDiff ","?}* "}" <-> KRuleBody::TransIf(from, c, t, f, ds);
+        ":" from:KStatePat "->" "match" scr:KCondExpr "{" arms:{KStateMatchArm ","?}+ "}" "{" ds:{KTapeDiff ","?}* "}" <-> KRuleBody::TransMatch(from, scr, arms, ds);
         ":" from:KStatePat "->" Ident(to) "{" first:{KTapeOrInit ","?}* "}" tail:KRuleSecondBrace <-> KRuleBody::TransBrace(from, to, first, tail);
     }
 
@@ -352,12 +356,21 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         Ident(n) "{" fs:KFieldPatList "}" <-> KStatePat::Struct(n, fs);
     }
 
+    KStateIf -> KStateExpr {
+        "if" c:KCondExpr "{" t:KStateExpr "}" "else" f:KStateElse <-> KStateExpr::If(c, t, f);
+    }
+
+    KStateElse -> KStateExpr {
+        "{" f:KStateExpr "}" <-> f;
+        e:KStateIf <-> e;
+    }
+
     KStateExpr {
         Ident(n) <-> KStateExpr::Unit(n);
         Ident(n) "(" args:{KExpr ","?}* ")" <-> KStateExpr::Tuple(n, args);
         Ident(n) "{" fs:{KFieldInit ","?}* "}" <-> KStateExpr::Struct(n, fs);
-        "if" c:KCondExpr "{" t:KStateExpr "}" "else" "{" f:KStateExpr "}" <-> KStateExpr::If(c, t, f);
-        "match" scr:KCondExpr "{" arms:{KStateMatchArm ","}+ "}" <-> KStateExpr::Match(scr, arms);
+        i:KStateIf <-> i;
+        "match" scr:KCondExpr "{" arms:{KStateMatchArm ","?}+ "}" <-> KStateExpr::Match(scr, arms);
     }
 
     KStateMatchArm {
@@ -915,7 +928,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         tight_around ".", "::";
 
         block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Abi, KTopItem::LawGroup, KTopItem::Refinement, KRefineField::Crash, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
-        inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KStateSet, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::StructLit, KTurbofishTail::QualStruct, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
+        inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KStateSet, KStateElse, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::StructLit, KTurbofishTail::QualStruct, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
         line KCrashFields, KBlock, KRuleBlock, KRuleStmts, KArmExpr, KTopItem::Effect.hs, KTopItem::Abi.items, KTopItem::LawGroup.ls, KTopItem::Refinement.fs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
         soft_line KAttr;
         blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KMachineDecl::Typed.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds, KGrammarIdentTail::ParamNonTermBlock.ds;

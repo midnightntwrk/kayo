@@ -464,9 +464,9 @@ pub partial fn member_class(th: Theory, p: KorePattern) -> Int {
         KorePattern::App(KoreApp::App(g, gs, [k, v])) => if kind(th, g, gs) == Option::Some("entry") {
             class_join(key_class(th, k), value_class(th, v))
         } else {
-            class_join(LOOSE, value_class(th, p))
+            LOOSE
         },
-        _ => class_join(LOOSE, value_class(th, p)),
+        _ => LOOSE,
     }
 }
 
@@ -481,17 +481,32 @@ pub fn top_class(th: Theory, p: KorePattern) -> Int {
     }
 }
 
-fn ruled(th: Theory, p: KorePattern) -> Bool {
-    let c = top_class(th, p);
-    let foreign = reading_is(th, "json2string-non-json-term", "converted");
-    if c == WRITTEN {
-        true
-    } else if c == FOREIGN {
-        foreign
-    } else if c == LOOSE {
-        foreign && reading_is(th, "json2string-object-non-entry", "converted")
+enum Ruled {
+    Value,
+    Nothing,
+    Silent,
+}
+
+fn by_reading(th: Theory, key: Str) -> Ruled {
+    if reading_is(th, key, "converted") {
+        Ruled::Value
+    } else if reading_is(th, key, "syntax") {
+        Ruled::Nothing
     } else {
-        false
+        Ruled::Silent
+    }
+}
+
+fn ruled(th: Theory, p: KorePattern) -> Ruled {
+    let c = top_class(th, p);
+    if c == WRITTEN {
+        Ruled::Value
+    } else if c == FOREIGN {
+        by_reading(th, "json2string-non-json-term")
+    } else if c == LOOSE {
+        by_reading(th, "json2string-object-non-entry")
+    } else {
+        Ruled::Silent
     }
 }
 
@@ -515,8 +530,12 @@ pub fn json_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<Ko
             } else {
                 JwOut::Unknown
             },
-            [p] => if key == "JSON.json2string" && s == named_sort(JSON_SORT) && text_domain(th, r) && unextended(th, f, hs) && ruled(th, p) && result_in(th.syms, p) == Option::Some(named_sort(JSON_SORT)) && single(th, p) {
-                JwOut::Itself(true)
+            [p] => if key == "JSON.json2string" && s == named_sort(JSON_SORT) && text_domain(th, r) && unextended(th, f, hs) && result_in(th.syms, p) == Option::Some(named_sort(JSON_SORT)) && single(th, p) {
+                match ruled(th, p) {
+                    Ruled::Value => JwOut::Itself(true),
+                    Ruled::Nothing => JwOut::NoVal,
+                    Ruled::Silent => JwOut::Unknown,
+                }
             } else {
                 JwOut::Unknown
             },

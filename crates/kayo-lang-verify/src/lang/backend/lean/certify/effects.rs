@@ -50,8 +50,8 @@ pub(super) fn certificate(core: &CoreProgram, m: &CoreMachine) -> Option<String>
         return None;
     }
     let request_field = lean_ident(&source.tape);
-    let req = lean_type(&param.ty);
-    let resp = lean_type(&signature.ret_ty);
+    let req = lean_type(core, &param.ty);
+    let resp = lean_type(core, &signature.ret_ty);
     let hook_field = format!("{}_{operation}", effect.to_ascii_lowercase());
     let method = lean_ident(&invoked.name);
     let op = lean_ident(operation);

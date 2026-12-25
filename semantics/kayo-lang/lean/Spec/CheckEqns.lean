@@ -3,7 +3,7 @@ public import Spec.Check
 public import Spec.ElaborateEqns
 public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
-public import Spec.KayoRegexRegexEqns
+public import RegexSpec.RegexEqns
 public import Spec.UsefulnessEqns
 public import Spec.CheckEqns04723024
 public import Spec.CheckEqns0c85d450
@@ -32,8 +32,8 @@ public import Spec.CheckEqns2137d138
 public import Spec.CheckEqns5e89ba79
 public import Spec.CheckEqns60a607ee
 public import Spec.CheckEqns60b3267e
-public import Spec.CheckEqns96aa9136
-public import Spec.CheckEqnsa2c2c0fd
+public import Spec.CheckEqns4888476c
+public import Spec.CheckEqnsa3aa0f76
 public import Spec.CheckEqns6eee4f3f
 public import Spec.CheckEqns6f476c33
 public import Spec.CheckEqns6e85680f

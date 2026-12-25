@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem check_dropped_zero (p : KPat) (t : KType) (env : CheckEnv) (floor : String) :
     __kayo_fn_check_dropped_fuel 0 p t env floor = .timeout := rfl

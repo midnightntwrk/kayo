@@ -1,0 +1,1 @@
+core1 test t (Int match (Int num 1) (num 2) (Int num 0))

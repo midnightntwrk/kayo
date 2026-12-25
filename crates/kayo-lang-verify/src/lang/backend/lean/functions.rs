@@ -3,8 +3,8 @@
 
 use super::{names,
     CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, LeanUnsupported, Project, TopoValueItem, TypeExpr,
-    collect_expr_callees, emit_lean_const, lean_fn_type_params, lean_ident, lean_type,
-    order_fns_and_deferred_consts, tarjan_scc,
+    WithTypeParams, collect_expr_callees, emit_lean_const, lean_fn_type_params, lean_ident,
+    lean_type, order_fns_and_deferred_consts, tarjan_scc,
 };
 use crate::lang::analyze::{BounceReason, StructuralMatch, lean_structural_shape_check};
 use crate::lang::core_hash::QualKey;
@@ -766,16 +766,24 @@ pub(super) fn refuse_const_generic_fuel(
     }
 }
 
+fn fn_type_scope<'a>(t: &'a TypeCtx, f: &'a FnDecl) -> WithTypeParams<'a, TypeCtx> {
+    WithTypeParams {
+        scope: t,
+        params: &f.generic_params,
+    }
+}
+
 fn signature(f: &FnDecl, t: &TypeCtx) -> (String, String) {
     let mut ps = lean_fn_type_params(&f.generic_params);
     let mut vs = String::new();
+    let scope = fn_type_scope(t, f);
     if t.hook_fns.contains(&f.name) {
         ps.push_str(" (__kayo_hooks : __KayoHooks)");
         vs.push_str(" __kayo_hooks");
     }
     for p in &f.params {
         let v = lean_ident(&p.name);
-        let _ = write!(ps, " ({v} : {})", lean_type(&p.ty));
+        let _ = write!(ps, " ({v} : {})", lean_type(&scope, &p.ty));
         let _ = write!(vs, " {v}");
     }
     (ps, vs)
@@ -876,9 +884,10 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String
             "(do let __req ← {r}; if __req then {term} else KayoLift.kRefuse \"fn-requires-failed\")"
         );
     }
-    let ty = lean_type(&f.ret_ty);
+    let scope = fn_type_scope(t, f);
+    let ty = lean_type(&scope, &f.ret_ty);
     let err = if let TypeExpr::Result(_, e) = &f.ret_ty {
-        lean_type(e)
+        lean_type(&scope, e)
     } else {
         "Unit".into()
     };
@@ -939,9 +948,10 @@ fn body_with_prev(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool)
             "(do let __req ← {r}; if __req then {term} else KayoLift.kRefuse \"fn-requires-failed\")"
         );
     }
-    let ty = lean_type(&f.ret_ty);
+    let scope = fn_type_scope(t, f);
+    let ty = lean_type(&scope, &f.ret_ty);
     let err = if let TypeExpr::Result(_, e) = &f.ret_ty {
-        lean_type(e)
+        lean_type(&scope, e)
     } else {
         "Unit".into()
     };
@@ -974,7 +984,8 @@ fn fn_monad(core: &CoreProgram, f: &FnDecl) -> LeanMonad {
 
 /// Runs the body `term` of the fuel-free function `f` in its result type.
 fn finish(t: &TypeCtx, f: &FnDecl, monad: LeanMonad, term: String) -> String {
-    let ty = lean_type(&f.ret_ty);
+    let scope = fn_type_scope(t, f);
+    let ty = lean_type(&scope, &f.ret_ty);
     if t.pure.contains(&f.name) {
         return format!("Id.run ({term} : Id {ty})");
     }
@@ -983,7 +994,7 @@ fn finish(t: &TypeCtx, f: &FnDecl, monad: LeanMonad, term: String) -> String {
         LeanMonad::Opt => format!("kayoFinishOpt ({term} : KayoOpt {ty})"),
         LeanMonad::Err => {
             let err = match &f.ret_ty {
-                TypeExpr::Result(_, e) => lean_type(e),
+                TypeExpr::Result(_, e) => lean_type(&scope, e),
                 _ => "Unit".into(),
             };
             format!("kayoFinishErr ({term} : KayoErr {err} {ty})")
@@ -1027,7 +1038,7 @@ pub(super) fn emit_structural_group(
             out,
             "def {}{ps} : {wrap}{} :=\n  {term}\ntermination_by structural {}",
             t.fn_ident(&f.name),
-            lean_type(&f.ret_ty),
+            lean_type(&fn_type_scope(t, f), &f.ret_ty),
             lean_ident(&param.name)
         );
     }
@@ -1244,7 +1255,7 @@ pub(super) fn emit_function(
     } else {
         "KayoRes "
     };
-    let ty = lean_type(&f.ret_ty);
+    let ty = lean_type(&fn_type_scope(t, f), &f.ret_ty);
     let term = body(core, t, f, entry_fuel);
     let mut ident = t.fn_ident(name);
     if entry_fuel {
@@ -1322,7 +1333,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
             out,
             "  | ret_{} : {} → {tag}Out",
             f.name,
-            lean_type(&f.ret_ty)
+            lean_type(&fn_type_scope(t, f), &f.ret_ty)
         );
     }
     for f in fs {
@@ -1334,7 +1345,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         };
         let prev_arg = if f.decreases.is_some() { " __prev" } else { "" };
         let n = &f.name;
-        let ty = lean_type(&f.ret_ty);
+        let ty = lean_type(&fn_type_scope(t, f), &f.ret_ty);
         let _ = writeln!(
             out,
             "abbrev __kayo_req_{n} {{ε : Type}}{ps}{prev} : KayoBody {tag}In {tag}Out ε {ty} :=\n  KayoBody.bind (KayoBody.request (.call_{n}{vs}{prev_arg})) fun\n    | .ret_{n} v => pure v\n    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])"
@@ -1352,7 +1363,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
             out,
             "def __kayo_body_{}{ps}{prev} : KayoBody {tag}In {tag}Out Empty {} :=\n  {term}",
             f.name,
-            lean_type(&f.ret_ty)
+            lean_type(&fn_type_scope(t, f), &f.ret_ty)
         );
     }
     let _ = writeln!(
@@ -1379,7 +1390,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         let (ps, vs) = signature(f, t);
         let prev = if f.decreases.is_some() { " Option.none" } else { "" };
         let n = &f.name;
-        let ty = lean_type(&f.ret_ty);
+        let ty = lean_type(&fn_type_scope(t, f), &f.ret_ty);
         let mut fuel = String::from("fuel");
         while f.params.iter().any(|p| p.name == fuel) || f.has_generic_param(&fuel) {
             fuel.push('\'');
@@ -1475,7 +1486,7 @@ end KayoProg
 
 fn emit_dispatch_equations(out: &mut String, t: &TypeCtx, tag: &str, f: &FnDecl) {
     let n = &f.name;
-    let ty = lean_type(&f.ret_ty);
+    let ty = lean_type(&fn_type_scope(t, f), &f.ret_ty);
     let (ps, vs) = signature(f, t);
     let (worker, extra, arg) = worker_signature(f);
     let params = format!("{ps}{extra}");

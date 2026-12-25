@@ -1,0 +1,66 @@
+machine Conn {
+    states {
+        Open,
+        terminal Closed,
+    }
+
+    tapes {
+        n: U8,
+    }
+
+    rule close(): Open -> Closed {
+        n: x => x,
+    }
+}
+
+machine Door {
+    states {
+        Free,
+        Held(Conn),
+    }
+
+    tapes {
+        n: U8,
+    }
+
+    rule hold(c: Conn): Free -> Held(c) {
+        n: x => x,
+    }
+
+    rule release(): Held(Conn::Open) -> Free {
+        n: x => x + 1,
+    }
+}
+
+machine Host {
+    tapes {
+        d: Door,
+        c: Conn,
+    }
+
+    rule go() {
+        d: x @ Door::Free => x.hold(c),
+        c: y => y,
+    }
+
+    rule drop() {
+        d: x @ Door::Held(Conn::Open) => x.release()?,
+        c: y => y,
+    }
+}
+
+machine Collide {
+    tapes {
+        acc: U8,
+    }
+
+    rule add(c: U8, tr: U8, last: U8, cur: U8) {
+        acc: x => x + c + tr + last + cur,
+    }
+}
+
+test t {
+    let a = Host::init({ d: Door::init({ n: 5 }), c: Conn::init({ n: 3 }) }).go().drop().last.tapes.d.n;
+    let b = Collide::init({ acc: 1 }).add(2, 3, 4, 5).last.tapes.acc;
+    (a, b)
+}

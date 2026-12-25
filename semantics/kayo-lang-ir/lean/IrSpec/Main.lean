@@ -21,11 +21,47 @@ def __kayo_law_mask_u8_range (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bo
 def law_mask_u8_range : Prop :=
   ∀ (x : Int), __kayo_law_mask_u8_range __KayoHooks.empty x = Outcome.ok true
 
+def __kayo_law_mask_u16_range (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
+  (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (65536 : Int))); pure (decide (__k_cmp_0 >= (0 : Int)))); if __k_sc_1 then (do let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (65536 : Int))); pure (decide (__k_cmp_2 < (65536 : Int)))) else pure false)
+
+def law_mask_u16_range : Prop :=
+  ∀ (x : Int), __kayo_law_mask_u16_range __KayoHooks.empty x = Outcome.ok true
+
+def __kayo_law_mask_u32_range (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
+  (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (4294967296 : Int))); pure (decide (__k_cmp_0 >= (0 : Int)))); if __k_sc_1 then (do let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (4294967296 : Int))); pure (decide (__k_cmp_2 < (4294967296 : Int)))) else pure false)
+
+def law_mask_u32_range : Prop :=
+  ∀ (x : Int), __kayo_law_mask_u32_range __KayoHooks.empty x = Outcome.ok true
+
+def __kayo_law_mask_u64_range (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
+  (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (18446744073709551616 : Int))); pure (decide (__k_cmp_0 >= (0 : Int)))); if __k_sc_1 then (do let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (18446744073709551616 : Int))); pure (decide (__k_cmp_2 < (18446744073709551616 : Int)))) else pure false)
+
+def law_mask_u64_range : Prop :=
+  ∀ (x : Int), __kayo_law_mask_u64_range __KayoHooks.empty x = Outcome.ok true
+
+def __kayo_law_residue_idempotent_u8 (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
+  (do let __k_cmp_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (256 : Int))); KayoLift.kLift (__kayo_checked_residue __k_arg_0 (0 : Int) (256 : Int))); let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (256 : Int))); pure (__k_cmp_1 == __k_cmp_2))
+
+def law_residue_idempotent_u8 : Prop :=
+  ∀ (x : Int), __kayo_law_residue_idempotent_u8 __KayoHooks.empty x = Outcome.ok true
+
 def __kayo_law_narrow_u64_to_u8 (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
   (do let __k_cmp_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (18446744073709551616 : Int))); KayoLift.kLift (__kayo_checked_residue __k_arg_0 (0 : Int) (256 : Int))); let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (256 : Int))); pure (__k_cmp_1 == __k_cmp_2))
 
 def law_narrow_u64_to_u8 : Prop :=
   ∀ (x : Int), __kayo_law_narrow_u64_to_u8 __KayoHooks.empty x = Outcome.ok true
+
+def __kayo_law_narrow_u32_to_u16 (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
+  (do let __k_cmp_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (4294967296 : Int))); KayoLift.kLift (__kayo_checked_residue __k_arg_0 (0 : Int) (65536 : Int))); let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (65536 : Int))); pure (__k_cmp_1 == __k_cmp_2))
+
+def law_narrow_u32_to_u16 : Prop :=
+  ∀ (x : Int), __kayo_law_narrow_u32_to_u16 __KayoHooks.empty x = Outcome.ok true
+
+def __kayo_law_narrow_u16_to_u8 (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
+  (do let __k_cmp_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (65536 : Int))); KayoLift.kLift (__kayo_checked_residue __k_arg_0 (0 : Int) (256 : Int))); let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (256 : Int))); pure (__k_cmp_1 == __k_cmp_2))
+
+def law_narrow_u16_to_u8 : Prop :=
+  ∀ (x : Int), __kayo_law_narrow_u16_to_u8 __KayoHooks.empty x = Outcome.ok true
 
 def __kayo_law_signed_i64_range (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
   (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (__kayo_checked_residue x ((-9223372036854775808) : Int) (18446744073709551616 : Int))); pure (decide (__k_cmp_0 >= ((-9223372036854775808) : Int)))); if __k_sc_1 then (do let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x ((-9223372036854775808) : Int) (18446744073709551616 : Int))); pure (decide (__k_cmp_2 <= (9223372036854775807 : Int)))) else pure false)

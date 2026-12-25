@@ -563,8 +563,8 @@ id = "kequal-eq-inverted"
 misunderstanding = "`KEQUAL.eq` is true of two distinct values"
   [[mutation.edit]]
   file = "hooks.kayo"
-  find = "                    Option::Some(same) => HookOut::Value(encode(r, HVal::B(same == (key == \"KEQUAL.eq\"))))"
-  replace = "                    Option::Some(same) => HookOut::Value(encode(r, HVal::B(same != (key == \"KEQUAL.eq\"))))"
+  find = "Option::Some(same) => HookOut::Value(encode(r, HVal::B(same == (key == \"KEQUAL.eq\")))),\n                    Option::None => if holds_array(th, a)"
+  replace = "Option::Some(same) => HookOut::Value(encode(r, HVal::B(same != (key == \"KEQUAL.eq\")))),\n                    Option::None => if holds_array(th, a)"
 
 [[mutation]]
 id = "json-valid-text-has-no-value"
@@ -1859,8 +1859,8 @@ id = "unclean-family-refuted-at-every-reading"
 misunderstanding = "an overload family that one reading leaves undecided has no model at any reading"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "} else if no_model(e) && unclean_family(a, e) {"
-  replace = "} else if false {"
+  find = "            KoreEnd::Unsupported(_) => KoreEnd::Unsupported(\"overload-unclean\"),"
+  replace = "            KoreEnd::Unsupported(_) => e,"
 
 [[mutation]]
 id = "dropped-partial-item-holds-size"
@@ -2299,7 +2299,7 @@ id = "naming-alone-parts"
 misunderstanding = "a reading that only names the value of an application parts the strict end"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "naming_alone(n) && blocks_only(written, plain)"
+  find = "naming_alone(n) && !no_model(a.base) && blocks_only(written, plain)"
   replace = "false"
 
 [[mutation]]
@@ -2351,9 +2351,225 @@ misunderstanding = "an equation between constructor terms hides the open points 
   replace = ""
 
 [[mutation]]
-id = "signed-index-start-points-unread"
-misunderstanding = "a signed machine-integer index into an unnamed byte array meets no point of a negative start (`t447`, `t448`)"
+id = "ite-value-claim-unread"
+misunderstanding = "a declaration of `KEQUAL.ite` that claims a value leaves `t207` without effect"
+  [[mutation.edit]]
+  file = "refute_hooks.kayo"
+  find = "hk_claims_value(attrs, hk_valued_head(ss, f))"
+  replace = "[]"
+
+[[mutation]]
+id = "declared-conversion-sorts-unread"
+misunderstanding = "a `BYTES` conversion at a declared enumeration sort is the library's"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "if is_given(rs, DECLARED) || !off_library_sorts(ss) {"
+  replace = "if true {"
+
+[[mutation]]
+id = "held-conversion-never-blocks"
+misunderstanding = "a conversion that is held blocks no rule"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "!is_given(a.rs, BLOCKS) && List::fold(ps, false, |acc, p| acc || may_lack_value(a, t, p))"
+  replace = "false"
+
+[[mutation]]
+id = "claimed-value-point-silent"
+misunderstanding = "a hook point bears on no end where an axiom claims the value of the call"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if how == POINT_SILENT && !claims_point(th, k) {"
+  replace = "if how == POINT_SILENT {"
+
+[[mutation]]
+id = "surrogate-reading-single"
+misunderstanding = "a surrogate code point is no character under every reading"
+  [[mutation.edit]]
+  file = "builtins_text.kayo"
+  find = "Answer::Choice(\"string-surrogate-code-points\", [(\"scalar-values-only\", Answer::NoValue), (\"surrogates-are-characters\", Answer::Past)])"
+  replace = "pick(\"string-surrogate-code-points\", \"scalar-values-only\", Answer::NoValue)"
+
+[[mutation]]
+id = "unprinted-term-has-value"
+misunderstanding = "`KREFLECTION.printKORE` has a value at every term"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = " && !may_be_unprinted(a, t)"
+  replace = ""
+
+[[mutation]]
+id = "choice-equality-undecided"
+misunderstanding = "an equality with a `RANGEMAP.choice` is never decided"
+  [[mutation.edit]]
+  file = "builtins_rangemap.kayo"
+  find = "if !th.range_on || !one_injection(b) {\n        Option::None"
+  replace = "if true {\n        Option::None"
+
+[[mutation]]
+id = "choice-value-unread"
+misunderstanding = "a `RANGEMAP.choice` of a non-empty map may have no value"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "(surely_valued(th, x) || has_choice(th, x))"
+  replace = "surely_valued(th, x)"
+
+[[mutation]]
+id = "repeated-argument-computed"
+misunderstanding = "a hook computes over a repeated term of an uncounted constructor"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "some_twice(uncounted_terms(heads, p))"
+  replace = "false"
+
+[[mutation]]
+id = "repeated-list-item-held"
+misunderstanding = "a `LIST` hook that counts positions is held at a repeated item"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "(!Str::starts_with(key, \"LIST.\") || key == \"LIST.in\") && "
+  replace = ""
+
+[[mutation]]
+id = "unit-power-of-nan-unnamed"
+misunderstanding = "the reading `unit-power-one` names no value"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "&& unit_pair(a, b)"
+  replace = "&& false"
+
+[[mutation]]
+id = "rounded-zero-unsigned"
+misunderstanding = "a literal that rounds to zero has one sign of zero under every reading"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "signed_zeros(a, old)"
+  replace = "old"
+
+[[mutation]]
+id = "whole-carrier-application-unread"
+misunderstanding = "an equation of every element with a constructor application that has a value states no single element"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "Set::contains(th.funcs, f) || has_value(th, f)"
+  replace = "Set::contains(th.funcs, f)"
+
+[[mutation]]
+id = "held-argument-hides-reading"
+misunderstanding = "a held argument settles the reading that its hook asks for"
+  [[mutation.edit]]
+  file = "hooks.kayo"
+  find = " && !asks_reading(out)"
+  replace = ""
+
+[[mutation]]
+id = "unit-attribute-apart-unread"
+misunderstanding = "the unit of a constructor is apart from another constructor only by a written axiom"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = " && unit_apart(units, flat, body)"
+  replace = " && false"
+
+[[mutation]]
+id = "covered-axiom-bears-nothing"
+misunderstanding = "a written equation of a covered overload pair is true under every reading of `t197`"
   [[mutation.edit]]
   file = "points.kayo"
-  find = "has(ids, T538) && foreign_arrays(t)"
-  replace = "false && foreign_arrays(t)"
+  find = "if restriction_bears(t) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "one-way-member-open"
+misunderstanding = "a member with a written one-way axiom may equal a term outside its family"
+  [[mutation.edit]]
+  file = "matching.kayo"
+  find = "if Set::contains(written_injective(th.sentences), head_key(g, [])) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "one-way-overload-point-unread"
+misunderstanding = "the one-way reading of an overloaded member moves no strict end"
+  [[mutation.edit]]
+  file = "points.kayo"
+  find = "(matched && one_way_bears(t, base))"
+  replace = "false"
+
+[[mutation]]
+id = "one-way-point-without-attribute"
+misunderstanding = "a symbol without `injective` parts the readings of `t493`"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "|n| carries_injective(ss, n)"
+  replace = "|n| true"
+
+[[mutation]]
+id = "unmoved-start-counted"
+misunderstanding = "a rule that fires under no reading parts the readings of `t397` and `t400`"
+  [[mutation.edit]]
+  file = "points.kayo"
+  find = "if matched && !unmoved {"
+  replace = "if matched {"
+
+[[mutation]]
+id = "no-model-base-blocks"
+misunderstanding = "a request without a model by default is open on `t03` alone"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "naming_alone(n) && !no_model(a.base)"
+  replace = "naming_alone(n)"
+
+[[mutation]]
+id = "t407-uncovered-meets-injection"
+misunderstanding = "an uncovered family member may share an element with an injection into its sort under `overload-equal` (`t407`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "[lo, hi] => g == \"inj\" && plain_result(cx.th.syms, h) == Option::Some(hi) && gk_cast_beneath(cx, lo, hi),"
+  replace = "[_, _] => false,"
+
+[[mutation]]
+id = "t407-general-member-always-covered"
+misunderstanding = "a general family member is covered at every argument, whatever the argument is (`t407`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "acc && (m == h || !gk_all_below(cx.th, ls, ws) || gk_args_off(cx, ls, ws, xs))"
+  replace = "acc && (m == h || !gk_all_below(cx.th, ls, ws))"
+
+[[mutation]]
+id = "t407-covered-only-needs-clean-family"
+misunderstanding = "`overload-equal-covered-only` states members apart, so an unclean family stops the run (`t407`)"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "} else if !uncovered_unstated(th) && List::fold"
+  replace = "} else if List::fold"
+
+[[mutation]]
+id = "t407-definition-equates-members"
+misunderstanding = "an equation that only defines a function equates overload members, although no other sentence names the function (`t407`)"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "    let kept = without_names(naming_of(syms, funcs, hooks, named, edges, ss), facts);"
+  replace = "    let kept = facts;"
+
+[[mutation]]
+id = "whole-sort-equation-unread"
+misunderstanding = "an equation of a constant and `\\exists X. X` or `\\not c` lists no elements of the sort"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "        KorePattern::Equals(s, _, a, b) => match gk_side_cover(s, a, b) {\n            Option::None => gk_side_cover(s, b, a),\n            found => found,\n        },\n"
+  replace = ""
+
+[[mutation]]
+id = "json-syntax-reading-names-value"
+misunderstanding = "the reading `syntax` gives `JSON2String` a value at an object that holds an item that is no entry (`t834`)"
+  [[mutation.edit]]
+  file = "builtins_json.kayo"
+  find = "    } else if reading_is(th, key, \"syntax\") {\n        Ruled::Nothing"
+  replace = "    } else if reading_is(th, key, \"syntax\") {\n        Ruled::Value"
+
+[[mutation]]
+id = "json-object-item-rank-carries"
+misunderstanding = "an item of an object that is no entry passes its own unruled class to the object (`t834`)"
+  [[mutation.edit]]
+  file = "builtins_json.kayo"
+  find = "            LOOSE\n        },\n        _ => LOOSE,"
+  replace = "            class_join(LOOSE, value_class(th, p))\n        },\n        _ => class_join(LOOSE, value_class(th, p)),"

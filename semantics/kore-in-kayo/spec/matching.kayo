@@ -1,6 +1,6 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
-import theory::{Coll, Theory, bind_sort, ctors_rigid, edge_image, has_vars, head_key, replace_vars, var_key};
-import values::{apart, coll_items, covered_equal, dv_domain, family_apart, has_kore_sort, is_coll_ctor, linked_cast, same_value};
+import theory::{Coll, Theory, bind_sort, ctors_rigid, edge_image, has_vars, head_key, replace_vars, var_key, written_injective};
+import values::{apart, coll_items, covered_equal, dv_domain, family_apart, has_kore_sort, is_coll_ctor, linked_cast, same_value, uncovered_unstated};
 import overload::{cast_up, common_parent, linked, raised, sorts_of, touches};
 import builtins_int::{int_literal, int_tdiv};
 import signature::{has, has_attr, lit_body};
@@ -446,7 +446,7 @@ fn united_member(th: Theory) -> Bool {
 }
 
 fn unless_open(th: Theory, env: Env, m: Str) -> Matches {
-    if Map::get(th.readings, "overload-uncovered-arguments") == Option::Some("meet-closed-family") && (Set::contains(th.ovl.open, m) || (Set::contains(th.ovl.closed, m) && Set::contains(th.ovl.clean, m) && Set::contains(th.ovl.lawful, m) && !united_member(th))) {
+    if uncovered_unstated(th) || Map::get(th.readings, "overload-uncovered-arguments") == Option::Some("meet-closed-family") && (Set::contains(th.ovl.open, m) || (Set::contains(th.ovl.closed, m) && Set::contains(th.ovl.clean, m) && Set::contains(th.ovl.lawful, m) && !united_member(th))) {
         doubted(env)
     } else {
         Matches::Unsure
@@ -474,7 +474,11 @@ partial fn match_members(th: Theory, env: Env, p: KorePattern, f: Str, g: Str, q
             Option::None => if other_cast(th, sorts_of(th.syms, f), sorts_of(th.syms, g), qs) {
                 doubted(env)
             } else if args_uncovered(th, sorts_of(th.syms, f), sorts_of(th.syms, g), qs) {
-                family_verdict(th, env, f)
+                if Set::contains(written_injective(th.sentences), head_key(g, [])) {
+                    none_matched()
+                } else {
+                    family_verdict(th, env, f)
+                }
             } else {
                 Matches::Unsure
             },

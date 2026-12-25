@@ -30,6 +30,12 @@ def __kayo_cmp_Meet (x y : Meet) : Ordering :=
 instance : KayoCmp Meet := ⟨__kayo_cmp_Meet⟩
 instance : BEq Meet := ⟨fun x y => __kayo_cmp_Meet x y == .eq⟩
 instance : KayoKeyOrd Meet := ⟨fun x y => __kayo_cmp_Meet x y == .lt⟩
+def __kayo_cmp_Naming (x y : Naming) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (KayoCmp.kCmp a6 b6) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp Naming := ⟨__kayo_cmp_Naming⟩
+instance : BEq Naming := ⟨fun x y => __kayo_cmp_Naming x y == .eq⟩
+instance : KayoKeyOrd Naming := ⟨fun x y => __kayo_cmp_Naming x y == .lt⟩
 def __kayo_tag_Spot : Spot → Nat
   | .Sort _ => 0
   | .Anywhere => 1

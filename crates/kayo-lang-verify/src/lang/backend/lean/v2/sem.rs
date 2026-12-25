@@ -480,10 +480,10 @@ struct Codes {
     fail: BTreeMap<String, u16>,
 }
 
-fn ev_type(m: &CoreMachine) -> String {
+fn ev_type(core: &CoreProgram, m: &CoreMachine) -> String {
     m.emits
         .as_ref()
-        .map_or_else(|| "Unit".to_owned(), lean_type)
+        .map_or_else(|| "Unit".to_owned(), |t| lean_type(core, t))
 }
 
 fn row_args(row: &Row) -> String {
@@ -566,7 +566,7 @@ fn outcome_source(out: &mut String, ns: &str, codes: &Codes) {
     );
 }
 
-fn interface_source(shape: &Shape<'_>, codes: &Codes) -> String {
+fn interface_source(core: &CoreProgram, shape: &Shape<'_>, codes: &Codes) -> String {
     let Shape {
         ns,
         rows,
@@ -584,7 +584,7 @@ fn interface_source(shape: &Shape<'_>, codes: &Codes) -> String {
         for row in rows {
             let _ = write!(out, "  | {}", lean_ident(&row.name));
             for (i, t) in row.params.iter().enumerate() {
-                let _ = write!(out, " (a{i} : {})", lean_type(t));
+                let _ = write!(out, " (a{i} : {})", lean_type(core, t));
             }
             out.push('\n');
         }
@@ -595,7 +595,7 @@ fn interface_source(shape: &Shape<'_>, codes: &Codes) -> String {
                 "  | .{}{} => {}",
                 lean_ident(&row.name),
                 " _".repeat(row.params.len()),
-                lean_type(&row.ret)
+                lean_type(core, &row.ret)
             );
         }
         out.push('\n');
@@ -612,7 +612,7 @@ fn interface_source(shape: &Shape<'_>, codes: &Codes) -> String {
     }
     let _ = writeln!(out, "  | refused (msg : String)");
     if let Some(e) = emits {
-        let _ = writeln!(out, "  | emit (event : {})", lean_type(e));
+        let _ = writeln!(out, "  | emit (event : {})", lean_type(core, e));
     }
     let _ = writeln!(
         out,
@@ -693,7 +693,7 @@ fn sem_source(
     } = *shape;
     let mn = &m.name;
     let key = format!("{ns}.{}", lean_ident(mn));
-    let ev = ev_type(m);
+    let ev = ev_type(core, m);
     let mut out = if rows.is_empty() {
         format!(
             "def {key}.call (c : {mn}Cfg) (row : {ns}.Row) : KayoRule ({mn}Cfg × Option ({ev}) × {ns}.Ret row) :=\n  nomatch row\n"
@@ -950,7 +950,7 @@ fn machine_prelude<'a>(
             )));
         }
         reached.insert(*name, r);
-        emit_machine_types(&mut source, m, &m.name, &core.tape_groups);
+        emit_machine_types(&mut source, core, m, &m.name, &core.tape_groups);
     }
     Ok((
         V2Decl {
@@ -1091,7 +1091,7 @@ pub(super) fn lower(
             auto: p.machines().any(|(m, _)| has_auto(m)),
             guard: guard.as_deref(),
         };
-        let _ = writeln!(interfaces, "{}", interface_source(&shape, &codes));
+        let _ = writeln!(interfaces, "{}", interface_source(core, &shape, &codes));
         let mut done = BTreeSet::new();
         for (m, sets) in p.machines() {
             if done.insert(m.name.as_str()) {
@@ -1528,7 +1528,7 @@ pub machine Drain {
             let _ = writeln!(
                 values,
                 "  | {pat}, v => KayoCanon.kCanon (α := {}) v",
-                lean_type(&row.ret)
+                lean_type(core, &row.ret)
             );
         }
         let (answered, refused_row) = if auto { (".inr (.inl ", ".inl ") } else { (".inr (", "(") };

@@ -683,8 +683,6 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                     Result::Err("type-mismatch")
                 } else if Set::contains(env.active_type_params, n) || n == "Span" {
                     Result::Ok(())
-                } else if list_contains_str(["Option", "Result", "List", "Trace", "Map", "Set", "Pool"], n) {
-                    Result::Err("parse-error")
                 } else if Map::contains(env.struct_fields, n) || Map::contains(env.enums, n) {
                     let _ = visible_item("type:" ++ n, env)?;
                     if Map::contains(env.type_params, n) {
@@ -692,6 +690,8 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                     } else {
                         Result::Ok(())
                     }
+                } else if list_contains_str(["Option", "Result", "List", "Trace", "Map", "Set", "Pool"], n) {
+                    Result::Err("parse-error")
                 } else if Set::contains(env.hooks, n) {
                     visible_item("hook:" ++ n, env)
                 } else if Set::contains(env.declared_machines, n) {
@@ -2126,11 +2126,7 @@ fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<Unit, Str> {
     })?;
     let (KMachineDecl::Machine(_, _, sees, event, items) | KMachineDecl::Typed(_, _, _, sees, event, items)) = md;
     let _ = (match event {
-        Option::Some(name) => if builtin_name(name) {
-            Result::Ok(())
-        } else {
-            visible_types([KType::Named(name)], env)
-        },
+        Option::Some(ty) => visible_types([ty], env),
         Option::None => Result::Ok(()),
     })?;
     let hooks = match sees {
@@ -2142,14 +2138,10 @@ fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<Unit, Str> {
         visible_item("hook:" ++ name, env)
     })?;
     let (tps, sts, terminals) = check_machine_items_pass1(items, env, Map::empty(), [], Set::empty(), false)?;
-    let _ = check_pool_members(List::map(Map::entries(tps), |e| (e.1).1) ++ machine_item_types(items), env)?;
+    let _ = check_pool_members(List::map(Map::entries(tps), |e| (e.1).1) ++ v2_opt_type(event, machine_item_types(items)), env)?;
     let place = new Place { in_world1: true, in_rule: true, has_emits: event != Option::None, hooks: List::fold(hooks, Set::empty(), |acc, h| Set::insert(acc, h)) };
     let names = List::map(Map::entries(tps), |e| e.0);
     check_machine_rules(items, tps, sts, terminals, Set::empty(), new CheckEnv { ..bind_names(names, env), place: place })
-}
-
-fn builtin_name(n: Str) -> Bool {
-    list_contains_str(["Unit", "Bool", "Str", "Bytes", "U8", "U16", "U32", "U64", "I64", "Int", "U256", "F32", "F64"], n)
 }
 
 // --- Law checking (`unknown-law-machine`, `invalid-law-domain`) ---
@@ -2257,6 +2249,10 @@ pub fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv,
         [item, rest @ ..] => match item {
             KTopItem::TapesGroup(n, ts) => {
                 let _ = visible_tapes(ts, env)?;
+                let _ = check_pool_members(List::filter_map(ts, |t| match t {
+                    KTapeDecl::Rw(_, ty) | KTapeDecl::Ro(_, ty) => Option::Some(ty),
+                    KTapeDecl::Spread(_) => Option::None,
+                }), env)?;
                 check_top_items(rest, new CheckEnv { ..env, seen_tapes_groups: Set::insert(env.seen_tapes_groups, n) })
             },
             KTopItem::TokensGroup(_, ts) => {
@@ -2493,7 +2489,7 @@ fn module_pub_names(name: Str, mods: List<(Str, KProgram)>) -> Option<List<Str>>
 
 // Only exported items are importable, and only `pub` items or re-exports are re-exportable: a
 // module without `pub` items or re-exports exports nothing.
-fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+pub fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     List::fold(items, Result::Ok(()), |prev, it| {
         let _ = prev?;
         let _ = match it {
@@ -2646,7 +2642,7 @@ fn imported_keys(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> List<Str
 
 // A module sees its own declarations and the `pub` items its direct imports select; every other
 // loaded declaration is private to it.
-fn private_siblings(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Map<Str, Bool> {
+pub fn private_siblings(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Map<Str, Bool> {
     let others = List::fold(mods, Map::empty(), |acc, m| match m {
         (other, prog) => if other == name {
             acc
@@ -2804,7 +2800,7 @@ pub fn check_initial_states(items: List<KTopItem>) -> Result<Unit, Str> {
 }
 
 // Callables share one name space, as do types, machines and effects.
-fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
+pub fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
     let _ = check_param_names(items)?;
     let keys = List::fold(items, [], |acc, item| List::concat(acc, private_keys(item)));
     let callables = List::concat(prefixed_names(keys, "fn:", "query:", "law:"), prefixed_names(keys, "relation:", "relation:", "relation:"));
@@ -3176,10 +3172,16 @@ fn v2_requal_item(it: KTopItem, ren: Map<Str, Str>) -> KTopItem {
             [KMachineItem::Tapes(ts2)] => KTopItem::TapesGroup(n, ts2),
             _ => it,
         },
-        KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, mitems)) => KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, v2_requal_machine_items(mitems, ren))),
+        KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, mitems)) => KTopItem::Machine(KMachineDecl::Machine(a, n, h, match e {
+            Option::Some(t) => Option::Some(v2_requal_type(t, ren)),
+            Option::None => Option::None,
+        }, v2_requal_machine_items(mitems, ren))),
         KTopItem::Machine(KMachineDecl::Typed(a, n, sig, h, e, mitems)) => {
             let r = v2_unbind(ren, List::map(v2_machine_sig(KMachineDecl::Typed(a, n, sig, h, e, mitems)).0, |p| v2_param_name(p)));
-            KTopItem::Machine(KMachineDecl::Typed(a, n, v2_requal_sig(sig, ren), h, e, v2_requal_machine_items(mitems, r)))
+            KTopItem::Machine(KMachineDecl::Typed(a, n, v2_requal_sig(sig, ren), h, match e {
+                Option::Some(t) => Option::Some(v2_requal_type(t, r)),
+                Option::None => Option::None,
+            }, v2_requal_machine_items(mitems, r)))
         },
         KTopItem::Abi(n, tps, its) => {
             let r = v2_unbind(ren, v2_param_names(v2_generic_params(tps)));
@@ -3509,8 +3511,8 @@ fn held_instances(it: KTopItem, env: CheckEnv) -> List<ElabCall> {
     let (n, ts) = match it {
         KTopItem::Fn(fd) => (fn_parts(fd).name, all_params(fn_parts(fd).params)),
         KTopItem::Machine(md) => {
-            let (n, _, items) = machine_parts(md);
-            (n, field_types(Map::get_or(env.typing.machines, n, [])) ++ machine_item_types(items))
+            let (n, event, items) = machine_parts(md);
+            (n, field_types(Map::get_or(env.typing.machines, n, [])) ++ v2_opt_type(event, machine_item_types(items)))
         },
         _ => ("", []),
     };
@@ -3930,7 +3932,7 @@ pub fn v2_machine_sig(md: KMachineDecl) -> (List<KGenericParam>, Option<KType>) 
     }
 }
 
-fn v2_machine_parts(md: KMachineDecl) -> (Option<Str>, List<KMachineItem>) {
+fn v2_machine_parts(md: KMachineDecl) -> (Option<KType>, List<KMachineItem>) {
     match md {
         KMachineDecl::Machine(_, _, _, e, mitems) | KMachineDecl::Typed(_, _, _, _, e, mitems) => (e, mitems),
     }
@@ -4210,8 +4212,8 @@ fn v2_observable(s: (Bool, Str, List<KType>, Option<KType>), d: V2Decls) -> List
     } else {
         let events = match Map::get(d.machines, name) {
             Option::Some(md) => match v2_machine_parts(md).0 {
-                Option::Some(ev) => Map::get_or(d.variants, ev, []),
-                Option::None => [],
+                Option::Some(KType::Named(ev)) | Option::Some(KType::Generic(ev, _)) => Map::get_or(d.variants, ev, []),
+                _ => [],
             },
             Option::None => [],
         };
@@ -4612,10 +4614,7 @@ fn v2_tape_groups(items: List<KTopItem>) -> Map<Str, List<KTapeDecl>> {
 // of a machine.
 fn v2_machine_types(md: KMachineDecl, groups: Map<Str, List<KTapeDecl>>) -> List<KType> {
     let (event, mitems) = v2_machine_parts(md);
-    let a0 = v2_opt_type(v2_machine_sig(md).1, match event {
-        Option::Some(e) => [KType::Named(e)],
-        Option::None => [],
-    });
+    let a0 = v2_opt_type(v2_machine_sig(md).1, v2_opt_type(event, []));
     List::fold(mitems, a0, |acc, mi| match mi {
         KMachineItem::Tapes(ts) => v2_tape_types(ts, groups, Set::empty(), acc),
         KMachineItem::States(vs) => v2_variant_types(vs, acc),
@@ -5466,14 +5465,14 @@ partial fn resolve_item_types(it: KTopItem, cs: NatScope) -> Result<KTopItem, St
         KTopItem::Fn(KFnDecl::TransparentFn(a, n, g, ps, rt, req, b)) => Result::Ok(KTopItem::Fn(KFnDecl::TransparentFn(a, n, resolve_header(g, cs)?, resolve_params(ps, cs)?, resolve_type(rt, cs)?, req, b))),
         KTopItem::Fn(KFnDecl::TransparentPartialFn(a, n, g, ps, rt, req, b)) => Result::Ok(KTopItem::Fn(KFnDecl::TransparentPartialFn(a, n, resolve_header(g, cs)?, resolve_params(ps, cs)?, resolve_type(rt, cs)?, req, b))),
         KTopItem::TapesGroup(n, ts) => Result::Ok(KTopItem::TapesGroup(n, resolve_tapes(ts, cs)?)),
-        KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, mitems)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, resolve_machine_types(mitems, cs)?))),
+        KTopItem::Machine(KMachineDecl::Machine(a, n, h, e, mitems)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(a, n, h, resolve_opt_type(e, cs)?, resolve_machine_types(mitems, cs)?))),
         KTopItem::Machine(KMachineDecl::Typed(a, n, sig, h, e, mitems)) => {
             let sig2 = match sig {
                 KMachineSig::Generic(ps) => KMachineSig::Generic(resolve_param_list(ps, cs)?),
                 KMachineSig::GenericAbi(ps, t) => KMachineSig::GenericAbi(resolve_param_list(ps, cs)?, resolve_head(t, cs)?),
                 KMachineSig::Abi(t) => KMachineSig::Abi(resolve_head(t, cs)?),
             };
-            Result::Ok(KTopItem::Machine(KMachineDecl::Typed(a, n, sig2, h, e, resolve_machine_types(mitems, cs)?)))
+            Result::Ok(KTopItem::Machine(KMachineDecl::Typed(a, n, sig2, h, resolve_opt_type(e, cs)?, resolve_machine_types(mitems, cs)?)))
         },
         KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, List::fold(hs, Result::Ok([]), |acc, h| Result::Ok(List::push(acc?, match h {
             KHookItem::FnSig(a, op, ps, rt) => KHookItem::FnSig(a, op, resolve_params(ps, cs)?, resolve_type(rt, cs)?),
@@ -6524,10 +6523,23 @@ partial fn try_ok_top_items(items: List<KTopItem>) -> Bool {
     }
 }
 
+partial fn try_ok_hook_binds(hbs: List<KHookBind>) -> Bool {
+    match hbs {
+        [] => true,
+        [KHookBind::Bind(_, _, args, ret), rest @ ..] => try_ok_exprs(args, false) && try_ok_expr(ret, false) && try_ok_hook_binds(rest),
+    }
+}
+
 partial fn try_ok_tests(tests: List<KTestDecl>) -> Bool {
     match tests {
         [] => true,
-        [KTestDecl::Test(_, _, body), rest @ ..] => try_ok_block(body, false) && try_ok_tests(rest),
+        [KTestDecl::Test(_, opt_wh, body), rest @ ..] => {
+            let wh_ok = match opt_wh {
+                Option::Some(KOptWith::With(hbs)) => try_ok_hook_binds(hbs),
+                Option::None => true,
+            };
+            wh_ok && try_ok_block(body, false) && try_ok_tests(rest)
+        },
     }
 }
 
@@ -7225,25 +7237,20 @@ partial fn check_builtin_type_arities(ts: List<KType>) -> Result<Unit, Str> {
                 } else {
                     Result::Ok(())
                 },
-                KType::Generic(n, args) => {
-                    let arg_list = type_list_vec(args);
-                    let arity = List::len(arg_list);
-                    if n == "Option" || n == "List" || n == "Set" || n == "Trace" || n == "Pool" {
-                        if arity != 1 {
-                            Result::Err("parse-error")
-                        } else {
-                            check_builtin_type_arities(arg_list)
-                        }
-                    } else if n == "Result" || n == "Map" {
-                        if arity != 2 {
-                            Result::Err("parse-error")
-                        } else {
-                            check_builtin_type_arities(arg_list)
-                        }
-                    } else {
-                        check_builtin_type_arities(arg_list)
+                KType::Generic(n, args) => if n == "Option" || n == "List" || n == "Set" || n == "Trace" || n == "Pool" {
+                    match args {
+                        KTypeList::Single(a) => check_builtin_type_arities([a]),
+                        _ => Result::Err("parse-error"),
                     }
+                } else if n == "Result" || n == "Map" {
+                    match args {
+                        KTypeList::Cons(a, KTypeList::Single(b)) => check_builtin_type_arities([a, b]),
+                        _ => Result::Err("parse-error"),
+                    }
+                } else {
+                    check_builtin_type_arities(type_list_vec(args))
                 },
+                KType::MachineStates(m, _) => check_builtin_type_arities([m]),
                 KType::Tuple(a, args) => check_builtin_type_arities(List::concat([a], type_list_vec(args))),
                 KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => match v2_nat_terms(t) {
                     Option::Some(_) => Result::Ok(()),
@@ -7709,9 +7716,22 @@ pub fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                     check_expr_parity(val)
                 },
                 KTopItem::Struct(_, _, fs) | KTopItem::LinearStruct(_, _, fs) | KTopItem::AffineStruct(_, _, fs) => check_fields_arity(fs),
-                KTopItem::Enum(_, _, vs) => check_variants_arity(vs),
+                KTopItem::Enum(_, _, vs) => {
+                    let _ = List::fold(vs, Result::Ok(()), |prev, v| {
+                        let _ = prev?;
+                        match v {
+                            KVariantDecl::TermUnit(_) | KVariantDecl::TermTuple(_, _) | KVariantDecl::TermStruct(_, _) => Result::Err("parse-error"),
+                            _ => Result::Ok(()),
+                        }
+                    })?;
+                    check_variants_arity(vs)
+                },
                 KTopItem::Fn(KFnDecl::Fn(attrs, _, _, ps, rt, req, body) | KFnDecl::PartialFn(attrs, _, _, ps, rt, req, body) | KFnDecl::TransparentFn(attrs, _, _, ps, rt, req, body) | KFnDecl::TransparentPartialFn(attrs, _, _, ps, rt, req, body)) => {
-                    let _ = check_attrs_parity(attrs)?;
+                    let _ = (match attrs {
+                        [] => Result::Ok(()),
+                        [KAttr::Decreases(e)] => check_expr_parity(e),
+                        _ => Result::Err("parse-error"),
+                    })?;
                     let _ = check_params_arity(ps)?;
                     let _ = check_builtin_type_arities([rt])?;
                     let _ = (match req {
@@ -7723,7 +7743,9 @@ pub fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                 KTopItem::TapesGroup(_, ts) => check_tapes_arity(ts),
                 KTopItem::Machine(md) => {
                     let _ = check_opt_type_arity(v2_machine_sig(md).1)?;
-                    check_machine_items_parity(v2_machine_parts(md).1)
+                    let (opt_emits, mitems) = v2_machine_parts(md);
+                    let _ = check_opt_type_arity(opt_emits)?;
+                    check_machine_items_parity(mitems)
                 },
                 KTopItem::Effect(_, hs) => check_hook_items_parity(hs),
                 KTopItem::Law(ld) => check_law_parity(ld),

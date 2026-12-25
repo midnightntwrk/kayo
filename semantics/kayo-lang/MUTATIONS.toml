@@ -571,24 +571,24 @@ id = "rule-writes-reverse-order"
 misunderstanding = "rule tape writes are evaluated in reverse source order"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "let (wr, effs2) = apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1);"
-  replace = "let (wr, effs2) = apply_rule_writes_eff(List::reverse(r.diffs), sm.tps, tps, rw, env3, effs1);"
+  find = "let (wr, effs3) = apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs2);"
+  replace = "let (wr, effs3) = apply_rule_writes_eff(List::reverse(r.diffs), sm.tps, tps, rw, env3, effs2);"
 
 [[mutation]]
 id = "rule-propnone-refuses"
 misunderstanding = "a `?` on `None` inside a tape write refuses instead of disabling the rule"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs2),"
-  replace = "Result::Err(EvalFlow::PropNone) => (RuleFireResult::Refused(\"prop-none\"), effs2),"
+  find = "Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs3),"
+  replace = "Result::Err(EvalFlow::PropNone) => (RuleFireResult::Refused(\"prop-none\"), effs3),"
 
 [[mutation]]
 id = "state-target-after-writes"
 misunderstanding = "the tape writes are evaluated before the state target"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "Option::Some((_, to_e)) => eval_state_expr(to_e, sm, w, env3),"
-  replace = "Option::Some((_, to_e)) => match apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1) { (Result::Err(EvalFlow::Refused(c)), _) => EvalFlow::Refused(c), _ => eval_state_expr(to_e, sm, w, env3) },"
+  find = "Option::Some((_, to_e)) => eval_state_expr_eff(to_e, sm, rw, env3, effs1),"
+  replace = "Option::Some((_, to_e)) => match apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1) { (Result::Err(EvalFlow::Refused(c)), effs_w) => (EvalFlow::Refused(c), effs_w), _ => eval_state_expr_eff(to_e, sm, rw, env3, effs1) },"
 
 [[mutation]]
 id = "handle-arm-drops-outer-env"

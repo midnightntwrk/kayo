@@ -22,6 +22,14 @@ inductive Meet where
   | At : (List KoreSort) → Meet
   | Apart : Meet
   | Unknown : Meet
+structure Naming where
+  syms : (KayoMap String SymInfo)
+  funcs : (KayoSet String)
+  hooks : (KayoMap String String)
+  named : (KayoSet String)
+  ctors : (KayoSet String)
+  valued : (KayoSet String)
+  edges : (List (KoreSort × KoreSort))
 inductive Spot where
   | Sort : KoreSort → Spot
   | Anywhere : Spot

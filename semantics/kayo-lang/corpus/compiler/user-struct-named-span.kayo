@@ -1,0 +1,12 @@
+struct Span {
+    label: Str,
+    start: U64,
+}
+
+fn span_label(s: Span) -> Str {
+    s.label
+}
+
+test user_struct_named_span {
+    span_label(new Span { label: "hi", start: 1 })
+}

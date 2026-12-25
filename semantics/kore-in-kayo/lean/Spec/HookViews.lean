@@ -16,8 +16,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-@[expose] def __kayo_fn_named_sort (n : String) : KoreSort :=
-  (KoreSort.App n [])
 @[expose] section
 inductive kayo_groundIn where
   | call_ground (s : KoreSort)
@@ -41,6 +39,8 @@ def __kayo_fn_ground_fuel (fuel : Nat) (s : KoreSort) : Outcome Bool := do
 abbrev __kayo_worker_ground := @__kayo_fn_ground_fuel
 def __kayo_fn_ground (s : KoreSort) : Outcome Bool := __kayo_fn_ground_fuel defaultFuel s
 end
+@[expose] def __kayo_fn_named_sort (n : String) : KoreSort :=
+  (KoreSort.App n [])
 @[expose] def __kayo_fn_json_key (key : String) : Bool :=
   Id.run ((if (key == "JSON.string2json") then pure true else (pure (key == "JSON.json2string"))) : Id Bool)
 @[expose] def __kayo_fn_subst_key (key : String) : Bool :=

@@ -1,0 +1,9 @@
+enum Never {}
+
+test t {
+    let x: Option<Never> = Option::None;
+    match x {
+        Option::None => 1,
+        Option::Some(_) => 2,
+    }
+}

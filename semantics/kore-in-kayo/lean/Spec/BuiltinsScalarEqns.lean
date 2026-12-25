@@ -70,6 +70,50 @@ theorem sorts_are_request_run (__k : Nat) (sort_hooks : (KayoMap String String))
   cases __kayo_fn_sorts_are_fuel __k sort_hooks ss ws <;> rfl
 
 
+theorem enum_sorts_named_zero (ws : (List String)) (args : (List KoreSort)) :
+    __kayo_fn_enum_sorts_named_fuel 0 ws args = .timeout := rfl
+
+theorem enum_sorts_named_raw_succ (__k : Nat) (ws : (List String)) (args : (List KoreSort)) :
+    runFuel kayo_enum_sorts_named_step (__k + 1) (.call_enum_sorts_named ws args) =
+      tagOutcome kayo_enum_sorts_namedOut.ret_enum_sorts_named (KayoProg.run (__kayo_body_enum_sorts_named ws args) (runFuel kayo_enum_sorts_named_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_enum_sorts_named ws args) (runFuel kayo_enum_sorts_named_step __k) kayo_enum_sorts_namedOut.ret_enum_sorts_named
+
+theorem enum_sorts_named_succ (__k : Nat) (ws : (List String)) (args : (List KoreSort)) :
+    __kayo_fn_enum_sorts_named_fuel (__k + 1) ws args = KayoProg.run (__kayo_body_enum_sorts_named ws args) (runFuel kayo_enum_sorts_named_step __k) := by
+  unfold __kayo_fn_enum_sorts_named_fuel
+  rw [enum_sorts_named_raw_succ]
+  cases KayoProg.run (__kayo_body_enum_sorts_named ws args) (runFuel kayo_enum_sorts_named_step __k) <;> rfl
+
+theorem enum_sorts_named_dispatch (__k : Nat) (ws : (List String)) (args : (List KoreSort)) :
+    runFuel kayo_enum_sorts_named_step __k (.call_enum_sorts_named ws args) = tagOutcome kayo_enum_sorts_namedOut.ret_enum_sorts_named (__kayo_fn_enum_sorts_named_fuel __k ws args) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [enum_sorts_named_raw_succ, enum_sorts_named_succ]
+
+theorem enum_sorts_named_return_tag (__k : Nat) (ws : (List String)) (args : (List KoreSort)) (__out : kayo_enum_sorts_namedOut)
+    (__h : runFuel kayo_enum_sorts_named_step __k (.call_enum_sorts_named ws args) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_enum_sorts_named __v ∧ __kayo_fn_enum_sorts_named_fuel __k ws args = .ok __v := by
+  rw [enum_sorts_named_dispatch] at __h
+  cases __r : __kayo_fn_enum_sorts_named_fuel __k ws args <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem enum_sorts_named_request_eval {ε : Type} (__k : Nat) (ws : (List String)) (args : (List KoreSort)) :
+    KayoProg.eval (__kayo_req_enum_sorts_named (ε := ε) ws args) (runFuel kayo_enum_sorts_named_step __k) =
+      match __kayo_fn_enum_sorts_named_fuel __k ws args with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_enum_sorts_named KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, enum_sorts_named_dispatch]
+  cases __kayo_fn_enum_sorts_named_fuel __k ws args <;> rfl
+
+theorem enum_sorts_named_request_run (__k : Nat) (ws : (List String)) (args : (List KoreSort)) :
+    KayoProg.run (__kayo_req_enum_sorts_named (ε := Empty) ws args) (runFuel kayo_enum_sorts_named_step __k) = __kayo_fn_enum_sorts_named_fuel __k ws args := by
+  unfold KayoProg.run
+  rw [enum_sorts_named_request_eval]
+  cases __kayo_fn_enum_sorts_named_fuel __k ws args <;> rfl
+
+
 theorem read_typed_zero (funcs : (KayoSet String)) (hooks : (KayoMap String String)) (sort_hooks : (KayoMap String String)) (ws : (List String)) (ps : (List KorePattern)) :
     __kayo_fn_read_typed_fuel 0 funcs hooks sort_hooks ws ps = .timeout := rfl
 

@@ -1,0 +1,13 @@
+linear struct Tok {
+    x: U64,
+}
+
+machine M {
+    tapes {
+        t: Tok,
+    }
+}
+
+tapes BadGroup {
+    p: Pool<M>,
+}

@@ -354,16 +354,74 @@ impl Encoder {
         }
     }
 
-    /// The `check-sat` script of every declaration and assertion.
-    pub(crate) fn script(&self) -> String {
-        let mut out = String::from("(set-logic ALL)\n");
-        out.push_str(&self.decls);
+    pub(crate) fn has_asserts(&self) -> bool {
+        !self.asserts.is_empty()
+    }
+
+    /// Declarations and assertions without `(set-logic ...)` or `(check-sat)`, suitable for
+    /// wrapping in `(push)` / `(pop)` inside a batched Z3 session.
+    pub(crate) fn body(&self) -> String {
+        let mut out = self.decls.clone();
         for a in &self.asserts {
             let _ = writeln!(out, "(assert {a})");
         }
+        out
+    }
+
+    /// The `check-sat` script of every declaration and assertion.
+    pub(crate) fn script(&self) -> String {
+        let mut out = String::from("(set-logic ALL)\n");
+        out.push_str(&self.body());
         out.push_str("(check-sat)\n");
         out
     }
+}
+
+/// Runs `bodies` through a single `z3` process using `(push)` / `(pop)` with a per-query
+/// millisecond timeout. Fails closed if Z3 does not emit exactly one answer per body.
+pub(crate) fn check_sat_batch(
+    bodies: &[String],
+    per_query_timeout_ms: u32,
+) -> Result<Vec<SatAnswer>, String> {
+    if bodies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut script = format!("(set-logic ALL)\n(set-option :timeout {per_query_timeout_ms})\n");
+    for body in bodies {
+        script.push_str("(push)\n");
+        script.push_str(body);
+        script.push_str("(check-sat)\n(pop)\n");
+    }
+    let out = ProcessSpec::new("z3")
+        .args(["-in", "-smt2", "-T:60"])
+        .stdin_bytes(script.into_bytes())
+        .timeout(Duration::from_secs(90))
+        .run()
+        .map_err(|e| format!("z3: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut answers = Vec::with_capacity(bodies.len());
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match line {
+            "sat" => answers.push(SatAnswer::Sat),
+            "unsat" => answers.push(SatAnswer::Unsat),
+            "unknown" | "timeout" => answers.push(SatAnswer::Unknown),
+            other => {
+                return Err(format!(
+                    "z3 batch returned unexpected line `{other}` ({}): {}",
+                    out.status,
+                    out.stderr_lossy()
+                ));
+            }
+        }
+    }
+    if answers.len() != bodies.len() {
+        return Err(format!(
+            "z3 batch returned {} answer(s) for {} query/queries",
+            answers.len(),
+            bodies.len()
+        ));
+    }
+    Ok(answers)
 }
 
 /// Runs `script` through `z3` and returns the first `check-sat` answer.

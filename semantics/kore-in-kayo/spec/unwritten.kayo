@@ -74,20 +74,13 @@ fn pinned(p: KorePattern) -> Option<KoreSort> {
         } else {
             Option::Some(s)
         },
-        KorePattern::Or(s, xs) => match List::filter(xs, |x| match x {
-            KorePattern::Bottom(_) => false,
-            _ => true,
-        }) {
-            [KorePattern::App(KoreApp::App(_, _, []))] => Option::Some(s),
-            _ => Option::None,
-        },
         _ => Option::None,
     }
 }
 
 fn whole_call(th: Theory, p: KorePattern) -> Option<KoreSort> {
     match p {
-        KorePattern::App(KoreApp::App(f, _, _)) => if Set::contains(th.funcs, f) {
+        KorePattern::App(KoreApp::App(f, _, _)) => if Set::contains(th.funcs, f) || has_value(th, f) {
             match Map::get(th.syms, f) {
                 Option::Some(SymInfo::Sym(_, _, KoreSort::App(n, ss))) => Option::Some(KoreSort::App(n, ss)),
                 _ => Option::None,

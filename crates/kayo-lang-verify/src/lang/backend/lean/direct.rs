@@ -3,11 +3,11 @@
 //! it a pure signature by evaluating the body in Lean's identity monad.
 
 use super::{
-    TypeCtx,
+    TypeCtx, WithTypeParams,
     expr::{LeanEmitCtx, binds_lean_pattern_name, lean_str_lit},
     lean_ident, lean_type,
 };
-use crate::lang::core_ir::{BinOp, Expr, FnDecl, Pat, TypeExpr};
+use crate::lang::core_ir::{BinOp, CoreGenericParam, Expr, FnDecl, Pat, TypeExpr};
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -19,6 +19,7 @@ pub(super) fn term(f: &FnDecl, t: &TypeCtx) -> Option<String> {
         && f.ret_ty == TypeExpr::Int;
     let mut direct = Direct {
         types: t,
+        type_params: &f.generic_params,
         arithmetic,
     };
     direct.emit(&f.body)
@@ -26,6 +27,7 @@ pub(super) fn term(f: &FnDecl, t: &TypeCtx) -> Option<String> {
 
 struct Direct<'a> {
     types: &'a TypeCtx,
+    type_params: &'a [CoreGenericParam],
     arithmetic: bool,
 }
 impl Direct<'_> {
@@ -105,7 +107,13 @@ impl Direct<'_> {
                             String::new()
                         }
                     },
-                    |t| format!(" : {}", lean_type(t)),
+                    |t| {
+                        let scope = WithTypeParams {
+                            scope: self.types,
+                            params: self.type_params,
+                        };
+                        format!(" : {}", lean_type(&scope, t))
+                    },
                 );
                 format!(
                     "(let {}{ann} := {}; {})",

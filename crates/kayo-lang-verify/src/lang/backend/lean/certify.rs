@@ -637,7 +637,7 @@ fn proofs(
     let test = &core.tests[0];
     let hooks = ctx.emit_hooks_override(&test.hook_binds);
     let run = ctx.emit_expr(&test.body, None);
-    let ev = m.emits.as_ref().map_or_else(|| "Unit".into(), lean_type);
+    let ev = m.emits.as_ref().map_or_else(|| "Unit".into(), |t| lean_type(core, t));
     let mut out = format!(
         r"import KayoPrelude
 import Spec

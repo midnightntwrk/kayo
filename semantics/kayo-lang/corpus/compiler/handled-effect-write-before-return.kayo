@@ -1,0 +1,48 @@
+effect Counter {
+    fn next() -> U64;
+}
+
+machine C {
+    tapes {
+        n: U64,
+    }
+
+    rule next() -> U64 {
+        n: x => x + 1,
+    } where {
+        x
+    }
+}
+
+machine W [Counter] {
+    tapes {
+        a: U64,
+    }
+
+    rule go() -> U64 {
+        a: _ => Counter::next(),
+    } where {
+        Counter::next()
+    }
+}
+
+machine Top {
+    tapes {
+        w: W,
+        c: C,
+        ret: U64,
+    }
+
+    rule step() {
+        w: w0 => w1,
+        c: c0 => c1,
+        ret: _ => r,
+    } where {
+        let (w1, c1, r) = handle w0.go() with Counter => c0;
+    }
+}
+
+test handled_effect_write_before_return {
+    let top = Top::init({ w: W::init({ a: 99 }), c: C::init({ n: 0 }), ret: 99 }).step();
+    (top.last.tapes.w.a, top.last.tapes.ret)
+}

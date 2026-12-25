@@ -1,0 +1,32 @@
+machine M {
+    tapes {
+        a: U64,
+        hit: U64,
+    }
+
+    states {
+        Init,
+        S(U64),
+        terminal D,
+    }
+
+    rule start: Init -> S(5) {
+        a: x => x,
+        hit: h => h,
+    }
+
+    rule matched: S(n) -> D {
+        a: n => 0,
+        hit: _ => 1,
+    }
+
+    rule fallback: S(_) -> D {
+        a: x => x,
+        hit: _ => 2,
+    }
+}
+
+test rule_from_diff_binder_equality {
+    let r = M::run({ a: 99, hit: 0 });
+    (r.last.tapes.a, r.last.tapes.hit)
+}

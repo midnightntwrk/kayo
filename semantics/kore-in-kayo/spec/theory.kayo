@@ -859,6 +859,57 @@ fn unit_call(units: Map<Str, Str>, p: KorePattern) -> Bool {
     }
 }
 
+fn equated_term(ss: List<KoreSentence>, f: Str) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), _) => heads_side(f, l) || heads_side(f, r),
+        KoreSentence::Axiom(_, KorePattern::Implies(_, _, KorePattern::Equals(_, _, l, r)), _) => heads_side(f, l) || heads_side(f, r),
+        _ => false,
+    })
+}
+
+fn overload_named(ss: List<KoreSentence>, f: Str) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, _, attrs) => List::fold(attrs, false, |hit, x| hit || match x {
+            KoreApp::App("symbol-overload", _, ps) => List::fold(ps, false, |b, p| b || heads_side(f, p)),
+            _ => false,
+        }),
+        _ => false,
+    })
+}
+
+fn free_constructors(ss: List<KoreSentence>, r: KoreSort) -> List<Str> {
+    let members = overloaded(ss);
+    List::filter_map(ss, |s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, ps), _, q, attrs) => if (q == r || (match (ps, q) {
+            ([p], KoreSort::Var(v)) => p == v,
+            _ => false,
+        })) && bare(attrs, "constructor") && !has_attr(attrs, "function") && !decl_law_form(attrs) && !Set::contains(members, n) && !overload_named(ss, n) && !equated_term(ss, n) {
+            Option::Some(n)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+fn attribute_apart(ss: List<KoreSentence>, r: KoreSort, e: Str) -> Bool {
+    let made = free_constructors(ss, r);
+    has(made, e) && List::fold(made, false, |acc, n| acc || n != e)
+}
+
+fn unit_apart(units: Map<Str, Str>, ss: List<KoreSentence>, body: KorePattern) -> Bool {
+    match injective_app(body) {
+        Option::Some((f, _)) => match Map::get(units, f) {
+            Option::Some(e) => match declared_result(ss, e) {
+                Option::Some(r) => attribute_apart(ss, r, e),
+                Option::None => false,
+            },
+            Option::None => false,
+        },
+        Option::None => false,
+    }
+}
+
 fn unit_clash(units: Map<Str, Str>, flat: List<KoreSentence>) -> List<Str> {
     if units == Map::empty() {
         []
@@ -878,7 +929,9 @@ fn unit_clash(units: Map<Str, Str>, flat: List<KoreSentence>) -> List<Str> {
                             Option::None => false,
                         },
                     };
-                    if hit {
+                    if !hit && acc == [] && ps != [] && !simplification_attr(attrs) && unit_apart(units, flat, body) {
+                        ["kk:t833-erratum-parametric-variant"]
+                    } else if hit {
                         if ps == [] && List::len(acc) < 3 {
                             ["kk:t100-ctor-unit", "kk:t836-written-facts-no-denotation"]
                         } else {
@@ -2954,7 +3007,7 @@ fn equated_names(funcs: Set<Str>, ss: List<KoreSentence>) -> Set<Str> {
     })
 }
 
-fn written_injective(ss: List<KoreSentence>) -> Set<Str> {
+pub fn written_injective(ss: List<KoreSentence>) -> Set<Str> {
     List::fold(ss, Set::empty(), |acc, s| match s {
         KoreSentence::Axiom([], p, attrs) => match injective_app(p) {
             Option::Some((f, fs)) => if simplification_attr(attrs) {
@@ -3120,6 +3173,14 @@ fn equated_ctor_table(funcs: Set<Str>, eqns: Map<Str, List<Eqn>>, ss: List<KoreS
     })
 }
 
+fn carries_injective(ss: List<KoreSentence>, f: Str) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => n == f && has_attr(attrs, "injective"),
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => n == f && has_attr(attrs, "injective"),
+        _ => false,
+    })
+}
+
 fn marked_names(syms: Map<Str, SymInfo>, marked: Set<Str>) -> List<Str> {
     List::filter_map(Map::entries(syms), |(n, _)| if Set::contains(marked, n) {
         Option::Some(n)
@@ -3225,7 +3286,7 @@ fn assemble(
             coll_syms: coll_sym_table(colls),
             apart: apart_table(flat),
             injective: injective_table(flat, resolved),
-            inj_marks: marked_names(syms, injective_table(ss, Map::insert(Map::empty(), "injective-attribute-meaning", "injectivity-unless-equated"))),
+            inj_marks: List::filter(marked_names(syms, injective_table(ss, Map::insert(Map::empty(), "injective-attribute-meaning", "injectivity-unless-equated"))), |n| carries_injective(ss, n)),
             fn_marks: marked_names(syms, injective_table(ss, Map::insert(Map::empty(), "injective-function-symbol-meaning", "injectivity-unless-equated"))),
             cast_scope: cast_scope_table(ss, resolved),
             law_heads: law_head_table(ss, false),

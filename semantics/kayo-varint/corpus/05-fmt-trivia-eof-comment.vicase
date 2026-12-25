@@ -1,0 +1,13 @@
+// Formatter trivia & directives: trailing comments, blank lines, dirty smashed pair, fmt-off/on own-line & trailing, fmt-on before comment, and EOF comment.
+decode "00" // trailing comment
+
+decode  "01"  encode 2
+// kayo-fmt: off
+decode   "03"
+// kayo-fmt: on
+// comment immediately after fmt-on
+decode "04" // kayo-fmt: off
+decode   "05"
+// kayo-fmt: on
+decode "06"
+// eof comment

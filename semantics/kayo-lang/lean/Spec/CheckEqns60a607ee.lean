@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem consume_arms_zero (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (moved : String) (res : (KayoMap String (String × Bool))) (env : CheckEnv) (done : (Option (KayoMap String (String × Bool)))) :
     __kayo_fn_consume_arms_fuel 0 arms x t moved res env done = .timeout := rfl

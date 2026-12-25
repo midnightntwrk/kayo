@@ -1,0 +1,30 @@
+machine Sub {
+    tapes {
+        x: U64,
+    }
+
+    rule run() {
+        x: _ => 42,
+    }
+
+    rule bump {
+        x: v => v + 1,
+    } where {
+        requires v < 3;
+    }
+}
+
+machine Host {
+    tapes {
+        s: Sub,
+    }
+
+    rule go() {
+        s: s0 => s0.run(),
+    }
+}
+
+test submachine_declared_run_rule {
+    let h = Host::init({ s: Sub::init({ x: 0 }) }).go();
+    h.last.tapes.s.x
+}

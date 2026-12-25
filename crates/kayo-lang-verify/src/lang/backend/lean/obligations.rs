@@ -1,9 +1,10 @@
 //! Lean statements and executable checks for unresolved SMT laws.
 
 use super::{
-    CoreProgram, DataItem, EmittedFile, LangError, LeanBackend, LeanUnsupported, build_data_dep_graph,
-    collect_named_types, data, data_items, expr::lean_str_lit, lean_ident,
-    SpecRoot, lean_type, lean_type_app, project::backend_error, tarjan_scc, wf::state_set_pred,
+    CoreProgram, DataItem, EmittedFile, LangError, LeanBackend, LeanUnsupported, SpecRoot,
+    StepScope, WithTypeParams, build_data_dep_graph, collect_named_types, data, data_items,
+    expr::lean_str_lit, lean_ident, lean_type, lean_type_app, project::backend_error, tarjan_scc,
+    wf::state_set_pred,
 };
 use crate::lang::cache::{
     ArtifactCache, LeanObligationsKey, detect_external_tools, load_outcome_record,
@@ -101,7 +102,7 @@ impl Inputs {
     fn add(&mut self, core: &CoreProgram, ty: &TypeExpr) -> Result<String, LangError> {
         collect_named_types(ty, &mut self.needed);
         let name = format!("x{}", self.args.len());
-        self.args.push(format!("({name} : {})", lean_type(ty)));
+        self.args.push(format!("({name} : {})", lean_type(core, ty)));
         if matches!(ty, TypeExpr::Int) {
             self.guards.push(int_range(&name));
         }
@@ -200,7 +201,7 @@ impl Inputs {
                 let before = ranges.len();
                 ranges.extend(range.into_iter().chain(admitted(core, t, &arg)?));
                 bounded.push(if ranges.len() > before { arg.clone() } else { "_".to_owned() });
-                tys.push(format!("({})", lean_type(t)));
+                tys.push(format!("({})", lean_type(core, t)));
                 let _ = write!(label, " {arg}");
                 binds.push(arg);
             }
@@ -335,14 +336,19 @@ fn binders(item: &DataItem<'_>) -> String {
 
 // A finite base can include recursive types under an empty container.
 // Only use instances from an earlier layer of the dependency graph.
-fn draw(field: &TypeExpr, available: &BTreeSet<&str>, params: &[String]) -> Option<String> {
+fn draw(
+    scope: &impl StepScope,
+    field: &TypeExpr,
+    available: &BTreeSet<&str>,
+    params: &[String],
+) -> Option<String> {
     let mut deps = BTreeSet::new();
     collect_named_types(field, &mut deps);
     if deps
         .iter()
         .all(|n| available.contains(n.as_str()) || params.contains(n))
     {
-        return Some(format!("(← (arbitrary : Gen {}))", lean_type(field)));
+        return Some(format!("(← (arbitrary : Gen {}))", lean_type(scope, field)));
     }
     match field {
         TypeExpr::List(_) => Some("[]".into()),
@@ -351,23 +357,32 @@ fn draw(field: &TypeExpr, available: &BTreeSet<&str>, params: &[String]) -> Opti
         TypeExpr::Set(_) => Some("KayoSet.empty".into()),
         TypeExpr::Tuple(a, b, ..) => Some(format!(
             "({}, {})",
-            draw(a, available, params)?,
-            draw(b, available, params)?
+            draw(scope, a, available, params)?,
+            draw(scope, b, available, params)?
         )),
-        TypeExpr::Result(ok, err) => draw(ok, available, params)
+        TypeExpr::Result(ok, err) => draw(scope, ok, available, params)
             .map(|x| format!("(.ok {x})"))
-            .or_else(|| draw(err, available, params).map(|x| format!("(.error {x})"))),
+            .or_else(|| draw(scope, err, available, params).map(|x| format!("(.error {x})"))),
         _ => None,
     }
 }
 
-fn generator(name: &str, item: &DataItem<'_>, available: &BTreeSet<&str>) -> Option<String> {
+fn generator(
+    core: &CoreProgram,
+    name: &str,
+    item: &DataItem<'_>,
+    available: &BTreeSet<&str>,
+) -> Option<String> {
+    let scope = WithTypeParams {
+        scope: core,
+        params: data::generics(item),
+    };
     let mut choices = data::constructors(item)
         .into_iter()
         .filter_map(|(ctor, fields)| {
             let args = fields
                 .iter()
-                .map(|(_, t)| draw(t, available, &data::params(item)))
+                .map(|(_, t)| draw(&scope, t, available, &data::params(item)))
                 .collect::<Option<Vec<_>>>()?
                 .join(" ");
             Some(format!("(do return {name}.{ctor} {args})"))
@@ -379,7 +394,16 @@ fn generator(name: &str, item: &DataItem<'_>, available: &BTreeSet<&str>) -> Opt
     ))
 }
 
-fn shrinker(name: &str, item: &DataItem<'_>, generated: &BTreeSet<&str>) -> String {
+fn shrinker(
+    core: &CoreProgram,
+    name: &str,
+    item: &DataItem<'_>,
+    generated: &BTreeSet<&str>,
+) -> String {
+    let scope = WithTypeParams {
+        scope: core,
+        params: data::generics(item),
+    };
     let params = data::params(item);
     let ty = lean_type_app(name, &params);
     let mut shrink = format!(
@@ -393,7 +417,7 @@ fn shrinker(name: &str, item: &DataItem<'_>, generated: &BTreeSet<&str>) -> Stri
             let mut names = BTreeSet::new();
             collect_named_types(field, &mut names);
             let x = format!("a{i}");
-            if lean_type(field) == ty {
+            if lean_type(&scope, field) == ty {
                 smaller.push(format!("[{x}]"));
             } else if names
                 .iter()
@@ -411,7 +435,7 @@ fn shrinker(name: &str, item: &DataItem<'_>, generated: &BTreeSet<&str>) -> Stri
                     .join(" ");
                 smaller.push(format!("(shrink {x}).map (fun y => .{ctor} {vals})"));
             } else if let TypeExpr::List(inner) = field
-                && lean_type(inner) == ty
+                && lean_type(&scope, inner) == ty
             {
                 smaller.push(x.clone());
             }
@@ -458,14 +482,14 @@ fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
             let mut added = vec![];
             for &name in &group {
                 let item = &items[name];
-                let Some(draw) = generator(name, item, &available) else {
+                let Some(draw) = generator(core, name, item, &available) else {
                     continue;
                 };
                 let ty = lean_type_app(name, &data::params(item));
                 let params = binders(item);
                 if level == depth {
                     let _ = writeln!(out, "instance{params} : Arbitrary {ty} := ⟨{draw}⟩");
-                    out.push_str(&shrinker(name, item, &generated));
+                    out.push_str(&shrinker(core, name, item, &generated));
                     generated.insert(name);
                 } else {
                     let _ = writeln!(

@@ -3,8 +3,8 @@
 
 use super::TypeCtx;
 use crate::lang::backend::lean::{
-    NatAtoms, data_generics, lean_const_nat, lean_ident, lean_index_cast, lean_type,
-    lean_type_subst, match_nat_type, match_type_params,
+    NatAtoms, data_generics, lean_const_nat, lean_ident, lean_index_cast, lean_type_subst,
+    match_nat_type, match_type_params,
 };
 use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, StatePat, TypeExpr,
@@ -187,6 +187,25 @@ impl<'a> LeanEmitCtx<'a> {
         format!("__k_{prefix}_{id}")
     }
 
+    fn type_scope(&self) -> super::WithTypeParams<'_, CoreProgram> {
+        let params = self
+            .function
+            .and_then(|fname| self.core.fns.iter().find(|f| f.name == fname))
+            .map_or(&[][..], |f| f.generic_params.as_slice());
+        super::WithTypeParams {
+            scope: self.core,
+            params,
+        }
+    }
+
+    fn lean_type(&self, ty: &TypeExpr) -> String {
+        self.lean_type_subst(ty, &NatAtoms::new())
+    }
+
+    fn lean_type_subst(&self, ty: &TypeExpr, atoms: &NatAtoms) -> String {
+        lean_type_subst(&self.type_scope(), ty, atoms)
+    }
+
     fn needs_conversion(actual: &TypeExpr, target: &TypeExpr) -> bool {
         match actual {
             TypeExpr::U256 => is_int_type(target) && target != actual,
@@ -240,7 +259,7 @@ impl<'a> LeanEmitCtx<'a> {
                 TypeExpr::Int if actual == TypeExpr::U256 => signed_int(&v),
                 TypeExpr::Int if actual == TypeExpr::I64 => format!("({v}.toInt)"),
                 TypeExpr::Int => format!("(Int.ofNat (KayoInt.kToNat {v}))"),
-                _ => format!("({}.ofNat {v}.val)", lean_type(target)),
+                _ => format!("({}.ofNat {v}.val)", self.lean_type(target)),
             };
             return Term::finish(&lets, narrow);
         }
@@ -258,7 +277,7 @@ impl<'a> LeanEmitCtx<'a> {
                     .repr()
                     .as_ref()
                     .or(expected)
-                    .map_or_else(|| "_".to_owned(), lean_type);
+                    .map_or_else(|| "_".to_owned(), |t| self.lean_type(t));
                 format!(r#"(KayoLift.kRefuse (α := {result}) "unconstrained")"#)
             }
             Expr::Unit(_) => return Term::Value("()".into()),
@@ -268,7 +287,7 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::BigInt(u, ty) => {
                 return Term::Value(format!(
                     "(({u} : {}))",
-                    lean_type(expected.or(ty.repr().as_ref()).unwrap_or(&TypeExpr::Int))
+                    self.lean_type(expected.or(ty.repr().as_ref()).unwrap_or(&TypeExpr::Int))
                 ));
             }
             Expr::Float(crate::lang::core_ir::FloatWidth::F32, bits, _) => {
@@ -385,7 +404,7 @@ impl<'a> LeanEmitCtx<'a> {
                     .repr()
                     .as_ref()
                     .or(expected)
-                    .map_or_else(|| "_".to_owned(), lean_type);
+                    .map_or_else(|| "_".to_owned(), |t| self.lean_type(t));
                 format!(
                     "(KayoLift.kRefuse (α := {result}) {})",
                     lean_str_lit(&code)
@@ -474,9 +493,10 @@ impl<'a> LeanEmitCtx<'a> {
             _ => None,
         };
         if es.is_empty() {
-            return Term::Value(
-                et.map_or_else(|| "[]".into(), |t| format!("([] : List {})", lean_type(t))),
-            );
+            return Term::Value(et.map_or_else(
+                || "[]".into(),
+                |t| format!("([] : List {})", self.lean_type(t)),
+            ));
         }
         let mut lets = Vec::with_capacity(es.len());
         let vars = es
@@ -743,7 +763,11 @@ impl<'a> LeanEmitCtx<'a> {
         }
         let mut inst = Instance::default();
         for ((g, arg), lean_arg) in generics.iter().zip(args).zip(lean_args) {
-            inst.bind(g.name(), arg.clone(), lean_type_subst(lean_arg, lean.1));
+            inst.bind(
+                g.name(),
+                arg.clone(),
+                self.lean_type_subst(lean_arg, lean.1),
+            );
         }
         Some(inst)
     }
@@ -759,6 +783,7 @@ impl<'a> LeanEmitCtx<'a> {
         match inst.normal(declared) {
             Some(normal) => lean_index_cast(
                 self.core,
+                &self.type_scope(),
                 value,
                 (declared, &inst.atoms),
                 (&normal, &NatAtoms::new()),
@@ -773,6 +798,7 @@ impl<'a> LeanEmitCtx<'a> {
         match inst.normal(declared) {
             Some(normal) => lean_index_cast(
                 self.core,
+                &self.type_scope(),
                 value,
                 (&normal, &NatAtoms::new()),
                 (declared, &inst.atoms),
@@ -785,7 +811,9 @@ impl<'a> LeanEmitCtx<'a> {
     /// Lean cannot solve an index of `T` from the type of a member such as `Word (?A + ?B)`.
     fn ascribe_indexed(&self, term: String, ty: Option<&TypeExpr>) -> String {
         match ty {
-            Some(ty) if self.is_indexed_instance(ty) => format!("({term} : {})", lean_type(ty)),
+            Some(ty) if self.is_indexed_instance(ty) => {
+                format!("({term} : {})", self.lean_type(ty))
+            }
             _ => term,
         }
     }
@@ -811,7 +839,13 @@ impl<'a> LeanEmitCtx<'a> {
     ) {
         let bind = |x: &crate::lang::core_ir::VarId, out: &mut Vec<(String, String)>| {
             let name = lean_ident(x);
-            let cast = lean_index_cast(self.core, &name, lean, (normal, &NatAtoms::new()));
+            let cast = lean_index_cast(
+                self.core,
+                &self.type_scope(),
+                &name,
+                lean,
+                (normal, &NatAtoms::new()),
+            );
             if cast != name && out.iter().all(|(bound, _)| *bound != name) {
                 out.push((name, cast));
             }
@@ -1017,7 +1051,7 @@ impl<'a> LeanEmitCtx<'a> {
             && ann_ty.is_none()
             && let Some(TypeExpr::Option(inner)) = vty.as_ref()
         {
-            Term::Value(format!("(@Option.none {})", lean_type(inner)))
+            Term::Value(format!("(@Option.none {})", self.lean_type(inner)))
         } else {
             self.term(value, ann_ty)
         };
@@ -1039,7 +1073,8 @@ impl<'a> LeanEmitCtx<'a> {
         let mut bound = BTreeSet::new();
         if let (Pat::Bind(v), Term::Value(rhs)) = (pat, &ev) {
             let name = self.var_name(v);
-            let annotation = ann_ty.map_or_else(String::new, |t| format!(" : {}", lean_type(t)));
+            let annotation = ann_ty
+                .map_or_else(String::new, |t| format!(" : {}", self.lean_type(t)));
             return format!("(let {name}{annotation} := {rhs}; {eb})");
         }
         let ev = ev.action();
@@ -1047,7 +1082,7 @@ impl<'a> LeanEmitCtx<'a> {
         let matched = self.emit_pat_cps(&vv, pat, vty.as_ref(), &mut bound, &eb, fail);
         self.needs_res |= matched.contains(fail);
         if let Some(t) = ann_ty {
-            format!("(do let {vv} : {} ← {ev}; {matched})", lean_type(t))
+            format!("(do let {vv} : {} ← {ev}; {matched})", self.lean_type(t))
         } else {
             format!("(do let {vv} ← {ev}; {matched})")
         }
@@ -1428,7 +1463,7 @@ impl<'a> LeanEmitCtx<'a> {
             assigns.push(format!("{} := {cast}", lean_ident(k)));
         }
         let ty_annot = match ty {
-            Some(ty) if indexed || self.is_indexed_instance(ty) => lean_type(ty),
+            Some(ty) if indexed || self.is_indexed_instance(ty) => self.lean_type(ty),
             _ if tparams.is_empty() => name.to_owned(),
             _ => format!("{name}{}", " _".repeat(tparams.len())),
         };
@@ -1686,7 +1721,7 @@ impl<'a> LeanEmitCtx<'a> {
             B::IntCast(W::I64, W::U64) => format!("(kayoI64ToU64 {v0})"),
             B::IntToStr(W::I64) => format!("(toString {v0}.toInt)"),
             B::IntToStr(W::U8 | W::U16 | W::U32 | W::U64) => {
-                format!("(toString ({v0} : {}))", lean_type(wty))
+                format!("(toString ({v0} : {}))", self.lean_type(wty))
             }
             B::IntCast(W::Int, W::U256) => format!("(kayoIntToU256 {v0})"),
             B::IntCast(W::U256, W::U8) => format!("(UInt8.ofNat {v0}.val)"),
@@ -1724,7 +1759,7 @@ impl<'a> LeanEmitCtx<'a> {
             {
                 this.needs_coercion = true;
                 let value = this.operand(&mut lets, "int", arg, Some(&TypeExpr::Int));
-                format!("({}.ofInt {value})", lean_type(wty))
+                format!("({}.ofInt {value})", this.lean_type(wty))
             } else {
                 this.operand(&mut lets, prefix, arg, Some(wty))
             }
@@ -1770,7 +1805,7 @@ impl<'a> LeanEmitCtx<'a> {
                     &lets,
                     &format!(
                         r#"(do let bad : {} ← KayoLift.kRefuse "unknown-width-op"; pure bad)"#,
-                        lean_type(wty)
+                        self.lean_type(wty)
                     ),
                 ));
             }
@@ -1795,7 +1830,7 @@ impl<'a> LeanEmitCtx<'a> {
             return match ty {
                 TypeExpr::U256 => format!("(kayoIntToU256 {v})"),
                 TypeExpr::I64 => format!("(Int64.ofInt {v})"),
-                _ => format!("({}.ofInt {v})", lean_type(ty)),
+                _ => format!("({}.ofInt {v})", self.lean_type(ty)),
             };
         }
         self.operand(lets, prefix, arg, expected)
@@ -1811,7 +1846,11 @@ impl<'a> LeanEmitCtx<'a> {
         let out = match op {
             B::MapEmpty => match expected {
                 Some(TypeExpr::Map(k, v)) => {
-                    format!("(KayoMap.empty : KayoMap {} {})", lean_type(k), lean_type(v))
+                    format!(
+                        "(KayoMap.empty : KayoMap {} {})",
+                        self.lean_type(k),
+                        self.lean_type(v)
+                    )
                 }
                 _ => "KayoMap.empty".to_owned(),
             },
@@ -2121,7 +2160,7 @@ impl<'a> LeanEmitCtx<'a> {
         let out = match op {
             B::SetEmpty => match expected {
                 Some(TypeExpr::Set(t)) => {
-                    format!("(KayoSet.empty : KayoSet {})", lean_type(t))
+                    format!("(KayoSet.empty : KayoSet {})", self.lean_type(t))
                 }
                 _ => "KayoSet.empty".to_owned(),
             },
@@ -2254,7 +2293,7 @@ impl<'a> LeanEmitCtx<'a> {
             } else {
                 match types.remove(p.name()) {
                     Some(ty) => {
-                        let rendered = lean_type(&ty);
+                        let rendered = self.lean_type(&ty);
                         inst.bind(p.name(), ty, rendered);
                     }
                     None => inst.open.push(p.name().to_owned()),
@@ -2536,8 +2575,12 @@ impl<'a> LeanEmitCtx<'a> {
                     let mut binders = String::new();
                     for p in &f.params {
                         pre.locals.insert(p.name.clone(), p.ty.clone());
-                        let _ =
-                            write!(binders, " ({} : {})", lean_ident(&p.name), lean_type(&p.ty));
+                        let _ = write!(
+                            binders,
+                            " ({} : {})",
+                            lean_ident(&p.name),
+                            self.lean_type(&p.ty)
+                        );
                     }
                     let check = pre.emit_expr(req, Some(&TypeExpr::Bool));
                     format!(
@@ -3546,10 +3589,16 @@ pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
         Some(TypeExpr::I64) => format!("(Int64.ofInt ({n}))"),
         Some(TypeExpr::U256) => format!("(KayoU256.ofNat {n})"),
         Some(t @ (TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64)) => {
+            let ty_name = match t {
+                TypeExpr::U8 => "UInt8",
+                TypeExpr::U16 => "UInt16",
+                TypeExpr::U32 => "UInt32",
+                _ => "UInt64",
+            };
             if n < 0 {
-                format!("(({n}) : {})", lean_type(t))
+                format!("(({n}) : {ty_name})")
             } else {
-                format!("({n} : {})", lean_type(t))
+                format!("({n} : {ty_name})")
             }
         }
         _ => {
@@ -4664,6 +4713,90 @@ mod tests {
         let spec = emitted_spec(&core);
         assert!(spec.contains("ctor_struct(E::U{"), "{spec}");
         assert_lean_outcomes(&core, &[]);
+    }
+
+    #[test]
+    fn zero_variant_enum_compiles_and_matches_core_eval() {
+        let core = crate::lang::elaborate_spec(
+            "enum Never {}\n\
+             enum NeverG<T> {}\n\
+             enum NeverN<const N: Nat> {}\n\
+             fn opt_none() -> Option<Never> { Option::None }\n\
+             fn opt_g() -> Option<NeverG<U8>> { Option::None }\n\
+             fn opt_n() -> Option<NeverN<2>> { Option::None }\n\
+             test unit { 1 }\n\
+             test opt { (opt_none(), (opt_g(), opt_n())) }\n",
+        )
+        .expect("elaborates");
+        assert_lean_matches_core_eval(&core);
+    }
+
+    #[test]
+    fn user_type_ending_in_double_underscore_step_does_not_remap_to_step_rec() {
+        let core = crate::lang::elaborate_spec(
+            "struct Foo__Step { v: U8 }\n\
+             enum Bar__Step { A(U8), B }\n\
+             machine Door { tapes { n: U8 } rule inc() { n: x => x + 1 } }\n\
+             fn g(x: Foo__Step) -> U8 { x.v }\n\
+             fn h(x: Bar__Step) -> U8 { match x { Bar__Step::A(v) => v, Bar__Step::B => 0 } }\n\
+             fn id_param<Door__Step>(x: Door__Step) -> Option<Door__Step> {\n\
+                 let y: Door__Step = x;\n\
+                 Option::Some(y)\n\
+             }\n\
+             #[decreases(n)]\n\
+             fn rec_step<Door__Step>(n: Int, x: Door__Step) -> Door__Step requires n >= 0 {\n\
+                 if n == 0 { x } else { rec_step::<Door__Step>(n - 1, x) }\n\
+             }\n\
+             test struct_step { g(new Foo__Step { v: 1 }) }\n\
+             test enum_step { (h(Bar__Step::A(4)), h(Bar__Step::B)) }\n\
+             test generic_step_param { id_param::<U8>(9) }\n\
+             test recursive_generic_step_param { rec_step::<U8>(3, 7) }\n\
+             test real_machine_trace { Door::init({ n: 2 }).inc().last.tapes.n }\n",
+        )
+        .expect("elaborates");
+        assert_lean_matches_core_eval(&core);
+    }
+
+    #[test]
+    fn user_type_named_machine_trace_does_not_collide_with_machine_trace_def() {
+        let core = crate::lang::elaborate_spec(
+            "struct DoorTrace { v: U8 }\n\
+             enum GateTrace { Open, Shut(U8) }\n\
+             machine Door { tapes { n: U8 } rule go { n: x => x } where { requires x < 1; } }\n\
+             machine Gate { tapes { n: U8 } rule go { n: x => x } where { requires x < 1; } }\n\
+             machine Plain { tapes { n: U8 } rule go { n: x => x } where { requires x < 1; } }\n\
+             test t_struct { (new DoorTrace { v: 1 }).v }\n\
+             test t_enum { GateTrace::Shut(3) }\n\
+             test m_door { Door::init({ n: 2 }).last.tapes.n }\n\
+             test m_gate { Gate::init({ n: 4 }).last.tapes.n }\n",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("def __kayo_DoorTrace "), "{spec}");
+        assert!(spec.contains("def __kayo_GateTrace "), "{spec}");
+        assert!(spec.contains("def PlainTrace "), "{spec}");
+        assert_lean_matches_core_eval(&core);
+    }
+
+    #[test]
+    fn nested_machine_state_pattern_payload_matches_core_eval() {
+        let core = crate::lang::elaborate_spec(
+            "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } }\n\
+             machine Door { states { Free, Held(Conn) } tapes { n: U8 } rule hold(c: Conn): Free -> Held(c) { n: x => x } rule release(): Held(Conn::Open) -> Free { n: x => x } }\n\
+             machine Host { tapes { d: Door, c: Conn } rule go() { d: x @ Door::Free => x.hold(c), c: y => y } rule drop() { d: x @ Door::Held(Conn::Open) => x.release()?, c: y => y } }\n\
+             machine Collide { tapes { acc: U8 } rule add(c: U8, tr: U8, last: U8, cur: U8) { acc: x => x + c + tr + last + cur } }\n\
+             test host_go {\n\
+                 Host::init({ d: Door::init({ n: 5 }), c: Conn::init({ n: 3 }) }).go().drop().last.tapes.d\n\
+             }\n\
+             test door_hold_release {\n\
+                 Door::init({ n: 1 }).hold(Conn::init({ n: 7 })).release().last.tapes.n\n\
+             }\n\
+             test collide_params {\n\
+                 Collide::init({ acc: 1 }).add(2, 3, 4, 5).last.tapes.acc\n\
+             }\n",
+        )
+        .expect("elaborates");
+        assert_lean_matches_core_eval(&core);
     }
 
     #[test]

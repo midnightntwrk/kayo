@@ -40,6 +40,39 @@ def __kayo_law_terminating_byte_unchanged (__kayo_hooks : __KayoHooks) (b : UInt
 def law_terminating_byte_unchanged : Prop :=
   ∀ (b : UInt8), __kayo_law_terminating_byte_unchanged __KayoHooks.empty b = Outcome.ok true
 
+def __kayo_law_hex_nibble_upper_lower_eq (__kayo_hooks : __KayoHooks) (b : UInt8) : Outcome Bool :=
+  (do let __k_sc_0 ← (if (decide (b >= (65 : UInt8))) then (pure (decide (b <= (70 : UInt8)))) else pure false); if __k_sc_0 then (do let __k_cmp_1 ← (KayoLift.kLift (__kayo_fn_varint_hex_nibble b)); let __k_cmp_3 ← (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd b (32 : UInt8))); KayoLift.kLift (__kayo_fn_varint_hex_nibble __k_arg_2)); pure (__k_cmp_1 == __k_cmp_3)) else pure true)
+
+def law_hex_nibble_upper_lower_eq : Prop :=
+  ∀ (b : UInt8), __kayo_law_hex_nibble_upper_lower_eq __KayoHooks.empty b = Outcome.ok true
+
+def __kayo_law_hex_nibble_digit_exact (__kayo_hooks : __KayoHooks) (b : UInt8) : Outcome Bool :=
+  (do let __k_sc_0 ← (if (decide (b >= (48 : UInt8))) then (pure (decide (b <= (57 : UInt8)))) else pure false); if __k_sc_0 then (do let __k_cmp_1 ← (KayoLift.kLift (__kayo_fn_varint_hex_nibble b)); let __k_cmp_3 ← (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kSub b (48 : UInt8))); pure (Option.some __k_arg_2)); pure (__k_cmp_1 == __k_cmp_3)) else pure true)
+
+def law_hex_nibble_digit_exact : Prop :=
+  ∀ (b : UInt8), __kayo_law_hex_nibble_digit_exact __KayoHooks.empty b = Outcome.ok true
+
+def __kayo_law_hex_nibble_rejects_non_ascii (__kayo_hooks : __KayoHooks) (b : UInt8) : Outcome Bool :=
+  (if (decide (b >= (128 : UInt8))) then (do let __k_cmp_0 ← (KayoLift.kLift (__kayo_fn_varint_hex_nibble b)); pure (__k_cmp_0 == Option.none)) else pure true)
+
+def law_hex_nibble_rejects_non_ascii : Prop :=
+  ∀ (b : UInt8), __kayo_law_hex_nibble_rejects_non_ascii __KayoHooks.empty b = Outcome.ok true
+
+def __kayo_law_payload_idempotent (__kayo_hooks : __KayoHooks) (b : UInt8) : Outcome Bool :=
+  (do let __k_cmp_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_varint_payload b)); KayoLift.kLift (__kayo_fn_varint_payload __k_arg_0)); let __k_cmp_2 ← (KayoLift.kLift (__kayo_fn_varint_payload b)); pure (__k_cmp_1 == __k_cmp_2))
+
+def law_payload_idempotent : Prop :=
+  ∀ (b : UInt8), __kayo_law_payload_idempotent __KayoHooks.empty b = Outcome.ok true
+
+def __kayo_law_encode_decode_exact_roundtrip_fuel (__kayo_fuel : Nat) (__kayo_hooks : __KayoHooks) (v : UInt64) : Outcome Bool :=
+  (do let __k_cmp_1 ← (do let __k_arg_0 ← (__kayo_fn_varint_encode_u64_fuel __kayo_fuel v); KayoLift.kLift (__kayo_fn_varint_decode_exact __k_arg_0)); pure (__k_cmp_1 == (Except.ok v)))
+
+def __kayo_law_encode_decode_exact_roundtrip (__kayo_hooks : __KayoHooks) (v : UInt64) : Outcome Bool :=
+  __kayo_law_encode_decode_exact_roundtrip_fuel defaultFuel __kayo_hooks v
+
+def law_encode_decode_exact_roundtrip : Prop :=
+  ∀ (v : UInt64), FuelLawValid (fun __kayo_fuel => __kayo_law_encode_decode_exact_roundtrip_fuel __kayo_fuel __KayoHooks.empty v)
+
 def __kayo_test_main : String :=
   let res : Outcome _ := do
     let __kayo_hooks := __KayoHooks.empty
