@@ -1404,9 +1404,16 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
                 let (v, s1) = fresh(VarKind::Any, s);
                 let pool = ty_generic("Pool", [v]);
                 let (x, _, s2) = elab(env, p, Option::Some(pool), wanted(pool, want, s1)?)?;
-                let (y, t, s3) = elab(env, a, Option::None, s2)?;
+                let (y, t, open) = elab(env, a, Option::None, s2)?;
+                let s3 = match open_init(resolve(t, open), open) {
+                    Option::Some((i, m)) => bind(i, m, open)?,
+                    Option::None => open,
+                };
                 let (_, s4) = unify(t, v, s3)?;
-                if can_be_terminal(env, resolve(t, s4)) {
+                let member = resolve(t, s4);
+                if !is_machine_type(env, member) {
+                    Result::Err("unknown-pool-machine")
+                } else if can_be_terminal(env, member) {
                     Result::Err("pool-spawn-terminal")
                 } else {
                     Result::Ok((KExpr::Inst([v], KExpr::QualCall(n, op, [x, y])), resolve(pool, s4), s4))

@@ -1339,7 +1339,7 @@ id = "sh-trace-input-rule-always-enabled"
 misunderstanding = "an input rule of a trace is accepted in each last state"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "Option::Some(xs) => state_set_mem(s, xs),"
+  find = "Option::Some(xs) => env.prunes && xs == [] || state_set_mem(s, xs),"
   replace = "Option::Some(xs) => true || state_set_mem(s, xs),"
 
 [[mutation]]
@@ -1355,8 +1355,8 @@ id = "sh-abi-bound-partial-state-accepted"
 misunderstanding = "a machine meets a bound when a rule of the `abi` starts in one of its states only"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "always_callable(env, n, abi.items, allowed),"
-  replace = "true || always_callable(env, n, abi.items, allowed),"
+  find = "always_callable(env, n, abi.items, allowed)"
+  replace = "true || always_callable(env, n, abi.items, allowed)"
 
 [[mutation]]
 id = "sh-state-set-join-is-any"
@@ -1479,12 +1479,12 @@ id = "sh-pool-spawn-terminal-outside-rule"
 misunderstanding = "`Pool::spawn` outside a rule can add a machine in a terminal state"
   [[mutation.edit]]
   file = "elaborate.kayo"
-  find = "                if can_be_terminal(env, resolve(t, s4)) {"
-  replace = "                if env.in_rule && can_be_terminal(env, resolve(t, s4)) {"
+  find = "} else if can_be_terminal(env, member) {"
+  replace = "} else if env.in_rule && can_be_terminal(env, member) {"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "=> can_be_terminal(env, t),"
-  replace = "=> env.in_rule && can_be_terminal(env, t),"
+  find = "|| can_be_terminal(env, t),"
+  replace = "|| env.in_rule && can_be_terminal(env, t),"
 
 [[mutation]]
 id = "sh-entry-search-keeps-dead-code"

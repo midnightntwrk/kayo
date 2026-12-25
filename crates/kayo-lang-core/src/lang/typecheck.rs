@@ -1945,11 +1945,23 @@ impl<'a> TypeChecker<'a, '_> {
         let states = self.state_set(&m, live);
         Ty::Machine(m, args, states)
     }
-    /// Refuses the value `member` of type `t` that `Pool::spawn` adds to a pool if it may be in a
-    /// `terminal` state. A program whose state sets were erased already passed this check.
-    fn check_spawn(&self, member: &Expr, t: &Ty) -> Checked<()> {
-        let Ty::Machine(m, _, states) = self.u.resolve(t.clone()) else {
-            return Ok(());
+    /// Refuses the value `member` of type `t` that `Pool::spawn` adds to a pool if it is no machine
+    /// or may be in a `terminal` state. A program whose state sets were erased already passed the
+    /// check of the states.
+    fn check_spawn(&self, member: &Expr, t: Ty) -> Checked<()> {
+        let (m, states) = match self.u.resolve(t) {
+            Ty::Machine(m, _, states) => (m, states),
+            Ty::Discarded => return Ok(()),
+            t => {
+                return Err(LangError::refusal(
+                    "unknown-pool-machine",
+                    member.span(),
+                    format!(
+                        "`Pool::spawn` requires a value of a declared machine, found `{:?}`",
+                        t.written()
+                    ),
+                ));
+            }
         };
         if !self.d.states.contains_key(m.as_str()) {
             return Ok(());
@@ -4026,9 +4038,8 @@ impl<'a> TypeChecker<'a, '_> {
                     let member = Ty::Machine(m, args, init.states.clone());
                     own = self.u.unify(own, member, sp, "type-mismatch")?;
                 }
-                let terminal = self.check_spawn(e, &own);
-                self.settle(e, own, Some(want))?;
-                terminal?;
+                self.settle(e, own.clone(), Some(want))?;
+                self.check_spawn(e, own)?;
                 continue;
             }
             if of_members && let Ty::Fn(params, _) = &mut t {
@@ -4469,7 +4480,7 @@ impl<'a> TypeChecker<'a, '_> {
         };
         let enabled = match base {
             // Pruned code is not refused: a value in no state never makes the call.
-            Ty::Machine(..) if self.prunes && states.states(all).is_empty() => true,
+            _ if self.prunes && states.states(all).is_empty() => true,
             Ty::Machine(..) => states.is_only(from, all),
             _ => states.contains(from),
         };

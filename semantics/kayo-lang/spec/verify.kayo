@@ -1040,15 +1040,15 @@ pub fn method_sig(env: VerifyEnv, t: KType, r: Str, arity: U64) -> Option<(List<
 }
 
 // Whether the states of `t` let its method `r` be called: a machine has to be in the state that the rule starts
-// in, so a machine that can be in no state is refused unless the scope prunes dead code, and the last state of a
-// trace is unknown or can be that state.
+// in, and the last state of a trace is unknown or can be that state. A machine or a trace that can be in no state is
+// refused unless the scope prunes dead code.
 pub fn method_enabled(env: VerifyEnv, t: KType, r: Str) -> Bool {
     let (m, traced) = receiver_type(t);
     match Map::get(env.rules, ty_head(m).0 ++ "::" ++ r) {
         Option::Some(sig) => match (sig.from, traced) {
             (Option::None, _) => true,
             (Option::Some(s), true) => match type_states(env.machine_states, m) {
-                Option::Some(xs) => state_set_mem(s, xs),
+                Option::Some(xs) => env.prunes && xs == [] || state_set_mem(s, xs),
                 Option::None => true,
             },
             (Option::Some(s), false) => state_set_sub(type_states(env.machine_states, m), type_states(env.machine_states, in_states(env, m, Option::Some([s])))) && (env.prunes || !uninhabited(env, m)),
@@ -1123,7 +1123,8 @@ fn declares_abi(env: VerifyEnv, t: KType, bound: KType) -> Bool {
 }
 
 // Whether the states of `t` are closed under the `abi` `bound`: each of its members can be called on a value of
-// type `t` in every state that `t` has, terminal or not, and the machine after the call has type `t`.
+// type `t` in every state that `t` has, terminal or not, and the machine after the call has type `t`. A machine that
+// can be in no state is refused unless the scope prunes dead code.
 fn abi_callable(env: VerifyEnv, t: KType, bound: KType) -> Bool {
     let n = ty_head(t).0;
     let all = Map::get_or(env.machine_states, n, []);
@@ -1135,7 +1136,11 @@ fn abi_callable(env: VerifyEnv, t: KType, bound: KType) -> Bool {
         plain_machine(t) == t
     } else {
         match Map::get(env.abis, ty_head(bound).0) {
-            Option::Some(abi) => (all == [] || allowed != [] || env.prunes) && always_callable(env, n, abi.items, allowed),
+            Option::Some(abi) => if all != [] && allowed == [] {
+                env.prunes
+            } else {
+                always_callable(env, n, abi.items, allowed)
+            },
             Option::None => false,
         }
     }
@@ -1513,11 +1518,11 @@ fn scoped_params(env: VerifyEnv, ns: Str, op: Str, ps: List<KType>) -> List<KTyp
     }
 }
 
-// Whether a call of `ns::op` on operands of the types `ts` puts a machine that can be in a terminal state in a
-// pool.
-fn spawns_terminal(env: VerifyEnv, ns: Str, op: Str, ts: List<KType>) -> Bool {
+// Whether a call of `ns::op` on operands of the types `ts` puts a value in a pool that is no machine, or a machine
+// that can be in a terminal state.
+fn spawns_non_member(env: VerifyEnv, ns: Str, op: Str, ts: List<KType>) -> Bool {
     match (ns, op, ts) {
-        ("Pool", "spawn", [_, t]) => can_be_terminal(env, t),
+        ("Pool", "spawn", [_, t]) => !is_machine_type(env, t) || can_be_terminal(env, t),
         _ => false,
     }
 }
@@ -1526,7 +1531,7 @@ fn spawns_terminal(env: VerifyEnv, ns: Str, op: Str, ts: List<KType>) -> Bool {
 fn collection_result(env: VerifyEnv, ns: Str, op: Str, ts: List<KType>, actuals: List<KType>) -> Option<KType> {
     let s = collection_sig(ns, op, List::len(actuals))?;
     let subst = pairs(s.vars, ts, Map::empty())?;
-    if operands_fit(env, actuals, scoped_params(env, ns, op, tys_subst(s.params, subst))) && !spawns_terminal(env, ns, op, actuals) {
+    if operands_fit(env, actuals, scoped_params(env, ns, op, tys_subst(s.params, subst))) && !spawns_non_member(env, ns, op, actuals) {
         Option::Some(ty_subst(s.ret, subst))
     } else {
         Option::None
