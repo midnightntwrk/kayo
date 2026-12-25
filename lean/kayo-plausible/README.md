@@ -67,28 +67,17 @@ def counter : StepGen Nat tick := ⟨pure (some 0), fun _ => []⟩
 An initial-state generator returns `none` when it cannot produce a state, and the trial is discarded.
 `onReachable` compares the initial state with the endpoint, stopping at a terminal state.
 `onStep` and `invariant` use the adjacent pair at that depth or the last available edge.
-A terminal initial state has no edge and is discarded.
+A terminal initial state has no edge; `onStep` discards it, while `invariant` checks the predicate at that state.
 Each shrink replays the machine with a smaller depth or a smaller initial state.
 Use `ArbitrarySuchThat` to generate and shrink initial states with a proof of a precondition, as in `KayoPlausible/Examples.lean`.
 Its generator returns `none` when it cannot satisfy the precondition.
 
-## Three-valued results
+## Verdicts
 
-`NotFalsified r` holds an `Option Bool` check result, where `none` means that the check ran out of fuel or did not apply.
-`NotFalsified` is a one-field structure with no `Decidable` instance, so `unfold` and `simp` cannot reduce it to the decidable proposition `r ≠ some false`.
-`kayo_plausible` refuses a goal that places it under a connective other than `∀`, `→`, `∧`, and `∨`.
-Prove a `NotFalsified` goal with the anonymous constructor.
-
+`kayo_plausible` tests goals built from decidable propositions, `∀`, `→`, `∧`, and `∨`.
 A trial has one of four verdicts: `holds`, `fails`, `vacuous`, and `unknown`.
 A false premise of `→` gives `vacuous`.
-A `none` check result or a failed draw gives `unknown`.
+A failed draw gives `unknown`.
 `∧` gives `fails` when an operand fails, otherwise `unknown` when an operand is unknown, otherwise `vacuous` when both operands are vacuous, and otherwise `holds`.
 `∨` gives `holds` when an operand holds, otherwise `vacuous` when an operand is vacuous, otherwise `unknown` when an operand is unknown, and otherwise `fails`.
 A trial whose verdict is `vacuous` or `unknown` is discarded.
-
-## Crash simulation
-
-`ExecCrashModel.enabled` decides whether a state can step or terminate, and it has no default.
-`CrashSimCheck.crash` requires the specification state to be enabled, as `CrashSim.crash_sim` does.
-`CrashSimCheck.run` requires the specification recovery state to be able to step or finish before a crash during recovery, as `CrashSim.recover_crash_sim` does.
-`CrashSimCheck.crash_sound` and `CrashSimCheck.recover_sound` relate a `some true` result to `Sem.withCrash` for models that satisfy `ExecCrashModel.Sound`.

@@ -13,8 +13,8 @@ theorem effects {c : Choice} (ext : ExtendsReadings c rs) (ρ : Valuation model)
   have on : Substitution.selected c := ⟨ext _ _ (by decide),ext _ _ (by decide),ext _ _ (by decide)⟩
   have applyGraph := fun n => (subst c).substitution v dom on _ _ _ _ named (args n)
     (readyCall n).1 (readyCall n).2 rs ext
-  exact ⟨applyGraph "z" _ (active (n := "z") rfl (by decide)) ρ,
-    applyGraph "x" _ (active (n := "x") rfl (by decide)) ρ⟩
+  exact ⟨applyGraph "z" _ (active (n := "z") rfl (by decide)) (by decide) ρ,
+    applyGraph "x" _ (active (n := "x") rfl (by decide)) (by decide) ρ⟩
 
 /-- The raw chain has no separate graph rule. The triangle gives the
     same substituted value for that spelling in the active model. -/

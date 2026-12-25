@@ -407,7 +407,7 @@ theorem subst (c : Choice) : Substitution.Laws sig c model where
     rw [(only hit).1]
     exact ⟨representation⟩
   substitution := by
-    intro _ _ _ h ts s k named ps ok profile r _ answer g ρ
+    intro _ _ _ h ts s k named ps ok profile r _ answer g _ ρ
     simp only [ready,Bool.and_eq_true,beq_iff_eq] at ok
     obtain ⟨⟨⟨⟨len,_⟩,_⟩,_⟩,nodes⟩ := ok
     obtain ⟨rfl,rfl,rfl,key⟩ := names named len

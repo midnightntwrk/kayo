@@ -289,11 +289,21 @@ def distinct (sig : Signature) (name reading : String) : Bool :=
 def minimal (sig : Signature) (name reading : String) : Bool :=
   distinct sig name reading && (edges sig).all fun e => e.2 != name
 
-/-- Two members of one family with no member below both. A term of
-    either is the term of a member below it at uncovered arguments. -/
+/-- Two members of one family with no member below both and disjoint argument
+    lower cones under ground subsort edges. A term of either is the term of a
+    member below it at uncovered arguments. -/
 def branches (sig : Signature) (a b : String) : Bool :=
+  let rawSubs := sig.axioms.flatMap subPairs
+  let subs := subsortEdges sig
   (lower (edges sig ++ (edges sig).map Prod.swap) a).contains b &&
-    (lower (edges sig) a).all fun n => !(lower (edges sig) b).contains n
+    (lower (edges sig) a).all (fun n => !(lower (edges sig) b).contains n) &&
+    rawSubs.all (fun e => e.1.ground && e.2.ground) &&
+    match sig.symbols[a]?, sig.symbols[b]? with
+    | some da, some db =>
+      da.args.length == db.args.length &&
+        (da.args.zip db.args).any fun (s, t) =>
+          (lower subs s).all fun x => !(lower subs t).contains x
+    | _, _ => false
 
 end OverloadPolicy
 
