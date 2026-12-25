@@ -1,0 +1,32 @@
+machine Conn {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Open,
+        terminal Closed,
+    }
+
+    rule close(): Open -> Closed {
+        n: x => x,
+    }
+}
+
+machine Host {
+    tapes {
+        c: Conn,
+    }
+
+    rule go() {
+        c: x => if x is Conn::Open {
+            if x is Conn::Closed {
+                x.close()
+            } else {
+                x
+            }
+        } else {
+            x
+        },
+    }
+}

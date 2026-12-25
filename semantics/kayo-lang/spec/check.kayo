@@ -1868,8 +1868,6 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                     Result::Err("type-mismatch")
                 } else if Set::contains(env.active_type_params, n) || n == "Span" {
                     Result::Ok(())
-                } else if list_contains_str(["Option", "Result", "List", "Trace", "Map", "Set", "Pool"], n) {
-                    Result::Err("parse-error")
                 } else if Map::contains(env.struct_fields, n) || Map::contains(env.enums, n) {
                     let _ = visible_item("type:" ++ n, env)?;
                     if Map::contains(env.type_params, n) {
@@ -1877,6 +1875,8 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                     } else {
                         Result::Ok(())
                     }
+                } else if list_contains_str(["Option", "Result", "List", "Trace", "Map", "Set", "Pool"], n) {
+                    Result::Err("parse-error")
                 } else if Set::contains(env.hooks, n) {
                     visible_item("hook:" ++ n, env)
                 } else if Set::contains(env.declared_machines, n) {
@@ -3117,21 +3117,29 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             let _ = visible_item("type:" ++ n, env)?;
             if n == "Option" && tag == "None" {
                 Result::Ok(())
-            } else if integer_type(n) != Option::None || float_type(n) != Option::None || list_contains_str(["List", "Map", "Pool", "Set", "Str", "Bytes", "Option", "Result"], n) {
-                Result::Err("type-mismatch")
             } else {
                 match find_variant_decl(Map::get_or(env.variants, n, []), tag) {
                     Option::Some(KVariantDecl::Unit(_)) | Option::Some(KVariantDecl::TermUnit(_)) => Result::Ok(()),
                     Option::Some(KVariantDecl::Tuple(_, _)) | Option::Some(KVariantDecl::TermTuple(_, _)) => Result::Err("ctor-arity-mismatch"),
                     Option::Some(KVariantDecl::Struct(_, _)) | Option::Some(KVariantDecl::TermStruct(_, _)) => Result::Err("type-mismatch"),
-                    Option::None => match find_effect_op_types(Map::get_or(env.effect_ops, n, []), tag) {
-                        Option::Some([]) => Result::Ok(()),
-                        Option::Some(_) => Result::Err("ctor-arity-mismatch"),
-                        Option::None => if env.recovering {
+                    Option::None => if Map::contains(env.variants, n) {
+                        if env.recovering {
                             Result::Ok(())
                         } else {
                             Result::Err("type-mismatch")
-                        },
+                        }
+                    } else if integer_type(n) != Option::None || float_type(n) != Option::None || list_contains_str(["List", "Map", "Pool", "Set", "Str", "Bytes", "Option", "Result"], n) {
+                        Result::Err("type-mismatch")
+                    } else {
+                        match find_effect_op_types(Map::get_or(env.effect_ops, n, []), tag) {
+                            Option::Some([]) => Result::Ok(()),
+                            Option::Some(_) => Result::Err("ctor-arity-mismatch"),
+                            Option::None => if env.recovering {
+                                Result::Ok(())
+                            } else {
+                                Result::Err("type-mismatch")
+                            },
+                        }
                     },
                 }
             }
@@ -3774,7 +3782,14 @@ fn str_to_u64_index(s: Str) -> Option<U64> {
 
 fn infer_field(ty: Option<KType>, field: Str, env: CheckEnv) -> Option<KType> {
     match ty {
-        Option::Some(KType::Named("Span")) => Option::Some(KType::U64),
+        Option::Some(KType::Named("Span")) => match field_type(Map::get_or(env.struct_fields, "Span", []), field) {
+            Option::Some(ft) => Option::Some(ft),
+            Option::None => if list_contains_str(["start", "end", "line", "col"], field) {
+                Option::Some(KType::U64)
+            } else {
+                Option::None
+            },
+        },
         Option::Some(KType::Generic("Cst", ts)) => if field == "span" {
             Option::Some(KType::Named("Span"))
         } else if field == "text" {
@@ -6099,7 +6114,9 @@ fn check_effect_binds_hier(binds: List<(Str, Str)>, callee_m: CheckedMachine, va
         } else {
             match Map::get(vars, h_var) {
                 Option::Some(SubValShape::Sub(h_mty, h_sts)) => match Map::get(env.machines, h_mty) {
-                    Option::Some(hm) => {
+                    Option::Some(hm) => if hm.sts != [] {
+                        Result::Err("stateful-effect-handler")
+                    } else {
                         let ops = Map::get_or(env.effect_ops, eff_name, []);
                         let _ = check_effect_ops_match(ops, hm)?;
                         let tail = check_effect_binds_hier(rest, callee_m, vars, env)?;
@@ -6129,7 +6146,7 @@ fn rule_returns(cr: CheckedRule) -> Bool {
 fn stepped_shape(mty: Str, cr: CheckedRule, cur: List<Str>) -> Result<SubValShape, Str> {
     match cr.from_state {
         Option::None => Result::Ok(SubValShape::Sub(mty, cur)),
-        Option::Some(from) => if all_listed(cur, [from]) {
+        Option::Some(from) => if cur != [] && all_listed(cur, [from]) {
             Result::Ok(SubValShape::Sub(mty, cr.to_states))
         } else {
             Result::Err("wrong-submachine-state")
@@ -7285,6 +7302,10 @@ pub fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv) -> Result<Chec
         [item, rest @ ..] => match item {
             KTopItem::TapesGroup(n, ts) => {
                 let _ = visible_tapes(ts, env)?;
+                let _ = check_pool_members(List::filter_map(ts, |t| match t {
+                    KTapeDecl::Rw(_, ty) | KTapeDecl::Ro(_, ty) => Option::Some(ty),
+                    KTapeDecl::Spread(_) => Option::None,
+                }), env)?;
                 check_top_items_loop(rest, new CheckEnv { ..env, seen_tapes_groups: Set::insert(env.seen_tapes_groups, n) })
             },
             KTopItem::TokensGroup(_, ts) => {
@@ -7552,7 +7573,7 @@ fn module_pub_names(name: Str, mods: List<(Str, KProgram)>) -> Option<List<Str>>
 
 // Only exported items are importable, and only `pub` items or re-exports are re-exportable: a
 // module without `pub` items or re-exports exports nothing.
-fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+pub fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     List::fold(items, Result::Ok(()), |prev, it| {
         let _ = prev?;
         let _ = match it {
@@ -7705,7 +7726,7 @@ fn imported_keys(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> List<Str
 
 // A module sees its own declarations and the `pub` items its direct imports select; every other
 // loaded declaration is private to it.
-fn private_siblings(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Map<Str, Bool> {
+pub fn private_siblings(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Map<Str, Bool> {
     let others = List::fold(mods, Map::empty(), |acc, m| match m {
         (other, prog) => if other == name {
             acc
@@ -7863,7 +7884,7 @@ pub fn check_initial_states(items: List<KTopItem>) -> Result<Unit, Str> {
 }
 
 // Callables share one name space, as do types, machines and effects.
-fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
+pub fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
     let _ = check_param_names(items)?;
     let keys = List::fold(items, [], |acc, item| List::concat(acc, private_keys(item)));
     let callables = List::concat(prefixed_names(keys, "fn:", "query:", "law:"), prefixed_names(keys, "relation:", "relation:", "relation:"));
@@ -11551,10 +11572,23 @@ partial fn try_ok_top_items(items: List<KTopItem>) -> Bool {
     }
 }
 
+partial fn try_ok_hook_binds(hbs: List<KHookBind>) -> Bool {
+    match hbs {
+        [] => true,
+        [KHookBind::Bind(_, _, args, ret), rest @ ..] => try_ok_exprs(args, false) && try_ok_expr(ret, false) && try_ok_hook_binds(rest),
+    }
+}
+
 partial fn try_ok_tests(tests: List<KTestDecl>) -> Bool {
     match tests {
         [] => true,
-        [KTestDecl::Test(_, _, body), rest @ ..] => try_ok_block(body, false) && try_ok_tests(rest),
+        [KTestDecl::Test(_, opt_wh, body), rest @ ..] => {
+            let wh_ok = match opt_wh {
+                Option::Some(KOptWith::With(hbs)) => try_ok_hook_binds(hbs),
+                Option::None => true,
+            };
+            wh_ok && try_ok_block(body, false) && try_ok_tests(rest)
+        },
     }
 }
 
@@ -13514,25 +13548,20 @@ partial fn check_builtin_type_arities(ts: List<KType>) -> Result<Unit, Str> {
                 } else {
                     Result::Ok(())
                 },
-                KType::Generic(n, args) => {
-                    let arg_list = type_list_vec(args);
-                    let arity = List::len(arg_list);
-                    if n == "Option" || n == "List" || n == "Set" || n == "Trace" || n == "Pool" {
-                        if arity != 1 {
-                            Result::Err("parse-error")
-                        } else {
-                            check_builtin_type_arities(arg_list)
-                        }
-                    } else if n == "Result" || n == "Map" {
-                        if arity != 2 {
-                            Result::Err("parse-error")
-                        } else {
-                            check_builtin_type_arities(arg_list)
-                        }
-                    } else {
-                        check_builtin_type_arities(arg_list)
+                KType::Generic(n, args) => if n == "Option" || n == "List" || n == "Set" || n == "Trace" || n == "Pool" {
+                    match args {
+                        KTypeList::Single(a) => check_builtin_type_arities([a]),
+                        _ => Result::Err("parse-error"),
                     }
+                } else if n == "Result" || n == "Map" {
+                    match args {
+                        KTypeList::Cons(a, KTypeList::Single(b)) => check_builtin_type_arities([a, b]),
+                        _ => Result::Err("parse-error"),
+                    }
+                } else {
+                    check_builtin_type_arities(type_list_vec(args))
                 },
+                KType::MachineStates(m, _) => check_builtin_type_arities([m]),
                 KType::Tuple(a, args) => check_builtin_type_arities(List::concat([a], type_list_vec(args))),
                 KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => match v2_nat_terms(t) {
                     Option::Some(_) => Result::Ok(()),
@@ -13998,9 +14027,22 @@ pub fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                     check_expr_parity(val)
                 },
                 KTopItem::Struct(_, _, fs) | KTopItem::LinearStruct(_, _, fs) | KTopItem::AffineStruct(_, _, fs) => check_fields_arity(fs),
-                KTopItem::Enum(_, _, vs) => check_variants_arity(vs),
+                KTopItem::Enum(_, _, vs) => {
+                    let _ = List::fold(vs, Result::Ok(()), |prev, v| {
+                        let _ = prev?;
+                        match v {
+                            KVariantDecl::TermUnit(_) | KVariantDecl::TermTuple(_, _) | KVariantDecl::TermStruct(_, _) => Result::Err("parse-error"),
+                            _ => Result::Ok(()),
+                        }
+                    })?;
+                    check_variants_arity(vs)
+                },
                 KTopItem::Fn(KFnDecl::Fn(attrs, _, _, ps, rt, req, body) | KFnDecl::PartialFn(attrs, _, _, ps, rt, req, body) | KFnDecl::TransparentFn(attrs, _, _, ps, rt, req, body) | KFnDecl::TransparentPartialFn(attrs, _, _, ps, rt, req, body)) => {
-                    let _ = check_attrs_parity(attrs)?;
+                    let _ = (match attrs {
+                        [] => Result::Ok(()),
+                        [KAttr::Decreases(e)] => check_expr_parity(e),
+                        _ => Result::Err("parse-error"),
+                    })?;
                     let _ = check_params_arity(ps)?;
                     let _ = check_builtin_type_arities([rt])?;
                     let _ = (match req {
@@ -14012,7 +14054,16 @@ pub fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                 KTopItem::TapesGroup(_, ts) => check_tapes_arity(ts),
                 KTopItem::Machine(md) => {
                     let _ = check_opt_type_arity(v2_machine_sig(md).1)?;
-                    check_machine_items_parity(v2_machine_parts(md).1)
+                    let (opt_emits, mitems) = v2_machine_parts(md);
+                    let _ = (match opt_emits {
+                        Option::Some(ev) => if list_contains_str(["Option", "Result", "List", "Trace", "Map", "Set", "Pool"], ev) {
+                            Result::Err("parse-error")
+                        } else {
+                            Result::Ok(())
+                        },
+                        Option::None => Result::Ok(()),
+                    })?;
+                    check_machine_items_parity(mitems)
                 },
                 KTopItem::Effect(_, hs) => check_hook_items_parity(hs),
                 KTopItem::Law(ld) => check_law_parity(ld),

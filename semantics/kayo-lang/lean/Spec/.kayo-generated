@@ -33,8 +33,8 @@ Spec/CheckEqns3502b754.lean
 Spec/CheckEqns35d2db35.lean
 Spec/CheckEqns398fe29f.lean
 Spec/CheckEqns46147aac.lean
+Spec/CheckEqns4888476c.lean
 Spec/CheckEqns490427fa.lean
-Spec/CheckEqns50d4332d.lean
 Spec/CheckEqns60afa3fe.lean
 Spec/CheckEqns65b202bb.lean
 Spec/CheckEqns6949ee1f.lean
@@ -143,9 +143,10 @@ Spec/EvalEqns0827d0e6.lean
 Spec/EvalEqns4161539b.lean
 Spec/EvalEqns5be1a699.lean
 Spec/EvalEqns65ae3bc0.lean
-Spec/EvalEqnsb5d945de.lean
+Spec/EvalEqns889a1949.lean
+Spec/EvalEqnsb3879d4e.lean
 Spec/EvalEqnscfa0ca74.lean
-Spec/EvalEqnse4d2b55a.lean
+Spec/EvalEqnse811a99f.lean
 Spec/Helpers.lean
 Spec/HelpersCanon.lean
 Spec/HelpersCmp.lean

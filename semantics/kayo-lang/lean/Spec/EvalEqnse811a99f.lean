@@ -54,6 +54,50 @@ theorem coerce_payload_request_run (__k : Nat) (args : (List KVal)) (tys : (List
   cases __kayo_fn_coerce_payload_fuel __k args tys <;> rfl
 
 
+theorem eval_field_inits_zero (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
+    __kayo_fn_eval_field_inits_fuel 0 fs w env acc = .timeout := rfl
+
+theorem eval_field_inits_raw_succ (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
+    runFuel kayo_eval_field_inits_step (__k + 1) (.call_eval_field_inits fs w env acc) =
+      tagOutcome kayo_eval_field_initsOut.ret_eval_field_inits (KayoProg.run (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_eval_field_inits_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_eval_field_inits_step __k) kayo_eval_field_initsOut.ret_eval_field_inits
+
+theorem eval_field_inits_succ (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
+    __kayo_fn_eval_field_inits_fuel (__k + 1) fs w env acc = KayoProg.run (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_eval_field_inits_step __k) := by
+  unfold __kayo_fn_eval_field_inits_fuel
+  rw [eval_field_inits_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_eval_field_inits_step __k) <;> rfl
+
+theorem eval_field_inits_dispatch (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
+    runFuel kayo_eval_field_inits_step __k (.call_eval_field_inits fs w env acc) = tagOutcome kayo_eval_field_initsOut.ret_eval_field_inits (__kayo_fn_eval_field_inits_fuel __k fs w env acc) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_field_inits_raw_succ, eval_field_inits_succ]
+
+theorem eval_field_inits_return_tag (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) (__out : kayo_eval_field_initsOut)
+    (__h : runFuel kayo_eval_field_inits_step __k (.call_eval_field_inits fs w env acc) = .ok __out) :
+    ∃ __v : (Except EvalFlow (KayoMap String KVal)), __out = .ret_eval_field_inits __v ∧ __kayo_fn_eval_field_inits_fuel __k fs w env acc = .ok __v := by
+  rw [eval_field_inits_dispatch] at __h
+  cases __r : __kayo_fn_eval_field_inits_fuel __k fs w env acc <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_field_inits_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_field_inits (ε := ε) fs w env acc) (runFuel kayo_eval_field_inits_step __k) =
+      match __kayo_fn_eval_field_inits_fuel __k fs w env acc with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval_field_inits KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_field_inits_dispatch]
+  cases __kayo_fn_eval_field_inits_fuel __k fs w env acc <;> rfl
+
+theorem eval_field_inits_request_run (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_field_inits (ε := Empty) fs w env acc) (runFuel kayo_eval_field_inits_step __k) = __kayo_fn_eval_field_inits_fuel __k fs w env acc := by
+  unfold KayoProg.run
+  rw [eval_field_inits_request_eval]
+  cases __kayo_fn_eval_field_inits_fuel __k fs w env acc <;> rfl
+
+
 theorem key_fields_zero (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) :
     __kayo_fn_key_fields_fuel 0 xs ys = .timeout := rfl
 
@@ -184,50 +228,6 @@ theorem key_parts_request_run (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) 
   unfold KayoProg.run
   rw [key_parts_request_eval]
   cases __kayo_fn_key_parts_fuel __k xs ys <;> rfl
-
-
-theorem first_step_zero (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) :
-    __kayo_fn_first_step_fuel 0 sm ts fm w = .timeout := rfl
-
-theorem first_step_raw_succ (__k : Nat) (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) :
-    runFuel kayo_first_step_step (__k + 1) (.call_first_step sm ts fm w) =
-      tagOutcome kayo_first_stepOut.ret_first_step (KayoProg.run (__kayo_body_first_step sm ts fm w) (runFuel kayo_first_step_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_first_step sm ts fm w) (runFuel kayo_first_step_step __k) kayo_first_stepOut.ret_first_step
-
-theorem first_step_succ (__k : Nat) (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) :
-    __kayo_fn_first_step_fuel (__k + 1) sm ts fm w = KayoProg.run (__kayo_body_first_step sm ts fm w) (runFuel kayo_first_step_step __k) := by
-  unfold __kayo_fn_first_step_fuel
-  rw [first_step_raw_succ]
-  cases KayoProg.run (__kayo_body_first_step sm ts fm w) (runFuel kayo_first_step_step __k) <;> rfl
-
-theorem first_step_dispatch (__k : Nat) (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) :
-    runFuel kayo_first_step_step __k (.call_first_step sm ts fm w) = tagOutcome kayo_first_stepOut.ret_first_step (__kayo_fn_first_step_fuel __k sm ts fm w) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [first_step_raw_succ, first_step_succ]
-
-theorem first_step_return_tag (__k : Nat) (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) (__out : kayo_first_stepOut)
-    (__h : runFuel kayo_first_step_step __k (.call_first_step sm ts fm w) = .ok __out) :
-    ∃ __v : (Except String KVal), __out = .ret_first_step __v ∧ __kayo_fn_first_step_fuel __k sm ts fm w = .ok __v := by
-  rw [first_step_dispatch] at __h
-  cases __r : __kayo_fn_first_step_fuel __k sm ts fm w <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem first_step_request_eval {ε : Type} (__k : Nat) (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) :
-    KayoProg.eval (__kayo_req_first_step (ε := ε) sm ts fm w) (runFuel kayo_first_step_step __k) =
-      match __kayo_fn_first_step_fuel __k sm ts fm w with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_first_step KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, first_step_dispatch]
-  cases __kayo_fn_first_step_fuel __k sm ts fm w <;> rfl
-
-theorem first_step_request_run (__k : Nat) (sm : SealedMachine) (ts : (List KType)) (fm : (KayoMap String KVal)) (w : EvalWorld) :
-    KayoProg.run (__kayo_req_first_step (ε := Empty) sm ts fm w) (runFuel kayo_first_step_step __k) = __kayo_fn_first_step_fuel __k sm ts fm w := by
-  unfold KayoProg.run
-  rw [first_step_request_eval]
-  cases __kayo_fn_first_step_fuel __k sm ts fm w <;> rfl
 
 
 end KayoSpec

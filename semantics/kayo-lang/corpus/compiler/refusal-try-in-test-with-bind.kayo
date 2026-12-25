@@ -1,0 +1,13 @@
+effect E {
+    fn f(x: U64) -> U64;
+}
+
+fn g() -> Option<U64> {
+    Option::Some(1)
+}
+
+test try_in_test_with_bind with {
+    E::f(g()?) => 1,
+} {
+    0
+}

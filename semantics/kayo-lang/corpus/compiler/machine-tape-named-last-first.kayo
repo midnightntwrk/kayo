@@ -1,0 +1,14 @@
+machine M {
+    tapes {
+        last: U64,
+        first: U64,
+    }
+}
+
+fn read_m(m: M) -> (U64, U64) {
+    (m.last, m.first)
+}
+
+test machine_tape_named_last_first {
+    read_m(M::init({ last: 7, first: 3 }))
+}

@@ -626,50 +626,6 @@ theorem eval_expr_list_eff_request_run (__k : Nat) (es : (List KExpr)) (w : Eval
   cases __kayo_fn_eval_expr_list_eff_fuel __k es w env effs <;> rfl
 
 
-theorem eval_field_inits_zero (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
-    __kayo_fn_eval_field_inits_fuel 0 fs w env acc = .timeout := rfl
-
-theorem eval_field_inits_raw_succ (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_field_inits fs w env acc) =
-      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_field_inits (KayoProg.run (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_field_inits
-
-theorem eval_field_inits_succ (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
-    __kayo_fn_eval_field_inits_fuel (__k + 1) fs w env acc = KayoProg.run (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_apply_rule_writes_eff_step __k) := by
-  unfold __kayo_fn_eval_field_inits_fuel
-  rw [eval_field_inits_raw_succ]
-  cases KayoProg.run (__kayo_body_eval_field_inits fs w env acc) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
-
-theorem eval_field_inits_dispatch (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_field_inits fs w env acc) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_field_inits (__kayo_fn_eval_field_inits_fuel __k fs w env acc) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [eval_field_inits_raw_succ, eval_field_inits_succ]
-
-theorem eval_field_inits_return_tag (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
-    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_field_inits fs w env acc) = .ok __out) :
-    ∃ __v : (Except EvalFlow (KayoMap String KVal)), __out = .ret_eval_field_inits __v ∧ __kayo_fn_eval_field_inits_fuel __k fs w env acc = .ok __v := by
-  rw [eval_field_inits_dispatch] at __h
-  cases __r : __kayo_fn_eval_field_inits_fuel __k fs w env acc <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem eval_field_inits_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_eval_field_inits (ε := ε) fs w env acc) (runFuel kayo_apply_rule_writes_eff_step __k) =
-      match __kayo_fn_eval_field_inits_fuel __k fs w env acc with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_eval_field_inits KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, eval_field_inits_dispatch]
-  cases __kayo_fn_eval_field_inits_fuel __k fs w env acc <;> rfl
-
-theorem eval_field_inits_request_run (__k : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_eval_field_inits (ε := Empty) fs w env acc) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_field_inits_fuel __k fs w env acc := by
-  unfold KayoProg.run
-  rw [eval_field_inits_request_eval]
-  cases __kayo_fn_eval_field_inits_fuel __k fs w env acc <;> rfl
-
-
 theorem eval_field_inits_eff_zero (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
     __kayo_fn_eval_field_inits_eff_fuel 0 fs w env acc effs = .timeout := rfl
 
@@ -1814,92 +1770,92 @@ theorem eval_self_tail_call_request_run (__k : Nat) (callee : String) (args : (L
   cases __kayo_fn_eval_self_tail_call_fuel __k callee args w <;> rfl
 
 
-theorem eval_state_expr_zero (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_state_expr_fuel 0 se sm w env = .timeout := rfl
+theorem eval_state_expr_eff_zero (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_state_expr_eff_fuel 0 se sm w env effs = .timeout := rfl
 
-theorem eval_state_expr_raw_succ (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_state_expr se sm w env) =
-      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_expr (KayoProg.run (__kayo_body_eval_state_expr se sm w env) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_eval_state_expr se sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_state_expr
+theorem eval_state_expr_eff_raw_succ (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_state_expr_eff se sm w env effs) =
+      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_expr_eff (KayoProg.run (__kayo_body_eval_state_expr_eff se sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_state_expr_eff se sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_state_expr_eff
 
-theorem eval_state_expr_succ (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_state_expr_fuel (__k + 1) se sm w env = KayoProg.run (__kayo_body_eval_state_expr se sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) := by
-  unfold __kayo_fn_eval_state_expr_fuel
-  rw [eval_state_expr_raw_succ]
-  cases KayoProg.run (__kayo_body_eval_state_expr se sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
+theorem eval_state_expr_eff_succ (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_state_expr_eff_fuel (__k + 1) se sm w env effs = KayoProg.run (__kayo_body_eval_state_expr_eff se sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) := by
+  unfold __kayo_fn_eval_state_expr_eff_fuel
+  rw [eval_state_expr_eff_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_state_expr_eff se sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
 
-theorem eval_state_expr_dispatch (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_expr se sm w env) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_expr (__kayo_fn_eval_state_expr_fuel __k se sm w env) := by
+theorem eval_state_expr_eff_dispatch (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_expr_eff se sm w env effs) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_expr_eff (__kayo_fn_eval_state_expr_eff_fuel __k se sm w env effs) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [eval_state_expr_raw_succ, eval_state_expr_succ]
+  | succ k => rw [eval_state_expr_eff_raw_succ, eval_state_expr_eff_succ]
 
-theorem eval_state_expr_return_tag (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
-    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_expr se sm w env) = .ok __out) :
-    ∃ __v : EvalFlow, __out = .ret_eval_state_expr __v ∧ __kayo_fn_eval_state_expr_fuel __k se sm w env = .ok __v := by
-  rw [eval_state_expr_dispatch] at __h
-  cases __r : __kayo_fn_eval_state_expr_fuel __k se sm w env <;> rw [__r] at __h <;> cases __h
+theorem eval_state_expr_eff_return_tag (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
+    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_expr_eff se sm w env effs) = .ok __out) :
+    ∃ __v : (EvalFlow × (KayoMap String KVal)), __out = .ret_eval_state_expr_eff __v ∧ __kayo_fn_eval_state_expr_eff_fuel __k se sm w env effs = .ok __v := by
+  rw [eval_state_expr_eff_dispatch] at __h
+  cases __r : __kayo_fn_eval_state_expr_eff_fuel __k se sm w env effs <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem eval_state_expr_request_eval {ε : Type} (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_eval_state_expr (ε := ε) se sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) =
-      match __kayo_fn_eval_state_expr_fuel __k se sm w env with
+theorem eval_state_expr_eff_request_eval {ε : Type} (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_state_expr_eff (ε := ε) se sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) =
+      match __kayo_fn_eval_state_expr_eff_fuel __k se sm w env effs with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_eval_state_expr KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, eval_state_expr_dispatch]
-  cases __kayo_fn_eval_state_expr_fuel __k se sm w env <;> rfl
+  unfold __kayo_req_eval_state_expr_eff KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_state_expr_eff_dispatch]
+  cases __kayo_fn_eval_state_expr_eff_fuel __k se sm w env effs <;> rfl
 
-theorem eval_state_expr_request_run (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_eval_state_expr (ε := Empty) se sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_state_expr_fuel __k se sm w env := by
+theorem eval_state_expr_eff_request_run (__k : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_state_expr_eff (ε := Empty) se sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_state_expr_eff_fuel __k se sm w env effs := by
   unfold KayoProg.run
-  rw [eval_state_expr_request_eval]
-  cases __kayo_fn_eval_state_expr_fuel __k se sm w env <;> rfl
+  rw [eval_state_expr_eff_request_eval]
+  cases __kayo_fn_eval_state_expr_eff_fuel __k se sm w env effs <;> rfl
 
 
-theorem eval_state_match_arms_zero (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_state_match_arms_fuel 0 arms sv sm w env = .timeout := rfl
+theorem eval_state_match_arms_eff_zero (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_state_match_arms_eff_fuel 0 arms sv sm w env effs = .timeout := rfl
 
-theorem eval_state_match_arms_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_state_match_arms arms sv sm w env) =
-      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_match_arms (KayoProg.run (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_state_match_arms
+theorem eval_state_match_arms_eff_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_state_match_arms_eff arms sv sm w env effs) =
+      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_match_arms_eff (KayoProg.run (__kayo_body_eval_state_match_arms_eff arms sv sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_state_match_arms_eff arms sv sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_state_match_arms_eff
 
-theorem eval_state_match_arms_succ (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_state_match_arms_fuel (__k + 1) arms sv sm w env = KayoProg.run (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) := by
-  unfold __kayo_fn_eval_state_match_arms_fuel
-  rw [eval_state_match_arms_raw_succ]
-  cases KayoProg.run (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
+theorem eval_state_match_arms_eff_succ (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_state_match_arms_eff_fuel (__k + 1) arms sv sm w env effs = KayoProg.run (__kayo_body_eval_state_match_arms_eff arms sv sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) := by
+  unfold __kayo_fn_eval_state_match_arms_eff_fuel
+  rw [eval_state_match_arms_eff_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_state_match_arms_eff arms sv sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
 
-theorem eval_state_match_arms_dispatch (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_match_arms arms sv sm w env) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_match_arms (__kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env) := by
+theorem eval_state_match_arms_eff_dispatch (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_match_arms_eff arms sv sm w env effs) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_state_match_arms_eff (__kayo_fn_eval_state_match_arms_eff_fuel __k arms sv sm w env effs) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [eval_state_match_arms_raw_succ, eval_state_match_arms_succ]
+  | succ k => rw [eval_state_match_arms_eff_raw_succ, eval_state_match_arms_eff_succ]
 
-theorem eval_state_match_arms_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
-    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_match_arms arms sv sm w env) = .ok __out) :
-    ∃ __v : EvalFlow, __out = .ret_eval_state_match_arms __v ∧ __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env = .ok __v := by
-  rw [eval_state_match_arms_dispatch] at __h
-  cases __r : __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env <;> rw [__r] at __h <;> cases __h
+theorem eval_state_match_arms_eff_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
+    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_state_match_arms_eff arms sv sm w env effs) = .ok __out) :
+    ∃ __v : (EvalFlow × (KayoMap String KVal)), __out = .ret_eval_state_match_arms_eff __v ∧ __kayo_fn_eval_state_match_arms_eff_fuel __k arms sv sm w env effs = .ok __v := by
+  rw [eval_state_match_arms_eff_dispatch] at __h
+  cases __r : __kayo_fn_eval_state_match_arms_eff_fuel __k arms sv sm w env effs <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem eval_state_match_arms_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_eval_state_match_arms (ε := ε) arms sv sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) =
-      match __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env with
+theorem eval_state_match_arms_eff_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_state_match_arms_eff (ε := ε) arms sv sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) =
+      match __kayo_fn_eval_state_match_arms_eff_fuel __k arms sv sm w env effs with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_eval_state_match_arms KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, eval_state_match_arms_dispatch]
-  cases __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env <;> rfl
+  unfold __kayo_req_eval_state_match_arms_eff KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_state_match_arms_eff_dispatch]
+  cases __kayo_fn_eval_state_match_arms_eff_fuel __k arms sv sm w env effs <;> rfl
 
-theorem eval_state_match_arms_request_run (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_eval_state_match_arms (ε := Empty) arms sv sm w env) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env := by
+theorem eval_state_match_arms_eff_request_run (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_state_match_arms_eff (ε := Empty) arms sv sm w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_state_match_arms_eff_fuel __k arms sv sm w env effs := by
   unfold KayoProg.run
-  rw [eval_state_match_arms_request_eval]
-  cases __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env <;> rfl
+  rw [eval_state_match_arms_eff_request_eval]
+  cases __kayo_fn_eval_state_match_arms_eff_fuel __k arms sv sm w env effs <;> rfl
 
 
 theorem eval_submachine_method_call_zero (sub_val : KVal) (rname : String) (args : (List KVal)) (w : EvalWorld) :

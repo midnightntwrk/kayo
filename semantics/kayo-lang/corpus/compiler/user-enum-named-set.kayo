@@ -1,0 +1,16 @@
+enum Set {
+    Empty,
+    Node(U8),
+}
+
+test user_enum_named_set {
+    let a = match Set::Empty {
+        Set::Empty => 1,
+        Set::Node(v) => v,
+    };
+    let b = match Set::Node(7) {
+        Set::Empty => 0,
+        Set::Node(v) => v,
+    };
+    (a, b)
+}

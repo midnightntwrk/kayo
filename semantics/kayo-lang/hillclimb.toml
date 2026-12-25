@@ -3382,6 +3382,57 @@ id = "try-wrapper-param-named-none"
 file = "corpus/compiler/try-wrapper-param-named-none.kayo"
 expect = "ok:none"
 
+[[case]]
+id = "user-enum-named-set"
+file = "corpus/compiler/user-enum-named-set.kayo"
+expect = "ok:tuple(int(1), int(7))"
+tags = ["kore-lean"]
+
+[[case]]
+id = "refusal-stateful-effect-handler"
+file = "corpus/compiler/refusal-stateful-effect-handler.kayo"
+expect = "refused:stateful-effect-handler"
+
+[[case]]
+id = "refusal-empty-state-set-step"
+file = "corpus/compiler/refusal-empty-state-set-step.kayo"
+expect = "refused:wrong-submachine-state"
+
+[[case]]
+id = "refusal-tapes-group-linear-pool"
+file = "corpus/compiler/refusal-tapes-group-linear-pool.kayo"
+expect = "refused:pool-member-not-copyable"
+
+[[case]]
+id = "user-struct-named-span"
+file = "corpus/compiler/user-struct-named-span.kayo"
+expect = "ok:str(\"hi\")"
+
+[[case]]
+id = "refusal-try-in-test-with-bind"
+file = "corpus/compiler/refusal-try-in-test-with-bind.kayo"
+expect = "refused:try-without-target"
+
+[[case]]
+id = "submachine-declared-run-rule"
+file = "corpus/compiler/submachine-declared-run-rule.kayo"
+expect = "ok:int(42)"
+
+[[case]]
+id = "rule-from-diff-binder-equality"
+file = "corpus/compiler/rule-from-diff-binder-equality.kayo"
+expect = "ok:tuple(int(99), int(2))"
+
+[[case]]
+id = "handled-effect-write-before-return"
+file = "corpus/compiler/handled-effect-write-before-return.kayo"
+expect = "ok:tuple(int(0), int(1))"
+
+[[case]]
+id = "machine-tape-named-last-first"
+file = "corpus/compiler/machine-tape-named-last-first.kayo"
+expect = "ok:tuple(int(7), int(3))"
+
 # `spec/check.kayo` has no termination checker: these pins fail as XPass once it refuses them.
 [[case]]
 id = "gap-non-terminating-recursion"

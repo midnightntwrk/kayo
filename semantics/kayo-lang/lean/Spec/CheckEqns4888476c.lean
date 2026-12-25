@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem try_ok_hook_binds_zero (hbs : (List KHookBind)) :
+    __kayo_fn_try_ok_hook_binds_fuel 0 hbs = .timeout := rfl
+
+theorem try_ok_hook_binds_raw_succ (__k : Nat) (hbs : (List KHookBind)) :
+    runFuel kayo_try_ok_hook_binds_step (__k + 1) (.call_try_ok_hook_binds hbs) =
+      tagOutcome kayo_try_ok_hook_bindsOut.ret_try_ok_hook_binds (KayoProg.run (__kayo_body_try_ok_hook_binds hbs) (runFuel kayo_try_ok_hook_binds_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_try_ok_hook_binds hbs) (runFuel kayo_try_ok_hook_binds_step __k) kayo_try_ok_hook_bindsOut.ret_try_ok_hook_binds
+
+theorem try_ok_hook_binds_succ (__k : Nat) (hbs : (List KHookBind)) :
+    __kayo_fn_try_ok_hook_binds_fuel (__k + 1) hbs = KayoProg.run (__kayo_body_try_ok_hook_binds hbs) (runFuel kayo_try_ok_hook_binds_step __k) := by
+  unfold __kayo_fn_try_ok_hook_binds_fuel
+  rw [try_ok_hook_binds_raw_succ]
+  cases KayoProg.run (__kayo_body_try_ok_hook_binds hbs) (runFuel kayo_try_ok_hook_binds_step __k) <;> rfl
+
+theorem try_ok_hook_binds_dispatch (__k : Nat) (hbs : (List KHookBind)) :
+    runFuel kayo_try_ok_hook_binds_step __k (.call_try_ok_hook_binds hbs) = tagOutcome kayo_try_ok_hook_bindsOut.ret_try_ok_hook_binds (__kayo_fn_try_ok_hook_binds_fuel __k hbs) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [try_ok_hook_binds_raw_succ, try_ok_hook_binds_succ]
+
+theorem try_ok_hook_binds_return_tag (__k : Nat) (hbs : (List KHookBind)) (__out : kayo_try_ok_hook_bindsOut)
+    (__h : runFuel kayo_try_ok_hook_binds_step __k (.call_try_ok_hook_binds hbs) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_try_ok_hook_binds __v ∧ __kayo_fn_try_ok_hook_binds_fuel __k hbs = .ok __v := by
+  rw [try_ok_hook_binds_dispatch] at __h
+  cases __r : __kayo_fn_try_ok_hook_binds_fuel __k hbs <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem try_ok_hook_binds_request_eval {ε : Type} (__k : Nat) (hbs : (List KHookBind)) :
+    KayoProg.eval (__kayo_req_try_ok_hook_binds (ε := ε) hbs) (runFuel kayo_try_ok_hook_binds_step __k) =
+      match __kayo_fn_try_ok_hook_binds_fuel __k hbs with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_try_ok_hook_binds KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, try_ok_hook_binds_dispatch]
+  cases __kayo_fn_try_ok_hook_binds_fuel __k hbs <;> rfl
+
+theorem try_ok_hook_binds_request_run (__k : Nat) (hbs : (List KHookBind)) :
+    KayoProg.run (__kayo_req_try_ok_hook_binds (ε := Empty) hbs) (runFuel kayo_try_ok_hook_binds_step __k) = __kayo_fn_try_ok_hook_binds_fuel __k hbs := by
+  unfold KayoProg.run
+  rw [try_ok_hook_binds_request_eval]
+  cases __kayo_fn_try_ok_hook_binds_fuel __k hbs <;> rfl
+
+
 theorem try_ok_rule_body_zero (body : KRuleBody) :
     __kayo_fn_try_ok_rule_body_fuel 0 body = .timeout := rfl
 

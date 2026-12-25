@@ -98,7 +98,7 @@ inductive RuleFireResult where
   | Refused : String → RuleFireResult
   | Incomplete : String → RuleFireResult
 inductive WhereOutcome where
-  | Matched : (KayoMap String KVal) → KVal → KVal → WhereOutcome
+  | Matched : (KayoMap String KVal) → KVal → (Option KExpr) → WhereOutcome
   | Rollback : WhereOutcome
   | Refused : String → WhereOutcome
   | Incomplete : String → WhereOutcome
