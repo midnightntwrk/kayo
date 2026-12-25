@@ -148,7 +148,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 name: a_name,
                 template: a_template,
                 generic_params: a_generic_params,
-                abi: a_abi,
+                ifaces: a_ifaces,
                 hooks: a_hooks,
                 emits: a_emits,
                 tapes: a_tapes,
@@ -160,7 +160,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 name: b_name,
                 template: b_template,
                 generic_params: b_generic_params,
-                abi: b_abi,
+                ifaces: b_ifaces,
                 hooks: b_hooks,
                 emits: b_emits,
                 tapes: b_tapes,
@@ -171,7 +171,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
             a_name == b_name
                 && a_template == b_template
                 && a_generic_params == b_generic_params
-                && a_abi == b_abi
+                && a_ifaces == b_ifaces
                 && a_hooks == b_hooks
                 && a_emits == b_emits
                 && a_tapes == b_tapes

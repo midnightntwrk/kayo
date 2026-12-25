@@ -957,7 +957,7 @@ impl Renamer<'_> {
 
     fn machine(&mut self, m: &mut MachineDecl) {
         self.generics(&mut m.generic_params);
-        m.abi.iter_mut().for_each(|t| self.ty(t));
+        m.ifaces.iter_mut().for_each(|t| self.ty(t));
         for h in &mut m.hooks {
             self.name(h, &[Ns::Effect]);
         }
@@ -980,6 +980,9 @@ impl Renamer<'_> {
     }
 
     fn rule(&mut self, r: &mut RuleDecl) {
+        if let Some((target, _)) = &mut r.delegate {
+            self.name(target, CALL_SPACES);
+        }
         r.ret_ty.iter_mut().for_each(|t| self.ty(t));
         for (name, t) in r.input.iter_mut().chain(&mut r.extra_inputs) {
             self.ty(t);

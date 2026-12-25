@@ -2475,8 +2475,8 @@ impl<'a> TypeChecker<'a, '_> {
             }
             TopItem::Machine(m) => {
                 self.enter_type_params(&m.generic_params, m.span)?;
-                if let Some(abi) = &m.abi {
-                    self.check_abi_ref(abi, m.span)?;
+                for iface in &m.ifaces {
+                    self.check_abi_ref(iface, m.span)?;
                 }
                 let res = self.machine(m);
                 self.leave_type_params();
@@ -3914,16 +3914,24 @@ impl<'a> TypeChecker<'a, '_> {
     }
     /// Arguments of the `abi` `name` that values of type `t` declare.
     fn declared_abi_args(&self, t: &Ty, name: &str) -> Option<Vec<Ty>> {
-        let (abi, vars) = match t {
+        match t {
             Ty::Machine(m, args, _) => {
-                (*self.d.machine_abis.get(m.as_str())?, self.machine_vars(m, args))
+                let vars = self.machine_vars(m, args);
+                self.d.machine_ifaces.get(m.as_str())?.iter().find_map(|iface| match iface {
+                    TypeExpr::Named(n, iargs) if n == name => {
+                        Some(iargs.iter().map(|a| self.subst(a, &vars)).collect())
+                    }
+                    _ => None,
+                })
             }
-            Ty::Param(p) => (self.abi_bounds.get(p)?, self.param_scope()),
-            _ => return None,
-        };
-        match abi {
-            TypeExpr::Named(n, args) if n == name => {
-                Some(args.iter().map(|a| self.subst(a, &vars)).collect())
+            Ty::Param(p) => {
+                let vars = self.param_scope();
+                match self.abi_bounds.get(p)? {
+                    TypeExpr::Named(n, args) if n == name => {
+                        Some(args.iter().map(|a| self.subst(a, &vars)).collect())
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         }

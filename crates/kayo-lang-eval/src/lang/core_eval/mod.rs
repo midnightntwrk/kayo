@@ -1461,5 +1461,46 @@ mod cancel_tests {
         q_canceller.join().expect("query canceller thread");
         assert_eq!(q_outcome, EvalOutcome::Refused(CANCELLED_REFUSAL.to_owned()));
     }
+
+    #[test]
+    fn stateless_effect_machine_synthetic_tool_fns_execute_in_core_eval() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+            effect EffA {
+                fn op(x: Int) -> Int;
+            }
+            effect EffB {
+                fn fmt(s: Str) -> Str;
+            }
+            fn target_fn(x: Int) -> Int { x * 3 + 1 }
+            fn toy_fmt(s: Str, n: Int) -> Str {
+                if n > 0 { s } else { "" }
+            }
+            machine ToyIde : EffA, EffB {
+                rule op = target_fn;
+                rule fmt(s: Str) -> Str = toy_fmt(s, 1);
+            }
+            "#,
+        )
+        .expect("ToyIde elaborates");
+
+        let eval = super::PreparedProgram::new(&core);
+        assert_eq!(
+            eval.eval_fn(
+                "__tool__ToyIde__op",
+                vec![Val::Z(7.into())],
+                NormativeLimits::DEFAULT,
+            ),
+            EvalOutcome::Finished(Val::Z(22.into()))
+        );
+        assert_eq!(
+            eval.eval_fn(
+                "__tool__ToyIde__fmt",
+                vec![Val::Str(std::sync::Arc::new("hello".to_owned()))],
+                NormativeLimits::DEFAULT,
+            ),
+            EvalOutcome::Finished(Val::Str(std::sync::Arc::new("hello".to_owned())))
+        );
+    }
 }
 

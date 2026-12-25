@@ -712,6 +712,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Change the rule signature to match the `abi` row, or change the `abi` row itself.",
     },
     DiagnosticDoc {
+        code: "iface-member-collision",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "Two interfaces implemented by one machine declare the same member with conflicting signatures",
+        explanation: "When a machine implements multiple `abi` or `effect` interfaces (`machine M : A, B`), two interfaces that share a member name with identical substituted signatures are satisfied by one rule; conflicting signatures cannot be satisfied simultaneously.",
+        how_to_fix: "Align the member signatures across the implemented interfaces, rename the colliding member, or split the machine.",
+    },
+    DiagnosticDoc {
         code: "refinement-invalid-subject",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,

@@ -2019,7 +2019,7 @@ pub(super) fn lower_to_core(
                         .iter()
                         .map(CoreGenericParam::from_ast)
                         .collect(),
-                    abi: m.abi.clone(),
+                    ifaces: m.ifaces.clone(),
                     hooks: m.hooks.clone(),
                     emits: m.emits.clone(),
                     tapes: vec![],
@@ -2090,7 +2090,88 @@ pub(super) fn lower_to_core(
     rest_res?;
     core.fns = fns_res?;
     core.grammars = gram_res?;
+    synthesize_stateless_effect_tool_fns(&mut core);
     Ok(core)
+}
+
+/// For any stateless machine implementing at least one `IfaceKind::Effect`, lowers each unguarded
+/// rule `op` into a deterministic synthetic [`FnDecl`] named `__tool__<M>__<op>` so CoreEval,
+/// Native, and Wasm can invoke stateless tool rules through the standard `fn` pipeline.
+fn synthesize_stateless_effect_tool_fns(core: &mut CoreProgramData) {
+    let mut existing: BTreeSet<String> = core.fns.iter().map(|f| f.name.clone()).collect();
+    let mut synth: Vec<(FnDecl, Option<String>)> = Vec::new();
+    for m in &core.machines {
+        if !m.is_stateless() || !m.has_effect_iface(core) {
+            continue;
+        }
+        let owner = core
+            .decl_modules
+            .get(a::DeclNamespace::Machine, &m.name)
+            .cloned();
+        for r in &m.rules {
+            if r.else_of.is_some()
+                || r.where_clauses
+                    .iter()
+                    .any(|w| !matches!(w, WhereClause::Let(..)))
+            {
+                continue;
+            }
+            let fn_name = format!("__tool__{}__{}", m.name, r.name);
+            if !existing.insert(fn_name.clone()) {
+                continue;
+            }
+            let params: Vec<Param> = r
+                .input
+                .iter()
+                .chain(&r.extra_inputs)
+                .filter_map(|(pname, ty)| {
+                    r.inputs.get(pname).map(|&id| Param {
+                        name: pname.clone(),
+                        id,
+                        ty: ty.clone(),
+                    })
+                })
+                .collect();
+            let ret_ty = r.ret_ty.clone().unwrap_or(TypeExpr::Unit);
+            let mut body = r.ret_expr.clone().unwrap_or(Expr::Unit(T::Unit));
+            let result_ty = body.ty().clone();
+            for clause in r.where_clauses.iter().rev() {
+                if let WhereClause::Let(pat, value) = clause {
+                    body = Expr::Let {
+                        pat: pat.clone(),
+                        value: Box::new(value.clone()),
+                        ty: None,
+                        body: Box::new(body),
+                        result_ty: result_ty.clone(),
+                    };
+                }
+            }
+            synth.push((
+                FnDecl {
+                    name: fn_name,
+                    origin: FnOrigin::Synthesized,
+                    generic_params: m.generic_params.clone(),
+                    is_transparent: false,
+                    is_partial: false,
+                    decreases: None,
+                    decreases_owner: None,
+                    requires: None,
+                    params,
+                    ret_ty,
+                    body,
+                    type_refs: BTreeSet::new(),
+                },
+                owner.clone(),
+            ));
+        }
+    }
+    for (f, owner) in synth {
+        if let Some(owner) = owner {
+            core.decl_modules
+                .insert((a::DeclNamespace::Value, f.name.clone()), owner);
+        }
+        core.fns.push(f);
+    }
 }
 
 /// Lowers a checked `refinement` `map = R;` naming a declared `relation` or `fn` to the named

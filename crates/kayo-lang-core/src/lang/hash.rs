@@ -1591,6 +1591,8 @@ impl CanonEncode for RuleDecl {
             diffs,
             where_clauses,
             ret_expr,
+            delegate,
+            infer_ret_ty,
             span: _,
         } = self;
         sink.write_str(name);
@@ -1602,6 +1604,12 @@ impl CanonEncode for RuleDecl {
         sink.write_slice(diffs);
         sink.write_slice(where_clauses);
         sink.write_opt(ret_expr.as_ref());
+        if let Some((target, _)) = delegate {
+            sink.write_tag(1);
+            sink.write_str(target);
+        } else if *infer_ret_ty {
+            sink.write_tag(2);
+        }
     }
 }
 
@@ -1630,7 +1638,7 @@ impl CanonEncode for MachineDecl {
         let Self {
             name,
             generic_params,
-            abi,
+            ifaces,
             hooks,
             emits,
             items,
@@ -1647,10 +1655,14 @@ impl CanonEncode for MachineDecl {
             sink.write_slice(stuck);
         }
         // Appended only for v2 machine headers so existing machines keep their digests.
-        if !generic_params.is_empty() || abi.is_some() {
+        if ifaces.len() >= 2 {
+            sink.write_tag(3);
+            sink.write_slice(generic_params);
+            sink.write_slice(ifaces);
+        } else if !generic_params.is_empty() || !ifaces.is_empty() {
             sink.write_tag(2);
             sink.write_slice(generic_params);
-            sink.write_opt(abi.as_ref());
+            sink.write_opt(ifaces.first());
         }
     }
 }

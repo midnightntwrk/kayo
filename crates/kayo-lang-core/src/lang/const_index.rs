@@ -540,7 +540,7 @@ impl<'i> Site<'i> {
 
     fn machine(&self, m: &mut MachineDecl, groups: &BTreeMap<String, Refs>) {
         self.generics(&mut m.generic_params);
-        self.signature(m.abi.iter_mut().chain(&mut m.emits));
+        self.signature(m.ifaces.iter_mut().chain(&mut m.emits));
         for item in &mut m.items {
             match item {
                 MachineItem::Tapes(ts, _) => self.tapes(ts, groups),
