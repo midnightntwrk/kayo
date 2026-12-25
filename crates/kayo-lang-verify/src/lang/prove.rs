@@ -1122,16 +1122,30 @@ pub fn hoist_effect_handler_laws(
     handler_machine: &str,
 ) -> Result<Vec<(String, LawDecl)>, LangError> {
     let m = resolve_handler_machine(core, handler_machine)?;
-    if !m.generic_params.is_empty() || !m.is_stateless() {
+    if !m.generic_params.is_empty() {
+        return Err(LangError::Backend {
+            backend: "z3-prove",
+            detail: format!(
+                "generic handler machine `{}` cannot hoist effect laws without concrete type arguments",
+                m.name
+            ),
+        });
+    }
+    if !m.is_stateless() {
         return Ok(Vec::new());
     }
-    let fn_names: BTreeSet<&str> = core.fns.iter().map(|f| f.name.as_str()).collect();
+    let fn_names: BTreeSet<&str> = core
+        .fns
+        .iter()
+        .filter(|f| f.origin == super::core_ir::FnOrigin::Synthesized)
+        .map(|f| f.name.as_str())
+        .collect();
     let mut synth_fns: BTreeMap<String, String> = BTreeMap::new();
     for r in &m.rules {
         if r.else_of.is_some() || r.is_autonomous() {
             continue;
         }
-        let candidate = format!("__tool__{}__{}", m.name, r.name);
+        let candidate = super::core_ir::synthesized_tool_fn_name(&m.name, &r.name);
         if fn_names.contains(candidate.as_str()) {
             synth_fns.insert(r.name.clone(), candidate);
         }
@@ -6851,5 +6865,60 @@ pub machine ClampMapper : TaggedMapper<Tag> {
             prove_handler_effect_laws_with_z3(&core, "ClampMapper").expect("prove ClampMapper");
         assert_eq!(report.total, 1, "{report:?}");
         assert_eq!(report.proved, 1, "{report:?}");
+    }
+
+    #[test]
+    fn hoist_effect_handler_laws_disambiguates_double_underscore_names_and_refuses_generic_handler() {
+        use super::{
+            effect_handler_law_name, hoist_effect_handler_laws,
+            prove_handler_effect_laws_with_z3,
+        };
+
+        let collision_src = r"
+pub effect E1 {
+    fn b__c(x: U64) -> U64;
+    law ident1: forall x: U64. b__c(x) == x;
+}
+pub effect E2 {
+    fn c(x: U64) -> U64;
+    law ident2: forall x: U64. c(x) == x;
+}
+pub machine A : E1 {
+    rule b__c(x: U64) -> U64 = x;
+}
+pub machine A__b : E2 {
+    rule c(x: U64) -> U64 = 999;
+}
+";
+        let core = elaborate_spec(collision_src).expect("elaborate");
+        let hoisted_ab = hoist_effect_handler_laws(&core, "A__b").expect("hoist A__b");
+        assert_eq!(hoisted_ab.len(), 1);
+        if z3_available() {
+            let report_a = prove_handler_effect_laws_with_z3(&core, "A").expect("prove A");
+            assert_eq!(report_a.proved, 1, "{report_a:?}");
+            let report_ab = prove_handler_effect_laws_with_z3(&core, "A__b").expect("prove A__b");
+            assert_eq!(
+                status(&report_ab, &effect_handler_law_name("E2", "A__b", "ident2")),
+                LawProofStatus::Refuted,
+                "A__b::c returns 999 and must NOT collide with A::b__c: {report_ab:?}"
+            );
+        }
+
+        let generic_src = r"
+pub effect E {
+    fn a(x: U64) -> U64;
+    law ident: forall x: U64. a(x) == x;
+}
+pub machine Gen<X> : E {
+    rule a(x: U64) -> U64 = 7;
+}
+";
+        let generic_core = elaborate_spec(generic_src).expect("elaborate generic handler");
+        let err = hoist_effect_handler_laws(&generic_core, "Gen")
+            .expect_err("generic handler must return Err instead of silently passing 0/0 laws");
+        assert!(
+            err.to_string().contains("generic handler"),
+            "unexpected error: {err}"
+        );
     }
 }

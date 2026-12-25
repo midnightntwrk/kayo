@@ -361,7 +361,7 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     lw.declare_decls();
     lw.lower_machines();
     lw.lower_consts();
-    for f in &core.fns {
+    for f in core.world1_fns() {
         lw.lower_fn(f);
     }
     for q in &core.queries {
@@ -609,7 +609,7 @@ fn emit_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
         "semantic_digest": core.semantic_digest,
         "main_module": "KAYO-SPEC",
         "machines": core.machines.iter().map(|m| &m.name).collect::<Vec<_>>(),
-        "fns": core.fns.iter().map(|f| &f.name).collect::<Vec<_>>(),
+        "fns": core.world1_fns().map(|f| &f.name).collect::<Vec<_>>(),
         "laws": core.laws.iter().map(|l| &l.name).collect::<Vec<_>>(),
         "def_digests": def_digests,
     }))
@@ -829,6 +829,34 @@ mod module_layout_tests {
         assert_ne!(
             definition_digest(&a).expect("a digest"),
             definition_digest(&b).expect("b digest")
+        );
+    }
+
+    #[test]
+    fn kore_manifest_and_emission_exclude_synthesized_tool_fns() {
+        let program = core(
+            r"
+            pub effect Echo {
+                fn ping(x: U64) -> U64;
+            }
+            fn do_ping(x: U64) -> U64 { x + 1 }
+            pub machine EchoTool : Echo {
+                rule ping = do_ping;
+            }
+            ",
+        );
+        assert!(
+            program.synthesized_tool_fn("EchoTool", "ping").is_some(),
+            "CoreProgram preserves synthetic tool fn for evaluators"
+        );
+        let manifest_text = super::emit_manifest_json(&program).expect("manifest json");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&manifest_text).expect("parse manifest");
+        let fns = manifest["fns"].as_array().expect("fns array");
+        assert_eq!(fns, &vec![serde_json::json!("do_ping")]);
+        assert!(
+            !manifest_text.contains("__tool__"),
+            "manifest.json must not include synthesized tool fns:\n{manifest_text}"
         );
     }
 }

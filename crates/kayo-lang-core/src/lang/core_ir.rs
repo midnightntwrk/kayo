@@ -1080,6 +1080,44 @@ impl CoreProgramData {
     }
 }
 
+/// Reserved prefix for compiler-synthesized stateless effect handler wrapper functions.
+pub const SYNTH_TOOL_FN_PREFIX: &str = "__tool__";
+
+/// Injective canonical name for the synthetic function generated for stateless effect handler
+/// `machine`'s rule `rule`.
+#[must_use]
+pub fn synthesized_tool_fn_name(machine: &str, rule: &str) -> String {
+    format!(
+        "{SYNTH_TOOL_FN_PREFIX}{}_{}__{}_{}",
+        machine.len(),
+        machine,
+        rule.len(),
+        rule
+    )
+}
+
+/// Returns `true` when `f` is a compiler-synthesized `__tool__` stateless effect wrapper function.
+#[must_use]
+pub fn is_synthesized_tool_fn(f: &FnDecl) -> bool {
+    f.origin == FnOrigin::Synthesized && f.name.starts_with(SYNTH_TOOL_FN_PREFIX)
+}
+
+impl CoreProgramData {
+    /// Iterates over World-1 functions, excluding synthesized `__tool__` handler wrappers.
+    pub fn world1_fns(&self) -> impl Iterator<Item = &FnDecl> {
+        self.fns.iter().filter(|f| !is_synthesized_tool_fn(f))
+    }
+
+    /// Looks up the compiler-synthesized stateless tool wrapper function for `(machine, rule)`.
+    #[must_use]
+    pub fn synthesized_tool_fn(&self, machine: &str, rule: &str) -> Option<&FnDecl> {
+        let name = synthesized_tool_fn_name(machine, rule);
+        self.fns
+            .iter()
+            .find(|f| f.origin == FnOrigin::Synthesized && f.name == name)
+    }
+}
+
 /// Sealed, statically validated `kayo-lang` Core-IR program.
 ///
 /// Fields are private and readable via [`std::ops::Deref`]. The only ways to construct or modify a

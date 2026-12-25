@@ -3309,8 +3309,11 @@ impl<'a> TypeChecker<'a, '_> {
             let params = self.d.machine_generics.get(machine.as_str()).copied();
             self.u.bounds = Rc::new(resolve::nat_bounds(params.unwrap_or_default()));
         }
-        let consts: BTreeSet<String> = self.u.bounds.keys().cloned().collect();
-        let outer_params = std::mem::replace(&mut self.active_type_params, consts);
+        let mut active: BTreeSet<String> = self.u.bounds.keys().cloned().collect();
+        if self.effect_scope.is_some() {
+            active.extend(self.active_type_params.iter().cloned());
+        }
+        let outer_params = std::mem::replace(&mut self.active_type_params, active);
         self.context = BodyContext::Proof;
         let typed = self.expr(body, &scope, Some(Ty::Bool));
         self.context = BodyContext::Exec;
@@ -4018,7 +4021,11 @@ impl<'a> TypeChecker<'a, '_> {
             Ty::Cst(x) if n == "ast" => *x,
             Ty::Cst(_) if n == "text" => Ty::Str,
             Ty::Cst(_) if n == "span" => Ty::Struct("Span".into(), vec![]),
-            Ty::Struct(s, _) if s == "Span" && matches!(n, "start" | "end" | "line" | "col") => {
+            Ty::Struct(s, _)
+                if s == "Span"
+                    && !self.d.records.contains_key("Span")
+                    && matches!(n, "start" | "end" | "line" | "col") =>
+            {
                 Ty::Int(W::U64)
             }
             Ty::Struct(s, ts) => {

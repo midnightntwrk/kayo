@@ -1026,6 +1026,26 @@ pub(crate) fn resolve<'a>(
         };
         for k in with_generated(&key) {
             table.by_module.insert((module, k.0, k.1.clone()), id);
+            if k.1.starts_with(super::core_ir::SYNTH_TOOL_FN_PREFIX) {
+                return Err(LangError::refusal(
+                    "reserved-tool-prefix",
+                    item_span(item),
+                    format!(
+                        "declaration `{}` uses the reserved `{}` prefix",
+                        k.1,
+                        super::core_ir::SYNTH_TOOL_FN_PREFIX
+                    ),
+                ));
+            }
+            if k.1 == "SyntaxArena"
+                && matches!(k.0, Ns::Type | Ns::Machine | Ns::Effect | Ns::Abi)
+            {
+                return Err(LangError::refusal(
+                    "reserved-builtin-type",
+                    item_span(item),
+                    "`SyntaxArena` is a reserved built-in type and cannot be redeclared",
+                ));
+            }
             if k.1 == NAT && matches!(k.0, Ns::Type | Ns::Machine | Ns::Effect | Ns::Abi) {
                 return Err(reserved_nat(item_span(item)));
             }
@@ -2588,8 +2608,16 @@ pub machine MinimalIde : IdeCore, IdeHoverProvider {
         );
         let core = load(&entry)
             .expect("point-free delegation should compile without importing IdeDiag/IdeSymbol/IdeRef/IdeHover");
-        assert!(core.fns.iter().any(|f| f.name == "__tool__MinimalIde__diag"));
-        assert!(core.fns.iter().any(|f| f.name == "__tool__MinimalIde__hover"));
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == crate::lang::core_ir::synthesized_tool_fn_name("MinimalIde", "diag"))
+        );
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == crate::lang::core_ir::synthesized_tool_fn_name("MinimalIde", "hover"))
+        );
 
         let inferred_ret = ws.write(
             "inferred_ret.kayo",
