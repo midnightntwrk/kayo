@@ -1,0 +1,4 @@
+[package]
+name = "kayo-dap"
+version = "0.1.0"
+entry = "dap.kayo"
