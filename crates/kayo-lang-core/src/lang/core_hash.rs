@@ -376,11 +376,7 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     for a in &program.abis {
         put(ABI_HASHERS.entry(&a.name, a, &known));
     }
-    let world1_fns: Vec<&FnDecl> = program
-        .fns
-        .iter()
-        .filter(|f| !is_synthesized_tool_fn(f))
-        .collect();
+    let world1_fns: Vec<&FnDecl> = program.world1_fns().collect();
     let parts = kayo_par::map_chunks(&world1_fns, 64, 4, |chunk| {
         chunk
             .iter()
@@ -687,21 +683,12 @@ const REFINEMENT_HASHERS: DeclHashers<CoreRefinement> = DeclHashers {
     deps: collect_refinement_deps,
 };
 
-#[must_use]
-pub(crate) fn is_synthesized_tool_fn(f: &FnDecl) -> bool {
-    f.origin == FnOrigin::Synthesized && f.name.starts_with("__tool__")
-}
-
 fn world1_decl_count(program: &CoreProgramData) -> usize {
     program.structs.len()
         + program.enums.len()
         + program.consts.len()
         + program.hooks.len()
-        + program
-            .fns
-            .iter()
-            .filter(|f| !is_synthesized_tool_fn(f))
-            .count()
+        + program.world1_fns().count()
         + program.mappings.len()
         + program.grammars.len()
         + program.machines.len()
@@ -745,11 +732,7 @@ fn known_decl_keys(program: &CoreProgramData) -> BTreeSet<DeclKey> {
     add(
         &mut known,
         DeclNamespace::Value,
-        program
-            .fns
-            .iter()
-            .filter(|f| !is_synthesized_tool_fn(f))
-            .map(|d| &d.name),
+        program.world1_fns().map(|d| &d.name),
     );
     add(
         &mut known,
@@ -858,16 +841,8 @@ pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeS
         |d| &d.name,
         &mut out,
     );
-    let old_fns: Vec<&FnDecl> = old
-        .fns
-        .iter()
-        .filter(|f| !is_synthesized_tool_fn(f))
-        .collect();
-    let new_fns: Vec<&FnDecl> = new
-        .fns
-        .iter()
-        .filter(|f| !is_synthesized_tool_fn(f))
-        .collect();
+    let old_fns: Vec<&FnDecl> = old.world1_fns().collect();
+    let new_fns: Vec<&FnDecl> = new.world1_fns().collect();
     diff(
         DeclNamespace::Value,
         &old_fns,
@@ -965,10 +940,7 @@ fn local_decl_entry(
             HOOK_HASHERS.entry(name, find(&program.hooks, name, |d| &d.name)?, known)
         }
         DeclNamespace::Value => {
-            let f = program
-                .fns
-                .iter()
-                .find(|d| !is_synthesized_tool_fn(d) && d.name == name)?;
+            let f = program.world1_fns().find(|d| d.name == name)?;
             FN_HASHERS.entry(name, f, known)
         }
         DeclNamespace::Mapping => {
@@ -1155,12 +1127,8 @@ fn finish_digest_table(
         typed_deps,
         qual_keys,
         synthesized_fns: program
-            .fns
-            .iter()
-            .filter(|f| {
-                f.origin == crate::lang::core_ir::FnOrigin::Synthesized
-                    && !is_synthesized_tool_fn(f)
-            })
+            .world1_fns()
+            .filter(|f| f.origin == crate::lang::core_ir::FnOrigin::Synthesized)
             .map(|f| f.name.clone())
             .collect(),
         world1_digest,
@@ -5894,23 +5862,26 @@ pub machine EchoTool : Echo {
 ",
         )
         .expect("elaborate stateless tool machine");
+        let synth_name = crate::lang::core_ir::synthesized_tool_fn_name("EchoTool", "ping");
         assert!(
             core.fns
                 .iter()
-                .any(|f| f.name == "__tool__EchoTool__ping" && f.origin == FnOrigin::Synthesized),
-            "CoreProgram.fns must retain __tool__EchoTool__ping for evaluators and prove.rs"
+                .any(|f| f.name == synth_name && f.origin == FnOrigin::Synthesized),
+            "CoreProgram.fns must retain {synth_name} for evaluators and prove.rs"
         );
 
         let table = core.digest_table();
         assert!(
             !table
                 .defs
-                .contains_key(&(DeclNamespace::Value, "__tool__EchoTool__ping".to_owned())),
-            "__tool__EchoTool__ping must not appear in CoreDigestTable.defs"
+                .contains_key(&(DeclNamespace::Value, synth_name.clone())),
+            "{synth_name} must not appear in CoreDigestTable.defs"
         );
 
         let mut stripped = (*core).clone();
-        stripped.fns.retain(|f| !is_synthesized_tool_fn(f));
+        stripped
+            .fns
+            .retain(|f| !crate::lang::core_ir::is_synthesized_tool_fn(f));
         let stripped_table = compute_digest_table(&stripped);
         assert_eq!(
             table.world1_digest, stripped_table.world1_digest,

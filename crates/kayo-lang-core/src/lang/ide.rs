@@ -675,6 +675,12 @@ impl WorkspaceEngine {
             .path
             .as_deref()
             .map(|p| p.parent().unwrap_or_else(|| Path::new(".")).to_path_buf());
+        let entry_mode = link
+            .path
+            .as_deref()
+            .map_or(crate::lang::LoadMode::World1, |p| {
+                load_mode_for_entry(p, self.confined_root.as_deref())
+            });
         let mut has_imports = false;
         for item in &partial_program.items {
             let (package, module) = match item {
@@ -685,7 +691,20 @@ impl WorkspaceEngine {
                 _ => continue,
             };
             has_imports = true;
-            if package.is_none()
+            if let Some(entry_path) = link.path.as_deref()
+                && let Some(resolved_path) = crate::lang::resolve_import_path_for_file(
+                    entry_path,
+                    package,
+                    module,
+                    self.confined_root.as_deref(),
+                    entry_mode,
+                )
+            {
+                if package.is_none() || package == Some("crate") {
+                    link.module_files
+                        .insert(module.to_owned(), canonical_or_raw(&resolved_path));
+                }
+            } else if package.is_none()
                 && let Some(base) = &base_dir
             {
                 link.module_files.insert(
@@ -699,22 +718,12 @@ impl WorkspaceEngine {
         let mut digests = None;
         let mut linked_program = None;
         if !partial_program.items.is_empty() || !partial_program.tests.is_empty() {
-            let outcome = match (link.path.as_deref(), base_dir.as_deref()) {
-                (Some(path), Some(base)) if has_imports => self
+            let entry_path = link.path.clone();
+            let outcome = match (entry_path.as_deref(), base_dir.as_deref()) {
+                (Some(path), Some(_base)) if has_imports => self
                     .elaborate_linked(path, entry_src, pending)
-                    .map(|(program, elaborated)| {
-                        let root = path
-                            .file_stem()
-                            .and_then(std::ffi::OsStr::to_str)
-                            .unwrap_or("main")
-                            .to_owned();
-                        for m in &program.modules {
-                            if m.id != root && !m.id.contains("::") {
-                                link.module_files
-                                    .insert(m.id.clone(), canonical_or_raw(&base.join(&m.rel_path)));
-                            }
-                        }
-                        link.root_module = root;
+                    .map(|(program, sources, elaborated)| {
+                        link = workspace_link_for_loaded(path, &program, &sources);
                         (Some(program), elaborated)
                     }),
                 _ => check_and_elaborate(&partial_program).map(|c| (None, c)),
@@ -797,7 +806,7 @@ impl WorkspaceEngine {
         entry: &Path,
         entry_src: &str,
         pending: Option<&DocumentSnapshot>,
-    ) -> Result<(Program, CoreProgram), LangError> {
+    ) -> Result<(Program, Vec<crate::lang::LoadedSource>, CoreProgram), LangError> {
         let mut overrides = BTreeMap::new();
         for doc in self.docs.values().chain(pending) {
             if let Some(path) = &doc.link.path {
@@ -805,10 +814,12 @@ impl WorkspaceEngine {
             }
         }
         overrides.insert(entry.to_path_buf(), entry_src.to_owned());
-        crate::lang::load_and_elaborate_with_overrides_confined(
+        let mode = load_mode_for_entry(entry, self.confined_root.as_deref());
+        crate::lang::load_and_elaborate_with_sources_confined_and_mode(
             entry,
             &overrides,
             self.confined_root.as_deref(),
+            mode,
         )
     }
 
@@ -1419,21 +1430,35 @@ impl WorkspaceEngine {
                 if watched.contains(open_path) {
                     continue;
                 }
+                let open_mode = load_mode_for_entry(open_path, self.confined_root.as_deref());
                 let open_dir = open_path.parent().unwrap_or_else(|| Path::new("."));
                 let reexports = open.partial_program.items.iter().any(|item| {
-                    matches!(
-                        item,
-                        TopItem::Import {
-                            is_pub: true,
-                            package: None,
-                            module,
-                            names,
-                            ..
-                        } if (names.is_empty() || names.iter().any(|n| n == old_name))
-                            && watched.contains(&canonical_or_raw(
-                                &open_dir.join(format!("{module}.kayo")),
-                            ))
+                    let TopItem::Import {
+                        is_pub: true,
+                        package,
+                        module,
+                        names,
+                        ..
+                    } = item
+                    else {
+                        return false;
+                    };
+                    if !names.is_empty() && !names.iter().any(|n| n == old_name) {
+                        return false;
+                    }
+                    let target = crate::lang::resolve_import_path_for_file(
+                        open_path,
+                        package.as_deref(),
+                        module,
+                        self.confined_root.as_deref(),
+                        open_mode,
                     )
+                    .or_else(|| {
+                        package
+                            .is_none()
+                            .then(|| open_dir.join(format!("{module}.kayo")))
+                    });
+                    target.is_some_and(|p| watched.contains(&canonical_or_raw(&p)))
                 });
                 if reexports {
                     watched.insert(open_path.to_path_buf());
@@ -1445,7 +1470,7 @@ impl WorkspaceEngine {
             }
         }
 
-        let candidates = self.collect_closed_kayo_candidates(site_path);
+        let candidates = self.collect_closed_kayo_candidates(site_path, old_name)?;
         for cand in candidates {
             let canon = canonical_or_raw(&cand);
             if watched.contains(&canon) || self.open_doc_at(&canon).is_some() {
@@ -1468,6 +1493,7 @@ impl WorkspaceEngine {
         if !text.contains("import") {
             return Ok(());
         }
+        let cand_mode = load_mode_for_entry(canon, self.confined_root.as_deref());
         if let Ok(prog) = parse_program(&text) {
             let cand_dir = canon.parent().unwrap_or_else(|| Path::new("."));
             for item in &prog.items {
@@ -1483,7 +1509,20 @@ impl WorkspaceEngine {
                 if !names.is_empty() && !names.iter().any(|n| n == old_name) {
                     continue;
                 }
-                if package.is_none() {
+                if let Some(resolved) = crate::lang::resolve_import_path_for_file(
+                    canon,
+                    package.as_deref(),
+                    module,
+                    self.confined_root.as_deref(),
+                    cand_mode,
+                ) {
+                    if watched.contains(&canonical_or_raw(&resolved)) {
+                        return Err(format!(
+                            "cannot safely rename `{old_name}`: unopened file `{}` imports it",
+                            canon.display()
+                        ));
+                    }
+                } else if package.is_none() {
                     let target = canonical_or_raw(&cand_dir.join(format!("{module}.kayo")));
                     if watched.contains(&target) {
                         return Err(format!(
@@ -1494,10 +1533,11 @@ impl WorkspaceEngine {
                 } else if watched.iter().any(|w| {
                     w.file_stem().and_then(std::ffi::OsStr::to_str) == Some(module.as_str())
                 }) {
-                    let imports_watched = match crate::lang::load_program_and_sources_confined(
+                    let imports_watched = match crate::lang::load_program_and_sources_confined_with_mode(
                         canon,
                         &BTreeMap::new(),
                         self.confined_root.as_deref(),
+                        cand_mode,
                     ) {
                         Ok((_, sources)) => sources
                             .iter()
@@ -1513,12 +1553,13 @@ impl WorkspaceEngine {
                 }
             }
         } else {
-            let mentions_watched = watched.iter().any(|w| {
-                w.parent() == canon.parent()
-                    && w.file_stem()
-                        .and_then(std::ffi::OsStr::to_str)
-                        .is_some_and(|stem| text.contains(stem))
-            });
+            let mentions_watched = text.contains("crate")
+                || watched.iter().any(|w| {
+                    w.parent() == canon.parent()
+                        && w.file_stem()
+                            .and_then(std::ffi::OsStr::to_str)
+                            .is_some_and(|stem| text.contains(stem))
+                });
             if mentions_watched && text.contains(old_name) {
                 return Err(format!(
                     "cannot safely rename `{old_name}`: unopened file `{}` appears to import it and has parse errors",
@@ -1529,41 +1570,27 @@ impl WorkspaceEngine {
         Ok(())
     }
 
-    fn collect_closed_kayo_candidates(&self, site_path: &Path) -> Vec<PathBuf> {
+    fn collect_closed_kayo_candidates(
+        &self,
+        site_path: &Path,
+        old_name: &str,
+    ) -> Result<Vec<PathBuf>, String> {
         const MAX_SCAN: usize = 2048;
+        self.collect_closed_kayo_candidates_with_limit(site_path, old_name, MAX_SCAN)
+    }
+
+    fn collect_closed_kayo_candidates_with_limit(
+        &self,
+        site_path: &Path,
+        old_name: &str,
+        max_scan: usize,
+    ) -> Result<Vec<PathBuf>, String> {
         let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+
         if let Some(root) = &self.confined_root {
-            let mut stack = vec![root.clone()];
-            while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    if out.len() >= MAX_SCAN {
-                        return out;
-                    }
-                    let Ok(ft) = entry.file_type() else {
-                        continue;
-                    };
-                    let path = entry.path();
-                    if ft.is_dir() {
-                        let skip = path
-                            .file_name()
-                            .and_then(std::ffi::OsStr::to_str)
-                            .is_some_and(|n| {
-                                n.starts_with('.') || matches!(n, "target" | "node_modules")
-                            });
-                        if !skip {
-                            stack.push(path);
-                        }
-                    } else if ft.is_file()
-                        && path.extension().and_then(std::ffi::OsStr::to_str) == Some("kayo")
-                    {
-                        out.push(path);
-                    }
-                }
-            }
-            return out;
+            scan_kayo_dir_recursive(root.clone(), old_name, max_scan, &mut out, &mut seen)?;
+            return Ok(out);
         }
 
         let temp_dir = canonical_or_raw(&std::env::temp_dir());
@@ -1571,17 +1598,34 @@ impl WorkspaceEngine {
             let canon = canonical_or_raw(dir);
             canon.parent().is_none() || canon == temp_dir
         };
-        let mut dirs = BTreeSet::new();
-        if let Some(parent) = site_path.parent()
-            && !is_broad_dir(parent)
+        let mut recursive_roots = BTreeSet::new();
+        if let Some(manifest_root) = enclosing_manifest_dir(site_path, None)
+            && !is_broad_dir(&manifest_root)
         {
-            dirs.insert(canonical_or_raw(parent));
+            recursive_roots.insert(canonical_or_raw(&manifest_root));
         }
         for open in self.docs.values() {
-            if let Some(parent) = open.link.path.as_deref().and_then(Path::parent)
-                && !is_broad_dir(parent)
+            if let Some(open_path) = open.link.path.as_deref()
+                && let Some(manifest_root) = enclosing_manifest_dir(open_path, None)
+                && !is_broad_dir(&manifest_root)
             {
-                dirs.insert(canonical_or_raw(parent));
+                recursive_roots.insert(canonical_or_raw(&manifest_root));
+            }
+        }
+        for root in &recursive_roots {
+            scan_kayo_dir_recursive(root.clone(), old_name, max_scan, &mut out, &mut seen)?;
+        }
+
+        let mut dirs = BTreeSet::new();
+        for dir in site_path
+            .parent()
+            .into_iter()
+            .chain(self.docs.values().filter_map(|o| o.link.path.as_deref().and_then(Path::parent)))
+            .filter(|d| !is_broad_dir(d))
+        {
+            let canon = canonical_or_raw(dir);
+            if !recursive_roots.iter().any(|r| canon.starts_with(r)) {
+                dirs.insert(canon);
             }
         }
         for dir in dirs {
@@ -1589,9 +1633,6 @@ impl WorkspaceEngine {
                 continue;
             };
             for entry in entries.flatten() {
-                if out.len() >= MAX_SCAN {
-                    return out;
-                }
                 let Ok(ft) = entry.file_type() else {
                     continue;
                 };
@@ -1599,11 +1640,11 @@ impl WorkspaceEngine {
                 if ft.is_file()
                     && path.extension().and_then(std::ffi::OsStr::to_str) == Some("kayo")
                 {
-                    out.push(path);
+                    push_kayo_candidate(path, old_name, max_scan, &mut out, &mut seen)?;
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     #[expect(
@@ -1667,10 +1708,12 @@ impl WorkspaceEngine {
             let (post_program, post_link) = if needs_linked
                 && let Some(path) = holder.link.path.as_deref()
             {
-                let (prog, _) = crate::lang::load_program_and_sources_confined(
+                let mode = load_mode_for_entry(path, self.confined_root.as_deref());
+                let (prog, sources) = crate::lang::load_program_and_sources_confined_with_mode(
                     path,
                     &post_overrides,
                     self.confined_root.as_deref(),
+                    mode,
                 )
                 .map_err(|err| {
                     format!(
@@ -1678,7 +1721,7 @@ impl WorkspaceEngine {
                         holder.uri
                     )
                 })?;
-                let link = workspace_link_for_loaded(path, &prog);
+                let link = workspace_link_for_loaded(path, &prog, &sources);
                 (prog, link)
             } else {
                 (post_partial.clone(), holder.link.clone())
@@ -1709,11 +1752,13 @@ impl WorkspaceEngine {
             let post_partial = edited_programs
                 .get(&disk.uri)
                 .ok_or_else(|| format!("missing edited program for `{}`", disk.uri))?;
+            let disk_mode = load_mode_for_entry(disk_path, self.confined_root.as_deref());
             let (pre_program, pre_link) = if program_has_imports(&pre_partial) {
-                let (prog, _) = crate::lang::load_program_and_sources_confined(
+                let (prog, sources) = crate::lang::load_program_and_sources_confined_with_mode(
                     disk_path,
                     &pre_overrides,
                     self.confined_root.as_deref(),
+                    disk_mode,
                 )
                 .map_err(|err| {
                     format!(
@@ -1721,7 +1766,7 @@ impl WorkspaceEngine {
                         disk.uri
                     )
                 })?;
-                let link = workspace_link_for_loaded(disk_path, &prog);
+                let link = workspace_link_for_loaded(disk_path, &prog, &sources);
                 (prog, link)
             } else {
                 let link = WorkspaceLink {
@@ -1733,10 +1778,11 @@ impl WorkspaceEngine {
             };
             let pre_resolved = resolve_program_index(&pre_program);
             let (post_program, post_link) = if program_has_imports(post_partial) {
-                let (prog, _) = crate::lang::load_program_and_sources_confined(
+                let (prog, sources) = crate::lang::load_program_and_sources_confined_with_mode(
                     disk_path,
                     &post_overrides,
                     self.confined_root.as_deref(),
+                    disk_mode,
                 )
                 .map_err(|err| {
                     format!(
@@ -1744,7 +1790,7 @@ impl WorkspaceEngine {
                         disk.uri
                     )
                 })?;
-                let link = workspace_link_for_loaded(disk_path, &prog);
+                let link = workspace_link_for_loaded(disk_path, &prog, &sources);
                 (prog, link)
             } else {
                 let link = WorkspaceLink {
@@ -2343,17 +2389,116 @@ fn program_has_imports(program: &Program) -> bool {
         .any(|item| matches!(item, TopItem::Import { .. } | TopItem::UseLawGroup(_)))
 }
 
-fn workspace_link_for_loaded(entry: &Path, program: &Program) -> WorkspaceLink {
-    let base = entry.parent().unwrap_or_else(|| Path::new("."));
-    let root = entry
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("main")
-        .to_owned();
+fn push_kayo_candidate(
+    path: PathBuf,
+    old_name: &str,
+    max_scan: usize,
+    out: &mut Vec<PathBuf>,
+    seen: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let canon = canonical_or_raw(&path);
+    if !seen.insert(canon) {
+        return Ok(());
+    }
+    if out.len() >= max_scan {
+        return Err(format!(
+            "cannot safely rename `{old_name}`: workspace scan exceeded {max_scan} `.kayo` files; cannot prove no unopened importers exist"
+        ));
+    }
+    out.push(path);
+    Ok(())
+}
+
+fn scan_kayo_dir_recursive(
+    root: PathBuf,
+    old_name: &str,
+    max_scan: usize,
+    out: &mut Vec<PathBuf>,
+    seen: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                let skip = path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|n| n.starts_with('.') || matches!(n, "target" | "node_modules"));
+                if !skip {
+                    stack.push(path);
+                }
+            } else if ft.is_file()
+                && path.extension().and_then(std::ffi::OsStr::to_str) == Some("kayo")
+            {
+                push_kayo_candidate(path, old_name, max_scan, out, seen)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn enclosing_manifest_dir(entry: &Path, confined_root: Option<&Path>) -> Option<PathBuf> {
+    let canon_entry = canonical_or_raw(entry);
+    let canon_confined = confined_root.map(canonical_or_raw);
+    canon_entry
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| {
+            canon_confined
+                .as_deref()
+                .is_none_or(|root| dir.starts_with(root))
+        })
+        .find(|dir| dir.join("kayo.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+fn load_mode_for_entry(entry: &Path, confined_root: Option<&Path>) -> crate::lang::LoadMode {
+    let canon_entry = canonical_or_raw(entry);
+    let Some(manifest_dir) = enclosing_manifest_dir(&canon_entry, confined_root) else {
+        return crate::lang::LoadMode::World1;
+    };
+    let Ok(manifest) = crate::lang::manifest::KayoManifest::load(&manifest_dir) else {
+        return crate::lang::LoadMode::World1;
+    };
+    if manifest
+        .tools
+        .values()
+        .any(|p| canonical_or_raw(&manifest.root_dir.join(p)) == canon_entry)
+    {
+        crate::lang::LoadMode::Tool
+    } else {
+        crate::lang::LoadMode::World1
+    }
+}
+
+fn workspace_link_for_loaded(
+    entry: &Path,
+    program: &Program,
+    sources: &[crate::lang::LoadedSource],
+) -> WorkspaceLink {
+    let root = program
+        .modules
+        .last()
+        .map(|m| m.id.clone())
+        .or_else(|| sources.first().map(|s| s.module.clone()))
+        .unwrap_or_else(|| {
+            entry
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("main")
+                .to_owned()
+        });
     let mut module_files = BTreeMap::new();
-    for m in &program.modules {
-        if m.id != root && !m.id.contains("::") {
-            module_files.insert(m.id.clone(), canonical_or_raw(&base.join(&m.rel_path)));
+    for src in sources {
+        if src.module != root && !src.module.contains("::") {
+            module_files.insert(src.module.clone(), canonical_or_raw(&src.file));
         }
     }
     WorkspaceLink {
@@ -5969,6 +6114,9 @@ fn demo(x: Int) -> Int {
 
         fn write(&self, name: &str, text: &str) -> PathBuf {
             let path = self.0.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent dir");
+            }
             std::fs::write(&path, text).expect("write module");
             path
         }
@@ -8596,6 +8744,170 @@ fn make(p: P) -> P {
                 "pub fn g(x: Int) -> Int {\n    x + 1\n}\n\npub fn other(x: Int) -> Int {\n    g(x)\n}\n"
             );
             assert!(!ok.contains_key(&b_uri));
+        }
+    }
+
+    #[test]
+    fn rename_updates_crate_imports_in_both_directions_and_auto_selects_tool_mode() {
+        let ws = TempWorkspace::new("ide_m4_m3_tool_rename");
+        ws.write(
+            "dev-kit/kayo.toml",
+            "[package]\nname = \"dev-kit\"\nversion = \"0.1.0\"\nentry = \"src/kit.kayo\"\n",
+        );
+        ws.write("dev-kit/src/kit.kayo", "pub fn bonus() -> U64 { 5 }\n");
+        ws.write(
+            "app/kayo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dev-dependencies]\ndev-kit = { path = \"../dev-kit\" }\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        );
+        let lib_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+        let main_src = "import lib::{f};\npub fn m(x: U64) -> U64 { f(x) }\n";
+        let ide_src = "import crate::lib::{f};\nimport dev_kit::kit::{bonus};\npub fn run(x: U64) -> U64 {\n    f(x) + bonus()\n}\n";
+        let lib_path = ws.write("app/src/lib.kayo", lib_src);
+        let main_path = ws.write("app/src/main.kayo", main_src);
+        let ide_path = ws.write("app/tools/ide.kayo", ide_src);
+
+        let lib_uri = file_uri_from_path(&lib_path);
+        let main_uri = file_uri_from_path(&main_path);
+        let ide_uri = file_uri_from_path(&ide_path);
+
+        let mut engine = WorkspaceEngine::new();
+        engine.update_document(&lib_uri, lib_src.to_owned());
+        engine.update_document(&main_uri, main_src.to_owned());
+        let ide_snap = engine.update_document(&ide_uri, ide_src.to_owned());
+        assert!(
+            ide_snap.diagnostics.is_empty(),
+            "opening a [tools] entry importing a dev-dependency must succeed without dev-dep-in-world1: {:?}",
+            ide_snap.diagnostics
+        );
+        assert_eq!(
+            ide_snap.link.module_files.get("lib"),
+            Some(&canonical_or_raw(&lib_path)),
+            "crate::lib must map to real src/lib.kayo path"
+        );
+
+        // Direction 1: rename from src/lib.kayo updates lib, main, AND tools/ide.kayo
+        let edits_from_lib = engine
+            .rename_edits(&lib_uri, 1, 8, "h")
+            .expect("rename from src/lib.kayo must succeed");
+        assert!(edits_from_lib.contains_key(&lib_uri));
+        assert!(edits_from_lib.contains_key(&main_uri));
+        assert!(
+            edits_from_lib.contains_key(&ide_uri),
+            "rename from src/lib.kayo must also update open tools/ide.kayo importing crate::lib: {edits_from_lib:?}"
+        );
+        assert!(apply_edits(ide_src, &edits_from_lib[&ide_uri]).contains("import crate::lib::{h};"));
+        assert!(apply_edits(ide_src, &edits_from_lib[&ide_uri]).contains("h(x) + bonus()"));
+
+        // Direction 2: rename from tools/ide.kayo (on `f` at line 4, col 5) also succeeds!
+        let edits_from_ide = engine
+            .rename_edits(&ide_uri, 4, 5, "h")
+            .expect("rename from tools/ide.kayo must find src/lib.kayo and succeed");
+        assert!(edits_from_ide.contains_key(&lib_uri));
+        assert!(edits_from_ide.contains_key(&ide_uri));
+    }
+
+    #[test]
+    fn closed_importer_checks_catch_crate_entry_facade_subdir_and_truncation() {
+        // Case 1 & 3: `WorkspaceEngine::new()` (no confined_root!) + closed `tools/ide.kayo`
+        // using `import crate::{f}` (bare entry import).
+        {
+            let ws = TempWorkspace::new("ide_m5_entry_import");
+            ws.write(
+                "app/kayo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+                 [tools]\nide = \"tools/ide.kayo\"\n",
+            );
+            let main_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+            let main_path = ws.write("app/src/main.kayo", main_src);
+            ws.write(
+                "app/tools/ide.kayo",
+                "import crate::{f};\npub fn run(x: U64) -> U64 { f(x) }\n",
+            );
+            let main_uri = file_uri_from_path(&main_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&main_uri, main_src.to_owned());
+            let err = engine
+                .rename_edits(&main_uri, 1, 8, "h")
+                .expect_err("closed tools/ide.kayo with `import crate::{f}` must block rename");
+            assert!(err.contains("unopened file"), "unexpected error: {err}");
+        }
+
+        // Case 2: Open facade `tools/facade.kayo` with `pub import crate::main::{f}` + closed
+        // `tools/user.kayo` importing `facade::{f}`.
+        {
+            let ws = TempWorkspace::new("ide_m5_open_facade");
+            ws.write(
+                "app/kayo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n",
+            );
+            let main_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+            let facade_src = "pub import crate::main::{f};\n";
+            let main_path = ws.write("app/src/main.kayo", main_src);
+            let facade_path = ws.write("app/tools/facade.kayo", facade_src);
+            ws.write(
+                "app/tools/user.kayo",
+                "import facade::{f};\npub fn use_it(x: U64) -> U64 { f(x) }\n",
+            );
+            let main_uri = file_uri_from_path(&main_path);
+            let facade_uri = file_uri_from_path(&facade_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&main_uri, main_src.to_owned());
+            engine.update_document(&facade_uri, facade_src.to_owned());
+            let err = engine
+                .rename_edits(&main_uri, 1, 8, "h")
+                .expect_err("closed importer of open `pub import crate::main::{f}` facade must block rename");
+            assert!(err.contains("unopened file"), "unexpected error: {err}");
+        }
+
+        // Case 3b: Closed `tools/ide.kayo` with `import crate::main::{f}` under plain `WorkspaceEngine::new()`.
+        {
+            let ws = TempWorkspace::new("ide_m5_subdir_no_confined_root");
+            ws.write(
+                "app/kayo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n",
+            );
+            let main_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+            let main_path = ws.write("app/src/main.kayo", main_src);
+            ws.write(
+                "app/tools/ide.kayo",
+                "import crate::main::{f};\npub fn run(x: U64) -> U64 { f(x) }\n",
+            );
+            let main_uri = file_uri_from_path(&main_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&main_uri, main_src.to_owned());
+            let err = engine
+                .rename_edits(&main_uri, 1, 8, "h")
+                .expect_err("plain WorkspaceEngine::new() must scan enclosing manifest root and catch tools/ide.kayo");
+            assert!(err.contains("unopened file"), "unexpected error: {err}");
+        }
+
+        // Case 4: Scan truncation refuses rename instead of returning a partial list silently.
+        {
+            let ws = TempWorkspace::new("ide_m5_scan_truncation");
+            ws.write(
+                "app/kayo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n",
+            );
+            let main_path = ws.write("app/src/main.kayo", "pub fn f(x: U64) -> U64 { x }\n");
+            ws.write("app/src/a.kayo", "pub fn a() -> U64 { 1 }\n");
+            ws.write("app/src/b.kayo", "pub fn b() -> U64 { 2 }\n");
+            let engine = WorkspaceEngine::new();
+            let err = engine
+                .collect_closed_kayo_candidates_with_limit(&main_path, "f", 2)
+                .expect_err("exceeding max_scan must refuse instead of silently truncating");
+            assert!(err.contains("exceeded 2"), "unexpected error: {err}");
+            assert_eq!(
+                engine
+                    .collect_closed_kayo_candidates_with_limit(&main_path, "f", 3)
+                    .expect("exact limit succeeds")
+                    .len(),
+                3
+            );
         }
     }
 }

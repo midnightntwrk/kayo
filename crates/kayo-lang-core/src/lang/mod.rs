@@ -177,6 +177,32 @@ fn load_and_elaborate_with_options(
     confined_root: Option<&Path>,
     mode: LoadMode,
 ) -> Result<(Program, CoreProgram), LangError> {
+    let (program, _, core) = load_and_elaborate_with_sources_options(
+        entry,
+        overrides,
+        build_smt_plan,
+        confined_root,
+        mode,
+    )?;
+    Ok((program, core))
+}
+
+pub(crate) fn load_and_elaborate_with_sources_confined_and_mode(
+    entry: &Path,
+    overrides: &Overrides,
+    confined_root: Option<&Path>,
+    mode: LoadMode,
+) -> Result<(Program, Vec<LoadedSource>, CoreProgram), LangError> {
+    load_and_elaborate_with_sources_options(entry, overrides, true, confined_root, mode)
+}
+
+fn load_and_elaborate_with_sources_options(
+    entry: &Path,
+    overrides: &Overrides,
+    build_smt_plan: bool,
+    confined_root: Option<&Path>,
+    mode: LoadMode,
+) -> Result<(Program, Vec<LoadedSource>, CoreProgram), LangError> {
     let (program, loaded_sources) =
         load_program_and_sources_confined_with_mode(entry, overrides, confined_root, mode)?;
     let core = check::check_and_elaborate_with_options(&program, build_smt_plan)
@@ -191,7 +217,7 @@ fn load_and_elaborate_with_options(
                     .into_owned()
             })
         })?;
-    Ok((program, core))
+    Ok((program, loaded_sources, core))
 }
 
 /// `module::name` display form of an owner-qualified declaration.
@@ -216,9 +242,9 @@ fn diagnostic_name(program: &Program, source: &str, canonical: &str) -> String {
 }
 
 /// Source text of one loaded module.
-struct LoadedSource {
-    module: String,
-    file: std::path::PathBuf,
+pub(crate) struct LoadedSource {
+    pub(crate) module: String,
+    pub(crate) file: std::path::PathBuf,
     path: String,
     text: String,
     package_aliases: std::collections::BTreeMap<String, String>,
@@ -351,6 +377,47 @@ struct ResolvedImport {
     path: std::path::PathBuf,
 }
 
+fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
+    if is_virtual_embedded_path(path) {
+        return path.to_path_buf();
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+/// Resolves an `import [package::]module` written inside `importer_file` to its target file path
+/// using the module loader's exact resolution rules.
+pub(crate) fn resolve_import_path_for_file(
+    importer_file: &Path,
+    package: Option<&str>,
+    module: &str,
+    confined_root: Option<&Path>,
+    mode: LoadMode,
+) -> Option<std::path::PathBuf> {
+    let canon_root = confined_root.map(canonicalize_existing_prefix);
+    let base_dir = importer_file.parent().unwrap_or_else(|| Path::new("."));
+    let importer_canon = canonicalize_existing_prefix(importer_file);
+    let mut packages = PackageLoader::new(importer_file, canon_root, mode);
+    let importer_id = packages.root_package_module_id(&importer_canon);
+    import_target(
+        &importer_id,
+        package,
+        module,
+        base_dir,
+        &mut packages,
+        Span::new(0, 0, 1, 1),
+    )
+    .ok()
+    .map(|r| r.path)
+}
+
 /// Module id and source path of `import [package::]module` written in loader module `importer`
 /// (whose own source directory is `base_dir`), along with the canonicalized `(package, module)`
 /// spelling to store on the AST import node.
@@ -378,19 +445,43 @@ fn import_target(
             if let Some(resolved) = packages.try_crate_entry_target(importer, span)? {
                 return Ok(resolved);
             }
-            Ok(ResolvedImport {
-                target_id: resolve::qualified_module_id(importer, None, module),
-                package: None,
-                module: module.to_owned(),
-                path: base_dir.join(format!("{module}.kayo")),
-            })
+            let path = base_dir.join(format!("{module}.kayo"));
+            if importer.contains("::") {
+                Ok(ResolvedImport {
+                    target_id: resolve::qualified_module_id(importer, None, module),
+                    package: None,
+                    module: module.to_owned(),
+                    path,
+                })
+            } else {
+                let id = packages.root_package_module_id(&path);
+                Ok(ResolvedImport {
+                    target_id: id.clone(),
+                    package: None,
+                    module: id,
+                    path,
+                })
+            }
         }
-        None => Ok(ResolvedImport {
-            target_id: resolve::qualified_module_id(importer, None, module),
-            package: None,
-            module: module.to_owned(),
-            path: base_dir.join(format!("{module}.kayo")),
-        }),
+        None => {
+            let path = base_dir.join(format!("{module}.kayo"));
+            if importer.contains("::") {
+                Ok(ResolvedImport {
+                    target_id: resolve::qualified_module_id(importer, None, module),
+                    package: None,
+                    module: module.to_owned(),
+                    path,
+                })
+            } else {
+                let id = packages.root_package_module_id(&path);
+                Ok(ResolvedImport {
+                    target_id: id.clone(),
+                    package: None,
+                    module: id,
+                    path,
+                })
+            }
+        }
     }
 }
 
@@ -535,6 +626,8 @@ fn load_program_and_sources_confined_with_mode(
     ensure_path_confined(entry, canon_root.as_deref(), Span::new(0, 0, 1, 1))?;
     let mut visited = BTreeSet::new();
     let mut visiting = BTreeSet::new();
+    let mut loaded_ids: std::collections::BTreeMap<String, std::path::PathBuf> =
+        std::collections::BTreeMap::new();
     let mut merged_items = Vec::new();
     let mut modules = Vec::new();
     let mut loaded_sources: Vec<LoadedSource> = Vec::new();
@@ -548,9 +641,10 @@ fn load_program_and_sources_confined_with_mode(
     let entry_display = entry.display().to_string();
     let mut root =
         parse_program(&src).map_err(|e| e.with_source(entry_display.clone(), src.clone()))?;
-    let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+    let root_canon = canonicalize_existing_prefix(entry);
     let mut packages = PackageLoader::new(entry, canon_root.clone(), mode);
-    let root_id = packages.root_module_id(&root_canon);
+    let root_id = packages.root_package_module_id(&root_canon);
+    loaded_ids.insert(root_id.clone(), root_canon.clone());
     loaded_sources.push(LoadedSource {
         module: root_id.clone(),
         file: entry.to_path_buf(),
@@ -576,6 +670,7 @@ fn load_program_and_sources_confined_with_mode(
         base_dir,
         &mut visiting,
         &mut visited,
+        &mut loaded_ids,
         &mut merged_items,
         &mut modules,
         &mut loaded_sources,
@@ -705,6 +800,7 @@ fn collect_imports(
     base_dir: &Path,
     visiting: &mut BTreeSet<std::path::PathBuf>,
     visited: &mut BTreeSet<std::path::PathBuf>,
+    loaded_ids: &mut std::collections::BTreeMap<String, std::path::PathBuf>,
     out_items: &mut Vec<TopItem>,
     out_modules: &mut Vec<ModuleInfo>,
     loaded_sources: &mut Vec<LoadedSource>,
@@ -764,7 +860,22 @@ fn collect_imports(
         }
         ensure_path_confined(&mod_path, confined_root, span)
             .map_err(|e| e.with_source(current_path, current_src))?;
-        let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
+        let canon = canonicalize_existing_prefix(&mod_path);
+        if let Some(existing) = loaded_ids.get(&target_id)
+            && existing != &canon
+        {
+            return Err(LangError::refusal(
+                "module-id-collision",
+                span,
+                format!(
+                    "module id `{target_id}` resolves to two different files: `{}` and `{}`",
+                    existing.display(),
+                    canon.display()
+                ),
+            )
+            .with_source(current_path, current_src));
+        }
+        loaded_ids.insert(target_id.clone(), canon.clone());
         if visiting.contains(&canon) {
             return Err(LangError::refusal(
                 "import-cycle",
@@ -795,6 +906,7 @@ fn collect_imports(
                 sub_dir,
                 visiting,
                 visited,
+                loaded_ids,
                 out_items,
                 out_modules,
                 loaded_sources,
@@ -871,7 +983,7 @@ struct PackageLoader {
     confined_root: Option<std::path::PathBuf>,
     mode: LoadMode,
     workspace: Option<manifest::KayoWorkspace>,
-    used_virtual_pkgs: BTreeSet<&'static str>,
+    used_virtual_pkgs: std::collections::BTreeMap<String, &'static EmbeddedVirtualPkg>,
 }
 
 impl PackageLoader {
@@ -881,12 +993,12 @@ impl PackageLoader {
             confined_root,
             mode,
             workspace: None,
-            used_virtual_pkgs: BTreeSet::new(),
+            used_virtual_pkgs: std::collections::BTreeMap::new(),
         }
     }
 
     fn enclosing_manifest(&self) -> Option<manifest::KayoManifest> {
-        let entry = std::fs::canonicalize(&self.entry).unwrap_or_else(|_| self.entry.clone());
+        let entry = canonicalize_existing_prefix(&self.entry);
         entry
             .ancestors()
             .skip(1)
@@ -907,33 +1019,33 @@ impl PackageLoader {
             })
     }
 
-    fn root_module_id(&self, root_canon: &Path) -> String {
-        let stem = self
-            .entry
+    fn root_package_module_id(&self, path: &Path) -> String {
+        let canon = canonicalize_existing_prefix(path);
+        let stem = canon
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("main");
-        if self.mode == LoadMode::Tool
-            && let Some(m) = self.enclosing_manifest()
-        {
-            let candidate = m.module_dir().join(format!("{stem}.kayo"));
-            if candidate.is_file() {
-                let candidate_canon = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-                if candidate_canon != root_canon {
-                    let root_dir = std::fs::canonicalize(&m.root_dir)
-                        .unwrap_or_else(|_| m.root_dir.clone());
-                    if let Ok(rel) = root_canon.strip_prefix(&root_dir) {
-                        let without_ext = rel.with_extension("");
-                        let normalized = without_ext
-                            .components()
-                            .map(|c| c.as_os_str().to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        if !normalized.is_empty() {
-                            return normalized;
-                        }
-                    }
+        if let Some(m) = self.enclosing_manifest() {
+            let mod_dir = canonicalize_existing_prefix(&m.module_dir());
+            if canon.parent() == Some(mod_dir.as_path()) {
+                return stem.to_owned();
+            }
+            let root_dir = canonicalize_existing_prefix(&m.root_dir);
+            if let Ok(rel) = canon.strip_prefix(&root_dir) {
+                let without_ext = rel.with_extension("");
+                let normalized = without_ext
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !normalized.is_empty() {
+                    return normalized;
                 }
+            }
+            let without_ext = canon.with_extension("");
+            let normalized = without_ext.to_string_lossy().into_owned();
+            if !normalized.is_empty() {
+                return normalized;
             }
         }
         stem.to_owned()
@@ -1050,13 +1162,10 @@ impl PackageLoader {
                     .map(|(name, pkg)| (name.clone(), id(&pkg.manifest))),
             );
         }
-        for vpkg in EMBEDDED_VIRTUAL_PKGS {
-            if self.used_virtual_pkgs.contains(vpkg.ident)
-                && used.contains(vpkg.ident)
-                && !out.iter().any(|(name, _)| name == vpkg.ident)
-            {
+        for (loader_id, vpkg) in &self.used_virtual_pkgs {
+            if used.contains(loader_id.as_str()) && !out.iter().any(|(name, _)| name == loader_id) {
                 out.push((
-                    vpkg.ident.to_owned(),
+                    loader_id.clone(),
                     PackageId {
                         name: vpkg.name.to_owned(),
                         version: vpkg.version.to_owned(),
@@ -1084,10 +1193,10 @@ impl PackageLoader {
                 }
             }
         }
-        for &ident in &self.used_virtual_pkgs {
+        for (loader_id, vpkg) in &self.used_virtual_pkgs {
             aliases
-                .entry(ident.to_owned())
-                .or_insert_with(|| ident.to_owned());
+                .entry(vpkg.ident.to_owned())
+                .or_insert_with(|| loader_id.clone());
         }
         aliases
     }
@@ -1102,6 +1211,7 @@ impl PackageLoader {
         span: Span,
     ) -> Result<(String, std::path::PathBuf), LangError> {
         if let Some(vpkg) = EMBEDDED_VIRTUAL_PKGS.iter().find(|p| p.ident == pkg) {
+            let mut ws_occupies_ident = false;
             if let Some(ws) = self.try_workspace(span)? {
                 let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
                 let importer_pkg = if importer_pkg.is_empty() {
@@ -1119,9 +1229,12 @@ impl PackageLoader {
                 {
                     return Err(dev_dep_in_world1_error(importer_pkg, pkg, dev_key, span));
                 }
-                if let Some(dep) = ws.packages.get(vpkg.ident) {
+                if is_reachable_via_world1_deps(ws, vpkg.ident)
+                    && let Some(dep) = ws.packages.get(vpkg.ident)
+                {
                     return Ok((vpkg.ident.to_owned(), dep.manifest.module_dir()));
                 }
+                ws_occupies_ident = ws.packages.contains_key(vpkg.ident);
             }
             if module != vpkg.module {
                 return Err(LangError::Io {
@@ -1132,11 +1245,13 @@ impl PackageLoader {
                     ),
                 });
             }
-            self.used_virtual_pkgs.insert(vpkg.ident);
-            return Ok((
-                vpkg.ident.to_owned(),
-                std::path::PathBuf::from(vpkg.virtual_dir),
-            ));
+            let loader_pkg_id = if ws_occupies_ident {
+                format!("__embedded_{}", vpkg.ident)
+            } else {
+                vpkg.ident.to_owned()
+            };
+            self.used_virtual_pkgs.insert(loader_pkg_id.clone(), vpkg);
+            return Ok((loader_pkg_id, std::path::PathBuf::from(vpkg.virtual_dir)));
         }
         let ws = self.workspace(span)?;
         let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
@@ -1160,6 +1275,34 @@ impl PackageLoader {
             detail: format!("package `{pkg}` is not a declared dependency"),
         })
     }
+}
+
+fn is_reachable_via_world1_deps(ws: &manifest::KayoWorkspace, target_pkg: &str) -> bool {
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&str> = Vec::new();
+    if let Some(root) = ws.packages.get(ws.root.as_str()) {
+        for key in root.manifest.dependencies.keys() {
+            let ident = manifest::import_ident(key);
+            if let Some(dep_id) = root.dependencies.get(&ident)
+                && visited.insert(dep_id.as_str())
+            {
+                stack.push(dep_id.as_str());
+            }
+        }
+    }
+    while let Some(pkg_id) = stack.pop() {
+        if pkg_id == target_pkg {
+            return true;
+        }
+        if let Some(pkg) = ws.packages.get(pkg_id) {
+            for dep_id in pkg.dependencies.values() {
+                if visited.insert(dep_id.as_str()) {
+                    stack.push(dep_id.as_str());
+                }
+            }
+        }
+    }
+    false
 }
 
 fn dev_dep_in_world1_error(importer_pkg: &str, pkg: &str, dev_key: &str, span: Span) -> LangError {
@@ -2036,5 +2179,91 @@ mod tests {
                 .expect("tools/main.kayo must not collide with src/main.kayo");
         let ids: Vec<&str> = program.modules.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["main", "tools/main"]);
+    }
+
+    #[test]
+    fn crate_helper_and_tool_local_helper_have_distinct_module_ids_and_values() {
+        let ws = TempWorkspace::new("distinct-helper-ids");
+        ws.write(
+            "app/kayo.toml",
+            "[package]\nname = \"helper-app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        );
+        ws.write("app/src/helper.kayo", "pub fn both() -> U64 { 111 }\n");
+        ws.write(
+            "app/src/main.kayo",
+            "import helper::{both};\npub fn from_main() -> U64 { both() }\n",
+        );
+        ws.write("app/tools/helper.kayo", "pub fn both() -> U64 { 222 }\n");
+        let tool_entry = ws.write(
+            "app/tools/ide.kayo",
+            "import crate::main::{from_main};\n\
+             import helper::{both};\n\
+             const CHECK_MAIN: U64 = if from_main() == 111 { 1 } else { unconstrained<U64>() };\n\
+             const CHECK_TOOL: U64 = if both() == 222 { 1 } else { unconstrained<U64>() };\n\
+             pub fn main_val() -> U64 { from_main() }\n\
+             pub fn tool_val() -> U64 { both() }\n",
+        );
+
+        let (program, _core) =
+            load_and_elaborate_with_mode(&tool_entry, &BTreeMap::new(), LoadMode::Tool)
+                .expect("tools/ide.kayo must keep src/helper (111) and tools/helper (222) distinct");
+        let ids: Vec<&str> = program.modules.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"helper"), "src/helper must keep id `helper`: {ids:?}");
+        assert!(
+            ids.contains(&"tools/helper"),
+            "tools/helper must have distinct id `tools/helper`: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn root_dev_dep_does_not_override_world1_dependency_virtual_pkg() {
+        let ws = TempWorkspace::new("dev-dep-virtual-isolation");
+        ws.write(
+            "fake-dap/kayo.toml",
+            "[package]\nname = \"kayo-dap\"\nversion = \"9.9.9\"\nentry = \"src/dap.kayo\"\n",
+        );
+        ws.write(
+            "fake-dap/src/dap.kayo",
+            "pub struct DapLocal { name: Str, value: Str, ty: Option<Str> }\n\
+             pub fn all_locals_named(xs: List<DapLocal>) -> Bool { false }\n",
+        );
+        ws.write(
+            "lib/kayo.toml",
+            "[package]\nname = \"w1-lib\"\nversion = \"0.1.0\"\nentry = \"src/m.kayo\"\n",
+        );
+        ws.write(
+            "lib/src/m.kayo",
+            "import kayo_dap::dap::{DapLocal, all_locals_named};\n\
+             pub fn go(x: U64) -> Bool {\n\
+                 all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None }])\n\
+             }\n",
+        );
+        ws.write(
+            "app/kayo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dependencies]\nw1-lib = { path = \"../lib\" }\n\n\
+             [dev-dependencies]\nkayo-dap = { path = \"../fake-dap\" }\n\n\
+             [tools]\nt = \"tools/t.kayo\"\n",
+        );
+        let main_entry = ws.write(
+            "app/src/main.kayo",
+            "import w1_lib::m::{go};\n\
+             const W1_ASSERT_TRUE: U64 = if go(1) { 1 } else { unconstrained<U64>() };\n\
+             pub fn entry_go(x: U64) -> Bool { go(x) }\n",
+        );
+        let tool_entry = ws.write(
+            "app/tools/t.kayo",
+            "import crate::main::{entry_go};\n\
+             import kayo_dap::dap::{DapLocal, all_locals_named};\n\
+             const TOOL_W1_ASSERT_TRUE: U64 = if entry_go(1) { 1 } else { unconstrained<U64>() };\n\
+             const TOOL_DEV_ASSERT_FALSE: U64 = if !all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None }]) { 1 } else { unconstrained<U64>() };\n\
+             pub fn check_both() -> Bool { entry_go(1) }\n",
+        );
+
+        load_and_elaborate_with_mode(&main_entry, &BTreeMap::new(), LoadMode::World1)
+            .expect("World-1 load evaluates embedded kayo_dap to true");
+        load_and_elaborate_with_mode(&tool_entry, &BTreeMap::new(), LoadMode::Tool)
+            .expect("Tool load keeps World-1 dep on embedded kayo_dap (true) while tool sees root dev-dep (false)");
     }
 }

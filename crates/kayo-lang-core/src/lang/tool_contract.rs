@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Canonical tool handler contracts, effect contract/law digests, and handler extraction.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 use crate::lang::ast::{AdmittedStates, ConstNatExpr, DeclModules, DeclNamespace, Program};
 use crate::lang::core_hash::{CoreDigestTable, QualKey};
 use crate::lang::core_ir::{
-    CoreGenericParam, CoreProgram, HookDecl, HookFnSig, IfaceKind, TypeExpr,
+    CoreGenericParam, CoreProgram, EnumDecl, FnOrigin, HookDecl, HookFnSig, IfaceKind, Linearity,
+    StructDecl, TypeExpr, VariantKind,
 };
+pub use crate::lang::core_ir::synthesized_tool_fn_name;
 use crate::lang::hash::CanonSink;
 
 const DOMAIN_TOOL_EFFECT_CONTRACT: &[u8] = b"kayo-dsl:v1:tool-effect-contract\0";
-const CONTRACT_DIGEST_VERSION: u32 = 1;
+const CONTRACT_DIGEST_VERSION: u32 = 2;
 const LOCAL_PACKAGE_NAME: &str = "<local>";
 const LOCAL_PACKAGE_VERSION: &str = "0.0.0";
 
@@ -27,10 +29,12 @@ pub struct EffectContractId {
     pub version: String,
     /// Effect declaration name (source spelling).
     pub effect: String,
-    /// Canonical BLAKE3 hex digest over only the effect's name, generic arity, and ordered
-    /// `(fn_name, param_types, ret_ty)` signatures (laws excluded for wire/ABI compatibility).
+    /// Canonical BLAKE3 hex digest over the effect's name, generic arity, ordered
+    /// `(fn_name, param_types, ret_ty)` signatures, and transitive structural layout closure of
+    /// every referenced user-defined `struct`/`enum` (laws excluded for wire/ABI compatibility).
     pub contract_digest: String,
-    /// Full semantic BLAKE3 hex digest from `DefDigest.semantic` (includes effect laws).
+    /// Full transitive BLAKE3 hex digest from `DefDigest.transitive` (includes effect laws and
+    /// all transitive law helpers).
     pub law_digest: String,
 }
 
@@ -63,19 +67,29 @@ pub struct ToolHandlerInfo {
     pub rules: Vec<ToolRuleInfo>,
 }
 
-/// Computes the canonical BLAKE3 hex `contract_digest` for an `effect` declaration over only its
-/// source name, generic arity, and ordered `(fn_name, param_types, ret_ty)` signatures.
+/// Computes the canonical BLAKE3 hex `contract_digest` for an `effect` declaration over its
+/// source name, generic arity, ordered `(fn_name, param_types, ret_ty)` signatures, and the
+/// transitive structural layout closure of every user-defined `struct`/`enum` referenced by those
+/// signatures.
 #[must_use]
-pub fn compute_effect_contract_digest(hook: &HookDecl, decl_modules: &DeclModules) -> String {
+pub fn compute_effect_contract_digest(hook: &HookDecl, core: &CoreProgram) -> String {
+    let decl_modules = &core.decl_modules;
     let mut sink = CanonSink::with_version(DOMAIN_TOOL_EFFECT_CONTRACT, CONTRACT_DIGEST_VERSION);
     let source_name = decl_modules.source_name(&hook.name);
     sink.write_str(source_name.as_ref());
     sink.write_usize(hook.generic_params.len());
     let ty_params = build_generic_param_index(&hook.generic_params);
     sink.write_usize(hook.fns.len());
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
     for sig in &hook.fns {
         encode_contract_fn_sig(&mut sink, sig, &ty_params, decl_modules);
+        for p in &sig.params {
+            collect_named_types(&p.ty, &ty_params, &mut visited, &mut queue);
+        }
+        collect_named_types(&sig.ret_ty, &ty_params, &mut visited, &mut queue);
     }
+    encode_contract_type_closure(&mut sink, core, &mut visited, &mut queue);
     sink.finish().to_string()
 }
 
@@ -88,10 +102,10 @@ pub fn effect_contract_id(
 ) -> EffectContractId {
     let (package, version) = resolve_effect_package(&hook.name, &core.decl_modules);
     let effect = core.decl_modules.source_name(&hook.name).into_owned();
-    let contract_digest = compute_effect_contract_digest(hook, &core.decl_modules);
+    let contract_digest = compute_effect_contract_digest(hook, core);
     let law_digest = digests
         .get(&(DeclNamespace::Effect, hook.name.clone()))
-        .map_or_else(|| contract_digest.clone(), |d| d.semantic.to_string());
+        .map_or_else(|| contract_digest.clone(), |d| d.transitive.to_string());
     EffectContractId {
         package,
         version,
@@ -120,7 +134,12 @@ pub fn extract_tool_handlers(
         owned_digests = core.digest_table();
         &owned_digests
     };
-    let synth_fns: BTreeSet<&str> = core.fns.iter().map(|f| f.name.as_str()).collect();
+    let synth_fns: BTreeSet<&str> = core
+        .fns
+        .iter()
+        .filter(|f| f.origin == FnOrigin::Synthesized)
+        .map(|f| f.name.as_str())
+        .collect();
     let hooks_by_name: BTreeMap<&str, &HookDecl> = core
         .hooks
         .iter()
@@ -154,7 +173,7 @@ pub fn extract_tool_handlers(
                 continue;
             }
             let synthetic_fn = if stateless {
-                let candidate = format!("__tool__{}__{}", m.name, r.name);
+                let candidate = synthesized_tool_fn_name(&m.name, &r.name);
                 synth_fns.contains(candidate.as_str()).then_some(candidate)
             } else {
                 None
@@ -442,6 +461,153 @@ fn encode_contract_type_expr(
     }
 }
 
+fn collect_named_types(
+    ty: &TypeExpr,
+    ty_params: &BTreeMap<String, u32>,
+    visited: &mut BTreeSet<String>,
+    queue: &mut VecDeque<String>,
+) {
+    match ty {
+        TypeExpr::Unit
+        | TypeExpr::Bool
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
+        | TypeExpr::Int
+        | TypeExpr::Str
+        | TypeExpr::Bytes
+        | TypeExpr::ConstNat(_) => {}
+        TypeExpr::Option(inner)
+        | TypeExpr::List(inner)
+        | TypeExpr::Trace(inner)
+        | TypeExpr::Set(inner)
+        | TypeExpr::Pool(inner)
+        | TypeExpr::MachineStates(inner, _) => {
+            collect_named_types(inner, ty_params, visited, queue);
+        }
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            collect_named_types(a, ty_params, visited, queue);
+            collect_named_types(b, ty_params, visited, queue);
+        }
+        TypeExpr::Named(name, args) => {
+            if !(args.is_empty() && ty_params.contains_key(name))
+                && visited.insert(name.clone())
+            {
+                queue.push_back(name.clone());
+            }
+            for arg in args {
+                collect_named_types(arg, ty_params, visited, queue);
+            }
+        }
+    }
+}
+
+fn encode_contract_type_closure(
+    sink: &mut CanonSink,
+    core: &CoreProgram,
+    visited: &mut BTreeSet<String>,
+    queue: &mut VecDeque<String>,
+) {
+    let structs_by_name: BTreeMap<&str, &StructDecl> = core
+        .structs
+        .iter()
+        .map(|s| (s.name.as_str(), s))
+        .collect();
+    let enums_by_name: BTreeMap<&str, &EnumDecl> = core
+        .enums
+        .iter()
+        .map(|e| (e.name.as_str(), e))
+        .collect();
+
+    let mut reached: Vec<String> = Vec::new();
+    while let Some(name) = queue.pop_front() {
+        if let Some(s) = structs_by_name.get(name.as_str()) {
+            reached.push(name);
+            let st_params = build_generic_param_index(&s.generic_params);
+            for f in &s.fields {
+                collect_named_types(&f.ty, &st_params, visited, queue);
+            }
+        } else if let Some(e) = enums_by_name.get(name.as_str()) {
+            reached.push(name);
+            let en_params = build_generic_param_index(&e.generic_params);
+            for v in &e.variants {
+                match &v.kind {
+                    VariantKind::Unit => {}
+                    VariantKind::Tuple(ts) => {
+                        for t in ts {
+                            collect_named_types(t, &en_params, visited, queue);
+                        }
+                    }
+                    VariantKind::Struct(fields) => {
+                        for f in fields {
+                            collect_named_types(&f.ty, &en_params, visited, queue);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    reached.sort_by(|a, b| {
+        core.decl_modules
+            .source_name(a)
+            .cmp(&core.decl_modules.source_name(b))
+            .then_with(|| a.cmp(b))
+    });
+
+    let decl_modules = &core.decl_modules;
+    sink.write_usize(reached.len());
+    for name in &reached {
+        if let Some(s) = structs_by_name.get(name.as_str()) {
+            sink.write_tag(1);
+            sink.write_str(decl_modules.source_name(&s.name).as_ref());
+            sink.write_tag(match s.linearity {
+                Linearity::Copyable => 0,
+                Linearity::Affine => 1,
+                Linearity::Linear => 2,
+            });
+            sink.write_usize(s.generic_params.len());
+            let st_params = build_generic_param_index(&s.generic_params);
+            sink.write_usize(s.fields.len());
+            for f in &s.fields {
+                sink.write_str(&f.name);
+                encode_contract_type_expr(sink, &f.ty, &st_params, decl_modules);
+            }
+        } else if let Some(e) = enums_by_name.get(name.as_str()) {
+            sink.write_tag(2);
+            sink.write_str(decl_modules.source_name(&e.name).as_ref());
+            sink.write_usize(e.generic_params.len());
+            let en_params = build_generic_param_index(&e.generic_params);
+            sink.write_usize(e.variants.len());
+            for v in &e.variants {
+                sink.write_str(&v.name);
+                match &v.kind {
+                    VariantKind::Unit => sink.write_tag(0),
+                    VariantKind::Tuple(ts) => {
+                        sink.write_tag(1);
+                        sink.write_usize(ts.len());
+                        for t in ts {
+                            encode_contract_type_expr(sink, t, &en_params, decl_modules);
+                        }
+                    }
+                    VariantKind::Struct(fields) => {
+                        sink.write_tag(2);
+                        sink.write_usize(fields.len());
+                        for f in fields {
+                            sink.write_str(&f.name);
+                            encode_contract_type_expr(sink, &f.ty, &en_params, decl_modules);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn encode_contract_admitted_states(sink: &mut CanonSink, states: &AdmittedStates) {
     sink.write_usize(states.len());
     for s in states.iter() {
@@ -530,14 +696,14 @@ pub machine ToyIde : IdeCore, IdeHoverProvider, IdeFormatProvider {
         assert_eq!(
             h.rules
                 .iter()
-                .map(|r| (r.name.as_str(), r.synthetic_fn.as_deref()))
+                .map(|r| (r.name.as_str(), r.synthetic_fn.clone()))
                 .collect::<Vec<_>>(),
             vec![
-                ("diag", Some("__tool__ToyIde__diag")),
-                ("symbols", Some("__tool__ToyIde__symbols")),
-                ("refs", Some("__tool__ToyIde__refs")),
-                ("hover", Some("__tool__ToyIde__hover")),
-                ("fmt", Some("__tool__ToyIde__fmt")),
+                ("diag", Some(synthesized_tool_fn_name("ToyIde", "diag"))),
+                ("symbols", Some(synthesized_tool_fn_name("ToyIde", "symbols"))),
+                ("refs", Some(synthesized_tool_fn_name("ToyIde", "refs"))),
+                ("hover", Some(synthesized_tool_fn_name("ToyIde", "hover"))),
+                ("fmt", Some(synthesized_tool_fn_name("ToyIde", "fmt"))),
             ]
         );
     }
@@ -676,7 +842,7 @@ pub machine StatefulCounter : Counter {
         assert!(pure.stateless);
         assert_eq!(
             pure.rules[0].synthetic_fn.as_deref(),
-            Some("__tool__PureCounter__bump")
+            Some(synthesized_tool_fn_name("PureCounter", "bump").as_str())
         );
         assert_eq!(
             pure.rules[0].params,
@@ -695,5 +861,65 @@ pub machine StatefulCounter : Counter {
         let back: Vec<ToolHandlerInfo> =
             serde_json::from_str(&json).expect("deserialize handlers");
         assert_eq!(handlers, back);
+    }
+
+    #[test]
+    fn law_digest_tracks_transitive_law_helpers_and_contract_digest_tracks_struct_layouts() {
+        let base_src = r"
+pub struct Payload { a: U64 }
+fn ok(v: U64) -> Bool { v > 5 }
+pub effect Gate {
+    fn run(x: U64) -> Payload;
+    law good: forall x: U64. ok(run(x).a);
+}
+fn good_run(x: U64) -> Payload { new Payload { a: 9 } }
+pub machine GateHandler : Gate {
+    rule run = good_run;
+}
+";
+        let mutated_helper_src = r"
+pub struct Payload { a: U64 }
+fn ok(v: U64) -> Bool { true }
+pub effect Gate {
+    fn run(x: U64) -> Payload;
+    law good: forall x: U64. ok(run(x).a);
+}
+fn good_run(x: U64) -> Payload { new Payload { a: 0 } }
+pub machine GateHandler : Gate {
+    rule run = good_run;
+}
+";
+        let mutated_layout_src = r#"
+pub struct Payload { a: Str, b: Bool }
+fn ok(v: Str) -> Bool { v == v }
+pub effect Gate {
+    fn run(x: U64) -> Payload;
+    law good: forall x: U64. ok(run(x).a);
+}
+fn good_run(x: U64) -> Payload { new Payload { a: "", b: true } }
+pub machine GateHandler : Gate {
+    rule run = good_run;
+}
+"#;
+        let (p_base, c_base) = parse_and_elaborate(base_src);
+        let (p_helper, c_helper) = parse_and_elaborate(mutated_helper_src);
+        let (p_layout, c_layout) = parse_and_elaborate(mutated_layout_src);
+
+        let e_base = &extract_tool_handlers("gate", &p_base, &c_base)[0].effects[0];
+        let e_helper = &extract_tool_handlers("gate", &p_helper, &c_helper)[0].effects[0];
+        let e_layout = &extract_tool_handlers("gate", &p_layout, &c_layout)[0].effects[0];
+
+        assert_eq!(
+            e_base.contract_digest, e_helper.contract_digest,
+            "mutating a law helper must preserve contract_digest"
+        );
+        assert_ne!(
+            e_base.law_digest, e_helper.law_digest,
+            "mutating a helper called by a law must change law_digest"
+        );
+        assert_ne!(
+            e_base.contract_digest, e_layout.contract_digest,
+            "mutating a referenced struct layout must change contract_digest"
+        );
     }
 }

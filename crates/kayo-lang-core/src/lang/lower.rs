@@ -2090,14 +2090,15 @@ pub(super) fn lower_to_core(
     rest_res?;
     core.fns = fns_res?;
     core.grammars = gram_res?;
-    synthesize_stateless_effect_tool_fns(&mut core);
+    synthesize_stateless_effect_tool_fns(&mut core)?;
     Ok(core)
 }
 
 /// For any stateless machine implementing at least one `IfaceKind::Effect`, lowers each unguarded
-/// rule `op` into a deterministic synthetic [`FnDecl`] named `__tool__<M>__<op>` so `CoreEval`,
-/// Native, and Wasm can invoke stateless tool rules through the standard `fn` pipeline.
-fn synthesize_stateless_effect_tool_fns(core: &mut CoreProgramData) {
+/// rule `op` into a deterministic synthetic [`FnDecl`] using the injective
+/// [`crate::lang::core_ir::synthesized_tool_fn_name`] encoding so `CoreEval`, Native, and Wasm can
+/// invoke stateless tool rules through the standard `fn` pipeline.
+fn synthesize_stateless_effect_tool_fns(core: &mut CoreProgramData) -> Result<(), LangError> {
     let mut existing: BTreeSet<String> = core.fns.iter().map(|f| f.name.clone()).collect();
     let mut synth: Vec<(FnDecl, Option<String>)> = Vec::new();
     for m in &core.machines {
@@ -2116,9 +2117,16 @@ fn synthesize_stateless_effect_tool_fns(core: &mut CoreProgramData) {
             {
                 continue;
             }
-            let fn_name = format!("__tool__{}__{}", m.name, r.name);
+            let fn_name = crate::lang::core_ir::synthesized_tool_fn_name(&m.name, &r.name);
             if !existing.insert(fn_name.clone()) {
-                continue;
+                return Err(LangError::refusal(
+                    "duplicate-core-function",
+                    Span::default(),
+                    format!(
+                        "synthesized tool function `{fn_name}` for `{}::{}` collides with an existing function",
+                        m.name, r.name
+                    ),
+                ));
             }
             let params: Vec<Param> = r
                 .input
@@ -2172,6 +2180,7 @@ fn synthesize_stateless_effect_tool_fns(core: &mut CoreProgramData) {
         }
         core.fns.push(f);
     }
+    Ok(())
 }
 
 /// Lowers a checked `refinement` `map = R;` naming a declared `relation` or `fn` to the named

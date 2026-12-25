@@ -744,7 +744,10 @@ machine ToyCrypto : Crypto {
                 .iter()
                 .find(|r| r.name == "fmt")
                 .and_then(|r| r.synthetic_fn.as_deref()),
-            Some("__tool__ToyIde__fmt")
+            Some(
+                kayo_lang_core::lang::tool_contract::synthesized_tool_fn_name("ToyIde", "fmt")
+                    .as_str()
+            )
         );
         let fmt_json = call_tool_rule_json(
             &ide.core,

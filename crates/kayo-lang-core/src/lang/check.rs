@@ -3821,6 +3821,17 @@ fn validate_else_clauses(
     has_emits: bool,
     pre: &PrePass,
 ) -> Result<(), LangError> {
+    if rule.name.starts_with(core_ir::SYNTH_TOOL_FN_PREFIX) {
+        return Err(LangError::refusal(
+            "reserved-tool-prefix",
+            rule.span,
+            format!(
+                "rule name `{}` uses the reserved `{}` prefix",
+                rule.name,
+                core_ir::SYNTH_TOOL_FN_PREFIX
+            ),
+        ));
+    }
     if rule.name.contains("__else") {
         return Err(LangError::refusal(
             "reserved-rule-suffix",
@@ -8672,7 +8683,7 @@ fn thru<T, H: Swap<T>>(h: H, x: T) -> (H, T) { let y = same(x); let p = sw(h, y)
 #[cfg(test)]
 mod tv2_01a_tests {
     use kayo_cas_core::v2::EdgeSet;
-    use crate::lang::core_ir::{DeclNamespace, FnOrigin, TypeExpr};
+    use crate::lang::core_ir::{self, DeclNamespace, FnOrigin, TypeExpr};
     use crate::lang::hash::canon_surface;
     use crate::lang::parser::parse_program;
     use crate::lang::span::LangError;
@@ -8796,8 +8807,8 @@ mod tv2_01a_tests {
         let f_op = core
             .fns
             .iter()
-            .find(|f| f.name == "__tool__ToyIde__op")
-            .expect("__tool__ToyIde__op synthesized");
+            .find(|f| f.name == core_ir::synthesized_tool_fn_name("ToyIde", "op"))
+            .expect("ToyIde::op synthesized");
         assert_eq!(f_op.origin, FnOrigin::Synthesized);
         assert_eq!(f_op.params.len(), 1);
         assert_eq!(f_op.params[0].ty, TypeExpr::Int);
@@ -8806,8 +8817,8 @@ mod tv2_01a_tests {
         let f_fmt = core
             .fns
             .iter()
-            .find(|f| f.name == "__tool__ToyIde__fmt")
-            .expect("__tool__ToyIde__fmt synthesized");
+            .find(|f| f.name == core_ir::synthesized_tool_fn_name("ToyIde", "fmt"))
+            .expect("ToyIde::fmt synthesized");
         assert_eq!(f_fmt.origin, FnOrigin::Synthesized);
         assert_eq!(f_fmt.params.len(), 1);
         assert_eq!(f_fmt.params[0].ty, TypeExpr::Str);
@@ -8816,8 +8827,8 @@ mod tv2_01a_tests {
         let f_shared = core
             .fns
             .iter()
-            .find(|f| f.name == "__tool__ToyIde__shared")
-            .expect("__tool__ToyIde__shared synthesized");
+            .find(|f| f.name == core_ir::synthesized_tool_fn_name("ToyIde", "shared"))
+            .expect("ToyIde::shared synthesized");
         assert_eq!(f_shared.origin, FnOrigin::Synthesized);
         assert_eq!(f_shared.ret_ty, TypeExpr::Int);
     }
@@ -8850,8 +8861,16 @@ mod tv2_01a_tests {
         );
         assert_eq!(m.abi_ifaces(&core).count(), 1);
         assert_eq!(m.effect_ifaces(&core).count(), 1);
-        assert!(core.fns.iter().any(|f| f.name == "__tool__Mixed__op"));
-        assert!(core.fns.iter().any(|f| f.name == "__tool__Mixed__step"));
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("Mixed", "op"))
+        );
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("Mixed", "step"))
+        );
     }
 
     #[test]
@@ -8973,11 +8992,35 @@ mod tv2_01a_tests {
         assert!(!get("WithHooks").is_stateless());
         assert!(!get("WithEmits").is_stateless());
 
-        assert!(core.fns.iter().any(|f| f.name == "__tool__PureTool__op"));
-        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithTape__op"));
-        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithStates__op"));
-        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithHooks__op"));
-        assert!(!core.fns.iter().any(|f| f.name == "__tool__WithEmits__op"));
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("PureTool", "op"))
+        );
+        assert!(
+            !core
+                .fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("WithTape", "op"))
+        );
+        assert!(
+            !core
+                .fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("WithStates", "op"))
+        );
+        assert!(
+            !core
+                .fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("WithHooks", "op"))
+        );
+        assert!(
+            !core
+                .fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("WithEmits", "op"))
+        );
     }
 
     #[test]
@@ -9048,8 +9091,8 @@ mod tv2_01a_tests {
         let synth_parse = core
             .fns
             .iter()
-            .find(|f| f.name == "__tool__ToyFmt__parse")
-            .expect("__tool__ToyFmt__parse");
+            .find(|f| f.name == core_ir::synthesized_tool_fn_name("ToyFmt", "parse"))
+            .expect("ToyFmt::parse");
         assert_eq!(
             synth_parse.ret_ty,
             TypeExpr::Option(Box::new(TypeExpr::Named("ToyDoc".to_owned(), vec![])))
@@ -9057,13 +9100,17 @@ mod tv2_01a_tests {
         let synth_unparse = core
             .fns
             .iter()
-            .find(|f| f.name == "__tool__ToyFmt__unparse")
-            .expect("__tool__ToyFmt__unparse");
+            .find(|f| f.name == core_ir::synthesized_tool_fn_name("ToyFmt", "unparse"))
+            .expect("ToyFmt::unparse");
         assert_eq!(
             synth_unparse.params[0].ty,
             TypeExpr::Named("ToyDoc".to_owned(), vec![])
         );
-        assert!(core.fns.iter().any(|f| f.name == "__tool__ToyFmt__fmt"));
+        assert!(
+            core.fns
+                .iter()
+                .any(|f| f.name == core_ir::synthesized_tool_fn_name("ToyFmt", "fmt"))
+        );
 
         // Type mismatch on substituted Ast (`Option<U8>` vs `Option<ToyDoc>`)
         let explicit_mismatch = r#"
@@ -9138,5 +9185,74 @@ mod tv2_01a_tests {
             refusal(elaborate(hook_bind)),
             "generic-effect-call-unsupported"
         );
+    }
+
+    #[test]
+    fn reserved_tool_prefix_refused_and_injective_names_do_not_collide() {
+        let user_fn = r"
+            pub effect E {
+                fn op(x: U64) -> U64;
+                law ident: forall x: U64. op(x) == x;
+            }
+            fn __tool__T__op(x: U64) -> U64 { x }
+            pub machine T : E {
+                rule op(x: U64) -> U64 = 999;
+            }
+        ";
+        assert_eq!(refusal(elaborate(user_fn)), "reserved-tool-prefix");
+
+        let user_struct = "struct __tool__Payload { x: U64 }";
+        assert_eq!(refusal(elaborate(user_struct)), "reserved-tool-prefix");
+
+        let user_rule = r"
+            machine M {
+                rule __tool__bad(x: U64) -> U64 = x;
+            }
+        ";
+        assert_eq!(refusal(elaborate(user_rule)), "reserved-tool-prefix");
+
+        let double_underscore = r"
+            pub effect E1 { fn b__c(x: U64) -> U64; }
+            pub effect E2 { fn c(x: U64) -> U64; }
+            pub machine A : E1 { rule b__c(x: U64) -> U64 = x; }
+            pub machine A__b : E2 { rule c(x: U64) -> U64 = 999; }
+        ";
+        let core = elaborate(double_underscore).expect("distinct synthetic tool names");
+        let name_a = core_ir::synthesized_tool_fn_name("A", "b__c");
+        let name_ab = core_ir::synthesized_tool_fn_name("A__b", "c");
+        assert_ne!(name_a, name_ab);
+        assert!(core.synthesized_tool_fn("A", "b__c").is_some());
+        assert!(core.synthesized_tool_fn("A__b", "c").is_some());
+    }
+
+    #[test]
+    fn reserved_builtin_syntax_arena_refused_and_user_span_fields_respected() {
+        let user_arena = "struct SyntaxArena { root: Str }";
+        assert_eq!(refusal(elaborate(user_arena)), "reserved-builtin-type");
+
+        let user_arena_enum = "enum SyntaxArena { Empty }";
+        assert_eq!(refusal(elaborate(user_arena_enum)), "reserved-builtin-type");
+
+        let user_span = r#"
+            struct Span { start: Str, end: Str }
+            fn get_start(s: Span) -> Str { s.start }
+        "#;
+        elaborate(user_span).expect("user-defined struct Span keeps its own field types");
+    }
+
+    #[test]
+    fn generic_effect_law_type_param_shadows_same_named_struct_in_same_module() {
+        let src = r"
+            pub struct T { v: U64 }
+            pub effect E<T> {
+                fn a(x: T) -> T;
+                law ident: forall x: T. a(x) == x;
+            }
+            fn id_t(x: T) -> T { x }
+            pub machine M : E<T> {
+                rule a = id_t;
+            }
+        ";
+        elaborate(src).expect("effect type param T must shadow same-module struct T inside laws");
     }
 }

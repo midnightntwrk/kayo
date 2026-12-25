@@ -1487,7 +1487,7 @@ mod cancel_tests {
         let eval = super::PreparedProgram::new(&core);
         assert_eq!(
             eval.eval_fn(
-                "__tool__ToyIde__op",
+                &crate::lang::core_ir::synthesized_tool_fn_name("ToyIde", "op"),
                 vec![Val::Z(7.into())],
                 NormativeLimits::DEFAULT,
             ),
@@ -1495,7 +1495,7 @@ mod cancel_tests {
         );
         assert_eq!(
             eval.eval_fn(
-                "__tool__ToyIde__fmt",
+                &crate::lang::core_ir::synthesized_tool_fn_name("ToyIde", "fmt"),
                 vec![Val::Str(std::sync::Arc::new("hello".to_owned()))],
                 NormativeLimits::DEFAULT,
             ),
@@ -1530,8 +1530,11 @@ mod cancel_tests {
         .expect("ToyFmt elaborates");
 
         let eval = super::PreparedProgram::new(&core);
+        let parse_fn = crate::lang::core_ir::synthesized_tool_fn_name("ToyFmt", "parse");
+        let unparse_fn = crate::lang::core_ir::synthesized_tool_fn_name("ToyFmt", "unparse");
+        let fmt_fn = crate::lang::core_ir::synthesized_tool_fn_name("ToyFmt", "fmt");
         let parsed = eval.eval_fn(
-            "__tool__ToyFmt__parse",
+            &parse_fn,
             vec![Val::Str(std::sync::Arc::new("doc".to_owned()))],
             NormativeLimits::DEFAULT,
         );
@@ -1540,7 +1543,7 @@ mod cancel_tests {
         };
         assert_eq!(
             eval.eval_fn(
-                "__tool__ToyFmt__parse",
+                &parse_fn,
                 vec![Val::Str(std::sync::Arc::new(String::new()))],
                 NormativeLimits::DEFAULT,
             ),
@@ -1548,7 +1551,7 @@ mod cancel_tests {
         );
         assert_eq!(
             eval.eval_fn(
-                "__tool__ToyFmt__unparse",
+                &unparse_fn,
                 vec![(*doc).clone()],
                 NormativeLimits::DEFAULT,
             ),
@@ -1556,11 +1559,44 @@ mod cancel_tests {
         );
         assert_eq!(
             eval.eval_fn(
-                "__tool__ToyFmt__fmt",
+                &fmt_fn,
                 vec![Val::Str(std::sync::Arc::new("formatted".to_owned()))],
                 NormativeLimits::DEFAULT,
             ),
             EvalOutcome::Finished(Val::Str(std::sync::Arc::new("formatted".to_owned())))
+        );
+    }
+
+    #[test]
+    fn injective_tool_fn_names_disambiguate_double_underscore_machine_and_rule() {
+        let core = crate::lang::elaborate_spec(
+            r"
+            pub effect E1 { fn b__c(x: U64) -> U64; }
+            pub effect E2 { fn c(x: U64) -> U64; }
+            pub machine A : E1 { rule b__c(x: U64) -> U64 = x; }
+            pub machine A__b : E2 { rule c(x: U64) -> U64 = 999; }
+            ",
+        )
+        .expect("distinct synthetic names");
+        let fn_a = crate::lang::core_ir::synthesized_tool_fn_name("A", "b__c");
+        let fn_ab = crate::lang::core_ir::synthesized_tool_fn_name("A__b", "c");
+        assert_ne!(fn_a, fn_ab);
+        let eval = super::PreparedProgram::new(&core);
+        assert_eq!(
+            eval.eval_fn(
+                &fn_a,
+                vec![Val::Int(crate::lang::core_ir::IntWidth::U64, 5)],
+                NormativeLimits::DEFAULT,
+            ),
+            EvalOutcome::Finished(Val::Int(crate::lang::core_ir::IntWidth::U64, 5))
+        );
+        assert_eq!(
+            eval.eval_fn(
+                &fn_ab,
+                vec![Val::Int(crate::lang::core_ir::IntWidth::U64, 5)],
+                NormativeLimits::DEFAULT,
+            ),
+            EvalOutcome::Finished(Val::Int(crate::lang::core_ir::IntWidth::U64, 999))
         );
     }
 }
