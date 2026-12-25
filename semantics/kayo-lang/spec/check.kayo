@@ -73,7 +73,6 @@ import elaborate::{
     elab_calls_in,
     elaborate_program,
     is_late,
-    parts,
     recovery_env,
     type_resource_kind
 };
@@ -111,7 +110,9 @@ import tyforms::{
 };
 import usefulness::{
     bit_binders,
-    ctor_enum_name
+    ctor_enum_name,
+    parts,
+    program_covered,
 };
 import verify::{
     Payload,
@@ -2955,6 +2956,18 @@ fn check_resolved_modules(mods: List<(Str, KProgram)>, written: List<(Str, KProg
     Result::Ok(done)
 }
 
+// Stage 2 on `elab` as an elaboration of `src`, where `decls` declares the names in scope and `entries` gives the types
+// of the tapes of its machines in each state: it type checks, and each `match` covers its subject. Stage 1 is not
+// trusted for either.
+fn accept_elaborated(decls: List<KTopItem>, entries: Map<Str, Map<Str, Map<Str, KType>>>, elab: KProgram, src: KProgram) -> Result<Unit, Str> {
+    let _ = verify_elaborated(decls, entries, elab, src)?;
+    if program_covered(verify_env(decls), elab) {
+        Result::Ok(())
+    } else {
+        Result::Err("elab-verify-failed")
+    }
+}
+
 // Stage 2 accepts each of `done` as an elaboration of the module of `mods` at its position.
 fn verify_modules(decls: List<(Str, List<KTopItem>)>, mods: List<(Str, KProgram)>, done: List<KChecked>) -> Result<Unit, Str> {
     match mods {
@@ -2966,7 +2979,7 @@ fn verify_modules(decls: List<(Str, List<KTopItem>)>, mods: List<(Str, KProgram)
             [] => Result::Err("elab-verify-failed"),
             [c, cr @ ..] => {
                 let scope = module_scope(m.0, strip_pub(program_items(m.1)), decls);
-                let _ = verify_elaborated(scope, c.env.typing.entries, c.prog, m.1)?;
+                let _ = accept_elaborated(scope, c.env.typing.entries, c.prog, m.1)?;
                 verify_modules(decls, mr, cr)
             },
         },
@@ -3007,7 +3020,7 @@ fn check_elaborated(typing: VerifyEnv, env: CheckEnv, prog: KProgram) -> Result<
 // `check_types` of a part of a module, which Stage 2 accepts as an elaboration of `prog`.
 pub fn check_part(decls: List<KTopItem>, env: CheckEnv, prog: KProgram) -> Result<Unit, Str> {
     let checked = check_types(decls, env, prog)?;
-    verify_elaborated(decls, checked.env.typing.entries, checked.prog, prog)
+    accept_elaborated(decls, checked.env.typing.entries, checked.prog, prog)
 }
 
 // The declarations that module `name` with the items `own` can name. A later one hides an earlier one.
@@ -3322,11 +3335,12 @@ fn resolved_program(prog: KProgram) -> Result<KProgram, Str> {
     Result::Ok(List::fold(resolve_modules([("", prog)])?, prog, |_, m| m.1))
 }
 
-// Outcome of Stage 2 on `elab` as an elaboration of `src`, where every tape has its declared type.
-pub fn check_verified_corrupted(elab: KProgram, src: KProgram) -> Result<Unit, Str> {
+// Outcome of Stage 2 on `elab` as an elaboration of `src`, where `entries` gives the types of the tapes of its machines
+// in each state.
+pub fn check_verified_corrupted(entries: Map<Str, Map<Str, Map<Str, KType>>>, elab: KProgram, src: KProgram) -> Result<Unit, Str> {
     let elab = resolved_program(elab)?;
     let src = resolved_program(src)?;
-    verify_elaborated(strip_pub(program_items(elab)), Map::empty(), elab, src)
+    accept_elaborated(strip_pub(program_items(elab)), entries, elab, src)
 }
 
 // `prog` as the checker accepts it, whose program is its elaboration.

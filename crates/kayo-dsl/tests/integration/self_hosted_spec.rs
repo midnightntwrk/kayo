@@ -1756,10 +1756,13 @@ fn ddg_depth_limit_memo_never_reuses_shallow_entry_past_256() {
 
 #[test]
 fn self_hosted_corrupted_elaboration_full_suite() {
-    let (out, _, _) =
-        eval_fn_with_coverage(hosted_spec(), "corrupted_elaboration_full", vec![], &BTreeMap::new());
-    let EvalOutcome::Finished(Val::List(misjudged)) = out else {
-        panic!("corrupted_elaboration_full: {out:?}");
+    let outcome = |entry| eval_fn_with_coverage(hosted_spec(), entry, vec![], &BTreeMap::new()).0;
+    let EvalOutcome::Finished(Val::List(misjudged)) = outcome("corrupted_elaboration_full") else {
+        panic!("corrupted_elaboration_full: {:?}", outcome("corrupted_elaboration_full"));
     };
     assert!(misjudged.is_empty(), "misjudged cases: {misjudged:?}");
+    assert_eq!(
+        outcome("corrupted_entries_full"),
+        EvalOutcome::Finished(Val::Ok(Box::new(Val::List(Vec::new().into()))))
+    );
 }

@@ -221,6 +221,10 @@ misunderstanding = "a non-exhaustive `match` is silently accepted"
   file = "elaborate.kayo"
   find = "(covers(env, rows), \"non-exhaustive-match\")"
   replace = "(true || covers(env, rows), \"non-exhaustive-match\")"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "if program_covered(verify_env(decls), elab) {"
+  replace = "if true || program_covered(verify_env(decls), elab) {"
 
 [[mutation]]
 id = "match-ctor-args-ignored"
@@ -1415,8 +1419,8 @@ id = "sh-machine-rule-ignores-holder"
 misunderstanding = "a rule needs the state of a machine that it holds from the type of the machine only"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "    Map::get_or(Map::get_or(env.entries, n, Map::empty()), s, field_binds(Map::get_or(env.machines, n, [])))"
-  replace = "    field_binds(Map::get_or(env.machines, n, []))"
+  find = "        Option::Some(states_of) => Map::get(states_of, s),"
+  replace = "        Option::Some(_) => Option::Some(declared_tapes(env, m)),"
 
 [[mutation]]
 id = "sh-machine-entry-not-joined"
@@ -1435,7 +1439,7 @@ misunderstanding = "a rule can leave a tape in a state that the rules after it d
   replace = "Map::get_or(out, e.0, e.1)"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "let _ = holds(tapes_sub(env, Map::entries(post), Map::entries(entry_tapes(env, m, s))))?;"
+  find = "let _ = holds(tapes_sub(env, Map::entries(post), Map::entries(found(reached_tapes(env, m, s))?)))?;"
   replace = "let _ = holds(true)?;"
 
 [[mutation]]
@@ -1469,3 +1473,23 @@ misunderstanding = "`Pool::spawn` refuses a machine in any state"
   file = "verify.kayo"
   find = "is_machine_type(env, t) && terminal && state_set_sub("
   replace = "is_machine_type(env, t) && state_set_sub("
+
+[[mutation]]
+id = "sh-pool-spawn-terminal-outside-rule"
+misunderstanding = "`Pool::spawn` outside a rule can add a machine in a terminal state"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "                if can_be_terminal(env, resolve(t, s4)) {"
+  replace = "                if env.in_rule && can_be_terminal(env, resolve(t, s4)) {"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "=> can_be_terminal(env, t),"
+  replace = "=> env.in_rule && can_be_terminal(env, t),"
+
+[[mutation]]
+id = "sh-entry-search-keeps-dead-code"
+misunderstanding = "a rule that never fires adds the states that its tests admit to the tapes"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "    if env.in_rule && !env.prunes && ss == Option::Some([]) {"
+  replace = "    if env.in_rule && ss == Option::Some([]) {"

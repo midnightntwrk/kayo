@@ -1,6 +1,38 @@
-import ast::{KBitField, KFieldPat, KFieldPatList, KListPatElem, KPat};
-import helpers::{all_listed, field_pat_list_unpack, hex_integer, list_contains_str, list_pat_elem_list_vec, pat_list_vec, signed_pat};
-import verify::{VerifyEnv, variant_tag};
+import ast::{
+    KAbiItem,
+    KAttr,
+    KBitField,
+    KBlock,
+    KCondExpr,
+    KExpr,
+    KFieldInit,
+    KFieldPat,
+    KFieldPatList,
+    KGrammarIdentTail,
+    KGrammarItemDecl,
+    KGrammarRhs,
+    KGrammarSym,
+    KHandleArm,
+    KHookBind,
+    KHookItem,
+    KLawDecl,
+    KListElem,
+    KListPatElem,
+    KMachineItem,
+    KMatchArm,
+    KOptCallArgs,
+    KPat,
+    KProgram,
+    KRuleDecl,
+    KStateExpr,
+    KStateMatchArm,
+    KStmt,
+    KTapeDiff,
+    KTestDecl,
+    KTopItem,
+};
+import helpers::{all_listed, field_pat_list_unpack, hex_integer, list_contains_str, list_pat_elem_list_vec, pat_list_vec, rule_body_diffs, rule_body_trans, signed_pat};
+import verify::{VerifyEnv, fn_parts, hook_binds, ident_rule, law_parts, law_pred, machine_parts, unwrapped_pub, variant_tag};
 
 // Exhaustiveness of `match` by Maranget usefulness.
 // Normalised patterns: `Wild`, constructor `Ctor(name, args)`, record `Rec(key, sorted fields)`.
@@ -496,4 +528,233 @@ fn arms_rows(arms: List<(KPat, Bool)>) -> List<(List<MPat>, Bool)> {
 // Whether the patterns of `arms` match every value of their type. An arm with a guard matches none.
 pub fn covers(env: VerifyEnv, arms: List<(KPat, Bool)>) -> Bool {
     !match_useful(arms_rows(arms), [MPat::Wild], env)
+}
+
+// ----- Expressions of a program -----
+
+fn stmt_expr(st: KStmt) -> KExpr {
+    match st {
+        KStmt::Let(_, _, e) | KStmt::Requires(e) | KStmt::Emit(e) | KStmt::Discard(e) | KStmt::Expr(e) => e,
+    }
+}
+
+partial fn block_parts(b: KBlock) -> List<KExpr> {
+    match b {
+        KBlock::Empty => [],
+        KBlock::Tail(e) => [e],
+        KBlock::ExprSeq(e, rest) => [e] ++ block_parts(rest),
+        KBlock::StmtSeq(st, rest) => [stmt_expr(st)] ++ block_parts(rest),
+    }
+}
+
+fn opt_block_parts(b: Option<KBlock>) -> List<KExpr> {
+    match b {
+        Option::Some(c) => block_parts(c),
+        Option::None => [],
+    }
+}
+
+fn init_parts(fs: List<KFieldInit>) -> List<KExpr> {
+    List::filter_map(fs, |f| match f {
+        KFieldInit::Shorthand(_) => Option::None,
+        KFieldInit::Init(_, e) | KFieldInit::Spread(e) => Option::Some(e),
+    })
+}
+
+pub fn parts(e: KExpr) -> List<KExpr> {
+    match e {
+        KExpr::Block(b) => block_parts(b),
+        KExpr::Tuple(a, es) => [a] ++ es,
+        KExpr::List(es) => List::map(es, |x| match x {
+            KListElem::Expr(a) | KListElem::Spread(a) => a,
+        }),
+        KExpr::StructLit(_, fs) | KExpr::QualStruct(_, _, fs) | KExpr::MachineInit(_, fs) | KExpr::MachineRun(_, fs) => init_parts(fs),
+        KExpr::Call(_, es) | KExpr::QualCall(_, _, es) => es,
+        KExpr::Inst(_, a) | KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Try(a) | KExpr::HandleEffect(a, _) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) | KExpr::Lambda(_, a) | KExpr::Forall(_, _, a) | KExpr::Exists(_, _, a) => [a],
+        KExpr::MethodCall(a, _, es) => [a] ++ es,
+        KExpr::Handle(a, arms) => [a] ++ List::map(arms, |arm| match arm {
+            KHandleArm::Arm(_, KExpr::Call(_, [x])) | KHandleArm::Arm(_, x) => x,
+        }),
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => [a, b],
+        KExpr::If(KCondExpr::Wrap(c), b, el) => [c] ++ block_parts(b) ++ (match el {
+            Option::Some(x) => [x],
+            Option::None => [],
+        }),
+        KExpr::Match(KCondExpr::Wrap(a), arms) => List::fold(arms, [a], |acc, arm| match arm {
+            KMatchArm::Arm(_, wh, x) => acc ++ opt_block_parts(wh) ++ [x],
+        }),
+        KExpr::Let(_, _, a, b) => [a, b],
+        _ => [],
+    }
+}
+
+partial fn state_parts(st: KStateExpr) -> List<KExpr> {
+    match st {
+        KStateExpr::Unit(_) => [],
+        KStateExpr::Tuple(_, es) => es,
+        KStateExpr::Struct(_, fs) => init_parts(fs),
+        KStateExpr::If(KCondExpr::Wrap(c), a, b) => [c] ++ state_parts(a) ++ state_parts(b),
+        KStateExpr::Match(KCondExpr::Wrap(x), arms) => List::fold(arms, [x], |acc, arm| match arm {
+            KStateMatchArm::Arm(_, t) => acc ++ state_parts(t),
+        }),
+    }
+}
+
+// The result expression of the `where` block of a rule, and the expressions of its other clauses.
+fn rule_result(b: KBlock) -> (List<KExpr>, List<KExpr>) {
+    match b {
+        KBlock::ExprSeq(e, rest) => ([e], block_parts(rest)),
+        KBlock::Tail(e) => ([e], []),
+        KBlock::StmtSeq(st, rest) => {
+            let (ret, clauses) = rule_result(rest);
+            (ret, [stmt_expr(st)] ++ clauses)
+        },
+        KBlock::Empty => ([], []),
+    }
+}
+
+fn rule_parts(rd: KRuleDecl) -> List<KExpr> {
+    let KRuleDecl::Rule(_, _, _, body, wh) = rd;
+    let writes = List::filter_map(rule_body_diffs(body), |d| match d {
+        KTapeDiff::Write(_, _, e) => Option::Some(e),
+        KTapeDiff::Read(_, _) => Option::None,
+    });
+    let (ret, clauses) = match wh {
+        Option::Some(b) => rule_result(b),
+        Option::None => ([], []),
+    };
+    writes ++ clauses ++ (match rule_body_trans(body) {
+        Option::Some((_, to)) => state_parts(to),
+        Option::None => [],
+    }) ++ ret
+}
+
+fn sym_parts(ss: List<KGrammarSym>) -> List<KExpr> {
+    List::fold(ss, [], |acc, x| match x {
+        KGrammarSym::TypedCall(_, _, es) | KGrammarSym::ByteRead(_, _, _, KOptCallArgs::Some(es)) => acc ++ es,
+        _ => acc,
+    })
+}
+
+partial fn rhs_parts(r: KGrammarRhs) -> List<KExpr> {
+    match r {
+        KGrammarRhs::Guarded(inner, ss) => List::map(ss, |st| stmt_expr(st)) ++ rhs_parts(inner),
+        _ => [],
+    }
+}
+
+partial fn grammar_parts(ds: List<KGrammarItemDecl>) -> List<KExpr> {
+    List::fold(ds, [], |acc, d| acc ++ (match d {
+        KGrammarItemDecl::RuleEmpty(r) => rhs_parts(r),
+        KGrammarItemDecl::RuleLead(x, ss, r) => sym_parts([x] ++ ss) ++ rhs_parts(r),
+        KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, es) | KGrammarIdentTail::NonTermBlockSelf(es) | KGrammarIdentTail::ParamNonTermBlock(_, _, es)) => grammar_parts(es),
+        KGrammarItemDecl::IdentRule(id, tail) => match ident_rule(id, tail) {
+            Option::Some((x, ss, r)) => sym_parts([x] ++ ss) ++ rhs_parts(r),
+            Option::None => [],
+        },
+        _ => [],
+    }))
+}
+
+// The expressions of `it` with the name of the declaration that each group belongs to.
+pub fn item_parts(it: KTopItem) -> List<(Str, List<KExpr>)> {
+    match unwrapped_pub(it) {
+        KTopItem::Const(n, _, e) => [(n, [e])],
+        KTopItem::Fn(f) => {
+            let p = fn_parts(f);
+            let guard = match p.guard {
+                Option::Some(e) => [e],
+                Option::None => [],
+            };
+            let measure = List::filter_map(p.attrs, |a| match a {
+                KAttr::Decreases(e) => Option::Some(e),
+                _ => Option::None,
+            });
+            [(p.name, guard ++ measure ++ block_parts(p.body))]
+        },
+        KTopItem::Query(n, _, _, b) => [(n, block_parts(b))],
+        KTopItem::Machine(md) => {
+            let (n, _, items) = machine_parts(md);
+            List::filter_map(items, |i| match i {
+                KMachineItem::Rule(KRuleDecl::Rule(r, ps, rt, b, wh)) => Option::Some((n ++ "::" ++ r, rule_parts(KRuleDecl::Rule(r, ps, rt, b, wh)))),
+                _ => Option::None,
+            })
+        },
+        KTopItem::Effect(n, hs) => List::filter_map(hs, |h| match h {
+            KHookItem::Law(l) => Option::Some(law_group_parts(n, l)),
+            _ => Option::None,
+        }),
+        KTopItem::Abi(n, _, ds) => List::filter_map(ds, |d| match d {
+            KAbiItem::Law(l) => Option::Some(law_group_parts(n, l)),
+            _ => Option::None,
+        }),
+        KTopItem::LawGroup(n, _, ls) => List::map(ls, |l| law_group_parts(n, l)),
+        KTopItem::Law(l) => [(law_parts(l).0, [law_pred(law_parts(l).1)])],
+        KTopItem::Grammar(n, _, _, ds) => [(n, grammar_parts(ds))],
+        _ => [],
+    }
+}
+
+fn law_group_parts(n: Str, l: KLawDecl) -> (Str, List<KExpr>) {
+    (n ++ "::" ++ law_parts(l).0, [law_pred(law_parts(l).1)])
+}
+
+pub fn test_parts(t: KTestDecl) -> (Str, List<KExpr>) {
+    let KTestDecl::Test(n, wh, b) = t;
+    let hooks = List::fold(hook_binds(wh), [], |acc, h| match h {
+        KHookBind::Bind(_, _, es, r) => acc ++ es ++ [r],
+    });
+    ("test " ++ n, hooks ++ block_parts(b))
+}
+
+// ----- Coverage of a program -----
+
+// Whether each `match` in `es` covers its subject.
+partial fn exprs_covered(env: VerifyEnv, es: List<KExpr>) -> Bool {
+    match es {
+        [] => true,
+        [e, rest @ ..] => match_covered(env, e) && exprs_covered(env, parts(e)) && exprs_covered(env, rest),
+    }
+}
+
+fn match_covered(env: VerifyEnv, e: KExpr) -> Bool {
+    match e {
+        KExpr::Match(_, arms) => covers(env, List::map(arms, |arm| match arm {
+            KMatchArm::Arm(p, wh, _) => (p, wh != Option::None),
+        })),
+        _ => true,
+    }
+}
+
+// Whether each `match` between states in `st` covers its subject.
+partial fn state_covered(env: VerifyEnv, st: KStateExpr) -> Bool {
+    match st {
+        KStateExpr::If(_, a, b) => state_covered(env, a) && state_covered(env, b),
+        KStateExpr::Match(_, arms) => covers(env, List::map(arms, |arm| match arm {
+            KStateMatchArm::Arm(p, _) => (p, false),
+        })) && List::fold(arms, true, |ok, arm| match arm {
+            KStateMatchArm::Arm(_, t) => ok && state_covered(env, t),
+        }),
+        _ => true,
+    }
+}
+
+fn targets_covered(env: VerifyEnv, it: KTopItem) -> Bool {
+    match unwrapped_pub(it) {
+        KTopItem::Machine(md) => List::fold(machine_parts(md).2, true, |ok, i| ok && (match i {
+            KMachineItem::Rule(KRuleDecl::Rule(_, _, _, body, _)) => match rule_body_trans(body) {
+                Option::Some((_, to)) => state_covered(env, to),
+                Option::None => true,
+            },
+            _ => true,
+        })),
+        _ => true,
+    }
+}
+
+// Whether each `match` of the elaborated program `p` covers its subject, where `env` declares the names in scope.
+// `verify.kayo` leaves this open, because this module runs on fuel.
+pub fn program_covered(env: VerifyEnv, p: KProgram) -> Bool {
+    let KProgram::Program(items, tests) = p;
+    List::fold(items, true, |ok, it| ok && targets_covered(env, it) && List::fold(item_parts(it), true, |all, d| all && exprs_covered(env, d.1))) && List::fold(tests, true, |ok, t| ok && exprs_covered(env, test_parts(t).1))
 }

@@ -85,7 +85,7 @@ import tyforms::{
     type_states,
     tys_subst
 };
-import usefulness::{covers};
+import usefulness::{covers, item_parts, parts, test_parts};
 import verify::{
     FnParts,
     FnSig,
@@ -151,6 +151,7 @@ import verify::{
     plain_op_sig,
     production_fits,
     record_fields,
+    reached_type,
     rule_edge,
     rule_source,
     source_sigs,
@@ -1202,9 +1203,13 @@ partial fn elab_branch(env: VerifyEnv, e: KExpr, want: Option<KType>, sofar: Opt
                 Option::None
             };
             let (x, u, s1) = synth(env, e, [], guide, s)?;
-            let actual = resolve(u, s1);
+            let actual = reached_type(env, resolve(u, s1));
             let (v, s2) = joined(t, actual, s1)?;
             Result::Ok((read_at(x, actual, v, s2), v, s2))
+        },
+        (Option::None, Option::None) => {
+            let (x, t, s1) = elab(env, e, want, s)?;
+            Result::Ok((x, reached_type(env, resolve(t, s1)), s1))
         },
         _ => elab(env, e, want, s),
     }
@@ -1401,7 +1406,7 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
                 let (x, _, s2) = elab(env, p, Option::Some(pool), wanted(pool, want, s1)?)?;
                 let (y, t, s3) = elab(env, a, Option::None, s2)?;
                 let (_, s4) = unify(t, v, s3)?;
-                if env.in_rule && can_be_terminal(env, resolve(t, s4)) {
+                if can_be_terminal(env, resolve(t, s4)) {
                     Result::Err("pool-spawn-terminal")
                 } else {
                     Result::Ok((KExpr::Inst([v], KExpr::QualCall(n, op, [x, y])), resolve(pool, s4), s4))
@@ -1564,8 +1569,9 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
             let (d, _, s1) = elab(env, c, Option::Some(KType::Bool), s)?;
             match el {
                 Option::Some(a) => {
-                    let (x, t, s2) = elab_block(env_where(env, d, true, s1), b, branch_want(want), s1)?;
-                    let (y, u, s3) = elab_branch(env_where(env, d, false, s2), a, branch_want(want), Option::Some(t), s2)?;
+                    let yes = env_where(env, d, true, s1);
+                    let (x, t, s2) = elab_block(yes, b, branch_want(want), s1)?;
+                    let (y, u, s3) = elab_branch(env_where(env, d, false, s2), a, branch_want(want), Option::Some(reached_type(yes, resolve(t, s2))), s2)?;
                     Result::Ok((KExpr::If(KCondExpr::Wrap(d), x, Option::Some(y)), u, s3))
                 },
                 Option::None => {
@@ -2661,11 +2667,16 @@ fn elab_rule(env: VerifyEnv, m: KType, rd: KRuleDecl) -> Result<KRuleDecl, Str> 
     Result::Ok(KRuleDecl::Rule(n, ps, rt, settle_body(out, s5), settle_opt_block(clauses, s5)))
 }
 
+// Each rule is first checked with its dead code, whose types the program leaves out.
 fn elab_machine_items(env: VerifyEnv, m: KType, items: List<KMachineItem>) -> Result<List<KMachineItem>, Str> {
+    let checks = new VerifyEnv { ..env, prunes: false };
     List::fold(items, Result::Ok([]), |acc, it| {
         let out = acc?;
         match it {
-            KMachineItem::Rule(rd) => Result::Ok(out ++ [KMachineItem::Rule(elab_rule(env, m, rd)?)]),
+            KMachineItem::Rule(rd) => {
+                let _ = elab_rule(checks, m, rd)?;
+                Result::Ok(out ++ [KMachineItem::Rule(elab_rule(env, m, rd)?)])
+            },
             _ => Result::Ok(out ++ [it]),
         }
     })
@@ -2700,8 +2711,8 @@ fn entries_after(env: VerifyEnv, m: KType, rds: List<KRuleDecl>, cur: Map<Str, M
     })
 }
 
-// The least types from `cur` on that the rules `rds` preserve. A refused rule ends the search, because
-// elaboration at the types found so far also refuses it.
+// The least types from `cur` on that the rules `rds` preserve. Each step prunes dead code, so the types only grow. A
+// refused rule ends the search, because elaboration also refuses it at every larger type.
 partial fn stable_entries(env: VerifyEnv, m: KType, rds: List<KRuleDecl>, cur: Map<Str, Map<Str, KType>>) -> Map<Str, Map<Str, KType>> {
     match entries_after(env, m, rds, cur) {
         Result::Ok(next) => if next == cur {
@@ -3044,62 +3055,6 @@ pub struct ElabCall {
     args: List<KType>,
 }
 
-fn stmt_expr(st: KStmt) -> KExpr {
-    match st {
-        KStmt::Let(_, _, e) | KStmt::Requires(e) | KStmt::Emit(e) | KStmt::Discard(e) | KStmt::Expr(e) => e,
-    }
-}
-
-partial fn block_parts(b: KBlock) -> List<KExpr> {
-    match b {
-        KBlock::Empty => [],
-        KBlock::Tail(e) => [e],
-        KBlock::ExprSeq(e, rest) => [e] ++ block_parts(rest),
-        KBlock::StmtSeq(st, rest) => [stmt_expr(st)] ++ block_parts(rest),
-    }
-}
-
-fn opt_block_parts(b: Option<KBlock>) -> List<KExpr> {
-    match b {
-        Option::Some(c) => block_parts(c),
-        Option::None => [],
-    }
-}
-
-fn init_parts(fs: List<KFieldInit>) -> List<KExpr> {
-    List::filter_map(fs, |f| match f {
-        KFieldInit::Shorthand(_) => Option::None,
-        KFieldInit::Init(_, e) | KFieldInit::Spread(e) => Option::Some(e),
-    })
-}
-
-pub fn parts(e: KExpr) -> List<KExpr> {
-    match e {
-        KExpr::Block(b) => block_parts(b),
-        KExpr::Tuple(a, es) => [a] ++ es,
-        KExpr::List(es) => List::map(es, |x| match x {
-            KListElem::Expr(a) | KListElem::Spread(a) => a,
-        }),
-        KExpr::StructLit(_, fs) | KExpr::QualStruct(_, _, fs) | KExpr::MachineInit(_, fs) | KExpr::MachineRun(_, fs) => init_parts(fs),
-        KExpr::Call(_, es) | KExpr::QualCall(_, _, es) => es,
-        KExpr::Inst(_, a) | KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Try(a) | KExpr::HandleEffect(a, _) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) | KExpr::Lambda(_, a) | KExpr::Forall(_, _, a) | KExpr::Exists(_, _, a) => [a],
-        KExpr::MethodCall(a, _, es) => [a] ++ es,
-        KExpr::Handle(a, arms) => [a] ++ List::map(arms, |arm| match arm {
-            KHandleArm::Arm(_, KExpr::Call(_, [x])) | KHandleArm::Arm(_, x) => x,
-        }),
-        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => [a, b],
-        KExpr::If(KCondExpr::Wrap(c), b, el) => [c] ++ block_parts(b) ++ (match el {
-            Option::Some(x) => [x],
-            Option::None => [],
-        }),
-        KExpr::Match(KCondExpr::Wrap(a), arms) => List::fold(arms, [a], |acc, arm| match arm {
-            KMatchArm::Arm(_, wh, x) => acc ++ opt_block_parts(wh) ++ [x],
-        }),
-        KExpr::Let(_, _, a, b) => [a, b],
-        _ => [],
-    }
-}
-
 // The generic calls in `e`, outer calls first.
 partial fn calls_in(env: VerifyEnv, decl: Str, e: KExpr) -> List<ElabCall> {
     let own = match e {
@@ -3123,125 +3078,6 @@ partial fn calls_in(env: VerifyEnv, decl: Str, e: KExpr) -> List<ElabCall> {
 
 partial fn calls_of(env: VerifyEnv, decl: Str, es: List<KExpr>) -> List<ElabCall> {
     List::fold(es, [], |acc, e| acc ++ calls_in(env, decl, e))
-}
-
-partial fn state_parts(st: KStateExpr) -> List<KExpr> {
-    match st {
-        KStateExpr::Unit(_) => [],
-        KStateExpr::Tuple(_, es) => es,
-        KStateExpr::Struct(_, fs) => init_parts(fs),
-        KStateExpr::If(KCondExpr::Wrap(c), a, b) => [c] ++ state_parts(a) ++ state_parts(b),
-        KStateExpr::Match(KCondExpr::Wrap(x), arms) => List::fold(arms, [x], |acc, arm| match arm {
-            KStateMatchArm::Arm(_, t) => acc ++ state_parts(t),
-        }),
-    }
-}
-
-// The result expression of the `where` block of a rule, and the expressions of its other clauses.
-fn rule_result(b: KBlock) -> (List<KExpr>, List<KExpr>) {
-    match b {
-        KBlock::ExprSeq(e, rest) => ([e], block_parts(rest)),
-        KBlock::Tail(e) => ([e], []),
-        KBlock::StmtSeq(st, rest) => {
-            let (ret, clauses) = rule_result(rest);
-            (ret, [stmt_expr(st)] ++ clauses)
-        },
-        KBlock::Empty => ([], []),
-    }
-}
-
-fn rule_parts(rd: KRuleDecl) -> List<KExpr> {
-    let KRuleDecl::Rule(_, _, _, body, wh) = rd;
-    let writes = List::filter_map(rule_body_diffs(body), |d| match d {
-        KTapeDiff::Write(_, _, e) => Option::Some(e),
-        KTapeDiff::Read(_, _) => Option::None,
-    });
-    let (ret, clauses) = match wh {
-        Option::Some(b) => rule_result(b),
-        Option::None => ([], []),
-    };
-    writes ++ clauses ++ (match rule_body_trans(body) {
-        Option::Some((_, to)) => state_parts(to),
-        Option::None => [],
-    }) ++ ret
-}
-
-fn sym_parts(ss: List<KGrammarSym>) -> List<KExpr> {
-    List::fold(ss, [], |acc, x| match x {
-        KGrammarSym::TypedCall(_, _, es) | KGrammarSym::ByteRead(_, _, _, KOptCallArgs::Some(es)) => acc ++ es,
-        _ => acc,
-    })
-}
-
-partial fn rhs_parts(r: KGrammarRhs) -> List<KExpr> {
-    match r {
-        KGrammarRhs::Guarded(inner, ss) => List::map(ss, |st| stmt_expr(st)) ++ rhs_parts(inner),
-        _ => [],
-    }
-}
-
-partial fn grammar_parts(ds: List<KGrammarItemDecl>) -> List<KExpr> {
-    List::fold(ds, [], |acc, d| acc ++ (match d {
-        KGrammarItemDecl::RuleEmpty(r) => rhs_parts(r),
-        KGrammarItemDecl::RuleLead(x, ss, r) => sym_parts([x] ++ ss) ++ rhs_parts(r),
-        KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, es) | KGrammarIdentTail::NonTermBlockSelf(es) | KGrammarIdentTail::ParamNonTermBlock(_, _, es)) => grammar_parts(es),
-        KGrammarItemDecl::IdentRule(id, tail) => match ident_rule(id, tail) {
-            Option::Some((x, ss, r)) => sym_parts([x] ++ ss) ++ rhs_parts(r),
-            Option::None => [],
-        },
-        _ => [],
-    }))
-}
-
-// The expressions of `it` with the name of the declaration that each group belongs to.
-pub fn item_parts(it: KTopItem) -> List<(Str, List<KExpr>)> {
-    match unwrapped_pub(it) {
-        KTopItem::Const(n, _, e) => [(n, [e])],
-        KTopItem::Fn(f) => {
-            let p = fn_parts(f);
-            let guard = match p.guard {
-                Option::Some(e) => [e],
-                Option::None => [],
-            };
-            let measure = List::filter_map(p.attrs, |a| match a {
-                KAttr::Decreases(e) => Option::Some(e),
-                _ => Option::None,
-            });
-            [(p.name, guard ++ measure ++ block_parts(p.body))]
-        },
-        KTopItem::Query(n, _, _, b) => [(n, block_parts(b))],
-        KTopItem::Machine(md) => {
-            let (n, _, items) = machine_parts(md);
-            List::filter_map(items, |i| match i {
-                KMachineItem::Rule(KRuleDecl::Rule(r, ps, rt, b, wh)) => Option::Some((n ++ "::" ++ r, rule_parts(KRuleDecl::Rule(r, ps, rt, b, wh)))),
-                _ => Option::None,
-            })
-        },
-        KTopItem::Effect(n, hs) => List::filter_map(hs, |h| match h {
-            KHookItem::Law(l) => Option::Some(law_group_parts(n, l)),
-            _ => Option::None,
-        }),
-        KTopItem::Abi(n, _, ds) => List::filter_map(ds, |d| match d {
-            KAbiItem::Law(l) => Option::Some(law_group_parts(n, l)),
-            _ => Option::None,
-        }),
-        KTopItem::LawGroup(n, _, ls) => List::map(ls, |l| law_group_parts(n, l)),
-        KTopItem::Law(l) => [(law_parts(l).0, [law_pred(law_parts(l).1)])],
-        KTopItem::Grammar(n, _, _, ds) => [(n, grammar_parts(ds))],
-        _ => [],
-    }
-}
-
-fn law_group_parts(n: Str, l: KLawDecl) -> (Str, List<KExpr>) {
-    (n ++ "::" ++ law_parts(l).0, [law_pred(law_parts(l).1)])
-}
-
-pub fn test_parts(t: KTestDecl) -> (Str, List<KExpr>) {
-    let KTestDecl::Test(n, wh, b) = t;
-    let hooks = List::fold(hook_binds(wh), [], |acc, h| match h {
-        KHookBind::Bind(_, _, es, r) => acc ++ es ++ [r],
-    });
-    ("test " ++ n, hooks ++ block_parts(b))
 }
 
 // The generic calls of the elaborated program `p`, in the order of its source.

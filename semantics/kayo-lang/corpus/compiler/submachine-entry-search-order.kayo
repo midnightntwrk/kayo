@@ -1,0 +1,19 @@
+machine Conn {
+    tapes { n: U8 }
+    states { Idle, Half, Open }
+
+    rule open(): Idle -> Open { n: x => x + 1 }
+    rule halve(): Open -> Half { n: x => x }
+    rule close(): Open -> Idle { n: x => x }
+}
+
+machine Host {
+    tapes { c: Conn }
+
+    rule stop() { c: x => x.close() } where { requires !(x is Conn::Idle); }
+    rule start() { c: Conn::Idle => c.open() }
+}
+
+test stop_after_start {
+    Host::init({ c: Conn::init({ n: 1 }) }).start().stop().start().last.tapes.c.n
+}

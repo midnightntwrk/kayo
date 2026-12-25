@@ -4177,3 +4177,83 @@ source = "machine Conn { tapes { n: U8 } states { Closed, Open, terminal Dead } 
 [[case]]
 expect = "ok"
 source = "machine Conn { tapes { n: U8 } states { Closed, Open, terminal Dead } rule open(): Closed -> Open { n: x => x + 1 } rule idle(): Open -> Open { n: x => x } rule kill(): Open -> Dead { n: x => x } }\nmachine P<T> { tapes { c: T } rule nop() { c: v => v } }\ntest t { let c: Conn::Closed = Conn::init({ n: 1 }); let o = c.open(); P::<Conn::Open>::init({ c: o }).last.tapes.c.n }"
+
+[[case]]
+expect = "pool-spawn-terminal"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\nfn add(p: Pool<Conn>, c: Conn) -> Pool<Conn> { Pool::spawn(p, c) }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\nfn add(p: Pool<Conn>, c: Conn::Init) -> Pool<Conn> { Pool::spawn(p, c) }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\ntest t { let c = Conn::init({ n: 1 }); let p = Pool::spawn(Pool::empty(), c); Pool::len(p) }"
+
+[[case]]
+expect = "pool-spawn-terminal"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\ntest t { let c: Conn = Conn::init({ n: 1 }); let p = Pool::spawn(Pool::empty(), c); Pool::len(p) }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\nfn add(p: Pool<Conn>, c: Conn) -> Pool<Conn> { if c is Conn::Init { Pool::spawn(p, c) } else { p } }"
+
+[[case]]
+expect = "pool-spawn-terminal"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\nfn add(p: Pool<Conn>, c: Conn::Init) -> Pool<Conn> { Pool::spawn(p, c.close()) }"
+
+[[case]]
+expect = "pool-spawn-terminal"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\nfn mk(c: Conn) -> Pool<Conn> { Pool::spawn(Pool::empty(), c) }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\nfn mk(c: Conn::Init) -> Pool<Conn> { Pool::spawn(Pool::empty(), c) }"
+
+[[case]]
+expect = "pool-spawn-terminal"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\nfn add(p: Pool<Conn>, c: Conn) -> Pool<Conn> { Pool::spawn(p, c) }\nmachine H { tapes { p: Pool<Conn> } rule go(b: Conn) { p: q => Pool::map_step(add(q, b), |_i, c| c.ping()).0 } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Init, terminal Closed } rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\ntest t { let p = Pool::spawn(Pool::empty(), Conn::init({ n: 1 })); Pool::len(p) }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } rule stop() { c: x => x.close() } where { requires !(x is Conn::Idle); } rule start() { c: Conn::Idle => c.open() } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } rule start() { c: Conn::Idle => c.open() } rule stop() { c: x => x.close() } where { requires !(x is Conn::Idle); } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } rule keep() { c: x => x } where { requires !(x is Conn::Idle); } rule start() { c: Conn::Idle => c.open() } rule stop() { c: x => if x is Conn::Idle { x } else { x.close() } } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } rule keep() { c: x => if x is Conn::Half { x } else { Conn::init({ n: 1 }) } } rule go() { c: x => x.open() } where { requires !(x is Conn::Open); } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } rule half() { c: x => match x { Conn::Open => x.halve(), _ => x } } rule go() { c: x => x.open() } where { requires x is Conn::Idle; let y = x.open(); requires !(y is Conn::Open); } rule idle() { c: x => x.open().close() } }"
+
+[[case]]
+expect = "wrong-submachine-state"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } rule keep() { c: x => x.halve() } where { requires !(x is Conn::Idle); } rule start() { c: Conn::Idle => c.open() } rule stop() { c: x => if x is Conn::Idle { x } else { x.close() } } }"
+
+[[case]]
+expect = "wrong-submachine-state"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } rule dead() { c: x => x.open() } where { requires x is Conn::Open; } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } states { A, B, D } rule a(): A -> if c is Conn::Open { B } else { D } { c: x => x } rule b(): B -> A { c: x => x.halve() } where { requires x is Conn::Open; } rule d(): D -> A { c: x => x.open().close() } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nmachine Host { tapes { c: Conn } states { A, B } rule a(): A -> B { c: Conn::Half => c } rule b(): B -> A { c: x => x } rule go(): A -> A { c: x => x.open().close() } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { tapes { n: U8 } states { Idle, Half, Open } rule open(): Idle -> Open { n: x => x } rule halve(): Open -> Half { n: x => x } rule close(): Open -> Idle { n: x => x } }\nfn mk(c: Conn::Idle) -> Conn::Open { c.open() }\nmachine Host { tapes { c: Conn } rule a() { c: x => match mk(x) { Conn::Half => mk(x).halve(), _ => x } } rule go() { c: x => x.open().close() } }"

@@ -3411,6 +3411,26 @@ entry = "refusal-recursion-through-grammar.kayo"
 expect = "refused:non-terminating-recursion"
 gap = "ok:ok"
 
+[[case]]
+id = "submachine-entry-search-order"
+file = "corpus/compiler/submachine-entry-search-order.kayo"
+expect = "ok:int(3)"
+
+[[case]]
+id = "submachine-entry-search-dead-write"
+file = "corpus/compiler/submachine-entry-search-dead-write.kayo"
+expect = "ok:int(3)"
+
+[[case]]
+id = "pool-spawn-live-outside-rule"
+file = "corpus/compiler/pool-spawn-live-outside-rule.kayo"
+expect = "ok:int(2)"
+
+[[case]]
+id = "pool-spawn-terminal-outside-rule"
+file = "corpus/compiler/pool-spawn-terminal-outside-rule.kayo"
+expect = "refused:pool-spawn-terminal"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
