@@ -14,6 +14,10 @@ use kayo_lang_verify::lang::tool_provider::{
 use kayo_lang_verify::lang::tool_registry::{
     DiscoveredToolHandler, discover_project_tools, select_handler_for_effect,
 };
+use kayo_lang_verify::lang::tool_verify::{
+    DEFAULT_VERIFY_CASES, ToolEvidenceBadge, ToolVerifyBackend, ToolVerifyConfig, ToolVerifyReport,
+    verify_project_tools,
+};
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
@@ -45,10 +49,31 @@ impl From<ToolSandboxArg> for ToolSandbox {
     }
 }
 
+/// Verification backend selector for `kayo tools verify`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ToolVerifyBackendArg {
+    /// Core-IR verification (`Z3` proof + `CoreEval` property fuzzing).
+    Core,
+    /// Compiled Native property fuzzing.
+    Native,
+    /// Sandboxed Wasmtime WebAssembly Component property fuzzing.
+    Wasm,
+}
+
+impl From<ToolVerifyBackendArg> for ToolVerifyBackend {
+    fn from(value: ToolVerifyBackendArg) -> Self {
+        match value {
+            ToolVerifyBackendArg::Core => Self::Core,
+            ToolVerifyBackendArg::Native => Self::Native,
+            ToolVerifyBackendArg::Wasm => Self::Wasm,
+        }
+    }
+}
+
 /// Command-line arguments for `kayo tools`.
 #[derive(Debug, Clone, Args)]
 pub struct ToolsArgs {
-    /// Tool provider operation to perform (`list` or `call`).
+    /// Tool provider operation to perform (`list`, `call`, or `verify`).
     #[command(subcommand)]
     pub action: ToolsAction,
 }
@@ -91,6 +116,24 @@ pub enum ToolsAction {
         /// Execution sandbox backend (`auto`, `core`, `native`, or `wasm`).
         #[arg(long, value_enum, default_value_t = ToolSandboxArg::Auto)]
         sandbox: ToolSandboxArg,
+    },
+    /// Verify effect contract laws and automatic vacuity mutants for discovered `[tools]` handlers.
+    Verify {
+        /// Path to a `kayo.toml` manifest or project directory.
+        #[arg(long)]
+        spec: PathBuf,
+        /// Optional `[tools]` entry key to restrict verification to.
+        #[arg(long)]
+        tool: Option<String>,
+        /// Optional explicit handler name (`<Handler>` or `<tool>::<Handler>`).
+        #[arg(long)]
+        handler: Option<String>,
+        /// Comma-separated backends to verify (`core,native,wasm`).
+        #[arg(long, value_delimiter = ',', value_enum)]
+        backends: Option<Vec<ToolVerifyBackendArg>>,
+        /// Number of generated property-fuzzing cases per quantified law.
+        #[arg(long, default_value_t = DEFAULT_VERIFY_CASES)]
+        cases: usize,
     },
 }
 
@@ -307,7 +350,103 @@ fn run_call(
     Ok((true, out))
 }
 
-/// Runs `kayo tools` (`list` or `call`) and returns `(clean_exit, rendered_output)`.
+fn render_verify_table(report: &ToolVerifyReport, backends: &[ToolVerifyBackend]) -> String {
+    if report.handlers.is_empty() {
+        return format!("no tool handlers discovered in `{}`\n", report.spec);
+    }
+    let mut out = String::new();
+    let backend_cols: Vec<&str> = backends.iter().map(|b| b.as_str()).collect();
+    let mut header = format!(
+        "{:<6} {:<20} {:<18} {:<20}",
+        "STATUS", "HANDLER", "EFFECT", "LAW"
+    );
+    for b in &backend_cols {
+        let _ = write!(header, " {:<12}", b.to_ascii_uppercase());
+    }
+    out.push_str(&header);
+    out.push('\n');
+
+    for h in &report.handlers {
+        for row in &h.laws {
+            let status = if row.passed { "[PASS]" } else { "[FAIL]" };
+            let _ = write!(
+                out,
+                "{:<6} {:<20} {:<18} {:<20}",
+                status, row.handler, row.effect, row.law
+            );
+            for b in &backend_cols {
+                let cell = row
+                    .backends
+                    .get(*b)
+                    .map_or_else(|| "-".to_owned(), ToolEvidenceBadge::short_label);
+                let _ = write!(out, " {cell:<12}");
+            }
+            out.push('\n');
+            if let Some(cex) = &row.counterexample {
+                let _ = writeln!(out, "       counterexample: {cex}");
+            }
+        }
+        let _ = writeln!(
+            out,
+            "vacuity_mutants_killed ({}): {}/{}",
+            h.handler, h.vacuity_mutants_killed, h.vacuity_mutants_total
+        );
+        if !h.surviving_mutants.is_empty() {
+            let _ = writeln!(
+                out,
+                "  surviving_mutants: {}",
+                h.surviving_mutants.join(", ")
+            );
+        }
+    }
+    let summary_tag = if report.passed { "[PASS]" } else { "[FAIL]" };
+    let _ = writeln!(
+        out,
+        "{summary_tag} laws: {}/{} passed ({} refuted) | vacuity_mutants_killed: {}/{}",
+        report.passed_laws,
+        report.total_laws,
+        report.refuted_laws,
+        report.vacuity_mutants_killed,
+        report.vacuity_mutants_total
+    );
+    out
+}
+
+fn run_verify(
+    spec: &Path,
+    tool: Option<&str>,
+    handler: Option<&str>,
+    backends: Option<&[ToolVerifyBackendArg]>,
+    cases: usize,
+    json_output: bool,
+) -> Result<(bool, String), CliError> {
+    let selected_backends: Vec<ToolVerifyBackend> = match backends {
+        Some(list) if !list.is_empty() => {
+            let mut dedup = Vec::with_capacity(list.len());
+            for item in list {
+                let b: ToolVerifyBackend = (*item).into();
+                if !dedup.contains(&b) {
+                    dedup.push(b);
+                }
+            }
+            dedup
+        }
+        _ => ToolVerifyBackend::ALL.to_vec(),
+    };
+    let config = ToolVerifyConfig {
+        backends: selected_backends.clone(),
+        cases: cases.max(1),
+        limits: NormativeLimits::DEFAULT,
+        run_vacuity_mutants: true,
+    };
+    let report = verify_project_tools(spec, tool, handler, &config)?;
+    if json_output {
+        return Ok((report.passed, render_json(&report)?));
+    }
+    Ok((report.passed, render_verify_table(&report, &selected_backends)))
+}
+
+/// Runs `kayo tools` (`list`, `call`, or `verify`) and returns `(clean_exit, rendered_output)`.
 ///
 /// # Errors
 ///
@@ -334,6 +473,20 @@ pub fn run(args: &ToolsArgs, json_output: bool) -> Result<(bool, String), CliErr
             raw_args.as_deref(),
             tapes.as_deref(),
             *sandbox,
+            json_output,
+        ),
+        ToolsAction::Verify {
+            spec,
+            tool,
+            handler,
+            backends,
+            cases,
+        } => run_verify(
+            spec,
+            tool.as_deref(),
+            handler.as_deref(),
+            backends.as_deref(),
+            *cases,
             json_output,
         ),
     }
@@ -679,5 +832,132 @@ pub machine World1Machine : World1Eff {
         let parsed: JsonValue = serde_json::from_str(&rendered).expect("json");
         assert_eq!(parsed["handler"], json!("FmtB"));
         assert_eq!(parsed["result"], json!("hi:B"));
+    }
+
+    #[test]
+    fn tools_verify_json_and_table_report_badges_vacuity_and_nonzero_exit_on_refuted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"verify-cli-demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\naudit = \"tools/audit.kayo\"\nbroken = \"tools/broken.kayo\"\nspan = \"tools/span.kayo\"\n",
+        )
+        .expect("kayo.toml");
+        std::fs::write(dir.path().join("src/main.kayo"), "pub fn noop() -> U8 { 0 }\n")
+            .expect("main.kayo");
+        std::fs::write(
+            dir.path().join("tools/audit.kayo"),
+            "pub effect SecurityAudit {\n\
+                 fn score(x: U64) -> U64;\n\
+                 fn ok(x: U64) -> Bool;\n\
+                 law bounded: forall x: U64. (x < 100) ==> (score(x) >= x);\n\
+                 law ok_iff: forall x: U64. ok(x) == (score(x) < 50);\n\
+             }\n\
+             fn good_score(x: U64) -> U64 { if x < 100 { x + 1 } else { x } }\n\
+             fn good_ok(x: U64) -> Bool { good_score(x) < 50 }\n\
+             pub machine GoodAudit : SecurityAudit {\n\
+                 rule score = good_score;\n\
+                 rule ok = good_ok;\n\
+             }\n",
+        )
+        .expect("audit.kayo");
+        std::fs::write(
+            dir.path().join("tools/broken.kayo"),
+            "pub effect BrokenEff {\n\
+                 fn check(x: U64) -> U64;\n\
+                 law gt_input: forall x: U64. check(x) > x;\n\
+             }\n\
+             fn bad_check(x: U64) -> U64 { x }\n\
+             pub machine BadHandler : BrokenEff {\n\
+                 rule check = bad_check;\n\
+             }\n",
+        )
+        .expect("broken.kayo");
+        std::fs::write(
+            dir.path().join("tools/span.kayo"),
+            "pub effect SpanEff {\n\
+                 fn pos(s: Str) -> U64;\n\
+                 law det: forall s: Str. pos(s) == pos(s);\n\
+             }\n\
+             fn do_pos(s: Str) -> U64 { let sp = span_of(s); sp.start }\n\
+             pub machine SpanHandler : SpanEff {\n\
+                 rule pos = do_pos;\n\
+             }\n",
+        )
+        .expect("span.kayo");
+
+        let spec = dir.path().to_str().expect("utf8 path");
+
+        // 1. Passing handler: exits cleanly (`ok == true`), reports proved/fuzzed badges & vacuity kills.
+        let (ok_good, json_good) = parse_and_run(&[
+            "kayo",
+            "tools",
+            "verify",
+            "--spec",
+            spec,
+            "--tool",
+            "audit",
+            "--handler",
+            "GoodAudit",
+            "--backends",
+            "core,native",
+            "--cases",
+            "12",
+            "--json",
+        ])
+        .expect("verify GoodAudit");
+        assert!(ok_good, "{json_good}");
+        let v_good: JsonValue = serde_json::from_str(&json_good).expect("valid json");
+        assert_eq!(v_good["passed"], json!(true));
+        assert_eq!(v_good["total_laws"], json!(2));
+        assert_eq!(v_good["refuted_laws"], json!(0));
+        assert_eq!(v_good["vacuity_mutants_killed"], json!(2));
+        assert_eq!(v_good["vacuity_mutants_total"], json!(2));
+
+        // 2. Broken handler: exits non-zero (`ok == false`) with counterexample in both JSON & table.
+        let (ok_bad, table_bad) = parse_and_run(&[
+            "kayo",
+            "tools",
+            "verify",
+            "--spec",
+            spec,
+            "--tool",
+            "broken",
+            "--backends",
+            "core,native",
+            "--cases",
+            "8",
+        ])
+        .expect("verify BadHandler");
+        assert!(!ok_bad, "refuted law MUST exit non-zero:\n{table_bad}");
+        assert!(table_bad.contains("[FAIL]"), "{table_bad}");
+        assert!(table_bad.contains("BadHandler"), "{table_bad}");
+        assert!(table_bad.contains("refuted"), "{table_bad}");
+        assert!(table_bad.contains("counterexample:"), "{table_bad}");
+
+        // 3. `span_of` handler: reports `not-run` for native and wasm (never fakes a pass).
+        let (ok_span, json_span) = parse_and_run(&[
+            "kayo",
+            "tools",
+            "verify",
+            "--spec",
+            spec,
+            "--tool",
+            "span",
+            "--backends",
+            "core,native,wasm",
+            "--cases",
+            "6",
+            "--json",
+        ])
+        .expect("verify SpanHandler");
+        assert!(ok_span, "{json_span}");
+        let v_span: JsonValue = serde_json::from_str(&json_span).expect("valid json");
+        let law = &v_span["handlers"][0]["laws"][0];
+        assert_eq!(law["backends"]["core"]["kind"], json!("fuzzed"));
+        assert_eq!(law["backends"]["native"]["kind"], json!("not-run"));
+        assert_eq!(law["backends"]["wasm"]["kind"], json!("not-run"));
     }
 }

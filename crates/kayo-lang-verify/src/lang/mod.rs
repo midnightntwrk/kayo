@@ -24,6 +24,7 @@ pub mod prove;
 pub mod selftest_frontend;
 pub mod selftest_prims;
 pub mod tool_provider;
+pub mod tool_verify;
 
 use backend::lean::LeanBackend;
 use backend::native::NativeBackend;
