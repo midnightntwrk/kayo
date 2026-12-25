@@ -1,0 +1,14 @@
+#run M #explicit ("mint-kore-width" = "by-name", "mint-literal-suffix-against-marks" = "marks-width", "mint-literal-out-of-range" = "residue", "mint-division-by-zero" = "modulus-dividend", "rule-blocks-with-undefined-result" = "applied-blocks") { Lblgo{}() }
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort8{} [nat{}("8")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortM{Sort8{}}) : SortS{} []
+  hooked-symbol Lbludiv{}(SortM{Sort8{}}, SortM{Sort8{}}) : SortM{Sort8{}} [function{}(), hook{}("MINT.udiv")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortM{Sort8{}}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortM{Sort8{}}))) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lbludiv{}(\dv{SortM{Sort8{}}}("7p8"), \dv{SortM{Sort8{}}}("0p8")))) []
+endmodule []

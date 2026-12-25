@@ -4389,6 +4389,34 @@ tags = ["core"]
 expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "open-c4262-t441-udiv-total-zero-explicit"
+file = "corpus/smoke/open-c4262-t441-udiv-total-zero-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t441-mint-division-by-zero]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-t441-udiv-modulus-dividend"
+file = "corpus/smoke/run-explicit-t441-udiv-modulus-dividend.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-c1642-t538-lengthmint-band-explicit"
+file = "corpus/smoke/open-c1642-t538-lengthmint-band-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t538-bytes-mint-signedness]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-c1588-t800-name-only-parts-explicit"
+file = "corpus/smoke/open-c1588-t800-name-only-parts-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t800-mint-kore-width, kk:t815-dv-outside-domain, kk:t829-mint-literal-suffix-against-marks]"
+budget = { call_fuel = 3_000_000 }
+
 [[group]]
 key = "malformed"
 label = "Malformed definitions"
@@ -5453,6 +5481,24 @@ id = "nomodel:ground-collection-law"
 category = "No-Model Ends"
 description = "An equation that gives a value to a ground collection join of equal keys contradicts the hook"
 cases = ["run-default-c3952-hookeqset-t35-set-ground-overlap"]
+
+[[obligation]]
+id = "hook:mint-udiv-zero-modulus-dividend"
+category = "Builtin Hooks"
+description = "Under `mint-division-by-zero = modulus-dividend`, `MINT.udiv` by zero still has no value so an explicit total call opens on `t441`"
+cases = ["open-c4262-t441-udiv-total-zero-explicit", "run-explicit-t441-udiv-modulus-dividend"]
+
+[[obligation]]
+id = "hook:bytes-lengthmint-signed-band"
+category = "Builtin Hooks"
+description = "`BYTES.lengthMInt` at a length in `[2^(W-1), 2^W)` has no value under `bytes-mint-argument-signedness = signed`, opening on `t538` in explicit mode"
+cases = ["open-c1642-t538-lengthmint-band-explicit"]
+
+[[obligation]]
+id = "hook:mint-mismatched-suffix-explicit"
+category = "Builtin Hooks"
+description = "A `MINT` hook call on a mismatched-suffix literal at a settled width stands under `by-name` so explicit mode opens on `t800`, `t815`, and `t829`"
+cases = ["open-c1588-t800-name-only-parts-explicit"]
 
 [[property]]
 name = "t424-default-explicit-parting"
