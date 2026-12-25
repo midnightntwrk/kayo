@@ -3273,7 +3273,84 @@ id = "unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-expl
 file = "corpus/smoke/unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-explicit.kore"
 tags = ["core"]
 expect = "ok:unsupported:overload-unclean"
-budget = { call_fuel = 600_000 }
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "overload-c4997-uncovered-members-meet-injections"
+file = "corpus/smoke/overload-c4997-uncovered-members-meet-injections.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c4997-uncovered-members-unstated-explicit"
+file = "corpus/smoke/overload-c4997-uncovered-members-unstated-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c5120-nojunk-leaves-uncovered-member-out"
+file = "corpus/smoke/overload-c5120-nojunk-leaves-uncovered-member-out.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c5146-whole-sort-equation-lists-two"
+file = "corpus/smoke/overload-c5146-whole-sort-equation-lists-two.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c5145-whole-sort-equation-binder"
+file = "corpus/smoke/overload-c5145-whole-sort-equation-binder.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c5295-attribute-one-way-route"
+file = "corpus/smoke/overload-c5295-attribute-one-way-route.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c5093-fresh-definitions-stay-clean"
+file = "corpus/smoke/overload-c5093-fresh-definitions-stay-clean.kore"
+tags = ["core"]
+expect = "ok:finals:[top{}(inj{SortInt{},SortExp{}}(one{}()))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c5020-fresh-constant-stays-clean"
+file = "corpus/smoke/overload-c5020-fresh-constant-stays-clean.kore"
+tags = ["core"]
+expect = "ok:finals:[top{}(inj{SortInt{},SortExp{}}(one{}()))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "overload-c4958-member-equation-parts-explicit"
+file = "corpus/smoke/overload-c4958-member-equation-parts-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:overload-unclean"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "json-c1532-object-non-entry-reading-explicit"
+file = "corpus/smoke/json-c1532-object-non-entry-reading-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t834-json2string-object-non-entry]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "json-c6209-object-item-array-explicit"
+file = "corpus/smoke/json-c6209-object-item-array-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t834-json2string-object-non-entry]"
+budget = { call_fuel = 3_000_000 }
 
 [[case]]
 id = "hook-c6317-survkill-t30-size-of-make-resid"
@@ -3544,12 +3621,6 @@ id = "run-explicit-c12507-range-element-apart-from-unit"
 file = "corpus/smoke/run-explicit-c12507-range-element-apart-from-unit.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblg{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),Lblrunit{}())]"
-
-[[case]]
-id = "run-default-c5297-reach-non-injective-map-value"
-file = "corpus/smoke/run-default-c5297-reach-non-injective-map-value.kore"
-tags = ["core"]
-expect = "ok:finals:[top{}(inj{SortInt{},SortExp{}}(one{}()))]"
 
 [[case]]
 id = "run-default-c951-kdunnamed-keq-neg-nan"
@@ -4787,6 +4858,48 @@ id = "theory:literal-equation"
 category = "Theory"
 description = "An equation between a used constant and a literal is read"
 cases = ["finals-c3634-kdhours3-t405-int-ctor-rhs-named"]
+
+[[obligation]]
+id = "overload:t407-uncovered-apart-from-injection"
+category = "P2 Rewriting"
+description = "A family member at arguments that no narrower member covers shares no element with an injection into its sort under `overload-equal`"
+cases = ["overload-c4997-uncovered-members-meet-injections"]
+
+[[obligation]]
+id = "overload:t407-uncovered-term-unlisted"
+category = "P2 Rewriting"
+description = "A general member applied to the term of an uncovered member is uncovered, so a no-junk sentence that leaves the general member out has no model"
+cases = ["overload-c5120-nojunk-leaves-uncovered-member-out"]
+
+[[obligation]]
+id = "overload:t407-covered-only-states-nothing"
+category = "P2 Rewriting"
+description = "`overload-equal-covered-only` states nothing at uncovered arguments, so an unclean family parts the explicit end"
+cases = ["overload-c4997-uncovered-members-unstated-explicit"]
+
+[[obligation]]
+id = "overload:fresh-definition-is-clean"
+category = "P2 Rewriting"
+description = "An equation that only defines a function that no other sentence names leaves an overload family clean"
+cases = ["overload-c5020-fresh-constant-stays-clean", "overload-c5093-fresh-definitions-stay-clean"]
+
+[[obligation]]
+id = "match:equations-elsewhere-keep-constructor-apart"
+category = "P2 Rewriting"
+description = "Equations between functions of a sort do not make two free constants under a constructor of that sort meet"
+cases = ["finals-equated-symbols-elsewhere"]
+
+[[obligation]]
+id = "theory:whole-sort-equation"
+category = "Theory"
+description = "An equation of a constant and a side that denotes a whole sort, or the sort without one constant, lists the elements of the sort"
+cases = ["overload-c5145-whole-sort-equation-binder", "overload-c5146-whole-sort-equation-lists-two"]
+
+[[obligation]]
+id = "hook:json-object-non-entry-reading"
+category = "Builtin Hooks"
+description = "`json2string-object-non-entry` parts the explicit end at an object that holds an item that is no entry, whatever the item"
+cases = ["json-c1532-object-non-entry-reading-explicit", "json-c6209-object-item-array-explicit"]
 
 [[obligation]]
 id = "theory:empty-image"

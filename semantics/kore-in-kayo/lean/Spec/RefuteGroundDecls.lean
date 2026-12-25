@@ -1,5 +1,6 @@
 module
 public import KayoPrelude
+public import Spec.AnywhereDecls
 public import Spec.AstDecls
 public import Spec.BuiltinsCollDecls
 public import Spec.BuiltinsFloatDecls
@@ -9,6 +10,7 @@ public import Spec.BuiltinsRangemapDecls
 public import Spec.BuiltinsScalarDecls
 public import Spec.BuiltinsWorldDecls
 public import Spec.EvalDecls
+public import Spec.FamiliesDecls
 public import Spec.HookViewsDecls
 public import Spec.HooksDecls
 public import Spec.MatchingDecls
@@ -48,6 +50,8 @@ structure GkCx where
   wits : (List (KorePattern × KorePattern))
   small : (List KoreSort)
   covered : (KayoSet String)
+  kin : (List (String × String))
+  ways : Bool
   closed : Bool
 structure GkSt where
   rules : (List (KorePattern × KorePattern))

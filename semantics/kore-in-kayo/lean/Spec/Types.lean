@@ -1510,7 +1510,7 @@ def T197 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T407 : String :=
+def T407_m6points : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t407-overload-uncovered") : KayoRes String) with
   | .ok v => v
@@ -1567,6 +1567,12 @@ def DECLARED : String :=
 def T207_m5probe : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t207-hook-result-sort") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T407_m5probe : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t407-overload-uncovered") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 

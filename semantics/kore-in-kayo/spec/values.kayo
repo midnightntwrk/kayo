@@ -104,6 +104,11 @@ pub fn covered_equal(th: Theory) -> Bool {
     Map::get(th.readings, "overload-covered-arguments") == Option::Some("overload-equal")
 }
 
+pub fn uncovered_unstated(th: Theory) -> Bool {
+    let r = Map::get(th.readings, "overload-uncovered-arguments");
+    r == Option::Some("overload-equal-covered-only") || r == Option::Some("as-written")
+}
+
 pub fn family_apart(th: Theory, m: Str) -> Bool {
     Map::get(th.readings, "overload-uncovered-arguments") == Option::Some("meet-closed-family") && Set::contains(th.ovl.closed, m) && Set::contains(th.ovl.clean, m) && !Set::contains(th.ovl.lawful, m)
 }

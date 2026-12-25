@@ -24,6 +24,10 @@ inductive JwOut where
   | NoVal : JwOut
   | Unknown : JwOut
   | Halt : KoreEnd → JwOut
+inductive Ruled where
+  | Value : Ruled
+  | Nothing : Ruled
+  | Silent : Ruled
 inductive Scan where
   | Rest : Int → Scan
   | Reject : Scan

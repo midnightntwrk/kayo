@@ -3,14 +3,14 @@
 `kore-in-kayo` specifies the KORE language in the Kayo DSL.
 It is verified by `kayo hillclimb` and is placed beside [`semantics/kayo-lang/`](../kayo-lang/).
 It holds one bidirectional `LR(1)` grammar, the static validity checks (P1), the evaluator (P2), and the refuter of theories without a model (P3).
-Its corpus holds 643 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
+Its corpus holds 653 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
 The cases were imported once.
 Each case is a self-contained `.kore` file.
 The package must not read a file of the KORE-in-K specification: neither the gate nor a tool under `tools/` depends on it.
 
 The specification is incomplete.
-It gives the expected end on 4,816 of the 5,769 imported cases (83.5%).
-It answers a ticket on 953 cases, and it answers a wrong end on no case.
+It gives the expected end on 4,869 of the 5,769 imported cases (84.4%).
+It answers a ticket on 900 cases, and it answers a wrong end on no case.
 See [Regression corpus](#regression-corpus).
 
 ## Architecture
@@ -20,7 +20,7 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 
 | Path | Role |
 |---|---|
-| `spec/kayo.toml` | Package manifest: 121 types and 2,680 functions. |
+| `spec/kayo.toml` | Package manifest: 123 types and 2,703 functions. |
 | `spec/ast.kayo`, `spec/syntax.kayo` | Syntax tree, and `grammar Kore : KoreLex <-> KoreDoc`. A document is a KORE definition, or a request `#run MOD #default\|#explicit (...) { start }` followed by a definition. |
 | `spec/pretty.kayo`, `spec/helpers.kayo` | Canonical printer, and string and list helpers. |
 | `spec/faults.kayo`, `spec/normalize.kayo`, `spec/signature.kayo`, `spec/domain.kayo`, `spec/priority.kayo`, `spec/validate.kayo` | P1: literal faults (`t492` outranks `t807`), associativity chains (`t691`), module scopes, domains, priorities, and the refusals in normative order. |
@@ -30,8 +30,8 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 | `spec/hooks.kayo`, `spec/hook_views.kayo`, `spec/builtins_*.kayo`, `spec/mint_width.kayo` | Hooks of the namespaces `BOOL`, `INT`, `KEQUAL`, `STRING`, `BUFFER` (string buffers), `BYTES`, `LIST`, `SET`, `MAP`, `RANGEMAP`, `JSON`, `MINT`, `FLOAT`, `SUBSTITUTION`, `IO` and `FFI`. |
 | `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo`, `spec/refute_ground.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
 | `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 84 laws, and 36 self-tests. |
-| `hillclimb.toml` | Gate manifest: 643 curated cases, three `[[corpus]]` entries, 149 obligations (133 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
-| `MUTATIONS.toml` | 312 misreadings of KORE. The cases of the domain `core` must kill each of them. |
+| `hillclimb.toml` | Gate manifest: 653 curated cases, three `[[corpus]]` entries, 156 obligations (140 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
+| `MUTATIONS.toml` | 319 misreadings of KORE. The cases of the domain `core` must kill each of them. |
 | `corpus/smoke/` | Files of the curated cases. |
 | `corpus/regression/{flow,flow-explicit,legacy}/` | Files of the imported cases, each directory with an `expectations.toml` index. |
 | `lean/` | Lean package: the emitted `Spec`, and the proof libraries `Proofs` and `Equiv`. `generate.sh` regenerates `Spec`. |
@@ -45,7 +45,7 @@ It has no oracle: its result states that two legs agree, not that the answer is 
 
 ```toml
 [core]
-cases = 643
+cases = 653
 owner = "[[case]] entries with the tag `core`"
 call_fuel = 300_000
 subjects = ["core-eval", "native"]
@@ -127,7 +127,7 @@ The gate also rejects any self-test that returns `bool(false)` or refuses, even 
 ```sh
 ./target/release/kayo hillclimb semantics/kore-in-kayo --gate
 ```
-The command grades all 6,412 cases on `native`, the 643 curated cases on `core-eval`, the 8 cases of `[domain.symbolic]` on `symbolic`, and the 6 cases of `[domain.kore_lean]` on `kore-lean`.
+The command grades all 6,422 cases on `native`, the 653 curated cases on `core-eval`, the 8 cases of `[domain.symbolic]` on `symbolic`, and the 6 cases of `[domain.kore_lean]` on `kore-lean`.
 It also runs the self-tests, laws, mutations, coverage and formatter checks.
 `--html FILE` writes the report.
 The number of automatic mutants is set by `--per-spec-mutants` (default 8) and has no key in the manifest.
@@ -163,29 +163,29 @@ The results were measured on 2026-12-26.
 
 | Check | Holds / total | Share |
 |---|---|---|
-| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 5,459 / 6,412 | 85.1% |
+| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 5,522 / 6,422 | 85.9% |
 | Canonical Kayo Legs (5) | 5 / 5 | 100% |
-| fmt:grammar:Kore | 643 / 643 | 100% |
-| static-check:core-eval | 643 / 643 | 100% |
+| fmt:grammar:Kore | 653 / 653 | 100% |
+| static-check:core-eval | 653 / 653 | 100% |
 | static-check:kore-lean | 6 / 6 | 100% |
 | static-check:lean | 62 / 62 | 100% |
-| static-check:native | 643 / 643 | 100% |
+| static-check:native | 653 / 653 | 100% |
 | static-check:symbolic | 8 / 8 | 100% |
 | Specification self-tests by leg | 180 / 180 | 100% |
-| Rule & Step Obligations (dynamic hits) | 2,680 / 2,680 | 100% |
+| Rule & Step Obligations (dynamic hits) | 2,703 / 2,703 | 100% |
 | Grammar Productions (dynamic hits) | 47 / 47 | 100% |
-| Declared Obligations (hillclimb.toml) | 149 / 149 | 100% |
-| Spec Misunderstandings (MUTATIONS.toml) | 312 / 312 | 100% |
+| Declared Obligations (hillclimb.toml) | 156 / 156 | 100% |
+| Spec Misunderstandings (MUTATIONS.toml) | 319 / 319 | 100% |
 | Mutant Kills (surface/core=4, grammar=4) | 8 / 8 | 100% |
 | Declared Properties (hillclimb.toml) | 339 / 407 | 83.2% |
-| Lean Proof Package [Lean 4] | 4,531 / 4,531 | 100% |
+| Lean Proof Package [Lean 4] | 4,582 / 4,582 | 100% |
 | Explicit Laws [Z3] | 84 / 84 | 100% |
-| Fuel Monotonicity [Lean 4] | 444 / 444 | 100% |
+| Fuel Monotonicity [Lean 4] | 448 / 448 | 100% |
 | Arithmetic Bounds [Z3, advisory] | 14 / 14 | 100% |
 | Grammar Unambiguity [LL(1) / LR(1)] | 1 / 1 | 100% |
-| Human Sign-Off (REVIEW.toml) | 0 / 679 | 0.0% |
+| Human Sign-Off (REVIEW.toml) | 0 / 689 | 0.0% |
 | Spec Property Assertions | 3 / 3 | 100% |
-| Semantic Coverage (depth=1) | 13,095 / 16,024 | 81.7% |
+| Semantic Coverage (depth=1) | 13,211 / 16,145 | 81.8% |
 | Grammar Tooling [TextMate / Tree-sitter] | 1 / 1 | 100% |
 | Grammar Cross-Leg Parity (Kore; finished 100.0%) | 276 / 276 | 100% |
 | Digest & Blast-Radius Invariants | 12 / 12 | 100% |
@@ -193,8 +193,8 @@ The results were measured on 2026-12-26.
 | Formatter 2D (grammar:Kore) | 31 / 31 | 100% |
 | Universal Metamorphic Formatter Operators (grammar:Kore) | 9 / 9 | 100% |
 
-- **Subject checks.** The remaining 953 cases are `Gap`. No case is `Waived` or `XPass`, and none fails.
-- **Pruning.** `--prune` with all mutations lists no curated case: each of the 643 adds an obligation.
+- **Subject checks.** The remaining 900 cases are `Gap`. No case is `Waived` or `XPass`, and none fails.
+- **Pruning.** `--prune` with all mutations lists no curated case: each of the 653 adds an obligation.
 - **Legs.** All five legs run. `symbolic` runs on 8 small cases and `kore-lean` on 6, and each set includes one rewriting request.
 - **Cost of `kore-lean`.** Each evaluation loads the emitted definition of about 27 MB, which takes about 50 to 60 s on the measured host whatever the case. A case of `[domain.kore_lean]` costs two evaluations, one for each projection, unless the results are cached. An evaluation that exceeds 180 s is not graded, so a case added to this domain should be measured first: `run-default-right-assoc` took more than 100 s.
 - **Declared properties.** 68 properties are waived. None is `XPass` and none fails.
@@ -204,26 +204,26 @@ The results were measured on 2026-12-26.
   The package `lean/` holds the emitted `Spec`, proofs about normalization (`Proofs`), and proofs that `Spec` agrees with `kore-in-lean` on syntax, sort substitution, scalar hooks and ends (`Equiv`).
   `Equiv/Examples.lean` checks concrete terms and ends in Lean.
   The integration test `varint_and_kore_equivalence_proofs` builds and audits the package.
-- **Misreadings.** The gate kills all 312 mutations of `MUTATIONS.toml`. The automatic mutants are a sample of 8, and another sample can hold a survivor.
+- **Misreadings.** The gate kills all 319 mutations of `MUTATIONS.toml`. The automatic mutants are a sample of 8, and another sample can hold a survivor.
 - **Format block.** No mutation edits the `format` block of `spec/syntax.kayo`. The mutation check runs `eval_kore_source` and `check_kore_source`, which do not use the formatter, so such a mutation always survives. The three formatter checks of the table cover this block.
 
 ### Regression corpus by expected end
 
 | Expected end | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `finals` | 3,914 | 3,336 | 578 | 0 |
-| `open` | 883 | 585 | 298 | 0 |
-| `nomodel` | 673 | 608 | 65 | 0 |
+| `finals` | 3,914 | 3,342 | 572 | 0 |
+| `open` | 883 | 613 | 270 | 0 |
+| `nomodel` | 673 | 627 | 46 | 0 |
 | `refused` | 129 | 129 | 0 | 0 |
 | `unwritable` | 29 | 29 | 0 | 0 |
 | `undetermined` | 90 | 78 | 12 | 0 |
 | `unsupported` | 51 | 51 | 0 | 0 |
-| **All** | 5,769 | **4,816** | 953 | 0 |
+| **All** | 5,769 | **4,869** | 900 | 0 |
 
 | Corpus | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `flow` | 2,849 | 2,491 | 358 | 0 |
-| `flow-explicit` | 2,849 | 2,254 | 595 | 0 |
+| `flow` | 2,849 | 2,516 | 333 | 0 |
+| `flow-explicit` | 2,849 | 2,282 | 567 | 0 |
 | `legacy` | 71 | 71 | 0 | 0 |
 
 ### Known-wrong rows
@@ -253,6 +253,14 @@ The correction of a ruling was applied to every passing row of the same shape.
 
 The ledger of the KORE-in-K review leaves the siblings of `K204` that are `gap` rows unchecked, and their expectations are unchanged.
 
+### Controls that disagree
+
+`c5180` and `c10915` both start at a constructor that carries `comm` and has no written commutativity axiom, and in both the reading `no-confusion` of `t396` leaves no model.
+The control `c5180` states that the strict end is open on `t396`.
+The control `c10915` states that no point bears.
+Both rows are `Gap`, and their expectations are unchanged.
+A ruling must decide which control is right before either gap is closed.
+
 ### Rulings applied on 2026-12-26
 
 - **Declared sorts.** A `BYTES` conversion declared at sorts other than the library's enumerations is weighed under both readings of `t207`. A `KEQUAL.ite` at other sorts bears on `t207` where its declaration claims a value.
@@ -264,6 +272,11 @@ The ledger of the KORE-in-K review leaves the siblings of `K204` that are `gap` 
 - **Held substitutions.** A held argument does not hide the reading that a substitution hook asks for (`t476`).
 - **Whole carriers.** An equation of every element with an application that has a value leaves the sort one element.
 - **Units.** The constructor attribute states a unit apart from another free constructor, so a parametric one-way axiom there has no model (`t833`).
+- **Uncovered members (`t407`).** Under `overload-equal`, a family member at arguments that no narrower member covers shares no element with an injection into its sort, a constructor outside the family, or another uncovered member. The refuter reads this at each term, so a general member applied to the term of an uncovered member is uncovered.
+- **Covered only (`t407`).** `overload-equal-covered-only` and `as-written` state nothing at uncovered arguments. An unclean family does not stop these readings, and the strict end is open where they leave a model.
+- **Definitions.** An equation that only defines a function that no other sentence names leaves an overload family clean.
+- **Whole sorts.** An equation of a constant with `\exists X. X`, `\top` or `\not c` lists the elements of the sort.
+- **Items of a JSON object (`t834`, `t795`).** The reading `syntax` gives `JSON2String` no value. `t834` rules an object that holds an item that is no entry, whatever the item.
 - **Overloads.** A written covered equation bears on `t197`. A member with a written one-way axiom does not match a term outside its family. `t493` bears only where a symbol carries `injective`.
 
 ### Rulings applied on 2026-12-25
