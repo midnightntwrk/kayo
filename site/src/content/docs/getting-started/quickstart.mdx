@@ -1,0 +1,116 @@
+---
+title: Quickstart
+description: Write a kayo-lang state machine, discharge laws with Z3, compare across backends, and run hillclimb gates.
+---
+
+This walkthrough takes a single `.kayo` specification from static checking through Z3 SMT proving, multi-backend lowering, and differential comparison.
+
+<Steps>
+<Step title="Write a .kayo specification">
+
+Save the following state machine as `token_bank.kayo`. It declares three `U64` tapes, one atomic `before => after` transition rule, a 1-step inductive `law`, and a runnable `test`:
+
+```kayo
+machine TokenBank {
+    tapes {
+        alice: U64,
+        bob: U64,
+        gas: U64,
+    }
+
+    rule transfer_one {
+        alice: a => a - 1,
+        bob:   b => b + 1,
+        gas:   g => g - 2,
+    } where {
+        requires a > 0;
+        requires b < 18446744073709551615;
+        requires g >= 2;
+    }
+}
+
+law conservation_and_progress:
+    forall [s1, s2] in TokenBank::steps.
+        (s1.tapes.alice + s1.tapes.bob == s2.tapes.alice + s2.tapes.bob)
+        && (s2.tapes.gas < s1.tapes.gas);
+
+test bank_smoke {
+    let t = TokenBank::run({ alice: 3, bob: 7, gas: 10 });
+    assert(conservation_and_progress(t));
+    t.last.tapes
+}
+```
+
+Fixed-width arithmetic (`U64`) is **checked by default**, so guarding `b < U64::MAX` makes `b + 1` provably overflow-free across every backend.
+
+</Step>
+<Step title="Check, overlap-analyze, and lower to KORE">
+
+Run `kayo dsl check` to typecheck, run syntactic overlap analysis, compute the deterministic World-1 BLAKE3 digest, and validate the lowered KORE definition:
+
+```bash
+kayo dsl check token_bank.kayo
+```
+
+Use `--fast` for frontend elaboration and overlap checks without lowering to KORE.
+
+</Step>
+<Step title="Discharge laws and bounds with Z3">
+
+Run `kayo dsl prove` to discharge equational `law`s, 1-step `M::steps` invariants, syntactically unresolved rule overlaps, and checked-arithmetic overflow bounds via Z3:
+
+```bash
+kayo dsl prove token_bank.kayo
+```
+
+If you remove `requires b < 18446744073709551615;`, Z3 immediately flags both a `U64::Add` overflow warning and a concrete counterexample state (`bob = 18446744073709551614`) refuting `conservation_and_progress`.
+
+</Step>
+<Step title="Emit Native Rust, KORE, and Lean 4">
+
+Compile the specification across every sibling backend into a directory:
+
+```bash
+kayo dsl emit token_bank.kayo --out-dir out/token_bank
+```
+
+Kayo writes deterministic artifacts with sidecar provenance manifests:
+
+- `out/token_bank/native/` — `#![no_std]`-ready Rust crate (`Cargo.toml`, `src/lib.rs`)
+- `out/token_bank/symbolic/` — validated Reference-K 7.1.337 `definition.kore`
+- `out/token_bank/lean/` — zero-`sorry` Lean 4.37.0 `Spec.lean` and `lakefile.lean`
+
+</Step>
+<Step title="Differentially compare across legs">
+
+Execute the `test` block across sibling backends and assert canonical `kayo-val/1` agreement:
+
+```bash
+kayo dsl compare token_bank.kayo --legs core-eval,symbolic,native,lean
+```
+
+Or run the repository's self-hosted conformance, coverage, and mutation gate:
+
+```bash
+kayo hillclimb semantics/kayo-lang --gate
+```
+
+</Step>
+</Steps>
+
+## Where to go next
+
+<CardGrid>
+  <Card title="kayo-lang Overview" href="/language/overview/">
+    Learn World 1 vs. World 2 separation, three-tape machines, and cross-backend arithmetic semantics.
+  </Card>
+  <Card title="SMT Proving" href="/verification/smt-proving/">
+    Explore Z3 law verification, counterexample replay, and static arithmetic bounds.
+  </Card>
+  <Card title="Hillclimb Gates" href="/verification/hillclimb/">
+    Configure `hillclimb.toml` with the nine declarative specification assertions and mutation suites.
+  </Card>
+  <Card title="CLI Reference" href="/reference/cli/">
+    Browse every subcommand across `dsl`, `hillclimb`, `fmt`, `lsp`, `lean`, and `kore`.
+  </Card>
+</CardGrid>

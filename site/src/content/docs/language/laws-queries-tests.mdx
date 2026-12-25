@@ -1,0 +1,91 @@
+---
+title: Laws, Queries & Tests
+description: Express equational and trace laws in World 1 and streaming trace queries and tests in World 2.
+---
+
+Kayo separates **logical obligations (`law`)**, which belong to World 1 and affect proofs and digests, from **downstream observers (`query`) and executable scenarios (`test`)**, which live in World 2.
+
+## Uniform `law` syntax (`forall` + `==>`)
+
+Every proof obligation uses the same syntax — `=>` always means a single atomic step or match arm, while `==>` always means logical implication:
+
+```kayo
+// 1. Pure equational law (Z3 SMT + Lean theorem)
+law add_comm:
+    forall a: U8, b: U8.
+        U8::wrapping_add(a, b) == U8::wrapping_add(b, a);
+
+// 2. Inductive 1-step machine law (safety invariants + termination measures)
+law gas_decreases:
+    forall [s1, s2] in Evm::steps.
+        s2.tapes.gas < s1.tapes.gas;
+
+// 3. Multi-step trace law (reachability + intermediate safety)
+law exec_transfer:
+    forall [first, mid @ .., last] in Evm::runs.
+        first.tapes is { gas: g, .. } && g >= 10
+    ==> last.tapes is { gas: g2, .. } && g2 <= g
+        && (forall m in mid. m.tapes.gas > 0);
+```
+
+- Pure equational laws lower to Z3 proof goals and Lean `Prop` definitions.
+- 1-step `M::steps` laws are checked per rule across all rules of machine `M` by `kayo dsl prove` (reporting the violating rule and concrete counterexample state on refutation). Machine termination requires no separate construct: express a strict measure decrease as an `M::steps` law.
+- Effect interfaces can also carry effect-local laws (`law deterministic: forall d: Bytes. keccak256(d) == keccak256(d);`).
+
+## Downstream trace queries (`query`)
+
+`query` functions accept explicit `Trace<M>` (`List<Step<M::Tapes, M::Event>>`) parameters. They are strictly World 2 — never callable inside World-1 `where` blocks — and compile to `O(1)` streaming accumulators/automata in `NativeLayer` and `kayo-check`:
+
+```kayo
+// Streaming O(1)-memory aggregation via List::fold
+query gas_profile(trace: Trace<Evm>) -> GasProfile {
+    List::fold(trace, new GasProfile { ops: 0, gas: 0 }, |acc, step| match (step.event) {
+        Option::Some(EvmEvent::OpExecuted { gas_cost, .. }) =>
+            new GasProfile { ops: acc.ops + 1, gas: acc.gas + gas_cost },
+        _ => acc,
+    })
+}
+
+// Final-state projection
+query remaining_gas(trace: Trace<Evm>) -> U64 {
+    trace.last.tapes.gas
+}
+
+// Temporal pattern with slice binding and universal intermediate guard
+query halt_bug_then_rst(trace: Trace<Cpu>) -> Bool {
+    match (trace) {
+        [.., s1, mid @ .., s2, ..] where {
+            requires s1.tapes.halt_bug;
+            let Option::Some(CpuEvent::Read { addr, value: op }) = s2.event;
+            requires addr == s1.tapes.pc && (op & 0xC7) == 0xC7;
+            requires forall m in mid. !(m.tapes.k is [Step::Boundary, ..]);
+        } => true,
+        _ => false,
+    }
+}
+```
+
+Any runtime refusal or `Incomplete` inside a temporal `match` (`requires`, `requires forall`, or `let`) propagates immediately out of the query across all legs rather than silently failing the candidate pair. Multi-trace queries (`query equiv(t1: Trace<Sm83>, t2: Trace<ZkSm83>) -> Bool`) use the same syntax.
+
+## Executable tests (`test`)
+
+Named `test` blocks live in World 2, are ignored when a module is imported, and drive machines either manually (`M::init({ ... })`, input rules, `.resume()`) or to completion with mid-run handlers (`M::run({ ... }) handle { ... }`):
+
+```kayo
+test evm_smoke {
+    let t = Evm::run({ ops: [Op::Low, Op::Mid], gas: 100 });
+    assert(gas_decreases(t));
+    gas_profile(t)
+}
+
+test sm83_coroutine_handler {
+    let t = Sm83::run({ ops: [Op::ReadJoy(Reg::A), Op::IncA, Op::Halt], a: 0 })
+        handle {
+            WaitingJoypad { dst_reg } => recv_joypad(40),
+        };
+    assert(t.last.state is Sm83::Halted);
+    t.last.tapes.a
+}
+```
+
+Run tests on any combination of backends with `kayo dsl run <target> --legs core-eval,symbolic,native,lean` or differentially verify them with `kayo dsl compare`.

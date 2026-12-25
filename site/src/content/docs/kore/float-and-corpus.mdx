@@ -1,0 +1,53 @@
+---
+title: Float Contract & Corpus Schema
+description: Arbitrary-precision pure-Rust IEEE-754 FLOAT.* hooks, deterministic F32/F64 primitives, and the semantics/kore/ TOML registries.
+---
+
+Kayo enforces strict mathematical determinism across both KORE `FLOAT.*` hooks and `kayo-lang` `F32` / `F64` primitives, anchored by machine-checked TOML registries in `semantics/kore/`.
+
+## Floating-point contract
+
+### KORE `FLOAT.*` hooks (`kayo-hooks::float_exact`)
+
+- **100% pure Rust, `wasm32`-clean, zero `unsafe`, zero FFI**: Implemented over arbitrary-precision `BigUint`/`BigInt` with zero dependence on host `libm` or intermediate `f64` rounding.
+- **Single rounding (`roundNearestTiesToEven`)**: Every operation rounds the exact mathematical real result **once** directly into the target `(precision, exp_bits)` format — zero double rounding even at non-standard formats (`p52x11`, `p40x8`, `p64x15`, `p113x15`, `p16384x17`).
+- **Provably correct transcendentals**: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, general `pow`, and high-degree `root` use closed fixed-point interval arithmetic with **Ziv's adaptive refinement** (up to `precision + 4096` guard bits), returning a value only once both interval endpoints round to the identical IEEE datum.
+
+| Format Box | Precision `P` | Exponent Bits `E` | Applies To |
+|---|---|---|---|
+| **Metadata** | `P >= 2` | `2 <= E <= 62` | `precision`, `exponentBits`, `isNaN` |
+| **Exact / Rational** | `2 <= P <= 16384` | `2 <= E <= 17` | `add`, `sub`, `mul`, `div`, `rem`, `int2float`, `rat2float`, `round`, `float2int`, `ceil`, `floor`, `trunc`, comparisons, `min`/`max`, direct `root` |
+| **Transcendental / Ziv** | `2 <= P <= 1024` | `2 <= E <= 17` | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, general `pow`, high-degree `root` |
+
+Valid inputs exceeding host capacity bounds return `HookEval::HostRefused` (never silently approximating); symbolic or mismatched-format operands return `HookEval::Symbolic`.
+
+### `kayo-lang` `F32` & `F64` primitives
+
+Across all five legs and Z3 SMT-LIB2 `FloatingPoint`:
+
+- **Canonical Quiet NaN**: Every `NaN` canonicalizes to `0x7fc0_0000` (`F32`) or `0x7ff8_0000_0000_0000` (`F64`).
+- **Canonical spelling**: `f32(0x{:08x})` and `f64(0x{:016x})` across all backends.
+- **Structural ordering**: `==`, `<`, `Map`, and `Set` use bitwise equality on canonical bits and IEEE-754 `totalOrder` (`-Inf < -finite < -0.0 < +0.0 < +finite < +Inf < NaN`), so `NaN == NaN` is `true` and `-0.0 < +0.0`.
+- **IEEE comparisons**: Use `F32::ieee_eq`, `F64::ieee_lt`, etc. for standard IEEE-754 comparison semantics; convert explicitly via `to_bits`/`from_bits` for bitwise manipulation.
+
+## Normative KORE corpus (`semantics/kore/`)
+
+`semantics/kore/` holds the live registries and verification gates shared by `kayo` and `kore-in-lean`:
+
+| Path | Role |
+|---|---|
+| `open-points.toml` | 166 decided semantic parameters (`name`, `entry`, `default`/`policy`, rationale) |
+| `TICKETS.toml` | 170 canonical `unsupported:<slug>` ticket IDs across 17 domain families |
+| `texts/` | 440 numbered normative ruling entries (`kk:t01`..`kk:t851`) across 14 families |
+| `controls/` | 2,766 minimal KORE verification cases (`<id>.kore`, `start.kore`, `end.toml`) |
+| `cases/` | 71 real Reference-K 7.1.337 kompiled definitions (`LEGACY-FLOW.toml`) |
+| `malformed/` | 28 ill-formed syntax and validity negative cases |
+| `snapshots/` | Compressed Tier-0 Reference-K 7.1.337 cached oracle (`ref-k-7.1.337.zst`) |
+
+Verify corpus integrity with the `kayo kore` suite:
+
+```bash
+kayo kore coherence semantics/kore
+kayo kore rulings semantics/kore
+kayo kore expect --check semantics/kore
+```

@@ -1,0 +1,70 @@
+---
+title: Installation
+description: Install Kayo and optional Z3, Lean 4.37.0, and WebAssembly toolchains.
+---
+
+Kayo is a Rust workspace (`rustc >= 1.90`, Rust 2024 edition) paired with an independent Lean 4.37.0 verification package (`kore-in-lean/`).
+
+## Prerequisites
+
+- **Rust** `>= 1.90` (`cargo`, `rustc`) — the workspace pins its toolchain in `rust-toolchain.toml`.
+- **Optional — Z3**: Required for `kayo dsl prove`, SMT guard-disjointness proofs, arithmetic overflow bounds, and noninterference checks.
+- **Optional — Lean 4.37.0 (`lake`)**: Required for `kore-in-lean/`, `kayo lean audit`, `kayo lean certify`, and the `LeanLayer` comparison leg.
+- **Optional — `wasm32-unknown-unknown`**: Required for building WebAssembly Components and verifying browser/Pulley builds (`rustup target add wasm32-unknown-unknown`).
+
+## Prebuilt release binaries
+
+Kayo publishes prebuilt binaries for macOS (`aarch64-apple-darwin`), Linux (`x86_64` / `aarch64`, `gnu` and `musl`), and Windows (`x86_64-pc-windows-msvc`) via `cargo-dist`.
+
+<Tabs>
+  <TabItem label="macOS / Linux">
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf \
+  https://github.com/midnightntwrk/kayo/releases/latest/download/kayo-cli-installer.sh | sh
+```
+  </TabItem>
+  <TabItem label="Windows (PowerShell)">
+```powershell
+powershell -ExecutionPolicy Bypass -c \
+  "irm https://github.com/midnightntwrk/kayo/releases/latest/download/kayo-cli-installer.ps1 | iex"
+```
+  </TabItem>
+</Tabs>
+
+Binaries install into `$XDG_BIN_HOME/` or `~/.local/bin/` by default.
+
+## Building from source
+
+Clone the repository and build the unified `kayo` CLI:
+
+```bash
+git clone https://github.com/midnightntwrk/kayo.git
+cd kayo
+cargo build --release -p kayo-cli
+```
+
+The compiled binary is written to `target/release/kayo`.
+
+## Verifying your setup
+
+Run the workspace checks matching the toolchains you have installed:
+
+```bash
+# Run the full Rust workspace test suite
+cargo test --workspace
+
+# Verify wasm32-unknown-unknown (Pulley + browser facade) compilation
+cargo check --target wasm32-unknown-unknown -p kayo-dsl
+
+# Build and verify the Lean 4 KORE foundation (requires Lean 4.37.0)
+(cd kore-in-lean && lake build && python3 tools/check.py)
+```
+
+<Aside type="note">
+`kore-in-lean/` is intentionally decoupled from Cargo (`lakefile.toml` does not invoke Rust and `Cargo.toml` does not invoke Lean). Always run `lake` from the package directory containing `lean-toolchain`.
+</Aside>
+
+## Next steps
+
+- Follow the [Quickstart](/getting-started/quickstart/) to write, prove, and compare your first `.kayo` machine.
+- Configure [Editor & IDE Setup](/getting-started/editor-setup/) for `kayo lsp`, `kayo fmt`, and VS Code / Neovim syntax highlighting.
