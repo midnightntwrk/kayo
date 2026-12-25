@@ -208,8 +208,8 @@ pub(crate) fn run_diff_spec_with_options(
 
         old_loaded.reset_stateful_engine()?;
         new_loaded.reset_stateful_engine()?;
-        let old_cap = capture_file(&mut old_loaded.engine, &uri, &src);
-        let new_cap = capture_file(&mut new_loaded.engine, &uri, &src);
+        let old_cap = capture_file(&mut old_loaded, &uri, &src);
+        let new_cap = capture_file(new_loaded, &uri, &src);
 
         let (diagnostics_added, diagnostics_removed) =
             multiset_diff(&old_cap.diagnostics, &new_cap.diagnostics);
@@ -375,16 +375,12 @@ pub fn render_diff_spec_report(
     Ok(out)
 }
 
-fn capture_file(
-    engine: &mut kayo_dsl::lang::ide::GenericDslEngine,
-    uri: &str,
-    src: &str,
-) -> FileCapture {
-    let diagnostics = engine.update_document(uri, src.to_owned());
-    let symbols = engine.document_symbols(uri);
-    let formatted = engine.format_document(uri).ok();
-    let parse_repairs = extract_parse_repairs(engine, uri, &diagnostics);
-    engine.close_document(uri);
+fn capture_file(loaded: &mut LoadedSpecEngine, uri: &str, src: &str) -> FileCapture {
+    let diagnostics = loaded.engine.update_document(uri, src.to_owned());
+    let symbols = loaded.engine.document_symbols(uri);
+    let formatted = loaded.format_document_for_diff(uri).ok().flatten();
+    let parse_repairs = extract_parse_repairs(&loaded.engine, uri, &diagnostics);
+    loaded.engine.close_document(uri);
     FileCapture {
         diagnostics,
         symbols,
@@ -707,5 +703,73 @@ mod tests {
         let report = run_diff_spec(&spec, &spec, &corpus, None).expect("run_diff_spec");
         assert_eq!(report.summary.files_total, 1, "{report:?}");
         assert_eq!(report.files[0].path, "valid.toy");
+    }
+
+    #[test]
+    fn r2b_m3_diff_spec_detects_tool_formatter_output_changes() {
+        let tmp = tempdir().expect("tempdir");
+        let write_spec = |dir: &Path, prefix: &str| {
+            fs::create_dir_all(dir.join("src")).expect("mkdir src");
+            fs::create_dir_all(dir.join("tools")).expect("mkdir tools");
+            fs::write(
+                dir.join("kayo.toml"),
+                "[package]\nname = \"fmt-diff\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+                 [[grammar]]\nname = \"Arith\"\nextensions = [\"arith\"]\n\n\
+                 [tools]\nfmt = \"tools/fmt.kayo\"\n",
+            )
+            .expect("write kayo.toml");
+            fs::write(
+                dir.join("src/main.kayo"),
+                "enum E { Id(Str) }\n\
+                 tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Tok: Str = \"[0-9+]+\", }\n\
+                 grammar Arith: L <-> E { Tok(x) <-> E::Id(x); }\n",
+            )
+            .expect("write main.kayo");
+            fs::write(
+                dir.join("tools/fmt.kayo"),
+                format!(
+                    "import kayo_ide::ide::{{IdeFormatProvider}};\n\
+                     fn fmt_arith(src: Str) -> Str {{\n\
+                         if Str::starts_with(src, \"{prefix}:\") {{ src }} else {{ \"{prefix}:\" ++ src }}\n\
+                     }}\n\
+                     pub machine ArithFmt : IdeFormatProvider {{ rule fmt = fmt_arith; }}\n"
+                ),
+            )
+            .expect("write tools/fmt.kayo");
+        };
+
+        let old_dir = tmp.path().join("old");
+        let new_dir = tmp.path().join("new");
+        write_spec(&old_dir, "old");
+        write_spec(&new_dir, "new");
+
+        let corpus = tmp.path().join("corpus");
+        fs::create_dir_all(&corpus).expect("mkdir corpus");
+        fs::write(corpus.join("a.arith"), "1+2").expect("write a.arith");
+
+        let report = run_diff_spec_with_options(
+            &old_dir,
+            &new_dir,
+            &corpus,
+            DiffSpecOptions {
+                grammar: None,
+                handler: None,
+                sandbox: IdeSandbox::Core,
+                wasm_fuel: None,
+                wasm_max_memory_bytes: None,
+                new_loaded: None,
+                workspace_root: None,
+            },
+        )
+        .expect("diff_spec with tool formatters");
+        assert_eq!(report.summary.files_total, 1, "{report:?}");
+        assert_eq!(report.summary.files_changed, 1, "{report:?}");
+        assert_eq!(report.summary.format_changed, 1, "{report:?}");
+        let fdiff = report.files[0]
+            .format_diff
+            .as_ref()
+            .expect("expected format_diff");
+        assert_eq!(fdiff.old_formatted.as_deref(), Some("old:1+2"));
+        assert_eq!(fdiff.new_formatted.as_deref(), Some("new:1+2"));
     }
 }

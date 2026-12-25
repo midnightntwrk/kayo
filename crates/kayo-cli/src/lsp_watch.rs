@@ -14,7 +14,9 @@ use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
 use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 
 use crate::CliError;
-use crate::inspect_cmd::{LoadedSpecEngine, load_spec_engine_with_options_confined};
+use crate::inspect_cmd::{
+    LoadedSpecEngine, collect_tool_sources_confined, load_spec_engine_with_options_confined,
+};
 use crate::lsp_cmd::IdeSandbox;
 
 /// Default polling interval for `--watch-spec` content-hash scans.
@@ -245,14 +247,13 @@ impl SpecWatcher {
                 }
             }
             Err(err) => {
-                let (mut extra_roots, mut extra_files) =
-                    discover_extra_watch_targets(&self.spec_path);
-                extra_roots.sort();
-                extra_roots.dedup();
-                extra_files.sort();
-                extra_files.dedup();
-                self.extra_watch_roots = extra_roots;
-                self.extra_watch_files = extra_files;
+                let (new_roots, new_files) = discover_extra_watch_targets(&self.spec_path);
+                self.extra_watch_roots.extend(new_roots);
+                self.extra_watch_roots.sort();
+                self.extra_watch_roots.dedup();
+                self.extra_watch_files.extend(new_files);
+                self.extra_watch_files.sort();
+                self.extra_watch_files.dedup();
                 let mut hashes = scan_spec_hashes(
                     &self.watch_root,
                     &self.extra_watch_roots,
@@ -303,6 +304,17 @@ fn discover_extra_watch_targets(spec_path: &Path) -> (Vec<PathBuf>, Vec<PathBuf>
                     && parent.is_dir()
                 {
                     roots.push(parent.to_path_buf());
+                }
+                if let Ok(sources) = collect_tool_sources_confined(&tool_path, None) {
+                    files.extend(sources.module_files.into_keys());
+                    for dep_manifest in sources.dep_manifests.into_keys() {
+                        if let Some(dep_dir) = dep_manifest.parent()
+                            && dep_dir.is_dir()
+                        {
+                            roots.push(dep_dir.to_path_buf());
+                        }
+                        files.push(dep_manifest);
+                    }
                 }
                 files.push(tool_path);
             }
@@ -1001,5 +1013,98 @@ mod tests {
                 .any(|d| d.message.contains("stateful") && d.message.contains("--sandbox native")),
             "reloaded engine must preserve IdeSandbox::Native and refuse stateful handler (not downgrade to Core): {diags:?}"
         );
+    }
+
+    #[test]
+    fn r2b_m6_spec_watcher_tracks_nested_tools_manifest_deps_from_startup_and_across_failures() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let shared_dir = tmp.path().join("shared");
+        let app_dir = tmp.path().join("app");
+        fs::create_dir_all(&shared_dir).expect("mkdir shared");
+        fs::create_dir_all(app_dir.join("src")).expect("mkdir src");
+        fs::create_dir_all(app_dir.join("tools")).expect("mkdir tools");
+
+        fs::write(
+            shared_dir.join("kayo.toml"),
+            "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"lib.kayo\"\n",
+        )
+        .expect("write shared/kayo.toml");
+        fs::write(
+            shared_dir.join("lib.kayo"),
+            "pub fn tag() -> Str { \"V1\" }\n",
+        )
+        .expect("write shared/lib.kayo");
+
+        fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write app/kayo.toml");
+        fs::write(app_dir.join("src/main.kayo"), "pub fn noop() -> U64 { 0 }\n")
+            .expect("write app/src/main.kayo");
+        fs::write(
+            app_dir.join("tools/kayo.toml"),
+            "[package]\nname = \"app-tools\"\nversion = \"0.1.0\"\nentry = \"ide.kayo\"\n\n\
+             [dependencies]\nshared = { path = \"../../shared\" }\n",
+        )
+        .expect("write app/tools/kayo.toml");
+        fs::write(
+            app_dir.join("tools/ide.kayo"),
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};\n\
+             import shared::lib::{tag};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> {\n\
+                 [new IdeDiag {\n\
+                     span: span_of(files),\n\
+                     message: tag(),\n\
+                     severity: \"warning\",\n\
+                     code: Option::Some(\"TAG\"),\n\
+                     hint: Option::None,\n\
+                     uri: Option::None,\n\
+                     related: [],\n\
+                 }]\n\
+             }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             pub machine NestedIde : IdeCore { rule diag = d; rule symbols = s; rule refs = r; }\n",
+        )
+        .expect("write app/tools/ide.kayo");
+
+        let mut watcher = SpecWatcher::new(app_dir.join("kayo.toml"), None)
+            .with_sandbox(IdeSandbox::Core, None, None);
+
+        // Editing sibling `shared/lib.kayo` immediately triggers a reload from startup.
+        fs::write(
+            shared_dir.join("lib.kayo"),
+            "pub fn tag() -> Str { \"V2\" }\n",
+        )
+        .expect("edit shared/lib.kayo to V2");
+        let ev1 = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded { mut engine, .. } = ev1 else {
+            panic!("expected Reloaded after editing nested tools/kayo.toml dependency: {ev1:?}");
+        };
+        let d1 = engine.update_document("file:///x.dat", "hello".to_owned());
+        assert_eq!(d1[0].message, "V2");
+
+        // Break shared/lib.kayo -> reload fails, then fix it -> watcher must still track shared/lib.kayo!
+        fs::write(shared_dir.join("lib.kayo"), "pub fn tag( -> broken\n")
+            .expect("break shared/lib.kayo");
+        let ev_fail = watcher.poll_reload_now();
+        assert!(
+            matches!(ev_fail, SpecReloadEvent::Failed { .. }),
+            "expected Failed reload on broken shared/lib.kayo: {ev_fail:?}"
+        );
+
+        fs::write(
+            shared_dir.join("lib.kayo"),
+            "pub fn tag() -> Str { \"V3\" }\n",
+        )
+        .expect("fix shared/lib.kayo to V3");
+        let ev2 = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded { mut engine, .. } = ev2 else {
+            panic!("expected Reloaded after fixing shared/lib.kayo following failed reload: {ev2:?}");
+        };
+        let d2 = engine.update_document("file:///x.dat", "hello".to_owned());
+        assert_eq!(d2[0].message, "V3");
     }
 }

@@ -29,6 +29,7 @@ use crate::inspect_cmd::{
 use crate::lsp_cmd::{IdeSandbox, read_bounded_line, validate_ide_sandbox};
 
 const BUILTIN_IDE_EFFECTS: &[&str] = &["IdeCore", "IdeHoverProvider", "IdeFormatProvider"];
+const MAX_MCP_TOOL_NAME_LEN: usize = 64;
 
 const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] = &[
     "2025-11-25",
@@ -165,7 +166,7 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
         pinned_digest: None,
         loaded_spec: None,
         custom_tools: Vec::new(),
-        custom_tool_files: BTreeMap::new(),
+        custom_tool_files: WatchedToolFiles::default(),
         pending_notifications: Vec::new(),
     };
 
@@ -237,7 +238,18 @@ impl RpcError {
     }
 }
 
-type WatchedToolFiles = BTreeMap<PathBuf, [u8; 32]>;
+#[derive(Default)]
+struct WatchedToolFiles {
+    files: BTreeMap<PathBuf, [u8; 32]>,
+    absent_manifests: BTreeSet<PathBuf>,
+}
+
+impl WatchedToolFiles {
+    fn clear(&mut self) {
+        self.files.clear();
+        self.absent_manifests.clear();
+    }
+}
 
 struct PinnedSpecBundle {
     loaded: LoadedSpecEngine,
@@ -884,12 +896,17 @@ fn sanitize_mcp_tool_name(raw: &str) -> String {
         .collect()
 }
 
-fn custom_tool_files_unchanged(files: &BTreeMap<PathBuf, [u8; 32]>) -> bool {
-    for (path, expected) in files {
+fn custom_tool_files_unchanged(watched: &WatchedToolFiles) -> bool {
+    for (path, expected) in &watched.files {
         let Ok(bytes) = fs::read(path) else {
             return false;
         };
         if blake3::hash(&bytes).as_bytes() != expected {
+            return false;
+        }
+    }
+    for path in &watched.absent_manifests {
+        if path.exists() {
             return false;
         }
     }
@@ -899,16 +916,16 @@ fn custom_tool_files_unchanged(files: &BTreeMap<PathBuf, [u8; 32]>) -> bool {
 fn compute_effective_spec_digest(
     base_digest: &str,
     custom_tools: &[DynamicMcpTool],
-    custom_tool_files: &BTreeMap<PathBuf, [u8; 32]>,
+    custom_tool_files: &WatchedToolFiles,
 ) -> String {
-    if custom_tools.is_empty() && custom_tool_files.is_empty() {
+    if custom_tools.is_empty() && custom_tool_files.files.is_empty() {
         return base_digest.to_owned();
     }
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"kayo-mcp:spec-with-custom-tools:v1\0");
     hasher.update(base_digest.as_bytes());
-    hasher.update(&(custom_tool_files.len() as u64).to_le_bytes());
-    for hash in custom_tool_files.values() {
+    hasher.update(&(custom_tool_files.files.len() as u64).to_le_bytes());
+    for hash in custom_tool_files.files.values() {
         hasher.update(hash);
     }
     for t in custom_tools {
@@ -916,6 +933,31 @@ fn compute_effective_spec_digest(
         hasher.update(t.mcp_name.as_bytes());
     }
     hasher.finalize().to_hex().to_string()
+}
+
+fn cap_mcp_tool_name(
+    cand: &str,
+    force_suffix: bool,
+    tool: &str,
+    handler: &str,
+    rule: &str,
+) -> String {
+    if !force_suffix && cand.len() <= MAX_MCP_TOOL_NAME_LEN {
+        return cand.to_owned();
+    }
+    let suffix = disambiguation_suffix(tool, handler, rule);
+    let max_prefix = MAX_MCP_TOOL_NAME_LEN - 2 - suffix.len();
+    let raw_prefix = if cand.len() > max_prefix {
+        cand[..max_prefix].trim_end_matches('_')
+    } else {
+        cand
+    };
+    let prefix = if raw_prefix.is_empty() {
+        "tool"
+    } else {
+        raw_prefix
+    };
+    format!("{prefix}__{suffix}")
 }
 
 fn disambiguation_suffix(tool: &str, handler: &str, rule: &str) -> String {
@@ -1099,7 +1141,7 @@ fn discover_custom_mcp_tools_confined(
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
     if !is_manifest {
-        return Ok((Vec::new(), BTreeMap::new()));
+        return Ok((Vec::new(), WatchedToolFiles::default()));
     }
     let manifest_path = if spec_path.is_dir() {
         spec_path.join("kayo.toml")
@@ -1123,13 +1165,15 @@ fn discover_custom_mcp_tools_confined(
     let manifest = KayoManifest::parse(&manifest_str, root_dir)
         .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
     if manifest.tools.is_empty() {
-        return Ok((Vec::new(), BTreeMap::new()));
+        return Ok((Vec::new(), WatchedToolFiles::default()));
     }
 
     let dep_manifests = collect_dep_manifest_bytes_confined(&manifest, confined_root, true)?;
-    let mut watched_files: BTreeMap<PathBuf, [u8; 32]> = BTreeMap::new();
+    let mut watched_files = WatchedToolFiles::default();
     for (dep_path, bytes) in &dep_manifests {
-        watched_files.insert(dep_path.clone(), *blake3::hash(bytes).as_bytes());
+        watched_files
+            .files
+            .insert(dep_path.clone(), *blake3::hash(bytes).as_bytes());
     }
 
     let mut raw_entries: Vec<(String, DiscoveredToolHandler, Vec<EffectContractId>, ToolRuleInfo)> =
@@ -1138,9 +1182,14 @@ fn discover_custom_mcp_tools_confined(
     for (tool_name, tool_entry_path) in manifest.tool_entries() {
         check_path_confined(&tool_entry_path, confined_root)?;
         let sources = collect_tool_sources_confined(&tool_entry_path, confined_root)?;
-        watched_files.extend(sources.module_files.clone());
+        watched_files.files.extend(sources.module_files.clone());
+        watched_files
+            .absent_manifests
+            .extend(sources.absent_manifests.iter().cloned());
         for (dep_path, bytes) in &sources.dep_manifests {
-            watched_files.insert(dep_path.clone(), *blake3::hash(bytes).as_bytes());
+            watched_files
+                .files
+                .insert(dep_path.clone(), *blake3::hash(bytes).as_bytes());
         }
         let (program, core) = load_and_elaborate_with_mode_confined(
             &tool_entry_path,
@@ -1236,16 +1285,14 @@ fn discover_custom_mcp_tools_confined(
     let mut tools = Vec::with_capacity(raw_entries.len());
     for ((src_h, discovered, custom_effects, rule), cand) in raw_entries.into_iter().zip(candidates)
     {
-        let mcp_name = if candidate_counts.get(cand.as_str()).copied().unwrap_or(0) > 1 {
-            let suffix = disambiguation_suffix(
-                &discovered.info.tool,
-                &discovered.info.handler,
-                &rule.name,
-            );
-            format!("{cand}__{suffix}")
-        } else {
-            cand
-        };
+        let force_suffix = candidate_counts.get(cand.as_str()).copied().unwrap_or(0) > 1;
+        let mcp_name = cap_mcp_tool_name(
+            &cand,
+            force_suffix,
+            &discovered.info.tool,
+            &discovered.info.handler,
+            &rule.name,
+        );
         let stateless = discovered.info.stateless;
         for (pname, _) in &rule.params {
             let is_reserved = pname == "expected_spec_digest"
@@ -1845,7 +1892,7 @@ mod tests {
             pinned_digest: Some("pinned".to_owned()),
             loaded_spec: None,
             custom_tools: Vec::new(),
-            custom_tool_files: BTreeMap::new(),
+            custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
         };
         let params = json!({"protocolVersion": "2024-11-05"});
@@ -1868,7 +1915,7 @@ mod tests {
             pinned_digest: None,
             loaded_spec: None,
             custom_tools: Vec::new(),
-            custom_tool_files: BTreeMap::new(),
+            custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
         };
         steps(&mut session);
@@ -2425,5 +2472,150 @@ mod tests {
                 .is_some_and(|m| m.contains("allow_reload") && m.contains("reserved")),
             "expected clean refusal for reserved MCP meta-parameter: {resps:?}"
         );
+    }
+
+    #[test]
+    fn r2b_m3_and_m5_minor_new_enclosing_manifest_drift_and_64_char_tool_name_cap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // R2B-m3: creating a new tools/kayo.toml after MCP pin must trigger -32001 drift.
+        let p_drift = tmp.path().join("mcp_new_manifest");
+        fs::create_dir_all(p_drift.join("src")).expect("mkdir src");
+        fs::create_dir_all(p_drift.join("tools")).expect("mkdir tools");
+        fs::write(
+            p_drift.join("kayo.toml"),
+            "[package]\nname = \"mcp-new-manifest\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nval_tool = \"tools/t.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(p_drift.join("src/main.kayo"), "pub fn num() -> U64 { 1 }\n")
+            .expect("write src/main.kayo");
+        fs::write(
+            p_drift.join("tools/t.kayo"),
+            "import crate::main::{num};\n\
+             pub effect NumTool { fn get(x: U64) -> U64; }\n\
+             fn run_get(x: U64) -> U64 { x + num() }\n\
+             pub machine N : NumTool { rule get = run_get; }\n",
+        )
+        .expect("write tools/t.kayo");
+
+        let args_drift = McpArgs {
+            spec: Some(p_drift.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args_drift, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+                .expect("init");
+            assert!(init.get("error").is_none(), "{init}");
+            let ok_call = sess
+                .handle_message(&json!({
+                    "jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name":"tool__N__get","arguments":{"x":0}}
+                }))
+                .expect("initial call");
+            assert_eq!(ok_call["result"]["structuredContent"]["result"], json!(1), "{ok_call}");
+
+            // Create enclosing tools/kayo.toml + tools/main.kayo redirecting crate::main!
+            fs::write(
+                p_drift.join("tools/kayo.toml"),
+                "[package]\nname = \"tools-override\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n",
+            )
+            .expect("create tools/kayo.toml");
+            fs::write(p_drift.join("tools/main.kayo"), "pub fn num() -> U64 { 101 }\n")
+                .expect("write tools/main.kayo");
+
+            let drift_resp = sess
+                .handle_message(&json!({
+                    "jsonrpc":"2.0","id":3,"method":"tools/call",
+                    "params":{"name":"tool__N__get","arguments":{"x":0}}
+                }))
+                .expect("call after creating tools/kayo.toml");
+            assert_eq!(
+                drift_resp["error"]["code"],
+                json!(MCP_SPEC_DRIFT_ERROR),
+                "creating enclosing tools/kayo.toml must trigger -32001 drift: {drift_resp}"
+            );
+
+            let reloaded = sess
+                .handle_message(&json!({
+                    "jsonrpc":"2.0","id":4,"method":"tools/call",
+                    "params":{"name":"tool__N__get","arguments":{"x":0,"allow_reload":true}}
+                }))
+                .expect("reload after creating tools/kayo.toml");
+            assert_eq!(
+                reloaded["result"]["structuredContent"]["result"],
+                json!(101),
+                "reloaded call must observe redirected crate::main: {reloaded}"
+            );
+        });
+
+        // R2B-m5: dynamic MCP tool names exceeding 64 chars are truncated with stable 8-hex suffix.
+        let p_long = tmp.path().join("mcp_long_name");
+        fs::create_dir_all(p_long.join("src")).expect("mkdir src");
+        fs::create_dir_all(p_long.join("tools")).expect("mkdir tools");
+        fs::write(
+            p_long.join("kayo.toml"),
+            "[package]\nname = \"mcp-long-name\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nlongtool = \"tools/long.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(p_long.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            p_long.join("tools/long.kayo"),
+            "pub effect VeryLongCustomEffectInterfaceName {\n\
+                 fn extremely_verbose_custom_rule_name_exceeding_sixty_four_chars_alpha(x: Str) -> Str;\n\
+                 fn extremely_verbose_custom_rule_name_exceeding_sixty_four_chars_beta(x: Str) -> Str;\n\
+             }\n\
+             fn ra(x: Str) -> Str { \"A:\" ++ x }\n\
+             fn rb(x: Str) -> Str { \"B:\" ++ x }\n\
+             pub machine ExtremelyLongCustomToolHandlerMachineName : VeryLongCustomEffectInterfaceName {\n\
+                 rule extremely_verbose_custom_rule_name_exceeding_sixty_four_chars_alpha = ra;\n\
+                 rule extremely_verbose_custom_rule_name_exceeding_sixty_four_chars_beta = rb;\n\
+             }\n",
+        )
+        .expect("write tools/long.kayo");
+
+        let args_long = McpArgs {
+            spec: Some(p_long.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args_long, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+                .expect("init");
+            assert!(init.get("error").is_none(), "{init}");
+            let list = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+                .expect("list");
+            let dyn_names: Vec<String> = list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .filter(|n| n.starts_with("tool__"))
+                .collect();
+            assert_eq!(dyn_names.len(), 2, "{dyn_names:?}");
+            assert_ne!(dyn_names[0], dyn_names[1], "truncated long names must stay distinct: {dyn_names:?}");
+            for name in &dyn_names {
+                assert!(
+                    name.len() <= MAX_MCP_TOOL_NAME_LEN,
+                    "dynamic MCP tool name `{name}` exceeds {MAX_MCP_TOOL_NAME_LEN} chars ({})",
+                    name.len()
+                );
+                let suffix = name.rsplit_once("__").map(|(_, s)| s).unwrap_or("");
+                assert_eq!(
+                    suffix.len(),
+                    8,
+                    "expected 8-hex BLAKE3 suffix on capped tool name `{name}`"
+                );
+                assert!(
+                    suffix.chars().all(|c| c.is_ascii_hexdigit()),
+                    "suffix must be hex on `{name}`"
+                );
+            }
+        });
     }
 }

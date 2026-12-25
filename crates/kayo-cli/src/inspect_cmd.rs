@@ -12,6 +12,7 @@ use std::sync::Arc;
 use clap::Args;
 use kayo_dsl::lang::ast::TopItem;
 use kayo_dsl::lang::cache::ArtifactCache;
+use kayo_dsl::lang::core_eval::NormativeLimits;
 use kayo_dsl::lang::core_hash::QualKey;
 use kayo_dsl::lang::core_ir::{CoreGrammar, CoreProgram, DeclNamespace, Param, TypeExpr};
 use kayo_dsl::lang::ide::{
@@ -30,6 +31,9 @@ use kayo_dsl::lang::{
     load_and_elaborate_with_overrides_confined,
 };
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
+use kayo_lang_verify::lang::tool_provider::{
+    ToolSandbox, WasmToolLimits, call_tool_rule_with_wasm_limits,
+};
 use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
@@ -234,6 +238,7 @@ pub(crate) struct SpecFingerprint {
     pub(crate) manifest_hash: Option<[u8; 32]>,
     pub(crate) dep_manifests: BTreeMap<PathBuf, [u8; 32]>,
     pub(crate) module_files: BTreeMap<PathBuf, [u8; 32]>,
+    pub(crate) absent_manifests: BTreeSet<PathBuf>,
 }
 
 impl SpecFingerprint {
@@ -265,8 +270,102 @@ impl SpecFingerprint {
                 return false;
             }
         }
+        for path in &self.absent_manifests {
+            if path.exists() {
+                return false;
+            }
+        }
         true
     }
+}
+
+/// Canonical effective-formatter helper shared across `kayo lsp` and `kayo inspect --diff-spec`.
+///
+/// Precedence: `ide_format_fn` (`IdeCore` + `IdeFormatProvider`) -> standalone `ide_format_tool`
+/// (honoring `sandbox` and `WasmToolLimits`) -> grammar fallback (`engine.format_document`).
+/// When `check_safety` is `true` (LSP editing), rejects whitespace-only erasure of non-blank
+/// input and non-idempotent formatter output (`fmt(fmt(x)) != fmt(x)`).
+pub(crate) fn format_generic_document(
+    engine: &GenericDslEngine,
+    uri: &str,
+    ide_format_fn: Option<&str>,
+    ide_format_tool: Option<&DiscoveredToolHandler>,
+    sandbox: IdeSandbox,
+    wasm_limits: Option<WasmToolLimits>,
+    check_safety: bool,
+) -> Result<Option<String>, String> {
+    let Some(src) = engine.source_text(uri) else {
+        return Ok(None);
+    };
+    if let Some(fmt_fn) = ide_format_fn {
+        let invoke = |input: &str| -> Result<String, String> {
+            let val = engine
+                .eval_query(fmt_fn, &[JsonValue::String(input.to_owned())])
+                .map_err(|e| format!("formatter `{fmt_fn}` failed: {e}"))?;
+            match val {
+                JsonValue::String(out) => Ok(out),
+                other => Err(format!(
+                    "formatter `{fmt_fn}` returned non-string value: {other}"
+                )),
+            }
+        };
+        let formatted = run_formatter_with_guard(fmt_fn, src, invoke, check_safety)?;
+        return Ok(Some(formatted));
+    }
+    if let Some(fmt_tool) = ide_format_tool {
+        let tool_sandbox = match sandbox {
+            IdeSandbox::Core => ToolSandbox::Core,
+            IdeSandbox::Wasm => ToolSandbox::Wasm,
+            IdeSandbox::Native => ToolSandbox::Auto,
+        };
+        let label = format!("{}::fmt", fmt_tool.info.handler);
+        let invoke = |input: &str| -> Result<String, String> {
+            let outcome = call_tool_rule_with_wasm_limits(
+                fmt_tool,
+                "fmt",
+                &json!([input]),
+                None,
+                tool_sandbox,
+                NormativeLimits::DEFAULT,
+                wasm_limits,
+            )
+            .map_err(|e| format!("formatter tool `{label}` failed: {e}"))?;
+            match outcome.result {
+                JsonValue::String(out) => Ok(out),
+                other => Err(format!(
+                    "formatter tool `{label}` returned non-string value: {other}"
+                )),
+            }
+        };
+        let formatted = run_formatter_with_guard(&label, src, invoke, check_safety)?;
+        return Ok(Some(formatted));
+    }
+    Ok(engine.format_document(uri).ok())
+}
+
+fn run_formatter_with_guard(
+    label: &str,
+    src: &str,
+    invoke: impl Fn(&str) -> Result<String, String>,
+    check_safety: bool,
+) -> Result<String, String> {
+    let first = invoke(src)?;
+    if check_safety {
+        if !src.trim().is_empty() && first.trim().is_empty() {
+            return Err(format!(
+                "formatter `{label}` produced empty output (or whitespace-only) for non-empty input"
+            ));
+        }
+        if first != src {
+            let second = invoke(&first)?;
+            if second != first {
+                return Err(format!(
+                    "formatter `{label}` is not idempotent: fmt(fmt(x)) != fmt(x)"
+                ));
+            }
+        }
+    }
+    Ok(first)
 }
 
 /// Loaded `--spec` engine bundle combining [`GenericDslEngine`], the configured
@@ -282,13 +381,32 @@ pub(crate) struct LoadedSpecEngine {
     selected_grammar: Option<CoreGrammar>,
     ide_spec: Option<IdeManifestSpec>,
     spec_name: String,
-    sandbox: IdeSandbox,
-    wasm_fuel: Option<u64>,
-    wasm_max_memory_bytes: Option<usize>,
+    pub(crate) sandbox: IdeSandbox,
+    pub(crate) wasm_fuel: Option<u64>,
+    pub(crate) wasm_max_memory_bytes: Option<usize>,
     has_stateful_ide_core: bool,
 }
 
 impl LoadedSpecEngine {
+    /// Formats `uri` using the spec's effective formatter (`ide_format_fn`, `ide_format_tool`, or
+    /// grammar fallback) for differential inspection (`--diff-spec`).
+    pub(crate) fn format_document_for_diff(&self, uri: &str) -> Result<Option<String>, String> {
+        let wasm_limits = (self.wasm_fuel.is_some() || self.wasm_max_memory_bytes.is_some())
+            .then_some(WasmToolLimits {
+                fuel: self.wasm_fuel,
+                max_memory_bytes: self.wasm_max_memory_bytes,
+            });
+        format_generic_document(
+            &self.engine,
+            uri,
+            self.ide_format_fn.as_deref(),
+            self.ide_format_tool.as_ref(),
+            self.sandbox,
+            wasm_limits,
+            false,
+        )
+    }
+
     /// Rebuilds the [`GenericDslEngine`] with fresh machine state when this spec uses a stateful
     /// `IdeCore` machine handler, reusing the already-elaborated `core` and `verify` provider.
     pub(crate) fn reset_stateful_engine(&mut self) -> Result<(), CliError> {
@@ -979,6 +1097,7 @@ pub(crate) fn load_spec_engine_with_options_confined(
         manifest_path_opt,
         manifest_bytes_opt,
         dep_manifests,
+        absent_manifests,
     ) = if is_manifest {
         let manifest_path = if spec_path.is_dir() {
             spec_path.join("kayo.toml")
@@ -1032,12 +1151,14 @@ pub(crate) fn load_spec_engine_with_options_confined(
                 Some(manifest_path),
                 Some(manifest_bytes),
                 discovered.dep_manifests,
+                discovered.absent_manifests,
             ),
             IdeToolDiscovery::FormatOnly(fmt_tool) => {
                 let DiscoveredFormatTool {
                     tool,
                     module_files: fmt_files,
                     dep_manifests: fmt_deps,
+                    absent_manifests: fmt_absent,
                 } = *fmt_tool;
                 if let Some(explicit) = handler_name {
                     return Err(CliError::InvalidArgument(format!(
@@ -1089,10 +1210,15 @@ pub(crate) fn load_spec_engine_with_options_confined(
                 let mut mod_files = collect_pinned_module_files(&pinned);
                 let base_digest = sources.digest(&BTreeMap::new()).to_string();
                 let mut h = blake3::Hasher::new();
-                h.update(b"kayo-ide:world1-with-fmt-tool:v1\0");
+                h.update(b"kayo-ide:world1-with-fmt-tool:v2\0");
                 hash_framed(&mut h, base_digest.as_bytes());
-                for (p, hash) in &fmt_files {
-                    hash_framed(&mut h, p.to_string_lossy().as_bytes());
+                let mut portable_fmt_entries: Vec<(String, [u8; 32])> = fmt_files
+                    .iter()
+                    .map(|(p, hash)| (portable_rel_path(&manifest.root_dir, p), *hash))
+                    .collect();
+                portable_fmt_entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                for (rel_path, hash) in &portable_fmt_entries {
+                    hash_framed(&mut h, rel_path.as_bytes());
                     hash_framed(&mut h, hash);
                 }
                 mod_files.extend(fmt_files);
@@ -1110,9 +1236,10 @@ pub(crate) fn load_spec_engine_with_options_confined(
                     Some(manifest_path),
                     Some(manifest_bytes),
                     deps,
+                    fmt_absent,
                 )
             }
-            IdeToolDiscovery::None => {
+            IdeToolDiscovery::None(tool_absent) => {
                 if let Some(explicit) = handler_name {
                     return Err(CliError::InvalidArgument(format!(
                         "spec `{}`: `--handler {explicit}` requires `[tools]` exporting a matching `IdeCore` handler",
@@ -1174,6 +1301,7 @@ pub(crate) fn load_spec_engine_with_options_confined(
                     Some(manifest_path),
                     Some(manifest_bytes),
                     deps,
+                    tool_absent,
                 )
             }
         }
@@ -1214,6 +1342,7 @@ pub(crate) fn load_spec_engine_with_options_confined(
             None,
             None,
             BTreeMap::new(),
+            BTreeSet::new(),
         )
     };
 
@@ -1237,6 +1366,7 @@ pub(crate) fn load_spec_engine_with_options_confined(
         manifest_path_opt,
         manifest_bytes_opt.as_deref(),
         &dep_manifests,
+        absent_manifests,
         selected_grammar.as_ref().map(|g| g.name.as_str()),
     );
 
@@ -1288,12 +1418,13 @@ struct DiscoveredFormatTool {
     tool: DiscoveredToolHandler,
     module_files: BTreeMap<PathBuf, [u8; 32]>,
     dep_manifests: BTreeMap<PathBuf, Vec<u8>>,
+    absent_manifests: BTreeSet<PathBuf>,
 }
 
 enum IdeToolDiscovery {
     IdeCore(Box<DiscoveredIdeTool>),
     FormatOnly(Box<DiscoveredFormatTool>),
-    None,
+    None(BTreeSet<PathBuf>),
 }
 
 struct DiscoveredIdeTool {
@@ -1306,6 +1437,7 @@ struct DiscoveredIdeTool {
     sources_digest: String,
     module_files: BTreeMap<PathBuf, [u8; 32]>,
     dep_manifests: BTreeMap<PathBuf, Vec<u8>>,
+    absent_manifests: BTreeSet<PathBuf>,
 }
 
 struct LoadedToolEntry {
@@ -1408,22 +1540,40 @@ pub(crate) struct CollectedToolSources {
     pub(crate) pinned: BTreeMap<PathBuf, String>,
     pub(crate) module_files: BTreeMap<PathBuf, [u8; 32]>,
     pub(crate) dep_manifests: BTreeMap<PathBuf, Vec<u8>>,
+    pub(crate) absent_manifests: BTreeSet<PathBuf>,
     pub(crate) sources_digest: String,
     pub(crate) entry_src: Option<String>,
+}
+
+struct EnclosingToolManifest {
+    found: Option<(PathBuf, Vec<u8>, KayoManifest)>,
+    absent_candidates: BTreeSet<PathBuf>,
 }
 
 fn find_enclosing_tool_manifest(
     entry_path: &Path,
     confined: Option<&Path>,
-) -> Result<Option<(PathBuf, Vec<u8>, KayoManifest)>, CliError> {
+) -> Result<EnclosingToolManifest, CliError> {
     let canon_entry = fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
-    let found_dir = canon_entry
+    let mut absent_candidates = BTreeSet::new();
+    let mut found_dir = None;
+    for dir in canon_entry
         .ancestors()
         .skip(1)
         .take_while(|dir| confined.is_none_or(|root| dir.starts_with(root)))
-        .find(|dir| dir.join("kayo.toml").is_file());
+    {
+        let candidate = dir.join("kayo.toml");
+        if candidate.is_file() {
+            found_dir = Some(dir);
+            break;
+        }
+        absent_candidates.insert(candidate);
+    }
     let Some(dir) = found_dir else {
-        return Ok(None);
+        return Ok(EnclosingToolManifest {
+            found: None,
+            absent_candidates,
+        });
     };
     let manifest_path = dir.join("kayo.toml");
     check_path_confined(&manifest_path, confined)?;
@@ -1438,7 +1588,10 @@ fn find_enclosing_tool_manifest(
         CliError::InvalidArgument(format!("manifest `{}`: {e}", manifest_path.display()))
     })?;
     check_path_confined(&manifest.entry_path(), confined)?;
-    Ok(Some((manifest_path, bytes, manifest)))
+    Ok(EnclosingToolManifest {
+        found: Some((manifest_path, bytes, manifest)),
+        absent_candidates,
+    })
 }
 
 fn resolve_tool_import_path(
@@ -1535,9 +1688,9 @@ pub(crate) fn collect_tool_sources_confined(
 ) -> Result<CollectedToolSources, CliError> {
     check_path_confined(entry_path, confined)?;
     let mut dep_manifests = BTreeMap::new();
-    let ws = if let Some((mpath, mbytes, enclosing)) =
-        find_enclosing_tool_manifest(entry_path, confined)?
-    {
+    let enclosing_res = find_enclosing_tool_manifest(entry_path, confined)?;
+    let absent_manifests = enclosing_res.absent_candidates;
+    let ws = if let Some((mpath, mbytes, enclosing)) = enclosing_res.found {
         let deps = collect_dep_manifest_bytes_confined(&enclosing, confined, true)?;
         dep_manifests.extend(deps);
         dep_manifests.insert(mpath, mbytes);
@@ -1616,6 +1769,7 @@ pub(crate) fn collect_tool_sources_confined(
         pinned,
         module_files,
         dep_manifests,
+        absent_manifests,
         sources_digest: hasher.finalize().to_hex().to_string(),
         entry_src,
     })
@@ -1634,13 +1788,15 @@ fn try_discover_ide_tool_confined(
     spec_path: &Path,
 ) -> Result<IdeToolDiscovery, CliError> {
     if manifest.tools.is_empty() {
-        return Ok(IdeToolDiscovery::None);
+        return Ok(IdeToolDiscovery::None(BTreeSet::new()));
     }
     let root_dep_manifests = collect_dep_manifest_bytes_confined(manifest, confined, true)?;
+    let mut all_absent_manifests = BTreeSet::new();
     let mut loaded_tools = Vec::with_capacity(manifest.tools.len());
     for (tool_name, tool_entry_path) in manifest.tool_entries() {
         check_path_confined(&tool_entry_path, confined)?;
         let sources = collect_tool_sources_confined(&tool_entry_path, confined)?;
+        all_absent_manifests.extend(sources.absent_manifests.iter().cloned());
         let (program, core) = load_and_elaborate_with_mode_confined(
             &tool_entry_path,
             &sources.pinned,
@@ -1817,6 +1973,7 @@ fn try_discover_ide_tool_confined(
             sources_digest,
             module_files,
             dep_manifests,
+            absent_manifests: all_absent_manifests,
         })));
     }
 
@@ -1843,10 +2000,11 @@ fn try_discover_ide_tool_confined(
             },
             module_files: entry.sources.module_files.clone(),
             dep_manifests,
+            absent_manifests: all_absent_manifests,
         })));
     }
 
-    Ok(IdeToolDiscovery::None)
+    Ok(IdeToolDiscovery::None(all_absent_manifests))
 }
 
 fn collect_pinned_module_files(pinned: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, [u8; 32]> {
@@ -1995,6 +2153,41 @@ fn hash_framed(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+fn portable_rel_path(base_dir: &Path, target: &Path) -> String {
+    use std::path::Component;
+    let base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+    let targ = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let base_comps: Vec<Component<'_>> = base.components().collect();
+    let targ_comps: Vec<Component<'_>> = targ.components().collect();
+    let mut common = 0usize;
+    while common < base_comps.len()
+        && common < targ_comps.len()
+        && base_comps[common] == targ_comps[common]
+    {
+        common += 1;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for comp in &base_comps[common..] {
+        if matches!(comp, Component::Normal(_)) {
+            parts.push("..".to_owned());
+        }
+    }
+    for comp in &targ_comps[common..] {
+        if let Component::Normal(s) = comp {
+            parts.push(s.to_string_lossy().into_owned());
+        }
+    }
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "constructs composite SpecFingerprint from manifest, module, dependency, and absent-manifest sets"
+)]
 fn build_spec_fingerprint(
     core: &CoreProgram,
     sources_digest: &str,
@@ -2002,6 +2195,7 @@ fn build_spec_fingerprint(
     manifest_path: Option<PathBuf>,
     manifest_bytes: Option<&[u8]>,
     dep_manifests: &BTreeMap<PathBuf, Vec<u8>>,
+    absent_manifests: BTreeSet<PathBuf>,
     selected_grammar: Option<&str>,
 ) -> SpecFingerprint {
     let manifest_hash = manifest_bytes.map(|b| *blake3::hash(b).as_bytes());
@@ -2044,6 +2238,7 @@ fn build_spec_fingerprint(
         manifest_hash,
         dep_manifests: dep_manifest_hashes,
         module_files,
+        absent_manifests,
     }
 }
 
@@ -3472,6 +3667,89 @@ pub machine CachedIde : IdeCore {
             report["files"][0]["diagnostics_removed"][0]["message"],
             json!("i1-old"),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn r2b_m3_and_m6_minor_absent_manifest_drift_and_portable_format_only_digest() {
+        let tmp = tempdir().expect("tempdir");
+
+        // R2B-m3: creating a new enclosing tools/kayo.toml invalidates SpecFingerprint.
+        let proj = tmp.path().join("absent_manifest_drift");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"drift-pkg\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(proj.join("src/main.kayo"), "pub fn val() -> U64 { 1 }\n").expect("write main");
+        fs::write(
+            proj.join("tools/ide.kayo"),
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};\n\
+             import crate::main::{val};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> { let _ = val(); [] }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             pub machine DriftIde : IdeCore { rule diag = d; rule symbols = s; rule refs = r; }\n",
+        )
+        .expect("write tools/ide.kayo");
+
+        let loaded = load_spec_engine_with_sandbox(&proj, None, IdeSandbox::Core, None, None)
+            .expect("load drift-pkg");
+        assert!(loaded.fingerprint.is_unchanged_on_disk());
+        fs::write(
+            proj.join("tools/kayo.toml"),
+            "[package]\nname = \"tools-pkg\"\nversion = \"0.1.0\"\nentry = \"ide.kayo\"\n",
+        )
+        .expect("create tools/kayo.toml");
+        assert!(
+            !loaded.fingerprint.is_unchanged_on_disk(),
+            "creating new enclosing tools/kayo.toml must invalidate SpecFingerprint"
+        );
+
+        // R2B-m6: FormatOnly spec_digest is identical across two different checkout directories.
+        let write_format_only_checkout = |root: &Path| {
+            fs::create_dir_all(root.join("src")).expect("mkdir src");
+            fs::create_dir_all(root.join("tools")).expect("mkdir tools");
+            fs::write(
+                root.join("kayo.toml"),
+                "[package]\nname = \"portable-fmt\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+                 [[grammar]]\nname = \"Mini\"\nextensions = [\"mini\"]\n\n\
+                 [tools]\nfmt = \"tools/fmt.kayo\"\n",
+            )
+            .expect("write kayo.toml");
+            fs::write(
+                root.join("src/main.kayo"),
+                "enum E { Id(Str) }\n\
+                 tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Ident: Str = \"[a-z]+\", }\n\
+                 grammar Mini: L <-> E { Ident(x) \";\" <-> E::Id(x); }\n",
+            )
+            .expect("write main.kayo");
+            fs::write(
+                root.join("tools/fmt.kayo"),
+                "import kayo_ide::ide::{IdeFormatProvider};\n\
+                 fn f(src: Str) -> Str { src }\n\
+                 pub machine MiniFmt : IdeFormatProvider { rule fmt = f; }\n",
+            )
+            .expect("write tools/fmt.kayo");
+        };
+        let checkout_a = tmp.path().join("checkout_alpha/repo");
+        let checkout_b = tmp.path().join("checkout_beta/nested/repo");
+        write_format_only_checkout(&checkout_a);
+        write_format_only_checkout(&checkout_b);
+
+        let loaded_a =
+            load_spec_engine_with_sandbox(&checkout_a, None, IdeSandbox::Core, None, None)
+                .expect("load checkout_a");
+        let loaded_b =
+            load_spec_engine_with_sandbox(&checkout_b, None, IdeSandbox::Core, None, None)
+                .expect("load checkout_b");
+        assert!(loaded_a.ide_format_tool.is_some());
+        assert_eq!(
+            loaded_a.fingerprint.spec_digest, loaded_b.fingerprint.spec_digest,
+            "FormatOnly spec_digest must be portable across checkout paths"
         );
     }
 }

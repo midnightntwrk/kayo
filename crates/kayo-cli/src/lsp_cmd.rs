@@ -10,7 +10,6 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use clap::Args;
 use kayo_dsl::lang::cache::ArtifactCache;
-use kayo_dsl::lang::core_eval::NormativeLimits;
 use kayo_dsl::lang::core_ir::{CoreProgram, DeclNamespace};
 use kayo_dsl::lang::ide::{
     CancelToken, CompletionCandidate, GenericDslEngine, IdeCapabilities, IdeCodeLens,
@@ -21,7 +20,7 @@ use kayo_dsl::lang::ide::{
 use kayo_dsl::lang::ide_native::NativeIdeProvider;
 use kayo_dsl::lang::ide_provider::CoreEvalIdeProvider;
 use kayo_dsl::lang::ide_verify::CachedVerifyOverlayProvider;
-use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
+use kayo_lang_verify::lang::tool_provider::WasmToolLimits;
 use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 use serde_json::{Map as JsonMap, Value, json};
 
@@ -29,8 +28,8 @@ use crate::CliError;
 #[cfg(test)]
 use crate::inspect_cmd::load_spec_engine_with_sandbox;
 use crate::inspect_cmd::{
-    LoadedSpecEngine, load_spec_engine_with_options_confined, open_default_artifact_cache,
-    read_bounded_utf8,
+    LoadedSpecEngine, format_generic_document, load_spec_engine_with_options_confined,
+    open_default_artifact_cache, read_bounded_utf8,
 };
 use crate::lsp_watch::{SpecReloadEvent, SpecWatcher};
 
@@ -307,6 +306,8 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
         generic_format_tool,
         watcher,
         args.sandbox,
+        args.wasm_fuel,
+        args.wasm_max_memory_bytes,
     )
 }
 
@@ -395,6 +396,8 @@ fn serve_lsp_loop<R: BufRead + Send, W: Write>(
         None,
         None,
         IdeSandbox::Native,
+        None,
+        None,
     )
 }
 
@@ -412,7 +415,9 @@ fn serve_lsp_loop_loaded<R: BufRead + Send, W: Write>(
         loaded.ide_format_fn,
         loaded.ide_format_tool,
         None,
-        IdeSandbox::Native,
+        loaded.sandbox,
+        loaded.wasm_fuel,
+        loaded.wasm_max_memory_bytes,
     )
 }
 
@@ -420,6 +425,8 @@ fn serve_lsp_loop_loaded<R: BufRead + Send, W: Write>(
 struct DynamicCapSlot {
     dynamic_registration: bool,
     advertised: bool,
+    static_advertised: bool,
+    live_reg_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -468,33 +475,82 @@ impl RefreshState {
         )
     }
 
-    fn send_dynamic_capability_toggle<W: Write>(
+    fn sync_slot<W: Write>(
         &mut self,
         writer: &mut W,
+        is_range: bool,
         lsp_method: &str,
         id_prefix: &str,
-        enable: bool,
-    ) -> Result<(), CliError> {
-        let req_id = self.next_id();
-        if enable {
-            self.formatting_reg_counter = self.formatting_reg_counter.saturating_add(1);
-            let registration_id = format!("{id_prefix}-{}", self.formatting_reg_counter);
-            write_lsp_message(
-                writer,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "method": "client/registerCapability",
-                    "params": {
-                        "registrations": [{
-                            "id": registration_id,
-                            "method": lsp_method,
-                        }]
-                    }
-                }),
-            )
+        next_enabled: bool,
+    ) -> Result<bool, CliError> {
+        let slot = if is_range {
+            &self.range_formatting
         } else {
-            let registration_id = format!("{id_prefix}-{}", self.formatting_reg_counter);
+            &self.formatting
+        };
+        if next_enabled == slot.advertised {
+            return Ok(false);
+        }
+        let dynamic_registration = slot.dynamic_registration;
+        let static_advertised = slot.static_advertised;
+
+        if next_enabled {
+            if static_advertised {
+                let slot = if is_range {
+                    &mut self.range_formatting
+                } else {
+                    &mut self.formatting
+                };
+                slot.advertised = true;
+                return Ok(false);
+            }
+            if dynamic_registration {
+                let req_id = self.next_id();
+                self.formatting_reg_counter = self.formatting_reg_counter.saturating_add(1);
+                let registration_id = format!("{id_prefix}-{}", self.formatting_reg_counter);
+                write_lsp_message(
+                    writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "client/registerCapability",
+                        "params": {
+                            "registrations": [{
+                                "id": registration_id,
+                                "method": lsp_method,
+                            }]
+                        }
+                    }),
+                )?;
+                let slot = if is_range {
+                    &mut self.range_formatting
+                } else {
+                    &mut self.formatting
+                };
+                slot.live_reg_id = Some(registration_id);
+                slot.advertised = true;
+                return Ok(false);
+            }
+            let slot = if is_range {
+                &mut self.range_formatting
+            } else {
+                &mut self.formatting
+            };
+            slot.advertised = true;
+            return Ok(true);
+        }
+
+        let live_id = {
+            let slot = if is_range {
+                &mut self.range_formatting
+            } else {
+                &mut self.formatting
+            };
+            slot.advertised = false;
+            slot.live_reg_id.take()
+        };
+        if let Some(registration_id) = live_id {
+            let req_id = self.next_id();
             write_lsp_message(
                 writer,
                 &json!({
@@ -508,8 +564,10 @@ impl RefreshState {
                         }]
                     }
                 }),
-            )
+            )?;
+            return Ok(false);
         }
+        Ok(true)
     }
 
     fn sync_formatting_capabilities<W: Write>(
@@ -520,38 +578,21 @@ impl RefreshState {
     ) -> Result<(), CliError> {
         let next_fmt = has_grammar || has_ide_format;
         let next_range_fmt = has_grammar && !has_ide_format;
-        let fmt_changed = next_fmt != self.formatting.advertised;
-        let range_changed = next_range_fmt != self.range_formatting.advertised;
-        if !fmt_changed && !range_changed {
-            return Ok(());
-        }
-
-        let mut need_restart_notice = false;
-        if fmt_changed {
-            if self.formatting.dynamic_registration {
-                self.send_dynamic_capability_toggle(
-                    writer,
-                    "textDocument/formatting",
-                    "kayo-fmt",
-                    next_fmt,
-                )?;
-            } else {
-                need_restart_notice = true;
-            }
-        }
-        if range_changed {
-            if self.range_formatting.dynamic_registration {
-                self.send_dynamic_capability_toggle(
-                    writer,
-                    "textDocument/rangeFormatting",
-                    "kayo-range-fmt",
-                    next_range_fmt,
-                )?;
-            } else {
-                need_restart_notice = true;
-            }
-        }
-        if need_restart_notice {
+        let fmt_restart = self.sync_slot(
+            writer,
+            false,
+            "textDocument/formatting",
+            "kayo-fmt",
+            next_fmt,
+        )?;
+        let range_restart = self.sync_slot(
+            writer,
+            true,
+            "textDocument/rangeFormatting",
+            "kayo-range-fmt",
+            next_range_fmt,
+        )?;
+        if fmt_restart || range_restart {
             write_lsp_message(
                 writer,
                 &json!({
@@ -564,11 +605,33 @@ impl RefreshState {
                 }),
             )?;
         }
-
-        self.formatting.advertised = next_fmt;
-        self.range_formatting.advertised = next_range_fmt;
         Ok(())
     }
+}
+
+fn extract_workspace_roots(params: &Value) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(folders) = params.get("workspaceFolders").and_then(Value::as_array) {
+        for folder in folders {
+            if let Some(uri) = folder.get("uri").and_then(Value::as_str)
+                && let Some(path) = uri_to_local_path(uri)
+            {
+                roots.push(path);
+            }
+        }
+    }
+    if roots.is_empty() {
+        if let Some(root_uri) = params.get("rootUri").and_then(Value::as_str)
+            && let Some(path) = uri_to_local_path(root_uri)
+        {
+            roots.push(path);
+        } else if let Some(root_path) = params.get("rootPath").and_then(Value::as_str)
+            && !root_path.is_empty()
+        {
+            roots.push(PathBuf::from(root_path));
+        }
+    }
+    roots
 }
 
 /// Core JSON-RPC 2.0 / LSP 3.17 framing & dispatch loop with cooperative cancellation, rapid
@@ -588,6 +651,8 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
     mut generic_format_tool: Option<DiscoveredToolHandler>,
     mut watcher: Option<SpecWatcher>,
     sandbox: IdeSandbox,
+    wasm_fuel: Option<u64>,
+    wasm_max_memory_bytes: Option<usize>,
 ) -> Result<bool, CliError> {
     let shared = Arc::new((Mutex::new(DispatchQueue::default()), Condvar::new()));
 
@@ -711,6 +776,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
         });
 
         let mut workspace = WorkspaceEngine::new();
+        let mut workspace_roots: Vec<PathBuf> = Vec::new();
         let artifact_cache = open_default_artifact_cache();
         let mut workspace_verify: BTreeMap<String, (String, Arc<CachedVerifyOverlayProvider>)> =
             BTreeMap::new();
@@ -909,8 +975,14 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             let has_grammar =
                                 generic.as_ref().is_none_or(|g| g.capabilities().has_grammar);
                             refresh_state.formatting.advertised = has_grammar || has_ide_format;
+                            refresh_state.formatting.static_advertised =
+                                refresh_state.formatting.advertised;
                             refresh_state.range_formatting.advertised =
                                 has_grammar && !has_ide_format;
+                            refresh_state.range_formatting.static_advertised =
+                                refresh_state.range_formatting.advertised;
+                            workspace_roots = extract_workspace_roots(&params);
+                            workspace.set_workspace_roots(workspace_roots.clone());
                             let result =
                                 build_initialize_result(generic.as_ref(), has_ide_format);
                             if let Some(req_id) = &id {
@@ -919,6 +991,35 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                         }
                     }
                     "initialized" => {}
+                    "workspace/didChangeWorkspaceFolders" => {
+                        if let Some(removed) =
+                            params.pointer("/event/removed").and_then(Value::as_array)
+                        {
+                            for folder in removed {
+                                if let Some(uri) = folder.get("uri").and_then(Value::as_str)
+                                    && let Some(path) = uri_to_local_path(uri)
+                                {
+                                    let canon = std::fs::canonicalize(&path).unwrap_or(path);
+                                    workspace_roots.retain(|r| {
+                                        let cr = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+                                        cr != canon
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(added) =
+                            params.pointer("/event/added").and_then(Value::as_array)
+                        {
+                            for folder in added {
+                                if let Some(uri) = folder.get("uri").and_then(Value::as_str)
+                                    && let Some(path) = uri_to_local_path(uri)
+                                {
+                                    workspace_roots.push(path);
+                                }
+                            }
+                        }
+                        workspace.set_workspace_roots(workspace_roots.clone());
+                    }
                     "shutdown" => {
                         shutdown_requested = true;
                         if let Some(req_id) = &id {
@@ -1360,35 +1461,30 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         let (orig_text, formatted) = if let Some(g) = &generic {
-                            if let Some(src) = g.source_text(uri) {
-                                let fmt_out = if let Some(fmt_fn) = &generic_format_fn {
-                                    g.eval_query(fmt_fn, &[Value::String(src.to_owned())])
-                                        .ok()
-                                        .and_then(|v| v.as_str().map(str::to_owned))
-                                        .filter(|out| src.is_empty() || !out.is_empty())
-                                } else if let Some(fmt_tool) = &generic_format_tool {
-                                    let tool_sandbox = match sandbox {
-                                        IdeSandbox::Core => ToolSandbox::Core,
-                                        IdeSandbox::Wasm => ToolSandbox::Wasm,
-                                        IdeSandbox::Native => ToolSandbox::Auto,
-                                    };
-                                    call_tool_rule(
-                                        fmt_tool,
-                                        "fmt",
-                                        &json!([src]),
-                                        None,
-                                        tool_sandbox,
-                                        NormativeLimits::DEFAULT,
-                                    )
-                                    .ok()
-                                    .and_then(|o| o.result.as_str().map(str::to_owned))
-                                    .filter(|out| src.is_empty() || !out.is_empty())
-                                } else {
-                                    g.format_document(uri).ok()
-                                };
-                                (src, fmt_out)
-                            } else {
-                                ("", None)
+                            let wasm_limits = (wasm_fuel.is_some()
+                                || wasm_max_memory_bytes.is_some())
+                            .then_some(WasmToolLimits {
+                                fuel: wasm_fuel,
+                                max_memory_bytes: wasm_max_memory_bytes,
+                            });
+                            match format_generic_document(
+                                g,
+                                uri,
+                                generic_format_fn.as_deref(),
+                                generic_format_tool.as_ref(),
+                                sandbox,
+                                wasm_limits,
+                                true,
+                            ) {
+                                Ok(fmt_out) => (g.source_text(uri).unwrap_or(""), fmt_out),
+                                Err(err) => {
+                                    write_log_message(
+                                        writer,
+                                        1,
+                                        &format!("kayo lsp formatting failed: {err}"),
+                                    )?;
+                                    ("", None)
+                                }
                             }
                         } else {
                             (
@@ -1640,6 +1736,15 @@ fn build_initialize_result(generic: Option<&GenericDslEngine>, has_ide_format: b
             "executeCommandProvider".to_owned(),
             json!({ "commands": LSP_EXECUTE_COMMANDS }),
         );
+        map.insert(
+            "workspace".to_owned(),
+            json!({
+                "workspaceFolders": {
+                    "supported": true,
+                    "changeNotifications": true,
+                }
+            }),
+        );
         Value::Object(map)
     } else {
         json!({
@@ -1663,6 +1768,12 @@ fn build_initialize_result(generic: Option<&GenericDslEngine>, has_ide_format: b
             "inlayHintProvider": true,
             "executeCommandProvider": {
                 "commands": LSP_EXECUTE_COMMANDS
+            },
+            "workspace": {
+                "workspaceFolders": {
+                    "supported": true,
+                    "changeNotifications": true,
+                }
             }
         })
     };
@@ -3966,7 +4077,7 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
              fn d(files: List<(Str, Str)>) -> List<IdeDiag> { [] }\n\
              fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
              fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
-             fn f(src: Str) -> Str { \"FMT:\" ++ src }\n\
+             fn f(src: Str) -> Str { if Str::starts_with(src, \"FMT:\") { src } else { \"FMT:\" ++ src } }\n\
              pub machine FmtIde : IdeCore, IdeFormatProvider {\n\
                  rule diag = d;\n\
                  rule symbols = s;\n\
@@ -4232,6 +4343,8 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
             formatting: DynamicCapSlot {
                 dynamic_registration: true,
                 advertised: false,
+                static_advertised: false,
+                live_reg_id: None,
             },
             ..RefreshState::default()
         };
@@ -4298,6 +4411,302 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
                         .is_some_and(|s| s.contains("restart"))
             }),
             "expected window/showMessage restart notice when client lacks dynamicRegistration: {msgs_b:?}"
+        );
+    }
+
+    #[test]
+    fn r2b_m5_dynamic_formatting_registration_uses_exact_ids_and_handles_static_capabilities() {
+        // 1. Dynamic registration tracks exact per-capability IDs across enable/disable cycles.
+        let mut state = RefreshState {
+            formatting: DynamicCapSlot {
+                dynamic_registration: true,
+                advertised: false,
+                static_advertised: false,
+                live_reg_id: None,
+            },
+            range_formatting: DynamicCapSlot {
+                dynamic_registration: true,
+                advertised: false,
+                static_advertised: false,
+                live_reg_id: None,
+            },
+            ..RefreshState::default()
+        };
+        let mut out = Vec::new();
+        // Enable both (grammar added): registers kayo-fmt-1 and kayo-range-fmt-2.
+        state
+            .sync_formatting_capabilities(&mut out, true, false)
+            .expect("enable both");
+        // Disable range formatting (tool formatter added): must unregister kayo-range-fmt-2.
+        state
+            .sync_formatting_capabilities(&mut out, true, true)
+            .expect("disable range");
+        // Disable formatting too: must unregister kayo-fmt-1 (NOT kayo-fmt-2!).
+        state
+            .sync_formatting_capabilities(&mut out, false, false)
+            .expect("disable fmt");
+
+        let msgs = parse_frames(&out);
+        assert_eq!(msgs.len(), 4, "{msgs:?}");
+        assert_eq!(msgs[0]["method"], json!("client/registerCapability"));
+        assert_eq!(msgs[0]["params"]["registrations"][0]["id"], json!("kayo-fmt-1"));
+        assert_eq!(
+            msgs[0]["params"]["registrations"][0]["method"],
+            json!("textDocument/formatting")
+        );
+        assert_eq!(msgs[1]["method"], json!("client/registerCapability"));
+        assert_eq!(
+            msgs[1]["params"]["registrations"][0]["id"],
+            json!("kayo-range-fmt-2")
+        );
+        assert_eq!(msgs[2]["method"], json!("client/unregisterCapability"));
+        assert_eq!(
+            msgs[2]["params"]["unregisterations"][0]["id"],
+            json!("kayo-range-fmt-2")
+        );
+        assert_eq!(msgs[3]["method"], json!("client/unregisterCapability"));
+        assert_eq!(
+            msgs[3]["params"]["unregisterations"][0]["id"],
+            json!("kayo-fmt-1")
+        );
+
+        // 2. Statically advertised capabilities never unregister bogus `kayo-fmt-0` / `kayo-range-fmt-0`,
+        //    and instead emit `window/showMessage` restart notice even when client supports dynamicRegistration.
+        let mut static_state = RefreshState {
+            formatting: DynamicCapSlot {
+                dynamic_registration: true,
+                advertised: true,
+                static_advertised: true,
+                live_reg_id: None,
+            },
+            range_formatting: DynamicCapSlot {
+                dynamic_registration: true,
+                advertised: true,
+                static_advertised: true,
+                live_reg_id: None,
+            },
+            ..RefreshState::default()
+        };
+        let mut out_s = Vec::new();
+        static_state
+            .sync_formatting_capabilities(&mut out_s, true, true)
+            .expect("disable static range formatting");
+        let msgs_s = parse_frames(&out_s);
+        assert!(
+            !msgs_s
+                .iter()
+                .any(|m| m.get("method") == Some(&json!("client/unregisterCapability"))),
+            "must never send unregisterCapability for a statically advertised capability: {msgs_s:?}"
+        );
+        assert!(
+            msgs_s.iter().any(|m| {
+                m.get("method") == Some(&json!("window/showMessage"))
+                    && m["params"]["message"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("restart"))
+            }),
+            "must emit restart notice when static capability changes: {msgs_s:?}"
+        );
+    }
+
+    #[test]
+    fn r2b_m4_minor_lsp_tool_formatting_rejects_non_idempotent_and_blank_erasing_output() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (name, body, expect_err_substr) in [
+            ("non_idemp", "fn f(src: Str) -> Str { \"X:\" ++ src }", "not idempotent"),
+            ("blank_erase", "fn f(_src: Str) -> Str { \"\\n\" }", "whitespace-only"),
+        ] {
+            let dir = tmp.path().join(name);
+            let manifest = write_grammarless_tools_fixture(
+                &dir,
+                name,
+                &format!(
+                    "import kayo_ide::ide::{{IdeCore, IdeDiag, IdeFormatProvider, IdeRef, IdeSymbol}};\n\
+                     fn d(files: List<(Str, Str)>) -> List<IdeDiag> {{ [] }}\n\
+                     fn s(files: List<(Str, Str)>) -> List<IdeSymbol> {{ [] }}\n\
+                     fn r(files: List<(Str, Str)>) -> List<IdeRef> {{ [] }}\n\
+                     {body}\n\
+                     pub machine BadFmt : IdeCore, IdeFormatProvider {{\n\
+                         rule diag = d; rule symbols = s; rule refs = r; rule fmt = f;\n\
+                     }}\n"
+                ),
+            );
+            let loaded = load_spec_engine_with_sandbox(&manifest, None, IdeSandbox::Core, None, None)
+                .expect("load fixture");
+            let uri = "file:///doc.bin";
+            let mut input = Vec::new();
+            input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+            input.extend(frame(&json!({
+                "jsonrpc":"2.0","method":"textDocument/didOpen",
+                "params":{"textDocument":{"uri":uri,"languageId":"bin","version":1,"text":"1+2"}}
+            })));
+            input.extend(frame(&json!({
+                "jsonrpc":"2.0","id":2,"method":"textDocument/formatting",
+                "params":{"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}
+            })));
+            input.extend(frame(&json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null})));
+            input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+            let mut reader = Cursor::new(input);
+            let mut out = Vec::new();
+            serve_lsp_loop_loaded(&mut reader, &mut out, loaded).expect("serve lsp");
+            let msgs = parse_frames(&out);
+            let fmt_resp = msgs
+                .iter()
+                .find(|m| m.get("id") == Some(&json!(2)))
+                .expect("formatting resp");
+            assert_eq!(
+                fmt_resp["result"],
+                json!([]),
+                "{name}: unsafe formatter output must not be applied: {fmt_resp}"
+            );
+            assert!(
+                msgs.iter().any(|m| {
+                    m.get("method") == Some(&json!("window/logMessage"))
+                        && m["params"]["message"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(expect_err_substr))
+                }),
+                "{name}: expected window/logMessage containing `{expect_err_substr}`: {msgs:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn r2b_m4_lsp_standalone_tool_formatting_honors_wasm_fuel_limit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj = tmp.path().join("lsp_wasm_fuel");
+        std::fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        std::fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        std::fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"lsp-wasm-fuel\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"Mini\"\nextensions = [\"mini\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            proj.join("src/main.kayo"),
+            "enum E { Id(Str) }\n\
+             tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Ident: Str = \"[a-z]+\", }\n\
+             grammar Mini: L <-> E { Ident(x) \";\" <-> E::Id(x); }\n",
+        )
+        .expect("write main.kayo");
+        std::fs::write(
+            proj.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn fmt_mini(src: Str) -> Str {\n\
+                 if Str::starts_with(src, \"TOOL:\") { src } else { \"TOOL:\" ++ src }\n\
+             }\n\
+             pub machine MiniFmt : IdeFormatProvider { rule fmt = fmt_mini; }\n",
+        )
+        .expect("write tools/fmt.kayo");
+
+        let loaded = load_spec_engine_with_sandbox(&proj, None, IdeSandbox::Wasm, Some(1), None)
+            .expect("load wasm-fuel=1 spec");
+        let uri = "file:///a.mini";
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"mini","version":1,"text":"a;"}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/formatting",
+            "params":{"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+        let mut reader = Cursor::new(input);
+        let mut out = Vec::new();
+        serve_lsp_loop_loaded(&mut reader, &mut out, loaded).expect("serve wasm lsp");
+        let msgs = parse_frames(&out);
+        let fmt_resp = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .expect("formatting resp");
+        assert_eq!(
+            fmt_resp["result"],
+            json!([]),
+            "wasm_fuel=1 must trap and prevent formatting edits: {fmt_resp}"
+        );
+        assert!(
+            msgs.iter().any(|m| {
+                m.get("method") == Some(&json!("window/logMessage"))
+                    && m["params"]["message"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("formatting failed"))
+            }),
+            "expected window/logMessage for fuel-exhausted tool formatting: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn r2a_m6_lsp_initialize_workspace_roots_blocks_rename_with_closed_sibling_importer() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws_root = tmp.path().join("ws");
+        let lib_dir = ws_root.join("lib");
+        let app_dir = ws_root.join("app");
+        std::fs::create_dir_all(&lib_dir).expect("mkdir lib");
+        std::fs::create_dir_all(&app_dir).expect("mkdir app");
+
+        std::fs::write(
+            lib_dir.join("kayo.toml"),
+            "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nentry = \"m.kayo\"\n",
+        )
+        .expect("write lib/kayo.toml");
+        let lib_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+        let lib_path = lib_dir.join("m.kayo");
+        std::fs::write(&lib_path, lib_src).expect("write lib/m.kayo");
+
+        std::fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+             [dependencies]\nlib = { path = \"../lib\" }\n",
+        )
+        .expect("write app/kayo.toml");
+        std::fs::write(
+            app_dir.join("main.kayo"),
+            "import lib::m::{f};\npub fn run(x: U64) -> U64 { f(x) }\n",
+        )
+        .expect("write app/main.kayo");
+
+        let ws_uri = kayo_dsl::lang::ide::file_uri_from_path(&ws_root);
+        let lib_uri = kayo_dsl::lang::ide::file_uri_from_path(&lib_path);
+
+        let mut input = Vec::new();
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"rootUri": ws_uri, "workspaceFolders": [{"uri": ws_uri, "name": "ws"}]}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":lib_uri,"languageId":"kayo","version":1,"text":lib_src}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":lib_uri},"position":{"line":0,"character":7},"newName":"f2"}
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+
+        let mut reader = Cursor::new(input);
+        let mut out = Vec::new();
+        serve_lsp_loop(&mut reader, &mut out, None).expect("serve lsp");
+        let msgs = parse_frames(&out);
+        let rename_resp = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .expect("rename resp");
+        assert!(
+            rename_resp.get("error").is_some(),
+            "rename must be refused when closed sibling package app imports lib::m::{{f}}: {rename_resp}"
+        );
+        assert!(
+            rename_resp["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("unopened file") && m.contains("app")),
+            "unexpected rename refusal message: {rename_resp}"
         );
     }
 }

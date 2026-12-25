@@ -532,6 +532,7 @@ pub struct WorkspaceLink {
 pub struct WorkspaceEngine {
     docs: BTreeMap<String, DocumentSnapshot>,
     confined_root: Option<PathBuf>,
+    workspace_roots: Vec<PathBuf>,
 }
 
 impl WorkspaceEngine {
@@ -541,6 +542,7 @@ impl WorkspaceEngine {
         Self {
             docs: BTreeMap::new(),
             confined_root: None,
+            workspace_roots: Vec::new(),
         }
     }
 
@@ -549,6 +551,18 @@ impl WorkspaceEngine {
     pub fn with_confined_root(mut self, root: PathBuf) -> Self {
         self.confined_root = Some(root);
         self
+    }
+
+    /// Sets the client workspace folder roots scanned for closed on-disk importers during rename.
+    pub fn set_workspace_roots(&mut self, roots: Vec<PathBuf>) {
+        let mut canonical: Vec<PathBuf> = roots
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .map(|p| canonical_or_raw(&p))
+            .collect();
+        canonical.sort();
+        canonical.dedup();
+        self.workspace_roots = canonical;
     }
 
     /// Removes a closed document and re-checks every open document importing it against the
@@ -1599,6 +1613,11 @@ impl WorkspaceEngine {
             canon.parent().is_none() || canon == temp_dir
         };
         let mut recursive_roots = BTreeSet::new();
+        for ws_root in &self.workspace_roots {
+            if !is_broad_dir(ws_root) {
+                recursive_roots.insert(canonical_or_raw(ws_root));
+            }
+        }
         if let Some(manifest_root) = enclosing_manifest_dir(site_path, None)
             && !is_broad_dir(&manifest_root)
         {
@@ -1612,7 +1631,12 @@ impl WorkspaceEngine {
                 recursive_roots.insert(canonical_or_raw(&manifest_root));
             }
         }
-        for root in &recursive_roots {
+        let minimal_roots: Vec<PathBuf> = recursive_roots
+            .iter()
+            .filter(|r| !recursive_roots.iter().any(|other| other != *r && r.starts_with(other)))
+            .cloned()
+            .collect();
+        for root in &minimal_roots {
             scan_kayo_dir_recursive(root.clone(), old_name, max_scan, &mut out, &mut seen)?;
         }
 
@@ -8907,6 +8931,37 @@ fn make(p: P) -> P {
                     .expect("exact limit succeeds")
                     .len(),
                 3
+            );
+        }
+
+        // Case 5 (R2A-M6): Workspace roots scan catches closed sibling package importers.
+        {
+            let ws = TempWorkspace::new("ide_r2a_m6_workspace_roots_sibling");
+            ws.write(
+                "lib/kayo.toml",
+                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nentry = \"m.kayo\"\n",
+            );
+            let lib_src = "pub fn f(x: U64) -> U64 {\n    x + 1\n}\n";
+            let lib_path = ws.write("lib/m.kayo", lib_src);
+            ws.write(
+                "app/kayo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+            );
+            ws.write(
+                "app/main.kayo",
+                "import lib::m::{f};\npub fn run(x: U64) -> U64 { f(x) }\n",
+            );
+            let lib_uri = file_uri_from_path(&lib_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.set_workspace_roots(vec![ws.0.clone()]);
+            engine.update_document(&lib_uri, lib_src.to_owned());
+            let err = engine
+                .rename_edits(&lib_uri, 1, 8, "f2")
+                .expect_err("closed sibling package app importing lib::m::{f} must block rename");
+            assert!(
+                err.contains("unopened file") && err.contains("app"),
+                "unexpected error: {err}"
             );
         }
     }

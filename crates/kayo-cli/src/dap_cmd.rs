@@ -10,6 +10,8 @@ use clap::Args;
 use kayo_dsl::lang::core_eval::NormativeLimits;
 use kayo_dsl::lang::core_ir::CoreProgram;
 use kayo_dsl::lang::elaborate_project_or_path;
+use kayo_dsl::lang::ide::uri_to_local_path;
+use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::project::{WasmHooks, load_project};
 use kayo_lang_verify::lang::itf_replay::{ReplayError, replay_itf_trace};
 use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
@@ -156,6 +158,7 @@ struct ReplayFailureReport {
 #[derive(Debug)]
 pub struct DapSession {
     spec_path: PathBuf,
+    source_path: Option<PathBuf>,
     trace_path: PathBuf,
     machine_name: String,
     steps: Vec<TraceStep>,
@@ -164,6 +167,56 @@ pub struct DapSession {
     sandbox: ToolSandbox,
     handler_tapes: Option<Value>,
     replay_verified: Option<bool>,
+}
+
+fn resolve_dap_source_path(spec_path: &Path) -> Option<PathBuf> {
+    let is_manifest = spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
+    if is_manifest {
+        let manifest_path = if spec_path.is_dir() {
+            spec_path.join("kayo.toml")
+        } else {
+            spec_path.to_path_buf()
+        };
+        let manifest = KayoManifest::load(&manifest_path).ok()?;
+        let entry = manifest.entry_path();
+        if entry.is_file()
+            && !entry
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"))
+        {
+            return Some(entry);
+        }
+        return None;
+    }
+    if spec_path.is_file()
+        && spec_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("kayo"))
+    {
+        return Some(spec_path.to_path_buf());
+    }
+    None
+}
+
+fn resolve_frame_source_path(source_span: &Value, default_source: Option<&Path>) -> Option<PathBuf> {
+    if let Some(uri) = source_span.get("uri").and_then(Value::as_str) {
+        if let Some(p) = uri_to_local_path(uri)
+            && p.is_file()
+        {
+            return Some(p);
+        }
+        let raw = PathBuf::from(uri);
+        if raw.is_file() {
+            return Some(raw);
+        }
+    }
+    default_source.map(Path::to_path_buf)
 }
 
 impl DapSession {
@@ -234,8 +287,11 @@ impl DapSession {
             .unwrap_or("machine")
             .to_owned();
 
+        let source_path = resolve_dap_source_path(&args.spec);
+
         Ok(Ok(Self {
             spec_path: args.spec.clone(),
+            source_path,
             trace_path: args.trace.clone(),
             machine_name,
             steps,
@@ -837,21 +893,30 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
                             .get("col")
                             .and_then(Value::as_u64)
                             .unwrap_or(0);
-                        let source_name = session
-                            .spec_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("spec.kayo");
-                        let frame = json!({
-                            "id": idx + 1,
-                            "name": format!("step {}: {}", snap.index, snap.rule),
-                            "source": {
-                                "name": source_name,
-                                "path": session.spec_path.display().to_string(),
-                            },
-                            "line": line,
-                            "column": col,
-                        });
+                        let mut frame_obj = serde_json::Map::new();
+                        frame_obj.insert("id".to_owned(), json!(idx + 1));
+                        frame_obj.insert(
+                            "name".to_owned(),
+                            json!(format!("step {}: {}", snap.index, snap.rule)),
+                        );
+                        if let Some(resolved_source) =
+                            resolve_frame_source_path(&snap.source_span, session.source_path.as_deref())
+                        {
+                            let source_name = resolved_source
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("main.kayo");
+                            frame_obj.insert(
+                                "source".to_owned(),
+                                json!({
+                                    "name": source_name,
+                                    "path": resolved_source.display().to_string(),
+                                }),
+                            );
+                        }
+                        frame_obj.insert("line".to_owned(), json!(line));
+                        frame_obj.insert("column".to_owned(), json!(col));
+                        let frame = Value::Object(frame_obj);
                         write_dap_response(
                             writer,
                             &mut seq,
@@ -1805,5 +1870,73 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
         let err_msgs = read_all_dap_messages(&oversized_out);
         assert_eq!(err_msgs.len(), 1, "{err_msgs:?}");
         assert_eq!(err_msgs[0]["success"], json!(false));
+    }
+
+    #[test]
+    fn r2b_m7_dap_stack_trace_resolves_real_kayo_source_or_omits_source() {
+        let (_dir, spec_dir, trace_path) = write_toy_vm_fixture();
+        let expected_entry = spec_dir.join("src/main.kayo");
+        assert!(expected_entry.is_file());
+
+        // Passing directory or kayo.toml must resolve source.path to the real .kayo entry file.
+        for spec_arg in [spec_dir.clone(), spec_dir.join("kayo.toml")] {
+            let args = DapArgs {
+                spec: spec_arg,
+                trace: trace_path.clone(),
+                tool: None,
+                handler: None,
+                replay: false,
+                sandbox: ToolSandboxArg::Core,
+                at: Some(1),
+                steps: None,
+                stdio: true,
+            };
+            let mut session = DapSession::open(&args)
+                .expect("open dap")
+                .expect("replay ok");
+            let mut input = Vec::new();
+            input.extend(frame_dap(&json!({
+                "seq": 1, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 }
+            })));
+            let mut out = Vec::new();
+            run_dap_stdio(&mut session, &mut Cursor::new(input), &mut out).expect("stdio");
+            let msgs = read_all_dap_messages(&out);
+            let frame = &msgs[0]["body"]["stackFrames"][0];
+            assert_eq!(frame["source"]["name"], json!("main.kayo"), "{frame}");
+            assert_eq!(
+                frame["source"]["path"],
+                json!(expected_entry.display().to_string()),
+                "DAP stackTrace source.path must point at the .kayo source, not directory/kayo.toml: {frame}"
+            );
+        }
+
+        // When no real source file is resolved, `source` must be omitted rather than pointing at kayo.toml.
+        let args_missing = DapArgs {
+            spec: spec_dir,
+            trace: trace_path,
+            tool: None,
+            handler: None,
+            replay: false,
+            sandbox: ToolSandboxArg::Core,
+            at: Some(1),
+            steps: None,
+            stdio: true,
+        };
+        let mut session = DapSession::open(&args_missing)
+            .expect("open dap")
+            .expect("replay ok");
+        session.source_path = None;
+        let mut input = Vec::new();
+        input.extend(frame_dap(&json!({
+            "seq": 1, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 }
+        })));
+        let mut out = Vec::new();
+        run_dap_stdio(&mut session, &mut Cursor::new(input), &mut out).expect("stdio");
+        let msgs = read_all_dap_messages(&out);
+        let frame = &msgs[0]["body"]["stackFrames"][0];
+        assert!(
+            frame.get("source").is_none(),
+            "unresolved DAP frame source must be omitted: {frame}"
+        );
     }
 }

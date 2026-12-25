@@ -670,9 +670,9 @@ impl FmtBackend<'_> {
         src: &'a str,
     ) -> Result<kayo_dsl::lang::fmt::FormatCowOutput<'a>, FmtErrorDetail> {
         let first = Self::invoke_tool_formatter(tool, src)?;
-        if !src.is_empty() && first.is_empty() {
+        if !src.trim().is_empty() && first.trim().is_empty() {
             return Err(FmtErrorDetail::plain(format!(
-                "formatter tool `{}::fmt` produced empty output for non-empty input",
+                "formatter tool `{}::fmt` produced empty output (or whitespace-only) for non-empty input",
                 tool.handler.info.handler
             )));
         }
@@ -783,7 +783,7 @@ enum LazyManifestBackend {
 /// is actually formatted (zero cold-start tax on `.kayo` files — `FMT-29d`).
 struct LazyManifest {
     manifest_path: PathBuf,
-    ext_to_name: BTreeMap<String, String>,
+    ext_to_name: BTreeMap<String, Option<String>>,
     loaded: OnceLock<Result<LazyManifestBackend, String>>,
 }
 
@@ -797,14 +797,25 @@ impl LazyManifest {
             }
             let core = load_spec_core(&self.manifest_path).map_err(|e| e.to_string())?;
             let mut ext_to_idx = BTreeMap::new();
-            for (ext, gname) in &self.ext_to_name {
-                let Some(gidx) = core.grammars.iter().position(|g| g.name == *gname) else {
-                    return Err(format!(
-                        "manifest `{}` declares [[grammar]] `{gname}` which is not defined in its spec",
-                        self.manifest_path.display()
-                    ));
-                };
-                ext_to_idx.insert(ext.clone(), gidx);
+            for (ext, gname_opt) in &self.ext_to_name {
+                match gname_opt {
+                    Some(gname) => {
+                        let Some(gidx) = core.grammars.iter().position(|g| {
+                            g.name == *gname || core.decl_modules.source_name(&g.name) == *gname
+                        }) else {
+                            return Err(format!(
+                                "manifest `{}` declares [[grammar]] `{gname}` which is not defined in its spec",
+                                self.manifest_path.display()
+                            ));
+                        };
+                        ext_to_idx.insert(ext.clone(), gidx);
+                    }
+                    None => {
+                        if core.grammars.len() == 1 {
+                            ext_to_idx.insert(ext.clone(), 0);
+                        }
+                    }
+                }
             }
             let policy_hashes = core.grammars.iter().map(grammar_fmt_policy_blake3).collect();
             Ok(LazyManifestBackend::Grammars(Arc::new(LoadedSpec {
@@ -814,6 +825,19 @@ impl LazyManifest {
             })))
         });
         res.as_ref().map_err(Clone::clone)
+    }
+
+    fn routes_extension(&self, lower_ext: &str) -> bool {
+        let Some(gname_opt) = self.ext_to_name.get(lower_ext) else {
+            return false;
+        };
+        if gname_opt.is_some() {
+            return true;
+        }
+        match self.get_or_load() {
+            Ok(LazyManifestBackend::Tool(_)) | Err(_) => true,
+            Ok(LazyManifestBackend::Grammars(loaded)) => loaded.ext_to_idx.contains_key(lower_ext),
+        }
     }
 }
 
@@ -992,6 +1016,15 @@ fn try_discover_tool_formatter(
     else {
         return Ok(None);
     };
+    if manifest.grammars.len() > 1 && explicit_handler.is_none() {
+        let grammar_names: Vec<&str> = manifest.grammars.iter().map(|g| g.name.as_str()).collect();
+        return Err(CliError::InvalidArgument(format!(
+            "spec `{}` declares multiple `[[grammar]]` entries ({}) with tool formatter `{}` and no per-grammar formatter binding; specify `--spec <spec> --grammar <Name>` or `--spec <spec> --handler <Name> <files>`",
+            spec_path.display(),
+            grammar_names.join(", "),
+            handler.qualified_name()
+        )));
+    }
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"kayo-fmt-tool-policy:v1\0");
     hasher.update(handler.core.compute_world1_digest().as_bytes());
@@ -1035,11 +1068,19 @@ fn manifest_extensions_for_explicit_spec(
         return BTreeSet::new();
     };
     if !manifest.grammars.is_empty() {
-        if !is_tool
-            && let Some(gname) = selected_grammar_name
-            && let Some(decl) = manifest.grammars.iter().find(|g| g.name == gname)
-        {
-            return normalize_ext_set(decl.extensions.iter().cloned());
+        if is_tool {
+            if manifest.grammars.len() == 1 {
+                return normalize_ext_set(manifest.grammars[0].extensions.iter().cloned());
+            }
+            return BTreeSet::new();
+        }
+        if let Some(gname) = selected_grammar_name {
+            return manifest
+                .grammars
+                .iter()
+                .find(|g| g.name == gname)
+                .map(|decl| normalize_ext_set(decl.extensions.iter().cloned()))
+                .unwrap_or_default();
         }
         return normalize_ext_set(
             manifest
@@ -1249,23 +1290,30 @@ impl WorkspaceRouter {
                 return ManifestProbe::Broken;
             }
         };
-        let mut ext_to_name: BTreeMap<String, String> = manifest
+        let mut ext_to_name: BTreeMap<String, Option<String>> = manifest
             .grammars
             .iter()
             .flat_map(|decl| {
-                decl.extensions
-                    .iter()
-                    .map(|ext| (ext.to_ascii_lowercase(), decl.name.clone()))
+                decl.extensions.iter().filter_map(|ext| {
+                    let norm = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+                    (!norm.is_empty()).then(|| (norm, Some(decl.name.clone())))
+                })
             })
             .collect();
         if ext_to_name.is_empty()
             && !manifest.tools.is_empty()
             && let Some(ide) = &manifest.ide
         {
+            let ide_grammar = ide
+                .grammar
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             for ext in &ide.extensions {
                 let norm = ext.trim().trim_start_matches('.').to_ascii_lowercase();
                 if !norm.is_empty() {
-                    ext_to_name.insert(norm, String::new());
+                    ext_to_name.insert(norm, ide_grammar.clone());
                 }
             }
         }
@@ -1326,7 +1374,7 @@ impl WorkspaceRouter {
             return true;
         }
         self.nearest_lazy_manifest(path)
-            .is_some_and(|lm| lm.ext_to_name.contains_key(&lower))
+            .is_some_and(|lm| lm.routes_extension(&lower))
     }
 
     /// Resolves the concrete formatter backend for `path`, lazily loading the manifest's spec
@@ -2316,8 +2364,7 @@ fn collect_targets_dir(
                     .is_some_and(|ext| allowed.contains(&ext.to_ascii_lowercase()))
             } else if let Some(ext) = child.extension().and_then(|e| e.to_str()) {
                 let lower = ext.to_ascii_lowercase();
-                lower == "kayo"
-                    || active_manifest.is_some_and(|lm| lm.ext_to_name.contains_key(&lower))
+                lower == "kayo" || active_manifest.is_some_and(|lm| lm.routes_extension(&lower))
             } else {
                 false
             };
@@ -3818,5 +3865,276 @@ grammar Arith: Lex <-> Expr {
             auto_out, spec_out,
             "auto-routing and --spec must agree on tool formatter output"
         );
+    }
+
+    #[test]
+    fn r2b_m1_auto_routing_handles_ide_and_non_formatter_tools_cleanly() {
+        let tmp = tempdir().expect("tempdir");
+        // Case A: [ide] with extensions + non-formatter [tools] and a single grammar in entry.
+        let proj_a = tmp.path().join("ide_one_grammar");
+        fs::create_dir_all(proj_a.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj_a.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj_a.join("kayo.toml"),
+            "[package]\nname = \"ide-one-grammar\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [ide]\nextensions = [\"mini\"]\n\n\
+             [tools]\nhelper = \"tools/helper.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(
+            proj_a.join("src/main.kayo"),
+            "enum E { Id(Str) }\n\
+             tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Ident: Str = \"[a-z]+\", }\n\
+             grammar Mini: L <-> E {\n\
+                 Ident(x) \";\" <-> E::Id(x);\n\
+             }\n",
+        )
+        .expect("write main.kayo");
+        fs::write(
+            proj_a.join("tools/helper.kayo"),
+            "pub fn helper(x: U64) -> U64 {\n    x + 1\n}\n",
+        )
+        .expect("write helper.kayo");
+        let sample_a = proj_a.join("x.mini");
+        fs::write(&sample_a, "abc;\n").expect("write x.mini");
+
+        let (ok_spec, spec_out) = run(
+            &FmtArgs {
+                paths: vec![sample_a.clone()],
+                stdout: true,
+                spec: Some(proj_a.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("--spec stdout");
+        assert!(ok_spec);
+
+        let (ok_auto, auto_report) = run(&test_args(proj_a.clone(), false, false), false)
+            .expect("auto-routing directory format must succeed on [ide] + non-formatter [tools]");
+        assert!(ok_auto, "auto fmt should succeed cleanly:\n{auto_report}");
+        assert_eq!(
+            fs::read_to_string(&sample_a).expect("read x.mini"),
+            spec_out,
+            "auto-routed file output must match --spec"
+        );
+
+        // Case B: [ide] with extensions + non-formatter [tools] and NO grammar -> unrouted, not errored.
+        let proj_b = tmp.path().join("ide_no_grammar");
+        fs::create_dir_all(proj_b.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj_b.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj_b.join("kayo.toml"),
+            "[package]\nname = \"ide-no-grammar\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [ide]\nextensions = [\"dat\"]\n\n\
+             [tools]\nhelper = \"tools/helper.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(
+            proj_b.join("src/main.kayo"),
+            "pub fn noop(x: U64) -> U64 {\n    x\n}\n",
+        )
+        .expect("write main.kayo");
+        fs::write(
+            proj_b.join("tools/helper.kayo"),
+            "pub fn helper(x: U64) -> U64 {\n    x + 1\n}\n",
+        )
+        .expect("write helper.kayo");
+        let sample_b = proj_b.join("raw.dat");
+        fs::write(&sample_b, "not valid kayo @@@\n").expect("write raw.dat");
+
+        let (ok_b, out_b) = run(&test_args(proj_b, false, false), false)
+            .expect("unrouted [ide] extension must not fail or parse as .kayo");
+        assert!(ok_b, "unexpected error:\n{out_b}");
+        assert_eq!(
+            fs::read_to_string(&sample_b).expect("read raw.dat"),
+            "not valid kayo @@@\n"
+        );
+    }
+
+    #[test]
+    fn r2b_m2_and_m2_minor_multi_grammar_tool_and_undeclared_grammar_refused() {
+        let tmp = tempdir().expect("tempdir");
+        let proj = tmp.path().join("multi_grammar");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"multi-grammar\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"Arith\"\nextensions = [\"arith\"]\n\n\
+             [[grammar]]\nname = \"Other\"\nextensions = [\"oth\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(
+            proj.join("src/main.kayo"),
+            "enum A { Id(Str) }\n\
+             enum O { Id(Str) }\n\
+             tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Ident: Str = \"[a-z]+\", }\n\
+             grammar Arith: L <-> A { Ident(x) \";\" <-> A::Id(x); }\n\
+             grammar Other: L <-> O { Ident(x) \".\" <-> O::Id(x); }\n",
+        )
+        .expect("write main.kayo");
+        fs::write(
+            proj.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn fmt_arith(src: Str) -> Str {\n\
+                 if Str::starts_with(src, \"ARITH:\") { src } else { \"ARITH:\" ++ src }\n\
+             }\n\
+             pub machine ArithFmt : IdeFormatProvider { rule fmt = fmt_arith; }\n",
+        )
+        .expect("write tools/fmt.kayo");
+        let oth_file = proj.join("y.oth");
+        fs::write(&oth_file, "abc.\n").expect("write y.oth");
+
+        // Auto-routing must refuse applying one unbound tool formatter across multiple grammars.
+        let (ok_auto, auto_out) = run(&test_args(proj.clone(), false, false), false)
+            .expect("auto run returns report");
+        assert!(!ok_auto, "expected refusal on multi-grammar tool formatter:\n{auto_out}");
+        assert!(
+            auto_out.contains("multiple `[[grammar]]`"),
+            "expected multi-grammar refusal message:\n{auto_out}"
+        );
+        assert_eq!(
+            fs::read_to_string(&oth_file).expect("read y.oth"),
+            "abc.\n",
+            "y.oth must not be rewritten"
+        );
+
+        // Explicit --spec without --grammar or --handler must also refuse.
+        let err = run(
+            &FmtArgs {
+                paths: vec![proj.clone()],
+                spec: Some(proj.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect_err("explicit --spec on multi-grammar tool formatter without binding must fail");
+        assert!(
+            err.to_string().contains("multiple `[[grammar]]`"),
+            "unexpected err: {err}"
+        );
+
+        // R2B-m2: undeclared --grammar must NOT widen directory walk to another grammar's extensions.
+        let proj_u = tmp.path().join("undeclared_grammar");
+        fs::create_dir_all(proj_u.join("src")).expect("mkdir src");
+        fs::write(
+            proj_u.join("kayo.toml"),
+            "[package]\nname = \"undeclared-grammar\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"Arith\"\nextensions = [\"arith\"]\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(
+            proj_u.join("src/main.kayo"),
+            "enum A { Id(Str) }\n\
+             enum O { Id(Str) }\n\
+             tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Ident: Str = \"[a-z]+\", }\n\
+             grammar Arith: L <-> A { Ident(x) \";\" <-> A::Id(x); }\n\
+             grammar Other: L <-> O { Ident(x) \".\" <-> O::Id(x); }\n",
+        )
+        .expect("write main.kayo");
+        let arith_file = proj_u.join("a.arith");
+        fs::write(&arith_file, "x;\n").expect("write a.arith");
+
+        let err_u = run(
+            &FmtArgs {
+                paths: vec![proj_u.clone()],
+                spec: Some(proj_u),
+                grammar: Some("Other".to_owned()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect_err("undeclared --grammar Other on directory walk must refuse instead of widening to .arith");
+        assert!(
+            err_u.to_string().contains("cannot format directory"),
+            "unexpected err: {err_u}"
+        );
+        assert_eq!(fs::read_to_string(&arith_file).expect("read a.arith"), "x;\n");
+    }
+
+    #[test]
+    fn r2b_m1_minor_whitespace_only_tool_output_rejected_and_blank_input_allowed() {
+        let tmp = tempdir().expect("tempdir");
+        let proj = tmp.path().join("ws_guard");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"ws-guard\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+             [ide]\nextensions = [\"txt\"]\n\n\
+             [tools]\nws_erase = \"tools/ws_erase.kayo\"\nblank_trim = \"tools/blank_trim.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(proj.join("main.kayo"), "pub fn noop() -> U64 { 0 }\n").expect("write main");
+        fs::write(
+            proj.join("tools/ws_erase.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn erase(_src: Str) -> Str { \"\\n\" }\n\
+             pub machine EraseFmt : IdeFormatProvider { rule fmt = erase; }\n",
+        )
+        .expect("write ws_erase");
+        fs::write(
+            proj.join("tools/blank_trim.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn trim_blank(_src: Str) -> Str { \"\" }\n\
+             pub machine BlankFmt : IdeFormatProvider { rule fmt = trim_blank; }\n",
+        )
+        .expect("write blank_trim");
+
+        let nonempty = proj.join("nonempty.txt");
+        fs::write(&nonempty, "1+2\n").expect("write nonempty.txt");
+        let (ok_erase, out_erase) = run(
+            &FmtArgs {
+                paths: vec![nonempty.clone()],
+                spec: Some(proj.clone()),
+                handler: Some("EraseFmt".to_owned()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("run erase");
+        assert!(!ok_erase, "whitespace-only erasure must be rejected:\n{out_erase}");
+        assert!(
+            out_erase.contains("whitespace-only"),
+            "expected whitespace-only error:\n{out_erase}"
+        );
+        assert_eq!(fs::read_to_string(&nonempty).expect("read"), "1+2\n");
+
+        // Whitespace-only input formatted to "" is valid and allowed.
+        let blank = proj.join("blank.txt");
+        fs::write(&blank, "   \n").expect("write blank.txt");
+        let (ok_blank, out_blank) = run(
+            &FmtArgs {
+                paths: vec![blank.clone()],
+                spec: Some(proj),
+                handler: Some("BlankFmt".to_owned()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("run blank");
+        assert!(ok_blank, "whitespace-only -> empty must be allowed:\n{out_blank}");
+        assert_eq!(fs::read_to_string(&blank).expect("read"), "");
     }
 }
