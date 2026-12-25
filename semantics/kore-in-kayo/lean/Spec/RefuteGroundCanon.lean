@@ -1,5 +1,6 @@
 module
 public import Spec.RefuteGroundDecls
+public import Spec.AnywhereCanon
 public import Spec.AstCanon
 public import Spec.BuiltinsCollCanon
 public import Spec.BuiltinsFloatCanon
@@ -9,6 +10,7 @@ public import Spec.BuiltinsRangemapCanon
 public import Spec.BuiltinsScalarCanon
 public import Spec.BuiltinsWorldCanon
 public import Spec.EvalCanon
+public import Spec.FamiliesCanon
 public import Spec.HookViewsCanon
 public import Spec.HooksCanon
 public import Spec.MatchingCanon
@@ -41,7 +43,7 @@ instance : KayoCanon GkLaw := ⟨__kayo_canon_GkLaw⟩
 instance : Repr GkLaw where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_GkCx (x : GkCx) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 => "struct(GkCx{" ++ String.intercalate ", " [("closed: " ++ (KayoCanon.kCanon a9)), ("covered: " ++ (KayoCanon.kCanon a8)), ("covers: " ++ (KayoCanon.kCanon a3)), ("kb: " ++ (KayoCanon.kCanon a1)), ("laws: " ++ (KayoCanon.kCanon a4)), ("off: " ++ (KayoCanon.kCanon a2)), ("seeds: " ++ (KayoCanon.kCanon a5)), ("small: " ++ (KayoCanon.kCanon a7)), ("th: " ++ (KayoCanon.kCanon a0)), ("wits: " ++ (KayoCanon.kCanon a6))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 => "struct(GkCx{" ++ String.intercalate ", " [("closed: " ++ (KayoCanon.kCanon a11)), ("covered: " ++ (KayoCanon.kCanon a8)), ("covers: " ++ (KayoCanon.kCanon a3)), ("kb: " ++ (KayoCanon.kCanon a1)), ("kin: " ++ (KayoCanon.kCanon a9)), ("laws: " ++ (KayoCanon.kCanon a4)), ("off: " ++ (KayoCanon.kCanon a2)), ("seeds: " ++ (KayoCanon.kCanon a5)), ("small: " ++ (KayoCanon.kCanon a7)), ("th: " ++ (KayoCanon.kCanon a0)), ("ways: " ++ (KayoCanon.kCanon a10)), ("wits: " ++ (KayoCanon.kCanon a6))] ++ "})"
 instance : KayoCanon GkCx := ⟨__kayo_canon_GkCx⟩
 instance : Repr GkCx where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_GkSt (x : GkSt) : String :=

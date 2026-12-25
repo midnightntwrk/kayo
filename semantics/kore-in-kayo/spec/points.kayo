@@ -639,6 +639,15 @@ fn member_matched(t: Text) -> Bool {
     List::fold(overload_pairs(t), false, |acc, (q, p)| acc || matched_term(t, q) || matched_term(t, p) || calls_symbol(q, t.start) || calls_symbol(p, t.start))
 }
 
+pub fn uncounted_ids(ss: List<KoreSentence>, start: KorePattern) -> List<Str> {
+    let t = text_of(ss, start);
+    if List::fold(t.rules, false, |acc, (_, r)| acc || uncounted_in(t, r) != []) {
+        [T397, COUNT_CTOR]
+    } else {
+        []
+    }
+}
+
 pub fn overload_ids(ss: List<KoreSentence>, start: KorePattern, base: KoreEnd, unmoved: Bool) -> List<Str> {
     let t = text_of(ss, start);
     let matched = member_matched(t);

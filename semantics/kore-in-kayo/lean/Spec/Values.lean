@@ -842,5 +842,7 @@ def __kayo_fn_one_value (th : Theory) (p : KorePattern) : Outcome Bool := __kayo
 end
 @[expose] def __kayo_fn_with_anywhere (th : Theory) : Theory :=
   Id.run ((if ((KayoMap.get (th).readings "kore-anywhere-apart") == (Option.some "congruence-apart")) then (do let __k_sf_2 ← (do let __k_fl_0 ← (pure ((th).anywhere).apart); let __k_fi_1 ← (pure (th).apart); __k_fl_0.foldlM (fun acc k => (pure (KayoSet.insert acc k))) __k_fi_1); pure ({ th with apart := __k_sf_2 } : Theory)) else (pure th)) : Id Theory)
+@[expose] def __kayo_fn_uncovered_unstated (th : Theory) : Bool :=
+  Id.run ((let r := (KayoMap.get (th).readings "overload-uncovered-arguments"); (if (r == (Option.some "overload-equal-covered-only")) then pure true else (pure (r == (Option.some "as-written"))))) : Id Bool)
 
 end KayoSpec

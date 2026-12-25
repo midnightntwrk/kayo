@@ -27,6 +27,13 @@ def __kayo_canon_JwOut (x : JwOut) : String :=
   | .Halt a0 => "ctor(JwOut::Halt(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon JwOut := ⟨__kayo_canon_JwOut⟩
 instance : Repr JwOut where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_Ruled (x : Ruled) : String :=
+  match x with
+  | .Value => "ctor(Ruled::Value" ++ String.intercalate ", " [] ++ ")"
+  | .Nothing => "ctor(Ruled::Nothing" ++ String.intercalate ", " [] ++ ")"
+  | .Silent => "ctor(Ruled::Silent" ++ String.intercalate ", " [] ++ ")"
+instance : KayoCanon Ruled := ⟨__kayo_canon_Ruled⟩
+instance : Repr Ruled where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Scan (x : Scan) : String :=
   match x with
   | .Rest a0 => "ctor(Scan::Rest(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"

@@ -1,5 +1,6 @@
 module
 public import Spec.Rulings
+public import Spec.AnywhereEqns
 public import Spec.BuiltinsBytesEqns
 public import Spec.BuiltinsCollEqns
 public import Spec.BuiltinsFloatEqns
@@ -15,6 +16,7 @@ public import Spec.DomainEqns
 public import Spec.EndformEqns
 public import Spec.EvalEqns
 public import Spec.FactsEqns
+public import Spec.FamiliesEqns
 public import Spec.FaultsEqns
 public import Spec.HelpersEqns
 public import Spec.HookViewsEqns

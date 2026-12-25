@@ -1859,8 +1859,8 @@ id = "unclean-family-refuted-at-every-reading"
 misunderstanding = "an overload family that one reading leaves undecided has no model at any reading"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "} else if no_model(e) && unclean_family(a, e) {"
-  replace = "} else if false {"
+  find = "            KoreEnd::Unsupported(_) => KoreEnd::Unsupported(\"overload-unclean\"),"
+  replace = "            KoreEnd::Unsupported(_) => e,"
 
 [[mutation]]
 id = "dropped-partial-item-holds-size"
@@ -2517,3 +2517,59 @@ misunderstanding = "a request without a model by default is open on `t03` alone"
   file = "probe.kayo"
   find = "naming_alone(n) && !no_model(a.base)"
   replace = "naming_alone(n)"
+
+[[mutation]]
+id = "t407-uncovered-meets-injection"
+misunderstanding = "an uncovered family member may share an element with an injection into its sort under `overload-equal` (`t407`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "[lo, hi] => g == \"inj\" && plain_result(cx.th.syms, h) == Option::Some(hi) && gk_cast_beneath(cx, lo, hi),"
+  replace = "[_, _] => false,"
+
+[[mutation]]
+id = "t407-general-member-always-covered"
+misunderstanding = "a general family member is covered at every argument, whatever the argument is (`t407`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "acc && (m == h || !gk_all_below(cx.th, ls, ws) || gk_args_off(cx, ls, ws, xs))"
+  replace = "acc && (m == h || !gk_all_below(cx.th, ls, ws))"
+
+[[mutation]]
+id = "t407-covered-only-needs-clean-family"
+misunderstanding = "`overload-equal-covered-only` states members apart, so an unclean family stops the run (`t407`)"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "} else if !uncovered_unstated(th) && List::fold"
+  replace = "} else if List::fold"
+
+[[mutation]]
+id = "t407-definition-equates-members"
+misunderstanding = "an equation that only defines a function equates overload members, although no other sentence names the function (`t407`)"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "    let kept = without_names(naming_of(syms, funcs, hooks, named, edges, ss), facts);"
+  replace = "    let kept = facts;"
+
+[[mutation]]
+id = "whole-sort-equation-unread"
+misunderstanding = "an equation of a constant and `\\exists X. X` or `\\not c` lists no elements of the sort"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "        KorePattern::Equals(s, _, a, b) => match gk_side_cover(s, a, b) {\n            Option::None => gk_side_cover(s, b, a),\n            found => found,\n        },\n"
+  replace = ""
+
+[[mutation]]
+id = "json-syntax-reading-names-value"
+misunderstanding = "the reading `syntax` gives `JSON2String` a value at an object that holds an item that is no entry (`t834`)"
+  [[mutation.edit]]
+  file = "builtins_json.kayo"
+  find = "    } else if reading_is(th, key, \"syntax\") {\n        Ruled::Nothing"
+  replace = "    } else if reading_is(th, key, \"syntax\") {\n        Ruled::Value"
+
+[[mutation]]
+id = "json-object-item-rank-carries"
+misunderstanding = "an item of an object that is no entry passes its own unruled class to the object (`t834`)"
+  [[mutation.edit]]
+  file = "builtins_json.kayo"
+  find = "            LOOSE\n        },\n        _ => LOOSE,"
+  replace = "            class_join(LOOSE, value_class(th, p))\n        },\n        _ => class_join(LOOSE, value_class(th, p)),"

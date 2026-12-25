@@ -138,8 +138,10 @@ Spec/FamiliesCanon.lean
 Spec/FamiliesCmp.lean
 Spec/FamiliesDecls.lean
 Spec/FamiliesEqns.lean
-Spec/FamiliesEqns26abd5f6.lean
-Spec/FamiliesEqns5845c480.lean
+Spec/FamiliesEqns5a9ed9c8.lean
+Spec/FamiliesEqns5d2ea309.lean
+Spec/FamiliesEqnscb913dd6.lean
+Spec/FamiliesEqnseb4acab0.lean
 Spec/Faults.lean
 Spec/FaultsEqns.lean
 Spec/Helpers.lean
@@ -251,6 +253,7 @@ Spec/RefuteGroundEqns73df32b0.lean
 Spec/RefuteGroundEqns7e19519c.lean
 Spec/RefuteGroundEqns93786b04.lean
 Spec/RefuteGroundEqnsa50dfa30.lean
+Spec/RefuteGroundEqnsd43ee803.lean
 Spec/RefuteGroundEqnse5892a90.lean
 Spec/RefuteHooks.lean
 Spec/RefuteHooksCanon.lean

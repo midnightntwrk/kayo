@@ -18,7 +18,7 @@ import builtins_float::{rounds_to_zero};
 import builtins_scalar::{off_enum_sorts};
 import unwritten::{on_sole_values};
 import values::{is_coll_ctor};
-import points::{no_model, overload_ids, with_points};
+import points::{no_model, overload_ids, uncounted_ids, with_points};
 import eval::{PROBING, T396, UNDECIDED_MATCH, cite, evaluate, settled_rules};
 import readings::{find_param, param_alternatives, param_default, param_entry, param_key, resolve_readings};
 import readings_data::{registry};
@@ -658,9 +658,24 @@ fn unparted(a: Ask) -> Bool {
     })
 }
 
-fn unclean_family(a: Ask, e: KoreEnd) -> Bool {
+fn family_end(a: Ask, base: KoreEnd, e: KoreEnd) -> KoreEnd {
     let key = "overload-uncovered-arguments";
-    has(refuting(e), "kk:t407-overload-uncovered") && !is_given(a.rs, key) && List::fold(others(key), false, |acc, v| acc || end_at(a.nmods, a.root, KoreMode::Default, List::concat(a.rs, [KoreReading::Reading(key, v)]), a.start) == KoreEnd::Unsupported("overload-unclean"))
+    let rests = refuting(base);
+    if !has(rests, T407) || is_given(a.rs, key) {
+        e
+    } else {
+        match over_end(a, KoreMode::Default, [(key, "overload-equal-covered-only")], a.start) {
+            KoreEnd::Finals(ps) => if List::fold([T396, T493], false, |acc, id| acc || (has(rests, id) && !has(ids_of(e), id))) {
+                KoreEnd::Unsupported("overload-unclean")
+            } else if ps == [a.start] {
+                e
+            } else {
+                KoreEnd::Open(cite(ids_of(e), uncounted_ids(scope_sentences(a.nmods, a.root), a.start)))
+            },
+            KoreEnd::Unsupported(_) => KoreEnd::Unsupported("overload-unclean"),
+            _ => e,
+        }
+    }
 }
 
 fn conclude(old: KoreEnd, base: KoreEnd, points: List<Point>, seen: Seen) -> KoreEnd {
@@ -714,6 +729,8 @@ fn families(ticket: Str) -> List<Str> {
             texts
         } else if Str::starts_with(ticket, "hook:BYTES.") {
             bytes
+        } else if Str::starts_with(ticket, "hook:JSON.") {
+            ["json"]
         } else if Str::starts_with(ticket, "hook:RANGEMAP.") || ticket == "range-match" {
             ["rangemap-"]
         } else if Str::starts_with(ticket, "hook:LIST.") || Str::starts_with(ticket, "hook:SET.") || Str::starts_with(ticket, "hook:MAP.") || Str::starts_with(ticket, "coll-") {
@@ -1127,6 +1144,8 @@ const DECLARED: Str = "hook-at-declared-sort";
 
 const T207: Str = "kk:t207-hook-result-sort";
 
+const T407: Str = "kk:t407-overload-uncovered";
+
 const T495: Str = "kk:t495-bytes-foreign-enum-value";
 
 fn off_library_sorts(ss: List<KoreSentence>) -> Bool {
@@ -1318,10 +1337,8 @@ fn probed_ends(nmods: List<KoreModule>, root: Str, rs: List<KoreReading>, start:
                             (base, base)
                         } else if e == KoreEnd::Open(["kk:t425-eq-owise-beside-another-priority"]) && unparted(a) {
                             (base, KoreEnd::Unsupported("eq-ends-undecided"))
-                        } else if no_model(e) && unclean_family(a, e) {
-                            (base, KoreEnd::Unsupported("overload-unclean"))
                         } else {
-                            (base, e)
+                            (base, family_end(a, base, e))
                         }
                     },
                 }

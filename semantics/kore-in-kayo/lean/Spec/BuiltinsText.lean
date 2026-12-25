@@ -23,7 +23,7 @@ abbrev __kayo_req_text_codes {ε : Type} (t : String) (i : UInt64) (acc : (List 
     | .ret_text_codes v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_text_codes (t : String) (i : UInt64) (acc : (List Int)) (__prev : Option Int) : KayoBody kayo_text_codesIn kayo_text_codesOut Empty (List Int) :=
-  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (t).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt t i); (match __k_scrut_0 with | Option.none => (pure acc) | (Option.some b) => (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_text_codes t __k_arg_1 (acc ++ [(Int.ofNat b.toNat)]) (Option.some __dec)))))))
+  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (t).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt t i); (match __k_scrut_0 with | Option.none => (pure acc) | (Option.some b) => (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_text_codes t __k_arg_1 (acc ++ [(Int.ofNat b.toNat)]) (some __dec)))))))
 def kayo_text_codes_body : kayo_text_codesIn → KayoBody kayo_text_codesIn kayo_text_codesOut Empty kayo_text_codesOut
   | .call_text_codes t i acc __prev => do let v ← __kayo_body_text_codes t i acc __prev; pure (.ret_text_codes v)
 def kayo_text_codes_step (r : kayo_text_codesIn → Outcome kayo_text_codesOut) (s : kayo_text_codesIn) := (kayo_text_codes_body s).run r
@@ -33,7 +33,7 @@ def __kayo_worker_text_codes (fuel : Nat) (t : String) (i : UInt64) (acc : (List
   match ← runFuel kayo_text_codes_step fuel (.call_text_codes t i acc __prev) with
   | .ret_text_codes v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_fn_text_codes_fuel (fuel : Nat) (t : String) (i : UInt64) (acc : (List Int)) : Outcome (List Int) := __kayo_worker_text_codes fuel t i acc Option.none
+def __kayo_fn_text_codes_fuel (fuel : Nat) (t : String) (i : UInt64) (acc : (List Int)) : Outcome (List Int) := __kayo_worker_text_codes fuel t i acc none
 def __kayo_fn_text_codes (t : String) (i : UInt64) (acc : (List Int)) : Outcome (List Int) := __kayo_fn_text_codes_fuel defaultFuel t i acc
 end
 @[expose] def __kayo_fn_codes_of (s : String) : Outcome (List Int) :=

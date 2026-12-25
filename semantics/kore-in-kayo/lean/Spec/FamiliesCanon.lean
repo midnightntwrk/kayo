@@ -25,6 +25,11 @@ def __kayo_canon_Meet (x : Meet) : String :=
   | .Unknown => "ctor(Meet::Unknown" ++ String.intercalate ", " [] ++ ")"
 instance : KayoCanon Meet := ⟨__kayo_canon_Meet⟩
 instance : Repr Meet where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_Naming (x : Naming) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(Naming{" ++ String.intercalate ", " [("ctors: " ++ (KayoCanon.kCanon a4)), ("edges: " ++ (KayoCanon.kCanon a6)), ("funcs: " ++ (KayoCanon.kCanon a1)), ("hooks: " ++ (KayoCanon.kCanon a2)), ("named: " ++ (KayoCanon.kCanon a3)), ("syms: " ++ (KayoCanon.kCanon a0)), ("valued: " ++ (KayoCanon.kCanon a5))] ++ "})"
+instance : KayoCanon Naming := ⟨__kayo_canon_Naming⟩
+instance : Repr Naming where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Spot (x : Spot) : String :=
   match x with
   | .Sort a0 => "ctor(Spot::Sort(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
