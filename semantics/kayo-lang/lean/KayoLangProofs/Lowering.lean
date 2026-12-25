@@ -1285,6 +1285,17 @@ def ctx : LowerCtx :=
   { vars := .empty, types := .empty, next_id := 0, consts := .empty,
     env := emptyCheckEnv, expected := none }
 
+/-- A program whose only test binds a hook, which the lowering refuses. -/
+def hookBinding : KChecked :=
+  { prog := .Program [] [.Test "t" (some (.With [.Bind "H" "h" [] .Unit])) (.Tail .Unit)]
+    env := emptyCheckEnv }
+
+theorem hookBinding_refused :
+    __kayo_fn_lower_program_typed hookBinding = .ok (.error "unsupported:test-hook-binds") := rfl
+
+example : evalLowered hookBinding = .ok (.error "unsupported:test-hook-binds") :=
+  lowering_refusal_propagates hookBinding_refused
+
 def world : IrSpec.World := { constants := .empty, functions := .empty, hooks := [], decls := [] }
 
 abbrev env : IrSpec.Env := IrSpec.__kayo_fn_empty_env
@@ -1417,5 +1428,11 @@ info: 'KayoLangProofs.Lowering.lower_expr_preserves_default_eval' depends on axi
 -/
 #guard_msgs in
 #print axioms lower_expr_preserves_default_eval
+
+/--
+info: 'KayoLangProofs.Lowering.lowering_refusal_propagates' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms lowering_refusal_propagates
 
 end KayoLangProofs.Lowering
