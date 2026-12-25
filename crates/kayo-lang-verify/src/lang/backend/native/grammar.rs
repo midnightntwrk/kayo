@@ -778,6 +778,7 @@ fn emit_multi_nonterm_lr_parser(
     out.push_str("    let mut pos = 0usize;\n");
     out.push_str("    loop {\n");
     out.push_str("        let Some(&st) = states.last() else { return Ok(None); };\n");
+    // `grammar.parse_split`: split at the longest proper prefix `__kayo_lr_classify_{g}` accepts.
     let _ = writeln!(
         out,
         "        let (tid, tok_val) = if pos < toks.len() {{\n            if let Some(pair) = __kayo_lr_classify_{gname}(st, &toks[pos]) {{\n                pair\n            }} else {{\n                {nullable_hook}\n                let cur = toks[pos].clone();\n                let mut hit = None;\n                for split_at in (1..cur.len()).rev() {{\n                    if !cur.is_char_boundary(split_at) {{ continue; }}\n                    let prefix = &cur[..split_at];\n                    if let Some(pair) = __kayo_lr_classify_{gname}(st, prefix) {{\n                        let rest = String::from(&cur[split_at..]);\n                        toks[pos] = String::from(prefix);\n                        toks.insert(pos + 1, rest);\n                        hit = Some(pair);\n                        break;\n                    }}\n                }}\n                let Some(pair) = hit else {{ {parse_err_hook} return Ok(None); }};\n                pair\n            }}\n        }} else {{ (0usize, {val_enum}::Unit) }};",
@@ -2270,5 +2271,57 @@ fn parse(s: Str) -> Option<E> { G_parse_str(s) }
             ),
             "{native:?}"
         );
+    }
+
+    #[test]
+    fn token_list_split_uses_the_full_classifier_on_every_leg() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+tokens SplitLex { Num: Int = "[0-9]+", }
+enum SplitExpr { Lit(Int), Imp(SplitExpr, SplitExpr), Eq(SplitExpr, SplitExpr) }
+grammar SplitLang: SplitLex <-> SplitExpr {
+    a "==>" b <-> SplitExpr::Imp(a, b);
+    a "==" b <-> SplitExpr::Eq(a, b);
+    Num(n) <-> SplitExpr::Lit(n);
+    precedence { left SplitExpr::Eq; left SplitExpr::Imp; }
+}
+tokens PairLex { N: U8 = "[0-9]+", }
+enum Pair { Two(U8, U8) }
+grammar PairLang: PairLex <-> Pair { N(a) N(b) <-> Pair::Two(a, b); }
+tokens GreekLex { L: Str = "λ+", }
+enum Greek { G(Str) }
+grammar GreekLang: GreekLex <-> Greek { L(s) "!" <-> Greek::G(s); }
+fn imp12() -> Option<SplitExpr> { Option::Some(SplitExpr::Imp(SplitExpr::Lit(1), SplitExpr::Lit(2))) }
+test literal_prefix { SplitLang_parse(["1", "==>2"]) == imp12() }
+test class_prefix { SplitLang_parse(["1==>2"]) == imp12() }
+test repeated {
+    SplitLang_parse(["1==2==>3"]) == Option::Some(SplitExpr::Imp(
+        SplitExpr::Eq(SplitExpr::Lit(1), SplitExpr::Lit(2)), SplitExpr::Lit(3)))
+}
+test whole_first { SplitLang_parse(["12"]) == Option::Some(SplitExpr::Lit(12)) }
+test bad_rest { SplitLang_parse(["12x"]) == Option::None }
+test bad_prefix { SplitLang_parse(["x1"]) == Option::None }
+test empty { SplitLang_parse([""]) == Option::None }
+test decode_failure { PairLang_parse(["300"]) == Option::Some(Pair::Two(30, 0)) }
+test multibyte { GreekLang_parse(["λλ!"]) == Option::Some(Greek::G("λλ")) }
+test multibyte_bad_rest { GreekLang_parse(["λé"]) == Option::None }
+"#,
+        )
+        .expect("split spec");
+        let tests: Vec<_> = core.tests.iter().collect();
+        let hooks = BTreeMap::new();
+        for leg in [CompareLeg::CoreEval, CompareLeg::Native, CompareLeg::Symbolic] {
+            let outcomes = evaluate_core_leg_batch_with_hooks(leg, &core, &tests, &hooks);
+            assert_eq!(outcomes.len(), tests.len());
+            let wrong: Vec<_> = tests
+                .iter()
+                .zip(&outcomes)
+                .filter(|(_, outcome)| {
+                    !matches!(outcome, CanonicalOutcome::Finished { value } if value == "bool(true)")
+                })
+                .map(|(test, outcome)| (&test.name, outcome))
+                .collect();
+            assert!(wrong.is_empty(), "{leg:?}: {wrong:#?}");
+        }
     }
 }

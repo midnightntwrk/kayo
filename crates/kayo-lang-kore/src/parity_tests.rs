@@ -6,7 +6,7 @@ use super::lower::{Cx, KoreProfile, Lowerer, try_symbol};
 use super::prelude::prelude_unit;
 use kayo_lang_core::lang::boundary::PropTarget;
 use kayo_lang_core::lang::core_ir::CoreProgram;
-use kayo_lang_core::lang::grammar_lr::cached_lalr1_table;
+use kayo_lang_core::lang::grammar_lr::{cached_lalr1_table, parse_token_val_for_type};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -104,6 +104,9 @@ fn hook(f: &str, a: &[Term]) -> Option<Term> {
         "StrEq" => Term::Bool(s(0)? == s(1)?),
         "StrNe" => Term::Bool(s(0)? != s(1)?),
         "StrLt" => Term::Bool(s(0)? < s(1)?),
+        "StrOrd" => int(i128::from(u32::from(s(0)?.chars().next()?))),
+        "StrReplaceAll" => Term::Str(s(0)?.replace(s(1)?, s(2)?)),
+        "StrToBase" => int(i128::from_str_radix(s(0)?, u32::try_from(i(1)?).ok()?).ok()?),
         "StrSubstr" => {
             let from = usize::try_from(i(1)?).ok()?;
             let to = usize::try_from(i(2)?).ok()?;
@@ -336,11 +339,12 @@ const SPLIT: &str = r#"
 "#;
 
 #[test]
-fn g_parse_splits_at_the_longest_active_literal_prefix() {
+fn g_parse_splits_at_the_longest_classifying_prefix() {
     let program = core(SPLIT);
     let prelude = prelude_unit().expect("prelude");
     let lw = lower_all(&program, &prelude);
-    let table = cached_lalr1_table(&program.grammars[0]);
+    let grammar = &program.grammars[0];
+    let table = cached_lalr1_table(grammar);
     let (look, lr) = ("LRL'SplitLang", "LR'SplitLang");
     let stop = |h: &str| h == lr;
     let ev = Eval {
@@ -359,15 +363,28 @@ fn g_parse_splits_at_the_longest_active_literal_prefix() {
             .fold(nil(), |acc, t| app("LCons", vec![app("VStr", vec![st(t)]), acc]))
     };
     let mut longest_hits = 0_usize;
+    let mut class_hits = 0_usize;
     for (state, acts) in table.actions.iter().enumerate() {
-        let active = |p: &str| {
+        let literal = |p: &str| {
             table
                 .cfg
                 .lit_to_term
                 .get(p)
                 .is_some_and(|tid| acts.contains_key(tid))
         };
-        for tok in ["==>2", "==2", "==>", "=", "", "2==>", "x==>y"] {
+        let class = |p: &str| {
+            grammar.tokens.iter().any(|spec| {
+                !spec.is_skip
+                    && table
+                        .cfg
+                        .tok_to_term
+                        .get(&spec.name)
+                        .is_some_and(|tid| acts.contains_key(tid))
+                    && grammar.token_dfas[&spec.name].matches_exact(p)
+                    && parse_token_val_for_type(&spec.ty, p).is_some()
+            })
+        };
+        for tok in ["==>2", "==2", "==>", "=", "", "2==>", "12==>", "x==>y"] {
             let probe = app(
                 look,
                 vec![app("VNone", Vec::new()), stack(state), nil(), toks(&[tok])],
@@ -377,11 +394,14 @@ fn g_parse_splits_at_the_longest_active_literal_prefix() {
                 .map(|(i, _)| i)
                 .filter(|&i| i > 0)
                 .rev()
-                .find(|&i| active(&tok[..i]));
+                .find(|&i| literal(&tok[..i]) || class(&tok[..i]));
             let want = match at {
                 Some(i) => {
                     if &tok[..i] == "==>" {
                         longest_hits += 1;
+                    }
+                    if class(&tok[..i]) {
+                        class_hits += 1;
                     }
                     app(lr, vec![stack(state), nil(), toks(&[&tok[..i], &tok[i..]])])
                 }
@@ -394,6 +414,7 @@ fn g_parse_splits_at_the_longest_active_literal_prefix() {
         longest_hits > 0,
         "some LR state must split `==>2` at `==>` rather than `==`"
     );
+    assert!(class_hits > 0, "some LR state must split at a token-class prefix");
 }
 
 const TEMPORAL_CONST: &str = r"

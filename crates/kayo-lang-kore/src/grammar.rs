@@ -849,24 +849,25 @@ impl Lowerer<'_> {
     }
 
     /// `grammar.parse_split`: a whole token that does not classify splits at the longest proper
-    /// char-boundary prefix that is a literal terminal active in the current LR state.
+    /// non-empty char-boundary prefix that `cls` accepts in the current LR state.
+    /// `cls` is the whole-token classifier: active literal, else active token class whose value decodes.
     fn lr_split_tokens(
         &mut self,
-        table: &kayo_lang_core::lang::grammar_lr::LrTable,
         ge: &str,
+        cls: &str,
         look: &str,
         lr: &str,
     ) {
         let split = format!("GSplit'{ge}");
         let split_go = format!("GSplitG'{ge}");
+        let split_b = format!("GSplitB'{ge}");
         let split_k = format!("GSplitK'{ge}");
-        let lit_in = format!("LitIn'{ge}");
         let tail = [KSort::Str, KSort::Int, KSort::Int, KSort::Val, KSort::Val, KSort::Val];
         let with = |head: &[KSort]| [head, &tail[..]].concat();
         self.sym(&split, &with(&[KSort::Int]));
         self.sym(&split_go, &with(&[KSort::Bool, KSort::Int]));
-        self.sym(&split_k, &with(&[KSort::Bool, KSort::Int]));
-        self.sym_ret(&lit_in, &[KSort::Int, KSort::Str], KSort::Bool);
+        self.sym(&split_b, &with(&[KSort::Bool, KSort::Int]));
+        self.sym(&split_k, &with(&[KSort::Val, KSort::Int]));
         self.eq(&format!(
             "{look}(VNone(), LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) => {split}(s, t, IntSub(StrLen(t), 1), w, st, vs, ts) @20"
         ));
@@ -877,47 +878,20 @@ impl Lowerer<'_> {
             "{split_go}(false, s, t, i, w, st, vs, ts) => VNone() @20"
         ));
         self.eq(&format!(
-            "{split_go}(true, s, t, i, w, st, vs, ts) => {split_k}({lit_in}(s, SafeSub(t, 0, i)), s, t, i, w, st, vs, ts) @20"
+            "{split_go}(true, s, t, i, w, st, vs, ts) => {split_b}(IsU8B(t, i, StrLen(t)), s, t, i, w, st, vs, ts) @20"
         ));
         self.eq(&format!(
-            "{split_k}(true, s, t, i, w, st, vs, ts) => {lr}(LCons(VInt(w, s), st), vs, LCons(VStr(SafeSub(t, 0, i)), LCons(VStr(SafeSub(t, i, StrLen(t))), ts))) @20"
+            "{split_b}(true, s, t, i, w, st, vs, ts) => {split_k}({cls}(s, SafeSub(t, 0, i)), s, t, i, w, st, vs, ts) @20"
         ));
         self.eq(&format!(
-            "{split_k}(false, s, t, i, w, st, vs, ts) => {split}(s, t, IntSub(i, 1), w, st, vs, ts) @20"
+            "{split_b}(false, s, t, i, w, st, vs, ts) => {split}(s, t, IntSub(i, 1), w, st, vs, ts) @20"
         ));
-
-        let mut sets: BTreeMap<Vec<&str>, String> = BTreeMap::new();
-        for (state, acts) in table.actions.iter().enumerate() {
-            let active: Vec<&str> = table
-                .cfg
-                .lit_to_term
-                .iter()
-                .filter(|(_, tid)| acts.contains_key(*tid))
-                .map(|(lit, _)| lit.as_str())
-                .collect();
-            if active.is_empty() {
-                continue;
-            }
-            let next_id = sets.len();
-            let set = sets
-                .entry(active.clone())
-                .or_insert_with(|| format!("{lit_in}'{next_id}"))
-                .clone();
-            if !self.u.has(&set) {
-                self.sym_ret(&set, &[KSort::Str], KSort::Bool);
-                for lit in &active {
-                    self.eq_t(
-                        Term::App(set.clone(), vec![Term::RawStr((*lit).to_owned())]),
-                        Term::Bool(true),
-                        None,
-                        EqnAttr::Priority(20),
-                    );
-                }
-                self.eq(&format!("{set}(x) => false @owise"));
-            }
-            self.eq(&format!("{lit_in}({state}, x) => {set}(x) @20"));
-        }
-        self.eq(&format!("{lit_in}(s, x) => false @owise"));
+        self.eq(&format!(
+            "{split_k}(VTuple(c, v), s, t, i, w, st, vs, ts) => {lr}(LCons(VInt(w, s), st), vs, LCons(VStr(SafeSub(t, 0, i)), LCons(VStr(SafeSub(t, i, StrLen(t))), ts))) @20"
+        ));
+        self.eq(&format!(
+            "{split_k}(VNone(), s, t, i, w, st, vs, ts) => {split}(s, t, IntSub(i, 1), w, st, vs, ts) @20"
+        ));
     }
 
     /// Ground KORE evaluation searches equations linearly within a symbol.
@@ -1130,7 +1104,7 @@ impl Lowerer<'_> {
         self.eq(&format!(
             "{look}(VTuple(VInt(w, tid), v), LCons(VInt(w2, s), st), vs, ts) => {act}(s, tid, v, LCons(VInt(w2, s), st), vs, ts) @20"
         ));
-        self.lr_split_tokens(&table, &ge, &look, &lr);
+        self.lr_split_tokens(&ge, &cls, &look, &lr);
         self.eq(&format!("{look}(x, st, vs, ts) => VNone() @owise"));
 
         self.lr_classes(g, &table, &ge, &disp, &classes);

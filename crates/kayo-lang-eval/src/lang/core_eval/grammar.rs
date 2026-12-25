@@ -404,7 +404,7 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
                         }
                     }
                 }
-                // Context-aware split of compound punctuation token (e.g. `>>` -> `>` + `>`)
+                // `grammar.parse_split`: split at the longest proper prefix `classify_lr_token` accepts.
                 let cur = owned_toks[pos].clone();
                 let mut split_hit = None;
                 for split_at in (1..cur.len()).rev() {
@@ -581,5 +581,52 @@ test floor_div {
             ),
             "expected FloorDiv parse result, got {out:?}"
         );
+    }
+
+    #[test]
+    fn token_list_split_takes_the_longest_classifying_prefix() {
+        const SRC: &str = r#"
+tokens SplitLex { Num: Int = "[0-9]+", }
+enum SplitExpr { Lit(Int), Imp(SplitExpr, SplitExpr), Eq(SplitExpr, SplitExpr) }
+grammar SplitLang: SplitLex <-> SplitExpr {
+    a "==>" b <-> SplitExpr::Imp(a, b);
+    a "==" b <-> SplitExpr::Eq(a, b);
+    Num(n) <-> SplitExpr::Lit(n);
+    precedence { left SplitExpr::Eq; left SplitExpr::Imp; }
+}
+tokens PairLex { N: U8 = "[0-9]+", }
+enum Pair { Two(U8, U8) }
+grammar PairLang: PairLex <-> Pair { N(a) N(b) <-> Pair::Two(a, b); }
+"#;
+        for (call, want) in [
+            (
+                r#"SplitLang_parse(["1", "==>2"])"#,
+                "Option::Some(SplitExpr::Imp(SplitExpr::Lit(1), SplitExpr::Lit(2)))",
+            ),
+            (
+                r#"SplitLang_parse(["1==>2"])"#,
+                "Option::Some(SplitExpr::Imp(SplitExpr::Lit(1), SplitExpr::Lit(2)))",
+            ),
+            (
+                r#"SplitLang_parse(["1==2==>3"])"#,
+                "Option::Some(SplitExpr::Imp(SplitExpr::Eq(SplitExpr::Lit(1), SplitExpr::Lit(2)), SplitExpr::Lit(3)))",
+            ),
+            (r#"SplitLang_parse(["12"])"#, "Option::Some(SplitExpr::Lit(12))"),
+            (r#"SplitLang_parse(["12x"])"#, "Option::None"),
+            (r#"SplitLang_parse(["x1"])"#, "Option::None"),
+            (r#"SplitLang_parse([""])"#, "Option::None"),
+            (r#"PairLang_parse(["300"])"#, "Option::Some(Pair::Two(30, 0))"),
+        ] {
+            let out = eval_spec(&format!("{SRC}\ntest t {{ {call} == {want} }}"));
+            assert!(
+                matches!(
+                    out,
+                    Ok(crate::lang::core_eval::EvalOutcome::Finished(
+                        crate::lang::val::Val::Bool(true)
+                    ))
+                ),
+                "{call}: {out:?}"
+            );
+        }
     }
 }
