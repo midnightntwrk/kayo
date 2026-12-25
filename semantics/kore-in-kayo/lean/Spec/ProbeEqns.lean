@@ -37,10 +37,12 @@ public import Spec.TheoryEqns
 public import Spec.UnwrittenEqns
 public import Spec.ValidateEqns
 public import Spec.ValuesEqns
-public import Spec.ProbeEqns94150e50
-public import Spec.ProbeEqnsf221c93a
-public import Spec.ProbeEqns05fc56e8
-public import Spec.ProbeEqns39a18b0d
+public import Spec.ProbeEqns87440a26
+public import Spec.ProbeEqns8ed56e5e
+public import Spec.ProbeEqns193b7e50
+public import Spec.ProbeEqns39de9253
+public import Spec.ProbeEqns60dd30f3
+public import Spec.ProbeEqnscb8f831b
 public import Spec.ProbeEqnsf136b6fe
 public import Spec.ProbeEqnsf2263ad6
 public import Spec.ProbeEqnsfcf3858e

@@ -1023,6 +1023,20 @@ pub fn respelled(rs: Map<Str, Str>, raw: Str) -> Option<Str> {
     }
 }
 
+pub fn rounds_to_zero(raw: Str) -> Bool {
+    match suffix_of(lit_body(raw)) {
+        Option::Some((body, p, e)) => match decimal_parts(body) {
+            Option::Some((_, _, n, ex, places)) => n != 0 && 1 < p && 1 < e && p <= 16384 && e <= 17 && match numeral_class(p, e, n, ex - places) {
+                LitClass::Below => true,
+                LitClass::Midway(m, _) => m == 0,
+                _ => false,
+            },
+            Option::None => false,
+        },
+        Option::None => false,
+    }
+}
+
 pub fn first(a: Option<FD>, b: Option<FD>) -> Option<FD> {
     match a {
         Option::Some(_) => a,
@@ -2664,11 +2678,23 @@ pub fn arith_key(key: Str) -> Bool {
     key == "FLOAT.add" || key == "FLOAT.sub" || key == "FLOAT.mul" || key == "FLOAT.div" || key == "FLOAT.pow"
 }
 
+fn unit_pair(a: FD, b: FD) -> Bool {
+    match b {
+        FD::F(y) => is_zero_v(fp_v(y)),
+        _ => false,
+    } || match a {
+        FD::F(x) => number(fp_v(x)) == Option::Some(qi(1)),
+        _ => false,
+    }
+}
+
 pub fn pair_nan(rs: Map<Str, Str>, key: Str, a: FD, b: FD) -> Option<FD> {
     match (data_format(a), data_format(b)) {
         (Option::Some((p, e)), Option::Some(g)) => if g == (p, e) && (data_nan(a) || data_nan(b)) {
             if arith_key(key) {
-                if rd_is(rs, "float-arith-nan-operand", "nan-propagates") || (rd_is(rs, "float-arith-nan-operand", "unit-power-one") && key != "FLOAT.pow") {
+                if rd_is(rs, "float-arith-nan-operand", "unit-power-one") && key == "FLOAT.pow" && unit_pair(a, b) {
+                    integer_of(rs, 1, p, e)
+                } else if rd_is(rs, "float-arith-nan-operand", "nan-propagates") || rd_is(rs, "float-arith-nan-operand", "unit-power-one") {
                     spread(Spread::Nan(p, e))
                 } else if rd_is(rs, "float-arith-nan-operand", "nan-no-value") {
                     spread(Spread::NoVal)

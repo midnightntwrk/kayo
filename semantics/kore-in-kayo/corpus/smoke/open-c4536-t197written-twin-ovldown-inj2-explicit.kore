@@ -1,4 +1,4 @@
-#run C4536-T197WRITTEN-TWIN-OVLDOWN-INJ2 #default () {
+#run C4536-T197WRITTEN-TWIN-OVLDOWN-INJ2 #explicit () {
 LblsumEE{}(Lbla{}(), inj2{SortV{}, SortE{}}(Lblv{}()))
 
 }

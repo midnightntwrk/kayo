@@ -1,4 +1,4 @@
-#run C545-BYTES3-T461-LATIN1 #default () {
+#run C545-BYTES3-T461-LATIN1 #explicit () {
 Lblgo{}()
 
 }

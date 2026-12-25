@@ -1,4 +1,4 @@
-#run C3939-FLOATNAN4-POW-NAN-UNIT-PAIR #default () {
+#run C3939-FLOATNAN4-POW-NAN-UNIT-PAIR #default ("float-arith-nan-operand" = "unit-power-one") {
 Lblgo{}()
 
 }

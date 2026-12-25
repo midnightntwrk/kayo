@@ -55,6 +55,31 @@ def __kayo_fn_sorts_are (sort_hooks : (KayoMap String String)) (ss : (List KoreS
 end
 @[expose] def __kayo_fn_signature_passes (sort_hooks : (KayoMap String String)) (info : SymInfo) (key : String) : Outcome Bool :=
   ((let __k_scrut_0 := (info, (__kayo_fn_hook_signature key)); (match __k_scrut_0 with | ((SymInfo.Sym [] args r), (Option.some (ws, w))) => (if (__kayo_fn_sort_is sort_hooks r w) then (KayoBody.lift (__kayo_fn_sorts_are sort_hooks args ws)) else pure false) | _ => (pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_enum_sorts_namedIn where
+  | call_enum_sorts_named (ws : (List String)) (args : (List KoreSort))
+inductive kayo_enum_sorts_namedOut where
+  | ret_enum_sorts_named : Bool → kayo_enum_sorts_namedOut
+abbrev __kayo_req_enum_sorts_named {ε : Type} (ws : (List String)) (args : (List KoreSort)) : KayoBody kayo_enum_sorts_namedIn kayo_enum_sorts_namedOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_enum_sorts_named ws args)) fun
+    | .ret_enum_sorts_named v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_enum_sorts_named (ws : (List String)) (args : (List KoreSort)) : KayoBody kayo_enum_sorts_namedIn kayo_enum_sorts_namedOut Empty Bool :=
+  (let __k_scrut_0 := (ws, args); (match __k_scrut_0 with | ((w :: wr), (s :: sr)) => (do let __k_sc_1 ← (if (w == ENDIANNESS) then (pure (s == (KoreSort.App "SortEndianness" ([] : List KoreSort)))) else (if (w == SIGNEDNESS) then (pure (s == (KoreSort.App "SortSignedness" ([] : List KoreSort)))) else (pure true))); if __k_sc_1 then ((__kayo_req_enum_sorts_named wr sr)) else pure false) | _ => (pure true)))
+def kayo_enum_sorts_named_body : kayo_enum_sorts_namedIn → KayoBody kayo_enum_sorts_namedIn kayo_enum_sorts_namedOut Empty kayo_enum_sorts_namedOut
+  | .call_enum_sorts_named ws args => do let v ← __kayo_body_enum_sorts_named ws args; pure (.ret_enum_sorts_named v)
+def kayo_enum_sorts_named_step (r : kayo_enum_sorts_namedIn → Outcome kayo_enum_sorts_namedOut) (s : kayo_enum_sorts_namedIn) := (kayo_enum_sorts_named_body s).run r
+theorem kayo_enum_sorts_named_fuel_mono : FuelMono (runFuel kayo_enum_sorts_named_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_enum_sorts_named_body)
+def __kayo_fn_enum_sorts_named_fuel (fuel : Nat) (ws : (List String)) (args : (List KoreSort)) : Outcome Bool := do
+  match ← runFuel kayo_enum_sorts_named_step fuel (.call_enum_sorts_named ws args) with
+  | .ret_enum_sorts_named v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_enum_sorts_named := @__kayo_fn_enum_sorts_named_fuel
+def __kayo_fn_enum_sorts_named (ws : (List String)) (args : (List KoreSort)) : Outcome Bool := __kayo_fn_enum_sorts_named_fuel defaultFuel ws args
+end
+@[expose] def __kayo_fn_off_enum_sorts (key : String) (args : (List KoreSort)) : Outcome Bool :=
+  ((let __k_scrut_0 := (__kayo_fn_hook_signature key); (match __k_scrut_0 with | (Option.some (ws, _)) => (do let __k_nb_1 ← (KayoBody.lift (__kayo_fn_enum_sorts_named ws args)); pure (!__k_nb_1)) | Option.none => (pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_answer_result (r : KoreSort) (a : Answer) : KayoRes HookResult :=
   (match a with | (Answer.Val v) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_encode r v)); pure (HookResult.Value __k_ca_0)) | (Answer.NoValue ) => (pure HookResult.Undefined) | (Answer.Past ) => (pure HookResult.Past) | (Answer.Ticket t) => (pure (HookResult.Unsupported t)) | (Answer.Choice p _) => (pure (HookResult.Unsupported (KayoConcat.kConcat "reading:" p))))
 def __kayo_fn_arg_ticket (key : String) : String :=

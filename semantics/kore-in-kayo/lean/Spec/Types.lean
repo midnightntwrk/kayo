@@ -1420,13 +1420,7 @@ def T176 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T179 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t179-memset-bounds") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T207 : String :=
+def T207_m6points : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t207-hook-result-sort") : KayoRes String) with
   | .ok v => v
@@ -1450,24 +1444,6 @@ def T440 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T447 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t447-replaceat-memset-negative-start") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T448 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t448-replaceat-empty-off-range") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T538 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t538-bytes-mint-signedness") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def T464 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t464-total-attribute-alone") : KayoRes String) with
@@ -1480,7 +1456,7 @@ def T469 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T495 : String :=
+def T495_m6points : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t495-bytes-foreign-enum-value") : KayoRes String) with
   | .ok v => v
@@ -1579,6 +1555,24 @@ def ZERO : String :=
 def T290 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t290-float-literal-neg-zero") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def DECLARED : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "hook-at-declared-sort") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T207_m5probe : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t207-hook-result-sort") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T495_m5probe : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t495-bytes-foreign-enum-value") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
