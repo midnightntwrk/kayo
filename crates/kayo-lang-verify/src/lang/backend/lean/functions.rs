@@ -6,10 +6,11 @@ use super::{
     collect_expr_callees, emit_lean_const, lean_fn_type_params, lean_ident, lean_type,
     order_fns_and_deferred_consts, tarjan_scc,
 };
+use crate::lang::analyze::StructuralMatch;
+use crate::lang::core_hash::QualKey;
 use crate::lang::core_ir::{
     BinOp, BuiltinOp as B, CoreGenericParam, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp,
 };
-use crate::lang::analyze::StructuralMatch;
 use crate::lang::span::LangError;
 use crate::lang::backend::native::types::TypeCtx as Types;
 use std::{
@@ -146,19 +147,25 @@ impl TypeCtx {
             base,
             coerced: BTreeSet::new(),
             groups,
-            ir_machine: core
-                .decl_modules
-                .get(Ns::Value, "run_core_machine")
-                .is_some_and(|m| m == "eval_full")
-                && core
-                    .decl_modules
-                    .get(Ns::Value, "run_machine_loop")
-                    .is_some_and(|m| m == "eval_full")
-                && core
-                    .decl_modules
-                    .get(Ns::Type, "CoreMachine")
-                    .is_some_and(|m| m == "core_ast")
-                && fuel.contains_key("run_machine_loop"),
+            ir_machine: {
+                let ir_mod = |ns, name, expected| {
+                    core.decl_modules.get(ns, name).and_then(|m| {
+                        let (pkg, modu) = QualKey::split_module_id(m);
+                        ((pkg.is_empty() || pkg == "kayo_lang_ir") && modu == expected)
+                            .then_some(pkg)
+                    })
+                };
+                match (
+                    ir_mod(Ns::Value, "run_core_machine", "eval_full"),
+                    ir_mod(Ns::Value, "run_machine_loop", "eval_full"),
+                    ir_mod(Ns::Type, "CoreMachine", "core_ast"),
+                ) {
+                    (Some(p1), Some(p2), Some(p3)) => {
+                        p1 == p2 && p2 == p3 && fuel.contains_key("run_machine_loop")
+                    }
+                    _ => false,
+                }
+            },
             fuel,
             structural,
             timeout,
@@ -968,7 +975,10 @@ pub(super) fn emit_lean_fns_topo(
         let language = core
             .decl_modules
             .get(Ns::Type, "KProgram")
-            .is_some_and(|m| m == "ast");
+            .is_some_and(|m| {
+                let (pkg, modu) = QualKey::split_module_id(m);
+                (pkg.is_empty() || pkg == "kayo_lang_spec") && modu == "ast"
+            });
         for (name, equations) in [
             ("match_pat", PATTERN_EQNS),
             ("eval_expr_eff", EVAL_EQNS),
@@ -1473,3 +1483,176 @@ theorem machine_limit_one_short (m : CoreMachine) (w : World) (fires : AlwaysFir
     obtain ⟨next, h⟩ := machine_firing_step m w fires n n tr s
     exact h.trans (ih _ _)
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::TypeCtx;
+    use crate::lang::core_ir::DeclNamespace as Ns;
+
+    fn write_ir_consumer_workspace(
+        root: &std::path::Path,
+        dep_pkg: &str,
+        dep_ident: &str,
+        consumer_pkg: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dep = root.join(dep_pkg);
+        let app = root.join(consumer_pkg);
+        std::fs::create_dir_all(&dep).expect("mkdir dep");
+        std::fs::create_dir_all(&app).expect("mkdir app");
+        std::fs::write(
+            dep.join("kayo.toml"),
+            format!("[package]\nname = \"{dep_pkg}\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n"),
+        )
+        .expect("dep manifest");
+        std::fs::write(dep.join("core_ast.kayo"), "pub struct CoreMachine { x: Int }\n")
+            .expect("core_ast");
+        std::fs::write(
+            dep.join("eval_full.kayo"),
+            r"import core_ast::{CoreMachine};
+pub partial fn run_machine_loop(m: CoreMachine, n: Int) -> Int {
+    if n <= 0 { 0 } else { run_machine_loop(m, n - 1) }
+}
+pub fn run_core_machine(m: CoreMachine, n: Int) -> Int { run_machine_loop(m, n) }
+",
+        )
+        .expect("eval_full");
+        std::fs::write(
+            dep.join("main.kayo"),
+            "import eval_full::{run_core_machine};\npub fn ok() -> Int { 0 }\n",
+        )
+        .expect("dep main");
+        std::fs::write(
+            app.join("kayo.toml"),
+            format!(
+                "[package]\nname = \"{consumer_pkg}\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n[dependencies]\n{dep_pkg} = {{ path = \"../{dep_pkg}\" }}\n"
+            ),
+        )
+        .expect("app manifest");
+        std::fs::write(
+            app.join("main.kayo"),
+            format!(
+                "import {dep_ident}::core_ast::{{CoreMachine}};\nimport {dep_ident}::eval_full::{{run_core_machine}};\npub fn entry(m: CoreMachine) -> Int {{ run_core_machine(m, 1) }}\n"
+            ),
+        )
+        .expect("app main");
+        (dep.join("main.kayo"), app.join("main.kayo"))
+    }
+
+    #[test]
+    fn ir_machine_matches_qualified_cross_package_module_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (dep_main, app_main) =
+            write_ir_consumer_workspace(dir.path(), "kayo-lang-ir", "kayo_lang_ir", "consumer");
+
+        let (_, dep_core) = crate::lang::load_and_elaborate_with_overrides(
+            &dep_main,
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("elaborate dep");
+        assert_eq!(
+            dep_core
+                .decl_modules
+                .get(Ns::Value, "run_core_machine")
+                .map(String::as_str),
+            Some("eval_full")
+        );
+        assert!(TypeCtx::from_core(&dep_core).ir_machine);
+
+        let (_, app_core) = crate::lang::load_and_elaborate_with_overrides(
+            &app_main,
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("elaborate app");
+        assert_eq!(
+            app_core
+                .decl_modules
+                .get(Ns::Value, "run_core_machine")
+                .map(String::as_str),
+            Some("kayo_lang_ir::eval_full")
+        );
+        assert_eq!(
+            app_core
+                .decl_modules
+                .get(Ns::Type, "CoreMachine")
+                .map(String::as_str),
+            Some("kayo_lang_ir::core_ast")
+        );
+        assert!(TypeCtx::from_core(&app_core).ir_machine);
+
+        let (_, uapp_main) =
+            write_ir_consumer_workspace(dir.path(), "other-pkg", "other_pkg", "uconsumer");
+        let (_, uapp_core) = crate::lang::load_and_elaborate_with_overrides(
+            &uapp_main,
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("elaborate uapp");
+        assert!(
+            !TypeCtx::from_core(&uapp_core).ir_machine,
+            "unrelated package must not match kayo-lang-ir ir_machine"
+        );
+    }
+
+    #[test]
+    fn kayo_lang_spec_cross_package_kprogram_emits_pattern_eqns() {
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../semantics/kayo-lang/spec/kayo.toml");
+        let manifest = std::fs::read_to_string(&manifest_path).expect("read kayo-lang manifest");
+        assert!(
+            manifest.contains("name = \"kayo-lang-spec\""),
+            "manifest package name changed; update kayo_lang_spec check in functions.rs"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lang = dir.path().join("lang");
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&lang).expect("mkdir lang");
+        std::fs::create_dir_all(&app).expect("mkdir app");
+        std::fs::write(
+            lang.join("kayo.toml"),
+            "[package]\nname = \"kayo-lang-spec\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n",
+        )
+        .expect("lang manifest");
+        std::fs::write(lang.join("ast.kayo"), "pub struct KProgram { x: Int }\n").expect("ast");
+        std::fs::write(
+            lang.join("eval.kayo"),
+            "import ast::{KProgram};\npub partial fn match_pat(p: KProgram, n: Int) -> Int { if n <= 0 { p.x } else { match_pat(p, n - 1) } }\n",
+        )
+        .expect("eval");
+        std::fs::write(
+            lang.join("main.kayo"),
+            "import eval::{match_pat};\npub fn ok() -> Int { 0 }\n",
+        )
+        .expect("lang main");
+        std::fs::write(
+            app.join("kayo.toml"),
+            "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n[dependencies]\nkayo-lang-spec = { path = \"../lang\" }\n",
+        )
+        .expect("app manifest");
+        std::fs::write(
+            app.join("main.kayo"),
+            "import kayo_lang_spec::ast::{KProgram};\nimport kayo_lang_spec::eval::{match_pat};\npub fn entry(p: KProgram) -> Int { match_pat(p, 1) }\n",
+        )
+        .expect("app main");
+
+        let (_, app_core) = crate::lang::load_and_elaborate_with_overrides(
+            &app.join("main.kayo"),
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("elaborate consumer");
+        assert_eq!(
+            app_core.decl_modules.get(Ns::Type, "KProgram").map(String::as_str),
+            Some("kayo_lang_spec::ast")
+        );
+        let prelude_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../lean/kayo-prelude");
+        let emitted = super::super::LeanBackend::emit_modular(&app_core, &prelude_path)
+            .expect("emit modular");
+        assert!(
+            emitted
+                .files
+                .iter()
+                .any(|f| f.contents.contains("theorem match_pat_Wild")),
+            "consumer of kayo-lang-spec must receive PATTERN_EQNS"
+        );
+    }
+}

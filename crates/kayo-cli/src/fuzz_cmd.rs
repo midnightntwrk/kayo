@@ -1587,6 +1587,7 @@ enum Adapter {
 
 impl Adapter {
     fn parse(text: &str) -> Result<Self, CliError> {
+        let text = text.trim();
         if let Ok(leg) = CompareLeg::parse_name(text) {
             return match leg {
                 CompareLeg::CoreEval | CompareLeg::Tooling => {
@@ -4126,7 +4127,7 @@ pub fn run(args: &FuzzArgs, json: bool) -> Result<(bool, String), CliError> {
     let adapter = Adapter::parse(
         args.adapter
             .as_deref()
-            .unwrap_or(CompareLeg::Native.as_str()),
+            .unwrap_or(kayo_dsl::lang::campaign::DEFAULT_FUZZ_ADAPTER.as_str()),
     )?;
     let report = fuzz(args, &adapter)?;
     let clean = report.verdict == "agreed" && report.not_promoted.is_empty();
@@ -4757,6 +4758,60 @@ machine Cell {{
             assert!(run(&args, false).is_err(), "{name}");
         }
         assert!(positive("0").is_err());
+    }
+
+    #[test]
+    fn gate_selection_matches_the_cli_adapter_label() {
+        use kayo_dsl::lang::cache::{MemoryCache, ToolchainId};
+        use kayo_dsl::lang::campaign::{
+            CAMPAIGN_RECEIPT_SCHEMA, CampaignFreshness, CampaignKind, CampaignReceipt,
+            CampaignRequirement, CampaignRequirements, CampaignStatus, DEFAULT_FUZZ_ADAPTER,
+            inspect_campaign_freshness, record_campaign_receipt,
+        };
+        for text in ["native", "rust", " lean ", "kore_lean", "python3   a.py"] {
+            let cache = MemoryCache::new();
+            let toolchain = ToolchainId::current();
+            let receipt = CampaignReceipt {
+                schema: CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+                kind: CampaignKind::Fuzz,
+                spec_world1_digest: "d1".to_owned(),
+                subject_or_adapter: Some(Adapter::parse(text).expect("adapter").label()),
+                status: CampaignStatus::Clean,
+                trials: None,
+                steps: None,
+                seed: None,
+                max_exponent_tenths: None,
+                crash_depth: None,
+                summary: String::new(),
+                findings_preview: Vec::new(),
+                recorded_at_unix: 0,
+            };
+            record_campaign_receipt(&cache, toolchain.clone(), "/p", &receipt).expect("record");
+            let requirements = CampaignRequirements {
+                fuzz: Some(CampaignRequirement {
+                    adapter: Some(text.to_owned()),
+                    ..CampaignRequirement::default()
+                }),
+                ..CampaignRequirements::default()
+            };
+            let rows = inspect_campaign_freshness(
+                Some(&cache),
+                &toolchain,
+                "/p",
+                "d1",
+                "t",
+                &[],
+                &requirements,
+            );
+            assert_eq!(rows[0].freshness, CampaignFreshness::Fresh, "{text:?}");
+            assert!(rows[0].holds, "{:?}", rows[0].violations);
+        }
+        assert!(!matches!(
+            Adapter::parse(" wasm "),
+            Ok(Adapter::Command(_))
+        ));
+        let default = Adapter::parse(DEFAULT_FUZZ_ADAPTER.as_str()).expect("default adapter");
+        assert_eq!(default.label(), DEFAULT_FUZZ_ADAPTER.as_str());
     }
 
     #[test]

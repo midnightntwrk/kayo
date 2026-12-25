@@ -1923,54 +1923,73 @@ impl LeanRefineVerdictKey<'_> {
 
 /// CAS key for one exploratory campaign receipt pinned to a World-1 specification digest and the
 /// active Kayo toolchain identity.
+///
+/// A command adapter is identified by its text and its project, not by the program that it runs.
+/// Rebuilding that program keeps the receipt fresh, and one relative command that runs from two
+/// working directories in one project shares a receipt.
 #[derive(Clone, Copy)]
 pub struct CampaignReceiptKey<'a> {
     /// Campaign kind (`"fuzz"`, `"cliffs"`, `"crash-dst"`, `"refine"`).
     pub kind: &'a str,
     /// Canonical World-1 semantic digest of the specification.
     pub spec_world1_digest: &'a str,
+    /// Canonical label of the compared adapter, for `"fuzz"`.
+    pub adapter: Option<&'a str>,
+    /// Project that resolves `adapter`; absent when `adapter` is a [`CompareLeg`] or absent.
+    pub project_scope: Option<&'a str>,
 }
 
 impl CampaignReceiptKey<'_> {
-    namespace!("campaign-receipt", 1);
+    namespace!("campaign-receipt", 2);
 
-    /// Encode the campaign kind and canonical World-1 specification digest under the current
-    /// Kayo executable toolchain.
+    /// Encode every field under the current Kayo executable toolchain.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
         let Self {
             kind,
             spec_world1_digest,
+            adapter,
+            project_scope,
         } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
-            &[kind.as_bytes(), spec_world1_digest.as_bytes()],
+            &[
+                kind.as_bytes(),
+                spec_world1_digest.as_bytes(),
+                &tagged(adapter.map(str::as_bytes)),
+                &tagged(project_scope.map(str::as_bytes)),
+            ],
         )
     }
 }
 
-/// CAS pointer to the most recently recorded campaign receipt for one project/manifest path,
-/// independent of toolchain or specification digest so `hillclimb` can distinguish `stale` from
-/// `never run`.
+/// CAS pointer to the most recently recorded campaign receipt for one project/manifest path and
+/// adapter, independent of toolchain or specification digest so `hillclimb` can distinguish
+/// `stale` from `never run`.
 #[derive(Clone, Copy)]
 pub struct CampaignLatestKey<'a> {
     /// Campaign kind (`"fuzz"`, `"cliffs"`, `"crash-dst"`, `"refine"`).
     pub kind: &'a str,
     /// Stable canonical identifier of the project manifest or entry file.
     pub project_id: &'a str,
+    /// Canonical label of the compared adapter, for `"fuzz"`.
+    pub adapter: Option<&'a str>,
 }
 
 impl CampaignLatestKey<'_> {
-    namespace!("campaign-latest", 2);
+    namespace!("campaign-latest", 3);
 
-    /// Encode the campaign kind and project identifier with a fixed persistable sentinel
-    /// toolchain so receipts persist on disk and remain readable as stale evidence after
-    /// specification edits or `kayo` binary updates.
+    /// Encode every field with a fixed persistable sentinel toolchain so receipts persist on disk
+    /// and remain readable as stale evidence after specification edits or `kayo` binary updates.
     #[must_use]
     pub fn to_cache_key(&self, _toolchain: ToolchainId) -> CacheKey {
-        let Self { kind, project_id } = *self;
+        let Self {
+            kind,
+            project_id,
+            adapter,
+        } = *self;
         let sentinel = ToolchainId {
             exe_digest: blake3::hash(b"kayo.campaign.latest.toolchain.v1")
                 .to_hex()
@@ -1981,7 +2000,11 @@ impl CampaignLatestKey<'_> {
             Self::DOMAIN,
             Self::SCHEMA,
             sentinel,
-            &[kind.as_bytes(), project_id.as_bytes()],
+            &[
+                kind.as_bytes(),
+                project_id.as_bytes(),
+                &tagged(adapter.map(str::as_bytes)),
+            ],
         )
     }
 }
@@ -2087,5 +2110,56 @@ mod per_case_tests {
             &variants.map(|mutant| MutantCaseKillKey { mutant, case_digest }),
         );
         moved(&kill, &[MutantCaseKillKey { mutant, case_digest: digest(9) }]);
+    }
+
+    #[test]
+    fn campaign_keys_bind_adapter_and_project_scope() {
+        assert_eq!(CampaignReceiptKey::SCHEMA, 2);
+        assert_eq!(CampaignLatestKey::SCHEMA, 3);
+        let tc = ToolchainId::ephemeral;
+        let receipt = CampaignReceiptKey {
+            kind: "fuzz",
+            spec_world1_digest: "digest",
+            adapter: Some("a"),
+            project_scope: Some("b"),
+        };
+        moved(
+            &receipt,
+            &[
+                CampaignReceiptKey { kind: "x", ..receipt },
+                CampaignReceiptKey { spec_world1_digest: "x", ..receipt },
+                CampaignReceiptKey { adapter: Some("x"), ..receipt },
+                CampaignReceiptKey { project_scope: Some("x"), ..receipt },
+                CampaignReceiptKey { project_scope: None, ..receipt },
+                CampaignReceiptKey { adapter: Some("b"), project_scope: Some("a"), ..receipt },
+            ],
+        );
+        let latest = CampaignLatestKey {
+            kind: "fuzz",
+            project_id: "project",
+            adapter: Some("a"),
+        };
+        moved(
+            &latest,
+            &[
+                CampaignLatestKey { kind: "x", ..latest },
+                CampaignLatestKey { project_id: "x", ..latest },
+                CampaignLatestKey { adapter: Some("x"), ..latest },
+            ],
+        );
+        for (a, b) in [
+            (None, Some("")),
+            (None, Some("native")),
+            (Some(""), Some("native")),
+        ] {
+            assert_ne!(
+                CampaignReceiptKey { adapter: a, ..receipt }.to_cache_key(tc()),
+                CampaignReceiptKey { adapter: b, ..receipt }.to_cache_key(tc())
+            );
+            assert_ne!(
+                CampaignLatestKey { adapter: a, ..latest }.to_cache_key(tc()),
+                CampaignLatestKey { adapter: b, ..latest }.to_cache_key(tc())
+            );
+        }
     }
 }

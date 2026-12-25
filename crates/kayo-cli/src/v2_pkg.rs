@@ -167,12 +167,22 @@ impl LoadedPackage {
             .is_some_and(|q| q.pkg == QualKey::ROOT_PKG)
     }
 
-    /// Slice roots: the named refinement, or every root-package declaration except `effect`
+    /// Slice roots: the named refinement or law, or every root-package declaration except `effect`
     /// interfaces (a hook only enters the ledger when something executes it).
     ///
     /// # Errors
-    /// Returns [`CliError::InvalidArgument`] for an unknown refinement.
-    pub fn roots(&self, refinement: Option<&str>) -> Result<Vec<DeclKey>, CliError> {
+    /// Returns [`CliError::InvalidArgument`] for an unknown refinement or law, or when both are
+    /// specified.
+    pub fn roots_for(
+        &self,
+        refinement: Option<&str>,
+        law: Option<&str>,
+    ) -> Result<Vec<DeclKey>, CliError> {
+        if refinement.is_some() && law.is_some() {
+            return Err(CliError::InvalidArgument(
+                "cannot pass both --refinement and --law".to_owned(),
+            ));
+        }
         if let Some(name) = refinement {
             let key = (DeclNamespace::Refinement, name.to_owned());
             if !self.table.defs.contains_key(&key) {
@@ -183,6 +193,57 @@ impl LoadedPackage {
             }
             return Ok(vec![key]);
         }
+        if let Some(name) = law {
+            if let Some((group, member)) = name.split_once("::") {
+                let has_member = self
+                    .core
+                    .law_groups
+                    .iter()
+                    .find(|g| g.name == group)
+                    .is_some_and(|g| g.laws.iter().any(|l| l.name == member));
+                if has_member {
+                    return Err(CliError::InvalidArgument(format!(
+                        "law `{group}::{member}` belongs to `law_group {group}`; slice roots are whole declarations, so pass `--law {group}`"
+                    )));
+                }
+                return Err(CliError::InvalidArgument(format!(
+                    "unknown law `{name}` in package `{}`",
+                    self.name
+                )));
+            }
+            let key = (DeclNamespace::Law, name.to_owned());
+            let gkey = (DeclNamespace::LawGroup, name.to_owned());
+            let has_law = self.table.defs.contains_key(&key) && self.is_root(&key);
+            let has_group = self.table.defs.contains_key(&gkey) && self.is_root(&gkey);
+            if has_law && has_group {
+                return Err(CliError::InvalidArgument(format!(
+                    "`{name}` is ambiguous between standalone `law {name}` and `law_group {name}` in package `{}`",
+                    self.name
+                )));
+            }
+            if has_law {
+                return Ok(vec![key]);
+            }
+            if has_group {
+                return Ok(vec![gkey]);
+            }
+            for dep_key in [&key, &gkey] {
+                if let Some(q) = self.table.qual_key(dep_key)
+                    && self.table.defs.contains_key(dep_key)
+                    && !self.is_root(dep_key)
+                {
+                    return Err(CliError::InvalidArgument(format!(
+                        "`{name}` belongs to dependency package `{}`; pass `--law` on that package or select a root law of `{}`",
+                        self.pkg_label(q),
+                        self.name
+                    )));
+                }
+            }
+            return Err(CliError::InvalidArgument(format!(
+                "unknown law `{name}` in package `{}`",
+                self.name
+            )));
+        }
         Ok(self
             .table
             .defs
@@ -190,6 +251,15 @@ impl LoadedPackage {
             .filter(|k| k.0 != DeclNamespace::Effect && self.is_root(k))
             .cloned()
             .collect())
+    }
+
+    /// Slice roots: the named refinement, or every root-package declaration except `effect`
+    /// interfaces (a hook only enters the ledger when something executes it).
+    ///
+    /// # Errors
+    /// Returns [`CliError::InvalidArgument`] for an unknown refinement.
+    pub fn roots(&self, refinement: Option<&str>) -> Result<Vec<DeclKey>, CliError> {
+        self.roots_for(refinement, None)
     }
 
     /// Dependency packages that own at least one declaration, in name order.

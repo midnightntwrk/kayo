@@ -29,19 +29,17 @@ use kayo_lang_core::lang::core_ir::{
     IntWidth, LawBody, Param, Pat, TypeExpr, VariantDecl, VariantKind, WhereClause,
 };
 use kayo_lang_core::lang::ide::IdeHover;
-#[cfg(feature = "wasm-hooks")]
-use kayo_lang_core::lang::ide::{IdeDiagnostic, IdeRange, IdeSeverity, IdeSymbol};
 use kayo_lang_core::lang::ide_contract::{
     CancelToken, IdeCapabilities, IdeProviderError, IdeSemanticOutput, IdeSemanticProvider,
 };
-#[cfg(feature = "wasm-hooks")]
-use kayo_lang_core::lang::ide_contract::{IdeRef, IdeRelatedInfo};
 use kayo_lang_core::lang::manifest::IdeManifestSpec;
 #[cfg(feature = "wasm-hooks")]
 use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val};
 use kayo_lang_eval::lang::ide_provider::{CoreEvalIdeProvider, ide_hooks_use_span_of};
 #[cfg(feature = "wasm-hooks")]
-use kayo_lang_eval::lang::ide_provider::{DocLineTable, json_to_val_for_type};
+use kayo_lang_eval::lang::ide_provider::{
+    DocLineTable, json_to_val_for_type, validate_array_or_null,
+};
 use serde_json::Value as JsonValue;
 
 #[cfg(feature = "wasm-hooks")]
@@ -75,15 +73,6 @@ const WASM_HOOKS_DISABLED_MSG: &str =
 
 #[cfg(feature = "wasm-hooks")]
 const IDE_PROVIDER_INTERFACE: &str = "kayo:ide-provider/provider@0.1.0";
-
-#[cfg(feature = "wasm-hooks")]
-const HOOK_MASK_DIAG: u8 = 1 << 0;
-
-#[cfg(feature = "wasm-hooks")]
-const HOOK_MASK_SYMBOLS: u8 = 1 << 1;
-
-#[cfg(feature = "wasm-hooks")]
-const HOOK_MASK_REFS: u8 = 1 << 2;
 
 /// WebAssembly Component (`kayo:ide-provider@0.1.0`) implementation of [`IdeSemanticProvider`]
 /// executed inside Wasmtime under [`kayo_hooks::WasmProfile::IDE_COMPONENT`] with fuel metering,
@@ -367,19 +356,22 @@ impl WasmComponentIdeProvider {
         )
     }
 
-    fn invoke_analyze_raw(
+    fn invoke_hook_json(
         &self,
         dispatcher: &WasmComponentDispatcher,
-        docs: &BTreeMap<String, String>,
-        hook_mask: u8,
+        hook: &ResolvedHook,
+        args: &[JsonValue],
         cancel: &CancelToken,
         expected_gen: u64,
-    ) -> Result<WitSemanticOutput, IdeProviderError> {
-        let arg = encode_doc_inputs(docs);
+    ) -> Result<JsonValue, IdeProviderError> {
+        let expr_src = encode_query_envelope(&self.core, hook, args)?;
         let raw = invoke_with_cancel_bridge(
             dispatcher,
-            "analyze",
-            &[arg, ComponentVal::U8(hook_mask)],
+            "eval-query",
+            &[
+                ComponentVal::String(expr_src),
+                ComponentVal::List(Vec::new()),
+            ],
             self.fuel_per_call,
             self.max_memory_bytes,
             cancel,
@@ -387,8 +379,61 @@ impl WasmComponentIdeProvider {
         )?;
         self.wasm_executions.fetch_add(1, Ordering::AcqRel);
         let payload = unwrap_wit_result(raw)?;
-        decode_wit_semantic_output(&payload)
+        let ComponentVal::String(json_str) = payload else {
+            return Err(IdeProviderError::SpecError(
+                "eval-query component returned non-string payload".to_owned(),
+            ));
+        };
+        check_cancel(cancel, expected_gen)?;
+        serde_json::from_str(&json_str)
+            .map_err(|e| IdeProviderError::SpecError(format!("invalid JSON from wasm guest: {e}")))
     }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "dispatches one analyze hook across target documents with cancel snapshot"
+    )]
+    fn run_analyze_hook(
+        &self,
+        dispatcher: &WasmComponentDispatcher,
+        hook: &ResolvedHook,
+        role: &str,
+        docs: &BTreeMap<String, String>,
+        focus_uri: Option<&str>,
+        cancel: &CancelToken,
+        expected_gen: u64,
+    ) -> Result<Vec<(Option<String>, JsonValue)>, IdeProviderError> {
+        let mode = self.classify_analyze_input(hook);
+        let calls: Vec<(Option<String>, Vec<JsonValue>)> = match mode {
+            AnalyzeInputMode::FilesList => {
+                vec![(focus_uri.map(str::to_owned), vec![docs_to_json(docs)])]
+            }
+            AnalyzeInputMode::DocText | AnalyzeInputMode::UriAndText => docs
+                .iter()
+                .filter(|(uri, _)| focus_uri.is_none_or(|focus| focus == uri.as_str()))
+                .map(|(uri, text)| {
+                    let mut args = Vec::with_capacity(2);
+                    if mode == AnalyzeInputMode::UriAndText {
+                        args.push(JsonValue::from(uri.as_str()));
+                    }
+                    args.push(JsonValue::from(text.as_str()));
+                    (Some(uri.clone()), args)
+                })
+                .collect(),
+            AnalyzeInputMode::GrammarAst
+            | AnalyzeInputMode::GrammarCst
+            | AnalyzeInputMode::Unsupported => Vec::new(),
+        };
+        calls
+            .into_iter()
+            .map(|(proj_focus, args)| {
+                let value = self.invoke_hook_json(dispatcher, hook, &args, cancel, expected_gen)?;
+                validate_array_or_null(&value, role)?;
+                Ok((proj_focus, value))
+            })
+            .collect()
+    }
+
     fn refuse_or_fallback_span_of(&self) -> Result<(), IdeProviderError> {
         if self.strict_sandbox {
             Err(IdeProviderError::SpecError(
@@ -399,85 +444,11 @@ impl WasmComponentIdeProvider {
         }
     }
 
-    fn classify_direct_analyze_modes(&self) -> Option<[Option<AnalyzeInputMode>; 3]> {
-        let modes = [
-            self.diag_hook
-                .as_ref()
-                .map(|h| self.classify_analyze_input(h)),
-            self.symbols_hook
-                .as_ref()
-                .map(|h| self.classify_analyze_input(h)),
-            self.refs_hook
-                .as_ref()
-                .map(|h| self.classify_analyze_input(h)),
-        ];
-        modes
+    fn analyze_hooks_are_direct(&self) -> bool {
+        [&self.diag_hook, &self.symbols_hook, &self.refs_hook]
             .into_iter()
             .flatten()
-            .all(AnalyzeInputMode::is_direct)
-            .then_some(modes)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "combines multi-doc FilesList and per-doc hooks cleanly"
-    )]
-    fn analyze_multi_doc_unfocused(
-        &self,
-        dispatcher: &WasmComponentDispatcher,
-        docs: &BTreeMap<String, String>,
-        table: &DocLineTable,
-        diag_mode: Option<AnalyzeInputMode>,
-        sym_mode: Option<AnalyzeInputMode>,
-        ref_mode: Option<AnalyzeInputMode>,
-        files_list_mask: u8,
-        per_doc_mask: u8,
-        cancel: &CancelToken,
-        expected_gen: u64,
-    ) -> Result<IdeSemanticOutput, IdeProviderError> {
-        let mut merged = IdeSemanticOutput::default();
-        if files_list_mask != 0 {
-            let full = self.invoke_analyze_raw(
-                dispatcher,
-                docs,
-                files_list_mask,
-                cancel,
-                expected_gen,
-            )?;
-            let full_proj = project_wit_semantic_output(full, table, None);
-            if diag_mode == Some(AnalyzeInputMode::FilesList) {
-                merged.diagnostics = full_proj.diagnostics;
-            }
-            if sym_mode == Some(AnalyzeInputMode::FilesList) {
-                merged.symbols = full_proj.symbols;
-            }
-            if ref_mode == Some(AnalyzeInputMode::FilesList) {
-                merged.refs = full_proj.refs;
-            }
-            merged.interface_digests = full_proj.interface_digests;
-        }
-        for (uri, text) in docs {
-            let mut single = BTreeMap::new();
-            single.insert(uri.clone(), text.clone());
-            let per_doc = self.invoke_analyze_raw(
-                dispatcher,
-                &single,
-                per_doc_mask,
-                cancel,
-                expected_gen,
-            )?;
-            let per_proj = project_wit_semantic_output(per_doc, table, Some(uri));
-            if diag_mode.is_some_and(|m| m != AnalyzeInputMode::FilesList) {
-                merged.diagnostics.extend(per_proj.diagnostics);
-            }
-            if sym_mode.is_some_and(|m| m != AnalyzeInputMode::FilesList) {
-                merged.symbols.extend(per_proj.symbols);
-            }
-            if ref_mode.is_some_and(|m| m != AnalyzeInputMode::FilesList) {
-                merged.refs.extend(per_proj.refs);
-            }
-        }
-        Ok(merged)
+            .all(|hook| self.classify_analyze_input(hook).is_direct())
     }
 }
 
@@ -502,56 +473,43 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             return self.fallback.analyze(docs, focus_uri, cancel);
         }
 
-        let Some(modes) = self.classify_direct_analyze_modes() else {
+        if !self.analyze_hooks_are_direct() {
             if self.strict_sandbox {
                 return Err(IdeProviderError::SpecError(
                     "wasm strict sandbox refuses unsupported analyze hook input shape".to_owned(),
                 ));
             }
             return self.fallback.analyze(docs, focus_uri, cancel);
-        };
-        let [diag_mode, sym_mode, ref_mode] = modes;
+        }
 
         let dispatcher = self
             .warm_dispatcher()
             .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
         check_cancel(cancel, expected_gen)?;
 
-        let (files_list_mask, per_doc_mask) = analyze_hook_masks(modes);
         let table = DocLineTable::from_docs(docs);
-        let output = match (focus_uri, files_list_mask != 0, per_doc_mask != 0) {
-            (Some(focus), true, true) => {
-                let full = self.invoke_analyze_raw(
-                    dispatcher, docs, files_list_mask, cancel, expected_gen,
-                )?;
-                let focused_docs = single_doc_map(docs, focus);
-                let scoped = self.invoke_analyze_raw(
-                    dispatcher, &focused_docs, per_doc_mask, cancel, expected_gen,
-                )?;
-                project_wit_semantic_output(
-                    merge_focused_wit_outputs(full, scoped, modes),
-                    &table,
-                    focus_uri,
-                )
-            }
-            (Some(focus), false, true) => {
-                let focused_docs = single_doc_map(docs, focus);
-                let scoped = self.invoke_analyze_raw(
-                    dispatcher, &focused_docs, per_doc_mask, cancel, expected_gen,
-                )?;
-                project_wit_semantic_output(scoped, &table, focus_uri)
-            }
-            (None, _, true) if docs.len() > 1 => self.analyze_multi_doc_unfocused(
-                dispatcher, docs, &table, diag_mode, sym_mode, ref_mode,
-                files_list_mask, per_doc_mask, cancel, expected_gen,
-            )?,
-            _ => {
-                let full = self.invoke_analyze_raw(
-                    dispatcher, docs, files_list_mask | per_doc_mask, cancel, expected_gen,
-                )?;
-                project_wit_semantic_output(full, &table, focus_uri)
-            }
+        let run = |hook: &Option<ResolvedHook>, role: &str| match hook {
+            Some(hook) => self.run_analyze_hook(
+                dispatcher, hook, role, docs, focus_uri, cancel, expected_gen,
+            ),
+            None => Ok(Vec::new()),
         };
+        let mut output = IdeSemanticOutput::default();
+        for (focus, value) in run(&self.diag_hook, "diag")? {
+            output
+                .diagnostics
+                .extend(table.project_diagnostics(&value, focus.as_deref()));
+        }
+        for (focus, value) in run(&self.symbols_hook, "symbols")? {
+            output
+                .symbols
+                .extend(table.project_symbols(&value, focus.as_deref()));
+        }
+        for (focus, value) in run(&self.refs_hook, "refs")? {
+            output
+                .refs
+                .extend(table.project_refs(&value, focus.as_deref()));
+        }
 
         check_cancel(cancel, expected_gen)?;
         Ok(output)
@@ -580,10 +538,10 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
         let Some(hook) = &self.hover_hook else {
             return Ok(None);
         };
-        if !docs.contains_key(uri) {
+        let Some(text) = docs.get(uri) else {
             return Ok(None);
-        }
-        if classify_hover_shape(hook).is_none() {
+        };
+        let Some(shape) = classify_hover_shape(hook) else {
             if self.strict_sandbox {
                 return Err(IdeProviderError::SpecError(format!(
                     "wasm strict sandbox refuses unsupported hover hook shape for `{}`",
@@ -591,36 +549,33 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
                 )));
             }
             return self.fallback.hover(docs, uri, line, col, cancel);
-        }
+        };
         let table = DocLineTable::from_docs(docs);
-        let Some(byte_offset) = table
-            .byte_offset(uri, line, col)
-            .and_then(|n| u32::try_from(n).ok())
-        else {
+        let Some(byte_offset) = table.byte_offset(uri, line, col) else {
             return Ok(None);
         };
         let dispatcher = self
             .warm_dispatcher()
             .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
         check_cancel(cancel, expected_gen)?;
-        let raw = invoke_with_cancel_bridge(
-            dispatcher,
-            "hover-at",
-            &[
-                encode_doc_inputs(docs),
-                ComponentVal::String(uri.to_owned()),
-                ComponentVal::U32(byte_offset),
-            ],
-            self.fuel_per_call,
-            self.max_memory_bytes,
-            cancel,
-            expected_gen,
-        )?;
-        self.wasm_executions.fetch_add(1, Ordering::AcqRel);
-        let payload = unwrap_wit_result(raw)?;
-        let opt_hover = decode_wit_hover_option(&payload)?;
-        check_cancel(cancel, expected_gen)?;
-        Ok(opt_hover.map(|h| project_wit_hover(h, &table, uri)))
+        let args = match shape {
+            HoverShape::FilesOffset(_) => {
+                vec![docs_to_json(docs), uri.into(), byte_offset.into()]
+            }
+            HoverShape::FilesLineCol(..) => {
+                vec![docs_to_json(docs), uri.into(), line.into(), col.into()]
+            }
+            HoverShape::TextOffset(_) => vec![text.as_str().into(), byte_offset.into()],
+            HoverShape::TextLineCol(..) => vec![text.as_str().into(), line.into(), col.into()],
+            HoverShape::UriTextOffset(_) => {
+                vec![uri.into(), text.as_str().into(), byte_offset.into()]
+            }
+            HoverShape::UriTextLineCol(..) => {
+                vec![uri.into(), text.as_str().into(), line.into(), col.into()]
+            }
+        };
+        let value = self.invoke_hook_json(dispatcher, hook, &args, cancel, expected_gen)?;
+        Ok(table.project_hover(&value, Some(uri)))
     }
 
     fn eval_query(
@@ -694,83 +649,15 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
         check_cancel(cancel, expected_gen)?;
 
-        let expr_src = encode_query_envelope(&self.core, &hook, effective_args)?;
-        let raw = invoke_with_cancel_bridge(
-            dispatcher,
-            "eval-query",
-            &[
-                ComponentVal::String(expr_src),
-                ComponentVal::List(Vec::new()),
-            ],
-            self.fuel_per_call,
-            self.max_memory_bytes,
-            cancel,
-            expected_gen,
-        )?;
-        self.wasm_executions.fetch_add(1, Ordering::AcqRel);
-        let payload = unwrap_wit_result(raw)?;
-        let ComponentVal::String(json_str) = payload else {
-            return Err(IdeProviderError::SpecError(
-                "eval-query component returned non-string payload".to_owned(),
-            ));
-        };
-        check_cancel(cancel, expected_gen)?;
-        serde_json::from_str(&json_str)
-            .map_err(|e| IdeProviderError::SpecError(format!("invalid JSON from wasm guest: {e}")))
+        self.invoke_hook_json(dispatcher, &hook, effective_args, cancel, expected_gen)
     }
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn analyze_hook_masks(modes: [Option<AnalyzeInputMode>; 3]) -> (u8, u8) {
-    let mut files_list_mask: u8 = 0;
-    let mut per_doc_mask: u8 = 0;
-    for (mode, bit) in [
-        (modes[0], HOOK_MASK_DIAG),
-        (modes[1], HOOK_MASK_SYMBOLS),
-        (modes[2], HOOK_MASK_REFS),
-    ] {
-        match mode {
-            Some(AnalyzeInputMode::FilesList) => files_list_mask |= bit,
-            Some(AnalyzeInputMode::DocText | AnalyzeInputMode::UriAndText) => per_doc_mask |= bit,
-            _ => {}
-        }
-    }
-    (files_list_mask, per_doc_mask)
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn single_doc_map(docs: &BTreeMap<String, String>, focus: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    if let Some(text) = docs.get(focus) {
-        out.insert(focus.to_owned(), text.clone());
-    }
-    out
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn merge_focused_wit_outputs(
-    full: WitSemanticOutput,
-    scoped: WitSemanticOutput,
-    modes: [Option<AnalyzeInputMode>; 3],
-) -> WitSemanticOutput {
-    WitSemanticOutput {
-        diagnostics: if modes[0] == Some(AnalyzeInputMode::FilesList) {
-            full.diagnostics
-        } else {
-            scoped.diagnostics
-        },
-        symbols: if modes[1] == Some(AnalyzeInputMode::FilesList) {
-            full.symbols
-        } else {
-            scoped.symbols
-        },
-        refs: if modes[2] == Some(AnalyzeInputMode::FilesList) {
-            full.refs
-        } else {
-            scoped.refs
-        },
-        interface_digests: full.interface_digests,
-    }
+fn docs_to_json(docs: &BTreeMap<String, String>) -> JsonValue {
+    docs.iter()
+        .map(|(uri, text)| JsonValue::from(vec![uri.as_str(), text.as_str()]))
+        .collect()
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -1912,6 +1799,10 @@ impl JVal {
         }
     }
 
+    fn as_offset(&self) -> Option<u32> {
+        self.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
     fn as_obj(&self) -> Option<&[(String, JVal)]> {
         match self {
             Self::Obj(fs) => Some(fs.as_slice()),
@@ -2110,9 +2001,9 @@ fn doc_text_for<'a>(
     default_uri: Option<&str>,
 ) -> Option<&'a str> {
     if let Some(u) = uri
-        && let Some(d) = docs.iter().find(|d| d.uri == u)
+        && !u.is_empty()
     {
-        return Some(d.text.as_str());
+        return docs.iter().find(|d| d.uri == u).map(|d| d.text.as_str());
     }
     if let Some(u) = default_uri
         && let Some(d) = docs.iter().find(|d| d.uri == u)
@@ -2125,6 +2016,7 @@ fn doc_text_for<'a>(
     None
 }
 
+// `byte-span` cannot carry a line/col range without document text; such spans are unresolved here.
 fn extract_span_val(v: &JVal, doc_text: Option<&str>) -> Option<ByteSpan> {
     let v = unwrap_opt(v)?;
     match v {
@@ -2145,11 +2037,11 @@ fn extract_span_val(v: &JVal, doc_text: Option<&str>) -> Option<ByteSpan> {
             }
             if let Some(start) = obj_get(fs, "start")
                 .or_else(|| obj_get(fs, "start_byte"))
-                .and_then(JVal::as_u32)
+                .and_then(JVal::as_offset)
             {
                 let end = obj_get(fs, "end")
                     .or_else(|| obj_get(fs, "end_byte"))
-                    .and_then(JVal::as_u32)
+                    .and_then(JVal::as_offset)
                     .unwrap_or(start);
                 if start == 0
                     && end == 0
@@ -2168,19 +2060,11 @@ fn extract_span_val(v: &JVal, doc_text: Option<&str>) -> Option<ByteSpan> {
                     end: end.max(start),
                 });
             }
-            if let Some(line) = obj_get(fs, "line").and_then(JVal::as_u32)
-                && line > 0
-                && let Some(text) = doc_text
-            {
-                let col = obj_get(fs, "col").and_then(JVal::as_u32).unwrap_or(1).max(1);
-                let off = byte_offset_at(text, line, col);
-                return Some(ByteSpan { start: off, end: off });
-            }
             None
         }
         JVal::Arr(xs) if xs.len() >= 2 => {
-            let start = xs[0].as_u32()?;
-            let end = xs[1].as_u32()?;
+            let start = xs[0].as_offset()?;
+            let end = xs[1].as_offset()?;
             Some(ByteSpan { start, end: end.max(start) })
         }
         _ => None,
@@ -2198,22 +2082,8 @@ fn extract_span_field(
         return Some(sp);
     }
     if field == "span" {
-        if let (Some(sl), Some(sc), Some(el), Some(ec)) = (
-            obj_get(obj, "start_line").and_then(JVal::as_u32),
-            obj_get(obj, "start_col").and_then(JVal::as_u32),
-            obj_get(obj, "end_line").and_then(JVal::as_u32),
-            obj_get(obj, "end_col").and_then(JVal::as_u32),
-        ) && let Some(text) = doc_text
-        {
-            let start = byte_offset_at(text, sl.max(1), sc.max(1));
-            let end = byte_offset_at(text, el.max(1), ec.max(1));
-            return Some(ByteSpan {
-                start,
-                end: end.max(start),
-            });
-        }
-        if let Some(start) = obj_get(obj, "start").and_then(JVal::as_u32) {
-            let end = obj_get(obj, "end").and_then(JVal::as_u32).unwrap_or(start);
+        if let Some(start) = obj_get(obj, "start").and_then(JVal::as_offset) {
+            let end = obj_get(obj, "end").and_then(JVal::as_offset).unwrap_or(start);
             if start == 0
                 && end == 0
                 && let Some(line) = obj_get(obj, "line").and_then(JVal::as_u32)
@@ -2227,14 +2097,6 @@ fn extract_span_field(
                 }
             }
             return Some(ByteSpan { start, end: end.max(start) });
-        }
-        if let Some(line) = obj_get(obj, "line").and_then(JVal::as_u32)
-            && line > 0
-            && let Some(text) = doc_text
-        {
-            let col = obj_get(obj, "col").and_then(JVal::as_u32).unwrap_or(1).max(1);
-            let off = byte_offset_at(text, line, col);
-            return Some(ByteSpan { start: off, end: off });
         }
     }
     None
@@ -2636,440 +2498,6 @@ impl<A: Decode, B: Decode> Decode for (A, B) {
     }
 }
 "#;
-
-// ============================================================================
-// Host-Side ComponentVal Encoding / Decoding for `kayo:ide-provider@0.1.0`
-// ============================================================================
-
-#[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone)]
-struct WitByteSpan {
-    start: u32,
-    end: u32,
-}
-
-#[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone)]
-struct WitRelatedInfo {
-    uri: Option<String>,
-    span: WitByteSpan,
-    message: String,
-}
-
-#[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone)]
-struct WitDiag {
-    uri: Option<String>,
-    span: WitByteSpan,
-    severity: String,
-    code: Option<String>,
-    message: String,
-    hint: Option<String>,
-    related: Vec<WitRelatedInfo>,
-}
-
-#[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone)]
-struct WitSymbol {
-    uri: Option<String>,
-    name: String,
-    kind: String,
-    span: WitByteSpan,
-    selection_span: Option<WitByteSpan>,
-}
-
-#[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone)]
-struct WitSymRef {
-    use_uri: Option<String>,
-    use_span: WitByteSpan,
-    def_uri: Option<String>,
-    def_span: WitByteSpan,
-    name: Option<String>,
-    kind: Option<String>,
-}
-
-#[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone)]
-struct WitHover {
-    uri: Option<String>,
-    span: Option<WitByteSpan>,
-    markdown: String,
-}
-
-#[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone)]
-struct WitSemanticOutput {
-    diagnostics: Vec<WitDiag>,
-    symbols: Vec<WitSymbol>,
-    refs: Vec<WitSymRef>,
-    interface_digests: Vec<(String, String)>,
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn encode_doc_inputs(docs: &BTreeMap<String, String>) -> ComponentVal {
-    ComponentVal::List(
-        docs.iter()
-            .map(|(uri, text)| {
-                ComponentVal::Record(vec![
-                    ("uri".to_owned(), ComponentVal::String(uri.clone())),
-                    ("text".to_owned(), ComponentVal::String(text.clone())),
-                ])
-            })
-            .collect(),
-    )
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn rec_field<'a>(
-    fields: &'a [(String, ComponentVal)],
-    name: &str,
-) -> Result<&'a ComponentVal, IdeProviderError> {
-    fields
-        .iter()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v)
-        .ok_or_else(|| IdeProviderError::SpecError(format!("missing WIT record field `{name}`")))
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn expect_record(val: &ComponentVal) -> Result<&[(String, ComponentVal)], IdeProviderError> {
-    match val {
-        ComponentVal::Record(fs) => Ok(fs.as_slice()),
-        other => Err(IdeProviderError::SpecError(format!(
-            "expected WIT record, got {other:?}"
-        ))),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn expect_string(val: &ComponentVal) -> Result<String, IdeProviderError> {
-    match val {
-        ComponentVal::String(s) => Ok(s.clone()),
-        other => Err(IdeProviderError::SpecError(format!(
-            "expected WIT string, got {other:?}"
-        ))),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn expect_opt_string(val: &ComponentVal) -> Result<Option<String>, IdeProviderError> {
-    match val {
-        ComponentVal::Option(None) => Ok(None),
-        ComponentVal::Option(Some(inner)) => expect_string(inner).map(Some),
-        other => Err(IdeProviderError::SpecError(format!(
-            "expected WIT option<string>, got {other:?}"
-        ))),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn expect_u32(val: &ComponentVal) -> Result<u32, IdeProviderError> {
-    match val {
-        ComponentVal::U32(n) => Ok(*n),
-        other => Err(IdeProviderError::SpecError(format!(
-            "expected WIT u32, got {other:?}"
-        ))),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn expect_list(val: &ComponentVal) -> Result<&[ComponentVal], IdeProviderError> {
-    match val {
-        ComponentVal::List(xs) => Ok(xs.as_slice()),
-        other => Err(IdeProviderError::SpecError(format!(
-            "expected WIT list, got {other:?}"
-        ))),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn decode_wit_byte_span(val: &ComponentVal) -> Result<WitByteSpan, IdeProviderError> {
-    let fs = expect_record(val)?;
-    Ok(WitByteSpan {
-        start: expect_u32(rec_field(fs, "start")?)?,
-        end: expect_u32(rec_field(fs, "end")?)?,
-    })
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn decode_wit_opt_byte_span(val: &ComponentVal) -> Result<Option<WitByteSpan>, IdeProviderError> {
-    match val {
-        ComponentVal::Option(None) => Ok(None),
-        ComponentVal::Option(Some(inner)) => decode_wit_byte_span(inner).map(Some),
-        other => Err(IdeProviderError::SpecError(format!(
-            "expected WIT option<byte-span>, got {other:?}"
-        ))),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn decode_wit_semantic_output(val: &ComponentVal) -> Result<WitSemanticOutput, IdeProviderError> {
-    let fs = expect_record(val)?;
-    let diagnostics = expect_list(rec_field(fs, "diagnostics")?)?
-        .iter()
-        .map(|d| {
-            let df = expect_record(d)?;
-            let related = expect_list(rec_field(df, "related")?)?
-                .iter()
-                .map(|r| {
-                    let rf = expect_record(r)?;
-                    Ok(WitRelatedInfo {
-                        uri: expect_opt_string(rec_field(rf, "uri")?)?,
-                        span: decode_wit_byte_span(rec_field(rf, "span")?)?,
-                        message: expect_string(rec_field(rf, "message")?)?,
-                    })
-                })
-                .collect::<Result<Vec<_>, IdeProviderError>>()?;
-            Ok(WitDiag {
-                uri: expect_opt_string(rec_field(df, "uri")?)?,
-                span: decode_wit_byte_span(rec_field(df, "span")?)?,
-                severity: expect_string(rec_field(df, "severity")?)?,
-                code: expect_opt_string(rec_field(df, "code")?)?,
-                message: expect_string(rec_field(df, "message")?)?,
-                hint: expect_opt_string(rec_field(df, "hint")?)?,
-                related,
-            })
-        })
-        .collect::<Result<Vec<_>, IdeProviderError>>()?;
-
-    let symbols = expect_list(rec_field(fs, "symbols")?)?
-        .iter()
-        .map(|s| {
-            let sf = expect_record(s)?;
-            Ok(WitSymbol {
-                uri: expect_opt_string(rec_field(sf, "uri")?)?,
-                name: expect_string(rec_field(sf, "name")?)?,
-                kind: expect_string(rec_field(sf, "kind")?)?,
-                span: decode_wit_byte_span(rec_field(sf, "span")?)?,
-                selection_span: decode_wit_opt_byte_span(rec_field(sf, "selection-span")?)?,
-            })
-        })
-        .collect::<Result<Vec<_>, IdeProviderError>>()?;
-
-    let refs = expect_list(rec_field(fs, "refs")?)?
-        .iter()
-        .map(|r| {
-            let rf = expect_record(r)?;
-            Ok(WitSymRef {
-                use_uri: expect_opt_string(rec_field(rf, "use-uri")?)?,
-                use_span: decode_wit_byte_span(rec_field(rf, "use-span")?)?,
-                def_uri: expect_opt_string(rec_field(rf, "def-uri")?)?,
-                def_span: decode_wit_byte_span(rec_field(rf, "def-span")?)?,
-                name: expect_opt_string(rec_field(rf, "name")?)?,
-                kind: expect_opt_string(rec_field(rf, "kind")?)?,
-            })
-        })
-        .collect::<Result<Vec<_>, IdeProviderError>>()?;
-
-    let interface_digests = expect_list(rec_field(fs, "interface-digests")?)?
-        .iter()
-        .map(|entry| match entry {
-            ComponentVal::Tuple(items) if items.len() == 2 => {
-                Ok((expect_string(&items[0])?, expect_string(&items[1])?))
-            }
-            other => Err(IdeProviderError::SpecError(format!(
-                "expected WIT tuple<string, string>, got {other:?}"
-            ))),
-        })
-        .collect::<Result<Vec<_>, IdeProviderError>>()?;
-
-    Ok(WitSemanticOutput {
-        diagnostics,
-        symbols,
-        refs,
-        interface_digests,
-    })
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn decode_wit_hover_option(val: &ComponentVal) -> Result<Option<WitHover>, IdeProviderError> {
-    match val {
-        ComponentVal::Option(None) => Ok(None),
-        ComponentVal::Option(Some(inner)) => {
-            let fs = expect_record(inner)?;
-            Ok(Some(WitHover {
-                uri: expect_opt_string(rec_field(fs, "uri")?)?,
-                span: decode_wit_opt_byte_span(rec_field(fs, "span")?)?,
-                markdown: expect_string(rec_field(fs, "markdown")?)?,
-            }))
-        }
-        other => Err(IdeProviderError::SpecError(format!(
-            "expected WIT option<hover>, got {other:?}"
-        ))),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn matches_focus(item_uri: Option<&str>, focus_uri: Option<&str>) -> bool {
-    match (item_uri, focus_uri) {
-        (Some(item), Some(focus)) => item == focus,
-        _ => true,
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn parse_wit_severity(raw: &str) -> IdeSeverity {
-    match raw.to_ascii_lowercase().as_str() {
-        "warning" | "warn" | "2" => IdeSeverity::Warning,
-        "information" | "info" | "hint" | "3" | "4" => IdeSeverity::Information,
-        _ => IdeSeverity::Error,
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn project_wit_diag(d: WitDiag, table: &DocLineTable, focus_uri: Option<&str>) -> IdeDiagnostic {
-    let range = table.resolve_bytes(
-        d.span.start as usize,
-        d.span.end as usize,
-        d.uri.as_deref(),
-        focus_uri,
-        None,
-    );
-    let related = d
-        .related
-        .into_iter()
-        .map(|r| {
-            let span_uri = r.uri.as_deref().or(d.uri.as_deref());
-            let related_range = table.resolve_bytes(
-                r.span.start as usize,
-                r.span.end as usize,
-                span_uri,
-                focus_uri,
-                None,
-            );
-            IdeRelatedInfo {
-                uri: r.uri,
-                range: related_range,
-                message: r.message,
-            }
-        })
-        .collect();
-    IdeDiagnostic {
-        range,
-        severity: parse_wit_severity(&d.severity),
-        code: d.code,
-        message: d.message,
-        hint: d.hint,
-        fix: None,
-        related,
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn project_wit_symbol(s: WitSymbol, table: &DocLineTable, focus_uri: Option<&str>) -> IdeSymbol {
-    let range = table.resolve_bytes(
-        s.span.start as usize,
-        s.span.end as usize,
-        s.uri.as_deref(),
-        focus_uri,
-        None,
-    );
-    let selection_range = s.selection_span.map_or(range, |sel| {
-        table.resolve_bytes(
-            sel.start as usize,
-            sel.end as usize,
-            s.uri.as_deref(),
-            focus_uri,
-            None,
-        )
-    });
-    IdeSymbol {
-        name: s.name,
-        kind: s.kind,
-        range,
-        selection_range,
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn project_wit_ref(r: WitSymRef, table: &DocLineTable, focus_uri: Option<&str>) -> IdeRef {
-    let use_range = table.resolve_bytes(
-        r.use_span.start as usize,
-        r.use_span.end as usize,
-        r.use_uri.as_deref(),
-        focus_uri,
-        None,
-    );
-    let def_lookup_uri = r.def_uri.as_deref().or(r.use_uri.as_deref());
-    let def_range = table.resolve_bytes(
-        r.def_span.start as usize,
-        r.def_span.end as usize,
-        def_lookup_uri,
-        focus_uri,
-        None,
-    );
-    IdeRef {
-        use_uri: r.use_uri,
-        use_range,
-        def_uri: r.def_uri,
-        def_range,
-        name: r.name,
-        kind: r.kind,
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn project_wit_semantic_output(
-    raw: WitSemanticOutput,
-    table: &DocLineTable,
-    focus_uri: Option<&str>,
-) -> IdeSemanticOutput {
-    let diagnostics = raw
-        .diagnostics
-        .into_iter()
-        .filter(|d| matches_focus(d.uri.as_deref(), focus_uri))
-        .map(|d| project_wit_diag(d, table, focus_uri))
-        .collect();
-
-    let symbols = raw
-        .symbols
-        .into_iter()
-        .filter(|s| matches_focus(s.uri.as_deref(), focus_uri))
-        .map(|s| project_wit_symbol(s, table, focus_uri))
-        .collect();
-
-    let refs = raw
-        .refs
-        .into_iter()
-        .filter(|r| matches_focus(r.use_uri.as_deref(), focus_uri))
-        .map(|r| project_wit_ref(r, table, focus_uri))
-        .collect();
-
-    let interface_digests = raw.interface_digests.into_iter().collect();
-
-    IdeSemanticOutput {
-        diagnostics,
-        symbols,
-        refs,
-        interface_digests,
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn project_wit_hover(hover: WitHover, table: &DocLineTable, focus_uri: &str) -> IdeHover {
-    let range = hover.span.map_or(
-        IdeRange {
-            start_line: 1,
-            start_col: 1,
-            end_line: 1,
-            end_col: 1,
-        },
-        |sp| {
-            table.resolve_bytes(
-                sp.start as usize,
-                sp.end as usize,
-                hover.uri.as_deref(),
-                Some(focus_uri),
-                None,
-            )
-        },
-    );
-    IdeHover {
-        markdown: hover.markdown,
-        range,
-    }
-}
 
 // ============================================================================
 // Spec Hook Resolution, Parameter Classification & Tagged-Val Encoding
@@ -3884,6 +3312,7 @@ mod tests {
     use crate::lang::elaborate_spec;
     use crate::lang::ide_native::NativeIdeProvider;
     use crate::lang::project;
+    use kayo_lang_core::lang::ide::IdeRange;
     use serde_json::json;
 
     fn load_ide_fixture(
@@ -4679,5 +4108,433 @@ pub fn all_files_symbols(files: List<(Str, Str)>) -> List<MSym> {
             .analyze(&docs, Some("file:///b.txt"), &cancel)
             .expect_err("focusing doc B itself must still trigger per_doc_diag refusal");
         assert!(matches!(err_b, IdeProviderError::SpecError(_)), "{err_b:?}");
+    }
+
+    const SPAN_SHAPES_SPEC: &str = r#"
+pub struct Sp {
+    start: Option<U64>,
+    end: Option<U64>,
+    line: Option<U64>,
+    col: Option<U64>,
+    start_line: Option<U64>,
+    start_col: Option<U64>,
+    end_line: Option<U64>,
+    end_col: Option<U64>,
+}
+
+pub struct SRel {
+    uri: Option<Str>,
+    span: Sp,
+    message: Str,
+}
+
+pub struct SItem {
+    name: Str,
+    message: Str,
+    kind: Str,
+    span: Option<Sp>,
+    related: List<SRel>,
+    start: Option<U64>,
+    end: Option<U64>,
+    line: Option<U64>,
+    col: Option<U64>,
+    start_line: Option<U64>,
+    start_col: Option<U64>,
+    end_line: Option<U64>,
+    end_col: Option<U64>,
+}
+
+pub struct SRef {
+    name: Str,
+    use_span: Sp,
+    def_uri: Option<Str>,
+    def_span: Sp,
+}
+
+pub struct SHover {
+    markdown: Str,
+    uri: Option<Str>,
+    span: Sp,
+}
+
+pub fn lc(sl: U64, sc: U64, el: U64, ec: U64) -> Sp {
+    new Sp {
+        start: Option::None,
+        end: Option::None,
+        line: Option::None,
+        col: Option::None,
+        start_line: Option::Some(sl),
+        start_col: Option::Some(sc),
+        end_line: Option::Some(el),
+        end_col: Option::Some(ec),
+    }
+}
+
+pub fn by(s: U64, e: U64) -> Sp {
+    new Sp {
+        start: Option::Some(s),
+        end: Option::Some(e),
+        line: Option::None,
+        col: Option::None,
+        start_line: Option::None,
+        start_col: Option::None,
+        end_line: Option::None,
+        end_col: Option::None,
+    }
+}
+
+pub fn at(s: Option<U64>, line: U64, col: U64) -> Sp {
+    new Sp {
+        start: s,
+        end: s,
+        line: Option::Some(line),
+        col: Option::Some(col),
+        start_line: Option::None,
+        start_col: Option::None,
+        end_line: Option::None,
+        end_col: Option::None,
+    }
+}
+
+pub fn item(name: Str, span: Option<Sp>, related: List<SRel>, flat: Sp) -> SItem {
+    new SItem {
+        name: name,
+        message: name,
+        kind: "k",
+        span: span,
+        related: related,
+        start: flat.start,
+        end: flat.end,
+        line: flat.line,
+        col: flat.col,
+        start_line: flat.start_line,
+        start_col: flat.start_col,
+        end_line: flat.end_line,
+        end_col: flat.end_col,
+    }
+}
+
+pub fn no_span() -> Sp {
+    new Sp {
+        start: Option::None,
+        end: Option::None,
+        line: Option::None,
+        col: Option::None,
+        start_line: Option::None,
+        start_col: Option::None,
+        end_line: Option::None,
+        end_col: Option::None,
+    }
+}
+
+pub fn spanned(name: Str, span: Sp) -> SItem {
+    item(name, Option::Some(span), [], no_span())
+}
+
+pub fn flat(name: Str, span: Sp) -> SItem {
+    item(name, Option::None, [], span)
+}
+
+pub fn shapes_diag(text: Str) -> List<SItem> {
+    let _ = text;
+    [
+        item("related", Option::Some(by(0, 1)), [
+            new SRel { uri: Option::Some("file:///b.x"), span: lc(2, 3, 2, 6), message: "sibling" },
+            new SRel { uri: Option::Some("file:///closed.x"), span: lc(7, 3, 8, 9), message: "closed" },
+            new SRel { uri: Option::None, span: by(1, 2), message: "inherit" },
+        ], no_span()),
+        spanned("past-eof", lc(99, 2, 100, 5)),
+        spanned("past-eol", lc(1, 2, 1, 500)),
+        spanned("huge-end", by(2, 5000000000)),
+        spanned("huge-start", by(5000000000, 5000000001)),
+    ]
+}
+
+pub fn shapes_symbols(uri: Str, text: Str) -> List<SItem> {
+    let _ = uri;
+    let _ = text;
+    [
+        flat("flat-bytes", by(1, 3)),
+        flat("flat-bytes-line-col", at(Option::Some(0), 2, 2)),
+        flat("flat-huge-end", by(1, 5000000000)),
+        flat("flat-range", lc(2, 1, 2, 2)),
+        flat("flat-line-only", at(Option::None, 2, 2)),
+        spanned("nested-line-only", at(Option::None, 2, 2)),
+    ]
+}
+
+pub fn shapes_refs(text: Str) -> List<SRef> {
+    let _ = text;
+    [
+        new SRef { name: "sibling", use_span: by(0, 1), def_uri: Option::Some("file:///b.x"), def_span: lc(2, 3, 2, 6) },
+        new SRef { name: "closed-range", use_span: by(0, 1), def_uri: Option::Some("file:///closed.x"), def_span: lc(7, 3, 8, 9) },
+        new SRef { name: "closed-point", use_span: by(0, 1), def_uri: Option::Some("file:///closed.x"), def_span: at(Option::Some(0), 4, 7) },
+        new SRef { name: "line-only", use_span: by(0, 1), def_uri: Option::None, def_span: at(Option::None, 2, 2) },
+    ]
+}
+
+pub fn shapes_hover(text: Str, line: U64, col: U64) -> Option<SHover> {
+    let _ = text;
+    if line == 1 {
+        Option::Some(new SHover {
+            markdown: "col=" ++ U64::to_str(col),
+            uri: Option::None,
+            span: lc(1, 1, 1, 500),
+        })
+    } else {
+        Option::Some(new SHover {
+            markdown: "closed",
+            uri: Option::Some("file:///closed.x"),
+            span: lc(7, 3, 8, 9),
+        })
+    }
+}
+"#;
+
+    const SHAPES_A: &str = "file:///a.x";
+    const SHAPES_B: &str = "file:///b.x";
+
+    const fn ide_range(start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> IdeRange {
+        IdeRange {
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+        }
+    }
+
+    fn shapes_docs() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (SHAPES_A.to_owned(), "abc\nxyz\n".to_owned()),
+            (SHAPES_B.to_owned(), "a much longer line\nλsecond\n".to_owned()),
+        ])
+    }
+
+    fn shapes_providers() -> (CoreEvalIdeProvider, NativeIdeProvider, WasmComponentIdeProvider) {
+        let core = Arc::new(elaborate_spec(SPAN_SHAPES_SPEC).expect("elaborate span shapes spec"));
+        let ide = IdeManifestSpec {
+            diag: Some("shapes_diag".to_owned()),
+            symbols: Some("shapes_symbols".to_owned()),
+            refs: Some("shapes_refs".to_owned()),
+            hover: Some("shapes_hover".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        (
+            CoreEvalIdeProvider::new(Arc::clone(&core), Some(ide.clone()), "shapes".to_owned()),
+            NativeIdeProvider::new(Arc::clone(&core), Some(ide.clone()), "shapes".to_owned()),
+            WasmComponentIdeProvider::new(core, Some(ide), "shapes".to_owned())
+                .with_strict_sandbox(true),
+        )
+    }
+
+    fn shapes_outputs(focus: Option<&str>) -> [IdeSemanticOutput; 3] {
+        let (core_eval, native, wasm) = shapes_providers();
+        let docs = shapes_docs();
+        let cancel = CancelToken::new();
+        let out = [
+            core_eval.analyze(&docs, focus, &cancel).expect("core_eval"),
+            native.analyze(&docs, focus, &cancel).expect("native"),
+            wasm.analyze(&docs, focus, &cancel).expect("wasm"),
+        ];
+        assert!(wasm.ran_in_wasm());
+        out
+    }
+
+    fn diag_ranges(out: &IdeSemanticOutput, message: &str) -> Vec<IdeRange> {
+        out.diagnostics
+            .iter()
+            .filter(|d| d.message == message)
+            .map(|d| d.range)
+            .collect()
+    }
+
+    fn related_ranges(out: &IdeSemanticOutput, message: &str) -> Vec<IdeRange> {
+        out.diagnostics
+            .iter()
+            .flat_map(|d| &d.related)
+            .filter(|r| r.message == message)
+            .map(|r| r.range)
+            .collect()
+    }
+
+    fn def_ranges(out: &IdeSemanticOutput, name: &str) -> Vec<IdeRange> {
+        out.refs
+            .iter()
+            .filter(|r| r.name.as_deref() == Some(name))
+            .map(|r| r.def_range)
+            .collect()
+    }
+
+    #[test]
+    fn wasm_cross_doc_line_col_ref_resolves_against_target_doc() {
+        for (focus, uses) in [(Some(SHAPES_A), 1), (None, 2)] {
+            for out in shapes_outputs(focus) {
+                assert_eq!(def_ranges(&out, "sibling"), vec![ide_range(2, 3, 2, 6); uses]);
+            }
+        }
+    }
+
+    #[test]
+    fn wasm_related_info_line_col_resolves_against_related_uri() {
+        for out in shapes_outputs(Some(SHAPES_A)) {
+            assert_eq!(related_ranges(&out, "sibling"), [ide_range(2, 3, 2, 6)]);
+            assert_eq!(related_ranges(&out, "closed"), [ide_range(7, 3, 8, 9)]);
+            assert_eq!(related_ranges(&out, "inherit"), [ide_range(1, 2, 1, 3)]);
+        }
+    }
+
+    #[test]
+    fn wasm_preserves_explicit_line_col_for_unopened_uri() {
+        for out in shapes_outputs(Some(SHAPES_A)) {
+            assert_eq!(def_ranges(&out, "closed-range"), [ide_range(7, 3, 8, 9)]);
+            assert_eq!(def_ranges(&out, "closed-point"), [ide_range(4, 7, 4, 7)]);
+        }
+    }
+
+    #[test]
+    fn wasm_does_not_clamp_explicit_line_col_past_eof_or_eol() {
+        for out in shapes_outputs(Some(SHAPES_A)) {
+            assert_eq!(diag_ranges(&out, "past-eof"), [ide_range(99, 2, 100, 5)]);
+            assert_eq!(diag_ranges(&out, "past-eol"), [ide_range(1, 2, 1, 500)]);
+        }
+    }
+
+    #[test]
+    fn wasm_span_offsets_above_u32_max_clamp_to_document_end() {
+        for out in shapes_outputs(Some(SHAPES_A)) {
+            assert_eq!(diag_ranges(&out, "huge-end"), [ide_range(1, 3, 3, 1)]);
+            assert_eq!(diag_ranges(&out, "huge-start"), [ide_range(3, 1, 3, 1)]);
+        }
+    }
+
+    #[test]
+    fn wasm_flat_span_fields_match_core_eval() {
+        for out in shapes_outputs(Some(SHAPES_A)) {
+            let got: Vec<_> = out.symbols.iter().map(|s| (s.name.as_str(), s.range)).collect();
+            assert_eq!(
+                got,
+                [
+                    ("flat-bytes", ide_range(1, 2, 1, 4)),
+                    ("flat-bytes-line-col", ide_range(2, 2, 2, 2)),
+                    ("flat-huge-end", ide_range(1, 2, 3, 1)),
+                    ("flat-range", ide_range(1, 1, 1, 1)),
+                    ("flat-line-only", ide_range(1, 1, 1, 1)),
+                    ("nested-line-only", ide_range(1, 1, 1, 1)),
+                ]
+            );
+            assert!(def_ranges(&out, "line-only").is_empty());
+        }
+    }
+
+    #[test]
+    fn wasm_analyze_matches_core_eval_and_native_for_all_span_shapes() {
+        for focus in [Some(SHAPES_A), Some(SHAPES_B), None] {
+            let [core_eval, native, wasm] = shapes_outputs(focus);
+            assert_eq!(wasm, core_eval, "focus={focus:?}");
+            assert_eq!(wasm, native, "focus={focus:?}");
+        }
+    }
+
+    #[test]
+    fn wasm_hover_preserves_line_col_range_and_resolves_hover_uri() {
+        let (core_eval, native, wasm) = shapes_providers();
+        let docs = shapes_docs();
+        let cancel = CancelToken::new();
+        for (line, col, markdown, range) in [
+            (1, 2, "col=2", ide_range(1, 1, 1, 500)),
+            (1, 40, "col=40", ide_range(1, 1, 1, 500)),
+            (2, 1, "closed", ide_range(7, 3, 8, 9)),
+        ] {
+            let expected = Some(IdeHover {
+                markdown: markdown.to_owned(),
+                range,
+            });
+            for provider in [&core_eval as &dyn IdeSemanticProvider, &native, &wasm] {
+                assert_eq!(
+                    provider.hover(&docs, SHAPES_A, line, col, &cancel),
+                    Ok(expected.clone())
+                );
+            }
+        }
+        assert!(wasm.ran_in_wasm());
+    }
+
+    fn encode_doc_inputs(docs: &BTreeMap<String, String>) -> ComponentVal {
+        ComponentVal::List(
+            docs.iter()
+                .map(|(uri, text)| {
+                    ComponentVal::Record(vec![
+                        ("uri".to_owned(), ComponentVal::String(uri.clone())),
+                        ("text".to_owned(), ComponentVal::String(text.clone())),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    fn wit_field<'a>(val: &'a ComponentVal, name: &str) -> &'a ComponentVal {
+        let ComponentVal::Record(fields) = val else {
+            panic!("expected record, got {val:?}");
+        };
+        &fields.iter().find(|(k, _)| k == name).expect("record field").1
+    }
+
+    fn wit_list(val: &ComponentVal) -> &[ComponentVal] {
+        let ComponentVal::List(items) = val else {
+            panic!("expected list, got {val:?}");
+        };
+        items
+    }
+
+    fn wit_span(val: &ComponentVal) -> (u32, u32) {
+        let (ComponentVal::U32(start), ComponentVal::U32(end)) =
+            (wit_field(val, "start"), wit_field(val, "end"))
+        else {
+            panic!("expected byte-span, got {val:?}");
+        };
+        (*start, *end)
+    }
+
+    #[test]
+    fn wasm_component_analyze_export_uses_explicit_uri_and_saturates() {
+        let (_, _, wasm) = shapes_providers();
+        let dispatcher = wasm.warm_dispatcher().expect("dispatcher");
+        let cancel = CancelToken::new();
+        let docs = BTreeMap::from([(SHAPES_A.to_owned(), "abc\nxyz\n".to_owned())]);
+        let raw = invoke_with_cancel_bridge(
+            dispatcher,
+            "analyze",
+            &[encode_doc_inputs(&docs), ComponentVal::U8(7)],
+            DEFAULT_IDE_WASM_FUEL_PER_CALL,
+            DEFAULT_IDE_WASM_MAX_MEMORY_BYTES,
+            &cancel,
+            cancel.snapshot_gen(),
+        )
+        .expect("analyze export");
+        let out = unwrap_wit_result(raw).expect("analyze ok");
+
+        let diags = wit_list(wit_field(&out, "diagnostics"));
+        let related = wit_list(wit_field(&diags[0], "related"));
+        let related_spans: Vec<_> = related.iter().map(|r| wit_span(wit_field(r, "span"))).collect();
+        assert_eq!(related_spans, [(0, 0), (0, 0), (1, 2)]);
+        let huge: Vec<_> = diags[3..].iter().map(|d| wit_span(wit_field(d, "span"))).collect();
+        assert_eq!(huge, [(2, u32::MAX), (u32::MAX, u32::MAX)]);
+
+        let symbols: Vec<_> = wit_list(wit_field(&out, "symbols"))
+            .iter()
+            .map(|s| wit_span(wit_field(s, "span")))
+            .collect();
+        assert_eq!(symbols, [(1, 3), (5, 5), (1, u32::MAX), (0, 0), (0, 0), (0, 0)]);
+
+        let refs: Vec<_> = wit_list(wit_field(&out, "refs"))
+            .iter()
+            .map(|r| wit_field(r, "name").clone())
+            .collect();
+        assert_eq!(
+            refs,
+            [ComponentVal::Option(Some(Box::new(ComponentVal::String(
+                "closed-point".to_owned()
+            ))))]
+        );
     }
 }

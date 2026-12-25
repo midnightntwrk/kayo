@@ -31,7 +31,7 @@ use std::fs;
 use std::path::Path;
 use wasmparser::{
     BlockType as WpBlockType, ConstExpr as WpConstExpr, DataKind, ElementItems, ElementKind,
-    ExternalKind, Operator, Parser, Payload, RefType as WpRefType, TypeRef, ValType as WpValType,
+    ExternalKind, MemArgTarget, Operator, Parser, Payload, RefType as WpRefType, TypeRef, ValType as WpValType,
 };
 use wast::component::WastVal;
 use wast::core::{AbstractHeapType, HeapType, NanPattern, WastArgCore, WastRetCore};
@@ -247,6 +247,17 @@ impl CVal {
             Self::ExternRef(Some(id)) => format!("Val::ExternRef(Option::Some({id}))"),
         }
     }
+
+    fn ty(self) -> CValType {
+        match self {
+            Self::I32(_) => CValType::I32,
+            Self::I64(_) => CValType::I64,
+            Self::F32(_) => CValType::F32,
+            Self::F64(_) => CValType::F64,
+            Self::FuncRef(_) => CValType::FuncRef,
+            Self::ExternRef(_) => CValType::ExternRef,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,10 +270,10 @@ pub(super) struct CFuncType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum CImportKind {
-    Func,
-    Table,
-    Memory,
-    Global,
+    Func(CFuncType),
+    Table(CTableDecl),
+    Memory(CMemDecl),
+    Global { mutable: bool, ty: CValType },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -590,6 +601,33 @@ impl OpenBlock {
     }
 }
 
+/// Checks the memory index of an instruction: `wasm.kayo` instructions always use memory 0.
+fn memory0(index: u32) -> Result<(), String> {
+    if index == 0 {
+        Ok(())
+    } else {
+        Err(format!("unsupported instruction on memory {index}; only memory 0 is supported"))
+    }
+}
+
+fn memarg0(memarg: wasmparser::MemArg) -> Result<(u32, u64), String> {
+    match memarg.target {
+        MemArgTarget::Memory(index) => memory0(index)?,
+        MemArgTarget::Array(ty) => return Err(format!("unsupported access to an array of type {ty}")),
+    }
+    Ok((u32::from(memarg.align), memarg.offset))
+}
+
+fn load(kind: OpName, memarg: wasmparser::MemArg) -> Result<CInstr, String> {
+    let (align, offset) = memarg0(memarg)?;
+    Ok(CInstr::Load { kind, align, offset })
+}
+
+fn store(kind: OpName, memarg: wasmparser::MemArg) -> Result<CInstr, String> {
+    let (align, offset) = memarg0(memarg)?;
+    Ok(CInstr::Store { kind, align, offset })
+}
+
 #[expect(clippy::too_many_lines)]
 fn decode_func_body(
     body: &wasmparser::FunctionBody<'_>,
@@ -763,126 +801,50 @@ fn decode_func_body(
             }
             Operator::RefIsNull => CInstr::RefIsNull,
             Operator::RefFunc { function_index } => CInstr::RefFunc(function_index),
-            Operator::I32Load { memarg } => CInstr::Load {
-                kind: "LoadKind::I32",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Load { memarg } => CInstr::Load {
-                kind: "LoadKind::I64",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::F32Load { memarg } => CInstr::Load {
-                kind: "LoadKind::F32",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::F64Load { memarg } => CInstr::Load {
-                kind: "LoadKind::F64",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I32Load8S { memarg } => CInstr::Load {
-                kind: "LoadKind::I32Load8S",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I32Load8U { memarg } => CInstr::Load {
-                kind: "LoadKind::I32Load8U",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I32Load16S { memarg } => CInstr::Load {
-                kind: "LoadKind::I32Load16S",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I32Load16U { memarg } => CInstr::Load {
-                kind: "LoadKind::I32Load16U",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Load8S { memarg } => CInstr::Load {
-                kind: "LoadKind::I64Load8S",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Load8U { memarg } => CInstr::Load {
-                kind: "LoadKind::I64Load8U",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Load16S { memarg } => CInstr::Load {
-                kind: "LoadKind::I64Load16S",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Load16U { memarg } => CInstr::Load {
-                kind: "LoadKind::I64Load16U",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Load32S { memarg } => CInstr::Load {
-                kind: "LoadKind::I64Load32S",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Load32U { memarg } => CInstr::Load {
-                kind: "LoadKind::I64Load32U",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I32Store { memarg } => CInstr::Store {
-                kind: "StoreKind::I32",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Store { memarg } => CInstr::Store {
-                kind: "StoreKind::I64",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::F32Store { memarg } => CInstr::Store {
-                kind: "StoreKind::F32",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::F64Store { memarg } => CInstr::Store {
-                kind: "StoreKind::F64",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I32Store8 { memarg } => CInstr::Store {
-                kind: "StoreKind::I32Store8",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I32Store16 { memarg } => CInstr::Store {
-                kind: "StoreKind::I32Store16",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Store8 { memarg } => CInstr::Store {
-                kind: "StoreKind::I64Store8",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Store16 { memarg } => CInstr::Store {
-                kind: "StoreKind::I64Store16",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::I64Store32 { memarg } => CInstr::Store {
-                kind: "StoreKind::I64Store32",
-                align: u32::from(memarg.align),
-                offset: memarg.offset,
-            },
-            Operator::MemorySize { .. } => CInstr::MemorySize,
-            Operator::MemoryGrow { .. } => CInstr::MemoryGrow,
-            Operator::MemoryFill { .. } => CInstr::MemoryFill,
-            Operator::MemoryCopy { .. } => CInstr::MemoryCopy,
-            Operator::MemoryInit { data_index, .. } => CInstr::MemoryInit(data_index),
+            Operator::I32Load { memarg } => load("LoadKind::I32", memarg)?,
+            Operator::I64Load { memarg } => load("LoadKind::I64", memarg)?,
+            Operator::F32Load { memarg } => load("LoadKind::F32", memarg)?,
+            Operator::F64Load { memarg } => load("LoadKind::F64", memarg)?,
+            Operator::I32Load8S { memarg } => load("LoadKind::I32Load8S", memarg)?,
+            Operator::I32Load8U { memarg } => load("LoadKind::I32Load8U", memarg)?,
+            Operator::I32Load16S { memarg } => load("LoadKind::I32Load16S", memarg)?,
+            Operator::I32Load16U { memarg } => load("LoadKind::I32Load16U", memarg)?,
+            Operator::I64Load8S { memarg } => load("LoadKind::I64Load8S", memarg)?,
+            Operator::I64Load8U { memarg } => load("LoadKind::I64Load8U", memarg)?,
+            Operator::I64Load16S { memarg } => load("LoadKind::I64Load16S", memarg)?,
+            Operator::I64Load16U { memarg } => load("LoadKind::I64Load16U", memarg)?,
+            Operator::I64Load32S { memarg } => load("LoadKind::I64Load32S", memarg)?,
+            Operator::I64Load32U { memarg } => load("LoadKind::I64Load32U", memarg)?,
+            Operator::I32Store { memarg } => store("StoreKind::I32", memarg)?,
+            Operator::I64Store { memarg } => store("StoreKind::I64", memarg)?,
+            Operator::F32Store { memarg } => store("StoreKind::F32", memarg)?,
+            Operator::F64Store { memarg } => store("StoreKind::F64", memarg)?,
+            Operator::I32Store8 { memarg } => store("StoreKind::I32Store8", memarg)?,
+            Operator::I32Store16 { memarg } => store("StoreKind::I32Store16", memarg)?,
+            Operator::I64Store8 { memarg } => store("StoreKind::I64Store8", memarg)?,
+            Operator::I64Store16 { memarg } => store("StoreKind::I64Store16", memarg)?,
+            Operator::I64Store32 { memarg } => store("StoreKind::I64Store32", memarg)?,
+            Operator::MemorySize { mem } => {
+                memory0(mem)?;
+                CInstr::MemorySize
+            }
+            Operator::MemoryGrow { mem } => {
+                memory0(mem)?;
+                CInstr::MemoryGrow
+            }
+            Operator::MemoryFill { mem } => {
+                memory0(mem)?;
+                CInstr::MemoryFill
+            }
+            Operator::MemoryCopy { dst_mem, src_mem } => {
+                memory0(dst_mem)?;
+                memory0(src_mem)?;
+                CInstr::MemoryCopy
+            }
+            Operator::MemoryInit { data_index, mem } => {
+                memory0(mem)?;
+                CInstr::MemoryInit(data_index)
+            }
             Operator::DataDrop { data_index } => CInstr::DataDrop(data_index),
             Operator::I32Const { value } => CInstr::Const(CVal::I32(value.cast_unsigned())),
             Operator::I64Const { value } => CInstr::Const(CVal::I64(value.cast_unsigned())),
@@ -1055,6 +1017,10 @@ fn check_table_type(tt: &wasmparser::TableType) -> Result<(), String> {
     Ok(())
 }
 
+fn table_limit(limit: u64) -> Result<u32, String> {
+    u32::try_from(limit).map_err(|_| format!("table limit {limit} exceeds u32"))
+}
+
 /// Allocates `len` zeroed bytes after checking `len` against `cap` and the allocator.
 fn zeroed_bytes(len: usize, cap: usize, what: &str) -> Result<Vec<u8>, String> {
     if len > cap {
@@ -1123,16 +1089,31 @@ pub(super) fn decode_core_module(bytes: &[u8]) -> Result<DecodedCoreModule, Stri
                 for imp in reader.into_imports() {
                     let imp = imp.map_err(|e| format!("import section: {e}"))?;
                     let kind = match imp.ty {
-                        TypeRef::Func(_) => CImportKind::Func,
+                        TypeRef::Func(type_idx) => CImportKind::Func(
+                            m.types
+                                .get(type_idx as usize)
+                                .cloned()
+                                .ok_or_else(|| format!("import type index {type_idx} out of range"))?,
+                        ),
                         TypeRef::Table(tt) => {
                             check_table_type(&tt)?;
-                            CImportKind::Table
+                            CImportKind::Table(CTableDecl {
+                                elem_ty: wp_ref_type(tt.element_type)?,
+                                min: table_limit(tt.initial)?,
+                                max: tt.maximum.map(table_limit).transpose()?,
+                            })
                         }
                         TypeRef::Memory(mt) => {
                             check_memory_type(&mt)?;
-                            CImportKind::Memory
+                            CImportKind::Memory(CMemDecl {
+                                min_pages: mt.initial,
+                                max_pages: mt.maximum,
+                            })
                         }
-                        TypeRef::Global(_) => CImportKind::Global,
+                        TypeRef::Global(gt) => CImportKind::Global {
+                            mutable: gt.mutable,
+                            ty: wp_val_type(gt.content_type)?,
+                        },
                         other => return Err(format!("unsupported core import kind: {other:?}")),
                     };
                     m.imports.push(CImport {
@@ -1163,13 +1144,7 @@ pub(super) fn decode_core_module(bytes: &[u8]) -> Result<DecodedCoreModule, Stri
                                 tbl.ty.initial
                             )
                         })?;
-                    let max = tbl
-                        .ty
-                        .maximum
-                        .map(|v| {
-                            u32::try_from(v).map_err(|_| format!("table maximum {v} exceeds u32"))
-                        })
-                        .transpose()?;
+                    let max = tbl.ty.maximum.map(table_limit).transpose()?;
                     m.tables.push(CTableDecl { elem_ty, min, max });
                 }
             }
@@ -1329,6 +1304,18 @@ pub(super) enum StoreFunc {
     },
 }
 
+impl StoreFunc {
+    fn ty(&self) -> &CFuncType {
+        match self {
+            Self::Wasm { ty, .. }
+            | Self::CanonLower { ty, .. }
+            | Self::CanonResourceNew { ty, .. }
+            | Self::CanonResourceDrop { ty, .. }
+            | Self::CanonResourceRep { ty, .. } => ty,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoreTable {
@@ -1389,6 +1376,17 @@ enum ActiveTarget {
     Component(usize),
 }
 
+/// How the table and memory sizes in a [`CoreWorld`] relate to the sizes at the next import.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ImportSizes {
+    #[default]
+    Exact,
+    /// Guest code that the driver does not run may have grown a table or a memory.
+    MayHaveGrown,
+    /// The oracle linked every import of the script.
+    LinkedByOracle,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CoreWorld {
@@ -1404,6 +1402,8 @@ pub(super) struct CoreWorld {
     active_target: Option<ActiveTarget>,
     /// Start functions that must execute on initial store creation (in instantiation order).
     init_calls: Vec<(u32, u32)>,
+    #[serde(skip)]
+    import_sizes: ImportSizes,
     /// WebAssembly Component Model store tables.
     #[serde(skip)]
     pub(super) comp_inst_count: usize,
@@ -1446,6 +1446,19 @@ fn active_offset(val: CVal, what: &str, idx: usize) -> Result<u32, String> {
     match val {
         CVal::I32(n) => Ok(n),
         other => Err(format!("active {what} segment {idx} has a non-i32 offset {other:?}")),
+    }
+}
+
+/// Describes an out-of-bounds active segment. It is a reportable trap only while no imported object
+/// has changed, because a refused step keeps the old state.
+fn segment_out_of_bounds(wrote_import: bool, segment: &str) -> String {
+    if wrote_import {
+        format!(
+            "active {segment} after writes to an imported object; \
+             the adapter cannot report the partial state"
+        )
+    } else {
+        format!("{INSTANTIATION_TRAP} active {segment}")
     }
 }
 
@@ -1566,6 +1579,62 @@ impl CoreWorld {
         self.instantiate_core(m, None, registered_import_resolver, true)
     }
 
+    fn note_guest_code(&mut self) {
+        if self.import_sizes == ImportSizes::Exact {
+            self.import_sizes = ImportSizes::MayHaveGrown;
+        }
+    }
+
+    /// Checks that the object at the resolved address matches the declared import type.
+    fn check_import(&self, imp: &CImport, resolved: CExportKind) -> Result<(), String> {
+        let incompatible = || {
+            format!(
+                "incompatible import type for `{}.{}`: {:?} was declared",
+                imp.module, imp.name, imp.kind
+            )
+        };
+        let same = |matches: bool| if matches { Ok(()) } else { Err(incompatible()) };
+        let limits = |min: u64, max: Option<u64>, size: u64, actual_max: Option<u64>| {
+            same(max.is_none_or(|max| actual_max.is_some_and(|actual| actual <= max)))?;
+            if size >= min {
+                return Ok(());
+            }
+            same(actual_max.is_none_or(|actual| actual >= min))?;
+            match self.import_sizes {
+                ImportSizes::LinkedByOracle => Ok(()),
+                ImportSizes::Exact if self.init_calls.is_empty() => Err(incompatible()),
+                ImportSizes::Exact | ImportSizes::MayHaveGrown => Err(format!(
+                    "cannot decide import `{}.{}`: it may have grown from {size} to {min}",
+                    imp.module, imp.name
+                )),
+            }
+        };
+        match (&imp.kind, resolved) {
+            (CImportKind::Func(ty), CExportKind::Func(addr)) => {
+                same(self.funcs[addr as usize].ty() == ty)
+            }
+            (CImportKind::Table(decl), CExportKind::Table(addr)) => {
+                let table = &self.tables[addr as usize];
+                same(table.elem_ty == decl.elem_ty)?;
+                limits(
+                    decl.min.into(),
+                    decl.max.map(u64::from),
+                    table.elems.len() as u64,
+                    table.max_size.map(u64::from),
+                )
+            }
+            (CImportKind::Memory(decl), CExportKind::Memory(addr)) => {
+                let mem = &self.mems[addr as usize];
+                limits(decl.min_pages, decl.max_pages, mem.pages, mem.max_pages)
+            }
+            (CImportKind::Global { mutable, ty }, CExportKind::Global(addr)) => {
+                let global = &self.globals[addr as usize];
+                same(global.mutable == *mutable && global.value.ty() == *ty)
+            }
+            _ => Err(format!("import kind mismatch for `{}.{}`", imp.module, imp.name)),
+        }
+    }
+
     fn memory_bytes_in_use(&self) -> usize {
         self.mems.iter().map(|mem| mem.data.len()).sum()
     }
@@ -1593,19 +1662,17 @@ impl CoreWorld {
         // 1. Resolve imports via caller-supplied resolver (returns direct store addresses!)
         for imp in &m.imports {
             let resolved = resolve_import(self, &imp.module, &imp.name)?;
-            match (&imp.kind, resolved) {
-                (CImportKind::Func, CExportKind::Func(addr)) => func_addrs.push(addr),
-                (CImportKind::Table, CExportKind::Table(addr)) => table_addrs.push(addr),
-                (CImportKind::Memory, CExportKind::Memory(addr)) => mem_addrs.push(addr),
-                (CImportKind::Global, CExportKind::Global(addr)) => global_addrs.push(addr),
-                _ => {
-                    return Err(format!(
-                        "import kind mismatch for `{}.{}`",
-                        imp.module, imp.name
-                    ));
-                }
+            self.check_import(imp, resolved)?;
+            match resolved {
+                CExportKind::Func(addr) => func_addrs.push(addr),
+                CExportKind::Table(addr) => table_addrs.push(addr),
+                CExportKind::Memory(addr) => mem_addrs.push(addr),
+                CExportKind::Global(addr) => global_addrs.push(addr),
             }
         }
+        let imported_tables = table_addrs.len();
+        let imported_mems = mem_addrs.len();
+        let mut wrote_import = false;
 
         // 2. Allocate defined functions
         for fb in &m.funcs {
@@ -1718,15 +1785,15 @@ impl CoreWorld {
                             .checked_add(vals.len())
                             .filter(|&end| end <= tbl.elems.len())
                             .ok_or_else(|| {
-                                format!(
-                                    "instantiation trap: active element segment {seg_idx} \
-                                     [{start}, +{}) is out of bounds of table {table_idx} \
-                                     (size {})",
+                                segment_out_of_bounds(wrote_import, &format!(
+                                    "element segment {seg_idx} [{start}, +{}) is out of bounds \
+                                     of table {table_idx} (size {})",
                                     vals.len(),
                                     tbl.elems.len()
-                                )
+                                ))
                             })?;
                         tbl.elems[start..end].copy_from_slice(&vals);
+                        wrote_import |= !vals.is_empty() && (*table_idx as usize) < imported_tables;
                         self.elems.push(StoreElem {
                             elem_ty: ed.elem_ty,
                             elems: Vec::new(),
@@ -1785,15 +1852,15 @@ impl CoreWorld {
                             .checked_add(dd.bytes.len())
                             .filter(|&end| end <= mem.data.len())
                             .ok_or_else(|| {
-                                format!(
-                                    "instantiation trap: active data segment {seg_idx} \
-                                     [{start}, +{}) is out of bounds of memory {mem_idx} \
-                                     (size {})",
+                                segment_out_of_bounds(wrote_import, &format!(
+                                    "data segment {seg_idx} [{start}, +{}) is out of bounds \
+                                     of memory {mem_idx} (size {})",
                                     dd.bytes.len(),
                                     mem.data.len()
-                                )
+                                ))
                             })?;
                         mem.data[start..end].copy_from_slice(&dd.bytes);
+                        wrote_import |= !dd.bytes.is_empty() && (*mem_idx as usize) < imported_mems;
                         self.datas.push(StoreData {
                             bytes: Vec::new(),
                             dropped: true,
@@ -2572,8 +2639,15 @@ pub fn prepare_wast_vectors(
     // `persistent_world` holds registered/referenced modules & components when they have no
     // mutable shared state, so scripts with dozens of independent `(module ...)` or
     // `(component ...)` blocks flush & reset cleanly in linear time!
-    let mut world = CoreWorld::default();
-    let mut persistent_world = CoreWorld::default();
+    let mut world = CoreWorld {
+        import_sizes: if oracle_outcomes.is_some() {
+            ImportSizes::LinkedByOracle
+        } else {
+            ImportSizes::Exact
+        },
+        ..CoreWorld::default()
+    };
+    let mut persistent_world = world.clone();
     let mut has_mutable_shared = false;
     let mut out = Vec::new();
     let mut action_idx = 0_usize;
@@ -2738,6 +2812,7 @@ pub fn prepare_wast_vectors(
                         detail: format!("{}: {detail}", wast_path.display()),
                     })?;
                 batch_actions.push((action_idx, act));
+                world.note_guest_code();
                 action_idx += 1;
             }
             WastDirective::AssertReturn { exec, results, .. } => {
@@ -2751,6 +2826,7 @@ pub fn prepare_wast_vectors(
                     pins.insert(action_idx, pin);
                 }
                 batch_actions.push((action_idx, act));
+                world.note_guest_code();
                 action_idx += 1;
             }
             WastDirective::AssertTrap { exec, .. } => {
@@ -2762,9 +2838,18 @@ pub fn prepare_wast_vectors(
                 })?;
                 pins.insert(action_idx, "trap".to_owned());
                 batch_actions.push((action_idx, act));
+                world.note_guest_code();
                 action_idx += 1;
             }
-            _ => {}
+            other => {
+                return Err(LangError::Backend {
+                    backend: "wasm-driver",
+                    detail: format!(
+                        "{}: unsupported WAST directive: {other:?}",
+                        wast_path.display()
+                    ),
+                });
+            }
         }
     }
 
@@ -2932,6 +3017,38 @@ impl CoreWorld {
                 }?;
             }
         }
+        for &(module, start) in &self.init_calls {
+            within("start module", &[module], self.modules.len())?;
+            within("start function", &[start], self.modules[module as usize].func_addrs.len())?;
+        }
+        let funcref = |val: &CVal| match *val {
+            CVal::FuncRef(Some(addr)) => within("funcref", &[addr], self.funcs.len()),
+            _ => Ok(()),
+        };
+        let mut stored = self
+            .tables
+            .iter()
+            .flat_map(|table| &table.elems)
+            .chain(self.elems.iter().flat_map(|elem| &elem.elems))
+            .chain(self.globals.iter().map(|global| &global.value));
+        stored.try_for_each(funcref)?;
+        let mut bodies = Vec::new();
+        for func in &self.funcs {
+            if let StoreFunc::Wasm { module_idx, body, .. } = func {
+                within("function module", &[*module_idx], self.modules.len())?;
+                bodies.push(body);
+            }
+        }
+        while let Some(body) = bodies.pop() {
+            for instr in body {
+                match instr {
+                    CInstr::Const(val) => funcref(val)?,
+                    CInstr::Block { body, .. } | CInstr::Loop { body, .. } => bodies.push(body),
+                    CInstr::If { then_body, else_body, .. } => bodies.extend([then_body, else_body]),
+                    _ => {}
+                }
+            }
+        }
         for mem in &self.mems {
             if usize::try_from(mem.pages).ok().and_then(|p| p.checked_mul(WASM_PAGE_BYTES))
                 != Some(mem.data.len())
@@ -2987,7 +3104,27 @@ impl WasmStepAdapter {
     /// Returns a message when the payload has no JSON form.
     pub fn echo_probes() -> Result<Vec<EchoPayload>, String> {
         let offset = || vec![ConstOp::I32Const(-1), ConstOp::GlobalGet(1), ConstOp::I32Add];
+        let import = |name: &str, kind| CImport {
+            module: "m".to_owned(),
+            name: name.to_owned(),
+            kind,
+        };
         let module = DecodedCoreModule {
+            imports: vec![
+                import(
+                    "f",
+                    CImportKind::Func(CFuncType {
+                        params: vec![CValType::I64],
+                        results: vec![CValType::F32],
+                    }),
+                ),
+                import(
+                    "t",
+                    CImportKind::Table(CTableDecl { elem_ty: CValType::ExternRef, min: 1, max: Some(2) }),
+                ),
+                import("m", CImportKind::Memory(CMemDecl { min_pages: 1, max_pages: Some(2) })),
+                import("g", CImportKind::Global { mutable: true, ty: CValType::F64 }),
+            ],
             tables: vec![CTableDecl { elem_ty: CValType::ExternRef, min: 1, max: Some(2) }],
             mems: vec![CMemDecl { min_pages: 1, max_pages: Some(2) }],
             exports: BTreeMap::from([("m".to_owned(), CExportKind::Memory(1))]),
@@ -3424,5 +3561,228 @@ mod tests {
             .expect("decode");
         let mut state = WasmState(CoreWorld::default());
         assert!(WasmStepAdapter.step(&mut state, &action).is_err());
+    }
+
+    fn world_after(src: &str) -> Value {
+        store_after(&decode(src).expect("decode"))
+    }
+
+    #[test]
+    fn adapter_addresses_are_checked() {
+        let base = world_after(
+            "(module (table 1 funcref) (global funcref (ref.func $f)) (elem func $f) (func $f) (start $f))",
+        );
+        let nested = |leaf: Value| {
+            let block = |name: &str, body: Value| json!([{ name: { "param_arity": 0, "result_arity": 0, "body": body } }]);
+            json!([{ "If": {
+                "param_arity": 0, "result_arity": 0,
+                "then_body": [],
+                "else_body": block("Block", block("Loop", json!([leaf]))),
+            } }])
+        };
+        let replaced = |pointer: &str, value: Value| {
+            let mut state = base.clone();
+            *state.pointer_mut(pointer).expect(pointer) = value;
+            WasmStepAdapter.decode_state(&state)
+        };
+        for (pointer, good, bad) in [
+            ("/init_calls/0", json!([0, 0]), json!([9, 0])),
+            ("/init_calls/0", json!([0, 0]), json!([0, 9])),
+            ("/funcs/0/Wasm/module_idx", json!(0), json!(9)),
+            ("/tables/0/elems/0", json!({ "FuncRef": 0 }), json!({ "FuncRef": 9 })),
+            ("/elems/0/elems/0", json!({ "FuncRef": 0 }), json!({ "FuncRef": 9 })),
+            ("/globals/0/value", json!({ "FuncRef": 0 }), json!({ "FuncRef": 9 })),
+            (
+                "/funcs/0/Wasm/body",
+                nested(json!({ "Const": { "FuncRef": 0 } })),
+                nested(json!({ "Const": { "FuncRef": 9 } })),
+            ),
+        ] {
+            replaced(pointer, good).unwrap_or_else(|e| panic!("{pointer}: {e}"));
+            assert!(replaced(pointer, bad).is_err(), "{pointer} must be checked");
+        }
+        let mut module = two_memories(1);
+        module.start = Some(7);
+        let action = WasmStepAdapter.decode_action(&instantiate(&module, None)).expect("decode");
+        assert!(WasmStepAdapter.step(&mut WasmState(CoreWorld::default()), &action).is_err());
+    }
+
+    const EXPORTER: &str = r#"(module $m
+        (func (export "f") (param i32) (result i32) local.get 0)
+        (table (export "t") 2 3 funcref) (table (export "unbounded_t") 2 funcref)
+        (memory (export "mem") 2 3)
+        (global (export "g") i32 (i32.const 1)))
+        (module $n (memory (export "unbounded_mem") 2))
+        (register "m" $m) (register "n" $n)"#;
+
+    #[test]
+    fn import_types_must_match() {
+        let link = |import: &str| prepare(&format!("{EXPORTER} (module (import {import}))"));
+        for import in [
+            r#""m" "f" (func (param i32) (result i32))"#,
+            r#""m" "t" (table 1 funcref)"#,
+            r#""m" "t" (table 2 4 funcref)"#,
+            r#""m" "mem" (memory 1)"#,
+            r#""m" "mem" (memory 2 3)"#,
+            r#""n" "unbounded_mem" (memory 0)"#,
+            r#""m" "g" (global i32)"#,
+        ] {
+            link(import).unwrap_or_else(|e| panic!("{import}: {e}"));
+        }
+        for import in [
+            r#""m" "f" (func (param i32))"#,
+            r#""m" "f" (func (param i64) (result i32))"#,
+            r#""m" "t" (table 1 externref)"#,
+            r#""m" "t" (table 3 funcref)"#,
+            r#""m" "t" (table 1 2 funcref)"#,
+            r#""m" "unbounded_t" (table 1 5 funcref)"#,
+            r#""m" "mem" (memory 3)"#,
+            r#""m" "mem" (memory 1 2)"#,
+            r#""n" "unbounded_mem" (memory 1 5)"#,
+            r#""m" "g" (global i64)"#,
+            r#""m" "g" (global (mut i32))"#,
+        ] {
+            let err = link(import).expect_err(import).to_string();
+            assert!(err.contains("incompatible import type"), "{import}: {err}");
+        }
+    }
+
+    #[test]
+    fn import_types_survive_the_echo() {
+        let module = decode(
+            r#"(module (import "m" "f" (func (param i32) (result i64)))
+                (import "m" "t" (table 1 2 externref)) (import "m" "mem" (memory 3 4))
+                (import "m" "g" (global (mut f32))))"#,
+        )
+        .expect("decode");
+        let sent = instantiate(&module, None);
+        let action = WasmStepAdapter.decode_action(&sent).expect("action");
+        assert_eq!(WasmStepAdapter.encode_action(&action).expect("encode"), sent);
+        let kinds: Vec<&Value> = (0..4)
+            .filter_map(|i| sent.inputs[0].pointer(&format!("/imports/{i}/kind")))
+            .collect();
+        assert_eq!(
+            json!(kinds),
+            json!([
+                { "Func": { "params": ["I32"], "results": ["I64"] } },
+                { "Table": { "elem_ty": "ExternRef", "min": 1, "max": 2 } },
+                { "Memory": { "min_pages": 3, "max_pages": 4 } },
+                { "Global": { "mutable": true, "ty": "F32" } },
+            ])
+        );
+    }
+
+    fn growing(limits: &str, importer: &str) -> String {
+        format!(
+            r#"(module $m (memory (export "mem") {limits})
+                (func (export "grow") (drop (memory.grow (i32.const 1)))))
+            (register "m" $m) (invoke "grow") {importer}"#
+        )
+    }
+
+    #[test]
+    fn import_size_after_growth_is_undecided_without_the_oracle() {
+        let importer = r#"(module (import "m" "mem" (memory 2)))"#;
+        let refused = |src: &str, why: &str| {
+            let err = prepare(src).expect_err(src).to_string();
+            assert!(err.contains(why), "{src}: {err}");
+        };
+        refused(&growing("1", importer), "cannot decide import");
+        refused(&growing("1 1", importer), "incompatible import type");
+        refused(&growing("1", r#"(module (import "m" "mem" (memory 2 3)))"#), "incompatible import type");
+        refused(
+            r#"(module $m (memory (export "mem") 1) (func $g (drop (memory.grow (i32.const 1)))) (start $g))
+                (register "m" $m) (module (import "m" "mem" (memory 2)))"#,
+            "cannot decide import",
+        );
+        prepare(&growing("1", r#"(module (import "m" "mem" (memory 1)))"#)).expect("no size deficit");
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn import_size_after_growth_follows_the_oracle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("t.wast");
+        let importer = r#"(module (import "m" "mem" (memory 2)) (func (export "s") (result i32) memory.size))
+            (assert_return (invoke "s") (i32.const 2))"#;
+        fs::write(&path, growing("1", importer)).expect("write wast");
+        let vecs = prepare_wast_vectors("t", &path, true).expect("prepare");
+        assert_eq!(vecs.len(), 1);
+        assert_eq!(vecs[0].oracle_outcome.as_deref(), Some("seq:[ok:[]; ok:[i32(2)]]"));
+        fs::write(&path, growing("1", r#"(module (import "m" "mem" (memory 2 3)))"#)).expect("write wast");
+        assert!(prepare_wast_vectors("t", &path, true).is_err());
+    }
+
+    #[test]
+    fn traps_after_imported_writes_are_errors() {
+        let mut world = CoreWorld::default();
+        let exporter = decode(r#"(module (memory (export "mem") 1) (table (export "t") 2 funcref))"#);
+        world.instantiate_module(&exporter.expect("decode"), None).expect("instantiate");
+        world.registered.insert("m".to_owned(), 0);
+        let step = |src: &str| {
+            let module = decode(src).expect("decode");
+            let action = WasmStepAdapter.decode_action(&instantiate(&module, None)).expect("action");
+            WasmStepAdapter
+                .step(&mut WasmState(world.clone()), &action)
+                .map(|effect| effect.outcome)
+        };
+        for src in [
+            r#"(module (import "m" "mem" (memory 1)) (data (i32.const 0) "a") (data (i32.const 65536) "b"))"#,
+            r#"(module (import "m" "t" (table 2 funcref)) (func $f) (elem (i32.const 0) $f) (elem (i32.const 2) $f))"#,
+            r#"(module (import "m" "t" (table 2 funcref)) (memory 1) (func $f)
+                (elem (i32.const 0) $f) (data (i32.const 65536) "b"))"#,
+        ] {
+            let err = step(src).expect_err(src);
+            assert!(err.contains("imported"), "{src}: {err}");
+        }
+        for src in [
+            r#"(module (import "m" "mem" (memory 1)) (data (i32.const 0) "") (data (i32.const 65536) "b"))"#,
+            r#"(module (import "m" "mem" (memory 1)) (data (i32.const 65536) "b") (data (i32.const 0) "a"))"#,
+            r#"(module (memory 1) (data (i32.const 0) "a") (data (i32.const 65536) "b"))"#,
+        ] {
+            assert_eq!(
+                step(src),
+                Ok(StepOutcome::Refused { code: "instantiation-trap".to_owned() }),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn nonzero_memory_indices_are_refused() {
+        let body = |instr: &str| {
+            decode(&format!(r#"(module (memory 1) (memory 1) (data $d "x") (func {instr}))"#))
+        };
+        for (instr, operands, result) in [
+            ("i32.load M", 1, "drop"),
+            ("i64.load32_u M", 1, "drop"),
+            ("i32.store M", 2, ""),
+            ("memory.size M", 0, "drop"),
+            ("memory.grow M", 1, "drop"),
+            ("memory.fill M", 3, ""),
+            ("memory.init M $d", 3, ""),
+            ("memory.copy M 0", 3, ""),
+            ("memory.copy 0 M", 3, ""),
+        ] {
+            let with = |mem: &str| {
+                format!("{} {} {result}", "i32.const 0 ".repeat(operands), instr.replace('M', mem))
+            };
+            body(&with("0")).unwrap_or_else(|e| panic!("{instr}: {e}"));
+            let err = body(&with("1")).expect_err(instr);
+            assert!(err.contains("memory 1"), "{instr}: {err}");
+        }
+    }
+
+    #[test]
+    fn unsupported_directives_are_refused() {
+        for directive in [
+            r#"(assert_invalid (module (func (result i32))) "type mismatch")"#,
+            r#"(assert_malformed (module quote "(func") "unexpected end")"#,
+            r#"(assert_unlinkable (module (import "x" "y" (func))) "unknown import")"#,
+            r#"(assert_exhaustion (invoke "f") "call stack exhausted")"#,
+        ] {
+            let err = prepare(&format!(r#"(module (func (export "f"))) {directive}"#)).expect_err(directive);
+            assert!(err.to_string().contains("unsupported WAST directive"), "{directive}: {err}");
+        }
     }
 }

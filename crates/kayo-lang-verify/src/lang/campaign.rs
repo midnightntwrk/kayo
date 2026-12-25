@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::cache::{
     ArtifactCache, CacheArtifactKind, CampaignLatestKey, CampaignReceiptKey, ToolchainId,
 };
+use crate::lang::compare::CompareLeg;
 
 /// Schema identifier of [`CampaignReceipt`].
 pub const CAMPAIGN_RECEIPT_SCHEMA: &str = "kayo.campaign.receipt/1";
@@ -22,6 +23,9 @@ pub const CAMPAIGN_RECEIPT_SCHEMA: &str = "kayo.campaign.receipt/1";
 ///
 /// Depth 2 is the smallest depth that crashes recovery itself.
 pub const DEFAULT_MIN_CRASH_DEPTH: usize = 2;
+
+/// Adapter that `kayo fuzz` runs, and that a `fuzz` campaign selects, without an explicit adapter.
+pub const DEFAULT_FUZZ_ADAPTER: CompareLeg = CompareLeg::Native;
 
 /// Exploratory or external verification campaign whose freshness `hillclimb` can attest via CAS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -138,11 +142,13 @@ pub fn normalize_world1_digest(digest: &str) -> &str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CampaignFreshness {
-    /// A receipt exists in CAS for the exact current `spec_world1_digest` and Kayo toolchain.
+    /// A receipt exists in CAS for the selected adapter and the exact current `spec_world1_digest`
+    /// and Kayo toolchain.
     Fresh,
-    /// A prior receipt exists for this project, but the specification digest or toolchain changed.
+    /// A prior receipt exists for this project and the selected adapter, but the specification
+    /// digest or toolchain changed.
     Stale,
-    /// No receipt was found in CAS for this project.
+    /// No receipt was found in CAS for this project and the selected adapter.
     NeverRun,
 }
 
@@ -172,6 +178,68 @@ pub struct CampaignRequirement {
     /// Minimum crash depth required for `crash-dst`; [`DEFAULT_MIN_CRASH_DEPTH`] when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_depth: Option<usize>,
+    /// Adapter whose receipt satisfies `fuzz`; [`DEFAULT_FUZZ_ADAPTER`] when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+}
+
+impl CampaignRequirement {
+    /// Reason why no campaign run can satisfy this policy for `kind`.
+    #[must_use]
+    pub fn policy_error(&self, kind: CampaignKind) -> Option<String> {
+        let adapter = self.adapter.as_deref()?;
+        if kind != CampaignKind::Fuzz {
+            return Some(format!(
+                "`adapter` applies only to `fuzz`, not to `{}`",
+                kind.as_str()
+            ));
+        }
+        if adapter.trim().is_empty() {
+            return Some("`adapter` is empty".to_owned());
+        }
+        matches!(
+            CompareLeg::parse_name(adapter),
+            Ok(CompareLeg::CoreEval | CompareLeg::Tooling)
+        )
+        .then(|| {
+            format!(
+                "adapter `{adapter}`: the reference is core-eval, so this leg gives no comparison"
+            )
+        })
+    }
+}
+
+fn canonical_fuzz_adapter(text: &str) -> String {
+    CompareLeg::parse_name(text).map_or_else(
+        |_| text.split_whitespace().collect::<Vec<_>>().join(" "),
+        |leg| leg.as_str().to_owned(),
+    )
+}
+
+fn receipt_adapter(kind: CampaignKind, label: Option<&str>) -> Option<String> {
+    label
+        .filter(|_| kind == CampaignKind::Fuzz)
+        .map(canonical_fuzz_adapter)
+}
+
+fn receipt_project_scope<'a>(adapter: Option<&str>, project_id: &'a str) -> Option<&'a str> {
+    adapter
+        .is_some_and(|label| CompareLeg::parse_name(label).is_err())
+        .then_some(project_id)
+}
+
+fn adapter_command_hint(kind: CampaignKind, target: &str, adapter: Option<&str>) -> String {
+    let base = kind.command_hint(target);
+    match adapter {
+        Some(label) if label != DEFAULT_FUZZ_ADAPTER.as_str() => {
+            if CompareLeg::parse_name(label).is_ok() {
+                format!("{base} --adapter {label}")
+            } else {
+                format!("{base} --adapter '{}'", label.replace('\'', r"'\''"))
+            }
+        }
+        _ => base,
+    }
 }
 
 /// Optional `[hillclimb.campaigns]` opt-in policy table in `hillclimb.toml`.
@@ -255,8 +323,8 @@ pub fn now_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Writes `receipt` to `cache` under both the exact `(kind, spec_world1_digest, toolchain)` key
-/// and the project-level `latest` pointer key so future `hillclimb` runs detect staleness.
+/// Writes `receipt` to `cache` under both the exact [`CampaignReceiptKey`] and the project-level
+/// [`CampaignLatestKey`] of its adapter so future `hillclimb` runs detect staleness.
 ///
 /// Errors are returned as strings so callers can treat receipt persistence as best-effort.
 ///
@@ -280,9 +348,12 @@ pub fn record_campaign_receipt(
             &bytes,
         )
         .map_err(|e| format!("put campaign receipt blob: {e}"))?;
+    let adapter = receipt_adapter(normalized.kind, normalized.subject_or_adapter.as_deref());
     let exact = CampaignReceiptKey {
         kind: normalized.kind.as_str(),
         spec_world1_digest: &normalized.spec_world1_digest,
+        adapter: adapter.as_deref(),
+        project_scope: receipt_project_scope(adapter.as_deref(), project_id),
     }
     .to_cache_key(toolchain.clone());
     cache
@@ -291,6 +362,7 @@ pub fn record_campaign_receipt(
     let latest = CampaignLatestKey {
         kind: normalized.kind.as_str(),
         project_id,
+        adapter: adapter.as_deref(),
     }
     .to_cache_key(toolchain);
     cache
@@ -334,14 +406,28 @@ pub fn inspect_campaign_freshness(
     }
     let canonical_digest = normalize_world1_digest(spec_world1_digest);
     let mut rows = Vec::with_capacity(ordered.len());
-    for (kind, reason) in ordered {
+    for (kind, mut reason) in ordered {
         let req = requirements.for_kind(kind);
         let gated = req.is_some();
-        let (freshness, stale_reason, receipt) = match cache {
+        let policy_error = req.and_then(|r| r.policy_error(kind));
+        let adapter = if policy_error.is_some() {
+            None
+        } else {
+            let selected = req
+                .and_then(|r| r.adapter.as_deref())
+                .unwrap_or(DEFAULT_FUZZ_ADAPTER.as_str());
+            receipt_adapter(kind, Some(selected))
+        };
+        if let Some(label) = &adapter {
+            let _ = write!(reason, "; adapter `{label}`");
+        }
+        let (freshness, stale_reason, receipt) = match cache.filter(|_| policy_error.is_none()) {
             Some(store) => {
                 let exact_key = CampaignReceiptKey {
                     kind: kind.as_str(),
                     spec_world1_digest: canonical_digest,
+                    adapter: adapter.as_deref(),
+                    project_scope: receipt_project_scope(adapter.as_deref(), project_id),
                 }
                 .to_cache_key(toolchain.clone());
                 if let Some(r) = read_receipt(store, CampaignReceiptKey::DOMAIN, &exact_key) {
@@ -350,6 +436,7 @@ pub fn inspect_campaign_freshness(
                     let latest_key = CampaignLatestKey {
                         kind: kind.as_str(),
                         project_id,
+                        adapter: adapter.as_deref(),
                     }
                     .to_cache_key(toolchain.clone());
                     match read_receipt(store, CampaignLatestKey::DOMAIN, &latest_key) {
@@ -370,9 +457,12 @@ pub fn inspect_campaign_freshness(
             None => (CampaignFreshness::NeverRun, None, None),
         };
         let mut violations = Vec::new();
-        if let Some(req) = req {
+        if let Some(error) = policy_error {
+            violations.push(error);
+        } else if let Some(req) = req {
             evaluate_requirement(
                 kind,
+                adapter.as_deref(),
                 freshness,
                 stale_reason,
                 receipt.as_ref(),
@@ -390,7 +480,7 @@ pub fn inspect_campaign_freshness(
             holds,
             receipt,
             violations,
-            command_hint: kind.command_hint(target_display),
+            command_hint: adapter_command_hint(kind, target_display, adapter.as_deref()),
         });
     }
     rows
@@ -398,18 +488,20 @@ pub fn inspect_campaign_freshness(
 
 fn evaluate_requirement(
     kind: CampaignKind,
+    adapter: Option<&str>,
     freshness: CampaignFreshness,
     stale_reason: Option<CampaignStaleReason>,
     receipt: Option<&CampaignReceipt>,
     req: &CampaignRequirement,
     violations: &mut Vec<String>,
 ) {
+    let subject = adapter.map_or_else(
+        || format!("`{}`", kind.as_str()),
+        |label| format!("`{}` with adapter `{label}`", kind.as_str()),
+    );
     match freshness {
         CampaignFreshness::NeverRun => {
-            violations.push(format!(
-                "no CAS receipt recorded for `{}`",
-                kind.as_str()
-            ));
+            violations.push(format!("no CAS receipt recorded for {subject}"));
             return;
         }
         CampaignFreshness::Stale => {
@@ -419,7 +511,7 @@ fn evaluate_requirement(
                     "specification World-1 digest changed"
                 }
             };
-            let mut msg = format!("`{}` receipt is stale ({reason_txt})", kind.as_str());
+            let mut msg = format!("{subject} receipt is stale ({reason_txt})");
             if let Some(r) = receipt {
                 let norm = normalize_world1_digest(&r.spec_world1_digest);
                 let short = &norm[..norm.len().min(12)];
@@ -437,15 +529,12 @@ fn evaluate_requirement(
     match &r.status {
         CampaignStatus::Clean => {}
         CampaignStatus::Findings { count } => violations.push(format!(
-            "`{}` reported {count} finding(s): {}",
-            kind.as_str(),
+            "{subject} reported {count} finding(s): {}",
             r.summary
         )),
-        CampaignStatus::Inconclusive => violations.push(format!(
-            "`{}` was inconclusive: {}",
-            kind.as_str(),
-            r.summary
-        )),
+        CampaignStatus::Inconclusive => {
+            violations.push(format!("{subject} was inconclusive: {}", r.summary));
+        }
     }
     if let Some(min_trials) = req.min_trials
         && r.trials.unwrap_or(0) < min_trials
@@ -523,6 +612,7 @@ mod tests {
         let key = CampaignLatestKey {
             kind: "fuzz",
             project_id: "/proj/hillclimb.toml",
+            adapter: Some("native"),
         }
         .to_cache_key(ToolchainId::ephemeral());
         assert!(
@@ -754,5 +844,188 @@ mod tests {
         assert_eq!(serde_json::from_value::<CampaignReceipt>(json).expect("receipt"), receipt);
         let empty: CampaignRequirement = serde_json::from_str("{}").expect("requirement");
         assert_eq!(empty, CampaignRequirement::default());
+    }
+
+    fn record_fuzz(
+        cache: &MemoryCache,
+        project: &str,
+        adapter: &str,
+        digest: &str,
+        status: CampaignStatus,
+    ) {
+        let receipt = CampaignReceipt {
+            subject_or_adapter: Some(adapter.to_owned()),
+            ..sample_receipt(CampaignKind::Fuzz, digest, status)
+        };
+        record_campaign_receipt(cache, ToolchainId::current(), project, &receipt).expect("record");
+    }
+
+    fn fuzz_row(
+        cache: &MemoryCache,
+        project: &str,
+        digest: &str,
+        requirement: Option<CampaignRequirement>,
+    ) -> CampaignFreshnessRow {
+        let requirements = CampaignRequirements {
+            fuzz: requirement,
+            ..CampaignRequirements::default()
+        };
+        inspect_campaign_freshness(
+            Some(cache),
+            &ToolchainId::current(),
+            project,
+            digest,
+            "t",
+            &[(CampaignKind::Fuzz, "has machine".to_owned())],
+            &requirements,
+        )
+        .remove(0)
+    }
+
+    const FINDINGS: CampaignStatus = CampaignStatus::Findings { count: 1 };
+
+    #[test]
+    fn fuzz_receipts_of_two_adapters_do_not_satisfy_or_overwrite_each_other() {
+        let cache = MemoryCache::new();
+        let gate = || fuzz_row(&cache, "/p", "d1", Some(CampaignRequirement::default()));
+        record_fuzz(&cache, "/p", "wasm", "d1", CampaignStatus::Clean);
+        let row = gate();
+        assert_eq!(row.freshness, CampaignFreshness::NeverRun);
+        assert!(!row.holds);
+
+        record_fuzz(&cache, "/p", "native", "d1", FINDINGS);
+        record_fuzz(&cache, "/p", "wasm", "d1", CampaignStatus::Clean);
+        let row = gate();
+        assert_eq!(row.freshness, CampaignFreshness::Fresh);
+        assert_eq!(row.receipt.expect("receipt").status, FINDINGS);
+        assert!(!row.holds);
+    }
+
+    #[test]
+    fn latest_receipt_of_another_adapter_is_not_stale_evidence() {
+        let cache = MemoryCache::new();
+        record_fuzz(&cache, "/p", "native", "d1", CampaignStatus::Clean);
+        record_fuzz(&cache, "/p", "wasm", "d2", CampaignStatus::Clean);
+        let row = fuzz_row(&cache, "/p", "d2", Some(CampaignRequirement::default()));
+        assert_eq!(row.freshness, CampaignFreshness::Stale);
+        assert_eq!(row.stale_reason, Some(CampaignStaleReason::SpecChanged));
+        let prior = row.receipt.expect("receipt");
+        assert_eq!(prior.spec_world1_digest, "d1");
+        assert_eq!(prior.subject_or_adapter.as_deref(), Some("native"));
+    }
+
+    fn select(adapter: &str) -> CampaignRequirement {
+        CampaignRequirement {
+            adapter: Some(adapter.to_owned()),
+            ..CampaignRequirement::default()
+        }
+    }
+
+    #[test]
+    fn policy_adapter_selects_its_own_receipt() {
+        let cache = MemoryCache::new();
+        let holds = |requirement| fuzz_row(&cache, "/p", "d1", requirement).holds;
+        let native = || Some(CampaignRequirement::default());
+
+        record_fuzz(&cache, "/p", "native", "d1", FINDINGS);
+        record_fuzz(&cache, "/p", "wasm", "d1", CampaignStatus::Clean);
+        assert!(holds(Some(select("wasm"))));
+        assert!(!holds(native()));
+
+        record_fuzz(&cache, "/p", "wasm", "d1", FINDINGS);
+        record_fuzz(&cache, "/p", "native", "d1", CampaignStatus::Clean);
+        assert!(!holds(Some(select("wasm"))));
+        assert!(holds(native()));
+        assert!(holds(Some(select("rust"))));
+        assert!(holds(Some(select("a3"))));
+    }
+
+    #[test]
+    fn command_adapter_receipts_are_scoped_to_their_project() {
+        let cache = MemoryCache::new();
+        record_fuzz(&cache, "/a", "./adapter", "d1", CampaignStatus::Clean);
+        let other = fuzz_row(&cache, "/b", "d1", Some(select("./adapter")));
+        assert_eq!(other.freshness, CampaignFreshness::NeverRun);
+        assert!(!other.holds);
+
+        record_fuzz(&cache, "/b", "./adapter", "d1", FINDINGS);
+        let own = fuzz_row(&cache, "/a", "d1", Some(select("./adapter")));
+        assert_eq!(own.freshness, CampaignFreshness::Fresh);
+        assert!(own.holds, "{:?}", own.violations);
+
+        record_fuzz(&cache, "/a", "native", "d1", CampaignStatus::Clean);
+        let leg = fuzz_row(&cache, "/b", "d1", Some(select("native")));
+        assert_eq!(leg.freshness, CampaignFreshness::Fresh);
+    }
+
+    #[test]
+    fn adapter_policies_that_no_run_can_satisfy_are_violations() {
+        let cache = MemoryCache::new();
+        let check = |kind, adapter: &str| {
+            let receipt = CampaignReceipt {
+                subject_or_adapter: Some(adapter.to_owned()),
+                crash_depth: Some(DEFAULT_MIN_CRASH_DEPTH),
+                ..sample_receipt(kind, "d1", CampaignStatus::Clean)
+            };
+            let tc = ToolchainId::current();
+            record_campaign_receipt(&cache, tc.clone(), "/p", &receipt).expect("record");
+            let mut requirements = CampaignRequirements::default();
+            let slot = match kind {
+                CampaignKind::Fuzz => &mut requirements.fuzz,
+                CampaignKind::Cliffs => &mut requirements.cliffs,
+                CampaignKind::CrashDst => &mut requirements.crash_dst,
+                CampaignKind::Refine => &mut requirements.refine,
+            };
+            *slot = Some(select(adapter));
+            let row = inspect_campaign_freshness(
+                Some(&cache),
+                &tc,
+                "/p",
+                "d1",
+                "t",
+                &[],
+                &requirements,
+            )
+            .remove(0);
+            assert_eq!(row.freshness, CampaignFreshness::NeverRun, "{adapter:?}");
+            assert!(!row.holds, "{adapter:?}");
+            assert_eq!(row.violations.len(), 1, "{:?}", row.violations);
+            assert_eq!(row.command_hint, kind.command_hint("t"));
+        };
+        for adapter in ["", " ", "core-eval", "core_eval", "a1", "tooling", "a5"] {
+            check(CampaignKind::Fuzz, adapter);
+        }
+        for kind in [
+            CampaignKind::Cliffs,
+            CampaignKind::CrashDst,
+            CampaignKind::Refine,
+        ] {
+            check(kind, "native");
+        }
+    }
+
+    #[test]
+    fn fuzz_rows_name_the_selected_adapter() {
+        let cache = MemoryCache::new();
+        record_fuzz(&cache, "/p", "wasm", "d1", FINDINGS);
+        let ungated = fuzz_row(&cache, "/p", "d1", None);
+        assert_eq!(ungated.freshness, CampaignFreshness::NeverRun);
+        assert!(ungated.holds);
+        assert_eq!(ungated.applicable_reason, "has machine; adapter `native`");
+        assert_eq!(ungated.command_hint, "kayo fuzz t");
+
+        for (adapter, hint) in [
+            ("native", "kayo fuzz t"),
+            ("lean", "kayo fuzz t --adapter lean"),
+            ("wasm", "kayo fuzz t --adapter 'wasm'"),
+            ("python3 it's.py", r"kayo fuzz t --adapter 'python3 it'\''s.py'"),
+        ] {
+            let row = fuzz_row(&cache, "/q", "d1", Some(select(adapter)));
+            assert_eq!(row.command_hint, hint);
+            let [violation] = &row.violations[..] else {
+                panic!("{:?}", row.violations);
+            };
+            assert!(violation.contains(adapter), "{violation}");
+        }
     }
 }

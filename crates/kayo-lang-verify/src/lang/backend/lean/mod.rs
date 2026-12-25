@@ -550,6 +550,189 @@ fn collect_shared_pinned_types(
     shared_pinned
 }
 
+pub(super) fn needs_builtin_span(core: &CoreProgram) -> bool {
+    !core.structs.iter().any(|s| s.name == "Span")
+        && !core.enums.iter().any(|e| e.name == "Span")
+        && !core.machines.iter().any(|m| m.name == "Span")
+        && core_references_span(core)
+}
+
+fn emit_builtin_span_if_used(project: &mut Project, core: &CoreProgram) {
+    if !needs_builtin_span(core) {
+        return;
+    }
+    let field = |name: &str| crate::lang::core_ir::FieldDecl {
+        name: name.to_owned(),
+        ty: TypeExpr::U64,
+    };
+    let span_decl = StructDecl {
+        name: "Span".to_owned(),
+        linearity: crate::lang::ast::Linearity::Copyable,
+        generic_params: Vec::new(),
+        type_refs: std::collections::BTreeSet::new(),
+        fields: vec![field("start"), field("end"), field("line"), field("col")],
+    };
+    let span_items = BTreeMap::from([("Span", DataItem::Struct(&span_decl))]);
+    let parts = project.type_targets(None);
+    data::emit_decls(&mut parts.decls, &["Span"], &span_items);
+    data::emit_traversal(
+        &mut parts.cmp,
+        &["Span"],
+        &span_items,
+        false,
+        data::TraversalKind::Cmp,
+    );
+    data::emit_traversal(
+        &mut parts.canon,
+        &["Span"],
+        &span_items,
+        false,
+        data::TraversalKind::Canon,
+    );
+}
+
+fn core_ty_has_span(ty: &crate::lang::core_ir::CoreTy) -> bool {
+    use crate::lang::core_ir::CoreTy;
+    match ty {
+        CoreTy::Struct(n, args) | CoreTy::Enum(n, args) => {
+            n == "Span" || args.iter().any(core_ty_has_span)
+        }
+        CoreTy::Option(t) | CoreTy::List(t) | CoreTy::Set(t) => core_ty_has_span(t),
+        CoreTy::Result(a, b) | CoreTy::Map(a, b) | CoreTy::Pair(a, b) => {
+            core_ty_has_span(a) || core_ty_has_span(b)
+        }
+        _ => false,
+    }
+}
+
+fn collect_variant_named_types(kind: &VariantKind, names: &mut BTreeSet<String>) {
+    match kind {
+        VariantKind::Unit => {}
+        VariantKind::Tuple(ts) => {
+            for t in ts {
+                collect_named_types(t, names);
+            }
+        }
+        VariantKind::Struct(fs) => {
+            for f in fs {
+                collect_named_types(&f.ty, names);
+            }
+        }
+    }
+}
+
+fn collect_fn_sig_named_types(
+    params: &[crate::lang::core_ir::Param],
+    ret_ty: &TypeExpr,
+    names: &mut BTreeSet<String>,
+) {
+    for p in params {
+        collect_named_types(&p.ty, names);
+    }
+    collect_named_types(ret_ty, names);
+}
+
+fn collect_machine_named_types(
+    m: &crate::lang::core_ir::CoreMachine,
+    names: &mut BTreeSet<String>,
+) {
+    if let Some(em) = &m.emits {
+        collect_named_types(em, names);
+    }
+    for t in &m.tapes {
+        collect_named_types(&t.ty, names);
+    }
+    for st in &m.states {
+        collect_variant_named_types(&st.kind, names);
+    }
+    for r in &m.rules {
+        if let Some((_, ty)) = &r.input {
+            collect_named_types(ty, names);
+        }
+        for (_, ty) in &r.extra_inputs {
+            collect_named_types(ty, names);
+        }
+        if let Some(ty) = &r.ret_ty {
+            collect_named_types(ty, names);
+        }
+    }
+}
+
+fn core_references_span(core: &CoreProgram) -> bool {
+    let mut names = BTreeSet::new();
+    for s in &core.structs {
+        for f in &s.fields {
+            collect_named_types(&f.ty, &mut names);
+        }
+    }
+    for e in &core.enums {
+        for v in &e.variants {
+            collect_variant_named_types(&v.kind, &mut names);
+        }
+    }
+    for f in &core.fns {
+        collect_fn_sig_named_types(&f.params, &f.ret_ty, &mut names);
+    }
+    for c in &core.consts {
+        collect_named_types(&c.ty, &mut names);
+    }
+    for tapes in core.tape_groups.values() {
+        for t in tapes {
+            collect_named_types(&t.ty, &mut names);
+        }
+    }
+    for h in &core.hooks {
+        for f in &h.fns {
+            collect_fn_sig_named_types(&f.params, &f.ret_ty, &mut names);
+        }
+    }
+    for a in &core.abis {
+        for f in &a.fns {
+            collect_fn_sig_named_types(&f.params, &f.ret_ty, &mut names);
+        }
+        for r in &a.rules {
+            for p in &r.params {
+                collect_named_types(&p.ty, &mut names);
+            }
+            if let Some(ty) = &r.ret_ty {
+                collect_named_types(ty, &mut names);
+            }
+        }
+    }
+    for m in &core.machines {
+        collect_machine_named_types(m, &mut names);
+    }
+    for q in &core.queries {
+        collect_fn_sig_named_types(&q.params, &q.ret_ty, &mut names);
+    }
+    for r in &core.relations {
+        for p in &r.params {
+            collect_named_types(&p.ty, &mut names);
+        }
+    }
+    for law in core
+        .laws
+        .iter()
+        .chain(core.law_groups.iter().flat_map(|g| g.laws.iter()))
+    {
+        if let crate::lang::core_ir::LawBody::ForallVal { params, .. } = &law.body {
+            for p in params {
+                collect_named_types(&p.ty, &mut names);
+            }
+        }
+    }
+    if names.contains("Span") {
+        return true;
+    }
+    let mut found = false;
+    core.for_each_expr(|e| {
+        if !found && core_ty_has_span(e.ty()) {
+            found = true;
+        }
+    });
+    found
+}
+
 fn emit_data_decls_topo<'a>(
     project: &mut Project,
     core: &'a CoreProgram,
@@ -557,6 +740,7 @@ fn emit_data_decls_topo<'a>(
     let mut deferred = Vec::new();
     let mut late: BTreeSet<_> = core.machines.iter().map(|m| m.name.as_str()).collect();
     let items = data_items(core);
+    emit_builtin_span_if_used(project, core);
     let deps = build_data_dep_graph(&items, &late);
     let mut adj = deps.clone();
     for edges in adj.values_mut() {
@@ -658,7 +842,11 @@ fn collect_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {
                 collect_named_types(a, out);
             }
         }
-        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Trace(t) => {
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Trace(t)
+        | TypeExpr::Pool(t) => {
             collect_named_types(t, out);
         }
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {

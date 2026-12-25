@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem ones_zero (k : Int) (x : CoreExpr) :
-    __kayo_fn_ones_fuel 0 k x = .timeout := rfl
-
-theorem ones_raw_succ (__k : Nat) (k : Int) (x : CoreExpr) :
-    runFuel kayo_ones_step (__k + 1) (.call_ones k x) =
-      tagOutcome kayo_onesOut.ret_ones (KayoProg.run (__kayo_body_ones k x) (runFuel kayo_ones_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_ones k x) (runFuel kayo_ones_step __k) kayo_onesOut.ret_ones
-
-theorem ones_succ (__k : Nat) (k : Int) (x : CoreExpr) :
-    __kayo_fn_ones_fuel (__k + 1) k x = KayoProg.run (__kayo_body_ones k x) (runFuel kayo_ones_step __k) := by
-  unfold __kayo_fn_ones_fuel
-  rw [ones_raw_succ]
-  cases KayoProg.run (__kayo_body_ones k x) (runFuel kayo_ones_step __k) <;> rfl
-
-theorem ones_dispatch (__k : Nat) (k : Int) (x : CoreExpr) :
-    runFuel kayo_ones_step __k (.call_ones k x) = tagOutcome kayo_onesOut.ret_ones (__kayo_fn_ones_fuel __k k x) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [ones_raw_succ, ones_succ]
-
-theorem ones_return_tag (__k : Nat) (k : Int) (x : CoreExpr) (__out : kayo_onesOut)
-    (__h : runFuel kayo_ones_step __k (.call_ones k x) = .ok __out) :
-    ∃ __v : CoreExpr, __out = .ret_ones __v ∧ __kayo_fn_ones_fuel __k k x = .ok __v := by
-  rw [ones_dispatch] at __h
-  cases __r : __kayo_fn_ones_fuel __k k x <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem ones_request_eval {ε : Type} (__k : Nat) (k : Int) (x : CoreExpr) :
-    KayoProg.eval (__kayo_req_ones (ε := ε) k x) (runFuel kayo_ones_step __k) =
-      match __kayo_fn_ones_fuel __k k x with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_ones KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, ones_dispatch]
-  cases __kayo_fn_ones_fuel __k k x <;> rfl
-
-theorem ones_request_run (__k : Nat) (k : Int) (x : CoreExpr) :
-    KayoProg.run (__kayo_req_ones (ε := Empty) k x) (runFuel kayo_ones_step __k) = __kayo_fn_ones_fuel __k k x := by
-  unfold KayoProg.run
-  rw [ones_request_eval]
-  cases __kayo_fn_ones_fuel __k k x <;> rfl
-
-
 theorem expr_ty_zero (t : (Option KType)) (ctx : LowerCtx) :
     __kayo_fn_expr_ty_fuel 0 t ctx = .timeout := rfl
 

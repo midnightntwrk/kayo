@@ -14,7 +14,7 @@ use kayo_dsl::lang::core_ir::CoreProgram;
 use kayo_dsl::lang::ide::{
     CancelToken, CompletionCandidate, GenericDslEngine, IdeCodeLens, IdeDiagnostic, IdeInlayHint,
     IdeLocation, IdeRange, IdeSemanticProvider, IdeSymbol, IdeVerifyOverlayProvider,
-    WorkspaceEngine, uri_to_local_path,
+    LineIndex, WorkspaceEngine, uri_to_local_path,
 };
 use kayo_dsl::lang::ide_native::NativeIdeProvider;
 use kayo_dsl::lang::ide_provider::CoreEvalIdeProvider;
@@ -825,7 +825,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             workspace.goto_definition(uri, line, col)
                         };
                         let result = def.map_or(Value::Null, |loc| {
-                            location_to_lsp(&loc, src_text, generic.as_ref(), &workspace, sandbox)
+                            location_to_lsp(&loc, generic.as_ref(), &workspace, sandbox)
                         });
                         if let Some(req_id) = &id {
                             write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
@@ -856,13 +856,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                         let lsp_locs: Vec<Value> = locs
                             .iter()
                             .map(|loc| {
-                                location_to_lsp(
-                                    loc,
-                                    src_text,
-                                    generic.as_ref(),
-                                    &workspace,
-                                    sandbox,
-                                )
+                                location_to_lsp(loc, generic.as_ref(), &workspace, sandbox)
                             })
                             .collect();
                         if let Some(req_id) = &id {
@@ -896,7 +890,6 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 Ok(edits_by_uri) => {
                                     let result = rename_map_to_lsp(
                                         edits_by_uri,
-                                        src_text,
                                         generic.as_ref(),
                                         &workspace,
                                         sandbox,
@@ -923,7 +916,6 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 Ok(edits_by_uri) => {
                                     let result = rename_map_to_lsp(
                                         edits_by_uri,
-                                        src_text,
                                         generic.as_ref(),
                                         &workspace,
                                         sandbox,
@@ -1034,16 +1026,15 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .pointer("/range/end/line")
                             .and_then(Value::as_u64)
                             .and_then(|v| u32::try_from(v).ok());
+                        let src_index = LineIndex::new(src_text);
                         let lsp_hints: Vec<Value> = hints
                             .iter()
                             .filter_map(|hint| {
-                                let (l0, c0, _, _) = IdeRange {
-                                    start_line: hint.line,
-                                    start_col: hint.col,
-                                    end_line: hint.line,
-                                    end_col: hint.col,
-                                }
-                                .to_lsp_utf16(src_text);
+                                let (l0, c0) = position_to_lsp(
+                                    Some((src_text, &src_index)),
+                                    hint.line,
+                                    hint.col,
+                                );
                                 if let Some(sl) = req_start_line
                                     && l0 < sl
                                 {
@@ -1643,45 +1634,37 @@ fn lookup_open_source<'a>(
 
 fn resolve_uri_source_text<'a>(
     uri: &str,
-    fallback_src: &'a str,
     generic: Option<&'a GenericDslEngine>,
     workspace: &'a WorkspaceEngine,
     sandbox: IdeSandbox,
     disk_buf: &'a mut Option<String>,
-) -> &'a str {
+) -> Option<&'a str> {
     let open_src = if let Some(g) = generic {
         g.source_text(uri)
     } else {
         workspace.snapshot(uri).map(|s| s.text.as_str())
     };
-    if let Some(s) = open_src {
-        return s;
+    if open_src.is_some() {
+        return open_src;
     }
     if !(generic.is_some() && sandbox == IdeSandbox::Wasm)
         && let Some(path) = uri_to_local_path(uri)
         && let Ok(text) = read_bounded_utf8(&path)
     {
-        return disk_buf.insert(text).as_str();
+        return Some(disk_buf.insert(text).as_str());
     }
-    fallback_src
+    None
 }
 
 fn location_to_lsp(
     loc: &IdeLocation,
-    fallback_src: &str,
     generic: Option<&GenericDslEngine>,
     workspace: &WorkspaceEngine,
     sandbox: IdeSandbox,
 ) -> Value {
     let mut disk_src = None;
-    let target_src = resolve_uri_source_text(
-        &loc.uri,
-        fallback_src,
-        generic,
-        workspace,
-        sandbox,
-        &mut disk_src,
-    );
+    let target_src =
+        resolve_uri_source_text(&loc.uri, generic, workspace, sandbox, &mut disk_src);
     json!({
         "uri": loc.uri,
         "range": range_to_lsp(target_src, loc.range),
@@ -1690,7 +1673,6 @@ fn location_to_lsp(
 
 fn rename_map_to_lsp(
     edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>>,
-    fallback_src: &str,
     generic: Option<&GenericDslEngine>,
     workspace: &WorkspaceEngine,
     sandbox: IdeSandbox,
@@ -1701,14 +1683,8 @@ fn rename_map_to_lsp(
     let mut changes = JsonMap::new();
     for (target_uri, edits) in edits_by_uri {
         let mut disk_src = None;
-        let target_src = resolve_uri_source_text(
-            &target_uri,
-            fallback_src,
-            generic,
-            workspace,
-            sandbox,
-            &mut disk_src,
-        );
+        let target_src =
+            resolve_uri_source_text(&target_uri, generic, workspace, sandbox, &mut disk_src);
         let lsp_edits: Vec<Value> = edits
             .into_iter()
             .map(|(range, new_text)| {
@@ -1928,8 +1904,20 @@ fn lsp_position_1based(src: &str, params: &Value) -> (u32, u32) {
     kayo_dsl::lang::syntax_tree::utf16_pos_to_line_col(src, line0, col0_utf16)
 }
 
-fn range_to_lsp(src: &str, r: IdeRange) -> Value {
-    let (sl, sc, el, ec) = r.to_lsp_utf16(src);
+fn position_to_lsp(src: Option<(&str, &LineIndex)>, line: u32, col: u32) -> (u32, u32) {
+    src.and_then(|(text, index)| {
+        let offset = index.offset(text, line, col)?;
+        Some(index.utf16_line_col(text, offset))
+    })
+    .unwrap_or((line.saturating_sub(1), col.saturating_sub(1)))
+}
+
+fn range_to_lsp<'a>(src: impl Into<Option<&'a str>>, r: IdeRange) -> Value {
+    let indexed = src.into().map(|text| (text, LineIndex::new(text)));
+    let src = indexed.as_ref().map(|(text, index)| (*text, index));
+    let start = position_to_lsp(src, r.start_line, r.start_col);
+    let end = position_to_lsp(src, r.end_line, r.end_col).max(start);
+    let ((sl, sc), (el, ec)) = (start, end);
     json!({
         "start": { "line": sl, "character": sc },
         "end": { "line": el, "character": ec },
@@ -1985,11 +1973,10 @@ fn publish_diagnostics<W: Write>(
                         let rel_uri = rel.uri.as_deref().unwrap_or(uri);
                         let mut disk_src = None;
                         let rel_src = if rel_uri == uri {
-                            src
+                            Some(src)
                         } else {
                             resolve_uri_source_text(
                                 rel_uri,
-                                src,
                                 generic,
                                 workspace,
                                 sandbox,
@@ -3341,19 +3328,17 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
         let secret_uri = kayo_dsl::lang::ide::file_uri_from_path(&secret_file);
         let workspace = WorkspaceEngine::new();
         let generic = GenericDslEngine::new_grammarless();
-        let fallback = "plain_ascii_line\n";
 
         let mut wasm_buf = None;
         let wasm_resolved = resolve_uri_source_text(
             &secret_uri,
-            fallback,
             Some(&generic),
             &workspace,
             IdeSandbox::Wasm,
             &mut wasm_buf,
         );
         assert_eq!(
-            wasm_resolved, fallback,
+            wasm_resolved, None,
             "Wasm sandbox must never read unopened host filesystem URIs in generic spec mode"
         );
         assert!(wasm_buf.is_none());
@@ -3361,44 +3346,133 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
         let mut builtin_wasm_buf = None;
         let builtin_wasm_resolved = resolve_uri_source_text(
             &secret_uri,
-            fallback,
             None,
             &workspace,
             IdeSandbox::Wasm,
             &mut builtin_wasm_buf,
         );
         assert_eq!(
-            builtin_wasm_resolved, "🚀secret_line\n",
+            builtin_wasm_resolved, Some("🚀secret_line\n"),
             "built-in Kayo mode (no --spec) keeps host file coordinate resolution even if --sandbox wasm is passed"
         );
 
         let mut native_buf = None;
         let native_resolved = resolve_uri_source_text(
             &secret_uri,
-            fallback,
             None,
             &workspace,
             IdeSandbox::Native,
             &mut native_buf,
         );
-        assert_eq!(native_resolved, "🚀secret_line\n");
+        assert_eq!(native_resolved, Some("🚀secret_line\n"));
 
         #[cfg(unix)]
         {
             let mut dev_zero_buf = None;
             let dev_zero_resolved = resolve_uri_source_text(
                 "file:///dev/zero",
-                fallback,
                 None,
                 &workspace,
                 IdeSandbox::Native,
                 &mut dev_zero_buf,
             );
             assert_eq!(
-                dev_zero_resolved, fallback,
+                dev_zero_resolved, None,
                 "file:///dev/zero must never be read even in native mode"
             );
             assert!(dev_zero_buf.is_none());
+        }
+    }
+
+    fn lsp_range(sl: u32, sc: u32, el: u32, ec: u32) -> Value {
+        json!({
+            "start": { "line": sl, "character": sc },
+            "end": { "line": el, "character": ec },
+        })
+    }
+
+    const fn ide_range(start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> IdeRange {
+        IdeRange {
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+        }
+    }
+
+    #[test]
+    fn unopened_target_ranges_never_use_requesting_doc_text() {
+        let workspace = WorkspaceEngine::new();
+        let mut generic = GenericDslEngine::new_grammarless();
+        generic.update_document("file:///open.x", "🚀🚀ab\n".to_owned());
+        let requesting_src = "🚀🚀🚀🚀🚀🚀\n";
+        let closed_uri = "file:///nonexistent/closed.x";
+
+        for (uri, range, expected) in [
+            (closed_uri, ide_range(10, 5, 10, 8), lsp_range(9, 4, 9, 7)),
+            (closed_uri, ide_range(1, 3, 1, 5), lsp_range(0, 2, 0, 4)),
+            ("file:///open.x", ide_range(1, 3, 1, 5), lsp_range(0, 4, 0, 6)),
+        ] {
+            let loc = IdeLocation {
+                uri: uri.to_owned(),
+                range,
+                name: String::new(),
+                kind: String::new(),
+            };
+            let got = location_to_lsp(
+                &loc, Some(&generic), &workspace, IdeSandbox::Wasm,
+            );
+            assert_eq!(got["range"], expected, "location in {uri}");
+
+            let edits = BTreeMap::from([(uri.to_owned(), vec![(range, "n".to_owned())])]);
+            let got = rename_map_to_lsp(
+                edits, Some(&generic), &workspace, IdeSandbox::Wasm,
+            );
+            assert_eq!(got["changes"][uri][0]["range"], expected, "rename in {uri}");
+
+            let diag = IdeDiagnostic {
+                range: ide_range(1, 1, 1, 2),
+                severity: kayo_dsl::lang::ide::IdeSeverity::Error,
+                code: None,
+                message: "m".to_owned(),
+                hint: None,
+                fix: None,
+                related: vec![kayo_dsl::lang::ide::IdeRelatedInfo {
+                    uri: Some(uri.to_owned()),
+                    range,
+                    message: "r".to_owned(),
+                }],
+            };
+            let mut out = Vec::new();
+            publish_diagnostics(
+                &mut out,
+                "file:///requesting.x",
+                requesting_src,
+                &[diag],
+                Some(&generic),
+                &workspace,
+                IdeSandbox::Wasm,
+            )
+            .expect("publish");
+            let msgs = parse_frames(&out);
+            assert_eq!(
+                msgs[0]["params"]["diagnostics"][0]["relatedInformation"][0]["location"]["range"],
+                expected,
+                "related info in {uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn range_to_lsp_keeps_explicit_lines_outside_known_text() {
+        for (src, range, expected) in [
+            ("ab\n", ide_range(1, 1, 9, 1), lsp_range(0, 0, 8, 0)),
+            ("ab\n", ide_range(9, 3, 9, 5), lsp_range(8, 2, 8, 4)),
+            ("ab\n", ide_range(9, 3, 1, 1), lsp_range(8, 2, 8, 2)),
+            ("ab\n", ide_range(1, 2, 1, 500), lsp_range(0, 1, 0, 2)),
+            ("🚀b\n", ide_range(1, 2, 1, 3), lsp_range(0, 2, 0, 3)),
+        ] {
+            assert_eq!(range_to_lsp(src, range), expected, "{src:?} {range:?}");
         }
     }
 }

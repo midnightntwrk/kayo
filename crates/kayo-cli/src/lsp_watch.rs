@@ -735,4 +735,62 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert!(diags[0].message.contains("missing EXT:"));
     }
+
+    fn assert_reload_resolves_cross_document_line_col_refs(sandbox: IdeSandbox) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"watch-refs\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+             [ide]\nextensions = [\"x\"]\nrefs = \"x_refs\"\n",
+        )
+        .expect("write kayo.toml");
+        let write_spec = |def_line: u32| {
+            fs::write(
+                dir.path().join("main.kayo"),
+                format!(
+                    "pub struct R {{ start_line: U64, start_col: U64, end_line: U64, end_col: U64 }}\n\
+                     pub struct E {{ use_uri: Option<Str>, use_span: R, def_uri: Option<Str>, def_span: R, name: Str }}\n\
+                     pub query x_refs(uri: Str, text: Str) -> List<E> {{\n\
+                         if text == \"use\" {{\n\
+                             [new E {{\n\
+                                 use_uri: Option::Some(uri),\n\
+                                 use_span: new R {{ start_line: 1, start_col: 1, end_line: 1, end_col: 4 }},\n\
+                                 def_uri: Option::Some(\"file:///b.x\"),\n\
+                                 def_span: new R {{ start_line: {def_line}, start_col: 2, end_line: {def_line}, end_col: 5 }},\n\
+                                 name: \"sym\",\n\
+                             }}]\n\
+                         }} else {{ [] }}\n\
+                     }}\n"
+                ),
+            )
+            .expect("write main.kayo");
+        };
+        write_spec(1);
+        let mut watcher = SpecWatcher::new(dir.path().join("kayo.toml"), None)
+            .with_sandbox(sandbox, None, None);
+        write_spec(3);
+        let reloaded = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded { mut engine, .. } = reloaded else {
+            panic!("expected Reloaded, got {reloaded:?}");
+        };
+        engine.update_document("file:///a.x", "use".to_owned());
+        engine.update_document("file:///b.x", "first\nsecond\n λdef\n".to_owned());
+        let def = engine
+            .goto_definition("file:///a.x", 1, 2)
+            .expect("cross-document definition");
+        assert_eq!(def.uri, "file:///b.x");
+        assert_eq!((def.range.start_line, def.range.start_col), (3, 2));
+        assert_eq!((def.range.end_line, def.range.end_col), (3, 5));
+    }
+
+    #[test]
+    fn reloaded_engine_resolves_cross_document_line_col_refs_after_replay() {
+        assert_reload_resolves_cross_document_line_col_refs(IdeSandbox::Core);
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn reloaded_wasm_lsp_engine_resolves_cross_document_line_col_refs_after_replay() {
+        assert_reload_resolves_cross_document_line_col_refs(IdeSandbox::Wasm);
+    }
 }

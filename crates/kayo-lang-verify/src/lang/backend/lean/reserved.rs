@@ -87,10 +87,48 @@ fn reserved(name: &str) -> Option<&'static str> {
 #[derive(Default)]
 struct Scan {
     hit: Option<(String, &'static str)>,
+    /// Depth of enclosing `match` arms whose pattern binds `"rfl"`, which `expr.rs`
+    /// alpha-renames via `LEAN_PATTERN_NAMES` so it never shadows Lean's `rfl`.
+    pat_rfl_depth: usize,
+}
+
+fn pat_binds_rfl(pat: &Pat) -> bool {
+    match pat {
+        Pat::Bind(v) => v.as_str() == "rfl",
+        Pat::At(v, p) => v.as_str() == "rfl" || pat_binds_rfl(p),
+        Pat::Or(a, b) | Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
+            pat_binds_rfl(a) || pat_binds_rfl(b)
+        }
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => pat_binds_rfl(p),
+        Pat::Ctor { args, .. } => args.iter().any(pat_binds_rfl),
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => fields.iter().any(|f| {
+            match f {
+                FieldPat::Named(_, p) => pat_binds_rfl(p),
+                FieldPat::Shorthand(v) => v.as_str() == "rfl",
+                FieldPat::Rest => false,
+            }
+        }),
+        Pat::Bits(bits) => bits
+            .iter()
+            .any(|b| matches!(b, BitField::Var { name, .. } if name.as_str() == "rfl")),
+        Pat::EqVar(_)
+        | Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(..)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::ListEmpty => false,
+    }
 }
 
 impl Scan {
     fn name(&mut self, name: &str) {
+        if name == "rfl" && self.pat_rfl_depth > 0 {
+            return;
+        }
         if self.hit.is_none()
             && let Some(why) = reserved(name)
         {
@@ -184,10 +222,22 @@ impl Scan {
                 self.name(elem_var);
             }
             Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => self.pat(pat),
-            Expr::Match { arms, .. } => {
-                for (pat, _) in arms {
-                    self.pat(pat);
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for (pat, body) in arms {
+                    if pat_binds_rfl(pat) {
+                        self.pat_rfl_depth += 1;
+                        self.pat(pat);
+                        self.expr(body);
+                        self.pat_rfl_depth -= 1;
+                    } else {
+                        self.pat(pat);
+                        self.expr(body);
+                    }
                 }
+                return;
             }
             Expr::TemporalMatch {
                 s1,

@@ -20,6 +20,7 @@ import ast::{
     KTopItem,
     KAttr,
     KType,
+    KTypeList,
     KFieldDecl,
     KVariantDecl,
     KParam,
@@ -1601,9 +1602,1368 @@ partial fn lower_tests(ts: List<KTestDecl>, base: LowerCtx) -> Result<List<CoreT
     }
 }
 
+// ----- Hindley-Milner numeric-literal unification pre-pass -----
+// Resolves polymorphic integer literals across unannotated `let` bindings, branches,
+// collections (`Map`/`Set`/`List`), comparisons, and function calls into concrete
+// `KExpr::FixedLit(w, n)` before single-pass Core IR lowering.
+
+struct HmState {
+    next: Int,
+    subst: Map<Str, KType>,
+    env: CheckEnv,
+    consts: Map<Str, KType>,
+}
+
+fn hm_fresh(st: HmState) -> (KType, HmState) {
+    (KType::Named("#" ++ Int::to_str(st.next)), new HmState { ..st, next: st.next + 1 })
+}
+
+fn hm_is_var(t: KType) -> Option<Str> {
+    match t {
+        KType::Named(n) => if Str::starts_with(n, "#") {
+            Option::Some(n)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn hm_type_list(ts: List<KType>) -> KTypeList {
+    match ts {
+        [] => KTypeList::Nil,
+        [t] => KTypeList::Single(t),
+        [t, rest @ ..] => KTypeList::Cons(t, hm_type_list(rest)),
+    }
+}
+
+fn hm_generic(n: Str, ts: List<KType>) -> KType {
+    KType::Generic(n, hm_type_list(ts))
+}
+
+fn hm_tuple(ts: List<KType>) -> KType {
+    match ts {
+        [] => KType::Unit,
+        [a] => a,
+        [a, rest @ ..] => KType::Tuple(a, hm_type_list(rest)),
+    }
+}
+
+partial fn hm_resolve(t: KType, subst: Map<Str, KType>) -> KType {
+    match t {
+        KType::Named(n) => match Map::get(subst, n) {
+            Option::Some(t2) => hm_resolve(t2, subst),
+            Option::None => t,
+        },
+        KType::Generic(n, args) => KType::Generic(n, hm_type_list(List::map(type_list_vec(args), |x| hm_resolve(x, subst)))),
+        KType::Tuple(a, rest) => KType::Tuple(hm_resolve(a, subst), hm_type_list(List::map(type_list_vec(rest), |x| hm_resolve(x, subst)))),
+        _ => t,
+    }
+}
+
+partial fn hm_occurs_list(v: Str, xs: List<KType>, subst: Map<Str, KType>) -> Bool {
+    match xs {
+        [] => false,
+        [x, rest @ ..] => hm_occurs(v, x, subst) || hm_occurs_list(v, rest, subst),
+    }
+}
+
+partial fn hm_occurs(v: Str, t: KType, subst: Map<Str, KType>) -> Bool {
+    match hm_resolve(t, subst) {
+        KType::Named(n) => n == v,
+        KType::Generic(_, args) => hm_occurs_list(v, type_list_vec(args), subst),
+        KType::Tuple(a, rest) => hm_occurs(v, a, subst) || hm_occurs_list(v, type_list_vec(rest), subst),
+        _ => false,
+    }
+}
+
+partial fn hm_unify_list(xs: List<KType>, ys: List<KType>, st: HmState) -> HmState {
+    match (xs, ys) {
+        ([x, xr @ ..], [y, yr @ ..]) => hm_unify_list(xr, yr, hm_unify(x, y, st)),
+        _ => st,
+    }
+}
+
+partial fn hm_unify(a: KType, b: KType, st: HmState) -> HmState {
+    let ra = hm_resolve(a, st.subst);
+    let rb = hm_resolve(b, st.subst);
+    if ra == rb {
+        st
+    } else {
+        match (ra, rb) {
+            (KType::Any | KType::Conflict | KType::LiteralRange(_, _), _) => st,
+            (_, KType::Any | KType::Conflict | KType::LiteralRange(_, _)) => st,
+            _ => match (hm_is_var(ra), hm_is_var(rb)) {
+                (Option::Some(v), _) => if hm_occurs(v, rb, st.subst) {
+                    st
+                } else {
+                    new HmState { ..st, subst: Map::insert(st.subst, v, rb) }
+                },
+                (_, Option::Some(v)) => if hm_occurs(v, ra, st.subst) {
+                    st
+                } else {
+                    new HmState { ..st, subst: Map::insert(st.subst, v, ra) }
+                },
+                _ => match (ra, rb) {
+                    (KType::Generic(n1, xs1), KType::Generic(n2, xs2)) => if n1 == n2 {
+                        hm_unify_list(type_list_vec(xs1), type_list_vec(xs2), st)
+                    } else {
+                        st
+                    },
+                    (KType::Tuple(a1, xs1), KType::Tuple(a2, xs2)) => hm_unify_list([a1] ++ type_list_vec(xs1), [a2] ++ type_list_vec(xs2), st),
+                    _ => st,
+                },
+            },
+        }
+    }
+}
+
+partial fn hm_subst_params(t: KType, pmap: Map<Str, KType>) -> KType {
+    match t {
+        KType::Named(n) => Map::get_or(pmap, n, t),
+        KType::Generic(n, args) => KType::Generic(n, hm_type_list(List::map(type_list_vec(args), |x| hm_subst_params(x, pmap)))),
+        KType::Tuple(a, rest) => KType::Tuple(hm_subst_params(a, pmap), hm_type_list(List::map(type_list_vec(rest), |x| hm_subst_params(x, pmap)))),
+        _ => t,
+    }
+}
+
+partial fn hm_fresh_param_map(tps: List<Str>, pmap: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, HmState) {
+    match tps {
+        [] => (pmap, st),
+        [tp, rest @ ..] => {
+            let (tv, st1) = hm_fresh(st);
+            hm_fresh_param_map(rest, Map::insert(pmap, tp, tv), st1)
+        },
+    }
+}
+
+partial fn hm_fresh_list(n: Int, acc: List<KType>, st: HmState) -> (List<KType>, HmState) {
+    if n <= 0 {
+        (acc, st)
+    } else {
+        let (tv, st1) = hm_fresh(st);
+        hm_fresh_list(n - 1, List::push(acc, tv), st1)
+    }
+}
+
+fn hm_bits_width_ty(w: Int) -> KType {
+    if w <= 8 {
+        KType::U8
+    } else if w <= 16 {
+        KType::U16
+    } else if w <= 32 {
+        KType::U32
+    } else if w <= 64 {
+        KType::U64
+    } else {
+        KType::U256
+    }
+}
+
+fn hm_bind_name(n: Str, ty: KType, locals: Map<Str, KType>, bound: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, Map<Str, KType>, HmState) {
+    match Map::get(bound, n) {
+        Option::Some(prev) => (locals, bound, hm_unify(prev, ty, st)),
+        Option::None => (Map::insert(locals, n, ty), Map::insert(bound, n, ty), st),
+    }
+}
+
+partial fn hm_bind_pats(ps: List<KPat>, tys: List<KType>, locals: Map<Str, KType>, bound: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, Map<Str, KType>, HmState) {
+    match (ps, tys) {
+        ([p, pr @ ..], [t, tr @ ..]) => {
+            let (ls1, b1, st1) = hm_bind_pat_in(p, t, locals, bound, st);
+            hm_bind_pats(pr, tr, ls1, b1, st1)
+        },
+        ([p, pr @ ..], []) => {
+            let (tv, st0) = hm_fresh(st);
+            let (ls1, b1, st1) = hm_bind_pat_in(p, tv, locals, bound, st0);
+            hm_bind_pats(pr, [], ls1, b1, st1)
+        },
+        ([], _) => (locals, bound, st),
+    }
+}
+
+partial fn hm_bind_list_pats(es: List<KListPatElem>, elem_ty: KType, list_ty: KType, locals: Map<Str, KType>, bound: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, Map<Str, KType>, HmState) {
+    match es {
+        [] => (locals, bound, st),
+        [KListPatElem::Elem(p), rest @ ..] => {
+            let (ls1, b1, st1) = hm_bind_pat_in(p, elem_ty, locals, bound, st);
+            hm_bind_list_pats(rest, elem_ty, list_ty, ls1, b1, st1)
+        },
+        [KListPatElem::RestBind(n), rest @ ..] => {
+            let (ls1, b1, st1) = hm_bind_name(n, list_ty, locals, bound, st);
+            hm_bind_list_pats(rest, elem_ty, list_ty, ls1, b1, st1)
+        },
+        [KListPatElem::RestWild, rest @ ..] => hm_bind_list_pats(rest, elem_ty, list_ty, locals, bound, st),
+    }
+}
+
+partial fn hm_bind_field_pats(fs: List<KFieldPat>, decls: List<KFieldDecl>, locals: Map<Str, KType>, bound: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, Map<Str, KType>, HmState) {
+    match fs {
+        [] => (locals, bound, st),
+        [KFieldPat::Shorthand(n), rest @ ..] => {
+            let ft = match field_type(decls, n) {
+                Option::Some(t) => t,
+                Option::None => KType::Any,
+            };
+            let (ls1, b1, st1) = hm_bind_name(n, ft, locals, bound, st);
+            hm_bind_field_pats(rest, decls, ls1, b1, st1)
+        },
+        [KFieldPat::Field(n, p), rest @ ..] => {
+            let (ft, st0) = match field_type(decls, n) {
+                Option::Some(t) => (t, st),
+                Option::None => hm_fresh(st),
+            };
+            let (ls1, b1, st1) = hm_bind_pat_in(p, ft, locals, bound, st0);
+            hm_bind_field_pats(rest, decls, ls1, b1, st1)
+        },
+    }
+}
+
+partial fn hm_bind_bits(bf: List<KBitField>, locals: Map<Str, KType>, bound: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, Map<Str, KType>, HmState) {
+    match bf {
+        [] => (locals, bound, st),
+        [KBitField::Var(n, w), rest @ ..] => {
+            let (ls1, b1, st1) = hm_bind_name(n, hm_bits_width_ty(w), locals, bound, st);
+            hm_bind_bits(rest, ls1, b1, st1)
+        },
+        [_, rest @ ..] => hm_bind_bits(rest, locals, bound, st),
+    }
+}
+
+partial fn hm_bind_pat_in(p: KPat, ty: KType, locals: Map<Str, KType>, bound: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, Map<Str, KType>, HmState) {
+    match p {
+        KPat::Var(n) => hm_bind_name(n, ty, locals, bound, st),
+        KPat::At(n, sub) => {
+            let (ls1, b1, st1) = hm_bind_name(n, ty, locals, bound, st);
+            hm_bind_pat_in(sub, ty, ls1, b1, st1)
+        },
+        KPat::Or(a, b) => {
+            let (ls1, b1, st1) = hm_bind_pat_in(a, ty, locals, bound, st);
+            hm_bind_pat_in(b, ty, ls1, b1, st1)
+        },
+        KPat::Unit => (locals, bound, hm_unify(ty, KType::Unit, st)),
+        KPat::BoolTrue | KPat::BoolFalse => (locals, bound, hm_unify(ty, KType::Bool, st)),
+        KPat::StrLit(_) => (locals, bound, hm_unify(ty, KType::Str, st)),
+        KPat::Tuple(first, rest) => {
+            let ps = [first] ++ pat_list_vec(rest);
+            let (tvs, st1) = hm_fresh_list(U64::to_int(List::len(ps)), [], st);
+            let st2 = hm_unify(ty, hm_tuple(tvs), st1);
+            hm_bind_pats(ps, tvs, locals, bound, st2)
+        },
+        KPat::List(es) => {
+            let (etv, st1) = hm_fresh(st);
+            let lty = hm_generic("List", [etv]);
+            let st2 = hm_unify(ty, lty, st1);
+            hm_bind_list_pats(list_pat_elem_list_vec(es), etv, lty, locals, bound, st2)
+        },
+        KPat::CtorTuple(en, vn, ps_l) => {
+            let ps = pat_list_vec(ps_l);
+            if en == "Option" && vn == "Some" {
+                let (etv, st1) = hm_fresh(st);
+                let st2 = hm_unify(ty, hm_generic("Option", [etv]), st1);
+                hm_bind_pats(ps, [etv], locals, bound, st2)
+            } else if en == "Result" && vn == "Ok" {
+                let (otv, st1) = hm_fresh(st);
+                let (etv, st2) = hm_fresh(st1);
+                let st3 = hm_unify(ty, hm_generic("Result", [otv, etv]), st2);
+                hm_bind_pats(ps, [otv], locals, bound, st3)
+            } else if en == "Result" && vn == "Err" {
+                let (otv, st1) = hm_fresh(st);
+                let (etv, st2) = hm_fresh(st1);
+                let st3 = hm_unify(ty, hm_generic("Result", [otv, etv]), st2);
+                hm_bind_pats(ps, [etv], locals, bound, st3)
+            } else {
+                let tps = Map::get_or(st.env.type_params, en, []);
+                let (pmap, st1) = hm_fresh_param_map(tps, Map::empty(), st);
+                let vtys = List::map(variant_tuple_types(en, vn, st.env), |t| hm_subst_params(t, pmap));
+                let ety = if List::len(tps) == 0 {
+                    KType::Named(en)
+                } else {
+                    hm_generic(en, List::map(tps, |tp| Map::get_or(pmap, tp, KType::Any)))
+                };
+                let st2 = hm_unify(ty, ety, st1);
+                hm_bind_pats(ps, vtys, locals, bound, st2)
+            }
+        },
+        KPat::CtorStruct(en, vn, fs) => {
+            let tps = Map::get_or(st.env.type_params, en, []);
+            let (pmap, st1) = hm_fresh_param_map(tps, Map::empty(), st);
+            let decls = List::map(variant_field_decls(en, vn, st.env), |fd| match fd {
+                KFieldDecl::Field(fnm, fty) => KFieldDecl::Field(fnm, hm_subst_params(fty, pmap)),
+            });
+            let ety = if List::len(tps) == 0 {
+                KType::Named(en)
+            } else {
+                hm_generic(en, List::map(tps, |tp| Map::get_or(pmap, tp, KType::Any)))
+            };
+            let st2 = hm_unify(ty, ety, st1);
+            let (fields, _) = field_pat_list_unpack(fs);
+            hm_bind_field_pats(fields, decls, locals, bound, st2)
+        },
+        KPat::Struct(sn, fs) => {
+            let tps = Map::get_or(st.env.type_params, sn, []);
+            let (pmap, st1) = hm_fresh_param_map(tps, Map::empty(), st);
+            let decls = List::map(Map::get_or(st.env.struct_fields, sn, []), |fd| match fd {
+                KFieldDecl::Field(fnm, fty) => KFieldDecl::Field(fnm, hm_subst_params(fty, pmap)),
+            });
+            let sty = if List::len(tps) == 0 {
+                KType::Named(sn)
+            } else {
+                hm_generic(sn, List::map(tps, |tp| Map::get_or(pmap, tp, KType::Any)))
+            };
+            let st2 = hm_unify(ty, sty, st1);
+            let (fields, _) = field_pat_list_unpack(fs);
+            hm_bind_field_pats(fields, decls, locals, bound, st2)
+        },
+        KPat::AnonStruct(fs) => {
+            let decls = match hm_resolve(ty, st.subst) {
+                KType::Named(sn) => Map::get_or(st.env.struct_fields, sn, []),
+                KType::Generic(sn, args) => {
+                    let pmap = hm_zip_params(Map::get_or(st.env.type_params, sn, []), type_list_vec(args), Map::empty());
+                    List::map(Map::get_or(st.env.struct_fields, sn, []), |fd| match fd {
+                        KFieldDecl::Field(fnm, fty) => KFieldDecl::Field(fnm, hm_subst_params(fty, pmap)),
+                    })
+                },
+                _ => [],
+            };
+            let (fields, _) = field_pat_list_unpack(fs);
+            hm_bind_field_pats(fields, decls, locals, bound, st)
+        },
+        KPat::Bits(bf) => hm_bind_bits(bf, locals, bound, st),
+        _ => (locals, bound, st),
+    }
+}
+
+partial fn hm_bind_pat(p: KPat, ty: KType, locals: Map<Str, KType>, st: HmState) -> (Map<Str, KType>, HmState) {
+    let (ls1, _, st1) = hm_bind_pat_in(p, ty, locals, Map::empty(), st);
+    (ls1, st1)
+}
+
+partial fn hm_infer_args(args: List<KExpr>, tys: List<KType>, locals: Map<Str, KType>, st: HmState, acc: List<KExpr>) -> (List<KExpr>, HmState) {
+    match (args, tys) {
+        ([], _) => (acc, st),
+        ([a, ar @ ..], [t, tr @ ..]) => {
+            let (a2, _, st1) = hm_infer_expr(a, t, locals, st);
+            hm_infer_args(ar, tr, locals, st1, List::push(acc, a2))
+        },
+        ([a, ar @ ..], []) => {
+            let (tv, st0) = hm_fresh(st);
+            let (a2, _, st1) = hm_infer_expr(a, tv, locals, st0);
+            hm_infer_args(ar, [], locals, st1, List::push(acc, a2))
+        },
+    }
+}
+
+partial fn hm_infer_list_elems(es: List<KListElem>, elem_ty: KType, list_ty: KType, locals: Map<Str, KType>, st: HmState, acc: List<KListElem>) -> (List<KListElem>, HmState) {
+    match es {
+        [] => (acc, st),
+        [KListElem::Expr(x), rest @ ..] => {
+            let (x2, _, st1) = hm_infer_expr(x, elem_ty, locals, st);
+            hm_infer_list_elems(rest, elem_ty, list_ty, locals, st1, List::push(acc, KListElem::Expr(x2)))
+        },
+        [KListElem::Spread(x), rest @ ..] => {
+            let (x2, _, st1) = hm_infer_expr(x, list_ty, locals, st);
+            hm_infer_list_elems(rest, elem_ty, list_ty, locals, st1, List::push(acc, KListElem::Spread(x2)))
+        },
+    }
+}
+
+partial fn hm_infer_field_inits(fs: List<KFieldInit>, decls: List<KFieldDecl>, spread_ty: KType, locals: Map<Str, KType>, st: HmState, acc: List<KFieldInit>) -> (List<KFieldInit>, HmState) {
+    match fs {
+        [] => (acc, st),
+        [KFieldInit::Spread(x), rest @ ..] => {
+            let (x2, _, st1) = hm_infer_expr(x, spread_ty, locals, st);
+            hm_infer_field_inits(rest, decls, spread_ty, locals, st1, List::push(acc, KFieldInit::Spread(x2)))
+        },
+        [KFieldInit::Shorthand(n), rest @ ..] => {
+            let st1 = match (Map::get(locals, n), field_type(decls, n)) {
+                (Option::Some(lt), Option::Some(ft)) => hm_unify(lt, ft, st),
+                _ => st,
+            };
+            hm_infer_field_inits(rest, decls, spread_ty, locals, st1, List::push(acc, KFieldInit::Shorthand(n)))
+        },
+        [KFieldInit::Init(n, x), rest @ ..] => {
+            let (ft, st0) = match field_type(decls, n) {
+                Option::Some(t) => (t, st),
+                Option::None => hm_fresh(st),
+            };
+            let (x2, _, st1) = hm_infer_expr(x, ft, locals, st0);
+            hm_infer_field_inits(rest, decls, spread_ty, locals, st1, List::push(acc, KFieldInit::Init(n, x2)))
+        },
+    }
+}
+
+partial fn hm_zip_params(tps: List<Str>, args: List<KType>, acc: Map<Str, KType>) -> Map<Str, KType> {
+    match (tps, args) {
+        ([tp, tr @ ..], [a, ar @ ..]) => hm_zip_params(tr, ar, Map::insert(acc, tp, a)),
+        _ => acc,
+    }
+}
+
+partial fn hm_infer_tuple(xs: List<KExpr>, exp_tys: List<KType>, locals: Map<Str, KType>, st: HmState, acc_e: List<KExpr>, acc_t: List<KType>) -> (List<KExpr>, List<KType>, HmState) {
+    match xs {
+        [] => (acc_e, acc_t, st),
+        [x, rest @ ..] => {
+            let (et, next_exp, st0) = match exp_tys {
+                [t, tr @ ..] => (t, tr, st),
+                [] => {
+                    let (tv, s0) = hm_fresh(st);
+                    (tv, [], s0)
+                },
+            };
+            let (x2, xt, st1) = hm_infer_expr(x, et, locals, st0);
+            hm_infer_tuple(rest, next_exp, locals, st1, List::push(acc_e, x2), List::push(acc_t, xt))
+        },
+    }
+}
+
+partial fn hm_infer_guard_block(b: KBlock, locals: Map<Str, KType>, st: HmState) -> (KBlock, Map<Str, KType>, HmState) {
+    match b {
+        KBlock::Empty => (KBlock::Empty, locals, st),
+        KBlock::Tail(e) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            (KBlock::Tail(e2), locals, st1)
+        },
+        KBlock::ExprSeq(e, rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, ls2, st2) = hm_infer_guard_block(rest, locals, st1);
+            (KBlock::ExprSeq(e2, r2), ls2, st2)
+        },
+        KBlock::StmtSeq(KStmt::Let(p, ann, rhs), rest) => {
+            let (vty, st0) = match ann {
+                Option::Some(t) => (t, st),
+                Option::None => hm_fresh(st),
+            };
+            let (rhs2, _, st1) = hm_infer_expr(rhs, vty, locals, st0);
+            let (ls1, st2) = hm_bind_pat(p, vty, locals, st1);
+            let (r2, ls2, st3) = hm_infer_guard_block(rest, ls1, st2);
+            (KBlock::StmtSeq(KStmt::Let(p, ann, rhs2), r2), ls2, st3)
+        },
+        KBlock::StmtSeq(KStmt::Requires(c), rest) => {
+            let (c2, _, st1) = hm_infer_expr(c, KType::Bool, locals, st);
+            let (r2, ls2, st2) = hm_infer_guard_block(rest, locals, st1);
+            (KBlock::StmtSeq(KStmt::Requires(c2), r2), ls2, st2)
+        },
+        KBlock::StmtSeq(KStmt::Expr(e), rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, ls2, st2) = hm_infer_guard_block(rest, locals, st1);
+            (KBlock::StmtSeq(KStmt::Expr(e2), r2), ls2, st2)
+        },
+        KBlock::StmtSeq(KStmt::Discard(e), rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, ls2, st2) = hm_infer_guard_block(rest, locals, st1);
+            (KBlock::StmtSeq(KStmt::Discard(e2), r2), ls2, st2)
+        },
+        KBlock::StmtSeq(KStmt::Emit(e), rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, ls2, st2) = hm_infer_guard_block(rest, locals, st1);
+            (KBlock::StmtSeq(KStmt::Emit(e2), r2), ls2, st2)
+        },
+    }
+}
+
+partial fn hm_infer_arms(arms: List<KMatchArm>, scrut_ty: KType, ret_ty: KType, locals: Map<Str, KType>, st: HmState, acc: List<KMatchArm>) -> (List<KMatchArm>, HmState) {
+    match arms {
+        [] => (acc, st),
+        [KMatchArm::Arm(p, guard, body), rest @ ..] => {
+            let (ls1, st1) = hm_bind_pat(p, scrut_ty, locals, st);
+            let (g2, ls2, st2) = match guard {
+                Option::None => (Option::None, ls1, st1),
+                Option::Some(gb) => {
+                    let (gb2, ls_g, s2) = hm_infer_guard_block(gb, ls1, st1);
+                    (Option::Some(gb2), ls_g, s2)
+                },
+            };
+            let (b2, _, st3) = hm_infer_expr(body, ret_ty, ls2, st2);
+            hm_infer_arms(rest, scrut_ty, ret_ty, locals, st3, List::push(acc, KMatchArm::Arm(p, g2, b2)))
+        },
+    }
+}
+
+partial fn hm_infer_block(b: KBlock, exp: KType, locals: Map<Str, KType>, st: HmState) -> (KBlock, KType, HmState) {
+    match b {
+        KBlock::Empty => (KBlock::Empty, KType::Unit, hm_unify(KType::Unit, exp, st)),
+        KBlock::Tail(e) => {
+            let (e2, t, st1) = hm_infer_expr(e, exp, locals, st);
+            (KBlock::Tail(e2), t, st1)
+        },
+        KBlock::ExprSeq(e, rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, rt, st2) = hm_infer_block(rest, exp, locals, st1);
+            (KBlock::ExprSeq(e2, r2), rt, st2)
+        },
+        KBlock::StmtSeq(KStmt::Let(p, ann, rhs), rest) => {
+            let (vty, st0) = match ann {
+                Option::Some(t) => (t, st),
+                Option::None => hm_fresh(st),
+            };
+            let (rhs2, _, st1) = hm_infer_expr(rhs, vty, locals, st0);
+            let (ls1, st2) = hm_bind_pat(p, vty, locals, st1);
+            let (r2, rt, st3) = hm_infer_block(rest, exp, ls1, st2);
+            (KBlock::StmtSeq(KStmt::Let(p, ann, rhs2), r2), rt, st3)
+        },
+        KBlock::StmtSeq(KStmt::Requires(c), rest) => {
+            let (c2, _, st1) = hm_infer_expr(c, KType::Bool, locals, st);
+            let (r2, rt, st2) = hm_infer_block(rest, exp, locals, st1);
+            (KBlock::StmtSeq(KStmt::Requires(c2), r2), rt, st2)
+        },
+        KBlock::StmtSeq(KStmt::Expr(e), rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, rt, st2) = hm_infer_block(rest, exp, locals, st1);
+            (KBlock::StmtSeq(KStmt::Expr(e2), r2), rt, st2)
+        },
+        KBlock::StmtSeq(KStmt::Discard(e), rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, rt, st2) = hm_infer_block(rest, exp, locals, st1);
+            (KBlock::StmtSeq(KStmt::Discard(e2), r2), rt, st2)
+        },
+        KBlock::StmtSeq(KStmt::Emit(e), rest) => {
+            let (tv, st0) = hm_fresh(st);
+            let (e2, _, st1) = hm_infer_expr(e, tv, locals, st0);
+            let (r2, rt, st2) = hm_infer_block(rest, exp, locals, st1);
+            (KBlock::StmtSeq(KStmt::Emit(e2), r2), rt, st2)
+        },
+    }
+}
+
+fn hm_mono_builtin_sig(ns: Str, op: Str) -> Option<(List<KType>, KType)> {
+    match (ns, op) {
+        ("Str", "len") => Option::Some(([KType::Str], KType::U64)),
+        ("Str", "concat") => Option::Some(([KType::Str, KType::Str], KType::Str)),
+        ("Str", "starts_with") | ("Str", "ends_with") => Option::Some(([KType::Str, KType::Str], KType::Bool)),
+        ("Str", "strip_prefix") | ("Str", "strip_suffix") => Option::Some(([KType::Str, KType::Str], hm_generic("Option", [KType::Str]))),
+        ("Str", "slice") => Option::Some(([KType::Str, KType::U64, KType::U64], KType::Str)),
+        ("Str", "byte_at") => Option::Some(([KType::Str, KType::U64], hm_generic("Option", [KType::U8]))),
+        ("Str", "unescape_lit") => Option::Some(([KType::Str], KType::Str)),
+        ("Bytes", "empty") => Option::Some(([], KType::Bytes)),
+        ("Bytes", "len") => Option::Some(([KType::Bytes], KType::U64)),
+        ("Bytes", "concat") => Option::Some(([KType::Bytes, KType::Bytes], KType::Bytes)),
+        ("Bytes", "zeros") => Option::Some(([KType::U64], KType::Bytes)),
+        ("Bytes", "from_u8") => Option::Some(([KType::U8], KType::Bytes)),
+        ("Bytes", "from_list") => Option::Some(([hm_generic("List", [KType::U8])], KType::Bytes)),
+        ("Bytes", "get") => Option::Some(([KType::Bytes, KType::U64], hm_generic("Option", [KType::U8]))),
+        ("Bytes", "get_or") => Option::Some(([KType::Bytes, KType::U64, KType::U8], KType::U8)),
+        ("Bytes", "slice") => Option::Some(([KType::Bytes, KType::U64, KType::U64], KType::Bytes)),
+        ("Bytes", "to_u256_be") => Option::Some(([KType::Bytes], KType::U256)),
+        ("Bytes", "from_u256_be") => Option::Some(([KType::U256], KType::Bytes)),
+        _ => match conversion_source(ns, op) {
+            Option::Some(src) => {
+                let dst = match op {
+                    "from_int" | "from_u64" | "to_u256" => KType::U256,
+                    "to_u8" => KType::U8,
+                    "to_u32" => KType::U32,
+                    "to_u64" => KType::U64,
+                    "to_i64" => KType::I64,
+                    "to_int" => KType::Int,
+                    _ => KType::Any,
+                };
+                Option::Some(([src], dst))
+            },
+            Option::None => match integer_type(ns) {
+                Option::Some(w) => match op {
+                    "to_str" | "to_hex" => Option::Some(([w], KType::Str)),
+                    "from_hex" => Option::Some(([KType::Str], hm_generic("Option", [w]))),
+                    "clz" | "ctz" | "popcnt" => Option::Some(([w], w)),
+                    "sext" => Option::Some(([w, KType::U32], w)),
+                    "lt_s" | "le_s" | "gt_s" | "ge_s" => Option::Some(([w, w], KType::Bool)),
+                    "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" | "checked_div_s" | "checked_rem_s" => Option::Some(([w, w], hm_generic("Option", [w]))),
+                    "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub" | "saturating_mul" | "trunc_div" | "trunc_rem" | "rotl" | "rotr" | "div_s" | "rem_s" | "shr_s_masked" | "shr_s_sat" => Option::Some(([w, w], w)),
+                    _ => Option::None,
+                },
+                Option::None => match float_type(ns) {
+                    Option::Some(w) => {
+                        let bits = if ns == "F32" {
+                            KType::U32
+                        } else {
+                            KType::U64
+                        };
+                        match op {
+                            "from_bits" => Option::Some(([bits], w)),
+                            "to_bits" => Option::Some(([w], bits)),
+                            "is_nan" | "is_infinite" => Option::Some(([w], KType::Bool)),
+                            "neg" | "abs" | "sqrt" => Option::Some(([w], w)),
+                            "add" | "sub" | "mul" | "div" | "rem" => Option::Some(([w, w], w)),
+                            "ieee_eq" | "ieee_lt" | "ieee_le" | "ieee_gt" | "ieee_ge" => Option::Some(([w, w], KType::Bool)),
+                            "to_f64" => Option::Some(([KType::F32], KType::F64)),
+                            "to_f32" => Option::Some(([KType::F64], KType::F32)),
+                            _ => Option::None,
+                        }
+                    },
+                    Option::None => Option::None,
+                },
+            },
+        },
+    }
+}
+
+partial fn hm_infer_qual_call(ns: Str, op: Str, args: List<KExpr>, exp: KType, locals: Map<Str, KType>, st: HmState) -> (List<KExpr>, KType, HmState) {
+    if ns == "Option" && op == "Some" {
+        let (tv, st0) = hm_fresh(st);
+        let rt = hm_generic("Option", [tv]);
+        let st1 = hm_unify(rt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [tv], locals, st1, []);
+        (a2, rt, st2)
+    } else if ns == "Result" && op == "Ok" {
+        let (otv, st0) = hm_fresh(st);
+        let (etv, st1) = hm_fresh(st0);
+        let rt = hm_generic("Result", [otv, etv]);
+        let st2 = hm_unify(rt, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [otv], locals, st2, []);
+        (a2, rt, st3)
+    } else if ns == "Result" && op == "Err" {
+        let (otv, st0) = hm_fresh(st);
+        let (etv, st1) = hm_fresh(st0);
+        let rt = hm_generic("Result", [otv, etv]);
+        let st2 = hm_unify(rt, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [etv], locals, st2, []);
+        (a2, rt, st3)
+    } else if ns == "Map" && op == "empty" {
+        let (kt, st0) = hm_fresh(st);
+        let (vt, st1) = hm_fresh(st0);
+        let mt = hm_generic("Map", [kt, vt]);
+        (args, mt, hm_unify(mt, exp, st1))
+    } else if ns == "Map" && op == "insert" {
+        let (kt, st0) = hm_fresh(st);
+        let (vt, st1) = hm_fresh(st0);
+        let mt = hm_generic("Map", [kt, vt]);
+        let st2 = hm_unify(mt, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [mt, kt, vt], locals, st2, []);
+        (a2, mt, st3)
+    } else if ns == "Map" && op == "get" {
+        let (kt, st0) = hm_fresh(st);
+        let (vt, st1) = hm_fresh(st0);
+        let mt = hm_generic("Map", [kt, vt]);
+        let rt = hm_generic("Option", [vt]);
+        let st2 = hm_unify(rt, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [mt, kt], locals, st2, []);
+        (a2, rt, st3)
+    } else if ns == "Map" && op == "get_or" {
+        let (kt, st0) = hm_fresh(st);
+        let (vt, st1) = hm_fresh(st0);
+        let mt = hm_generic("Map", [kt, vt]);
+        let st2 = hm_unify(vt, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [mt, kt, vt], locals, st2, []);
+        (a2, vt, st3)
+    } else if ns == "Map" && op == "contains" {
+        let (kt, st0) = hm_fresh(st);
+        let (vt, st1) = hm_fresh(st0);
+        let mt = hm_generic("Map", [kt, vt]);
+        let st2 = hm_unify(KType::Bool, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [mt, kt], locals, st2, []);
+        (a2, KType::Bool, st3)
+    } else if ns == "Map" && op == "remove" {
+        let (kt, st0) = hm_fresh(st);
+        let (vt, st1) = hm_fresh(st0);
+        let mt = hm_generic("Map", [kt, vt]);
+        let st2 = hm_unify(mt, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [mt, kt], locals, st2, []);
+        (a2, mt, st3)
+    } else if ns == "Map" && op == "entries" {
+        let (kt, st0) = hm_fresh(st);
+        let (vt, st1) = hm_fresh(st0);
+        let mt = hm_generic("Map", [kt, vt]);
+        let rt = hm_generic("List", [hm_tuple([kt, vt])]);
+        let st2 = hm_unify(rt, exp, st1);
+        let (a2, st3) = hm_infer_args(args, [mt], locals, st2, []);
+        (a2, rt, st3)
+    } else if ns == "Set" && op == "empty" {
+        let (et, st0) = hm_fresh(st);
+        let st_ty = hm_generic("Set", [et]);
+        (args, st_ty, hm_unify(st_ty, exp, st0))
+    } else if ns == "Set" && op == "insert" {
+        let (et, st0) = hm_fresh(st);
+        let st_ty = hm_generic("Set", [et]);
+        let st1 = hm_unify(st_ty, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [st_ty, et], locals, st1, []);
+        (a2, st_ty, st2)
+    } else if ns == "Set" && op == "contains" {
+        let (et, st0) = hm_fresh(st);
+        let st_ty = hm_generic("Set", [et]);
+        let st1 = hm_unify(KType::Bool, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [st_ty, et], locals, st1, []);
+        (a2, KType::Bool, st2)
+    } else if ns == "List" && op == "len" {
+        let (et, st0) = hm_fresh(st);
+        let st1 = hm_unify(KType::U64, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [hm_generic("List", [et])], locals, st1, []);
+        (a2, KType::U64, st2)
+    } else if ns == "List" && (op == "first" || op == "head" || op == "last") {
+        let (et, st0) = hm_fresh(st);
+        let rt = hm_generic("Option", [et]);
+        let st1 = hm_unify(rt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [hm_generic("List", [et])], locals, st1, []);
+        (a2, rt, st2)
+    } else if ns == "List" && op == "push" {
+        let (et, st0) = hm_fresh(st);
+        let lt = hm_generic("List", [et]);
+        let st1 = hm_unify(lt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [lt, et], locals, st1, []);
+        (a2, lt, st2)
+    } else if ns == "List" && op == "get" {
+        let (et, st0) = hm_fresh(st);
+        let lt = hm_generic("List", [et]);
+        let rt = hm_generic("Option", [et]);
+        let st1 = hm_unify(rt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [lt, KType::U64], locals, st1, []);
+        (a2, rt, st2)
+    } else if ns == "List" && op == "get_or" {
+        let (et, st0) = hm_fresh(st);
+        let lt = hm_generic("List", [et]);
+        let st1 = hm_unify(et, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [lt, KType::U64, et], locals, st1, []);
+        (a2, et, st2)
+    } else if ns == "List" && op == "set" {
+        let (et, st0) = hm_fresh(st);
+        let lt = hm_generic("List", [et]);
+        let st1 = hm_unify(lt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [lt, KType::U64, et], locals, st1, []);
+        (a2, lt, st2)
+    } else if ns == "List" && (op == "take" || op == "drop") {
+        let (et, st0) = hm_fresh(st);
+        let lt = hm_generic("List", [et]);
+        let st1 = hm_unify(lt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [lt, KType::U64], locals, st1, []);
+        (a2, lt, st2)
+    } else if ns == "List" && op == "reverse" {
+        let (et, st0) = hm_fresh(st);
+        let lt = hm_generic("List", [et]);
+        let st1 = hm_unify(lt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [lt], locals, st1, []);
+        (a2, lt, st2)
+    } else if ns == "List" && op == "concat" {
+        let (et, st0) = hm_fresh(st);
+        let lt = hm_generic("List", [et]);
+        let st1 = hm_unify(lt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, [lt, lt], locals, st1, []);
+        (a2, lt, st2)
+    } else if ns == "List" && op == "fold" {
+        match args {
+            [xs, z, KExpr::Lambda(ps_l, body)] => match pat_list_vec(ps_l) {
+                [KPat::Var(a), KPat::Var(v)] => {
+                    let (et, st0) = hm_fresh(st);
+                    let (at, st1) = hm_fresh(st0);
+                    let st2 = hm_unify(at, exp, st1);
+                    let (xs2, _, st3) = hm_infer_expr(xs, hm_generic("List", [et]), locals, st2);
+                    let (z2, _, st4) = hm_infer_expr(z, at, locals, st3);
+                    let ls1 = Map::insert(Map::insert(locals, a, at), v, et);
+                    let (b2, _, st5) = hm_infer_expr(body, at, ls1, st4);
+                    ([xs2, z2, KExpr::Lambda(ps_l, b2)], at, st5)
+                },
+                _ => {
+                    let (tv, st0) = hm_fresh(st);
+                    let (a2, st1) = hm_infer_args(args, [], locals, st0, []);
+                    (a2, tv, hm_unify(tv, exp, st1))
+                },
+            },
+            _ => {
+                let (tv, st0) = hm_fresh(st);
+                let (a2, st1) = hm_infer_args(args, [], locals, st0, []);
+                (a2, tv, hm_unify(tv, exp, st1))
+            },
+        }
+    } else if Map::contains(st.env.variants, ns) {
+        let tps = Map::get_or(st.env.type_params, ns, []);
+        let (pmap, st0) = hm_fresh_param_map(tps, Map::empty(), st);
+        let vtys = List::map(variant_tuple_types(ns, op, st.env), |t| hm_subst_params(t, pmap));
+        let rt = if List::len(tps) == 0 {
+            KType::Named(ns)
+        } else {
+            hm_generic(ns, List::map(tps, |tp| Map::get_or(pmap, tp, KType::Any)))
+        };
+        let st1 = hm_unify(rt, exp, st0);
+        let (a2, st2) = hm_infer_args(args, vtys, locals, st1, []);
+        (a2, rt, st2)
+    } else {
+        match hm_mono_builtin_sig(ns, op) {
+            Option::Some((atys, rt)) => {
+                let st1 = hm_unify(rt, exp, st);
+                let (a2, st2) = hm_infer_args(args, atys, locals, st1, []);
+                (a2, rt, st2)
+            },
+            Option::None => {
+                let (tv, st0) = hm_fresh(st);
+                let (a2, st1) = hm_infer_args(args, [], locals, st0, []);
+                (a2, tv, hm_unify(tv, exp, st1))
+            },
+        }
+    }
+}
+
+partial fn hm_infer_call(name: Str, args: List<KExpr>, exp: KType, locals: Map<Str, KType>, st: HmState) -> (List<KExpr>, KType, HmState) {
+    if name == "assert" {
+        let st1 = hm_unify(KType::Unit, exp, st);
+        let (a2, st2) = hm_infer_args(args, [KType::Bool], locals, st1, []);
+        (a2, KType::Unit, st2)
+    } else {
+        match Map::get(st.env.generic_fns, name) {
+            Option::Some((tps, ptys)) => {
+                let (pmap, st0) = hm_fresh_param_map(tps, Map::empty(), st);
+                let atys = List::map(ptys, |t| hm_subst_params(t, pmap));
+                let rt = match Map::get(st.env.fns_ret, name) {
+                    Option::Some(r) => hm_subst_params(r, pmap),
+                    Option::None => KType::Any,
+                };
+                let st1 = hm_unify(rt, exp, st0);
+                let (a2, st2) = hm_infer_args(args, atys, locals, st1, []);
+                (a2, rt, st2)
+            },
+            Option::None => {
+                let atys = Map::get_or(st.env.fn_args, name, []);
+                let rt = Map::get_or(st.env.fns_ret, name, KType::Any);
+                let st1 = hm_unify(rt, exp, st);
+                let (a2, st2) = hm_infer_args(args, atys, locals, st1, []);
+                (a2, rt, st2)
+            },
+        }
+    }
+}
+
+partial fn hm_infer_bin_same(a: KExpr, b: KExpr, exp: KType, locals: Map<Str, KType>, st: HmState) -> (KExpr, KExpr, KType, HmState) {
+    let (tv, st0) = hm_fresh(st);
+    let st1 = hm_unify(tv, exp, st0);
+    let (a2, _, st2) = hm_infer_expr(a, tv, locals, st1);
+    let (b2, _, st3) = hm_infer_expr(b, tv, locals, st2);
+    (a2, b2, tv, st3)
+}
+
+partial fn hm_infer_cmp(a: KExpr, b: KExpr, exp: KType, locals: Map<Str, KType>, st: HmState) -> (KExpr, KExpr, KType, HmState) {
+    let (tv, st0) = hm_fresh(st);
+    let st1 = hm_unify(KType::Bool, exp, st0);
+    let (a2, _, st2) = hm_infer_expr(a, tv, locals, st1);
+    let (b2, _, st3) = hm_infer_expr(b, tv, locals, st2);
+    (a2, b2, KType::Bool, st3)
+}
+
+partial fn hm_infer_bool_bin(a: KExpr, b: KExpr, exp: KType, locals: Map<Str, KType>, st: HmState) -> (KExpr, KExpr, KType, HmState) {
+    let st1 = hm_unify(KType::Bool, exp, st);
+    let (a2, _, st2) = hm_infer_expr(a, KType::Bool, locals, st1);
+    let (b2, _, st3) = hm_infer_expr(b, KType::Bool, locals, st2);
+    (a2, b2, KType::Bool, st3)
+}
+
+partial fn hm_infer_expr(e: KExpr, exp: KType, locals: Map<Str, KType>, st: HmState) -> (KExpr, KType, HmState) {
+    match e {
+        KExpr::IntLit(n) => {
+            let (tv, st0) = hm_fresh(st);
+            (KExpr::FixedLit(tv, n), tv, hm_unify(tv, exp, st0))
+        },
+        KExpr::HexLit(h) => {
+            let (tv, st0) = hm_fresh(st);
+            (KExpr::FixedLit(tv, hex_integer(h)), tv, hm_unify(tv, exp, st0))
+        },
+        KExpr::Neg(KExpr::IntLit(n)) => {
+            let (tv, st0) = hm_fresh(st);
+            (KExpr::FixedLit(tv, 0 - n), tv, hm_unify(tv, exp, st0))
+        },
+        KExpr::Neg(KExpr::HexLit(h)) => {
+            let (tv, st0) = hm_fresh(st);
+            (KExpr::FixedLit(tv, 0 - hex_integer(h)), tv, hm_unify(tv, exp, st0))
+        },
+        KExpr::FixedLit(t, n) => (e, t, hm_unify(t, exp, st)),
+        KExpr::Unit => (e, KType::Unit, hm_unify(KType::Unit, exp, st)),
+        KExpr::BoolTrue | KExpr::BoolFalse => (e, KType::Bool, hm_unify(KType::Bool, exp, st)),
+        KExpr::StrLit(_) => (e, KType::Str, hm_unify(KType::Str, exp, st)),
+        KExpr::FloatLit(s) => {
+            let t = if Str::ends_with(s, "f32") {
+                KType::F32
+            } else if Str::ends_with(s, "f64") {
+                KType::F64
+            } else {
+                KType::Any
+            };
+            (e, t, hm_unify(t, exp, st))
+        },
+        KExpr::Unconstrained(t) => (e, t, hm_unify(t, exp, st)),
+        KExpr::Var(n) => match Map::get(locals, n) {
+            Option::Some(t) => (e, t, hm_unify(t, exp, st)),
+            Option::None => match Map::get(st.consts, n) {
+                Option::Some(t) => (e, t, hm_unify(t, exp, st)),
+                Option::None => {
+                    let (tv, st0) = hm_fresh(st);
+                    (e, tv, hm_unify(tv, exp, st0))
+                },
+            },
+        },
+        KExpr::Block(b) => {
+            let (b2, t, st1) = hm_infer_block(b, exp, locals, st);
+            (KExpr::Block(b2), t, st1)
+        },
+        KExpr::Tuple(first, rest) => {
+            let exp_parts = match hm_resolve(exp, st.subst) {
+                KType::Tuple(a, rs) => [a] ++ type_list_vec(rs),
+                _ => [],
+            };
+            let (es2, ts, st1) = hm_infer_tuple([first] ++ rest, exp_parts, locals, st, [], []);
+            let tt = hm_tuple(ts);
+            let st2 = hm_unify(tt, exp, st1);
+            match es2 {
+                [h, t @ ..] => (KExpr::Tuple(h, t), tt, st2),
+                [] => (e, tt, st2),
+            }
+        },
+        KExpr::List(elems) => {
+            let (etv, st0) = hm_fresh(st);
+            let lty = hm_generic("List", [etv]);
+            let st1 = hm_unify(lty, exp, st0);
+            let (es2, st2) = hm_infer_list_elems(elems, etv, lty, locals, st1, []);
+            (KExpr::List(es2), lty, st2)
+        },
+        KExpr::StructLit(sn, fs) => {
+            let tps = Map::get_or(st.env.type_params, sn, []);
+            let (pmap, st0) = hm_fresh_param_map(tps, Map::empty(), st);
+            let decls = List::map(Map::get_or(st.env.struct_fields, sn, []), |fd| match fd {
+                KFieldDecl::Field(fnm, fty) => KFieldDecl::Field(fnm, hm_subst_params(fty, pmap)),
+            });
+            let sty = if List::len(tps) == 0 {
+                KType::Named(sn)
+            } else {
+                hm_generic(sn, List::map(tps, |tp| Map::get_or(pmap, tp, KType::Any)))
+            };
+            let st1 = hm_unify(sty, exp, st0);
+            let (fs2, st2) = hm_infer_field_inits(fs, decls, sty, locals, st1, []);
+            (KExpr::StructLit(sn, fs2), sty, st2)
+        },
+        KExpr::QualStruct(en, vn, fs) => {
+            let tps = Map::get_or(st.env.type_params, en, []);
+            let (pmap, st0) = hm_fresh_param_map(tps, Map::empty(), st);
+            let decls = List::map(variant_field_decls(en, vn, st.env), |fd| match fd {
+                KFieldDecl::Field(fnm, fty) => KFieldDecl::Field(fnm, hm_subst_params(fty, pmap)),
+            });
+            let ety = if List::len(tps) == 0 {
+                KType::Named(en)
+            } else {
+                hm_generic(en, List::map(tps, |tp| Map::get_or(pmap, tp, KType::Any)))
+            };
+            let st1 = hm_unify(ety, exp, st0);
+            let (fs2, st2) = hm_infer_field_inits(fs, decls, ety, locals, st1, []);
+            (KExpr::QualStruct(en, vn, fs2), ety, st2)
+        },
+        KExpr::QualPath(en, vn) => if en == "Option" && vn == "None" {
+            let (tv, st0) = hm_fresh(st);
+            let ot = hm_generic("Option", [tv]);
+            (e, ot, hm_unify(ot, exp, st0))
+        } else {
+            let tps = Map::get_or(st.env.type_params, en, []);
+            let (pmap, st0) = hm_fresh_param_map(tps, Map::empty(), st);
+            let ety = if List::len(tps) == 0 {
+                KType::Named(en)
+            } else {
+                hm_generic(en, List::map(tps, |tp| Map::get_or(pmap, tp, KType::Any)))
+            };
+            (e, ety, hm_unify(ety, exp, st0))
+        },
+        KExpr::QualCall(ns, op, args) => {
+            let (a2, rt, st1) = hm_infer_qual_call(ns, op, args, exp, locals, st);
+            (KExpr::QualCall(ns, op, a2), rt, st1)
+        },
+        KExpr::Call(name, args) => {
+            let (a2, rt, st1) = hm_infer_call(name, args, exp, locals, st);
+            (KExpr::Call(name, a2), rt, st1)
+        },
+        KExpr::Pipe(a, KExpr::QualCall(ns, op, args)) => {
+            let (a2, rt, st1) = hm_infer_qual_call(ns, op, [a] ++ args, exp, locals, st);
+            (KExpr::QualCall(ns, op, a2), rt, st1)
+        },
+        KExpr::Pipe(a, KExpr::Call(name, args)) => {
+            let (a2, rt, st1) = hm_infer_call(name, [a] ++ args, exp, locals, st);
+            (KExpr::Call(name, a2), rt, st1)
+        },
+        KExpr::Pipe(a, KExpr::Var(name)) => {
+            let (a2, rt, st1) = hm_infer_call(name, [a], exp, locals, st);
+            (KExpr::Call(name, a2), rt, st1)
+        },
+        KExpr::Pipe(a, KExpr::QualPath(ns, op)) => {
+            let (a2, rt, st1) = hm_infer_qual_call(ns, op, [a], exp, locals, st);
+            (KExpr::QualCall(ns, op, a2), rt, st1)
+        },
+        KExpr::Field(base, f) => {
+            let (bt, st0) = hm_fresh(st);
+            let (b2, bty, st1) = hm_infer_expr(base, bt, locals, st0);
+            let ft = match hm_resolve(bty, st1.subst) {
+                KType::Named(sn) => match field_type(Map::get_or(st1.env.struct_fields, sn, []), f) {
+                    Option::Some(t) => t,
+                    Option::None => KType::Any,
+                },
+                KType::Generic(sn, args) => match field_type(Map::get_or(st1.env.struct_fields, sn, []), f) {
+                    Option::Some(t) => hm_subst_params(t, hm_zip_params(Map::get_or(st1.env.type_params, sn, []), type_list_vec(args), Map::empty())),
+                    Option::None => KType::Any,
+                },
+                _ => KType::Any,
+            };
+            (KExpr::Field(b2, f), ft, hm_unify(ft, exp, st1))
+        },
+        KExpr::Index(base, idx) => {
+            let (bt, st0) = hm_fresh(st);
+            let (b2, bty, st1) = hm_infer_expr(base, bt, locals, st0);
+            let et = if idx >= 0 {
+                match hm_resolve(bty, st1.subst) {
+                    KType::Tuple(a, rest) => match List::get([a] ++ type_list_vec(rest), Int::to_u64(idx)) {
+                        Option::Some(t) => t,
+                        Option::None => KType::Any,
+                    },
+                    _ => KType::Any,
+                }
+            } else {
+                KType::Any
+            };
+            (KExpr::Index(b2, idx), et, hm_unify(et, exp, st1))
+        },
+        KExpr::Try(inner) => {
+            let (it, st0) = hm_fresh(st);
+            let (i2, ity, st1) = hm_infer_expr(inner, it, locals, st0);
+            let rt = match hm_resolve(ity, st1.subst) {
+                KType::Generic("Option", args) | KType::Generic("Result", args) => match type_list_vec(args) {
+                    [t, ..] => t,
+                    [] => KType::Any,
+                },
+                _ => KType::Any,
+            };
+            (KExpr::Try(i2), rt, hm_unify(rt, exp, st1))
+        },
+        KExpr::IsPat(base, pat) => {
+            let (bt, st0) = hm_fresh(st);
+            let (b2, bty, st1) = hm_infer_expr(base, bt, locals, st0);
+            let (_, st2) = hm_bind_pat(pat, bty, locals, st1);
+            (KExpr::IsPat(b2, pat), KType::Bool, hm_unify(KType::Bool, exp, st2))
+        },
+        KExpr::Neg(x) => {
+            let (tv, st0) = hm_fresh(st);
+            let st1 = hm_unify(tv, exp, st0);
+            let (x2, _, st2) = hm_infer_expr(x, tv, locals, st1);
+            (KExpr::Neg(x2), tv, st2)
+        },
+        KExpr::Not(x) => {
+            let st1 = hm_unify(KType::Bool, exp, st);
+            let (x2, _, st2) = hm_infer_expr(x, KType::Bool, locals, st1);
+            (KExpr::Not(x2), KType::Bool, st2)
+        },
+        KExpr::Add(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Add(a2, b2), t, s)
+        },
+        KExpr::Sub(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Sub(a2, b2), t, s)
+        },
+        KExpr::Mul(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Mul(a2, b2), t, s)
+        },
+        KExpr::Div(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Div(a2, b2), t, s)
+        },
+        KExpr::Rem(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Rem(a2, b2), t, s)
+        },
+        KExpr::Shl(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Shl(a2, b2), t, s)
+        },
+        KExpr::Shr(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Shr(a2, b2), t, s)
+        },
+        KExpr::BitAnd(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::BitAnd(a2, b2), t, s)
+        },
+        KExpr::BitXor(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::BitXor(a2, b2), t, s)
+        },
+        KExpr::BitOr(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::BitOr(a2, b2), t, s)
+        },
+        KExpr::Concat(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bin_same(a, b, exp, locals, st);
+            (KExpr::Concat(a2, b2), t, s)
+        },
+        KExpr::Eq(a, b) => {
+            let (a2, b2, t, s) = hm_infer_cmp(a, b, exp, locals, st);
+            (KExpr::Eq(a2, b2), t, s)
+        },
+        KExpr::Ne(a, b) => {
+            let (a2, b2, t, s) = hm_infer_cmp(a, b, exp, locals, st);
+            (KExpr::Ne(a2, b2), t, s)
+        },
+        KExpr::Lt(a, b) => {
+            let (a2, b2, t, s) = hm_infer_cmp(a, b, exp, locals, st);
+            (KExpr::Lt(a2, b2), t, s)
+        },
+        KExpr::Le(a, b) => {
+            let (a2, b2, t, s) = hm_infer_cmp(a, b, exp, locals, st);
+            (KExpr::Le(a2, b2), t, s)
+        },
+        KExpr::Gt(a, b) => {
+            let (a2, b2, t, s) = hm_infer_cmp(a, b, exp, locals, st);
+            (KExpr::Gt(a2, b2), t, s)
+        },
+        KExpr::Ge(a, b) => {
+            let (a2, b2, t, s) = hm_infer_cmp(a, b, exp, locals, st);
+            (KExpr::Ge(a2, b2), t, s)
+        },
+        KExpr::And(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bool_bin(a, b, exp, locals, st);
+            (KExpr::And(a2, b2), t, s)
+        },
+        KExpr::Or(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bool_bin(a, b, exp, locals, st);
+            (KExpr::Or(a2, b2), t, s)
+        },
+        KExpr::Implies(a, b) => {
+            let (a2, b2, t, s) = hm_infer_bool_bin(a, b, exp, locals, st);
+            (KExpr::Implies(a2, b2), t, s)
+        },
+        KExpr::If(KCondExpr::Wrap(cond), tb, else_opt) => {
+            let (c2, _, st1) = hm_infer_expr(cond, KType::Bool, locals, st);
+            let (rt, st2) = hm_fresh(st1);
+            let st3 = hm_unify(rt, exp, st2);
+            let (tb2, _, st4) = hm_infer_block(tb, rt, locals, st3);
+            let (el2, st5) = match else_opt {
+                Option::Some(el) => {
+                    let (elx, _, s5) = hm_infer_expr(el, rt, locals, st4);
+                    (Option::Some(elx), s5)
+                },
+                Option::None => (Option::None, hm_unify(rt, KType::Unit, st4)),
+            };
+            (KExpr::If(KCondExpr::Wrap(c2), tb2, el2), rt, st5)
+        },
+        KExpr::Match(KCondExpr::Wrap(scrut), arms) => {
+            let (stv, st0) = hm_fresh(st);
+            let (s2, _, st1) = hm_infer_expr(scrut, stv, locals, st0);
+            let (rtv, st2) = hm_fresh(st1);
+            let st3 = hm_unify(rtv, exp, st2);
+            let (arms2, st4) = hm_infer_arms(arms, stv, rtv, locals, st3, []);
+            (KExpr::Match(KCondExpr::Wrap(s2), arms2), rtv, st4)
+        },
+        KExpr::Let(p, ann, rhs, body) => {
+            let (vty, st0) = match ann {
+                Option::Some(t) => (t, st),
+                Option::None => hm_fresh(st),
+            };
+            let (rhs2, _, st1) = hm_infer_expr(rhs, vty, locals, st0);
+            let (ls1, st2) = hm_bind_pat(p, vty, locals, st1);
+            let (b2, bt, st3) = hm_infer_expr(body, exp, ls1, st2);
+            (KExpr::Let(p, ann, rhs2, b2), bt, st3)
+        },
+        KExpr::Forall(v, xs, body) => {
+            let (et, st0) = hm_fresh(st);
+            let st1 = match Map::get(locals, xs) {
+                Option::Some(xt) => hm_unify(xt, hm_generic("List", [et]), st0),
+                Option::None => st0,
+            };
+            let (b2, _, st2) = hm_infer_expr(body, KType::Bool, Map::insert(locals, v, et), st1);
+            (KExpr::Forall(v, xs, b2), KType::Bool, hm_unify(KType::Bool, exp, st2))
+        },
+        KExpr::Exists(v, xs, body) => {
+            let (et, st0) = hm_fresh(st);
+            let st1 = match Map::get(locals, xs) {
+                Option::Some(xt) => hm_unify(xt, hm_generic("List", [et]), st0),
+                Option::None => st0,
+            };
+            let (b2, _, st2) = hm_infer_expr(body, KType::Bool, Map::insert(locals, v, et), st1);
+            (KExpr::Exists(v, xs, b2), KType::Bool, hm_unify(KType::Bool, exp, st2))
+        },
+        _ => (e, KType::Any, st),
+    }
+}
+
+partial fn hm_apply_block(b: KBlock, subst: Map<Str, KType>) -> KBlock {
+    match b {
+        KBlock::Empty => KBlock::Empty,
+        KBlock::Tail(e) => KBlock::Tail(hm_apply_expr(e, subst)),
+        KBlock::ExprSeq(e, rest) => KBlock::ExprSeq(hm_apply_expr(e, subst), hm_apply_block(rest, subst)),
+        KBlock::StmtSeq(KStmt::Let(p, ann, rhs), rest) => KBlock::StmtSeq(KStmt::Let(p, ann, hm_apply_expr(rhs, subst)), hm_apply_block(rest, subst)),
+        KBlock::StmtSeq(KStmt::Requires(c), rest) => KBlock::StmtSeq(KStmt::Requires(hm_apply_expr(c, subst)), hm_apply_block(rest, subst)),
+        KBlock::StmtSeq(KStmt::Expr(e), rest) => KBlock::StmtSeq(KStmt::Expr(hm_apply_expr(e, subst)), hm_apply_block(rest, subst)),
+        KBlock::StmtSeq(KStmt::Discard(e), rest) => KBlock::StmtSeq(KStmt::Discard(hm_apply_expr(e, subst)), hm_apply_block(rest, subst)),
+        KBlock::StmtSeq(KStmt::Emit(e), rest) => KBlock::StmtSeq(KStmt::Emit(hm_apply_expr(e, subst)), hm_apply_block(rest, subst)),
+    }
+}
+
+partial fn hm_apply_expr(e: KExpr, subst: Map<Str, KType>) -> KExpr {
+    match e {
+        KExpr::FixedLit(t, n) => {
+            let rt = hm_resolve(t, subst);
+            if fixed_integer(rt) {
+                KExpr::FixedLit(rt, n)
+            } else {
+                KExpr::IntLit(n)
+            }
+        },
+        KExpr::Block(b) => KExpr::Block(hm_apply_block(b, subst)),
+        KExpr::Tuple(a, rest) => KExpr::Tuple(hm_apply_expr(a, subst), List::map(rest, |x| hm_apply_expr(x, subst))),
+        KExpr::List(es) => KExpr::List(List::map(es, |el| match el {
+            KListElem::Expr(x) => KListElem::Expr(hm_apply_expr(x, subst)),
+            KListElem::Spread(x) => KListElem::Spread(hm_apply_expr(x, subst)),
+        })),
+        KExpr::StructLit(sn, fs) => KExpr::StructLit(sn, List::map(fs, |f| match f {
+            KFieldInit::Init(n, x) => KFieldInit::Init(n, hm_apply_expr(x, subst)),
+            KFieldInit::Spread(x) => KFieldInit::Spread(hm_apply_expr(x, subst)),
+            KFieldInit::Shorthand(n) => KFieldInit::Shorthand(n),
+        })),
+        KExpr::QualStruct(en, vn, fs) => KExpr::QualStruct(en, vn, List::map(fs, |f| match f {
+            KFieldInit::Init(n, x) => KFieldInit::Init(n, hm_apply_expr(x, subst)),
+            KFieldInit::Spread(x) => KFieldInit::Spread(hm_apply_expr(x, subst)),
+            KFieldInit::Shorthand(n) => KFieldInit::Shorthand(n),
+        })),
+        KExpr::Call(n, args) => KExpr::Call(n, List::map(args, |x| hm_apply_expr(x, subst))),
+        KExpr::QualCall(ns, op, args) => KExpr::QualCall(ns, op, List::map(args, |x| hm_apply_expr(x, subst))),
+        KExpr::Field(b, f) => KExpr::Field(hm_apply_expr(b, subst), f),
+        KExpr::Index(b, i) => KExpr::Index(hm_apply_expr(b, subst), i),
+        KExpr::Try(x) => KExpr::Try(hm_apply_expr(x, subst)),
+        KExpr::IsPat(b, p) => KExpr::IsPat(hm_apply_expr(b, subst), p),
+        KExpr::Neg(x) => KExpr::Neg(hm_apply_expr(x, subst)),
+        KExpr::Not(x) => KExpr::Not(hm_apply_expr(x, subst)),
+        KExpr::Add(a, b) => KExpr::Add(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Sub(a, b) => KExpr::Sub(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Mul(a, b) => KExpr::Mul(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Div(a, b) => KExpr::Div(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Rem(a, b) => KExpr::Rem(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Shl(a, b) => KExpr::Shl(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Shr(a, b) => KExpr::Shr(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::BitAnd(a, b) => KExpr::BitAnd(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::BitXor(a, b) => KExpr::BitXor(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::BitOr(a, b) => KExpr::BitOr(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Concat(a, b) => KExpr::Concat(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Eq(a, b) => KExpr::Eq(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Ne(a, b) => KExpr::Ne(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Lt(a, b) => KExpr::Lt(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Le(a, b) => KExpr::Le(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Gt(a, b) => KExpr::Gt(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Ge(a, b) => KExpr::Ge(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::And(a, b) => KExpr::And(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Or(a, b) => KExpr::Or(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Implies(a, b) => KExpr::Implies(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::Pipe(a, b) => KExpr::Pipe(hm_apply_expr(a, subst), hm_apply_expr(b, subst)),
+        KExpr::If(KCondExpr::Wrap(c), tb, el) => KExpr::If(
+            KCondExpr::Wrap(hm_apply_expr(c, subst)),
+            hm_apply_block(tb, subst),
+            match el {
+                Option::Some(x) => Option::Some(hm_apply_expr(x, subst)),
+                Option::None => Option::None,
+            },
+        ),
+        KExpr::Match(KCondExpr::Wrap(s), arms) => KExpr::Match(
+            KCondExpr::Wrap(hm_apply_expr(s, subst)),
+            List::map(arms, |arm| match arm {
+                KMatchArm::Arm(p, g, b) => KMatchArm::Arm(
+                    p,
+                    match g {
+                        Option::Some(gb) => Option::Some(hm_apply_block(gb, subst)),
+                        Option::None => Option::None,
+                    },
+                    hm_apply_expr(b, subst),
+                ),
+            }),
+        ),
+        KExpr::Lambda(ps, b) => KExpr::Lambda(ps, hm_apply_expr(b, subst)),
+        KExpr::Forall(v, xs, b) => KExpr::Forall(v, xs, hm_apply_expr(b, subst)),
+        KExpr::Exists(v, xs, b) => KExpr::Exists(v, xs, hm_apply_expr(b, subst)),
+        KExpr::Let(p, ann, rhs, b) => KExpr::Let(p, ann, hm_apply_expr(rhs, subst), hm_apply_expr(b, subst)),
+        _ => e,
+    }
+}
+
+fn hm_resolve_block_root(b: KBlock, exp: KType, locals: Map<Str, KType>, env: CheckEnv, consts: Map<Str, KType>) -> KBlock {
+    let st0 = new HmState { next: 0, subst: Map::empty(), env: env, consts: consts };
+    let (b1, _, st1) = hm_infer_block(b, exp, locals, st0);
+    hm_apply_block(b1, st1.subst)
+}
+
+fn hm_resolve_expr_root(e: KExpr, exp: KType, locals: Map<Str, KType>, env: CheckEnv, consts: Map<Str, KType>) -> KExpr {
+    let st0 = new HmState { next: 0, subst: Map::empty(), env: env, consts: consts };
+    let (e1, _, st1) = hm_infer_expr(e, exp, locals, st0);
+    hm_apply_expr(e1, st1.subst)
+}
+
+fn hm_fn_locals(ps: List<KParam>) -> Map<Str, KType> {
+    List::fold(ps, Map::empty(), |acc, p| match p {
+        KParam::Param(n, t) => Map::insert(acc, n, t),
+    })
+}
+
+fn hm_resolve_attrs(attrs: List<KAttr>, ls: Map<Str, KType>, env: CheckEnv, consts: Map<Str, KType>) -> List<KAttr> {
+    List::map(attrs, |a| match a {
+        KAttr::Decreases(e) => KAttr::Decreases(hm_resolve_expr_root(e, KType::Any, ls, env, consts)),
+        other => other,
+    })
+}
+
+fn hm_resolve_fn(f: KFnDecl, env: CheckEnv, consts: Map<Str, KType>) -> KFnDecl {
+    match f {
+        KFnDecl::Fn(attrs, n, tps, ps, rt, req, body) => {
+            let ls = hm_fn_locals(ps);
+            let attrs2 = hm_resolve_attrs(attrs, ls, env, consts);
+            let req2 = match req {
+                Option::Some(r) => Option::Some(hm_resolve_expr_root(r, KType::Bool, ls, env, consts)),
+                Option::None => Option::None,
+            };
+            KFnDecl::Fn(attrs2, n, tps, ps, rt, req2, hm_resolve_block_root(body, rt, ls, env, consts))
+        },
+        KFnDecl::PartialFn(attrs, n, tps, ps, rt, req, body) => {
+            let ls = hm_fn_locals(ps);
+            let attrs2 = hm_resolve_attrs(attrs, ls, env, consts);
+            let req2 = match req {
+                Option::Some(r) => Option::Some(hm_resolve_expr_root(r, KType::Bool, ls, env, consts)),
+                Option::None => Option::None,
+            };
+            KFnDecl::PartialFn(attrs2, n, tps, ps, rt, req2, hm_resolve_block_root(body, rt, ls, env, consts))
+        },
+        KFnDecl::TransparentFn(attrs, n, tps, ps, rt, req, body) => {
+            let ls = hm_fn_locals(ps);
+            let attrs2 = hm_resolve_attrs(attrs, ls, env, consts);
+            let req2 = match req {
+                Option::Some(r) => Option::Some(hm_resolve_expr_root(r, KType::Bool, ls, env, consts)),
+                Option::None => Option::None,
+            };
+            KFnDecl::TransparentFn(attrs2, n, tps, ps, rt, req2, hm_resolve_block_root(body, rt, ls, env, consts))
+        },
+        KFnDecl::TransparentPartialFn(attrs, n, tps, ps, rt, req, body) => {
+            let ls = hm_fn_locals(ps);
+            let attrs2 = hm_resolve_attrs(attrs, ls, env, consts);
+            let req2 = match req {
+                Option::Some(r) => Option::Some(hm_resolve_expr_root(r, KType::Bool, ls, env, consts)),
+                Option::None => Option::None,
+            };
+            KFnDecl::TransparentPartialFn(attrs2, n, tps, ps, rt, req2, hm_resolve_block_root(body, rt, ls, env, consts))
+        },
+    }
+}
+
+partial fn hm_resolve_item(it: KTopItem, env: CheckEnv, consts: Map<Str, KType>) -> KTopItem {
+    match it {
+        KTopItem::Pub(inner) => KTopItem::Pub(hm_resolve_item(inner, env, consts)),
+        KTopItem::Const(n, ty, val) => KTopItem::Const(n, ty, hm_resolve_expr_root(val, ty, Map::empty(), env, consts)),
+        KTopItem::Fn(fd) => KTopItem::Fn(hm_resolve_fn(fd, env, consts)),
+        other => other,
+    }
+}
+
+fn hm_resolve_program(prog: KProgram, env: CheckEnv, consts: Map<Str, KType>) -> KProgram {
+    let KProgram::Program(items, tests) = prog;
+    let items2 = List::map(items, |it| hm_resolve_item(it, env, consts));
+    let tests2 = List::map(tests, |t| match t {
+        KTestDecl::Test(n, binds, body) => KTestDecl::Test(n, binds, hm_resolve_block_root(body, KType::Any, Map::empty(), env, consts)),
+    });
+    KProgram::Program(items2, tests2)
+}
+
 pub fn lower_program_typed(checked: KChecked) -> Result<CoreProgram, Str> {
-    let KProgram::Program(items, tests) = checked.prog;
-    let (consts, const_types) = collect_consts(items, Set::empty(), Map::empty());
+    let KProgram::Program(raw_items, _) = checked.prog;
+    let (consts, const_types) = collect_consts(raw_items, Set::empty(), Map::empty());
+    let KProgram::Program(items, tests) = hm_resolve_program(checked.prog, checked.env, const_types);
     let base = new LowerCtx {
         vars: Map::empty(),
         types: const_types,
@@ -2232,4 +3592,24 @@ test typed_lowering_refusals {
     assert(lower_kayo_to_core_typed("fn f() -> U8 { true }") == Result::Err("type-mismatch"));
     assert(lower_kayo_to_core_typed("effect H { fn h(x: Int) -> Int; } test t { 1 }") == Result::Err("unsupported:hook"));
     assert(lower_kayo_to_core_typed("fn f() -> U8 { let g = |x| x; 1 }") == Result::Err("unsupported:lambda"))
+}
+
+test typed_lowering_hm_unification {
+    let add = core_x("U8", Node::Binary("Add", "U8", core_var("U8", 1), core_var("U8", 0)));
+    let want = CoreProgram::Program(
+        [],
+        [],
+        [CoreFn::Fn(
+            "f",
+            "false",
+            [],
+            [Param::Arg(VarId::Id(0), CoreTy::Atom("U8"))],
+            CoreTy::Atom("U8"),
+            MaybeExpr::Absent,
+            MaybeExpr::Absent,
+            core_x("U8", Node::Let(CorePat::Bind(VarId::Id(1)), CoreTy::Atom("Unknown"), core_num("U8", 1), add)),
+        )],
+        [],
+    );
+    assert(lower_kayo_to_core_typed("fn f(y: U8) -> U8 { let x = 1; x + y }") == Result::Ok(want))
 }

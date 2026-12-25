@@ -1845,6 +1845,7 @@ impl V2Package {
     /// fuel, and refinements whose machines cannot be lowered into a `Sem`.
     #[expect(
         clippy::too_many_lines,
+        clippy::large_stack_frames,
         reason = "v2 Lean package assembly walks Spec/Impl/Refinement layers in one pass"
     )]
     pub fn from_core(core: &CoreProgram, name: &str) -> Result<Self, LangError> {
@@ -1858,6 +1859,7 @@ impl V2Package {
         };
         super::machine::refuse_const_generic_laws(core)?;
         super::reserved::refuse_reserved_binders(core)?;
+        check_v2_supported(core)?;
         let types = TypeCtx::from_core(core);
         let order = crate::lang::analyze::world2_order(core)?;
         let mut planned = types.clone();
@@ -1998,6 +2000,25 @@ impl V2Package {
     }
 }
 
+/// Fail closed on Core IR constructs that `kayo2lean` v2 does not lower yet.
+/// (Crash refinements are rejected in [`sem::lower`], which covers both [`V2Package::from_core`]
+/// and [`refinement_challenge`].)
+fn check_v2_supported(core: &CoreProgram) -> Result<(), LangError> {
+    if let Some(g) = core.grammars.first() {
+        return Err(error(format!(
+            "kayo2lean v2 does not lower grammar `{}` yet",
+            g.name
+        )));
+    }
+    if let Some(m) = core.mappings.first() {
+        return Err(error(format!(
+            "kayo2lean v2 does not lower mapping `{}` yet",
+            m.name
+        )));
+    }
+    crate::lang::backend::check_backend_call_targets(core, "lean", false)
+}
+
 /// `src` without the `@[expose]` attributes the v1 function lowering puts at the start of a
 /// declaration line: v2 decides exposure per section. String literals of the v1 lowering escape
 /// newlines, so a line can only start with the attribute, never with string contents.
@@ -2115,6 +2136,17 @@ fn check_transparent_refs(
 
 fn plausible_types(core: &CoreProgram) -> Vec<V2Plausible> {
     let mut out = Vec::new();
+    if super::needs_builtin_span(core) {
+        out.push(V2Plausible::Struct {
+            name: "Span".to_owned(),
+            fields: vec![
+                "start".to_owned(),
+                "end".to_owned(),
+                "line".to_owned(),
+                "col".to_owned(),
+            ],
+        });
+    }
     for e in &core.enums {
         if e.variants
             .iter()
@@ -3244,6 +3276,200 @@ refinement PlainRefinesDoor : Plain => Door {
             strip_expose_attrs(src),
             "def f : String := \"@[expose] kept\"\n  def g := 1\n"
         );
+    }
+
+    #[test]
+    fn grammars_mappings_and_crash_refinements_fail_closed_in_v2() {
+        let grammar_src = r#"
+pub enum Tok { Word(Str) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    WordTok: Str = "[a-z]+",
+}
+pub grammar G : Lex <-> Tok {
+    Tok {
+        WordTok(w) <-> Tok::Word(w);
+    }
+}
+pub transparent fn parse_ok(s: Str) -> Bool {
+    match G_parse_str(s) { Option::Some(_) => true, Option::None => false }
+}
+"#;
+        let err = spec_of(grammar_src)
+            .expect_err("grammar must fail closed in v2")
+            .to_string();
+        assert!(err.contains("does not lower grammar `G` yet"), "{err}");
+
+        let mapping_src = r"
+pub enum Op { Stop, Add }
+pub mapping M : U8 <-> Op {
+    0 <-> Op::Stop,
+    1 <-> Op::Add,
+}
+pub transparent fn dec(b: U8) -> Option<Op> { M_decode(b) }
+";
+        let err = spec_of(mapping_src)
+            .expect_err("mapping must fail closed in v2")
+            .to_string();
+        assert!(err.contains("does not lower mapping `M` yet"), "{err}");
+
+        let crash_src = r"
+abi Kv { rule get() -> U8; }
+machine Disk {
+    tapes { d: U8, }
+    rule read() -> U8 { d: v, } where { v }
+    rule power_loss(f: U8) { d: _ => f, }
+    rule faults() -> List<U8> { d: v, } where { [v] }
+    rule sync() { d: v => v, }
+}
+machine Spec : Kv {
+    tapes { v: U8, }
+    rule get() -> U8 { v: x, } where { x }
+}
+machine Impl : Kv {
+    tapes { disk: Disk, }
+    rule get() -> U8 { disk: d => d1, } where { let (d1, res) = d.read(); res }
+}
+refinement R : Impl => Spec {
+    observes = { get };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.faults;
+        barrier = disk.sync;
+    };
+}
+";
+        let crash_core = crate::lang::elaborate_spec(crash_src).expect("elaborate crash");
+        let sliced = crash_core
+            .try_slice(
+                &[(crate::lang::core_ir::DeclNamespace::Refinement, "R".to_owned())],
+                crate::lang::slice::SliceProfile::Lean,
+            )
+            .expect("slice crash refinement");
+        let err = V2Package::from_core(&sliced, "CrashPkg")
+            .expect_err("crash refinement must fail closed in v2")
+            .to_string();
+        assert!(
+            err.contains("does not lower crash refinement `R` yet"),
+            "{err}"
+        );
+    }
+
+    fn assert_lake_builds_spec_and_gen(pkg: &V2Package, name: &str) {
+        if !crate::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_v2_package(pkg, &opts(true), dir.path()).expect("write v2 package");
+        let spec_mod = format!("{name}.Spec");
+        let gen_mod = format!("{name}.Gen");
+        let out = kayo_process::run(
+            &super::super::audit::lake_command()
+                .args(["build", &spec_mod, &gen_mod])
+                .current_dir(dir.path()),
+        )
+        .expect("run lake build");
+        assert!(
+            out.status.success(),
+            "lake build {spec_mod} {gen_mod} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn builtin_span_is_emitted_only_when_referenced() {
+        let with_span = r"
+pub struct Diag {
+    span: Span,
+    message: Str,
+}
+pub transparent fn diag_end(d: Diag) -> U64 {
+    d.span.end
+}
+law diag_end_eq: forall d: Diag. diag_end(d) == d.span.end;
+";
+        let core = crate::lang::elaborate_spec(with_span).expect("elaborate Diag");
+        let pkg = V2Package::from_core(&core, "DiagPkg").expect("Span struct lowers in v2");
+        let emitted = emit_v2_package(&pkg, &opts(true)).expect("emit DiagPkg with Gen");
+        let by_path: BTreeMap<&str, &str> = emitted
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.contents.as_str()))
+            .collect();
+        let spec = by_path["DiagPkg/Spec.lean"];
+        assert!(spec.contains("structure Span where\n"), "{spec}");
+        assert!(spec.contains("  «end» : UInt64\n"), "{spec}");
+        assert!(spec.contains("instance : KayoCanon Span"), "{spec}");
+        let gen_src = by_path["DiagPkg/Gen.lean"];
+        let span_pos = gen_src
+            .find("instance : KayoPlausible.Arbitrary DiagPkg.Span")
+            .expect("Gen.lean must emit Arbitrary Span");
+        let diag_pos = gen_src
+            .find("instance : KayoPlausible.Arbitrary DiagPkg.Diag")
+            .expect("Gen.lean must emit Arbitrary Diag");
+        assert!(
+            span_pos < diag_pos,
+            "Arbitrary Span must precede Arbitrary Diag:\n{gen_src}"
+        );
+        assert_lake_builds_spec_and_gen(&pkg, "DiagPkg");
+
+        let without_span =
+            "pub struct Plain { x: U64 }\npub transparent fn f(p: Plain) -> U64 { p.x }\n";
+        let plain_spec = spec_of(without_span).expect("plain struct lowers");
+        assert!(
+            !plain_spec.contains("structure Span where"),
+            "Span must not be emitted when unused:\n{plain_spec}"
+        );
+    }
+
+    #[test]
+    fn law_only_span_and_user_enum_span_build_cleanly_in_v2() {
+        let law_only_span = "law sp: forall s: Span, x: U64. x == x;\n";
+        let law_core = crate::lang::elaborate_spec(law_only_span).expect("elaborate law Span");
+        let law_pkg = V2Package::from_core(&law_core, "LawSpanPkg").expect("law Span lowers");
+        let law_emitted = emit_v2_package(&law_pkg, &opts(true)).expect("emit LawSpanPkg");
+        let law_by_path: BTreeMap<&str, &str> = law_emitted
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.contents.as_str()))
+            .collect();
+        assert!(
+            law_by_path["LawSpanPkg/Spec.lean"].contains("structure Span where\n"),
+            "law-only Span binder must emit builtin Span"
+        );
+        assert!(
+            law_by_path["LawSpanPkg/Gen.lean"]
+                .contains("instance : KayoPlausible.Arbitrary LawSpanPkg.Span"),
+            "law-only Span binder must emit Arbitrary Span"
+        );
+
+        let user_enum_span = r"
+pub enum Span { A, B }
+pub transparent fn same_span(o: Span) -> Bool { o == o }
+law sp: forall o: Span. same_span(o) == same_span(o);
+";
+        let enum_core = crate::lang::elaborate_spec(user_enum_span).expect("elaborate enum Span");
+        let enum_pkg = V2Package::from_core(&enum_core, "SpanEnumPkg").expect("enum Span lowers");
+        let enum_emitted = emit_v2_package(&enum_pkg, &opts(true)).expect("emit SpanEnumPkg");
+        let enum_by_path: BTreeMap<&str, &str> = enum_emitted
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.contents.as_str()))
+            .collect();
+        assert!(
+            !enum_by_path["SpanEnumPkg/Spec.lean"].contains("structure Span where"),
+            "user enum Span must suppress builtin struct Span"
+        );
+        assert_eq!(
+            enum_by_path["SpanEnumPkg/Gen.lean"]
+                .matches("Arbitrary SpanEnumPkg.Span")
+                .count(),
+            1,
+            "user enum Span must get exactly one Arbitrary instance:\n{}",
+            enum_by_path["SpanEnumPkg/Gen.lean"]
+        );
+        assert_lake_builds_spec_and_gen(&enum_pkg, "SpanEnumPkg");
     }
 }
 

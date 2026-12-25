@@ -545,3 +545,11 @@ test fresh_boots_match_the_initial_spec {
     assert(read_leak_abs(read_leak_boot(Map::empty()).put(7), next));
     assert(war_abs(war_boot(Map::empty()).put(7).resume(), next))
 }
+
+test spec_put_ten {
+    KvSpec::init({ val: 0 }).put(10)
+}
+
+test spec_put_twenty_get {
+    KvSpec::init({ val: 0 }).put(20).get()
+}

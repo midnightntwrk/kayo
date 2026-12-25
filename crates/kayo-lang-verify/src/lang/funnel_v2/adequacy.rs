@@ -135,19 +135,63 @@ pub fn q0_observation_collapse(
     ))
 }
 
+fn expr_is_closed(e: &Expr) -> bool {
+    if matches!(e, Expr::Var(_, _) | Expr::Try { .. }) {
+        return false;
+    }
+    let mut closed = true;
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        if closed && !expr_is_closed(child) {
+            closed = false;
+        }
+    });
+    closed
+}
+
+fn collect_closed_rule_args(
+    e: &Expr,
+    trace_ty: &crate::lang::core_ir::CoreTy,
+    method: &str,
+    arity: usize,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<Vec<Expr>>,
+) {
+    if let Expr::MethodCall {
+        base,
+        method: m,
+        args,
+        result_ty,
+    } = e
+        && m == method
+        && args.len() == arity
+        && (base.ty() == trace_ty || result_ty == trace_ty)
+        && args.iter().all(expr_is_closed)
+    {
+        let key = format!("{args:?}");
+        if seen.insert(key) {
+            out.push(args.clone());
+        }
+    }
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        collect_closed_rule_args(child, trace_ty, method, arity, seen, out);
+    });
+}
+
 /// Projects every specification witness of `refinement_name` through its `observes` set by real
 /// `CoreEval` runs.
 ///
 /// A witness is a named `test` whose body is a `Trace` of the specification machine. Its full
-/// outcome is the final step (tapes, state, event). Each observed query rule is evaluated on that
-/// trace in a probe program where the rule also emits its return value, and the emitted event is
-/// the observation; an observed rule without a return value is observed by its final event.
+/// outcome is the final step (tapes, state, event). Each observed rule is evaluated on that trace
+/// in a probe program where the rule also emits its return value, and the emitted event is the
+/// observation; an observed rule without a return value is observed by its final event.
+/// Parameterized observed rules project using every distinct closed argument tuple seen calling
+/// that rule across the `Trace<SpecMachine>` witnesses.
 ///
 /// # Errors
 ///
 /// Fails closed when the refinement or its specification machine is unknown, when there is no
-/// witness trace, when an observed member is not an input-free rule of the machine, or when an
-/// evaluation is incomplete.
+/// witness trace, when an observed member is not a rule of the machine, when a parameterized
+/// observed rule has no closed witness call arguments, or when an evaluation is incomplete.
 #[expect(
     clippy::too_many_lines,
     reason = "resolves the observed rules, builds one probe program, and renders every witness"
@@ -171,29 +215,6 @@ pub fn collect_q0_observations(
             format!("specification machine `{machine}` is not declared"),
         ));
     };
-    let mut observed = Vec::new();
-    for o in &r.observes {
-        let Some(ri) = core.machines[mi]
-            .rules
-            .iter()
-            .position(|rule| &rule.name == o)
-        else {
-            return Err(fail(
-                BlameTarget::SpecContract,
-                format!("observed member `{o}` is not a rule of `{machine}`"),
-            ));
-        };
-        let rule = &core.machines[mi].rules[ri];
-        if rule.input.is_some() || !rule.extra_inputs.is_empty() {
-            return Err(fail(
-                BlameTarget::SpecContract,
-                format!(
-                    "observed rule `{machine}::{o}` takes inputs; Q0 cannot project it without a witness argument"
-                ),
-            ));
-        }
-        observed.push((ri, o.clone()));
-    }
     let trace_ty = CoreTy::Trace(MachineRef::plain(machine.to_owned()));
     let witnesses: Vec<_> = core
         .tests
@@ -209,6 +230,40 @@ pub fn collect_q0_observations(
             ),
         ));
     }
+    let mut observed: Vec<(usize, String, Vec<Vec<Expr>>)> = Vec::new();
+    for o in &r.observes {
+        let Some(ri) = core.machines[mi]
+            .rules
+            .iter()
+            .position(|rule| &rule.name == o)
+        else {
+            return Err(fail(
+                BlameTarget::SpecContract,
+                format!("observed member `{o}` is not a rule of `{machine}`"),
+            ));
+        };
+        let rule = &core.machines[mi].rules[ri];
+        let arity = usize::from(rule.input.is_some()) + rule.extra_inputs.len();
+        let arg_lists = if arity == 0 {
+            vec![Vec::new()]
+        } else {
+            let mut seen = BTreeSet::new();
+            let mut lists = Vec::new();
+            for w in &witnesses {
+                collect_closed_rule_args(&w.body, &trace_ty, o, arity, &mut seen, &mut lists);
+            }
+            if lists.is_empty() {
+                return Err(fail(
+                    BlameTarget::SpecContract,
+                    format!(
+                        "observed rule `{machine}::{o}` takes inputs, and no `Trace<{machine}>` witness calls `{o}` with closed arguments for Q0 projection"
+                    ),
+                ));
+            }
+            lists
+        };
+        observed.push((ri, o.clone(), arg_lists));
+    }
     let step = |base: Expr| Expr::Field {
         base: Box::new(base),
         field: "last".to_owned(),
@@ -217,7 +272,7 @@ pub fn collect_q0_observations(
     let probe = core
         .try_reseal(|d| {
             let m = &mut d.machines[mi];
-            for (ri, _) in &observed {
+            for (ri, _, _) in &observed {
                 let rule = &mut m.rules[*ri];
                 if let Some(ret) = rule.ret_expr.clone()
                     && !rule
@@ -234,16 +289,22 @@ pub fn collect_q0_observations(
                 whole.name = format!("{}#outcome", w.name);
                 whole.body = step(w.body.clone());
                 tests.push(whole);
-                for (_, o) in &observed {
-                    let mut t = (*w).clone();
-                    t.name = format!("{}#{o}", w.name);
-                    t.body = step(Expr::MethodCall {
-                        base: Box::new(w.body.clone()),
-                        method: o.clone(),
-                        args: Vec::new(),
-                        result_ty: trace_ty.clone(),
-                    });
-                    tests.push(t);
+                for (_, o, arg_lists) in &observed {
+                    for (ai, call_args) in arg_lists.iter().enumerate() {
+                        let mut t = (*w).clone();
+                        t.name = if call_args.is_empty() {
+                            format!("{}#{o}", w.name)
+                        } else {
+                            format!("{}#{o}#{ai}", w.name)
+                        };
+                        t.body = step(Expr::MethodCall {
+                            base: Box::new(w.body.clone()),
+                            method: o.clone(),
+                            args: call_args.clone(),
+                            result_ty: trace_ty.clone(),
+                        });
+                        tests.push(t);
+                    }
                 }
             }
             d.tests = tests;
@@ -278,10 +339,23 @@ pub fn collect_q0_observations(
     };
     let mut samples = Vec::new();
     for w in &witnesses {
-        let spec_outcome = render(&format!("{}#outcome", w.name), false)?;
+        let outcome_name = format!("{}#outcome", w.name);
+        if matches!(outcomes.get(&outcome_name), Some(EvalOutcome::Refused(_))) {
+            continue;
+        }
+        let spec_outcome = render(&outcome_name, false)?;
         let mut parts = Vec::new();
-        for (_, o) in &observed {
-            parts.push(format!("{o}={}", render(&format!("{}#{o}", w.name), true)?));
+        for (_, o, arg_lists) in &observed {
+            for (ai, call_args) in arg_lists.iter().enumerate() {
+                if call_args.is_empty() {
+                    parts.push(format!("{o}={}", render(&format!("{}#{o}", w.name), true)?));
+                } else {
+                    parts.push(format!(
+                        "{o}#{ai}={}",
+                        render(&format!("{}#{o}#{ai}", w.name), true)?
+                    ));
+                }
+            }
         }
         samples.push(ObservationSample {
             case: w.name.clone(),
@@ -1961,5 +2035,175 @@ pub fn run_adequacy_gates(inputs: &AdequacyInputs<'_>) -> AdequacyReport {
             results,
             binding: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod q0_param_tests {
+    use super::{collect_q0_observations, q0_observation_collapse};
+
+    #[test]
+    fn q0_projects_parameterized_observed_rules_from_witness_calls() {
+        let src = r"
+abi Kv {
+    rule put(v: U8);
+    rule get() -> U8;
+}
+machine Spec : Kv {
+    tapes { val: U8, }
+    rule put(v: U8) { val: _ => v, }
+    rule get() -> U8 { val: v, } where { v }
+}
+machine Impl : Kv {
+    tapes { val: U8, }
+    rule put(v: U8) { val: _ => v, }
+    rule get() -> U8 { val: v, } where { v }
+}
+refinement Good : Impl => Spec {
+    observes = { put, get };
+}
+refinement Collapse : Impl => Spec {
+    observes = { put };
+}
+test w1 { Spec::init({ val: 0 }).put(10) }
+test w2 { Spec::init({ val: 0 }).put(20) }
+";
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        let good = collect_q0_observations(&core, "Good").expect("Good collects Q0");
+        assert_eq!(good.len(), 2);
+        q0_observation_collapse(&core, "Good", &good).expect("Good passes Q0");
+
+        let collapse = collect_q0_observations(&core, "Collapse").expect("Collapse collects Q0");
+        assert!(
+            q0_observation_collapse(&core, "Collapse", &collapse).is_err(),
+            "put alone collapses distinct states"
+        );
+    }
+
+    #[test]
+    fn q0_fails_closed_when_parameterized_rule_has_no_closed_witness_call() {
+        let src = r"
+abi Kv {
+    rule put(v: U8);
+    rule get() -> U8;
+}
+machine Spec : Kv {
+    tapes { val: U8, }
+    rule put(v: U8) { val: _ => v, }
+    rule get() -> U8 { val: v, } where { v }
+}
+machine Impl : Kv {
+    tapes { val: U8, }
+    rule put(v: U8) { val: _ => v, }
+    rule get() -> U8 { val: v, } where { v }
+}
+refinement R : Impl => Spec {
+    observes = { put, get };
+}
+test w1 {
+    let x: U8 = 10;
+    Spec::init({ val: 0 }).put(x)
+}
+";
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        let err = collect_q0_observations(&core, "R")
+            .expect_err("non-closed arg must fail closed")
+            .to_string();
+        assert!(
+            err.contains("no `Trace<Spec>` witness calls `put` with closed arguments"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn q0_keeps_all_witness_arg_tuples_independent_of_test_order() {
+        use std::fmt::Write as _;
+        let header = r"
+abi Sel {
+    rule set(v: U8);
+    rule sel(k: U8) -> Bool;
+}
+machine Spec : Sel {
+    tapes { val: U8, }
+    rule set(v: U8) { val: _ => v, }
+    rule sel(k: U8) -> Bool { val: v, } where { k == 9 && v == 2 }
+}
+machine Impl : Sel {
+    tapes { val: U8, }
+    rule set(v: U8) { val: _ => v, }
+    rule sel(k: U8) -> Bool { val: v, } where { k == 9 && v == 2 }
+}
+refinement R : Impl => Spec {
+    observes = { sel };
+}
+";
+        let mut tests_forward = String::new();
+        for i in 0..10 {
+            let _ = writeln!(
+                tests_forward,
+                "test w_{i} {{ Spec::init({{ val: 1 }}).sel({i}) }}"
+            );
+        }
+        tests_forward.push_str("test w_hi { Spec::init({ val: 2 }).sel(9) }\n");
+
+        let mut tests_reverse = String::from("test w_hi { Spec::init({ val: 2 }).sel(9) }\n");
+        for i in (0..10).rev() {
+            let _ = writeln!(
+                tests_reverse,
+                "test w_{i} {{ Spec::init({{ val: 1 }}).sel({i}) }}"
+            );
+        }
+
+        for (label, body) in [("forward", tests_forward), ("reverse", tests_reverse)] {
+            let core =
+                crate::lang::elaborate_spec(&format!("{header}{body}")).expect("elaborate");
+            let samples = collect_q0_observations(&core, "R").expect("collect Q0");
+            q0_observation_collapse(&core, "R", &samples)
+                .unwrap_or_else(|e| panic!("{label}: Q0 must pass regardless of order: {e}"));
+        }
+    }
+
+    #[test]
+    fn q0_excludes_refused_witnesses_so_they_cannot_mask_collapse() {
+        let src = r"
+abi Kv {
+    rule put(v: U8);
+    rule get() -> U8;
+    rule chk(k: U8);
+}
+machine Spec : Kv {
+    tapes { val: U8, }
+    rule put(v: U8) { val: _ => v, }
+    rule get() -> U8 { val: v, } where { v }
+    rule chk(k: U8) { val: v => v, } where { requires k == v; }
+}
+machine Impl : Kv {
+    tapes { val: U8, }
+    rule put(v: U8) { val: _ => v, }
+    rule get() -> U8 { val: v, } where { v }
+    rule chk(k: U8) { val: v => v, } where { requires k == v; }
+}
+refinement Collapse : Impl => Spec {
+    observes = { put };
+}
+refinement Good : Impl => Spec {
+    observes = { put, get };
+}
+test w1 { Spec::init({ val: 0 }).put(10) }
+test w2 { Spec::init({ val: 0 }).put(20) }
+test bad_chk { Spec::init({ val: 2 }).chk(9) }
+";
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        let collapse = collect_q0_observations(&core, "Collapse").expect("collect Collapse");
+        assert_eq!(collapse.len(), 2, "refused witness must be excluded");
+        assert!(
+            q0_observation_collapse(&core, "Collapse", &collapse).is_err(),
+            "refused witness must not mask collapsing put-only projection"
+        );
+
+        let good = collect_q0_observations(&core, "Good").expect("collect Good");
+        assert_eq!(good.len(), 2);
+        q0_observation_collapse(&core, "Good", &good)
+            .expect("valid witnesses still pass non-collapsing projection");
     }
 }
