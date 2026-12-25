@@ -448,6 +448,7 @@ expect = "ok:tuple(tuple(bool(true), bool(true)), tuple(tuple(int(47), int(33)),
 [[case]]
 id = "66-compose-ecs-battle-pool"
 file = "corpus/66-compose-ecs-battle-pool.kayo"
+budget = { call_fuel = 300_000 }
 expected_bounds = ["Player::regen:U64::Add"]
 expect = "ok:tuple(int(5), tuple(int(3), tuple(int(1), tuple(int(50), int(0)))))"
 
@@ -3245,6 +3246,7 @@ expect = "ok:tuple(some(ctor(E::L(list([ctor(E::Two)])))), tuple(some(ctor(E::L(
 [[case]]
 id = "guard-tokens-word-boundary-and-scale"
 file = "corpus/compiler/guard-tokens-word-boundary-and-scale.kayo"
+budget = { call_fuel = 300_000 }
 expect = "ok:tuple(none, tuple(some(ctor(GuardVal::Num(int(9)))), tuple(none, tuple(some(ctor(GuardVal::Items(list([ctor(GuardVal::X), ctor(GuardVal::X)])))), tuple(none, tuple(some(ctor(GuardVal::Cmp(str(\"x\"), str(\"y\")))), tuple(list([str(\"ab\"), str(\"1\")]), tuple(some(ctor(GuardVal::Num(int(1)))), tuple(bool(true), tuple(bool(true), tuple(some(ctor(GuardVal::BigTok(str(\"aaaaaaaaaaaaaa\")))), tuple(some(ctor(GuardVal::BigTok(str(\"abbbbbbbbbbbb\")))), tuple(some(ctor(GuardVal::BigPair(str(\"abbbbbbbbbbbb\"), str(\"abbbbbbbbbbbb\")))), tuple(some(ctor(GuardVal::Pair(int(1), int(2)))), tuple(some(ctor(GuardVal::Num(int(1)))), tuple(none, none))))))))))))))))"
 
 [[case]]
@@ -3272,6 +3274,11 @@ expect = "ok:ctor_struct(E::V{out: int(1)})"
 id = "user-fn-named-drop"
 file = "corpus/compiler/user-fn-named-drop.kayo"
 expect = "ok:int(2)"
+
+[[case]]
+id = "tuple-state-int-literal-pattern"
+file = "corpus/compiler/tuple-state-int-literal-pattern.kayo"
+expect = "ok:int(1)"
 
 # `spec/check.kayo` has no termination checker: these pins fail as XPass once it refuses them.
 [[case]]

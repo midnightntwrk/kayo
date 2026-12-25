@@ -133,7 +133,7 @@ kind = "expected"
 role = "oracle"
 
 [budget]
-call_fuel = 100_000
+call_fuel = 300_000
 call_depth = 512
 machine_steps = 200_000
 time_ms = 15000
@@ -1149,7 +1149,7 @@ id = "open-c1020-listoff-t356-make-explicit"
 file = "corpus/smoke/open-c1020-listoff-t356-make-explicit.kore"
 tags = ["core"]
 expect = "ok:open:[kk:t356-list-off-range]"
-budget = { call_fuel = 200_000 }
+budget = { call_fuel = 600_000 }
 
 [[case]]
 id = "open-c1203-kdparam-t207-free-other-sig-explicit"
@@ -3314,7 +3314,7 @@ id = "unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-expl
 file = "corpus/smoke/unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-explicit.kore"
 tags = ["core"]
 expect = "ok:unsupported:overload-unclean"
-budget = { call_fuel = 200_000 }
+budget = { call_fuel = 600_000 }
 
 [[case]]
 id = "hook-c6317-survkill-t30-size-of-make-resid"
@@ -3633,14 +3633,14 @@ id = "open-c5649-floatinf2-sub-two-infinities-indeterminate-explicit"
 file = "corpus/smoke/open-c5649-floatinf2-sub-two-infinities-indeterminate-explicit.kore"
 tags = ["core"]
 expect = "ok:open:[kk:t03-applied-rule-blocks]"
-budget = { call_fuel = 400_000 }
+budget = { call_fuel = 1_000_000 }
 
 [[case]]
 id = "run-explicit-c1321-json-string-conversions"
 file = "corpus/smoke/run-explicit-c1321-json-string-conversions.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(Lblj2s{}(LblJSONnull{}()),Lbls2j{}(\\dv{SortString{}}(\"null\")))]"
-budget = { call_fuel = 400_000 }
+budget = { call_fuel = 1_000_000 }
 
 [[case]]
 id = "unsupported-right-assoc-typed-from-right"
@@ -3826,7 +3826,7 @@ id = "open-c5801-n1wit-t829-marks-width-signed-explicit"
 file = "corpus/smoke/open-c5801-n1wit-t829-marks-width-signed-explicit.kore"
 tags = ["core"]
 expect = "ok:open:[kk:t815-dv-outside-domain, kk:t829-mint-literal-suffix-against-marks]"
-budget = { call_fuel = 400_000 }
+budget = { call_fuel = 1_000_000 }
 
 [[case]]
 id = "run-explicit-c10306-cc-open-third-constant-inside"

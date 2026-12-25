@@ -1,0 +1,10 @@
+machine M {
+    states { Start, Busy(U8), terminal Done }
+    tapes { x: U8 }
+    rule go: Start -> Busy(7) { x: n => n }
+    rule fin: Busy(7) -> Done { x: n => n }
+}
+
+test tuple_state_int_literal_pattern {
+    M::run({ x: 1 }).last.tapes.x
+}
