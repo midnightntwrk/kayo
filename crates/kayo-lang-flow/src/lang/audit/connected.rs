@@ -14,8 +14,8 @@ use kayo_lang_eval::lang::core_eval::{
     eval_program_all_tests_with_rich_coverage,
 };
 use kayo_lang_verify::lang::campaign::{
-    CampaignFreshness, CampaignKind, CampaignStatus, canonical_project_id,
-    inspect_campaign_freshness,
+    CampaignFreshness, CampaignFreshnessRow, CampaignKind, CampaignRequirements, CampaignStatus,
+    canonical_project_id, inspect_campaign_freshness,
 };
 use kayo_lang_verify::lang::funnel_v2::{
     CtClaim, GateId, GateResult, MutationScope, StageOutcome, collect_q0_observations,
@@ -599,6 +599,20 @@ fn attach_crash_gaps(
     }
 }
 
+fn campaign_gap_action(policy: &CampaignRequirements, row: &CampaignFreshnessRow) -> String {
+    let invalid = policy
+        .for_kind(row.kind)
+        .is_some_and(|r| r.policy_error(row.kind).is_some());
+    if invalid {
+        format!(
+            "Correct `adapter` of `{}` under `[hillclimb.campaigns]`",
+            row.kind.as_str()
+        )
+    } else {
+        format!("Run `{}` to record a fresh CAS receipt", row.command_hint)
+    }
+}
+
 /// Computes which exploratory campaigns apply to `core` and attaches read-only CAS freshness rows
 /// (plus a strict `campaigns` scorecard row when `[hillclimb.campaigns]` gates any campaign).
 #[expect(
@@ -712,7 +726,7 @@ pub(super) fn attach_campaign_freshness(
                 id: format!("campaign::{}", row.kind.as_str()),
                 file: Some(target_display.to_owned()),
                 summary: msg,
-                action: format!("Run `{}` to record a fresh CAS receipt", row.command_hint),
+                action: campaign_gap_action(&flow_meta.audit.campaigns, row),
             });
         }
     }
@@ -1206,6 +1220,101 @@ cliffs = { max_exponent_tenths = 15 }
         assert_eq!(cliffs_row.freshness, CampaignFreshness::Fresh);
         assert!(cliffs_row.holds, "{:?}", cliffs_row.violations);
         assert!(after.axes.iter().any(|a| a.key == "campaigns" && a.passed == 1 && a.failed == 0));
+    }
+
+    #[test]
+    fn gated_fuzz_requires_a_receipt_of_the_declared_adapter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = r"
+machine Counter {
+    tapes { n: U64 }
+    rule tick() { n: v => v + 1 }
+}
+test t { Counter::init({ n: 0 }) }
+";
+        std::fs::write(dir.path().join("spec.kayo"), spec).expect("write spec");
+        let manifest = dir.path().join("hillclimb.toml");
+        let declare = |adapter: &str| {
+            let text = format!(
+                r#"
+[spec]
+entry = "spec.kayo"
+
+[[subject]]
+kind = "core-eval"
+
+[hillclimb.campaigns]
+fuzz = {{ adapter = "{adapter}" }}
+"#
+            );
+            std::fs::write(&manifest, text).expect("write manifest");
+        };
+        let cache = MemoryCache::new();
+        let objects = ObjectOptions {
+            cache: Some(&cache),
+            ..ObjectOptions::default()
+        };
+        let audit = || run_audit_with_objects(&manifest, &fast_opts(), &objects).expect("audit");
+        let digest = crate::lang::elaborate_spec(spec)
+            .expect("elaborate")
+            .semantic_digest
+            .clone();
+        let record = |adapter: &str| {
+            let receipt = CampaignReceipt {
+                schema: CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+                kind: CampaignKind::Fuzz,
+                spec_world1_digest: digest.clone(),
+                subject_or_adapter: Some(adapter.to_owned()),
+                status: CampaignStatus::Clean,
+                trials: Some(1),
+                steps: Some(1),
+                seed: Some(0),
+                max_exponent_tenths: None,
+                crash_depth: None,
+                summary: "0 findings".to_owned(),
+                findings_preview: Vec::new(),
+                recorded_at_unix: 1_700_000_000,
+            };
+            record_campaign_receipt(
+                &cache,
+                detect_external_tools(),
+                &canonical_project_id(&manifest),
+                &receipt,
+            )
+            .expect("record receipt");
+        };
+        let action = |report: &AuditReport| {
+            report
+                .gaps
+                .iter()
+                .find(|g| g.id == "campaign::fuzz")
+                .map(|g| g.action.clone())
+        };
+
+        declare("wasm");
+        record("native");
+        let other = audit();
+        assert!(!other.gate_ok);
+        let run = action(&other).expect("fuzz gap");
+        assert!(run.starts_with("Run") && run.contains("--adapter"), "{run}");
+
+        record("wasm");
+        let own = audit();
+        assert_eq!(action(&own), None);
+        assert!(
+            own.campaigns
+                .iter()
+                .any(|c| c.kind == CampaignKind::Fuzz && c.gated && c.holds)
+        );
+
+        declare("core-eval");
+        let invalid = audit();
+        assert!(!invalid.gate_ok);
+        let correct = action(&invalid).expect("fuzz gap");
+        assert!(
+            correct.contains("[hillclimb.campaigns]") && !correct.starts_with("Run"),
+            "{correct}"
+        );
     }
 
     #[test]
