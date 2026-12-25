@@ -124,6 +124,9 @@ fn encode_enum(
 }
 
 fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<String> {
+    if let TypeExpr::MachineStates(inner, _) = ty {
+        return encode_val_lean(core, val, inner);
+    }
     match (val, ty) {
         (Val::Unit, TypeExpr::Unit) => Some("()".to_owned()),
         (Val::Bool(b), TypeExpr::Bool) => Some(if *b { "true" } else { "false" }.to_owned()),

@@ -358,6 +358,7 @@ fn record(core: &CoreProgram, fields: &BTreeMap<String, Val>) -> Result<String, 
 fn encoder(ty: &TypeExpr) -> String {
     match ty {
         TypeExpr::List(t) => format!("(valList ∘ encodeList {})", encoder(t)),
+        TypeExpr::MachineStates(t, _) => encoder(t),
         TypeExpr::Option(t) => format!("(encodeOption {})", encoder(t)),
         TypeExpr::Result(ok, err) => format!("(encodeExcept {} {})", encoder(ok), encoder(err)),
         TypeExpr::Tuple(a, b, ..) => format!("(encodePair {} {})", encoder(a), encoder(b)),
@@ -445,7 +446,9 @@ instance : Faithful {ty} where
 
     fn data(&mut self, core: &CoreProgram, t: &TypeExpr) -> Result<(), LangError> {
         match t {
-            TypeExpr::List(a) | TypeExpr::Option(a) => self.data(core, a)?,
+            TypeExpr::List(a) | TypeExpr::Option(a) | TypeExpr::MachineStates(a, _) => {
+                self.data(core, a)?;
+            }
             TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
                 self.data(core, a)?;
                 self.data(core, b)?;

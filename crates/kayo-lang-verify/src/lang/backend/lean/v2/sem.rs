@@ -772,6 +772,7 @@ impl<'a> Wf<'a> {
                 }
                 None => self.of(&TypeExpr::List(m.clone()), t)?,
             },
+            TypeExpr::MachineStates(a, _) => self.of(a, t)?,
             TypeExpr::Option(a) => {
                 let x = self.var();
                 self.of(a, &x)?
@@ -844,7 +845,9 @@ impl<'a> Wf<'a> {
     fn reaches_collection(&self, ty: &TypeExpr, seen: &mut Vec<TypeExpr>) -> bool {
         match ty {
             TypeExpr::Map(..) | TypeExpr::Set(..) | TypeExpr::Pool(..) => true,
-            TypeExpr::Option(a) | TypeExpr::List(a) => self.reaches_collection(a, seen),
+            TypeExpr::Option(a) | TypeExpr::List(a) | TypeExpr::MachineStates(a, _) => {
+                self.reaches_collection(a, seen)
+            }
             TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, _) => {
                 self.reaches_collection(a, seen) || self.reaches_collection(b, seen)
             }

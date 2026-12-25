@@ -922,7 +922,8 @@ fn collect_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => {
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => {
             collect_named_types(t, out);
         }
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
@@ -943,6 +944,7 @@ fn lean_tape_group_type(ty: &TypeExpr, core: &CoreProgram) -> String {
             lean_tape_group_type(k, core),
             lean_tape_group_type(v, core)
         ),
+        TypeExpr::MachineStates(t, _) => lean_tape_group_type(t, core),
         TypeExpr::Option(t) => format!("(Option {})", lean_tape_group_type(t, core)),
         TypeExpr::List(t) => format!("(List {})", lean_tape_group_type(t, core)),
         TypeExpr::Tuple(a, b, ..) => format!(
@@ -1893,6 +1895,8 @@ pub(super) fn match_nat_type(
         return;
     }
     match (pattern, actual) {
+        (TypeExpr::MachineStates(p, _), a) => match_nat_type(p, a, nats, solution),
+        (p, TypeExpr::MachineStates(a, _)) => match_nat_type(p, a, nats, solution),
         (TypeExpr::Named(p, ps), TypeExpr::Named(a, as_)) if p == a && ps.len() == as_.len() => {
             for (p, a) in ps.iter().zip(as_) {
                 match_nat_type(p, a, nats, solution);
@@ -1919,6 +1923,8 @@ pub(super) fn match_type_params(
     solution: &mut BTreeMap<String, TypeExpr>,
 ) {
     match (pattern, actual) {
+        (TypeExpr::MachineStates(p, _), a) => match_type_params(p, a, params, solution),
+        (p, TypeExpr::MachineStates(a, _)) => match_type_params(p, a, params, solution),
         (TypeExpr::Named(p, ps), _) if ps.is_empty() && params.contains(p) => {
             solution.entry(p.clone()).or_insert_with(|| actual.clone());
         }

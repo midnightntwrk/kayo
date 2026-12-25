@@ -632,6 +632,9 @@ impl Traversal<'_> {
     }
     fn apply(&mut self, t: &TypeExpr, a: &str, b: &str) -> String {
         let mut deps = BTreeSet::new();
+        if let TypeExpr::MachineStates(inner, _) = t {
+            return self.apply(inner, a, b);
+        }
         collect_named_types(t, &mut deps);
         if !self.scc.iter().any(|n| deps.contains(*n)) {
             return match self.kind {
