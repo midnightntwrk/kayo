@@ -117,7 +117,12 @@ expect = "refused:int-overflow"
 [[case]]
 id = "100-str-and-u256-stdlib"
 file = "corpus/100-str-and-u256-stdlib.core"
-expect = "ok:tuple(tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\")))))))), tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\"))))))))))"
+expect = "ok:tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\"))))))))"
+
+[[case]]
+id = "100b-u256-and-int-to-str-stdlib"
+file = "corpus/100b-u256-and-int-to-str-stdlib.core"
+expect = "ok:tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\")))))))))"
 
 [[case]]
 id = "106-match-exhaustive-structural"
@@ -660,6 +665,11 @@ file = "corpus/const-nat-generics.core"
 expect = "ok:int(7)"
 
 [[case]]
+id = "refuse-unbound-const-param"
+file = "corpus/refuse-unbound-const-param.core"
+expect = "refused:unbound-const-param"
+
+[[case]]
 id = "123-fw-widths-sext-and-shifts"
 file = "corpus/123-fw-widths-sext-and-shifts.core"
 expect = "ok:tuple(tuple(tuple(tuple(int(15), int(31)), tuple(int(63), int(255))), tuple(tuple(int(5), int(5)), int(255))), tuple(tuple(tuple(int(128), int(255)), int(224)), tuple(tuple(none, none), int(0))))"
@@ -831,7 +841,7 @@ rules = ["fn::patterns", "fn::fields_match", "fn::assign", "fn::project"]
 id = "str-bytes"
 category = "Data"
 description = "Slice strings and bytes, return optional lookups and round-trip big-endian U256 values"
-cases = ["41-u256-arith-and-bytes", "100-str-and-u256-stdlib", "operations"]
+cases = ["41-u256-arith-and-bytes", "100-str-and-u256-stdlib", "100b-u256-and-int-to-str-stdlib", "operations"]
 rules = ["fn::builtin", "fn::opt_text", "fn::opt_byte", "fn::byte", "fn::index"]
 
 [[obligation]]
