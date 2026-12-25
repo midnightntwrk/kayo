@@ -103,8 +103,8 @@ pub(super) struct External {
     defs: BTreeMap<DeclKey, DefDigest>,
     /// Canonical names in the library of the declarations of this package.
     names: BTreeMap<LocalKey, String>,
-    /// Identifiers that the generated modules declare.
-    declared: names::Declared,
+    /// Origins of the identifiers that the generated modules declare.
+    emitted: names::Emitted,
 }
 
 /// Library root of an emitted package and the packages that it imports.
@@ -259,7 +259,7 @@ impl LeanLayout {
             .map(|id| (id.as_str(), names::package_names(core, id)))
             .collect();
         for (id, text) in project.imported_text() {
-            let (package, module) = QualKey::split_module_id(id);
+            let (package, _) = QualKey::split_module_id(id);
             let Some(external) = self.externals.get(package) else {
                 continue;
             };
@@ -267,15 +267,15 @@ impl LeanLayout {
                 .externals
                 .iter()
                 .filter(|(other, _)| *other != package)
-                .map(|(_, other)| &other.declared)
+                .map(|(_, other)| &other.emitted)
                 .collect();
             let exports = Exports {
                 namespace: external.root.namespace(),
                 names: &external.names,
-                declared: &external.declared,
+                emitted: &external.emitted,
             };
             imported
-                .insert(module, text, &here[package], &exports, &others)
+                .insert(text, project.emitted(), &here[package], &exports, &others)
                 .map_err(|name| external.refusal(&name, "has no counterpart in that package"))?;
         }
         for (id, text) in project.imported_text() {
@@ -328,7 +328,7 @@ impl External {
                     .collect(),
             ),
             names: names::package_names(&core, QualKey::ROOT_PKG),
-            declared: names::declared(&text),
+            emitted: project.into_emitted(),
             defs: core.digest_table().defs,
             dependencies: layout
                 .externals
@@ -562,6 +562,35 @@ mod tests {
         );
         assert!(sources.contains("KayoSpec.LibSpec.LIMIT_m4util"), "{sources}");
         assert!(summary.theorem_names.contains(&"mode_is_imported".to_owned()));
+    }
+
+    #[test]
+    fn an_identifier_of_one_function_can_end_with_the_name_of_another() {
+        // `kayo_go_step` is the dispatcher step of `go`, and not an identifier of `step`.
+        let ws = Workspace::new(true);
+        let go = "partial fn go(n: Int) -> Int { if n <= 0 { 0 } else { go(n - 1) } }\n";
+        ws.write(
+            "lib/main.kayo",
+            &format!("import util::{{run}};\n{go}pub partial fn all(n: Int) -> Int {{ go(run(n)) }}\n"),
+        );
+        ws.write(
+            "lib/util.kayo",
+            &format!(
+                "{go}pub fn step(n: Int) -> Int {{ n + 1 }}\n\
+                 pub partial fn run(n: Int) -> Int {{ go(step(n)) }}\n"
+            ),
+        );
+        ws.write(
+            "app/main.kayo",
+            "import lib_pkg::util::{run, step};\n\
+             pub partial fn deep(n: Int) -> Int { run(step(n)) }\n",
+        );
+        ws.emit("lib", "LibSpec").unwrap();
+        ws.emit("app", "Spec").unwrap();
+        assert!(!ws.sources().contains("kayo_go"), "{}", ws.sources());
+        let dir = ws.0.path().join("app/lean");
+        let mode = audit::Mode::Audit { paranoid: false };
+        audit::run_with_policy(&dir, mode, &audit::AuditPolicy::default()).unwrap();
     }
 
     #[test]

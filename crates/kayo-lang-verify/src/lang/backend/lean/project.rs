@@ -3,7 +3,7 @@
 
 use super::cdc::{CdcBounds, CdcUnit, cdc_shard_units, unit_digest};
 use super::layout::{External, ExternalModule, GENERATED, LeanLayout, SpecRoot};
-use super::names::{self, Binders, ImportedNames};
+use super::names::{self, Binders, Declared, Emitted, ImportedNames};
 use super::{
     BackendOutput, CoreProgram, EmittedFile, LangError, LeanBackend, LeanProfile, LeanUnsupported,
     check_lean_support, emit_lean_test_main,
@@ -243,6 +243,7 @@ pub(super) struct Project<'l> {
     equations: BTreeMap<String, Vec<EquationUnit>>,
     files: BTreeMap<String, String>,
     main: String,
+    emitted: Emitted,
     imported: ImportedNames,
 }
 impl<'l> Project<'l> {
@@ -295,6 +296,42 @@ impl<'l> Project<'l> {
             .chain(equations)
             .filter(|(id, _)| self.external(id).is_some())
             .map(|(id, text)| (id.as_str(), text.as_str()))
+    }
+
+    /// Record the origins of the identifiers of the emitted text `text`. See [`Emitted::record`].
+    pub fn record(&mut self, text: &Declared, ns: Ns, name: &str, roles: names::Roles) {
+        self.emitted.record(text, &(ns, name.to_owned()), "", roles);
+    }
+
+    /// [`Self::record`] for the function `name`, which can be an operation of a mapping.
+    pub fn record_function(
+        &mut self,
+        core: &CoreProgram,
+        text: &Declared,
+        name: &str,
+        roles: names::Roles,
+    ) {
+        for operation in ["_decode", "_encode"] {
+            let mapping = name.strip_suffix(operation);
+            if let Some(mapping) = core.mappings.iter().find(|m| Some(m.name.as_str()) == mapping) {
+                let key = (Ns::Mapping, mapping.name.clone());
+                self.emitted.record(text, &key, operation, roles);
+                return;
+            }
+        }
+        self.record(text, Ns::Value, name, roles);
+    }
+
+    pub fn record_fixed(&mut self, text: &str) {
+        self.emitted.record_fixed(text);
+    }
+
+    pub const fn emitted(&self) -> &Emitted {
+        &self.emitted
+    }
+
+    pub fn into_emitted(self) -> Emitted {
+        self.emitted
     }
 
     pub fn has_types(&self, id: &str) -> bool {
