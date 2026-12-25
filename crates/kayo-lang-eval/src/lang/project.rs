@@ -8,7 +8,7 @@ use crate::lang::core_eval::{
     EvalOutcome, eval_program_all_tests_with_grammar_coverage, eval_program_with_wasm_hooks,
 };
 use crate::lang::core_ir::CoreProgram;
-use crate::lang::load_and_elaborate_with_overrides;
+use crate::lang::{LoadMode, load_and_elaborate_with_mode};
 use crate::lang::span::LangError;
 use kayo_hooks::tape::{HookCallRepro, HookCassette, TapeMismatch};
 use kayo_hooks::{GuestPoolConfig, SharedHookTape, TapeDecodeError, TapeMode, WasmHookRuntime};
@@ -64,12 +64,57 @@ pub fn load_ide_project(path: &Path) -> Result<LoadedProject, LangError> {
     load_entry(manifest, &entry_path, &BTreeMap::new())
 }
 
+/// Load a named tool entry declared under `[tools]` in `kayo.toml` using [`LoadMode::Tool`],
+/// granting access to `[dependencies]`, `[dev-dependencies]`, and `import crate::...`.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on manifest failure, an undeclared tool name, or load/elaboration
+/// failure.
+pub fn load_tool_project(path: &Path, tool_name: &str) -> Result<LoadedProject, LangError> {
+    let manifest = KayoManifest::load(path)?;
+    let entry_path = manifest.tool_entry_path(tool_name).ok_or_else(|| LangError::Io {
+        context: manifest.root_dir.join("kayo.toml").display().to_string(),
+        detail: format!("tool `{tool_name}` is not declared in [tools]"),
+    })?;
+    load_entry_with_mode(manifest, &entry_path, &BTreeMap::new(), LoadMode::Tool)
+}
+
+/// Load every tool entry declared under `[tools]` in `kayo.toml` using [`LoadMode::Tool`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on manifest failure or if any declared tool fails to load or elaborate.
+pub fn load_all_tool_projects(path: &Path) -> Result<BTreeMap<String, LoadedProject>, LangError> {
+    let manifest = KayoManifest::load(path)?;
+    let mut out = BTreeMap::new();
+    for (name, entry_path) in manifest.tool_entries() {
+        let loaded = load_entry_with_mode(
+            manifest.clone(),
+            &entry_path,
+            &BTreeMap::new(),
+            LoadMode::Tool,
+        )?;
+        out.insert(name, loaded);
+    }
+    Ok(out)
+}
+
 fn load_entry(
     manifest: KayoManifest,
     entry_path: &Path,
     overrides: &BTreeMap<PathBuf, String>,
 ) -> Result<LoadedProject, LangError> {
-    let (program, core) = load_and_elaborate_with_overrides(entry_path, overrides)?;
+    load_entry_with_mode(manifest, entry_path, overrides, LoadMode::World1)
+}
+
+fn load_entry_with_mode(
+    manifest: KayoManifest,
+    entry_path: &Path,
+    overrides: &BTreeMap<PathBuf, String>,
+    mode: LoadMode,
+) -> Result<LoadedProject, LangError> {
+    let (program, core) = load_and_elaborate_with_mode(entry_path, overrides, mode)?;
     Ok(LoadedProject {
         manifest,
         program,
@@ -349,6 +394,131 @@ mod tests {
         for name in ["", "../Sensor", "a/b", "a.b"] {
             assert!(tape_path(dir, name).is_err(), "{name:?}");
         }
+    }
+
+    #[test]
+    fn load_tool_project_and_load_all_tool_projects_isolate_world1() {
+        let tmp = std::env::temp_dir().join(format!("kayo-tool-proj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("dev-kit/src")).expect("mkdir dev-kit");
+        std::fs::write(
+            tmp.join("dev-kit/kayo.toml"),
+            "[package]\nname = \"dev-kit\"\nversion = \"1.0.0\"\nentry = \"src/main.kayo\"\n",
+        )
+        .expect("write dev-kit manifest");
+        std::fs::write(
+            tmp.join("dev-kit/src/main.kayo"),
+            "pub fn dev_bonus() -> U8 { 3 }\n",
+        )
+        .expect("write dev-kit src");
+
+        std::fs::create_dir_all(tmp.join("app/src")).expect("mkdir app/src");
+        std::fs::create_dir_all(tmp.join("app/tools")).expect("mkdir app/tools");
+        std::fs::write(
+            tmp.join("app/kayo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dev-dependencies]\ndev-kit = { path = \"../dev-kit\" }\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\naudit = \"tools/audit.kayo\"\n",
+        )
+        .expect("write app manifest");
+        std::fs::write(
+            tmp.join("app/src/main.kayo"),
+            "pub fn base_val() -> U8 { 7 }\n",
+        )
+        .expect("write app main");
+        std::fs::write(
+            tmp.join("app/tools/ide.kayo"),
+            "import crate::main::{base_val};\n\
+             import dev_kit::main::{dev_bonus};\n\
+             pub fn ide_val() -> U8 { base_val() + dev_bonus() }\n",
+        )
+        .expect("write ide tool");
+        std::fs::write(
+            tmp.join("app/tools/audit.kayo"),
+            "import crate::{base_val};\n\
+             pub fn audit_val() -> U8 { base_val() + 1 }\n",
+        )
+        .expect("write audit tool");
+
+        let ide = load_tool_project(&tmp.join("app"), "ide").expect("load ide tool");
+        assert!(ide.program.modules.iter().any(|m| m.id == "main"));
+        assert!(ide.program.modules.iter().any(|m| m.id == "dev_kit::main"));
+        assert!(load_tool_project(&tmp.join("app"), "nonexistent").is_err());
+
+        let all = load_all_tool_projects(&tmp.join("app")).expect("load all tools");
+        assert_eq!(all.keys().cloned().collect::<Vec<_>>(), vec!["audit", "ide"]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn i1_physical_deletion_and_same_name_collision_preserves_world1_digest() {
+        let tmp = std::env::temp_dir().join(format!("kayo-i1-deletion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("dev-kit/src")).expect("mkdir dev-kit");
+        std::fs::write(
+            tmp.join("dev-kit/kayo.toml"),
+            "[package]\nname = \"dev-kit\"\nversion = \"1.0.0\"\nentry = \"src/main.kayo\"\n",
+        )
+        .expect("write dev-kit manifest");
+        std::fs::write(
+            tmp.join("dev-kit/src/main.kayo"),
+            "pub fn dev_tag() -> Str { \"dev\" }\n",
+        )
+        .expect("write dev-kit main");
+
+        let app_dir = tmp.join("app");
+        std::fs::create_dir_all(app_dir.join("src")).expect("mkdir src");
+        std::fs::create_dir_all(app_dir.join("tools")).expect("mkdir tools");
+        std::fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"i1-demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dev-dependencies]\ndev-kit = { path = \"../dev-kit\" }\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            app_dir.join("src/main.kayo"),
+            "pub fn join_strs(a: Str, b: Str) -> Str { a }\n\
+             pub fn world1_entry() -> Str { join_strs(\"w1\", \"ok\") }\n",
+        )
+        .expect("write src/main.kayo");
+        std::fs::write(
+            app_dir.join("tools/ide.kayo"),
+            "import crate::main::{world1_entry};\n\
+             import dev_kit::main::{dev_tag};\n\
+             fn join_strs(a: Str, b: Str) -> Str { b }\n\
+             pub fn ide_check() -> Str { join_strs(world1_entry(), dev_tag()) }\n",
+        )
+        .expect("write tools/ide.kayo");
+
+        let tool_loaded = load_tool_project(&app_dir, "ide")
+            .expect("tool with same-named fn join_strs and dev-dep must elaborate");
+        assert!(tool_loaded.program.modules.iter().any(|m| m.id == "main"));
+
+        let before = load_project(&app_dir).expect("world1 loads with [tools] present");
+        let digest_before = before.core.digest_table().world1_digest;
+        let str_digest_before = before.core.compute_world1_digest();
+
+        std::fs::remove_dir_all(app_dir.join("tools")).expect("delete tools/");
+        std::fs::remove_dir_all(tmp.join("dev-kit")).expect("delete dev-kit/");
+        std::fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"i1-demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n",
+        )
+        .expect("strip [tools] and [dev-dependencies]");
+
+        let after = load_project(&app_dir).expect("world1 loads after physical deletion");
+        let digest_after = after.core.digest_table().world1_digest;
+        let str_digest_after = after.core.compute_world1_digest();
+
+        assert_eq!(
+            digest_before, digest_after,
+            "I1 violated: world1_digest bytes changed after deleting tools/ and [tools]/[dev-dependencies]"
+        );
+        assert_eq!(str_digest_before, str_digest_after);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "wasm-hooks")]
