@@ -673,6 +673,10 @@ impl Parser {
         Ok(m)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "parses regular tape-diff rules and pure `rule =` sugar in one grammar production"
+    )]
     pub(super) fn parse_rule_decl(&mut self, sp: Span) -> Result<RuleDecl, LangError> {
         self.expect(&TokenKind::KwRule, "`rule`")?;
         let (rname, _) = self.expect_ident()?;

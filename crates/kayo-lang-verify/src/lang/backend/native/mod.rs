@@ -174,10 +174,10 @@ pub fn emit_component_crate(
     let has_test = !core.tests.is_empty();
     let has_plain_hooks = core.hooks.iter().any(|h| h.generic_params.is_empty());
     let run_body = if has_test {
-        if !has_plain_hooks {
-            "spec::__kayo_test_main()".to_owned()
-        } else {
+        if has_plain_hooks {
             "spec::__kayo_test_main_with_ext(Some(dispatch_wit_hook))".to_owned()
+        } else {
+            "spec::__kayo_test_main()".to_owned()
         }
     } else {
         "String::from(\"finished:unit\")".to_owned()

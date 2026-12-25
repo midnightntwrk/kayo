@@ -4269,12 +4269,19 @@ mod v2 {
         t.cloned().unwrap_or(TypeExpr::Unit)
     }
 
+    type ResolvedMachineIface<'d> = (
+        crate::lang::ast::IfaceKind,
+        &'d HookDecl,
+        Vec<String>,
+        Vec<TypeExpr>,
+    );
+
     /// Resolves one interface (`abi` or `effect`) in a `machine M : Iface1, Iface2` header.
     fn resolve_machine_iface<'d>(
         ty: &TypeExpr,
         decls: &'d Declarations<'_>,
         span: Span,
-    ) -> Result<(crate::lang::ast::IfaceKind, &'d HookDecl, Vec<String>, Vec<TypeExpr>), LangError>
+    ) -> Result<ResolvedMachineIface<'d>, LangError>
     {
         let TypeExpr::Named(name, args) = ty else {
             return Err(refuse(
@@ -4351,6 +4358,10 @@ mod v2 {
     /// every `fn` of every listed `effect`, with matching substituted signatures. If two listed
     /// interfaces declare the same member with identical substituted signatures, one rule
     /// satisfies both; if signatures conflict, emit `iface-member-collision`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "checks abi/effect conformance, collision detection, and rule signature matching together"
+    )]
     fn check_machine_ifaces(
         m: &MachineDecl,
         decls: &Declarations<'_>,
