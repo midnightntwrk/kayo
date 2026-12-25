@@ -3977,7 +3977,10 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
 
         let loaded = load_spec_engine_with_sandbox(&manifest, None, IdeSandbox::Core, None, None)
             .expect("load fmt-tools");
-        assert_eq!(loaded.ide_format_fn.as_deref(), Some("__tool__FmtIde__fmt"));
+        assert_eq!(
+            loaded.ide_format_fn.as_deref(),
+            Some(kayo_dsl::lang::tool_contract::synthesized_tool_fn_name("FmtIde", "fmt").as_str())
+        );
         let uri = "file:///doc.bin";
         let mut input = Vec::new();
         input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));

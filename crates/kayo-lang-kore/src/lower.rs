@@ -599,7 +599,7 @@ impl<'a> Lowerer<'a> {
             }
             collect_hook_pairs_expr(&t.body, &mut hook_pairs);
         }
-        for f in &core.fns {
+        for f in core.world1_fns() {
             collect_hook_pairs_expr(&f.body, &mut hook_pairs);
         }
         for q in &core.queries {
@@ -2451,7 +2451,7 @@ impl<'a> Lowerer<'a> {
     /// Declare every function, query, law and const symbol up front (bodies may refer forward).
     pub fn declare_decls(&mut self) {
         let core = self.core;
-        for f in &core.fns {
+        for f in core.world1_fns() {
             let np = f.params.len();
             let mut sig = vec![KSort::Val, KSort::Int];
             sig.extend(vec![KSort::Val; np]);

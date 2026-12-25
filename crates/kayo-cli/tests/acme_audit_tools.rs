@@ -76,7 +76,10 @@ fn acme_audit_third_party_tool_list_and_call_end_to_end() {
     );
     let audit_rule = &h["rules"][0];
     assert_eq!(audit_rule["name"], json!("audit"));
-    assert_eq!(audit_rule["synthetic_fn"], json!("__tool__ToyAudit__audit"));
+    assert_eq!(
+        audit_rule["synthetic_fn"],
+        json!(kayo_dsl::lang::tool_contract::synthesized_tool_fn_name("ToyAudit", "audit"))
+    );
     assert_eq!(audit_rule["backends"]["core"], json!(true));
     assert_eq!(audit_rule["backends"]["native"], json!(true));
     assert_eq!(

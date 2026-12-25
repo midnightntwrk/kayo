@@ -135,19 +135,19 @@ fn kayo_spec_manifest_and_provider_capabilities() {
     assert_eq!(fixture.ide_spec.extensions, vec!["kayo"]);
     assert_eq!(
         fixture.ide_spec.diag.as_deref(),
-        Some("__tool__KayoIde__diag")
+        Some(kayo_lang_core::lang::tool_contract::synthesized_tool_fn_name("KayoIde", "diag").as_str())
     );
     assert_eq!(
         fixture.ide_spec.symbols.as_deref(),
-        Some("__tool__KayoIde__symbols")
+        Some(kayo_lang_core::lang::tool_contract::synthesized_tool_fn_name("KayoIde", "symbols").as_str())
     );
     assert_eq!(
         fixture.ide_spec.refs.as_deref(),
-        Some("__tool__KayoIde__refs")
+        Some(kayo_lang_core::lang::tool_contract::synthesized_tool_fn_name("KayoIde", "refs").as_str())
     );
     assert_eq!(
         fixture.ide_spec.hover.as_deref(),
-        Some("__tool__KayoIde__hover")
+        Some(kayo_lang_core::lang::tool_contract::synthesized_tool_fn_name("KayoIde", "hover").as_str())
     );
     assert!(ide_hooks_use_span_of(
         &fixture.handler.core,

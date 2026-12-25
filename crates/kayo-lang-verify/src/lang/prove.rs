@@ -1117,6 +1117,10 @@ impl EffectLawRewriter<'_> {
 ///
 /// Returns [`LangError`] if `handler_machine` is unknown/ambiguous, an implemented effect is
 /// missing, generic argument arity mismatches, or type substitution fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates handler eligibility, substitutes effect generics, and rewrites effect calls"
+)]
 pub fn hoist_effect_handler_laws(
     core: &CoreProgram,
     handler_machine: &str,

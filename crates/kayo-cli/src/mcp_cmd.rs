@@ -15,7 +15,9 @@ use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::tool_contract::{EffectContractId, ToolRuleInfo, extract_tool_handlers};
 use kayo_dsl::lang::{LoadMode, load_and_elaborate_with_mode_confined};
 use kayo_lang_verify::lang::prove::{TRY_LAW_DEFAULT_RLIMIT, TRY_LAW_MAX_RLIMIT};
-use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
+use kayo_lang_verify::lang::tool_provider::{
+    ToolSandbox, WasmToolLimits, call_tool_rule_with_wasm_limits,
+};
 use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 use serde_json::{Map as JsonMap, Value, json};
 
@@ -563,13 +565,21 @@ impl McpSession<'_> {
             IdeSandbox::Native => ToolSandbox::Auto,
         };
 
-        match call_tool_rule(
+        let wasm_limits = (self.args.wasm_fuel.is_some()
+            || self.args.wasm_max_memory_bytes.is_some())
+        .then_some(WasmToolLimits {
+            fuel: self.args.wasm_fuel,
+            max_memory_bytes: self.args.wasm_max_memory_bytes,
+        });
+
+        match call_tool_rule_with_wasm_limits(
             &dyn_tool.handler,
             &dyn_tool.rule_name,
             &Value::Array(positional),
             tapes_val,
             tool_sandbox,
             NormativeLimits::DEFAULT,
+            wasm_limits,
         ) {
             Ok(outcome) => {
                 let mut payload = JsonMap::new();

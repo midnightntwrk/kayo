@@ -1414,7 +1414,7 @@ fn run_dsl_check(file: &Path, fast: bool, json_output: bool) -> Result<(bool, St
         world1_digest: core.semantic_digest.clone(),
         kore_digest,
         type_count: core.structs.len() + core.enums.len(),
-        function_count: core.fns.len(),
+        function_count: core.world1_fns().count(),
         machine_count: core.machines.len(),
         rule_count,
         sentence_count,

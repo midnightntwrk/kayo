@@ -2650,11 +2650,13 @@ test smoke { do_ping(41) == 42 }
 ",
         )
         .expect("elaborate stateless effect tool");
+        let expected_synth =
+            kayo_lang_core::lang::core_ir::synthesized_tool_fn_name("EchoTool", "ping");
         assert!(
             core.fns
                 .iter()
-                .any(|f| f.name == "__tool__EchoTool__ping" && f.origin == FnOrigin::Synthesized),
-            "CoreProgram.fns must preserve __tool__EchoTool__ping for execution backends"
+                .any(|f| f.name == expected_synth && f.origin == FnOrigin::Synthesized),
+            "CoreProgram.fns must preserve {expected_synth} for execution backends"
         );
 
         let output = LeanBackend.emit(&core).expect("LeanBackend emit");
@@ -2672,11 +2674,11 @@ test smoke { do_ping(41) == 42 }
             .contents;
 
         assert!(
-            !spec_lean.contains("__tool__EchoTool__ping"),
+            !spec_lean.contains(&expected_synth),
             "Spec.lean must not emit synthetic __tool__ functions:\n{spec_lean}"
         );
         assert!(
-            !manifest_json.contains("__tool__EchoTool__ping"),
+            !manifest_json.contains(&expected_synth),
             "manifest.json must not include synthetic __tool__ functions:\n{manifest_json}"
         );
         assert!(
