@@ -396,7 +396,7 @@ fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
     }
 
     for s in &core.structs {
-        emit_struct(out, s);
+        emit_struct(out, s, ctx);
     }
     for e in &core.enums {
         emit_enum(out, e, ctx);
@@ -1788,19 +1788,18 @@ fn format_type_params_json_bounded(tps: &[String]) -> String {
     }
 }
 
-fn emit_struct(out: &mut String, s: &StructDecl) {
+fn emit_struct(out: &mut String, s: &StructDecl, ctx: &TypeCtx) {
     let tps = format_type_params(&s.generic_param_names());
     let tps_b = format_type_params_bounded(&s.generic_param_names());
     let tps_json = format_type_params_json_bounded(&s.generic_param_names());
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {}{tps} {{", s.name);
     for f in &s.fields {
-        let _ = writeln!(
-            out,
-            "    pub {}: {},",
-            bare_ident(&f.name),
-            rust_type(&f.ty)
-        );
+        let mut rty = rust_type(&f.ty);
+        if ctx.is_boxed_struct_field(&s.name, &f.name) {
+            rty = format!("Box<{rty}>");
+        }
+        let _ = writeln!(out, "    pub {}: {rty},", bare_ident(&f.name));
     }
     out.push_str("}\n");
 
@@ -3255,5 +3254,262 @@ mod tests {
         let expected = [&small, &over, &over].map(Clone::clone);
         assert_eq!(outcomes(&src, CompareLeg::CoreEval), expected);
         assert_eq!(outcomes(&src, CompareLeg::Native), expected);
+    }
+
+    const NODE: &str = "struct Node { v: Int, next: Option<Node> }
+        fn leaf(v: Int) -> Node { new Node { v: v, next: Option::None } }
+        fn cons(v: Int, n: Node) -> Node { new Node { v: v, next: Option::Some(n) } }
+        fn head(o: Option<Node>) -> Int { match o { Option::Some(n) => n.v, Option::None => 0 } }";
+
+    fn assert_node_parity(decls: &str, expected: &[&str]) {
+        assert_parity(&format!("{NODE}\n{decls}"), expected);
+    }
+
+    const LEAF_2: &str = "struct(Node{next: none, v: int(2)})";
+    const LIST_1_2: &str =
+        "struct(Node{next: some(struct(Node{next: none, v: int(2)})), v: int(1)})";
+    const LIST_9_2: &str =
+        "struct(Node{next: some(struct(Node{next: none, v: int(2)})), v: int(9)})";
+
+    #[test]
+    fn direct_recursive_struct_matches_core_eval() {
+        assert_node_parity("test t { cons(1, leaf(2)) }", &[LIST_1_2]);
+        let out = lib(NODE);
+        assert!(out.contains("    pub next: Box<Option<Node>>,"), "{out}");
+        assert!(out.contains("    pub v: KayoInt,"), "{out}");
+    }
+
+    #[test]
+    fn mutual_recursive_structs_match_core_eval() {
+        let src = "struct A { v: Int, b: Option<B> }
+             struct B { a: A }
+             fn mk() -> A {
+                 new A { v: 1, b: Option::Some(new B { a: new A { v: 2, b: Option::None } }) }
+             }
+             fn inner(x: A) -> Int { match x.b { Option::Some(b) => b.a.v, Option::None => 0 } }
+             test project { inner(mk()) }
+             test whole { mk() }";
+        assert_parity(
+            src,
+            &[
+                "int(2)",
+                "struct(A{b: some(struct(B{a: struct(A{b: none, v: int(2)})})), v: int(1)})",
+            ],
+        );
+        let out = lib(src);
+        assert!(out.contains("    pub b: Box<Option<B>>,"), "{out}");
+        assert!(out.contains("    pub a: Box<A>,"), "{out}");
+    }
+
+    #[test]
+    fn recursive_struct_fields_project_by_value() {
+        assert_node_parity(
+            "struct Pair { l: Option<Pair>, r: Option<Pair>, xs: List<Int> }
+             fn twice(n: Node) -> Int { head(n.next) + head(n.next) }
+             fn last_read(v: Int) -> Option<Node> { let n = cons(v, leaf(2)); n.next }
+             fn siblings(v: Int) -> (Option<Node>, Int) { let n = cons(v, leaf(2)); (n.next, n.v) }
+             fn parts() -> (Option<Pair>, (List<Int>, Option<Pair>)) {
+                 let p = new Pair { l: Option::None, r: Option::None, xs: [3] };
+                 (p.l, (p.xs, p.r))
+             }
+             test borrowed { twice(cons(1, leaf(2))) }
+             test owned { last_read(1) }
+             test temporary { cons(1, leaf(2)).next }
+             test sibling { siblings(1) }
+             test several { parts() }",
+            &[
+                "int(4)",
+                &format!("some({LEAF_2})"),
+                &format!("some({LEAF_2})"),
+                &format!("tuple(some({LEAF_2}), int(1))"),
+                "tuple(none, tuple(list([int(3)]), none))",
+            ],
+        );
+    }
+
+    #[test]
+    fn nested_boxed_projections_move_out() {
+        assert_parity(
+            "struct A { v: Int, w: W }
+             struct W { h: H }
+             struct H { a: Option<A>, tag: Str }
+             fn deep(s: Str) -> (Option<A>, Str) {
+                 let a = new A { v: 1, w: new W { h: new H { a: Option::None, tag: s } } };
+                 (a.w.h.a, a.w.h.tag)
+             }
+             fn borrowed(a: A) -> (Str, Str) { (a.w.h.tag, a.w.h.tag) }
+             test t { deep(\"x\") }
+             test u { borrowed(new A { v: 1, w: new W { h: new H { a: Option::None, tag: \"y\" } } }) }",
+            &[
+                "tuple(none, str(\"x\"))",
+                "tuple(str(\"y\"), str(\"y\"))",
+            ],
+        );
+    }
+
+    #[test]
+    fn recursive_struct_updates_match_core_eval() {
+        assert_node_parity(
+            "fn moved(n: Node) -> Node { new Node { ..n, v: 9 } }
+             fn reused(n: Node) -> (Node, Int) { (new Node { ..n, v: 9 }, n.v) }
+             fn wrapped(n: Node) -> Node { new Node { ..n, next: Option::Some(n) } }
+             fn same_next(n: Node) -> Node { new Node { ..n, next: n.next } }
+             fn cut() -> Node { new Node { ..cons(2, leaf(5)), next: Option::None } }
+             fn retained() -> Node { new Node { ..cons(1, leaf(2)), v: 9 } }
+             test a { moved(cons(1, leaf(2))) }
+             test b { reused(cons(1, leaf(2))) }
+             test c { wrapped(leaf(2)) }
+             test d { same_next(cons(1, leaf(2))) }
+             test e { cut() }
+             test f { retained() }",
+            &[
+                LIST_9_2,
+                &format!("tuple({LIST_9_2}, int(1))"),
+                "struct(Node{next: some(struct(Node{next: none, v: int(2)})), v: int(2)})",
+                LIST_1_2,
+                LEAF_2,
+                LIST_9_2,
+            ],
+        );
+    }
+
+    #[test]
+    fn recursive_struct_patterns_match_core_eval() {
+        assert_node_parity(
+            "fn short(n: Node) -> Option<Node> { match n { Node { next, .. } => next } }
+             fn nested(n: Node) -> Int {
+                 match n {
+                     Node { next: Option::Some(Node { v, .. }), .. } => v,
+                     Node { next: Option::None, v } => v + 100,
+                 }
+             }
+             fn bound(n: Node) -> Int { let Node { next, v } = n; head(next) + v }
+             fn is_leaf(n: Node) -> Bool { n is Node { next: Option::None, .. } }
+             test a { short(cons(1, leaf(2))) }
+             test b { nested(cons(1, leaf(2))) }
+             test c { nested(leaf(2)) }
+             test d { bound(cons(1, leaf(2))) }
+             test e { is_leaf(leaf(2)) }
+             test f { is_leaf(cons(1, leaf(2))) }",
+            &[
+                &format!("some({LEAF_2})"),
+                "int(2)",
+                "int(102)",
+                "int(3)",
+                "bool(true)",
+                "bool(false)",
+            ],
+        );
+    }
+
+    #[test]
+    fn recursive_structs_compare_and_order_like_core_eval() {
+        assert_node_parity(
+            "test eq { cons(1, leaf(2)) == cons(1, leaf(2)) }
+             test ne { cons(1, leaf(2)) == leaf(1) }
+             test order { Set::insert(Set::insert(Set::empty(), leaf(1)), cons(1, leaf(2))) }",
+            &[
+                "bool(true)",
+                "bool(false)",
+                &format!("set({{{LIST_1_2}, struct(Node{{next: none, v: int(1)}})}})"),
+            ],
+        );
+    }
+
+    #[test]
+    fn cycles_closed_by_a_type_argument_are_boxed() {
+        let src = "enum G<T> { A(T), B }
+             struct W<T> { inner: Option<T> }
+             struct Node { v: Int, g: G<Node> }
+             struct Tree { v: Int, w: W<Tree> }
+             fn node() -> Node { new Node { v: 1, g: G::A(new Node { v: 2, g: G::B }) } }
+             fn tree() -> Tree {
+                 let t = new Tree { v: 4, w: new W { inner: Option::None } };
+                 new Tree { v: 3, w: new W { inner: Option::Some(t) } }
+             }
+             test a { match node().g { G::A(n) => n.v, G::B => 0 } }
+             test b { match tree().w.inner { Option::Some(t) => t.v, Option::None => 0 } }";
+        assert_parity(src, &["int(2)", "int(4)"]);
+        let out = lib(src);
+        assert!(out.contains("    pub g: Box<G<Node>>,"), "{out}");
+        assert!(out.contains("    pub w: Box<W<Tree>>,"), "{out}");
+        assert!(out.contains("    pub inner: Option<T>,"), "{out}");
+    }
+
+    #[test]
+    fn struct_fields_off_uncut_cycles_stay_unboxed() {
+        let src = "struct A { v: Int, e: E }
+             enum E { X(A), Y }
+             struct Page<T> { items: List<T> }
+             struct Doc { kids: Page<Doc> }
+             struct Tree { kids: List<Tree> }
+             struct Holder { t: Tree, a: A }
+             fn mk() -> A { new A { v: 1, e: E::X(new A { v: 2, e: E::Y }) } }
+             test t { match mk().e { E::X(a) => a.v, E::Y => 0 } }";
+        let out = lib(src);
+        for line in [
+            "    pub e: E,",
+            "    X(Box<A>),",
+            "    pub items: Vec<T>,",
+            "    pub kids: Page<Doc>,",
+            "    pub kids: Vec<Tree>,",
+            "    pub t: Tree,",
+            "    pub a: A,",
+        ] {
+            assert!(out.contains(line), "missing `{line}` in:\n{out}");
+        }
+        assert_parity(src, &["int(2)"]);
+    }
+
+    #[test]
+    fn recursive_struct_json_reads_through_the_box() {
+        use crate::lang::native_runner::{NativeJsonOutcome, NativeJsonSession};
+        use crate::lang::val::{StructVal, Val};
+
+        let node = |v: i128, next: Val| {
+            Val::Struct(std::sync::Arc::new(StructVal {
+                name: "Node".to_owned(),
+                fields: BTreeMap::from([
+                    ("v".to_owned(), Val::Z(kayo_native_rt::KayoInt::from_i128(v))),
+                    ("next".to_owned(), next),
+                ]),
+            }))
+        };
+        let arg = node(1, Val::Some(Box::new(node(2, Val::None))));
+        let src = format!("{NODE}\nfn bump(n: Node) -> Node {{ new Node {{ ..n, v: n.v + 8 }} }}");
+        let core = crate::lang::elaborate_spec(&src).expect("valid spec");
+        let session = NativeJsonSession::compile(&core).expect("compiled session");
+        let outcome = session
+            .invoke_fn_json("bump", &[arg], super::NormativeLimits::DEFAULT)
+            .expect("invoked");
+        let NativeJsonOutcome::Finished { value } = outcome else {
+            panic!("expected finished outcome, got {outcome:?}");
+        };
+        assert_eq!(
+            value,
+            serde_json::json!({"next": {"next": null, "v": 2}, "v": 9})
+        );
+    }
+
+    #[test]
+    fn generic_recursive_structs_and_folds_match_core_eval() {
+        assert_node_parity(
+            "struct L<T> { v: T, next: Option<L<T>> }
+             fn rest(l: L<Int>) -> Option<L<Int>> { l.next }
+             fn build(xs: List<Int>) -> Node {
+                 List::fold(xs, leaf(0), |acc, x| new Node { v: x, next: Option::Some(acc) })
+             }
+             fn relink(xs: List<Int>, n: Node) -> Node {
+                 List::fold(xs, n, |acc, x| new Node { ..acc, next: acc.next, v: acc.v + x })
+             }
+             test generic { rest(new L { v: 1, next: Option::Some(new L { v: 2, next: Option::None }) }) }
+             test fold { build([2, 1]).next }
+             test update { relink([3, 5], cons(1, leaf(2))) }",
+            &[
+                "some(struct(L{next: none, v: int(2)}))",
+                "some(struct(Node{next: some(struct(Node{next: none, v: int(0)})), v: int(2)}))",
+                LIST_9_2,
+            ],
+        );
     }
 }
