@@ -1,0 +1,4 @@
+// Pure multi-byte (>= 128) LEB128 encodes across 2-byte and 3-byte boundaries (covers nibble `9` and kills encode-loop condition inversion without diverging on 0).
+encode 128
+encode 409
+encode 16384

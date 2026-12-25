@@ -44,6 +44,8 @@ def __kayo_fn_varint_encode_loop (v : UInt64) (acc : (List UInt8)) : Outcome (Li
 end
 @[expose] def __kayo_fn_varint_encode_u64 (v : UInt64) : Outcome (List UInt8) :=
   ((KayoBody.lift (__kayo_fn_varint_encode_loop v ([] : List UInt8))) : KayoBody Unit Unit Empty (List UInt8)).run (fun _ => .timeout)
+@[expose] def __kayo_fn_varint_encode_u64_fuel (__kayo_fuel : Nat) (v : UInt64) : Outcome (List UInt8) :=
+  ((KayoBody.lift (__kayo_fn_varint_encode_loop_fuel __kayo_fuel v ([] : List UInt8))) : KayoBody Unit Unit Empty (List UInt8)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_varint_nibble_hex (n : UInt8) : String :=
   (match n with | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4" | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | 9 => "9" | 10 => "a" | 11 => "b" | 12 => "c" | 13 => "d" | 14 => "e" | _ => "f")
 @[expose] def __kayo_fn_varint_format_hex (bs : (List UInt8)) : KayoRes String :=

@@ -11,6 +11,12 @@ jobs = 4
 kind = "native"
 
 [[subject]]
+kind = "symbolic"
+
+[[subject]]
+kind = "kore-lean"
+
+[[subject]]
 kind = "lean"
 
 [[subject]]
@@ -32,7 +38,7 @@ grammar = "VarintCase"
 title = "Canonical Unsigned LEB128 Varint Wire Codec"
 grammar_class = "lr1"
 allowed_effects = []
-lean_proofs = "advisory"
+lean_proofs = "verified"
 codec_policy = "roundtrip"
 laws = "all_proved"
 require_signed_off = false
@@ -54,6 +60,31 @@ expect = "ok:00;7f;8001;ac02;ff7f;808001;00=0;7f=127;8001=128;ac02=300;fffffffff
 id = "03-prefix-decode"
 file = "corpus/03-prefix-decode.vicase"
 expect = "ok:0:1;127:1;128:2;300:2;18446744073709551615:10;"
+
+[[case]]
+id = "04-hex-nibbles-and-uppercase"
+file = "corpus/04-hex-nibbles-and-uppercase.vicase"
+expect = "ok:34;56;3b;5d;6e;300;01;16383:2;ac02=300;"
+
+[[case]]
+id = "04b-multibyte-encode"
+file = "corpus/04b-multibyte-encode.vicase"
+expect = "ok:8001;9903;808001;"
+
+[[case]]
+id = "05-fmt-trivia-eof-comment"
+file = "corpus/05-fmt-trivia-eof-comment.vicase"
+expect = "ok:0;1;02;3;4;5;6;"
+
+[[case]]
+id = "06-fmt-eof-blank"
+file = "corpus/06-fmt-eof-blank.vicase"
+expect = "ok:0;1;2;3;4;5;6;7;8;9;10;11;12;"
+
+[[case]]
+id = "07-fmt-on-eof"
+file = "corpus/07-fmt-on-eof.vicase"
+expect = "ok:0;"
 
 # --- EverParse-Style Non-Canonical & Framing Refusals ---
 
@@ -103,6 +134,21 @@ file = "corpus/refuse-invalid-hex.vicase"
 expect = "refused:invalid-hex"
 
 [[case]]
+id = "refuse-invalid-hex-hi"
+file = "corpus/refuse-invalid-hex-hi.vicase"
+expect = "refused:invalid-hex"
+
+[[case]]
+id = "refuse-invalid-hex-lo"
+file = "corpus/refuse-invalid-hex-lo.vicase"
+expect = "refused:invalid-hex"
+
+[[case]]
+id = "refuse-encode-u64-overflow"
+file = "corpus/refuse-encode-u64-overflow.vicase"
+expect = "refused:overflow"
+
+[[case]]
 id = "refuse-parse-error"
 file = "corpus/refuse-parse-error.vicase"
 expect = "refused:parse-error"
@@ -117,8 +163,14 @@ expect = "refused:parse-error"
 [[obligation]]
 id = "canonical-leb128-boundaries"
 category = "Canonical Wire Codec"
-description = "Canonical unsigned LEB128 decode/encode/prefix round-trips cleanly across 7-bit and 64-bit boundaries up to U64::MAX"
-cases = ["01-canonical-decode", "02-encode-and-roundtrip", "03-prefix-decode"]
+description = "Canonical unsigned LEB128 decode/encode/prefix round-trips cleanly across 7-bit and 64-bit boundaries up to U64::MAX, all 16 hex nibbles, and uppercase/underscore hex"
+cases = ["01-canonical-decode", "02-encode-and-roundtrip", "03-prefix-decode", "04-hex-nibbles-and-uppercase", "04b-multibyte-encode"]
+
+[[obligation]]
+id = "varintcase-formatter-trivia-and-directives"
+category = "Formatter 2D"
+description = "VarintCase formatter preserves trailing comments, blank lines, smashed lines, and kayo-fmt: off/on directives"
+cases = ["05-fmt-trivia-eof-comment", "06-fmt-eof-blank", "07-fmt-on-eof"]
 
 [[obligation]]
 id = "everparse-non-canonical-refusals"
@@ -129,14 +181,17 @@ cases = ["refuse-overlong-two-byte", "refuse-overlong-zero", "refuse-overlong-te
 [[obligation]]
 id = "framing-and-overflow-refusals"
 category = "Wire Framing Safety"
-description = "Trailing bytes, truncated streams, 10th-byte overflow (> 2^64 - 1), and malformed hex are refused cleanly"
+description = "Trailing bytes, truncated streams, 10th-byte and encode U64 overflow (> 2^64 - 1), and malformed hex (odd length, bad hi/lo nibble) are refused cleanly"
 cases = [
     "refuse-trailing-bytes",
     "refuse-truncated-empty",
     "refuse-truncated-cont",
     "refuse-overflow-tenth-byte",
     "refuse-overflow-eleven-bytes",
+    "refuse-encode-u64-overflow",
     "refuse-invalid-hex",
+    "refuse-invalid-hex-hi",
+    "refuse-invalid-hex-lo",
     "refuse-parse-error",
     "refuse-syntax-empty",
 ]
