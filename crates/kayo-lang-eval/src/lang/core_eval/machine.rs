@@ -83,6 +83,13 @@ pub enum TraceAction<'a> {
         /// Arms that supply input rules when no automatic rule is enabled.
         handle_arms: &'a [HandleArm],
     },
+    /// Runs at most `max_steps` automatic rule steps (returning `Ok` when the step cap is reached).
+    ResumeSteps {
+        /// Arms that supply input rules when no automatic rule is enabled.
+        handle_arms: &'a [HandleArm],
+        /// Maximum number of automatic steps to take before pausing cleanly.
+        max_steps: u64,
+    },
 }
 
 /// Side table of a machine run: every completed step and the reason the run ended.
@@ -212,7 +219,35 @@ fn record_actions(
                     w,
                 };
                 let trace = ListVal::from(vec![last.clone()]);
-                match machine_loop(&site, tapes.clone(), state.clone(), trace, Some(steps)) {
+                match machine_loop(&site, tapes.clone(), state.clone(), trace, Some(steps), None) {
+                    EvalFlow::Ok(Val::List(trace)) => match trace.last() {
+                        Some(step) => step.clone(),
+                        None => return EvalFlow::Refused("invalid-trace-method".to_owned()),
+                    },
+                    other => return other,
+                }
+            }
+            TraceAction::ResumeSteps {
+                handle_arms,
+                max_steps,
+            } => {
+                let rule_world = with_mode(w, 1);
+                let site = RunSite {
+                    m,
+                    handle_arms,
+                    caller: &caller,
+                    rule_world: &rule_world,
+                    w,
+                };
+                let trace = ListVal::from(vec![last.clone()]);
+                match machine_loop(
+                    &site,
+                    tapes.clone(),
+                    state.clone(),
+                    trace,
+                    Some(steps),
+                    Some(*max_steps),
+                ) {
                     EvalFlow::Ok(Val::List(trace)) => match trace.last() {
                         Some(step) => step.clone(),
                         None => return EvalFlow::Refused("invalid-trace-method".to_owned()),
@@ -393,7 +428,7 @@ pub(super) fn run_machine_loop(
         rule_world: &rule_world,
         w,
     };
-    machine_loop(&site, tapes, cur_st, trace, None)
+    machine_loop(&site, tapes, cur_st, trace, None, None)
 }
 
 fn machine_loop(
@@ -402,11 +437,17 @@ fn machine_loop(
     mut cur_st: Val,
     mut trace: ListVal,
     mut recorded: Option<&mut Vec<StepTraceEntry>>,
+    max_steps: Option<u64>,
 ) -> EvalFlow {
     let w = site.w;
     let mut prev_rule_id: Option<u32> = None;
     let mut taken: u64 = 0;
     loop {
+        if let Some(cap) = max_steps
+            && taken >= cap
+        {
+            return EvalFlow::Ok(Val::List(trace));
+        }
         let mut fired = recorded.is_some().then(FiredRule::default);
         let step = match machine_step(site, &tapes, &cur_st, fired.as_mut()) {
             Ok(Some(step)) => step,

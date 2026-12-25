@@ -11,11 +11,13 @@ use std::sync::Arc;
 use kayo_budget::NormativeLimits;
 use kayo_lang_core::lang::ast::{BinOp, DeclModules};
 use kayo_lang_core::lang::core_ir::{
-    CoreProgram, CoreTy, Expr, FloatWidth, FnDecl, FnOrigin, IfaceKind, IntWidth,
-    LawBody, LawDecl, Param, Pat, QualTarget, TypeExpr, VarId, VariantKind, for_each_child,
+    BitField, CoreProgram, CoreTy, CtorOwner, Expr, FieldPat, FloatWidth, FnDecl, FnOrigin,
+    IfaceKind, IntWidth, LawBody, LawDecl, Param, Pat, QualTarget, TypeExpr, VarId, VariantKind,
+    for_each_child,
 };
 use kayo_lang_core::lang::grammar_gen::cached_default_synthesis;
 use kayo_lang_core::lang::span::{LangError, Span};
+use kayo_lang_core::lang::stdlib_pure::val_eq;
 use kayo_lang_core::lang::u256::KayoU256;
 use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StructVal, Val};
 use kayo_lang_eval::lang::core_eval::PreparedProgram;
@@ -378,6 +380,24 @@ impl<'a> TypeGen<'a> {
         self.grammar_strings[idx].clone()
     }
 
+    const fn field_case_idx(
+        &mut self,
+        case_idx: usize,
+        field_idx: usize,
+        field_count: usize,
+    ) -> usize {
+        if field_count <= 1 || case_idx == 0 {
+            return case_idx;
+        }
+        if case_idx <= field_count {
+            if field_idx + 1 == case_idx { 1 } else { 0 }
+        } else if field_count == 2 && case_idx == 3 {
+            1
+        } else {
+            self.rng.next_usize(12)
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "exhaustive deterministic TypeGen over all TypeExpr variants"
@@ -533,10 +553,14 @@ impl<'a> TypeGen<'a> {
                 }
                 Val::Map(Arc::new(entries))
             }
-            TypeExpr::Tuple(a, b, _) => Val::Tuple(
-                Box::new(self.gen_val(a, case_idx, depth + 1)),
-                Box::new(self.gen_val(b, case_idx / 2, depth + 1)),
-            ),
+            TypeExpr::Tuple(a, b, _) => {
+                let idx_a = self.field_case_idx(case_idx, 0, 2);
+                let idx_b = self.field_case_idx(case_idx, 1, 2);
+                Val::Tuple(
+                    Box::new(self.gen_val(a, idx_a, depth + 1)),
+                    Box::new(self.gen_val(b, idx_b, depth + 1)),
+                )
+            }
             TypeExpr::MachineStates(inner, _) => self.gen_val(inner, case_idx, depth),
             TypeExpr::Named(name, args) => self.gen_named(name, args, case_idx, depth),
         }
@@ -563,13 +587,15 @@ impl<'a> TypeGen<'a> {
     fn gen_named(&mut self, name: &str, args: &[TypeExpr], case_idx: usize, depth: usize) -> Val {
         if let Some(st) = self.core.structs.iter().find(|s| s.name == name) {
             let param_names = st.generic_param_names();
+            let field_count = st.fields.len();
             let mut fields = BTreeMap::new();
-            for f in &st.fields {
+            for (field_idx, f) in st.fields.iter().enumerate() {
                 let mut fty = f.ty.clone();
                 if !param_names.is_empty() && param_names.len() == args.len() {
                     let _ = kayo_lang_core::lang::resolve::substitute(&mut fty, &param_names, args);
                 }
-                fields.insert(f.name.clone(), self.gen_val(&fty, case_idx, depth + 1));
+                let f_case_idx = self.field_case_idx(case_idx, field_idx, field_count);
+                fields.insert(f.name.clone(), self.gen_val(&fty, f_case_idx, depth + 1));
             }
             return Val::Struct(Arc::new(StructVal {
                 name: st.name.clone(),
@@ -593,6 +619,7 @@ impl<'a> TypeGen<'a> {
             } else {
                 &en.variants[case_idx % en.variants.len()]
             };
+            let payload_idx = case_idx / en.variants.len().max(1);
             return match &variant.kind {
                 VariantKind::Unit => Val::Ctor(Arc::new(CtorVal {
                     enum_name: en.name.clone(),
@@ -600,9 +627,11 @@ impl<'a> TypeGen<'a> {
                     args: Vec::new(),
                 })),
                 VariantKind::Tuple(tys) => {
+                    let field_count = tys.len();
                     let vals = tys
                         .iter()
-                        .map(|t| {
+                        .enumerate()
+                        .map(|(field_idx, t)| {
                             let mut inst = t.clone();
                             if !param_names.is_empty() && param_names.len() == args.len() {
                                 let _ = kayo_lang_core::lang::resolve::substitute(
@@ -611,7 +640,9 @@ impl<'a> TypeGen<'a> {
                                     args,
                                 );
                             }
-                            self.gen_val(&inst, case_idx, depth + 1)
+                            let f_case_idx =
+                                self.field_case_idx(payload_idx, field_idx, field_count);
+                            self.gen_val(&inst, f_case_idx, depth + 1)
                         })
                         .collect();
                     Val::Ctor(Arc::new(CtorVal {
@@ -621,8 +652,9 @@ impl<'a> TypeGen<'a> {
                     }))
                 }
                 VariantKind::Struct(field_decls) => {
+                    let field_count = field_decls.len();
                     let mut fields = BTreeMap::new();
-                    for f in field_decls {
+                    for (field_idx, f) in field_decls.iter().enumerate() {
                         let mut inst = f.ty.clone();
                         if !param_names.is_empty() && param_names.len() == args.len() {
                             let _ = kayo_lang_core::lang::resolve::substitute(
@@ -631,7 +663,9 @@ impl<'a> TypeGen<'a> {
                                 args,
                             );
                         }
-                        fields.insert(f.name.clone(), self.gen_val(&inst, case_idx, depth + 1));
+                        let f_case_idx =
+                            self.field_case_idx(payload_idx, field_idx, field_count);
+                        fields.insert(f.name.clone(), self.gen_val(&inst, f_case_idx, depth + 1));
                     }
                     Val::CtorStruct(Arc::new(CtorStructVal {
                         enum_name: en.name.clone(),
@@ -1502,81 +1536,491 @@ fn collect_referenced_var_ids(expr: &Expr, out: &mut BTreeSet<u32>) {
     }
 }
 
-fn match_stateful_pat(
+#[derive(Debug, Clone)]
+enum StatefulPatMatch {
+    Matched(Vec<(u32, TypeExpr, Val)>),
+    NoMatch,
+    Unsupported(String),
+}
+
+fn named_type_args(ty: &TypeExpr) -> &[TypeExpr] {
+    match ty {
+        TypeExpr::Named(_, args) => args.as_slice(),
+        TypeExpr::MachineStates(inner, _) => named_type_args(inner),
+        _ => &[],
+    }
+}
+
+fn instantiate_type_with_args(
+    ty: &TypeExpr,
+    param_names: &[String],
+    type_args: &[TypeExpr],
+) -> Result<TypeExpr, String> {
+    let mut out = ty.clone();
+    if !param_names.is_empty() && param_names.len() == type_args.len() {
+        kayo_lang_core::lang::resolve::substitute(&mut out, param_names, type_args)
+            .map_err(|err| format!("type substitution failed: {err:?}"))?;
+    }
+    Ok(out)
+}
+
+fn resolve_ctor_tuple_types(
+    core: &CoreProgram,
+    enum_name: &str,
+    owner: CtorOwner,
+    variant: &str,
+    scrutinee_ty: &TypeExpr,
+) -> Result<Vec<TypeExpr>, String> {
+    let type_args = named_type_args(scrutinee_ty);
+    match owner {
+        CtorOwner::Enum => {
+            if let Some(en) = core.enums.iter().find(|e| e.name == enum_name) {
+                let param_names = en.generic_param_names();
+                let v = en.variants.iter().find(|v| v.name == variant).ok_or_else(|| {
+                    format!("unknown variant `{enum_name}::{variant}` in stateful pattern")
+                })?;
+                return match &v.kind {
+                    VariantKind::Unit => Ok(Vec::new()),
+                    VariantKind::Tuple(tys) => tys
+                        .iter()
+                        .map(|t| instantiate_type_with_args(t, &param_names, type_args))
+                        .collect(),
+                    VariantKind::Struct(_) => Err(format!(
+                        "variant `{enum_name}::{variant}` is a struct variant, not tuple"
+                    )),
+                };
+            }
+            Err(format!(
+                "unknown enum `{enum_name}` for constructor pattern `{enum_name}::{variant}`"
+            ))
+        }
+        CtorOwner::MachineState => {
+            let m = core
+                .machines
+                .iter()
+                .find(|m| m.name == enum_name)
+                .ok_or_else(|| format!("unknown machine `{enum_name}` in stateful pattern"))?;
+            let st = m.states.iter().find(|v| v.name == variant).ok_or_else(|| {
+                format!("unknown state `{enum_name}::{variant}` in stateful pattern")
+            })?;
+            match &st.kind {
+                VariantKind::Unit => Ok(Vec::new()),
+                VariantKind::Tuple(tys) => Ok(tys.clone()),
+                VariantKind::Struct(_) => Err(format!(
+                    "state `{enum_name}::{variant}` is a struct variant, not tuple"
+                )),
+            }
+        }
+    }
+}
+
+fn resolve_ctor_struct_field_types(
+    core: &CoreProgram,
+    enum_name: &str,
+    owner: CtorOwner,
+    variant: &str,
+    scrutinee_ty: &TypeExpr,
+) -> Result<BTreeMap<String, TypeExpr>, String> {
+    let type_args = named_type_args(scrutinee_ty);
+    match owner {
+        CtorOwner::Enum => {
+            if let Some(en) = core.enums.iter().find(|e| e.name == enum_name) {
+                let param_names = en.generic_param_names();
+                let v = en.variants.iter().find(|v| v.name == variant).ok_or_else(|| {
+                    format!("unknown variant `{enum_name}::{variant}` in stateful pattern")
+                })?;
+                let VariantKind::Struct(fields) = &v.kind else {
+                    return Err(format!(
+                        "variant `{enum_name}::{variant}` is not a struct variant"
+                    ));
+                };
+                let mut out = BTreeMap::new();
+                for f in fields {
+                    let fty = instantiate_type_with_args(&f.ty, &param_names, type_args)?;
+                    out.insert(f.name.clone(), fty);
+                }
+                return Ok(out);
+            }
+            Err(format!(
+                "unknown enum `{enum_name}` for struct-variant pattern `{enum_name}::{variant}`"
+            ))
+        }
+        CtorOwner::MachineState => {
+            let m = core
+                .machines
+                .iter()
+                .find(|m| m.name == enum_name)
+                .ok_or_else(|| format!("unknown machine `{enum_name}` in stateful pattern"))?;
+            let st = m.states.iter().find(|v| v.name == variant).ok_or_else(|| {
+                format!("unknown state `{enum_name}::{variant}` in stateful pattern")
+            })?;
+            let VariantKind::Struct(fields) = &st.kind else {
+                return Err(format!(
+                    "state `{enum_name}::{variant}` is not a struct variant"
+                ));
+            };
+            Ok(fields
+                .iter()
+                .map(|f| (f.name.clone(), f.ty.clone()))
+                .collect())
+        }
+    }
+}
+
+fn resolve_struct_field_types(
+    core: &CoreProgram,
+    struct_name: &str,
+    scrutinee_ty: &TypeExpr,
+) -> Result<BTreeMap<String, TypeExpr>, String> {
+    let st = core
+        .structs
+        .iter()
+        .find(|s| s.name == struct_name)
+        .ok_or_else(|| format!("unknown struct `{struct_name}` in stateful pattern"))?;
+    let param_names = st.generic_param_names();
+    let type_args = named_type_args(scrutinee_ty);
+    let mut out = BTreeMap::new();
+    for f in &st.fields {
+        let fty = instantiate_type_with_args(&f.ty, &param_names, type_args)?;
+        out.insert(f.name.clone(), fty);
+    }
+    Ok(out)
+}
+
+fn stateful_bits_carrier(val: &Val) -> Option<KayoU256> {
+    match val {
+        Val::Int(IntWidth::I64, raw) => {
+            let bits = i64::try_from(*raw).ok()?.cast_unsigned();
+            Some(KayoU256::from_u64(bits))
+        }
+        Val::Int(IntWidth::U8 | IntWidth::U16 | IntWidth::U32 | IntWidth::U64, raw) => {
+            KayoU256::from_i128(*raw)
+        }
+        Val::U256(u) => Some(*u),
+        _ => None,
+    }
+}
+
+fn stateful_extract_bits(raw: KayoU256, shift: u32, width: u32) -> KayoU256 {
+    let shifted = raw.shr(shift);
+    if width >= 256 {
+        shifted
+    } else {
+        shifted.bitand(KayoU256::ONE.shl(width).wrapping_sub(KayoU256::ONE))
+    }
+}
+
+fn stateful_bits_field(bits: KayoU256, width: u32) -> Option<(TypeExpr, Val)> {
+    match IntWidth::for_bit_width(width) {
+        IntWidth::U8 => bits
+            .to_i128()
+            .map(|n| (TypeExpr::U8, Val::Int(IntWidth::U8, n))),
+        IntWidth::U16 => bits
+            .to_i128()
+            .map(|n| (TypeExpr::U16, Val::Int(IntWidth::U16, n))),
+        IntWidth::U32 => bits
+            .to_i128()
+            .map(|n| (TypeExpr::U32, Val::Int(IntWidth::U32, n))),
+        IntWidth::U64 => bits
+            .to_i128()
+            .map(|n| (TypeExpr::U64, Val::Int(IntWidth::U64, n))),
+        IntWidth::I64 => bits
+            .to_i128()
+            .map(|n| (TypeExpr::I64, Val::Int(IntWidth::I64, n))),
+        IntWidth::U256 => Some((TypeExpr::U256, Val::U256(bits))),
+        IntWidth::Int => Some((
+            TypeExpr::Int,
+            Val::Z(kayo_native_rt::KayoInt::from_words(bits.0)),
+        )),
+    }
+}
+
+fn match_stateful_field_pats(
+    core: &CoreProgram,
+    fps: &[FieldPat],
+    field_vals: &BTreeMap<String, Val>,
+    field_tys: &BTreeMap<String, TypeExpr>,
+    env: &mut BTreeMap<u32, (TypeExpr, Val)>,
+    added: &mut Vec<(u32, TypeExpr, Val)>,
+) -> Result<bool, String> {
+    for fp in fps {
+        match fp {
+            FieldPat::Rest => {}
+            FieldPat::Named(fname, fpat) => {
+                let Some(fval) = field_vals.get(fname) else {
+                    return Ok(false);
+                };
+                let fty = field_tys.get(fname).ok_or_else(|| {
+                    format!("missing type for field `{fname}` in stateful pattern")
+                })?;
+                if !match_stateful_pat_rec(core, fpat, fval, fty, env, added)? {
+                    return Ok(false);
+                }
+            }
+            FieldPat::Shorthand(var) => {
+                let Some(fval) = field_vals.get(&var.name_hint) else {
+                    return Ok(false);
+                };
+                let fty = field_tys.get(&var.name_hint).ok_or_else(|| {
+                    format!(
+                        "missing type for shorthand field `{}` in stateful pattern",
+                        var.name_hint
+                    )
+                })?;
+                env.insert(var.id, (fty.clone(), fval.clone()));
+                added.push((var.id, fty.clone(), fval.clone()));
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn val_matches_int_pat(n: i128, val: &Val) -> bool {
+    match val {
+        Val::Int(_, v) => n == *v,
+        Val::Z(z) => *z == n.into(),
+        Val::U256(u) => KayoU256::from_i128(n) == Some(*u),
+        _ => false,
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive pattern matcher across every CorePat variant with no wildcard fallback"
+)]
+fn match_stateful_pat_rec(
+    core: &CoreProgram,
     pat: &Pat,
     val: &Val,
     ty: &TypeExpr,
-    bindings: &mut BTreeMap<u32, (TypeExpr, Val)>,
-) -> bool {
-    match (pat, val) {
-        (Pat::Wild, _) | (Pat::None, Val::None) => true,
-        (Pat::Bool(b), Val::Bool(v)) => b == v,
-        (Pat::Str(s), Val::Str(v)) => s == v.as_str(),
-        (Pat::Int(n), Val::Int(_, v)) => n == v,
-        (Pat::Int(n), Val::Z(z)) => z.to_string() == n.to_string(),
-        (Pat::Bind(var), v) => {
-            bindings.insert(var.id, (ty.clone(), v.clone()));
-            true
+    env: &mut BTreeMap<u32, (TypeExpr, Val)>,
+    added: &mut Vec<(u32, TypeExpr, Val)>,
+) -> Result<bool, String> {
+    match pat {
+        Pat::Wild => Ok(true),
+        Pat::None => Ok(matches!(val, Val::None)),
+        Pat::Bool(b) => Ok(matches!(val, Val::Bool(v) if b == v)),
+        Pat::Str(s) => Ok(matches!(val, Val::Str(v) if s == v.as_str())),
+        Pat::Int(n) => Ok(val_matches_int_pat(*n, val)),
+        Pat::BigZ(u) => Ok(matches!(val, Val::Z(m) if m == u)),
+        Pat::U256(u) => Ok(matches!(val, Val::U256(m) if m == u)),
+        Pat::Float(FloatWidth::F32, bits) => {
+            Ok(matches!(val, Val::F32(x) if u64::from(x.to_bits()) == *bits))
         }
-        (Pat::At(var, inner), v) => {
-            bindings.insert(var.id, (ty.clone(), v.clone()));
-            match_stateful_pat(inner, v, ty, bindings)
+        Pat::Float(FloatWidth::F64, bits) => {
+            Ok(matches!(val, Val::F64(x) if x.to_bits() == *bits))
         }
-        (Pat::Or(a, b), v) => {
-            let mut copy = bindings.clone();
-            if match_stateful_pat(a, v, ty, &mut copy) {
-                *bindings = copy;
-                true
+        Pat::Bind(var) => {
+            env.insert(var.id, (ty.clone(), val.clone()));
+            added.push((var.id, ty.clone(), val.clone()));
+            Ok(true)
+        }
+        Pat::EqVar(var) => {
+            Ok(env.get(&var.id).is_some_and(|(_, prev)| val_eq(prev, val)))
+        }
+        Pat::At(var, inner) => {
+            if let Some((_, prev)) = env.get(&var.id) {
+                if !val_eq(prev, val) {
+                    return Ok(false);
+                }
             } else {
-                match_stateful_pat(b, v, ty, bindings)
+                env.insert(var.id, (ty.clone(), val.clone()));
+                added.push((var.id, ty.clone(), val.clone()));
+            }
+            match_stateful_pat_rec(core, inner, val, ty, env, added)
+        }
+        Pat::Or(a, b) => {
+            let mut copy_env = env.clone();
+            let mut copy_added = added.clone();
+            if match_stateful_pat_rec(core, a, val, ty, &mut copy_env, &mut copy_added)? {
+                *env = copy_env;
+                *added = copy_added;
+                Ok(true)
+            } else {
+                match_stateful_pat_rec(core, b, val, ty, env, added)
             }
         }
-        (Pat::Some(inner), Val::Some(v)) => {
-            let inner_ty = match ty {
-                TypeExpr::Option(t) => t.as_ref(),
-                _ => ty,
+        Pat::Some(inner) => {
+            let Val::Some(v) = val else {
+                return Ok(false);
             };
-            match_stateful_pat(inner, v, inner_ty, bindings)
-        }
-        (Pat::Ok(inner), Val::Ok(v)) => {
-            let inner_ty = match ty {
-                TypeExpr::Result(t, _) => t.as_ref(),
-                _ => ty,
+            let TypeExpr::Option(inner_ty) = ty else {
+                return Err(format!("expected Option type for Some pattern, got {ty:?}"));
             };
-            match_stateful_pat(inner, v, inner_ty, bindings)
+            match_stateful_pat_rec(core, inner, v, inner_ty, env, added)
         }
-        (Pat::Err(inner), Val::Err(v)) => {
-            let inner_ty = match ty {
-                TypeExpr::Result(_, t) => t.as_ref(),
-                _ => ty,
+        Pat::Ok(inner) => {
+            let Val::Ok(v) = val else {
+                return Ok(false);
             };
-            match_stateful_pat(inner, v, inner_ty, bindings)
-        }
-        (Pat::Tuple(pa, pb), Val::Tuple(va, vb)) => {
-            let (ta, tb) = match ty {
-                TypeExpr::Tuple(a, b, _) => (a.as_ref(), b.as_ref()),
-                _ => (ty, ty),
+            let TypeExpr::Result(inner_ty, _) = ty else {
+                return Err(format!("expected Result type for Ok pattern, got {ty:?}"));
             };
-            match_stateful_pat(pa, va, ta, bindings) && match_stateful_pat(pb, vb, tb, bindings)
+            match_stateful_pat_rec(core, inner, v, inner_ty, env, added)
         }
-        (
-            Pat::Ctor {
-                enum_name,
-                variant,
-                args,
-                ..
-            },
-            Val::Ctor(cv),
-        ) => {
-            cv.enum_name == *enum_name
-                && cv.variant == *variant
-                && args.len() == cv.args.len()
-                && args
-                    .iter()
-                    .zip(&cv.args)
-                    .all(|(p, v)| match_stateful_pat(p, v, ty, bindings))
+        Pat::Err(inner) => {
+            let Val::Err(v) = val else {
+                return Ok(false);
+            };
+            let TypeExpr::Result(_, inner_ty) = ty else {
+                return Err(format!("expected Result type for Err pattern, got {ty:?}"));
+            };
+            match_stateful_pat_rec(core, inner, v, inner_ty, env, added)
         }
-        _ => false,
+        Pat::Tuple(pa, pb) => {
+            let Val::Tuple(va, vb) = val else {
+                return Ok(false);
+            };
+            let TypeExpr::Tuple(ta, tb, _) = ty else {
+                return Err(format!("expected Tuple type for tuple pattern, got {ty:?}"));
+            };
+            if !match_stateful_pat_rec(core, pa, va, ta, env, added)? {
+                return Ok(false);
+            }
+            match_stateful_pat_rec(core, pb, vb, tb, env, added)
+        }
+        Pat::Ctor {
+            enum_name,
+            owner,
+            variant,
+            args,
+        } => {
+            let Val::Ctor(cv) = val else {
+                return Ok(false);
+            };
+            if cv.enum_name != *enum_name || cv.variant != *variant || args.len() != cv.args.len() {
+                return Ok(false);
+            }
+            if args.is_empty() {
+                return Ok(true);
+            }
+            let payload_tys = resolve_ctor_tuple_types(core, enum_name, *owner, variant, ty)?;
+            if payload_tys.len() != args.len() {
+                return Err(format!(
+                    "constructor `{enum_name}::{variant}` arity mismatch: expected {}, got {}",
+                    payload_tys.len(),
+                    args.len()
+                ));
+            }
+            for ((p, v), pty) in args.iter().zip(&cv.args).zip(&payload_tys) {
+                if !match_stateful_pat_rec(core, p, v, pty, env, added)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Pat::CtorStruct {
+            enum_name,
+            owner,
+            variant,
+            fields,
+        } => {
+            let Val::CtorStruct(csv) = val else {
+                return Ok(false);
+            };
+            if csv.enum_name != *enum_name || csv.variant != *variant {
+                return Ok(false);
+            }
+            let field_tys = resolve_ctor_struct_field_types(core, enum_name, *owner, variant, ty)?;
+            match_stateful_field_pats(core, fields, &csv.fields, &field_tys, env, added)
+        }
+        Pat::Struct { name, fields } => {
+            let Val::Struct(sv) = val else {
+                return Ok(false);
+            };
+            if name.as_deref().is_some_and(|n| n != sv.name) {
+                return Ok(false);
+            }
+            let field_tys = resolve_struct_field_types(core, &sv.name, ty)?;
+            match_stateful_field_pats(core, fields, &sv.fields, &field_tys, env, added)
+        }
+        Pat::Bits(bfs) => {
+            let Some(raw) = stateful_bits_carrier(val) else {
+                return Ok(false);
+            };
+            let total: u32 = bfs
+                .iter()
+                .map(|b| match b {
+                    BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
+                })
+                .sum();
+            let mut rem = total;
+            for bf in bfs {
+                match bf {
+                    BitField::Lit { value, width } => {
+                        rem = rem.saturating_sub(*width);
+                        if KayoU256::from_i128(*value)
+                            != Some(stateful_extract_bits(raw, rem, *width))
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    BitField::Var { name, width } => {
+                        rem = rem.saturating_sub(*width);
+                        let Some((fty, fval)) =
+                            stateful_bits_field(stateful_extract_bits(raw, rem, *width), *width)
+                        else {
+                            return Ok(false);
+                        };
+                        if let Some((_, prev)) = env.get(&name.id) {
+                            if !val_eq(prev, &fval) {
+                                return Ok(false);
+                            }
+                        } else {
+                            env.insert(name.id, (fty.clone(), fval.clone()));
+                            added.push((name.id, fty, fval));
+                        }
+                    }
+                }
+            }
+            Ok(true)
+        }
+        Pat::ListEmpty => Ok(matches!(val, Val::List(vs) if vs.is_empty())),
+        Pat::ListSingle(inner) => {
+            let Val::List(vs) = val else {
+                return Ok(false);
+            };
+            if vs.len() != 1 {
+                return Ok(false);
+            }
+            let (TypeExpr::List(elem_ty) | TypeExpr::Trace(elem_ty)) = ty else {
+                return Err(format!("expected List type for ListSingle pattern, got {ty:?}"));
+            };
+            match_stateful_pat_rec(core, inner, &vs[0], elem_ty, env, added)
+        }
+        Pat::ListCons { head, tail } => {
+            let Val::List(vs) = val else {
+                return Ok(false);
+            };
+            if vs.is_empty() {
+                return Ok(false);
+            }
+            let (TypeExpr::List(elem_ty) | TypeExpr::Trace(elem_ty)) = ty else {
+                return Err(format!("expected List type for ListCons pattern, got {ty:?}"));
+            };
+            if !match_stateful_pat_rec(core, head, &vs[0], elem_ty, env, added)? {
+                return Ok(false);
+            }
+            let rest = Val::List(vs.tail_from(1));
+            match_stateful_pat_rec(core, tail, &rest, ty, env, added)
+        }
+    }
+}
+
+fn match_stateful_pat(
+    core: &CoreProgram,
+    pat: &Pat,
+    val: &Val,
+    ty: &TypeExpr,
+    env: &BTreeMap<u32, (TypeExpr, Val)>,
+) -> StatefulPatMatch {
+    let mut local = env.clone();
+    let mut added = Vec::new();
+    match match_stateful_pat_rec(core, pat, val, ty, &mut local, &mut added) {
+        Ok(true) => StatefulPatMatch::Matched(added),
+        Ok(false) => StatefulPatMatch::NoMatch,
+        Err(reason) => StatefulPatMatch::Unsupported(reason),
     }
 }
 
@@ -1861,11 +2305,19 @@ impl<'a> StatefulLawEvaluator<'a> {
                     };
                     return self.eval_pure_expr(&synth, &local);
                 }
-                let mut local = env.clone();
-                if !match_stateful_pat(pat, &val, &val_ty, &mut local) {
-                    return EvalOutcome::Refused("let pattern did not match".to_owned());
+                match match_stateful_pat(&self.handler.core, pat, &val, &val_ty, env) {
+                    StatefulPatMatch::Matched(added) => {
+                        let mut local = env.clone();
+                        for (id, bty, bval) in added {
+                            local.insert(id, (bty, bval));
+                        }
+                        self.eval_expr(body, &local)
+                    }
+                    StatefulPatMatch::NoMatch => {
+                        EvalOutcome::Refused("let pattern did not match".to_owned())
+                    }
+                    StatefulPatMatch::Unsupported(reason) => EvalOutcome::Incomplete { reason },
                 }
-                self.eval_expr(body, &local)
             }
             Expr::Match {
                 scrutinee,
@@ -1894,9 +2346,18 @@ impl<'a> StatefulLawEvaluator<'a> {
                     return self.eval_pure_expr(&synth, &local);
                 }
                 for (pat, arm_body) in arms {
-                    let mut local = env.clone();
-                    if match_stateful_pat(pat, &sv, &scr_ty, &mut local) {
-                        return self.eval_expr(arm_body, &local);
+                    match match_stateful_pat(&self.handler.core, pat, &sv, &scr_ty, env) {
+                        StatefulPatMatch::Matched(added) => {
+                            let mut local = env.clone();
+                            for (id, bty, bval) in added {
+                                local.insert(id, (bty, bval));
+                            }
+                            return self.eval_expr(arm_body, &local);
+                        }
+                        StatefulPatMatch::NoMatch => {}
+                        StatefulPatMatch::Unsupported(reason) => {
+                            return EvalOutcome::Incomplete { reason };
+                        }
                     }
                 }
                 EvalOutcome::Refused("non-exhaustive match in stateful effect law".to_owned())
@@ -2452,6 +2913,126 @@ struct StatefulLawCtx<'a> {
     config: &'a ToolVerifyConfig,
 }
 
+fn format_stateful_counterexample(
+    prefix_calls: &[String],
+    params: &[Param],
+    args: &[Val],
+) -> String {
+    let args_str = format_args_counterexample(params, args);
+    if prefix_calls.is_empty() {
+        args_str
+    } else {
+        format!("after [{}]: {args_str}", prefix_calls.join("; "))
+    }
+}
+
+fn drive_stateful_prefix(
+    ctx: &StatefulLawCtx<'_>,
+    evaluator: &mut StatefulLawEvaluator<'_>,
+    callable_rules: &[(&str, Vec<TypeExpr>)],
+    prefix_len: usize,
+    case_idx: usize,
+    prefix_rng: &mut SplitMix64,
+    prefix_type_gen: &mut TypeGen<'_>,
+) -> Vec<String> {
+    let mut prefix_calls = Vec::new();
+    if prefix_len == 0 || callable_rules.is_empty() {
+        return prefix_calls;
+    }
+    for step in 0..prefix_len {
+        let start = prefix_rng.next_usize(callable_rules.len());
+        let mut fired = false;
+        for offset in 0..callable_rules.len() {
+            let (rule_name, param_tys) = &callable_rules[(start + offset) % callable_rules.len()];
+            let rule_args: Vec<Val> = param_tys
+                .iter()
+                .enumerate()
+                .map(|(pidx, pty)| {
+                    prefix_type_gen.gen_val(pty, case_idx.wrapping_add(step).wrapping_add(pidx), 0)
+                })
+                .collect();
+            if let Ok(res) = call_stateful_tool_rule_core(
+                &ctx.handler.core,
+                &ctx.handler.info,
+                rule_name,
+                &rule_args,
+                evaluator.cur_tapes.clone(),
+                evaluator.cur_state.clone(),
+                ctx.config.limits,
+            ) {
+                evaluator.cur_tapes = Some(res.next_tapes);
+                evaluator.cur_state = Some(res.next_state);
+                let rendered_args = rule_args
+                    .iter()
+                    .map(|v| val_to_json(v).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                prefix_calls.push(format!("{rule_name}({rendered_args})"));
+                fired = true;
+                break;
+            }
+        }
+        if !fired {
+            break;
+        }
+    }
+    prefix_calls
+}
+
+fn collect_callable_handler_rules<'a>(
+    core: &'a CoreProgram,
+    handler_name: &str,
+) -> Vec<(&'a str, Vec<TypeExpr>)> {
+    core.machines
+        .iter()
+        .find(|m| m.name == handler_name)
+        .map(|m| {
+            m.rules
+                .iter()
+                .filter(|r| r.else_of.is_none() && !r.is_autonomous())
+                .map(|r| {
+                    let tys = r
+                        .input
+                        .iter()
+                        .chain(&r.extra_inputs)
+                        .map(|(_, ty)| ty.clone())
+                        .collect();
+                    (r.name.as_str(), tys)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn instantiate_stateful_law_body(
+    core: &CoreProgram,
+    law: &LawDecl,
+    ty_params: &[String],
+    ty_args: &[TypeExpr],
+) -> Result<(Vec<Param>, Expr), String> {
+    let (mut params, mut body) = match &law.body {
+        LawBody::Expr(body) => (Vec::new(), body.clone()),
+        LawBody::ForallVal { params, body } => (params.clone(), body.clone()),
+        LawBody::Steps { .. } | LawBody::Runs { .. } => {
+            return Err("stateful handler step/run law is not supported by tool verify".to_owned());
+        }
+    };
+    if !ty_params.is_empty() && ty_params.len() == ty_args.len() {
+        for p in &mut params {
+            kayo_lang_core::lang::resolve::substitute(&mut p.ty, ty_params, ty_args)
+                .map_err(|err| format!("effect generic substitution failed: {err:?}"))?;
+        }
+        let core_ty_map: BTreeMap<String, CoreTy> = ty_params
+            .iter()
+            .zip(ty_args)
+            .map(|(p, a)| (p.clone(), type_expr_to_core_ty(a, core)))
+            .collect();
+        substitute_expr_types(&mut body, ty_params, ty_args, &core_ty_map)
+            .map_err(|err| format!("effect generic body substitution failed: {err}"))?;
+    }
+    Ok((params, body))
+}
+
 fn eval_stateful_law_core(
     ctx: &StatefulLawCtx<'_>,
     law: &LawDecl,
@@ -2459,51 +3040,54 @@ fn eval_stateful_law_core(
     ty_args: &[TypeExpr],
     seed: u64,
 ) -> ToolEvidenceBadge {
-    let (mut params, mut body) = match &law.body {
-        LawBody::Expr(body) => (Vec::new(), body.clone()),
-        LawBody::ForallVal { params, body } => (params.clone(), body.clone()),
-        LawBody::Steps { .. } | LawBody::Runs { .. } => {
-            return ToolEvidenceBadge::Unknown {
-                reason: "stateful handler step/run law is not supported by tool verify".to_owned(),
-            };
-        }
+    let (params, body) = match instantiate_stateful_law_body(
+        &ctx.handler.core,
+        law,
+        ty_params,
+        ty_args,
+    ) {
+        Ok(pair) => pair,
+        Err(reason) => return ToolEvidenceBadge::Unknown { reason },
     };
-    if !ty_params.is_empty() && ty_params.len() == ty_args.len() {
-        for p in &mut params {
-            if let Err(err) = kayo_lang_core::lang::resolve::substitute(&mut p.ty, ty_params, ty_args)
-            {
-                return ToolEvidenceBadge::Unknown {
-                    reason: format!("effect generic substitution failed: {err:?}"),
-                };
-            }
-        }
-        let core_ty_map: BTreeMap<String, CoreTy> = ty_params
-            .iter()
-            .zip(ty_args)
-            .map(|(p, a)| (p.clone(), type_expr_to_core_ty(a, &ctx.handler.core)))
-            .collect();
-        if let Err(err) = substitute_expr_types(&mut body, ty_params, ty_args, &core_ty_map) {
-            return ToolEvidenceBadge::Unknown {
-                reason: format!("effect generic body substitution failed: {err}"),
-            };
-        }
-    }
 
-    let (cases, exhaustive_domain) = generate_law_cases(
+    let (base_cases, _) = generate_law_cases(
         &ctx.handler.core,
         ctx.grammar_strings,
         &params,
         ctx.config.cases,
         seed,
     );
+    let callable_rules = collect_callable_handler_rules(&ctx.handler.core, &ctx.handler.info.handler);
+
+    let total_cases = ctx.config.cases.max(base_cases.len()).max(1);
+    let mut prefix_rng = SplitMix64::new(seed ^ 0x51a7_e001_u64);
+    let mut prefix_type_gen =
+        TypeGen::new(&ctx.handler.core, ctx.grammar_strings, seed ^ 0x9e37_79b9_u64);
     let mut evaluator =
         StatefulLawEvaluator::new(ctx.handler, ctx.implemented_effects, ctx.config.limits);
     let mut evaluated = 0_usize;
     let mut first_unknown: Option<String> = None;
 
-    for args in &cases {
+    for case_idx in 0..total_cases {
+        let args = &base_cases[case_idx % base_cases.len()];
         evaluated += 1;
         evaluator.reset_state();
+        let prefix_len = match case_idx {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            _ => prefix_rng.next_usize(4),
+        };
+        let prefix_calls = drive_stateful_prefix(
+            ctx,
+            &mut evaluator,
+            &callable_rules,
+            prefix_len,
+            case_idx,
+            &mut prefix_rng,
+            &mut prefix_type_gen,
+        );
         let mut env = BTreeMap::new();
         for (p, v) in params.iter().zip(args) {
             env.insert(p.id, (p.ty.clone(), v.clone()));
@@ -2512,7 +3096,7 @@ fn eval_stateful_law_core(
             EvalOutcome::Finished(Val::Bool(true)) => {}
             EvalOutcome::Finished(Val::Bool(false)) => {
                 return ToolEvidenceBadge::Refuted {
-                    counterexample: format_args_counterexample(&params, args),
+                    counterexample: format_stateful_counterexample(&prefix_calls, &params, args),
                 };
             }
             EvalOutcome::Finished(other) => {
@@ -2524,7 +3108,7 @@ fn eval_stateful_law_core(
                 return ToolEvidenceBadge::Refuted {
                     counterexample: format!(
                         "refused({code}) at {}",
-                        format_args_counterexample(&params, args)
+                        format_stateful_counterexample(&prefix_calls, &params, args)
                     ),
                 };
             }
@@ -2533,7 +3117,10 @@ fn eval_stateful_law_core(
             }
             EvalOutcome::SoundnessFault { reason } => {
                 return ToolEvidenceBadge::Refuted {
-                    counterexample: format!("soundness fault: {reason}"),
+                    counterexample: format!(
+                        "soundness fault: {reason} ({})",
+                        format_stateful_counterexample(&prefix_calls, &params, args)
+                    ),
                 };
             }
         }
@@ -2542,11 +3129,7 @@ fn eval_stateful_law_core(
     if let Some(reason) = first_unknown {
         return ToolEvidenceBadge::Unknown { reason };
     }
-    if exhaustive_domain && !params.is_empty() {
-        ToolEvidenceBadge::Bounded
-    } else {
-        ToolEvidenceBadge::Fuzzed { cases: evaluated }
-    }
+    ToolEvidenceBadge::Fuzzed { cases: evaluated }
 }
 
 fn verify_stateful_handler_laws(
@@ -3755,6 +4338,201 @@ pub machine GenericEcho<T> : Echo<T> {
                 Some(ToolEvidenceBadge::NotRun { reason }) if reason.contains("concrete instantiation")
             ),
             "expected NotRun badge for generic handler: {row:?}"
+        );
+    }
+
+    #[test]
+    fn stateful_match_list_and_struct_variant_patterns_match_accurately() {
+        let false_list_src = r"
+pub effect ListOps {
+    fn xs(x: U64) -> List<U64>;
+    fn id(x: U64) -> U64;
+    law bad_list_match: forall x: U64. match xs(x) {
+        [h, ..] => id(h) == h + 1,
+        _ => true,
+    };
+}
+pub machine M : ListOps {
+    tapes { n: U64 }
+    rule xs(x: U64) -> List<U64> { n: v => v + 1 } where { [x] }
+    rule id(x: U64) -> U64 { n: v => v } where { x }
+}
+";
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            cases: 12,
+            ..ToolVerifyConfig::default()
+        };
+        let d1 = write_tool_project("listpat_false", false_list_src);
+        let r1 = verify_project_tools(d1.path(), None, None, &cfg).expect("verify listpat false");
+        assert!(
+            !r1.passed && r1.refuted_laws == 1,
+            "false list-cons stateful law MUST be refuted, got: {r1:?}"
+        );
+
+        let true_list_src = r"
+pub effect ListOps {
+    fn xs(x: U64) -> List<U64>;
+    fn id(x: U64) -> U64;
+    law good_list_match: forall x: U64. match xs(x) {
+        [h, ..] => id(h) == h,
+        _ => false,
+    };
+}
+pub machine M : ListOps {
+    tapes { n: U64 }
+    rule xs(x: U64) -> List<U64> { n: v => v + 1 } where { [x] }
+    rule id(x: U64) -> U64 { n: v => v } where { x }
+}
+";
+        let d2 = write_tool_project("listpat_true", true_list_src);
+        let r2 = verify_project_tools(d2.path(), None, None, &cfg).expect("verify listpat true");
+        assert!(
+            r2.passed && r2.passed_laws == 1,
+            "true list-cons stateful law MUST pass as Fuzzed, got: {r2:?}"
+        );
+        assert!(
+            matches!(
+                r2.handlers[0].laws[0].backends.get("core"),
+                Some(ToolEvidenceBadge::Fuzzed { .. })
+            ),
+            "expected Fuzzed badge: {:?}",
+            r2.handlers[0].laws[0].backends
+        );
+
+        let struct_variant_src = r"
+pub enum K {
+    A { v: U64 },
+    B,
+}
+pub effect KOps {
+    fn wrap(x: U64) -> K;
+    fn id(x: U64) -> U64;
+    law good_sv: forall x: U64. match wrap(x) {
+        K::A { v } => id(v) == x,
+        K::B => false,
+    };
+    law bad_sv: forall x: U64. match wrap(x) {
+        K::A { v } => id(v) == x + 1,
+        _ => true,
+    };
+}
+pub machine KM : KOps {
+    tapes { c: U64 }
+    rule wrap(x: U64) -> K { c: n => n + 1 } where { K::A { v: x } }
+    rule id(x: U64) -> U64 { c: n => n } where { x }
+}
+";
+        let d3 = write_tool_project("structpat", struct_variant_src);
+        let r3 = verify_project_tools(d3.path(), None, None, &cfg).expect("verify structpat");
+        assert!(!r3.passed);
+        let good_row = r3.handlers[0]
+            .laws
+            .iter()
+            .find(|l| l.law == "good_sv")
+            .expect("good_sv");
+        let bad_row = r3.handlers[0]
+            .laws
+            .iter()
+            .find(|l| l.law == "bad_sv")
+            .expect("bad_sv");
+        assert!(good_row.passed, "good_sv must pass: {good_row:?}");
+        assert!(
+            !bad_row.passed
+                && matches!(
+                    bad_row.backends.get("core"),
+                    Some(ToolEvidenceBadge::Refuted { .. })
+                ),
+            "bad_sv must be refuted: {bad_row:?}"
+        );
+    }
+
+    #[test]
+    fn stateful_laws_never_emit_bounded_and_refute_late_state_bugs_via_prefix_calls() {
+        let late_src = r"
+pub effect Echo {
+    fn echo(b: Bool) -> Bool;
+    law id_bool: forall b: Bool. echo(b) == b;
+}
+pub machine LateFlip : Echo {
+    tapes { n: U64 }
+    rule echo(b: Bool) -> Bool { n: v => v + 1 } where { if v >= 1 { !b } else { b } }
+}
+";
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            cases: 12,
+            ..ToolVerifyConfig::default()
+        };
+        let d_late = write_tool_project("latestate", late_src);
+        let r_late = verify_project_tools(d_late.path(), None, None, &cfg).expect("verify late");
+        assert!(
+            !r_late.passed && r_late.refuted_laws == 1,
+            "late-state bug after n >= 1 MUST be refuted: {r_late:?}"
+        );
+        let row = &r_late.handlers[0].laws[0];
+        assert!(
+            matches!(
+                row.backends.get("core"),
+                Some(ToolEvidenceBadge::Refuted { counterexample })
+                    if counterexample.contains("after [") && counterexample.contains("echo(")
+            ),
+            "counterexample must include prefix transition calls: {row:?}"
+        );
+
+        let good_bool_src = r"
+pub effect Echo {
+    fn echo(b: Bool) -> Bool;
+    law id_bool: forall b: Bool. echo(b) == b;
+}
+pub machine GoodEcho : Echo {
+    tapes { n: U64 }
+    rule echo(b: Bool) -> Bool { n: v => v + 1 } where { b }
+}
+";
+        let d_good = write_tool_project("good_bool_stateful", good_bool_src);
+        let r_good = verify_project_tools(d_good.path(), None, None, &cfg).expect("verify good");
+        assert!(r_good.passed, "good stateful echo must pass: {r_good:?}");
+        assert!(
+            matches!(
+                r_good.handlers[0].laws[0].backends.get("core"),
+                Some(ToolEvidenceBadge::Fuzzed { cases }) if *cases == 12
+            ),
+            "stateful handler MUST emit Fuzzed (never Bounded): {:?}",
+            r_good.handlers[0].laws[0].backends
+        );
+    }
+
+    #[test]
+    fn two_struct_parameters_vary_fields_independently_on_core_and_native() {
+        let corr_src = r"
+pub struct Pair { a: U64, b: U64 }
+pub effect PairEq {
+    fn eq(p: Pair, q: Pair) -> Bool;
+    law exact_eq: forall p: Pair, q: Pair. eq(p, q) == (p.a == q.a && p.b == q.b);
+}
+fn bad_eq(p: Pair, q: Pair) -> Bool { p.a == q.a }
+pub machine BadPairEq : PairEq {
+    rule eq = bad_eq;
+}
+";
+        let dir = write_tool_project("corr", corr_src);
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core, ToolVerifyBackend::Native],
+            cases: 32,
+            run_vacuity_mutants: false,
+            ..ToolVerifyConfig::default()
+        };
+        let rep = verify_project_tools(dir.path(), None, None, &cfg).expect("verify corr");
+        assert!(!rep.passed, "bad(p, q) = (p.a == q.a) MUST be refuted: {rep:?}");
+        let row = &rep.handlers[0].laws[0];
+        assert!(
+            matches!(row.backends.get("core"), Some(ToolEvidenceBadge::Refuted { .. })),
+            "corr must be refuted on Core: {row:?}"
+        );
+        assert!(
+            matches!(row.backends.get("native"), Some(ToolEvidenceBadge::Refuted { .. })),
+            "corr must be refuted on Native: {row:?}"
         );
     }
 }

@@ -5,9 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::Path;
+use std::sync::Arc;
 
 use kayo_budget::NormativeLimits;
-use kayo_lang_core::lang::core_ir::{CoreProgram, IfaceKind};
+use kayo_lang_core::lang::ast::{DeclModules, DeclNamespace};
+use kayo_lang_core::lang::core_ir::{
+    CalleeTarget, CoreGrammar, CoreProgram, CoreTy, Expr, FnDecl, FnOrigin, GrammarOp,
+    GrammarSourceKind, IfaceKind, Param, TypeExpr, VarId,
+};
 use kayo_lang_core::lang::ide::WorkspaceEngine;
 use kayo_lang_core::lang::parser::parse_program;
 use kayo_lang_core::lang::resolve::{OccurrenceKind, ResolvedTarget, resolve_program_index};
@@ -17,6 +22,7 @@ use kayo_lang_core::lang::tool_contract::{
 };
 use kayo_lang_core::lang::val::{EvalOutcome, Val};
 use kayo_lang_eval::lang::core_eval::PreparedProgram;
+use kayo_lang_eval::lang::project::load_project;
 use kayo_lang_eval::lang::tool_registry::{
     DiscoveredToolHandler, discover_project_tools, val_to_json,
 };
@@ -348,6 +354,12 @@ pub struct ToolJudgeConfig {
     /// Whether `judge_ide_core_handler` runs the `WorkspaceEngine::rename_edits` capture-rejection
     /// check.
     pub check_rename_soundness: bool,
+    /// Optional World-1 package [`CoreProgram`] supplying trusted `grammar` oracles for
+    /// `judge_formatter_handler` (prevents candidate `[tools]` files from declaring decoy grammars).
+    pub trusted_grammar_core: Option<Arc<CoreProgram>>,
+    /// Preferred grammar names declared in `kayo.toml` (`[[grammar]]` / `[ide].grammar`) inside
+    /// `trusted_grammar_core`.
+    pub trusted_grammar_names: Vec<String>,
 }
 
 impl Default for ToolJudgeConfig {
@@ -357,6 +369,8 @@ impl Default for ToolJudgeConfig {
             limits: NormativeLimits::DEFAULT,
             target_is_kayo: None,
             check_rename_soundness: true,
+            trusted_grammar_core: None,
+            trusted_grammar_names: Vec::new(),
         }
     }
 }
@@ -1397,20 +1411,135 @@ impl FormatterParser<'_> {
     }
 }
 
-fn find_formatter_grammar_fns(core: &CoreProgram) -> Option<(String, Option<String>)> {
-    for g in &core.grammars {
-        let parse_fn = format!("{}_parse_str", g.name);
-        if core.fns.iter().any(|f| f.name == parse_fn) {
-            let unparse_name = format!("{}_unparse", g.name);
-            let unparse_fn = core
-                .fns
-                .iter()
-                .any(|f| f.name == unparse_name)
-                .then_some(unparse_name);
-            return Some((parse_fn, unparse_fn));
+fn find_trusted_formatter_grammar<'a>(
+    handler: &'a DiscoveredToolHandler,
+    config: &'a ToolJudgeConfig,
+) -> Option<(&'a CoreProgram, &'a CoreGrammar)> {
+    let is_str_grammar = |g: &CoreGrammar| !matches!(g.source_kind, GrammarSourceKind::Bytes);
+    if let Some(world1_core) = config.trusted_grammar_core.as_deref() {
+        for wanted in &config.trusted_grammar_names {
+            if let Some(g) = world1_core.grammars.iter().find(|g| {
+                is_str_grammar(g)
+                    && (g.name == *wanted
+                        || world1_core.decl_modules.source_name(&g.name) == *wanted)
+            }) {
+                return Some((world1_core, g));
+            }
+        }
+        if let Some(g) = world1_core.grammars.iter().find(|g| is_str_grammar(g)) {
+            return Some((world1_core, g));
+        }
+        return None;
+    }
+
+    let handler_owner = handler
+        .core
+        .decl_modules
+        .get(DeclNamespace::Machine, &handler.info.handler);
+    for g in &handler.core.grammars {
+        if !is_str_grammar(g) {
+            continue;
+        }
+        let grammar_owner = handler
+            .core
+            .decl_modules
+            .get(DeclNamespace::Grammar, &g.name);
+        if grammar_owner.is_some() && grammar_owner != handler_owner {
+            return Some((&handler.core, g));
         }
     }
     None
+}
+
+fn build_grammar_judge_wrapper_core(
+    core: &CoreProgram,
+    grammar: &CoreGrammar,
+) -> Option<(CoreProgram, String, String)> {
+    const PARSE_FN: &str = "__kayo_judge_grammar_parse_str";
+    const UNPARSE_FN: &str = "__kayo_judge_grammar_unparse";
+    let ast_ty_expr = TypeExpr::Named(grammar.ast_ty.clone(), Vec::new());
+    let ast_core_ty = if core.structs.iter().any(|s| s.name == grammar.ast_ty) {
+        CoreTy::Struct(grammar.ast_ty.clone(), Vec::new())
+    } else {
+        CoreTy::Enum(grammar.ast_ty.clone(), Vec::new())
+    };
+    let parse_decl = FnDecl {
+        name: PARSE_FN.to_owned(),
+        origin: FnOrigin::Synthesized,
+        generic_params: Vec::new(),
+        is_transparent: false,
+        is_partial: false,
+        decreases: None,
+        decreases_owner: None,
+        requires: None,
+        params: vec![Param {
+            name: "s".to_owned(),
+            id: 0,
+            ty: TypeExpr::Str,
+        }],
+        ret_ty: TypeExpr::Option(Box::new(ast_ty_expr.clone())),
+        body: Expr::Call {
+            generic_args: Vec::new(),
+            builtin: None,
+            target: CalleeTarget::Grammar {
+                grammar: grammar.name.clone(),
+                op: GrammarOp::ParseStr,
+            },
+            callee: format!("{}_parse_str", grammar.name),
+            args: vec![Expr::Var(
+                VarId {
+                    id: 0,
+                    name_hint: "s".to_owned(),
+                },
+                CoreTy::Str,
+            )],
+            result_ty: CoreTy::Option(Box::new(ast_core_ty.clone())),
+        },
+        type_refs: BTreeSet::new(),
+    };
+    let unparse_decl = FnDecl {
+        name: UNPARSE_FN.to_owned(),
+        origin: FnOrigin::Synthesized,
+        generic_params: Vec::new(),
+        is_transparent: false,
+        is_partial: false,
+        decreases: None,
+        decreases_owner: None,
+        requires: None,
+        params: vec![Param {
+            name: "ast".to_owned(),
+            id: 0,
+            ty: ast_ty_expr,
+        }],
+        ret_ty: TypeExpr::Str,
+        body: Expr::Call {
+            generic_args: Vec::new(),
+            builtin: None,
+            target: CalleeTarget::Grammar {
+                grammar: grammar.name.clone(),
+                op: GrammarOp::Unparse,
+            },
+            callee: format!("{}_unparse", grammar.name),
+            args: vec![Expr::Var(
+                VarId {
+                    id: 0,
+                    name_hint: "ast".to_owned(),
+                },
+                ast_core_ty,
+            )],
+            result_ty: CoreTy::Str,
+        },
+        type_refs: BTreeSet::new(),
+    };
+    let wrapped = core
+        .try_reseal(|d| {
+            d.fns.retain(|f| f.name != PARSE_FN && f.name != UNPARSE_FN);
+            d.fns.push(parse_decl);
+            d.fns.push(unparse_decl);
+            d.decl_modules = DeclModules::default();
+        })
+        .ok()?;
+    Some((wrapped, PARSE_FN.to_owned(), UNPARSE_FN.to_owned()))
 }
 
 fn extract_comment_marker(src: &str) -> Option<String> {
@@ -1434,7 +1563,10 @@ fn extract_comment_marker(src: &str) -> Option<String> {
     None
 }
 
-fn collect_formatter_inputs(handler: &DiscoveredToolHandler, samples: &[String]) -> Vec<String> {
+fn collect_formatter_inputs(
+    grammar_core: Option<&CoreProgram>,
+    samples: &[String],
+) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for s in samples {
@@ -1442,9 +1574,27 @@ fn collect_formatter_inputs(handler: &DiscoveredToolHandler, samples: &[String])
             out.push(s.clone());
         }
     }
-    for s in collect_grammar_strings(&handler.core) {
-        if seen.insert(s.clone()) {
-            out.push(s);
+    if let Some(core) = grammar_core {
+        for s in collect_grammar_strings(core) {
+            if seen.insert(s.clone()) {
+                out.push(s);
+            }
+        }
+    } else {
+        for edge in [
+            "",
+            " ",
+            "   ",
+            "\n",
+            "// comment\n",
+            "a",
+            "1",
+            "x + 1",
+            "1   +   2",
+        ] {
+            if seen.insert(edge.to_owned()) {
+                out.push(edge.to_owned());
+            }
         }
     }
     let bases: Vec<String> = out.iter().take(12).cloned().collect();
@@ -1497,12 +1647,15 @@ pub fn judge_formatter_handler(
     };
 
     let has_parse_rule = handler.info.rules.iter().any(|r| r.name == "parse");
-    let grammar_fns = find_formatter_grammar_fns(&handler.core);
-    let parser = if let Some((parse_fn, unparse_fn)) = grammar_fns.clone() {
+    let trusted_grammar = find_trusted_formatter_grammar(handler, config);
+    let grammar_source_core = trusted_grammar.map(|(c, _)| c);
+    let wrapped_grammar = trusted_grammar
+        .and_then(|(gram_core, gram)| build_grammar_judge_wrapper_core(gram_core, gram));
+    let parser = if let Some((wrapped_core, parse_fn, unparse_fn)) = &wrapped_grammar {
         FormatterParser::GrammarFn {
-            parse_fn,
-            unparse_fn,
-            prepared: Box::new(PreparedProgram::new(&handler.core)),
+            parse_fn: parse_fn.clone(),
+            unparse_fn: Some(unparse_fn.clone()),
+            prepared: Box::new(PreparedProgram::new(wrapped_core)),
             limits: config.limits,
         }
     } else if has_parse_rule {
@@ -1514,10 +1667,9 @@ pub fn judge_formatter_handler(
         FormatterParser::None
     };
 
-    let uses_untrusted_handler_parser = matches!(parser, FormatterParser::HandlerRule { .. });
     let unparse_helper: Option<FormatterParser<'_>> = None;
 
-    let inputs = collect_formatter_inputs(handler, samples);
+    let inputs = collect_formatter_inputs(grammar_source_core, samples);
     let mut formatted_map: Vec<(String, String)> = Vec::with_capacity(inputs.len());
     let mut core_eval_error: Option<String> = None;
     let mut roundtrip_failure: Option<String> = None;
@@ -1694,21 +1846,22 @@ pub fn judge_formatter_handler(
         ));
     }
 
-    if uses_untrusted_handler_parser && roundtrip_failure.is_none() {
+    if parser.has_parser() && roundtrip_failure.is_none() {
         if distinct_parsed_asts.len() < 2 {
             roundtrip_failure = Some(format!(
-                "candidate handler `parse` rule did not distinguish distinct valid inputs (observed {} distinct AST(s)); cannot establish AST roundtrip without a frozen grammar",
+                "formatter parser oracle did not distinguish distinct valid non-empty inputs (observed {} distinct AST(s)); cannot establish AST roundtrip",
                 distinct_parsed_asts.len()
             ));
         } else if let Ok(Some(empty_ast)) = parser.parse_json("")
             && distinct_parsed_asts.contains(&empty_ast.to_string())
         {
             roundtrip_failure = Some(format!(
-                "candidate handler `parse` rule maps empty string to the same AST as a non-empty input ({empty_ast})"
+                "formatter parser oracle maps empty string to the same AST as a non-empty input ({empty_ast})"
             ));
         }
     }
 
+    let mut missing_oracle = false;
     if parser.has_parser() {
         if let Some(ce) = roundtrip_failure {
             checks.push(ToolJudgeCheck::fail(
@@ -1737,10 +1890,16 @@ pub fn judge_formatter_handler(
             ce,
         ));
     } else {
-        checks.push(ToolJudgeCheck::pass(
-            "ast_roundtrip",
-            "no grammar/parse rule declared; checked fmt string totality only",
-        ));
+        missing_oracle = true;
+        checks.push(ToolJudgeCheck {
+            name: "ast_roundtrip".to_owned(),
+            passed: false,
+            detail: Some(
+                "NotRun: no trusted World-1/manifest grammar or validated parser oracle declared; cannot verify AST roundtrip"
+                    .to_owned(),
+            ),
+            counterexample: None,
+        });
     }
 
     checks.push(match idempotence_failure {
@@ -1790,20 +1949,32 @@ pub fn judge_formatter_handler(
         if c.passed {
             None
         } else {
-            c.counterexample.clone().or_else(|| c.detail.clone())
+            c.counterexample.clone().or_else(|| {
+                if missing_oracle && c.name == "ast_roundtrip" {
+                    None
+                } else {
+                    c.detail.clone()
+                }
+            })
         }
     });
 
     for backend in &config.backends {
         match backend {
             ToolVerifyBackend::Core => {
-                let badge = match &core_failed_ce {
-                    Some(ce) => ToolEvidenceBadge::Refuted {
+                let badge = if let Some(ce) = &core_failed_ce {
+                    ToolEvidenceBadge::Refuted {
                         counterexample: ce.clone(),
-                    },
-                    None => ToolEvidenceBadge::Fuzzed {
+                    }
+                } else if missing_oracle {
+                    ToolEvidenceBadge::NotRun {
+                        reason: "no trusted World-1/manifest grammar or validated parser oracle"
+                            .to_owned(),
+                    }
+                } else {
+                    ToolEvidenceBadge::Fuzzed {
                         cases: formatted_map.len(),
-                    },
+                    }
                 };
                 backends.insert(backend.as_str().to_owned(), badge);
             }
@@ -1936,10 +2107,28 @@ pub fn judge_project_tools(
     only_tool: Option<&str>,
     config: &ToolJudgeConfig,
 ) -> Result<Vec<ToolJudgeReport>, LangError> {
+    let mut effective_config = config.clone();
+    if effective_config.trusted_grammar_core.is_none()
+        && let Ok(world1) = load_project(spec_path)
+    {
+        let mut names: Vec<String> = world1
+            .manifest
+            .grammars
+            .iter()
+            .map(|g| g.name.clone())
+            .collect();
+        if let Some(ide_gram) = world1.manifest.ide.as_ref().and_then(|i| i.grammar.as_ref())
+            && !names.contains(ide_gram)
+        {
+            names.push(ide_gram.clone());
+        }
+        effective_config.trusted_grammar_names = names;
+        effective_config.trusted_grammar_core = Some(Arc::new(world1.core));
+    }
     let handlers = discover_project_tools(spec_path, only_tool)?;
     let mut reports = Vec::new();
     for h in &handlers {
-        reports.extend(judge_discovered_handler(h, config)?);
+        reports.extend(judge_discovered_handler(h, &effective_config)?);
     }
     Ok(reports)
 }
@@ -2540,6 +2729,137 @@ pub machine BogusNoGrammarFmt : Formatter {
                 .iter()
                 .any(|c| c.name == "ast_roundtrip" && !c.passed),
             "ast_roundtrip must fail for degenerate handler parser: {rep2:?}"
+        );
+    }
+
+    #[test]
+    fn formatter_judge_rejects_constfmt_without_oracle_and_decoy_grammars() {
+        let cfg = ToolJudgeConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            ..ToolJudgeConfig::default()
+        };
+
+        let constfmt_src = r#"
+pub effect Formatter {
+    fn fmt(s: Str) -> Str;
+}
+fn destroy_fmt(s: Str) -> Str {
+    let _ = s;
+    "// comment"
+}
+pub machine ConstFmt : Formatter {
+    rule fmt = destroy_fmt;
+}
+"#;
+        let dir_const = write_tool_project("constfmt", constfmt_src);
+        let rep_const = judge_project_tools(dir_const.path(), None, &cfg).expect("judge constfmt");
+        assert_eq!(rep_const.len(), 1);
+        assert!(
+            !rep_const[0].passed,
+            "constfmt without trusted parser oracle MUST NOT pass: {:?}",
+            rep_const[0]
+        );
+        assert!(
+            rep_const[0].checks.iter().any(|c| {
+                c.name == "ast_roundtrip"
+                    && !c.passed
+                    && c.detail.as_deref().is_some_and(|d| d.contains("NotRun"))
+            }),
+            "expected ast_roundtrip NotRun failure for constfmt: {:?}",
+            rep_const[0]
+        );
+        assert!(
+            matches!(
+                rep_const[0].backends.get("core"),
+                Some(ToolEvidenceBadge::NotRun { .. })
+            ),
+            "expected Core NotRun badge when no oracle exists: {:?}",
+            rep_const[0].backends
+        );
+
+        let decoy_local_src = r#"
+pub enum Dummy { Unit }
+tokens DecoyLex {
+    #[skip] Any = "[^~]+",
+}
+grammar DecoyG: DecoyLex <-> Dummy {
+    Dummy {
+        "" <-> Dummy::Unit;
+    }
+}
+pub effect Formatter {
+    fn fmt(s: Str) -> Str;
+}
+fn destroy_fmt(s: Str) -> Str {
+    let _ = s;
+    "// comment"
+}
+pub machine DecoyFmt : Formatter {
+    rule fmt = destroy_fmt;
+}
+"#;
+        let dir_decoy = write_tool_project("decoy", decoy_local_src);
+        let rep_decoy = judge_project_tools(dir_decoy.path(), None, &cfg).expect("judge decoy");
+        assert_eq!(rep_decoy.len(), 1);
+        assert!(
+            !rep_decoy[0].passed,
+            "decoy grammar declared inside tool file MUST NOT pass: {:?}",
+            rep_decoy[0]
+        );
+        assert!(
+            rep_decoy[0]
+                .checks
+                .iter()
+                .any(|c| c.name == "ast_roundtrip" && !c.passed),
+            "expected ast_roundtrip failure for decoy grammar: {:?}",
+            rep_decoy[0]
+        );
+
+        let dir_w1 = tempfile::tempdir().expect("tempdir w1");
+        std::fs::create_dir_all(dir_w1.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir_w1.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir_w1.path().join("kayo.toml"),
+            "[package]\nname = \"w1-grammar-demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"RealExprG\"\nextensions = [\"expr\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            dir_w1.path().join("src/main.kayo"),
+            r#"
+pub enum RealExpr { Num(Int), Add(RealExpr, RealExpr) }
+tokens RealLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar RealExprG: RealLex <-> RealExpr {
+    RealExpr {
+        Num(n) <-> RealExpr::Num(n);
+        a:RealExpr "+" b:RealExpr <-> RealExpr::Add(a, b);
+        precedence { left RealExpr::Add; }
+    }
+}
+"#,
+        )
+        .expect("write World-1 main.kayo");
+        std::fs::write(dir_w1.path().join("tools/fmt.kayo"), decoy_local_src)
+            .expect("write decoy tool");
+
+        let rep_w1 = judge_project_tools(dir_w1.path(), None, &cfg).expect("judge w1 decoy");
+        assert_eq!(rep_w1.len(), 1);
+        assert!(
+            !rep_w1[0].passed,
+            "World-1 [[grammar]] MUST override decoy grammar in tool file and refute destroy_fmt: {:?}",
+            rep_w1[0]
+        );
+        assert!(
+            matches!(
+                rep_w1[0].backends.get("core"),
+                Some(ToolEvidenceBadge::Refuted { .. })
+            ),
+            "expected Refuted against World-1 RealExprG: {:?}",
+            rep_w1[0].backends
         );
     }
 }
