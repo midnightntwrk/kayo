@@ -30,7 +30,6 @@ use kayo_dsl::lang::audit::promote::{
     load_finding, observer_name, persist_finding, promote_finding, reduce_trace, reduce_val,
     replay_persisted_finding,
 };
-use kayo_dsl::lang::builtin::BuiltinOp;
 use kayo_dsl::lang::canonical::canonicalize_val;
 use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::compare::{
@@ -39,35 +38,31 @@ use kayo_dsl::lang::compare::{
 };
 use kayo_dsl::lang::compose::rule_is_guarded;
 use kayo_dsl::lang::core_eval::{
-    check_runtime_state_set,
     BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
     CrashRefinementReport, CrashStatus, EvalOutcome, FiredStep, MachineSession,
     MachineTraceRecorder, NormativeLimits, PreparedProgram, SavedSession, TraceAction, TraceEnd,
     TypeGen, check_all_crash_refinements, check_crash_refinement,
 };
 use kayo_dsl::lang::core_ir::{
-    CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl, FnOrigin, IntWidth,
-    RuleDecl, StatePat, TestDecl, TypeExpr, VariantDecl, VariantKind, WhereClause,
-    for_each_child_mut,
+    CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FnDecl, FnOrigin, IntWidth, RuleDecl,
+    StatePat, TestDecl, TypeExpr, VariantKind, WhereClause, for_each_child_mut,
 };
 use kayo_dsl::lang::flow::{
     KayoFlowManifest, is_kayo_flow_manifest, resolve_hillclimb_manifest, run_kayo_flow,
 };
 use kayo_dsl::lang::hillclimb::is_root_package_decl;
 use kayo_dsl::lang::parser::parse_program;
-use kayo_dsl::lang::resolve::member_type;
 use kayo_dsl::lang::slice::SliceProfile;
-use kayo_dsl::lang::stdlib_pure::eval_float_qual;
 use kayo_dsl::lang::token::{TokenKind, lex};
-use kayo_dsl::lang::u256::KayoU256;
-use kayo_dsl::lang::val::{CtorStructVal, CtorVal, EvalFlow, StepVal, StructVal, Val};
+use kayo_dsl::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val};
 use kayo_lang_verify::lang::adapter_proto::{
     ActionPayload, AdapterEndpoint, AdapterServer, AdapterTransport, DifferentialCase, Finding,
     InProcessTransport, JsonlTransport, StepAdapter, StepEffect, StepObservation, StepOutcome,
     run_differential,
 };
 use kayo_lang_verify::lang::itf_export::{
-    CrashIncarnationInput, CrashItfMeta, export_crash_trace_to_itf_string, itf_values,
+    CrashIncarnationInput, CrashItfMeta, decode_itf_value as decode,
+    decode_itf_variant as decode_variant, export_crash_trace_to_itf_string, itf_values,
 };
 use kayo_process::{ProcessSpec, StreamingChild};
 use serde::Serialize;
@@ -601,171 +596,6 @@ impl LastStep {
             },
         })
     }
-}
-
-fn float(width: FloatWidth, bits: u64) -> Result<Val, String> {
-    let args = [Val::Int(IntWidth::U64, bits.into())];
-    match eval_float_qual(BuiltinOp::FloatFromBits(width), &args) {
-        Some(EvalFlow::Ok(val)) => Ok(val),
-        _ => Err(format!("{bits:#x} is not a float")),
-    }
-}
-
-/// Whether `text` has only hexadecimal digits; `from_str_radix` also accepts a sign.
-fn is_hex(text: &str) -> bool {
-    text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// Reads a value of type `ty` back from the encoding of [`itf_values`].
-#[expect(clippy::too_many_lines, reason = "one arm per type")]
-fn decode(core: &CoreProgram, ty: &TypeExpr, value: &Value) -> Result<Val, String> {
-    let mismatch = || format!("{value} is not a value of {ty:?}");
-    let array = |value: &Value| value.as_array().cloned().ok_or_else(mismatch);
-    let payload = || (value["tag"].as_str().unwrap_or(""), &value["value"]);
-    let bits = || {
-        let digits = value["bits"].as_str().and_then(|b| b.strip_prefix("0x"));
-        digits
-            .filter(|b| is_hex(b))
-            .and_then(|b| u64::from_str_radix(b, 16).ok())
-            .ok_or_else(mismatch)
-    };
-    let decimal = || value["#bigint"].as_str().ok_or_else(mismatch);
-    Ok(match ty {
-        TypeExpr::MachineStates(machine, _) => {
-            let val = decode(core, machine, value)?;
-            check_runtime_state_set(&val, ty, core)?;
-            val
-        }
-        TypeExpr::Unit if *value == json!({ "#tup": [] }) => Val::Unit,
-        TypeExpr::Bool => Val::Bool(value.as_bool().ok_or_else(mismatch)?),
-        TypeExpr::Int => Val::Z(decimal()?.parse().map_err(|()| mismatch())?),
-        TypeExpr::U256 => Val::U256(KayoU256::from_str_radix(decimal()?, 10).ok_or_else(mismatch)?),
-        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 => {
-            let n: i128 = decimal()?.parse().map_err(|_| mismatch())?;
-            let in_range = match ty {
-                TypeExpr::U8 => u8::try_from(n).is_ok(),
-                TypeExpr::U16 => u16::try_from(n).is_ok(),
-                TypeExpr::U32 => u32::try_from(n).is_ok(),
-                TypeExpr::I64 => i64::try_from(n).is_ok(),
-                _ => u64::try_from(n).is_ok(),
-            };
-            if !in_range {
-                return Err(mismatch());
-            }
-            Val::Int(IntWidth::from_type(ty), n)
-        }
-        TypeExpr::F32 => {
-            let bits = u32::try_from(bits()?).map_err(|_| mismatch())?;
-            float(FloatWidth::F32, bits.into())?
-        }
-        TypeExpr::F64 => float(FloatWidth::F64, bits()?)?,
-        TypeExpr::Str => Val::str(value.as_str().ok_or_else(mismatch)?.to_owned()),
-        TypeExpr::Bytes => {
-            let digits = value["value"].as_str().ok_or_else(mismatch)?;
-            if !is_hex(digits) || !digits.len().is_multiple_of(2) {
-                return Err(mismatch());
-            }
-            let bytes = (0..digits.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).map_err(|_| mismatch()));
-            Val::Bytes(bytes.collect::<Result<Vec<_>, _>>()?.into())
-        }
-        TypeExpr::Option(t) => match payload() {
-            ("Some", v) => Val::Some(Box::new(decode(core, t, v)?)),
-            ("None", _) => Val::None,
-            _ => return Err(mismatch()),
-        },
-        TypeExpr::Result(t, e) => match payload() {
-            ("Ok", v) => Val::Ok(Box::new(decode(core, t, v)?)),
-            ("Err", v) => Val::Err(Box::new(decode(core, e, v)?)),
-            _ => return Err(mismatch()),
-        },
-        TypeExpr::Tuple(a, b, _) => match &array(&value["#tup"])?[..] {
-            [x, y] => Val::Tuple(Box::new(decode(core, a, x)?), Box::new(decode(core, b, y)?)),
-            _ => return Err(mismatch()),
-        },
-        TypeExpr::List(t) => {
-            let items = array(value)?;
-            let items = items.iter().map(|v| decode(core, t, v));
-            Val::List(items.collect::<Result<Vec<_>, _>>()?.into())
-        }
-        TypeExpr::Set(t) => {
-            let items = array(&value["#set"])?;
-            Val::set(
-                items
-                    .iter()
-                    .map(|v| decode(core, t, v))
-                    .collect::<Result<_, _>>()?,
-            )
-        }
-        TypeExpr::Map(k, v) => {
-            let entries = array(&value["#map"])?;
-            let entry =
-                |entry: &Value| Ok((decode(core, k, &entry[0])?, decode(core, v, &entry[1])?));
-            let entries = entries.iter().map(entry);
-            Val::Map(entries.collect::<Result<BTreeMap<_, _>, String>>()?.into())
-        }
-        TypeExpr::Named(name, args) => {
-            if let Some(s) = core.structs.iter().find(|s| s.name == *name) {
-                let params = s.generic_param_names();
-                let field = |f: &str, ty: &TypeExpr| {
-                    decode(core, &member_type(ty, &params, args), &value[f])
-                };
-                let fields = s
-                    .fields
-                    .iter()
-                    .map(|f| Ok((f.name.clone(), field(&f.name, &f.ty)?)));
-                return Ok(Val::structure(
-                    name.clone(),
-                    fields.collect::<Result<_, String>>()?,
-                ));
-            }
-            let e = core
-                .enums
-                .iter()
-                .find(|e| e.name == *name)
-                .ok_or_else(mismatch)?;
-            decode_variant(core, name, &e.variants, (&e.generic_param_names(), args), value)?
-        }
-        _ => return Err(mismatch()),
-    })
-}
-
-fn decode_variant(
-    core: &CoreProgram,
-    owner: &str,
-    variants: &[VariantDecl],
-    (params, args): (&[String], &[TypeExpr]),
-    value: &Value,
-) -> Result<Val, String> {
-    let mismatch = || format!("{value} is not a variant of {owner}");
-    let variant = variants
-        .iter()
-        .find(|v| value["tag"].as_str() == Some(&v.name))
-        .ok_or_else(mismatch)?;
-    let member = |ty: &TypeExpr, v: &Value| decode(core, &member_type(ty, params, args), v);
-    let (owner, name, payload) = (owner.to_owned(), variant.name.clone(), &value["value"]);
-    Ok(match &variant.kind {
-        VariantKind::Unit => Val::ctor(owner, name, Vec::new()),
-        VariantKind::Tuple(tys) => {
-            let items = match (&tys[..], payload["#tup"].as_array()) {
-                ([ty], _) => vec![member(ty, payload)?],
-                (tys, Some(items)) if items.len() == tys.len() => tys
-                    .iter()
-                    .zip(items)
-                    .map(|(ty, v)| member(ty, v))
-                    .collect::<Result<_, _>>()?,
-                _ => return Err(mismatch()),
-            };
-            Val::ctor(owner, name, items)
-        }
-        VariantKind::Struct(fields) => {
-            let fields = fields
-                .iter()
-                .map(|f| Ok((f.name.clone(), member(&f.ty, &payload[&f.name])?)));
-            Val::ctor_struct(owner, name, fields.collect::<Result<_, String>>()?)
-        }
-    })
 }
 
 /// What the adapter steps.
