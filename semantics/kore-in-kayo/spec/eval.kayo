@@ -39,7 +39,7 @@ import builtins_int::{HVal};
 import hooks::{AS_WRITTEN, HELD, HookOut, UNNAMED, dispatch, number_named};
 import builtins_world::{drops_residual, meets_standing, settled_value, standing};
 import builtins_float::{float_sort, float_unnamed, literal_datum, respell_floats};
-import builtins_rangemap::{range_kept, range_step_open, range_touch};
+import builtins_rangemap::{has_choice, range_kept, range_step_open, range_touch};
 import unwritten::{written_out};
 import builtins_coll::{holds_unwritten, kept_residual, made_of, unnamed_value_key, unwritten_beside_held, unwritten_sorts};
 import readings::{find_entry, find_param, param_default, param_entry, param_key};
@@ -427,7 +427,7 @@ pub partial fn absent_parts(th: Theory, p: KorePattern, acc: List<KorePattern>) 
             acc
         },
         KorePattern::App(KoreApp::App(f, ss, ps)) => match hook_of(th, f) {
-            Option::Some(key) => if !is_coll_ctor(key) && (th.explicit || Map::contains(th.readings, PROBING) || key != "KREFLECTION.printKORE") && !Set::contains(th.total, f) && !range_kept(th, p) && stands_out(th, key, dispatch(th, key, f, ss, ps)) {
+            Option::Some(key) => if !is_coll_ctor(key) && (th.explicit || key != "KREFLECTION.printKORE") && !Set::contains(th.total, f) && !range_kept(th, p) && stands_out(th, key, dispatch(th, key, f, ss, ps)) {
                 noted(p, acc)
             } else {
                 List::fold(ps, acc, |a, x| absent_parts(th, x, a))
@@ -2195,7 +2195,7 @@ pub partial fn strictly_inside(x: KorePattern, p: KorePattern) -> Bool {
 
 partial fn stated_valued(th: Theory, p: KorePattern) -> Bool {
     match p {
-        KorePattern::App(KoreApp::App(f, fs, ps)) => number_named(th, p) != p || (List::fold(ps, true, |acc, x| acc && surely_valued(th, x)) && List::fold(th.sentences, false, |acc, x| acc || match x {
+        KorePattern::App(KoreApp::App(f, fs, ps)) => number_named(th, p) != p || (List::fold(ps, true, |acc, x| acc && (surely_valued(th, x) || has_choice(th, x))) && List::fold(th.sentences, false, |acc, x| acc || match x {
             KoreSentence::Axiom(_, KorePattern::Exists(_, v, KorePattern::Equals(_, _, w, KorePattern::App(KoreApp::App(g, gs, qs)))), attrs) => g == f && gs == fs && w == KorePattern::ElemVar(v) && List::fold(qs, true, |b, q| b && is_elem_var(q) && q != w) && !simplification_attr(attrs),
             _ => false,
         })),
@@ -2453,11 +2453,25 @@ pub const POINT_SILENT: Int = 2;
 fn point_use(key: Str) -> Int {
     if key == "hook-at-declared-sort" || key == "hook-constant-recognition" || key == "count-empty-needle" || key == "replace-empty-needle" || key == "replace-negative-count" || key == "rfind-below-zero" || key == "rfind-direction" || key == "string-count-overlapping-occurrences" || key == "substr-empty-range-inside" || key == "base2string-letter-case" || key == "search-at-length" || key == "bytes-conversion-added-enum-constructor" {
         POINT_CITED
-    } else if key == "memset-bounds" || key == "memset-value-range" || key == "memset-negative-count" || key == "memset-empty-value-range" || key == "int-powmod-negative" {
+    } else if key == "memset-bounds" || key == "memset-value-range" || key == "memset-negative-count" || key == "memset-empty-value-range" || key == "bytes-negative-start" || key == "decodebytes-ill-formed-input" || key == "int-powmod-negative" {
         POINT_SILENT
     } else {
         POINT_LEFT
     }
+}
+
+fn reads_point(hook: Str, key: Str) -> Bool {
+    if hook == "BYTES.memset" {
+        Str::starts_with(key, "memset-") || key == "bytes-negative-start"
+    } else if hook == "BYTES.replaceAt" {
+        key == "bytes-negative-start"
+    } else {
+        hook == "BYTES.decodeBytes" && key == "decodebytes-ill-formed-input"
+    }
+}
+
+fn claims_point(th: Theory, key: Str) -> Bool {
+    List::fold(Map::entries(th.hooks), false, |acc, (f, hook)| acc || (reads_point(hook, key) && Set::contains(th.claimed, f)))
 }
 
 fn unread_hook_key(th: Theory, out: HookOut) -> Option<(Str, Str)> {
@@ -2487,7 +2501,7 @@ pub partial fn dispatch_read(th: Theory, key: Str, g: Str, gs: List<KoreSort>, g
         Option::None => out,
         Option::Some((k, v)) => {
             let how = point_use(k);
-            if how == POINT_SILENT {
+            if how == POINT_SILENT && !claims_point(th, k) {
                 dispatch_read(new Theory { ..th, readings: Map::insert(th.readings, k, v) }, key, g, gs, gargs)
             } else {
                 out
@@ -2535,7 +2549,7 @@ partial fn consult(th: Theory, start: KorePattern, cited: List<Str>, rounds: Int
         settle_cited(e, cited)
     } else {
         match unassigned_point(th, e) {
-            Option::Some((k, id, v)) => if point_use(k) == POINT_LEFT {
+            Option::Some((k, id, v)) => if point_use(k) == POINT_LEFT || (point_use(k) == POINT_SILENT && claims_point(th, k)) {
                 settle_cited(e, cited)
             } else {
                 consult(new Theory { ..th, readings: Map::insert(th.readings, k, v) }, start, cite([id], cited), rounds - 1)
@@ -2629,7 +2643,7 @@ const T423: Str = "kk:t423-unstated-fact-conditional-end (7)";
 partial fn varies_on_literal(th: Theory, p: KorePattern) -> Bool {
     match p {
         KorePattern::App(KoreApp::App(f, _, ps)) => match hook_of(th, f) {
-            Option::Some(key) => !is_coll_ctor(key) && !Str::starts_with(key, "LIST.") && !Str::starts_with(key, "SET.") && !Str::starts_with(key, "MAP."),
+            Option::Some(key) => !is_coll_ctor(key) && !Str::starts_with(key, "LIST.") && !Str::starts_with(key, "SET.") && !Str::starts_with(key, "MAP.") && !Str::starts_with(key, "SUBSTITUTION."),
             Option::None => false,
         } && absent_literal(th, p) || List::fold(ps, false, |acc, x| acc || varies_on_literal(th, x)),
         _ => false,

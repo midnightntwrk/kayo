@@ -23,12 +23,12 @@ namespace KayoSpec
   ((match p with | (KorePattern.Dv s raw) => (if ((__kayo_fn_dv_domain th s) == (Option.some "INT.Int")) then (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_lit_body raw)); KayoBody.lift (__kayo_fn_int_literal __k_arg_0)) else (pure Option.none)) | _ => (pure Option.none)) : KayoBody Unit Unit Empty (Option Int)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_is_coll_key (key : String) : Bool :=
   Id.run ((do let __k_sc_0 ← (if (kayoStrStartsWith key "LIST.") then pure true else (pure (kayoStrStartsWith key "SET."))); if __k_sc_0 then pure true else (pure (kayoStrStartsWith key "MAP."))) : Id Bool)
+@[expose] def __kayo_fn_item_sort : KoreSort :=
+  (KoreSort.App "SortKItem" [])
 @[expose] def __kayo_fn_coll_at (th : Theory) (s : KoreSort) : (Option Coll) :=
   Id.run ((match s with | (KoreSort.App n []) => (pure (KayoMap.get (th).colls n)) | _ => (pure Option.none)) : Id (Option Coll))
 def __kayo_fn_family_of_sort (th : Theory) (s : KoreSort) : (Option String) :=
   Id.run ((match s with | (KoreSort.App n []) => (let __k_scrut_0 := (KayoMap.get (th).sort_hooks n); (match __k_scrut_0 with | (Option.some h) => (if (h == "LIST.List") then (pure (Option.some "LIST")) else (if (h == "SET.Set") then (pure (Option.some "SET")) else (if (h == "MAP.Map") then (pure (Option.some "MAP")) else (pure Option.none)))) | Option.none => (pure Option.none))) | _ => (pure Option.none)) : Id (Option String))
-@[expose] def __kayo_fn_item_sort : KoreSort :=
-  (KoreSort.App "SortKItem" [])
 def __kayo_fn_hooked_writers (th : Theory) (key : String) (args : (List KoreSort)) (r : KoreSort) : (List String) :=
   Id.run ((do let __k_fl_0 ← (pure ((th).syms).entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_6 := (__k_lv_3).1; let __k_p2_7 := (__k_lv_3).2; (let n := __k_p1_6; (let info := __k_p2_7; (match info with | (SymInfo.Sym [] xs out) => (do let __k_if_5 ← (do let __k_sc_4 ← (if (out == r) then (pure (xs == args)) else pure false); if __k_sc_4 then (pure ((KayoMap.get (th).hooks n) == (Option.some key))) else pure false); if __k_if_5 then (pure (acc ++ [n])) else (pure acc)) | _ => (pure acc)))))))) __k_fi_1) : Id (List String))
 def __kayo_fn_sole_writer (th : Theory) (key : String) (args : (List KoreSort)) (r : KoreSort) : String :=

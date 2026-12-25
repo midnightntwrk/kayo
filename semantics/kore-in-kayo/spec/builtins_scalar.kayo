@@ -202,6 +202,26 @@ pub fn encode(r: KoreSort, v: HVal) -> KorePattern {
     }
 }
 
+partial fn enum_sorts_named(ws: List<Str>, args: List<KoreSort>) -> Bool {
+    match (ws, args) {
+        ([w, wr @ ..], [s, sr @ ..]) => (if w == ENDIANNESS {
+            s == KoreSort::App("SortEndianness", [])
+        } else if w == SIGNEDNESS {
+            s == KoreSort::App("SortSignedness", [])
+        } else {
+            true
+        }) && enum_sorts_named(wr, sr),
+        _ => true,
+    }
+}
+
+pub fn off_enum_sorts(key: Str, args: List<KoreSort>) -> Bool {
+    match hook_signature(key) {
+        Option::Some((ws, _)) => !enum_sorts_named(ws, args),
+        Option::None => false,
+    }
+}
+
 fn arg_ticket(key: Str) -> Str {
     if key == "INT.add" {
         "add-arg"

@@ -1002,6 +1002,66 @@ fn one_injection(b: Basis) -> Bool {
     U64::to_int(List::len(b.injections)) == 1
 }
 
+fn chosen_from(b: Basis, p: KorePattern) -> List<Seg> {
+    match p {
+        KorePattern::App(KoreApp::App(f, [], [m])) => match Map::get(b.th.syms, f) {
+            Option::Some(SymInfo::Sym([], [s], r)) => if Map::get(b.th.hooks, f) == Option::Some("RANGEMAP.choice") && r == item_sort() {
+                match roles(b, s) {
+                    Option::Some(names) => match unpack(b, names, m) {
+                        Option::Some(Dec::Segs(xs)) => xs,
+                        _ => [],
+                    },
+                    Option::None => [],
+                }
+            } else {
+                []
+            },
+            _ => [],
+        },
+        _ => [],
+    }
+}
+
+pub fn has_choice(th: Theory, p: KorePattern) -> Bool {
+    let b = basis(th);
+    th.range_on && one_injection(b) && chosen_from(b, p) != []
+}
+
+fn outside_segs(b: Basis, xs: List<Seg>, p: KorePattern) -> Option<Bool> {
+    match (xs, int_of(b, p)) {
+        ([_, ..], Option::Some(n)) => if List::fold(xs, true, |acc, x| acc && match x {
+            Seg::Seg(lo, hi, _) => n < lo || n >= hi,
+        }) {
+            Option::Some(false)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn has_seg(xs: List<Seg>, s: Seg) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == s)
+}
+
+pub fn choice_equal(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
+    let b = basis(th);
+    if !th.range_on || !one_injection(b) {
+        Option::None
+    } else {
+        match (chosen_from(b, x), chosen_from(b, y)) {
+            ([], []) => Option::None,
+            (xs, []) => outside_segs(b, xs, y),
+            ([], ys) => outside_segs(b, ys, x),
+            (xs, ys) => if List::len(xs) == List::len(ys) && List::fold(xs, true, |acc, x| acc && has_seg(ys, x)) {
+                Option::Some(true)
+            } else {
+                Option::None
+            },
+        }
+    }
+}
+
 pub partial fn range_hook(th: Theory, key: Str, f: Str, args: List<KorePattern>) -> RangeOut {
     let b = basis(th);
     match range_out(b, th, key, f, args) {

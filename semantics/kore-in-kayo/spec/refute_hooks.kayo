@@ -739,18 +739,44 @@ fn hk_strange_sorts(th: Theory, ss: List<KoreSentence>) -> Bool {
     List::fold(sorts, false, |acc, a| acc || List::fold(sorts, false, |c, b| c || (a != b && !is_subsort(th.subsorts, b, a))))
 }
 
-fn hk_split_choice(th: Theory, ss: List<KoreSentence>) -> List<Str> {
-    if reading(th, "hook-at-declared-sort") != Option::Some("hook-carries") || !hk_strange_sorts(th, ss) {
+fn hk_split_choice(th: Theory, ss: List<KoreSentence>, decided: Bool) -> List<Str> {
+    if !hk_strange_sorts(th, ss) {
         []
     } else {
         List::fold(ss, [], |acc, s| match s {
             KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), [_, KoreSort::Var(x), KoreSort::Var(y)], KoreSort::Var(r), attrs) => if x != y && (r == x || r == y) && hook_name(attrs) == Option::Some("KEQUAL.ite") {
-                hk_union_ids(acc, hk_choice_ids(th, attrs, hk_valued_head(ss, f)))
+                hk_union_ids(acc, if decided {
+                    hk_choice_ids(th, attrs, hk_valued_head(ss, f))
+                } else {
+                    hk_claims_value(attrs, hk_valued_head(ss, f))
+                })
             } else {
                 acc
             },
             _ => acc,
         })
+    }
+}
+
+fn hk_claims_value(attrs: List<KoreApp>, valued: Bool) -> List<Str> {
+    if valued || has_attr(attrs, "functional") || (has_attr(attrs, "function") && has_attr(attrs, "total")) {
+        [HK_T207]
+    } else {
+        []
+    }
+}
+
+fn hk_choice_clash(th: Theory, ss: List<KoreSentence>) -> Option<KoreEnd> {
+    match reading(th, "hook-at-declared-sort") {
+        Option::Some("hook-carries") => match hk_split_choice(th, ss, true) {
+            [] => Option::None,
+            ids => Option::Some(KoreEnd::NoModel(ids)),
+        },
+        Option::None => match hk_split_choice(th, ss, false) {
+            [] => Option::None,
+            _ => Option::Some(KoreEnd::Unsupported("reading:hook-at-declared-sort")),
+        },
+        _ => Option::None,
     }
 }
 
@@ -772,9 +798,9 @@ pub fn hook_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Opt
 fn hk_small_text_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
     match hk_total_world(th, ss) {
         [] => match hk_total_make(th, ss) {
-            [] => match hk_split_choice(th, ss) {
-                [] => hk_value_clash(th, ss, start),
-                ids => Option::Some(KoreEnd::NoModel(ids)),
+            [] => match hk_choice_clash(th, ss) {
+                Option::None => hk_value_clash(th, ss, start),
+                clash => clash,
             },
             ids => Option::Some(KoreEnd::NoModel(ids)),
         },

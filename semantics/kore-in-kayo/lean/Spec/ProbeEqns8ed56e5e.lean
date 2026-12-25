@@ -10,48 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem inner_zero (p : KorePattern) :
-    __kayo_fn_inner_fuel 0 p = .timeout := rfl
+theorem may_lack_value_zero (a : Ask) (t : Traits) (p : KorePattern) :
+    __kayo_fn_may_lack_value_fuel 0 a t p = .timeout := rfl
 
-theorem inner_raw_succ (__k : Nat) (p : KorePattern) :
-    runFuel kayo_inner_step (__k + 1) (.call_inner p) =
-      tagOutcome kayo_innerOut.ret_inner (KayoProg.run (__kayo_body_inner p) (runFuel kayo_inner_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_inner p) (runFuel kayo_inner_step __k) kayo_innerOut.ret_inner
+theorem may_lack_value_raw_succ (__k : Nat) (a : Ask) (t : Traits) (p : KorePattern) :
+    runFuel kayo_may_lack_value_step (__k + 1) (.call_may_lack_value a t p) =
+      tagOutcome kayo_may_lack_valueOut.ret_may_lack_value (KayoProg.run (__kayo_body_may_lack_value a t p) (runFuel kayo_may_lack_value_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_may_lack_value a t p) (runFuel kayo_may_lack_value_step __k) kayo_may_lack_valueOut.ret_may_lack_value
 
-theorem inner_succ (__k : Nat) (p : KorePattern) :
-    __kayo_fn_inner_fuel (__k + 1) p = KayoProg.run (__kayo_body_inner p) (runFuel kayo_inner_step __k) := by
-  unfold __kayo_fn_inner_fuel
-  rw [inner_raw_succ]
-  cases KayoProg.run (__kayo_body_inner p) (runFuel kayo_inner_step __k) <;> rfl
+theorem may_lack_value_succ (__k : Nat) (a : Ask) (t : Traits) (p : KorePattern) :
+    __kayo_fn_may_lack_value_fuel (__k + 1) a t p = KayoProg.run (__kayo_body_may_lack_value a t p) (runFuel kayo_may_lack_value_step __k) := by
+  unfold __kayo_fn_may_lack_value_fuel
+  rw [may_lack_value_raw_succ]
+  cases KayoProg.run (__kayo_body_may_lack_value a t p) (runFuel kayo_may_lack_value_step __k) <;> rfl
 
-theorem inner_dispatch (__k : Nat) (p : KorePattern) :
-    runFuel kayo_inner_step __k (.call_inner p) = tagOutcome kayo_innerOut.ret_inner (__kayo_fn_inner_fuel __k p) := by
+theorem may_lack_value_dispatch (__k : Nat) (a : Ask) (t : Traits) (p : KorePattern) :
+    runFuel kayo_may_lack_value_step __k (.call_may_lack_value a t p) = tagOutcome kayo_may_lack_valueOut.ret_may_lack_value (__kayo_fn_may_lack_value_fuel __k a t p) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [inner_raw_succ, inner_succ]
+  | succ k => rw [may_lack_value_raw_succ, may_lack_value_succ]
 
-theorem inner_return_tag (__k : Nat) (p : KorePattern) (__out : kayo_innerOut)
-    (__h : runFuel kayo_inner_step __k (.call_inner p) = .ok __out) :
-    ∃ __v : KorePattern, __out = .ret_inner __v ∧ __kayo_fn_inner_fuel __k p = .ok __v := by
-  rw [inner_dispatch] at __h
-  cases __r : __kayo_fn_inner_fuel __k p <;> rw [__r] at __h <;> cases __h
+theorem may_lack_value_return_tag (__k : Nat) (a : Ask) (t : Traits) (p : KorePattern) (__out : kayo_may_lack_valueOut)
+    (__h : runFuel kayo_may_lack_value_step __k (.call_may_lack_value a t p) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_may_lack_value __v ∧ __kayo_fn_may_lack_value_fuel __k a t p = .ok __v := by
+  rw [may_lack_value_dispatch] at __h
+  cases __r : __kayo_fn_may_lack_value_fuel __k a t p <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem inner_request_eval {ε : Type} (__k : Nat) (p : KorePattern) :
-    KayoProg.eval (__kayo_req_inner (ε := ε) p) (runFuel kayo_inner_step __k) =
-      match __kayo_fn_inner_fuel __k p with
+theorem may_lack_value_request_eval {ε : Type} (__k : Nat) (a : Ask) (t : Traits) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_may_lack_value (ε := ε) a t p) (runFuel kayo_may_lack_value_step __k) =
+      match __kayo_fn_may_lack_value_fuel __k a t p with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_inner KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, inner_dispatch]
-  cases __kayo_fn_inner_fuel __k p <;> rfl
+  unfold __kayo_req_may_lack_value KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, may_lack_value_dispatch]
+  cases __kayo_fn_may_lack_value_fuel __k a t p <;> rfl
 
-theorem inner_request_run (__k : Nat) (p : KorePattern) :
-    KayoProg.run (__kayo_req_inner (ε := Empty) p) (runFuel kayo_inner_step __k) = __kayo_fn_inner_fuel __k p := by
+theorem may_lack_value_request_run (__k : Nat) (a : Ask) (t : Traits) (p : KorePattern) :
+    KayoProg.run (__kayo_req_may_lack_value (ε := Empty) a t p) (runFuel kayo_may_lack_value_step __k) = __kayo_fn_may_lack_value_fuel __k a t p := by
   unfold KayoProg.run
-  rw [inner_request_eval]
-  cases __kayo_fn_inner_fuel __k p <;> rfl
+  rw [may_lack_value_request_eval]
+  cases __kayo_fn_may_lack_value_fuel __k a t p <;> rfl
 
 
 theorem asks_value_zero (p : KorePattern) :
