@@ -7,8 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use kayo_budget::NormativeLimits;
-use kayo_lang_core::lang::core_ir::{CoreProgram, DeclNamespace};
-use kayo_lang_core::lang::slice::SliceProfile;
+use kayo_lang_core::lang::core_ir::CoreProgram;
 use kayo_lang_core::lang::span::{LangError, Span};
 use kayo_lang_core::lang::tool_contract::{EffectContractId, ToolHandlerInfo, ToolRuleInfo};
 use kayo_lang_eval::lang::ide_provider::{fn_or_rule_uses_span_of, program_contains_span_of};
@@ -310,11 +309,13 @@ fn sandbox_refusal_error(
 fn target_core_for_fn(core: &Arc<CoreProgram>, fn_name: &str) -> Result<Arc<CoreProgram>, LangError> {
     let has_cst = !core.grammars.is_empty() || core.structs.iter().any(|s| s.name == "Cst");
     if has_cst && program_contains_span_of(core) {
-        let sliced = core.try_slice(
-            &[(DeclNamespace::Value, fn_name.to_owned())],
-            SliceProfile::Native,
+        let sliced = kayo_lang_eval::lang::ide_provider::slice_pure_for_native(core).map_err(
+            |detail| LangError::Backend {
+                backend: "native",
+                detail: format!("slice pure native target for `{fn_name}` failed: {detail}"),
+            },
         )?;
-        return Ok(Arc::new(sliced));
+        return Ok(Arc::new(sliced.into_owned()));
     }
     Ok(Arc::clone(core))
 }
@@ -430,6 +431,32 @@ fn call_tool_rule_native_impl(
     }
 }
 
+/// Optional Wasmtime resource caps applied when executing a tool rule in [`ToolSandbox::Wasm`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WasmToolLimits {
+    /// Per-call Wasmtime fuel ceiling (`None` derives from [`NormativeLimits`]).
+    pub fuel: Option<u64>,
+    /// Per-call linear-memory cap in bytes (`None` uses the IDE Wasm default).
+    pub max_memory_bytes: Option<usize>,
+}
+
+#[cfg(feature = "wasm-hooks")]
+pub(crate) fn effective_wasm_limits(
+    limits: NormativeLimits,
+    wasm_limits: Option<WasmToolLimits>,
+) -> (u64, usize) {
+    let default_fuel = if limits.call_fuel == NormativeLimits::DEFAULT_CALL_FUEL {
+        super::ide_wasm::DEFAULT_IDE_WASM_FUEL_PER_CALL
+    } else {
+        limits.call_fuel.saturating_mul(10_000).max(1)
+    };
+    let fuel = wasm_limits.and_then(|w| w.fuel).unwrap_or(default_fuel);
+    let max_memory_bytes = wasm_limits
+        .and_then(|w| w.max_memory_bytes)
+        .unwrap_or(super::ide_wasm::DEFAULT_IDE_WASM_MAX_MEMORY_BYTES);
+    (fuel, max_memory_bytes)
+}
+
 #[cfg(feature = "wasm-hooks")]
 fn call_tool_rule_wasm_impl(
     discovered: &DiscoveredToolHandler,
@@ -437,16 +464,20 @@ fn call_tool_rule_wasm_impl(
     fn_name: &str,
     args_slice: &[JsonValue],
     tapes_obj: Option<&JsonMap<String, JsonValue>>,
+    limits: NormativeLimits,
+    wasm_limits: Option<WasmToolLimits>,
 ) -> Result<ToolCallOutcome, LangError> {
     refuse_stateless_tapes(&discovered.info, tapes_obj)?;
     let _validated = json_args_to_vals(&discovered.core, &discovered.info, &rule.name, args_slice)?;
     let target_core = target_core_for_fn(&discovered.core, fn_name)?;
+    let (fuel, max_memory_bytes) = effective_wasm_limits(limits, wasm_limits);
     let provider = super::ide_wasm::WasmComponentIdeProvider::new(
         target_core,
         None,
         discovered.info.handler.clone(),
     )
-    .with_strict_sandbox(true);
+    .with_strict_sandbox(true)
+    .with_limits(fuel, max_memory_bytes);
     let cancel = CancelToken::new();
     let result = provider
         .eval_query(fn_name, args_slice, &cancel)
@@ -512,6 +543,8 @@ fn call_tool_rule_wasm_impl(
     _fn_name: &str,
     _args_slice: &[JsonValue],
     _tapes_obj: Option<&JsonMap<String, JsonValue>>,
+    _limits: NormativeLimits,
+    _wasm_limits: Option<WasmToolLimits>,
 ) -> Result<ToolCallOutcome, LangError> {
     Err(LangError::refusal(
         "tool-sandbox-refused",
@@ -525,14 +558,7 @@ fn call_tool_rule_wasm_impl(
 
 /// Invokes `rule_name` on `discovered` under the requested [`ToolSandbox`] and [`NormativeLimits`].
 ///
-/// - [`ToolSandbox::Core`] executes via `CoreEval` (both stateless and stateful handlers).
-/// - [`ToolSandbox::Native`] compiles and invokes the synthesized stateless function via
-///   `native_runner`, refusing stateful handlers or `span_of`-calling rules without silent fallback.
-/// - [`ToolSandbox::Wasm`] compiles and invokes the synthesized stateless function inside Wasmtime
-///   via the `ide_wasm` WebAssembly Component pipeline, refusing stateful handlers or `span_of`
-///   rules without silent fallback.
-/// - [`ToolSandbox::Auto`] selects `Native` when eligible and stateless, else `Core`, always
-///   reporting the exact backend that executed in [`ToolCallOutcome::backend`].
+/// Delegates to [`call_tool_rule_with_wasm_limits`] with `wasm_limits = None`.
 ///
 /// # Errors
 ///
@@ -545,6 +571,42 @@ pub fn call_tool_rule(
     tapes_json: Option<&JsonValue>,
     sandbox: ToolSandbox,
     limits: NormativeLimits,
+) -> Result<ToolCallOutcome, LangError> {
+    call_tool_rule_with_wasm_limits(
+        discovered,
+        rule_name,
+        args_json,
+        tapes_json,
+        sandbox,
+        limits,
+        None,
+    )
+}
+
+/// Invokes `rule_name` on `discovered` under the requested [`ToolSandbox`], [`NormativeLimits`],
+/// and optional [`WasmToolLimits`].
+///
+/// - [`ToolSandbox::Core`] executes via `CoreEval` (both stateless and stateful handlers).
+/// - [`ToolSandbox::Native`] compiles and invokes the synthesized stateless function via
+///   `native_runner`, refusing stateful handlers or `span_of`-calling rules without silent fallback.
+/// - [`ToolSandbox::Wasm`] compiles and invokes the synthesized stateless function inside Wasmtime
+///   via the `ide_wasm` WebAssembly Component pipeline, enforcing `wasm_limits` (or limits derived
+///   from `limits`), and refusing stateful handlers or `span_of` rules without silent fallback.
+/// - [`ToolSandbox::Auto`] selects `Native` when eligible and stateless, else `Core`, always
+///   reporting the exact backend that executed in [`ToolCallOutcome::backend`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on unknown rule, invalid JSON arguments/tapes, strict sandbox refusal,
+/// compilation failure, or runtime refusal/budget exhaustion.
+pub fn call_tool_rule_with_wasm_limits(
+    discovered: &DiscoveredToolHandler,
+    rule_name: &str,
+    args_json: &JsonValue,
+    tapes_json: Option<&JsonValue>,
+    sandbox: ToolSandbox,
+    limits: NormativeLimits,
+    wasm_limits: Option<WasmToolLimits>,
 ) -> Result<ToolCallOutcome, LangError> {
     let Some(rule) = discovered.info.rules.iter().find(|r| r.name == rule_name) else {
         return Err(LangError::refusal(
@@ -578,9 +640,15 @@ pub fn call_tool_rule(
         }
         ToolSandbox::Wasm => {
             match check_native_eligibility(&discovered.core, &discovered.info, rule) {
-                NativeEligibility::Eligible(fn_name) => {
-                    call_tool_rule_wasm_impl(discovered, rule, fn_name, args_slice, tapes_obj)
-                }
+                NativeEligibility::Eligible(fn_name) => call_tool_rule_wasm_impl(
+                    discovered,
+                    rule,
+                    fn_name,
+                    args_slice,
+                    tapes_obj,
+                    limits,
+                    wasm_limits,
+                ),
                 ineligible => Err(sandbox_refusal_error(
                     "wasm",
                     &discovered.info,
@@ -1142,6 +1210,47 @@ pub machine InlineSpanTool : MixedRules {
                 native: true,
                 wasm: cfg!(feature = "wasm-hooks"),
             }
+        );
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn wasm_tool_rule_enforces_explicit_fuel_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"wasm-limit-test\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\naudit = \"tools/audit.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(dir.path().join("src/main.kayo"), "pub fn id(x: U64) -> U64 { x }\n")
+            .expect("write main.kayo");
+        std::fs::write(dir.path().join("tools/audit.kayo"), AUDIT_TOOL_SRC)
+            .expect("write audit.kayo");
+
+        let discovered = discover_project_tools(dir.path(), Some("audit")).expect("discover");
+        let handler =
+            select_handler_for_effect(&discovered, "Audit", None).expect("select ToyAudit");
+
+        let err = call_tool_rule_with_wasm_limits(
+            handler,
+            "audit",
+            &json!(["demo", 1]),
+            None,
+            ToolSandbox::Wasm,
+            NormativeLimits::DEFAULT,
+            Some(WasmToolLimits {
+                fuel: Some(1),
+                max_memory_bytes: Some(1_000_000),
+            }),
+        )
+        .expect_err("fuel=1 must exhaust Wasmtime budget");
+        assert_eq!(
+            err.refusal_code(),
+            Some("tool-eval-incomplete"),
+            "expected tool-eval-incomplete, got {err:?}"
         );
     }
 }

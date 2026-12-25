@@ -45,7 +45,9 @@ use kayo_dsl::lang::instantiate::InstantiationSpec;
 use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, StepVal, Val};
 use kayo_lang_verify::lang::backend::lean::meta::Reachability;
-use kayo_lang_verify::lang::core_eval::{MachineTraceRecorder, TraceAction};
+use kayo_lang_verify::lang::core_eval::{
+    INIT_RULE_NAME, MachineTraceRecorder, StepTraceEntry, TraceAction,
+};
 use kayo_lang_verify::lang::funnel_v2::{
     BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, OracleRow,
     OracleSource, OracleVerdict, StageOutcome, d0_diff_fuzz, d1_plausible_oracle,
@@ -823,16 +825,22 @@ impl<'a> Side<'a> {
         c.call(call).inspect_err(|end| self.faults.note(end))
     }
 
-    /// The first enabled automatic rule, in declaration order.
-    fn automatic(&self, c: &Node<'a>) -> Result<Node<'a>, EvalOutcome> {
+    /// The first enabled automatic rule, in declaration order, returning `(rule_name, outcome)` on error.
+    fn automatic_with_rule(&self, c: &Node<'a>) -> Result<Node<'a>, (String, EvalOutcome)> {
         let stuck = EvalOutcome::Refused(STUCK_REFUSAL.to_owned());
         for r in self.machine.rules.iter().filter(|r| !is_input_rule(r)) {
             match self.call(c, &(r.name.clone(), Vec::new())) {
                 Err(e) if e == stuck => {}
-                other => return other,
+                Ok(next) => return Ok(next),
+                Err(err) => return Err((r.name.clone(), err)),
             }
         }
-        Err(stuck)
+        Err((String::new(), stuck))
+    }
+
+    /// The first enabled automatic rule, in declaration order.
+    fn automatic(&self, c: &Node<'a>) -> Result<Node<'a>, EvalOutcome> {
+        self.automatic_with_rule(c).map_err(|(_, e)| e)
     }
 
     /// Every automatic rule enabled from `c`, in declaration order.
@@ -1013,6 +1021,16 @@ pub struct RefinementDivergence {
     pub init_state: Option<String>,
     /// Ordered replay actions reproducing the diverging implementation trace.
     pub actions: Vec<ReplayAction>,
+    /// Exact automatic step counts parallel to `actions` (`Some(n)` for `Resume`, `None` for `Invoke`).
+    pub resume_steps: Vec<Option<usize>>,
+    /// Expected number of trace states (including `__init__`) when the divergence is replayed.
+    pub expected_step_count: usize,
+    /// Expected implementation tape assignment at the diverging state.
+    pub expected_final_tapes: BTreeMap<String, Val>,
+    /// Expected implementation typestate at the diverging state.
+    pub expected_final_state: Val,
+    /// Expected trace termination reason when the divergence is replayed.
+    pub expected_end: TraceEnd,
     /// Normative execution limits matching the recorded divergence.
     pub limits: NormativeLimits,
 }
@@ -1044,12 +1062,200 @@ pub struct FrontierOutcome {
     pub gate: GateResult,
 }
 
+fn trace_ends_equivalent(actual: &TraceEnd, expected: &TraceEnd, trailing_resume: bool) -> bool {
+    if actual == expected {
+        return true;
+    }
+    match (actual, expected) {
+        (TraceEnd::Refused(a), TraceEnd::Refused(b)) => {
+            (a == "input-rule-not-enabled" && b == STUCK_REFUSAL)
+                || (a == STUCK_REFUSAL && b == "input-rule-not-enabled")
+        }
+        (TraceEnd::Incomplete(reason), TraceEnd::Ok) => {
+            trailing_resume && reason.starts_with("fuel-exhausted:")
+        }
+        _ => false,
+    }
+}
+
+fn trace_matches_divergence(
+    trace: &MachineTraceRecorder,
+    divergence: &RefinementDivergence,
+) -> bool {
+    let trailing_resume = matches!(divergence.actions.last(), Some(ReplayAction::Resume));
+    if !trace_ends_equivalent(trace.end(), &divergence.expected_end, trailing_resume) {
+        return false;
+    }
+    if trace.steps().len() != divergence.expected_step_count {
+        return false;
+    }
+    let Some(last) = trace.steps().last() else {
+        return false;
+    };
+    let Val::Step(step) = &last.state_after else {
+        return false;
+    };
+    step.tapes == divergence.expected_final_tapes && step.state == divergence.expected_final_state
+}
+
+fn replay_divergence_with_exact_resume_steps(
+    effective_core: &CoreProgram,
+    machine: &CoreMachine,
+    divergence: &RefinementDivergence,
+) -> Result<MachineTraceRecorder, CliError> {
+    let machine_name = machine.name.clone();
+    let callable_core = effective_core.try_reseal(|d| {
+        d.tests.clear();
+        if let Some(m) = d.machines.iter_mut().find(|m| m.name == machine_name) {
+            for r in &mut m.rules {
+                r.has_input_parens = true;
+            }
+        }
+    })?;
+    let prepared = PreparedProgram::new(&callable_core);
+    let mut session = match MachineSession::init(
+        &prepared,
+        &machine.name,
+        divergence.init_tapes.clone(),
+        divergence.limits,
+    ) {
+        Ok(s) => s,
+        Err(end) => {
+            return Ok(MachineTraceRecorder::from_parts(Vec::new(), TraceEnd::from(end)));
+        }
+    };
+    let init_step = Val::step(StepVal {
+        machine: machine.name.clone(),
+        tapes: session.tapes().clone(),
+        state: session.state().clone(),
+        event: Val::None,
+    });
+    let mut steps = vec![StepTraceEntry {
+        step_index: 0,
+        rule_name: INIT_RULE_NAME.to_owned(),
+        inputs: Vec::new(),
+        state_after: init_step,
+        emitted_events: Vec::new(),
+    }];
+    let auto_rules: Vec<&str> = machine
+        .rules
+        .iter()
+        .filter(|r| !is_input_rule(r))
+        .map(|r| r.name.as_str())
+        .collect();
+    let mut end = TraceEnd::Ok;
+    let stuck_code = "input-rule-not-enabled";
+
+    'actions: for (idx, action) in divergence.actions.iter().enumerate() {
+        match action {
+            ReplayAction::Invoke { rule, args } => match session.fire(rule, args.clone()) {
+                Ok(fired) => {
+                    steps.push(StepTraceEntry {
+                        step_index: steps.len(),
+                        rule_name: rule.clone(),
+                        inputs: args.clone(),
+                        state_after: fired.state_after,
+                        emitted_events: fired.events,
+                    });
+                }
+                Err(outcome) => {
+                    end = TraceEnd::from(outcome);
+                    break 'actions;
+                }
+            },
+            ReplayAction::Resume => {
+                let max_auto = divergence
+                    .resume_steps
+                    .get(idx)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(usize::try_from(divergence.limits.machine_steps).unwrap_or(usize::MAX));
+                for _ in 0..max_auto {
+                    let mut stepped = false;
+                    for &auto_rule in &auto_rules {
+                        match session.fire(auto_rule, Vec::new()) {
+                            Ok(fired) => {
+                                steps.push(StepTraceEntry {
+                                    step_index: steps.len(),
+                                    rule_name: auto_rule.to_owned(),
+                                    inputs: Vec::new(),
+                                    state_after: fired.state_after,
+                                    emitted_events: fired.events,
+                                });
+                                stepped = true;
+                                break;
+                            }
+                            Err(EvalOutcome::Refused(code))
+                                if code == stuck_code || code == STUCK_REFUSAL => {}
+                            Err(outcome) => {
+                                end = TraceEnd::from(outcome);
+                                break 'actions;
+                            }
+                        }
+                    }
+                    if !stepped {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(MachineTraceRecorder::from_parts(steps, end))
+}
+
+fn annotate_divergence_itf_meta(
+    itf: &mut serde_json::Value,
+    divergence: &RefinementDivergence,
+    used_exact_resume_steps: bool,
+) {
+    if used_exact_resume_steps
+        && let Some(actions_arr) = itf
+            .pointer_mut("/#meta/kayo/replay/actions")
+            .and_then(serde_json::Value::as_array_mut)
+    {
+        for (item, opt_steps) in actions_arr.iter_mut().zip(&divergence.resume_steps) {
+            if let (Some(obj), Some(steps)) = (item.as_object_mut(), opt_steps)
+                && obj.get("kind").and_then(serde_json::Value::as_str) == Some("resume")
+            {
+                obj.insert("max_steps".to_owned(), serde_json::json!(steps));
+            }
+        }
+    }
+    if let Some(kayo) = itf
+        .get_mut("#meta")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|meta| meta.get_mut("kayo"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        let mut ref_obj = serde_json::json!({
+            "name": divergence.refinement,
+            "verdict": "Diverged",
+            "step": divergence.step,
+            "mismatched_field": divergence.mismatched_field,
+        });
+        if used_exact_resume_steps
+            && let Some(obj) = ref_obj.as_object_mut()
+        {
+            obj.insert(
+                "resume_steps".to_owned(),
+                serde_json::json!(divergence.resume_steps),
+            );
+        }
+        kayo.insert("refinement".to_owned(), ref_obj);
+    }
+}
+
 /// Exports a concrete [`RefinementDivergence`] as an ADR-015 ITF JSON trace with both
 /// `#meta.kayo.replay` and `#meta.kayo.refinement` embedded, replayable via `replay_itf_trace`.
 ///
+/// Replays the recorded actions before returning to verify the exported trace reaches the exact
+/// recorded divergence, using exact per-segment `Resume` step counts when an intermediate
+/// automatic segment stopped before quiescence.
+///
 /// # Errors
 /// Returns [`CliError`] if the implementation machine is missing, its initial typestate cannot be
-/// resealed, or replay metadata construction fails.
+/// resealed, replay metadata construction fails, or replay fails to reproduce the recorded
+/// divergence.
 pub fn export_refinement_divergence_itf(
     core: &CoreProgram,
     divergence: &RefinementDivergence,
@@ -1099,7 +1305,7 @@ pub fn export_refinement_divergence_itf(
         .iter()
         .map(ReplayAction::to_trace_action)
         .collect();
-    let trace = MachineTraceRecorder::record(
+    let direct_trace = MachineTraceRecorder::record(
         &effective_core,
         &machine.name,
         divergence.init_tapes.clone(),
@@ -1107,23 +1313,25 @@ pub fn export_refinement_divergence_itf(
         &BTreeMap::new(),
         divergence.limits,
     );
+    let (trace, used_exact_resume_steps) = if trace_matches_divergence(&direct_trace, divergence) {
+        (direct_trace, false)
+    } else {
+        let exact = replay_divergence_with_exact_resume_steps(&effective_core, machine, divergence)?;
+        if !trace_matches_divergence(&exact, divergence) {
+            return Err(CliError::InvalidArgument(format!(
+                "divergence replay for `{}` failed to reproduce recorded step {} (expected {} state(s) ending {:?}, got {} state(s) ending {:?})",
+                divergence.refinement,
+                divergence.step,
+                divergence.expected_step_count,
+                divergence.expected_end,
+                exact.steps().len(),
+                exact.end(),
+            )));
+        }
+        (exact, true)
+    };
     let mut itf = export_replay_itf_json(&trace, &replay_meta);
-    if let Some(kayo) = itf
-        .get_mut("#meta")
-        .and_then(serde_json::Value::as_object_mut)
-        .and_then(|meta| meta.get_mut("kayo"))
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        kayo.insert(
-            "refinement".to_owned(),
-            serde_json::json!({
-                "name": divergence.refinement,
-                "verdict": "Diverged",
-                "step": divergence.step,
-                "mismatched_field": divergence.mismatched_field,
-            }),
-        );
-    }
+    annotate_divergence_itf_meta(&mut itf, divergence, used_exact_resume_steps);
     Ok(itf)
 }
 
@@ -1194,6 +1402,8 @@ struct StutterRun {
     pairs: [usize; 2],
     /// Why an entry of `observes` was not compared.
     unmatched: Vec<String>,
+    /// Callable input rules of `imp` omitted from `observes` and never exercised by `D0`.
+    unexercised_impl_rules: Vec<String>,
     /// Entries of `observes` that an agreeing step shows.
     compared: BTreeSet<String>,
     refused: usize,
@@ -1204,11 +1414,60 @@ struct StutterRun {
     first_divergence: Option<RefinementDivergence>,
 }
 
-fn state_dedup_key(c: &Reached<'_>) -> String {
+fn expr_uses_var_beyond_last(expr: &Expr, trace_param_ids: &BTreeSet<u32>) -> bool {
+    match expr {
+        Expr::Field { base, field, .. }
+            if field == "last"
+                && matches!(base.as_ref(), Expr::Var(v, _) if trace_param_ids.contains(&v.id)) =>
+        {
+            false
+        }
+        Expr::Var(v, _) if trace_param_ids.contains(&v.id) => true,
+        Expr::Quantifier { list_id, pred, .. } => {
+            trace_param_ids.contains(&list_id.id)
+                || expr_uses_var_beyond_last(pred, trace_param_ids)
+        }
+        _ => {
+            let mut found = false;
+            for_each_child(expr, &mut |child| {
+                if !found && expr_uses_var_beyond_last(child, trace_param_ids) {
+                    found = true;
+                }
+            });
+            found
+        }
+    }
+}
+
+fn map_depends_on_history(map: &FnDecl) -> bool {
+    let trace_param_ids: BTreeSet<u32> = map
+        .params
+        .iter()
+        .filter(|p| matches!(p.ty, TypeExpr::Trace(_)))
+        .map(|p| p.id)
+        .collect();
+    if trace_param_ids.is_empty() {
+        return false;
+    }
+    expr_uses_var_beyond_last(&map.body, &trace_param_ids)
+}
+
+fn state_dedup_key(c: &Reached<'_>, trace_sensitive: bool) -> String {
+    if trace_sensitive {
+        return format!("{:?}", c.steps);
+    }
     format!("{:?}|{:?}", c.session.tapes(), c.session.state())
 }
 
-fn frontier_state_key(entry: &FrontierEntry<'_>) -> String {
+fn frontier_state_key(entry: &FrontierEntry<'_>, trace_sensitive: bool) -> String {
+    if trace_sensitive {
+        let spec_keys: BTreeSet<String> = entry
+            .specs
+            .iter()
+            .map(|s| format!("{:?}", s.steps))
+            .collect();
+        return format!("{:?}|{spec_keys:?}", entry.imp.steps);
+    }
     let spec_keys: BTreeSet<String> = entry
         .specs
         .iter()
@@ -1270,6 +1529,10 @@ fn init_state_of(machine: &CoreMachine, c: &Reached<'_>) -> Option<String> {
 }
 
 impl<'a> Stutter<'a> {
+    fn trace_sensitive(&self) -> bool {
+        map_depends_on_history(self.map)
+    }
+
     fn related(&self, imp: &Reached<'_>, spec: &Reached<'_>) -> bool {
         self.map_outcome(imp, spec) == Some(EvalOutcome::Finished(Val::Bool(true)))
     }
@@ -1301,9 +1564,10 @@ impl<'a> Stutter<'a> {
             budget_hit: None,
             fault: None,
         };
+        let trace_sensitive = self.trace_sensitive();
         for (node, depth, origin_len) in seeds {
             let obs = self.spec.observed(node, *origin_len, false, &self.events);
-            let key = format!("{}|{obs:?}", state_dedup_key(node));
+            let key = format!("{}|{obs:?}", state_dedup_key(node, trace_sensitive));
             if visited.insert(key) {
                 queue.push_back((Rc::clone(node), *depth, *origin_len));
             }
@@ -1331,7 +1595,7 @@ impl<'a> Stutter<'a> {
                 match res {
                     Ok(next) => {
                         let obs = self.spec.observed(&next, origin_len, false, &self.events);
-                        let key = format!("{}|{obs:?}", state_dedup_key(&next));
+                        let key = format!("{}|{obs:?}", state_dedup_key(&next, trace_sensitive));
                         if visited.insert(key) {
                             queue.push_back((next, depth + 1, origin_len));
                         }
@@ -1437,7 +1701,7 @@ impl<'a> Stutter<'a> {
                         min_spec_steps = Some(
                             min_spec_steps.map_or(*spec_steps, |m| m.min(*spec_steps)),
                         );
-                        if seen_specs.insert(state_dedup_key(s_cand)) {
+                        if seen_specs.insert(state_dedup_key(s_cand, self.trace_sensitive())) {
                             if matched_specs.len() < self.config.max_frontier {
                                 matched_specs.push(Rc::clone(s_cand));
                             } else {
@@ -1542,8 +1806,10 @@ impl<'a> Stutter<'a> {
         mismatched_field: String,
         reachability: Reachability,
         witness: String,
+        expected_end: TraceEnd,
     ) -> RefinementDivergence {
         let mut actions: Vec<ReplayAction> = Vec::new();
+        let mut resume_steps: Vec<Option<usize>> = Vec::new();
         let mut trailing_auto_steps = 0usize;
         let mut max_earlier_auto_steps = 0usize;
         for (rule, args) in &failing_imp.config.script {
@@ -1551,9 +1817,14 @@ impl<'a> Stutter<'a> {
                 max_earlier_auto_steps = max_earlier_auto_steps.max(trailing_auto_steps);
                 trailing_auto_steps = 0;
                 actions.push(ReplayAction::invoke(rule.clone(), args.clone()));
+                resume_steps.push(None);
             } else {
                 if !matches!(actions.last(), Some(ReplayAction::Resume)) {
                     actions.push(ReplayAction::Resume);
+                    resume_steps.push(Some(0));
+                }
+                if let Some(Some(count)) = resume_steps.last_mut() {
+                    *count += 1;
                 }
                 trailing_auto_steps += 1;
             }
@@ -1561,10 +1832,15 @@ impl<'a> Stutter<'a> {
         if let Some((rule, args)) = refused_call {
             if self.imp.rule(rule).is_some() {
                 actions.push(ReplayAction::invoke(rule.clone(), args.clone()));
+                resume_steps.push(None);
                 trailing_auto_steps = 0;
             } else {
                 if !matches!(actions.last(), Some(ReplayAction::Resume)) {
                     actions.push(ReplayAction::Resume);
+                    resume_steps.push(Some(0));
+                }
+                if let Some(Some(count)) = resume_steps.last_mut() {
+                    *count += 1;
                 }
                 trailing_auto_steps += 1;
             }
@@ -1588,6 +1864,11 @@ impl<'a> Stutter<'a> {
             init_tapes: failing_imp.config.tapes.clone(),
             init_state: init_state_of(self.imp.machine, failing_imp),
             actions,
+            resume_steps,
+            expected_step_count: failing_imp.steps.len(),
+            expected_final_tapes: failing_imp.session.tapes().clone(),
+            expected_final_state: failing_imp.session.state().clone(),
+            expected_end,
             limits,
         }
     }
@@ -1727,6 +2008,7 @@ impl<'a> Stutter<'a> {
                 mismatched_field,
                 ctx.reachability,
                 witness,
+                TraceEnd::Ok,
             ));
         }
         None
@@ -1808,12 +2090,14 @@ impl<'a> Stutter<'a> {
             run.refused += 1;
             return;
         }
-        if let Some(reason) = &spec_cands.budget_hit {
+        if let Some(reason) = spec_cands.budget_hit.clone().or_else(|| {
+            entry
+                .frontier_truncated
+                .then(|| "spec frontier cap truncated candidate states".to_owned())
+        }) {
             run.budget_reason.get_or_insert_with(|| reason.clone());
             let want = seen_outcome(true, Vec::new());
-            let have = EvalOutcome::Incomplete {
-                reason: reason.clone(),
-            };
+            let have = EvalOutcome::Incomplete { reason };
             self.record_observation(run, entry, name, reachability, &want, &have);
             return;
         }
@@ -1832,6 +2116,7 @@ impl<'a> Stutter<'a> {
                 format!("refusal({name})"),
                 reachability,
                 witness,
+                TraceEnd::from(imp_refused.clone()),
             ));
         }
     }
@@ -1870,6 +2155,63 @@ impl<'a> Stutter<'a> {
                 format!("refusal({name})"),
                 reachability,
                 witness,
+                TraceEnd::Ok,
+            ));
+        }
+    }
+
+    fn handle_automatic_refusal(
+        &self,
+        run: &mut StutterRun,
+        entry: &FrontierEntry<'a>,
+        refused_rule: String,
+        imp_refused: EvalOutcome,
+        reachability: Reachability,
+    ) {
+        let mut expansions = 0usize;
+        let seeds: Vec<(Node<'a>, usize, usize)> = entry
+            .specs
+            .iter()
+            .map(|s| (Rc::clone(s), 0, s.config.script.len()))
+            .collect();
+        let spec_cands =
+            self.expand_spec_automatics(&seeds, self.config.max_spec_steps, &mut expansions);
+        if spec_cands.fault.is_some() {
+            return;
+        }
+        if spec_cands.refusals.iter().any(|r| r == &imp_refused) {
+            run.refused += 1;
+            return;
+        }
+        if let Some(reason) = spec_cands.budget_hit.or_else(|| {
+            entry
+                .frontier_truncated
+                .then(|| "spec frontier cap truncated candidate states".to_owned())
+        }) {
+            run.budget_reason.get_or_insert_with(|| reason.clone());
+            let want = seen_outcome(true, Vec::new());
+            let have = EvalOutcome::Incomplete { reason };
+            self.record_observation(run, entry, "automatic step", reachability, &want, &have);
+            return;
+        }
+        let want = seen_outcome(true, Vec::new());
+        let witness = self.record_observation(
+            run,
+            entry,
+            "automatic step",
+            reachability,
+            &want,
+            &imp_refused,
+        );
+        if run.first_divergence.is_none() {
+            let refused_call = (refused_rule, Vec::new());
+            run.first_divergence = Some(self.build_divergence(
+                &entry.imp,
+                Some(&refused_call),
+                "automatic refusal".to_owned(),
+                reachability,
+                witness,
+                TraceEnd::from(imp_refused),
             ));
         }
     }
@@ -1880,15 +2222,15 @@ impl<'a> Stutter<'a> {
         entry: &FrontierEntry<'a>,
         reachability: Reachability,
     ) -> Option<FrontierEntry<'a>> {
-        let i1 = match self.imp.automatic(&entry.imp) {
+        let i1 = match self.imp.automatic_with_rule(&entry.imp) {
             Ok(i1) => i1,
-            Err(EvalOutcome::SoundnessFault { .. }) => return None,
-            Err(end @ EvalOutcome::Incomplete { .. }) => {
+            Err((_, EvalOutcome::SoundnessFault { .. })) => return None,
+            Err((_, end @ EvalOutcome::Incomplete { .. })) => {
                 let want = seen_outcome(true, Vec::new());
                 self.record_observation(run, entry, "automatic step", reachability, &want, &end);
                 return None;
             }
-            Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => {
+            Err((_, EvalOutcome::Refused(code))) if code == STUCK_REFUSAL => {
                 let any_spec_auto = entry
                     .specs
                     .iter()
@@ -1898,38 +2240,11 @@ impl<'a> Stutter<'a> {
                 }
                 return None;
             }
-            Err(imp_refused @ EvalOutcome::Refused(_)) => {
-                let spec_matched = entry.specs.iter().any(|s| {
-                    self.spec
-                        .all_automatics(s)
-                        .into_iter()
-                        .any(|r| r.as_ref().is_err_and(|e| e == &imp_refused))
-                });
-                if spec_matched {
-                    run.refused += 1;
-                    return None;
-                }
-                let want = seen_outcome(true, Vec::new());
-                let witness = self.record_observation(
-                    run,
-                    entry,
-                    "automatic step",
-                    reachability,
-                    &want,
-                    &imp_refused,
-                );
-                if run.first_divergence.is_none() {
-                    run.first_divergence = Some(self.build_divergence(
-                        &entry.imp,
-                        None,
-                        "automatic refusal".to_owned(),
-                        reachability,
-                        witness,
-                    ));
-                }
+            Err((refused_rule, imp_refused @ EvalOutcome::Refused(_))) => {
+                self.handle_automatic_refusal(run, entry, refused_rule, imp_refused, reachability);
                 return None;
             }
-            Err(other) => {
+            Err((_, other)) => {
                 let want = seen_outcome(true, Vec::new());
                 self.record_observation(run, entry, "automatic step", reachability, &want, &other);
                 return None;
@@ -2052,12 +2367,15 @@ impl<'a> Stutter<'a> {
     fn related_starts(&self, imp_runs: &[Config], spec_runs: &[Config]) -> Frontier<'a> {
         let spec_starts = self.spec.starts(spec_runs);
         let mut out = Frontier::default();
+        let trace_sensitive = self.trace_sensitive();
         for imp in self.imp.starts(imp_runs) {
             let mut specs = Vec::new();
             let mut seen = BTreeSet::new();
             let mut truncated = false;
             for spec in &spec_starts {
-                if self.related(&imp, spec) && seen.insert(state_dedup_key(spec)) {
+                if self.related(&imp, spec)
+                    && seen.insert(state_dedup_key(spec, trace_sensitive))
+                {
                     if specs.len() < self.config.max_frontier {
                         specs.push(Rc::clone(spec));
                     } else {
@@ -2371,9 +2689,18 @@ fn run_frontier_core(
         .flat_map(|c| c.script.iter().cloned())
         .collect();
     let (labels, unmatched) = stutter.labels(observes, &types, &tested);
+    let unexercised_impl_rules: Vec<String> = imp
+        .rules
+        .iter()
+        .filter(|r| is_input_rule(r) && !observes.iter().any(|o| o == &r.name))
+        .map(|r| r.name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let mut reached = stutter.related_starts(&imp_runs, &spec_runs);
     let mut run = StutterRun {
         unmatched,
+        unexercised_impl_rules,
         ..StutterRun::default()
     };
     run_stutter_exploration(&stutter, &types, &labels, &mut reached, &mut run);
@@ -2403,18 +2730,19 @@ fn run_stutter_exploration<'a>(
     run: &mut StutterRun,
 ) {
     let faults = stutter.imp.faults;
+    let trace_sensitive = stutter.trace_sensitive();
     let mut seen = BTreeSet::new();
     while run.pairs[0] < stutter.config.max_pairs && !faults.is_set() {
         let Some(entry) = reached.pop() else {
             break;
         };
-        if !seen.insert(frontier_state_key(&entry)) {
+        if !seen.insert(frontier_state_key(&entry, trace_sensitive)) {
             continue;
         }
         run.pairs[0] += 1;
         for label in labels {
             if let Some(next) = stutter.check(run, &entry, label, Reachability::Reached)
-                && !seen.contains(&frontier_state_key(&next))
+                && !seen.contains(&frontier_state_key(&next, trace_sensitive))
             {
                 if next.depth <= stutter.config.max_depth {
                     reached.push(next);
@@ -2425,10 +2753,13 @@ fn run_stutter_exploration<'a>(
         }
     }
     while let Some(entry) = reached.pop() {
-        if !seen.contains(&frontier_state_key(&entry)) {
+        if !seen.contains(&frontier_state_key(&entry, trace_sensitive)) {
             run.prefix_truncated = true;
             break;
         }
+    }
+    if trace_sensitive && (run.pairs[0] > 0 || run.pairs[1] > 0) {
+        run.prefix_truncated = true;
     }
     if faults.is_set() {
         return;
@@ -2536,16 +2867,24 @@ fn grade_stutter(run: &StutterRun, config: FrontierConfig) -> FrontierOutcome {
             } else {
                 (FrontierVerdict::Explained, "explained")
             };
+            let mut full_evidence = format!(
+                "{evidence}; {probes}; steps per stutter count {{{}}} of at most {}; spec steps {{{}}} of at most {} [{tag}]",
+                format_schedule(&run.schedules),
+                config.max_impl_stutter,
+                format_schedule(&run.spec_schedules),
+                config.max_spec_steps
+            );
+            if !run.unexercised_impl_rules.is_empty() {
+                let _ = write!(
+                    full_evidence,
+                    "; unexercised impl input rules: {}",
+                    run.unexercised_impl_rules.join(", ")
+                );
+            }
             FrontierOutcome {
                 verdict,
                 gate: Ok(StageOutcome::Passed {
-                    evidence: format!(
-                        "{evidence}; {probes}; steps per stutter count {{{}}} of at most {}; spec steps {{{}}} of at most {} [{tag}]",
-                        format_schedule(&run.schedules),
-                        config.max_impl_stutter,
-                        format_schedule(&run.spec_schedules),
-                        config.max_spec_steps
-                    ),
+                    evidence: full_evidence,
                 }),
             }
         }
@@ -4724,6 +5063,199 @@ test i0 { Impl::init({ committed: 0, pending: 0 }) }
             matches!(frontier_capped.verdict, FrontierVerdict::Inconclusive { .. }),
             "frontier cap 0 must be Inconclusive: {:?}",
             frontier_capped.verdict
+        );
+    }
+
+    #[test]
+    fn d0_trace_dependent_map_diverges_on_cyclic_machine_and_caps_at_prefix_explained() {
+        let make_src = |limit: &str| {
+            format!(
+                r"
+abi FlipAbi {{
+    rule flip();
+}}
+machine Spec : FlipAbi {{
+    tapes {{ b: Bool }}
+    rule flip() {{ b: v => !v }}
+}}
+machine Impl : FlipAbi {{
+    tapes {{ b: Bool }}
+    rule flip() {{ b: v => !v }}
+}}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {{
+    i.last.tapes.b == s.last.tapes.b && List::len(i) < {limit}
+}}
+refinement FlipRefines : Impl => Spec {{ map = agree; observes = {{ flip }}; }}
+test s0 {{ Spec::init({{ b: false }}) }}
+test i0 {{ Impl::init({{ b: false }}) }}
+"
+            )
+        };
+        let core_div = kayo_dsl::lang::elaborate_spec(&make_src("6")).expect("elaborate < 6");
+        let out_div = d0_frontier_search(&core_div, "FlipRefines", FrontierConfig::default());
+        assert!(
+            matches!(out_div.verdict, FrontierVerdict::Diverged(_)),
+            "trace-dependent map `List::len(i) < 6` on cyclic Bool flip MUST diverge, got {:?}",
+            out_div.verdict
+        );
+
+        let core_ok = kayo_dsl::lang::elaborate_spec(&make_src("1000")).expect("elaborate < 1000");
+        let out_ok = d0_frontier_search(
+            &core_ok,
+            "FlipRefines",
+            FrontierConfig {
+                max_depth: 4,
+                ..FrontierConfig::default()
+            },
+        );
+        assert_eq!(
+            out_ok.verdict,
+            FrontierVerdict::PrefixExplained,
+            "trace-dependent map MUST NOT claim Explained: {:?}",
+            out_ok.verdict
+        );
+    }
+
+    #[test]
+    fn d0_divergence_itf_preserves_intermediate_resume_step_count() {
+        let src = r"
+abi PokeAbi {
+    rule poke();
+}
+machine Spec : PokeAbi {
+    tapes { n: U64, k: U64 }
+    rule tick { n: v => v + 1 } where { requires v < 3; }
+    rule poke() { k: _ => 1 }
+}
+machine Impl : PokeAbi {
+    tapes { n: U64, k: U64 }
+    rule tick { n: v => v + 1 } where { requires v < 3; }
+    rule poke() { k: _ => if n == 1 { 50 } else { 1 } }
+}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.n == s.last.tapes.n && i.last.tapes.k == s.last.tapes.k
+}
+refinement TickPokeRefines : Impl => Spec { map = agree; observes = { poke }; }
+test s0 { Spec::init({ n: 0, k: 0 }) }
+test i0 { Impl::init({ n: 0, k: 0 }) }
+";
+        let core = kayo_dsl::lang::elaborate_spec(src).expect("elaborate tick/poke");
+        let outcome = d0_frontier_search(&core, "TickPokeRefines", FrontierConfig::default());
+        let FrontierVerdict::Diverged(div) = outcome.verdict else {
+            panic!("expected Diverged, got {:?}", outcome.verdict);
+        };
+        let itf = export_refinement_divergence_itf(&core, &div).expect("export exact itf");
+        let states = itf["states"].as_array().expect("states array");
+        assert!(
+            states.len() >= 3,
+            "expected [init(n=0), tick(n=1), poke(n=1,k=50), ...], got {itf:#}"
+        );
+        assert_eq!(states[1]["kayo::rule"], "tick", "step 1 must be tick: {itf:#}");
+        assert_eq!(states[1]["n"]["#bigint"], "1", "step 1 must stop at n=1: {itf:#}");
+        assert_eq!(states[2]["kayo::rule"], "poke", "step 2 must be poke: {itf:#}");
+        assert_eq!(states[2]["n"]["#bigint"], "1", "poke must run at n=1: {itf:#}");
+        assert_eq!(
+            states[2]["k"]["#bigint"], "50",
+            "poke at n=1 must reproduce diverging k=50 (not passing k=1): {itf:#}"
+        );
+        let final_state = states.last().expect("final state");
+        assert_eq!(final_state["k"]["#bigint"], "50", "final k must stay 50: {itf:#}");
+        assert_eq!(
+            itf["#meta"]["kayo"]["replay"]["actions"][0]["max_steps"], 1,
+            "first resume action must record exact max_steps=1: {itf:#}"
+        );
+    }
+
+    #[test]
+    fn d0_automatic_refusals_search_spec_automatics_and_export_refusal_itf() {
+        let matching_src = r"
+machine Spec {
+    tapes { stage: U64, x: U64 }
+    rule warm { stage: s => 1 } where { requires s == 0 && x == 0; }
+    rule boom { x: v => v - 1 } where { requires stage == 1 && v == 0; }
+}
+machine Impl {
+    tapes { stage: U64, x: U64 }
+    rule boom { x: v => v - 1 } where { requires stage == 0 && v == 0; }
+}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.x == s.last.tapes.x && i.last.tapes.stage == s.last.tapes.stage
+}
+refinement AutoRefusalRefines : Impl => Spec { map = agree; observes = {}; }
+test s0 { Spec::init({ stage: 0, x: 0 }) }
+test i0 { Impl::init({ stage: 0, x: 0 }) }
+";
+        let core = kayo_dsl::lang::elaborate_spec(matching_src).expect("elaborate auto refusal");
+        let outcome = d0_frontier_search(&core, "AutoRefusalRefines", FrontierConfig::default());
+        assert!(
+            !matches!(outcome.verdict, FrontierVerdict::Diverged(_)),
+            "matching spec automatic refusal within max_spec_steps MUST NOT diverge: {:?}",
+            outcome.verdict
+        );
+
+        let diverging_src = r"
+machine Spec {
+    tapes { x: U64 }
+    rule ok_step { x: v => v + 1 } where { requires v < 1; }
+}
+machine Impl {
+    tapes { x: U64 }
+    rule boom { x: v => v - 1 } where { requires v == 0; }
+}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.x == s.last.tapes.x
+}
+refinement BadAutoRefusal : Impl => Spec { map = agree; observes = {}; }
+test s0 { Spec::init({ x: 0 }) }
+test i0 { Impl::init({ x: 0 }) }
+";
+        let core2 =
+            kayo_dsl::lang::elaborate_spec(diverging_src).expect("elaborate bad auto refusal");
+        let out2 = d0_frontier_search(&core2, "BadAutoRefusal", FrontierConfig::default());
+        let FrontierVerdict::Diverged(div) = out2.verdict else {
+            panic!("expected Diverged, got {:?}", out2.verdict);
+        };
+        let itf = export_refinement_divergence_itf(&core2, &div).expect("export auto refusal itf");
+        assert_eq!(
+            itf["#meta"]["kayo"]["end"]["kind"], "refused",
+            "exported ITF for automatic refusal MUST record refused end, not ok: {itf:#}"
+        );
+        assert!(
+            !div.actions.is_empty(),
+            "automatic refusal divergence MUST include Resume action: {div:?}"
+        );
+    }
+
+    #[test]
+    fn d0_gate_evidence_lists_unexercised_impl_input_rules() {
+        let src = r"
+abi IncAbi {
+    rule inc();
+}
+machine Spec : IncAbi {
+    tapes { n: U64 }
+    rule inc() { n: v => v + 1 } where { requires v < 2; }
+}
+machine Impl : IncAbi {
+    tapes { n: U64 }
+    rule inc() { n: v => v + 1 } where { requires v < 2; }
+    rule hack() { n: _ => 77 }
+}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.n == s.last.tapes.n
+}
+refinement ExtraRuleRefines : Impl => Spec { map = agree; observes = { inc }; }
+test s0 { Spec::init({ n: 0 }) }
+test i0 { Impl::init({ n: 0 }) }
+";
+        let core = kayo_dsl::lang::elaborate_spec(src).expect("elaborate extra rule");
+        let outcome = d0_frontier_search(&core, "ExtraRuleRefines", FrontierConfig::default());
+        let Ok(StageOutcome::Passed { evidence }) = outcome.gate else {
+            panic!("expected Passed gate with unexercised rule note, got {:?}", outcome.gate);
+        };
+        assert!(
+            evidence.contains("unexercised impl input rules: hack"),
+            "gate evidence MUST mention unexercised input rule `hack`: {evidence}"
         );
     }
 }

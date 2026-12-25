@@ -202,9 +202,10 @@ impl NativeIdeProvider {
     }
 
     fn hook_is_natively_supported(session: &NativeJsonSession, hook: &ResolvedHook) -> bool {
-        match hook.kind {
+        match &hook.kind {
             HookKind::Query => session.supports_query(&hook.canonical_name),
             HookKind::Fn => session.supports_fn(&hook.canonical_name),
+            HookKind::MachineRule { .. } => false,
         }
     }
 
@@ -217,9 +218,15 @@ impl NativeIdeProvider {
         expected_gen: u64,
     ) -> Result<JsonValue, IdeProviderError> {
         check_cancel(cancel, expected_gen)?;
-        let outcome = match hook.kind {
+        let outcome = match &hook.kind {
             HookKind::Query => session.invoke_query_json(&hook.canonical_name, args, self.limits),
             HookKind::Fn => session.invoke_fn_json(&hook.canonical_name, args, self.limits),
+            HookKind::MachineRule { .. } => {
+                return Err(IdeProviderError::Unsupported(format!(
+                    "native runner cannot invoke machine rule hook `{}` directly",
+                    hook.canonical_name
+                )));
+            }
         }
         .map_err(map_native_worker_error)?;
         check_cancel(cancel, expected_gen)?;
@@ -404,14 +411,29 @@ impl NativeIdeProvider {
         Ok(false)
     }
 
+    fn check_configured_hook_resolved(
+        role: &str,
+        configured: Option<&str>,
+        resolved: Option<&ResolvedHook>,
+    ) -> Result<(), IdeProviderError> {
+        if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty())
+            && resolved.is_none()
+        {
+            return Err(IdeProviderError::SpecError(format!(
+                "configured [ide] `{role}` hook `{raw}` could not be resolved"
+            )));
+        }
+        Ok(())
+    }
+
     /// Runs a selected subset of `[ide]` analyze hooks (`run_diag`, `run_symbols`, `run_refs`),
     /// routing each eligible hook natively and falling back to [`CoreEvalIdeProvider`] only for
-    /// hooks requiring host CST `span_of` or unsupported input shapes.
+    /// hooks requiring host CST `span_of`, machine rules, or unsupported input shapes.
     ///
     /// # Errors
     ///
-    /// Returns [`IdeProviderError`] on cancellation, compilation failure, worker failure, budget
-    /// exhaustion, or malformed hook output.
+    /// Returns [`IdeProviderError`] on cancellation, unresolved configured hooks, compilation
+    /// failure, worker failure, budget exhaustion, or malformed hook output.
     pub fn analyze_selected(
         &self,
         docs: &BTreeMap<String, String>,
@@ -426,13 +448,47 @@ impl NativeIdeProvider {
         }
         let expected_gen = cancel.snapshot_gen();
 
+        if run_diag {
+            Self::check_configured_hook_resolved(
+                "diag",
+                self.ide.diag.as_deref(),
+                self.diag_hook.as_ref(),
+            )?;
+        }
+        if run_symbols {
+            Self::check_configured_hook_resolved(
+                "symbols",
+                self.ide.symbols.as_deref(),
+                self.symbols_hook.as_ref(),
+            )?;
+        }
+        if run_refs {
+            Self::check_configured_hook_resolved(
+                "refs",
+                self.ide.refs.as_deref(),
+                self.refs_hook.as_ref(),
+            )?;
+        }
+
         let diag_plan = self.plan_analyze_hook(self.diag_hook.as_ref(), run_diag);
         let sym_plan = self.plan_analyze_hook(self.symbols_hook.as_ref(), run_symbols);
         let ref_plan = self.plan_analyze_hook(self.refs_hook.as_ref(), run_refs);
 
-        let diag_native = diag_plan.filter(|(_, m)| !self.hook_span_of.diag && m.is_direct());
-        let sym_native = sym_plan.filter(|(_, m)| !self.hook_span_of.symbols && m.is_direct());
-        let ref_native = ref_plan.filter(|(_, m)| !self.hook_span_of.refs && m.is_direct());
+        let diag_native = diag_plan.filter(|(h, m)| {
+            !self.hook_span_of.diag
+                && m.is_direct()
+                && !matches!(h.kind, HookKind::MachineRule { .. })
+        });
+        let sym_native = sym_plan.filter(|(h, m)| {
+            !self.hook_span_of.symbols
+                && m.is_direct()
+                && !matches!(h.kind, HookKind::MachineRule { .. })
+        });
+        let ref_native = ref_plan.filter(|(h, m)| {
+            !self.hook_span_of.refs
+                && m.is_direct()
+                && !matches!(h.kind, HookKind::MachineRule { .. })
+        });
 
         let mut fallback_diag = diag_plan.is_some() && diag_native.is_none();
         let mut fallback_sym = sym_plan.is_some() && sym_native.is_none();
@@ -529,9 +585,17 @@ impl IdeSemanticProvider for NativeIdeProvider {
         if self.hook_span_of.hover {
             return self.fallback.hover(docs, uri, line, col, cancel);
         }
+        Self::check_configured_hook_resolved(
+            "hover",
+            self.ide.hover.as_deref(),
+            self.hover_hook.as_ref(),
+        )?;
         let Some(hook) = &self.hover_hook else {
             return Ok(None);
         };
+        if matches!(hook.kind, HookKind::MachineRule { .. }) {
+            return self.fallback.hover(docs, uri, line, col, cancel);
+        }
         let Some(text) = docs.get(uri) else {
             return Ok(None);
         };
@@ -579,6 +643,9 @@ impl IdeSemanticProvider for NativeIdeProvider {
         let Some(hook) = resolve_hook(&self.core, effective_name) else {
             return self.fallback.eval_query(query_name, args, cancel);
         };
+        if matches!(hook.kind, HookKind::MachineRule { .. }) {
+            return self.fallback.eval_query(query_name, args, cancel);
+        }
         if self.has_cst_source && fn_or_rule_uses_span_of(&self.core, &hook.canonical_name) {
             return self.fallback.eval_query(query_name, args, cancel);
         }
@@ -617,10 +684,11 @@ fn map_native_worker_error(message: String) -> IdeProviderError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum HookKind {
     Query,
     Fn,
+    MachineRule { machine: String, rule: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -682,6 +750,39 @@ fn resolve_hook(core: &CoreProgram, raw_name: &str) -> Option<ResolvedHook> {
             kind: HookKind::Fn,
             canonical_name: f.name.clone(),
             params: f.params.clone(),
+        });
+    }
+    if let Some((machine_raw, rule_name)) = name.rsplit_once("::")
+        && let Some(machine) = resolve_decl_in_list(
+            core,
+            DeclNamespace::Machine,
+            machine_raw.trim(),
+            &core.machines,
+            |m| m.name.as_str(),
+        )
+        && let Some(rule) = machine
+            .rules
+            .iter()
+            .find(|r| r.name == rule_name.trim() && r.else_of.is_none() && !r.is_autonomous())
+    {
+        let params = rule
+            .input
+            .iter()
+            .chain(&rule.extra_inputs)
+            .enumerate()
+            .map(|(i, (pname, ty))| Param {
+                name: pname.clone(),
+                id: u32::try_from(i).unwrap_or(u32::MAX),
+                ty: ty.clone(),
+            })
+            .collect();
+        return Some(ResolvedHook {
+            kind: HookKind::MachineRule {
+                machine: machine.name.clone(),
+                rule: rule.name.clone(),
+            },
+            canonical_name: format!("{}::{}", machine.name, rule.name),
+            params,
         });
     }
     None
@@ -1514,6 +1615,65 @@ pub fn struct_refs(text: Str) -> BadSpan {
             native.native_execution_count(),
             5,
             "span_of diag eval_query must route to CoreEval without invoking native"
+        );
+    }
+
+    #[test]
+    fn native_provider_resolves_machine_rule_hook_and_errors_on_unresolved_hook() {
+        let src = r#"
+pub struct MiniDiag {
+    uri: Str,
+    start: U64,
+    end: U64,
+    severity: Str,
+    message: Str,
+}
+
+pub machine Lint {
+    tapes { seen: U64 }
+    rule diag(files: List<(Str, Str)>) -> List<MiniDiag> {
+        seen: n => n + 1
+    } where {
+        let _ = files;
+        [new MiniDiag {
+            uri: "file:///a.kayo",
+            start: 0,
+            end: 1,
+            severity: "warning",
+            message: "lint-hit",
+        }]
+    }
+}
+"#;
+        let core = Arc::new(crate::lang::elaborate_spec(src).expect("elaborate Lint"));
+        let ide = IdeManifestSpec {
+            diag: Some("Lint::diag".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let core_eval =
+            CoreEvalIdeProvider::new(Arc::clone(&core), Some(ide.clone()), "lint".to_owned());
+        let native = NativeIdeProvider::new(Arc::clone(&core), Some(ide), "lint".to_owned());
+        let docs = BTreeMap::from([("file:///a.kayo".to_owned(), "x".to_owned())]);
+        let cancel = CancelToken::new();
+
+        let expected = core_eval.analyze(&docs, None, &cancel).expect("core analyze");
+        let actual = native.analyze(&docs, None, &cancel).expect("native analyze");
+        assert_eq!(expected.diagnostics.len(), 1);
+        assert_eq!(actual.diagnostics, expected.diagnostics);
+        assert!(!native.ran_natively());
+
+        let bad_ide = IdeManifestSpec {
+            diag: Some("Missing::nope".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let bad_native =
+            NativeIdeProvider::new(Arc::clone(&core), Some(bad_ide), "bad".to_owned());
+        let err = bad_native
+            .analyze(&docs, None, &cancel)
+            .expect_err("unresolved configured hook must error, not return empty Ok");
+        assert!(
+            matches!(err, IdeProviderError::SpecError(ref msg) if msg.contains("Missing::nope")),
+            "expected SpecError mentioning Missing::nope, got {err:?}"
         );
     }
 }

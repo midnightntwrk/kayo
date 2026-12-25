@@ -1498,32 +1498,24 @@ pub fn judge_formatter_handler(
 
     let has_parse_rule = handler.info.rules.iter().any(|r| r.name == "parse");
     let grammar_fns = find_formatter_grammar_fns(&handler.core);
-    let parser = if has_parse_rule {
-        FormatterParser::HandlerRule {
-            handler,
-            limits: config.limits,
-        }
-    } else if let Some((parse_fn, unparse_fn)) = grammar_fns.clone() {
+    let parser = if let Some((parse_fn, unparse_fn)) = grammar_fns.clone() {
         FormatterParser::GrammarFn {
             parse_fn,
             unparse_fn,
             prepared: Box::new(PreparedProgram::new(&handler.core)),
             limits: config.limits,
         }
+    } else if has_parse_rule {
+        FormatterParser::HandlerRule {
+            handler,
+            limits: config.limits,
+        }
     } else {
         FormatterParser::None
     };
 
-    let unparse_helper = if has_parse_rule {
-        grammar_fns.map(|(parse_fn, unparse_fn)| FormatterParser::GrammarFn {
-            parse_fn,
-            unparse_fn,
-            prepared: Box::new(PreparedProgram::new(&handler.core)),
-            limits: config.limits,
-        })
-    } else {
-        None
-    };
+    let uses_untrusted_handler_parser = matches!(parser, FormatterParser::HandlerRule { .. });
+    let unparse_helper: Option<FormatterParser<'_>> = None;
 
     let inputs = collect_formatter_inputs(handler, samples);
     let mut formatted_map: Vec<(String, String)> = Vec::with_capacity(inputs.len());
@@ -1533,6 +1525,7 @@ pub fn judge_formatter_handler(
     let mut trivia_failure: Option<String> = None;
     let mut roundtrip_count = 0_usize;
     let mut unparse_roundtrip_count = 0_usize;
+    let mut distinct_parsed_asts: BTreeSet<String> = BTreeSet::new();
     let mut normalized_witness: Option<(String, String)> = None;
     let mut valid_positives: Vec<String> = Vec::new();
 
@@ -1586,14 +1579,23 @@ pub fn judge_formatter_handler(
             ));
         }
 
+        if !input.trim().is_empty() && f1.trim().is_empty() && roundtrip_failure.is_none() {
+            roundtrip_failure = Some(format!(
+                "formatter deleted non-empty input to empty output: input={input:?} -> fmt={f1:?}"
+            ));
+        }
+
         if parser.has_parser() {
             match parser.parse_and_unparse_val(input) {
                 Ok(Some((ast_before, maybe_unparsed))) => {
                     roundtrip_count += 1;
+                    if !input.trim().is_empty() {
+                        distinct_parsed_asts.insert(ast_before.to_string());
+                    }
                     if valid_positives.len() < 4 {
                         valid_positives.push(input.clone());
                     }
-                    if f1 != *input && normalized_witness.is_none() {
+                    if f1 != *input && !f1.trim().is_empty() && normalized_witness.is_none() {
                         normalized_witness = Some((input.clone(), f1.clone()));
                     }
                     match parser.parse_json(&f1) {
@@ -1652,7 +1654,7 @@ pub fn judge_formatter_handler(
                     });
                 }
             }
-        } else if f1 != *input && normalized_witness.is_none() {
+        } else if f1 != *input && !f1.trim().is_empty() && normalized_witness.is_none() {
             normalized_witness = Some((input.clone(), f1.clone()));
         }
     }
@@ -1692,6 +1694,21 @@ pub fn judge_formatter_handler(
         ));
     }
 
+    if uses_untrusted_handler_parser && roundtrip_failure.is_none() {
+        if distinct_parsed_asts.len() < 2 {
+            roundtrip_failure = Some(format!(
+                "candidate handler `parse` rule did not distinguish distinct valid inputs (observed {} distinct AST(s)); cannot establish AST roundtrip without a frozen grammar",
+                distinct_parsed_asts.len()
+            ));
+        } else if let Ok(Some(empty_ast)) = parser.parse_json("")
+            && distinct_parsed_asts.contains(&empty_ast.to_string())
+        {
+            roundtrip_failure = Some(format!(
+                "candidate handler `parse` rule maps empty string to the same AST as a non-empty input ({empty_ast})"
+            ));
+        }
+    }
+
     if parser.has_parser() {
         if let Some(ce) = roundtrip_failure {
             checks.push(ToolJudgeCheck::fail(
@@ -1713,6 +1730,12 @@ pub fn judge_formatter_handler(
                 ),
             ));
         }
+    } else if let Some(ce) = roundtrip_failure {
+        checks.push(ToolJudgeCheck::fail(
+            "ast_roundtrip",
+            "formatter destroyed non-empty input",
+            ce,
+        ));
     } else {
         checks.push(ToolJudgeCheck::pass(
             "ast_roundtrip",
@@ -2424,6 +2447,99 @@ pub machine SpanIde : IdeCore {
                 .iter()
                 .any(|c| c.name == "kayo_resolver_accounting" && !c.passed),
             "expected kayo_resolver_accounting failure: {rep:?}"
+        );
+    }
+
+    #[test]
+    fn formatter_judge_rejects_bogus_constant_parser_and_empty_output_with_and_without_grammar() {
+        let with_grammar_src = r#"
+pub enum MiniExpr { Num(Int), Add(MiniExpr, MiniExpr) }
+tokens MiniLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar MiniG: MiniLex <-> MiniExpr {
+    MiniExpr {
+        Num(n) <-> MiniExpr::Num(n);
+        a:MiniExpr "+" b:MiniExpr <-> MiniExpr::Add(a, b);
+        precedence { left MiniExpr::Add; }
+    }
+}
+pub effect Formatter {
+    fn parse(s: Str) -> Option<MiniExpr>;
+    fn fmt(s: Str) -> Str;
+}
+fn bogus_parse(s: Str) -> Option<MiniExpr> {
+    let _ = s;
+    Option::Some(MiniExpr::Num(0))
+}
+fn empty_fmt(s: Str) -> Str {
+    let _ = s;
+    ""
+}
+pub machine BogusGrammarFmt : Formatter {
+    rule parse = bogus_parse;
+    rule fmt = empty_fmt;
+}
+"#;
+        let dir = write_tool_project("bogus_gram", with_grammar_src);
+        let handlers = discover_project_tools(dir.path(), None).expect("discover");
+        let cfg = ToolJudgeConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            ..ToolJudgeConfig::default()
+        };
+        let rep = judge_formatter_handler(
+            &handlers[0],
+            &["1 + 2".to_owned(), "  3  ".to_owned()],
+            &cfg,
+        )
+        .expect("judge bogus with grammar");
+        assert!(
+            !rep.passed,
+            "bogus constant parse + empty fmt MUST fail when grammar exists: {rep:?}"
+        );
+        assert!(
+            rep.checks
+                .iter()
+                .any(|c| c.name == "ast_roundtrip" && !c.passed),
+            "ast_roundtrip must fail: {rep:?}"
+        );
+
+        let no_grammar_src = r#"
+pub effect Formatter {
+    fn parse(s: Str) -> Option<U64>;
+    fn fmt(s: Str) -> Str;
+}
+fn bogus_parse(s: Str) -> Option<U64> {
+    let _ = s;
+    Option::Some(0)
+}
+fn empty_fmt(s: Str) -> Str {
+    let _ = s;
+    ""
+}
+pub machine BogusNoGrammarFmt : Formatter {
+    rule parse = bogus_parse;
+    rule fmt = empty_fmt;
+}
+"#;
+        let dir2 = write_tool_project("bogus_nogram", no_grammar_src);
+        let handlers2 = discover_project_tools(dir2.path(), None).expect("discover");
+        let rep2 = judge_formatter_handler(
+            &handlers2[0],
+            &["let x = 1".to_owned(), "let y = 2".to_owned()],
+            &cfg,
+        )
+        .expect("judge bogus without grammar");
+        assert!(
+            !rep2.passed,
+            "bogus constant parse + empty fmt MUST fail even without grammar: {rep2:?}"
+        );
+        assert!(
+            rep2.checks
+                .iter()
+                .any(|c| c.name == "ast_roundtrip" && !c.passed),
+            "ast_roundtrip must fail for degenerate handler parser: {rep2:?}"
         );
     }
 }

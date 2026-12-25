@@ -1161,15 +1161,29 @@ pub fn slice_pure_for_native(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>,
     let sliced = core
         .try_slice(&roots, SliceProfile::Native)
         .map_err(|e| e.to_string())?;
-    if pure_queries.is_empty() {
+    let missing_tool_fns: Vec<_> = core
+        .fns
+        .iter()
+        .filter(|f| {
+            f.origin == kayo_lang_core::lang::core_ir::FnOrigin::Synthesized
+                && f.name.starts_with("__tool__")
+                && !graph.node_uses_span_of(CallNode::Fn(f.name.clone()))
+                && !sliced.fns.iter().any(|sf| sf.name == f.name)
+        })
+        .cloned()
+        .collect();
+    if pure_queries.is_empty() && missing_tool_fns.is_empty() {
         return Ok(Cow::Owned(sliced));
     }
-    let with_queries = sliced
+    let with_extras = sliced
         .try_reseal(|draft| {
-            draft.queries = pure_queries;
+            if !pure_queries.is_empty() {
+                draft.queries = pure_queries;
+            }
+            draft.fns.extend(missing_tool_fns);
         })
         .map_err(|e| e.to_string())?;
-    Ok(Cow::Owned(with_queries))
+    Ok(Cow::Owned(with_extras))
 }
 
 fn enqueue_autonomous_machine_rules(
@@ -1495,13 +1509,18 @@ impl CoreEvalIdeProvider {
                     effects: Vec::new(),
                     rules: Vec::new(),
                 };
-                let mut states = self
-                    .machine_states
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let (prev_tapes, prev_state) = states.get(machine).map_or((None, None), |st| {
-                    (Some(st.tapes.clone()), Some(st.state.clone()))
-                });
+                let (prev_tapes, prev_state) = {
+                    let states = self
+                        .machine_states
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    states.get(machine).map_or((None, None), |st| {
+                        (Some(st.tapes.clone()), Some(st.state.clone()))
+                    })
+                };
+                if cancel.is_stale(expected_gen) || cancel.is_cancelled() {
+                    return Err(IdeProviderError::Cancelled);
+                }
                 let res = crate::lang::tool_registry::call_stateful_tool_rule_core(
                     &self.core,
                     &info,
@@ -1511,7 +1530,31 @@ impl CoreEvalIdeProvider {
                     prev_state,
                     self.limits,
                 )
-                .map_err(|err| IdeProviderError::SpecError(err.to_string()))?;
+                .map_err(|err| match err {
+                    kayo_lang_core::lang::span::LangError::Refusal {
+                        code: "tool-eval-incomplete",
+                        message,
+                        ..
+                    } => IdeProviderError::BudgetExceeded(message),
+                    kayo_lang_core::lang::span::LangError::Refusal {
+                        code: "tool-eval-soundness-fault",
+                        message,
+                        ..
+                    } => IdeProviderError::SoundnessFault(message),
+                    kayo_lang_core::lang::span::LangError::Refusal {
+                        code: "tool-eval-refused",
+                        message,
+                        ..
+                    } if message.contains(CANCELLED_REFUSAL) => IdeProviderError::Cancelled,
+                    other => IdeProviderError::SpecError(other.to_string()),
+                })?;
+                if cancel.is_stale(expected_gen) || cancel.is_cancelled() {
+                    return Err(IdeProviderError::Cancelled);
+                }
+                let mut states = self
+                    .machine_states
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 states.insert(
                     machine.clone(),
                     StatefulMachineState {
@@ -3790,5 +3833,64 @@ pub fn pure_hover(s: Str, off: U64) -> Option<Str> {
         assert!(fn_or_rule_uses_span_of(&core, "sym_via_method_span"));
         assert!(!fn_or_rule_uses_span_of(&core, "refs_via_method_pure"));
         assert!(!fn_or_rule_uses_span_of(&core, "pure_hover"));
+    }
+
+    #[test]
+    fn machine_rule_hook_maps_budget_exhaustion_and_respects_cancel() {
+        let src = r#"
+pub struct MiniDiag {
+    uri: Str,
+    start: U64,
+    end: U64,
+    severity: Str,
+    message: Str,
+}
+
+#[decreases(n)]
+fn spin(n: U64) -> U64 {
+    if n == 0 { 0 } else { spin(n - 1) }
+}
+
+pub machine HeavyLint {
+    tapes { calls: U64 }
+    rule diag(files: List<(Str, Str)>) -> List<MiniDiag> {
+        calls: c => c + 1 + spin(100)
+    } where {
+        let _ = files;
+        []
+    }
+}
+"#;
+        let core = Arc::new(elaborate_spec(src).expect("elaborate HeavyLint"));
+        let ide = IdeManifestSpec {
+            diag: Some("HeavyLint::diag".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let tight_limits = NormativeLimits {
+            call_fuel: 5,
+            ..NormativeLimits::DEFAULT
+        };
+        let provider =
+            CoreEvalIdeProvider::new(Arc::clone(&core), Some(ide.clone()), "heavy".to_owned())
+                .with_limits(tight_limits);
+        let docs = BTreeMap::from([("file:///a.kayo".to_owned(), "x".to_owned())]);
+
+        let err = provider
+            .analyze(&docs, None, &CancelToken::new())
+            .expect_err("budget exhaustion must not be mislabeled as SpecError");
+        assert!(
+            matches!(err, IdeProviderError::BudgetExceeded(_)),
+            "expected BudgetExceeded, got {err:?}"
+        );
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let cancel_err = provider
+            .analyze(&docs, None, &cancelled)
+            .expect_err("cancelled token must return Cancelled");
+        assert!(
+            matches!(cancel_err, IdeProviderError::Cancelled),
+            "expected Cancelled, got {cancel_err:?}"
+        );
     }
 }
