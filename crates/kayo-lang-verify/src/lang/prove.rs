@@ -484,7 +484,7 @@ fn open_program<'a>(
         let mut templates = program
             .machines
             .iter()
-            .filter_map(|m| m.template.as_deref());
+            .filter_map(|m| m.template.as_ref().map(|t| t.name.as_str()));
         templates.any(|t| t == name)
     };
     let missing = program
@@ -543,7 +543,7 @@ fn hoisted(program: Cow<'_, CoreProgram>) -> Result<Cow<'_, CoreProgram>, LangEr
 fn closed_with_plan(core: &CoreProgram) -> Option<CoreProgram> {
     let closed = core.executable().ok()?;
     let has_instance = |name: &str| {
-        let mut templates = closed.machines.iter().filter_map(|m| m.template.as_deref());
+        let mut templates = closed.machines.iter().filter_map(|m| m.template.as_ref().map(|t| t.name.as_str()));
         templates.any(|t| t == name)
     };
     let mut templates = core.machines.iter().filter(|m| !m.generic_params.is_empty());

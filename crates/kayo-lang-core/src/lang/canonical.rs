@@ -54,7 +54,7 @@ pub fn canonicalize_val_for(val: &Val, program: Option<&CoreProgram>) -> String 
     let templates = program
         .iter()
         .flat_map(|p| &p.machines)
-        .filter_map(|m| Some((m.name.as_str(), m.template.as_deref()?)))
+        .filter_map(|m| Some((m.name.as_str(), m.template.as_ref()?.name.as_str())))
         .collect();
     render(val, Flavor::Erased(program, &templates))
 }

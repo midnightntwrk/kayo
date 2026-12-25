@@ -285,6 +285,18 @@ fn submachine_deps(
     SubmachineDeps { held, named }
 }
 
+/// The generic arguments of the sides of `r` and of the refinements that `r` assumes.
+fn side_args(r: &super::ast::RefinementDecl) -> impl Iterator<Item = &TypeExpr> {
+    let bounds = r.generic_params.iter().filter_map(|g| match g {
+        GenericParam::RefBound { impl_ty, spec_ty, .. } => Some([impl_ty, spec_ty]),
+        _ => None,
+    });
+    bounds.flatten().chain([&r.impl_ty, &r.spec_ty]).flat_map(|side| match side.unrestricted() {
+        TypeExpr::Named(_, args) => args.as_slice(),
+        _ => &[],
+    })
+}
+
 /// What the values of each declaration of `program` hold, with the parameters in its scope and
 /// `machines` elaborated.
 fn held_values<'p>(
@@ -373,6 +385,12 @@ fn held_values<'p>(
                     held.machine(elaborated, types, &own);
                 }
                 out.push((&m.generic_params, m.span, held));
+            }
+            // An instance of a generic side holds the values of its arguments.
+            TopItem::Refinement(r) => {
+                side_args(r).for_each(|a| held.declared(a));
+                held.retain_closed(&r.generic_params);
+                out.push((&[], r.span, held));
             }
             _ => {}
         }

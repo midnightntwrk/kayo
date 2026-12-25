@@ -581,7 +581,7 @@ pub(super) fn emit_machine_types(
     let _ = writeln!(out, "  event : Option {ev_ty}");
     out.push_str("  deriving Repr, BEq\n\n");
 
-    let shown = m.template.as_deref().unwrap_or(mn);
+    let shown = m.template.as_ref().map_or(mn, |t| &t.name);
     let _ = writeln!(out, "instance : KayoCanon {mn}StepRec where");
     let _ = writeln!(
         out,
@@ -600,7 +600,7 @@ pub(super) fn emit_machine_types(
 
 fn emit_state_canon(out: &mut String, m: &CoreMachine) {
     let mn = &m.name;
-    let shown = m.template.as_deref().unwrap_or(mn);
+    let shown = m.template.as_ref().map_or(mn, |t| &t.name);
     let _ = writeln!(out, "instance : KayoCanon {mn}State where");
     out.push_str("  kCanon\n");
     for s in &m.states {

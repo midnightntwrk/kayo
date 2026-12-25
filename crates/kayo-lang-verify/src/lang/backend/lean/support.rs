@@ -6,6 +6,7 @@
 //! [`super::v2`].
 
 use super::functions::{TypeCtx, refuse_const_generic_fuel};
+use super::wf::law_premises;
 use super::{machine, reserved};
 use crate::lang::analyze::BounceReason;
 use crate::lang::core_ir::CoreProgram;
@@ -127,7 +128,24 @@ pub enum LeanUnsupported {
     },
     /// A `Pool` tape of machines, given by its Lean element type.
     MachinePoolTape(String),
-    /// A recursive type, given in Lean, that reaches a `Map` or `Set` of a configuration.
+    /// A state set of a machine, given in Lean, that no Lean predicate states.
+    StateSet(String),
+    /// A side of a refinement with a state set of its own.
+    RestrictedSide {
+        /// The refinement.
+        refinement: String,
+        /// The machine.
+        machine: String,
+    },
+    /// Two sides of a refinement that restrict the arguments of one machine differently.
+    ConflictingSides {
+        /// The refinement.
+        refinement: String,
+        /// The machine.
+        machine: String,
+    },
+    /// A recursive type, given in Lean, that reaches a `Map` or `Set` of a configuration or a
+    /// machine state set.
     RecursiveCollection(String),
     /// A refusal of a check that is shared with other backends or that reports source names.
     Shared(LangError),
@@ -194,9 +212,27 @@ impl fmt::Display for LeanUnsupported {
                 f,
                 "kayo2lean v2 does not lower a `Pool<{element}>` tape into a Sem configuration"
             ),
+            Self::StateSet(machine) => write!(
+                f,
+                "Lean cannot state which states of machine `{machine}` a type admits"
+            ),
+            Self::RestrictedSide {
+                refinement,
+                machine,
+            } => write!(
+                f,
+                "kayo2lean v2 does not lower refinement `{refinement}`: a side restricts the states of machine `{machine}` itself, and a `Sem` starts in the first state"
+            ),
+            Self::ConflictingSides {
+                refinement,
+                machine,
+            } => write!(
+                f,
+                "kayo2lean v2 does not lower refinement `{refinement}`: its sides have different state sets in the arguments of machine `{machine}`"
+            ),
             Self::RecursiveCollection(ty) => write!(
                 f,
-                "kayo2lean v2 does not lower the recursive type `{ty}` into a Sem configuration: it reaches a `Map` or `Set` whose well-formedness `init` must constrain"
+                "Lean cannot state the predicate of the recursive type `{ty}`: it reaches a `Map` or `Set` that must be well-formed, or a machine state set"
             ),
             Self::Shared(e) => e.fmt(f),
         }
@@ -243,6 +279,9 @@ pub(super) fn check_lean_support(
             refuse_const_generic_fuel(core, &planned)?;
             machine::refuse_const_generic(core)?;
             reserved::refuse_reserved_binders(core).map_err(LeanUnsupported::Shared)?;
+            for law in &core.laws {
+                law_premises(core, law)?;
+            }
         }
         LeanProfile::Refine => {
             machine::refuse_const_generic_laws(core)?;
@@ -286,6 +325,7 @@ fn check_refine(core: &CoreProgram, planned: &TypeCtx) -> Result<(), LeanUnsuppo
         if planned.world_fuel.contains(&law.name) {
             return Err(LeanUnsupported::LawNeedsFuel(law.name.clone()));
         }
+        law_premises(core, law)?;
     }
     super::v2::check_sem_support(core)
 }

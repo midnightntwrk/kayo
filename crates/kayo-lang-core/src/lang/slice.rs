@@ -16,7 +16,7 @@ use kayo_cas_core::v2::EdgeSet;
 
 use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::{
-    CoreLawGroup, CoreProgram, CoreProgramData, DeclKey, DeclNamespace, FnOrigin,
+    CoreLawGroup, CoreProgram, CoreProgramData, DeclKey, DeclNamespace, FnOrigin, StructOrigin,
 };
 use crate::lang::span::LangError;
 
@@ -273,7 +273,9 @@ fn excluded_members(
     out
 }
 
-/// Closes `keys` under `support` edges and atomic `mapping` units until a fixpoint.
+/// Closes `keys` under `support` edges and atomic `mapping` units until a fixpoint. A machine that
+/// is the argument of a generic declaration keeps its representation, which instantiation puts in
+/// place of the parameter.
 fn close(
     program: &CoreProgramData,
     table: &CoreDigestTable,
@@ -283,7 +285,20 @@ fn close(
     let mut kept = keys.clone();
     loop {
         let roots: Vec<DeclKey> = kept.iter().cloned().collect();
-        let mut next: BTreeSet<DeclKey> = table.reach(&roots, support).into_keys().collect();
+        let reached = table.reach(&roots, support);
+        let is_arg = |machine: &str| {
+            let key = (DeclNamespace::Machine, machine.to_owned());
+            let edges = |k| table.typed_deps.get(k).and_then(|deps| deps.get(&key));
+            reached
+                .keys()
+                .filter_map(edges)
+                .any(|e| e.intersects(EdgeSet::INST_ARG))
+        };
+        let reprs: Vec<_> = (program.origins.structs.iter())
+            .filter(|(_, o)| matches!(o, StructOrigin::MachineInst(i) if is_arg(&i.source)))
+            .map(|(repr, _)| (DeclNamespace::Type, repr.clone()))
+            .collect();
+        let mut next: BTreeSet<DeclKey> = reached.into_keys().chain(reprs).collect();
         for f in &program.fns {
             if let FnOrigin::Mapping { mapping, .. } = &f.origin
                 && next.contains(&(DeclNamespace::Mapping, mapping.clone()))

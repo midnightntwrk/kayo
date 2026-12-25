@@ -2048,7 +2048,7 @@ fn type_expr_to_core_ty(core: &CoreProgram, ty: &TypeExpr) -> CoreTy {
             Box::new(type_expr_to_core_ty(core, a)),
             Box::new(type_expr_to_core_ty(core, b)),
         ),
-        TypeExpr::Trace(inner) => match inner.as_ref() {
+        TypeExpr::Trace(inner) => match inner.unrestricted() {
             TypeExpr::Named(m, _) => CoreTy::Trace(MachineRef::plain(m.clone())),
             _ => CoreTy::Unit,
         },

@@ -1,9 +1,9 @@
 //! Lean statements and executable checks for unresolved SMT laws.
 
 use super::{
-    CoreProgram, DataItem, EmittedFile, LangError, LeanBackend, build_data_dep_graph,
+    CoreProgram, DataItem, EmittedFile, LangError, LeanBackend, LeanUnsupported, build_data_dep_graph,
     collect_named_types, data, data_items, expr::lean_str_lit, lean_ident,
-    lean_type, lean_type_app, project::backend_error, tarjan_scc,
+    lean_type, lean_type_app, project::backend_error, tarjan_scc, wf::state_set_pred,
 };
 use crate::lang::cache::{
     ArtifactCache, LeanObligationsKey, detect_external_tools, load_outcome_record,
@@ -98,14 +98,15 @@ struct Inputs {
 const INTERNAL_REFUSAL: &str = r#"code == "hook-unbound" || code == "invalid-dispatch" || code == "unknown-width-op" || code == "neg-non-int" || code.startsWith "unknown-law:" || code.startsWith "unknown-query:" || code.startsWith "unsupported-builtin:" || code.startsWith "unsupported-grammar-op:""#;
 
 impl Inputs {
-    fn add(&mut self, ty: &TypeExpr) -> String {
+    fn add(&mut self, core: &CoreProgram, ty: &TypeExpr) -> Result<String, LangError> {
         collect_named_types(ty, &mut self.needed);
         let name = format!("x{}", self.args.len());
         self.args.push(format!("({name} : {})", lean_type(ty)));
         if matches!(ty, TypeExpr::Int) {
             self.guards.push(int_range(&name));
         }
-        name
+        self.guards.extend(admitted(core, ty, &name)?);
+        Ok(name)
     }
 
     fn add_steps(&mut self, tys: &[String]) -> String {
@@ -120,7 +121,7 @@ impl Inputs {
         core: &CoreProgram,
         machine: &str,
         any_init_event: bool,
-    ) -> String {
+    ) -> Result<String, LangError> {
         let m = core
             .machines
             .iter()
@@ -129,8 +130,8 @@ impl Inputs {
         let fields = m
             .tapes
             .iter()
-            .map(|t| format!("{} := {}", lean_ident(&t.name), self.add(&t.ty)))
-            .collect::<Vec<_>>()
+            .map(|t| Ok(format!("{} := {}", lean_ident(&t.name), self.add(core, &t.ty)?)))
+            .collect::<Result<Vec<_>, LangError>>()?
             .join(", ");
         if any_init_event {
             let owner = m.state_enum(&core.machines);
@@ -139,16 +140,16 @@ impl Inputs {
                 .first()
                 .map_or_else(|| "()".to_owned(), |s| format!("{owner}State.{}", s.name));
             let ev_ty = m.emits.clone().unwrap_or(TypeExpr::Unit);
-            let ev0 = self.add(&TypeExpr::Option(Box::new(ev_ty)));
-            format!("[{{ tapes := {{ {fields} }}, state := {init_st}, event := {ev0} }}]")
+            let ev0 = self.add(core, &TypeExpr::Option(Box::new(ev_ty)))?;
+            Ok(format!("[{{ tapes := {{ {fields} }}, state := {init_st}, event := {ev0} }}]"))
         } else {
-            format!("{machine}_init_trace {{ {fields} }}")
+            Ok(format!("{machine}_init_trace {{ {fields} }}"))
         }
     }
 
     // Generate traces from actual transitions. Shrinking inputs replays the same
     // program instead of splicing unrelated snapshots into a synthetic trace.
-    fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool, any_init_event: bool) -> String {
+    fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool, any_init_event: bool) -> Result<String, LangError> {
         let tr = format!("tr{}", self.traces);
         self.traces += 1;
         let m = core
@@ -156,7 +157,7 @@ impl Inputs {
             .iter()
             .find(|m| m.name == machine)
             .expect("validated machine");
-        let init = self.init_trace(core, machine, any_init_event);
+        let init = self.init_trace(core, machine, any_init_event)?;
         if complete
             && m.rules
                 .iter()
@@ -168,11 +169,11 @@ impl Inputs {
                 self.setup,
                 "    let .ok {tr} := {machine}_run_loop __KayoHooks.empty 128 ({init}) (fun _ => .ok none) | return none\n    if {tr}.length > 128 then return none"
             );
-            return tr;
+            return Ok(tr);
         }
         if m.rules.is_empty() {
             let _ = writeln!(self.setup, "    let {tr} := {init}");
-            return tr;
+            return Ok(tr);
         }
         let mut tys = vec!["UInt64".to_owned()];
         let mut binds = vec!["action".to_owned()];
@@ -195,12 +196,10 @@ impl Inputs {
             for (_, t) in r.input.iter().chain(&r.extra_inputs) {
                 collect_named_types(t, &mut self.needed);
                 let arg = format!("a{}", binds.len());
-                if matches!(t, TypeExpr::Int) {
-                    ranges.push(int_range(&arg));
-                    bounded.push(arg.clone());
-                } else {
-                    bounded.push("_".to_owned());
-                }
+                let range = matches!(t, TypeExpr::Int).then(|| int_range(&arg));
+                let before = ranges.len();
+                ranges.extend(range.into_iter().chain(admitted(core, t, &arg)?));
+                bounded.push(if ranges.len() > before { arg.clone() } else { "_".to_owned() });
                 tys.push(format!("({})", lean_type(t)));
                 let _ = write!(label, " {arg}");
                 binds.push(arg);
@@ -242,15 +241,24 @@ impl Inputs {
       | .refused code => if {INTERNAL_REFUSAL} then return none
       | .timeout => return none"
         );
-        tr
+        Ok(tr)
     }
+}
+
+/// The predicate that the machine values in `value` are in the states that `ty` admits.
+fn admitted(core: &CoreProgram, ty: &TypeExpr, value: &str) -> Result<Option<String>, LangError> {
+    state_set_pred(core, ty, value).map_err(LeanUnsupported::into_error)
 }
 
 fn int_range(name: &str) -> String {
     format!("(-(2^127) ≤ {name} ∧ {name} < 2^127)")
 }
 
-fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -> String {
+fn predicate(
+    core: &CoreProgram,
+    law: &LawDecl,
+    needed: &mut BTreeSet<String>,
+) -> Result<String, LangError> {
     let n = &law.name;
     let call = format!("__kayo_law_{n} __KayoHooks.empty");
     let mut inputs = Inputs::default();
@@ -261,23 +269,27 @@ fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -
                 .iter()
                 .map(|p| {
                     if let TypeExpr::Trace(inner) = &p.ty
-                        && let TypeExpr::Named(name, _) = inner.as_ref()
+                        && let TypeExpr::Named(name, _) = inner.unrestricted()
                     {
-                        return inputs.trace(core, name, false, false);
+                        let tr = inputs.trace(core, name, false, false)?;
+                        if let Some(p) = admitted(core, &p.ty, &tr)? {
+                            let _ = writeln!(inputs.setup, "    if ¬ ({p}) then return none");
+                        }
+                        return Ok(tr);
                     }
-                    inputs.add(&p.ty)
+                    inputs.add(core, &p.ty)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>, _>>()?
                 .join(" ");
             format!("verdict ({call} {args})")
         }
         LawBody::Steps { machine, .. } => {
-            let tr = inputs.trace(core, machine, false, true);
+            let tr = inputs.trace(core, machine, false, true)?;
             let _ = writeln!(inputs.setup, "    if {tr}.length < 2 then return none");
             format!("verdict ({call} {tr})")
         }
         LawBody::Runs { machine, .. } => {
-            let tr = inputs.trace(core, machine, true, false);
+            let tr = inputs.trace(core, machine, true, false)?;
             let _ = writeln!(inputs.setup, "    if {tr}.length < 2 then return none");
             format!("verdict ({call} {tr})")
         }
@@ -308,7 +320,7 @@ fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -
     } else {
         body.replace('\n', "\n  ")
     };
-    format!("{args}{condition}{body}{otherwise}")
+    Ok(format!("{args}{condition}{body}{otherwise}"))
 }
 
 fn binders(item: &DataItem<'_>) -> String {
@@ -519,7 +531,7 @@ pub fn pending_laws<'a>(
         .collect())
 }
 
-fn statements(core: &CoreProgram, pending: &[&LawDecl]) -> String {
+fn statements(core: &CoreProgram, pending: &[&LawDecl]) -> Result<String, LangError> {
     let mut out = String::new();
     let mut needed = BTreeSet::new();
     let mut checks = vec![];
@@ -527,7 +539,7 @@ fn statements(core: &CoreProgram, pending: &[&LawDecl]) -> String {
         let n = &law.name;
         let label = lean_str_lit(&law.name);
         let stmt = statement(core, law);
-        let pred = predicate(core, law, &mut needed);
+        let pred = predicate(core, law, &mut needed)?;
         let _ = writeln!(
             out,
             r"
@@ -546,11 +558,11 @@ def {n}_check (cfg : Config) : Diagnostic :=
         "\ndef checks : List (Config → Diagnostic) := [{}]\n\nend Obligations",
         checks.join(", ")
     );
-    format!(
+    Ok(format!(
         "{}\n{}{out}",
         include_str!("Obligations.lean"),
         generators(core, needed)
-    )
+    ))
 }
 
 fn obligations_cache_root() -> std::path::PathBuf {
@@ -662,7 +674,7 @@ require «kayo-plausible» from {path}
     }
     package.files.push(EmittedFile {
         path: "Obligations.lean".into(),
-        contents: statements(core, &pending),
+        contents: statements(core, &pending)?,
     });
     package.files.push(EmittedFile {
         path: "CheckObligations.lean".into(),
@@ -922,7 +934,7 @@ law bank_trace: forall t: Trace<Bank>. t == t;";
     fn trace_draws_fresh_rule_arguments_on_every_step() {
         let core = crate::lang::elaborate_spec(BANK).expect("fixture");
         let law = core.laws.iter().find(|l| l.name == "bank_trace").expect("law");
-        let sample = predicate(&core, law, &mut BTreeSet::new());
+        let sample = predicate(&core, law, &mut BTreeSet::new()).expect("predicate");
         let (params, body) = sample.split_once("=>").expect("parameters");
         assert_eq!(
             params.matches(" : ").count(),
@@ -943,7 +955,7 @@ law bank_trace: forall t: Trace<Bank>. t == t;";
     fn trace_grades_every_step_result() {
         let core = crate::lang::elaborate_spec(BANK).expect("fixture");
         let law = core.laws.iter().find(|l| l.name == "bank_trace").expect("law");
-        let sample = predicate(&core, law, &mut BTreeSet::new());
+        let sample = predicate(&core, law, &mut BTreeSet::new()).expect("predicate");
         assert!(!sample.contains("if let .ok"), "{sample}");
         for arm in [
             "| .ok (next, ev) =>",
@@ -966,10 +978,47 @@ machine Rest { tapes { } }
 law pair: forall a: Trace<Idle>, b: Trace<Rest>. a == a && b == b;",
         )
         .expect("fixture");
-        let sample = predicate(&core, &core.laws[0], &mut BTreeSet::new());
+        let sample = predicate(&core, &core.laws[0], &mut BTreeSet::new()).expect("predicate");
         assert!(sample.contains("let tr0 := Idle_init_trace"), "{sample}");
         assert!(sample.contains("let tr1 := Rest_init_trace"), "{sample}");
         assert!(sample.contains("__KayoHooks.empty tr0 tr1"), "{sample}");
+    }
+
+    #[test]
+    fn samples_have_machines_in_the_admitted_states_only() {
+        let core = crate::lang::elaborate_spec(
+            "machine Conn { tapes { n: U8 } states { Closed, Open } rule open(): Closed -> Open { n: x => x } }
+machine Keep { tapes { c: Conn::Open, k: U8 } rule put(d: Conn::Open) { c: _ => d } }
+law direct: forall c: Conn::Open. c is Conn::Open;
+law any: forall c: Conn. c is Conn::Open;
+law steps: forall [a, b] in Keep::steps. b.tapes.c is Conn::Open;
+law trace: forall t: Trace<Keep>. match t { [a, ..] => a.tapes.c is Conn::Open, _ => true };",
+        )
+        .expect("fixture");
+        let unknown: Vec<_> =
+            core.laws.iter().map(|l| (l.name.as_str(), LawProofStatus::Unknown)).collect();
+        if !crate::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&core, &report_of(&unknown), dir.path()).expect("package");
+        let run = |spec: &kayo_process::ProcessSpec| kayo_process::run(spec).expect("run");
+        let built = run(&super::super::audit::lake_command()
+            .current_dir(dir.path())
+            .args(["build", "check-obligations"]));
+        assert!(built.success(), "{}", String::from_utf8_lossy(&built.stdout));
+        let bin = dir.path().join(".lake/build/bin/check-obligations");
+        let out = run(&kayo_process::ProcessSpec::new(bin).current_dir(dir.path()).arg("--json"));
+        let names: Vec<_> = unknown.iter().map(|(n, _)| *n).collect();
+        let checks = parse_jsonl_diagnostics(&String::from_utf8_lossy(&out.stdout), &names)
+            .expect("diagnostics");
+        for (name, check) in &checks {
+            match name.as_str() {
+                "any" => assert!(matches!(check, Check::Falsified { .. }), "{name}: {check}"),
+                _ => assert!(matches!(check, Check::Passed { .. }), "{name}: {check}"),
+            }
+        }
+        assert_eq!(checks.len(), 4);
     }
 
     #[test]

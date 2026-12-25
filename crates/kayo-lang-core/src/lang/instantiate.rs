@@ -12,12 +12,12 @@
 
 mod executable;
 
-use super::ast::{BinOp, ConstNatExpr, DeclNamespace, TypeExpr};
+use super::ast::{AdmittedStates, BinOp, ConstNatExpr, DeclNamespace, TypeExpr};
 use super::core_ir::{
     BinaryMode, CalleeTarget, CoreFieldPat, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine,
     CoreOrigins, CoreProgram, CoreProgramData, CoreTy, CtorOwner, Expr, FnDecl, GrammarItem,
-    IntWidth, LawBody, EnumOrigin, MachineFn, MachineFnRole, MachineInst, MachineRef, Pat, QualTarget, QueryClause,
-    StructOrigin, VariantKind, WhereClause,
+    IntWidth, LawBody, EnumOrigin, MachineFn, MachineFnRole, MachineInst, MachineRef, MachineTemplate,
+    Pat, QualTarget, QueryClause, RuleSignature, StructOrigin, VariantKind, WhereClause,
 };
 use super::resolve::{CONST_NAT_OUT_OF_RANGE, const_nat_refusal};
 use super::span::{LangError, Span};
@@ -684,14 +684,14 @@ fn core_ty(t: &TypeExpr, data: &CoreProgramData) -> CoreTy {
         TypeExpr::Result(a, b) => CoreTy::Result(bx(a), bx(b)),
         TypeExpr::Map(a, b) => CoreTy::Map(bx(a), bx(b)),
         TypeExpr::Tuple(a, b, _) => CoreTy::Pair(bx(a), bx(b)),
-        TypeExpr::Trace(x) => match x.as_ref() {
+        TypeExpr::Trace(x) => match x.unrestricted() {
             TypeExpr::Named(n, args) => CoreTy::Trace(MachineRef {
                 args: args.iter().map(|a| core_arg(a, data)).collect(),
                 ..MachineRef::plain(n.clone())
             }),
             other => CoreTy::List(Box::new(core_ty(other, data))),
         },
-        TypeExpr::Pool(x) => match x.as_ref() {
+        TypeExpr::Pool(x) => match x.unrestricted() {
             TypeExpr::Named(n, _) => CoreTy::Struct(pool_repr_name(n), vec![]),
             other => core_ty(other, data),
         },
@@ -930,6 +930,18 @@ fn source_type(t: &TypeExpr, generic: &BTreeSet<String>) -> TypeExpr {
     t
 }
 
+/// `t` with every instance of a machine in `generic` as the machine applied to its arguments.
+fn declared_type(t: &TypeExpr, generic: &BTreeSet<String>) -> TypeExpr {
+    let mut t = t.clone();
+    edit_values(&mut t, &|n, args| {
+        let applied = |g: &String| InstantiationSpec::demangled(g, n);
+        let spec = generic.iter().filter(|_| args.is_empty()).find_map(applied)?;
+        let args = spec.args.iter().map(|a| declared_type(a, generic)).collect();
+        Some(TypeExpr::Named(spec.name, args))
+    });
+    t
+}
+
 /// Inverse of [`source_type`].
 fn repr_type(t: &TypeExpr, data: &CoreProgramData) -> TypeExpr {
     let mut t = t.clone();
@@ -941,6 +953,50 @@ fn repr_type(t: &TypeExpr, data: &CoreProgramData) -> TypeExpr {
         known.then(|| TypeExpr::Named(repr, Vec::new()))
     });
     t
+}
+
+impl CoreProgram {
+    /// The type of the values of the source type `t`: every machine is its representation, with the
+    /// state sets that `t` has.
+    #[must_use]
+    pub fn value_type(&self, t: &TypeExpr) -> TypeExpr {
+        let mut out = t.clone();
+        match &mut out {
+            TypeExpr::Trace(_) | TypeExpr::Pool(_) => {}
+            TypeExpr::Named(n, args) => {
+                if let Some(repr) = self.machine_repr(n, args) {
+                    let states = AdmittedStates::of_args(args);
+                    let machine = TypeExpr::Named(repr.to_owned(), Vec::new());
+                    out = if states.in_args().is_empty() {
+                        machine
+                    } else {
+                        TypeExpr::MachineStates(Box::new(machine), states)
+                    };
+                } else {
+                    for a in args {
+                        *a = self.value_type(a);
+                    }
+                }
+            }
+            other => {
+                other.children_mut().for_each(|c| *c = self.value_type(c));
+                other.join_state_sets();
+            }
+        }
+        out
+    }
+
+    /// Name of the `struct` that represents a value of the machine `name` applied to `args`.
+    fn machine_repr(&self, name: &str, args: &[TypeExpr]) -> Option<&str> {
+        let mut erased = args.to_vec();
+        erased.iter_mut().for_each(TypeExpr::erase_states);
+        let instance = InstantiationSpec::machine(name, erased.clone()).mangled_name();
+        self.origins.structs.iter().find_map(|(repr, origin)| {
+            let StructOrigin::MachineInst(i) = origin else { return None };
+            let same = i.machine == instance || (i.source == name && i.args == erased);
+            same.then_some(repr.as_str())
+        })
+    }
 }
 
 /// Replaces every named type in `t`, outermost first, for which `f` returns another. The machine of
@@ -1028,7 +1084,7 @@ impl ClosedParts {
             let machine = spec.mangled_name();
             if let Some(inst) = draft.origins.machine_inst(&open) {
                 let inst = MachineInst { machine, args: spec.args, ..inst.clone() };
-                draft.origins.structs.insert(name, StructOrigin::MachineInst(inst));
+                draft.origins.structs.insert(name, StructOrigin::MachineInst(Box::new(inst)));
             } else {
                 draft.origins.enums.insert(name, EnumOrigin::MachineState { machine });
             }
@@ -2185,10 +2241,15 @@ fn redirect(
             }
             if names.generic.contains(n.as_str()) {
                 let args = std::mem::take(args);
+                let states = AdmittedStates::of_args(&args);
                 let args = args.iter().map(|a| source_type(a, names.generic)).collect();
                 let spec = InstantiationSpec::machine(n.clone(), args);
                 *n = instance_name(names.naming, &spec);
                 queue.push(spec);
+                if !states.in_args().is_empty() {
+                    let machine = std::mem::replace(t, TypeExpr::Unit);
+                    *t = TypeExpr::MachineStates(Box::new(machine), states);
+                }
             } else if let Some(closed) = names.open.and_then(|o| o.close(n, args, names.generic)) {
                 queue.push(InstantiationSpec::new(
                     DeclNamespace::Type,
@@ -2201,8 +2262,11 @@ fn redirect(
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x)
-        | TypeExpr::MachineStates(x, _) => redirect(x, params, names, queue),
+        | TypeExpr::Trace(x) => redirect(x, params, names, queue),
+        TypeExpr::MachineStates(x, _) => {
+            redirect(x, params, names, queue);
+            t.join_state_sets();
+        }
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             redirect(a, params, names, queue);
             redirect(b, params, names, queue);
@@ -2249,6 +2313,16 @@ fn instantiate_machine(
     let law_subst = subst.clone();
     let naming = templates.naming.as_ref();
     let name = instance_name(naming, spec);
+    let declared = MachineTemplate {
+        name: template.name.clone(),
+        params: CoreGenericParam::names(&template.generic_params),
+        args: spec.args.iter().map(|a| declared_type(a, &templates.machines)).collect(),
+        abi: template.abi.clone(),
+        tapes: template.tapes.iter().map(|t| t.ty.clone()).collect(),
+        states: template.states.clone(),
+        emits: template.emits.clone(),
+        rules: template.rules.iter().map(RuleSignature::of).collect(),
+    };
     let mut m = template.clone();
     for t in machine_types_mut(&mut m) {
         subst.ty(t)?;
@@ -2275,7 +2349,7 @@ fn instantiate_machine(
     }
     queue.extend(rewriter.finish());
     m.name = name;
-    m.template = Some(template.name.clone());
+    m.template = Some(Box::new(declared));
     m.generic_params.clear();
     Ok(m)
 }

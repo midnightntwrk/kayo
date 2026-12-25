@@ -168,7 +168,7 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
             Some(format!("[{}]", encode_all(core, xs.iter(), elem_ty)?.join(", ")))
         }
         (Val::List(xs), TypeExpr::Trace(machine)) => {
-            let step_ty = match machine.as_ref() {
+            let step_ty = match machine.unrestricted() {
                 TypeExpr::Named(mn, _) => TypeExpr::Named(format!("{mn}__Step"), Vec::new()),
                 other => other.clone(),
             };

@@ -171,7 +171,14 @@ fn built(result: &kayo_process::ProcessOutput, source: &str) -> String {
 }
 
 fn build_v1(core: &CoreProgram) {
-    let source = v1(core);
+    build_v1_with(core, "");
+}
+
+/// Builds the Lean v1 source of `core` with `proofs` at the end of its namespace.
+pub(super) fn build_v1_with(core: &CoreProgram, proofs: &str) {
+    let mut source = v1(core);
+    let end = source.rfind("end KayoSpec").expect("namespace");
+    source.insert_str(end, proofs);
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("Probe.lean");
     std::fs::write(&path, &source).expect("write");
@@ -189,6 +196,18 @@ fn build_v2(core: &CoreProgram, proofs: &str) -> tempfile::TempDir {
 }
 
 fn build_v2_targets(core: &CoreProgram, proofs: &str, targets: &[&str]) -> tempfile::TempDir {
+    let (dir, log) = lake_build_v2(core, proofs, targets);
+    assert!(!log.contains("warning:"), "{log}");
+    dir
+}
+
+/// Builds `targets` of the Lean v2 package of `core` with `proofs` in its prover module, and
+/// returns the log.
+pub(super) fn lake_build_v2(
+    core: &CoreProgram,
+    proofs: &str,
+    targets: &[&str],
+) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut sources = String::new();
     for (path, contents) in v2(core) {
@@ -215,9 +234,8 @@ fn build_v2_targets(core: &CoreProgram, proofs: &str, targets: &[&str]) -> tempf
         .args(targets)
         .run()
         .expect("lake");
-    let stdout = built(&result, &sources);
-    assert!(!stdout.contains("warning:"), "{stdout}");
-    dir
+    let log = built(&result, &sources);
+    (dir, log)
 }
 
 #[test]

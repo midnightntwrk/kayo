@@ -304,9 +304,9 @@ pub struct CoreMachine {
     /// Machine name.
     pub name: String,
     /// Generic machine that [`CoreProgram::instantiate`] made this instance from. Values of the
-    /// instance print this name.
+    /// instance print its name.
     #[serde(skip)]
-    pub template: Option<String>,
+    pub template: Option<Box<MachineTemplate>>,
     /// Generic parameters `<S: StepAbi, const N: Nat>`.
     pub generic_params: Vec<CoreGenericParam>,
     /// Optional implemented `abi` (`: Abi`).
@@ -339,6 +339,30 @@ pub struct CoreTokenSpec {
     pub scope: String,
     /// Whether token is skipped by lexer.
     pub is_skip: bool,
+}
+
+/// The declared types of the generic machine that a machine instance is made from.
+///
+/// One instance serves every state set in its arguments. A reference to the instance has the sets
+/// ([`AdmittedStates::in_args`]), and they restrict the types that mention the parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineTemplate {
+    /// Name of the generic machine.
+    pub name: String,
+    /// Its generic parameters.
+    pub params: Vec<String>,
+    /// The arguments of the instance, in source types without state sets.
+    pub args: Vec<TypeExpr>,
+    /// The implemented `abi`.
+    pub abi: Option<TypeExpr>,
+    /// The declared type of each tape, in the order of [`CoreMachine::tapes`].
+    pub tapes: Vec<TypeExpr>,
+    /// The declared states.
+    pub states: Vec<VariantDecl>,
+    /// The declared event type.
+    pub emits: Option<TypeExpr>,
+    /// The declared signature of each rule, in the order of [`CoreMachine::rules`].
+    pub rules: Vec<RuleSignature>,
 }
 
 /// Resolved concrete syntax production ordered by descending precedence level (loosest first).
@@ -1404,7 +1428,7 @@ impl CoreMachine {
     /// Name of the machine in source: its template if it is an instance.
     #[must_use]
     pub fn source_name(&self) -> &str {
-        self.template.as_deref().unwrap_or(&self.name)
+        self.template.as_ref().map_or(&self.name, |t| &t.name)
     }
 
     /// Name of the machine that owns this machine's state enum: the machine itself, since every

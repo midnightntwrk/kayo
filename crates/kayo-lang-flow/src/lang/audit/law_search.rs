@@ -185,7 +185,7 @@ enum Input {
 
 fn traced_machine(ty: &TypeExpr) -> Option<&str> {
     match ty {
-        TypeExpr::Trace(machine) => match &**machine {
+        TypeExpr::Trace(machine) => match machine.unrestricted() {
             TypeExpr::Named(name, _) => Some(name),
             _ => None,
         },

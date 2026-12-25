@@ -1808,10 +1808,10 @@ fn v2_law(
     types: &TypeCtx,
     subject_laws: &BTreeSet<&str>,
     law: &LawDecl,
-) -> V2Law {
+) -> Result<V2Law, LangError> {
     let mut source = String::new();
-    emit_lean_law(&mut source, core, types, law);
-    V2Law {
+    emit_lean_law(&mut source, core, types, law)?;
+    Ok(V2Law {
         name: law.name.clone(),
         source,
         is_premise: law.is_premise,
@@ -1820,7 +1820,7 @@ fn v2_law(
         } else {
             SemSide::Spec
         },
-    }
+    })
 }
 
 fn all_laws(core: &CoreProgram) -> impl Iterator<Item = &LawDecl> {
@@ -1958,16 +1958,18 @@ impl V2Package {
         check_transparent_refs(core, &impl_consts)?;
         let subject_laws = laws_over_subjects(core);
         let lower = |law: &LawDecl| v2_law(core, &planned, &subject_laws, law);
-        pkg.laws = core.laws.iter().map(lower).collect();
+        pkg.laws = core.laws.iter().map(lower).collect::<Result<_, _>>()?;
         pkg.law_groups = core
             .law_groups
             .iter()
-            .map(|g| V2LawGroup {
-                name: g.name.clone(),
-                version: g.version.clone(),
-                laws: g.laws.iter().map(lower).collect(),
+            .map(|g| {
+                Ok::<_, LangError>(V2LawGroup {
+                    name: g.name.clone(),
+                    version: g.version.clone(),
+                    laws: g.laws.iter().map(lower).collect::<Result<_, _>>()?,
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         pkg.proof_only_relations = core
             .relations
             .iter()
@@ -2007,6 +2009,7 @@ fn strip_expose_attrs(src: &str) -> String {
 
 fn abi_decls(core: &CoreProgram) -> Vec<V2Decl> {
     let mut decls = Vec::new();
+    let value = |t: &crate::lang::core_ir::TypeExpr| lean_type(&core.value_type(t));
     for abi in core.abis.iter().filter(|a| a.kind == IfaceKind::Abi) {
         let mut rows: Vec<IfaceRow> = abi
             .fns
@@ -2016,9 +2019,9 @@ fn abi_decls(core: &CoreProgram) -> Vec<V2Decl> {
                     lean_ident(&f.name),
                     f.params
                         .iter()
-                        .map(|p| (lean_ident(&p.name), lean_type(&p.ty)))
+                        .map(|p| (lean_ident(&p.name), value(&p.ty)))
                         .collect(),
-                    lean_type(&f.ret_ty),
+                    value(&f.ret_ty),
                 )
             })
             .collect();
@@ -2027,11 +2030,11 @@ fn abi_decls(core: &CoreProgram) -> Vec<V2Decl> {
                 lean_ident(&r.name),
                 r.params
                     .iter()
-                    .map(|p| (lean_ident(&p.name), lean_type(&p.ty)))
+                    .map(|p| (lean_ident(&p.name), value(&p.ty)))
                     .collect(),
                 r.ret_ty
                     .as_ref()
-                    .map_or_else(|| "Unit".to_owned(), lean_type),
+                    .map_or_else(|| "Unit".to_owned(), value),
             )
         }));
         decls.push(V2Decl {

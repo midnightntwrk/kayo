@@ -991,7 +991,7 @@ mod tests {
             let p = core(&format!("{M}{taken}"));
             let exe = p.executable().unwrap_or_else(|e| panic!("{taken}: {e}"));
             assert_eq!(exe.machines[0].name, name, "{taken}");
-            assert_eq!(exe.machines[0].template.as_deref(), Some("M"));
+            assert_eq!(exe.machines[0].template.as_ref().map(|t| t.name.as_str()), Some("M"));
         }
         let p = core(&format!(
             "{M}fn M<const N: Nat>() -> Int {{ N }}\ntest u {{ M::<4>() }}"
@@ -1048,8 +1048,27 @@ mod tests {
             assert_eq!(names.iter().filter(|n| n.starts_with("Sw__")).count(), 1, "{names:?}");
             let uses = InstantiationSpec::closed_uses(&p);
             assert_eq!(uses.iter().filter(|s| s.name == "Sw").count(), 1, "{uses:?}");
-            p.instantiate(&uses).unwrap_or_else(|e| panic!("{side}, {used}: {e}"));
+            let closed = p.instantiate(&uses).unwrap_or_else(|e| panic!("{side}, {used}: {e}"));
+            let closed_side = &closed.refinements[0].impl_ty;
+            assert!(matches!(closed_side.unrestricted(), TypeExpr::Named(n, a) if n == "Sw__Conn" && a.is_empty()));
+            assert_eq!(closed_side.has_state_sets(), side == "Conn::Open", "{closed_side:?}");
             assert_eq!(p.refinements[0].impl_ty.has_state_sets(), side == "Conn::Open");
+        }
+    }
+
+    #[test]
+    fn a_machine_in_an_argument_of_a_side_alone_has_a_representation_in_every_slice() {
+        let p = core(
+            "machine Conn { tapes { n: U64 } states { Open, Closed }
+                 rule close(): Open -> Closed { n: x => x } }
+             machine Sw<T> { tapes { c: T, k: U64 } rule bump() { k: x => x } }
+             refinement R : Sw<Conn::Open> => Sw<Conn::Open> { }",
+        );
+        let root = [(DeclNamespace::Refinement, "R".to_owned())];
+        let slice = p.try_slice(&root, crate::lang::slice::SliceProfile::Lean).expect("slice");
+        for p in [&p, &slice] {
+            assert!(p.structs.iter().any(|s| s.name == "Conn__Inst"));
+            p.instantiate(&InstantiationSpec::closed_uses(p)).expect("closes");
         }
     }
 

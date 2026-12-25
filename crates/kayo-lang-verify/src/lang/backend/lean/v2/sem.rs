@@ -36,9 +36,10 @@ use super::{
 use crate::lang::backend::lean::LeanUnsupported;
 use crate::lang::backend::lean::functions::TypeCtx;
 use crate::lang::backend::lean::machine::{emit_machine_types, emit_v2_rule};
+use crate::lang::backend::lean::wf::{Wf, abi_type, admits_only, signature};
 use crate::lang::backend::lean::{expr::lean_str_lit, lean_ident, lean_type};
 use crate::lang::core_ir::{
-    CoreGenericParam, CoreMachine, CoreProgram, CoreRefinement, RuleDecl, TypeExpr, VariantKind,
+    AdmittedStates, CoreGenericParam, CoreMachine, CoreProgram, CoreRefinement, RuleDecl, TypeExpr, VariantKind,
 };
 use crate::lang::instantiate::InstantiationSpec;
 use crate::lang::span::LangError;
@@ -72,15 +73,16 @@ pub(super) struct Lowered {
 
 #[derive(Clone)]
 enum Side<'a> {
-    Machine(&'a CoreMachine),
+    /// A closed machine, and the state sets that the refinement puts in its arguments.
+    Machine(&'a CoreMachine, AdmittedStates),
     Param { name: String, abi: TypeExpr },
 }
 
 impl Side<'_> {
-    fn abi(&self) -> Option<&TypeExpr> {
+    fn abi(&self, core: &CoreProgram) -> Result<Option<TypeExpr>, LeanUnsupported> {
         match self {
-            Side::Machine(m) => m.abi.as_ref(),
-            Side::Param { abi, .. } => Some(abi),
+            Side::Machine(m, sets) => abi_type(core, m, sets),
+            Side::Param { abi, .. } => Ok(Some(core.value_type(abi))),
         }
     }
 }
@@ -112,11 +114,13 @@ fn has_auto(m: &CoreMachine) -> bool {
 fn resolve_side<'a>(
     core: &'a CoreProgram,
     generics: &[CoreGenericParam],
-    ty: &TypeExpr,
+    side: &TypeExpr,
     refinement: &str,
-) -> Result<Side<'a>, LangError> {
+) -> Result<Side<'a>, LeanUnsupported> {
+    let refusal = |detail| LeanUnsupported::Shared(error(detail));
+    let ty = side.unrestricted();
     let TypeExpr::Named(name, args) = ty else {
-        return Err(error(format!(
+        return Err(refusal(format!(
             "refinement `{refinement}` relates {ty:?}, which is not a machine"
         )));
     };
@@ -126,7 +130,7 @@ fn resolve_side<'a>(
                 && p == name
             {
                 let abi = abi_bound.clone().ok_or_else(|| {
-                    error(format!(
+                    refusal(format!(
                         "refinement `{refinement}` parameter `{p}` needs an `abi` bound to be a machine"
                     ))
                 })?;
@@ -147,17 +151,25 @@ fn resolve_side<'a>(
         .iter()
         .find(|m| m.name == target)
         .ok_or_else(|| {
-            error(format!(
+            refusal(format!(
                 "refinement `{refinement}` names machine `{target}`, which has no closed instance"
             ))
         })?;
     if !m.generic_params.is_empty() {
-        return Err(error(format!(
+        return Err(refusal(format!(
             "refinement `{refinement}` names generic machine `{}` without arguments",
             m.name
         )));
     }
-    Ok(Side::Machine(m))
+    let sets = match side {
+        TypeExpr::MachineStates(_, sets) => sets.clone(),
+        _ => AdmittedStates::of_args(args),
+    };
+    if admits_only(m.states.iter().map(|v| &v.name), &sets) {
+        let (refinement, machine) = (refinement.to_owned(), m.name.clone());
+        return Err(LeanUnsupported::RestrictedSide { refinement, machine });
+    }
+    Ok(Side::Machine(m, sets))
 }
 
 fn abi_rows(core: &CoreProgram, abi: &TypeExpr) -> Result<Vec<Row>, LangError> {
@@ -185,7 +197,7 @@ fn abi_rows(core: &CoreProgram, abi: &TypeExpr) -> Result<Vec<Row>, LangError> {
         let mut t = t.clone();
         crate::lang::resolve::substitute(&mut t, &params, args)
             .map_err(|e| e.at(crate::lang::span::Span::default()))?;
-        Ok::<_, LangError>(t)
+        Ok::<_, LangError>(core.value_type(&t))
     };
     let mut rows: Vec<Row> = iface
         .fns
@@ -208,27 +220,55 @@ fn abi_rows(core: &CoreProgram, abi: &TypeExpr) -> Result<Vec<Row>, LangError> {
     Ok(rows)
 }
 
-fn rule_params(r: &RuleDecl) -> Vec<TypeExpr> {
-    r.input
-        .iter()
-        .chain(&r.extra_inputs)
-        .map(|(_, t)| t.clone())
-        .collect()
+/// The signature of rule `idx` of `m`, whose arguments have the state sets `sets`, as a row.
+fn rule_row(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    sets: &AdmittedStates,
+    idx: usize,
+) -> Result<Row, LangError> {
+    let r = &m.rules[idx];
+    let mut params = signature(core, m, sets, idx).map_err(LeanUnsupported::into_error)?;
+    let ret = r.ret_ty.as_ref().and_then(|_| params.pop()).unwrap_or(TypeExpr::Unit);
+    Ok(Row { name: r.name.clone(), params, ret })
 }
 
 /// Rows of a machine without an `abi`: its input rules, the first of each name.
-fn rule_rows(m: &CoreMachine) -> Vec<Row> {
+fn rule_rows(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    sets: &AdmittedStates,
+) -> Result<Vec<Row>, LangError> {
     let mut rows: Vec<Row> = Vec::new();
-    for r in m.rules.iter().filter(|r| is_input(r)) {
+    for (idx, r) in m.rules.iter().enumerate().filter(|(_, r)| is_input(r)) {
         if rows.iter().all(|x| x.name != r.name) {
-            rows.push(Row {
-                name: r.name.clone(),
-                params: rule_params(r),
-                ret: r.ret_ty.clone().unwrap_or(TypeExpr::Unit),
-            });
+            rows.push(rule_row(core, m, sets, idx)?);
         }
     }
-    rows
+    Ok(rows)
+}
+
+/// The body of the predicate that every machine value in the arguments of a row is in a state that
+/// the signature admits, or `None` when no signature has a state set.
+fn row_guard(core: &CoreProgram, rows: &[Row]) -> Result<Option<String>, LeanUnsupported> {
+    let mut wf = Wf::states(core);
+    let mut arms = Vec::new();
+    for row in rows {
+        let mut parts = Vec::new();
+        for (i, ty) in row.params.iter().enumerate() {
+            parts.extend(wf.of(ty, &format!("a{i}"))?);
+        }
+        if !parts.is_empty() {
+            arms.push(format!("  | {} => {}", row_pattern(row), parts.join(" ∧ ")));
+        }
+    }
+    if arms.is_empty() {
+        return Ok(None);
+    }
+    if arms.len() < rows.len() {
+        arms.push("  | _ => True".to_owned());
+    }
+    Ok(Some(arms.join("\n")))
 }
 
 /// Every callable row of refinement `r`, and the names of the rows whose answers it observes.
@@ -238,10 +278,11 @@ fn interface_rows(
     imp: &Side<'_>,
     spec: &Side<'_>,
 ) -> Result<(Vec<Row>, BTreeSet<String>), LangError> {
-    let rows = match (imp.abi(), spec.abi()) {
-        (Some(a), Some(b)) if a == b => abi_rows(core, a)?,
+    let abi = |side: &Side<'_>| side.abi(core).map_err(LeanUnsupported::into_error);
+    let rows = match (abi(imp)?, abi(spec)?) {
+        (Some(a), Some(b)) if a == b => abi_rows(core, &a)?,
         (None, None) => match spec {
-            Side::Machine(m) => rule_rows(m),
+            Side::Machine(m, sets) => rule_rows(core, m, sets)?,
             Side::Param { .. } => unreachable!("a parameter side always has an abi"),
         },
         (a, b) => {
@@ -267,12 +308,17 @@ fn interface_rows(
     Ok((rows, observed))
 }
 
-fn check_rows(m: &CoreMachine, rows: &[Row], refinement: &str) -> Result<(), LangError> {
+fn check_rows(
+    core: &CoreProgram,
+    (m, sets): (&CoreMachine, &AdmittedStates),
+    rows: &[Row],
+    refinement: &str,
+) -> Result<(), LangError> {
     for row in rows {
         match input_rule(m, &row.name) {
-            Some((_, r)) => {
-                let ret = r.ret_ty.clone().unwrap_or(TypeExpr::Unit);
-                if rule_params(r) != row.params || ret != row.ret {
+            Some((idx, r)) => {
+                let rule = rule_row(core, m, sets, idx)?;
+                if rule.params != row.params || rule.ret != row.ret {
                     return Err(error(format!(
                         "rule `{}` of machine `{}` does not match the signature of row `{}` in refinement `{refinement}`",
                         r.name, m.name, row.name
@@ -453,6 +499,8 @@ struct Shape<'a> {
     observed: &'a BTreeSet<String>,
     emits: Option<&'a TypeExpr>,
     auto: bool,
+    /// The [`row_guard`] of `rows`.
+    guard: Option<&'a str>,
 }
 
 /// `obs row v`: the answer event of an observed row, `done row` for any other row.
@@ -520,6 +568,7 @@ fn interface_source(shape: &Shape<'_>, codes: &Codes) -> String {
         observed,
         emits,
         auto,
+        guard,
     } = *shape;
     let mut out = String::new();
     if rows.is_empty() {
@@ -545,6 +594,9 @@ fn interface_source(shape: &Shape<'_>, codes: &Codes) -> String {
             );
         }
         out.push('\n');
+    }
+    if let Some(guard) = guard {
+        let _ = writeln!(out, "def {ns}.admitted : {ns}.Row → Prop\n{guard}\n");
     }
     let _ = writeln!(
         out,
@@ -591,332 +643,21 @@ fn init_state(m: &CoreMachine) -> Result<Option<String>, LangError> {
     Ok(Some(format!("s.1.state = .{}", first.name)))
 }
 
-/// Well-formedness of configuration values: every `KayoMap` / `KayoSet` reachable from a tape is
-/// strictly sorted (`KayoMap.WF` / `KayoSet.WF`), matching the canonical `BTreeMap` / `BTreeSet`
-/// values `CoreEval` produces.
-/// Variants of a data type with their named (or positional, unnamed) fields; a struct is one
-/// unnamed variant.
-type Variants = Vec<(String, Vec<(String, TypeExpr)>)>;
-
-struct Wf<'a> {
-    core: &'a CoreProgram,
-    visiting: Vec<TypeExpr>,
-    fresh: usize,
-}
-
-fn conj(parts: Vec<String>) -> Option<String> {
-    match parts.len() {
-        0 => None,
-        1 => parts.into_iter().next(),
-        _ => Some(format!("({})", parts.join(" ∧ "))),
-    }
-}
-
-impl<'a> Wf<'a> {
-    fn new(core: &'a CoreProgram) -> Self {
-        Self {
-            core,
-            visiting: Vec::new(),
-            fresh: 0,
-        }
-    }
-
-    fn var(&mut self) -> String {
-        self.fresh += 1;
-        format!("__wf{}", self.fresh)
-    }
-
-    fn machine(&self, ty: &TypeExpr) -> Option<&'a CoreMachine> {
-        let TypeExpr::Named(mn, _) = ty else {
-            return None;
-        };
-        self.core.machines.iter().find(|m| &m.name == mn)
-    }
-
-    fn data(&self, name: &str, args: &[TypeExpr]) -> Option<Variants> {
-        let fields = |params: &[String], fs: Vec<(String, TypeExpr)>| {
-            fs.into_iter()
-                .map(|(n, t)| (n, crate::lang::resolve::member_type(&t, params, args)))
-                .collect::<Vec<_>>()
-        };
-        if let Some(s) = self.core.structs.iter().find(|s| s.name == name) {
-            let fs = s
-                .fields
-                .iter()
-                .map(|f| (f.name.clone(), f.ty.clone()))
-                .collect();
-            return Some(vec![(String::new(), fields(&s.generic_param_names(), fs))]);
-        }
-        let e = self.core.enums.iter().find(|e| e.name == name)?;
-        Some(
-            e.variants
-                .iter()
-                .map(|v| {
-                    (
-                        v.name.clone(),
-                        fields(&e.generic_param_names(), variant_fields(&v.kind)),
-                    )
-                })
-                .collect(),
-        )
-    }
-
-    /// `WF` of a step record of machine `m` bound to `t`.
-    fn step_rec(&mut self, m: &CoreMachine, t: &str) -> Result<Option<String>, LeanUnsupported> {
-        let mut parts = Vec::new();
-        for tape in &m.tapes {
-            parts.extend(self.of(&tape.ty, &format!("{t}.tapes.{}", lean_ident(&tape.name)))?);
-        }
-        if !m.states.is_empty() {
-            let variants = m
-                .states
-                .iter()
-                .map(|v| (v.name.clone(), variant_fields(&v.kind)))
-                .collect::<Vec<_>>();
-            parts.extend(self.variants(&variants, &format!("{t}.state"))?);
-        }
-        if let Some(ev) = &m.emits {
-            parts.extend(self.of(
-                &TypeExpr::Option(Box::new(ev.clone())),
-                &format!("{t}.event"),
-            )?);
-        }
-        Ok(conj(parts))
-    }
-
-    fn variants(
-        &mut self,
-        variants: &[(String, Vec<(String, TypeExpr)>)],
-        t: &str,
-    ) -> Result<Option<String>, LeanUnsupported> {
-        let mut parts = Vec::new();
-        for (ctor, fields) in variants {
-            let names: Vec<String> = fields.iter().map(|_| self.var()).collect();
-            let mut inner = Vec::new();
-            for ((_, ty), n) in fields.iter().zip(&names) {
-                inner.extend(self.of(ty, n)?);
-            }
-            let Some(inner) = conj(inner) else {
-                continue;
-            };
-            let mut binders = String::new();
-            let mut args = String::new();
-            for ((_, ty), n) in fields.iter().zip(&names) {
-                let _ = write!(binders, " ({n} : {})", lean_type(ty));
-                let _ = write!(args, " {n}");
-            }
-            parts.push(format!("(∀{binders}, {t} = .{ctor}{args} → {inner})"));
-        }
-        Ok(conj(parts))
-    }
-
-    /// `WF` of the value `t : ty`, or `None` when no map or set is reachable from `ty`.
-    ///
-    /// # Errors
-    /// Returns an error for a recursive type or a `Pool` of machines that reaches a map or set.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per type constructor that can reach a map or set"
-    )]
-    fn of(&mut self, ty: &TypeExpr, t: &str) -> Result<Option<String>, LeanUnsupported> {
-        if !self.reaches_collection(ty, &mut Vec::new()) {
-            return Ok(None);
-        }
-        Ok(match ty {
-            TypeExpr::Map(k, v) => {
-                let p = self.var();
-                let mut parts = vec![format!("KayoMap.WF {t}")];
-                let inner = conj(
-                    [
-                        self.of(k, &format!("{p}.1"))?,
-                        self.of(v, &format!("{p}.2"))?,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-                );
-                if let Some(inner) = inner {
-                    parts.push(format!("(∀ {p} ∈ {t}.entries, {inner})"));
-                }
-                conj(parts)
-            }
-            TypeExpr::Set(a) => {
-                let x = self.var();
-                let mut parts = vec![format!("KayoSet.WF {t}")];
-                if let Some(inner) = self.of(a, &x)? {
-                    parts.push(format!("(∀ {x} ∈ {t}.elems, {inner})"));
-                }
-                conj(parts)
-            }
-            TypeExpr::Pool(inner) => match inner.as_ref() {
-                TypeExpr::Named(..) => {
-                    return Err(LeanUnsupported::MachinePoolTape(lean_type(inner)));
-                }
-                other => self.of(
-                    &TypeExpr::Map(Box::new(TypeExpr::U64), Box::new(other.clone())),
-                    t,
-                )?,
-            },
-            TypeExpr::List(a) => {
-                let x = self.var();
-                self.of(a, &x)?
-                    .map(|inner| format!("(∀ {x} ∈ {t}, {inner})"))
-            }
-            TypeExpr::Trace(m) => match self.machine(m) {
-                Some(mach) => {
-                    let x = self.var();
-                    self.enter(ty)?;
-                    let inner = self.step_rec(mach, &x)?;
-                    self.visiting.pop();
-                    inner.map(|inner| format!("(∀ {x} ∈ {t}, {inner})"))
-                }
-                None => self.of(&TypeExpr::List(m.clone()), t)?,
-            },
-            TypeExpr::MachineStates(a, _) => self.of(a, t)?,
-            TypeExpr::Option(a) => {
-                let x = self.var();
-                self.of(a, &x)?
-                    .map(|inner| format!("(∀ {x} : {}, {t} = some {x} → {inner})", lean_type(a)))
-            }
-            TypeExpr::Result(ok, err) => {
-                let (x, y) = (self.var(), self.var());
-                let mut parts = Vec::new();
-                if let Some(inner) = self.of(ok, &x)? {
-                    parts.push(format!(
-                        "(∀ {x} : {}, {t} = Except.ok {x} → {inner})",
-                        lean_type(ok)
-                    ));
-                }
-                if let Some(inner) = self.of(err, &y)? {
-                    parts.push(format!(
-                        "(∀ {y} : {}, {t} = Except.error {y} → {inner})",
-                        lean_type(err)
-                    ));
-                }
-                conj(parts)
-            }
-            TypeExpr::Tuple(a, b, _) => conj(
-                [
-                    self.of(a, &format!("{t}.1"))?,
-                    self.of(b, &format!("{t}.2"))?,
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-            ),
-            TypeExpr::Named(n, args) => {
-                if let Some(mn) = n.strip_suffix("__Step")
-                    && let Some(mach) = self.core.machines.iter().find(|m| m.name == mn)
-                {
-                    self.enter(ty)?;
-                    let inner = self.step_rec(mach, t)?;
-                    self.visiting.pop();
-                    inner
-                } else if let Some(variants) = self.data(n, args) {
-                    self.enter(ty)?;
-                    let inner = if self.core.structs.iter().any(|s| &s.name == n) {
-                        let mut parts = Vec::new();
-                        for (f, fty) in &variants[0].1 {
-                            parts.extend(self.of(fty, &format!("{t}.{}", lean_ident(f)))?);
-                        }
-                        conj(parts)
-                    } else {
-                        self.variants(&variants, t)?
-                    };
-                    self.visiting.pop();
-                    inner
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        })
-    }
-
-    fn enter(&mut self, ty: &TypeExpr) -> Result<(), LeanUnsupported> {
-        if self.visiting.contains(ty) {
-            return Err(LeanUnsupported::RecursiveCollection(lean_type(ty)));
-        }
-        self.visiting.push(ty.clone());
-        Ok(())
-    }
-
-    /// Whether a `Map`, `Set` or `Pool` is reachable from `ty`.
-    fn reaches_collection(&self, ty: &TypeExpr, seen: &mut Vec<TypeExpr>) -> bool {
-        match ty {
-            TypeExpr::Map(..) | TypeExpr::Set(..) | TypeExpr::Pool(..) => true,
-            TypeExpr::Option(a) | TypeExpr::List(a) | TypeExpr::MachineStates(a, _) => {
-                self.reaches_collection(a, seen)
-            }
-            TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, _) => {
-                self.reaches_collection(a, seen) || self.reaches_collection(b, seen)
-            }
-            TypeExpr::Trace(m) => match self.machine(m) {
-                Some(mach) => {
-                    if seen.contains(ty) {
-                        return false;
-                    }
-                    seen.push(ty.clone());
-                    self.machine_reaches(mach, seen)
-                }
-                None => self.reaches_collection(m, seen),
-            },
-            TypeExpr::Named(n, args) => {
-                if seen.contains(ty) {
-                    return false;
-                }
-                seen.push(ty.clone());
-                if let Some(mn) = n.strip_suffix("__Step")
-                    && let Some(mach) = self.core.machines.iter().find(|m| m.name == mn)
-                {
-                    return self.machine_reaches(mach, seen);
-                }
-                self.data(n, args).is_some_and(|variants| {
-                    variants
-                        .iter()
-                        .flat_map(|(_, fs)| fs)
-                        .any(|(_, fty)| self.reaches_collection(fty, seen))
-                })
-            }
-            _ => false,
-        }
-    }
-
-    fn machine_reaches(&self, m: &CoreMachine, seen: &mut Vec<TypeExpr>) -> bool {
-        m.tapes.iter().any(|t| self.reaches_collection(&t.ty, seen))
-            || m.states
-                .iter()
-                .flat_map(|v| variant_fields(&v.kind))
-                .any(|(_, fty)| self.reaches_collection(&fty, seen))
-            || m.emits
-                .as_ref()
-                .is_some_and(|e| self.reaches_collection(e, seen))
-    }
-}
-
-fn variant_fields(kind: &VariantKind) -> Vec<(String, TypeExpr)> {
-    match kind {
-        VariantKind::Unit => Vec::new(),
-        VariantKind::Tuple(ts) => ts.iter().map(|t| (String::new(), t.clone())).collect(),
-        VariantKind::Struct(fs) => fs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect(),
-    }
-}
-
-/// Well-formedness of a configuration of `m`: every map and set reachable from a tape is
-/// canonical. `None` when no tape reaches a map or set.
-fn cfg_wf(core: &CoreProgram, m: &CoreMachine) -> Result<Option<String>, LeanUnsupported> {
-    let mut wf = Wf::new(core);
-    let mut parts = Vec::new();
-    for tape in &m.tapes {
-        parts.extend(wf.of(&tape.ty, &format!("c.tapes.{}", lean_ident(&tape.name)))?);
-    }
-    Ok(conj(parts))
+/// Well-formedness of a configuration of `m`, whose arguments have the state sets `sets`: every
+/// map and set reachable from a tape is canonical, and every machine value is in a state that its
+/// type admits. `None` when no tape reaches either.
+fn cfg_wf(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    sets: &AdmittedStates,
+) -> Result<Option<String>, LeanUnsupported> {
+    Wf::canonical(core).tapes(m, sets, "c.tapes")
 }
 
 /// `init` of `m`'s `Sem`, appending the configuration well-formedness predicate it uses to `out`.
 fn init_cond(
     core: &CoreProgram,
-    m: &CoreMachine,
+    (m, sets): (&CoreMachine, &AdmittedStates),
     key: &str,
     out: &mut String,
 ) -> Result<String, LangError> {
@@ -925,19 +666,24 @@ fn init_cond(
         Some(state) => format!("s.2 = .idle ∧ {state}"),
         None => "s.2 = .idle".to_owned(),
     };
-    if let Some(wf) = cfg_wf(core, m).map_err(LeanUnsupported::into_error)? {
+    if let Some(wf) = cfg_wf(core, m, sets).map_err(LeanUnsupported::into_error)? {
         let _ = writeln!(out, "\ndef {key}.wf (c : {mn}Cfg) : Prop :=\n  {wf}");
         let _ = write!(init, " ∧ {key}.wf s.1");
     }
     Ok(init)
 }
 
-fn sem_source(core: &CoreProgram, shape: &Shape<'_>, m: &CoreMachine) -> Result<String, LangError> {
+fn sem_source(
+    core: &CoreProgram,
+    shape: &Shape<'_>,
+    (m, sets): (&CoreMachine, &AdmittedStates),
+) -> Result<String, LangError> {
     let Shape {
         ns,
         rows,
         emits,
         auto,
+        guard,
         ..
     } = *shape;
     let mn = &m.name;
@@ -994,7 +740,8 @@ fn sem_source(core: &CoreProgram, shape: &Shape<'_>, m: &CoreMachine) -> Result<
     } else {
         "[]".to_owned()
     };
-    let init = init_cond(core, m, &key, &mut out)?;
+    let init = init_cond(core, (m, sets), &key, &mut out)?;
+    let admitted = guard.map_or_else(String::new, |_| format!(" ∧ {ns}.admitted row"));
     let (auto_steps, auto_ret) = if auto {
         (
             format!(
@@ -1015,7 +762,7 @@ fn sem_source(core: &CoreProgram, shape: &Shape<'_>, m: &CoreMachine) -> Result<
   St := {mn}Cfg × {ns}.Mode
   init _ s := {init}
   step s es s' :=
-    (∃ row : {ns}.Row, s.2 = .idle ∧ s' = (s.1, .call row) ∧ es = [{ns}.Ev.input row]) ∨
+    (∃ row : {ns}.Row, s.2 = .idle ∧ s' = (s.1, .call row) ∧ es = [{ns}.Ev.input row]{admitted}) ∨
     (∃ (row : {ns}.Row) (c' : {mn}Cfg) (ev : Option ({ev})) (v : {ns}.Ret row),
       s.2 = .call row ∧ {key}.call s.1 row = .ok (c', ev, v) ∧ s' = (c', .idle) ∧
         es = {evs}[{ns}.obs row v]){auto_steps}
@@ -1040,8 +787,10 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     fn new(core: &'a CoreProgram, r: &'a CoreRefinement) -> Result<Self, LangError> {
-        let imp = resolve_side(core, &r.generic_params, &r.impl_ty, &r.name)?;
-        let spec = resolve_side(core, &r.generic_params, &r.spec_ty, &r.name)?;
+        let side = |ty| {
+            resolve_side(core, &r.generic_params, ty, &r.name).map_err(LeanUnsupported::into_error)
+        };
+        let (imp, spec) = (side(&r.impl_ty)?, side(&r.spec_ty)?);
         let mut bounds = Vec::new();
         for g in &r.generic_params {
             match g {
@@ -1050,9 +799,9 @@ impl<'a> Plan<'a> {
                     impl_ty,
                     spec_ty,
                 } => {
-                    let bi = resolve_side(core, &r.generic_params, impl_ty, &r.name)?;
-                    let bs = resolve_side(core, &r.generic_params, spec_ty, &r.name)?;
-                    if matches!((&bi, &bs), (Side::Machine(_), Side::Machine(_))) {
+                    let bi = side(impl_ty)?;
+                    let bs = side(spec_ty)?;
+                    if matches!((&bi, &bs), (Side::Machine(..), Side::Machine(..))) {
                         return Err(error(format!(
                             "refinement `{}` bounds `{name}` over closed machines `{}` => `{}`; an unproved hypothesis between closed machines is not a refinement goal (state it as its own refinement)",
                             r.name,
@@ -1092,16 +841,16 @@ impl<'a> Plan<'a> {
         out
     }
 
-    fn machines(&self) -> impl Iterator<Item = &'a CoreMachine> + '_ {
+    fn machines(&self) -> impl Iterator<Item = (&'a CoreMachine, &AdmittedStates)> + '_ {
         self.sides().into_iter().filter_map(|(side, _)| match side {
-            Side::Machine(m) => Some(*m),
+            Side::Machine(m, sets) => Some((*m, sets)),
             Side::Param { .. } => None,
         })
     }
 
     /// The event type every related machine emits.
     fn event(&self) -> Result<Option<&'a TypeExpr>, LangError> {
-        let mut events = self.machines().map(|m| m.emits.as_ref());
+        let mut events = self.machines().map(|(m, _)| m.emits.as_ref());
         let first = events.next().flatten();
         if events.any(|e| e != first) {
             return Err(error(format!(
@@ -1115,7 +864,7 @@ impl<'a> Plan<'a> {
     fn goal(&self, pkg: &str, ns: &str, undef: BTreeMap<String, u16>) -> V2Refinement {
         let iface = format!("KayoPrelude.Sem KayoPrelude.Iface.empty {pkg}.{ns}.F {pkg}.{ns}.Ev");
         let term = |side: &Side<'_>| match side {
-            Side::Machine(_) => format!("{pkg}.{}.sem", side_key(ns, side)),
+            Side::Machine(..) => format!("{pkg}.{}.sem", side_key(ns, side)),
             Side::Param { name, .. } => lean_ident(name),
         };
         let params: Vec<String> = self
@@ -1159,9 +908,13 @@ impl<'a> Plan<'a> {
     }
 }
 
+fn machine_key(ns: &str, m: &CoreMachine) -> String {
+    format!("{ns}.{}", lean_ident(&m.name))
+}
+
 fn side_key(ns: &str, side: &Side<'_>) -> String {
     match side {
-        Side::Machine(m) => format!("{ns}.{}", lean_ident(&m.name)),
+        Side::Machine(m, _) => machine_key(ns, m),
         Side::Param { name, .. } => lean_ident(name),
     }
 }
@@ -1226,10 +979,20 @@ pub(super) fn check_support(core: &CoreProgram) -> Result<(), LeanUnsupported> {
                 CoreGenericParam::Type { .. } => {}
             }
         }
+        let mut related: BTreeMap<&str, AdmittedStates> = BTreeMap::new();
         for ty in sides {
-            let Ok(Side::Machine(m)) = resolve_side(core, &r.generic_params, ty, &r.name) else {
-                continue;
+            let (m, sets) = match resolve_side(core, &r.generic_params, ty, &r.name) {
+                Ok(Side::Machine(m, sets)) => (m, sets),
+                Ok(Side::Param { .. }) | Err(LeanUnsupported::Shared(_)) => continue,
+                Err(refusal) => return Err(refusal),
             };
+            cfg_wf(core, m, &sets)?;
+            if related.insert(&m.name, sets.clone()).is_some_and(|other| other != sets) {
+                return Err(LeanUnsupported::ConflictingSides {
+                    refinement: r.name.clone(),
+                    machine: m.name.clone(),
+                });
+            }
             if !checked.insert(m.name.as_str()) {
                 continue;
             }
@@ -1239,7 +1002,19 @@ pub(super) fn check_support(core: &CoreProgram) -> Result<(), LeanUnsupported> {
             if let Some(hook) = reach(core, m).hook {
                 return Err(LeanUnsupported::MachineReachesHook { machine: m.name.clone(), hook });
             }
-            cfg_wf(core, m)?;
+        }
+        if let Ok(plan) = Plan::new(core, r) {
+            for side in [&plan.imp, &plan.spec] {
+                side.abi(core)?;
+            }
+            for (m, sets) in plan.machines() {
+                for idx in 0..m.rules.len() {
+                    signature(core, m, sets, idx)?;
+                }
+            }
+            if let Ok((rows, _)) = interface_rows(core, r, &plan.imp, &plan.spec) {
+                row_guard(core, &rows)?;
+            }
         }
     }
     Ok(())
@@ -1269,7 +1044,7 @@ pub(super) fn lower(
     let mut used: BTreeMap<&str, &CoreMachine> = BTreeMap::new();
     for p in &plans {
         for (side, is_spec) in p.sides() {
-            if let Side::Machine(m) = side {
+            if let Side::Machine(m, _) = side {
                 used.insert(&m.name, m);
                 if is_spec {
                     exposed.insert(&m.name);
@@ -1287,13 +1062,14 @@ pub(super) fn lower(
     for p in &plans {
         let ns = lean_ident(&p.r.name);
         let (rows, observed) = interface_rows(core, p.r, &p.imp, &p.spec)?;
-        for m in p.machines() {
-            check_rows(m, &rows, &p.r.name)?;
+        for machine in p.machines() {
+            check_rows(core, machine, &rows, &p.r.name)?;
         }
+        let guard = row_guard(core, &rows).map_err(LeanUnsupported::into_error)?;
         let event = p.event()?;
         let mut labels: BTreeSet<&str> = p.r.allow_undef.iter().map(String::as_str).collect();
         let mut fails: BTreeSet<&str> = [INPUT_NOT_ENABLED, UNKNOWN_INPUT].into();
-        for m in p.machines() {
+        for (m, _) in p.machines() {
             let r = &reached[m.name.as_str()];
             labels.extend(r.labels.iter().map(String::as_str));
             fails.extend(r.fails.iter().map(String::as_str));
@@ -1307,20 +1083,21 @@ pub(super) fn lower(
             rows: &rows,
             observed: &observed,
             emits: event,
-            auto: p.machines().any(has_auto),
+            auto: p.machines().any(|(m, _)| has_auto(m)),
+            guard: guard.as_deref(),
         };
         let _ = writeln!(interfaces, "{}", interface_source(&shape, &codes));
         let mut done = BTreeSet::new();
-        for m in p.machines() {
+        for (m, sets) in p.machines() {
             if done.insert(m.name.as_str()) {
                 out.sems.push(V2Sem {
-                    machine: side_key(&ns, &Side::Machine(m)),
+                    machine: machine_key(&ns, m),
                     side: if exposed.contains(m.name.as_str()) {
                         SemSide::Spec
                     } else {
                         SemSide::Subject
                     },
-                    source: sem_source(core, &shape, m)?,
+                    source: sem_source(core, &shape, (m, sets))?,
                 });
             }
         }
@@ -1736,7 +1513,7 @@ pub machine Drain {
         let (imp, spec) = (side(&r.impl_ty), side(&r.spec_ty));
         let (rows, _) = interface_rows(core, r, &imp, &spec).expect("rows");
         let own = if machine == base { &spec } else { &imp };
-        assert!(matches!(own, Side::Machine(m) if m.name == machine));
+        assert!(matches!(own, Side::Machine(m, _) if m.name == machine));
         let (ns, key) = (lean_ident(&r.name), side_key(&lean_ident(&r.name), own));
         let mut row_names = String::new();
         let mut values = String::new();

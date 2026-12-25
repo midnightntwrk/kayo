@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use super::stdlib::coerce_type;
 use super::{Env, EvalFlow, StepFlow, Val, World};
 use crate::lang::core_ir::{
-    AdmittedStates, CoreProgram, FieldDecl, MachineInst, Param, TypeExpr, VariantKind,
+    AdmittedStates, CoreProgram, FieldDecl, MachineInst, Param, TypeExpr, VariantDecl, VariantKind,
 };
 use crate::lang::resolve::member_type;
 
@@ -47,7 +47,7 @@ pub fn check_runtime_state_set(
             if !states.in_args().is_empty()
                 && let Some(inst) = instance_of(val, program)
             {
-                check_tapes(val, inst, &states.restrict_args(&inst.args), program)?;
+                check_instance(val, inst, &states.restrict_args(&inst.args), program)?;
             }
             check_runtime_state_set(val, machine, program)
         }
@@ -97,14 +97,18 @@ fn instance_of<'p>(val: &Val, program: &'p CoreProgram) -> Option<&'p MachineIns
     }
 }
 
-/// Checks the tapes of a value of the generic machine instance `inst` with arguments `args`.
-fn check_tapes(
+/// Checks the tapes and the state of a value of the generic machine instance `inst` with arguments
+/// `args`.
+fn check_instance(
     val: &Val,
     inst: &MachineInst,
     args: &[TypeExpr],
     program: &CoreProgram,
 ) -> Result<(), String> {
-    check_fields(val, &inst.tapes, &inst.params, args, program)
+    check_fields(val, &inst.tapes, &inst.params, args, program)?;
+    let Val::Struct(s) = val else { return Ok(()) };
+    let Some(state) = s.fields.get("__state") else { return Ok(()) };
+    check_variant(state, &inst.states, &inst.params, args, program)
 }
 
 fn check_fields(
@@ -139,7 +143,7 @@ fn check_members(
         if !args.is_empty()
             && let Some(inst) = program.origins.machine_inst(&s.name)
         {
-            check_tapes(val, inst, args, program)?;
+            check_instance(val, inst, args, program)?;
         }
         let Some(decl) = program.structs.iter().find(|d| d.name == s.name) else {
             return Ok(());
@@ -147,22 +151,32 @@ fn check_members(
         let params = decl.generic_param_names();
         return check_fields(val, &decl.fields, &params, args, program);
     }
-    let Some((_, variant)) = val.variant_path() else {
-        return Ok(());
-    };
     let Some(decl) = program.enums.iter().find(|d| d.name == name) else {
         return Ok(());
     };
-    let kind = decl.variants.iter().find(|v| v.name == variant).map(|v| &v.kind);
+    check_variant(val, &decl.variants, &decl.generic_param_names(), args, program)
+}
+
+/// Checks the payload of `val`, which is one of `variants`.
+fn check_variant(
+    val: &Val,
+    variants: &[VariantDecl],
+    params: &[String],
+    args: &[TypeExpr],
+    program: &CoreProgram,
+) -> Result<(), String> {
+    let Some((_, variant)) = val.variant_path() else {
+        return Ok(());
+    };
+    let kind = variants.iter().find(|v| v.name == variant).map(|v| &v.kind);
     match (kind, val) {
         (Some(VariantKind::Tuple(types)), Val::Ctor(c)) => {
-            let params = decl.generic_param_names();
             types.iter().zip(&c.args).try_for_each(|(t, v)| {
-                check_runtime_state_set(v, &member_type(t, &params, args), program)
+                check_runtime_state_set(v, &member_type(t, params, args), program)
             })
         }
         (Some(VariantKind::Struct(fields)), _) => {
-            check_fields(val, fields, &decl.generic_param_names(), args, program)
+            check_fields(val, fields, params, args, program)
         }
         _ => Ok(()),
     }
@@ -439,6 +453,35 @@ pub(super) mod tests {
                 let outcome = prepared.eval_fn(name, vec![val], NormativeLimits::DEFAULT);
                 assert_eq!(fault_of(&outcome).is_none(), ok, "{name}: {outcome:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_check_reaches_the_state_payload_of_a_machine_argument() {
+        let core = elaborate(
+            "machine Slot<T> { tapes { k: U8 } states { Empty, Has(T) }
+                 rule fill(d: T): Empty -> Has(d) { k: x => x } }
+             fn f(s: Slot<Conn::Open>) -> U8 { 1 }
+             fn g(s: Slot<Conn>) -> U8 { 1 }",
+        );
+        let (repr, inst) = (core.origins.structs.iter())
+            .find_map(|(name, o)| match o {
+                StructOrigin::MachineInst(i) if i.source == "Slot" => Some((name, i)),
+                _ => None,
+            })
+            .expect("representation of `Slot`");
+        assert_eq!(inst.states.len(), 2);
+        let states = format!("{}__State", inst.machine);
+        for (state, ok) in [("Open", true), ("Closed", false)] {
+            let has = Val::ctor(&states, "Has", vec![conn(state)]);
+            let fields = BTreeMap::from([("__state".to_owned(), has)]);
+            let slot = Val::structure(repr, fields);
+            let param = |f: &str| {
+                &core.fns.iter().find(|d| d.name == f).expect("function").params[0].ty
+            };
+            let checked = check_runtime_state_set(&slot, param("f"), &core);
+            assert_eq!(checked.is_ok(), ok, "{checked:?}");
+            check_runtime_state_set(&slot, param("g"), &core).expect("unrestricted");
         }
     }
 

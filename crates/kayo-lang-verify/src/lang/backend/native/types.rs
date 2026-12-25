@@ -650,14 +650,14 @@ pub fn rust_type(ty: &TypeExpr) -> String {
         TypeExpr::Set(t) => format!("BTreeSet<{}>", rust_type(t)),
         TypeExpr::Tuple(a, b, ..) => format!("({}, {})", rust_type(a), rust_type(b)),
         TypeExpr::Trace(m) => {
-            if let TypeExpr::Named(mn, _) = m.as_ref() {
+            if let TypeExpr::Named(mn, _) = m.unrestricted() {
                 format!("{mn}Trace")
             } else {
                 format!("Vec<{}>", rust_type(m))
             }
         }
         TypeExpr::Pool(m) => {
-            if let TypeExpr::Named(mn, args) = m.as_ref() {
+            if let TypeExpr::Named(mn, args) = m.unrestricted() {
                 pool_repr_name(&InstantiationSpec::machine(mn, args.clone()).mangled_name())
             } else {
                 format!("BTreeMap<u64, {}>", rust_type(m))

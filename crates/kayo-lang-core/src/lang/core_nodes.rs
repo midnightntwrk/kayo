@@ -314,7 +314,7 @@ pub enum FnOrigin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StructOrigin {
     /// A value of a machine.
-    MachineInst(MachineInst),
+    MachineInst(Box<MachineInst>),
     /// A pool of machine values.
     MachinePool {
         /// Name of the member machine instance.
@@ -336,6 +336,9 @@ pub struct MachineInst {
     /// The tapes of a generic `source` in a program with machine state sets. An argument with a
     /// state set restricts the tapes whose types mention its parameter.
     pub tapes: Vec<FieldDecl>,
+    /// The states of a generic `source`, with payloads that an argument restricts as it does the
+    /// tapes.
+    pub states: Vec<VariantDecl>,
     /// The rules of `source` whose signatures have a machine state set. The digest of the `struct`
     /// covers these sets, so it is the same in a slice without the machine.
     pub restricted_rules: Vec<RuleSignature>,
@@ -351,16 +354,11 @@ impl MachineInst {
                 ty: t.ty.clone(),
             };
             self.tapes = source.tapes.iter().map(tape).collect();
+            self.states.clone_from(&source.states);
         }
-        let signature = |r: &CoreRule| RuleSignature {
-            name: r.name.clone(),
-            types: (r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t))
-                .chain(&r.ret_ty)
-                .cloned()
-                .collect(),
-        };
         let restricted = |s: &RuleSignature| s.types.iter().any(TypeExpr::has_state_sets);
-        self.restricted_rules = source.rules.iter().map(signature).filter(restricted).collect();
+        self.restricted_rules =
+            source.rules.iter().map(RuleSignature::of).filter(restricted).collect();
     }
 }
 
@@ -371,6 +369,18 @@ pub struct RuleSignature {
     pub name: String,
     /// The type of each parameter, then the return type.
     pub types: Vec<TypeExpr>,
+}
+
+impl RuleSignature {
+    pub(crate) fn of(r: &CoreRule) -> Self {
+        Self {
+            name: r.name.clone(),
+            types: (r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t))
+                .chain(&r.ret_ty)
+                .cloned()
+                .collect(),
+        }
+    }
 }
 
 /// What an `enum` that machine composition synthesizes stands for.

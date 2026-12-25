@@ -349,6 +349,21 @@ impl AdmittedStates {
         Self { own, in_args }
     }
 
+    /// The state sets in the generic arguments `args` of a machine that itself may be in any state.
+    #[must_use]
+    pub fn of_args(args: &[TypeExpr]) -> Self {
+        let mut in_args = BTreeMap::new();
+        for (path, states) in TypeExpr::Named(String::new(), args.to_vec()).state_sets() {
+            for (inner, own) in states.in_args() {
+                in_args.insert([path.as_slice(), inner].concat(), own.clone());
+            }
+            if !states.is_empty() {
+                in_args.insert(path, states.own);
+            }
+        }
+        Self::with_args(BTreeSet::new(), in_args)
+    }
+
     /// The state sets in the generic arguments that the representation of the machine omits.
     #[must_use]
     pub fn in_args(&self) -> &BTreeMap<Vec<usize>, BTreeSet<String>> {
@@ -864,6 +879,18 @@ impl TypeExpr {
         t
     }
 
+    /// Joins the state set of a machine with the state sets of its arguments when each is in a
+    /// [`Self::MachineStates`] of its own.
+    pub(crate) fn join_state_sets(&mut self) {
+        let Self::MachineStates(machine, states) = self else { return };
+        let Self::MachineStates(inner, in_args) = &mut **machine else { return };
+        if in_args.is_empty() && states.in_args().is_empty() {
+            states.in_args = in_args.in_args.take();
+            let inner = std::mem::replace(&mut **inner, Self::Unit);
+            **machine = inner;
+        }
+    }
+
     /// `true` when a machine state set restricts the type or a type inside it.
     #[must_use]
     pub fn has_state_sets(&self) -> bool {
@@ -876,7 +903,8 @@ impl TypeExpr {
 
     /// The state sets in the type, each with the path of child indices from the type to the
     /// restricted machine. A state set itself adds no index.
-    pub(crate) fn state_sets(&self) -> BTreeMap<Vec<usize>, AdmittedStates> {
+    #[must_use]
+    pub fn state_sets(&self) -> BTreeMap<Vec<usize>, AdmittedStates> {
         fn collect(
             t: &mut TypeExpr,
             path: &mut Vec<usize>,

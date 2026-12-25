@@ -32,9 +32,12 @@ pub(crate) mod prelude;
 pub(crate) mod project;
 mod reserved;
 mod support;
+mod wf;
 
 #[cfg(test)]
 mod const_generic_tests;
+#[cfg(test)]
+mod wf_tests;
 pub use project::TOOLCHAIN;
 pub use support::{ConstGenericUse, LeanClosingPolicy, LeanProfile, LeanUnsupported};
 
@@ -269,7 +272,7 @@ fn emit_world(
         if let Some(q) = queries.get(name) {
             emit_lean_query(project.source(Ns::Query, name), core, types, q);
         } else {
-            emit_lean_law(project.source(Ns::Law, name), core, types, laws[name]);
+            emit_lean_law(project.source(Ns::Law, name), core, types, laws[name])?;
         }
     }
     Ok(())
@@ -1381,8 +1384,14 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     clippy::too_many_lines,
     reason = "emits Expr, ForallVal (with WF & fuel-free statements), Steps, and Runs laws"
 )]
-fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &LawDecl) {
+fn emit_lean_law(
+    out: &mut String,
+    core: &CoreProgram,
+    types: &TypeCtx,
+    law: &LawDecl,
+) -> Result<(), LangError> {
     let lname = &law.name;
+    let premises = wf::law_premises(core, law).map_err(LeanUnsupported::into_error)?;
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
     match &law.body {
         LawBody::Expr(e) => {
@@ -1417,19 +1426,14 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             let mut ps = vec!["(__kayo_hooks : __KayoHooks)".to_owned()];
             let mut prop_ps = Vec::new();
             let mut arg_names = Vec::new();
-            let mut wf_hyps = Vec::new();
             for p in params {
                 ectx.locals.insert(p.name.clone(), p.ty.clone());
                 let pn = lean_ident(&p.name);
                 let pt = lean_type(&p.ty);
                 ps.push(format!("({pn} : {pt})"));
                 prop_ps.push(format!("({pn} : {pt})"));
-                arg_names.push(pn.clone());
-                if matches!(p.ty, TypeExpr::Map(..) | TypeExpr::Set(..)) {
-                    wf_hyps.push(format!("{pn}.WF → "));
-                }
+                arg_names.push(pn);
             }
-            let wf_prefix = wf_hyps.join("");
             if types.world_fuel.contains(&law.name) {
                 ectx.law_fuel_param = true;
                 let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
@@ -1446,7 +1450,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
                 );
                 let _ = writeln!(
                     out,
-                    "def law_{lname} : Prop :=\n  ∀ {}, {wf_prefix}FuelLawValid (fun __kayo_fuel => __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty {})\n",
+                    "def law_{lname} : Prop :=\n  ∀ {}, {premises}FuelLawValid (fun __kayo_fuel => __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty {})\n",
                     prop_ps.join(" "),
                     arg_names.join(" ")
                 );
@@ -1459,7 +1463,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
                 );
                 let _ = writeln!(
                     out,
-                    "def law_{lname} : Prop :=\n  ∀ {}, {wf_prefix}__kayo_law_{lname} __KayoHooks.empty {} = Outcome.ok true\n",
+                    "def law_{lname} : Prop :=\n  ∀ {}, {premises}__kayo_law_{lname} __KayoHooks.empty {} = Outcome.ok true\n",
                     prop_ps.join(" "),
                     arg_names.join(" ")
                 );
@@ -1490,7 +1494,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             );
             let _ = writeln!(
                 out,
-                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (c1 c2 : {machine}Cfg) (ev0 ev : Option {ev_ty}) (lbl : {machine}Label), {machine}Step hooks c1 lbl (.ok c2 ev) → __kayo_law_{lname} hooks [{{ tapes := c1.tapes, state := c1.state, event := ev0 }}, {{ tapes := c2.tapes, state := c2.state, event := ev }}] = Outcome.ok true\n"
+                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (c1 c2 : {machine}Cfg) (ev0 ev : Option {ev_ty}) (lbl : {machine}Label), {premises}__kayo_law_{lname} hooks [{{ tapes := c1.tapes, state := c1.state, event := ev0 }}, {{ tapes := c2.tapes, state := c2.state, event := ev }}] = Outcome.ok true\n"
             );
         }
         LawBody::Runs {
@@ -1520,10 +1524,11 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             );
             let _ = writeln!(
                 out,
-                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (tr : List {machine}StepRec), {machine}Run hooks tr → __kayo_law_{lname} hooks tr = Outcome.ok true\n"
+                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (tr : List {machine}StepRec), {premises}__kayo_law_{lname} hooks tr = Outcome.ok true\n"
             );
         }
     }
+    Ok(())
 }
 
 fn emit_lean_test_main(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
@@ -1741,11 +1746,11 @@ pub(super) fn lean_type_subst(ty: &TypeExpr, atoms: &NatAtoms) -> String {
         TypeExpr::Option(t) => format!("(Option {})", go(t)),
         TypeExpr::Result(t, e) => format!("(Except {} {})", go(e), go(t)),
         TypeExpr::List(t) => format!("(List {})", go(t)),
-        TypeExpr::Trace(m) => match m.as_ref() {
+        TypeExpr::Trace(m) => match m.unrestricted() {
             TypeExpr::Named(mn, _) => format!("(List {mn}StepRec)"),
             other => format!("(List {})", go(other)),
         },
-        TypeExpr::Pool(m) => match m.as_ref() {
+        TypeExpr::Pool(m) => match m.unrestricted() {
             TypeExpr::Named(mn, args) => {
                 pool_repr_name(&InstantiationSpec::machine(mn, args.clone()).mangled_name())
             }

@@ -287,10 +287,11 @@ impl Templates {
                 args: instance.map_or_else(Vec::new, |i| i.args.clone()),
                 params: Vec::new(),
                 tapes: Vec::new(),
+                states: Vec::new(),
                 restricted_rules: Vec::new(),
             };
             let repr = machine_repr_name(m);
-            origins.structs.insert(repr, StructOrigin::MachineInst(inst));
+            origins.structs.insert(repr, StructOrigin::MachineInst(Box::new(inst)));
             let states = EnumOrigin::MachineState { machine: m.clone() };
             origins.enums.insert(super::state_enum_name(m, &BTreeMap::new()), states);
         }

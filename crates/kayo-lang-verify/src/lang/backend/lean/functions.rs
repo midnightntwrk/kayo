@@ -914,8 +914,8 @@ pub(super) fn emit_structural_group(
     for f in fs {
         let _ = writeln!(
             out,
-            "{scope}abbrev kayo_{}_mutual_induct := @{first}.mutual_induct",
-            f.name
+            "{scope}abbrev {} := @{first}.mutual_induct",
+            lean_ident(&format!("kayo_{}_mutual_induct", f.name))
         );
     }
     for f in fs {

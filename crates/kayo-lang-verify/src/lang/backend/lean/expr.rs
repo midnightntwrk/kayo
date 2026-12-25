@@ -2609,7 +2609,7 @@ impl<'a> LeanEmitCtx<'a> {
         let lty = list.ty().repr();
         let ety = match &lty {
             Some(TypeExpr::List(t)) => Some((**t).clone()),
-            Some(TypeExpr::Trace(m)) => match m.as_ref() {
+            Some(TypeExpr::Trace(m)) => match m.unrestricted() {
                 TypeExpr::Named(mn, _) => Some(TypeExpr::Named(format!("{mn}__Step"), Vec::new())),
                 other => Some(other.clone()),
             },
@@ -2653,7 +2653,7 @@ impl<'a> LeanEmitCtx<'a> {
     ) -> String {
         let t_ty = trace.ty().repr();
         let step_ty = match &t_ty {
-            Some(TypeExpr::Trace(m)) => match m.as_ref() {
+            Some(TypeExpr::Trace(m)) => match m.unrestricted() {
                 TypeExpr::Named(mn, _) => Some(TypeExpr::Named(format!("{mn}__Step"), Vec::new())),
                 other => Some(other.clone()),
             },
@@ -2892,7 +2892,7 @@ impl<'a> LeanEmitCtx<'a> {
     fn emit_method_call(&mut self, base: &Expr, method: &str, args: &[Expr]) -> String {
         let bty = base.ty().repr();
         let mn = match &bty {
-            Some(TypeExpr::Trace(m)) => match m.as_ref() {
+            Some(TypeExpr::Trace(m)) => match m.unrestricted() {
                 TypeExpr::Named(n, _) => n.clone(),
                 _ => String::new(),
             },

@@ -43,7 +43,7 @@ impl InstanceNames {
         let mut out: BTreeMap<String, String> = closed
             .machines
             .iter()
-            .filter_map(|m| Some((m.name.clone(), m.template.clone()?)))
+            .filter_map(|m| Some((m.name.clone(), m.template.as_ref()?.name.clone())))
             .collect();
         // The first `__` of an instance name ends the escaped name of its template.
         let head = |name: &str| name.split_once("__").map(|(head, _)| head.to_owned());
@@ -3977,7 +3977,7 @@ fn collect_pool_in_type(
 ) {
     match ty {
         TypeExpr::Pool(inner) => {
-            if let TypeExpr::Named(m, _) = inner.as_ref() {
+            if let TypeExpr::Named(m, _) = inner.unrestricted() {
                 out.insert(m.clone());
             }
             collect_pool_in_type(inner, origins, out);
