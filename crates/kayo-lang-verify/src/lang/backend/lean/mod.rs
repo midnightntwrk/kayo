@@ -26,6 +26,7 @@ mod direct;
 mod expr;
 mod functions;
 mod grammar;
+mod layout;
 mod machine;
 mod mapping;
 pub(crate) mod prelude;
@@ -38,6 +39,7 @@ mod wf;
 mod const_generic_tests;
 #[cfg(test)]
 mod wf_tests;
+pub use layout::{LeanLayout, SpecRoot};
 pub use project::TOOLCHAIN;
 pub use support::{ConstGenericUse, LeanClosingPolicy, LeanProfile, LeanUnsupported};
 
@@ -198,7 +200,7 @@ fn emit_lean_spec_world1(
 }
 
 fn emit_world(
-    project: &mut Project,
+    project: &mut Project<'_>,
     core: &CoreProgram,
     support: &LeanSupport,
 ) -> Result<(), LangError> {
@@ -241,7 +243,7 @@ fn emit_world(
         crate::lang::core_eval::check_constants(core).map_err(|e| project::backend_error(&e))?;
     }
     let deferred_consts = deferred_lean_consts(core);
-    emit_lean_consts_filtered(&mut project.shared, core, types, &deferred_consts);
+    emit_lean_consts_filtered(project, core, types, &deferred_consts);
     crate::lang::backend::check_tier_a_explicit_grammars(core, "lean", "LeanBackend")?;
     crate::lang::backend::check_backend_call_targets(core, "lean", false)?;
     for g in &core.grammars {
@@ -617,7 +619,7 @@ pub(super) fn needs_builtin_span(core: &CoreProgram) -> bool {
         && core_references_span(core)
 }
 
-fn emit_builtin_span_if_used(project: &mut Project, core: &CoreProgram) {
+fn emit_builtin_span_if_used(project: &mut Project<'_>, core: &CoreProgram) {
     if !needs_builtin_span(core) {
         return;
     }
@@ -813,7 +815,7 @@ fn machine_data_types(core: &CoreProgram) -> Vec<&str> {
 }
 
 fn emit_data_decls_topo<'a>(
-    project: &mut Project,
+    project: &mut Project<'_>,
     core: &'a CoreProgram,
 ) -> Vec<(Vec<&'a str>, bool)> {
     let mut deferred = Vec::new();
@@ -858,9 +860,14 @@ fn emit_data_decls_topo<'a>(
             late.extend(scc.iter().copied());
             deferred.push((scc, recursive));
         } else {
-            let owner = if project.is_modular()
-                && !scc.iter().any(|name| shared_pinned.contains(*name))
-            {
+            let imported = project.imported_owner(Ns::Type, scc[0]).map(str::to_owned);
+            let pinned = scc.iter().any(|name| shared_pinned.contains(*name));
+            if pinned {
+                project.import_shared(imported.clone());
+            }
+            let owner = if imported.is_some() {
+                core.decl_modules.get(Ns::Type, scc[0]).map(String::as_str)
+            } else if project.is_modular() && !pinned {
                 let mut owners: BTreeSet<&str> = BTreeSet::new();
                 for name in &scc {
                     if let Some(m) = core.decl_modules.get(Ns::Type, name) {
@@ -1267,8 +1274,24 @@ fn emit_lean_const(
     }
 }
 
+/// Modules that the module `id` imports, directly or through other modules.
+fn imported_modules(core: &CoreProgram, id: &str) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let mut pending = vec![id];
+    while let Some(id) = pending.pop() {
+        for module in core.modules.iter().filter(|m| m.id == id) {
+            for dep in &module.imports {
+                if reached.insert(dep.clone()) {
+                    pending.push(dep);
+                }
+            }
+        }
+    }
+    reached
+}
+
 fn emit_lean_consts_filtered(
-    out: &mut String,
+    project: &mut Project<'_>,
     core: &CoreProgram,
     types: &TypeCtx,
     exclude: &BTreeSet<&str>,
@@ -1288,6 +1311,13 @@ fn emit_lean_consts_filtered(
     }
     let type_used = core.type_index_consts();
     for c in sorted {
+        if project.imported_owner(Ns::Constant, &c.name).is_none()
+            && let Some(owner) = core.decl_modules.get(Ns::Constant, &c.name)
+        {
+            // The initializer can refer to every module that the module of the constant imports.
+            project.import_shared(imported_modules(core, owner));
+        }
+        let out = project.shared_or_imported(Ns::Constant, &c.name);
         emit_lean_const(out, core, types, c, &type_used);
     }
 }

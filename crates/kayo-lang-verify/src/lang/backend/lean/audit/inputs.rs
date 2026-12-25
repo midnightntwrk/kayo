@@ -316,6 +316,32 @@ pub(super) fn extra_source_roots(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
     Ok(tools_roots)
 }
 
+/// Canonical directories of the Lake packages that the package in `dir` requires by path, directly
+/// or through such a package. The packages of `stop` are included, and their requirements are not
+/// followed.
+///
+/// # Errors
+/// Fails for an unreadable Lake configuration and for a required directory that is missing.
+pub(super) fn path_requirements(
+    dir: &Path,
+    stop: &BTreeSet<PathBuf>,
+) -> io::Result<BTreeSet<PathBuf>> {
+    let root = dir.canonicalize().map_err(|e| at(dir, &e))?;
+    let mut found = BTreeSet::new();
+    let mut pending = vec![root.clone()];
+    while let Some(package) = pending.pop() {
+        let inputs = PackageInputs::load(&package).map_err(|e| at(&package, &e))?;
+        for path in inputs.edges.packages {
+            let joined = package.join(path);
+            let target = joined.canonicalize().map_err(|e| at(&joined, &e))?;
+            if target != root && found.insert(target.clone()) && !stop.contains(&target) {
+                pending.push(target);
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn collect_inputs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     let inputs = PackageInputs::load(dir)?;
     collect_tree(dir, inputs.tools_roots.is_empty(), out)?;

@@ -1432,6 +1432,7 @@ fn judge(
             modules: FROZEN_MODULES.len() + 1,
             theorems: manifest.theorems.len(),
             theorem_names: manifest.theorems.clone(),
+            dependency_theorems: Vec::new(),
             summary_line,
         },
         six,

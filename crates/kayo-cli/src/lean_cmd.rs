@@ -4,7 +4,7 @@ use crate::CliError;
 use crate::adequacy_cmd::{INDUCTIVE_CEX, REACHABLE};
 use kayo_dsl::lang::backend::lean::audit::{self, AuditPolicy, Mode};
 use kayo_dsl::lang::backend::lean::{
-    LeanBackend, MetaConfig, MetaKind, MetaVerdict, emit_meta_module,
+    LeanBackend, MetaConfig, MetaKind, MetaVerdict, SpecRoot, emit_meta_module,
 };
 use kayo_dsl::lang::elaborate_project_or_path;
 use kayo_lang_verify::lang::backend::lean::meta::Reachability;
@@ -343,6 +343,14 @@ pub enum LeanCommand {
         /// Directory to create or update.
         #[arg(long)]
         out: PathBuf,
+        /// Root module of the generated library. A root `R` other than `Spec` declares into the
+        /// namespace `KayoSpec.R`, so packages with distinct roots can be imported together.
+        #[arg(long, value_name = "MODULE_ROOT", default_value = "Spec")]
+        root: String,
+        /// Write only the library sources into the existing Lake package at `--out`, and import
+        /// each Kayo dependency whose generated Lean package its Lake configuration requires.
+        #[arg(long)]
+        sources_only: bool,
     },
     /// Build the project with its pinned toolchain.
     Build {
@@ -393,7 +401,19 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
             );
             return Ok(true);
         }
-        LeanCommand::Emit { file, out } => {
+        LeanCommand::Emit {
+            file,
+            out,
+            root,
+            sources_only,
+        } => {
+            let root = SpecRoot::new(root)?;
+            if *sources_only {
+                let core = elaborate_project_or_path(file)?;
+                let count = LeanBackend::write_library(&core, root, out)?;
+                println!("Wrote {count} changed files in {}", out.display());
+                return Ok(true);
+            }
             let prelude = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
         .ok_or_else(|| {
             CliError::InvalidArgument(
@@ -401,7 +421,7 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
             )
         })?;
             let core = elaborate_project_or_path(file)?;
-            let count = LeanBackend::write_modular_project(&core, out, &prelude)?;
+            let count = LeanBackend::write_package(&core, &root, out, &prelude)?;
             println!("Wrote {count} changed files in {}", out.display());
             return Ok(true);
         }

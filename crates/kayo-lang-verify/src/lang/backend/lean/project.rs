@@ -2,6 +2,7 @@
 //! types and their instances precede the original source import graph.
 
 use super::cdc::{CdcBounds, CdcUnit, cdc_shard_units, unit_digest};
+use super::layout::{External, ExternalModule, GENERATED, LeanLayout, SpecRoot};
 use super::{
     BackendOutput, CoreProgram, EmittedFile, LangError, LeanBackend, LeanProfile, LeanUnsupported,
     check_lean_support, emit_lean_test_main,
@@ -225,23 +226,96 @@ fn shard_equations(units: &[EquationUnit]) -> Vec<EquationShard> {
     shards
 }
 
+const TYPE_PARTS: [&str; 3] = ["Decls", "Cmp", "Canon"];
+
 #[derive(Default)]
-pub(super) struct Project {
+pub(super) struct Project<'l> {
     pub shared: String,
+    /// Layout of a modular project.
+    layout: Option<&'l LeanLayout>,
+    /// Names below the library root of the modules that the project declares.
     names: BTreeMap<String, String>,
+    /// Imported modules that the shared declarations refer to.
+    shared_imports: BTreeSet<String>,
     owners: crate::lang::core_ir::DeclModules,
     parts: BTreeMap<String, TypeParts>,
     equations: BTreeMap<String, Vec<EquationUnit>>,
     files: BTreeMap<String, String>,
     main: String,
 }
-impl Project {
+impl<'l> Project<'l> {
     pub fn is_modular(&self) -> bool {
-        !self.names.is_empty()
+        self.layout.is_some()
+    }
+
+    /// The imported package and module that hold the loader module `id`.
+    fn external(&self, id: &str) -> Option<(&'l External, &'l ExternalModule)> {
+        let (external, module) = self.layout?.external(id)?;
+        Some((external, module?))
+    }
+
+    /// Imported module that declares `name`.
+    pub fn imported_owner(&self, ns: Ns, name: &str) -> Option<&str> {
+        let id = self.owners.get(ns, name)?;
+        self.external(id).map(|_| id.as_str())
+    }
+
+    /// Import the modules `ids` into the modules of the shared declarations.
+    pub fn import_shared(&mut self, ids: impl IntoIterator<Item = String>) {
+        let imported: Vec<_> = ids
+            .into_iter()
+            .filter(|id| self.external(id).is_some())
+            .collect();
+        self.shared_imports.extend(imported);
+    }
+
+    /// Output for a declaration that the project shares between its modules.
+    pub fn shared_or_imported(&mut self, ns: Ns, name: &str) -> &mut String {
+        match self.imported_owner(ns, name).map(str::to_owned) {
+            Some(id) => self.files.entry(id).or_default(),
+            None => &mut self.shared,
+        }
+    }
+
+    /// Text emitted for the declarations of imported modules, by module.
+    pub fn imported_text(&self) -> impl Iterator<Item = (&str, &str)> {
+        let files = self.files.iter();
+        let parts = self
+            .parts
+            .iter()
+            .flat_map(|(id, p)| [(id, &p.decls), (id, &p.cmp), (id, &p.canon)]);
+        let equations = self
+            .equations
+            .iter()
+            .flat_map(|(id, units)| units.iter().map(move |unit| (id, &unit.body)));
+        files
+            .chain(parts)
+            .chain(equations)
+            .filter(|(id, _)| self.external(id).is_some())
+            .map(|(id, text)| (id.as_str(), text.as_str()))
+    }
+
+    pub fn has_types(&self, id: &str) -> bool {
+        self.parts.contains_key(id)
+    }
+
+    /// The modules that an importing package can refer to.
+    pub fn exported_modules(&self) -> BTreeMap<String, ExternalModule> {
+        self.names
+            .iter()
+            .map(|(id, name)| {
+                let module = ExternalModule {
+                    name: name.clone(),
+                    types: self.has_types(id),
+                    equations: self.equations.contains_key(id),
+                };
+                (id.clone(), module)
+            })
+            .collect()
     }
 
     pub fn source(&mut self, ns: Ns, name: &str) -> &mut String {
-        if self.names.is_empty() {
+        if !self.is_modular() {
             return &mut self.shared;
         }
         let id = self.owners.get(ns, name).unwrap_or(&self.main);
@@ -250,7 +324,7 @@ impl Project {
 
     pub fn type_targets(&mut self, owner: Option<&str>) -> &mut TypeParts {
         let id = owner
-            .filter(|id| self.names.contains_key(*id))
+            .filter(|id| self.names.contains_key(*id) || self.external(id).is_some())
             .unwrap_or("");
         self.parts.entry(id.to_owned()).or_default()
     }
@@ -291,8 +365,9 @@ impl Project {
         }
     }
 
-    fn new(core: &CoreProgram) -> Self {
+    fn new(core: &CoreProgram, layout: &'l LeanLayout) -> Result<Self, LangError> {
         let mut project = Self {
+            layout: Some(layout),
             owners: core.decl_modules.clone(),
             main: core
                 .modules
@@ -307,14 +382,38 @@ impl Project {
             .map(|m| &m.id)
             .chain(std::iter::once(&project.main))
         {
-            if project.names.contains_key(id) {
+            if project.names.contains_key(id) || project.external(id).is_some() {
                 continue;
+            }
+            if let Some((external, None)) = layout.external(id) {
+                return Err(backend_error(&format!(
+                    "the entry of the package imported as `{}` does not reach the module `{id}`",
+                    external.root.module()
+                )));
             }
             project
                 .names
                 .insert(id.clone(), reserve_family(&mut used, id));
         }
-        project
+        Ok(project)
+    }
+
+    /// Lower `core` under `layout`.
+    ///
+    /// # Errors
+    /// Fails for an unsupported program and for a declaration that an imported package lacks.
+    pub fn emit(core: &CoreProgram, layout: &'l LeanLayout) -> Result<Self, LangError> {
+        let mut project = Self::new(core, layout)?;
+        let support =
+            check_lean_support(core, LeanProfile::Exec).map_err(LeanUnsupported::into_error)?;
+        emit_world(&mut project, core, &support)?;
+        emit_lean_test_main(
+            project.files.entry(project.main.clone()).or_default(),
+            core,
+            &support.types,
+        );
+        layout.check(core, &project)?;
+        Ok(project)
     }
 }
 
@@ -324,67 +423,135 @@ pub(crate) fn options() -> &'static str {
         .map_or(prelude::OPTIONS, |(opts, _)| opts)
 }
 
-fn module(imports: &str, body: &str, expose: bool) -> String {
-    if body.is_empty() {
-        return format!("module\n{imports}");
-    }
-    let attr = if expose { "@[expose] " } else { "" };
-    format!(
-        "module\n{imports}\n{attr}public section\n{}\nnamespace KayoSpec\n{body}\nend KayoSpec\n",
-        options()
-    )
+/// Renders the modules of one library.
+struct Library<'r> {
+    root: &'r SpecRoot,
+    files: Vec<EmittedFile>,
 }
 
-/// Emit `Spec/{name}Eqns.lean` and, when the owner has several shards, one module per shard,
-/// named by its body digest ([`shard_names`]).
-///
-/// `Spec.{name}Eqns` then imports every shard publicly,
-/// so it provides the imports and equations of the unsharded module.
-/// `deps` lists the equation modules of the owners that `name` imports.
-fn equation_modules(
-    name: &str,
-    deps: &str,
-    units: &[EquationUnit],
-    add: &mut impl FnMut(&str, String),
-) {
-    let source = format!("public import Spec.{name}\n");
-    let imports = format!("{source}{deps}");
-    let shards = shard_equations(units);
-    if let [whole] = shards.as_slice() {
-        add(
-            &format!("Spec/{name}Eqns.lean"),
-            module(&imports, &whole.body, false),
-        );
-        return;
+impl Library<'_> {
+    fn import(&self, name: &str) -> String {
+        format!("public import {}.{name}\n", self.root.module())
     }
-    let names = shard_names(name, &shards);
-    debug_assert!(
-        names.iter().collect::<BTreeSet<_>>().len() == names.len(),
-        "equation shards of `{name}` declare the same theorems"
-    );
-    let mut earlier = String::new();
-    for (shard, module_name) in shards.iter().zip(&names) {
-        let header = if shard.dependent {
-            format!("{imports}{earlier}")
+
+    /// Add the module `name`, whose `body` refers to the namespaces `opens`.
+    fn add(&mut self, name: &str, imports: &str, opens: &str, body: &str, expose: bool) {
+        let contents = if body.is_empty() {
+            format!("module\n{imports}")
         } else {
-            source.clone()
+            let attr = if expose { "@[expose] " } else { "" };
+            let ns = self.root.namespace();
+            format!(
+                "module\n{imports}\n{attr}public section\n{}\nnamespace {ns}\n{opens}{body}\nend {ns}\n",
+                options()
+            )
         };
-        add(
-            &format!("Spec/{module_name}.lean"),
-            module(&header, &shard.body, false),
-        );
-        let _ = writeln!(earlier, "public import Spec.{module_name}");
+        self.files.push(EmittedFile {
+            path: format!("{}/{name}.lean", self.root.module()),
+            contents,
+        });
     }
-    add(
-        &format!("Spec/{name}Eqns.lean"),
-        module(&format!("{imports}{earlier}"), "", false),
-    );
+
+    /// Emit `{name}Eqns` and, when the owner has several shards, one module per shard,
+    /// named by its body digest ([`shard_names`]).
+    ///
+    /// `{name}Eqns` then imports every shard publicly,
+    /// so it provides the imports and equations of the unsharded module.
+    /// `deps` lists the equation modules of the owners that `name` imports.
+    fn add_equations(&mut self, name: &str, deps: &str, opens: &str, units: &[EquationUnit]) {
+        let source = self.import(name);
+        let imports = format!("{source}{deps}");
+        let facade = format!("{name}Eqns");
+        let shards = shard_equations(units);
+        if let [whole] = shards.as_slice() {
+            self.add(&facade, &imports, opens, &whole.body, false);
+            return;
+        }
+        let names = shard_names(name, &shards);
+        debug_assert!(
+            names.iter().collect::<BTreeSet<_>>().len() == names.len(),
+            "equation shards of `{name}` declare the same theorems"
+        );
+        let mut earlier = String::new();
+        for (shard, shard_name) in shards.iter().zip(&names) {
+            let header = if shard.dependent {
+                format!("{imports}{earlier}")
+            } else {
+                source.clone()
+            };
+            self.add(shard_name, &header, opens, &shard.body, false);
+            earlier.push_str(&self.import(shard_name));
+        }
+        self.add(&facade, &format!("{imports}{earlier}"), "", "", false);
+    }
 }
 
-impl Project {
-    fn assemble(&self, core: &CoreProgram, mut add: impl FnMut(&str, String)) {
-        let mut facade = "module\npublic import Spec.Types\n".to_owned();
+/// `open` commands for the namespaces of imported packages.
+fn open_commands<'a>(externals: impl Iterator<Item = &'a External>) -> String {
+    let namespaces: BTreeSet<_> = externals.map(|external| external.root.namespace()).collect();
+    namespaces.iter().fold(String::new(), |mut out, ns| {
+        let _ = writeln!(out, "open {ns}");
+        out
+    })
+}
+
+impl Project<'_> {
+    fn owner(&self, id: &str) -> &str {
+        if id.is_empty() { "Types" } else { &self.names[id] }
+    }
+
+    /// Imports of the `suffix` type parts of the modules `ids`, and the packages they are from.
+    fn type_imports<'a>(
+        &self,
+        library: &Library<'_>,
+        suffix: &str,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> (String, String) {
+        let mut imports = BTreeSet::new();
+        let mut out = String::new();
+        let mut packages = Vec::new();
+        for id in ids {
+            if let Some((external, module)) = self.external(id) {
+                let parts = [
+                    (external.shared_types, "Types"),
+                    (module.types, module.name.as_str()),
+                ];
+                for (_, name) in parts.into_iter().filter(|(present, _)| *present) {
+                    let line = format!("public import {}.{name}{suffix}\n", external.root.module());
+                    if imports.insert(line.clone()) {
+                        out.push_str(&line);
+                    }
+                    packages.push(external);
+                }
+            } else if self.parts.contains_key(id) {
+                out.push_str(&library.import(&format!("{}{suffix}", self.owner(id))));
+            }
+        }
+        (out, open_commands(packages.into_iter()))
+    }
+
+    /// Import of the module `id`, or of its equations.
+    fn module_import(&self, library: &Library<'_>, id: &str, suffix: &str) -> String {
+        self.external(id).map_or_else(
+            || library.import(&format!("{}{suffix}", self.owner(id))),
+            |(external, module)| {
+                let root = external.root.module();
+                format!("public import {root}.{}{suffix}\n", module.name)
+            },
+        )
+    }
+
+    /// The root module and every module below it.
+    pub fn sources(&self, core: &CoreProgram) -> Vec<EmittedFile> {
+        let inline = LeanLayout::default();
+        let root = self.layout.unwrap_or(&inline).root();
+        let mut library = Library {
+            root,
+            files: Vec::new(),
+        };
+        let mut facade = format!("module\n{}", library.import("Types"));
         let mut reachable = BTreeMap::<&str, BTreeSet<&str>>::new();
+        reachable.insert("", self.shared_imports.iter().map(String::as_str).collect());
         for m in &core.modules {
             let mut deps = BTreeSet::from([""]);
             for dep in &m.imports {
@@ -395,53 +562,42 @@ impl Project {
             }
             reachable.insert(&m.id, deps);
         }
-
-        let owner = |id: &str| {
-            if id.is_empty() {
-                "Types"
-            } else {
-                self.names[id].as_str()
-            }
+        let reached = |id: &str| reachable.get(id).into_iter().flatten().copied();
+        let opens = |id: &str| {
+            open_commands(reached(id).filter_map(|dep| Some(self.external(dep)?.0)))
         };
+
         for (id, parts) in &self.parts {
-            let name = owner(id);
-            for (suffix, body) in [
-                ("Decls", &parts.decls),
-                ("Cmp", &parts.cmp),
-                ("Canon", &parts.canon),
-            ] {
+            if self.external(id).is_some() {
+                continue;
+            }
+            let name = self.owner(id);
+            for (suffix, body) in TYPE_PARTS.into_iter().zip([&parts.decls, &parts.cmp, &parts.canon])
+            {
                 let mut imports = if suffix == "Decls" {
-                    "public import KayoPrelude\n".into()
+                    "public import KayoPrelude\n".to_owned()
                 } else {
-                    format!("public import Spec.{name}Decls\n")
+                    library.import(&format!("{name}Decls"))
                 };
-                for &dep in reachable.get(id.as_str()).into_iter().flatten() {
-                    if self.parts.contains_key(dep) {
-                        let _ = writeln!(imports, "public import Spec.{}{suffix}", owner(dep));
-                    }
-                }
-                add(
-                    &format!("Spec/{name}{suffix}.lean"),
-                    module(&imports, body, true),
-                );
+                let (deps, opens) = self.type_imports(&library, suffix, reached(id));
+                imports.push_str(&deps);
+                library.add(&format!("{name}{suffix}"), &imports, &opens, body, true);
             }
         }
-        let shard_imports = |id: &str| {
-            let mut shard_lines = String::new();
-            if self.parts.contains_key(id) {
-                for suffix in ["Decls", "Cmp", "Canon"] {
-                    let _ = writeln!(shard_lines, "public import Spec.{}{suffix}", owner(id));
-                }
-            }
-            shard_lines
+        let own_parts = |library: &Library<'_>, id: &str| {
+            let suffixes = TYPE_PARTS.iter().filter(|_| self.parts.contains_key(id));
+            suffixes.fold(String::new(), |mut out, suffix| {
+                out.push_str(&library.import(&format!("{}{suffix}", self.owner(id))));
+                out
+            })
         };
-        let root_imports = format!("public import KayoPrelude\n{}", shard_imports(""));
-        add(
-            "Spec/Types.lean",
-            module(&root_imports, &self.shared, true),
-        );
+        let mut shared = format!("public import KayoPrelude\n{}", own_parts(&library, ""));
+        for id in &self.shared_imports {
+            shared.push_str(&self.module_import(&library, id, ""));
+        }
+        library.add("Types", &shared, &opens(""), &self.shared, true);
         for (id, name) in &self.names {
-            let mut imports = shard_imports(id);
+            let mut imports = own_parts(&library, id);
             let body = self.files.get(id).map_or("", String::as_str);
             let deps = core
                 .modules
@@ -449,10 +605,12 @@ impl Project {
                 .find(|m| &m.id == id)
                 .map_or(&[][..], |m| &m.imports[..]);
             if imports.is_empty() || !body.is_empty() || !deps.is_empty() {
-                imports.push_str("public import Spec.Types\n");
+                imports.push_str(&library.import("Types"));
             }
-            for dep in deps.iter().filter_map(|dep| self.names.get(dep)) {
-                let _ = writeln!(imports, "public import Spec.{dep}");
+            for dep in deps {
+                if self.names.contains_key(dep) || self.external(dep).is_some() {
+                    imports.push_str(&self.module_import(&library, dep, ""));
+                }
             }
             let expose = !core
                 .grammars
@@ -462,20 +620,28 @@ impl Project {
                     .pub_decls
                     .iter()
                     .any(|(ns, n)| self.owners.get(*ns, n) == Some(id));
-            add(&format!("Spec/{name}.lean"), module(&imports, body, expose));
-            let _ = writeln!(facade, "public import Spec.{name}");
+            library.add(name, &imports, &opens(id), body, expose);
+            facade.push_str(&library.import(name));
             if let Some(units) = self.equations.get(id) {
                 let mut deps = String::new();
-                for &dep in reachable.get(id.as_str()).into_iter().flatten() {
-                    if self.equations.contains_key(dep) {
-                        let _ = writeln!(deps, "public import Spec.{}Eqns", owner(dep));
+                for dep in reached(id) {
+                    let present = self
+                        .external(dep)
+                        .map_or_else(|| self.equations.contains_key(dep), |(_, m)| m.equations);
+                    if present {
+                        deps.push_str(&self.module_import(&library, dep, "Eqns"));
                     }
                 }
-                equation_modules(name, &deps, units, &mut add);
-                let _ = writeln!(facade, "public import Spec.{name}Eqns");
+                library.add_equations(name, &deps, &opens(id), units);
+                facade.push_str(&library.import(&format!("{name}Eqns")));
             }
         }
-        add("Spec.lean", facade);
+        let mut files = library.files;
+        files.push(EmittedFile {
+            path: format!("{}.lean", root.module()),
+            contents: facade,
+        });
+        files
     }
 }
 
@@ -504,12 +670,17 @@ fn qualified(name: &str) -> bool {
     })
 }
 
-fn emit_law_aliases(core: &CoreProgram, mapping: ProofMap) -> Result<String, LangError> {
+fn emit_law_aliases(
+    core: &CoreProgram,
+    root: &SpecRoot,
+    mapping: ProofMap,
+) -> Result<EmittedFile, LangError> {
     let ns = mapping.namespace;
-    if !qualified(&ns) || matches!(ns.split('.').next(), Some("KayoSpec" | "Spec")) {
+    let generated = |name: &str| name.split('.').next() == Some(root.module());
+    if !qualified(&ns) || generated(&ns) || ns.split('.').next() == Some("KayoSpec") {
         return Err(backend_error(&"invalid proof namespace"));
     }
-    let mut imports = BTreeSet::from(["Spec.Main".to_owned()]);
+    let mut imports = BTreeSet::from([format!("{}.Main", root.module())]);
     let mut proofs = BTreeMap::new();
     for alias in mapping.proof {
         let leaf = format!("law_{}", alias.law);
@@ -517,7 +688,7 @@ fn emit_law_aliases(core: &CoreProgram, mapping: ProofMap) -> Result<String, Lan
             || !qualified(&leaf)
             || !qualified(&alias.module)
             || !qualified(&alias.theorem)
-            || matches!(alias.module.split('.').next(), Some("Spec"))
+            || generated(&alias.module)
             || alias.module == format!("{ns}.LawAliases")
             || alias.theorem == format!("{ns}.{leaf}")
             || alias.theorem == leaf
@@ -538,11 +709,22 @@ fn emit_law_aliases(core: &CoreProgram, mapping: ProofMap) -> Result<String, Lan
     for (leaf, theorem) in proofs {
         let _ = writeln!(
             out,
-            "\ntheorem {leaf} :\n    KayoSpec.{leaf} :=\n  {theorem}"
+            "\ntheorem {leaf} :\n    {}.{leaf} :=\n  {theorem}",
+            root.namespace()
         );
     }
     let _ = writeln!(out, "\nend {ns}");
-    Ok(out)
+    Ok(EmittedFile {
+        path: format!("{}/LawAliases.lean", ns.replace('.', "/")),
+        contents: out,
+    })
+}
+
+/// Whether `path` is a module directly below the library root `root`.
+fn is_generated_module(root: &SpecRoot, path: &str) -> bool {
+    path.strip_prefix(root.module())
+        .and_then(|rest| rest.strip_prefix('/')?.strip_suffix(".lean"))
+        .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 impl LeanBackend {
@@ -554,45 +736,59 @@ impl LeanBackend {
         core: &CoreProgram,
         prelude_path: &Path,
     ) -> Result<BackendOutput, LangError> {
+        Self::emit_package(core, &SpecRoot::default(), prelude_path)
+    }
+
+    /// Construct a pinned Lake package whose library `root` contains every dependency.
+    ///
+    /// # Errors
+    /// Returns an error if the dependency cannot be resolved.
+    pub fn emit_package(
+        core: &CoreProgram,
+        root: &SpecRoot,
+        prelude_path: &Path,
+    ) -> Result<BackendOutput, LangError> {
         let path = prelude_path.canonicalize().map_err(|e| backend_error(&e))?;
         let dep = lean_str_lit(
             path.to_str()
                 .ok_or_else(|| backend_error(&"non-UTF8 prelude path"))?,
         );
-        let mut project = Project::new(core);
-        let support =
-            check_lean_support(core, LeanProfile::Exec).map_err(LeanUnsupported::into_error)?;
-        emit_world(&mut project, core, &support)?;
-        emit_lean_test_main(
-            project.files.entry(project.main.clone()).or_default(),
-            core,
-            &support.types,
-        );
-        let mut files = vec![];
-        let mut add = |path: &str, contents: String| {
-            files.push(EmittedFile {
-                path: path.to_owned(),
-                contents,
-            });
-        };
-        add("lean-toolchain", format!("{TOOLCHAIN}\n"));
-        add(
-            "lakefile.lean",
-            format!(
-                r#"import Lake
+        let mut files = vec![
+            EmittedFile {
+                path: "lean-toolchain".to_owned(),
+                contents: format!("{TOOLCHAIN}\n"),
+            },
+            EmittedFile {
+                path: "lakefile.lean".to_owned(),
+                contents: format!(
+                    r#"import Lake
 open Lake DSL
 package «kayo-spec»
 require «kayo-prelude» from {dep}
 
-@[default_target] lean_lib Spec where
+@[default_target] lean_lib {root} where
   roots := match get_config? sources with
     | some s => (s.splitOn ",").toArray.map String.toName
-    | none => #[`Spec]
+    | none => #[`{root}]
   leanOptions := if (get_config? heartbeats).isSome then #[⟨`profiler, true⟩, ⟨`Elab.async, false⟩] else #[]
-"#
-            ),
-        );
-        project.assemble(core, add);
+"#,
+                    root = root.module()
+                ),
+            },
+        ];
+        files.extend(Self::emit_library(core, &LeanLayout::inline(root.clone()))?.files);
+        Ok(BackendOutput { files })
+    }
+
+    /// Construct the generated library of an existing Lake package.
+    ///
+    /// # Errors
+    /// Fails for an unsupported program and for a declaration that an imported package lacks.
+    pub fn emit_library(
+        core: &CoreProgram,
+        layout: &LeanLayout,
+    ) -> Result<BackendOutput, LangError> {
+        let files = Project::emit(core, layout)?.sources(core);
         Ok(BackendOutput { files })
     }
 
@@ -605,35 +801,72 @@ require «kayo-prelude» from {dep}
         out_dir: &Path,
         prelude_path: &Path,
     ) -> Result<usize, LangError> {
-        let mut output = Self::emit_modular(core, prelude_path)?;
+        Self::write_package(core, &SpecRoot::default(), out_dir, prelude_path)
+    }
+
+    /// Write a Lake package whose library is `root`. See [`Self::write_modular_project`].
+    ///
+    /// # Errors
+    /// Returns generation and filesystem errors.
+    pub fn write_package(
+        core: &CoreProgram,
+        root: &SpecRoot,
+        out_dir: &Path,
+        prelude_path: &Path,
+    ) -> Result<usize, LangError> {
+        let output = Self::emit_package(core, root, prelude_path)?;
+        Self::write_with_aliases(core, root, output, out_dir)
+    }
+
+    /// Write the generated library `root` of the existing Lake package `dir`, which imports the
+    /// Kayo dependencies whose Lean packages the Lake configuration of `dir` requires.
+    ///
+    /// # Errors
+    /// Returns layout, generation and filesystem errors.
+    pub fn write_library(
+        core: &CoreProgram,
+        root: SpecRoot,
+        dir: &Path,
+    ) -> Result<usize, LangError> {
+        let layout = LeanLayout::for_package(core, root, dir)?;
+        let output = Self::emit_library(core, &layout)?;
+        Self::write_with_aliases(core, layout.root(), output, dir)
+    }
+
+    fn write_with_aliases(
+        core: &CoreProgram,
+        root: &SpecRoot,
+        mut output: BackendOutput,
+        out_dir: &Path,
+    ) -> Result<usize, LangError> {
         if let Some(path) = kayo_process::env_config::lean_law_aliases() {
             let source = fs::read_to_string(path).map_err(|e| backend_error(&e))?;
             let mapping = toml::from_str(&source).map_err(|e| backend_error(&e))?;
-            output.files.push(EmittedFile {
-                path: ".kayo-law-aliases".into(),
-                contents: emit_law_aliases(core, mapping)?,
-            });
+            output.files.push(emit_law_aliases(core, root, mapping)?);
         }
-        Self::write_project(output, out_dir)
+        Self::write_project(output, root, out_dir)
     }
 
-    pub(super) fn write_project(output: BackendOutput, out_dir: &Path) -> Result<usize, LangError> {
-        fs::create_dir_all(out_dir.join("Spec")).map_err(|e| backend_error(&e))?;
+    pub(super) fn write_project(
+        output: BackendOutput,
+        root: &SpecRoot,
+        out_dir: &Path,
+    ) -> Result<usize, LangError> {
         let mut changed = 0;
-        let manifest = out_dir.join(".kayo-generated");
+        let manifest = out_dir.join(root.module()).join(GENERATED);
         let generated = output
             .files
             .iter()
-            .filter_map(|file| {
-                let name = file.path.strip_prefix("Spec/")?.strip_suffix(".lean")?;
-                (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric()))
-                    .then(|| file.path.clone())
-            })
+            .filter(|file| is_generated_module(root, &file.path))
+            .map(|file| file.path.clone())
             .collect::<BTreeSet<_>>();
         for file in output.files {
             let path = out_dir.join(file.path);
             if fs::read(&path).is_ok_and(|b| b == file.contents.as_bytes()) {
                 continue;
+            }
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| backend_error(&e))?;
             }
             fs::write(path, file.contents).map_err(|e| backend_error(&e))?;
             changed += 1;
@@ -644,13 +877,7 @@ require «kayo-prelude» from {dep}
             Err(e) => return Err(backend_error(&e)),
         };
         for path in old.lines() {
-            if !generated.contains(path)
-                && let Some(name) = path
-                    .strip_prefix("Spec/")
-                    .and_then(|s| s.strip_suffix(".lean"))
-                && !name.is_empty()
-                && name.bytes().all(|b| b.is_ascii_alphanumeric())
-            {
+            if !generated.contains(path) && is_generated_module(root, path) {
                 match fs::remove_file(out_dir.join(path)) {
                     Ok(()) => changed += 1,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -729,9 +956,13 @@ mod tests {
 
     fn emitted(units: &[EquationUnit]) -> BTreeMap<String, String> {
         let mut files = BTreeMap::new();
-        equation_modules("Owner", "", units, &mut |path, contents| {
-            files.insert(path.to_owned(), contents);
-        });
+        let root = SpecRoot::default();
+        let mut library = Library {
+            root: &root,
+            files: vec![],
+        };
+        library.add_equations("Owner", "", "", units);
+        files.extend(library.files.into_iter().map(|f| (f.path, f.contents)));
         files
     }
 
@@ -1111,34 +1342,6 @@ test t { 0 }",
     }
 
     #[test]
-    fn relocated_ir_must_not_reintroduce_the_language_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
-        LeanBackend::write_project(ir_package(), &dir.join(".lake/generated/IrSpec")).unwrap();
-        let status = kayo_process::ProcessSpec::new("bash")
-            .current_dir(dir)
-            .env("KAYO", "true")
-            .args(["-euc", r#"source "$1"; emit fixture IrSpec"#, "test"])
-            .arg(root().join("semantics/emit-lean.sh"))
-            .run()
-            .unwrap();
-        assert!(
-            status.success(),
-            "{}",
-            String::from_utf8_lossy(&status.stderr)
-        );
-        let facade = fs::read_to_string(dir.join("IrSpec.lean")).unwrap();
-        let independent = |s: &str| {
-            s.contains("public import IrSpec.CoreAst") && !s.contains("public import Spec.")
-        };
-        assert!(independent(&facade));
-        assert!(!independent(&facade.replace("IrSpec.", "Spec.")));
-        let types = fs::read_to_string(dir.join("IrSpec/Types.lean")).unwrap();
-        assert!(types.contains("namespace KayoSpec.IrSpec\n"));
-        assert!(!types.contains("namespace KayoSpec\n"));
-    }
-
-    #[test]
     fn removes_only_manifest_owned_shards() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1153,6 +1356,7 @@ test t { 0 }",
                         })
                         .collect(),
                 },
+                &SpecRoot::default(),
                 dir,
             )
             .unwrap()
@@ -1176,11 +1380,13 @@ test t { 0 }",
         let emit = |proof| {
             emit_law_aliases(
                 &core,
+                &SpecRoot::default(),
                 ProofMap {
                     namespace: "Proofs".into(),
                     proof,
                 },
             )
+            .map(|file| file.contents)
         };
         let good = || mapping("Proofs.Arithmetic", "Proofs.good");
         assert!(

@@ -5,7 +5,7 @@ use super::{
     AuditSettings, AxisScore, GapItem, GapSeverity, ProofAuditSummary, review::ReviewLedger,
 };
 use crate::lang::{
-    backend::lean::{LeanBackend, audit, obligations},
+    backend::lean::{LeanBackend, LeanLayout, SpecRoot, audit, obligations},
     cache::{
         ArtifactCache, CacheKey, LeanPackageAuditKey, load_outcome_record, store_outcome_record,
     },
@@ -15,7 +15,7 @@ use crate::lang::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 macro_rules! policy {
@@ -128,92 +128,29 @@ impl AuditSettings {
     }
 }
 
-fn relocate_generated_lean(spec_mod: &str, src: &str) -> String {
-    let mut out = String::with_capacity(src.len() + 64);
-    for segment in src.split_inclusive('\n') {
-        let (line, nl) = segment
-            .strip_suffix('\n')
-            .map_or((segment, ""), |l| (l, "\n"));
-        if let Some(rest) = line.strip_prefix("public import Spec.") {
-            out.push_str("public import ");
-            out.push_str(spec_mod);
-            out.push('.');
-            out.push_str(rest);
-        } else if line == "namespace KayoSpec" {
-            out.push_str("namespace KayoSpec.");
-            out.push_str(spec_mod);
-        } else if line == "end KayoSpec" {
-            out.push_str("end KayoSpec.");
-            out.push_str(spec_mod);
-        } else {
-            out.push_str(&replace_out_to_rule(line));
-        }
-        out.push_str(nl);
-    }
-    out
-}
-
-fn replace_out_to_rule(line: &str) -> String {
-    const NEEDLE: &str = "out.toRule";
-    if !line.contains(NEEDLE) {
-        return line.to_owned();
-    }
-    let bytes = line.as_bytes();
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut out = String::with_capacity(line.len() + 16);
-    let mut pos = 0;
-    while let Some(rel) = line[pos..].find(NEEDLE) {
-        let start = pos + rel;
-        let end = start + NEEDLE.len();
-        let left_ok = start == 0 || !is_word(bytes[start - 1]);
-        let right_ok = end == bytes.len() || !is_word(bytes[end]);
-        out.push_str(&line[pos..start]);
-        if left_ok && right_ok {
-            out.push_str("(KayoStepOut.toRule out)");
-        } else {
-            out.push_str(NEEDLE);
-        }
-        pos = end;
-    }
-    out.push_str(&line[pos..]);
-    out
-}
+const NO_PROOF_PACKAGE: &str = "missing Lean proof package (lean/)";
 
 fn check_sources(
     dir: &Path,
     generated: &crate::lang::backend::BackendOutput,
 ) -> Result<(), String> {
-    let (spec_mod, _) = audit::detect_spec_root(dir);
     for file in &generated.files {
-        if Path::new(&file.path)
-            .extension()
-            .is_some_and(|ext| ext == "lean")
-            && file.path != "lakefile.lean"
-        {
-            let (dest_path, expected) = if spec_mod == "Spec" {
-                (file.path.clone(), file.contents.clone())
-            } else if let Some(rest) = file.path.strip_prefix("Spec") {
-                (
-                    format!("{spec_mod}{rest}"),
-                    relocate_generated_lean(&spec_mod, &file.contents),
-                )
-            } else {
-                (file.path.clone(), file.contents.clone())
-            };
-            if std::fs::read_to_string(dir.join(&dest_path)).as_ref().ok() != Some(&expected) {
-                return Err(format!("missing or stale generated module {dest_path}"));
-            }
+        if std::fs::read_to_string(dir.join(&file.path)).as_ref().ok() != Some(&file.contents) {
+            return Err(format!("missing or stale generated module {}", file.path));
         }
     }
     Ok(())
 }
 
-fn generated_package(core: &CoreProgram) -> Result<crate::lang::backend::BackendOutput, String> {
-    kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
-        .ok_or_else(|| {
-            "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".to_owned()
-        })
-        .and_then(|prelude| LeanBackend::emit_modular(core, &prelude).map_err(|e| e.to_string()))
+/// The generated library of `core` in the proof package `dir`.
+fn generated_library(
+    core: &CoreProgram,
+    dir: &Path,
+) -> Result<crate::lang::backend::BackendOutput, String> {
+    let root = SpecRoot::detect(dir).unwrap_or_default();
+    LeanLayout::for_package(core, root, dir)
+        .and_then(|layout| LeanBackend::emit_library(core, &layout))
+        .map_err(|e| e.to_string())
 }
 
 pub(super) struct LiveAudit {
@@ -259,7 +196,7 @@ fn live_audit_with(
     run_audit: impl FnOnce() -> Result<audit::AuditSummary, String>,
 ) -> Result<LiveAudit, String> {
     let digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
-    let generated = generated_package(core)?;
+    let generated = generated_library(core, dir)?;
     check_sources(dir, &generated)?;
     // The empty statement set claims no discharged law, so `Assertions::verify` still has to
     // discharge every pending one.
@@ -285,6 +222,7 @@ fn live_audit_with(
 pub(super) struct Assertions {
     pub(super) live: Option<Result<LiveAudit, String>>,
     pub(super) paranoid: bool,
+    proof_dir: Option<PathBuf>,
     rows: Vec<SpecProperty>,
     unchecked_laws: usize,
     unchecked_bounds: bool,
@@ -301,9 +239,11 @@ pub(super) struct Assertions {
 }
 
 impl Assertions {
-    pub(super) fn with_paranoid(paranoid: bool) -> Self {
+    /// Assertions about the specification whose Lean proof package is `proof_dir`.
+    pub(super) fn new(paranoid: bool, proof_dir: Option<PathBuf>) -> Self {
         Self {
             paranoid,
+            proof_dir,
             ..Self::default()
         }
     }
@@ -319,7 +259,10 @@ impl Assertions {
         if s.lean_proofs == LeanProofsRequirement::Verified
             || (s.laws == LawsRequirement::AllProved && proofs.laws_unknown > 0)
         {
-            let generated = generated_package(core);
+            let generated = self.proof_dir.as_deref().map_or_else(
+                || Err(NO_PROOF_PACKAGE.to_owned()),
+                |dir| generated_library(core, dir),
+            );
             self.packages
                 .push((id.to_owned(), core.semantic_digest.clone(), generated));
             for law in &core.laws {
@@ -782,6 +725,10 @@ impl Assertions {
                     let fallback = format!("KayoSpec.{}", theorem.theorem_name);
                     summary.theorem_names.binary_search(&primary).is_ok()
                         || summary.theorem_names.binary_search(&fallback).is_ok()
+                        || summary
+                            .dependency_theorems
+                            .iter()
+                            .any(|name| is_library_theorem(name, &theorem.theorem_name))
                 });
                 theorem.status = if theorem.zero_sorry {
                     "proved"
@@ -857,7 +804,7 @@ impl Assertions {
         kore_lean_roots: &[String],
         cache: Option<&dyn ArtifactCache>,
     ) -> Result<(audit::AuditSummary, BTreeMap<String, String>), String> {
-        let dir = dir.ok_or("missing Lean proof package (lean/)")?;
+        let dir = dir.ok_or(NO_PROOF_PACKAGE)?;
         let [(_, _digest, package)] = self.packages.as_slice() else {
             return Err("expected one sealed specification per Lean package".into());
         };
@@ -1119,6 +1066,13 @@ impl<'a> ProofCache<'a> {
     }
 }
 
+/// Whether `name` is the theorem `theorem` in the namespace of a generated library.
+fn is_library_theorem(name: &str, theorem: &str) -> bool {
+    name.strip_prefix("KayoSpec.").is_some_and(|name| {
+        name == theorem || name.split_once('.').is_some_and(|(_, rest)| rest == theorem)
+    })
+}
+
 /// Why the package in `dir` cannot grant `lean_kore_equiv_roots`, whatever proofs the audit runs.
 fn refused_kore_lean_root(s: &AuditSettings, dir: Option<&Path>) -> Option<String> {
     let dir = dir.filter(|_| !s.lean_kore_equiv_roots.is_empty())?;
@@ -1323,6 +1277,7 @@ mod tests {
             modules: 1,
             theorems: 1,
             theorem_names: vec!["Proof".into()],
+            dependency_theorems: vec![],
             summary_line: String::new(),
         };
         store_outcome_record(&cache, &opt_out.key, &false);
@@ -1365,6 +1320,7 @@ mod tests {
             modules: 1,
             theorems: 1,
             theorem_names: vec!["Proof".into()],
+            dependency_theorems: vec![],
             summary_line: String::new(),
         };
         default_kernels.store(&summary, &BTreeMap::new());
@@ -1477,6 +1433,16 @@ mod tests {
         assert!(load(isolated).is_none());
     }
 
+    #[test]
+    fn library_theorems_are_matched_by_their_whole_name() {
+        for name in ["KayoSpec.f_fuel_mono", "KayoSpec.LibSpec.f_fuel_mono"] {
+            assert!(is_library_theorem(name, "f_fuel_mono"), "{name}");
+        }
+        for name in ["LibProofs.f_fuel_mono", "KayoSpec.A.B.f_fuel_mono", "KayoSpec.A.gf_fuel_mono"] {
+            assert!(!is_library_theorem(name, "f_fuel_mono"), "{name}");
+        }
+    }
+
     fn accepted(policy: ProofPolicy<'_>) -> audit::AuditSummary {
         audit::AuditSummary {
             judgement: "accepted".into(),
@@ -1487,6 +1453,7 @@ mod tests {
             modules: 1,
             theorems: 1,
             theorem_names: vec!["Proof".into()],
+            dependency_theorems: vec![],
             summary_line: String::new(),
         }
     }

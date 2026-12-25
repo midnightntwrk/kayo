@@ -1052,7 +1052,7 @@ pub(super) fn emit_structural_group(
 }
 
 fn emit_fn_group(
-    project: &mut Project,
+    project: &mut Project<'_>,
     core: &CoreProgram,
     t: &TypeCtx,
     math: &TypeCtx,
@@ -1086,7 +1086,7 @@ fn emit_fn_group(
 }
 
 pub(super) fn emit_lean_fns_topo(
-    project: &mut Project,
+    project: &mut Project<'_>,
     core: &CoreProgram,
     t: &TypeCtx,
     deferred_consts: &BTreeSet<&str>,
