@@ -265,8 +265,8 @@ fn emit_reduction_lambda(cfg: &CfgGrammar, pool: &ValueTypePool, p: &CfgProd) ->
     };
     let (mut slots, term) = match &p.action {
         CfgAction::Accept => return "fun xs => xs.head?".to_owned(),
-        CfgAction::OptNone => (vec![], "none".into()),
-        CfgAction::OptSome => (vec![0], format!("some {}", slot_val(0))),
+        CfgAction::OptNone => (vec![], "Option.none".into()),
+        CfgAction::OptSome => (vec![0], format!("Option.some {}", slot_val(0))),
         CfgAction::ListEmpty => (vec![], "[]".into()),
         CfgAction::ListSingle => (vec![0], format!("[{}]", slot_val(0))),
         CfgAction::ListPush => (vec![0, 1], format!("{} :: v0", slot_val(1))),
@@ -299,7 +299,7 @@ fn emit_reduction_lambda(cfg: &CfgGrammar, pool: &ValueTypePool, p: &CfgProd) ->
     slots.dedup();
     let lhs_ctor = pool.ctor(CfgSym::NonTerm(p.lhs));
     if slots.is_empty() {
-        return format!("fun _ => some (.v{lhs_ctor} ({term}))");
+        return format!("fun _ => Option.some (.v{lhs_ctor} ({term}))");
     }
     let mut body = String::from("fun xs => do ");
     for slot in slots {
