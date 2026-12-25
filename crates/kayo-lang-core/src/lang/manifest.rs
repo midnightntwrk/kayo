@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Pure `kayo.toml` package manifest parser (zero WASM/hook runtime dependencies).
 
+use crate::lang::LoadMode;
 use crate::lang::span::LangError;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -18,6 +19,10 @@ struct RawKayoManifest {
     grammar: Vec<RawKayoGrammarDecl>,
     #[serde(default)]
     dependencies: BTreeMap<String, RawDepSpec>,
+    #[serde(default, rename = "dev-dependencies")]
+    dev_dependencies: BTreeMap<String, RawDepSpec>,
+    #[serde(default)]
+    tools: BTreeMap<String, PathBuf>,
     #[serde(default)]
     ide: Option<RawIdeSection>,
 }
@@ -199,6 +204,63 @@ fn ide_manifest_spec(section: RawIdeSection) -> IdeManifestSpec {
     }
 }
 
+fn parse_dep_section(
+    raw: BTreeMap<String, RawDepSpec>,
+    section: &'static str,
+    manifest_display: &str,
+    idents: &mut BTreeMap<String, (String, &'static str)>,
+) -> Result<BTreeMap<String, DepSpec>, LangError> {
+    let dep_error = |detail: String| LangError::Io {
+        context: format!("{manifest_display} [{section}]"),
+        detail,
+    };
+    let mut out = BTreeMap::new();
+    for (name, raw_spec) in raw {
+        let spec = match raw_spec {
+            RawDepSpec::Version(version) => DepSpec {
+                version: Some(version),
+                ..DepSpec::default()
+            },
+            RawDepSpec::Table(t) => DepSpec {
+                package: t.package,
+                path: t.path,
+                version: t.version,
+                rev: t.rev,
+            },
+        };
+        let ident = import_ident(&name);
+        if !is_ident(&ident) {
+            return Err(dep_error(format!(
+                "dependency key `{name}` is not importable: its identifier form `{ident}` \
+                 must match `[a-zA-Z_][a-zA-Z0-9_]*`"
+            )));
+        }
+        if let Some(package) = &spec.package
+            && !is_ident(&import_ident(package))
+        {
+            return Err(dep_error(format!(
+                "dependency `{name}` names package `{package}`, whose identifier form `{}` \
+                 must match `[a-zA-Z_][a-zA-Z0-9_]*`",
+                import_ident(package)
+            )));
+        }
+        if let Some((prior, prior_section)) = idents.insert(ident.clone(), (name.clone(), section))
+        {
+            let detail = if prior_section == section {
+                format!("{section} `{prior}` and `{name}` are both imported as `{ident}`")
+            } else {
+                format!(
+                    "dependency `{prior}` in [{prior_section}] and dev-dependency `{name}` in \
+                     [{section}] are both imported as `{ident}`"
+                )
+            };
+            return Err(dep_error(detail));
+        }
+        out.insert(name, spec);
+    }
+    Ok(out)
+}
+
 /// Parsed `kayo.toml` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KayoManifest {
@@ -227,6 +289,10 @@ pub struct KayoManifest {
     pub grammars: Vec<GrammarManifestDecl>,
     /// Package dependencies (`[dependencies]`) importable as `import pkg::mod::{..};`.
     pub dependencies: BTreeMap<String, DepSpec>,
+    /// Tool-only dependencies (`[dev-dependencies]`), available only in [`LoadMode::Tool`].
+    pub dev_dependencies: BTreeMap<String, DepSpec>,
+    /// Named tool entry points (`[tools]`, e.g. `ide = "tools/ide.kayo"`).
+    pub tools: BTreeMap<String, PathBuf>,
     /// Optional IDE semantic provider configuration (`[ide]`).
     pub ide: Option<IdeManifestSpec>,
 }
@@ -291,48 +357,20 @@ impl KayoManifest {
                     .collect(),
             })
             .collect();
-        let mut dependencies = BTreeMap::new();
-        let mut idents: BTreeMap<String, String> = BTreeMap::new();
-        let dep_error = |detail: String| LangError::Io {
-            context: format!("{} [dependencies]", root_dir.join("kayo.toml").display()),
-            detail,
-        };
-        for (name, spec) in raw.dependencies {
-            let spec = match spec {
-                RawDepSpec::Version(version) => DepSpec {
-                    version: Some(version),
-                    ..DepSpec::default()
-                },
-                RawDepSpec::Table(t) => DepSpec {
-                    package: t.package,
-                    path: t.path,
-                    version: t.version,
-                    rev: t.rev,
-                },
-            };
-            let ident = import_ident(&name);
-            if !is_ident(&ident) {
-                return Err(dep_error(format!(
-                    "dependency key `{name}` is not importable: its identifier form `{ident}` \
-                     must match `[a-zA-Z_][a-zA-Z0-9_]*`"
-                )));
-            }
-            if let Some(package) = &spec.package
-                && !is_ident(&import_ident(package))
-            {
-                return Err(dep_error(format!(
-                    "dependency `{name}` names package `{package}`, whose identifier form `{}` \
-                     must match `[a-zA-Z_][a-zA-Z0-9_]*`",
-                    import_ident(package)
-                )));
-            }
-            if let Some(prior) = idents.insert(ident.clone(), name.clone()) {
-                return Err(dep_error(format!(
-                    "dependencies `{prior}` and `{name}` are both imported as `{ident}`"
-                )));
-            }
-            dependencies.insert(name, spec);
-        }
+        let mut idents: BTreeMap<String, (String, &'static str)> = BTreeMap::new();
+        let manifest_display = root_dir.join("kayo.toml").display().to_string();
+        let dependencies = parse_dep_section(
+            raw.dependencies,
+            "dependencies",
+            &manifest_display,
+            &mut idents,
+        )?;
+        let dev_dependencies = parse_dep_section(
+            raw.dev_dependencies,
+            "dev-dependencies",
+            &manifest_display,
+            &mut idents,
+        )?;
         let ide_entry = raw.ide.as_ref().and_then(|section| section.entry.clone());
         let ide = raw.ide.map(ide_manifest_spec);
         Ok(Self {
@@ -347,6 +385,8 @@ impl KayoManifest {
             ordered_pairs: raw.check.ordered_pairs,
             grammars,
             dependencies,
+            dev_dependencies,
+            tools: raw.tools,
             ide,
         })
     }
@@ -358,6 +398,13 @@ impl KayoManifest {
         Some(self.root_dir.join(path))
     }
 
+    /// Source directory of dev-dependency `name`, resolved against [`Self::root_dir`].
+    #[must_use]
+    pub fn dev_dependency_dir(&self, name: &str) -> Option<PathBuf> {
+        let path = self.dev_dependencies.get(name)?.path.as_ref()?;
+        Some(self.root_dir.join(path))
+    }
+
     /// Dependency key imported as `ident` (`kayo_regex` names the key `kayo-regex`).
     #[must_use]
     pub fn dependency_key(&self, ident: &str) -> Option<&str> {
@@ -365,6 +412,30 @@ impl KayoManifest {
             .keys()
             .find(|key| import_ident(key) == ident)
             .map(String::as_str)
+    }
+
+    /// Dev-dependency key imported as `ident` (`kayo_ide` names the key `kayo-ide`).
+    #[must_use]
+    pub fn dev_dependency_key(&self, ident: &str) -> Option<&str> {
+        self.dev_dependencies
+            .keys()
+            .find(|key| import_ident(key) == ident)
+            .map(String::as_str)
+    }
+
+    /// Resolved path to the named tool entry declared under `[tools]`.
+    #[must_use]
+    pub fn tool_entry_path(&self, name: &str) -> Option<PathBuf> {
+        self.tools.get(name).map(|p| self.root_dir.join(p))
+    }
+
+    /// Every `(tool_name, resolved_entry_path)` declared under `[tools]`, in deterministic order.
+    #[must_use]
+    pub fn tool_entries(&self) -> Vec<(String, PathBuf)> {
+        self.tools
+            .iter()
+            .map(|(name, p)| (name.clone(), self.root_dir.join(p)))
+            .collect()
     }
 
     /// Directory holding this package's modules (the directory of [`Self::entry_path`]).
@@ -522,7 +593,19 @@ impl KayoWorkspace {
     /// Returns [`WorkspaceError`] on a dependency cycle, a non-`path` source, a package-name
     /// mismatch or conflict, or an unreadable dependency manifest.
     pub fn load(root: KayoManifest) -> Result<Self, WorkspaceError> {
-        Self::load_confined(root, None)
+        Self::load_confined_with_mode(root, None, LoadMode::World1)
+    }
+
+    /// Resolves dependencies of `root` according to `mode`: [`LoadMode::World1`] loads only
+    /// `[dependencies]`; [`LoadMode::Tool`] additionally loads the root package's
+    /// `[dev-dependencies]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] on a dependency cycle, a non-`path` source, a package-name
+    /// mismatch or conflict, duplicate dependency aliases, or an unreadable dependency manifest.
+    pub fn load_with_mode(root: KayoManifest, mode: LoadMode) -> Result<Self, WorkspaceError> {
+        Self::load_confined_with_mode(root, None, mode)
     }
 
     /// Same as [`Self::load`], rejecting any dependency directory, manifest, or entry path whose
@@ -535,6 +618,23 @@ impl KayoWorkspace {
     pub fn load_confined(
         root: KayoManifest,
         confined_root: Option<&Path>,
+    ) -> Result<Self, WorkspaceError> {
+        Self::load_confined_with_mode(root, confined_root, LoadMode::World1)
+    }
+
+    /// Same as [`Self::load_confined`], selecting [`LoadMode::World1`] (`[dependencies]` only) or
+    /// [`LoadMode::Tool`] (root `[dependencies]` + `[dev-dependencies]`; transitive dependencies
+    /// always use only their own `[dependencies]`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] on confinement escape, dependency cycle, non-`path` source,
+    /// package-name mismatch or conflict, duplicate dependency aliases, or unreadable dependency
+    /// manifest.
+    pub fn load_confined_with_mode(
+        root: KayoManifest,
+        confined_root: Option<&Path>,
+        mode: LoadMode,
     ) -> Result<Self, WorkspaceError> {
         let canon_confined = confined_root.map(canonical);
         let root_id = import_ident(&root.name);
@@ -553,7 +653,12 @@ impl KayoWorkspace {
             },
         );
         let mut stack = vec![root_id.clone()];
-        ws.visit(&root_id, &mut stack, canon_confined.as_deref())?;
+        ws.visit(
+            &root_id,
+            &mut stack,
+            canon_confined.as_deref(),
+            mode == LoadMode::Tool,
+        )?;
         Ok(ws)
     }
 
@@ -562,12 +667,40 @@ impl KayoWorkspace {
         id: &str,
         stack: &mut Vec<String>,
         confined_root: Option<&Path>,
+        include_dev_deps: bool,
     ) -> Result<(), WorkspaceError> {
         let Some(pkg) = self.packages.get(id) else {
             return Ok(());
         };
         let manifest = pkg.manifest.clone();
-        for (key, spec) in &manifest.dependencies {
+        let mut edges: Vec<(&str, &DepSpec, Option<PathBuf>)> = manifest
+            .dependencies
+            .iter()
+            .map(|(k, s)| (k.as_str(), s, manifest.dependency_dir(k)))
+            .collect();
+        if include_dev_deps {
+            let mut seen_idents: BTreeMap<String, &str> = manifest
+                .dependencies
+                .keys()
+                .map(|k| (import_ident(k), k.as_str()))
+                .collect();
+            for (k, s) in &manifest.dev_dependencies {
+                let ident = import_ident(k);
+                if let Some(prior) = seen_idents.insert(ident.clone(), k.as_str()) {
+                    return Err(WorkspaceError::Manifest(LangError::Io {
+                        context: format!(
+                            "{} [dev-dependencies]",
+                            manifest.root_dir.join("kayo.toml").display()
+                        ),
+                        detail: format!(
+                            "dependency `{prior}` and dev-dependency `{k}` are both imported as `{ident}`"
+                        ),
+                    }));
+                }
+                edges.push((k.as_str(), s, manifest.dev_dependency_dir(k)));
+            }
+        }
+        for (key, spec, dep_dir) in edges {
             let expected = spec.package_name(key);
             let dep = import_ident(expected);
             if let Some(pos) = stack.iter().position(|p| *p == dep) {
@@ -575,13 +708,10 @@ impl KayoWorkspace {
                 chain.push(dep);
                 return Err(WorkspaceError::Cycle { chain });
             }
-            let dir =
-                manifest
-                    .dependency_dir(key)
-                    .ok_or_else(|| WorkspaceError::UnsupportedSource {
-                        package: manifest.name.clone(),
-                        dependency: key.clone(),
-                    })?;
+            let dir = dep_dir.ok_or_else(|| WorkspaceError::UnsupportedSource {
+                package: manifest.name.clone(),
+                dependency: key.to_owned(),
+            })?;
             if let Some(root) = confined_root {
                 check_manifest_path_confined(&dir, root)?;
                 check_manifest_path_confined(&dir.join("kayo.toml"), root)?;
@@ -602,7 +732,7 @@ impl KayoWorkspace {
                 }
                 if import_ident(&dep_manifest.name) != dep {
                     return Err(WorkspaceError::NameMismatch {
-                        dependency: key.clone(),
+                        dependency: key.to_owned(),
                         expected: expected.to_owned(),
                         found: dep_manifest.name,
                     });
@@ -623,7 +753,7 @@ impl KayoWorkspace {
                 continue;
             }
             stack.push(dep.clone());
-            self.visit(&dep, stack, confined_root)?;
+            self.visit(&dep, stack, confined_root, false)?;
             stack.pop();
         }
         if !self.order.iter().any(|p| p == id) {
@@ -875,5 +1005,136 @@ mod tests {
             .is_err(),
             "unknown [ide] fields must be rejected"
         );
+    }
+
+    #[test]
+    fn parses_tools_and_dev_dependencies_and_rejects_unknown_fields() {
+        let m = KayoManifest::parse(
+            "[package]\nname = \"app\"\nentry = \"src/main.kayo\"\n\n\
+             [dependencies]\ncore-lib = { path = \"../core-lib\" }\n\n\
+             [dev-dependencies]\nkayo-audit = { path = \"../kayo-audit\", version = \"0.1.0\" }\n\
+             tool-ver = \"0.2.0\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\naudit = \"tools/audit.kayo\"\n",
+            PathBuf::from("/ws/app"),
+        )
+        .expect("manifest with [tools] and [dev-dependencies]");
+
+        assert_eq!(
+            m.tool_entry_path("ide"),
+            Some(PathBuf::from("/ws/app/tools/ide.kayo"))
+        );
+        assert_eq!(
+            m.tool_entry_path("audit"),
+            Some(PathBuf::from("/ws/app/tools/audit.kayo"))
+        );
+        assert_eq!(m.tool_entry_path("missing"), None);
+        assert_eq!(
+            m.tool_entries(),
+            vec![
+                ("audit".to_owned(), PathBuf::from("/ws/app/tools/audit.kayo")),
+                ("ide".to_owned(), PathBuf::from("/ws/app/tools/ide.kayo")),
+            ]
+        );
+        assert_eq!(m.dev_dependency_key("kayo_audit"), Some("kayo-audit"));
+        assert_eq!(
+            m.dev_dependency_dir("kayo-audit"),
+            Some(PathBuf::from("/ws/app/../kayo-audit"))
+        );
+        assert_eq!(m.dev_dependencies["tool-ver"].version.as_deref(), Some("0.2.0"));
+
+        for (bad_toml, reason) in [
+            (
+                "[package]\nname = \"app\"\nentry = \"m.kayo\"\n\
+                 [dev-dependencies]\nx = { git = \"https://example.invalid\" }\n",
+                "unknown [dev-dependencies] field",
+            ),
+            (
+                "[package]\nname = \"app\"\nentry = \"m.kayo\"\n\
+                 [tool]\nide = \"tools/ide.kayo\"\n",
+                "unknown top-level section [tool]",
+            ),
+            (
+                "[package]\nname = \"app\"\nentry = \"m.kayo\"\n\
+                 [dependencies]\nfoo-bar = { path = \"../a\" }\n\
+                 [dev-dependencies]\nfoo_bar = { path = \"../b\" }\n",
+                "duplicate alias across [dependencies] and [dev-dependencies]",
+            ),
+            (
+                "[package]\nname = \"app\"\nentry = \"m.kayo\"\n\
+                 [dev-dependencies]\nfoo-bar = { path = \"../a\" }\nfoo_bar = { path = \"../b\" }\n",
+                "duplicate alias within [dev-dependencies]",
+            ),
+        ] {
+            assert!(
+                KayoManifest::parse(bad_toml, PathBuf::from("/ws/app")).is_err(),
+                "must reject: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_load_mode_isolates_dev_dependencies() {
+        let tmp = std::env::temp_dir().join(format!("kayo-ws-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("app")).expect("mkdir app");
+        std::fs::write(
+            tmp.join("app/kayo.toml"),
+            "[package]\nname = \"app\"\nentry = \"main.kayo\"\n\n\
+             [dependencies]\nmid = { path = \"../mid\" }\n\n\
+             [dev-dependencies]\ndev-root = { path = \"../dev-root\" }\n",
+        )
+        .expect("write app");
+        std::fs::create_dir_all(tmp.join("mid")).expect("mkdir mid");
+        std::fs::write(
+            tmp.join("mid/kayo.toml"),
+            "[package]\nname = \"mid\"\nentry = \"main.kayo\"\n\n\
+             [dependencies]\nbase = { path = \"../base\" }\n\n\
+             [dev-dependencies]\nmid-dev = { path = \"../does-not-exist\" }\n",
+        )
+        .expect("write mid");
+        write_pkg(&tmp.join("base"), "base", &[]);
+        std::fs::create_dir_all(tmp.join("dev-root")).expect("mkdir dev-root");
+        std::fs::write(
+            tmp.join("dev-root/kayo.toml"),
+            "[package]\nname = \"dev-root\"\nentry = \"main.kayo\"\n\n\
+             [dependencies]\ndev-sub = { path = \"../dev-sub\" }\n\n\
+             [dev-dependencies]\ndev-root-dev = { path = \"../also-missing\" }\n",
+        )
+        .expect("write dev-root");
+        write_pkg(&tmp.join("dev-sub"), "dev-sub", &[]);
+
+        let app_manifest = KayoManifest::load(&tmp.join("app")).expect("load app");
+        let w1 = KayoWorkspace::load_with_mode(app_manifest.clone(), LoadMode::World1)
+            .expect("world1 loads");
+        assert_eq!(w1.order, ["base", "mid", "app"]);
+        assert!(w1.dependency_of("app", "dev_root").is_none());
+
+        let tool = KayoWorkspace::load_with_mode(app_manifest, LoadMode::Tool)
+            .expect("tool mode loads root dev-deps but ignores transitive dev-deps");
+        assert!(tool.packages.contains_key("base"));
+        assert!(tool.packages.contains_key("mid"));
+        assert!(tool.packages.contains_key("dev_root"));
+        assert!(tool.packages.contains_key("dev_sub"));
+        assert!(!tool.packages.contains_key("mid_dev"));
+        assert!(!tool.packages.contains_key("dev_root_dev"));
+        assert!(tool.dependency_of("app", "dev_root").is_some());
+        assert!(tool.dependency_of("mid", "mid_dev").is_none());
+
+        let mut dup_manifest = KayoManifest::load(&tmp.join("app")).expect("load app");
+        dup_manifest.dev_dependencies.insert(
+            "mid".to_owned(),
+            DepSpec {
+                path: Some(PathBuf::from("../dev-root")),
+                ..DepSpec::default()
+            },
+        );
+        let err = KayoWorkspace::load_with_mode(dup_manifest, LoadMode::Tool)
+            .expect_err("duplicate alias in Tool mode must be rejected");
+        assert!(
+            matches!(err, WorkspaceError::Manifest(_)),
+            "expected manifest error, got {err:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
