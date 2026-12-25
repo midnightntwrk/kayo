@@ -18,8 +18,8 @@ use super::prelude::{and_all, rf};
 use kayo_lang_core::lang::boundary::PropTarget;
 use kayo_lang_core::lang::core_ir::CoreProgram;
 use kayo_lang_core::lang::core_ir::{
-    BinOp, BitField, Expr, FieldPat, FnDecl, HookBind, LawBody, LawDecl, Pat, QueryClause,
-    QueryDecl, TypeExpr, UnOp, VariantKind,
+    BinOp, BitField, Expr, FieldPat, FnDecl, HookBind, LawBody, LawDecl, Pat, QualTarget,
+    QueryClause, QueryDecl, TypeExpr, UnOp, VariantKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -940,9 +940,14 @@ impl<'a> Lowerer<'a> {
             Expr::Var(x, _) => self.var(x, cx),
             Expr::Const(x, _) => self.const_term(x, cx).unwrap_or_else(|| "Unbound()".into()),
             Expr::ConstParam { .. } => rf("unbound-const-param"),
-            Expr::Coerce { value, ns, op, .. } => {
-                self.qual_call(ns, op, Some(std::slice::from_ref(value.as_ref())), true, cx)
-            }
+            Expr::Coerce { value, ns, op, .. } => self.qual_call(
+                ns,
+                op,
+                None,
+                Some(std::slice::from_ref(value.as_ref())),
+                true,
+                cx,
+            ),
             Expr::Tuple(a, b, _) => {
                 let (a, b) = (self.ex(a, cx), self.ex(b, cx));
                 format!("WTuple({a}, {b})")
@@ -996,11 +1001,13 @@ impl<'a> Lowerer<'a> {
                 ns,
                 op,
                 builtin,
+                target,
                 args,
                 ..
             } => self.qual_call(
                 ns,
                 op,
+                Some(target),
                 args.as_deref(),
                 builtin
                     .and_then(kayo_lang_core::lang::core_ir::BuiltinOp::width)
@@ -1224,6 +1231,20 @@ impl<'a> Lowerer<'a> {
     }
 
     fn plain_ctor(&self, ns: &str, op: &str) -> bool {
+        let ctor_ns = self.ctor_enum(ns);
+        if self
+            .core
+            .enums
+            .iter()
+            .any(|e| e.name == ctor_ns && e.variants.iter().any(|v| v.name == op))
+            || self
+                .core
+                .machines
+                .iter()
+                .any(|m| m.name == ctor_ns && m.states.iter().any(|v| v.name == op))
+        {
+            return true;
+        }
         !STDLIB_NS.contains(&ns) && !self.is_hook(ns, op)
     }
 
@@ -1235,11 +1256,17 @@ impl<'a> Lowerer<'a> {
         &mut self,
         ns: &str,
         op: &str,
+        target: Option<&QualTarget>,
         args: Option<&[Expr]>,
         numeric: bool,
         cx: &Cx,
     ) -> String {
-        if args.is_none() && STDLIB_NS.contains(&ns) && !self.is_hook(ns, op) {
+        let is_ctor = match target {
+            Some(QualTarget::Ctor { .. }) => true,
+            Some(QualTarget::Builtin(_) | QualTarget::Hook { .. }) => false,
+            None => !numeric && self.plain_ctor(ns, op),
+        };
+        if args.is_none() && !is_ctor {
             return rf("unknown-qual-call");
         }
         let args = args.unwrap_or_default();
@@ -1253,12 +1280,18 @@ impl<'a> Lowerer<'a> {
                 }
             })
             .collect();
-        if self.plain_ctor(ns, op) {
-            let en = lit_str(self.ctor_enum(ns));
+        if is_ctor {
+            let (enum_name, variant) = match target {
+                Some(QualTarget::Ctor {
+                    enum_name, variant, ..
+                }) => (enum_name.as_str(), variant.as_str()),
+                _ => (ns, op),
+            };
+            let en = lit_str(self.ctor_enum(enum_name));
             if items.is_empty() {
-                return format!("VCtor({en}, {}, LNil())", lit_str(op));
+                return format!("VCtor({en}, {}, LNil())", lit_str(variant));
             }
-            return format!("WCtor({en}, {}, {})", lit_str(op), wl(&items));
+            return format!("WCtor({en}, {}, {})", lit_str(variant), wl(&items));
         }
         let sym = super::prelude::qc_symbol(ns, op);
         if self.u.has(&sym) {
@@ -3015,31 +3048,94 @@ mod tests {
     #[test]
     fn nullary_qualified_calls_distinguish_hooks_from_constructors() {
         let core = elaborate_spec(
-            "effect Io { fn read() -> Int; } enum E { A, B } test t { E::A == E::A }",
+            "effect Clk { fn tick() -> Int; } enum E { A, B } test t { E::A == E::A }",
         )
         .expect("elaborates");
         let prelude = prelude_unit().expect("prelude");
         let mut lw = Lowerer::new(&core, &prelude, KoreProfile::Default);
         let cx = Cx::new(2);
         let hook = |args| Expr::QualCall {
-            ns: "Io".into(),
-            op: "read".into(),
+            ns: "Clk".into(),
+            op: "tick".into(),
             owner: None,
             builtin: None,
             target: QualTarget::Hook {
-                effect: "Io".into(),
-                op: "read".into(),
+                effect: "Clk".into(),
+                op: "tick".into(),
             },
             args,
             result_ty: CoreTy::Unit,
         };
         let bare = lw.ex(&hook(None), &cx);
-        assert_eq!(bare, lw.ex(&hook(Some(Vec::new())), &cx));
-        assert!(bare.starts_with("QC("), "{bare}");
-        assert!(lw.qual_call("E", "A", None, false, &cx).starts_with("VCtor("));
+        assert!(bare.contains("unknown-qual-call"), "{bare}");
         assert!(
-            lw.qual_call("Map", "nope", None, false, &cx)
+            lw.qual_call("Clk", "tick", None, None, false, &cx)
                 .contains("unknown-qual-call")
+        );
+        let called = lw.ex(&hook(Some(Vec::new())), &cx);
+        assert!(called.starts_with("QC(\"Clk\", \"tick\","), "{called}");
+        assert!(
+            lw.qual_call("E", "A", None, None, false, &cx)
+                .starts_with("VCtor(")
+        );
+        assert!(
+            lw.qual_call("Map", "nope", None, None, false, &cx)
+                .contains("unknown-qual-call")
+        );
+    }
+
+    #[test]
+    fn stdlib_named_enum_constructors_lower_as_ctors() {
+        let core = elaborate_spec(
+            "enum Set { Empty, Node(U8) } \
+             machine Map { \
+                 tapes { n: U8 } \
+                 states { Idle, Busy(U8) } \
+                 rule go: Idle -> Busy(1) { n: v => v, } \
+             } \
+             fn check_empty() -> Bool { match (Set::Empty) { Set::Empty => true, Set::Node(_) => false } } \
+             fn check_node() -> Bool { match (Set::Node(1)) { Set::Empty => false, Set::Node(x) => x == 1 } } \
+             fn mk_coerce(x: U8) -> Int { U8::to_int(x) } \
+             test t { check_empty() && check_node() && mk_coerce(1) == 1 && Map::run({ n: 1 }).last.state is Map::Busy(1) }",
+        )
+        .expect("elaborates");
+        let prelude = prelude_unit().expect("prelude");
+        let mut lw = Lowerer::new(&core, &prelude, KoreProfile::Default);
+        let cx = Cx::new(0);
+        assert!(lw.plain_ctor("Set", "Empty"));
+        assert!(lw.plain_ctor("Set", "Node"));
+        assert!(!lw.plain_ctor("Set", "empty"));
+        assert!(lw.plain_ctor("Map", "Idle"));
+        assert!(lw.plain_ctor("Map", "Busy"));
+        assert!(!lw.plain_ctor("Map", "empty"));
+        let Expr::Match {
+            scrutinee: empty_expr,
+            ..
+        } = &core.fns[0].body
+        else {
+            panic!("expected match");
+        };
+        let empty = lw.ex(empty_expr, &cx);
+        assert_eq!(empty, "VCtor(\"Set\", \"Empty\", LNil())", "{empty}");
+        let Expr::Match {
+            scrutinee: node_expr,
+            ..
+        } = &core.fns[1].body
+        else {
+            panic!("expected match");
+        };
+        let node = lw.ex(node_expr, &cx);
+        assert!(node.starts_with("WCtor(\"Set\", \"Node\","), "{node}");
+        assert_eq!(
+            lw.qual_call("Map", "Idle", None, None, false, &cx),
+            "VCtor(\"Map\", \"Idle\", LNil())"
+        );
+        let mut coerce_cx = Cx::new(0);
+        coerce_cx.scope.push("x".into());
+        let coerce = lw.ex(&core.fns[2].body, &coerce_cx);
+        assert!(
+            !coerce.starts_with("VCtor(") && !coerce.starts_with("WCtor("),
+            "{coerce}"
         );
     }
 
