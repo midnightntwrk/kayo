@@ -7,6 +7,13 @@ entry = "main.kayo"
 kayo-regex = { path = "../../kayo-regex" }
 kayo-lang-ir = { path = "../../kayo-lang-ir" }
 
+[[grammar]]
+name = "KayoLang"
+extensions = ["kayo"]
+
+[tools]
+ide = "ide_entry.kayo"
+
 [ide]
 entry = "ide_entry.kayo"
 grammar = "KayoLang"

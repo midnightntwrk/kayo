@@ -1,0 +1,10 @@
+[package]
+name = "acme-audit-demo"
+version = "0.1.0"
+entry = "src/main.kayo"
+
+[dev-dependencies]
+acme-audit = { path = "../acme-audit" }
+
+[tools]
+audit = "tools/audit.kayo"

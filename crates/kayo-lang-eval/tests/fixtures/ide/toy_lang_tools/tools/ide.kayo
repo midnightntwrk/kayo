@@ -1,0 +1,227 @@
+import crate::main::{ToyDoc, ToyExpr, ToyLang, ToyStmt, check};
+import kayo_ide::ide::{
+    IdeCore, IdeDiag, IdeHover, IdeHoverProvider, IdeRef, IdeRelated, IdeSymbol,
+};
+
+#[decreases(remaining)]
+fn count_lines_before(src: Str, idx: U64, remaining: U64, line: U64) -> U64 {
+    if remaining == 0 {
+        line
+    } else {
+        let next_line = match Str::byte_at(src, idx) {
+            Option::Some(b) => if b == 10 { line + 1 } else { line },
+            Option::None => line,
+        };
+        count_lines_before(src, idx + 1, remaining - 1, next_line)
+    }
+}
+
+fn line_at_offset(src: Str, off: U64) -> U64 {
+    let n = Str::len(src);
+    let limit = if off < n { off } else { n };
+    count_lines_before(src, 0, limit, 1)
+}
+
+fn diag_expr(expr: ToyExpr, defs: Map<Str, Span>, uri: Str) -> List<IdeDiag> {
+    match expr {
+        ToyExpr::Num(_) => [],
+        ToyExpr::Var(name) => if Map::contains(defs, name) {
+            []
+        } else {
+            [new IdeDiag {
+                span: span_of(expr),
+                message: "undefined variable `" ++ name ++ "`",
+                severity: "error",
+                code: Option::Some("toy-undef-var"),
+                hint: Option::Some("declare `" ++ name ++ "` with `let` before use"),
+                uri: Option::Some(uri),
+                related: [],
+            }]
+        },
+        ToyExpr::Add(a, b) => List::concat(diag_expr(a, defs, uri), diag_expr(b, defs, uri)),
+    }
+}
+
+fn diag_doc(doc: ToyDoc, uri: Str) -> List<IdeDiag> {
+    match doc {
+        ToyDoc::Program(stmts) => {
+            let state = List::fold(stmts, (Map::empty(), []), |acc, stmt| {
+                let (defs, diags) = acc;
+                let stmt_span = span_of(stmt);
+                match stmt {
+                    ToyStmt::Let(name, expr) => {
+                        let expr_diags = diag_expr(expr, defs, uri);
+                        let dup_diags = match Map::get(defs, name) {
+                            Option::Some(first_span) => [new IdeDiag {
+                                span: stmt_span,
+                                message: "duplicate binding `" ++ name ++ "`",
+                                severity: "warning",
+                                code: Option::Some("toy-dup-let"),
+                                hint: Option::Some("rename or remove the duplicate `let`"),
+                                uri: Option::Some(uri),
+                                related: [new IdeRelated {
+                                    span: first_span,
+                                    message: "first bound here",
+                                    uri: Option::Some(uri),
+                                }],
+                            }],
+                            Option::None => [],
+                        };
+                        let next_defs = if Map::contains(defs, name) {
+                            defs
+                        } else {
+                            Map::insert(defs, name, stmt_span)
+                        };
+                        (next_defs, List::concat(List::concat(diags, dup_diags), expr_diags))
+                    },
+                    ToyStmt::Eval(expr) => (defs, List::concat(diags, diag_expr(expr, defs, uri))),
+                }
+            });
+            state.1
+        },
+    }
+}
+
+fn tool_diag(files: List<(Str, Str)>) -> List<IdeDiag> {
+    List::fold(files, [], |acc, entry| {
+        let (uri, src) = entry;
+        match ToyLang_parse_cst(src) {
+            Option::Some(cst) => List::concat(acc, diag_doc(cst.ast, uri)),
+            Option::None => acc,
+        }
+    })
+}
+
+fn tool_symbols(files: List<(Str, Str)>) -> List<IdeSymbol> {
+    List::fold(files, [], |acc, entry| {
+        let (uri, src) = entry;
+        match ToyLang_parse_cst(src) {
+            Option::Some(cst) => match cst.ast {
+                ToyDoc::Program(stmts) => List::fold(stmts, acc, |s_acc, stmt| {
+                    let sp = span_of(stmt);
+                    match stmt {
+                        ToyStmt::Let(name, _) => List::push(s_acc, new IdeSymbol {
+                            name: name,
+                            kind: "variable",
+                            span: sp,
+                            uri: Option::Some(uri),
+                            detail: Option::Some("let binding"),
+                            selection_span: Option::Some(sp),
+                            container: Option::None,
+                        }),
+                        ToyStmt::Eval(_) => s_acc,
+                    }
+                }),
+            },
+            Option::None => acc,
+        }
+    })
+}
+
+fn collect_refs_expr(expr: ToyExpr, defs: Map<Str, Span>, uri: Str) -> List<IdeRef> {
+    match expr {
+        ToyExpr::Num(_) => [],
+        ToyExpr::Var(name) => match Map::get(defs, name) {
+            Option::Some(def_sp) => [new IdeRef {
+                use_span: span_of(expr),
+                def_span: def_sp,
+                use_uri: Option::Some(uri),
+                def_uri: Option::Some(uri),
+                name: Option::Some(name),
+                kind: Option::Some("var"),
+            }],
+            Option::None => [],
+        },
+        ToyExpr::Add(a, b) => List::concat(
+            collect_refs_expr(a, defs, uri),
+            collect_refs_expr(b, defs, uri),
+        ),
+    }
+}
+
+fn tool_refs(files: List<(Str, Str)>) -> List<IdeRef> {
+    List::fold(files, [], |acc, entry| {
+        let (uri, src) = entry;
+        match ToyLang_parse_cst(src) {
+            Option::Some(cst) => match cst.ast {
+                ToyDoc::Program(stmts) => {
+                    let state = List::fold(stmts, (Map::empty(), []), |st, stmt| {
+                        let (defs, refs) = st;
+                        let sp = span_of(stmt);
+                        match stmt {
+                            ToyStmt::Let(name, expr) => {
+                                let expr_refs = collect_refs_expr(expr, defs, uri);
+                                let next_defs = Map::insert(defs, name, sp);
+                                (next_defs, List::concat(refs, expr_refs))
+                            },
+                            ToyStmt::Eval(expr) => {
+                                (defs, List::concat(refs, collect_refs_expr(expr, defs, uri)))
+                            },
+                        }
+                    });
+                    List::concat(acc, state.1)
+                },
+            },
+            Option::None => acc,
+        }
+    })
+}
+
+fn find_file_source(files: List<(Str, Str)>, target_uri: Str) -> Option<Str> {
+    List::fold(files, Option::None, |found, entry| match found {
+        Option::Some(_) => found,
+        Option::None => {
+            let (uri, src) = entry;
+            if uri == target_uri {
+                Option::Some(src)
+            } else {
+                Option::None
+            }
+        },
+    })
+}
+
+fn tool_hover(files: List<(Str, Str)>, uri: Str, off: U64) -> Option<IdeHover> {
+    match find_file_source(files, uri) {
+        Option::Some(src) => match ToyLang_parse_cst(src) {
+            Option::Some(cst) => {
+                let line = line_at_offset(src, off);
+                match cst.ast {
+                    ToyDoc::Program(stmts) => List::fold(stmts, Option::None, |found, stmt| {
+                        match found {
+                            Option::Some(_) => found,
+                            Option::None => {
+                                let sp = span_of(stmt);
+                                if sp.line == line {
+                                    match stmt {
+                                        ToyStmt::Let(name, _) => Option::Some(new IdeHover {
+                                            markdown: "```toy\nlet " ++ name ++ "\n```",
+                                            span: Option::Some(sp),
+                                            uri: Option::Some(uri),
+                                        }),
+                                        ToyStmt::Eval(_) => Option::Some(new IdeHover {
+                                            markdown: "```toy\neval <expr>\n```",
+                                            span: Option::Some(sp),
+                                            uri: Option::Some(uri),
+                                        }),
+                                    }
+                                } else {
+                                    Option::None
+                                }
+                            },
+                        }
+                    }),
+                }
+            },
+            Option::None => Option::None,
+        },
+        Option::None => Option::None,
+    }
+}
+
+pub machine ToyLangToolsIde : IdeCore, IdeHoverProvider {
+    rule diag = tool_diag;
+    rule symbols = tool_symbols;
+    rule refs = tool_refs;
+    rule hover = tool_hover;
+}

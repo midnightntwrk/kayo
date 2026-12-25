@@ -1,0 +1,11 @@
+[package]
+name = "toy-lang-tools"
+version = "0.1.0"
+entry = "src/main.kayo"
+
+[[grammar]]
+name = "ToyLang"
+extensions = ["toy"]
+
+[tools]
+ide = "tools/ide.kayo"

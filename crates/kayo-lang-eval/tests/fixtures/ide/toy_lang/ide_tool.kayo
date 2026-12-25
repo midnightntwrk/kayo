@@ -1,0 +1,148 @@
+import crate::main::{ToyLang, check, ide_diag, ide_hover, ide_refs, ide_symbols};
+import kayo_ide::ide::{IdeCore, IdeDiag, IdeHover, IdeHoverProvider, IdeRef, IdeSymbol};
+
+#[decreases(remaining)]
+fn count_lines_before(src: Str, idx: U64, remaining: U64, line: U64) -> U64 {
+    if remaining == 0 {
+        line
+    } else {
+        let next_line = match Str::byte_at(src, idx) {
+            Option::Some(b) => if b == 10 { line + 1 } else { line },
+            Option::None => line,
+        };
+        count_lines_before(src, idx + 1, remaining - 1, next_line)
+    }
+}
+
+fn line_at_offset(src: Str, off: U64) -> U64 {
+    let n = Str::len(src);
+    let limit = if off < n { off } else { n };
+    count_lines_before(src, 0, limit, 1)
+}
+
+fn stamp_diag_uri(diags: List<IdeDiag>, uri: Str) -> List<IdeDiag> {
+    List::fold(diags, [], |acc, d| {
+        List::push(acc, new IdeDiag {
+            span: d.span,
+            message: d.message,
+            severity: d.severity,
+            code: d.code,
+            hint: d.hint,
+            uri: match d.uri {
+                Option::Some(_) => d.uri,
+                Option::None => Option::Some(uri),
+            },
+            related: d.related,
+        })
+    })
+}
+
+fn stamp_symbol_uri(syms: List<IdeSymbol>, uri: Str) -> List<IdeSymbol> {
+    List::fold(syms, [], |acc, s| {
+        List::push(acc, new IdeSymbol {
+            name: s.name,
+            kind: s.kind,
+            span: s.span,
+            uri: match s.uri {
+                Option::Some(_) => s.uri,
+                Option::None => Option::Some(uri),
+            },
+            detail: s.detail,
+            selection_span: s.selection_span,
+            container: s.container,
+        })
+    })
+}
+
+fn stamp_ref_uri(refs: List<IdeRef>, uri: Str) -> List<IdeRef> {
+    List::fold(refs, [], |acc, r| {
+        List::push(acc, new IdeRef {
+            use_span: r.use_span,
+            def_span: r.def_span,
+            use_uri: match r.use_uri {
+                Option::Some(_) => r.use_uri,
+                Option::None => Option::Some(uri),
+            },
+            def_uri: match r.def_uri {
+                Option::Some(_) => r.def_uri,
+                Option::None => Option::Some(uri),
+            },
+            name: r.name,
+            kind: r.kind,
+        })
+    })
+}
+
+fn tool_diag(files: List<(Str, Str)>) -> List<IdeDiag> {
+    List::fold(files, [], |acc, entry| {
+        let (uri, src) = entry;
+        match ToyLang_parse_cst(src) {
+            Option::Some(cst) => List::concat(acc, stamp_diag_uri(ide_diag(cst.ast), uri)),
+            Option::None => acc,
+        }
+    })
+}
+
+fn tool_symbols(files: List<(Str, Str)>) -> List<IdeSymbol> {
+    List::fold(files, [], |acc, entry| {
+        let (uri, src) = entry;
+        match ToyLang_parse_cst(src) {
+            Option::Some(cst) => List::concat(acc, stamp_symbol_uri(ide_symbols(cst.ast), uri)),
+            Option::None => acc,
+        }
+    })
+}
+
+fn tool_refs(files: List<(Str, Str)>) -> List<IdeRef> {
+    List::fold(files, [], |acc, entry| {
+        let (uri, src) = entry;
+        match ToyLang_parse_cst(src) {
+            Option::Some(cst) => List::concat(acc, stamp_ref_uri(ide_refs(cst.ast), uri)),
+            Option::None => acc,
+        }
+    })
+}
+
+fn find_file_source(files: List<(Str, Str)>, target_uri: Str) -> Option<Str> {
+    List::fold(files, Option::None, |found, entry| match found {
+        Option::Some(_) => found,
+        Option::None => {
+            let (uri, src) = entry;
+            if uri == target_uri {
+                Option::Some(src)
+            } else {
+                Option::None
+            }
+        },
+    })
+}
+
+fn tool_hover(files: List<(Str, Str)>, uri: Str, off: U64) -> Option<IdeHover> {
+    match find_file_source(files, uri) {
+        Option::Some(src) => match ToyLang_parse_cst(src) {
+            Option::Some(cst) => {
+                let line = line_at_offset(src, off);
+                match ide_hover(cst.ast, line, 1) {
+                    Option::Some(h) => Option::Some(new IdeHover {
+                        markdown: h.markdown,
+                        span: h.span,
+                        uri: match h.uri {
+                            Option::Some(_) => h.uri,
+                            Option::None => Option::Some(uri),
+                        },
+                    }),
+                    Option::None => Option::None,
+                }
+            },
+            Option::None => Option::None,
+        },
+        Option::None => Option::None,
+    }
+}
+
+pub machine ToyLangIde : IdeCore, IdeHoverProvider {
+    rule diag = tool_diag;
+    rule symbols = tool_symbols;
+    rule refs = tool_refs;
+    rule hover = tool_hover;
+}
