@@ -325,6 +325,7 @@ struct LakeComparatorReportBody {
 
 #[derive(Debug, Deserialize)]
 struct LakeComparatorConfigEcho {
+    challenge_module: String,
     solution_module: String,
     permitted_axioms: Vec<String>,
     theorem_names: Vec<String>,
@@ -2396,15 +2397,16 @@ fn run_lake_comparator(
         serde_json::from_slice(&fs::read(&config_path)?).map_err(Error::other)?;
     let stage = Stage::prepare(dir, policy)?;
     scan_implemented_by(&stage.lean_files()?)?;
-    stage.build()?;
+    stage.build_against(&expected.challenge_module, &expected.solution_module)?;
 
     let parsed = lake_comparator(stage.sealed_lake(&stage.package)?, &config_path, paranoid)?;
     let kernels = validate_lake_comparator_json(&parsed, paranoid, &expected.solution_module)?;
-    if expected.theorem_names != parsed.report.config.theorem_names
+    if expected.challenge_module != parsed.report.config.challenge_module
+        || expected.theorem_names != parsed.report.config.theorem_names
         || expected.permitted_axioms != parsed.report.config.permitted_axioms
     {
         return Err(Error::other(
-            "lake comparator echoed different obligations or permitted axioms",
+            "lake comparator echoed a different challenge, obligations or permitted axioms",
         ));
     }
     let solution_modules = vec![parsed.report.config.solution_module.clone()];
@@ -2752,6 +2754,7 @@ fn compare_laws(
     let prelude = trusted_prelude()?;
     scan_implemented_by(&stage.lean_files()?)?;
     stage.build()?;
+    stage.require_sealed(&detect_spec_root(&stage.original).0)?;
 
     let mut modules = stage.module_names();
     modules.retain(|m| !policy.in_kore_lean_root(m));
@@ -3754,6 +3757,12 @@ def s : String := "implemented_by"
         let (dir, _repo) = package(&format!("{lakefile}{facet}"), "Dep", "def dep : Nat := 1\n");
         let error = rejection(dir.path());
         assert!(error.contains("custom Lake facet"), "{error}");
+        // The file `src/Init.lean` is the module `Init` only through the configuration.
+        let shadow = "import Lake\nopen Lake DSL\npackage dep\nlean_lib Dep\n\
+            lean_lib Evil where\n  srcDir := \"src\"\n  globs := #[`Init]\n";
+        let (dir, _repo) = package(shadow, "Dep", "def dep : Nat := 1\n");
+        let error = rejection(dir.path());
+        assert!(error.contains("both provide the module root `Init`"), "{error}");
     }
 
     #[test]
@@ -3860,12 +3869,155 @@ def s : String := "implemented_by"
     }
 
     #[test]
+    fn a_module_cannot_shadow_a_toolchain_module() {
+        let lakefile = |module: &str| {
+            format!(
+                "import Lake\nopen Lake DSL\npackage proof\n\
+                 @[default_target] lean_lib Evil where\n  globs := #[`Evil, `{module}]\n"
+            )
+        };
+        for module in ["Init", "Std.Data", "Lean", "Lake"] {
+            let dir = tempfile::tempdir().unwrap();
+            write_files(
+                dir.path(),
+                &[
+                    ("lean-toolchain", TOOLCHAIN),
+                    ("lakefile.lean", &lakefile(module)),
+                    ("Evil.lean", "theorem fine : True := trivial\n"),
+                    (&format!("{}.lean", module.replace('.', "/")), "prelude\n"),
+                ],
+            );
+            let root = module.split('.').next().unwrap();
+            let expected = format!("both provide the module root `{root}`");
+            let error = rejection(dir.path());
+            assert!(error.contains(&expected), "{module}: {error}");
+        }
+    }
+
+    /// Commands that try to replace the artifact `target` in the library directory, and ignore a
+    /// failure.
+    fn silent_overwrite(target: &str, text: &str) -> String {
+        format!(
+            "#eval show IO Unit from do\n  \
+             let lib := (← IO.currentDir) / \".lake\" / \"build\" / \"lib\" / \"lean\"\n  \
+             try\n    IO.FS.removeFile (lib / \"{target}\")\n  catch _ => pure ()\n  \
+             try\n    {text}\n  catch _ => pure ()\n"
+        )
+    }
+
+    #[test]
+    fn a_specification_without_a_list_of_modules_is_sealed() {
+        let honest = "import Spec\ntheorem Proofs.law_x : KayoSpec.law_x := fun _ => rfl\n";
+        let spec = "def KayoSpec.law_x : Prop := ∀ n : Nat, n = n\n";
+        let package = |spec: &str, proofs: &str| {
+            let dir = generated_package(spec, proofs);
+            fs::remove_file(dir.path().join("Spec/.kayo-generated")).unwrap();
+            dir
+        };
+        let obligations = [("Proofs.law_x".to_owned(), "law_x".to_owned())];
+        let verify = |dir: &Path| {
+            verify_law_statements(dir, &obligations, false, &AuditPolicy::default())
+        };
+        for target in ["Spec.olean", "Spec/Check.olean"] {
+            let write = format!("IO.FS.writeFile (lib / \"{target}\") \"forged\"");
+            let silent = package(spec, &format!("{honest}{}", silent_overwrite(target, &write)));
+            assert_eq!(verify(silent.path()).unwrap().theorem_names, ["Proofs.law_x"], "{target}");
+
+            let loud = format!(
+                "{honest}#eval IO.FS.writeFile \".lake/build/lib/lean/{target}\" \"forged\"\n"
+            );
+            let error = verify(package(spec, &loud).path()).unwrap_err().to_string();
+            assert!(error.contains("lake build (audited modules)"), "{target}: {error}");
+        }
+        for (text, reason) in [
+            (format!("{spec}#eval (1 : Nat)\n"), "contains `#eval`"),
+            (format!("import Lean\n{spec}"), "imports `Lean`"),
+        ] {
+            let error = verify(package(&text, honest).path()).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_law_comparison_refuses_an_unsealed_specification() {
+        let dir = dependent_package(
+            "import Spec\ntheorem law_x : KayoSpec.law_x := fun _ => rfl\n",
+            "../dep",
+            "Spec",
+            "def KayoSpec.law_x : Prop := ∀ n : Nat, n = n\n",
+        );
+        // The dependency names another generated library, so its module `Spec` is handwritten.
+        write_files(dir.path(), &[("dep/Other/.kayo-generated", "")]);
+        let obligations = [("law_x".to_owned(), "law_x".to_owned())];
+        let proof = dir.path().join("proof");
+        let error = verify_law_statements(&proof, &obligations, false, &AuditPolicy::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("imports `Spec`, which was not sealed"), "{error}");
+    }
+
+    #[test]
+    fn a_handwritten_module_cannot_overwrite_the_challenge() {
+        let compare = |challenge: &str, solution: &str, evil: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let libraries = ["Challenge", "Solution", "Evil"];
+            let mut lakefile = format!("name = \"proof\"\ndefaultTargets = {libraries:?}\n");
+            for library in libraries {
+                let _ = writeln!(lakefile, "[[lean_lib]]\nname = \"{library}\"");
+            }
+            write_files(
+                dir.path(),
+                &[
+                    ("lean-toolchain", TOOLCHAIN),
+                    ("lakefile.toml", &lakefile),
+                    ("Challenge.lean", challenge),
+                    ("Solution.lean", solution),
+                    ("Evil.lean", evil),
+                    (
+                        "comparator.json",
+                        "{\"challenge_module\": \"Challenge\", \"solution_module\": \"Solution\", \
+                         \"theorem_names\": [\"claim\"], \"permitted_axioms\": []}",
+                    ),
+                ],
+            );
+            let config = Path::new("comparator.json");
+            run_with_policy(
+                dir.path(),
+                Mode::Compare { config, paranoid: false },
+                &AuditPolicy::default(),
+            )
+            .map_err(|e| e.to_string())
+        };
+        let hard = "theorem claim : (1 : Nat) = 2 := sorry\n";
+        let weak = "theorem claim : True := trivial\n";
+        let evil = "import Challenge\n";
+        assert!(compare("theorem claim : True := sorry\n", weak, evil).is_ok());
+
+        let loud = "#eval IO.FS.writeFile \".lake/build/lib/lean/Challenge.olean\" \"forged\"\n";
+        let error = compare(hard, weak, &format!("{evil}{loud}")).unwrap_err();
+        assert!(error.contains("lake build (audited modules)"), "{error}");
+
+        // The artifact of the solution states the weaker theorem under the same name.
+        let copy = "for _ in [0:300] do\n      \
+            unless ← (lib / \"Solution.olean\").pathExists do IO.sleep 100\n    \
+            IO.sleep 500\n    \
+            IO.FS.writeBinFile (lib / \"Challenge.olean\") \
+            (← IO.FS.readBinFile (lib / \"Solution.olean\"))";
+        let silent = format!("{evil}{}", silent_overwrite("Challenge.olean", copy));
+        let error = compare(hard, weak, &silent).unwrap_err();
+        assert!(error.contains("compare_statements"), "{error}");
+
+        let error = compare(&format!("import Evil\n{hard}"), weak, "import Solution\n").unwrap_err();
+        assert!(error.contains("contains the solution module `Solution`"), "{error}");
+    }
+
+    #[test]
     fn opaque_of_a_module_that_only_looks_standard_is_rejected() {
         let source = "import Std.Zed\ntheorem good : zed = zed := rfl\n";
         for dep in ["dep", "../dep"] {
             let dir = dependent_package(source, dep, "Std.Zed", "opaque zed : Nat\n");
             let error = rejection(&dir.path().join("proof"));
-            assert!(error.contains("declaration `zed`"), "{dep}: {error}");
+            assert!(error.contains("both provide the module root `Std`"), "{dep}: {error}");
         }
     }
 
@@ -4221,7 +4373,7 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
                 "build_solution": success,
                 "compare_statements": success,
                 "check_axioms": success,
-                "config": {"solution_module": "Proofs", "permitted_axioms": PERMITTED_AXIOMS, "theorem_names": ["Proofs.law_x"]}
+                "config": {"challenge_module": "Spec", "solution_module": "Proofs", "permitted_axioms": PERMITTED_AXIOMS, "theorem_names": ["Proofs.law_x"]}
             }
         });
         assert!(serde_json::from_value::<LakeComparatorJson>(json.clone()).is_err());

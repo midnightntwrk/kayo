@@ -11,7 +11,10 @@
 //! order that keeps the artifacts with trusted statements out of reach of handwritten modules:
 //! 1. the modules of the packages that Kayo ships, in place;
 //! 2. the generated modules, with the shipped packages read-only;
-//! 3. the handwritten modules, with all artifacts of the first two steps read-only.
+//! 3. the challenge of a comparison and the modules that it imports;
+//! 4. the other handwritten modules.
+//!
+//! All artifacts of the earlier steps are read-only in each step.
 //!
 //! The digests of those artifacts are checked again before each use of the build.
 
@@ -350,12 +353,55 @@ fn resolve(root: &Path) -> io::Result<Resolution> {
     })
 }
 
+/// Top-level modules of the pinned toolchain.
+fn toolchain_roots() -> io::Result<BTreeSet<String>> {
+    let library = toolchain_bin()?.with_file_name("lib").join("lean");
+    let mut roots = BTreeSet::new();
+    for entry in fs::read_dir(&library)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(module) = name.strip_suffix(".olean") {
+            roots.insert(module.to_owned());
+        } else if entry.path().is_dir() {
+            roots.insert(name);
+        }
+    }
+    if !roots.contains("Init") {
+        return Err(Error::other(format!("{} has no module `Init`", library.display())));
+    }
+    Ok(roots)
+}
+
+/// Fail when the package in `dir` with the modules `modules` can own a module under one of the
+/// toolchain roots `reserved`.
+///
+/// Lake resolves each import in the packages first, also the implicit one of `Init`, so such a
+/// module would run in the build of the trusted modules.
+fn refuse_toolchain_roots(
+    dir: &Path,
+    modules: &ModuleFiles,
+    reserved: &BTreeSet<String>,
+) -> io::Result<()> {
+    let declared = inputs::library_roots(dir)?;
+    let mut roots = modules
+        .keys()
+        .map(|module| module.split('.').next().unwrap_or(module))
+        .chain(declared.iter().map(String::as_str));
+    roots.find(|root| reserved.contains(*root)).map_or(Ok(()), |root| {
+        Err(Error::other(format!(
+            "the package {} and the Lean toolchain both provide the module root `{root}`",
+            dir.display()
+        )))
+    })
+}
+
 /// The packages that `root` requires by path: those that its audit covers, and those that Kayo
 /// ships.
 ///
 /// # Errors
 /// Fails when two of the packages, or one of them and `root`, provide the same module, when a
 /// package has no module, and when it contains a package that nothing requires.
+/// Fails for a module under a root of the Lean toolchain, except in a shipped package.
 /// Fails too when `policy` exempts a module of a dependency from the isolation of `KoreLean`.
 fn dependencies(
     root: &Path,
@@ -364,6 +410,8 @@ fn dependencies(
     policy: &AuditPolicy,
 ) -> io::Result<(Vec<Dependency>, Vec<Dependency>)> {
     let shipped = shipped_packages();
+    let reserved = toolchain_roots()?;
+    refuse_toolchain_roots(root, modules, &reserved)?;
     let required: BTreeSet<&Path> = paths.values().map(PathBuf::as_path).collect();
     let nested = |dir: &Path| {
         if dir == root || required.contains(dir) {
@@ -389,6 +437,9 @@ fn dependencies(
                 "the required package {} has no Lean modules",
                 dir.display()
             )));
+        }
+        if !ships {
+            refuse_toolchain_roots(dir, &modules, &reserved)?;
         }
         for module in modules.keys() {
             if let Some(other) = providers.insert(module.clone(), dir) {
@@ -640,7 +691,7 @@ impl Stage {
         for remote in &remotes {
             let dir = remote.fetch(&stage.fetched(), &stage.original)?;
             let modules = library_modules(&dir)?;
-            stage.refuse_shadows(&remote.name, &modules)?;
+            stage.refuse_shadows(&remote.name, &dir, &modules)?;
             packages.insert(remote.name.clone(), dir.clone());
             stage.remotes.push(Dependency { dir, modules });
         }
@@ -691,9 +742,10 @@ impl Stage {
         Ok(())
     }
 
-    /// Fail when a module of the fetched package `name` is also one of an audited or shipped
-    /// package.
-    fn refuse_shadows(&self, name: &str, modules: &ModuleFiles) -> io::Result<()> {
+    /// Fail when a module of the package `name`, fetched to `fetched`, is also one of an audited or
+    /// shipped package, or is under a root of the Lean toolchain.
+    fn refuse_shadows(&self, name: &str, fetched: &Path, modules: &ModuleFiles) -> io::Result<()> {
+        refuse_toolchain_roots(fetched, modules, &toolchain_roots()?)?;
         let shipped = self.shipped.iter().map(|package| (&package.dir, &package.modules));
         for (dir, own) in self.audited_packages().chain(shipped) {
             if let Some(module) = modules.keys().find(|module| own.contains_key(*module)) {
@@ -852,6 +904,21 @@ impl Stage {
     /// that the audit covers, and when a handwritten module changes an artifact that is not its
     /// own.
     pub(super) fn build(&self) -> io::Result<()> {
+        self.build_steps(None)
+    }
+
+    /// [`Self::build`] for a comparison of the module `solution` with the module `challenge`.
+    /// The challenge and its imports are built and sealed before any other handwritten module.
+    ///
+    /// # Errors
+    /// Fails for the reasons of [`Self::build`], when one of the two is not an audited module, and
+    /// when the challenge imports the solution.
+    pub(super) fn build_against(&self, challenge: &str, solution: &str) -> io::Result<()> {
+        self.build_steps(Some((challenge, solution)))?;
+        self.require_sealed(challenge)
+    }
+
+    fn build_steps(&self, comparison: Option<(&str, &str)>) -> io::Result<()> {
         if self.built.get().is_some() {
             return Ok(());
         }
@@ -860,6 +927,10 @@ impl Stage {
             return Err(Error::other("no Lean modules found to audit"));
         }
         let generated = self.generated_modules()?;
+        let challenge = match comparison {
+            Some((challenge, solution)) => self.challenge_modules(challenge, solution)?,
+            None => BTreeSet::new(),
+        };
         let shipped = self.shipped_modules()?;
         let lean_path = self.locate()?;
 
@@ -877,18 +948,24 @@ impl Stage {
         let mut writable = builds.clone();
         writable.extend(self.shipped.iter().map(|package| package.dir.join(BUILD)));
         lake_build("shipped", &shipped, writable, Vec::new())?;
-        let trusted = self.seal(&shipped)?;
-        let names: Vec<String> = generated.iter().cloned().collect();
-        lake_build("generated", &names, builds.clone(), Vec::new())?;
-        let sealed = self.seal(&shipped)?;
-        if let Some((path, _)) = trusted.iter().find(|(path, hash)| sealed.get(*path) != Some(hash))
-        {
-            return Err(Error::other(format!(
-                "the build of the generated modules changed {}",
-                path.display()
-            )));
+        let mut sealed = self.seal(&shipped)?;
+        let mut trusted = BTreeSet::new();
+        for (step, modules) in [("generated", generated), ("challenge", challenge)] {
+            let names: Vec<String> = modules.difference(&trusted).cloned().collect();
+            let mounts = self.sealed_mounts(&trusted, sealed.keys());
+            lake_build(step, &names, builds.clone(), mounts)?;
+            let now = self.seal(&shipped)?;
+            if let Some((path, _)) = sealed.iter().find(|(path, hash)| now.get(*path) != Some(hash))
+            {
+                return Err(Error::other(format!(
+                    "the build of the {step} modules changed {}",
+                    path.display()
+                )));
+            }
+            sealed = now;
+            trusted.extend(modules);
         }
-        let mounts = self.sealed_mounts(&generated, sealed.keys());
+        let mounts = self.sealed_mounts(&trusted, sealed.keys());
         lake_build("audited", &modules, builds, mounts)?;
 
         let build = Build { lean_path, sealed };
@@ -911,12 +988,79 @@ impl Stage {
         self.finished()?.verify(before)
     }
 
+    /// Check that the build sealed the artifact of `root` and of each module of a staged package
+    /// that it imports, directly or through others.
+    ///
+    /// # Errors
+    /// Fails for a module that was built in the same step as untrusted handwritten modules.
+    pub(super) fn require_sealed(&self, root: &str) -> io::Result<()> {
+        let build = self.finished()?;
+        let closure = self.import_closure(root)?;
+        for (dir, modules) in self.staged_packages() {
+            let library = dir.join(LIBRARY);
+            for module in modules.keys().filter(|module| closure.contains_key(*module)) {
+                let olean = library.join(format!("{}.olean", module.replace('.', "/")));
+                if !build.sealed.contains_key(&olean) {
+                    return Err(Error::other(format!(
+                        "the challenge imports `{module}`, which was not sealed before the \
+                         handwritten modules were built"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Staged source of the module `root` and of each module of a staged package that it imports,
+    /// directly or through others.
+    fn import_closure(&self, root: &str) -> io::Result<ModuleFiles> {
+        let remotes = self.remotes.iter().flat_map(|remote| remote.modules.clone());
+        let provided: ModuleFiles = self
+            .audited_packages()
+            .flat_map(|(_, modules)| modules)
+            .map(|(module, file)| (module.clone(), self.mirror(file)))
+            .chain(remotes)
+            .collect();
+        let mut found = ModuleFiles::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(module) = pending.pop() {
+            if let Some(file) = provided.get(&module)
+                && !found.contains_key(&module)
+            {
+                pending.extend(imports(&fs::read_to_string(file)?));
+                found.insert(module, file.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    /// The module `challenge` and the modules that it imports, without `solution` among them.
+    fn challenge_modules(&self, challenge: &str, solution: &str) -> io::Result<BTreeSet<String>> {
+        for module in [challenge, solution] {
+            if !self.audited_packages().any(|(_, modules)| modules.contains_key(module)) {
+                return Err(Error::other(format!(
+                    "the compared module `{module}` is not a module of an audited package"
+                )));
+            }
+        }
+        let closure = self.import_closure(challenge)?;
+        if closure.contains_key(solution) {
+            return Err(Error::other(format!(
+                "the challenge `{challenge}` contains the solution module `{solution}`"
+            )));
+        }
+        Ok(closure.into_keys().collect())
+    }
+
     /// Search path of Lean for the modules of the built stage.
     pub(super) fn lean_path(&self) -> io::Result<&str> {
         Ok(&self.finished()?.lean_path)
     }
 
     /// The generated modules of the audited packages.
+    ///
+    /// The root is that of [`super::detect_spec_root`]. Without a list of the generated modules,
+    /// they are the root and all that it imports.
     ///
     /// # Errors
     /// Fails when a generated module runs code while Lean builds it, or imports a module that is
@@ -926,7 +1070,11 @@ impl Stage {
         let mut generated = BTreeMap::new();
         for (dir, modules) in self.audited_packages() {
             let staged = self.mirror(dir);
-            let Some(root) = SpecRoot::detect(&staged) else {
+            let Some(root) = SpecRoot::detect(dir) else {
+                let (root, _) = super::detect_spec_root(dir);
+                if modules.contains_key(&root) {
+                    generated.extend(self.import_closure(&root)?);
+                }
                 continue;
             };
             let listed = fs::read_to_string(staged.join(root.module()).join(GENERATED))?;

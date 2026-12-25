@@ -28,18 +28,21 @@ struct Lakefile {
 }
 
 impl Lakefile {
-    /// Whether a library can own a module under the package directory `tools`.
-    fn owns_tools(&self) -> bool {
-        self.libraries.iter().any(|library| {
-            let mut modules = vec![library.name.as_str()];
+    /// First component of each module name and glob that a library declares.
+    ///
+    /// Lake matches an import against these alone, whatever source files exist.
+    fn library_roots(&self) -> BTreeSet<String> {
+        let mut modules = Vec::new();
+        for library in &self.libraries {
+            modules.push(library.name.as_str());
             for patterns in [&library.roots, &library.globs] {
                 strings(patterns, &mut modules);
             }
-            modules.iter().any(|module| {
-                let root = module.split('.').next().unwrap_or(module);
-                bare_name(root) == TOOLS
-            })
-        })
+        }
+        modules
+            .into_iter()
+            .map(|module| bare_name(module.split('.').next().unwrap_or(module)).to_owned())
+            .collect()
     }
 
     /// Source directories of the package and of each library and executable, relative to the
@@ -150,8 +153,8 @@ struct PackageInputs {
     edges: Edges,
     tools_roots: BTreeSet<PathBuf>,
     external_roots: BTreeSet<PathBuf>,
-    /// Whether a library owns modules named `tools.*`.
-    owns_tools: bool,
+    /// First component of each module name that a library can own.
+    library_roots: BTreeSet<String>,
     /// Requirements by name, with the directory of each requirement by path.
     requirements: Vec<(String, Option<PathBuf>)>,
     /// Name of the package, as its configuration writes it.
@@ -183,7 +186,7 @@ impl PackageInputs {
     fn add_toml(&mut self, root: &Path, src: &str) -> io::Result<()> {
         let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
         let tools = root.join(TOOLS);
-        self.owns_tools |= config.owns_tools();
+        self.library_roots.extend(config.library_roots());
         self.name.clone_from(&config.name);
         self.executable_roots.extend(config.executables.iter().map(|exe| {
             let root = exe.root.as_ref().unwrap_or(&exe.name);
@@ -226,7 +229,7 @@ impl PackageInputs {
     /// Whether the package reserves its directory `tools` for scripts, which no audited module can
     /// import.
     fn reserves_tools(&self) -> bool {
-        self.tools_roots.is_empty() && !self.owns_tools
+        self.tools_roots.is_empty() && !self.library_roots.contains(TOOLS)
     }
 }
 
@@ -393,6 +396,11 @@ pub(super) fn executable_roots(dir: &Path) -> io::Result<BTreeSet<String>> {
     Ok(PackageInputs::load(dir)?.executable_roots)
 }
 
+/// First component of each module name that a library of the package in `dir` can own.
+pub(super) fn library_roots(dir: &Path) -> io::Result<BTreeSet<String>> {
+    Ok(PackageInputs::load(dir)?.library_roots)
+}
+
 /// Records the local inputs declared by the Lake input at `rel` (relative to `root`).
 ///
 /// Nested subpackage configurations resolve their paths against their own directory, so every
@@ -529,7 +537,7 @@ pub(super) struct SourceRoots {
 pub(super) fn source_roots(dir: &Path) -> io::Result<SourceRoots> {
     let inputs = PackageInputs::load(dir)?;
     // A library that owns `tools.*` reads the directory from the package root.
-    let reserves_tools = !inputs.owns_tools;
+    let reserves_tools = !inputs.library_roots.contains(TOOLS);
     let mut extra = inputs.tools_roots;
     extra.extend(inputs.external_roots);
     Ok(SourceRoots {
