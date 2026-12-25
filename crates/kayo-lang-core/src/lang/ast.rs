@@ -181,12 +181,24 @@ pub struct Program {
     pub items: Vec<TopItem>,
     /// Named World-2 `test` blocks (ignored on module import).
     pub tests: Vec<TestDecl>,
-    /// Topologically sorted source modules (empty for single-string parses).
+    /// Topologically sorted source modules, the entry module last (empty for single-string parses).
     pub modules: Vec<ModuleInfo>,
     /// Declaration namespace and name -> owning module identifier (empty for single-string parses).
     pub decl_modules: DeclModules,
     /// Declarations explicitly marked `pub` (mapped to Lean `@[expose]` and enforced on explicit imports).
     pub pub_decls: BTreeSet<DeclKey>,
+}
+
+impl Program {
+    /// Public surface of the entry module: its own `pub` declarations and its `pub import`
+    /// re-exports, by canonical name.
+    ///
+    /// Unlike [`Self::pub_decls`], this excludes `pub` declarations of other modules that the
+    /// entry module does not re-export.
+    #[must_use]
+    pub fn entry_exports(&self) -> &BTreeSet<DeclKey> {
+        self.modules.last().map_or(&self.pub_decls, |entry| &entry.exports)
+    }
 }
 
 /// Top-level declaration item.
