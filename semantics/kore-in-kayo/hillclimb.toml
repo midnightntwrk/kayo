@@ -3787,7 +3787,7 @@ budget = { call_fuel = 600_000 }
 id = "unsupported-c5040-convlaw3-idem-written-eq-apart-nomodel-explicit"
 file = "corpus/smoke/unsupported-c5040-convlaw3-idem-written-eq-apart-nomodel-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:equated-constructor"
+expect = "ok:nomodel:[kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no-denotation]"
 
 [[case]]
 id = "unsupported-c6451-n3zero2-overload-form-other-symbol"
@@ -4385,6 +4385,83 @@ budget = { call_fuel = 3_000_000 }
 [[case]]
 id = "run-default-c3952-hookeqset-t35-set-ground-overlap"
 file = "corpus/smoke/run-default-c3952-hookeqset-t35-set-ground-overlap.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "finals-c5261-owiseuse-owise-sibling-unreached-sort-claim"
+file = "corpus/smoke/finals-c5261-owiseuse-owise-sibling-unreached-sort-claim.kore"
+tags = ["core"]
+expect = "ok:finals:[top{}(inj{SortInt{},SortExp{}}(one{}()))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5091-ovlfix8-projection-lookalike-function"
+file = "corpus/smoke/nomodel-c5091-ovlfix8-projection-lookalike-function.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5149-topsidefix3-function-equals-sort-variable-position"
+file = "corpus/smoke/nomodel-c5149-topsidefix3-function-equals-sort-variable-position.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c4505-listhole2-nojunk-list-exists"
+file = "corpus/smoke/nomodel-c4505-listhole2-nojunk-list-exists.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t34-collection-values, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5260-owiseuse-owise-sibling-member-pattern-claim"
+file = "corpus/smoke/nomodel-c5260-owiseuse-owise-sibling-member-pattern-claim.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c4570-multisort-h2-related"
+file = "corpus/smoke/nomodel-c4570-multisort-h2-related.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t405-hook-attribute, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5290-fcticket-unread-apart-pigeonhole"
+file = "corpus/smoke/nomodel-c5290-fcticket-unread-apart-pigeonhole.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t842-carrier-bound-nomodel]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c4565-gateread2-t421-next-no-rule"
+file = "corpus/smoke/nomodel-c4565-gateread2-t421-next-no-rule.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t02-step-successors, kk:t421-next-control]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5623-q31-wholeinje-injective-shared-value"
+file = "corpus/smoke/nomodel-c5623-q31-wholeinje-injective-shared-value.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t399-inj-coherence-convention, kk:t493-injective-attribute-alone, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-c8058-ctlland-k175-top-family-same-signature-explicit"
+file = "corpus/smoke/open-c8058-ctlland-k175-top-family-same-signature-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t407-overload-uncovered]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5042-convlaw3-written-idem-unvalued-t836-only"
+file = "corpus/smoke/nomodel-c5042-convlaw3-written-idem-unvalued-t836-only.kore"
 tags = ["core"]
 expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
 budget = { call_fuel = 3_000_000 }
@@ -5453,6 +5530,55 @@ id = "nomodel:ground-collection-law"
 category = "No-Model Ends"
 description = "An equation that gives a value to a ground collection join of equal keys contradicts the hook"
 cases = ["run-default-c3952-hookeqset-t35-set-ground-overlap"]
+
+[[obligation]]
+id = "p2:clean-owise-off-cone"
+category = "P2 Rewriting"
+description = "An `owise` function off the overload cone whose cases leave cone arguments unconstrained keeps the overload family clean (`t407`)"
+cases = ["finals-c5261-owiseuse-owise-sibling-unreached-sort-claim"]
+rules = ["fn::clean_owise_fns", "fn::clean_case_eqn", "fn::clean_neg_branch", "fn::clean_owise_eqn", "fn::entailed_by_cases"]
+
+[[obligation]]
+id = "p2:top-family-used-open"
+category = "P2 Rewriting"
+description = "A `\\top`-only overload family whose member appears in a rewrite rule leaves the explicit end open on `t407`"
+cases = ["open-c8058-ctlland-k175-top-family-same-signature-explicit"]
+rules = ["fn::top_family_used"]
+
+[[obligation]]
+id = "nomodel:unvalued-algebraic-law-conditional"
+category = "No-Model Ends"
+description = "An algebraic attribute on an unvalued symbol adds its conditional law (`t406`), firing where an equality enlivens the term and staying silent otherwise"
+cases = ["unsupported-c5040-convlaw3-idem-written-eq-apart-nomodel-explicit", "nomodel-c5042-convlaw3-written-idem-unvalued-t836-only"]
+rules = ["fn::gk_cond_eq", "fn::gk_valued"]
+
+[[obligation]]
+id = "nomodel:dynamic-projection-and-poly-axiom"
+category = "No-Model Ends"
+description = "A projection through a non-injective function or a sort-parametric axiom collapsing a sort contradicts `t407`"
+cases = ["nomodel-c5091-ovlfix8-projection-lookalike-function", "nomodel-c5149-topsidefix3-function-equals-sort-variable-position"]
+rules = ["fn::gk_dyn_bind", "fn::gk_one_deep", "fn::gk_poly_bodies", "fn::gk_sort_vars_in"]
+
+[[obligation]]
+id = "nomodel:guarded-owise-and-list-cover"
+category = "No-Model Ends"
+description = "A guarded `owise` equation or a singleton-item list cover with an existential witness refutes a conflicting claim (`t34`, `t407`, `t836`)"
+cases = ["nomodel-c5260-owiseuse-owise-sibling-member-pattern-claim", "nomodel-c4505-listhole2-nojunk-list-exists"]
+rules = ["fn::gk_guarded_eqn", "fn::gk_skolem", "fn::gk_list_branches"]
+
+[[obligation]]
+id = "nomodel:json-valued-and-anywhere-injective"
+category = "No-Model Ends"
+description = "A valid `JSON.string2json` term (`t405`) or an `anywhere, injective` overload member (`t493`) refutes a conflicting axiom"
+cases = ["nomodel-c4570-multisort-h2-related", "nomodel-c5623-q31-wholeinje-injective-shared-value"]
+rules = ["fn::gk_json_valued", "fn::gk_extra_ainj"]
+
+[[obligation]]
+id = "nomodel:carrier-bound-demorgan-and-stuck-next"
+category = "No-Model Ends"
+description = "A carrier bound with De Morgan apartness and ground equalities (`t842`), or a sole rule whose right-hand side is apart from `\\next` (`t02`, `t421`), has no model"
+cases = ["nomodel-c5290-fcticket-unread-apart-pigeonhole", "nomodel-c4565-gateread2-t421-next-no-rule"]
+rules = ["fn::rf_cb_or_apart", "fn::rf_cb_eq_facts", "fn::gk_stuck_next"]
 
 [[property]]
 name = "t424-default-explicit-parting"

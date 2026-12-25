@@ -1519,7 +1519,7 @@ id = "refute-comm-attribute-unread"
 misunderstanding = "`comm` states no equality in a refutation"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "let comm = if valued && bare(attrs, \"comm\") {"
+  find = "let comm = if ok && bare(attrs, \"comm\") {"
   replace = "let comm = if false {"
 
 [[mutation]]
@@ -1527,7 +1527,7 @@ id = "refute-idem-attribute-unread"
 misunderstanding = "`idem` states no equality in a refutation"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "let idem = if valued && bare(attrs, \"idem\") {"
+  find = "let idem = if ok && bare(attrs, \"idem\") {"
   replace = "let idem = if false {"
 
 [[mutation]]
@@ -2551,7 +2551,7 @@ id = "t407-definition-equates-members"
 misunderstanding = "an equation that only defines a function equates overload members, although no other sentence names the function (`t407`)"
   [[mutation.edit]]
   file = "families.kayo"
-  find = "    let kept = without_names(naming_of(syms, funcs, hooks, named, edges, ss), facts);"
+  find = "    let kept = without_names(n, facts);"
   replace = "    let kept = facts;"
 
 [[mutation]]
@@ -2713,3 +2713,91 @@ misunderstanding = "a value given to a ground join of equal keys is consistent"
   file = "refute_hooks.kayo"
   find = "(if hk_eqn_vars(e) == [] {"
   replace = "(if false {"
+
+[[mutation]]
+id = "t406-unvalued-always-unconditional"
+misunderstanding = "an algebraic attribute on an unvalued symbol adds its unconditional law even when no term is live (`t406`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "let val = gk_valued(cx.kb, c);\n            let ok = val || !Set::contains(cx.kb.funcs, c);"
+  replace = "let val = true;\n            let ok = val || !Set::contains(cx.kb.funcs, c);"
+
+[[mutation]]
+id = "t406-unvalued-law-dropped"
+misunderstanding = "an algebraic attribute on an unvalued symbol adds no conditional law (`t406`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "let ok = val || !Set::contains(cx.kb.funcs, c);"
+  replace = "let ok = val && !Set::contains(cx.kb.funcs, c);"
+
+[[mutation]]
+id = "json-string2json-unvalued-in-refuter"
+misunderstanding = "a valid `JSON.string2json` literal is not treated as inhabited by the ground refuter (`t405`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "fn gk_json_valued(cx: GkCx, p: KorePattern) -> Bool {\n    gk_on(cx, GK_T405) && match p {"
+  replace = "fn gk_json_valued(cx: GkCx, p: KorePattern) -> Bool {\n    false && gk_on(cx, GK_T405) && match p {"
+
+[[mutation]]
+id = "poly-axiom-uninstantiated-in-refuter"
+misunderstanding = "a 1-parameter sort-parametric axiom is ignored by the ground refuter"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "match used {\n            [v] => List::filter(List::map(gk_plain_sorts(ss), |s| subst_sort_pat(ps, List::map(ps, |_| s), body)), |q| gk_plain_form(q)),"
+  replace = "match used {\n            [v] => [],"
+
+[[mutation]]
+id = "owise-guard-dropped-in-refuter"
+misunderstanding = "a unary `owise` equation with higher-priority guards is ignored by the ground refuter"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "match gk_guarded_eqn(f, mp, body, attrs, all_eqns) {\n                                Option::Some(gb) => (gb, true),"
+  replace = "match gk_guarded_eqn(f, mp, body, attrs, all_eqns) {\n                                Option::Some(gb) => (body, false),"
+
+[[mutation]]
+id = "list-cover-branches-dropped"
+misunderstanding = "a singleton-item `LIST` sort is not split into empty and cons cases by the ground refuter (`t34`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "if cx.th.colls == Map::empty() || cx.small == [] || !gk_on(cx, GK_T34) {"
+  replace = "if true {"
+
+[[mutation]]
+id = "stuck-next-sole-rule-unchecked"
+misunderstanding = "a sole rewrite rule whose right-hand side is apart from `\\next` is treated as consistent (`t02`, `t421`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "[KorePattern::Rewrites(t, lhs, rhs)] => t == s && lhs == a && !has_vars(b) && !has_vars(rhs) && gk_live(cx, st, b) && gk_live(cx, st, rhs) && gk_sep(cx, st, 2, rhs, b),"
+  replace = "[KorePattern::Rewrites(t, lhs, rhs)] => false,"
+
+[[mutation]]
+id = "anywhere-injective-overload-untracked"
+misunderstanding = "an `anywhere, injective` overload member is never treated as injective by the ground refuter (`t493`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "    if m != Option::Some(\"injectivity-axiom\") && m != Option::Some(\"injectivity-unless-equated\") {"
+  replace = "    if true {"
+
+[[mutation]]
+id = "carrier-bound-demorgan-apart-unread"
+misunderstanding = "De Morgan apartness `\\or(\\not(a), \\not(b))` is ignored when checking carrier-bound odd cycles (`t842`)"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "let extra = rf_cb_or_apart(ss);"
+  replace = "let extra = [];"
+
+[[mutation]]
+id = "top-family-used-unchecked"
+misunderstanding = "a `\\top`-only overload family whose member appears in a rewrite rule does not ask for `t407` in explicit mode"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "if th.stop != Option::None || (o.links == Set::empty() && !top_family_used(th.sentences, o.members)) {"
+  replace = "if th.stop != Option::None || o.links == Set::empty() {"
+
+[[mutation]]
+id = "clean-owise-off-cone-unread"
+misunderstanding = "an off-cone `owise` function whose cases leave cone arguments unconstrained still taints the overload family"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "let ow_clean = clean_owise_fns(n, cone, ss);"
+  replace = "let ow_clean = Set::empty();"
