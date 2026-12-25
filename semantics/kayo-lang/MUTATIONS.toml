@@ -1368,11 +1368,11 @@ misunderstanding = "a `handle` arm accepts a rule that starts in another state"
 
 [[mutation]]
 id = "sh-abi-bound-partial-state-accepted"
-misunderstanding = "a machine meets a bound when a rule of the `abi` starts in one of its live states only"
+misunderstanding = "a machine meets a bound when a rule of the `abi` starts in one of its states only"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "always_callable(env, ty_head(t).0, abi.items, host.live),"
-  replace = "true || always_callable(env, ty_head(t).0, abi.items, host.live),"
+  find = "always_callable(env, n, abi.items, allowed),"
+  replace = "true || always_callable(env, n, abi.items, allowed),"
 
 [[mutation]]
 id = "sh-state-set-join-is-any"

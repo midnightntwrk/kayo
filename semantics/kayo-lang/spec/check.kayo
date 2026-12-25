@@ -103,6 +103,8 @@ import verify::{
     VerifyEnv,
     bounds_declared,
     bounds_met,
+    builtin_type,
+    collection_sig,
     covered_states,
     matched_states,
     rule_guarded,
@@ -3313,7 +3315,33 @@ pub partial fn inst_base(whole: KType, base: KExpr, env: CheckEnv, ls: Map<Str, 
     }
 }
 
+// The type of `KExpr::Inst(ts, target)` where only elaboration writes `ts`: `target` takes no arguments in a
+// program, or takes fewer.
+fn elaborated_type(ts: List<KType>, target: KExpr) -> Option<KType> {
+    match (target, ts) {
+        (KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::FloatLit(_) | KExpr::Concat(_, _), [t]) => Option::Some(t),
+        (KExpr::Neg(KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::FloatLit(_)), [t]) => Option::Some(t),
+        (KExpr::Var(_), [t]) => Option::Some(t),
+        (KExpr::List(_), [t]) => Option::Some(container_type("List", t)),
+        (KExpr::Try(_), [t]) => Option::Some(type_arg(Option::Some(t), 0)),
+        (KExpr::QualCall(n, op, es), _) => if builtin_type(n) && List::len(ts) > List::len(builtin_generics(n)) {
+            let sig = collection_sig(n, op, List::len(es))?;
+            Option::Some(substitute_type(sig.ret, bind_types(sig.vars, ts)))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
 partial fn infer_inst(ts: List<KType>, target: KExpr, env: CheckEnv, ls: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>) -> Option<KType> {
+    match elaborated_type(ts, target) {
+        Option::Some(t) => Option::Some(t),
+        Option::None => infer_written_inst(ts, target, env, ls, cur_tapes),
+    }
+}
+
+partial fn infer_written_inst(ts: List<KType>, target: KExpr, env: CheckEnv, ls: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>) -> Option<KType> {
     let whole = inst_type(inst_target(target).1, ts);
     match target {
         KExpr::Call(_, _) => {
@@ -7600,7 +7628,7 @@ fn resolve_import(it: KTopItem, mods: List<(Str, KProgram)>) -> List<KTopItem> {
 
 // Modules with `pub import` re-exports resolved: a re-exporting module binds the names it
 // re-exports like a plain `import`, and every import names the module declaring each name.
-fn resolve_reexports(mods: List<(Str, KProgram)>) -> List<(Str, KProgram)> {
+pub fn resolve_reexports(mods: List<(Str, KProgram)>) -> List<(Str, KProgram)> {
     List::map(mods, |m| match m.1 {
         KProgram::Program(items, tests) => (m.0, KProgram::Program(List::fold(items, [], |acc, it| List::concat(acc, resolve_import(it, mods))), tests)),
     })
@@ -7967,7 +7995,7 @@ fn check_resolved_modules(mods: List<(Str, KProgram)>, written: List<(Str, KProg
 }
 
 // The declarations that module `name` with the items `own` can name. A later one hides an earlier one.
-fn module_scope(name: Str, own: List<KTopItem>, decls: List<(Str, List<KTopItem>)>) -> List<KTopItem> {
+pub fn module_scope(name: Str, own: List<KTopItem>, decls: List<(Str, List<KTopItem>)>) -> List<KTopItem> {
     let others = List::fold(decls, [], |acc, m| if m.0 == name {
         acc
     } else {
@@ -8304,7 +8332,7 @@ pub fn check_verified_corrupted(elab: KProgram, src: KProgram) -> Result<Unit, S
     verify_elaborated(strip_pub(program_items(elab)), elab, resolved_program(src)?)
 }
 
-// `prog` as the checker accepts it, and its elaboration.
+// `prog` as the checker accepts it, whose program is its elaboration, and the elaboration.
 pub fn check_program_elaborated(prog: KProgram) -> Result<(KChecked, KProgram), Str> {
     let _ = check_parse_parity(prog)?;
     let written = program_items(prog);
@@ -8319,7 +8347,7 @@ pub fn check_program_elaborated(prog: KProgram) -> Result<(KChecked, KProgram), 
     let _ = v2_check_nat_ranges([("", items)])?;
     let elab = elaborated_module(items, prog)?;
     let _ = check_generic_resources(Map::insert(Map::empty(), "", module_calls(items, items, elab, checked.env)))?;
-    Result::Ok((checked, elab))
+    Result::Ok((new KChecked { ..checked, prog: elab }, elab))
 }
 
 // The parameters `names` that the arguments `ts`, written in the scope `env`, make a resource, with its kind.
@@ -8487,7 +8515,7 @@ fn check_generic_resources(mods: Map<Str, ModuleCalls>) -> Result<Unit, Str> {
 
 // `prog` with the types that Stage 1 infers, where `decls` declares the names in scope. Stage 2 accepts the
 // result as an elaboration of `prog`.
-fn elaborated_module(decls: List<KTopItem>, prog: KProgram) -> Result<KProgram, Str> {
+pub fn elaborated_module(decls: List<KTopItem>, prog: KProgram) -> Result<KProgram, Str> {
     let elab = elaborate_program(decls, prog)?;
     let _ = verify_elaborated(decls, elab, prog)?;
     Result::Ok(elab)

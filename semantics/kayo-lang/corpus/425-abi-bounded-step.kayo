@@ -79,8 +79,8 @@ machine Driver<S: Stepper> [Clock] {
 
 test dispatch {
     let a: Adder = Adder::init({ n: 0 });
-    let d: Doubler = Doubler::init({ n: 0 });
+    let d: Doubler::Live = Doubler::init({ n: 0 });
     let c: Cell<U8> = Cell::<U8>::init({ v: 7 });
-    let ran = Driver::<Doubler>::run({ s: d, left: [1, 2, 3] });
+    let ran = Driver::<Doubler::Live>::run({ s: d, left: [1, 2, 3] });
     (twice(a).n, twice(d).n, four::<Adder>(a).n, exchange::<U8, Cell<U8>>(c, 9).1, ran.last.tapes.s.n)
 }
