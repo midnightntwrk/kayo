@@ -3,7 +3,7 @@
 
 use super::instances::submachine;
 use super::{
-    SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded, state_enum_name,
+    SubmachineContext, pat_is_irrefutable, rule_is_guarded, state_enum_name,
     state_pat_binders,
 };
 use crate::lang::ast::{
@@ -61,61 +61,48 @@ pub(super) fn quiesce_fn_name(mname: &str) -> String {
     format!("{mname}__quiesce")
 }
 
-/// Classify a tape type on a `machine` and synthesize any required `M__Inst` / `Pool__M` helpers.
-pub(crate) fn classify_and_synthesize_tape(
+/// The lowered type of a tape that holds sub-machines, whose `M__Inst` / `Pool__M` helpers this
+/// synthesizes, or `None` when `ty` holds none.
+pub(crate) fn lower_tape_type(
     ty: &TypeExpr,
     span: Span,
     ctx: &mut SubmachineContext<'_>,
-) -> Result<(TapeKind, TypeExpr), LangError> {
-    match ty {
-        TypeExpr::Named(mname, args) => {
-            if let Some(m) = submachine(mname, args, ctx.machines) {
+) -> Result<Option<TypeExpr>, LangError> {
+    let member = |t: &TypeExpr, ctx: &SubmachineContext<'_>| match t {
+        TypeExpr::Named(m, args) => submachine(m, args, ctx.machines),
+        _ => None,
+    };
+    let repr = |m: &str| TypeExpr::Named(machine_repr_name(m), Vec::new());
+    let pool = match ty {
+        TypeExpr::Named(name, _) => {
+            if let Some(m) = member(ty, ctx) {
                 ensure_machine_synthesized(&m, ctx);
-                let inst = TypeExpr::Named(machine_repr_name(&m), Vec::new());
-                return Ok((TapeKind::SubMachine(m), inst));
+                return Ok(Some(repr(&m)));
             }
-            if let Some(pool_m) = machine_of_pool_repr(mname)
-                && ctx.machines.contains_key(pool_m)
-            {
-                ensure_machine_synthesized(pool_m, ctx);
-                ensure_pool_synthesized(pool_m, ctx);
-                return Ok((
-                    TapeKind::PoolSubMachine(pool_m.to_owned()),
-                    TypeExpr::Named(pool_repr_name(pool_m), Vec::new()),
-                ));
-            }
-            Ok((TapeKind::Plain(ty.clone()), ty.clone()))
+            machine_of_pool_repr(name).filter(|m| ctx.machines.contains_key(*m)).map(str::to_owned)
         }
         TypeExpr::Map(k, v) => {
-            if let TypeExpr::Named(mname, args) = v.as_ref()
-                && let Some(m) = submachine(mname, args, ctx.machines)
-            {
-                ensure_machine_synthesized(&m, ctx);
-                let inst = TypeExpr::Named(machine_repr_name(&m), Vec::new());
-                return Ok((
-                    TapeKind::MapSubMachine((**k).clone(), m),
-                    TypeExpr::Map(k.clone(), Box::new(inst)),
-                ));
-            }
-            Ok((TapeKind::Plain(ty.clone()), ty.clone()))
+            let Some(m) = member(v, ctx) else { return Ok(None) };
+            ensure_machine_synthesized(&m, ctx);
+            return Ok(Some(TypeExpr::Map(k.clone(), Box::new(repr(&m)))));
         }
         TypeExpr::Pool(inner) => {
-            if let TypeExpr::Named(mname, args) = inner.as_ref()
-                && let Some(m) = submachine(mname, args, ctx.machines)
-            {
-                ensure_machine_synthesized(&m, ctx);
-                ensure_pool_synthesized(&m, ctx);
-                let pool = TypeExpr::Named(pool_repr_name(&m), Vec::new());
-                return Ok((TapeKind::PoolSubMachine(m), pool));
-            }
-            Err(LangError::refusal(
-                "unknown-pool-machine",
-                span,
-                format!("`Pool<...>` requires a declared `machine` type, got `{inner:?}`"),
-            ))
+            let Some(m) = member(inner, ctx) else {
+                return Err(LangError::refusal(
+                    "unknown-pool-machine",
+                    span,
+                    format!("`Pool<...>` requires a declared `machine` type, got `{inner:?}`"),
+                ));
+            };
+            Some(m)
         }
-        _ => Ok((TapeKind::Plain(ty.clone()), ty.clone())),
-    }
+        _ => None,
+    };
+    Ok(pool.map(|m| {
+        ensure_machine_synthesized(&m, ctx);
+        ensure_pool_synthesized(&m, ctx);
+        TypeExpr::Named(pool_repr_name(&m), Vec::new())
+    }))
 }
 
 /// Synthesize `M__Inst`, `M__State`, `M__is_terminal`, pure callable rule helpers
@@ -379,7 +366,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     handlers: &[(String, String)],
     span: Span,
     ctx: &mut SubmachineContext<'_>,
-) -> Result<(String, bool, bool), LangError> {
+) -> Result<String, LangError> {
     let Some(sub_m) = ctx.machines.get(sub_mname).cloned() else {
         return Err(LangError::refusal(
             "unknown-submachine-rule",
@@ -486,7 +473,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
 
     let fn_name = specialization_name(sub_mname, rule_name, handlers);
     if !ctx.synthesized_handlers.insert(fn_name.clone()) {
-        return Ok((fn_name, guarded, has_ret));
+        return Ok(fn_name);
     }
 
     let saved = std::mem::take(ctx.fresh_counter);
@@ -653,7 +640,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
         span: sp,
     });
     *ctx.fresh_counter = saved;
-    Ok((fn_name, guarded, has_ret))
+    Ok(fn_name)
 }
 
 /// Handled effect name to `(handler slot, handler machine, op -> returns a value)`.

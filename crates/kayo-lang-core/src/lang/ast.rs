@@ -3234,6 +3234,125 @@ fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bo
     }
 }
 
+/// Applies `f` to every direct subexpression of `e`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive traversal over every surface ast::Expr variant without a wildcard arm"
+)]
+pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    fn binds(binds: &mut [HookBind], f: &mut dyn FnMut(&mut Expr)) {
+        for b in binds {
+            b.args.iter_mut().for_each(&mut *f);
+            f(&mut b.result);
+        }
+    }
+    match e {
+        Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Float(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::None(_)
+        | Expr::Var(..)
+        | Expr::Unconstrained(..) => {}
+        Expr::Some(e, _)
+        | Expr::Ok(e, _)
+        | Expr::Err(e, _)
+        | Expr::Try(e, _)
+        | Expr::Discard(e, _)
+        | Expr::Unary { expr: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::IsPat { expr: e, .. }
+        | Expr::Lambda { body: e, .. }
+        | Expr::Forall { pred: e, .. }
+        | Expr::Exists { pred: e, .. } => f(e),
+        Expr::Tuple(a, b, _, _)
+        | Expr::Pipe { lhs: a, rhs: b, .. }
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => {
+            f(a);
+            f(b);
+        }
+        Expr::TupleList(es, _) | Expr::List(es, _) | Expr::Call { args: es, .. } => {
+            es.iter_mut().for_each(f);
+        }
+        Expr::QualCall { args, .. } => args.iter_mut().flatten().for_each(f),
+        Expr::MethodCall { base, args, .. } => {
+            f(base);
+            args.iter_mut().for_each(f);
+        }
+        Expr::CtorStruct { fields, .. } => fields.iter_mut().for_each(|(_, e)| f(e)),
+        Expr::StructLit { base, fields, .. } => {
+            if let Some(b) = base {
+                f(b);
+            }
+            for (_, e) in fields {
+                f(e);
+            }
+        }
+        Expr::MachineInit { fields, hook_binds, .. } => {
+            for (_, e) in fields {
+                f(e);
+            }
+            binds(hook_binds, f);
+        }
+        Expr::MachineRun { fields, handle_arms, hook_binds, .. } => {
+            for (_, e) in fields {
+                f(e);
+            }
+            for a in handle_arms {
+                f(&mut a.arg);
+            }
+            binds(hook_binds, f);
+        }
+        Expr::ListFold { list, init, body, .. } => {
+            f(list);
+            f(init);
+            f(body);
+        }
+        Expr::Assert { cond, rest, .. } => {
+            f(cond);
+            if let Some(r) = rest {
+                f(r);
+            }
+        }
+        Expr::Let { value, body, .. } => {
+            f(value);
+            f(body);
+        }
+        Expr::If { cond, then_br, else_br, .. } => {
+            f(cond);
+            f(then_br);
+            f(else_br);
+        }
+        Expr::Match { scrutinee, arms, .. } => {
+            f(scrutinee);
+            for (_, e) in arms {
+                f(e);
+            }
+        }
+        Expr::TemporalMatch { trace, clauses, then_br, else_br, .. } => {
+            f(trace);
+            for c in clauses {
+                match c {
+                    QueryClause::Requires(e, _)
+                    | QueryClause::RequiresForall { pred: e, .. }
+                    | QueryClause::Let(_, e, _) => f(e),
+                }
+            }
+            f(then_br);
+            f(else_br);
+        }
+        Expr::HandleEffect { expr, handlers, .. } => {
+            f(expr);
+            for (_, h) in handlers {
+                f(h);
+            }
+        }
+    }
+}
+
 /// Visits every direct subexpression of a surface AST [`Expr`].
 ///
 /// Exhaustive (zero wildcard arm): adding a new `ast::Expr` variant forces a compile error here

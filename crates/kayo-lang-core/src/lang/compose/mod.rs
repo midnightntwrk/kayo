@@ -23,33 +23,15 @@ pub use linearity::{compute_struct_linearities, type_linearity};
 pub(crate) use rewrite::{operates_on_machines, rewrite_submachine_inits};
 
 pub(crate) use synth::{ensure_machine_synthesized, ensure_pool_synthesized};
-pub(crate) use typestate::{call_targets, elaborate_hierarchical_machine};
+pub(crate) use typestate::{call_targets, elaborate_hierarchical_machine, state_expr_targets};
 
 use crate::lang::ast::{
     BitField, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, HookDecl, Pat, RuleDecl, StateExpr,
-    StatePat, StructDecl, TypeExpr, WhereClause, expr_any,
+    StatePat, StructDecl, WhereClause, expr_any,
 };
 use crate::lang::core_ir::CoreOrigins;
 use crate::lang::stage::StageMachine as CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Classification of a tape or local variable inside a hierarchical `machine`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TapeKind {
-    Plain(TypeExpr),
-    SubMachine(String),
-    MapSubMachine(TypeExpr, String),
-    PoolSubMachine(String),
-    /// `Option<SubMachine>` returned by guarded sub-machine rules or `Map::get` on `Map<K, M>`.
-    OptSubMachine(String),
-    /// `(SubMachine, R)` or nested tuple containing sub-machines / plain values.
-    Tuple(Vec<Self>),
-    /// `Option<Tuple(...)>` (e.g. guarded rule returning `Option<(Vault, TransferAsset)>`).
-    OptTuple(Vec<Self>),
-    /// ⊤: a value the typestate pass does not track. It may hold a sub-machine instance in any
-    /// state, so joining it with a sub-machine abstraction widens that abstraction to all states.
-    Unknown,
-}
 
 /// Shared synthesis context across `check_and_elaborate` when sealing hierarchical `machine`s.
 pub(crate) struct SubmachineContext<'a> {
