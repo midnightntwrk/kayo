@@ -11,10 +11,6 @@ public import Spec.EvalBase
 public import Spec.EvalBaseEqns
 public import Spec.Helpers
 public import Spec.HelpersEqns
-public import Spec.KayoLangIrCoreAst
-public import Spec.KayoRegexAst
-public import Spec.KayoRegexRegex
-public import Spec.KayoRegexRegexEqns
 public import Spec.Limits
 public import Spec.LowerToCore
 public import Spec.LowerToCoreEqns

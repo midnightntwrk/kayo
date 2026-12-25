@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem expand_tapes_guarded_zero (ts : (List KTapeDecl)) (env : CheckEnv) (acc : (KayoMap String (Bool × KType))) (check_pools : Bool) (visiting : (KayoSet String)) :
     __kayo_fn_expand_tapes_guarded_fuel 0 ts env acc check_pools visiting = .timeout := rfl

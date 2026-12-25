@@ -1,5 +1,5 @@
 module
-public import Spec.KayoRegexAstDecls
+public import RegexSpec.AstDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -8,7 +8,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 mutual
 def __kayo_canon_Re (x : Re) : String :=
   match x with
@@ -47,4 +47,4 @@ def __kayo_canon_RegexDoc (x : RegexDoc) : String :=
 instance : KayoCanon RegexDoc := ⟨__kayo_canon_RegexDoc⟩
 instance : Repr RegexDoc where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
-end KayoSpec
+end KayoSpec.RegexSpec

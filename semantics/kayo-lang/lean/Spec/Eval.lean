@@ -18,6 +18,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_fn_build_right_tuple (es : (List KVal)) : KVal :=
   (match es with | [] => (KVal.Unit ) | [x] => x | (a :: [b]) => (KVal.Tuple a b) | xs => (KVal.NTuple xs))
 def __kayo_fn_coerce_field_entries (es : (List (String × KVal))) (tys : (KayoMap String KType)) (acc : (KayoMap String KVal)) : Outcome (KayoMap String KVal) :=

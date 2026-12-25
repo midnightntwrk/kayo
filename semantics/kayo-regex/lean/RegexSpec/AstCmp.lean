@@ -1,5 +1,5 @@
 module
-public import Spec.KayoRegexAstDecls
+public import RegexSpec.AstDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -8,7 +8,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 def __kayo_tag_Re : Re → Nat
   | .Empty => 0
   | .Eps => 1
@@ -73,4 +73,4 @@ instance : KayoCmp RegexDoc := ⟨__kayo_cmp_RegexDoc⟩
 instance : BEq RegexDoc := ⟨fun x y => __kayo_cmp_RegexDoc x y == .eq⟩
 instance : KayoKeyOrd RegexDoc := ⟨fun x y => __kayo_cmp_RegexDoc x y == .lt⟩
 
-end KayoSpec
+end KayoSpec.RegexSpec

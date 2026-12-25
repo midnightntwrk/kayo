@@ -4,7 +4,7 @@ public import Spec.CheckEqns
 public import Spec.ElaborateEqns
 public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
-public import Spec.KayoRegexRegexEqns
+public import RegexSpec.RegexEqns
 public import Spec.LowerToCoreEqns2821fd9f
 public import Spec.LowerToCoreEqns8894a79f
 public import Spec.LowerToCoreEqnsacf2bc83

@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem ctor_enum_name_zero (c : String) (i : UInt64) (n : UInt64) :
     __kayo_fn_ctor_enum_name_fuel 0 c i n = .timeout := rfl

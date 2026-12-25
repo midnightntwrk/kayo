@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem merge_wanted_zero (want : (List KType)) (tys : (List KType)) :
     __kayo_fn_merge_wanted_fuel 0 want tys = .timeout := rfl

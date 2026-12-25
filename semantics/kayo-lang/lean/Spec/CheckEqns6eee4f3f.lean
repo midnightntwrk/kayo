@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem resolve_bound_zero (p : KGenericParam) (cs : NatScope) :
     __kayo_fn_resolve_bound_fuel 0 p cs = .timeout := rfl

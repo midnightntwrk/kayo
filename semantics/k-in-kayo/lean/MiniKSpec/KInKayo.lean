@@ -432,9 +432,9 @@ inductive MiniKCompilerLabel where
   | auto
 
 inductive MiniKCompilerAutoFrom (hooks : __KayoHooks) (c : MiniKCompilerCfg) : Nat → KayoStepOut MiniKCompilerCfg KEvent → Prop where
-  | rule_compile_rule_0 {out : KayoStepOut MiniKCompilerCfg KEvent} (hit : MiniKCompiler_rule_compile_rule_0 hooks c = (KayoStepOut.toRule out)) : MiniKCompilerAutoFrom hooks c 2 out
+  | rule_compile_rule_0 {out : KayoStepOut MiniKCompilerCfg KEvent} (hit : MiniKCompiler_rule_compile_rule_0 hooks c = KayoStepOut.toRule out) : MiniKCompilerAutoFrom hooks c 2 out
   | skip_compile_rule_0 {out : KayoStepOut MiniKCompilerCfg KEvent} (skip : MiniKCompiler_rule_compile_rule_0 hooks c = .propNone) (next : MiniKCompilerAutoFrom hooks c 1 out) : MiniKCompilerAutoFrom hooks c 2 out
-  | rule_apply_k_rule_1 {out : KayoStepOut MiniKCompilerCfg KEvent} (hit : MiniKCompiler_rule_apply_k_rule_1 hooks c = (KayoStepOut.toRule out)) : MiniKCompilerAutoFrom hooks c 1 out
+  | rule_apply_k_rule_1 {out : KayoStepOut MiniKCompilerCfg KEvent} (hit : MiniKCompiler_rule_apply_k_rule_1 hooks c = KayoStepOut.toRule out) : MiniKCompilerAutoFrom hooks c 1 out
   | skip_apply_k_rule_1 {out : KayoStepOut MiniKCompilerCfg KEvent} (skip : MiniKCompiler_rule_apply_k_rule_1 hooks c = .propNone) (next : MiniKCompilerAutoFrom hooks c 0 out) : MiniKCompilerAutoFrom hooks c 1 out
 
 inductive MiniKCompilerStep (hooks : __KayoHooks) : MiniKCompilerCfg → MiniKCompilerLabel → KayoStepOut MiniKCompilerCfg KEvent → Prop where
@@ -465,7 +465,7 @@ section
 variable {hooks : __KayoHooks} {c c' c₁ c₂ : MiniKCompilerCfg} {ev ev₁ ev₂ : Option KEvent} {code : String}
 
 theorem MiniKCompiler_auto_from_sound {out : KayoStepOut MiniKCompilerCfg KEvent}
-    (h : MiniKCompiler_step_fn hooks c = (KayoStepOut.toRule out)) : MiniKCompilerAutoFrom hooks c 2 out := by
+    (h : MiniKCompiler_step_fn hooks c = KayoStepOut.toRule out) : MiniKCompilerAutoFrom hooks c 2 out := by
   unfold MiniKCompiler_step_fn at h
   unfold MiniKCompiler_step_from at h
   dsimp only at h
@@ -481,7 +481,7 @@ theorem MiniKCompiler_auto_from_sound {out : KayoStepOut MiniKCompilerCfg KEvent
   cases out <;> cases h
 
 theorem MiniKCompiler_auto_from_complete {k : Nat} {out : KayoStepOut MiniKCompilerCfg KEvent}
-    (h : MiniKCompilerAutoFrom hooks c k out) : MiniKCompiler_step_from hooks c k = (KayoStepOut.toRule out) := by
+    (h : MiniKCompilerAutoFrom hooks c k out) : MiniKCompiler_step_from hooks c k = KayoStepOut.toRule out := by
   induction h with
   | rule_compile_rule_0 hit => rw [MiniKCompiler_step_from]; exact kayoDispatch_toRule.mpr (.inl hit)
   | skip_compile_rule_0 skip _ ih => rw [MiniKCompiler_step_from]; exact kayoDispatch_toRule.mpr (.inr ⟨skip, ih⟩)
@@ -511,13 +511,13 @@ theorem MiniKCompiler_step_timeout_complete (h : MiniKCompilerStep hooks c .auto
   | auto ha => exact MiniKCompiler_auto_from_complete ha
 
 theorem MiniKCompiler_labeled_step_sound {lbl : MiniKCompilerLabel} {out : KayoStepOut MiniKCompilerCfg KEvent}
-    (h : MiniKCompiler_eval_label hooks c lbl = (KayoStepOut.toRule out)) : MiniKCompilerStep hooks c lbl out := by
+    (h : MiniKCompiler_eval_label hooks c lbl = KayoStepOut.toRule out) : MiniKCompilerStep hooks c lbl out := by
   cases lbl with
   | auto => exact .auto (MiniKCompiler_auto_from_sound h)
 
 theorem MiniKCompiler_labeled_step_complete {lbl : MiniKCompilerLabel} {out : KayoStepOut MiniKCompilerCfg KEvent}
     (h : MiniKCompilerStep hooks c lbl out) :
-    MiniKCompiler_eval_label hooks c lbl = (KayoStepOut.toRule out) := by
+    MiniKCompiler_eval_label hooks c lbl = KayoStepOut.toRule out := by
   unfold MiniKCompiler_eval_label
   cases h with
   | auto h => exact MiniKCompiler_auto_from_complete h

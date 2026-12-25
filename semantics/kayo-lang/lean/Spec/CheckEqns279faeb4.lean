@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem v2_reach_zero (todo : (List String)) (g : (KayoMap String (Bool × ((List KGenericParam) × (List (String × (List KType))))))) (seen : (KayoSet String)) :
     __kayo_fn_v2_reach_fuel 0 todo g seen = .timeout := rfl

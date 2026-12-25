@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem check_grammar_rhs_types_zero (rhs : KGrammarRhs) (caps : (KayoMap String KType)) (env : CheckEnv) :
     __kayo_fn_check_grammar_rhs_types_fuel 0 rhs caps env = .timeout := rfl

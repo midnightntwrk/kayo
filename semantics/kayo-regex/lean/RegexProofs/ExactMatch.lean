@@ -1,8 +1,8 @@
-import Spec.Regex
-import Spec.RegexEqns
+import RegexSpec.Regex
+import RegexSpec.RegexEqns
 import RegexProofs.Denotes
 
-open KayoSpec
+open KayoSpec KayoSpec.RegexSpec
 namespace RegexProofs
 
 @[simp] theorem kres_pure {α : Type} (a : α) : (pure a : KayoRes α) = .ok a := rfl

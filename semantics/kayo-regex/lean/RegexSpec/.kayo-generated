@@ -1,0 +1,15 @@
+RegexSpec/Ast.lean
+RegexSpec/AstCanon.lean
+RegexSpec/AstCmp.lean
+RegexSpec/AstDecls.lean
+RegexSpec/Main.lean
+RegexSpec/Regex.lean
+RegexSpec/RegexCanon.lean
+RegexSpec/RegexCmp.lean
+RegexSpec/RegexDecls.lean
+RegexSpec/RegexEqns.lean
+RegexSpec/RegexEqns5cc49c50.lean
+RegexSpec/RegexEqns87806973.lean
+RegexSpec/RegexEqnsaf485cbc.lean
+RegexSpec/Syntax.lean
+RegexSpec/Types.lean

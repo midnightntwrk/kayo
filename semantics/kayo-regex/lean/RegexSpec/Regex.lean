@@ -1,9 +1,9 @@
 module
-public import Spec.RegexDecls
-public import Spec.RegexCmp
-public import Spec.RegexCanon
-public import Spec.Types
-public import Spec.Ast
+public import RegexSpec.RegexDecls
+public import RegexSpec.RegexCmp
+public import RegexSpec.RegexCanon
+public import RegexSpec.Types
+public import RegexSpec.Ast
 
 public section
 set_option autoImplicit false
@@ -12,7 +12,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 def __kayo_fn_re_add_nodes (a : UInt64) (b : UInt64) : KayoRes (Option UInt64) :=
   (do let __k_if_2 ← (do let __k_sc_0 ← (if (decide (a > (2048 : UInt64))) then pure true else (pure (decide (b > (2048 : UInt64))))); if __k_sc_0 then pure true else (do let __k_cmp_1 ← (KayoLift.kLift (KayoInt.kAdd a b)); pure (decide (__k_cmp_1 > (2048 : UInt64))))); if __k_if_2 then (pure Option.none) else (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd a b)); pure (Option.some __k_arg_3)))
 @[expose] def __kayo_fn_re_mk_alt (a : Re) (b : Re) : Re :=
@@ -346,4 +346,4 @@ end
 @[expose] def __kayo_fn_re_parse_and_match (pat : String) (tok : String) : Outcome (Except String Bool) :=
   ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_re_compile pat)); (match __k_scrut_0 with | Option.none => (pure (Except.error "invalid-regex")) | (Option.some c) => (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_re_matches_compiled (Option.some c) tok)); pure (Except.ok __k_arg_1)))) : KayoBody Unit Unit Empty (Except String Bool)).run (fun _ => .timeout)
 
-end KayoSpec
+end KayoSpec.RegexSpec

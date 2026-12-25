@@ -9,6 +9,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 
 theorem render_arm_zero (arm : Arm) :
     __kayo_fn_render_arm_fuel 0 arm = .timeout := rfl

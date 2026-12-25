@@ -12,6 +12,10 @@ path = "../../../lean/kayo-prelude"
 name = "«core-ir-proofs»"
 path = "../../kayo-lang-ir/lean"
 
+[[require]]
+name = "«kayo-regex-proofs»"
+path = "../../kayo-regex/lean"
+
 [[lean_lib]]
 name = "Spec"
 

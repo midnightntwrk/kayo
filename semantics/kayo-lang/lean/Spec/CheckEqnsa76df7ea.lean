@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem lent_binding_moved_zero (pats : (List KPat)) (types : (List KType)) (body : KExpr) (env : CheckEnv) :
     __kayo_fn_lent_binding_moved_fuel 0 pats types body env = .timeout := rfl

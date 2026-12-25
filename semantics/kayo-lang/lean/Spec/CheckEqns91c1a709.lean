@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem visit_const_zero (key : String) (reads : (KayoMap String (List String))) (path : (KayoSet String)) (order : (List String)) :
     __kayo_fn_visit_const_fuel 0 key reads path order = .timeout := rfl

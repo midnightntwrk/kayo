@@ -1,8 +1,8 @@
 module
-public import Spec.Types
-public import Spec.Ast
-public import Spec.Syntax
-public import Spec.Regex
+public import RegexSpec.Types
+public import RegexSpec.Ast
+public import RegexSpec.Syntax
+public import RegexSpec.Regex
 
 public section
 set_option autoImplicit false
@@ -11,7 +11,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 def __kayo_fn_eval_stmts (ss : (List RegexStmt)) (acc : String) : Outcome (Except String String) :=
   (KayoBody.finish ((match ss with | [] => (pure (Except.ok acc)) | ((RegexStmt.Check pat_lit tok_lit) :: rest) => (let pat := (kayoStrUnescapeLit pat_lit); (let tok := (kayoStrUnescapeLit tok_lit); (do let __k_lv_3 ← (do let __k_tr_2 ← (KayoBody.lift (__kayo_fn_re_parse_and_match pat tok)); KayoBody.err __k_tr_2); (let hit := __k_lv_3; (do let __k_lv_4 ← (if hit then (pure "T") else (pure "F")); (let ch := __k_lv_4; (KayoBody.lift (__kayo_fn_eval_stmts rest (KayoConcat.kConcat acc ch))))))))) | ((RegexStmt.Prefix pat_lit src_lit) :: rest) => (let pat := (kayoStrUnescapeLit pat_lit); (let src := (kayoStrUnescapeLit src_lit); (do let __k_lv_8 ← (do let __k_tr_7 ← (KayoBody.lift (__kayo_fn_re_longest_prefix pat src)); KayoBody.err __k_tr_7); (let n := __k_lv_8; (KayoBody.lift (__kayo_fn_eval_stmts rest (KayoConcat.kConcat (KayoConcat.kConcat acc (toString (n : UInt64))) ";"))))))) | ((RegexStmt.Valid pat_lit) :: rest) => (let pat := (kayoStrUnescapeLit pat_lit); (do let __k_lv_11 ← (do let __k_if_10 ← (KayoBody.lift (__kayo_fn_re_is_valid_token_regex pat)); if __k_if_10 then (pure "T") else (pure "F")); (let ch := __k_lv_11; (KayoBody.lift (__kayo_fn_eval_stmts rest (KayoConcat.kConcat acc ch)))))) | ((RegexStmt.Exact pat_lit tok_lit) :: rest) => (let pat := (kayoStrUnescapeLit pat_lit); (let tok := (kayoStrUnescapeLit tok_lit); (do let __k_lv_15 ← (do let __k_if_14 ← (KayoBody.lift (__kayo_fn_re_matches_exact pat tok)); if __k_if_14 then (pure "T") else (pure "F")); (let ch := __k_lv_15; (KayoBody.lift (__kayo_fn_eval_stmts rest (KayoConcat.kConcat acc ch)))))))) : KayoBody Unit Unit String (Except String String)) Except.error : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_eval_regex_case (src : String) : Outcome (Except String String) :=
@@ -156,4 +156,4 @@ def __kayo_test_main : String :=
   kayoFormatOutcome res
 
 
-end KayoSpec
+end KayoSpec.RegexSpec

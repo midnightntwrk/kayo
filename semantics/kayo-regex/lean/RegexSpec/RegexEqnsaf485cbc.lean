@@ -1,5 +1,5 @@
 module
-public import Spec.KayoRegexRegex
+public import RegexSpec.Regex
 
 public section
 set_option autoImplicit false
@@ -8,7 +8,7 @@ set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
-namespace KayoSpec
+namespace KayoSpec.RegexSpec
 
 theorem re_parse_drive_zero (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) :
     __kayo_fn_re_parse_drive_fuel 0 pat len st steps = .timeout := rfl
@@ -230,4 +230,4 @@ theorem re_step_drive_request_run (__k : Nat) (has_wb : Bool) (s : String) (len 
   cases __kayo_fn_re_step_drive_fuel __k has_wb s len st steps <;> rfl
 
 
-end KayoSpec
+end KayoSpec.RegexSpec

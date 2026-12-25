@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem try_ok_field_inits_zero (fs : (List KFieldInit)) (t : Bool) :
     __kayo_fn_try_ok_field_inits_fuel 0 fs t = .timeout := rfl

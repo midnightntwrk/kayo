@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem check_shape_zero (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
     __kayo_fn_check_shape_fuel 0 p whole env locals = .timeout := rfl

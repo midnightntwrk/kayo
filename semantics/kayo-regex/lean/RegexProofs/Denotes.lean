@@ -1,6 +1,6 @@
-import Spec.Ast
+import RegexSpec.Ast
 
-open KayoSpec
+open KayoSpec KayoSpec.RegexSpec
 namespace RegexProofs
 
 def isWordByte (b : UInt8) : Bool :=

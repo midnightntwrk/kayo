@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem union_shape_zero (a : SubValShape) (b : SubValShape) (env : CheckEnv) :
     __kayo_fn_union_shape_fuel 0 a b env = .timeout := rfl

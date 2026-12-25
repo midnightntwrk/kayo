@@ -4,6 +4,7 @@ use crate::support::{self, cli};
 use kayo_dsl::lang::backend::lean::audit::discover_package_theorems;
 use kayo_process::ProcessSpec;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -71,6 +72,23 @@ fn varint_and_kore_equivalence_proofs() {
     }
 }
 
+/// No generated module of `spec` declares a type of the packages that it requires.
+fn check_libraries_are_imported(spec: &Path) {
+    let mut imported = BTreeSet::new();
+    for entry in fs::read_dir(spec).expect("read generated modules").flatten() {
+        let source = fs::read_to_string(entry.path()).unwrap_or_default();
+        for copy in ["inductive CoreExpr", "inductive Re "] {
+            assert!(!source.contains(copy), "{copy} in {}", entry.path().display());
+        }
+        for root in ["IrSpec", "RegexSpec"] {
+            if source.contains(&format!("public import {root}.")) {
+                imported.insert(root);
+            }
+        }
+    }
+    assert_eq!(imported, BTreeSet::from(["IrSpec", "RegexSpec"]));
+}
+
 fn check_package(kayo: &Path, package: &Path, specs: usize) {
     let generate = || {
         checked(
@@ -97,13 +115,17 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
     let version = checked(&ProcessSpec::new("lean").current_dir(package).arg("--version"));
     assert!(version.contains("version 4.37.0,"), "{version}");
     generate();
-    if package.ends_with("kayo-lang-ir/lean") {
-        assert!(!package.join("Spec").exists());
-        assert!(!package.join("Spec.lean").exists());
-        let facade = fs::read_to_string(package.join("IrSpec.lean")).expect("IR facade");
-        assert!(facade.contains("public import IrSpec.EvalCoreEqns"));
-        let types = fs::read_to_string(package.join("IrSpec/Types.lean")).expect("IR types");
-        assert!(types.contains("namespace KayoSpec.IrSpec\n"));
+    for (library, root) in [("kayo-lang-ir/lean", "IrSpec"), ("kayo-regex/lean", "RegexSpec")] {
+        if package.ends_with(library) {
+            assert!(!package.join("Spec").exists());
+            assert!(!package.join("Spec.lean").exists());
+            let types =
+                fs::read_to_string(package.join(root).join("Types.lean")).expect("library types");
+            assert!(types.contains(&format!("namespace KayoSpec.{root}\n")));
+        }
+    }
+    if package.ends_with("kayo-lang/lean") {
+        check_libraries_are_imported(&package.join("Spec"));
     }
     check_imports(package);
     build();

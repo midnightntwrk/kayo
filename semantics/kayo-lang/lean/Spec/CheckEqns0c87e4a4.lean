@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem import_scope_zero (name : String) (scopes : (KayoMap String NatScope)) (mods : (List (String × (List KTopItem)))) (path : (KayoSet String)) :
     __kayo_fn_import_scope_fuel 0 name scopes mods path = .timeout := rfl

@@ -4,8 +4,8 @@ public import Spec.AstCanon
 public import Spec.ElaborateCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
-public import Spec.KayoRegexAstCanon
-public import Spec.KayoRegexRegexCanon
+public import RegexSpec.AstCanon
+public import RegexSpec.RegexCanon
 public import Spec.TyformsCanon
 public import Spec.VerifyCanon
 
@@ -17,6 +17,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_canon_CheckedRule (x : CheckedRule) : String :=
   match x with
   | .mk a0 a1 a2 a3 a4 a5 => "struct(CheckedRule{" ++ String.intercalate ", " [("from_state: " ++ (KayoCanon.kCanon a1)), ("has_params: " ++ (KayoCanon.kCanon a0)), ("is_guarded: " ++ (KayoCanon.kCanon a3)), ("param_tys: " ++ (KayoCanon.kCanon a5)), ("ret_ty: " ++ (KayoCanon.kCanon a4)), ("to_states: " ++ (KayoCanon.kCanon a2))] ++ "})"

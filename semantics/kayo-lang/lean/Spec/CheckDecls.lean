@@ -4,8 +4,8 @@ public import Spec.AstDecls
 public import Spec.ElaborateDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
-public import Spec.KayoRegexAstDecls
-public import Spec.KayoRegexRegexDecls
+public import RegexSpec.AstDecls
+public import RegexSpec.RegexDecls
 public import Spec.TyformsDecls
 public import Spec.VerifyDecls
 
@@ -17,6 +17,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 structure CheckedRule where
   has_params : Bool
   from_state : (Option String)

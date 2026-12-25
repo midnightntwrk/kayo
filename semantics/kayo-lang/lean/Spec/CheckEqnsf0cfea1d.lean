@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem without_uses_zero (b : KBlock) (x : KBlock) :
     __kayo_fn_without_uses_fuel 0 b x = .timeout := rfl

@@ -6,7 +6,7 @@ public import Spec.Types
 public import Spec.Ast
 public import Spec.Elaborate
 public import Spec.EvalBase
-public import Spec.KayoRegexRegex
+public import RegexSpec.Regex
 public import Spec.Helpers
 public import Spec.Tyforms
 public import Spec.Verify
@@ -19,6 +19,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 def __kayo_fn_add_binder (alts : (List (MPat × ((List String) × Bool)))) (x : String) : KayoRes (List (MPat × ((List String) × Bool))) :=
   (match alts with | [] => (pure ([] : List (MPat × ((List String) × Bool)))) | ((p, (bs, op)) :: rest) => (do let __k_b_0 ← (KayoLift.kLift (__kayo_fn_add_binder rest x)); pure ([(p, (([x] ++ bs), op))] ++ __k_b_0)))
 def __kayo_fn_add_field_names (fs : (List (String × MPat))) (acc : (KayoMap String Bool)) : KayoRes (KayoMap String Bool) :=

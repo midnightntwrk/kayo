@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem apply_rule_writes_eff_zero (diffs : (List KTapeDiff)) (tp_tys : (KayoMap String KType)) (tps : (KayoMap String KVal)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
     __kayo_fn_apply_rule_writes_eff_fuel 0 diffs tp_tys tps w env effs = .timeout := rfl

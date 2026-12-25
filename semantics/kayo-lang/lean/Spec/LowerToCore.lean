@@ -4,7 +4,7 @@ public import Spec.LowerToCoreCmp
 public import Spec.LowerToCoreCanon
 public import Spec.Types
 public import Spec.Ast
-public import Spec.KayoLangIrCoreAst
+public import IrSpec.CoreAst
 public import Spec.Syntax
 public import Spec.Check
 public import Spec.Verify
@@ -18,6 +18,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.IrSpec
+open KayoSpec.RegexSpec
 def __kayo_fn_known (t : KType) : (Option KType) :=
   Id.run ((match t with | (KType.Any ) | (KType.Conflict ) => (pure Option.none) | _ => (pure (Option.some t))) : Id (Option KType))
 def __kayo_fn_known_opt (t : (Option KType)) : (Option KType) :=

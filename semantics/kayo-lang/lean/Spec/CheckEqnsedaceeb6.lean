@@ -9,6 +9,7 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+open KayoSpec.RegexSpec
 
 theorem v2_grammar_syms_names_zero (syms : (List KGrammarSym)) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
     __kayo_fn_v2_grammar_syms_names_fuel 0 syms rhs acc = .timeout := rfl
