@@ -1,0 +1,16 @@
+// 339 (Refusal): A tape pattern binds the name of a rule parameter (`duplicate-declaration`).
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    rule go(x: Str) -> Str {
+        n: x,
+    } where {
+        x
+    }
+}
+
+test refuse_rule_param_tape_binder_collision {
+    M::init({ n: 1 }).go("a").last.tapes.n
+}

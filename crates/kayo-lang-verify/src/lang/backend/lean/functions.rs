@@ -342,15 +342,6 @@ fn pick_arith_type_core(
     None
 }
 
-fn pat_is_irrefutable(pat: &Pat) -> bool {
-    match pat {
-        Pat::Wild | Pat::Bind(_) => true,
-        Pat::At(_, inner) => pat_is_irrefutable(inner),
-        Pat::Tuple(a, b) => pat_is_irrefutable(a) && pat_is_irrefutable(b),
-        _ => false,
-    }
-}
-
 /// Pure Core-IR refusal and coercion classifier (replaces trial Lean string emission).
 fn analyze_core_purity(
     types: &TypeCtx,
@@ -532,7 +523,7 @@ fn walk_core_purity(
             body,
             ..
         } => {
-            if !pat_is_irrefutable(pat) {
+            if !LeanEmitCtx::is_irrefutable_pat(pat, &types.enums) {
                 *needs_res = true;
             }
             walk_core_purity(types, value, ty.as_deref(), needs_res, needs_coercion);

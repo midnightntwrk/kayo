@@ -1,0 +1,3 @@
+// Formatter EOF blank line + long smashed line (> 140 chars).
+check "aaaaaaaaaaaa" "aaaaaaaaaaaa" check "bbbbbbbbbbbb" "bbbbbbbbbbbb" check "cccccccccccc" "cccccccccccc" check "dddddddddddd" "dddddddddddd" check "eeeeeeeeeeee" "eeeeeeeeeeee"
+

@@ -2,7 +2,7 @@
 
 use crate::CliError;
 use crate::adequacy_cmd::{INDUCTIVE_CEX, REACHABLE};
-use kayo_dsl::lang::backend::lean::audit::{self, Mode};
+use kayo_dsl::lang::backend::lean::audit::{self, AuditPolicy, Mode};
 use kayo_dsl::lang::backend::lean::{
     LeanBackend, MetaConfig, MetaKind, MetaVerdict, emit_meta_module,
 };
@@ -167,7 +167,7 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
     } else {
         args.build.then_some(Mode::Build(false))
     };
-    let checked = mode.map(|mode| lake_step(&args.out, mode, args.json));
+    let checked = mode.map(|mode| lake_step(&args.out, mode, &AuditPolicy::default(), args.json));
     if args.json {
         let report = MetaReport {
             schema: "kayo-lean-meta",
@@ -185,12 +185,12 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
 }
 
 /// Runs one Lake step and prints its log, on stderr when `quiet`.
-fn lake_step(dir: &Path, mode: Mode<'_>, quiet: bool) -> bool {
+fn lake_step(dir: &Path, mode: Mode<'_>, policy: &AuditPolicy, quiet: bool) -> bool {
     let start = Instant::now();
-    let result = audit::run(dir, mode);
+    let result = audit::run_with_policy(dir, mode, policy);
     let took = format!("Lake step took {:.3}s", start.elapsed().as_secs_f64());
     let (log, ok) = match result {
-        Ok(log) => (log, true),
+        Ok(summary) => (summary.summary_line, true),
         Err(e) => (e.to_string(), false),
     };
     if quiet {
@@ -269,6 +269,26 @@ mod tests {
     }
 
     #[test]
+    fn audit_takes_repeated_kore_lean_roots() {
+        let roots = |line: &str| {
+            let cli = <crate::Cli as clap::Parser>::parse_from(line.split(' '));
+            let crate::Command::Lean(LeanCommand::Audit {
+                allow_kore_lean_roots,
+                ..
+            }) = cli.command
+            else {
+                panic!("{line}");
+            };
+            allow_kore_lean_roots
+        };
+        assert!(roots("kayo lean audit d").is_empty());
+        assert_eq!(
+            roots("kayo lean audit d --allow-kore-lean-root Equiv --allow-kore-lean-root Link.Kore"),
+            ["Equiv", "Link.Kore"]
+        );
+    }
+
+    #[test]
     fn a_counterexample_is_labelled_with_its_reachability() {
         let source = |test: &str| {
             format!(
@@ -340,6 +360,10 @@ pub enum LeanCommand {
         /// Also run all bundled external kernels (`leanchecker-paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`).
         #[arg(long)]
         paranoid: bool,
+        /// Library root of the package whose modules may import `KoreLean` (repeatable).
+        /// The specification and proof roots are refused.
+        #[arg(long = "allow-kore-lean-root", value_name = "MODULE_ROOT")]
+        allow_kore_lean_roots: Vec<String>,
     },
     /// Verify theorem statement preservation via `lake comparator --config <json> --json`.
     Compare {
@@ -398,5 +422,15 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
         },
         _ => unreachable!(),
     };
-    Ok(lake_step(dir, mode, false))
+    let policy = match cmd {
+        LeanCommand::Audit {
+            allow_kore_lean_roots,
+            ..
+        } => AuditPolicy {
+            allow_kore_lean: false,
+            allow_kore_lean_roots: allow_kore_lean_roots.clone(),
+        },
+        _ => AuditPolicy::default(),
+    };
+    Ok(lake_step(dir, mode, &policy, false))
 }

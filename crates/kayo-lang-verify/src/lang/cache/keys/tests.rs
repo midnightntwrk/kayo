@@ -658,6 +658,7 @@ fn lean_bump_invalidates_lean_keys() {
         package_digest: digest(1),
         sandboxed: true,
         paranoid: false,
+        kore_lean_roots: &[],
         statements: &statements,
     };
     let keys: [(&str, KeyFor<'_>); 11] = [
@@ -696,10 +697,12 @@ fn package_audit_binds_sandbox_paranoid_and_sorted_statement_pairs() {
     };
     let original = statements("a", "first");
     let changed = statements("a", "changed");
+    let equiv = ["Equiv".to_owned()];
     let input = sensitive!(LeanPackageAuditKey {
         package_digest: digest(1) => digest(2),
         sandboxed: true => false,
         paranoid: false => true,
+        kore_lean_roots: &equiv => &[],
         statements: &original => &changed,
     });
     let trust = Some(digest(7));
@@ -713,9 +716,35 @@ fn package_audit_binds_sandbox_paranoid_and_sorted_statement_pairs() {
         key,
         legacy(
             "hillclimb-lean-package-audit",
-            5,
-            &[&[1; 32], &[1, 0], &tagged_trust, b"a", b"first", b"z", b"last"]
+            7,
+            &[
+                &[1; 32],
+                &[1, 0],
+                &tagged_trust,
+                &1_u64.to_le_bytes(),
+                b"Equiv",
+                b"a",
+                b"first",
+                b"z",
+                b"last",
+            ]
         )
+    );
+    upgraded(
+        &key,
+        &legacy(
+            "hillclimb-lean-package-audit",
+            6,
+            &[&[1; 32], &[1, 0], &tagged_trust, b"Equiv", b"a", b"first", b"z", b"last"],
+        ),
+    );
+    upgraded(
+        &key,
+        &legacy(
+            "hillclimb-lean-package-audit",
+            5,
+            &[&[1; 32], &[1, 0], &tagged_trust, b"a", b"first", b"z", b"last"],
+        ),
     );
     upgraded(
         &key,
@@ -738,6 +767,29 @@ fn package_audit_binds_sandbox_paranoid_and_sorted_statement_pairs() {
         ..input
     };
     assert_ne!(key.digest(), keyed(renamed, trust).digest());
+}
+
+#[test]
+fn package_audit_root_lists_never_collide() {
+    let statements = BTreeMap::from([("a".to_owned(), "b".to_owned())]);
+    let lists: [&[&str]; 6] = [&[], &[""], &["a,b"], &["a", "b"], &["b", "a"], &["a"]];
+    let digests: std::collections::BTreeSet<_> = lists
+        .iter()
+        .map(|roots| {
+            let roots: Vec<String> = roots.iter().map(|root| (*root).to_owned()).collect();
+            LeanPackageAuditKey {
+                package_digest: digest(1),
+                sandboxed: true,
+                paranoid: false,
+                kore_lean_roots: &roots,
+                statements: &statements,
+            }
+            .to_cache_key_with_trust_base(ToolchainId::ephemeral(), None)
+            .digest()
+            .to_string()
+        })
+        .collect();
+    assert_eq!(digests.len(), lists.len());
 }
 
 #[test]

@@ -254,6 +254,21 @@ impl FmtAuditBackend<'_> {
         }
     }
 
+    fn applicable_lint_rules(self) -> Vec<LintRule> {
+        match self {
+            Self::KayoLang { .. } => LintRule::ALL.to_vec(),
+            Self::Generic(g) => {
+                if crate::lang::fmt::generic::cached_format_policy_for(g)
+                    .has_steerable_productions()
+                {
+                    LintRule::ALL.to_vec()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
     fn applicable_mutants(self) -> Vec<GenericFmtMutantKind> {
         match self {
             Self::KayoLang { .. } => GenericFmtMutantKind::ALL.to_vec(),
@@ -891,9 +906,9 @@ fn run_fmt_audit(
         .collect();
     let (pairs_total, missing_pairs) =
         backend.spacing_pairs_total_and_missing(&acc.term_pairs_hit, fmt_fired_rules);
-    let all_lints = LintRule::ALL;
+    let all_lints = backend.applicable_lint_rules();
     let mut missing_lint_checks = Vec::new();
-    for &rule in all_lints {
+    for &rule in &all_lints {
         if !acc.lint_pos_rules.contains(rule.code()) {
             missing_lint_checks.push(format!("positive:{}", rule.code()));
         }

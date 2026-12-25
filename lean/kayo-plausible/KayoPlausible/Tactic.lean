@@ -21,7 +21,8 @@ namespace ExecSem
 
 variable {St Ev K : Type}
 
-def plus [BEq Ev] (m : ExecSem St Ev K) (ok : St → Bool) : Nat → St → List Ev → Option Bool
+def plus [BEq Ev] [LawfulBEq Ev] (m : ExecSem St Ev K) (ok : St → Bool) :
+    Nat → St → List Ev → Option Bool
   | 0, _, _ => none
   | fuel + 1, s, es =>
     match m.step s with
@@ -41,7 +42,7 @@ def ends (m : ExecSem St Ev K) : Nat → St → Option (Option (List Ev × K × 
       | none => some none
       | some (es0, s') => (m.ends fuel s').map (·.map fun (es, k, t) => (es0 ++ es, k, t))
 
-def sameEnd [BEq Ev] [BEq K] {A B : Type} (b : ExecSem B Ev K)
+def sameEnd [BEq Ev] [LawfulBEq Ev] [BEq K] [LawfulBEq K] {A B : Type} (b : ExecSem B Ev K)
     (relCall : K → A → B → Bool) (fuel : Nat) (e : List Ev × K × A) (t : B) : Option Bool :=
   match b.ends fuel t with
   | none => none
@@ -139,9 +140,10 @@ structure SimDownCheck (I S Ev K : Type) where
   rel : S → I → Bool
   relCall : K → S → I → Bool := fun _ _ _ => true
 
-variable {I S Ev K : Type} [BEq Ev] [BEq K]
+variable {I S Ev K : Type}
 
-def SimUpCheck.step (c : SimUpCheck I S Ev K) (fuel : Nat) (s1 : I) (s2 : S) : Option Bool :=
+def SimUpCheck.step [BEq Ev] [LawfulBEq Ev] (c : SimUpCheck I S Ev K) (fuel : Nat) (s1 : I)
+    (s2 : S) : Option Bool :=
   if !c.rel s1 s2 then none else
     match c.impl.step s1 with
     | none => none
@@ -149,13 +151,15 @@ def SimUpCheck.step (c : SimUpCheck I S Ev K) (fuel : Nat) (s1 : I) (s2 : S) : O
       if es.isEmpty && c.measure s1' < c.measure s1 && c.rel s1' s2 then some true
       else c.spec.plus (c.rel s1') fuel s2 es
 
-def SimUpCheck.ends (c : SimUpCheck I S Ev K) (fuel : Nat) (s1 : I) (s2 : S) : Option Bool :=
+def SimUpCheck.ends [BEq Ev] [LawfulBEq Ev] [BEq K] [LawfulBEq K] (c : SimUpCheck I S Ev K)
+    (fuel : Nat) (s1 : I) (s2 : S) : Option Bool :=
   if !c.rel s1 s2 then none else
     match c.impl.term s1 with
     | none => none
     | some e => ExecSem.sameEnd c.spec c.relCall fuel e s2
 
-def SimDownCheck.ends (c : SimDownCheck I S Ev K) (fuel : Nat) (s2 : S) (s1 : I) : Option Bool :=
+def SimDownCheck.ends [BEq Ev] [LawfulBEq Ev] [BEq K] [LawfulBEq K] (c : SimDownCheck I S Ev K)
+    (fuel : Nat) (s2 : S) (s1 : I) : Option Bool :=
   if !c.rel s2 s1 then none else
     match c.spec.ends fuel s2 with
     | some (some e) => ExecSem.sameEnd c.impl c.relCall fuel e s1
@@ -249,7 +253,7 @@ def crash (c : CrashSimCheck I S Di Ds Ri Rs Ev) (s1 : I) (s2 : S) : Option Bool
       | none => some false
       | some d2 => some (c.spec.enabled s2 && c.relDisk d1 d2)
 
-def run (c : CrashSimCheck I S Di Ds Ri Rs Ev) :
+def run [BEq Ev] [LawfulBEq Ev] (c : CrashSimCheck I S Di Ds Ri Rs Ev) :
     Nat → List Nat → (Di × Ds) ⊕ (Ri × Rs) → Option Bool
   | 0, _, _ => none
   | fuel + 1, crashes, .inl (d1, d2) =>
@@ -291,8 +295,8 @@ def run (c : CrashSimCheck I S Di Ds Ri Rs Ev) :
                 c.run fuel (crashes.modifyHead (· - 1)) (.inr (r1', r2'))
               else some false
 
-def recover (c : CrashSimCheck I S Di Ds Ri Rs Ev) (fuel : Nat) (crashes : List Nat)
-    (d1 : Di) (d2 : Ds) : Option Bool :=
+def recover [BEq Ev] [LawfulBEq Ev] (c : CrashSimCheck I S Di Ds Ri Rs Ev) (fuel : Nat)
+    (crashes : List Nat) (d1 : Di) (d2 : Ds) : Option Bool :=
   if !c.relDisk d1 d2 then none else c.run fuel crashes (.inl (d1, d2))
 
 end CrashSimCheck
@@ -471,32 +475,73 @@ theorem CrashSimCheck.recover_sound [BEq Ev] [LawfulBEq Ev]
 
 end CrashSound
 
-def NotFalsified (r : Option Bool) : Prop := r ≠ some false
+structure NotFalsified (r : Option Bool) : Prop where
+  ok : r ≠ some false
+
+inductive Verdict where
+  | holds
+  | fails
+  | vacuous
+  | unknown
+  deriving BEq, DecidableEq, Repr
+
+namespace Verdict
+
+def ofCheck : Option Bool → Verdict
+  | some true => holds
+  | some false => fails
+  | none => unknown
+
+def toCheck : Verdict → Option Bool
+  | holds => some true
+  | fails => some false
+  | vacuous | unknown => none
+
+def and : Verdict → Verdict → Verdict
+  | fails, _ | _, fails => fails
+  | unknown, _ | _, unknown => unknown
+  | vacuous, vacuous => vacuous
+  | _, _ => holds
+
+def or : Verdict → Verdict → Verdict
+  | holds, _ | _, holds => holds
+  | vacuous, _ | _, vacuous => vacuous
+  | fails, fails => fails
+  | _, _ => unknown
+
+end Verdict
 
 class Witnessed {P : Sort _} (p : P) where
   property : Property
+  verdict : property.Input → Verdict
   values : property.Input → List String
+  check_eq : ∀ x, property.check x = (verdict x).toCheck
 
-instance (r : Option Bool) : Witnessed (NotFalsified r) := ⟨.constant r, fun _ => []⟩
+def Witnessed.constant (v : Verdict) : Property := .constant v.toCheck
 
-instance (priority := low) (p : Prop) [Decidable p] : Witnessed p :=
-  ⟨.constant (some (decide p)), fun _ => []⟩
+instance (r : Option Bool) : Witnessed (NotFalsified r) where
+  property := Witnessed.constant (.ofCheck r)
+  verdict _ := .ofCheck r
+  values _ := []
+  check_eq _ := rfl
+
+instance (priority := low) (p : Prop) [Decidable p] : Witnessed p where
+  property := Witnessed.constant (.ofCheck (some (decide p)))
+  verdict _ := .ofCheck (some (decide p))
+  values _ := []
+  check_eq _ := rfl
 
 instance (pre post : Prop) [Decidable pre] [h : Witnessed post] : Witnessed (pre → post) :=
-  if pre then ⟨h.property, h.values⟩ else ⟨.constant none, fun _ => []⟩
+  if pre then ⟨h.property, h.verdict, h.values, h.check_eq⟩
+  else ⟨Witnessed.constant .vacuous, fun _ => .vacuous, fun _ => [], fun _ => rfl⟩
 
-def kleeneAnd : Option Bool → Option Bool → Option Bool
-  | some false, _ | _, some false => some false
-  | some true, some true => some true
-  | _, _ => none
+def Property.bothVerdict {p q : Property} (combine : Verdict → Verdict → Verdict)
+    (vp : p.Input → Verdict) (vq : q.Input → Verdict) (s : Option p.Input × Option q.Input) :
+    Verdict :=
+  combine ((s.1.map vp).getD .unknown) ((s.2.map vq).getD .unknown)
 
-def kleeneOr : Option Bool → Option Bool → Option Bool
-  | some true, _ | _, some true => some true
-  | some false, some false => some false
-  | _, _ => none
-
-def Property.both (combine : Option Bool → Option Bool → Option Bool) (p q : Property) :
-    Property where
+def Property.both (combine : Verdict → Verdict → Verdict) (p q : Property)
+    (vp : p.Input → Verdict) (vq : q.Input → Verdict) : Property where
   Input := Option p.Input × Option q.Input
   generate := do
     let a ← p.generate
@@ -509,7 +554,7 @@ def Property.both (combine : Option Bool → Option Bool → Option Bool) (p q :
     (match s.2 with
       | some b => (q.shrink b).map fun b' => (s.1, some b')
       | none => [])
-  check s := combine (s.1.bind p.check) (s.2.bind q.check)
+  check s := (Property.bothVerdict combine vp vq s).toCheck
   render s :=
     String.intercalate ", "
       (((s.1.map p.render).toList ++ (s.2.map q.render).toList).filter (!·.isEmpty))
@@ -519,22 +564,50 @@ def Witnessed.bothValues {p q : Property} (vp : p.Input → List String)
   (s.1.map vp).getD [] ++ (s.2.map vq).getD []
 
 instance (p q : Prop) [hp : Witnessed p] [hq : Witnessed q] : Witnessed (p ∧ q) where
-  property := .both kleeneAnd hp.property hq.property
+  property := .both .and hp.property hq.property hp.verdict hq.verdict
+  verdict := Property.bothVerdict .and hp.verdict hq.verdict
   values := Witnessed.bothValues hp.values hq.values
+  check_eq _ := rfl
 
 instance (p q : Prop) [hp : Witnessed p] [hq : Witnessed q] : Witnessed (p ∨ q) where
-  property := .both kleeneOr hp.property hq.property
+  property := .both .or hp.property hq.property hp.verdict hq.verdict
+  verdict := Property.bothVerdict .or hp.verdict hq.verdict
   values := Witnessed.bothValues hp.values hq.values
+  check_eq _ := rfl
 
 instance {α : Type} [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Prop)
     [h : ∀ x, Witnessed (p x)] : Witnessed (∀ x, p x) where
   property := Property.quantify fun x => (h x).property
+  verdict s := (h s.x).verdict s.inner
   values s := reprStr s.x :: (h s.x).values s.inner
+  check_eq s := s.ok.trans ((h s.x).check_eq s.inner)
+
+def Witnessed.discards {P : Sort _} (p : P) [h : Witnessed p] (cfg : Config) :
+    Nat → Nat → Rng → Nat → Nat → Nat → Nat × Nat
+  | 0, _, _, _, vacuous, unknown => (vacuous, unknown)
+  | fuel + 1, i, rng, passed, vacuous, unknown =>
+    let draw := h.property.generate.run { size := i % (cfg.maxSize + 1), guards := cfg.guards } rng
+    match draw.1.map h.verdict with
+    | some .fails => (vacuous, unknown)
+    | some .holds =>
+      if passed + 1 = cfg.tests then (vacuous, unknown)
+      else discards p cfg fuel (i + 1) draw.2 (passed + 1) vacuous unknown
+    | some .vacuous =>
+      if vacuous + unknown + 1 ≥ cfg.maxDiscards then (vacuous + 1, unknown)
+      else discards p cfg fuel (i + 1) draw.2 passed (vacuous + 1) unknown
+    | some .unknown | none =>
+      if vacuous + unknown + 1 ≥ cfg.maxDiscards then (vacuous, unknown + 1)
+      else discards p cfg fuel (i + 1) draw.2 passed vacuous (unknown + 1)
 
 def Witnessed.report {P : Sort _} (p : P) [h : Witnessed p] (tests : Nat) : Lean.Syntax :=
-  let atoms := match h.property.search { tests } with
-    | .passed n => ["passed", toString n]
-    | .gaveUp n k => ["gaveUp", toString n, toString k]
+  let cfg : Config := { tests }
+  let atoms := match h.property.search cfg with
+    | .passed xs => ["passed", toString xs.length]
+    | .gaveUp n k =>
+      let (vacuous, unknown) :=
+        if tests = 0 then (0, 0)
+        else Witnessed.discards p cfg (cfg.tests + cfg.maxDiscards) 0 ⟨cfg.seed⟩ 0 0 0
+      ["gaveUp", toString n, toString k, toString vacuous, toString unknown]
     | .falsified x steps trial => "falsified" :: toString trial :: toString steps :: h.values x.val
   .node .none `null (atoms.map (.atom .none)).toArray
 
@@ -608,8 +681,9 @@ meta def evalKayoPlausible : Tactic := fun stx => withMainContext do
   | ["passed", n] =>
     unless n == toString tests do
       throwError "kayo_plausible gave up: {n} of {tests} trials passed"
-  | ["gaveUp", n, k] =>
-    throwError "kayo_plausible gave up: {n} of {tests} trials passed and {k} trials were discarded"
+  | ["gaveUp", n, k, vacuous, unknown] =>
+    throwError "kayo_plausible gave up: {n} of {tests} trials passed and {k} trials were discarded \
+      ({vacuous} vacuous, {unknown} unknown)"
   | "falsified" :: trial :: steps :: values =>
     throwError "kayo_plausible falsified the goal on trial {trial} after {steps} shrinks\
       {← explain target values}"
@@ -675,12 +749,12 @@ false instance:
 example : ∀ s : Nat, NotFalsified ((down 3).ends 200 s s) := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
 #guard_msgs in
 example : ∀ s : Nat, NotFalsified ((down 0).ends 0 s s) := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: 0 of 0 trials passed and 0 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 0 trials passed and 0 trials were discarded (0 vacuous, 0 unknown) -/
 #guard_msgs in
 example : ∀ x : Nat, x = x := by
   kayo_plausible 0
@@ -711,13 +785,15 @@ example (n : Nat) : n = 1 := by
 example : ∀ s : Nat, NotFalsified ((up 0).step 8 s s) := by
   kayo_plausible
   intro s
-  cases s <;> simp [NotFalsified, SimUpCheck.step, up, countdown, ExecSem.plus, List.isPrefixOf?]
+  refine ⟨?_⟩
+  cases s <;> simp [SimUpCheck.step, up, countdown, ExecSem.plus, List.isPrefixOf?]
 
 #guard_msgs in
 #within_ms 1000 in
 example : ∀ s : Nat, s < 4 → NotFalsified ((down 0).ends 200 s s) := by
   kayo_plausible
-  unfold NotFalsified
+  refine fun n hn => ⟨?_⟩
+  revert n
   decide
 
 /--
@@ -737,7 +813,8 @@ example : ∀ (d : Nat × Nat) (crashes : List Nat),
 #within_ms 1000 in
 example : ∀ k : Nat, k < 4 → NotFalsified ((replay true).recover 16 [k, k] (2, 3) 5) := by
   kayo_plausible
-  unfold NotFalsified
+  refine fun n hn => ⟨?_⟩
+  revert n
   decide
 
 #guard_msgs in
@@ -745,17 +822,17 @@ example : ∀ x y : Nat, x + y = y + x := by
   kayo_plausible 500
   omega
 
-/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
 #guard_msgs in
 example : ∀ _ : Nat, NotFalsified none ∧ NotFalsified none := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
 #guard_msgs in
 example : ∀ _ : Nat, NotFalsified none ∨ NotFalsified none := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
 #guard_msgs in
 example : ∀ _ : Nat, NotFalsified (some true) ∧ NotFalsified none := by
   kayo_plausible
@@ -780,7 +857,7 @@ false instance:
 example : ∀ n : Nat, NotFalsified (some false) ∨ NotFalsified (some false) := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
 #guard_msgs in
 example : ∀ _ : Nat, NotFalsified (some false) ∨ NotFalsified none := by
   kayo_plausible
@@ -789,14 +866,13 @@ example : ∀ _ : Nat, NotFalsified (some false) ∨ NotFalsified none := by
 example : ∀ _ : Nat, NotFalsified none ∨ NotFalsified (some true) := by
   kayo_plausible
   intro _
-  exact .inr (by unfold NotFalsified; decide)
+  exact .inr ⟨by decide⟩
 
 #guard_msgs in
 example : ∀ _ : Nat, NotFalsified (some true) ∧ NotFalsified (some true) := by
   kayo_plausible
   intro _
-  unfold NotFalsified
-  decide
+  exact ⟨⟨by decide⟩, ⟨by decide⟩⟩
 
 /--
 error: kayo_plausible cannot test the goal: each quantified type needs Arbitrary, Shrinkable, and Repr instances, and each proposition needs a Decidable instance; NotFalsified supports only ∀, →, ∧, and ∨
@@ -814,12 +890,82 @@ error: kayo_plausible cannot test the goal: each quantified type needs Arbitrary
 example : ∀ _ : Nat, NotFalsified none ↔ True := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: 45 of 100 trials passed and 1000 trials were discarded -/
+#guard_msgs in
+example : ∀ x : Nat, (x > 5 → x > 0) ∧ (x ≤ 5 → x ≤ 10) := by
+  kayo_plausible
+  omega
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified none ∧ True := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (1000 vacuous, 0 unknown) -/
+#guard_msgs in
+example : ∀ x : Nat, (x < 0 → True) ∧ (x < 0 → True) := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
+#guard_msgs in
+example : ∀ x : Nat, (x < 0 → True) ∧ NotFalsified none := by
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (1000 vacuous, 0 unknown) -/
+#guard_msgs in
+example : ∀ x : Nat, (x < 0 → True) ∨ NotFalsified (some false) := by
+  kayo_plausible
+
+/--
+error: kayo_plausible falsified the goal on trial 1 after 0 shrinks
+  x := 0
+false instance:
+  (0 > 5 → 0 > 0) ∧ (0 ≤ 5 → 0 > 10)
+-/
+#guard_msgs in
+example : ∀ x : Nat, (x > 5 → x > 0) ∧ (x ≤ 5 → x > 10) := by
+  kayo_plausible
+
+/--
+error: Tactic `unfold` failed to unfold `NotFalsified` in
+  NotFalsified none
+-/
+#guard_msgs in
+example : NotFalsified none := by
+  unfold NotFalsified
+  decide
+
+/-- error: `simp` made no progress -/
+#guard_msgs in
+example : NotFalsified none := by
+  simp [NotFalsified]
+
+/-- error: `simp` made no progress -/
+#guard_msgs in
+example : NotFalsified none := by
+  simp
+
+/--
+error: failed to synthesize
+  Decidable (NotFalsified none)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+-/
+#guard_msgs in
+example : NotFalsified none := by
+  decide
+
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (0 vacuous, 1000 unknown) -/
+#guard_msgs in
+example : ∀ _ : Nat, NotFalsified none := by
+  try simp
+  kayo_plausible
+
+/-- error: kayo_plausible gave up: 45 of 100 trials passed and 1000 trials were discarded (1000 vacuous, 0 unknown) -/
 #guard_msgs in
 example : ∀ x : Nat, (x == 0) → True := by
   kayo_plausible
 
-/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded -/
+/-- error: kayo_plausible gave up: 0 of 100 trials passed and 1000 trials were discarded (1000 vacuous, 0 unknown) -/
 #guard_msgs in
 example : ∀ x : Nat, (x == 123456789) → True := by
   kayo_plausible
@@ -851,7 +997,8 @@ example : ∀ s : Nat, NotFalsified ((crashOnly false).crash s s) := by
 #guard_msgs in
 example : ∀ s : Nat, s < 4 → NotFalsified ((crashOnly true).crash s s) := by
   kayo_plausible
-  unfold NotFalsified
+  refine fun n hn => ⟨?_⟩
+  revert n
   decide
 
 /--
@@ -867,7 +1014,8 @@ example : ∀ d : Nat, NotFalsified ((stuckRecovery false).recover 8 [0] d d) :=
 #guard_msgs in
 example : ∀ d : Nat, d < 4 → NotFalsified ((stuckRecovery true).recover 8 [0] d d) := by
   kayo_plausible
-  unfold NotFalsified
+  refine fun n hn => ⟨?_⟩
+  revert n
   decide
 
 end KayoPlausible.TacticTest

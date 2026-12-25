@@ -220,6 +220,14 @@ structure CoreAbi where
   laws : (List CoreLawHeader)
 inductive CoreConst where
   | Const : String → CoreTy → CoreExpr → CoreConst
+structure CoreCrashRuleRef where
+  tape : String
+  rule : String
+structure CoreCrashClause where
+  persist : (List CoreCrashRuleRef)
+  faults : (List CoreCrashRuleRef)
+  barrier : (List CoreCrashRuleRef)
+  reboot : (Option String)
 structure CoreDeclMod where
   ns : String
   name : String
@@ -384,6 +392,7 @@ structure CoreRefinement where
   map_relation : (Option String)
   observes : (List String)
   allow_undef : (List String)
+  crash : (Option CoreCrashClause)
   using_groups : (List CoreUsingLawGroup)
 structure CoreRelation where
   name : String

@@ -10,7 +10,7 @@ use kayo_cas_core::ContentDigest;
 use super::ast::{Program, TopItem};
 use super::core_hash::QualKey;
 use super::parser::parse_program;
-use super::{LangError, load_program_and_sources, resolve};
+use super::{LangError, load_program_and_sources_confined, resolve};
 
 struct ModuleSource {
     id: String,
@@ -45,7 +45,21 @@ impl ModuleSources {
     ///
     /// Returns [`LangError`] on filesystem, parse, or module resolution failure.
     pub fn load(entry: &Path) -> Result<(Program, Self), LangError> {
-        let (program, loaded) = load_program_and_sources(entry, &BTreeMap::new())?;
+        Self::load_confined(entry, None)
+    }
+
+    /// Same as [`Self::load`], rejecting any entry, enclosing manifest, dependency, or imported
+    /// module whose canonical path escapes `confined_root` before reading from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] on confinement escape, filesystem, parse, or module resolution failure.
+    pub fn load_confined(
+        entry: &Path,
+        confined_root: Option<&Path>,
+    ) -> Result<(Program, Self), LangError> {
+        let (program, loaded) =
+            load_program_and_sources_confined(entry, &BTreeMap::new(), confined_root)?;
         let modules = loaded
             .into_iter()
             .map(|source| {

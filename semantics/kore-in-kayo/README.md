@@ -3,13 +3,14 @@
 `kore-in-kayo` specifies the KORE language in the Kayo DSL.
 It is verified by `kayo hillclimb` and is placed beside [`semantics/kayo-lang/`](../kayo-lang/).
 It holds one bidirectional `LR(1)` grammar, the static validity checks (P1), the evaluator (P2), and the refuter of theories without a model (P3).
-Its corpus holds 542 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
+Its corpus holds 587 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
 The cases were imported once.
-Each case is a self-contained `.kore` file, and the gate must not read the KORE-in-K specification.
+Each case is a self-contained `.kore` file.
+The package must not read a file of the KORE-in-K specification: neither the gate nor a tool under `tools/` depends on it.
 
 The specification is incomplete.
-It gives the expected end on 4,409 of the 5,769 imported cases (76.4%).
-It answers a ticket on 1,234 cases and a wrong end on 126 cases.
+It gives the expected end on 4,454 of the 5,769 imported cases (77.2%).
+It answers a ticket on 1,226 cases and a wrong end on 89 cases.
 See [Regression corpus](#regression-corpus).
 
 ## Architecture
@@ -19,21 +20,22 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 
 | Path | Role |
 |---|---|
-| `spec/kayo.toml` | Package manifest: 116 types and 2,532 functions. |
+| `spec/kayo.toml` | Package manifest: 116 types and 2,558 functions. |
 | `spec/ast.kayo`, `spec/syntax.kayo` | Syntax tree, and `grammar Kore : KoreLex <-> KoreDoc`. A document is a KORE definition, or a request `#run MOD #default\|#explicit (...) { start }` followed by a definition. |
 | `spec/pretty.kayo`, `spec/helpers.kayo` | Canonical printer, and string and list helpers. |
 | `spec/faults.kayo`, `spec/normalize.kayo`, `spec/signature.kayo`, `spec/domain.kayo`, `spec/priority.kayo`, `spec/validate.kayo` | P1: literal faults (`t492` outranks `t807`), associativity chains (`t691`), module scopes, domains, priorities, and the refusals in normative order. |
-| `spec/readings.kayo`, `spec/readings_data.kayo` | The open-point parameters and their readings in `#default` and `#explicit` mode. `readings_data.kayo` is generated. |
+| `spec/open-points.toml` | Registry of the 166 open-point parameters: the entry, the alternatives, and the default or the choice policy of each. It is the source of `spec/readings_data.kayo`, and a change to a reading must be made here. |
+| `spec/readings.kayo`, `spec/readings_data.kayo` | The open-point parameters and their readings in `#default` and `#explicit` mode. `readings_data.kayo` is generated from `open-points.toml`. |
 | `spec/theory.kayo`, `spec/matching.kayo`, `spec/values.kayo`, `spec/eval.kayo`, `spec/conditional.kayo` | P2: rule and equation index, matching, value identity, rewriting, and conditional ends. |
 | `spec/hooks.kayo`, `spec/hook_views.kayo`, `spec/builtins_*.kayo`, `spec/mint_width.kayo` | Hooks of the namespaces `BOOL`, `INT`, `KEQUAL`, `STRING`, `BUFFER` (string buffers), `BYTES`, `LIST`, `SET`, `MAP`, `RANGEMAP`, `JSON`, `MINT`, `FLOAT`, `SUBSTITUTION`, `IO` and `FFI`. |
 | `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo`, `spec/refute_ground.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
-| `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 87 laws, and 30 self-tests. |
-| `hillclimb.toml` | Gate manifest: 542 curated cases, three `[[corpus]]` entries, 93 obligations (77 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
-| `MUTATIONS.toml` | 208 misreadings of KORE. The cases of the domain `core` must kill each of them. |
+| `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 84 laws, and 30 self-tests. |
+| `hillclimb.toml` | Gate manifest: 587 curated cases, three `[[corpus]]` entries, 122 obligations (106 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
+| `MUTATIONS.toml` | 243 misreadings of KORE. The cases of the domain `core` must kill each of them. |
 | `corpus/smoke/` | Files of the curated cases. |
 | `corpus/regression/{flow,flow-explicit,legacy}/` | Files of the imported cases, each directory with an `expectations.toml` index. |
 | `lean/` | Lean package: the emitted `Spec`, and the proof libraries `Proofs` and `Equiv`. `generate.sh` regenerates `Spec`. |
-| `tools/gen_registry.py` | Generator of `spec/readings_data.kayo`. It is the only file that reads the KORE-in-K specification, and the gate does not run it. |
+| `tools/gen_registry.py` | Generator of `spec/readings_data.kayo`. It reads `spec/open-points.toml` only, and the gate does not run it. |
 
 `static-check` runs `check_kore_source`.
 It has no oracle: its result states that two legs agree, not that the answer is correct.
@@ -43,11 +45,18 @@ It has no oracle: its result states that two legs agree, not that the answer is 
 
 ```toml
 [core]
-cases = 542
+cases = 587
 owner = "[[case]] entries with the tag `core`"
 call_fuel = 100_000
 subjects = ["core-eval", "native"]
 analyses = ["coverage", "mutations", "review", "static-check", "fmt"]
+
+[symbolic]
+cases = 8
+owner = "`[domain.symbolic]`, a subset of `core`"
+call_fuel = 100_000
+subjects = ["symbolic"]
+analyses = ["static-check"]
 
 [regression]
 cases = 5_769
@@ -61,6 +70,7 @@ analyses = []
 
 A curated case detects regressions and kills mutants.
 A case whose ID starts with `unsupported-` pins a ticket, which is a limit of the specification and not a claim about KORE.
+Seven curated cases raise `call_fuel`, to at most 400,000.
 `hook-list-c970-cases4-t791-list-get-in-range` has `call_fuel = 200_000`, because the mutation `list-get-negative-size-off-range` exhausts the default limit on this case, and no other case kills it.
 
 ### Regression corpus
@@ -108,7 +118,7 @@ The gate also rejects any self-test that returns `bool(false)` or refuses, even 
 ```sh
 ./target/release/kayo hillclimb semantics/kore-in-kayo --gate
 ```
-The command grades all 6,311 cases on `native` and the 542 curated cases on `core-eval`.
+The command grades all 6,356 cases on `native`, the 587 curated cases on `core-eval`, and the 8 cases of `[domain.symbolic]` on `symbolic`.
 It also runs the self-tests, laws, mutations, coverage and formatter checks.
 `--html FILE` writes the report.
 The number of automatic mutants is set by `--per-spec-mutants` (default 8) and has no key in the manifest.
@@ -136,81 +146,94 @@ python3 semantics/kore-in-kayo/tools/gen_registry.py
 
 ## Verified results
 
-The results were measured on 2026-12-23 on the state of milestone M7.
+The results were measured on 2026-12-25.
 
 ### Gate
 
-`soundness=FAIL | gate=FAIL`.
-Every gate failure is one of 12 laws that Z3 refutes as vacuous: the law still holds after one of its literals is weakened.
-The same 12 laws failed before the regression corpus was imported.
-
-| Run | Wall time | Peak memory of one process |
-|---|---|---|
-| First run after a rebuild of `kayo` | 193 s, at a host load above 70 | 3.8 GiB |
-| Second run, with cached results | 8.8 s | 1.5 GiB |
-
-The HTML report has 4.9 MB.
+`soundness=OK | gate=PASS`.
+A run took 147 s with part of its results cached.
 
 | Check | Holds / total | Share |
 |---|---|---|
-| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 4,951 / 6,311 | 78.4% |
-| Canonical Kayo Legs (5) | 2 / 5 | 40.0% |
-| fmt:grammar:Kore | 541 / 541 | 100% |
-| static-check:core-eval | 542 / 542 | 100% |
-| static-check:native | 542 / 542 | 100% |
+| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 5,041 / 6,356 | 79.3% |
+| Canonical Kayo Legs (5) | 4 / 5 | 80.0% |
+| fmt:grammar:Kore | 587 / 587 | 100% |
+| static-check:core-eval | 587 / 587 | 100% |
+| static-check:lean | 62 / 62 | 100% |
+| static-check:native | 587 / 587 | 100% |
 | static-check:oracle:expected | 0 / 0 | not run |
-| Specification self-tests by leg | 120 / 150 | 80.0% |
-| Rule & Step Obligations (dynamic hits) | 2,354 / 2,532 | 92.9% |
+| static-check:symbolic | 8 / 8 | 100% |
+| Specification self-tests by leg | 150 / 150 | 100% |
+| Rule & Step Obligations (dynamic hits) | 2,558 / 2,558 | 100% |
 | Grammar Productions (dynamic hits) | 47 / 47 | 100% |
-| Declared Obligations (hillclimb.toml) | 93 / 93 | 100% |
-| Spec Misunderstandings (MUTATIONS.toml) | 208 / 208 | 100% |
+| Declared Obligations (hillclimb.toml) | 122 / 122 | 100% |
+| Spec Misunderstandings (MUTATIONS.toml) | 243 / 243 | 100% |
 | Mutant Kills (surface/core=4, grammar=4) | 8 / 8 | 100% |
 | Declared Properties (hillclimb.toml) | 297 / 407 | 72.9% |
-| Explicit Laws [Z3] | 75 / 87 | 86.2% |
-| Fuel Monotonicity [Lean 4] | 0 / 419 | 0.0% |
+| Lean Proof Package [Lean 4] | 4,368 / 4,368 | 100% |
+| Explicit Laws [Z3] | 84 / 84 | 100% |
+| Fuel Monotonicity [Lean 4] | 426 / 426 | 100% |
 | Arithmetic Bounds [Z3, advisory] | 14 / 14 | 100% |
 | Grammar Unambiguity [LL(1) / LR(1)] | 1 / 1 | 100% |
-| Human Sign-Off (REVIEW.toml) | 0 / 572 | 0.0% |
-| Spec Property Assertions | 1 / 2 | 50.0% |
-| Semantic Coverage (depth=1) | 11,183 / 15,333 | 72.9% |
+| Human Sign-Off (REVIEW.toml) | 0 / 617 | 0.0% |
+| Spec Property Assertions | 3 / 3 | 100% |
+| Semantic Coverage (depth=1) | 12,407 / 15,457 | 80.2% |
 | Grammar Tooling [TextMate / Tree-sitter] | 1 / 1 | 100% |
-| Grammar Cross-Leg Parity (Kore) | 256 / 256 | 100% |
-| Digest & Blast-Radius Invariants | 11 / 11 | 100% |
+| Grammar Cross-Leg Parity (Kore; finished 100.0%) | 276 / 276 | 100% |
+| Digest & Blast-Radius Invariants | 12 / 12 | 100% |
 | Formatter & Lint Completeness (grammar:Kore) | 285 / 285 | 100% |
 | Formatter 2D (grammar:Kore) | 31 / 31 | 100% |
 | Universal Metamorphic Formatter Operators (grammar:Kore) | 9 / 9 | 100% |
 
-- **Subject checks.** The remaining 1,360 cases are 1,234 `Gap` and 126 `Waived`. No case is `XPass` and none fails.
+- **Subject checks.** The remaining 1,315 cases are 1,226 `Gap` and 89 `Waived`. No case is `XPass` and none fails.
+- **Pruning.** `--prune` with all mutations lists no curated case: each of the 587 adds an obligation.
+- **Static check.** `static-check` has no expected value, so its `oracle:expected` row holds no case. `kayo` adds this row to each projection after the first, and no key of the manifest removes it.
+- **Legs.** The leg that does not run is `kore-lean`. `symbolic` runs on 8 small cases, which include one rewriting request.
 - **Declared properties.** The remaining 110 properties are waived. None is `XPass` and none fails.
-- **Self-tests.** The 30 self-tests on the five legs `core-eval`, `native`, `symbolic`, `lean` and `kore-lean` are 150 checks. The 30 checks of `kore-lean` did not run, because its toolchain was missing on the host.
+- **Self-tests.** The 30 self-tests on the five legs `core-eval`, `native`, `symbolic`, `lean` and `kore-lean` are 150 checks.
 - **Work bound.** `kore-lean` evaluates a self-test under a fixed work allowance and answers `unsupported:search-bound` past it. A self-test must not evaluate a request in explicit mode, which probes each open point. Such a request belongs in the corpus.
 - **Lean.** The gate grades no corpus case on the `lean` leg.
   The package `lean/` holds the emitted `Spec`, proofs about normalization (`Proofs`), and proofs that `Spec` agrees with `kore-in-lean` on syntax, sort substitution, scalar hooks and ends (`Equiv`).
   `Equiv/Examples.lean` checks concrete terms and ends in Lean.
   The integration test `varint_and_kore_equivalence_proofs` builds and audits the package.
-- **Misreadings.** The gate kills all 208 mutations of `MUTATIONS.toml`. The automatic mutants are a sample of 8, and another sample can hold a survivor.
+- **Misreadings.** The gate kills all 243 mutations of `MUTATIONS.toml`. The automatic mutants are a sample of 8, and another sample can hold a survivor.
 - **Format block.** No mutation edits the `format` block of `spec/syntax.kayo`. The mutation check runs `eval_kore_source` and `check_kore_source`, which do not use the formatter, so such a mutation always survives. The three formatter checks of the table cover this block.
 
 ### Regression corpus by expected end
 
 | Expected end | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `finals` | 3,915 | 3,104 | 769 | 42 |
-| `open` | 899 | 450 | 373 | 76 |
-| `nomodel` | 656 | 583 | 66 | 7 |
+| `finals` | 3,915 | 3,129 | 762 | 24 |
+| `open` | 899 | 463 | 375 | 61 |
+| `nomodel` | 656 | 586 | 66 | 4 |
 | `refused` | 129 | 129 | 0 | 0 |
 | `unwritable` | 29 | 29 | 0 | 0 |
-| `undetermined` | 90 | 63 | 26 | 1 |
+| `undetermined` | 90 | 67 | 23 | 0 |
 | `unsupported` | 51 | 51 | 0 | 0 |
-| **All** | 5,769 | **4,409** | 1,234 | 126 |
+| **All** | 5,769 | **4,454** | 1,226 | 89 |
 
 | Corpus | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `flow` | 2,849 | 2,391 | 438 | 20 |
-| `flow-explicit` | 2,849 | 1,947 | 796 | 106 |
+| `flow` | 2,849 | 2,412 | 431 | 6 |
+| `flow-explicit` | 2,849 | 1,971 | 795 | 83 |
 | `legacy` | 71 | 71 | 0 | 0 |
 
 58 cases have an expectation that the KORE-in-K specification waives: 15 `Holds`, 39 `Gap` and 4 `Waived`.
+
+### Known-wrong rows
+
+85 rows carry `waive = "known-wrong:<kinds>"`.
+A correction must not break another expectation of the corpus.
+The first five classes conflict with another expectation or with the KORE-in-K schema, and need a ruling on the expectation.
+
+| Class | Rows | Cases |
+|---|---|---|
+| The expectation opens `t396` although no reading of `t396` gives another end, or although a sibling expectation counts it otherwise | 14 | `c5490`, `c5491`, `c5581`, `c5624`, `c9602`, `c9603`, `c10917`, `c11460`, `c11461`, `c11462`, `c11463`, `c12426`, `c12427`, `c12428` |
+| The expectation counts `t400` for a constructor with a written one-value axiom, which the entry of `t400` excludes since 2026-12-12 | 5 | `c5400`, `c5403`, `c5404`, `c5531`, `c9721` |
+| The expectation opens a point whose readings differ only in how a value is named, against `SCHEMA.md` 2.3 | 11 | `c324`, `c761`, `c762`, `c810`, `c834`, `c952`, `c980`, `c1323`, `c4091`, `c4308`, `c8046` |
+| The explicit expectation is the end of the decided default, although a sibling expectation is open | 5 | `c7602`, `c9564`, `c9574`, `c12937`, `c12938` |
+| The expectation differs from a sibling expectation or from its own argument in one cited entry or in the form of the end | 8 | `c506`, `c1280`, `c4960`, `c5196`, `c5671`, `c5972`, `c8008` |
+| The specification is wrong or incomplete, and no general correction is known | 42 | `c230`, `c321`, `c758`, `c821`, `c822`, `c873`, `c994`, `c1130`, `c1255`, `c1308`, `c1311`, `c1338`, `c1412`, `c2085`, `c2105`, `c2106`, `c2181`, `c2182`, `c2520`, `c3939`, `c4200`, `c4202`, `c4536`, `c4921`, `c4940`, `c5440`, `c5562`, `c5643`, `c5655`, `c6290`, `c6963`, `c7504`, `c7508`, `c8026`, `c8034`, `c8116`, `c8117`, `c8401`, `c9660`, `c10609` |
 
 ### Time against `kore.k`
 

@@ -1,7 +1,7 @@
 //! Regenerate and audit the frozen language and machine proofs with the pinned toolchain.
 
 use crate::support::{self, cli};
-use kayo_dsl::lang::backend::lean::audit::{AuditPolicy, Mode, run_with_policy};
+use kayo_dsl::lang::backend::lean::audit::discover_package_theorems;
 use kayo_process::ProcessSpec;
 use std::{
     fs,
@@ -115,23 +115,18 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
     );
     let replay = build();
     assert!(!replay.contains("Built "), "{replay}");
+    let mut audit_args = vec!["lean", "audit", "."];
     if package.ends_with(KORE_EQUIVALENCE_PACKAGE) {
-        // `kayo lean audit` has no option that permits `KoreLean` imports.
-        let policy = AuditPolicy {
-            allow_kore_lean: true,
-        };
-        let summary = run_with_policy(package, Mode::Audit { paranoid: false }, policy)
-            .expect("Lean audit");
-        assert_eq!(summary.judgement, "accepted", "{summary:?}");
+        audit_args.extend(["--allow-kore-lean-root", "Equiv"]);
+        let theorems = discover_package_theorems(package).expect("package theorems");
         for theorem in ["KoreEquiv.finals_agree_iff", "KoreProofs.norm_pat_idempotent"] {
-            assert!(summary.theorem_names.iter().any(|n| n == theorem), "missing {theorem}");
+            assert!(theorems.contains(theorem), "missing {theorem}");
         }
-        return;
     }
     let audit = checked(
         &ProcessSpec::new(kayo)
             .current_dir(package)
-            .args(["lean", "audit", "."])
+            .args(audit_args)
             .timeout(Duration::from_secs(300)),
     );
     assert!(

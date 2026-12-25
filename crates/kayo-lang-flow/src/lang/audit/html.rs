@@ -95,32 +95,19 @@ pub fn render_audit_html_with_token(
     out.push_str(CSS);
     out.push_str("\n</style>\n</head>\n<body>\n");
 
-    // Hard red soundness alert (only shown when soundness_ok == false)
-    if !report.soundness_ok {
-        out.push_str("<div class=\"alert-bar\">\n  <div class=\"container\">\n");
-        out.push_str("    <strong>Soundness failure</strong> — resolve before sign-off:\n    <ul>\n");
-        for msg in &report.soundness_failures {
-            let _ = writeln!(out, "      <li>{}</li>", esc(msg));
-        }
-        out.push_str("    </ul>\n  </div>\n</div>\n");
-    }
-
-    // Gate failure alert (surfaces gate-only failures that are not soundness failures)
-    let extra_gate_failures: Vec<&String> = report
+    let extra_gate_count = report
         .gate_failures
         .iter()
         .filter(|msg| !report.soundness_failures.contains(*msg))
-        .collect();
-    if !report.gate_ok && !extra_gate_failures.is_empty() {
-        out.push_str("<div class=\"gate-bar\">\n  <div class=\"container\">\n");
-        out.push_str("    <strong>Gate failure</strong> — policy requirements not met:\n    <ul>\n");
-        for msg in &extra_gate_failures {
-            let _ = writeln!(out, "      <li>{}</li>", esc(msg));
-        }
-        out.push_str("    </ul>\n  </div>\n</div>\n");
-    }
+        .count();
+    let total_blockers = report.soundness_failures.len() + extra_gate_count;
+    let blockers_anchor = if total_blockers > 0 {
+        " data-anchor=\"sec-blockers\""
+    } else {
+        ""
+    };
 
-    // Crisp neutral top bar
+    // Crisp neutral top bar — page always opens directly on title, legs, and status pills.
     out.push_str("<header>\n  <div class=\"container hdr-row\">\n    <div>\n");
     let _ = writeln!(out, "      <h1>{}</h1>", esc(&report.title));
     let _ = write!(
@@ -176,18 +163,32 @@ pub fn render_audit_html_with_token(
         }
     }
     out.push_str("</div></div>\n    <div class=\"hdr-status\">\n");
-    let _ = writeln!(
-        out,
-        "      <span class=\"tag {}\">soundness: {}</span>",
-        if report.soundness_ok { "ok" } else { "fail" },
-        if report.soundness_ok { "ok" } else { "fail" }
-    );
-    let _ = writeln!(
-        out,
-        "      <span class=\"tag {}\">gate: {}</span>",
-        if report.gate_ok { "ok" } else { "fail" },
-        if report.gate_ok { "pass" } else { "fail" }
-    );
+    if report.soundness_ok {
+        out.push_str("      <span class=\"tag ok\">soundness: ok</span>\n");
+    } else {
+        let cnt = if report.soundness_failures.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", report.soundness_failures.len())
+        };
+        let _ = writeln!(
+            out,
+            "      <button type=\"button\" class=\"tag fail hdr-jump\" data-jump=\"gaps\"{blockers_anchor}>soundness: fail{cnt}</button>"
+        );
+    }
+    if report.gate_ok {
+        out.push_str("      <span class=\"tag ok\">gate: pass</span>\n");
+    } else {
+        let cnt = if total_blockers == 0 {
+            String::new()
+        } else {
+            format!(" ({total_blockers})")
+        };
+        let _ = writeln!(
+            out,
+            "      <button type=\"button\" class=\"tag fail hdr-jump\" data-jump=\"gaps\"{blockers_anchor}>gate: fail{cnt}</button>"
+        );
+    }
     out.push_str("    </div>\n  </div>\n</header>\n");
 
     out.push_str("<main class=\"container\">\n");
@@ -195,8 +196,14 @@ pub fn render_audit_html_with_token(
     // Unified Scorecard Table (first-principles typographic ledger!)
     render_scorecard_table(&mut out, report);
 
+    // Compact collapsible Soundness & Gate Blockers strip (replaces above-header banners)
+    render_blockers_strip(&mut out, report);
+
     // Compact collapsible Execution Plan & Phase Timings strip
     render_execution_strip(&mut out, report);
+
+    // Compact collapsible CAS Exploratory Campaigns freshness strip (when applicable)
+    render_campaigns_strip(&mut out, report);
 
     // Pick initial tab from first principles: surface failures/gaps before empty review banners.
     let initial_panel = if !report.soundness_ok || !report.gate_ok {
@@ -244,7 +251,7 @@ pub fn render_audit_html_with_token(
     );
     let _ = writeln!(
         out,
-        "  <button class=\"{}\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} Z3 · Lean {} · {}g</span></button>",
+        "  <button class=\"{}\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} laws · Lean {} · {}g</span></button>",
         tab_cls("proofs"),
         report.proofs.laws_total,
         if report.proofs.lean_status == LegRunStatus::Ran {
@@ -517,7 +524,13 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             "transforms" => "invariant failures",
             "mutations" => "inconclusive",
             "spec-properties" => "violated",
-            "grammar-tooling" | "grammar-gen-parity" | "fmt-metamorphic" | "fmt-2d" => "failed",
+            "campaigns" => "findings",
+            "crash-dst"
+            | "refinement-adequacy"
+            | "grammar-tooling"
+            | "grammar-gen-parity"
+            | "fmt-metamorphic"
+            | "fmt-2d" => "failed",
             _ => "DoesNotHold",
         };
         parts.push(format!("<span class=\"c-fail\">{} {lbl}</span>", ax.failed));
@@ -559,6 +572,8 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
                 | "fmt-2d"
                 | "fmt-lr" => "uncovered",
                 "grammar-gen-parity" => "skipped / unprobed",
+                "campaigns" => "stale / never run",
+                "crash-dst" => "without a verdict",
                 "z3-laws" | "z3-overlaps" | "fmt-metamorphic" => "inconclusive",
                 "lean-proof-package" => "advisory / unverified",
                 key if key.starts_with("lean-") => "pending kernel audit",
@@ -568,6 +583,12 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             };
             parts.push(format!("<span class=\"c-warn\">{} {lbl}</span>", ax.uncovered));
         }
+    }
+    if ax.key == "semantic-depth-coverage" && !report.coverage.proved_dead_branches.is_empty() {
+        parts.push(format!(
+            "<span class=\"c-ok\">{} proved-dead [Z3]</span>",
+            report.coverage.proved_dead_branches.len()
+        ));
     }
     let breakdown = if ax.key == "lean-proof-package" && ax.total == 0 {
         "<span class=\"muted\">No package theorems reported</span>".to_owned()
@@ -610,7 +631,10 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
 fn axis_anchor(key: &str) -> Option<&'static str> {
     match key {
         "transforms" => Some("sec-transforms"),
-        "grammar-gen-parity" | "grammar-tooling" => Some("sec-grammar-fuzz"),
+        "grammar-gen-parity" => Some("sec-grammar-fuzz"),
+        "crash-dst" => Some("sec-crash-dst"),
+        "campaigns" => Some("sec-campaigns"),
+        "refinement-adequacy" => Some("sec-refinement-adequacy"),
         "rule-obligations" => Some("sec-rules"),
         "grammar-obligations" => Some("sec-grammar-prod"),
         "declared-obligations" => Some("sec-obligations"),
@@ -653,6 +677,9 @@ fn axis_help(key: &str) -> &'static str {
         "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs`, `distinct_outputs`, or `fixed_point` across a named group of cases under a projection).",
         "grammar-tooling" => "Validates emitted TextMate and Tree-sitter tooling artifacts against Purdom-generated grammar sentences.",
         "grammar-gen-parity" => "Fuzzes generated grammar inputs across CoreEval and compiled subjects (Native/Lean) checking parse, unparse, highlight, and driver evaluation parity.",
+        "crash-dst" => "Crashes the implementation of every `refinement` with a `crash` clause at every step, including during recovery, and checks that the recovered state refines the specification. Counts are crash images; `Sampled` coverage means that a bound left faults out.",
+        "campaigns" => "Checks content-addressed CAS receipts for gated exploratory campaigns declared under `[hillclimb.campaigns]` (`fuzz`, `cliffs`, `crash_dst`, `refine`) at the current World-1 semantic digest.",
+        "refinement-adequacy" => "Runs in-process refinement adequacy gates (`Q0`, `Q1`, `Q4`, `Q5`, `Q6`) for every `refinement` declared by the specification.",
         "transforms" => "Checks canonical Core-IR content-addressing digest stability and per-case blast-radius dependency witnesses (`CaseDepSet`).",
         "fmt-metamorphic" => "Runs universal metamorphic formatter operators (idempotence, trivia/comment attachment, token-preservation) across the formatter corpus.",
         "rule-obligations" => "Counts how many `machine` `rule`s and spec functions actually fired dynamically during `core-eval`. Any 0-hit entry is an unreached obligation (dead or untested spec code).",
@@ -855,6 +882,95 @@ fn format_leg_list(legs: &[CompareLeg]) -> String {
     }
 }
 
+fn render_blockers_strip(out: &mut String, report: &AuditReport) {
+    if report.soundness_ok && report.gate_ok {
+        return;
+    }
+    let extra_gate: Vec<&str> = report
+        .gate_failures
+        .iter()
+        .filter(|msg| !report.soundness_failures.contains(*msg))
+        .map(String::as_str)
+        .collect();
+    let total = report.soundness_failures.len() + extra_gate.len();
+    if total == 0 {
+        return;
+    }
+    let gap_summaries: std::collections::BTreeSet<&str> =
+        report.gaps.iter().map(|g| g.summary.as_str()).collect();
+    let mut rows: Vec<(&'static str, &'static str, &str, bool)> = Vec::with_capacity(total);
+    for msg in &report.soundness_failures {
+        rows.push((
+            "SOUNDNESS",
+            "rev-fail",
+            msg.as_str(),
+            gap_summaries.contains(msg.as_str()),
+        ));
+    }
+    for msg in &extra_gate {
+        rows.push(("GATE", "rev-warn", *msg, gap_summaries.contains(*msg)));
+    }
+    // Surface policy-only blockers not already present in the Worklist first.
+    rows.sort_by_key(|(_, _, _, in_worklist)| *in_worklist);
+    let policy_only = rows.iter().filter(|(_, _, _, in_w)| !*in_w).count();
+
+    let mut summary_parts = Vec::new();
+    if !report.soundness_failures.is_empty() {
+        let n = report.soundness_failures.len();
+        summary_parts.push(format!("{n} soundness"));
+    }
+    if !extra_gate.is_empty() {
+        let n = extra_gate.len();
+        summary_parts.push(format!(
+            "{n} gate policy{}",
+            if n == 1 { "" } else { " items" }
+        ));
+    }
+    if policy_only == 0 {
+        summary_parts.push("all tracked in Worklist below".to_owned());
+    } else if policy_only < total {
+        summary_parts.push(format!("{policy_only} policy-only"));
+    }
+    let heading = if !report.soundness_ok && !extra_gate.is_empty() {
+        "Soundness &amp; Gate Blockers"
+    } else if !report.soundness_ok {
+        "Soundness Blockers"
+    } else {
+        "Gate Blockers"
+    };
+
+    let mut body = String::from(
+        "<table class=\"data-tbl\"><thead><tr><th>Kind</th><th>Blocker</th><th>Tracked</th></tr></thead><tbody>\n",
+    );
+    for (kind, cls, msg, in_worklist) in rows {
+        let where_lbl = if in_worklist {
+            "<span class=\"muted sm\">Worklist</span>"
+        } else {
+            "<span class=\"c-warn sm\">Policy only</span>"
+        };
+        let _ = writeln!(
+            body,
+            "  <tr><td><span class=\"rev-tag {cls}\">{kind}</span></td><td>{}</td><td>{where_lbl}</td></tr>",
+            esc(msg)
+        );
+    }
+    body.push_str("</tbody></table>\n");
+
+    let tone = if report.soundness_ok {
+        FoldTone::Warn
+    } else {
+        FoldTone::Fail
+    };
+    render_fold_bar_with_id(
+        out,
+        Some("sec-blockers"),
+        tone,
+        total,
+        &format!("{heading} · {}", esc(&summary_parts.join(" · "))),
+        &body,
+    );
+}
+
 #[expect(clippy::too_many_lines, reason = "renders compact execution plan and phase timing telemetry strip")]
 fn render_execution_strip(out: &mut String, report: &AuditReport) {
     if report.plan.is_none()
@@ -1024,6 +1140,122 @@ fn render_execution_strip(out: &mut String, report: &AuditReport) {
     );
 }
 
+fn campaign_status_badge(row: &crate::lang::campaign::CampaignFreshnessRow) -> (&'static str, String) {
+    use crate::lang::campaign::{CampaignFreshness, CampaignStaleReason, CampaignStatus};
+    match row.freshness {
+        CampaignFreshness::NeverRun => ("muted", "never run".to_owned()),
+        CampaignFreshness::Stale => match row.stale_reason {
+            Some(CampaignStaleReason::ToolchainChanged) => {
+                ("rev-warn", "stale (toolchain changed)".to_owned())
+            }
+            Some(CampaignStaleReason::SpecChanged) | None => {
+                ("rev-warn", "stale (spec changed)".to_owned())
+            }
+        },
+        CampaignFreshness::Fresh => match row.receipt.as_ref().map(|r| &r.status) {
+            Some(CampaignStatus::Clean) => ("rev-ok", "fresh · clean".to_owned()),
+            Some(CampaignStatus::Findings { count }) => {
+                ("rev-fail", format!("fresh · {count} finding(s)"))
+            }
+            Some(CampaignStatus::Inconclusive) | None => {
+                ("rev-warn", "fresh · inconclusive".to_owned())
+            }
+        },
+    }
+}
+
+fn render_campaigns_table(out: &mut String, rows: &[crate::lang::campaign::CampaignFreshnessRow]) {
+    out.push_str("<table class=\"data-tbl\"><thead><tr><th>Campaign</th><th>Policy</th><th>Freshness</th><th>Last Run / Violations</th><th>Command</th></tr></thead><tbody>\n");
+    for row in rows {
+        let (badge_cls, badge_lbl) = campaign_status_badge(row);
+        let (pol_cls, pol_lbl) = if !row.gated {
+            ("rev-info", "ADVISORY")
+        } else if row.holds {
+            ("rev-ok", "GATED: PASS")
+        } else {
+            ("rev-fail", "GATED: FAIL")
+        };
+        let mut detail = row.receipt.as_ref().map_or_else(
+            || format!("<span class=\"muted\">{}</span>", esc(&row.applicable_reason)),
+            |r| {
+                let norm = crate::lang::campaign::normalize_world1_digest(&r.spec_world1_digest);
+                let short = &norm[..norm.len().min(12)];
+                let mut d = format!(
+                    "{} <span class=\"mono sm muted\">(world1 {short})</span>",
+                    esc(&r.summary)
+                );
+                let preview_cls = match r.status {
+                    crate::lang::campaign::CampaignStatus::Findings { .. } => "c-fail sm mono",
+                    _ => "sm mono muted",
+                };
+                for item in &r.findings_preview {
+                    let _ = write!(d, "<div class=\"{preview_cls}\">&bull; {}</div>", esc(item));
+                }
+                d
+            },
+        );
+        for v in &row.violations {
+            let _ = write!(detail, "<div class=\"c-fail sm\">{}</div>", esc(v));
+        }
+        let _ = writeln!(
+            out,
+            "  <tr><td><strong>{}</strong><div class=\"sm muted\">{}</div></td><td><span class=\"rev-tag {pol_cls}\">{pol_lbl}</span></td><td><span class=\"rev-tag {badge_cls}\">{}</span></td><td>{detail}</td><td><code>{}</code></td></tr>",
+            esc(row.kind.label()),
+            esc(&row.applicable_reason),
+            esc(&badge_lbl),
+            esc(&row.command_hint)
+        );
+    }
+    out.push_str("</tbody></table>\n");
+}
+
+fn render_campaigns_strip(out: &mut String, report: &AuditReport) {
+    if report.campaigns.is_empty() {
+        return;
+    }
+    let parts: Vec<String> = report
+        .campaigns
+        .iter()
+        .map(|row| {
+            let (_, lbl) = campaign_status_badge(row);
+            format!("{}: {lbl}", row.kind.as_str())
+        })
+        .collect();
+    let tone = if report.campaigns.iter().any(|r| {
+        (r.gated && !r.holds)
+            || (r.freshness == crate::lang::campaign::CampaignFreshness::Fresh
+                && matches!(
+                    r.receipt.as_ref().map(|rc| &rc.status),
+                    Some(
+                        crate::lang::campaign::CampaignStatus::Findings { .. }
+                            | crate::lang::campaign::CampaignStatus::Inconclusive
+                    )
+                ))
+    }) {
+        FoldTone::Warn
+    } else if report.campaigns.iter().all(|r| {
+        r.freshness == crate::lang::campaign::CampaignFreshness::Fresh
+            && r.holds
+            && matches!(
+                r.receipt.as_ref().map(|rc| &rc.status),
+                Some(crate::lang::campaign::CampaignStatus::Clean)
+            )
+    }) {
+        FoldTone::Ok
+    } else {
+        FoldTone::Info
+    };
+    let mut tbl = String::new();
+    render_campaigns_table(&mut tbl, &report.campaigns);
+    render_fold_bar(
+        out,
+        tone,
+        report.campaigns.len(),
+        &format!("Exploratory Campaigns (CAS Freshness) · {}", esc(&parts.join(" · "))),
+        &tbl,
+    );
+}
+
 const fn gap_severity_meta(sev: GapSeverity) -> (&'static str, &'static str, &'static str) {
     match sev {
         GapSeverity::Soundness => ("soundness", "SOUNDNESS", "rev-fail"),
@@ -1034,6 +1266,69 @@ const fn gap_severity_meta(sev: GapSeverity) -> (&'static str, &'static str, &'s
         GapSeverity::Hygiene => ("hygiene", "HYGIENE", "muted"),
         GapSeverity::Review => ("review", "REVIEW", "rev-info"),
     }
+}
+
+fn anchor_exists_in_report(anchor: &str, report: &AuditReport) -> bool {
+    match anchor {
+        "sec-transforms" => report.transforms.is_some(),
+        "sec-grammar-fuzz" => report.grammar_fuzz.is_some(),
+        "sec-crash-dst" => report.crash_dst.is_some(),
+        "sec-campaigns" => !report.campaigns.is_empty(),
+        "sec-refinement-adequacy" => !report.refinement_adequacy.is_empty(),
+        "sec-grammar-prod" => !report.coverage.grammar_productions.is_empty(),
+        "sec-obligations" => !report.coverage.obligations.is_empty(),
+        "sec-semantic-cov" => report.coverage.rich.is_some(),
+        "sec-fmt" => report.fmt_completeness.is_some(),
+        "sec-compiler-diag" => report
+            .axes
+            .iter()
+            .any(|a| a.key == "compiler-diagnostics" && a.passed < a.total),
+        "sec-properties" => !report.properties.is_empty(),
+        "sec-curated-mut" => report.curated_mutations.is_some(),
+        "sec-lean-pkg" => report.proofs.lean_proof_package.is_some(),
+        "sec-rules"
+        | "sec-auto-mut"
+        | "sec-spec-props"
+        | "sec-z3-laws"
+        | "sec-z3-overlaps"
+        | "sec-z3-bounds"
+        | "sec-lean-theorems"
+        | "sec-grammars" => true,
+        _ => false,
+    }
+}
+
+fn worklist_jump_target(axis: &str, report: &AuditReport) -> Option<(&'static str, Option<&'static str>)> {
+    let panel: &'static str = match axis {
+        "transforms" | "grammar-gen-parity" | "crash-dst" | "campaigns" => "gaps",
+        "review" => "review",
+        "checks" | "canonical-legs" | "self-tests" => "all-cases",
+        "rule-obligations"
+        | "grammar-obligations"
+        | "declared-obligations"
+        | "semantic-depth-coverage"
+        | "fmt-completeness"
+        | "fmt-2d"
+        | "fmt-lr"
+        | "fmt-metamorphic"
+        | "compiler-diagnostics" => "coverage",
+        "mutations" | "curated-mutations" | "properties" => "mutations",
+        "refinement-adequacy"
+        | "spec-properties"
+        | "z3-laws"
+        | "z3-overlaps"
+        | "z3-bounds"
+        | "lean-proof-package"
+        | "grammar-unambiguity" => "proofs",
+        a if a.starts_with("lean-") => "proofs",
+        a if a.starts_with("fmt:") => "all-cases",
+        _ => return None,
+    };
+    let anchor = axis_anchor(axis).filter(|a| anchor_exists_in_report(a, report));
+    if panel == "gaps" && anchor.is_none() {
+        return None;
+    }
+    Some((panel, anchor))
 }
 
 #[expect(clippy::too_many_lines, reason = "renders prioritized gap worklist, transform invariants, and grammar parity details")]
@@ -1097,9 +1392,17 @@ fn render_worklist_panel(out: &mut String, report: &AuditReport) {
                 .file
                 .as_deref()
                 .map_or_else(String::new, |f| format!("<div class=\"mono sm muted\">{}</div>", esc(f)));
+            let (row_cls, jump_attrs) = match worklist_jump_target(&g.axis, report) {
+                Some((panel, Some(anchor))) => (
+                    "gap-row jumpable",
+                    format!(" data-jump=\"{panel}\" data-anchor=\"{anchor}\""),
+                ),
+                Some((panel, None)) => ("gap-row jumpable", format!(" data-jump=\"{panel}\"")),
+                None => ("gap-row", String::new()),
+            };
             let _ = writeln!(
                 out,
-                "    <tr class=\"gap-row\" data-sev=\"{sev_key}\"><td class=\"num mono muted\">{}</td><td><span class=\"rev-tag {sev_cls}\">{sev_lbl}</span></td><td><code>{}</code></td><td><code>{}</code>{file_html}</td><td><div>{}</div><div class=\"sm muted\">&rarr; {}</div></td></tr>",
+                "    <tr class=\"{row_cls}\" data-sev=\"{sev_key}\"{jump_attrs}><td class=\"num mono muted\">{}</td><td><span class=\"rev-tag {sev_cls}\">{sev_lbl}</span></td><td><code>{}</code></td><td><code>{}</code>{file_html}</td><td><div>{}</div><div class=\"sm muted\">&rarr; {}</div></td></tr>",
                 idx + 1,
                 esc(&g.axis),
                 esc(&g.id),
@@ -1191,7 +1494,101 @@ fn render_worklist_panel(out: &mut String, report: &AuditReport) {
         }
     }
 
+    if let Some(cd) = &report.crash_dst {
+        render_crash_dst(out, cd);
+    }
+
+    // Exploratory Campaigns CAS Freshness (`report.campaigns`)
+    if !report.campaigns.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <h2 id=\"sec-campaigns\">Exploratory Campaigns (CAS Freshness) — {} applicable</h2>",
+            report.campaigns.len()
+        );
+        render_campaigns_table(out, &report.campaigns);
+    }
+
     out.push_str("</section>\n");
+}
+
+fn render_crash_dst(out: &mut String, cd: &super::connected::CrashDstAuditSummary) {
+    let status_cls = |status: &str| match status {
+        "passed" => "c-ok",
+        "failed" => "c-fail",
+        _ => "c-warn",
+    };
+    let _ = writeln!(
+        out,
+        "  <h2 id=\"sec-crash-dst\">Crash Refinement DST — <span class=\"{}\">{}</span> ({} / {} crash image(s) passed · {} undecided · {})</h2>",
+        status_cls(&cd.status),
+        esc(&cd.status),
+        cd.passed_images,
+        cd.images_checked,
+        cd.undecided_images,
+        esc(&cd.coverage)
+    );
+    out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Refinement</th><th>Status</th><th>Fault coverage</th><th class=\"num\">Schedules</th><th class=\"num\">Images passed</th><th class=\"num\">Undecided</th><th class=\"num\">Depth 1</th><th class=\"num\">Depth 2+</th></tr></thead><tbody>\n");
+    for r in &cd.refinements {
+        let _ = writeln!(
+            out,
+            "    <tr><td><code>{}</code> : <code>{}</code> =&gt; <code>{}</code></td><td class=\"{}\">{}</td><td>{}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{} / {}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td></tr>",
+            esc(&r.refinement),
+            esc(&r.impl_machine),
+            esc(&r.spec_machine),
+            status_cls(&r.status),
+            esc(&r.status),
+            esc(&r.coverage),
+            r.traces_checked,
+            r.passed_images,
+            r.images_checked,
+            r.undecided_images,
+            r.depth1_images,
+            r.depth2_images
+        );
+    }
+    out.push_str("  </tbody></table>\n");
+    if cd.failed_images > 0 {
+        let _ = writeln!(
+            out,
+            "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Failing Crash Images ({})</div><table class=\"data-tbl tbl-fail\"><thead><tr><th>Refinement</th><th class=\"num\">Depth</th><th>Crash after</th><th>Faults</th><th>Diagnosis</th><th>Observed</th></tr></thead><tbody>",
+            cd.failed_images
+        );
+        for r in &cd.refinements {
+            for f in &r.failures {
+                let detail = if f.barriers.len() > 1 {
+                    let mut list = format!("{} barriers, all required:<ol>", f.barriers.len());
+                    for barrier in &f.barriers {
+                        let _ = write!(list, "<li>{}</li>", esc(barrier));
+                    }
+                    list.push_str("</ol>");
+                    list
+                } else {
+                    esc(&f.detail)
+                };
+                let _ = writeln!(
+                    out,
+                    "    <tr><td><code>{}</code></td><td class=\"num mono\">{}</td><td><code>{}</code> (step {})</td><td><code>{}</code></td><td><strong class=\"c-fail\">{}</strong>: {detail}</td><td>{}</td></tr>",
+                    esc(&r.refinement),
+                    f.depth,
+                    esc(&f.crash_rule),
+                    f.crash_step_index,
+                    esc(&f.faults.join(", ")),
+                    esc(&f.diagnosis),
+                    esc(&f.observed_mismatch)
+                );
+            }
+        }
+        out.push_str("  </tbody></table></div>\n");
+    }
+    if cd.refinements.iter().any(|r| !r.notes.is_empty()) {
+        out.push_str("  <div class=\"warn-box\"><div class=\"warn-hdr\">&#9888; Not Checked</div><ul>\n");
+        for r in &cd.refinements {
+            for n in &r.notes {
+                let _ = writeln!(out, "    <li><code>{}</code>: {}</li>", esc(&r.refinement), esc(n));
+            }
+        }
+        out.push_str("  </ul></div>\n");
+    }
 }
 
 #[derive(Default)]
@@ -1517,6 +1914,8 @@ enum FoldTone {
     Info,
     /// Advisory warning list (subtle amber indicator).
     Warn,
+    /// Blocking failure list (subtle red indicator).
+    Fail,
 }
 
 fn render_fold_bar(
@@ -1526,14 +1925,32 @@ fn render_fold_bar(
     summary_label: &str,
     table_html: &str,
 ) {
+    render_fold_bar_with_id(out, None, tone, row_count, summary_label, table_html);
+}
+
+fn render_fold_bar_with_id(
+    out: &mut String,
+    id: Option<&str>,
+    tone: FoldTone,
+    row_count: usize,
+    summary_label: &str,
+    table_html: &str,
+) {
     let (cls, icon) = match tone {
         FoldTone::Ok => ("fold-ok", "<span class=\"fold-ico c-ok\">&#10003;</span>"),
         FoldTone::Info => ("fold-info", ""),
         FoldTone::Warn => ("fold-warn", "<span class=\"fold-ico c-warn\">&#9888;</span>"),
+        FoldTone::Fail => ("fold-fail", "<span class=\"fold-ico c-fail\">&#10005;</span>"),
+    };
+    let id_attr = id.map_or_else(String::new, |i| format!(" id=\"{i}\""));
+    let hint = if row_count == 1 {
+        "Show 1 row".to_owned()
+    } else {
+        format!("Show all {row_count} rows")
     };
     let _ = writeln!(
         out,
-        "  <details class=\"fold-bar {cls}\"><summary>{icon}<span class=\"fold-title\">{summary_label}</span><span class=\"fold-hint\">Show all {row_count} rows</span></summary>\n{table_html}  </details>"
+        "  <details class=\"fold-bar {cls}\"{id_attr}><summary>{icon}<span class=\"fold-title\">{summary_label}</span><span class=\"fold-hint\">{hint}</span></summary>\n{table_html}  </details>"
     );
 }
 
@@ -1623,6 +2040,7 @@ fn render_rich_coverage_section(
     out: &mut String,
     rich: &crate::lang::coverage::RichCaseCoverage,
     uncovered: &[String],
+    proved_dead: &[String],
 ) {
     let mut fn_branches = 0usize;
     let mut rule_branches = 0usize;
@@ -1704,6 +2122,26 @@ fn render_rich_coverage_section(
                 by_cat.len()
             ),
             &utbl,
+        );
+    }
+    if !proved_dead.is_empty() {
+        let mut dtbl = String::from(
+            "  <table class=\"data-tbl\"><thead><tr><th>Branch ID</th><th>Evidence</th></tr></thead><tbody>\n",
+        );
+        for bid in proved_dead {
+            let _ = writeln!(
+                dtbl,
+                "    <tr><td><code>{}</code></td><td class=\"mono c-ok\">proved unreachable (Z3 unsat)</td></tr>",
+                esc(bid)
+            );
+        }
+        dtbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Ok,
+            proved_dead.len(),
+            &format!("Proved-Dead Branches [Z3 unsat] ({})", proved_dead.len()),
+            &dtbl,
         );
     }
     if !active_rows.is_empty() {
@@ -2111,7 +2549,12 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
 
     // 2a. Semantic Depth, Rule-Body & Primitive Branch Coverage (`RichCaseCoverage`)
     if let Some(rich) = report.coverage.rich.as_deref() {
-        render_rich_coverage_section(out, rich, &report.coverage.uncovered_semantic);
+        render_rich_coverage_section(
+            out,
+            rich,
+            &report.coverage.uncovered_semantic,
+            &report.coverage.proved_dead_branches,
+        );
     }
 
     // 2b. Complete 10-Axis Formatter & Grammar Completeness + LALR(1) Conflict Skeletons
@@ -2654,40 +3097,64 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     let case_hdr = if show_case { "<th>Case</th>" } else { "" };
 
     out.push_str("<div class=\"prover-grid\"><section class=\"prover z3\">\n");
-    // 1. Z3 Laws
+    // 1. Explicit Laws (Z3 + Lean 4 kernel discharges)
+    let is_search_bad = |r: &super::ProofLawRow| {
+        let key = format!("{}::{}", r.case_id, r.law_name);
+        matches!(
+            report.proofs.lean_checks.get(&key),
+            Some(Check::Falsified { .. } | Check::Error { .. })
+        )
+    };
+    let is_lean_verified = |r: &super::ProofLawRow| {
+        r.status == "unknown"
+            && !is_search_bad(r)
+            && r.discharge
+                .as_deref()
+                .is_some_and(|d| d.starts_with("verified by "))
+    };
+    let lean_verified_count = report
+        .proofs
+        .laws
+        .iter()
+        .filter(|r| is_lean_verified(r))
+        .count();
+    let total_proved_laws = report.proofs.laws_proved + lean_verified_count;
+    let remaining_unknown_laws = report
+        .proofs
+        .laws_unknown
+        .saturating_sub(lean_verified_count);
+    let proved_breakdown = if lean_verified_count > 0 {
+        format!(
+            "{total_proved_laws} proved ({} Z3 · {lean_verified_count} Lean 4)",
+            report.proofs.laws_proved
+        )
+    } else {
+        format!("{} proved", report.proofs.laws_proved)
+    };
     let err_suffix = if report.proofs.laws_tool_error > 0 {
         format!(" · {} tool-error", report.proofs.laws_tool_error)
     } else {
         String::new()
     };
+    let laws_heading = if lean_verified_count > 0 {
+        "Explicit Formal Laws [Z3 / Lean 4]"
+    } else {
+        "Z3 Formal Laws"
+    };
     let _ = writeln!(
         out,
-        "  <h2 id=\"sec-z3-laws\">Z3 Formal Laws — {} proved · {} refuted · {} unknown{err_suffix}</h2>",
-        report.proofs.laws_proved, report.proofs.laws_refuted, report.proofs.laws_unknown
+        "  <h2 id=\"sec-z3-laws\">{laws_heading} — {proved_breakdown} · {} refuted · {remaining_unknown_laws} unknown{err_suffix}</h2>",
+        report.proofs.laws_refuted
     );
     if report.proofs.laws.is_empty() {
         out.push_str("  <p class=\"muted\">No explicit <code>law</code> declarations in this specification.</p>\n");
     } else {
-        let bad_laws: Vec<_> = report
+        let (ok_laws, bad_laws): (Vec<_>, Vec<_>) = report
             .proofs
             .laws
             .iter()
-            .filter(|r| r.status != "proved")
-            .collect();
-        let ok_laws: Vec<_> = report
-            .proofs
-            .laws
-            .iter()
-            .filter(|r| r.status == "proved")
-            .collect();
+            .partition(|r| (r.status == "proved" && !is_search_bad(r)) || is_lean_verified(r));
         if !bad_laws.is_empty() {
-            let is_search_bad = |r: &&super::ProofLawRow| {
-                let key = format!("{}::{}", r.case_id, r.law_name);
-                matches!(
-                    report.proofs.lean_checks.get(&key),
-                    Some(Check::Falsified { .. } | Check::Error { .. })
-                )
-            };
             let has_refuted = bad_laws
                 .iter()
                 .any(|r| r.status == "refuted" || is_search_bad(r));
@@ -2737,21 +3204,32 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             );
             for row in &ok_laws {
                 let cell = optional_code_cell(show_case, &row.case_id);
+                let (st_lbl, detail_txt) = if is_lean_verified(row) {
+                    (
+                        "proved (Lean 4)",
+                        row.discharge.as_deref().unwrap_or(&row.detail),
+                    )
+                } else {
+                    ("proved (Z3)", row.detail.as_str())
+                };
                 let _ = writeln!(
                     tbl,
-                    "    <tr>{cell}<td><code>{}</code></td><td class=\"mono c-ok\">proved</td><td>{}</td></tr>",
+                    "    <tr>{cell}<td><code>{}</code></td><td class=\"mono c-ok\">{st_lbl}</td><td>{}</td></tr>",
                     esc(&row.law_name),
-                    esc(&row.detail)
+                    esc(detail_txt)
                 );
             }
             tbl.push_str("  </tbody></table>\n");
-            render_fold_bar(
-                out,
-                FoldTone::Ok,
-                ok_laws.len(),
-                &format!("Proved Z3 Laws ({} proved)", ok_laws.len()),
-                &tbl,
-            );
+            let fold_title = if lean_verified_count > 0 {
+                format!(
+                    "Proved Formal Laws ({} proved: {} Z3 · {lean_verified_count} Lean 4)",
+                    ok_laws.len(),
+                    report.proofs.laws_proved
+                )
+            } else {
+                format!("Proved Z3 Laws ({} proved)", ok_laws.len())
+            };
+            render_fold_bar(out, FoldTone::Ok, ok_laws.len(), &fold_title, &tbl);
         }
     }
 
@@ -2953,8 +3431,58 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
         out.push_str("</div>");
     }
     out.push_str("</section></div>\n");
+    render_refinement_adequacy_section(out, &report.refinement_adequacy);
     render_grammar_proofs_table(out, report);
     out.push_str("</section>\n");
+}
+
+fn render_refinement_adequacy_section(
+    out: &mut String,
+    rows: &[crate::lang::audit::connected::RefinementAdequacyRow],
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let ok_cnt = rows.iter().filter(|r| r.complete).count();
+    let _ = writeln!(
+        out,
+        "  <h2 id=\"sec-refinement-adequacy\">Refinement Adequacy [Q0–Q6] — {ok_cnt} / {} complete</h2>",
+        rows.len()
+    );
+    for row in rows {
+        let (badge_cls, badge_lbl) = if row.complete {
+            ("rev-ok", "COMPLETE")
+        } else {
+            ("rev-fail", "INCOMPLETE")
+        };
+        let _ = writeln!(
+            out,
+            "  <h3><code>{}</code> (<code>{}</code> &rArr; <code>{}</code>) <span class=\"rev-tag {badge_cls}\">{badge_lbl}</span></h3>",
+            esc(&row.refinement),
+            esc(&row.impl_ty),
+            esc(&row.spec_ty)
+        );
+        out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Gate</th><th>Status</th><th>Blame</th><th>Detail &amp; Witness</th></tr></thead><tbody>\n");
+        for g in &row.gates {
+            let st_cls = match g.status.as_str() {
+                "passed" => "c-ok",
+                "failed" => "c-fail",
+                _ => "muted",
+            };
+            let mut detail = esc(&g.detail);
+            if let Some(w) = &g.witness {
+                let _ = write!(detail, "<div class=\"mono sm muted\">witness: {}</div>", esc(w));
+            }
+            let _ = writeln!(
+                out,
+                "    <tr><td><code>{}</code></td><td class=\"mono nowrap {st_cls}\">{}</td><td class=\"mono sm muted\">{}</td><td>{detail}</td></tr>",
+                esc(&g.gate),
+                esc(&g.status),
+                esc(g.blame.as_deref().unwrap_or("—"))
+            );
+        }
+        out.push_str("  </tbody></table>\n");
+    }
 }
 
 fn render_package_theorems(out: &mut String, pkg: &super::LeanProofPackageAudit) {
@@ -3007,7 +3535,9 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
         );
     }
     if report.proofs.lean_theorems.is_empty() {
-        out.push_str("<p class=\"muted\">No generated theorem obligations reported.</p>");
+        if report.proofs.lean_status == LegRunStatus::Ran {
+            out.push_str("<p class=\"muted\">No generated theorem obligations reported.</p>");
+        }
         return;
     }
     let show_case = report.mode == "kayo-corpus";
@@ -3248,6 +3778,8 @@ fn render_waivers_panel(out: &mut String, report: &AuditReport) {
                 ("c-fail", "auto-lapsed")
             } else if w.stale_digest {
                 ("c-fail", "stale-digest")
+            } else if w.is_rejected(&report.gate_failures) {
+                ("c-fail", "rejected")
             } else {
                 ("c-ok", "active")
             };
@@ -3439,9 +3971,6 @@ body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI
 .c-warn { color: var(--warn); }
 .c-fail { color: var(--fail); font-weight: 600; }
 .c-info { color: var(--info); }
-.alert-bar { background: #2c1215; border-bottom: 1px solid #6b2328; padding: 10px 0; color: #ffd4d4; font-size: 13px; }
-.alert-bar ul, .gate-bar ul { margin: 4px 0 0 18px; padding: 0; }
-.gate-bar { background: #292011; border-bottom: 1px solid #664d1a; padding: 10px 0; color: #ffe7b3; font-size: 13px; }
 header { border-bottom: 1px solid var(--line); padding: 16px 0; background: var(--surface); }
 .hdr-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 h1 { margin: 0 0 4px; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
@@ -3460,6 +3989,8 @@ h3 { margin: 14px 0 8px; font-size: 13.5px; font-weight: 600; }
 .tag { font-family: ui-monospace, monospace; font-size: 11.5px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface2); }
 .tag.ok { color: var(--ok); border-color: rgba(70,195,123,0.35); }
 .tag.fail { color: var(--fail); border-color: rgba(240,96,96,0.5); background: rgba(240,96,96,0.08); }
+.tag.hdr-jump { cursor: pointer; }
+.tag.hdr-jump:hover { filter: brightness(1.15); }
 main { padding-top: 18px; padding-bottom: 64px; }
 
 /* Unified Scorecard Table — zero neon cards, zero donut rings */
@@ -3538,6 +4069,8 @@ pre.code { margin: 0; padding: 11px 14px; background: #0a0d12; overflow-x: auto;
 .data-tbl th, .data-tbl td { padding: 7px 11px; border-bottom: 1px solid var(--line); text-align: left; }
 .data-tbl th { background: var(--surface2); color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .data-tbl .num { text-align: right; }
+.gap-row.jumpable { cursor: pointer; }
+.gap-row.jumpable:hover { background: var(--surface2); }
 .warn-box { border: 1px solid rgba(224,168,56,0.42); border-left: 3px solid var(--warn); border-radius: 5px; background: rgba(224,168,56,0.05); margin-bottom: 16px; overflow: hidden; }
 .warn-hdr { padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--warn); background: rgba(224,168,56,0.10); border-bottom: 1px solid rgba(224,168,56,0.28); }
 .fail-box { border: 1px solid rgba(240,96,96,0.45); border-left: 3px solid var(--fail); border-radius: 5px; background: rgba(240,96,96,0.05); margin-bottom: 16px; overflow: hidden; }
@@ -3551,6 +4084,7 @@ pre.code { margin: 0; padding: 11px 14px; background: #0a0d12; overflow-x: auto;
 details.fold-bar { border: 1px solid rgba(38,46,57,0.7); border-radius: 5px; background: transparent; margin-bottom: 14px; overflow: hidden; }
 details.fold-bar.fold-ok { border-left: 2px solid rgba(70,195,123,0.45); }
 details.fold-bar.fold-warn { border-left: 2px solid rgba(224,168,56,0.55); }
+details.fold-bar.fold-fail { border-left: 2px solid rgba(240,96,96,0.65); }
 details.fold-bar > summary { list-style: none; display: flex; justify-content: space-between; align-items: center; padding: 6px 11px; cursor: pointer; background: transparent; color: var(--muted); font-size: 12px; font-weight: 400; user-select: none; }
 details.fold-bar > summary:hover, details.fold-bar[open] > summary { color: var(--text); background: rgba(25,32,41,0.45); }
 details.fold-bar > summary::-webkit-details-marker { display: none; }
@@ -3657,6 +4191,7 @@ document.addEventListener("click", () => {
 document.querySelectorAll("[data-jump]").forEach(el => el.addEventListener("click", () => {
   setPanel(el.dataset.jump);
   const anchor = el.dataset.anchor && document.getElementById(el.dataset.anchor);
+  if (anchor && anchor.tagName === "DETAILS") anchor.open = true;
   (anchor || document.querySelector(".tabs")).scrollIntoView({ behavior: "smooth", block: "start" });
 }));
 document.querySelectorAll("#case-groups .chip").forEach(ch => ch.addEventListener("click", () => {
@@ -4007,7 +4542,7 @@ mod tests {
                 checks_total: 5,
                 failures: Vec::new(),
             }),
-            grammar_fuzz: Some(GrammarFuzzSummary {
+            grammar_fuzz: Some(Box::new(GrammarFuzzSummary {
                 total_probes: 10,
                 passed: 10,
                 failed: 0,
@@ -4017,7 +4552,7 @@ mod tests {
                 failures: Vec::new(),
                 skipped_probes: 0,
                 skipped: Vec::new(),
-            }),
+            })),
             fmt_completeness: Some(Box::new(FmtCompletenessSummary {
                 mode: "grammar:G".to_owned(),
                 dirty_transform_cases: 2,
@@ -4031,11 +4566,104 @@ mod tests {
                 ..FmtCompletenessSummary::default()
             })),
             prune: None,
+            refinement_adequacy: vec![crate::lang::audit::connected::RefinementAdequacyRow {
+                refinement: "ImplRefinesSpec".to_owned(),
+                impl_ty: "Impl".to_owned(),
+                spec_ty: "Spec".to_owned(),
+                complete: true,
+                gates: vec![crate::lang::audit::connected::RefinementGateRow {
+                    gate: "Q0".to_owned(),
+                    status: "passed".to_owned(),
+                    detail: "observations distinct".to_owned(),
+                    witness: None,
+                    blame: None,
+                }],
+            }],
+            crash_dst: Some(Box::new(crate::lang::audit::connected::CrashDstAuditSummary {
+                status: "passed".to_owned(),
+                coverage: "Sampled".to_owned(),
+                images_checked: 5,
+                passed_images: 4,
+                failed_images: 0,
+                undecided_images: 1,
+                refinements: vec![crate::lang::audit::connected::CrashDstRefinementRow {
+                    refinement: "ImplRefinesSpec".to_owned(),
+                    impl_machine: "Impl".to_owned(),
+                    spec_machine: "Spec".to_owned(),
+                    status: "passed".to_owned(),
+                    coverage: "Sampled".to_owned(),
+                    traces_checked: 1,
+                    images_checked: 5,
+                    passed_images: 4,
+                    undecided_images: 1,
+                    depth1_images: 3,
+                    depth2_images: 2,
+                    failures: Vec::new(),
+                    notes: Vec::new(),
+                }],
+            })),
+            campaigns: vec![
+                crate::lang::campaign::CampaignFreshnessRow {
+                    kind: crate::lang::campaign::CampaignKind::Fuzz,
+                    applicable_reason: "1 machine(s) declared".to_owned(),
+                    gated: false,
+                    freshness: crate::lang::campaign::CampaignFreshness::Fresh,
+                    stale_reason: None,
+                    holds: true,
+                    receipt: Some(crate::lang::campaign::CampaignReceipt {
+                        schema: crate::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+                        kind: crate::lang::campaign::CampaignKind::Fuzz,
+                        spec_world1_digest: "0123456789abcdef".to_owned(),
+                        subject_or_adapter: Some("native".to_owned()),
+                        status: crate::lang::campaign::CampaignStatus::Clean,
+                        trials: Some(100),
+                        steps: Some(50),
+                        seed: Some(0),
+                        max_exponent_tenths: None,
+                        crash_depth: None,
+                        summary: "100 trace(s), 0 finding(s)".to_owned(),
+                        findings_preview: Vec::new(),
+                        recorded_at_unix: 1_700_000_000,
+                    }),
+                    violations: Vec::new(),
+                    command_hint: "kayo fuzz hillclimb.toml".to_owned(),
+                },
+                crate::lang::campaign::CampaignFreshnessRow {
+                    kind: crate::lang::campaign::CampaignKind::Cliffs,
+                    applicable_reason: "1 fn(s) declared".to_owned(),
+                    gated: false,
+                    freshness: crate::lang::campaign::CampaignFreshness::Stale,
+                    stale_reason: Some(crate::lang::campaign::CampaignStaleReason::ToolchainChanged),
+                    holds: true,
+                    receipt: Some(crate::lang::campaign::CampaignReceipt {
+                        schema: crate::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+                        kind: crate::lang::campaign::CampaignKind::Cliffs,
+                        spec_world1_digest: "blake3:0123456789abcdef".to_owned(),
+                        subject_or_adapter: None,
+                        status: crate::lang::campaign::CampaignStatus::Findings { count: 1 },
+                        trials: None,
+                        steps: None,
+                        seed: Some(0),
+                        max_exponent_tenths: Some(21),
+                        crash_depth: None,
+                        summary: "1 function(s) measured, 1 cliff(s) [failed]".to_owned(),
+                        findings_preview: vec!["CLIFF in `slow` (budget = { call_fuel = 999 })".to_owned()],
+                        recorded_at_unix: 1_700_000_000,
+                    }),
+                    violations: Vec::new(),
+                    command_hint: "kayo fuzz hillclimb.toml --cliffs".to_owned(),
+                },
+            ],
         };
 
         let html = super::render_audit_html(&report, false);
-        assert!(html.contains("class=\"gate-bar\""));
+        assert!(!html.contains("class=\"alert-bar\""));
+        assert!(!html.contains("class=\"gate-bar\""));
+        assert!(html.contains("id=\"sec-blockers\""));
         assert!(html.contains("require_fmt_completeness unmet"));
+        assert!(html.contains("class=\"gap-row jumpable\""));
+        assert!(html.contains("stale (toolchain changed)"));
+        assert!(html.contains("CLIFF in `slow`"));
         assert!(html.contains("const INITIAL_PANEL = \"gaps\";"));
         assert!(html.contains("id=\"panel-gaps\""));
         assert!(html.contains("Missing spacing pair"));
@@ -4053,6 +4681,12 @@ mod tests {
         assert!(html.contains("Uncovered Semantic Obligations"));
         assert!(html.contains("fn_if::f#0::else"));
         assert!(html.contains("data-anchor=\"sec-transforms\""));
+        assert!(html.contains("id=\"sec-refinement-adequacy\""));
+        assert!(html.contains("ImplRefinesSpec"));
+        assert!(html.contains("id=\"sec-crash-dst\""));
+        assert!(html.contains("(4 / 5 crash image(s) passed · 1 undecided · Sampled)"));
+        assert!(html.contains("id=\"sec-campaigns\""));
+        assert!(html.contains("fresh · clean"));
         assert_eq!(
             super::parse_auto_mutant_tag("fn.re_apply_quant.binop-Add-to-Sub#2").2,
             "Replace `+` with `-`"
@@ -4069,5 +4703,176 @@ mod tests {
         assert!(hl.contains("tok-comment"));
         assert!(hl.contains("<span class=\"tok-kw\">transparent</span>"));
         assert!(hl.contains("<span class=\"tok-ty\">F64</span>"));
+    }
+
+    fn empty_report() -> crate::lang::audit::AuditReport {
+        crate::lang::audit::AuditReport {
+            phase_timings_ms: None,
+            plan: None,
+            canonical_legs: Vec::new(),
+            cache_hits: 0,
+            cache_misses: 0,
+            title: "Test Spec".to_owned(),
+            target: "hillclimb.toml".to_owned(),
+            review_ledger_path: "REVIEW.toml".to_owned(),
+            projection_label: "result (end)".to_owned(),
+            mode: "spec-flow".to_owned(),
+            git_head: None,
+            soundness_ok: true,
+            soundness_failures: Vec::new(),
+            gate_ok: true,
+            gate_failures: Vec::new(),
+            subjects: Vec::new(),
+            axes: Vec::new(),
+            gaps: Vec::new(),
+            coverage: crate::lang::audit::SpecCoverageReport::default(),
+            mutations: Box::default(),
+            curated_mutations: None,
+            properties: Vec::new(),
+            spec_properties: Vec::new(),
+            proofs: crate::lang::audit::ProofAuditSummary::default(),
+            cases: Vec::new(),
+            orphan_review_ids: Vec::new(),
+            transforms: None,
+            grammar_fuzz: None,
+            fmt_completeness: None,
+            prune: None,
+            refinement_adequacy: Vec::new(),
+            crash_dst: None,
+            campaigns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn lean_not_run_does_not_report_an_empty_obligation_set() {
+        use crate::lang::audit::LegRunStatus;
+        use crate::lang::compare::NotRunReason;
+
+        const EMPTY: &str = "No generated theorem obligations reported.";
+        let mut report = empty_report();
+        let render = |report: &_| {
+            let mut out = String::new();
+            super::render_lean_proofs_table(&mut out, report);
+            out
+        };
+        assert!(render(&report).contains(EMPTY));
+
+        report.proofs.lean_status = LegRunStatus::NotRun(NotRunReason::FastMode);
+        let html = render(&report);
+        assert!(html.contains("NOT RUN"), "{html}");
+        assert!(!html.contains(EMPTY), "{html}");
+    }
+
+    #[test]
+    fn lean_verified_law_with_a_failed_search_is_not_rendered_as_proved() {
+        use super::Check;
+        use crate::lang::audit::ProofLawRow;
+
+        let mut report = empty_report();
+        report.proofs.laws_total = 3;
+        report.proofs.laws_unknown = 3;
+        report.proofs.laws = ["law_false", "law_error", "law_good"]
+            .map(|name| ProofLawRow {
+                case_id: "spec".to_owned(),
+                law_name: name.to_owned(),
+                discharge: Some(format!("verified by Proofs.{name}")),
+                status: "unknown".to_owned(),
+                detail: String::new(),
+            })
+            .to_vec();
+        report.proofs.lean_checks = BTreeMap::from([
+            (
+                "spec::law_false".to_owned(),
+                Check::Falsified {
+                    witness: "x = 41".to_owned(),
+                    shrink_steps: 0,
+                    seed: "0".to_owned(),
+                },
+            ),
+            (
+                "spec::law_error".to_owned(),
+                Check::Error {
+                    message: "search crashed".to_owned(),
+                },
+            ),
+            ("spec::law_good".to_owned(), Check::Passed { tests: 10 }),
+        ]);
+
+        let mut html = String::new();
+        super::render_proofs_panel(&mut html, &report);
+        let row = |name: &str| {
+            html.lines()
+                .find(|l| l.contains(&format!("<td><code>{name}</code></td>")))
+                .unwrap_or_else(|| panic!("no row for {name}: {html}"))
+        };
+        assert!(row("law_false").contains("c-fail\">falsified (search)"), "{html}");
+        assert!(row("law_false").contains("x = 41"), "{html}");
+        assert!(row("law_error").contains("c-fail\">search-error"), "{html}");
+        assert!(row("law_error").contains("search crashed"), "{html}");
+        assert!(row("law_good").contains("c-ok\">proved (Lean 4)"), "{html}");
+        assert!(html.contains("1 proved (0 Z3 · 1 Lean 4) · 0 refuted · 2 unknown"), "{html}");
+    }
+
+    #[test]
+    fn rejected_waivers_are_not_rendered_as_active() {
+        use crate::lang::audit::patterns::{WaiverScope, WaiverSpec, reconcile_waivers};
+        use crate::lang::core_hash::hub_interface_digest;
+        use std::collections::BTreeSet;
+
+        let core = crate::lang::elaborate_spec(
+            "fn helper(x: Int) -> Int { x }\nfn hub(x: Int) -> Int { helper(x) }\n",
+        )
+        .expect("elaborate");
+        let item = |id: &str, law: Option<&str>| WaiverSpec {
+            item: Some(id.to_owned()),
+            law: law.map(str::to_owned),
+            reason: "r".to_owned(),
+            ..WaiverSpec::default()
+        };
+        let hub = |target: &str, law: Option<&str>, digest: Option<String>| WaiverSpec {
+            scope: WaiverScope::Hub,
+            family: Some("call_edges".to_owned()),
+            target: Some(target.to_owned()),
+            law: law.map(str::to_owned),
+            digest,
+            reason: "r".to_owned(),
+            ..WaiverSpec::default()
+        };
+        let live = |target: &str| Some(hub_interface_digest(&core, "call_edges", target));
+        let waivers = [
+            item("fn::ok", None),
+            item("fn::typo", None),
+            item("fn::bad_law", Some("no_such_law")),
+            item("fn::covered", None),
+            hub("hub", None, live("hub")),
+            hub("helper", Some("no_such_law"), live("helper")),
+            hub("missing", None, live("missing")),
+            hub("stale", None, None),
+        ];
+        let universe = ["fn::ok", "fn::bad_law", "fn::covered"].map(str::to_owned).into();
+        let hits = BTreeSet::from(["fn::covered".to_owned()]);
+        let (_, rows, failures) = reconcile_waivers(&core, &waivers, &universe, &hits, &[], &[]);
+        let mut report = empty_report();
+        report.coverage.waivers = rows;
+        report.gate_ok = false;
+        report.gate_failures = failures;
+
+        let html = super::render_audit_html(&report, false);
+        for (id, state) in [
+            ("fn::ok", "c-ok\">active"),
+            ("fn::typo", "c-fail\">rejected"),
+            ("fn::bad_law", "c-fail\">rejected"),
+            ("fn::covered", "c-fail\">auto-lapsed"),
+            ("hub:call_edges:hub", "c-ok\">active"),
+            ("hub:call_edges:helper", "c-fail\">rejected"),
+            ("hub:call_edges:missing", "c-fail\">rejected"),
+            ("hub:call_edges:stale", "c-fail\">stale-digest"),
+        ] {
+            let row = html
+                .lines()
+                .find(|l| l.contains(&format!("<tr><td><code>{id}</code></td><td class=\"mono\">")))
+                .unwrap_or_else(|| panic!("no waiver row for {id}"));
+            assert!(row.contains(state), "{id}: {row}");
+        }
     }
 }

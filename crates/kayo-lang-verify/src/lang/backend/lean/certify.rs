@@ -12,6 +12,7 @@ use crate::lang::{
     core_eval::{EvalOutcome, Val, eval_program},
     core_ir::{Expr, LawBody, TestDecl, TypeExpr, WhereClause},
 };
+use crate::lang::val::{CtorStructVal, CtorVal, StepVal};
 use kayo_telemetry::NullTelemetrySink;
 use kayo_kore::{Definition, Pattern, Sentence, Sort, parse_definition, parse_pattern};
 use kayo_process::ProcessSpec;
@@ -296,9 +297,16 @@ fn literal(core: &CoreProgram, value: &Val) -> Result<String, LangError> {
         Val::Err(v) => format!("(.error {})", lit(v)?),
         Val::Tuple(a, b) => format!("({}, {})", lit(a)?, lit(b)?),
         Val::List(vs) => format!("[{}]", elements(vs)?.join(", ")),
-        Val::Ctor(_, v, args) if args.is_empty() => format!(".{v}"),
-        Val::Ctor(_, v, args) => format!("(.{v} {})", elements(args)?.join(" ")),
-        Val::CtorStruct(owner, v, fields) => {
+        Val::Ctor(cv) if cv.args.is_empty() => {
+            let v = &cv.variant;
+            format!(".{v}")
+        }
+        Val::Ctor(cv) => {
+            let CtorVal { variant: v, args, .. } = &**cv;
+            format!("(.{v} {})", elements(args)?.join(" "))
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: owner, variant: v, fields } = &**csv;
             let variants = core
                 .enums
                 .iter()
@@ -322,18 +330,19 @@ fn literal(core: &CoreProgram, value: &Val) -> Result<String, LangError> {
                 .collect::<Result<Vec<_>, _>>()?;
             format!("(.{v} {})", args.join(" "))
         }
-        Val::Struct(_, fields) => record(core, fields)?,
-        Val::Step {
-            tapes,
-            state,
-            event,
-            ..
-        } => format!(
-            "⟨{}, {}, {}⟩",
-            record(core, tapes)?,
-            lit(state)?,
-            lit(event)?
-        ),
+        Val::Struct(sv) => {
+            let fields = &sv.fields;
+            record(core, fields)?
+        }
+        Val::Step(step) => {
+            let StepVal { tapes, state, event, .. } = &**step;
+            format!(
+                "⟨{}, {}, {}⟩",
+                record(core, tapes)?,
+                lit(state)?,
+                lit(event)?
+            )
+        }
         _ => return Err(error("unsupported trace value")),
     })
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate spec/readings_data.kayo from the open-point registry.
+"""Generate spec/readings_data.kayo from spec/open-points.toml.
 
-C-04: this tool reads only `semantics/kore/open-points.toml` and `semantics/kore/texts/*/entry.toml`.
+C-04: this tool reads only `spec/open-points.toml` and `spec/readings_data.kayo`.
 It never reads a `.kore` file.
 
-The alternatives of a parameter are the `[[reading]]` names of its entry, in file order,
-restricted to the readings whose `points` contain the parameter's `point` when it has one.
+Each `[[parameter]]` states its `name`, `entry`, `alternatives` and optional `point`, and exactly one decision:
+`default`, or `policy` with `picks`.
 The generator refuses a table that `KoreLean.Registry.wellFormed` would refuse.
 
 Usage:
@@ -17,11 +17,10 @@ import argparse
 import json
 import sys
 import tomllib
-from collections.abc import Iterator
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
-KORE_ROOT = PROJECT.parent / "kore"
+REGISTRY = PROJECT / "spec" / "open-points.toml"
 OUT = PROJECT / "spec" / "readings_data.kayo"
 CHUNK = 12
 
@@ -36,16 +35,6 @@ EXECUTABLE_POLICIES = [
 ]
 
 
-def load_toml(path: Path) -> dict:
-    return tomllib.loads(path.read_text(encoding="utf-8"))
-
-
-def open_points(kore_root: Path) -> Iterator[tuple[dict, dict]]:
-    """Yield each `[[parameter]]` of the open-point registry with the `entry.toml` it cites."""
-    for p in load_toml(kore_root / "open-points.toml")["parameter"]:
-        yield p, load_toml(kore_root / "texts" / p["entry"].removeprefix("kk:") / "entry.toml")
-
-
 def lit(text: str) -> str:
     """Quote metadata text that reads the same in a Kayo string literal; refuse text that needs escaping."""
     if any(ord(ch) < 32 or ord(ch) > 126 or ch in '"\\' for ch in text):
@@ -53,28 +42,18 @@ def lit(text: str) -> str:
     return f'"{text}"'
 
 
-def alternatives(entry_toml: dict, point) -> list:
-    names = []
-    for r in entry_toml.get("reading", []):
-        if point is None or point in r.get("points", []):
-            names.append(r["name"])
-    return names
-
-
-def table(kore_root: Path) -> list:
+def table(registry: Path) -> list:
     rows = []
-    for p, et in open_points(kore_root):
-        entry = p["entry"]
-        point = p.get("point")
-        alts = alternatives(et, point)
-        if "policy" in p:
-            decision = {"kind": "policy", "name": p["policy"], "picks": list(p["picks"])}
-        elif "default" in p:
+    for p in tomllib.loads(registry.read_text(encoding="utf-8"))["parameter"]:
+        fields = set(p) - {"point"}
+        if fields == {"name", "entry", "alternatives", "policy", "picks"}:
+            decision = {"kind": "policy", "name": p["policy"], "picks": p["picks"]}
+        elif fields == {"name", "entry", "alternatives", "default"}:
             decision = {"kind": "fixed", "name": p["default"], "picks": []}
         else:
-            raise ValueError(f"{p['name']}: undecided parameters are not supported")
-        rows.append({"key": p["name"], "entry": entry, "point": point or "", "alternatives": alts,
-                     "decision": decision})
+            raise ValueError(f"{p.get('name')}: unexpected or missing fields {sorted(p)}")
+        rows.append({"key": p["name"], "entry": p["entry"], "point": p.get("point", ""),
+                     "alternatives": p["alternatives"], "decision": decision})
     check(rows)
     return rows
 
@@ -146,7 +125,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
-    rows = table(KORE_ROOT)
+    rows = table(REGISTRY)
     if args.json:
         print(json.dumps(rows, indent=1))
         return 0

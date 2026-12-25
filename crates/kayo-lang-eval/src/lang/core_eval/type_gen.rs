@@ -559,14 +559,14 @@ impl<'a> TypeGen<'a> {
             (TypeExpr::F32, Mode::Sample(_)) => vec![floats(FloatWidth::F32)],
             (TypeExpr::F64, Mode::Sample(_)) => vec![floats(FloatWidth::F64)],
             (TypeExpr::Str, Mode::Sample(_)) => {
-                let text = |s: &str| Val::Str(s.to_owned());
+                let text = |s: &str| Val::str(s);
                 vec![
                     ["a", "", "λ"].map(text).to_vec(),
                     self.guards.string.iter().map(|s| text(s)).collect(),
                     self.guards
                         .char
                         .iter()
-                        .map(|c| Val::Str(c.to_string()))
+                        .map(|c| Val::str(c.to_string()))
                         .collect(),
                 ]
             }
@@ -585,7 +585,7 @@ impl<'a> TypeGen<'a> {
             }
             (TypeExpr::Set(t), Mode::Sample(_)) => {
                 collections(&self.child(t, depth, mode)?, |xs| {
-                    Val::Set(xs.iter().cloned().collect())
+                    Val::set(xs.iter().cloned().collect())
                 })
             }
             (TypeExpr::Map(k, v), Mode::Sample(_)) => {
@@ -627,7 +627,7 @@ impl<'a> TypeGen<'a> {
         if let Some(s) = self.core.structs.iter().find(|s| s.name == name) {
             let values = records(&s.fields, &s.generic_param_names())?.into_iter();
             return Some(vec![
-                values.map(|r| Val::Struct(name.to_owned(), r)).collect(),
+                values.map(|r| Val::structure(name, r)).collect(),
             ]);
         }
         let Some(e) = self.core.enums.iter().find(|e| e.name == name) else {
@@ -639,7 +639,7 @@ impl<'a> TypeGen<'a> {
         e.variants
             .iter()
             .map(|v| {
-                let ctor = |row| Val::Ctor(name.to_owned(), v.name.clone(), row);
+                let ctor = |row| Val::ctor(name, v.name.clone(), row);
                 Some(match &v.kind {
                     VariantKind::Unit => vec![ctor(vec![])],
                     VariantKind::Tuple(tys) => rows(tys.iter().collect(), &e.generic_param_names())?
@@ -648,7 +648,7 @@ impl<'a> TypeGen<'a> {
                         .collect(),
                     VariantKind::Struct(fields) => records(fields, &e.generic_param_names())?
                         .into_iter()
-                        .map(|r| Val::CtorStruct(name.to_owned(), v.name.clone(), r))
+                        .map(|r| Val::ctor_struct(name, v.name.clone(), r))
                         .collect(),
                 })
             })
@@ -808,6 +808,7 @@ fn product(columns: &[Rc<[Val]>], mode: Mode) -> Option<Vec<Vec<Val>>> {
 
 #[cfg(test)]
 mod tests {
+    use crate::lang::val::{CtorStructVal, CtorVal, StructVal};
     use super::*;
 
     fn elaborate(src: &str) -> CoreProgram {
@@ -934,14 +935,16 @@ machine M { tapes { pc: U16, } rule go { pc: 500 => 0, } }
             (Val::Map(m), TypeExpr::Map(k, t)) => m
                 .iter()
                 .all(|(a, b)| inhabits(core, a, k) && inhabits(core, b, t)),
-            (Val::Struct(n, r), TypeExpr::Named(name, _)) => {
+            (Val::Struct(sv), TypeExpr::Named(name, _)) => {
+                let StructVal { name: n, fields: r } = &**sv;
                 n == name
                     && core
                         .structs
                         .iter()
                         .any(|s| s.name == *n && record(r, &s.fields))
             }
-            (Val::Ctor(e, v, args), TypeExpr::Named(name, _)) => {
+            (Val::Ctor(cv), TypeExpr::Named(name, _)) => {
+                let CtorVal { enum_name: e, variant: v, args } = &**cv;
                 e == name
                     && match variant(e, v) {
                         Some(VariantKind::Unit) => args.is_empty(),
@@ -949,7 +952,8 @@ machine M { tapes { pc: U16, } rule go { pc: 500 => 0, } }
                         _ => false,
                     }
             }
-            (Val::CtorStruct(e, v, r), TypeExpr::Named(name, _)) => {
+            (Val::CtorStruct(csv), TypeExpr::Named(name, _)) => {
+                let CtorStructVal { enum_name: e, variant: v, fields: r } = &**csv;
                 e == name
                     && matches!(variant(e, v), Some(VariantKind::Struct(fs)) if record(r, fs))
             }
@@ -982,10 +986,7 @@ fn pair(p: Pair<U8>) -> U8 { p.l }
         let trees = TypeGen::new(&core).samples(&named("Tree"), 4, 3);
         let shapes: Vec<_> = trees
             .iter()
-            .map(|v| match v {
-                Val::Ctor(_, v, _) | Val::CtorStruct(_, v, _) => v.as_str(),
-                _ => "",
-            })
+            .map(|v| v.variant_path().map_or("", |(_, v)| v))
             .collect();
         assert_eq!(shapes, ["Leaf", "Node", "Tag"]);
     }
@@ -1006,7 +1007,10 @@ fn pair(p: Pair<U8>) -> U8 { p.l }
                 .iter()
                 .map(|v| match v {
                     Val::Tuple(a, b) => (&**a, &**b),
-                    Val::Struct(_, r) => (&r["a"], &r["b"]),
+                    Val::Struct(sv) => {
+                        let r = &sv.fields;
+                        (&r["a"], &r["b"])
+                    }
                     v => panic!("not a product: {v:?}"),
                 })
                 .collect();
@@ -1058,7 +1062,7 @@ fn pair(p: Pair<U8>) -> U8 { p.l }
         assert!(maps.iter().any(|v| matches!(v, Val::Map(m) if m.len() > 1)));
         let sets = generator.samples(&TypeExpr::Set(u8s()), 1, 64);
         assert!(sets.iter().any(|v| matches!(v, Val::Set(s) if s.len() > 1)));
-        assert!(sets.contains(&Val::Set(BTreeSet::new())));
+        assert!(sets.contains(&Val::set(BTreeSet::new())));
     }
 
     #[test]
@@ -1074,13 +1078,13 @@ fn pair(p: Pair<U8>) -> U8 { p.l }
         let has = |g: &TypeGen<'_>| {
             g.samples(&named("Wide"), 2, 32)
                 .iter()
-                .any(|v| matches!(v, Val::Struct(_, r) if r["a"] == wide))
+                .any(|v| matches!(v, Val::Struct(sv) if sv.fields["a"] == wide))
         };
         assert!(has(&seeded));
         assert!(!has(&plain));
         let strings = seeded.samples(&TypeExpr::Str, 0, 32);
-        assert!(strings.contains(&Val::Str("halt".to_owned())));
-        assert!(strings.contains(&Val::Str("h".to_owned())));
+        assert!(strings.contains(&Val::str("halt")));
+        assert!(strings.contains(&Val::str("h")));
         assert!(
             seeded
                 .samples(&TypeExpr::Bytes, 0, 32)

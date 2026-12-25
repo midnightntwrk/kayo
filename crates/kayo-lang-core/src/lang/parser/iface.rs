@@ -3,12 +3,13 @@
 //! and declaration generic parameter parsers.
 //!
 //! `abi`, `refinement`, `law_group`, `premise`, `relation`, `transparent`, and `use` are matched
-//! as identifiers in declaration position; `map`, `observes`, and `allow_undef` are matched as
-//! identifiers inside a `refinement { ... }` body only.
+//! as identifiers in declaration position; `map`, `observes`, `allow_undef`, and `crash` are
+//! matched as identifiers inside a `refinement { ... }` body only, and `persist`, `faults`,
+//! `barrier`, and `reboot` inside its `crash = { ... }` clause only.
 
 use super::Parser;
 use crate::lang::ast::{
-    AbiRuleSig, GenericParam, HookDecl, HookFnSig, IfaceKind, LawGroupDecl, RefinementDecl,
+    AbiRuleSig, CrashClause, CrashRuleRef, GenericParam, HookDecl, HookFnSig, IfaceKind, LawGroupDecl, RefinementDecl,
     RelationDecl, UseLawGroupDecl, UsingLawGroup,
 };
 use crate::lang::span::{LangError, Span};
@@ -316,7 +317,7 @@ impl Parser {
     }
 
     /// `refinement Name[<Generics>] : Impl => Spec { [map = e;] [observes = { .. };]
-    /// [allow_undef = { .. };] } [using ...;]` (the trailing `;` is optional without `using`).
+    /// [allow_undef = { .. };] [crash = { .. };] } [using ...;]` (the trailing `;` is optional without `using`).
     pub(super) fn parse_refinement(&mut self) -> Result<RefinementDecl, LangError> {
         let start = self.expect_contextual("refinement")?;
         let (name, _) = self.expect_ident()?;
@@ -329,6 +330,7 @@ impl Parser {
         let mut map_expr = None;
         let mut observes = None;
         let mut allow_undef = None;
+        let mut crash = None;
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
             let (field, fsp) = self.expect_ident()?;
             self.expect(&TokenKind::Eq, "`=`")?;
@@ -336,11 +338,12 @@ impl Parser {
                 "map" => map_expr.replace(self.parse_expr()?).is_some(),
                 "observes" => observes.replace(self.parse_ident_set()?).is_some(),
                 "allow_undef" => allow_undef.replace(self.parse_ident_set()?).is_some(),
+                "crash" => crash.replace(self.parse_crash_clause(fsp)?).is_some(),
                 other => {
                     return Err(LangError::parse(
                         fsp,
                         format!(
-                            "unknown refinement field `{other}`; expected `map`, `observes`, or `allow_undef`"
+                            "unknown refinement field `{other}`; expected `map`, `observes`, `allow_undef`, or `crash`"
                         ),
                     ));
                 }
@@ -370,7 +373,86 @@ impl Parser {
             map_expr,
             observes: observes.unwrap_or_default(),
             allow_undef: allow_undef.unwrap_or_default(),
+            crash,
             using_groups,
+            span: start.merge(end),
+        })
+    }
+
+    /// `{ persist = refs; [faults = refs;] [barrier = refs;] [reboot = State;] }` in any order,
+    /// where the last `;` is optional.
+    fn parse_crash_clause(&mut self, start: Span) -> Result<CrashClause, LangError> {
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut persist = None;
+        let mut faults = None;
+        let mut barrier = None;
+        let mut reboot = None;
+        while *self.peek_kind() != TokenKind::RBrace {
+            let (field, fsp) = self.expect_ident()?;
+            self.expect(&TokenKind::Eq, "`=`")?;
+            let dup = match field.as_str() {
+                "persist" => persist.replace(self.parse_crash_rule_refs()?).is_some(),
+                "faults" => faults.replace(self.parse_crash_rule_refs()?).is_some(),
+                "barrier" => barrier.replace(self.parse_crash_rule_refs()?).is_some(),
+                "reboot" => reboot.replace(self.expect_ident()?.0).is_some(),
+                other => {
+                    return Err(LangError::parse(
+                        fsp,
+                        format!(
+                            "unknown crash field `{other}`; expected `persist`, `faults`, `barrier`, or `reboot`"
+                        ),
+                    ));
+                }
+            };
+            if dup {
+                return Err(LangError::parse(
+                    fsp,
+                    format!("duplicate crash field `{field}`"),
+                ));
+            }
+            if !self.eat(&TokenKind::Semi) {
+                break;
+            }
+        }
+        let span = start.merge(self.expect(&TokenKind::RBrace, "`}`")?);
+        let Some(persist) = persist else {
+            return Err(LangError::parse(
+                span,
+                "missing crash field `persist`; expected `persist = tape.rule;`",
+            ));
+        };
+        Ok(CrashClause {
+            persist,
+            faults: faults.unwrap_or_default(),
+            barrier: barrier.unwrap_or_default(),
+            reboot,
+            span,
+        })
+    }
+
+    /// `tape.rule` | `{ tape.rule, ... }`
+    fn parse_crash_rule_refs(&mut self) -> Result<Vec<CrashRuleRef>, LangError> {
+        if !self.eat(&TokenKind::LBrace) {
+            return Ok(vec![self.parse_crash_rule_ref()?]);
+        }
+        let mut refs = Vec::new();
+        while *self.peek_kind() != TokenKind::RBrace {
+            refs.push(self.parse_crash_rule_ref()?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok(refs)
+    }
+
+    fn parse_crash_rule_ref(&mut self) -> Result<CrashRuleRef, LangError> {
+        let (tape, start) = self.expect_field_or_ident()?;
+        self.expect(&TokenKind::Dot, "`.`")?;
+        let (rule, end) = self.expect_ident()?;
+        Ok(CrashRuleRef {
+            tape,
+            rule,
             span: start.merge(end),
         })
     }

@@ -7,9 +7,10 @@
 //! never masquerade as passing tests.
 
 use crate::lang::core_ir::{TestDecl, TypeExpr};
-use crate::lang::backend::lean::{LeanBackend, batch_source};
+use crate::lang::backend::lean::{batch_source, single_source};
 use crate::lang::backend::native::{
     NativeBackend, NativeEmitReport, check_native_idents, emit_batch_native_lib_with_limits,
+    emit_shard_lib,
 };
 use crate::lang::backend::symbolic::decode::{Decoded, decode_final};
 use crate::lang::backend::symbolic::{KoreProfile, SymbolicBackend, emit_validated_kore};
@@ -249,7 +250,7 @@ impl NondeterminismProbe {
         wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
         limits: NormativeLimits,
     ) -> Self {
-        Self::run(|| evaluate_core_leg_with_limits(leg, core, wasm_hooks, limits))
+        Self::run(|| evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None, limits, true))
     }
 
     /// Whether the leg is deterministic on this input, as decided by [`compare_outcomes`].
@@ -543,7 +544,7 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
         },
         CoreTy::Set(elem) => match val {
             Val::Set(xs) => {
-                for x in xs {
+                for x in xs.iter() {
                     check_val_against_ty(x, elem)?;
                 }
                 Ok(())
@@ -551,21 +552,23 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
             _ => Err(format!("expected Set, got {}", canonicalize_val_typed(val))),
         },
         CoreTy::Struct(name, _) => match val {
-            Val::Struct(n, _) if n == name || name == "Tapes" => Ok(()),
+            Val::Struct(sv) if &sv.name == name || name == "Tapes" => {
+                Ok(())
+            }
             _ => Err(format!(
                 "expected Struct({name}), got {}",
                 canonicalize_val_typed(val)
             )),
         },
         CoreTy::Tapes(_) => match val {
-            Val::Struct(_, _) => Ok(()),
+            Val::Struct(_) => Ok(()),
             _ => Err(format!(
                 "expected Tapes struct, got {}",
                 canonicalize_val_typed(val)
             )),
         },
         CoreTy::Enum(name, _) => match val {
-            Val::Ctor(e, _, _) | Val::CtorStruct(e, _, _) if e == name => Ok(()),
+            _ if val.variant_path().is_some_and(|(e, _)| e == name) => Ok(()),
             _ => Err(format!(
                 "expected Enum({name}), got {}",
                 canonicalize_val_typed(val)
@@ -573,8 +576,9 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
         },
         CoreTy::MachineState(MachineRef { name: m, .. }) => match val {
             Val::Unit => Ok(()),
-            Val::Ctor(e, _, _) | Val::CtorStruct(e, _, _)
-                if e == m || e == &format!("{m}__State") =>
+            _ if val
+                .variant_path()
+                .is_some_and(|(e, _)| e == m || e == format!("{m}__State")) =>
             {
                 Ok(())
             }
@@ -597,7 +601,7 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
             )),
         },
         CoreTy::Step(MachineRef { name: m, .. }) => match val {
-            Val::Step { machine, .. } if machine == m => Ok(()),
+            Val::Step(step) if &step.machine == m => Ok(()),
             _ => Err(format!(
                 "expected Step<{m}>, got {}",
                 canonicalize_val_typed(val)
@@ -1179,7 +1183,7 @@ pub fn evaluate_core_leg_with_limits(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
 ) -> CanonicalOutcome {
-    evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None, limits)
+    evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None, limits, false)
 }
 
 /// Incomplete reason of a leg that cannot enforce the requested [`NormativeLimits`].
@@ -1218,6 +1222,7 @@ fn evaluate_core_leg_with_timeout(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     kore_timeout: Option<std::time::Duration>,
     limits: NormativeLimits,
+    reusable_world: bool,
 ) -> CanonicalOutcome {
     if let Some(reason) = unavailable_reason(leg) {
         return CanonicalOutcome::NotRun { reason };
@@ -1228,10 +1233,7 @@ fn evaluate_core_leg_with_timeout(
     let executable = if matches!(leg, CompareLeg::CoreEval | CompareLeg::Tooling) {
         None
     } else {
-        comparison_program(core, None).unwrap_or_else(|err| {
-            eprintln!("comparison reduction failed, using the full program: {err}");
-            None
-        })
+        reduced_program(core)
     };
     let core = executable.as_ref().unwrap_or(core);
     // Canonical values name the declarations of the source program, as its types do.
@@ -1262,7 +1264,7 @@ fn evaluate_core_leg_with_timeout(
             }
             _ => eval_core_native_with_hooks(core, wasm_hooks),
         },
-        CompareLeg::Lean => eval_core_lean(core),
+        CompareLeg::Lean => eval_core_lean(core, reusable_world),
         CompareLeg::Tooling => eval_core_tooling(core),
         CompareLeg::KoreLean => eval_core_kore_lean(
             core,
@@ -1287,6 +1289,363 @@ fn no_closed_program(error: &LangError) -> CanonicalOutcome {
             message: format!("closed program: {error}"),
         },
     }
+}
+
+fn reduced_program(core: &CoreProgram) -> Option<CoreProgram> {
+    comparison_program(core, None).unwrap_or_else(|err| {
+        eprintln!("comparison reduction failed, using the full program: {err}");
+        None
+    })
+}
+
+/// Smallest and largest number of cold programs that one compiler run of
+/// [`evaluate_core_leg_shard`] should receive when more programs are waiting.
+pub const LEG_SHARD_CASES: (usize, usize) = (8, 16);
+
+/// Whether [`evaluate_core_leg_shard`] shares compiler runs between programs on `leg`.
+#[must_use]
+pub const fn leg_is_sharded(leg: CompareLeg) -> bool {
+    matches!(leg, CompareLeg::Native | CompareLeg::Lean)
+}
+
+/// [`evaluate_core_leg`] for every program of `cores`, in order, sharing one compiler run and one
+/// process between the programs on the `Native` and `Lean` legs.
+///
+/// A program never changes the outcome of another one: a rejected shard is bisected, and a
+/// program that a crashed or timed out shard did not complete runs again in its own process.
+#[must_use]
+pub fn evaluate_core_leg_shard(leg: CompareLeg, cores: &[&CoreProgram]) -> Vec<CanonicalOutcome> {
+    if cores.len() < 2 || !leg_is_sharded(leg) || unavailable_reason(leg).is_some() {
+        return cores.iter().map(|core| evaluate_core_leg(leg, core)).collect();
+    }
+    let reduced: Vec<_> = cores.iter().map(|core| reduced_program(core)).collect();
+    let cores: Vec<&CoreProgram> = reduced
+        .iter()
+        .zip(cores)
+        .map(|(reduced, &core)| reduced.as_ref().unwrap_or(core))
+        .collect();
+    let emitted: Vec<_> = cores
+        .iter()
+        .map(|core| match leg {
+            CompareLeg::Native => native_test_source(core),
+            _ => lean_test_source(core).map(|(source, _)| source),
+        })
+        .collect();
+    let sources: Vec<&str> = emitted.iter().flatten().map(String::as_str).collect();
+    let mut ran = match leg {
+        CompareLeg::Native => native_shard(&sources, NATIVE_SHARD_TIMEOUT),
+        _ => lean_shard(&sources),
+    }
+    .into_iter();
+    emitted
+        .iter()
+        .zip(cores)
+        .map(|(emitted, core)| {
+            let outcome = match emitted {
+                Ok(_) => ran.next().unwrap_or_else(|| CanonicalOutcome::Error {
+                    message: "shard omitted a program".to_owned(),
+                }),
+                Err(outcome) => outcome.clone(),
+            };
+            validate_leg_outcome(leg, outcome, core.tests.first())
+        })
+        .collect()
+}
+
+enum ShardRun {
+    /// The compiler rejected the shard.
+    Rejected,
+    /// Outcomes of the completed programs.
+    Ran(Vec<Option<CanonicalOutcome>>),
+}
+
+fn isolate_shard(
+    sources: &[&str],
+    shard: &dyn Fn(&[&str]) -> ShardRun,
+    single: &dyn Fn(&str) -> CanonicalOutcome,
+) -> Vec<CanonicalOutcome> {
+    if sources.len() < 2 {
+        return sources.iter().map(|source| single(source)).collect();
+    }
+    match shard(sources) {
+        ShardRun::Rejected => {
+            let (left, right) = sources.split_at(sources.len() / 2);
+            let mut out = isolate_shard(left, shard, single);
+            out.extend(isolate_shard(right, shard, single));
+            out
+        }
+        ShardRun::Ran(rows) => rows
+            .into_iter()
+            .zip(sources)
+            .map(|(row, source)| row.unwrap_or_else(|| single(source)))
+            .collect(),
+    }
+}
+
+/// Completed frames of a shard process. A process that fails after its last frame has no
+/// attributable program, so none of its frames count.
+fn shard_rows(
+    run: Result<kayo_process::ProcessOutput, kayo_process::ProcessError>,
+    count: usize,
+) -> Vec<Option<CanonicalOutcome>> {
+    let (stdout, success) = match run {
+        Ok(out) => {
+            let success = out.success();
+            (out.stdout, success)
+        }
+        Err(kayo_process::ProcessError::TimedOut { stdout, .. }) => (stdout.into_bytes(), false),
+        Err(_) => (Vec::new(), false),
+    };
+    let rows = parse_batch_frames(&stdout, count);
+    if !success && rows.iter().all(Option::is_some) {
+        return vec![None; count];
+    }
+    rows
+}
+
+/// Wall-clock bound of one native shard process. Programs that it does not complete run again
+/// under the deadline of a single program.
+const NATIVE_SHARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn native_shard(sources: &[&str], timeout: std::time::Duration) -> Vec<CanonicalOutcome> {
+    isolate_shard(
+        sources,
+        &|sources| match tempfile::tempdir() {
+            Ok(dir) => run_native_shard(dir.path(), sources, timeout),
+            Err(_) => ShardRun::Ran(vec![None; sources.len()]),
+        },
+        &|source| run_native_crate_and_parse(source, None),
+    )
+}
+
+fn native_shard_driver(count: usize) -> String {
+    let mut out =
+        String::from("use std::io::Write;\n\nconst CASES: &[fn() -> String] = &[\n");
+    for idx in 0..count {
+        let _ = writeln!(out, "    spec::__kayo_case_{idx}::__kayo_test_main,");
+    }
+    out.push_str(
+        r#"];
+
+fn run(case: fn() -> String) -> std::thread::Result<String> {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(case)
+        .expect("spawn native worker")
+        .join()
+}
+
+fn main() {
+    if let Some(idx) = std::env::args().nth(1) {
+        let idx: usize = idx.parse().expect("case index");
+        println!("{}", run(CASES[idx]).expect("native worker panicked"));
+        return;
+    }
+    for (idx, &case) in CASES.iter().enumerate() {
+        if let Ok(res) = run(case) {
+            let mut out = std::io::stdout().lock();
+            write!(out, "@@@KAYO_VEC {idx} {}\n{res}\n", res.len()).unwrap();
+            out.flush().unwrap();
+        }
+    }
+}
+"#,
+    );
+    out
+}
+
+fn run_native_shard(dir: &Path, sources: &[&str], timeout: std::time::Duration) -> ShardRun {
+    let count = sources.len();
+    let Some(lib) = emit_shard_lib(sources) else {
+        return ShardRun::Rejected;
+    };
+    let bin = match compile_native_driver(dir, &lib, &native_shard_driver(count)) {
+        Ok(bin) => bin,
+        Err(CanonicalOutcome::Error { .. }) => return ShardRun::Rejected,
+        Err(_) => return ShardRun::Ran(vec![None; count]),
+    };
+    let rows = shard_rows(kayo_process::ProcessSpec::new(&bin).timeout(timeout).run(), count);
+    ShardRun::Ran(
+        rows.into_iter()
+            .enumerate()
+            .map(|(idx, row)| {
+                Some(row.unwrap_or_else(|| {
+                    exec_native_driver(&kayo_process::ProcessSpec::new(&bin).arg(idx.to_string()))
+                }))
+            })
+            .collect(),
+    )
+}
+
+/// Full names of the declarations in Lean source `src`, by its `namespace` and `end` commands.
+fn lean_declarations(src: &str) -> std::collections::BTreeSet<String> {
+    const MODIFIERS: [&str; 5] = ["private", "protected", "partial", "noncomputable", "nonrec"];
+    const KINDS: [&str; 8] = [
+        "def", "theorem", "abbrev", "structure", "inductive", "class", "opaque", "instance",
+    ];
+    let mut names = std::collections::BTreeSet::new();
+    let mut scopes: Vec<&str> = Vec::new();
+    for line in src.lines() {
+        let mut line = line.trim_start();
+        while let Some((_, rest)) = line.strip_prefix("@[").and_then(|rest| rest.split_once(']')) {
+            line = rest.trim_start();
+        }
+        let mut words = line
+            .split(|c: char| c.is_whitespace() || "({[:".contains(c))
+            .skip_while(|word| MODIFIERS.contains(word));
+        let (Some(kind), Some(name)) = (words.next(), words.next()) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        if kind == "namespace" {
+            scopes.push(name);
+        } else if kind == "end" {
+            scopes.pop_if(|scope| *scope == name);
+        } else if KINDS.contains(&kind) {
+            let mut full = scopes.join(".");
+            let _ = write!(full, ".{name}");
+            names.insert(full);
+        }
+    }
+    names
+}
+
+const LEAN_NAMESPACE_OPEN: &str = "namespace KayoSpec\n";
+const LEAN_NAMESPACE_CLOSE: &str = "end KayoSpec\n";
+
+/// Runtime of rule bodies, emitted verbatim into every file that needs it. It adds methods to
+/// prelude types, which Lean finds only in the namespace of the type, so a shard declares it once
+/// beside the prelude.
+const LEAN_RULE_RUNTIME: &str = include_str!("backend/lean/Rule.lean");
+
+/// Body of an emitted test file that can join a shard.
+struct LeanCase {
+    body: String,
+    uses_rules: bool,
+}
+
+/// Splits an emitted test file into the parts of a shard.
+///
+/// `None` when the file cannot join a shard. Inside its own namespace a declaration would shadow
+/// a declaration in `shared` of the same name, which Lean rejects in the file of a single program.
+fn lean_case(
+    source: &str,
+    prelude: &str,
+    shared: &std::collections::BTreeSet<String>,
+) -> Option<LeanCase> {
+    let body = source
+        .strip_prefix(prelude)?
+        .strip_prefix(LEAN_NAMESPACE_OPEN)?
+        .strip_suffix(LEAN_NAMESPACE_CLOSE)?;
+    let (body, uses_rules) = match body.split_once(LEAN_RULE_RUNTIME) {
+        Some((before, after)) => (format!("{before}{after}"), true),
+        None => (body.to_owned(), false),
+    };
+    lean_declarations(&format!("{LEAN_NAMESPACE_OPEN}{body}"))
+        .is_disjoint(shared)
+        .then_some(LeanCase { body, uses_rules })
+}
+
+fn lean_shard_source(cases: &[&LeanCase]) -> String {
+    let mut out = format!(
+        "import KayoCompare\n{}",
+        super::backend::lean::project::options()
+    );
+    if cases.iter().any(|case| case.uses_rules) {
+        let _ = writeln!(
+            out,
+            "{LEAN_NAMESPACE_OPEN}{LEAN_RULE_RUNTIME}{LEAN_NAMESPACE_CLOSE}"
+        );
+    }
+    for (idx, case) in cases.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "namespace KayoSpec.KayoCase{idx}\n{}end KayoSpec.KayoCase{idx}",
+            case.body
+        );
+    }
+    out.push_str(
+        "def KayoSpec.__kayo_print_case (idx : Nat) (res : String) : IO Unit := do\n  let out ← IO.getStdout\n  out.putStrLn s!\"@@@KAYO_VEC {idx} {res.utf8ByteSize}\"\n  out.putStrLn res\n  out.flush\n\ndef main : IO Unit := do\n",
+    );
+    for idx in 0..cases.len() {
+        let _ = writeln!(
+            out,
+            "  KayoSpec.__kayo_print_case {idx} KayoSpec.KayoCase{idx}.__kayo_test_main"
+        );
+    }
+    out
+}
+
+fn lean_shard(sources: &[&str]) -> Vec<CanonicalOutcome> {
+    static SHARED: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+        std::sync::OnceLock::new();
+    let single = |source: &str| run_lean_spec_and_parse(source, None);
+    let Some((prelude, module)) = lean_prelude() else {
+        return sources.iter().map(|source| single(source)).collect();
+    };
+    let shared = SHARED.get_or_init(|| {
+        let mut names = lean_declarations(prelude);
+        names.extend(lean_declarations(&format!(
+            "{LEAN_NAMESPACE_OPEN}{LEAN_RULE_RUNTIME}"
+        )));
+        names
+    });
+    let cases: BTreeMap<&str, LeanCase> = sources
+        .iter()
+        .filter_map(|&source| Some((source, lean_case(source, prelude, shared)?)))
+        .collect();
+    let joined: Vec<&str> = sources
+        .iter()
+        .copied()
+        .filter(|source| cases.contains_key(source))
+        .collect();
+    let mut ran = isolate_shard(
+        &joined,
+        &|sources| {
+            let cases: Vec<_> = sources.iter().map(|source| &cases[source]).collect();
+            run_lean_shard(&module.dir, &cases)
+        },
+        &single,
+    )
+    .into_iter();
+    sources
+        .iter()
+        .map(|source| {
+            cases
+                .get(source)
+                .and_then(|_| ran.next())
+                .unwrap_or_else(|| single(source))
+        })
+        .collect()
+}
+
+fn run_lean_shard(prelude_dir: &Path, cases: &[&LeanCase]) -> ShardRun {
+    let count = cases.len();
+    let run = tempfile::tempdir()
+        .and_then(|dir| {
+            let path = dir.path().join("Shard.lean");
+            fs::write(&path, lean_shard_source(cases))?;
+            Ok((dir, path))
+        })
+        .map(|(_dir, path)| {
+            lean_spec()
+                .env("LEAN_PATH", prelude_dir)
+                .arg("--run")
+                .arg(path)
+                .timeout(std::time::Duration::from_secs(300))
+                .run()
+        });
+    let Ok(run) = run else {
+        return ShardRun::Ran(vec![None; count]);
+    };
+    let exited = run.is_ok();
+    let rows = shard_rows(run, count);
+    if exited && rows.iter().all(Option::is_none) {
+        return ShardRun::Rejected;
+    }
+    ShardRun::Ran(rows)
 }
 
 // Full backend exports must support every grammar. A comparison only needs
@@ -1484,7 +1843,9 @@ pub fn evaluate_batch_with_limits(
             }
         };
         if leg != CompareLeg::Native || !wasm_hooks.is_empty() {
-            return vec![evaluate_core_leg_with_limits(leg, &single, wasm_hooks, limits[0])];
+            return vec![evaluate_core_leg_with_timeout(
+                leg, &single, wasm_hooks, None, limits[0], true,
+            )];
         }
     }
     if let Some(reason) = unavailable_reason(leg) {
@@ -1623,7 +1984,7 @@ pub fn evaluate_core_test_with_limits(
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
 ) -> Result<CanonicalOutcome, LangError> {
-    crate::lang::lower::verify_core_with_tests(program, std::slice::from_ref(test))?;
+    crate::lang::lower::verify_tests_against_sealed(program, std::slice::from_ref(test))?;
     let closed = super::backend::native::native_batch(program, &[test])?;
     let (program, closed_test) = closed.as_ref().map_or((program, test), |p| (p, &p.tests[0]));
     let result = eval_test_with_limits(program, closed_test, hooks, limits);
@@ -2048,6 +2409,7 @@ pub fn evaluate_object_kore(
             &BTreeMap::new(),
             Some(timeout),
             NormativeLimits::DEFAULT,
+            false,
         )
     }
 }
@@ -2121,46 +2483,58 @@ fn eval_core_kore_lean_batch(
     out
 }
 
+fn native_test_program(
+    core: &CoreProgram,
+) -> Result<(String, &CoreProgram), CanonicalOutcome> {
+    let program = core.executable().map_err(|e| no_closed_program(&e))?;
+    let output = match NativeBackend.emit(core) {
+        Ok(output) => output,
+        Err(e) => {
+            return Err(CanonicalOutcome::Error {
+                message: format!("NativeBackend::emit failed: {e}"),
+            });
+        }
+    };
+    let Some(lib_rs) = output.files.into_iter().find(|f| f.path == "src/lib.rs") else {
+        return Err(CanonicalOutcome::Error {
+            message: "NativeBackend omitted src/lib.rs".to_owned(),
+        });
+    };
+
+    validate_native_lib(program, &lib_rs.contents)?;
+
+    // Anti-shortcut Gate 4: must emit executable `__kayo_test_main`
+    if !lib_rs.contents.contains("pub fn __kayo_test_main()") {
+        return Err(CanonicalOutcome::Incomplete {
+            reason: "native-no-test-entry".to_owned(),
+        });
+    }
+    Ok((lib_rs.contents, program))
+}
+
+fn native_test_source(core: &CoreProgram) -> Result<String, CanonicalOutcome> {
+    native_test_program(core).map(|(source, _)| source)
+}
+
 fn eval_core_native_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
-    let closed = match core.executable() {
-        Ok(closed) => closed,
-        Err(e) => return no_closed_program(&e),
-    };
-    let (output, core) = match NativeBackend.emit(core) {
-        Ok(output) => (output, closed),
-        Err(e) => {
-            return CanonicalOutcome::Error {
-                message: format!("NativeBackend::emit failed: {e}"),
-            };
-        }
-    };
-    let Some(lib_rs) = output.files.iter().find(|f| f.path == "src/lib.rs") else {
-        return CanonicalOutcome::Error {
-            message: "NativeBackend omitted src/lib.rs".to_owned(),
-        };
-    };
-
-    if let Err(outcome) = validate_native_lib(core, &lib_rs.contents) {
-        return outcome;
+    match native_test_program(core) {
+        Ok((source, program)) => run_native_crate_and_parse(
+            &source,
+            (!wasm_hooks.is_empty()).then_some((program, wasm_hooks)),
+        ),
+        Err(outcome) => outcome,
     }
-
-    // Anti-shortcut Gate 4: must emit executable `__kayo_test_main`
-    if !lib_rs.contents.contains("pub fn __kayo_test_main()") {
-        return CanonicalOutcome::Incomplete {
-            reason: "native-no-test-entry".to_owned(),
-        };
-    }
-
-    run_native_crate_and_parse(&lib_rs.contents, core, wasm_hooks)
 }
+
+/// Program and runtimes that answer the hook calls of a native driver.
+type LiveHooks<'a> = (&'a CoreProgram, &'a BTreeMap<String, Arc<WasmHookRuntime>>);
 
 fn run_native_crate_and_parse(
     lib_src: &str,
-    core: &CoreProgram,
-    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    hooks: Option<LiveHooks<'_>>,
 ) -> CanonicalOutcome {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("kayo-cmp-native-{}-{seq}", std::process::id()));
@@ -2170,7 +2544,7 @@ fn run_native_crate_and_parse(
             message: format!("temp dir failed: {e}"),
         };
     }
-    let outcome = compile_and_exec_native(&dir, lib_src, core, wasm_hooks);
+    let outcome = compile_and_exec_native(&dir, lib_src, hooks);
     let _ = fs::remove_dir_all(&dir);
     outcome
 }
@@ -2221,8 +2595,7 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
 fn compile_and_exec_native(
     dir: &Path,
     lib_src: &str,
-    core: &CoreProgram,
-    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    hooks: Option<LiveHooks<'_>>,
 ) -> CanonicalOutcome {
     let lib_path = dir.join("spec.rs");
     let rlib_path = dir.join("libspec.rlib");
@@ -2264,7 +2637,7 @@ fn compile_and_exec_native(
             message: format!("rustc lib failed: {}", lib_out.stderr_lossy().trim()),
         };
     }
-    let driver_src = if wasm_hooks.is_empty() {
+    let driver_src = if hooks.is_none() {
         "fn main() {\n    let out = std::thread::Builder::new()\n        .stack_size(256 * 1024 * 1024)\n        .spawn(|| spec::__kayo_test_main())\n        .expect(\"spawn native worker\")\n        .join()\n        .expect(\"native worker panicked\");\n    println!(\"{out}\");\n}\n".to_owned()
     } else {
         NATIVE_HOOK_DRIVER_SRC.to_owned()
@@ -2303,10 +2676,14 @@ fn compile_and_exec_native(
             message: format!("rustc driver failed: {}", bin_out.stderr_lossy().trim()),
         };
     }
-    if !wasm_hooks.is_empty() {
+    if let Some((core, wasm_hooks)) = hooks {
         return run_native_driver_with_hooks(&bin_path, core, wasm_hooks);
     }
-    let Ok(run_out) = kayo_process::ProcessSpec::new(&bin_path).run() else {
+    exec_native_driver(&kayo_process::ProcessSpec::new(&bin_path))
+}
+
+fn exec_native_driver(command: &kayo_process::ProcessSpec) -> CanonicalOutcome {
+    let Ok(run_out) = command.run() else {
         return CanonicalOutcome::Error {
             message: "failed to execute compiled native driver".to_owned(),
         };
@@ -2566,11 +2943,10 @@ fn eval_core_native_batch_with_hooks(
     out
 }
 
-fn compile_native_batch_binary(
+fn compile_native_driver(
     dir: &Path,
     lib_src: &str,
-    _world1_digest: &str,
-    has_hooks: bool,
+    driver_src: &str,
 ) -> Result<PathBuf, CanonicalOutcome> {
     let lib_path = dir.join("spec.rs");
     let rlib_path = dir.join("libspec.rlib");
@@ -2605,11 +2981,6 @@ fn compile_native_batch_binary(
             message: format!("rustc batch lib failed: {}", lib_out.stderr_lossy().trim()),
         });
     }
-    let driver_src = if has_hooks {
-        NATIVE_BATCH_HOOK_DRIVER_SRC
-    } else {
-        NATIVE_BATCH_DRIVER_SRC
-    };
     fs::write(&driver_path, driver_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write driver.rs: {e}"),
     })?;
@@ -2650,12 +3021,12 @@ fn compile_and_exec_native_batch(
     count: usize,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<CanonicalOutcome> {
-    let bin_path = match compile_native_batch_binary(
-        dir,
-        lib_src,
-        &core.semantic_digest,
-        !wasm_hooks.is_empty(),
-    ) {
+    let driver_src = if wasm_hooks.is_empty() {
+        NATIVE_BATCH_DRIVER_SRC
+    } else {
+        NATIVE_BATCH_HOOK_DRIVER_SRC
+    };
+    let bin_path = match compile_native_driver(dir, lib_src, driver_src) {
         Ok(p) => p,
         Err(outcome) => return vec![outcome; count],
     };
@@ -2778,14 +3149,20 @@ fn run_native_batch_driver_with_hooks(
 }
 
 fn parse_batch_framed_outputs(bytes: &[u8], count: usize) -> Vec<CanonicalOutcome> {
+    parse_batch_frames(bytes, count)
+        .into_iter()
+        .map(|row| {
+            row.unwrap_or_else(|| CanonicalOutcome::Error {
+                message: "batch runner omitted vector output".to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn parse_batch_frames(bytes: &[u8], count: usize) -> Vec<Option<CanonicalOutcome>> {
     use std::io::Read as _;
 
-    let mut results = vec![
-        CanonicalOutcome::Error {
-            message: "batch runner omitted vector output".to_owned(),
-        };
-        count
-    ];
+    let mut results = vec![None; count];
     let mut reader = BufReader::new(bytes);
     let mut line = String::new();
     loop {
@@ -2810,7 +3187,7 @@ fn parse_batch_framed_outputs(bytes: &[u8], count: usize) -> Vec<CanonicalOutcom
                 let _ = reader.read_line(&mut nl);
                 if i < count {
                     let payload = String::from_utf8_lossy(&buf);
-                    results[i] = parse_canonical_line(payload.trim());
+                    results[i] = Some(parse_canonical_line(payload.trim()));
                 }
             }
         }
@@ -2820,7 +3197,7 @@ fn parse_batch_framed_outputs(bytes: &[u8], count: usize) -> Vec<CanonicalOutcom
 
 // Only comparison code is imported. Live proof audits still build, export
 // and replay the package independently. Never cache test results here.
-fn lean_module(source: &str) -> std::io::Result<PathBuf> {
+fn lean_module(source: &str) -> std::io::Result<LeanModule> {
     static VERSION: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
     let version = VERSION
         .get_or_init(|| {
@@ -2841,83 +3218,216 @@ fn lean_module(source: &str) -> std::io::Result<PathBuf> {
     }
     let root = std::env::home_dir()
         .ok_or_else(|| std::io::Error::other("no Lean comparison cache directory"))?
-        .join(".cache/kayo/lean-compare");
-    let dir = root.join(hash.finalize().to_hex().as_str());
-    let name = "KayoCompare.olean";
-    if !dir.join(name).is_file() {
-        fs::create_dir_all(&root)?;
-        let lock = fs::File::options()
-            .create(true)
-            .append(true)
-            .open(dir.with_extension("lock"))?;
-        lock.lock()?;
-        if dir.join(name).is_file() {
-            return Ok(dir);
-        }
-        let temp = tempfile::tempdir_in(&root)?;
-        let src = temp.path().join("KayoCompare.lean");
+        .join(".cache/kayo/lean-compare")
+        .join(LEAN_CACHE_LAYOUT);
+    fs::create_dir_all(&root)?;
+    let mut published = false;
+    let module = locked_lean_module(&root, hash.finalize().to_hex().as_str(), |dir| {
+        published = true;
+        let src = dir.join("KayoCompare.lean");
         fs::write(&src, source)?;
         let built = lean_spec()
-            .arg(format!("--root={}", temp.path().display()))
+            .arg(format!("--root={}", dir.display()))
             .arg("-o")
-            .arg(temp.path().join(name))
+            .arg(dir.join(LEAN_MODULE))
             .arg(src)
             .timeout(std::time::Duration::from_secs(300))
             .run()
             .map_err(std::io::Error::other)?;
-        if !built.success() {
-            return Err(std::io::Error::other(format!(
+        if built.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
                 "Lean module build failed: {}{}",
                 built.stdout_lossy(),
                 built.stderr_lossy()
-            )));
+            )))
         }
-        if let Err(err) = fs::rename(temp.path(), &dir)
-            && !dir.join(name).is_file()
-        {
-            return Err(err);
-        }
+    })?;
+    if published
+        && let Err(err) = evict_lean_modules(&root, LEAN_CACHE_MAX_BYTES, LEAN_CACHE_GRACE)
+    {
+        eprintln!("Lean comparison cache eviction failed: {err}");
     }
-    Ok(dir)
+    Ok(module)
 }
 
+const LEAN_MODULE: &str = "KayoCompare.olean";
+/// Subdirectory of the Lean comparison cache whose users all hold entry locks. Releases that use
+/// the parent directory without locks never see an entry removed.
+const LEAN_CACHE_LAYOUT: &str = "lru-1";
+/// Size the cache is reduced to after each publication.
+const LEAN_CACHE_MAX_BYTES: u64 = 4 << 30;
+/// Entries used more recently than this are never evicted: the 300 s run timeout and a margin.
+const LEAN_CACHE_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Compiled Lean module that no process evicts while this value is alive.
+struct LeanModule {
+    dir: PathBuf,
+    _shared: fs::File,
+}
+
+fn open_lean_lock(root: &Path, key: &str) -> std::io::Result<fs::File> {
+    fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("{key}.lock")))
+}
+
+/// Returns entry `key` of `root` under a shared lock, first running `build` on a private
+/// directory if the entry is absent.
+///
+/// `{key}.build.lock` serializes builders and is only acquired while `{key}.lock` is not held, so
+/// the lock order is always `{key}.build.lock`, then `{key}.lock`. Builders that wait for another
+/// build then take `{key}.lock` shared, so they never wait for the users of the built entry.
+/// `{key}.lock` is exclusive only to publish an absent entry or to evict one.
+///
+/// The modification time of `{key}.lock` is the last use of the entry. Lock files are never
+/// removed, so every process locks the same file.
+fn locked_lean_module(
+    root: &Path,
+    key: &str,
+    mut build: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<LeanModule> {
+    let dir = root.join(key);
+    let lock = open_lean_lock(root, key)?;
+    let lock_present = || -> std::io::Result<bool> {
+        lock.lock_shared()?;
+        if dir.join(LEAN_MODULE).is_file() {
+            lock.set_modified(std::time::SystemTime::now())?;
+            return Ok(true);
+        }
+        lock.unlock()?;
+        Ok(false)
+    };
+    if lock_present()? {
+        return Ok(LeanModule { dir, _shared: lock });
+    }
+    let build_lock = open_lean_lock(root, &format!("{key}.build"))?;
+    build_lock.lock()?;
+    // Converting a held lock is unspecified and may deadlock, so publication releases the
+    // exclusive lock. The entry can be evicted before the shared lock is acquired.
+    while !lock_present()? {
+        let temp = tempfile::tempdir_in(root)?;
+        build(temp.path())?;
+        if !temp.path().join(LEAN_MODULE).is_file() {
+            return Err(std::io::Error::other("Lean module build produced no .olean"));
+        }
+        lock.lock()?;
+        if !dir.join(LEAN_MODULE).is_file() {
+            if dir.try_exists()? {
+                fs::remove_dir_all(&dir)?;
+            }
+            fs::rename(temp.path(), &dir)?;
+        }
+        lock.set_modified(std::time::SystemTime::now())?;
+        lock.unlock()?;
+    }
+    drop(build_lock);
+    Ok(LeanModule { dir, _shared: lock })
+}
+
+/// Removes the least recently used entries of `root` until the rest fit in `max_bytes`, keeping
+/// entries that are locked or were used within `grace`.
+fn evict_lean_modules(
+    root: &Path,
+    max_bytes: u64,
+    grace: std::time::Duration,
+) -> std::io::Result<()> {
+    let mut entries = Vec::new();
+    let mut total = 0;
+    for entry in fs::read_dir(root)?.flatten() {
+        let Ok(key) = entry.file_name().into_string() else {
+            continue;
+        };
+        if blake3::Hash::from_hex(&key).is_err() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(entry.path()) else {
+            continue;
+        };
+        let bytes: u64 = files.flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+        total += bytes;
+        let Ok(used) = fs::metadata(root.join(format!("{key}.lock")))
+            .or_else(|_| entry.metadata())
+            .and_then(|m| m.modified())
+        else {
+            continue;
+        };
+        entries.push((used, key, bytes));
+    }
+    entries.sort();
+    let now = std::time::SystemTime::now();
+    for (used, key, bytes) in entries {
+        if total <= max_bytes || now.duration_since(used).map_or(true, |age| age < grace) {
+            break;
+        }
+        let lock = open_lean_lock(root, &key)?;
+        if lock.try_lock().is_err() || lock.metadata()?.modified()? != used {
+            continue;
+        }
+        match fs::remove_dir_all(root.join(&key)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => total -= bytes,
+        }
+    }
+    Ok(())
+}
+
+/// Emitted prelude shared by every test file, and its compiled module.
+fn lean_prelude() -> Option<(&'static str, LeanModule)> {
+    use super::backend::lean::{prelude, project};
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static PREFIX_FAILED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    let prefix = PREFIX.get_or_init(|| {
+        let mut common = String::new();
+        prelude::common(&mut common);
+        common.replace_range(..prelude::OPTIONS.len(), project::options());
+        common
+    });
+    if PREFIX_FAILED.load(Ordering::Relaxed) {
+        return None;
+    }
+    lean_module(prefix)
+        .inspect_err(|err| {
+            PREFIX_FAILED.store(true, Ordering::Relaxed);
+            eprintln!("Lean prelude cache failed, falling back to full source: {err}");
+        })
+        .ok()
+        .map(|module| (prefix.as_str(), module))
+}
+
+/// Command and file contents that run `source`. The returned module must outlive the run.
 fn lean_driver_source(
     source: &str,
     boundary: Option<usize>,
-) -> (kayo_process::ProcessSpec, std::borrow::Cow<'_, str>) {
-    use super::backend::lean::{prelude, project};
-    static PREFIX: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
-    let opts = project::options();
+) -> (
+    kayo_process::ProcessSpec,
+    std::borrow::Cow<'_, str>,
+    Option<LeanModule>,
+) {
+    let opts = super::backend::lean::project::options();
     if let Some(boundary) = boundary {
         let (world, tests) = source.split_at(boundary);
-        if let Ok(dir) = lean_module(&format!("{world}end KayoSpec\n")).inspect_err(|err| {
+        if let Ok(module) = lean_module(&format!("{world}end KayoSpec\n")).inspect_err(|err| {
             eprintln!("Lean comparison cache failed, falling back to the shared prelude: {err}");
         }) {
             let body = format!("import KayoCompare\n{opts}namespace KayoSpec\n{tests}");
-            return (lean_spec().env("LEAN_PATH", dir), body.into());
+            let command = lean_spec().env("LEAN_PATH", &module.dir);
+            return (command, body.into(), Some(module));
         }
     }
-    let prepared = PREFIX.get_or_init(|| {
-        let mut common = String::new();
-        prelude::common(&mut common);
-        common.replace_range(..prelude::OPTIONS.len(), opts);
-        let dir = lean_module(&common)
-            .inspect_err(|err| {
-                eprintln!("Lean prelude cache failed, falling back to full source: {err}");
-            })
-            .ok()?;
-        Some((common, dir))
-    });
-    if let Some((prefix, dir)) = prepared
-        && let Some(rest) = source.strip_prefix(prefix)
-    {
-        let body = format!("import KayoCompare\n{opts}{rest}");
-        return (lean_spec().env("LEAN_PATH", dir), body.into());
-    }
-    if prepared.is_some() {
+    let Some((prefix, module)) = lean_prelude() else {
+        return (lean_spec(), source.into(), None);
+    };
+    let Some(rest) = source.strip_prefix(prefix) else {
         eprintln!("Lean comparison prelude mismatch, falling back to full source");
-    }
-    (lean_spec(), source.into())
+        return (lean_spec(), source.into(), None);
+    };
+    let body = format!("import KayoCompare\n{opts}{rest}");
+    let command = lean_spec().env("LEAN_PATH", &module.dir);
+    (command, body.into(), Some(module))
 }
 
 fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutcome> {
@@ -2946,7 +3456,7 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
         ];
     }
     let file_path = dir.join("Spec.lean");
-    let (command, lean_src) = lean_driver_source(&lean_src, Some(boundary));
+    let (command, lean_src, module) = lean_driver_source(&lean_src, Some(boundary));
     if let Err(e) = fs::write(&file_path, lean_src.as_bytes()) {
         let _ = fs::remove_dir_all(&dir);
         return vec![
@@ -2961,6 +3471,7 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
         .arg(&file_path)
         .timeout(std::time::Duration::from_secs(300))
         .run();
+    drop(module);
     let _ = fs::remove_dir_all(&dir);
     let out = match run {
         Ok(out) => out,
@@ -3125,10 +3636,10 @@ fn parse_wire_val(raw: &str, ty: &TypeExpr) -> Option<Val> {
             let n = raw.parse::<i128>().ok()?;
             Some(Val::Int(IntWidth::from_type(ty), n))
         }
-        TypeExpr::Str => Some(Val::Str(raw.to_owned())),
+        TypeExpr::Str => Some(Val::str(raw)),
         TypeExpr::Bytes => decode_hex_bytes(raw).map(|bs| Val::Bytes(Arc::new(bs))),
         TypeExpr::Named(enum_name, args) if args.is_empty() => {
-            Some(Val::Ctor(enum_name.clone(), raw.to_owned(), Vec::new()))
+            Some(Val::ctor(enum_name.clone(), raw, Vec::new()))
         }
         _ => None,
     }
@@ -3140,7 +3651,7 @@ fn format_wire_val(v: &Val) -> String {
         Val::Z(n) => n.to_string(),
         Val::Int(_, n) => n.to_string(),
         Val::U256(u) => u.to_dec_string(),
-        Val::Str(s) => s.clone(),
+        Val::Str(s) => String::clone(s),
         Val::Bytes(bs) => encode_hex_bytes(bs),
         _ => String::new(),
     }
@@ -3179,7 +3690,7 @@ fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
 fn symbolic_hook_result(res: Val) -> Result<Option<ExternalHookValue>, String> {
     let ext_res = match res {
         Val::Bool(b) => ExternalHookValue::Bool(b),
-        Val::Str(s) => ExternalHookValue::String(s),
+        Val::Str(s) => ExternalHookValue::String(Arc::unwrap_or_clone(s)),
         Val::U256(u) => {
             let dec = u.to_dec_string();
             let si = SmallInt::parse_radix(&dec, 10)
@@ -3231,11 +3742,11 @@ fn build_symbolic_external_hooks(
                 for (ea, pty) in ext_args.iter().zip(&param_tys) {
                     let v = match (ea, pty) {
                         (ExternalHookValue::Bool(b), TypeExpr::Bool) => Val::Bool(*b),
-                        (ExternalHookValue::String(s), TypeExpr::Str) => Val::Str(s.clone()),
+                        (ExternalHookValue::String(s), TypeExpr::Str) => Val::str(s.clone()),
                         (ExternalHookValue::String(variant), TypeExpr::Named(ename, args))
                             if args.is_empty() =>
                         {
-                            Val::Ctor(ename.clone(), variant.clone(), Vec::new())
+                            Val::ctor(ename.clone(), variant.clone(), Vec::new())
                         }
                         (ExternalHookValue::String(hex), TypeExpr::Bytes) => {
                             let Some(bs) = decode_hex_bytes(hex) else {
@@ -3454,62 +3965,61 @@ pub fn lean_toolchain_available() -> bool {
     unavailable_reason(CompareLeg::Lean).is_none()
 }
 
-fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
-    let core = match super::backend::lean::lean_exec_program(core) {
-        Ok(c) => c,
-        Err(e) => return no_closed_program(&e),
-    };
-    let output = match LeanBackend.emit(&core) {
-        Ok(o) => o,
-        Err(e) => {
-            return CanonicalOutcome::Error {
-                message: format!("LeanBackend::emit failed: {e}"),
-            };
-        }
-    };
-    let Some(spec_lean) = output.files.iter().find(|f| f.path == "Spec.lean") else {
-        return CanonicalOutcome::Error {
-            message: "LeanBackend omitted Spec.lean".to_owned(),
-        };
-    };
+/// Gated `Spec.lean` for the first test of `core`, and the length of its World-1 prefix.
+fn lean_test_source(core: &CoreProgram) -> Result<(String, usize), CanonicalOutcome> {
+    let core = super::backend::lean::lean_exec_program(core).map_err(|e| no_closed_program(&e))?;
+    let (spec_lean, boundary) = single_source(&core).map_err(|e| CanonicalOutcome::Error {
+        message: format!("LeanBackend::emit failed: {e}"),
+    })?;
 
     // Anti-shortcut Gate 1: zero `sorry`, zero `axiom`, zero `unsafe`/`implemented_by`, `autoImplicit false`
-    if !spec_lean.contents.contains("set_option autoImplicit false")
-        || spec_lean.contents.contains("sorry")
-        || spec_lean.contents.contains("\naxiom ")
-        || spec_lean.contents.contains("\nunsafe ")
-        || spec_lean.contents.contains("implemented_by")
+    if !spec_lean.contains("set_option autoImplicit false")
+        || spec_lean.contains("sorry")
+        || spec_lean.contains("\naxiom ")
+        || spec_lean.contains("\nunsafe ")
+        || spec_lean.contains("implemented_by")
     {
-        return CanonicalOutcome::Error {
+        return Err(CanonicalOutcome::Error {
             message: "LeanLayer violated zero-sorry / zero-axiom / zero-unsafe / autoImplicit contract"
                 .to_owned(),
-        };
+        });
     }
 
     // Anti-shortcut Gate 2: reject stubbed `Step? := none` or `def law_... : Prop := True`
     if !core.machines.is_empty()
-        && spec_lean.contents.contains("Step? (c :")
-        && spec_lean.contents.contains("  none\n")
+        && spec_lean.contains("Step? (c :")
+        && spec_lean.contains("  none\n")
     {
-        return CanonicalOutcome::Incomplete {
+        return Err(CanonicalOutcome::Incomplete {
             reason: "lean-stubbed-machine-step".to_owned(),
-        };
+        });
     }
-    if !core.laws.is_empty() && spec_lean.contents.contains(": Prop := True") {
-        return CanonicalOutcome::Incomplete {
+    if !core.laws.is_empty() && spec_lean.contains(": Prop := True") {
+        return Err(CanonicalOutcome::Incomplete {
             reason: "lean-stubbed-laws".to_owned(),
-        };
+        });
     }
-    if !spec_lean.contents.contains("def __kayo_test_main") {
-        return CanonicalOutcome::Incomplete {
+    if !spec_lean.contains("def __kayo_test_main") {
+        return Err(CanonicalOutcome::Incomplete {
             reason: "lean-no-eval-entry".to_owned(),
-        };
+        });
     }
 
-    run_lean_spec_and_parse(&spec_lean.contents)
+    Ok((spec_lean, boundary))
 }
 
-fn run_lean_spec_and_parse(spec_src: &str) -> CanonicalOutcome {
+/// Runs the first test of `core`. `reusable_world` compiles World-1 into the shared cache, which
+/// pays off only when more tests run against the same declarations.
+fn eval_core_lean(core: &CoreProgram, reusable_world: bool) -> CanonicalOutcome {
+    match lean_test_source(core) {
+        Ok((source, boundary)) => {
+            run_lean_spec_and_parse(&source, reusable_world.then_some(boundary))
+        }
+        Err(outcome) => outcome,
+    }
+}
+
+fn run_lean_spec_and_parse(spec_src: &str, boundary: Option<usize>) -> CanonicalOutcome {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("kayo-cmp-lean-{}-{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -3518,28 +4028,29 @@ fn run_lean_spec_and_parse(spec_src: &str) -> CanonicalOutcome {
             message: format!("temp dir failed: {e}"),
         };
     }
-    let outcome = exec_lean_driver(&dir, spec_src);
+    let outcome = exec_lean_driver(&dir, spec_src, boundary);
     let _ = fs::remove_dir_all(&dir);
     outcome
 }
 
-fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
+fn exec_lean_driver(dir: &Path, spec_src: &str, boundary: Option<usize>) -> CanonicalOutcome {
     let lean_path = dir.join("Driver.lean");
     let mut driver = String::with_capacity(spec_src.len() + 96);
     driver.push_str(spec_src);
     driver.push_str("\ndef main : IO Unit := IO.println KayoSpec.__kayo_test_main\n");
-    let (command, driver) = lean_driver_source(&driver, None);
+    let (command, driver, module) = lean_driver_source(&driver, boundary);
     if let Err(e) = fs::write(&lean_path, driver.as_bytes()) {
         return CanonicalOutcome::Error {
             message: format!("write Driver.lean: {e}"),
         };
     }
-    let out = match command
+    let run = command
         .arg("--run")
         .arg(&lean_path)
         .timeout(std::time::Duration::from_secs(300))
-        .run()
-    {
+        .run();
+    drop(module);
+    let out = match run {
         Ok(out) => out,
         Err(err) => return tool_failure("lean", &err),
     };
@@ -4440,5 +4951,398 @@ mod compare_verdict_tests {
             NormativeLimits::DEFAULT,
         );
         assert_eq!(probe.determination(), Determination::Holds, "{probe:?}");
+    }
+}
+
+#[cfg(test)]
+mod shard_tests {
+    use super::*;
+    use crate::lang::elaborate_spec;
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    const PROGRAMS: [&str; 8] = [
+        "fn add(x: Int) -> Int { x + 1 } test t { add(41) }",
+        "const K: U8 = 7; fn add(x: U8) -> U8 { x + K } test t { add(1) }",
+        "fn half(a: U8, b: U8) -> U8 { a / b } test t { half(4, 0) }",
+        "struct P { a: Int, b: Str } test t { new P { a: 1, b: \"x}y\\n\" } }",
+        "enum E { A, B(Int) } fn f(e: E) -> Int { match e { E::A => 0, E::B(n) => n } } test t { f(E::B(3)) }",
+        "partial fn spin(n: Int) -> Int { spin(n + 1) } test t { spin(0) }",
+        "partial fn deep(n: Int) -> Int { 1 + deep(n + 1) } test t { deep(0) }",
+        "machine C { tapes { x: Int, } rule go(v: Int) { x: _ => v, } } test t { C::init({ x: 0 }).go(7).last.tapes.x }",
+    ];
+
+    fn programs() -> Vec<CoreProgram> {
+        PROGRAMS
+            .iter()
+            .map(|src| elaborate_spec(src).expect("valid program"))
+            .collect()
+    }
+
+    fn assert_shard_matches_single(leg: CompareLeg, cores: &[CoreProgram]) {
+        let cores: Vec<_> = cores.iter().collect();
+        let single: Vec<_> = cores.iter().map(|core| evaluate_core_leg(leg, core)).collect();
+        assert_eq!(evaluate_core_leg_shard(leg, &cores), single);
+        for (outcome, src) in single.iter().zip(PROGRAMS) {
+            assert!(!matches!(outcome, CanonicalOutcome::Error { .. }), "{src}: {outcome:?}");
+        }
+    }
+
+    fn native_program_source(body: &str) -> String {
+        let header = crate::lang::backend::native::NATIVE_LIB_HEADER;
+        format!(
+            "{header}extern crate alloc;\nuse alloc::string::String;\npub fn __kayo_test_main() -> String {{ {body} }}\n"
+        )
+    }
+
+    fn finished(value: &str) -> CanonicalOutcome {
+        CanonicalOutcome::Finished {
+            value: value.to_owned(),
+        }
+    }
+
+    #[test]
+    fn native_shard_matches_single_runs() {
+        let cores = programs();
+        assert_shard_matches_single(CompareLeg::Native, &cores);
+        let outcomes = evaluate_core_leg_shard(CompareLeg::Native, &cores.iter().collect::<Vec<_>>());
+        assert!(matches!(outcomes[0], CanonicalOutcome::Finished { .. }));
+        assert!(matches!(outcomes[2], CanonicalOutcome::Refused { .. }));
+        assert!(matches!(outcomes[6], CanonicalOutcome::Incomplete { .. }), "{outcomes:?}");
+    }
+
+    #[test]
+    fn native_compile_error_stays_in_its_program() {
+        let mut sources: Vec<_> = (0..5)
+            .map(|n| native_program_source(&format!("String::from(\"finished:int({n})\")")))
+            .collect();
+        sources[3] = native_program_source("todo!()");
+        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+        let outcomes = native_shard(&sources, NATIVE_SHARD_TIMEOUT);
+        for (n, outcome) in outcomes.iter().enumerate() {
+            if n == 3 {
+                assert!(
+                    matches!(outcome, CanonicalOutcome::Error { message } if message.contains("todo! is forbidden")),
+                    "{outcome:?}"
+                );
+            } else {
+                assert_eq!(*outcome, finished(&format!("int({n})")));
+            }
+        }
+    }
+
+    #[test]
+    fn native_crash_and_hang_stay_in_their_program() {
+        let ok = |n: u8| native_program_source(&format!("String::from(\"finished:int({n})\")"));
+        let panics = native_program_source("panic!(\"case panic\")");
+        let overflows = native_program_source(
+            "fn deep(n: u64) -> u64 { let pad = core::hint::black_box([n; 512]); if pad[7] == u64::MAX { 0 } else { deep(n + 1) + pad[7] } } alloc::format!(\"finished:{}\", deep(0))",
+        );
+        let sources = [ok(0), panics, ok(2), overflows, ok(4)];
+        let sources = sources.each_ref().map(String::as_str);
+        let outcomes = native_shard(&sources, NATIVE_SHARD_TIMEOUT);
+        for n in [0, 2, 4] {
+            assert_eq!(outcomes[n], finished(&format!("int({n})")));
+        }
+        for n in [1, 3] {
+            assert!(
+                matches!(&outcomes[n], CanonicalOutcome::Error { message } if message.starts_with("native driver panicked")),
+                "{outcomes:?}"
+            );
+        }
+
+        let slow = native_program_source(
+            "let mut n = 0u64; while core::hint::black_box(n) < 400_000_000 { n += 1; } String::from(\"finished:slow\")",
+        );
+        let sources = [ok(0), slow, ok(2)];
+        let sources = sources.each_ref().map(String::as_str);
+        assert_eq!(
+            native_shard(&sources, Duration::from_millis(200)),
+            [finished("int(0)"), finished("slow"), finished("int(2)")]
+        );
+    }
+
+    #[test]
+    fn rejected_shards_are_bisected_and_incomplete_rows_run_alone() {
+        let sources: Vec<String> = (0..16).map(|n| n.to_string()).collect();
+        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+        let shards = RefCell::new(0);
+        let singles = RefCell::new(Vec::new());
+        let single = |source: &str| {
+            singles.borrow_mut().push(source.to_owned());
+            finished(source)
+        };
+        let outcomes = isolate_shard(
+            &sources,
+            &|sources| {
+                *shards.borrow_mut() += 1;
+                if sources.contains(&"5") {
+                    return ShardRun::Rejected;
+                }
+                ShardRun::Ran(
+                    sources
+                        .iter()
+                        .map(|&source| (source != "12").then(|| finished(source)))
+                        .collect(),
+                )
+            },
+            &single,
+        );
+        assert_eq!(outcomes, sources.iter().map(|s| finished(s)).collect::<Vec<_>>());
+        assert_eq!(*shards.borrow(), 7);
+        assert_eq!(*singles.borrow(), ["4", "5", "12"]);
+    }
+
+    #[test]
+    fn a_failed_process_with_every_frame_attributes_none() {
+        let run = |script: &str| {
+            shard_rows(
+                kayo_process::ProcessSpec::new("sh").args(["-c", script]).run(),
+                2,
+            )
+        };
+        let frames = "printf '@@@KAYO_VEC 0 10\\nfinished:a\\n@@@KAYO_VEC 1 10\\nfinished:b\\n'";
+        assert_eq!(run(frames), [Some(finished("a")), Some(finished("b"))]);
+        assert_eq!(run(&format!("{frames}; exit 1")), [None, None]);
+        assert_eq!(
+            run("printf '@@@KAYO_VEC 0 10\\nfinished:a\\n@@@KAYO_VEC 1 10\\nfin'; exit 1"),
+            [Some(finished("a")), None]
+        );
+    }
+
+    #[test]
+    fn lean_declarations_follow_namespaces() {
+        let names = lean_declarations(
+            "namespace A\n@[simp] theorem t (x : Nat) : x = x := rfl\nnamespace B\nprivate partial def f{n} := 1\nend B\nstructure S where\nend A\ninstance : Monad M where\ndef g: Nat := 0\n",
+        );
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(names, [".g", "A.B.f", "A.S", "A.t"]);
+    }
+
+    #[test]
+    fn lean_shard_matches_single_runs_and_isolates_failures() {
+        if !lean_toolchain_available() {
+            return;
+        }
+        let cores = programs();
+        assert_shard_matches_single(CompareLeg::Lean, &cores);
+
+        let mut sources: Vec<String> = cores
+            .iter()
+            .map(|core| lean_test_source(core).expect("emitted").0)
+            .collect();
+        let (prelude, module) = lean_prelude().expect("compiled prelude");
+        let cases: Vec<_> = sources
+            .iter()
+            .map(|source| lean_case(source, prelude, &lean_declarations(prelude)).expect("case"))
+            .collect();
+        assert!(cases[7].uses_rules && !cases[0].uses_rules);
+        let ShardRun::Ran(rows) = run_lean_shard(&module.dir, &cases.iter().collect::<Vec<_>>())
+        else {
+            panic!("Lean rejected a shard of valid programs");
+        };
+        assert!(rows.iter().all(Option::is_some), "{rows:?}");
+        sources.truncate(4);
+        let expected: Vec<_> = lean_shard(&sources.iter().map(String::as_str).collect::<Vec<_>>());
+        let insert = |source: &str, text: &str| {
+            let end = source.rfind(LEAN_NAMESPACE_CLOSE).expect("namespace end");
+            format!("{}{text}\n{}", &source[..end], &source[end..])
+        };
+        sources[1] = insert(&sources[1], "def broken : Nat := \"text\"");
+        let shadows = insert(&sources[2], "def defaultOutcome : Nat := 0\ninductive Outcome where | x");
+        sources[2] = shadows;
+        let outcomes = lean_shard(&sources.iter().map(String::as_str).collect::<Vec<_>>());
+        for n in [0, 3] {
+            assert_eq!(outcomes[n], expected[n]);
+        }
+        for n in [1, 2] {
+            assert!(matches!(outcomes[n], CanonicalOutcome::Error { .. }), "{:?}", outcomes[n]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lean_cache_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn key(n: u8) -> String {
+        blake3::hash(&[n]).to_hex().to_string()
+    }
+
+    fn publish(root: &Path, key: &str) -> LeanModule {
+        locked_lean_module(root, key, |dir| fs::write(dir.join(LEAN_MODULE), [0u8; 100]))
+            .expect("publish")
+    }
+
+    fn set_age(root: &Path, key: &str, age: Duration) {
+        open_lean_lock(root, key)
+            .and_then(|lock| lock.set_modified(SystemTime::now() - age))
+            .expect("age");
+    }
+
+    fn present(root: &Path, key: &str) -> bool {
+        root.join(key).join(LEAN_MODULE).is_file()
+    }
+
+    #[test]
+    fn a_hit_is_locked_touched_and_not_rebuilt() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let key = key(0);
+        drop(publish(root.path(), &key));
+        set_age(root.path(), &key, Duration::from_secs(7200));
+        let hit = locked_lean_module(root.path(), &key, |_| panic!("rebuilt a present entry"))
+            .expect("hit");
+        let other = open_lean_lock(root.path(), &key).expect("lock");
+        let used = other.metadata().and_then(|m| m.modified()).expect("mtime");
+        assert!(used.elapsed().unwrap_or_default() < Duration::from_secs(600));
+        assert!(other.try_lock().is_err(), "a used module is locked");
+        other.try_lock_shared().expect("concurrent users share the entry");
+        other.unlock().expect("unlock");
+        drop(hit);
+        other.try_lock().expect("dropping the module unlocks the entry");
+    }
+
+    #[test]
+    fn concurrent_misses_share_one_build_without_waiting_for_its_users() {
+        const WORKERS: usize = 8;
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        let key = key(0);
+        let builds = std::sync::atomic::AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(WORKERS);
+        let holders = std::sync::Mutex::new(0);
+        let acquired = std::sync::Condvar::new();
+        let all_held: Vec<bool> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..WORKERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let module = locked_lean_module(root, &key, |dir| {
+                            builds.fetch_add(1, Ordering::Relaxed);
+                            std::thread::sleep(Duration::from_millis(150));
+                            fs::write(dir.join(LEAN_MODULE), [0u8; 100])
+                        })
+                        .expect("module");
+                        *holders.lock().expect("holders") += 1;
+                        acquired.notify_all();
+                        // Every worker keeps its module until all workers hold one.
+                        let timed_out = acquired
+                            .wait_timeout_while(
+                                holders.lock().expect("holders"),
+                                Duration::from_secs(20),
+                                |held| *held < WORKERS,
+                            )
+                            .expect("holders")
+                            .1
+                            .timed_out();
+                        drop(module);
+                        !timed_out
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|worker| worker.join().expect("worker")).collect()
+        });
+        assert_eq!(all_held, [true; WORKERS], "a worker waited for another worker's module");
+        assert_eq!(builds.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn failed_and_partial_builds_are_not_published() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let key = key(0);
+        assert!(
+            locked_lean_module(root.path(), &key, |_| Err(std::io::Error::other("no"))).is_err()
+        );
+        assert!(locked_lean_module(root.path(), &key, |_| Ok(())).is_err());
+        assert!(!root.path().join(&key).exists());
+        fs::create_dir(root.path().join(&key)).expect("partial entry");
+        fs::write(root.path().join(&key).join("KayoCompare.lean"), "").expect("partial entry");
+        drop(publish(root.path(), &key));
+        assert!(present(root.path(), &key));
+    }
+
+    #[test]
+    fn eviction_is_lru_and_spares_locked_and_recent_entries() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        let keys: Vec<String> = (0..5).map(key).collect();
+        for key in &keys {
+            drop(publish(root, key));
+        }
+        for (key, age) in keys.iter().zip([5000, 4000, 3000, 2000, 60]) {
+            set_age(root, key, Duration::from_secs(age));
+        }
+        let in_use = open_lean_lock(root, &keys[0]).expect("lock");
+        in_use.lock_shared().expect("shared");
+        fs::create_dir(root.join(".tmpbuild")).expect("foreign directory");
+
+        evict_lean_modules(root, 500, LEAN_CACHE_GRACE).expect("within budget");
+        assert!(keys.iter().all(|key| present(root, key)));
+
+        evict_lean_modules(root, 300, LEAN_CACHE_GRACE).expect("evict");
+        let left: Vec<bool> = keys.iter().map(|key| present(root, key)).collect();
+        assert_eq!(left, [true, false, false, true, true]);
+
+        evict_lean_modules(root, 0, LEAN_CACHE_GRACE).expect("evict");
+        let left: Vec<bool> = keys.iter().map(|key| present(root, key)).collect();
+        assert_eq!(left, [true, false, false, false, true]);
+        assert!(root.join(".tmpbuild").is_dir());
+        for key in &keys {
+            assert!(root.join(format!("{key}.lock")).is_file(), "lock files are kept");
+        }
+        drop(publish(root, &keys[1]));
+        assert!(present(root, &keys[1]), "an evicted entry is rebuilt");
+    }
+
+    #[test]
+    fn concurrent_users_never_observe_an_evicted_module() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        std::thread::scope(|scope| {
+            for worker in 0..6u8 {
+                scope.spawn(move || {
+                    for round in 0..40u8 {
+                        let module = publish(root, &key((worker + round) % 3));
+                        for _ in 0..5 {
+                            assert!(module.dir.join(LEAN_MODULE).is_file());
+                            std::thread::yield_now();
+                        }
+                    }
+                });
+            }
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        evict_lean_modules(root, 0, Duration::ZERO).expect("evict");
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn reusable_and_single_use_worlds_give_the_same_outcome() {
+        if !lean_toolchain_available() {
+            return;
+        }
+        let core = crate::lang::elaborate_spec(
+            "const K: U8 = 250;
+             fn add(x: U8) -> U8 { x + K }
+             test ok { add(1) }
+             test overflow { add(9) }",
+        )
+        .expect("elaborate");
+        for test in &core.tests {
+            let single = core.with_tests(vec![test.clone()]).expect("single");
+            let (source, boundary) = single_source(&single).expect("emit");
+            assert!(source[..boundary].contains("add"));
+            assert!(!source[..boundary].contains("__kayo_test_main"));
+            assert!(source[boundary..].starts_with("def __kayo_test_main"));
+            let expected = evaluate_core_leg(CompareLeg::CoreEval, &single);
+            assert!(expected.is_completed(), "{expected:?}");
+            assert_eq!(eval_core_lean(&single, false), expected);
+            assert_eq!(eval_core_lean(&single, true), expected);
+        }
     }
 }

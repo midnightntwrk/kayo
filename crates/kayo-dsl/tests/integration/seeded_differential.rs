@@ -20,19 +20,19 @@ use kayo_lang_verify::lang::selftest_frontend::{
 };
 
 fn hosted(spec: &CoreProgram, func: &str, src: &str) -> EvalOutcome {
-    eval_fn_with_coverage(spec, func, vec![Val::Str(src.to_owned())], &BTreeMap::new()).0
+    eval_fn_with_coverage(spec, func, vec![Val::str(src)], &BTreeMap::new()).0
 }
 
 fn check(spec: &CoreProgram, src: &str, valid: bool) {
     let expected = match elaborate_spec(src) {
         Ok(_) => {
             assert!(valid, "unexpected acceptance: {src}");
-            Val::Ok(Box::new(Val::Str("ok".into())))
+            Val::Ok(Box::new(Val::str("ok")))
         }
         Err(e) => {
             assert!(!valid, "{src}: {e}");
-            Val::Err(Box::new(Val::Str(
-                e.refusal_code().expect("static refusal").into(),
+            Val::Err(Box::new(Val::str(
+                e.refusal_code().expect("static refusal"),
             )))
         }
     };
@@ -47,7 +47,9 @@ fn oracle(spec: &CoreProgram, src: &str) -> CanonicalOutcome {
     match hosted(spec, "eval_kayo_source", src) {
         EvalOutcome::Finished(Val::Ok(v)) => {
             if let Val::Str(value) = *v {
-                CanonicalOutcome::Finished { value }
+                CanonicalOutcome::Finished {
+                    value: value.to_string(),
+                }
             } else {
                 panic!("{src}")
             }
@@ -56,7 +58,7 @@ fn oracle(spec: &CoreProgram, src: &str) -> CanonicalOutcome {
             if let Val::Str(code) = *v {
                 CanonicalOutcome::Refused {
                     phase: RefusalPhase::Runtime,
-                    code,
+                    code: code.to_string(),
                 }
             } else {
                 panic!("{src}")
@@ -209,7 +211,7 @@ fn check_codes(spec: &CoreProgram, src: &str) -> (String, String) {
     let Val::Str(code) = *v else {
         panic!("result is not a string: {src}")
     };
-    (rust, code)
+    (rust, code.to_string())
 }
 
 #[test]

@@ -765,7 +765,7 @@ fn asts_equivalent_modulo_trailing_sep(
     a: Option<&crate::lang::val::Val>,
     b: Option<&crate::lang::val::Val>,
 ) -> bool {
-    use crate::lang::val::Val;
+    use crate::lang::val::{CtorVal, Val};
     fn eq(a: &Val, b: &Val) -> bool {
         if a == b {
             return true;
@@ -776,14 +776,16 @@ fn asts_equivalent_modulo_trailing_sep(
             }
             (Val::Tuple(a1, a2), Val::Tuple(b1, b2)) => eq(a1, b1) && eq(a2, b2),
             (Val::Some(x), Val::Some(y)) => eq(x, y),
-            (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) if e1 == e2 => {
+            (Val::Ctor(cv), Val::Ctor(cv2)) if cv.enum_name == cv2.enum_name => {
+                let CtorVal { enum_name: e1, variant: v1, args: a1 } = &**cv;
+                let CtorVal { variant: v2, args: a2, .. } = &**cv2;
                 if v1 == v2 && a1.len() == a2.len() {
                     return a1.iter().zip(a2).all(|(x, y)| eq(x, y));
                 }
                 let is_cons_nil = |args: &[Val], single: &[Val]| {
                     args.len() == 2
                         && single.len() == 1
-                        && matches!(&args[1], Val::Ctor(en, _, na) if en == e1 && na.is_empty())
+                        && matches!(&args[1], Val::Ctor(cv) if &cv.enum_name == e1 && cv.args.is_empty())
                         && eq(&args[0], &single[0])
                 };
                 is_cons_nil(a1, a2) || is_cons_nil(a2, a1)

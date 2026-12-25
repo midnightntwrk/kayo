@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 #![expect(
     clippy::many_single_char_names,
-    clippy::large_stack_frames,
     reason = "one flat match over KORE heads whose bindings mirror constructor arguments"
 )]
 //! Strict decoding of a ground final KORE term back into a [`Val`].
@@ -12,7 +11,7 @@
 
 use kayo_lang_core::lang::core_ir::IntWidth;
 use kayo_lang_core::lang::u256::KayoU256;
-use kayo_lang_core::lang::val::Val;
+use kayo_lang_core::lang::val::{StepVal, Val};
 use kayo_kore::{Pattern, Sort};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -231,7 +230,7 @@ pub fn val(p: &Pattern) -> R<Val> {
             }
             Val::Bytes(Arc::new(bs))
         }
-        ("LblVStr", [s]) => Val::Str(string(s)?),
+        ("LblVStr", [s]) => Val::str(string(s)?),
         ("LblVSome", [x]) => Val::Some(Box::new(val(x)?)),
         ("LblVNone", []) => Val::None,
         ("LblVOk", [x]) => Val::Ok(Box::new(val(x)?)),
@@ -250,17 +249,17 @@ pub fn val(p: &Pattern) -> R<Val> {
             for cell in chain(c, "LblSNil", "LblSCons", 2)? {
                 s.insert(val(&cell[0])?);
             }
-            Val::Set(s)
+            Val::set(s)
         }
-        ("LblVStruct", [n, f]) => Val::Struct(string(n)?, fields(f)?),
-        ("LblVCtor", [e, v, c]) => Val::Ctor(string(e)?, string(v)?, list(c)?),
-        ("LblVCtorS", [e, v, f]) => Val::CtorStruct(string(e)?, string(v)?, fields(f)?),
-        ("LblVStep", [m, t, s, e]) => Val::Step {
+        ("LblVStruct", [n, f]) => Val::structure(string(n)?, fields(f)?),
+        ("LblVCtor", [e, v, c]) => Val::ctor(string(e)?, string(v)?, list(c)?),
+        ("LblVCtorS", [e, v, f]) => Val::ctor_struct(string(e)?, string(v)?, fields(f)?),
+        ("LblVStep", [m, t, s, e]) => Val::step(StepVal {
             machine: string(m)?,
             tapes: fields(t)?,
-            state: Box::new(val(s)?),
-            event: Box::new(val(e)?),
-        },
+            state: val(s)?,
+            event: val(e)?,
+        }),
         _ => return Err(bad(p)),
     };
     Ok(v)

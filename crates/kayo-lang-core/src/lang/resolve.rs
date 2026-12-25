@@ -761,6 +761,39 @@ pub enum ResolvedTarget {
     },
 }
 
+/// Syntactic role of a [`ResolvedOccurrence`], enabling sound span narrowing and refactoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OccurrenceKind {
+    /// General identifier or container-spanned occurrence.
+    #[default]
+    General,
+    /// Expression field initializer `(fname, Expr::Var(fname, span))` that may be field shorthand
+    /// (`new P { x }`) or explicit (`new P { x: x }`).
+    FieldInitSameName,
+    /// Single-namespace item listed inside `import [pkg::]mod::{ ... };`.
+    ImportItem,
+    /// Multi-namespace item listed inside `import [pkg::]mod::{ ... };` (cannot rename one
+    /// namespace without breaking the other).
+    AmbiguousImportItem,
+    /// Function/query/relation/law call site (`callee(args)` or piped `lhs |> callee(args)`).
+    CallCallee,
+    /// Leading type/namespace identifier (`new P { .. }`, `E::V(..)`, `E::V { .. }`, `P { .. }`).
+    LeadingTypeOrNs,
+    /// Tuple variant payload type inside `Variant(T1, T2)`.
+    TupleVariantPayload,
+    /// Type reference recorded on a name-only binder/field span (e.g. `Param.span` or `FieldDecl.span`).
+    TypeOnBinderSpan,
+}
+
+/// One binder site of a local variable (multiple sites exist for OR-patterns such as `A(x) | B(x)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalBinderSite {
+    /// Span of the binder (or enclosing struct pattern when `is_field_shorthand` is `true`).
+    pub span: Span,
+    /// Whether this binder came from struct-pattern field shorthand (`P { x }`).
+    pub is_field_shorthand: bool,
+}
+
 /// One resolved identifier reference at a source span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedOccurrence {
@@ -770,7 +803,12 @@ pub struct ResolvedOccurrence {
     pub span: Span,
     /// Resolved target (local binder or top-level declaration).
     pub target: ResolvedTarget,
+    /// Syntactic role for precise token narrowing.
+    pub kind: OccurrenceKind,
 }
+
+/// Binder sites of each local variable, keyed by `(module, name, def_span.start, def_span.end)`.
+pub type LocalBinders = BTreeMap<(String, String, usize, usize), (Span, Vec<LocalBinderSite>)>;
 
 /// Complete scoped reference index produced by [`resolve`] for IDE / LSP navigation.
 #[derive(Debug, Clone, Default)]
@@ -779,6 +817,8 @@ pub struct ResolvedIndex {
     pub decls: BTreeMap<(Ns, String), (String, Span)>,
     /// All resolved identifier occurrences (locals, calls, types, consts, machines, effects, etc.).
     pub occurrences: Vec<ResolvedOccurrence>,
+    /// All binder sites for local variables, keyed by `(module, name, def_span.start, def_span.end)`.
+    pub local_binders: LocalBinders,
 }
 
 impl ResolvedIndex {
@@ -893,6 +933,7 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
         }
     }
     let occurrences = std::cell::RefCell::new(Vec::new());
+    let local_binders = std::cell::RefCell::new(BTreeMap::new());
     let context = |module| NameResolver {
         program,
         decls: &decls,
@@ -901,6 +942,7 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
         locals: BTreeMap::new(),
         const_params: BTreeSet::new(),
         occurrences: &occurrences,
+        local_binders: &local_binders,
         strict: false,
     };
     for (id, item) in program.items.iter().enumerate() {
@@ -913,6 +955,7 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
         let _ = cx.expr(&t.body);
     }
     table.index.occurrences = occurrences.into_inner();
+    table.index.local_binders = local_binders.into_inner();
     table.index
 }
 
@@ -990,6 +1033,7 @@ pub(crate) fn resolve<'a>(
         }
     }
     let occurrences = std::cell::RefCell::new(Vec::new());
+    let local_binders = std::cell::RefCell::new(BTreeMap::new());
     let context = |module| NameResolver {
         program,
         decls,
@@ -998,6 +1042,7 @@ pub(crate) fn resolve<'a>(
         locals: BTreeMap::new(),
         const_params: BTreeSet::new(),
         occurrences: &occurrences,
+        local_binders: &local_binders,
         strict: true,
     };
     for (id, item) in program.items.iter().enumerate() {
@@ -1010,6 +1055,7 @@ pub(crate) fn resolve<'a>(
         cx.expr(&t.body)?;
     }
     table.index.occurrences = occurrences.into_inner();
+    table.index.local_binders = local_binders.into_inner();
     Ok(table)
 }
 
@@ -1023,6 +1069,7 @@ struct NameResolver<'a, 'o> {
     /// Const `Nat` parameters in scope, which are also in `locals` and which no binder may reuse.
     const_params: BTreeSet<String>,
     occurrences: &'o std::cell::RefCell<Vec<ResolvedOccurrence>>,
+    local_binders: &'o std::cell::RefCell<LocalBinders>,
     strict: bool,
 }
 
@@ -1055,13 +1102,28 @@ impl NameResolver<'_, '_> {
         }
     }
 
-    fn record(&self, span: Span, target: ResolvedTarget) {
+    fn record_kind(&self, span: Span, kind: OccurrenceKind, target: ResolvedTarget) {
         if span.end > span.start {
             self.occurrences.borrow_mut().push(ResolvedOccurrence {
                 module: self.module.to_owned(),
                 span,
                 target,
+                kind,
             });
+        }
+    }
+
+    fn record_binders(&self, name: &str, def_span: Span, sites: Vec<LocalBinderSite>) {
+        if def_span.end > def_span.start {
+            self.local_binders.borrow_mut().insert(
+                (
+                    self.module.to_owned(),
+                    name.to_owned(),
+                    def_span.start,
+                    def_span.end,
+                ),
+                (def_span, sites),
+            );
         }
     }
 
@@ -1156,6 +1218,10 @@ impl NameResolver<'_, '_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive traversal over every top-level item"
+    )]
     fn item(&mut self, item: &TopItem) -> Result<(), LangError> {
         match item {
             TopItem::Const {
@@ -1167,7 +1233,7 @@ impl NameResolver<'_, '_> {
             TopItem::Struct(s) => {
                 self.generic_params(&s.generic_params)?;
                 for f in &s.fields {
-                    self.ty(&f.ty, f.span)?;
+                    self.ty_kind(&f.ty, f.span, OccurrenceKind::TypeOnBinderSpan)?;
                 }
             }
             TopItem::Enum(e) => {
@@ -1244,7 +1310,49 @@ impl NameResolver<'_, '_> {
             | TopItem::LawGroup(_)
             | TopItem::Relation(_)
             | TopItem::Refinement(_) => self.v2_item(item)?,
-            TopItem::Import { .. } | TopItem::UseLawGroup(_) => {}
+            TopItem::Import {
+                package,
+                module,
+                names,
+                span,
+                ..
+            } => {
+                let target_id = qualified_module_id(self.module, package.as_deref(), module);
+                if let Some(target) = self.program.modules.iter().find(|t| t.id == target_id) {
+                    for imp_name in names {
+                        let matching: Vec<(Ns, usize)> = target
+                            .exports
+                            .iter()
+                            .filter(|(_, n)| n == imp_name)
+                            .filter_map(|(ns, n)| {
+                                self.table.in_module(&target_id, *ns, n).map(|id| (*ns, id))
+                            })
+                            .collect();
+                        let kind = if matching.len() > 1 {
+                            OccurrenceKind::AmbiguousImportItem
+                        } else {
+                            OccurrenceKind::ImportItem
+                        };
+                        for (_ns, id) in matching {
+                            if let Some(target_item) = self.program.items.get(id)
+                                && let Some((decl_ns, decl_name)) = decl_key(target_item)
+                            {
+                                self.record_kind(
+                                    *span,
+                                    kind,
+                                    ResolvedTarget::Decl {
+                                        module: target_id.clone(),
+                                        namespace: decl_ns,
+                                        name: decl_name,
+                                        def_span: item_span(target_item),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            TopItem::UseLawGroup(_) => {}
         }
         Ok(())
     }
@@ -1399,6 +1507,16 @@ impl NameResolver<'_, '_> {
     /// namespaces, `span_of`, unknown names); names declared in some module must be in the
     /// current module's scope.
     fn visible(&self, name: &str, span: Span, spaces: &[Ns]) -> Result<(), LangError> {
+        self.visible_kind(name, span, spaces, OccurrenceKind::General)
+    }
+
+    fn visible_kind(
+        &self,
+        name: &str,
+        span: Span,
+        spaces: &[Ns],
+        kind: OccurrenceKind,
+    ) -> Result<(), LangError> {
         let scoped = spaces.iter().find_map(|&ns| {
             self.table
                 .lookup(ns, name)
@@ -1412,8 +1530,9 @@ impl NameResolver<'_, '_> {
             if let Some(item) = self.program.items.get(r.id)
                 && let Some((decl_ns, decl_name)) = decl_key(item)
             {
-                self.record(
+                self.record_kind(
                     span,
+                    kind,
                     ResolvedTarget::Decl {
                         module: r.module.to_owned(),
                         namespace: decl_ns,
@@ -1425,10 +1544,16 @@ impl NameResolver<'_, '_> {
         }
         Ok(())
     }
+
     fn local(&self, name: &str, span: Span) -> Result<(), LangError> {
+        self.local_kind(name, span, OccurrenceKind::General)
+    }
+
+    fn local_kind(&self, name: &str, span: Span, kind: OccurrenceKind) -> Result<(), LangError> {
         if let Some(&def_span) = self.locals.get(name) {
-            self.record(
+            self.record_kind(
                 span,
+                kind,
                 ResolvedTarget::Local {
                     name: name.to_owned(),
                     def_span,
@@ -1446,23 +1571,42 @@ impl NameResolver<'_, '_> {
                 }
                 return Ok(());
             }
-            self.visible(name, span, &[Ns::Constant])
+            self.visible_kind(name, span, &[Ns::Constant], kind)
         }
     }
+
+    fn field_inits(&self, fields: &[(String, Expr)]) -> Result<(), LangError> {
+        for (fname, expr) in fields {
+            if let Expr::Var(vname, vsp) = expr
+                && vname == fname
+            {
+                self.local_kind(vname, *vsp, OccurrenceKind::FieldInitSameName)?;
+            } else {
+                self.expr(expr)?;
+            }
+        }
+        Ok(())
+    }
+
     fn type_args(&self, args: &[TypeExpr], span: Span) -> Result<(), LangError> {
         args.iter().try_for_each(|t| self.ty(t, span))
     }
+
     fn ty(&self, ty: &TypeExpr, span: Span) -> Result<(), LangError> {
+        self.ty_kind(ty, span, OccurrenceKind::General)
+    }
+
+    fn ty_kind(&self, ty: &TypeExpr, span: Span, kind: OccurrenceKind) -> Result<(), LangError> {
         match ty {
             TypeExpr::Trace(t) | TypeExpr::Pool(t) => {
                 if let TypeExpr::Named(n, _) = t.as_ref() {
-                    self.visible(n, span, &[Ns::Machine])
+                    self.visible_kind(n, span, &[Ns::Machine], kind)
                 } else {
-                    self.ty(t, span)
+                    self.ty_kind(t, span, kind)
                 }
             }
             TypeExpr::Named(n, args) => {
-                self.visible(
+                self.visible_kind(
                     n,
                     span,
                     if self.decls.records.contains_key(n.as_str())
@@ -1476,16 +1620,17 @@ impl NameResolver<'_, '_> {
                     } else {
                         &[Ns::Machine]
                     },
+                    kind,
                 )?;
-                args.iter().try_for_each(|a| self.ty(a, span))
+                args.iter().try_for_each(|a| self.ty_kind(a, span, kind))
             }
             TypeExpr::List(t)
             | TypeExpr::Option(t)
             | TypeExpr::Set(t)
-            | TypeExpr::MachineStates(t, _) => self.ty(t, span),
+            | TypeExpr::MachineStates(t, _) => self.ty_kind(t, span, kind),
             TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) | TypeExpr::Map(a, b) => {
-                self.ty(a, span)?;
-                self.ty(b, span)
+                self.ty_kind(a, span, kind)?;
+                self.ty_kind(b, span, kind)
             }
             // Const parameter names are declaration-local generic binders, not module-level
             // declarations, so there is nothing to resolve across modules.
@@ -1512,12 +1657,12 @@ impl NameResolver<'_, '_> {
                 VariantKind::Unit => {}
                 VariantKind::Tuple(ts) => {
                     for t in ts {
-                        self.ty(t, v.span)?;
+                        self.ty_kind(t, v.span, OccurrenceKind::TupleVariantPayload)?;
                     }
                 }
                 VariantKind::Struct(fs) => {
                     for f in fs {
-                        self.ty(&f.ty, f.span)?;
+                        self.ty_kind(&f.ty, f.span, OccurrenceKind::TypeOnBinderSpan)?;
                     }
                 }
             }
@@ -1550,13 +1695,21 @@ impl NameResolver<'_, '_> {
 
     fn params(&mut self, params: &[Param]) -> Result<(), LangError> {
         for p in params {
-            self.ty(&p.ty, p.span)?;
+            self.ty_kind(&p.ty, p.span, OccurrenceKind::TypeOnBinderSpan)?;
             self.bind_name(&p.name, p.span)?;
+            self.record_binders(
+                &p.name,
+                p.span,
+                vec![LocalBinderSite {
+                    span: p.span,
+                    is_field_shorthand: false,
+                }],
+            );
         }
         Ok(())
     }
 
-    fn pattern(&self, pat: &Pat) -> Result<Vec<(String, Span)>, LangError> {
+    fn pattern(&self, pat: &Pat) -> Result<Vec<(String, Vec<LocalBinderSite>)>, LangError> {
         let mut names = Vec::new();
         super::usefulness::collect_binders(pat, &mut names, &mut false, &|p| match p {
             Pat::Ctor {
@@ -1569,7 +1722,12 @@ impl NameResolver<'_, '_> {
                 name: Some(enum_name),
                 span,
                 ..
-            } => self.visible(enum_name, *span, &[Ns::Type, Ns::Machine]),
+            } => self.visible_kind(
+                enum_name,
+                *span,
+                &[Ns::Type, Ns::Machine],
+                OccurrenceKind::LeadingTypeOrNs,
+            ),
             Pat::Struct { name: None, .. }
             | Pat::At(..)
             | Pat::Bits(..)
@@ -1592,19 +1750,27 @@ impl NameResolver<'_, '_> {
             | Pat::ListSingle(..)
             | Pat::ListEmpty(..) => Ok(()),
         })?;
-        let mut spans = BTreeMap::new();
-        collect_pat_spans(pat, &mut spans);
+        let mut sites: BTreeMap<String, Vec<LocalBinderSite>> = BTreeMap::new();
+        collect_all_pat_binders(pat, &mut sites);
+        let mut seen_names = BTreeSet::new();
         names
             .into_iter()
+            .filter(|n| seen_names.insert(n.clone()))
             .map(|n| {
-                let sp = spans.get(&n).copied().unwrap_or_default();
-                self.check_binder(&n, sp)?;
-                Ok((n, sp))
+                let s = sites.remove(&n).unwrap_or_default();
+                self.check_binder(&n, s.first().map_or_else(Span::default, |s| s.span))?;
+                Ok((n, s))
             })
             .collect()
     }
     fn bind(&mut self, pat: &Pat) -> Result<(), LangError> {
-        self.locals.extend(self.pattern(pat)?);
+        for (name, sites) in self.pattern(pat)? {
+            let def_span = sites.first().map_or_else(Span::default, |s| s.span);
+            self.locals.insert(name.clone(), def_span);
+            if !sites.is_empty() {
+                self.record_binders(&name, def_span, sites);
+            }
+        }
         Ok(())
     }
     fn state_pat(&mut self, p: &StatePat, span: Span) -> Result<(), LangError> {
@@ -1640,7 +1806,7 @@ impl NameResolver<'_, '_> {
         match se {
             StateExpr::Unit(_) => Ok(()),
             StateExpr::Tuple(_, es) => self.all(es),
-            StateExpr::Struct(_, fs) => self.all(fs.iter().map(|(_, e)| e)),
+            StateExpr::Struct(_, fs) => self.field_inits(fs),
             StateExpr::Match { scrutinee, arms } => {
                 self.expr(scrutinee)?;
                 for (p, st) in arms {
@@ -1724,6 +1890,7 @@ impl NameResolver<'_, '_> {
 
     #[expect(
         clippy::too_many_lines,
+        clippy::large_stack_frames,
         reason = "exhaustive traversal over every `Expr` variant without a wildcard arm"
     )]
     fn expr(&self, e: &Expr) -> Result<(), LangError> {
@@ -1783,14 +1950,31 @@ impl NameResolver<'_, '_> {
                 init: b,
                 body,
                 acc_var,
+                acc_span,
                 elem_var,
+                elem_span,
                 explicit_type_args: _,
-                span,
+                span: _,
             } => {
                 let mut sub = self.clone();
-                for v in [acc_var, elem_var] {
-                    sub.bind_name(v, *span)?;
-                }
+                sub.bind_name(acc_var, *acc_span)?;
+                sub.bind_name(elem_var, *elem_span)?;
+                sub.record_binders(
+                    acc_var,
+                    *acc_span,
+                    vec![LocalBinderSite {
+                        span: *acc_span,
+                        is_field_shorthand: false,
+                    }],
+                );
+                sub.record_binders(
+                    elem_var,
+                    *elem_span,
+                    vec![LocalBinderSite {
+                        span: *elem_span,
+                        is_field_shorthand: false,
+                    }],
+                );
                 sub.expr(body)?;
                 self.expr(a)?;
                 self.expr(b)
@@ -1874,8 +2058,13 @@ impl NameResolver<'_, '_> {
                 span,
                 ..
             } => {
-                self.visible(machine, *span, &[Ns::Machine])?;
-                self.all(fields.iter().map(|(_, v)| v))?;
+                self.visible_kind(
+                    machine,
+                    *span,
+                    &[Ns::Machine],
+                    OccurrenceKind::LeadingTypeOrNs,
+                )?;
+                self.field_inits(fields)?;
                 self.binds(hook_binds)
             }
             Expr::MachineRun {
@@ -1886,8 +2075,13 @@ impl NameResolver<'_, '_> {
                 span,
                 ..
             } => {
-                self.visible(machine, *span, &[Ns::Machine])?;
-                self.all(fields.iter().map(|(_, v)| v))?;
+                self.visible_kind(
+                    machine,
+                    *span,
+                    &[Ns::Machine],
+                    OccurrenceKind::LeadingTypeOrNs,
+                )?;
+                self.field_inits(fields)?;
                 for h in handle_arms {
                     let mut sub = self.clone();
                     sub.state_pat(&h.state_pat, h.span)?;
@@ -1904,9 +2098,14 @@ impl NameResolver<'_, '_> {
                     .get(ns.as_str())
                     .is_some_and(|h| h.fns.iter().any(|f| f.name == *op))
                 {
-                    self.visible(ns, *span, &[Ns::Effect])?;
+                    self.visible_kind(ns, *span, &[Ns::Effect], OccurrenceKind::LeadingTypeOrNs)?;
                 } else {
-                    self.visible(ns, *span, &[Ns::Type, Ns::Machine, Ns::Effect])?;
+                    self.visible_kind(
+                        ns,
+                        *span,
+                        &[Ns::Type, Ns::Machine, Ns::Effect],
+                        OccurrenceKind::LeadingTypeOrNs,
+                    )?;
                 }
                 self.all(args.iter().flatten())
             }
@@ -1922,7 +2121,7 @@ impl NameResolver<'_, '_> {
                 } else {
                     &[Ns::Value, Ns::Law]
                 };
-                self.visible(callee, *span, spaces)?;
+                self.visible_kind(callee, *span, spaces, OccurrenceKind::CallCallee)?;
                 self.all(args)
             }
             Expr::MethodCall { base, args, .. } => {
@@ -1947,8 +2146,13 @@ impl NameResolver<'_, '_> {
                 span,
                 ..
             } => {
-                self.visible(enum_name, *span, &[Ns::Type, Ns::Machine])?;
-                self.all(fields.iter().map(|(_, v)| v))
+                self.visible_kind(
+                    enum_name,
+                    *span,
+                    &[Ns::Type, Ns::Machine],
+                    OccurrenceKind::LeadingTypeOrNs,
+                )?;
+                self.field_inits(fields)
             }
             Expr::StructLit {
                 name,
@@ -1957,9 +2161,9 @@ impl NameResolver<'_, '_> {
                 span,
                 ..
             } => {
-                self.visible(name, *span, &[Ns::Type])?;
+                self.visible_kind(name, *span, &[Ns::Type], OccurrenceKind::LeadingTypeOrNs)?;
                 self.opt(base.as_deref())?;
-                self.all(fields.iter().map(|(_, v)| v))
+                self.field_inits(fields)
             }
             Expr::List(es, _) => self.all(es),
             Expr::Assert { cond, rest, .. } => {
@@ -1976,6 +2180,74 @@ impl NameResolver<'_, '_> {
             | Expr::None(_) => Ok(()),
             Expr::Var(name, span) => self.local(name, *span),
         }
+    }
+}
+
+fn collect_all_pat_binders(pat: &Pat, out: &mut BTreeMap<String, Vec<LocalBinderSite>>) {
+    match pat {
+        Pat::Var(n, sp) => {
+            out.entry(n.clone()).or_default().push(LocalBinderSite {
+                span: *sp,
+                is_field_shorthand: false,
+            });
+        }
+        Pat::At(n, inner, sp) => {
+            out.entry(n.clone()).or_default().push(LocalBinderSite {
+                span: *sp,
+                is_field_shorthand: false,
+            });
+            collect_all_pat_binders(inner, out);
+        }
+        Pat::Or(a, b, _)
+        | Pat::Tuple(a, b, _, _)
+        | Pat::ListCons {
+            head: a, tail: b, ..
+        } => {
+            collect_all_pat_binders(a, out);
+            collect_all_pat_binders(b, out);
+        }
+        Pat::Some(inner, _)
+        | Pat::Ok(inner, _)
+        | Pat::Err(inner, _)
+        | Pat::Neg(inner, _)
+        | Pat::ListSingle(inner, _) => collect_all_pat_binders(inner, out),
+        Pat::TupleList(args, _) | Pat::Ctor { args, .. } => {
+            for a in args {
+                collect_all_pat_binders(a, out);
+            }
+        }
+        Pat::CtorStruct { fields, span, .. } | Pat::Struct { fields, span, .. } => {
+            for f in fields {
+                match f {
+                    super::ast::FieldPat::Named(_, p) => collect_all_pat_binders(p, out),
+                    super::ast::FieldPat::Shorthand(n) => {
+                        out.entry(n.clone()).or_default().push(LocalBinderSite {
+                            span: *span,
+                            is_field_shorthand: true,
+                        });
+                    }
+                    super::ast::FieldPat::Rest => {}
+                }
+            }
+        }
+        Pat::Bits(bfs, _) => {
+            for bf in bfs {
+                if let super::ast::BitField::Var { name, span, .. } = bf {
+                    out.entry(name.clone()).or_default().push(LocalBinderSite {
+                        span: *span,
+                        is_field_shorthand: false,
+                    });
+                }
+            }
+        }
+        Pat::Wild(_)
+        | Pat::Int(..)
+        | Pat::BigInt(..)
+        | Pat::Float(..)
+        | Pat::Bool(..)
+        | Pat::Str(..)
+        | Pat::None(_)
+        | Pat::ListEmpty(_) => {}
     }
 }
 
@@ -2007,15 +2279,7 @@ pub(super) fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
             }
         }
         Pat::CtorStruct { fields, span, .. } | Pat::Struct { fields, span, .. } => {
-            for f in fields {
-                match f {
-                    super::ast::FieldPat::Named(_, p) => collect_pat_spans(p, out),
-                    super::ast::FieldPat::Shorthand(n) => {
-                        out.entry(n.clone()).or_insert(*span);
-                    }
-                    super::ast::FieldPat::Rest => {}
-                }
-            }
+            collect_field_pat_spans(fields, *span, out);
         }
         Pat::Bits(bfs, _) => {
             for bf in bfs {
@@ -2032,6 +2296,23 @@ pub(super) fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
         | Pat::Str(..)
         | Pat::None(_)
         | Pat::ListEmpty(_) => {}
+    }
+}
+
+/// Every name that `fields` bind, where a shorthand field takes the span of its enclosing pattern.
+pub(super) fn collect_field_pat_spans(
+    fields: &[super::ast::FieldPat],
+    span: Span,
+    out: &mut BTreeMap<String, Span>,
+) {
+    for f in fields {
+        match f {
+            super::ast::FieldPat::Named(_, p) => collect_pat_spans(p, out),
+            super::ast::FieldPat::Shorthand(n) => {
+                out.entry(n.clone()).or_insert(span);
+            }
+            super::ast::FieldPat::Rest => {}
+        }
     }
 }
 

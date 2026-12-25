@@ -405,17 +405,17 @@ fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
         emit_hook(out, h, core, ctx);
     }
     emit_global_hooks_struct(out, &core.hooks, ctx);
+    if !core.structs.iter().any(|s| s.name == "Span") {
+        out.push_str(
+            "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]\npub struct Span { pub start: u64, pub end: u64, pub line: u64, pub col: u64 }\nimpl KayoCanon for Span {\n    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n        self.start.kayo_cmp(&rhs.start).then_with(|| self.end.kayo_cmp(&rhs.end)).then_with(|| self.line.kayo_cmp(&rhs.line)).then_with(|| self.col.kayo_cmp(&rhs.col))\n    }\n    fn kayo_canon(&self) -> String {\n        format!(\"struct(Span{{col: {}, end: {}, line: {}, start: {}}})\", self.col.kayo_canon(), self.end.kayo_canon(), self.line.kayo_canon(), self.start.kayo_canon())\n    }\n}\nimpl KayoJson for Span {\n    fn kayo_json(&self, out: &mut alloc::string::String) {\n        out.push_str(\"{\\\"start\\\":\");\n        self.start.kayo_json(out);\n        out.push_str(\",\\\"end\\\":\");\n        self.end.kayo_json(out);\n        out.push_str(\",\\\"line\\\":\");\n        self.line.kayo_json(out);\n        out.push_str(\",\\\"col\\\":\");\n        self.col.kayo_json(out);\n        out.push('}');\n    }\n}\n",
+        );
+    }
+    if !core.structs.iter().any(|s| s.name == "Cst") {
+        out.push_str(
+            "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Cst<T> { pub ast: T, pub span: Span, pub text: String }\nimpl<T: KayoCanon> KayoCanon for Cst<T> {\n    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n        self.ast.kayo_cmp(&rhs.ast).then_with(|| self.span.kayo_cmp(&rhs.span)).then_with(|| self.text.kayo_cmp(&rhs.text))\n    }\n    fn kayo_canon(&self) -> String {\n        format!(\"struct(Cst{{ast: {}, span: {}, text: {}}})\", self.ast.kayo_canon(), self.span.kayo_canon(), self.text.kayo_canon())\n    }\n}\nimpl<T: KayoJson> KayoJson for Cst<T> {\n    fn kayo_json(&self, out: &mut alloc::string::String) {\n        out.push_str(\"{\\\"ast\\\":\");\n        self.ast.kayo_json(out);\n        out.push_str(\",\\\"span\\\":\");\n        self.span.kayo_json(out);\n        out.push_str(\",\\\"text\\\":\");\n        self.text.kayo_json(out);\n        out.push('}');\n    }\n}\n",
+        );
+    }
     if !core.grammars.is_empty() {
-        if !core.structs.iter().any(|s| s.name == "Span") {
-            out.push_str(
-                "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]\npub struct Span { pub start: u64, pub end: u64, pub line: u64, pub col: u64 }\n",
-            );
-        }
-        if !core.structs.iter().any(|s| s.name == "Cst") {
-            out.push_str(
-                "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Cst<T> { pub ast: T, pub span: Span, pub text: String }\n",
-            );
-        }
         out.push_str(
             "#[allow(dead_code)]\nfn __kayo_line_col_at(src: &str, byte_offset: usize) -> (u64, u64) {\n    let clamped = byte_offset.min(src.len());\n    let mut line: u64 = 1;\n    let mut col: u64 = 1;\n    for (idx, ch) in src.char_indices() {\n        if idx >= clamped { break; }\n        if ch == '\\n' { line += 1; col = 1; } else { col += 1; }\n    }\n    (line, col)\n}\n\n",
         );
@@ -461,10 +461,24 @@ pub(crate) fn emit_runner_lib(core: &CoreProgram) -> String {
     out
 }
 
+pub(crate) fn emit_json_runner_lib(core: &CoreProgram) -> String {
+    let ctx = native_types(core);
+    let mut out = String::new();
+    emit_lib_rs_world1(&mut out, core, &core.semantic_digest, &ctx, "pub ");
+    for q in &core.queries {
+        emit_query(&mut out, q, &ctx, "pub ");
+    }
+    for l in &core.laws {
+        emit_law(&mut out, l, &ctx);
+    }
+    export_constants(&mut out, core);
+    out
+}
+
 fn emit_with_observers(out: &mut String, core: &CoreProgram, digest: &str, ctx: &TypeCtx) {
     emit_lib_rs_world1(out, core, digest, ctx, "");
     for q in &core.queries {
-        emit_query(out, q, ctx);
+        emit_query(out, q, ctx, "");
     }
     for l in &core.laws {
         emit_law(out, l, ctx);
@@ -538,6 +552,13 @@ fn export_constants(out: &mut String, core: &CoreProgram) {
     }
 }
 
+/// Inner attributes of every `NativeLayer` crate root.
+macro_rules! native_crate_attrs {
+    () => {
+        "#![no_std]\n#![forbid(unsafe_code)]\n#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, non_upper_case_globals, unused_comparisons, clippy::all)]\n"
+    };
+}
+
 /// Crate-level header written first into every `NativeLayer` library by the emitter.
 ///
 /// `#![forbid(unsafe_code)]` makes rustc reject any `unsafe` block, function, or impl in the
@@ -545,7 +566,26 @@ fn export_constants(out: &mut String, core: &CoreProgram) {
 /// textually scoped `todo!`/`unimplemented!` macros shadow the `core` prelude macros for the
 /// whole file, so any stub that reaches the generated code is a compile error. String literals
 /// are never inspected, so their contents cannot trip either check.
-pub const NATIVE_LIB_HEADER: &str = "#![no_std]\n#![forbid(unsafe_code)]\n#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, non_upper_case_globals, unused_comparisons, clippy::all)]\n#[allow(unused_macros)]\nmacro_rules! todo { ($($t:tt)*) => { compile_error!(\"kayo-native: todo! is forbidden in emitted code\") }; }\n#[allow(unused_macros)]\nmacro_rules! unimplemented { ($($t:tt)*) => { compile_error!(\"kayo-native: unimplemented! is forbidden in emitted code\") }; }\n";
+pub const NATIVE_LIB_HEADER: &str = concat!(native_crate_attrs!(), "#[allow(unused_macros)]\nmacro_rules! todo { ($($t:tt)*) => { compile_error!(\"kayo-native: todo! is forbidden in emitted code\") }; }\n#[allow(unused_macros)]\nmacro_rules! unimplemented { ($($t:tt)*) => { compile_error!(\"kayo-native: unimplemented! is forbidden in emitted code\") }; }\n");
+
+/// Bundles emitted libraries into one crate with the module `__kayo_case_<i>` for `libs[i]`.
+///
+/// The inner attributes of [`NATIVE_LIB_HEADER`] move to the crate root, so `#![no_std]` and
+/// `#![forbid(unsafe_code)]` still hold for every module, and the stub-rejecting macros stay in
+/// each module. `None` when a library does not start with that header.
+pub(crate) fn emit_shard_lib(libs: &[&str]) -> Option<String> {
+    let mut out = String::with_capacity(libs.iter().map(|lib| lib.len() + 64).sum());
+    out.push_str(native_crate_attrs!());
+    out.push_str("extern crate alloc;\n");
+    for (idx, lib) in libs.iter().enumerate() {
+        if !NativeEmitReport::of_emitted(lib).forbid_unsafe {
+            return None;
+        }
+        let module = lib.strip_prefix(native_crate_attrs!())?;
+        let _ = writeln!(out, "pub mod __kayo_case_{idx} {{\n{module}\n}}");
+    }
+    Some(out)
+}
 
 /// Contract facts the `NativeLayer` emitter records about a generated library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -658,8 +698,9 @@ fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
     let _ = writeln!(out, "pub const SEMANTIC_DIGEST: &str = \"{digest}\";\n");
     let _ = writeln!(
         out,
-        "const __KAYO_MAX_BYTES_ALLOC: u64 = {};\nconst __KAYO_BYTES_ALLOC_LIMIT: &str = \"__kayo_incomplete:{}\";\n",
+        "const __KAYO_MAX_BYTES_ALLOC: u64 = {};\nconst __KAYO_MAX_LIST_ALLOC: u64 = {};\nconst __KAYO_BYTES_ALLOC_LIMIT: &str = \"__kayo_incomplete:{}\";\n",
         crate::lang::stdlib_pure::MAX_BYTES_ALLOC,
+        crate::lang::stdlib_pure::MAX_LIST_ALLOC,
         crate::lang::stdlib_pure::BYTES_ALLOC_LIMIT_REASON,
     );
     out.push_str(PRELUDE_CANON_AND_MEASURE);
@@ -804,6 +845,188 @@ impl<T: KayoCanon> KayoCanon for BTreeSet<T> {
     fn kayo_canon(&self) -> String {
         let parts: Vec<String> = __kayo_set_elements(self).map(KayoCanon::kayo_canon).collect();
         format!("set({{{}}})", parts.join(", "))
+    }
+}
+
+pub fn __kayo_json_escape_str(s: &str, out: &mut alloc::string::String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use core::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+pub trait KayoJson {
+    fn kayo_json(&self, out: &mut alloc::string::String);
+    fn __kayo_json_key_str(&self) -> Option<&str> { None }
+}
+
+impl KayoJson for () {
+    fn kayo_json(&self, out: &mut alloc::string::String) { out.push_str("null"); }
+}
+impl KayoJson for bool {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        out.push_str(if *self { "true" } else { "false" });
+    }
+}
+macro_rules! __kayo_impl_json_num {
+    ($($t:ty),*) => {$(
+        impl KayoJson for $t {
+            fn kayo_json(&self, out: &mut alloc::string::String) {
+                use core::fmt::Write as _;
+                let _ = write!(out, "{self}");
+            }
+        }
+    )*};
+}
+__kayo_impl_json_num!(u8, u16, u32, u64, i32, i64);
+impl KayoJson for u128 {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        use core::fmt::Write as _;
+        if *self <= u128::from(u64::MAX) {
+            let _ = write!(out, "{self}");
+        } else {
+            out.push('"');
+            let _ = write!(out, "{self}");
+            out.push('"');
+        }
+    }
+}
+impl KayoJson for i128 {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        use core::fmt::Write as _;
+        if (*self >= i128::from(i64::MIN) && *self <= i128::from(i64::MAX))
+            || (*self >= 0 && *self <= i128::from(u64::MAX))
+        {
+            let _ = write!(out, "{self}");
+        } else {
+            out.push('"');
+            let _ = write!(out, "{self}");
+            out.push('"');
+        }
+    }
+}
+impl KayoJson for KayoInt {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        let s = format!("{self}");
+        if s.parse::<i64>().is_ok() || s.parse::<u64>().is_ok() {
+            out.push_str(&s);
+        } else {
+            __kayo_json_escape_str(&s, out);
+        }
+    }
+}
+impl KayoJson for str {
+    fn kayo_json(&self, out: &mut alloc::string::String) { __kayo_json_escape_str(self, out); }
+    fn __kayo_json_key_str(&self) -> Option<&str> { Some(self) }
+}
+impl KayoJson for &str {
+    fn kayo_json(&self, out: &mut alloc::string::String) { __kayo_json_escape_str(self, out); }
+    fn __kayo_json_key_str(&self) -> Option<&str> { Some(self) }
+}
+impl KayoJson for String {
+    fn kayo_json(&self, out: &mut alloc::string::String) { __kayo_json_escape_str(self, out); }
+    fn __kayo_json_key_str(&self) -> Option<&str> { Some(self.as_str()) }
+}
+impl<T: KayoJson> KayoJson for Box<T> {
+    fn kayo_json(&self, out: &mut alloc::string::String) { (**self).kayo_json(out); }
+    fn __kayo_json_key_str(&self) -> Option<&str> { (**self).__kayo_json_key_str() }
+}
+impl<T: KayoJson> KayoJson for alloc::sync::Arc<T> {
+    fn kayo_json(&self, out: &mut alloc::string::String) { (**self).kayo_json(out); }
+    fn __kayo_json_key_str(&self) -> Option<&str> { (**self).__kayo_json_key_str() }
+}
+impl<T: KayoJson> KayoJson for Option<T> {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        match self {
+            Some(v) => v.kayo_json(out),
+            None => out.push_str("null"),
+        }
+    }
+}
+impl<T: KayoJson, E: KayoJson> KayoJson for Result<T, E> {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        match self {
+            Ok(v) => {
+                out.push_str("{\"Ok\":");
+                v.kayo_json(out);
+                out.push('}');
+            }
+            Err(e) => {
+                out.push_str("{\"Err\":");
+                e.kayo_json(out);
+                out.push('}');
+            }
+        }
+    }
+}
+impl<A: KayoJson, B: KayoJson> KayoJson for (A, B) {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        out.push('[');
+        self.0.kayo_json(out);
+        out.push(',');
+        self.1.kayo_json(out);
+        out.push(']');
+    }
+}
+impl<T: KayoJson> KayoJson for Vec<T> {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        out.push('[');
+        for (i, item) in self.iter().enumerate() {
+            if i != 0 { out.push(','); }
+            item.kayo_json(out);
+        }
+        out.push(']');
+    }
+}
+impl<T: KayoJson + KayoCanon> KayoJson for BTreeSet<T> {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        out.push('[');
+        for (i, item) in __kayo_set_elements(self).enumerate() {
+            if i != 0 { out.push(','); }
+            item.kayo_json(out);
+        }
+        out.push(']');
+    }
+}
+impl<K: KayoJson + KayoCanon, V: KayoJson> KayoJson for BTreeMap<K, V> {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        if self.keys().all(|k| k.__kayo_json_key_str().is_some()) {
+            out.push('{');
+            for (i, (k, v)) in __kayo_map_entries(self).enumerate() {
+                if i != 0 { out.push(','); }
+                if let Some(ks) = k.__kayo_json_key_str() {
+                    __kayo_json_escape_str(ks, out);
+                    out.push(':');
+                    v.kayo_json(out);
+                }
+            }
+            out.push('}');
+        } else {
+            out.push('[');
+            for (i, (k, v)) in __kayo_map_entries(self).enumerate() {
+                if i != 0 { out.push(','); }
+                out.push('[');
+                k.kayo_json(out);
+                out.push(',');
+                v.kayo_json(out);
+                out.push(']');
+            }
+            out.push(']');
+        }
     }
 }
 
@@ -971,9 +1194,40 @@ impl core::ops::BitAnd for KayoU256 { type Output = Self; fn bitand(self, r: Sel
 impl core::ops::BitOr for KayoU256 { type Output = Self; fn bitor(self, r: Self) -> Self { Self([self.0[0]|r.0[0], self.0[1]|r.0[1], self.0[2]|r.0[2], self.0[3]|r.0[3]]) } }
 impl core::ops::BitXor for KayoU256 { type Output = Self; fn bitxor(self, r: Self) -> Self { Self([self.0[0]^r.0[0], self.0[1]^r.0[1], self.0[2]^r.0[2], self.0[3]^r.0[3]]) } }
 impl KayoCanon for KayoU256 { fn kayo_canon(&self) -> String { format!("int({})", self.to_dec_string()) } }
+impl KayoJson for KayoU256 {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        out.push('"');
+        out.push_str(&self.to_dec_string());
+        out.push('"');
+    }
+}
 impl KayoMeasure for KayoU256 { fn kayo_measure(&self) -> KayoInt { KayoInt::from_words(self.0) } }
 impl KayoCanon for KayoF32 { fn kayo_canon(&self) -> String { format!("f32(0x{:08x})", self.to_bits()) } }
+impl KayoJson for KayoF32 {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        let v = f64::from(f32::from_bits(self.to_bits()));
+        if v.is_finite() {
+            use core::fmt::Write as _;
+            let _ = write!(out, "{v:?}");
+        } else {
+            let s = format!("{v}");
+            __kayo_json_escape_str(&s, out);
+        }
+    }
+}
 impl KayoCanon for KayoF64 { fn kayo_canon(&self) -> String { format!("f64(0x{:016x})", self.to_bits()) } }
+impl KayoJson for KayoF64 {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        let v = f64::from_bits(self.to_bits());
+        if v.is_finite() {
+            use core::fmt::Write as _;
+            let _ = write!(out, "{v:?}");
+        } else {
+            let s = format!("{v}");
+            __kayo_json_escape_str(&s, out);
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct KayoBytes(pub Vec<u8>);
@@ -981,6 +1235,16 @@ impl KayoCanon for KayoBytes {
     fn kayo_canon(&self) -> String {
         let parts: Vec<String> = self.0.iter().map(|b| format!("{b}")).collect();
         format!("bytes([{}])", parts.join(", "))
+    }
+}
+impl KayoJson for KayoBytes {
+    fn kayo_json(&self, out: &mut alloc::string::String) {
+        out.push('[');
+        for (i, b) in self.0.iter().enumerate() {
+            if i != 0 { out.push(','); }
+            b.kayo_json(out);
+        }
+        out.push(']');
     }
 }
 
@@ -1315,9 +1579,15 @@ fn __kayo_list_set<T>(mut v: Vec<T>, idx: u64, val: T) -> Vec<T> { if let Ok(i) 
 fn __kayo_list_take<T: Clone>(v: Vec<T>, n: u64) -> Vec<T> { let k = usize::try_from(n).unwrap_or(usize::MAX); v.into_iter().take(k).collect() }
 fn __kayo_list_drop<T: Clone>(v: Vec<T>, n: u64) -> Vec<T> { let k = usize::try_from(n).unwrap_or(usize::MAX); v.into_iter().skip(k).collect() }
 fn __kayo_list_reverse<T>(mut v: Vec<T>) -> Vec<T> { v.reverse(); v }
-fn __kayo_list_concat<T>(mut a: Vec<T>, mut b: Vec<T>) -> Vec<T> { a.append(&mut b); a }
+fn __kayo_concat_cap(a: usize, b: usize, cap: u64) -> Result<(), &'static str> {
+    match a.checked_add(b).and_then(|len| u64::try_from(len).ok()) {
+        Some(len) if len <= cap => Ok(()),
+        _ => Err(__KAYO_BYTES_ALLOC_LIMIT),
+    }
+}
+fn __kayo_list_concat<T>(mut a: Vec<T>, mut b: Vec<T>) -> Result<Vec<T>, &'static str> { __kayo_concat_cap(a.len(), b.len(), __KAYO_MAX_LIST_ALLOC)?; a.append(&mut b); Ok(a) }
 fn __kayo_to_str<T: core::fmt::Display>(v: T) -> String { format!("{v}") }
-fn __kayo_str_concat(mut a: String, b: String) -> String { a.push_str(&b); a }
+fn __kayo_str_concat(mut a: String, b: String) -> Result<String, &'static str> { __kayo_concat_cap(a.len(), b.len(), __KAYO_MAX_BYTES_ALLOC)?; a.push_str(&b); Ok(a) }
 fn __kayo_str_starts_with(a: &str, b: &str) -> bool { a.starts_with(b) }
 fn __kayo_str_ends_with(a: &str, b: &str) -> bool { a.ends_with(b) }
 fn __kayo_str_strip_prefix(a: &str, b: &str) -> Option<String> { a.strip_prefix(b).map(String::from) }
@@ -1356,7 +1626,7 @@ fn __kayo_bytes_slice(b: &KayoBytes, off: u64, len: u64) -> KayoBytes {
     let e = s.saturating_add(l).min(b.0.len());
     KayoBytes(b.0[s..e].to_vec())
 }
-fn __kayo_bytes_concat(mut a: KayoBytes, mut b: KayoBytes) -> KayoBytes { a.0.append(&mut b.0); a }
+fn __kayo_bytes_concat(mut a: KayoBytes, mut b: KayoBytes) -> Result<KayoBytes, &'static str> { __kayo_concat_cap(a.0.len(), b.0.len(), __KAYO_MAX_BYTES_ALLOC)?; a.0.append(&mut b.0); Ok(a) }
 fn __kayo_bytes_get(b: &KayoBytes, idx: u64) -> Option<u8> { usize::try_from(idx).ok().and_then(|i| b.0.get(i).copied()) }
 fn __kayo_bytes_get_or(b: &KayoBytes, idx: u64, def: u8) -> u8 { __kayo_bytes_get(b, idx).unwrap_or(def) }
 fn __kayo_bytes_zeros(n: u64) -> Result<KayoBytes, &'static str> {
@@ -1506,9 +1776,22 @@ fn emit_variant_order(out: &mut String, variants: &[VariantDecl]) {
     out.push_str("}\n}\n");
 }
 
+fn format_type_params_json_bounded(tps: &[String]) -> String {
+    if tps.is_empty() {
+        String::new()
+    } else {
+        let bs: Vec<String> = tps
+            .iter()
+            .map(|t| format!("{t}: KayoJson + KayoCanon"))
+            .collect();
+        format!("<{}>", bs.join(", "))
+    }
+}
+
 fn emit_struct(out: &mut String, s: &StructDecl) {
     let tps = format_type_params(&s.generic_param_names());
     let tps_b = format_type_params_bounded(&s.generic_param_names());
+    let tps_json = format_type_params_json_bounded(&s.generic_param_names());
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {}{tps} {{", s.name);
     for f in &s.fields {
@@ -1545,11 +1828,29 @@ fn emit_struct(out: &mut String, s: &StructDecl) {
         "    fn kayo_canon(&self) -> String {{ format!(\"struct({}{{{{{{}}}}}})\", {fields}) }}\n}}\n",
         s.name,
     );
+    let _ = writeln!(
+        out,
+        "impl{tps_json} KayoJson for {}{tps} {{\n    fn kayo_json(&self, out: &mut alloc::string::String) {{\n        out.push('{{');",
+        s.name
+    );
+    for (i, f) in sorted.iter().enumerate() {
+        if i != 0 {
+            out.push_str("        out.push(',');\n");
+        }
+        let _ = writeln!(
+            out,
+            "        __kayo_json_escape_str({:?}, out);\n        out.push(':');\n        self.{}.kayo_json(out);",
+            f.name,
+            bare_ident(&f.name)
+        );
+    }
+    out.push_str("        out.push('}');\n    }\n}\n\n");
 }
 
 fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
     let tps = format_type_params(&e.generic_param_names());
     let tps_b = format_type_params_bounded(&e.generic_param_names());
+    let tps_json = format_type_params_json_bounded(&e.generic_param_names());
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub enum {}{tps} {{", e.name);
     for v in &e.variants {
@@ -1610,6 +1911,7 @@ fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
         }
     }
     out.push_str("        }\n    }\n}\n\n");
+    emit_enum_json(out, e, &tps, &tps_json);
     let all_unit = e.generic_params.is_empty()
         && e.variants
             .iter()
@@ -1632,6 +1934,73 @@ fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
         }
         out.push_str("            _ => None,\n        }\n    }\n}\n\n");
     }
+}
+
+fn emit_enum_json(out: &mut String, e: &EnumDecl, tps: &str, tps_json: &str) {
+    let _ = writeln!(
+        out,
+        "impl{tps_json} KayoJson for {}{tps} {{\n    fn kayo_json(&self, __kayo_out: &mut alloc::string::String) {{\n        match self {{",
+        e.name
+    );
+    for v in &e.variants {
+        match &v.kind {
+            VariantKind::Unit => {
+                let _ = writeln!(
+                    out,
+                    "            Self::{} => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push('}}');\n            }}",
+                    v.name, e.name, v.name
+                );
+            }
+            VariantKind::Tuple(ts) => {
+                let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
+                let _ = writeln!(
+                    out,
+                    "            Self::{}({}) => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);",
+                    v.name,
+                    vars.join(", "),
+                    e.name,
+                    v.name
+                );
+                if !vars.is_empty() {
+                    out.push_str("                __kayo_out.push_str(\",\\\"args\\\":[\");\n");
+                    for (i, var) in vars.iter().enumerate() {
+                        if i != 0 {
+                            out.push_str("                __kayo_out.push(',');\n");
+                        }
+                        let _ = writeln!(out, "                {var}.kayo_json(__kayo_out);");
+                    }
+                    out.push_str("                __kayo_out.push(']');\n");
+                }
+                out.push_str("                __kayo_out.push('}');\n            }\n");
+            }
+            VariantKind::Struct(fs) => {
+                let mut sorted: Vec<&crate::lang::core_ir::FieldDecl> = fs.iter().collect();
+                sorted.sort_by(|a, b| a.name.cmp(&b.name));
+                let pats: Vec<String> = sorted.iter().map(|f| bare_ident(&f.name)).collect();
+                let _ = writeln!(
+                    out,
+                    "            Self::{} {{ {} }} => {{\n                __kayo_out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push_str(\",\\\"fields\\\":{{\");",
+                    v.name,
+                    pats.join(", "),
+                    e.name,
+                    v.name
+                );
+                for (i, f) in sorted.iter().enumerate() {
+                    if i != 0 {
+                        out.push_str("                __kayo_out.push(',');\n");
+                    }
+                    let _ = writeln!(
+                        out,
+                        "                __kayo_json_escape_str({:?}, __kayo_out);\n                __kayo_out.push(':');\n                {}.kayo_json(__kayo_out);",
+                        f.name,
+                        bare_ident(&f.name)
+                    );
+                }
+                out.push_str("                __kayo_out.push_str(\"}}\");\n            }\n");
+            }
+        }
+    }
+    out.push_str("        }\n    }\n}\n\n");
 }
 
 fn emit_enum_variant(out: &mut String, v: &VariantDecl, owner: &str, ctx: &TypeCtx) {
@@ -1895,11 +2264,11 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
             "    let mut __cov_tail = false;\n"
         };
         format!(
-            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{tail_flag}    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{tail_cov}{extra_body}    break {TAIL_LABEL} ({body});\n    }};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
+            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{tail_flag}    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{tail_cov}{extra_body}    break {TAIL_LABEL} ({body});\n    }};\n    core::mem::drop(__kayo_depth);\n    Ok(__kayo_ret)"
         )
     } else {
         format!(
-            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{extra_body}    let __kayo_ret: {ret} = {body};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
+            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{extra_body}    let __kayo_ret: {ret} = {body};\n    core::mem::drop(__kayo_depth);\n    Ok(__kayo_ret)"
         )
     }
 }
@@ -2072,7 +2441,7 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     );
 }
 
-fn emit_query(out: &mut String, q: &QueryDecl, ctx: &TypeCtx) {
+fn emit_query(out: &mut String, q: &QueryDecl, ctx: &TypeCtx, visibility: &str) {
     let mut params: Vec<String> = q
         .params
         .iter()
@@ -2091,7 +2460,7 @@ fn emit_query(out: &mut String, q: &QueryDecl, ctx: &TypeCtx) {
     let ret = rust_type(&q.ret_ty);
     let _ = writeln!(
         out,
-        "fn {qid}({}) -> Result<{ret}, &'static str> {{ Ok({body}) }}\n",
+        "{visibility}fn {qid}({}) -> Result<{ret}, &'static str> {{ Ok({body}) }}\n",
         params.join(", ")
     );
 }
@@ -2376,7 +2745,27 @@ fn emit_test_main(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
 
 #[cfg(test)]
 mod tests {
-    use super::{TypeCtx, emit_batch_native_lib, emit_law, emit_lib_rs};
+    use super::{
+        NATIVE_LIB_HEADER, TypeCtx, emit_batch_native_lib, emit_law, emit_lib_rs, emit_shard_lib,
+    };
+    use crate::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks};
+    use crate::lang::stdlib_pure::{BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, MAX_LIST_ALLOC};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn shard_hoists_crate_attributes_and_keeps_the_stub_gates_per_module() {
+        let core = crate::lang::elaborate_spec("const K: U8 = 1; test t { K }").expect("valid spec");
+        let lib = emit_lib_rs(&core, &core.semantic_digest);
+        let shard = emit_shard_lib(&[&lib, &lib]).expect("emitted libraries");
+        let (root, modules) = shard.split_once("pub mod __kayo_case_0 {").expect("first module");
+        assert!(root.starts_with("#![no_std]\n#![forbid(unsafe_code)]\n"), "{root}");
+        assert!(!modules.contains("#!["));
+        assert!(modules.contains("pub mod __kayo_case_1 {"));
+        assert_eq!(modules.matches("macro_rules! todo {").count(), 2);
+        assert_eq!(modules.matches("macro_rules! unimplemented {").count(), 2);
+        assert!(lib.starts_with(NATIVE_LIB_HEADER));
+        assert_eq!(emit_shard_lib(&[&lib, "fn main() {}"]), None);
+    }
 
     #[test]
     fn runs_law_is_vacuous_below_two_steps() {
@@ -2497,7 +2886,7 @@ mod tests {
                 "__v1_acc = __kayo_list_push(__v1_acc, ((*__v2_x)).clone());",
                 "fn __kayo_fn_extend(mut __v0_th: Theory, __v1_xs: &Vec<KayoInt>, ",
                 "let __t0_field = __kayo_list_push(__v2_acc.rules, ((*__v3_x)).clone()); Theory { rules: __t0_field, ..__v2_acc }",
-                "{ __v1_acc } else { __kayo_list_concat((__v1_acc).clone(), __v1_acc) }",
+                "{ __v1_acc } else { __kayo_list_concat((__v1_acc).clone(), __v1_acc)? }",
             ],
         );
     }
@@ -2584,5 +2973,145 @@ mod tests {
         assert!(out.contains("pub enum SubState"), "{out}");
         assert!(!out.contains("pub type SubState ="), "{out}");
         assert!(out.contains("pub fn resume("), "{out}");
+    }
+
+    fn outcomes(src: &str, leg: CompareLeg) -> Vec<CanonicalOutcome> {
+        let core = crate::lang::elaborate_spec(src).expect("valid spec");
+        let tests: Vec<_> = core.tests.iter().collect();
+        evaluate_core_leg_batch_with_hooks(leg, &core, &tests, &BTreeMap::new())
+    }
+
+    fn assert_parity(src: &str, expected: &[&str]) {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|value| CanonicalOutcome::Finished {
+                value: (*value).to_owned(),
+            })
+            .collect();
+        assert_eq!(outcomes(src, CompareLeg::CoreEval), expected, "CoreEval");
+        assert_eq!(outcomes(src, CompareLeg::Native), expected, "Native");
+    }
+
+    #[test]
+    fn variant_fields_named_out_do_not_shadow_the_json_buffer() {
+        assert_parity(
+            "enum E { V { out: U64 } }
+             fn get(e: E) -> U64 { match e { E::V { out } => out } }
+             test t { get(E::V { out: 7 }) }",
+            &["int(7)"],
+        );
+    }
+
+    #[test]
+    fn state_fields_named_out_do_not_shadow_the_json_buffer() {
+        assert_parity(
+            "machine M {
+                 states { Idle, Busy { out: U8 } }
+                 tapes { n: U8 }
+                 rule go: Idle -> Busy { out: 3 } { n: x => x + 1 }
+             }
+             test t { M::init({ n: 1 }).last.tapes.n }",
+            &["int(1)"],
+        );
+    }
+
+    #[test]
+    fn user_fn_named_drop_does_not_capture_the_depth_guard_release() {
+        assert_parity(
+            "#[decreases(n)] fn count(n: Int, acc: Int) -> Int { if n > 0 { count(n - 1, acc + 1) } else { acc } }
+             fn drop(x: U64) -> U64 { x + 1 }
+             test plain { drop(1) }
+             test tail { count(3, 0) }",
+            &["int(2)", "int(3)"],
+        );
+    }
+
+    #[test]
+    fn trace_operands_concatenate_as_step_lists() {
+        assert_parity(
+            "machine C { tapes { n: U64 } rule tick { n: x => x + 1 } where { requires x < 2; } }
+             query both(a: Trace<C>, b: Trace<C>) -> U64 { List::len(a ++ b) }
+             query twice(a: Trace<C>) -> U64 { List::len(a ++ a ++ a) }
+             query qualified(a: Trace<C>, b: Trace<C>) -> U64 { List::len(List::concat(a, b)) }
+             test t { both(C::run({ n: 0 }), C::init({ n: 0 })) }
+             test u { twice(C::run({ n: 0 })) }
+             test v { List::len(C::run({ n: 0 }) ++ C::run({ n: 1 })) }
+             test w { qualified(C::run({ n: 0 }), C::init({ n: 0 })) }",
+            &["int(4)", "int(9)", "int(5)", "int(4)"],
+        );
+    }
+
+    #[test]
+    fn tuple_state_patterns_type_their_integer_literals() {
+        assert_parity(
+            "machine M {
+                 states { Start, Ready(U8) }
+                 tapes { n: U8 }
+                 rule go: Start -> Ready(3) { n: x => x + 1 }
+             }
+             query at(t: Trace<M>) -> U8 {
+                 match t.last.state { M::Ready(2) => 20, M::Ready(3) => 30, _ => 0 }
+             }
+             test t { at(M::run({ n: 1 })) }",
+            &["int(30)"],
+        );
+    }
+
+    #[test]
+    fn trace_equality_ignores_the_installed_hooks() {
+        assert_parity(
+            "effect Crypto { fn hash(x: U64) -> U64; }
+             machine C [Crypto] { tapes { h: U64 } rule mix() { h: x => Crypto::hash(x) } }
+             query same(a: Trace<C>, b: Trace<C>) -> Bool { a == b }
+             test hooks {
+                 same(C::init({ h: 1 }) with { Crypto::hash(1) => 20 }, C::init({ h: 1 }) with { Crypto::hash(1) => 30 })
+             }
+             test steps { same(C::init({ h: 1 }), C::init({ h: 2 })) }",
+            &["bool(true)", "bool(false)"],
+        );
+    }
+
+    #[test]
+    fn concatenation_over_the_allocation_cap_is_incomplete() {
+        let over = CanonicalOutcome::Incomplete {
+            reason: BYTES_ALLOC_LIMIT_REASON.to_owned(),
+        };
+        let cap = MAX_BYTES_ALLOC;
+        let doublings = |cap: usize| (cap + 1).next_power_of_two().ilog2();
+        let bytes = doublings(cap);
+        let src = format!(
+            r#"#[decreases(n)] fn dbl(n: Int, s: Str) -> Str requires n >= 0 {{ if n == 0 {{ s }} else {{ dbl(n - 1, s ++ s) }} }}
+             #[decreases(n)] fn qdbl(n: Int, s: Str) -> Str requires n >= 0 {{ if n == 0 {{ s }} else {{ qdbl(n - 1, Str::concat(s, s)) }} }}
+             fn half() -> Bytes {{ Bytes::zeros({half}) }}
+             test bytes_at_cap {{ Bytes::len(half() ++ half()) }}
+             test bytes_op {{ Bytes::len(half() ++ half() ++ Bytes::zeros(1)) }}
+             test bytes_fn {{ Bytes::len(Bytes::concat(Bytes::zeros({cap}), Bytes::zeros(1))) }}
+             test str_at_cap {{ Str::len(dbl({at}, "a")) }}
+             test str_op {{ Str::len(dbl({bytes}, "a")) }}
+             test str_fn {{ Str::len(qdbl({bytes}, "a")) }}"#,
+            half = cap / 2,
+            at = bytes - 1,
+        );
+        let at_cap = CanonicalOutcome::Finished {
+            value: format!("int({cap})"),
+        };
+        let expected = [&at_cap, &over, &over, &at_cap, &over, &over].map(Clone::clone);
+        assert_eq!(outcomes(&src, CompareLeg::CoreEval), expected);
+        assert_eq!(outcomes(&src, CompareLeg::Native), expected);
+
+        let lists = doublings(MAX_LIST_ALLOC);
+        let src = format!(
+            "#[decreases(n)] fn dbl(n: Int, s: List<Bool>) -> List<Bool> requires n >= 0 {{ if n == 0 {{ s }} else {{ dbl(n - 1, s ++ s) }} }}
+             #[decreases(n)] fn qdbl(n: Int, s: List<Bool>) -> List<Bool> requires n >= 0 {{ if n == 0 {{ s }} else {{ qdbl(n - 1, List::concat(s, s)) }} }}
+             test small {{ List::len(dbl(3, [true])) }}
+             test op {{ List::len(dbl({lists}, [true])) }}
+             test qualified {{ List::len(qdbl({lists}, [true])) }}"
+        );
+        let small = CanonicalOutcome::Finished {
+            value: "int(8)".to_owned(),
+        };
+        let expected = [&small, &over, &over].map(Clone::clone);
+        assert_eq!(outcomes(&src, CompareLeg::CoreEval), expected);
+        assert_eq!(outcomes(&src, CompareLeg::Native), expected);
     }
 }

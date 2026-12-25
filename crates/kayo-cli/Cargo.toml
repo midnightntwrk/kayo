@@ -24,6 +24,7 @@ embedded-k-prelude = [
 wasm-hooks = [
   "kayo-hooks/wasm-components",
   "kayo-symbolic/wasm-hooks",
+  "kayo-lang-verify/wasm-hooks",
   "kayo-dsl/wasm-hooks",
   "kayo-flow-adapters?/wasm-hooks",
 ]

@@ -8,6 +8,7 @@ use super::{
     Boundary, Env, EvalFlow, EvalOutcome, NormativeLimits, StepFlow, StepResult, Val,
     WasmHookRuntime, World, closed_program, function_world_with_limits, outcome_at, with_mode,
 };
+use crate::lang::val::{CtorStructVal, CtorVal, StepVal};
 use crate::lang::val::ListVal;
 use crate::lang::core_ir::CoreMachine;
 use crate::lang::core_ir::{
@@ -129,6 +130,12 @@ impl MachineTraceRecorder {
         }
     }
 
+    /// Constructs a trace recorder from already-recorded steps and termination reason.
+    #[must_use]
+    pub const fn from_parts(steps: Vec<StepTraceEntry>, end: TraceEnd) -> Self {
+        Self { steps, end }
+    }
+
     /// Completed steps, starting with the initial state.
     #[must_use]
     pub fn steps(&self) -> &[StepTraceEntry] {
@@ -152,20 +159,15 @@ fn record_actions(
     let Some(&m) = w.machines.get(machine) else {
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
-    if tapes.len() != m.tapes.len() || m.tapes.iter().any(|t| !tapes.contains_key(&t.name)) {
-        return EvalFlow::Refused("tape-initializer-mismatch".to_owned());
+    if let Err(flow) = coerce_tapes(m, &mut tapes) {
+        return flow;
     }
-    for t in &m.tapes {
-        if let Some(v) = tapes.remove(&t.name) {
-            tapes.insert(t.name.clone(), coerce_type(&t.ty, v));
-        }
-    }
-    let mut last = Val::Step {
+    let mut last = Val::step(StepVal {
         machine: m.name.clone(),
         tapes,
-        state: Box::new(init_machine_state(m, &w.program.machines)),
-        event: Box::new(Val::None),
-    };
+        state: init_machine_state(m, &w.program.machines),
+        event: Val::None,
+    });
     record_step(
         steps,
         FiredRule {
@@ -176,9 +178,10 @@ fn record_actions(
     );
     let caller = Env::new();
     for action in actions {
-        let Val::Step { tapes, state, .. } = &last else {
+        let Val::Step(step) = &last else {
             return EvalFlow::Refused("invalid-trace-method".to_owned());
         };
+        let StepVal { tapes, state, .. } = &**step;
         last = match action {
             TraceAction::Invoke { rule, args } => {
                 let mut fired = FiredRule::default();
@@ -205,7 +208,7 @@ fn record_actions(
                     w,
                 };
                 let trace = ListVal::from(vec![last.clone()]);
-                match machine_loop(&site, tapes.clone(), (**state).clone(), trace, Some(steps)) {
+                match machine_loop(&site, tapes.clone(), state.clone(), trace, Some(steps)) {
                     EvalFlow::Ok(Val::List(trace)) => match trace.last() {
                         Some(step) => step.clone(),
                         None => return EvalFlow::Refused("invalid-trace-method".to_owned()),
@@ -218,6 +221,22 @@ fn record_actions(
     EvalFlow::Ok(last)
 }
 
+/// Coerces `tapes` to the tape types of `m`; refuses a missing or an unknown tape.
+pub(super) fn coerce_tapes(
+    m: &CoreMachine,
+    tapes: &mut BTreeMap<String, Val>,
+) -> Result<(), EvalFlow> {
+    if tapes.len() != m.tapes.len() || m.tapes.iter().any(|t| !tapes.contains_key(&t.name)) {
+        return Err(EvalFlow::Refused("tape-initializer-mismatch".to_owned()));
+    }
+    for t in &m.tapes {
+        if let Some(v) = tapes.remove(&t.name) {
+            tapes.insert(t.name.clone(), coerce_type(&t.ty, v));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct FiredRule {
     name: String,
@@ -226,10 +245,7 @@ struct FiredRule {
 
 fn record_step(steps: &mut Vec<StepTraceEntry>, fired: FiredRule, state_after: &Val) {
     let emitted_events = match state_after {
-        Val::Step { event, .. } => match event.as_ref() {
-            Val::Some(event) => vec![(**event).clone()],
-            _ => Vec::new(),
-        },
+        Val::Step(step) => emitted_events(&step.event),
         _ => Vec::new(),
     };
     steps.push(StepTraceEntry {
@@ -241,13 +257,20 @@ fn record_step(steps: &mut Vec<StepTraceEntry>, fired: FiredRule, state_after: &
     });
 }
 
-fn step_val(m: &CoreMachine, tapes: BTreeMap<String, Val>, state: Val, event: Val) -> Val {
-    Val::Step {
+pub(super) fn emitted_events(event: &Val) -> Vec<Val> {
+    match event {
+        Val::Some(event) => vec![(**event).clone()],
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn step_val(m: &CoreMachine, tapes: BTreeMap<String, Val>, state: Val, event: Val) -> Val {
+    Val::step(StepVal {
         machine: m.name.clone(),
         tapes,
-        state: Box::new(state),
-        event: Box::new(event),
-    }
+        state,
+        event,
+    })
 }
 
 struct RunSite<'a, 'p> {
@@ -261,7 +284,7 @@ struct RunSite<'a, 'p> {
 /// Initial state of `m`: the first state of its [`CoreMachine::state_enum`], or `()` when stateless.
 pub(super) fn init_machine_state(m: &CoreMachine, machines: &[CoreMachine]) -> Val {
     match m.states.first() {
-        Some(v) => Val::Ctor(m.state_enum(machines).to_owned(), v.name.clone(), Vec::new()),
+        Some(v) => Val::ctor(m.state_enum(machines).to_owned(), v.name.clone(), Vec::new()),
         None => Val::Unit,
     }
 }
@@ -425,7 +448,7 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
         (Pat::Float(crate::lang::core_ir::FloatWidth::F64, bits), Val::F64(x)) => {
             x.to_bits() == *bits
         }
-        (Pat::Str(s1), Val::Str(s2)) => s1 == s2,
+        (Pat::Str(s1), Val::Str(s2)) => *s1 == **s2,
         (Pat::Some(p), Val::Some(v)) | (Pat::Ok(p), Val::Ok(v)) | (Pat::Err(p), Val::Err(v)) => {
             pat_quick_matches(p, v)
         }
@@ -439,8 +462,9 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
                 args: ps,
                 ..
             },
-            Val::Ctor(e2, v2, vs),
+            Val::Ctor(cv),
         ) => {
+            let CtorVal { enum_name: e2, variant: v2, args: vs } = &**cv;
             e1 == e2
                 && v1 == v2
                 && ps.len() == vs.len()
@@ -453,8 +477,9 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
                 fields: fps,
                 ..
             },
-            Val::CtorStruct(e2, v2, map),
+            Val::CtorStruct(csv),
         ) => {
+            let CtorStructVal { enum_name: e2, variant: v2, fields: map } = &**csv;
             e1 == e2
                 && v1 == v2
                 && fps.iter().all(|fp| match fp {
@@ -613,15 +638,20 @@ fn fire_input_rule(
 pub(super) fn match_state_pat(sp: &StatePat, mname: &str, cur_st: &Val, env: &mut Env) -> bool {
     let m = env.mark();
     let ok = match (sp, cur_st) {
-        (StatePat::Unit(s), Val::Ctor(m2, s2, vs)) => mname == m2 && s == s2 && vs.is_empty(),
-        (StatePat::Tuple(s, ps), Val::Ctor(m2, s2, vs))
-            if mname == m2 && s == s2 && ps.len() == vs.len() =>
+        (StatePat::Unit(s), Val::Ctor(cv)) => {
+            let CtorVal { enum_name: m2, variant: s2, args: vs } = &**cv;
+            mname == m2 && s == s2 && vs.is_empty()
+        }
+        (StatePat::Tuple(s, ps), Val::Ctor(cv))
+            if *mname == cv.enum_name && s == &cv.variant && ps.len() == cv.args.len() =>
         {
+            let vs = &cv.args;
             ps.iter()
                 .zip(vs)
                 .all(|(p, v)| match_into(p, v, env, Scope::All, None, None))
         }
-        (StatePat::Struct(s, fps), Val::CtorStruct(m2, s2, fm)) if mname == m2 && s == s2 => {
+        (StatePat::Struct(s, fps), Val::CtorStruct(csv)) if *mname == csv.enum_name && s == &csv.variant => {
+            let fm = &csv.fields;
             match_field_pats(fps, fm, env, Scope::All)
         }
         _ => false,
@@ -655,7 +685,7 @@ pub(super) fn eval_state_expr(
     match se {
         Expr::QualCall {
             op: s, args: None, ..
-        } => EvalFlow::Ok(Val::Ctor(state_enum.to_owned(), s.clone(), Vec::new())),
+        } => EvalFlow::Ok(Val::ctor(state_enum, s.clone(), Vec::new())),
         Expr::QualCall {
             op: s,
             args: Some(es),
@@ -668,7 +698,7 @@ pub(super) fn eval_state_expr(
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::Ctor(state_enum.to_owned(), s.clone(), vs))
+            EvalFlow::Ok(Val::ctor(state_enum, s.clone(), vs))
         }
         Expr::CtorStruct {
             variant: s, fields, ..
@@ -686,7 +716,7 @@ pub(super) fn eval_state_expr(
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::CtorStruct(state_enum.to_owned(), s.clone(), fm))
+            EvalFlow::Ok(Val::ctor_struct(state_enum, s.clone(), fm))
         }
         Expr::If {
             cond,
@@ -893,9 +923,10 @@ pub(super) fn try_one_rule(
         }
     }
 
+    let mut returned = None;
     if let Some(ret) = &rule.ret_expr {
         match eval_expr(ret, world, &mut env) {
-            EvalFlow::Ok(_) => {}
+            EvalFlow::Ok(v) => returned = Some(v),
             EvalFlow::PropNone => return StepFlow::Stuck,
             EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
             EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
@@ -943,6 +974,7 @@ pub(super) fn try_one_rule(
         state: next_st,
         event: emitted,
         fired_rule_id,
+        returned,
     }))
 }
 

@@ -2,7 +2,8 @@
 
 use super::parse_program;
 use crate::lang::ast::{
-    BinOp, ConstNatExpr, Expr, GenericParam, IfaceKind, LawBody, Program, TopItem, TypeExpr,
+    BinOp, ConstNatExpr, CrashClause, CrashRuleRef, Expr, GenericParam, IfaceKind, LawBody,
+    Program, TopItem, TypeExpr,
 };
 
 /// Vignette A: selective cross-package import + `use law_group` + `using ... except`.
@@ -340,6 +341,158 @@ fn contextual_refinement_field_names_stay_ordinary_identifiers() {
     assert!(matches!(&r.map_expr, Some(Expr::Var(n, _)) if n == "map"));
     assert_eq!(r.allow_undef, ["div_zero"]);
     assert!(r.observes.is_empty());
+}
+
+fn crash_clause(body: &str) -> CrashClause {
+    let prog = parse(&format!(
+        "refinement R : A => B {{ map = m; crash = {{ {body} }}; }}"
+    ));
+    let TopItem::Refinement(r) = &prog.items[0] else {
+        panic!("expected refinement");
+    };
+    r.crash.clone().expect("crash clause")
+}
+
+fn crash_refs(refs: &[CrashRuleRef]) -> Vec<(&str, &str)> {
+    refs.iter()
+        .map(|r| (r.tape.as_str(), r.rule.as_str()))
+        .collect()
+}
+
+#[test]
+fn contextual_crash_names_stay_ordinary_identifiers() {
+    let prog = parse(
+        "struct S { crash: U8, persist: U8, faults: U8, barrier: U8, reboot: U8 }\n\
+         fn crash(persist: U8, faults: U8) -> U8 { let barrier = persist; let reboot = faults; let crash = barrier; reboot }\n\
+         machine persist { tapes { crash: U8, faults: U8 } states { reboot } rule barrier() { crash: x => x } }\n\
+         refinement crash : persist => reboot { observes = { crash, persist, faults, barrier, reboot }; map = crash; }",
+    );
+    let TopItem::Struct(s) = &prog.items[0] else {
+        panic!("expected struct");
+    };
+    let fields: Vec<_> = s.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(fields, ["crash", "persist", "faults", "barrier", "reboot"]);
+    let TopItem::Refinement(r) = &prog.items[3] else {
+        panic!("expected refinement");
+    };
+    assert_eq!(r.name, "crash");
+    assert_eq!(r.observes, fields);
+    assert!(r.crash.is_none());
+
+    let c = crash_clause("persist = persist.crash; reboot = reboot;");
+    assert_eq!(crash_refs(&c.persist), [("persist", "crash")]);
+    assert_eq!(c.reboot.as_deref(), Some("reboot"));
+}
+
+#[test]
+fn crash_clause_parses_single_and_set_fields_in_any_order() {
+    let c = crash_clause(
+        "persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; reboot = Scan;",
+    );
+    assert_eq!(crash_refs(&c.persist), [("disk", "power_loss")]);
+    assert_eq!(crash_refs(&c.faults), [("disk", "crash_faults")]);
+    assert_eq!(crash_refs(&c.barrier), [("disk", "sync_all")]);
+    assert_eq!(c.reboot.as_deref(), Some("Scan"));
+
+    let c = crash_clause("faults = { b.f }; persist = { a.power_loss, b.power_loss, }");
+    assert_eq!(
+        crash_refs(&c.persist),
+        [("a", "power_loss"), ("b", "power_loss")]
+    );
+    assert_eq!(crash_refs(&c.faults), [("b", "f")]);
+    assert!(c.barrier.is_empty() && c.reboot.is_none());
+
+    assert_eq!(
+        crash_refs(&crash_clause("persist = d.p").persist),
+        crash_refs(&crash_clause("persist = { d.p }").persist)
+    );
+    assert!(crash_clause("persist = {};").persist.is_empty());
+}
+
+#[test]
+fn crash_refs_accept_contextual_keyword_tape_names() {
+    for tape in ["left", "right", "tapes", "states", "rule", "machine"] {
+        let prog = parse(&format!(
+            "machine Wal {{ tapes {{ {tape}: Disk }} }}\n\
+             refinement R : Wal => Kv {{ crash = {{ persist = {tape}.power_loss; faults = {{ {tape}.cuts }}; }}; }}"
+        ));
+        let TopItem::Refinement(r) = &prog.items[1] else {
+            panic!("expected refinement");
+        };
+        let c = r.crash.as_ref().expect("crash clause");
+        assert_eq!(crash_refs(&c.persist), [(tape, "power_loss")]);
+        assert_eq!(crash_refs(&c.faults), [(tape, "cuts")]);
+    }
+    assert!(parse_program("refinement R : A => B { crash = { persist = d.left; }; }").is_err());
+}
+
+#[test]
+fn malformed_crash_clauses_are_refused() {
+    for (body, needle) in [
+        ("crash = { };", "missing crash field `persist`"),
+        ("crash = { reboot = S; };", "missing crash field `persist`"),
+        (
+            "crash = { persist = d.p; persist = d.p; };",
+            "duplicate crash field `persist`",
+        ),
+        (
+            "crash = { persist = d.p; faults = d.f; faults = d.f; };",
+            "duplicate crash field `faults`",
+        ),
+        (
+            "crash = { persist = d.p; barrier = d.b; barrier = d.b; };",
+            "duplicate crash field `barrier`",
+        ),
+        (
+            "crash = { persist = d.p; reboot = S; reboot = S; };",
+            "duplicate crash field `reboot`",
+        ),
+        (
+            "crash = { persist = d.p; map = m; };",
+            "unknown crash field `map`",
+        ),
+        (
+            "crash = { persist = d.p; }; crash = { persist = d.p; };",
+            "duplicate refinement field `crash`",
+        ),
+        ("persist = d.p;", "unknown refinement field `persist`"),
+        ("crash = { persist = d; };", "expected `.`"),
+        ("crash = { persist = d.p reboot = S; };", "expected `}`"),
+        ("crash = { persist = d.p; }", "expected `;`"),
+        ("crash = { persist = d.p;", "expected"),
+    ] {
+        let err = parse_err(&format!("refinement R : A => B {{ {body} }}"));
+        assert!(
+            err.contains(needle),
+            "`{body}`: expected `{needle}` in `{err}`"
+        );
+    }
+}
+
+#[test]
+fn crash_clause_changes_the_surface_digest() {
+    let digest = |fields: &str| {
+        crate::lang::hash::canon_surface(&parse(&format!(
+            "refinement R : A => B {{ map = m; {fields} }}"
+        )))
+    };
+    let digests: std::collections::BTreeSet<String> = [
+        "",
+        "crash = { persist = d.p; };",
+        "crash = { persist = d.q; };",
+        "crash = { persist = e.p; };",
+        "crash = { persist = d.p; faults = d.f; };",
+        "crash = { persist = d.p; barrier = d.f; };",
+        "crash = { persist = d.p; reboot = S; };",
+    ]
+    .iter()
+    .map(|f| digest(f).to_string())
+    .collect();
+    assert_eq!(digests.len(), 7);
+    assert_eq!(
+        digest("crash = { persist = d.p; };"),
+        digest("crash = { persist = { d.p } };")
+    );
 }
 
 #[test]
@@ -896,5 +1049,27 @@ fn machine_state_types_parse_and_format_canonically() {
     assert_eq!(crate::lang::fmt::format_source(&once).expect("reformats"), once);
     for ty in ["Conn::{}", "Conn::{,}", "Conn::A::B", "U8::A", "Conn::"] {
         assert!(parse_program(&format!("fn f(c: {ty}) -> Int {{ 1 }}")).is_err(), "{ty}");
+    }
+}
+
+#[test]
+fn crash_clause_formats_canonically_and_idempotently() {
+    for (src, want) in [
+        (
+            "refinement R:A=>B{map=m;crash={persist=disk.power_loss;faults=disk . crash_faults;barrier=disk.sync_all;reboot=Scan;};}",
+            "refinement R : A => B {\n    map = m;\n    crash = {\n        persist = disk.power_loss;\n        faults = disk.crash_faults;\n        barrier = disk.sync_all;\n        reboot = Scan;\n    };\n}\n",
+        ),
+        (
+            "refinement R:A=>B{crash={persist={a.p,b.p};reboot=S};}",
+            "refinement R : A => B {\n    crash = {\n        persist = { a.p, b.p };\n        reboot = S\n    };\n}\n",
+        ),
+    ] {
+        let once = crate::lang::fmt::format_source(src).expect("formats");
+        assert_eq!(once, want);
+        assert_eq!(crate::lang::fmt::format_source(&once).expect("reformats"), once);
+        assert_eq!(
+            crate::lang::hash::canon_surface(&parse(src)),
+            crate::lang::hash::canon_surface(&parse(&once))
+        );
     }
 }

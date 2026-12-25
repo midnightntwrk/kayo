@@ -16,17 +16,17 @@ use std::{collections::BTreeMap, fs, path::Path};
 const SEMANTICS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../semantics");
 
 fn hosted(spec: &CoreProgram, name: &str, input: &str) -> EvalOutcome {
-    eval_fn_with_coverage(spec, name, vec![Val::Str(input.into())], &BTreeMap::new()).0
+    eval_fn_with_coverage(spec, name, vec![Val::str(input)], &BTreeMap::new()).0
 }
 
 fn compare(ir: &CoreProgram, surface: &CoreProgram, src: &str) -> String {
     let core = elaborate_spec(src).expect("pure program");
     let dump = dump_pure_core(&core).expect("pure core");
     let expected = EvalOutcome::Finished(match eval_program(&core) {
-        EvalOutcome::Finished(v) => Val::Ok(Box::new(Val::Str(canonicalize_val_for(&v, Some(&core))))),
-        EvalOutcome::Refused(reason) => Val::Err(Box::new(Val::Str(reason))),
+        EvalOutcome::Finished(v) => Val::Ok(Box::new(Val::str(canonicalize_val_for(&v, Some(&core))))),
+        EvalOutcome::Refused(reason) => Val::Err(Box::new(Val::str(reason))),
         EvalOutcome::Incomplete { reason } => {
-            Val::Err(Box::new(Val::Str(format!("incomplete:{reason}"))))
+            Val::Err(Box::new(Val::str(format!("incomplete:{reason}"))))
         }
     });
     assert_eq!(
@@ -112,7 +112,7 @@ fn pinned_dumps_are_live() {
                     other => panic!("unexpected ok payload for {}: {other:?}", case.id),
                 },
                 EvalOutcome::Finished(Val::Err(v)) => match *v {
-                    Val::Str(s) if s.starts_with("incomplete:") => s,
+                    Val::Str(s) if s.starts_with("incomplete:") => s.to_string(),
                     Val::Str(s) => format!("refused:{s}"),
                     other => panic!("unexpected err payload for {}: {other:?}", case.id),
                 },
@@ -134,7 +134,7 @@ fn pinned_dumps_are_live() {
         {
             assert_eq!(
                 hosted(&surface, "check_kayo_source", &src),
-                EvalOutcome::Finished(Val::Ok(Box::new(Val::Str("ok".into())))),
+                EvalOutcome::Finished(Val::Ok(Box::new(Val::str("ok")))),
                 "{}",
                 case.id
             );

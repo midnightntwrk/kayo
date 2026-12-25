@@ -1,0 +1,200 @@
+Str("")
+Str(
+    "",
+)
+str("")
+str("")
+6869268aef27e006
+Str("a\tb")
+Str(
+    "a\tb",
+)
+str("a\tb")
+str("a\tb")
+96a409efc7fd9cbb
+Str("b")
+Str(
+    "b",
+)
+str("b")
+str("b")
+4fd2d62ac90233ec
+Set({})
+Set(
+    {},
+)
+set({})
+set({})
+3320836f0f85648b
+Set({Bool(true), Str("k"), None})
+Set(
+    {
+        Bool(
+            true,
+        ),
+        Str(
+            "k",
+        ),
+        None,
+    },
+)
+set({bool(true), str("k"), none})
+set({bool(true), str("k"), none})
+198630ab7a305b9f
+Struct("S", {})
+Struct(
+    "S",
+    {},
+)
+struct(S{})
+struct(S{})
+ed8c503fe91d1684
+Struct("S", {"a": Int(U8, 7), "b": Str("x\"y\n")})
+Struct(
+    "S",
+    {
+        "a": Int(
+            U8,
+            7,
+        ),
+        "b": Str(
+            "x\"y\n",
+        ),
+    },
+)
+struct(S{a: int(7), b: str("x\"y\n")})
+struct(S{a: u8(7), b: str("x\"y\n")})
+a279160ebdc81c7d
+Struct("T", {})
+Struct(
+    "T",
+    {},
+)
+struct(T{})
+struct(T{})
+c6af455fc904e2f0
+Ctor("E", "A", [])
+Ctor(
+    "E",
+    "A",
+    [],
+)
+ctor(E::A)
+ctor(E::A)
+4085146f1bcfa25f
+Ctor("E", "A", [Unit, Set({Bool(true), Str("k"), None})])
+Ctor(
+    "E",
+    "A",
+    [
+        Unit,
+        Set(
+            {
+                Bool(
+                    true,
+                ),
+                Str(
+                    "k",
+                ),
+                None,
+            },
+        ),
+    ],
+)
+ctor(E::A(unit, set({bool(true), str("k"), none})))
+ctor(E::A(unit, set({bool(true), str("k"), none})))
+6db7b0f52c34e115
+Ctor("E", "B", [])
+Ctor(
+    "E",
+    "B",
+    [],
+)
+ctor(E::B)
+ctor(E::B)
+0d11f1e0d1013190
+CtorStruct("E", "A", {"a": Int(U8, 7), "b": Str("x\"y\n")})
+CtorStruct(
+    "E",
+    "A",
+    {
+        "a": Int(
+            U8,
+            7,
+        ),
+        "b": Str(
+            "x\"y\n",
+        ),
+    },
+)
+ctor_struct(E::A{a: int(7), b: str("x\"y\n")})
+ctor_struct(E::A{a: u8(7), b: str("x\"y\n")})
+6aa9dd8b1f1860cd
+CtorStruct("E", "C", {})
+CtorStruct(
+    "E",
+    "C",
+    {},
+)
+ctor_struct(E::C{})
+ctor_struct(E::C{})
+a8ea13007071b433
+Step { machine: "M", tapes: {"a": Int(U8, 7), "b": Str("x\"y\n")}, state: Unit, event: None }
+Step {
+    machine: "M",
+    tapes: {
+        "a": Int(
+            U8,
+            7,
+        ),
+        "b": Str(
+            "x\"y\n",
+        ),
+    },
+    state: Unit,
+    event: None,
+}
+step(M, state=unit, tapes={a: int(7), b: str("x\"y\n")}, event=none)
+step(M, state=unit, tapes={a: u8(7), b: str("x\"y\n")}, event=none)
+eb0a2a63bad32b6f
+Step { machine: "M", tapes: {"a": Int(U8, 7), "b": Str("x\"y\n")}, state: Ctor("M", "Go", []), event: Some(Str("e")) }
+Step {
+    machine: "M",
+    tapes: {
+        "a": Int(
+            U8,
+            7,
+        ),
+        "b": Str(
+            "x\"y\n",
+        ),
+    },
+    state: Ctor(
+        "M",
+        "Go",
+        [],
+    ),
+    event: Some(
+        Str(
+            "e",
+        ),
+    ),
+}
+step(M, state=ctor(M::Go), tapes={a: int(7), b: str("x\"y\n")}, event=some(str("e")))
+step(M, state=ctor(M::Go), tapes={a: u8(7), b: str("x\"y\n")}, event=some(str("e")))
+9aed0975edb4162f
+=<<<<<<<<<<<<<<
+>=<<<<<<<<<<<<<
+>>=<<<<<<<<<<<<
+>>>=<<<<<<<<<<<
+>>>>=<<<<<<<<<<
+>>>>>=<<<<<<<<<
+>>>>>>=<<<<<<<<
+>>>>>>>=<<<<<<<
+>>>>>>>>=<<<<<<
+>>>>>>>>>=<<<<<
+>>>>>>>>>>=<<<<
+>>>>>>>>>>>=<<<
+>>>>>>>>>>>>=<<
+>>>>>>>>>>>>>=<
+>>>>>>>>>>>>>>=

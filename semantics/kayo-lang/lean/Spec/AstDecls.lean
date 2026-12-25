@@ -378,10 +378,25 @@ end
 inductive KHookItem where
   | FnSig : (List KAttr) → String → (List KParam) → KType → KHookItem
   | Law : KLawDecl → KHookItem
+inductive KCrashRef where
+  | Ref : String → String → KCrashRef
+inductive KCrashRefs where
+  | One : KCrashRef → KCrashRefs
+  | Set : (List KCrashRef) → KCrashRefs
+inductive KCrashField where
+  | Persist : KCrashRefs → KCrashField
+  | Faults : KCrashRefs → KCrashField
+  | Barrier : KCrashRefs → KCrashField
+  | Reboot : String → KCrashField
+inductive KCrashFields where
+  | Nil : KCrashFields
+  | Single : KCrashField → KCrashFields
+  | Cons : KCrashField → KCrashFields → KCrashFields
 inductive KRefineField where
   | Map : KExpr → KRefineField
   | Observes : KIdList → KRefineField
   | AllowUndef : KIdList → KRefineField
+  | Crash : KCrashFields → KRefineField
 inductive KTopItem where
   | Import : String → KIdList → KTopItem
   | Const : String → KType → KExpr → KTopItem

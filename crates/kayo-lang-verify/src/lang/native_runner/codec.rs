@@ -10,12 +10,12 @@ use super::super::core_ir::{
 };
 use super::super::resolve::substitute;
 use super::super::u256::KayoU256;
-use super::super::val::{Val, mask_width};
+use super::super::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val, mask_width};
 use kayo_native_rt::{KayoF32, KayoF64, KayoInt};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Deepest value sent to a worker. One level nests at most two arrays, and the worker parser
 /// accepts 4096 of them.
@@ -70,7 +70,7 @@ fn encode_node(value: &Val) -> Value {
         Val::F32(x) => node("f32", [text(format!("{:08x}", x.to_bits()))]),
         Val::F64(x) => node("f64", [text(format!("{:016x}", x.to_bits()))]),
         Val::Bytes(bytes) => node("bytes", [text(hex(bytes))]),
-        Val::Str(s) => node("str", [text(s)]),
+        Val::Str(s) => node("str", [text(s.as_str())]),
         Val::Some(v) => node("some", [encode_node(v)]),
         Val::None => node("none", []),
         Val::Ok(v) => node("ok", [encode_node(v)]),
@@ -84,38 +84,43 @@ fn encode_node(value: &Val) -> Value {
                 .map(|(k, v)| Value::Array(vec![encode_node(k), encode_node(v)])),
         ),
         Val::Set(xs) => node("set", xs.iter().map(encode_node)),
-        Val::Struct(name, values) => {
+        Val::Struct(sv) => {
+            let StructVal { name, fields: values } = &**sv;
             node("struct", std::iter::once(text(name)).chain(fields(values)))
         }
-        Val::Ctor(owner, variant, args) => node(
-            "ctor",
-            [text(owner), text(variant)]
-                .into_iter()
-                .chain(args.iter().map(encode_node)),
-        ),
-        Val::CtorStruct(owner, variant, values) => node(
-            "ctor_struct",
-            [text(owner), text(variant)]
-                .into_iter()
-                .chain(fields(values)),
-        ),
-        Val::Step {
-            machine,
-            tapes,
-            state,
-            event,
-        } => node(
-            "step",
-            [
-                text(machine),
-                node(
-                    "struct",
-                    std::iter::once(text("Tapes")).chain(fields(tapes)),
-                ),
-                encode_node(state),
-                encode_node(event),
-            ],
-        ),
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: owner, variant, args } = &**cv;
+            node(
+                "ctor",
+                [text(owner), text(variant)]
+                    .into_iter()
+                    .chain(args.iter().map(encode_node)),
+            )
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: owner, variant, fields: values } = &**csv;
+            node(
+                "ctor_struct",
+                [text(owner), text(variant)]
+                    .into_iter()
+                    .chain(fields(values)),
+            )
+        }
+        Val::Step(step) => {
+            let StepVal { machine, tapes, state, event } = &**step;
+            node(
+                "step",
+                [
+                    text(machine),
+                    node(
+                        "struct",
+                        std::iter::once(text("Tapes")).chain(fields(tapes)),
+                    ),
+                    encode_node(state),
+                    encode_node(event),
+                ],
+            )
+        }
     }
 }
 
@@ -132,6 +137,30 @@ enum Data<'a> {
     },
     Tapes(&'a super::super::core_ir::CoreMachine),
     Step(&'a super::super::core_ir::CoreMachine),
+}
+
+fn builtin_span_fields() -> &'static [FieldDecl] {
+    static FIELDS: OnceLock<[FieldDecl; 4]> = OnceLock::new();
+    FIELDS.get_or_init(|| {
+        [
+            FieldDecl {
+                name: "start".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "end".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "line".to_owned(),
+                ty: TypeExpr::U64,
+            },
+            FieldDecl {
+                name: "col".to_owned(),
+                ty: TypeExpr::U64,
+            },
+        ]
+    })
 }
 
 fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
@@ -164,6 +193,12 @@ fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
     machine("Tapes")
         .map(Data::Tapes)
         .or_else(|| machine("__Step").map(Data::Step))
+        .or_else(|| {
+            (name == "Span").then(|| Data::Struct {
+                params: Vec::new(),
+                fields: builtin_span_fields(),
+            })
+        })
 }
 
 fn variant_types(variants: &[VariantDecl]) -> impl Iterator<Item = &TypeExpr> {
@@ -376,7 +411,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
     let boxed = |e: &Expr, t: &TypeExpr| literal(core, e, t).map(Box::new);
     match (expr, ty) {
         (Expr::Unit(_), T::Unit) => Some(Val::Unit),
-        (Expr::Str(s, _), T::Str) => Some(Val::Str(s.clone())),
+        (Expr::Str(s, _), T::Str) => Some(Val::str(s.clone())),
         (Expr::Bool(b, _), T::Bool) => Some(Val::Bool(*b)),
         (Expr::Int(n, _), T::Int) => Some(Val::Z(KayoInt::from(*n))),
         (Expr::Int(n, _), T::U256) => Some(Val::U256(KayoU256::from_i128_mod(*n))),
@@ -419,7 +454,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
                 return None;
             };
             let values = literal_fields(core, fields, decls, &params, args)?;
-            Some(Val::Struct(name.clone(), values))
+            Some(Val::structure(name.clone(), values))
         }
         (
             Expr::CtorStruct {
@@ -436,7 +471,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
                 return None;
             };
             let values = literal_fields(core, fields, decls, &params, args)?;
-            Some(Val::CtorStruct(enum_name.clone(), variant.clone(), values))
+            Some(Val::ctor_struct(enum_name.clone(), variant.clone(), values))
         }
         (
             Expr::QualCall {
@@ -453,7 +488,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
         ) if names_owner(expected, enum_name, *owner) => {
             let kind = variant_kind(core, expected, variant)?;
             let values = literal_tuple(core, args.as_deref().unwrap_or_default(), kind, ty_args)?;
-            Some(Val::Ctor(enum_name.clone(), variant.clone(), values))
+            Some(Val::ctor(enum_name.clone(), variant.clone(), values))
         }
         (
             Expr::QualCall {
@@ -499,12 +534,12 @@ fn literal_builtin(core: &CoreProgram, op: BuiltinOp, args: &[Expr], ty: &TypeEx
             Arc::make_mut(&mut entries).insert(literal(core, k, kt)?, literal(core, v, vt)?);
             Some(Val::Map(entries))
         }
-        (B::SetEmpty, [], T::Set(_)) => Some(Val::Set(BTreeSet::new())),
+        (B::SetEmpty, [], T::Set(_)) => Some(Val::set(BTreeSet::new())),
         (B::SetInsert, [set, x], T::Set(t)) => {
             let Val::Set(mut xs) = literal(core, set, ty)? else {
                 return None;
             };
-            xs.insert(literal(core, x, t)?);
+            Arc::make_mut(&mut xs).insert(literal(core, x, t)?);
             Some(Val::Set(xs))
         }
         (B::BytesEmpty, [], T::Bytes) => Some(Val::Bytes(Arc::default())),

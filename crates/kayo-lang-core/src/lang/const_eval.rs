@@ -18,6 +18,7 @@ use kayo_budget::{Budget, HostBudgetLimits};
 use kayo_native_rt::KayoInt;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const MAX_CONST_CALL_DEPTH: u32 = 256;
 
@@ -142,7 +143,7 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
             }
         }),
         Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
-        Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
+        Expr::Str(s, _) => EvalFlow::Ok(Val::str(s.clone())),
         Expr::Const(n, _) => w
             .consts
             .get(n)
@@ -257,7 +258,7 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
         } => {
             let mut map = match base {
                 Some(b) => match eval_const_expr(b, w, env) {
-                    EvalFlow::Ok(Val::Struct(_, m)) => m,
+                    EvalFlow::Ok(Val::Struct(sv)) => Arc::unwrap_or_clone(sv).fields,
                     EvalFlow::Ok(_) => return EvalFlow::Refused("expected-struct".into()),
                     other => return other,
                 },
@@ -271,7 +272,7 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::Struct(name.clone(), map))
+            EvalFlow::Ok(Val::structure(name.clone(), map))
         }
         Expr::CtorStruct {
             enum_name,
@@ -288,13 +289,11 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::CtorStruct(enum_name.clone(), variant.clone(), map))
+            EvalFlow::Ok(Val::ctor_struct(enum_name.clone(), variant.clone(), map))
         }
         Expr::Field { base, field, .. } => match eval_const_expr(base, w, env) {
-            EvalFlow::Ok(Val::Struct(_, m) | Val::CtorStruct(_, _, m)) => m
-                .get(field)
-                .cloned()
-                .map_or_else(|| EvalFlow::Refused("missing-field".into()), EvalFlow::Ok),
+            EvalFlow::Ok(Val::Struct(sv)) => const_field(&sv.fields, field),
+            EvalFlow::Ok(Val::CtorStruct(csv)) => const_field(&csv.fields, field),
             EvalFlow::Ok(_) => EvalFlow::Refused("expected-struct".into()),
             other => other,
         },
@@ -409,7 +408,7 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
                 QualTarget::Builtin(op) => eval_builtin_qual(*op, &vals, w.program),
                 QualTarget::Ctor {
                     enum_name, variant, ..
-                } => EvalFlow::Ok(Val::Ctor(enum_name.clone(), variant.clone(), vals)),
+                } => EvalFlow::Ok(Val::ctor(enum_name.clone(), variant.clone(), vals)),
                 QualTarget::Hook { .. } => EvalFlow::Refused(
                     super::resolve::undef_refusal(target).unwrap_or_else(|| "hook-in-const".into()),
                 ),
@@ -488,6 +487,13 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
     }
 }
 
+fn const_field(fields: &BTreeMap<String, Val>, field: &str) -> EvalFlow {
+    fields
+        .get(field)
+        .cloned()
+        .map_or_else(|| EvalFlow::Refused("missing-field".into()), EvalFlow::Ok)
+}
+
 fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
     match (pat, val) {
         (Pat::Wild, _) | (Pat::None, Val::None) => Some(env.clone()),
@@ -503,7 +509,7 @@ fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
             (x.to_bits() == *bits).then(|| env.clone())
         }
         (Pat::Bool(b1), Val::Bool(b2)) => (*b1 == *b2).then(|| env.clone()),
-        (Pat::Str(s1), Val::Str(s2)) => (s1 == s2).then(|| env.clone()),
+        (Pat::Str(s1), Val::Str(s2)) => (*s1 == **s2).then(|| env.clone()),
         (Pat::Bind(x), v) => {
             let mut next = env.clone();
             next.insert(x.id, v.clone());
@@ -530,8 +536,9 @@ fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
                 args: ps,
                 ..
             },
-            Val::Ctor(e2, v2, vs),
-        ) if e1 == e2 && v1 == v2 && ps.len() == vs.len() => {
+            Val::Ctor(cv),
+        ) if e1 == &cv.enum_name && v1 == &cv.variant && ps.len() == cv.args.len() => {
+            let vs = &cv.args;
             let mut cur = env.clone();
             for (p, v) in ps.iter().zip(vs) {
                 cur = match_pat_pure(p, v, &cur)?;
@@ -545,16 +552,22 @@ fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
                 fields: fps,
                 ..
             },
-            Val::CtorStruct(e2, v2, map),
-        ) if e1 == e2 && v1 == v2 => match_fields_pure(fps, map, env),
+            Val::CtorStruct(csv),
+        ) if e1 == &csv.enum_name && v1 == &csv.variant => {
+            let map = &csv.fields;
+            match_fields_pure(fps, map, env)
+        }
         (
             Pat::Struct {
                 name: opt_name,
                 fields: fps,
                 ..
             },
-            Val::Struct(s2, map),
-        ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_fields_pure(fps, map, env),
+            Val::Struct(sv),
+        ) if opt_name.as_deref().is_none_or(|n| *n == sv.name) => {
+            let map = &sv.fields;
+            match_fields_pure(fps, map, env)
+        }
         (Pat::Bits(bfs), v) => match_bits_pure(bfs, v, env),
         (Pat::ListEmpty, Val::List(vs)) if vs.is_empty() => Some(env.clone()),
         (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => match_pat_pure(p, &vs[0], env),

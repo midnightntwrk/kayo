@@ -49,7 +49,27 @@ pub fn load_project_with_overrides(
 ) -> Result<LoadedProject, LangError> {
     let manifest = KayoManifest::load(path)?;
     let entry_path = manifest.entry_path();
-    let (program, core) = load_and_elaborate_with_overrides(&entry_path, overrides)?;
+    load_entry(manifest, &entry_path, overrides)
+}
+
+/// Same as [`load_project`], elaborating the module that has the `[ide]` hooks
+/// ([`KayoManifest::ide_entry_path`]).
+///
+/// # Errors
+///
+/// Returns [`LangError`] on manifest, I/O, parse, or static validation failure.
+pub fn load_ide_project(path: &Path) -> Result<LoadedProject, LangError> {
+    let manifest = KayoManifest::load(path)?;
+    let entry_path = manifest.ide_entry_path();
+    load_entry(manifest, &entry_path, &BTreeMap::new())
+}
+
+fn load_entry(
+    manifest: KayoManifest,
+    entry_path: &Path,
+    overrides: &BTreeMap<PathBuf, String>,
+) -> Result<LoadedProject, LangError> {
+    let (program, core) = load_and_elaborate_with_overrides(entry_path, overrides)?;
     Ok(LoadedProject {
         manifest,
         program,

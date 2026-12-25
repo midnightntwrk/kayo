@@ -4,6 +4,7 @@ public import Spec.AstDecls
 public import Spec.BuiltinsCollDecls
 public import Spec.BuiltinsFloatDecls
 public import Spec.BuiltinsIntDecls
+public import Spec.BuiltinsRangemapDecls
 public import Spec.BuiltinsScalarDecls
 public import Spec.HookViewsDecls
 public import Spec.MintWidthDecls

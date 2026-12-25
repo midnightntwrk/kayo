@@ -1,0 +1,11 @@
+[]
+module M
+  sort S{} []
+  sort T{} []
+  symbol a{}() : S{} []
+  symbol t{}() : T{} []
+  symbol f{}(S{}, T{}) : T{} []
+  symbol g{}(S{}) : S{} []
+  axiom{R} \equals{S{}, R}(\left-assoc{}(g{}(a{}(), a{}())), a{}()) []
+  axiom{R} \equals{T{}, R}(\right-assoc{}(f{}(a{}(), a{}(), t{}())), t{}()) []
+endmodule []

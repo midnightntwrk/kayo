@@ -16,9 +16,11 @@
 //! `--plausible-tactic` searches counterexamples of the frozen law goals with the Lean tactic
 //! `kayo_plausible` first; a counterexample rejects the package before any gate or kernel runs.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use clap::Args;
 use kayo_cas_core::v2::ObligationKey;
@@ -32,16 +34,15 @@ use kayo_dsl::lang::backend::lean::v2::{
     V2Options, V2Package, emit_v2_package, write_v2_package,
 };
 use kayo_dsl::lang::core_eval::{
-    MachineTraceRecorder, NormativeLimits, TraceAction, TraceEnd, TypeGen, eval_fn_with_coverage,
-    eval_program_all_tests,
+    MachineSession, NormativeLimits, PreparedProgram, TraceEnd, TypeGen,
 };
 use kayo_dsl::lang::core_ir::{
-    CoreMachine, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FnDecl, MachineRef, RuleDecl, TestDecl,
+    CoreMachine, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FnDecl, MachineRef, RuleDecl,
     TypeExpr, VariantKind, WhereClause, for_each_child,
 };
 use kayo_dsl::lang::instantiate::InstantiationSpec;
 use kayo_dsl::lang::slice::SliceProfile;
-use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, Val};
+use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, StepVal, Val};
 use kayo_lang_verify::lang::backend::lean::meta::Reachability;
 use kayo_lang_verify::lang::funnel_v2::{
     BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, OracleRow,
@@ -434,6 +435,11 @@ fn gate_subject(
             "--secret and --disclosure need a .kayo package subject".to_owned(),
         ));
     }
+    if args.refinement.is_some() {
+        return Err(CliError::InvalidArgument(
+            "--refinement selects a refinement of a .kayo package subject".to_owned(),
+        ));
+    }
     if args.comparator.is_some() {
         return Err(CliError::InvalidArgument(
             "a comparator JSON subject cannot take --comparator".to_owned(),
@@ -565,18 +571,74 @@ pub(crate) struct Config {
     pub(crate) script: Vec<Call>,
 }
 
-impl Config {
-    fn then(&self, call: Call) -> Self {
-        let mut next = self.clone();
-        next.script.push(call);
-        next
+/// A configuration that its machine reached, with the evaluation that stands there.
+struct Reached<'p> {
+    config: Config,
+    session: MachineSession<'p>,
+    /// Steps from the start, beginning with the initial state.
+    steps: Vec<Val>,
+    /// Argument of the `map` function, built at its first use.
+    map_argument: OnceCell<Option<Val>>,
+}
+
+type Node<'p> = Rc<Reached<'p>>;
+
+impl<'p> Reached<'p> {
+    /// Fires `call` on a fork, so `self` is unchanged and a failed call leaves nothing behind.
+    fn call(&self, call: &Call) -> Result<Node<'p>, EvalOutcome> {
+        let mut session = self.session.fork();
+        let (rule, args) = call;
+        match session.fire(rule, args.clone()) {
+            Ok(fired) => {
+                let mut config = self.config.clone();
+                config.script.push(call.clone());
+                let mut steps = self.steps.clone();
+                steps.push(fired.state_after);
+                Ok(Rc::new(Reached {
+                    config,
+                    session,
+                    steps,
+                    map_argument: OnceCell::new(),
+                }))
+            }
+            Err(EvalOutcome::Refused(code)) if code == "input-rule-not-enabled" => {
+                Err(EvalOutcome::Refused(STUCK_REFUSAL.to_owned()))
+            }
+            Err(end) => Err(match TraceEnd::from(end.clone()) {
+                TraceEnd::Timeout => EvalOutcome::Incomplete {
+                    reason: "timeout".to_owned(),
+                },
+                _ => end,
+            }),
+        }
+    }
+
+    /// Name of the typestate.
+    fn typestate(&self) -> String {
+        let name = self.session.state().variant_path();
+        name.map_or_else(String::new, |(_, name)| name.to_owned())
+    }
+
+    /// Argument of the `map` function: the state, or the whole trace.
+    fn map_argument(&self, machine: &CoreMachine, ty: &TypeExpr) -> Option<Val> {
+        let build = || {
+            if matches!(ty, TypeExpr::Trace(_)) {
+                return Some(Val::List(self.steps.iter().cloned().collect()));
+            }
+            let mut fields = self.session.tapes().clone();
+            if !machine.states.is_empty() {
+                fields.insert("__state".to_owned(), self.session.state().clone());
+            }
+            Some(Val::structure(format!("{}__Inst", machine.name), fields))
+        };
+        self.map_argument.get_or_init(build).clone()
     }
 }
 
 /// One machine of a refinement, with a program per initial typestate where every rule is callable.
 struct Side<'a> {
     machine: &'a CoreMachine,
-    programs: Vec<CoreProgram>,
+    programs: &'a [PreparedProgram<'a>],
 }
 
 pub(crate) fn is_input_rule(r: &RuleDecl) -> bool {
@@ -592,38 +654,41 @@ pub(crate) fn returns_value(r: &RuleDecl) -> bool {
             .any(|w| matches!(w, WhereClause::Emit(_)))
 }
 
-impl<'a> Side<'a> {
-    fn new(core: &CoreProgram, machine: &'a CoreMachine) -> Result<Self, CliError> {
-        let starts = (0..machine.states.len().max(1)).filter(|&i| {
-            i == 0
-                || machine
-                    .states
-                    .get(i)
-                    .is_some_and(|s| matches!(s.kind, VariantKind::Unit))
-        });
-        let programs = starts
-            .map(|start| {
-                Ok(core.try_reseal(|d| {
-                    d.tests.clear();
-                    let Some(m) = d.machines.iter_mut().find(|m| m.name == machine.name) else {
-                        return;
-                    };
-                    for r in &mut m.rules {
-                        if is_input_rule(r) && returns_value(r) {
-                            let value = r.ret_expr.clone();
-                            r.where_clauses.extend(value.map(WhereClause::Emit));
-                        }
-                        r.has_input_parens = true;
+/// `core` once per initial typestate of `machine`, with every rule of `machine` callable.
+fn callable_programs(
+    core: &CoreProgram,
+    machine: &CoreMachine,
+) -> Result<Vec<CoreProgram>, CliError> {
+    let starts = (0..machine.states.len().max(1)).filter(|&i| {
+        i == 0
+            || machine
+                .states
+                .get(i)
+                .is_some_and(|s| matches!(s.kind, VariantKind::Unit))
+    });
+    starts
+        .map(|start| {
+            Ok(core.try_reseal(|d| {
+                d.tests.clear();
+                let Some(m) = d.machines.iter_mut().find(|m| m.name == machine.name) else {
+                    return;
+                };
+                for r in &mut m.rules {
+                    if is_input_rule(r) && returns_value(r) {
+                        let value = r.ret_expr.clone();
+                        r.where_clauses.extend(value.map(WhereClause::Emit));
                     }
-                    if start != 0 {
-                        m.states.swap(0, start);
-                    }
-                })?)
-            })
-            .collect::<Result<_, CliError>>()?;
-        Ok(Self { machine, programs })
-    }
+                    r.has_input_parens = true;
+                }
+                if start != 0 {
+                    m.states.swap(0, start);
+                }
+            })?)
+        })
+        .collect()
+}
 
+impl<'a> Side<'a> {
     fn rule(&self, name: &str) -> Option<&RuleDecl> {
         self.machine
             .rules
@@ -635,49 +700,45 @@ impl<'a> Side<'a> {
         self.machine.rules.iter().any(|r| !is_input_rule(r))
     }
 
-    /// Steps of `c` from its start, or why its last call has none.
-    fn trace(&self, c: &Config) -> Result<Vec<Val>, EvalOutcome> {
-        let actions: Vec<TraceAction<'_>> = c
-            .script
-            .iter()
-            .map(|(rule, args)| TraceAction::Invoke {
-                rule,
-                args: args.clone(),
-            })
-            .collect();
-        let run = MachineTraceRecorder::record(
-            &self.programs[c.start],
+    /// The initial configuration of the program with index `start`.
+    fn start(&self, start: usize, tapes: &Tapes) -> Option<Node<'a>> {
+        let session = MachineSession::init(
+            &self.programs[start],
             &self.machine.name,
-            c.tapes.clone(),
-            &actions,
-            &BTreeMap::new(),
+            tapes.clone(),
             NormativeLimits::DEFAULT,
-        );
-        match run.end() {
-            TraceEnd::Ok => Ok(run.steps().iter().map(|s| s.state_after.clone()).collect()),
-            TraceEnd::Refused(code) if code == "input-rule-not-enabled" => {
-                Err(EvalOutcome::Refused(STUCK_REFUSAL.to_owned()))
-            }
-            TraceEnd::Refused(code) => Err(EvalOutcome::Refused(code.clone())),
-            TraceEnd::Timeout => Err(EvalOutcome::Incomplete {
-                reason: "timeout".to_owned(),
-            }),
-            TraceEnd::Incomplete(reason) => Err(EvalOutcome::Incomplete {
-                reason: reason.clone(),
-            }),
-        }
+        )
+        .ok()?;
+        let initial = Val::step(StepVal {
+            machine: self.machine.name.clone(),
+            tapes: session.tapes().clone(),
+            state: session.state().clone(),
+            event: Val::None,
+        });
+        Some(Rc::new(Reached {
+            config: Config {
+                start,
+                tapes: tapes.clone(),
+                script: Vec::new(),
+            },
+            session,
+            steps: vec![initial],
+            map_argument: OnceCell::new(),
+        }))
     }
 
-    fn call(&self, c: &Config, call: &Call) -> Result<Config, EvalOutcome> {
-        let next = c.then(call.clone());
-        self.trace(&next).map(|_| next)
+    /// The start of every run in `runs`.
+    fn starts(&self, runs: &[Config]) -> Vec<Node<'a>> {
+        runs.iter()
+            .filter_map(|c| self.start(c.start, &c.tapes))
+            .collect()
     }
 
     /// The first enabled automatic rule, in declaration order.
-    fn automatic(&self, c: &Config) -> Result<Config, EvalOutcome> {
+    fn automatic(&self, c: &Node<'a>) -> Result<Node<'a>, EvalOutcome> {
         let stuck = EvalOutcome::Refused(STUCK_REFUSAL.to_owned());
         for r in self.machine.rules.iter().filter(|r| !is_input_rule(r)) {
-            match self.call(c, &(r.name.clone(), Vec::new())) {
+            match c.call(&(r.name.clone(), Vec::new())) {
                 Err(e) if e == stuck => {}
                 other => return other,
             }
@@ -687,14 +748,19 @@ impl<'a> Side<'a> {
 
     /// What the steps of `c` after its first `from` calls show: the return value of a call when
     /// `returns`, and every event whose variant is in `events`.
-    fn observed(&self, c: &Config, from: usize, returns: bool, events: &BTreeSet<&str>) -> Vec<Val> {
-        let steps = self.trace(c).unwrap_or_default();
+    fn observed(
+        &self,
+        c: &Reached<'_>,
+        from: usize,
+        returns: bool,
+        events: &BTreeSet<&str>,
+    ) -> Vec<Val> {
         let mut out = Vec::new();
-        for (step, (rule, _)) in steps.iter().skip(1).zip(&c.script).skip(from) {
-            let Val::Step { event, .. } = step else {
+        for (step, (rule, _)) in c.steps.iter().skip(1).zip(&c.config.script).skip(from) {
+            let Val::Step(step) = step else {
                 continue;
             };
-            let Val::Some(event) = &**event else {
+            let Val::Some(event) = &step.event else {
                 continue;
             };
             if self.rule(rule).is_some_and(returns_value) {
@@ -704,31 +770,16 @@ impl<'a> Side<'a> {
                 continue;
             }
             match &**event {
-                Val::Ctor(_, variant, args) if events.contains(variant.as_str()) => {
-                    out.push(Val::Ctor(String::new(), variant.clone(), args.clone()));
+                Val::Ctor(cv) if events.contains(cv.variant.as_str()) => {
+                    out.push(Val::ctor("", cv.variant.clone(), cv.args.clone()));
                 }
-                Val::CtorStruct(_, variant, fields) if events.contains(variant.as_str()) => {
-                    out.push(Val::CtorStruct(
-                        String::new(),
-                        variant.clone(),
-                        fields.clone(),
-                    ));
+                Val::CtorStruct(csv) if events.contains(csv.variant.as_str()) => {
+                    out.push(Val::ctor_struct("", csv.variant.clone(), csv.fields.clone()));
                 }
                 _ => {}
             }
         }
         out
-    }
-
-    /// Name of the typestate that `c` ends in.
-    fn typestate(&self, c: &Config) -> String {
-        match self.trace(c).ok().and_then(|steps| steps.last().cloned()) {
-            Some(Val::Step { state, .. }) => match *state {
-                Val::Ctor(_, name, _) | Val::CtorStruct(_, name, _) => name,
-                _ => String::new(),
-            },
-            _ => String::new(),
-        }
     }
 
     fn event_variants(&self, core: &'a CoreProgram) -> Vec<&'a str> {
@@ -742,33 +793,13 @@ impl<'a> Side<'a> {
             .collect()
     }
 
-    fn show(&self, c: &Config) -> String {
-        let Some(Val::Step { tapes, state, .. }) =
-            self.trace(c).ok().and_then(|steps| steps.last().cloned())
-        else {
-            return self.machine.name.clone();
-        };
-        let calls: Vec<&str> = c.script.iter().map(|(r, _)| r.as_str()).collect();
+    fn show(&self, c: &Reached<'_>) -> String {
+        let (tapes, state) = (c.session.tapes(), c.session.state());
+        let calls: Vec<&str> = c.config.script.iter().map(|(r, _)| r.as_str()).collect();
         format!(
             "{} {tapes:?} in {state:?} after {calls:?}",
             self.machine.name
         )
-    }
-
-    /// Argument of the `map` function for `c`: the state, or the whole trace.
-    fn map_argument(&self, c: &Config, ty: &TypeExpr) -> Option<Val> {
-        let steps = self.trace(c).ok()?;
-        if matches!(ty, TypeExpr::Trace(_)) {
-            return Some(Val::List(steps.into_iter().collect()));
-        }
-        let Some(Val::Step { tapes, state, .. }) = steps.last() else {
-            return None;
-        };
-        let mut fields = tapes.clone();
-        if !self.machine.states.is_empty() {
-            fields.insert("__state".to_owned(), (**state).clone());
-        }
-        Some(Val::Struct(format!("{}__Inst", self.machine.name), fields))
     }
 
     fn sampled(&self, types: &TypeGen<'_>) -> Vec<Tapes> {
@@ -822,13 +853,13 @@ enum Label {
 }
 
 /// Result of searching the schedules of one abstract step.
-enum Search {
+enum Search<'a> {
     /// The `map` holds again and the observations agree after this many automatic
     /// implementation steps.
-    Matched(usize, Config),
+    Matched(usize, Node<'a>),
     /// The `map` holds again, but no schedule shows the abstract observations. The configuration
     /// is the first related one.
-    Diverged(Config),
+    Diverged(Node<'a>),
     /// No schedule restores the `map`.
     Unmatched,
     /// An implementation step ended without a configuration, or no schedule
@@ -837,7 +868,7 @@ enum Search {
 }
 
 struct Stutter<'a> {
-    core: &'a CoreProgram,
+    core: &'a PreparedProgram<'a>,
     map: &'a FnDecl,
     imp: Side<'a>,
     spec: Side<'a>,
@@ -855,36 +886,37 @@ struct StutterRun {
     pairs: [usize; 2],
     /// Why an entry of `observes` was not compared.
     unmatched: Vec<String>,
+    /// Entries of `observes` that an agreeing step shows.
+    compared: BTreeSet<String>,
     refused: usize,
     schedules: BTreeMap<usize, usize>,
 }
 
-impl Stutter<'_> {
-    fn related(&self, imp: &Config, spec: &Config) -> bool {
+impl<'a> Stutter<'a> {
+    fn related(&self, imp: &Reached<'_>, spec: &Reached<'_>) -> bool {
         self.map_outcome(imp, spec) == Some(EvalOutcome::Finished(Val::Bool(true)))
     }
 
-    fn map_outcome(&self, imp: &Config, spec: &Config) -> Option<EvalOutcome> {
+    fn map_outcome(&self, imp: &Reached<'_>, spec: &Reached<'_>) -> Option<EvalOutcome> {
         let [i, s] = self.map.params.as_slice() else {
             return None;
         };
-        let a = self.imp.map_argument(imp, &i.ty)?;
-        let b = self.spec.map_argument(spec, &s.ty)?;
-        let (out, _, _) =
-            eval_fn_with_coverage(self.core, &self.map.name, vec![a, b], &BTreeMap::new());
-        Some(out)
+        let a = imp.map_argument(self.imp.machine, &i.ty)?;
+        let b = spec.map_argument(self.spec.machine, &s.ty)?;
+        let limits = NormativeLimits::DEFAULT;
+        Some(self.core.eval_fn(&self.map.name, vec![a, b], limits))
     }
 
     /// Looks for a schedule of `first..=max` automatic steps from `imp` that relates it to `spec`
     /// and is accepted by `agrees`.
     fn search(
         &self,
-        imp: &Config,
-        spec: &Config,
+        imp: &Node<'a>,
+        spec: &Node<'a>,
         first: usize,
-        agrees: impl Fn(&Config) -> bool,
-    ) -> Search {
-        let mut cur = imp.clone();
+        agrees: impl Fn(&Node<'a>) -> bool,
+    ) -> Search<'a> {
+        let mut cur = Rc::clone(imp);
         let mut diverged = None;
         let mut undecided = None;
         for taken in 0..=self.max {
@@ -894,7 +926,7 @@ impl Stutter<'_> {
                         if agrees(&cur) {
                             return Search::Matched(taken, cur);
                         }
-                        diverged.get_or_insert_with(|| cur.clone());
+                        diverged.get_or_insert_with(|| Rc::clone(&cur));
                     }
                     Some(end @ EvalOutcome::Incomplete { .. }) => {
                         undecided.get_or_insert(end);
@@ -909,7 +941,7 @@ impl Stutter<'_> {
                 Ok(next) => cur = next,
                 Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => break,
                 Err(end @ EvalOutcome::Incomplete { .. }) => return Search::Ended(end),
-                Err(_) if diverged.is_some() => break,
+                Err(_) if diverged.is_some() || undecided.is_some() => break,
                 Err(end) => return Search::Ended(end),
             }
         }
@@ -923,23 +955,23 @@ impl Stutter<'_> {
     fn check(
         &self,
         run: &mut StutterRun,
-        (imp, spec): &(Config, Config),
+        (imp, spec): &Pair<'a>,
         label: &Label,
         reachability: Reachability,
-    ) -> Option<(Config, Config)> {
+    ) -> Option<Pair<'a>> {
         let (after_spec, after_imp, name, first) = match label {
             Label::Call(call) => (
-                self.spec.call(spec, call),
-                self.imp.call(imp, call),
+                spec.call(call),
+                imp.call(call),
                 call.0.as_str(),
                 0,
             ),
             Label::Automatic => match (self.spec.automatic(spec), self.imp.automatic(imp)) {
                 (Err(EvalOutcome::Refused(s)), after_imp) if s == STUCK_REFUSAL => {
                     after_imp.as_ref().ok()?;
-                    (Ok(spec.clone()), Ok(imp.clone()), "stutter", 1)
+                    (Ok(Rc::clone(spec)), Ok(Rc::clone(imp)), "stutter", 1)
                 }
-                (after_spec, _) => (after_spec, Ok(imp.clone()), "automatic step", 0),
+                (after_spec, _) => (after_spec, Ok(Rc::clone(imp)), "automatic step", 0),
             },
         };
         let returns = matches!(label, Label::Call(_))
@@ -953,13 +985,21 @@ impl Stutter<'_> {
             ))
         };
         let shown_by_imp =
-            |c: &Config| self.imp.observed(c, imp.script.len(), returns, &self.events);
+            |c: &Reached<'_>| self.imp.observed(c, imp.config.script.len(), returns, &self.events);
         let mut next = None;
+        let mut shown_events = Vec::new();
         let (want, have) = match (after_spec, after_imp) {
             (Ok(s), Ok(i)) => {
                 let shown = self
                     .spec
-                    .observed(&s, spec.script.len(), returns, &self.events);
+                    .observed(&s, spec.config.script.len(), returns, &self.events);
+                shown_events = self
+                    .spec
+                    .observed(&s, spec.config.script.len(), false, &self.events)
+                    .into_iter()
+                    .filter_map(|event| Some(event.variant_path()?.1.to_owned()))
+                    .filter(|variant| self.spec.rule(variant).is_none())
+                    .collect();
                 let have = match self.search(&i, &s, first, |c| shown_by_imp(c) == shown) {
                     Search::Matched(taken, i) => {
                         *run.schedules.entry(taken).or_default() += 1;
@@ -987,6 +1027,12 @@ impl Stutter<'_> {
             run.refused += 1;
             return None;
         }
+        if want == have && matches!(want, EvalOutcome::Finished(_)) {
+            if matches!(label, Label::Call(_)) {
+                run.compared.insert(name.to_owned());
+            }
+            run.compared.extend(shown_events);
+        }
         let case = format!("#{} `{name}`", run.observations.len());
         run.failures.insert(
             case.clone(),
@@ -1012,8 +1058,8 @@ impl Stutter<'_> {
     }
 
     /// Outcome that ends the automatic steps of `imp` within the bound.
-    fn ending(&self, imp: &Config) -> EvalOutcome {
-        let mut cur = imp.clone();
+    fn ending(&self, imp: &Node<'a>) -> EvalOutcome {
+        let mut cur = Rc::clone(imp);
         for _ in 0..=self.max {
             match self.imp.automatic(&cur) {
                 Ok(next) => cur = next,
@@ -1091,17 +1137,26 @@ impl Stutter<'_> {
         (labels, unmatched)
     }
 
+    /// Related pairs of the starts of two sets of runs.
+    fn related_starts(&self, imp_runs: &[Config], spec_runs: &[Config]) -> Frontier<'a> {
+        let spec_starts = self.spec.starts(spec_runs);
+        let mut out = Frontier::default();
+        for imp in self.imp.starts(imp_runs) {
+            for spec in &spec_starts {
+                if self.related(&imp, spec) {
+                    out.push((Rc::clone(&imp), Rc::clone(spec)));
+                }
+            }
+        }
+        out
+    }
+
     /// Related start pairs that no run from a test is known to reach. A specification
     /// configuration also takes the values of the implementation tapes of the same name and type.
     /// The initial typestates of the implementation take turns, so each gets a share of the cap.
-    fn sampled_pairs(&self, types: &TypeGen<'_>) -> Vec<(Config, Config)> {
-        let config = |start: usize, tapes: &Tapes| Config {
-            start,
-            tapes: tapes.clone(),
-            script: Vec::new(),
-        };
+    fn sampled_pairs(&self, types: &TypeGen<'_>) -> Vec<Pair<'a>> {
         let spec_rows = self.spec.sampled(types);
-        let mut by_start: Vec<VecDeque<(Config, Config)>> = Vec::new();
+        let mut by_start: Vec<VecDeque<Pair<'a>>> = Vec::new();
         for imp_start in 0..self.imp.programs.len() {
             let mut out = VecDeque::new();
             for i in self.imp.sampled(types) {
@@ -1128,9 +1183,12 @@ impl Stutter<'_> {
                         }
                     }
                 }
-                let imp = config(imp_start, &i);
+                let Some(imp) = self.imp.start(imp_start, &i) else {
+                    continue;
+                };
                 let mut partners = (0..self.spec.programs.len())
-                    .flat_map(|start| candidates.iter().map(move |c| config(start, c)))
+                    .flat_map(|start| candidates.iter().map(move |c| (start, c)))
+                    .filter_map(|(start, c)| self.spec.start(start, c))
                     .filter(|spec| self.related(&imp, spec));
                 let nearest = partners.next();
                 let farthest = partners.next_back();
@@ -1138,7 +1196,7 @@ impl Stutter<'_> {
                     nearest
                         .into_iter()
                         .chain(farthest)
-                        .map(|spec| (imp.clone(), spec)),
+                        .map(|spec| (Rc::clone(&imp), spec)),
                 );
             }
             by_start.push(out);
@@ -1149,26 +1207,26 @@ impl Stutter<'_> {
 
 /// Related pairs to check, by the typestates of both sides.
 #[derive(Default)]
-struct Frontier(BTreeMap<[String; 2], Waiting>);
+struct Frontier<'a>(BTreeMap<[String; 2], Waiting<'a>>);
+
+/// An implementation and a specification configuration.
+type Pair<'a> = (Node<'a>, Node<'a>);
 
 /// Pairs of one combination of typestates, with the number taken so far.
 #[derive(Default)]
-struct Waiting {
+struct Waiting<'a> {
     taken: usize,
-    pairs: VecDeque<(Config, Config)>,
+    pairs: VecDeque<Pair<'a>>,
 }
 
-impl Frontier {
-    fn push(&mut self, stutter: &Stutter<'_>, pair: (Config, Config)) {
-        let key = [
-            stutter.imp.typestate(&pair.0),
-            stutter.spec.typestate(&pair.1),
-        ];
+impl<'a> Frontier<'a> {
+    fn push(&mut self, pair: Pair<'a>) {
+        let key = [pair.0.typestate(), pair.1.typestate()];
         self.0.entry(key).or_default().pairs.push_back(pair);
     }
 
     /// The oldest pair of the typestates with the fewest pairs taken.
-    fn pop(&mut self) -> Option<(Config, Config)> {
+    fn pop(&mut self) -> Option<Pair<'a>> {
         let next = self
             .0
             .values_mut()
@@ -1220,9 +1278,22 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
             "`{refinement}` relates generic instances, which D0 does not run"
         ));
     };
-    let side =
-        |m| Side::new(core, m).map_err(|e| fail(format!("D0 probe program does not seal: {e}")));
-    let (imp_side, spec_side) = (side(imp)?, side(spec)?);
+    let programs = |m| {
+        callable_programs(core, m)
+            .map_err(|e| fail(format!("D0 probe program does not seal: {e}")))
+    };
+    let (imp_programs, spec_programs) = (programs(imp)?, programs(spec)?);
+    let imp_programs: Vec<_> = imp_programs.iter().map(PreparedProgram::new).collect();
+    let spec_programs: Vec<_> = spec_programs.iter().map(PreparedProgram::new).collect();
+    let imp_side = Side {
+        machine: imp,
+        programs: &imp_programs,
+    };
+    let spec_side = Side {
+        machine: spec,
+        programs: &spec_programs,
+    };
+    let prepared = PreparedProgram::new(core);
     let events = imp_side
         .event_variants(core)
         .into_iter()
@@ -1230,7 +1301,7 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
         .filter(|v| r.observes.iter().any(|o| o == v))
         .collect();
     let stutter = Stutter {
-        core,
+        core: &prepared,
         map,
         imp: imp_side,
         spec: spec_side,
@@ -1238,26 +1309,14 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
         max,
     };
     let types = TypeGen::new(core);
-    let (imp_runs, spec_runs) = (test_runs(core, imp), test_runs(core, spec));
+    let (imp_runs, spec_runs) = (test_runs(&prepared, imp), test_runs(&prepared, spec));
     let tested: Vec<Call> = imp_runs
         .iter()
         .chain(&spec_runs)
         .flat_map(|c| c.script.iter().cloned())
         .collect();
     let (labels, unmatched) = stutter.labels(&r.observes, &types, &tested);
-    let start = |c: &Config| Config {
-        script: Vec::new(),
-        ..c.clone()
-    };
-    let mut reached = Frontier::default();
-    for i in &imp_runs {
-        for s in &spec_runs {
-            let pair = (start(i), start(s));
-            if stutter.related(&pair.0, &pair.1) {
-                reached.push(&stutter, pair);
-            }
-        }
-    }
+    let mut reached = stutter.related_starts(&imp_runs, &spec_runs);
     let mut run = StutterRun {
         unmatched,
         ..StutterRun::default()
@@ -1267,18 +1326,14 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
         let Some(pair) = reached.pop() else {
             break;
         };
-        let last = |steps: Result<Vec<Val>, EvalOutcome>| steps.ok().and_then(|mut t| t.pop());
-        let ends = [
-            last(stutter.imp.trace(&pair.0)),
-            last(stutter.spec.trace(&pair.1)),
-        ];
+        let ends = [pair.0.steps.last(), pair.1.steps.last()];
         if !seen.insert(format!("{ends:?}")) {
             continue;
         }
         run.pairs[0] += 1;
         for label in &labels {
             if let Some(next) = stutter.check(&mut run, &pair, label, Reachability::Reached) {
-                reached.push(&stutter, next);
+                reached.push(next);
             }
         }
     }
@@ -1286,6 +1341,13 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
         run.pairs[1] += 1;
         for label in &labels {
             stutter.check(&mut run, &pair, label, Reachability::Unreached);
+        }
+    }
+    for name in &r.observes {
+        let quoted = format!("`{name}`");
+        if !run.compared.contains(name) && !run.unmatched.iter().any(|u| u.contains(&quoted)) {
+            run.unmatched
+                .push(format!("no step of {quoted} was compared"));
         }
     }
     grade_stutter(&run, max)
@@ -1352,8 +1414,8 @@ fn grade_stutter(run: &StutterRun, max: usize) -> GateResult {
     }
 }
 
-/// Initial tapes and calls of every closed run of `machine` in the tests of `core`.
-pub(crate) fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config> {
+/// Initial tapes and calls of every closed run of `machine` in the tests of `prepared`.
+pub(crate) fn test_runs(prepared: &PreparedProgram<'_>, machine: &CoreMachine) -> Vec<Config> {
     fn is_closed(e: &Expr) -> bool {
         match e {
             Expr::Var(..) => return false,
@@ -1378,21 +1440,12 @@ pub(crate) fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config
     }
     let trace_ty = CoreTy::Trace(MachineRef::plain(machine.name.clone()));
     let mut bodies = Vec::new();
-    for t in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
+    for t in prepared.program().tests.iter().filter(|t| t.hook_binds.is_empty()) {
         traces(&t.body, &trace_ty, &mut bodies);
     }
-    let evaluate = |body: Expr| -> Option<Val> {
-        let probe = core
-            .with_tests(vec![TestDecl {
-                name: "probe".to_owned(),
-                hook_binds: Vec::new(),
-                body,
-            }])
-            .ok()?;
-        match eval_program_all_tests(&probe).pop() {
-            Some((_, EvalOutcome::Finished(v))) => Some(v),
-            _ => None,
-        }
+    let evaluate = |body: &Expr| match prepared.eval_test_body(body, NormativeLimits::DEFAULT) {
+        EvalOutcome::Finished(v) => Some(v),
+        _ => None,
     };
     let mut out = Vec::new();
     for body in &bodies {
@@ -1415,22 +1468,19 @@ pub(crate) fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config
             hook_binds: Vec::new(),
             result_ty: trace_ty.clone(),
         };
-        let Some(Val::List(steps)) = evaluate(init) else {
+        let Some(Val::List(steps)) = evaluate(&init) else {
             continue;
         };
-        let Some(Val::Step { tapes, .. }) = steps.first() else {
+        let Some(Val::Step(step)) = steps.first() else {
             continue;
         };
+        let tapes = &step.tapes;
         let script = calls
             .into_iter()
             .rev()
             .map_while(|(method, args)| {
                 let known = machine.rules.iter().any(|r| &r.name == method);
-                let args = args
-                    .iter()
-                    .cloned()
-                    .map(evaluate)
-                    .collect::<Option<Vec<_>>>()?;
+                let args = args.iter().map(evaluate).collect::<Option<Vec<_>>>()?;
                 known.then(|| (method.clone(), args))
             })
             .collect();
@@ -2091,6 +2141,25 @@ fn verdict_of(
 /// # Errors
 /// Returns [`CliError`] on elaboration, emission, or gate errors.
 pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
+    build_with(args, |receipt| {
+        crate::cache_adapter::record_user_campaign_receipt(&args.subject.path, receipt);
+    })
+}
+
+fn build_with(
+    args: &RefineArgs,
+    record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
+) -> Result<RefineReport, CliError> {
+    let report = evaluate_report(args)?;
+    if args.subject.refinement.is_none()
+        && let Some(package) = &report.package
+    {
+        record(&refine_receipt(args, &package.world1_digest, &report));
+    }
+    Ok(report)
+}
+
+fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
     if args.verify_lean && args.emit_lean.is_none() {
         return Err(CliError::InvalidArgument(
             "--verify-lean requires --emit-lean <dir>".to_owned(),
@@ -2174,6 +2243,92 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
         premises,
         adequacy: subject.adequacy,
     })
+}
+
+fn refine_receipt(
+    args: &RefineArgs,
+    digest: &str,
+    report: &RefineReport,
+) -> kayo_dsl::lang::campaign::CampaignReceipt {
+    let plausible: VecDeque<String> = report
+        .plausible
+        .iter()
+        .flat_map(|p| &p.rows)
+        .filter_map(|row| match &row.verdict {
+            OracleVerdict::Counterexample { witness } => {
+                Some(format!("kayo_plausible {}: {witness}", row.obligation))
+            }
+            _ => None,
+        })
+        .collect();
+    let comparator: VecDeque<String> = report
+        .comparator
+        .iter()
+        .filter(|run| !run.accepted)
+        .flat_map(|run| {
+            run.problems
+                .iter()
+                .map(move |problem| format!("comparator {}: {problem}", run.config))
+        })
+        .collect();
+    let lean: VecDeque<String> = report
+        .lean
+        .iter()
+        .filter_map(|l| l.verify.as_ref())
+        .filter(|v| !v.accepted)
+        .map(|v| format!("lean verify: {}", v.error.as_ref().unwrap_or(&v.judgement)))
+        .collect();
+    let adequacy: VecDeque<String> = report
+        .adequacy
+        .iter()
+        .flat_map(|a| {
+            a.gates
+                .iter()
+                .filter(|g| g.status == "failed")
+                .map(move |g| format!("{} {}: {}", a.refinement, g.gate, g.detail))
+        })
+        .collect();
+    let mut undecided: VecDeque<String> = report
+        .plausible
+        .iter()
+        .filter(|p| p.status == "inconclusive")
+        .map(|p| format!("kayo_plausible: {}", p.detail))
+        .collect();
+    if report.verdict == "elaborated" {
+        undecided.push_back(
+            "no Lean check ran; pass --comparator, or --emit-lean <dir> --verify-lean".to_owned(),
+        );
+    }
+    let failed_gates = adequacy.len();
+    let findings = plausible.len() + comparator.len() + lean.len() + failed_gates;
+    let status = match report.verdict {
+        "accepted" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+        "rejected" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+            count: findings.max(1),
+        },
+        _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
+    };
+    let findings_preview = take_turns(vec![plausible, comparator, lean, adequacy, undecided], 5);
+    kayo_dsl::lang::campaign::CampaignReceipt {
+        schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+        kind: kayo_dsl::lang::campaign::CampaignKind::Refine,
+        spec_world1_digest: digest.to_owned(),
+        subject_or_adapter: Some(report.mode.to_owned()),
+        status,
+        trials: args.plausible_tactic.map(|n| n.get() as usize),
+        steps: Some(args.subject.max_stutter),
+        seed: None,
+        max_exponent_tenths: None,
+        crash_depth: None,
+        summary: format!(
+            "{} refinement(s), {} failed gate(s) [{}]",
+            report.adequacy.len(),
+            failed_gates,
+            report.verdict
+        ),
+        findings_preview,
+        recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
+    }
 }
 
 /// Runs `kayo refine` and returns `(clean_exit, rendered_output)`.
@@ -2278,11 +2433,13 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
 
 #[cfg(test)]
 mod tests {
+    use kayo_dsl::lang::campaign::{CampaignReceipt, CampaignStatus, normalize_world1_digest};
+
     use super::*;
 
     /// `Fast::bump` leaves `todo` extra increments to the automatic rule `drain`.
-    fn counter(bump: &str, drain: &str, map: &str, tests: &str) -> CoreProgram {
-        kayo_dsl::lang::elaborate_spec(&format!(
+    fn counter_source(bump: &str, drain: &str, map: &str, tests: &str) -> String {
+        format!(
             "pub abi CounterAbi {{ rule bump(); rule total() -> U64; }}
 pub machine Base : CounterAbi {{
     tapes {{ n: U64 }}
@@ -2299,8 +2456,12 @@ fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool {{ {map} }}
 refinement FastRefinesBase : Fast => Base {{ map = agree; observes = {{ bump, total }}; }}
 {tests}
 "
-        ))
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        )
+    }
+
+    fn counter(bump: &str, drain: &str, map: &str, tests: &str) -> CoreProgram {
+        kayo_dsl::lang::elaborate_spec(&counter_source(bump, drain, map, tests))
+            .unwrap_or_else(|e| panic!("{e:?}"))
     }
 
     const EXACT: &str = "i.last.tapes.n == s.last.tapes.n && i.last.tapes.todo == 0";
@@ -2366,7 +2527,7 @@ test i { Fast::init({ n: 4, todo: 0 }).bump() }";
     #[test]
     fn d0_budget_exhaustion_is_never_a_violation() {
         let spin = "partial fn spin(n: U64) -> U64 { spin(U64::wrapping_add(n, 1)) }";
-        let looping_step = r#"
+        let looping_step = r"
 pub abi TotalAbi { rule total() -> U64; }
 pub machine Base : TotalAbi {
     tapes { n: U64 }
@@ -2381,30 +2542,37 @@ fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool { i.last.tapes.n == s.last.tape
 refinement FastRefinesBase : Fast => Base { map = agree; observes = { total }; }
 test s { Base::init({ n: 4 }).total() }
 test i { Fast::init({ n: 4 }).total() }
-"#;
+";
         let core = kayo_dsl::lang::elaborate_spec(&format!("{spin}{looping_step}"))
             .unwrap_or_else(|e| panic!("{e:?}"));
         let f = d0(&core, 8).expect_err("the schedule search runs out of budget");
         assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
 
         let map = "if (i.last.tapes.todo == 0) { i.last.tapes.n == s.last.tapes.n } else { spin(0) == 0 }";
-        let evidence = |bump: &str| {
-            let core = counter(bump, "1", map, &format!("{TESTS}\n{spin}"));
-            match d0(&core, 8) {
-                Ok(StageOutcome::Passed { evidence }) => evidence,
-                other => panic!("{other:?}"),
-            }
+        let core = |bump: &str| counter(bump, "1", map, &format!("{TESTS}\n{spin}"));
+        let matched = d0(&core("2"), 8);
+        let Ok(StageOutcome::Passed { evidence }) = &matched else {
+            panic!("{matched:?}");
         };
-        let matched = evidence("2");
         assert!(
-            matched.contains(" 0 exhausted") && matched.contains(", 2:"),
-            "a later schedule still matches: {matched}"
+            evidence.contains(" 0 exhausted") && evidence.contains(", 2:"),
+            "a later schedule still matches: {evidence}"
         );
-        let unmatched = evidence("1");
+        let f = d0(&core("1"), 8).expect_err("only `total` is compared");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
         assert!(
-            !unmatched.contains(" 0 exhausted"),
-            "a map without an outcome is not compared: {unmatched}"
+            f.detail.contains("no step of `bump` was compared"),
+            "a map without an outcome is not compared: {f}"
         );
+    }
+
+    #[test]
+    fn d0_refused_step_after_an_undecided_map_is_inconclusive() {
+        let spin = "partial fn spin(n: U64) -> U64 { spin(U64::wrapping_add(n, 1)) }";
+        let map = "if (i.last.tapes.todo == 1) { spin(0) == 0 } else { i.last.tapes.n == s.last.tapes.n && i.last.tapes.todo == 0 }";
+        let core = counter("1", "2", map, &format!("{TESTS}\n{spin}"));
+        let f = d0(&core, 8).expect_err("`bump` is not compared");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
     }
 
     #[test]
@@ -2413,18 +2581,21 @@ test i { Fast::init({ n: 4 }).total() }
         assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
     }
 
-    fn refine(source: &str, extra: &[&str], json: bool) -> (bool, String) {
+    fn refine_args(path: &Path, extra: &[&str]) -> RefineArgs {
         #[derive(clap::Parser)]
         struct Cli {
             #[command(flatten)]
             args: RefineArgs,
         }
+        let argv = ["refine", path.to_str().expect("utf-8")];
+        <Cli as clap::Parser>::parse_from(argv.iter().chain(extra)).args
+    }
+
+    fn refine(source: &str, extra: &[&str], json: bool) -> (bool, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("pkg.kayo");
         std::fs::write(&path, source).expect("write");
-        let argv = ["refine", path.to_str().expect("utf-8")];
-        let cli = <Cli as clap::Parser>::parse_from(argv.iter().chain(extra));
-        run(&cli.args, json).expect("refine")
+        run(&refine_args(&path, extra), json).expect("refine")
     }
 
     #[test]
@@ -2490,6 +2661,135 @@ test i { Fast::init({ n: 4 }).total() }
             "{text}"
         );
         assert!(text.starts_with("refine [package]: ELABORATED"), "{text}");
+    }
+
+    fn refine_receipts(
+        source: &str,
+        extra: &[&str],
+    ) -> (RefineReport, Vec<CampaignReceipt>, String) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("pkg.kayo");
+        std::fs::write(&path, source).expect("write");
+        let args = refine_args(&path, extra);
+        let mut receipts = Vec::new();
+        let report = build_with(&args, |r| receipts.push(r.clone())).expect("refine");
+        let digest = load_package(&path).expect("package").core.semantic_digest.clone();
+        (report, receipts, digest)
+    }
+
+    #[test]
+    fn refine_receipt_of_a_falsified_law_is_not_clean() {
+        if !kayo_lang_verify::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let trap = "pub transparent fn id(b: U8) -> U8 { if b == 77 { 0 } else { b } }
+law same: forall b: U8. id(b) == b;
+test t { id(3) }
+";
+        let (report, receipts, digest) = refine_receipts(trap, &["--plausible-tactic=2000"]);
+        assert_eq!(report.verdict, "rejected");
+        let [receipt] = &receipts[..] else {
+            panic!("{receipts:?}");
+        };
+        assert_eq!(receipt.status, CampaignStatus::Findings { count: 1 });
+        assert_eq!(
+            normalize_world1_digest(&receipt.spec_world1_digest),
+            normalize_world1_digest(&digest)
+        );
+        assert!(
+            receipt.findings_preview.iter().any(|f| f.contains("b := 77")),
+            "{receipt:?}"
+        );
+    }
+
+    #[test]
+    fn refine_receipt_needs_the_whole_package() {
+        let (_, receipts, digest) = refine_receipts(&negated(""), &[]);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(
+            normalize_world1_digest(&receipts[0].spec_world1_digest),
+            normalize_world1_digest(&digest)
+        );
+        let (_, receipts, _) =
+            refine_receipts(&negated(""), &["--refinement", "NegRefinesBase"]);
+        assert!(receipts.is_empty(), "{receipts:?}");
+    }
+
+    #[test]
+    fn refine_receipt_is_clean_only_after_a_lean_verdict() {
+        let (mut report, receipts, digest) = refine_receipts(&negated(""), &[]);
+        assert_eq!(report.verdict, "elaborated");
+        assert_eq!(receipts[0].status, CampaignStatus::Inconclusive);
+        assert!(
+            receipts[0].findings_preview[0].contains("--verify-lean"),
+            "{receipts:?}"
+        );
+
+        report.verdict = "accepted";
+        let args = refine_args(Path::new("pkg.kayo"), &[]);
+        let receipt = refine_receipt(&args, &digest, &report);
+        assert_eq!(receipt.status, CampaignStatus::Clean);
+        assert!(receipt.findings_preview.is_empty(), "{receipt:?}");
+    }
+
+    #[test]
+    fn refine_receipt_previews_every_kind_of_failure() {
+        let (mut report, _, digest) =
+            refine_receipts(&counter_source("3", "1", EXACT, TESTS), &[]);
+        assert!(report.adequacy[0].gates.iter().any(|g| g.status == "failed"));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let gate = tmp.path().join("gate.json");
+        std::fs::write(&gate, r#"{"judgement": "rejected", "report": {}}"#).expect("write");
+        let mut run = run_gate(&gate, false).expect("gate");
+        run.status = "rejected";
+        run.problems = (0..9).map(|i| format!("gate problem {i}")).collect();
+        report.comparator = Some(run);
+        report.lean = Some(LeanView {
+            package: "Pkg".to_owned(),
+            files_written: 0,
+            theorems: Vec::new(),
+            verify: Some(LeanVerifyView {
+                accepted: false,
+                judgement: "rejected".to_owned(),
+                sandboxed: true,
+                paranoid: false,
+                kernels: Vec::new(),
+                six_tuple: None,
+                premises: BTreeMap::new(),
+                error: Some("lean problem".to_owned()),
+            }),
+        });
+        report.plausible = Some(PlausibleView {
+            status: "inconclusive",
+            detail: "no goal was tested".to_owned(),
+            rows: Vec::new(),
+        });
+        report.verdict = "rejected";
+        let args = refine_args(Path::new("pkg.kayo"), &[]);
+        let receipt = refine_receipt(&args, &digest, &report);
+        assert_eq!(receipt.findings_preview.len(), 5);
+        for part in ["gate problem 0", "lean problem", "no goal was tested", "D0"] {
+            assert!(
+                receipt.findings_preview.iter().any(|f| f.contains(part)),
+                "{part}: {receipt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refine_gate_subject_rejects_every_package_option() {
+        for extra in [
+            &["--refinement", "R"][..],
+            &["--secret", "key"],
+            &["--comparator", "other.json"],
+            &["--discharge", "p=t"],
+        ] {
+            let args = refine_args(Path::new("absent.json"), extra);
+            let err = build_with(&args, |_| panic!("receipt"))
+                .expect_err("package option")
+                .to_string();
+            assert!(err.contains(extra[0]), "{extra:?}: {err}");
+        }
     }
 
     fn vault(check: &str) -> String {
@@ -2588,6 +2888,9 @@ test i {{ FastTill::init({{ n: 4 }}).pay() }}
                 "{imp} {observes}: {same:?}"
             );
         }
+        let f = d0(&till("1", "1", "pay, Idle"), 8).expect_err("`Idle` is never emitted");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+        assert!(f.detail.contains("no step of `Idle` was compared"), "{f}");
     }
 
     #[test]

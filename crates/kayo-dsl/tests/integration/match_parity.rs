@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use kayo_dsl::lang::ast::{Expr, Program, TopItem};
+use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_leg};
 use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_fn_with_coverage};
 use kayo_dsl::lang::core_ir::CoreProgram;
 use kayo_dsl::lang::cst::parse_cst_lr;
@@ -101,7 +102,7 @@ impl SelfHosted {
         items
             .iter()
             .filter_map(|item| match item {
-                Val::Ctor(_, v, args) if v == "Fn" => Some(&args[0]),
+                Val::Ctor(cv) if cv.variant == "Fn" => Some(&cv.args[0]),
                 _ => None,
             })
             .map(|decl| {
@@ -114,9 +115,9 @@ impl SelfHosted {
 
     /// `ok` or the static refusal code of a whole program.
     fn check(&self, src: &str) -> String {
-        match self.call("check_kayo_source", vec![Val::Str(src.to_owned())]) {
+        match self.call("check_kayo_source", vec![Val::str(src)]) {
             Val::Ok(v) | Val::Err(v) => match *v {
-                Val::Str(s) => s,
+                Val::Str(s) => s.to_string(),
                 other => panic!("{other:?}"),
             },
             other => panic!("{other:?}"),
@@ -126,7 +127,7 @@ impl SelfHosted {
 
 fn fields<'v>(v: &'v Val, variant: &str) -> &'v [Val] {
     match v {
-        Val::Ctor(_, got, args) if got == variant => args,
+        Val::Ctor(cv) if cv.variant == variant => &cv.args,
         other => panic!("expected {variant}, got {other:?}"),
     }
 }
@@ -527,4 +528,63 @@ fn known_parser_differences_are_unchanged() {
         let src = source(&[Case::new(ty, &pats)]);
         assert_eq!((rust_check(&src).as_str(), spec.check(&src).as_str()), (rust, hosted), "{src}");
     }
+}
+
+/// `(where block, expression written to `n`, result of both checkers, final `n`)`.
+type RuleWhere = (&'static str, &'static str, &'static str, &'static str);
+
+const RULE_WHERE: [RuleWhere; 24] = [
+    ("x", "x", "ok", "int(3)"),
+    ("x;", "x", "ok", "int(3)"),
+    ("x; requires x > 0;", "x", "ok", "int(3)"),
+    ("requires x > 0; x", "x", "ok", "int(3)"),
+    ("x requires x > 0;", "x", "parse-error", ""),
+    ("x let y = x;", "x", "parse-error", ""),
+    ("x discard(x);", "x", "parse-error", ""),
+    ("x; x", "x", "parse-error", ""),
+    ("assert(x > 0); x", "x", "parse-error", ""),
+    ("assert(x > 0); assert(x > 1); x", "x", "parse-error", ""),
+    ("assert(x > 0); let y = x; y", "x", "parse-error", ""),
+    ("assert(x > 0) x", "x", "parse-error", ""),
+    ("requires x > 0; assert(x > 0); x", "x", "parse-error", ""),
+    ("{ assert(x > 0); x }", "x", "ok", "int(3)"),
+    ("assert(x > 0);", "x", "type-mismatch", ""),
+    ("assert(x > 0)", "x", "type-mismatch", ""),
+    ("let y: U8 = x; y", "y", "ok", "int(3)"),
+    ("let y: U8 = 7; y", "y", "ok", "int(7)"),
+    ("let y: Int = 7; x", "if y == 7 { 7 } else { 0 }", "ok", "int(7)"),
+    ("let (a, b): (U8, Int) = (x, 300); requires b > 299; a", "a", "ok", "int(3)"),
+    ("let y: Option<U8> = Option::None; x", "match y { Option::Some(v) => v, Option::None => 9 }", "ok", "int(9)"),
+    ("let x: U8 = x + 1; x", "x", "ok", "int(4)"),
+    ("let y: Bool = x; x", "x", "type-mismatch", ""),
+    ("let y: U8 = 300; x", "x", "type-mismatch", ""),
+];
+
+#[test]
+fn rule_where_blocks_parse_check_and_evaluate_equally() {
+    let spec = SelfHosted::load();
+    let mut diff = Vec::new();
+    for (block, out, code, value) in RULE_WHERE {
+        let src = format!(
+            "machine M {{ tapes {{ n: U8 }} rule go() -> U8 {{ n: x => {out} }} where {{ {block} }} }} \
+             test t {{ M::init({{ n: 3 }}).go().last.tapes.n }}"
+        );
+        let (rust, hosted) = (rust_check(&src), spec.check(&src));
+        if (rust.as_str(), hosted.as_str()) != (code, code) {
+            diff.push(format!("{block}: want {code}, check.rs {rust}, check.kayo {hosted}"));
+            continue;
+        }
+        if code == "ok" {
+            let want = Val::Ok(Box::new(Val::str(value)));
+            let hosted = spec.call("eval_kayo_source", vec![Val::str(src.clone())]);
+            let core = evaluate_leg(CompareLeg::CoreEval, &src);
+            let finished = CanonicalOutcome::Finished {
+                value: value.to_owned(),
+            };
+            if core != finished || hosted != want {
+                diff.push(format!("{block}: want {value}, core_eval {core:?}, eval.kayo {hosted:?}"));
+            }
+        }
+    }
+    assert!(diff.is_empty(), "{}", diff.join("\n"));
 }

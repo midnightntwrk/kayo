@@ -354,7 +354,7 @@ fn structural_block_proves_a_theorem_by_mutual_induct_and_passes_the_audit() {
 
     let log = audit::run(dir, Mode::Build(false)).expect("lake build");
     assert!(!log.contains("warning"), "{log}");
-    let summary = audit::run_with_policy(dir, Mode::Audit { paranoid: false }, AuditPolicy::default())
+    let summary = audit::run_with_policy(dir, Mode::Audit { paranoid: false }, &AuditPolicy::default())
         .expect("audit");
     let theorems: BTreeSet<&str> = summary.theorem_names.iter().map(String::as_str).collect();
     assert!(theorems.contains("KayoSpec.ok_never_refuses"), "{theorems:?}");
@@ -370,7 +370,7 @@ fn structural_block_proves_a_theorem_by_mutual_induct_and_passes_the_audit() {
         assert_ne!(broken, text);
         write(dir, &file, &broken);
         let error =
-            audit::run_with_policy(dir, Mode::Audit { paranoid: false }, AuditPolicy::default())
+            audit::run_with_policy(dir, Mode::Audit { paranoid: false }, &AuditPolicy::default())
                 .expect_err("broken block");
         assert!(!error.to_string().is_empty());
     }

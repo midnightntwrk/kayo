@@ -1,0 +1,5 @@
+fn drop(x: U64) -> U64 { x + 1 }
+
+test user_fn_named_drop {
+    drop(1)
+}

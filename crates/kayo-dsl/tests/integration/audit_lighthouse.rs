@@ -1445,19 +1445,19 @@ fn grammar_tiers_and_lossless_cst() {
     let res = eval_spec(pratt).expect("pratt eval");
     assert_eq!(
         res,
-        EvalOutcome::Finished(Val::Some(Box::new(Val::Ctor(
-            "E".into(),
-            "Sub".into(),
+        EvalOutcome::Finished(Val::Some(Box::new(Val::ctor(
+            "E",
+            "Sub",
             vec![
-                Val::Ctor(
-                    "E".into(),
-                    "Add".into(),
+                Val::ctor(
+                    "E",
+                    "Add",
                     vec![
-                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(10.into())]),
-                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(3.into())]),
+                        Val::ctor("E", "Lit", vec![Val::Z(10.into())]),
+                        Val::ctor("E", "Lit", vec![Val::Z(3.into())]),
                     ],
                 ),
-                Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(2.into())]),
+                Val::ctor("E", "Lit", vec![Val::Z(2.into())]),
             ],
         ))))
     );

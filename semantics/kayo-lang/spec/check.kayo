@@ -11,6 +11,8 @@ import ast::{
     KBitField,
     KBlock,
     KCondExpr,
+    KCrashField,
+    KCrashFields,
     KExpr,
     KFieldDecl,
     KFieldInit,
@@ -71,6 +73,8 @@ import kayo_regex::regex::{re_is_valid_token_regex};
 import helpers::{
     KWidth,
     bit_binder_width,
+    crash_fields_vec,
+    crash_parts,
     effect_binds_vec,
     field_pat_list_unpack,
     hex_integer,
@@ -183,7 +187,7 @@ pub struct KChecked {
     env: CheckEnv,
 }
 
-fn empty_check_env() -> CheckEnv {
+pub fn empty_check_env() -> CheckEnv {
     new CheckEnv {
         pending: Map::empty(),
         recovering: false,
@@ -266,7 +270,7 @@ fn declare_generics(n: Str, gps: List<KGenericParam>, env: CheckEnv) -> CheckEnv
     }
 }
 
-fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
+pub fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
     match items {
         [] => env,
         [item, rest @ ..] => {
@@ -5150,7 +5154,7 @@ fn check_fn_resources(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
     check_body_resources(ps, measured, env)
 }
 
-fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
+pub fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
     let (attrs, n, tps, ps, ret_ty, req, body) = match fd {
         KFnDecl::Fn(a, fname, t, pl, rt, rq, b) | KFnDecl::TransparentFn(a, fname, t, pl, rt, rq, b) | KFnDecl::PartialFn(a, fname, t, pl, rt, rq, b) | KFnDecl::TransparentPartialFn(a, fname, t, pl, rt, rq, b) => (a, fname, t, pl, rt, rq, b),
     };
@@ -5751,7 +5755,7 @@ fn check_param_bounds(ps: List<KGenericParam>, abi_bounds: Bool) -> Result<Unit,
     }
 }
 
-fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<CheckEnv, Str> {
+pub fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<CheckEnv, Str> {
     let (gps, abi) = v2_machine_sig(md);
     let env = with_const_params(gps, outer);
     let _ = (match abi {
@@ -6729,7 +6733,7 @@ partial fn holds_submachine(t: KType, env: CheckEnv) -> Bool {
     }
 }
 
-fn check_hier_machine(tps: Map<Str, (Bool, KType)>, sts: List<Str>, rls: List<KRuleDecl>, env: CheckEnv) -> Result<Unit, Str> {
+pub fn check_hier_machine(tps: Map<Str, (Bool, KType)>, sts: List<Str>, rls: List<KRuleDecl>, env: CheckEnv) -> Result<Unit, Str> {
     let ts0 = initial_sub_ts(Map::entries(tps), env, Map::empty());
     let init_key = match sts {
         [s0, ..] => s0,
@@ -7247,7 +7251,7 @@ partial fn check_grammar_types_and_guards(ds: List<KGrammarItemDecl>, env: Check
     }
 }
 
-fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str> {
+pub fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str> {
     match items {
         [] => Result::Ok(env),
         [item, rest @ ..] => match item {
@@ -7372,7 +7376,7 @@ fn check_machine_tapes_structural(mitems: List<KMachineItem>, env: CheckEnv, see
     }
 }
 
-fn check_structural_items(
+pub fn check_structural_items(
     items: List<KTopItem>,
     env: CheckEnv,
     seen_tapes: Set<Str>,
@@ -7439,7 +7443,7 @@ fn check_structural_items(
     }
 }
 
-fn check_tests_static(tests: List<KTestDecl>, env: CheckEnv) -> Result<Unit, Str> {
+pub fn check_tests_static(tests: List<KTestDecl>, env: CheckEnv) -> Result<Unit, Str> {
     match tests {
         [] => Result::Ok(()),
         [KTestDecl::Test(_, _, body), rest @ ..] => {
@@ -7457,7 +7461,7 @@ fn check_tests_static(tests: List<KTestDecl>, env: CheckEnv) -> Result<Unit, Str
 
 // ----- Visibility: `pub` declarations and `private-import` -----
 
-fn strip_pub(items: List<KTopItem>) -> List<KTopItem> {
+pub fn strip_pub(items: List<KTopItem>) -> List<KTopItem> {
     match items {
         [] => [],
         [KTopItem::Pub(d), rest @ ..] => List::concat([d], strip_pub(rest)),
@@ -7698,6 +7702,29 @@ fn param_names_dup(ps: List<KParam>) -> Bool {
     }), Set::empty())
 }
 
+// The state and tape patterns of a rule do not bind the name of a parameter.
+fn rule_param_rebound(r: KRuleDecl) -> Bool {
+    let KRuleDecl::Rule(_, ops, _, body, _) = r;
+    let state = match rule_body_trans(body) {
+        Option::Some((from, _)) => bind_state_pat_names_set(from, Set::empty()),
+        Option::None => Set::empty(),
+    };
+    let binders = bind_diffs_names_set(rule_body_diffs(body), state);
+    List::fold(rule_params_vec(ops), false, |found, p| found || (match p {
+        KParam::Param(n, _) => Set::contains(binders, n),
+    }))
+}
+
+fn item_rule_param_rebound(item: KTopItem) -> Bool {
+    match item {
+        KTopItem::Machine(md) => List::fold(v2_machine_parts(md).1, false, |found, mi| found || (match mi {
+            KMachineItem::Rule(r) => rule_param_rebound(r),
+            _ => false,
+        })),
+        _ => false,
+    }
+}
+
 // The names that `p` binds, in source order.
 partial fn pat_binders(p: KPat) -> List<Str> {
     match p {
@@ -7776,12 +7803,14 @@ fn law_binders(l: KLawDecl) -> List<Str> {
     }
 }
 
-// The parameters of one declaration or quantifier have distinct names.
+// The parameters of one declaration or quantifier have distinct names, and the state and tape
+// patterns of a rule do not bind the name of a parameter.
 fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
     let lists = List::fold(items, [], |acc, it| List::concat(acc, item_param_lists(it)));
     let params_dup = List::fold(lists, false, |dup, ps| dup || param_names_dup(ps));
     let laws_dup = List::fold(v2_all_laws(items), false, |dup, l| dup || has_dup_str(law_binders(l), Set::empty()));
-    if params_dup || laws_dup {
+    let rebound = List::fold(items, false, |found, it| found || item_rule_param_rebound(it));
+    if params_dup || laws_dup || rebound {
         Result::Err("duplicate-declaration")
     } else {
         Result::Ok(())
@@ -7789,7 +7818,7 @@ fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
 }
 
 // `init` builds the first state of a machine, so that state has no payload.
-fn check_initial_states(items: List<KTopItem>) -> Result<Unit, Str> {
+pub fn check_initial_states(items: List<KTopItem>) -> Result<Unit, Str> {
     let members = List::fold(items, [], |acc, it| match it {
         KTopItem::Machine(md) => List::concat(acc, v2_machine_parts(md).1),
         _ => acc,
@@ -7972,6 +8001,7 @@ partial fn v2_requal_types(ts: KTypeList, ren: Map<Str, Str>) -> KTypeList {
     match ts {
         KTypeList::Nil => KTypeList::Nil,
         KTypeList::Single(a) => KTypeList::Single(v2_requal_type(a, ren)),
+        KTypeList::Cons(a, KTypeList::Nil) => KTypeList::Single(v2_requal_type(a, ren)),
         KTypeList::Cons(a, rest) => KTypeList::Cons(v2_requal_type(a, ren), v2_requal_types(rest, ren)),
     }
 }
@@ -8838,7 +8868,7 @@ fn v2_nat_bounds(ps: List<KGenericParam>) -> Map<Str, Int> {
     })
 }
 
-fn v2_machine_sig(md: KMachineDecl) -> (List<KGenericParam>, Option<KType>) {
+pub fn v2_machine_sig(md: KMachineDecl) -> (List<KGenericParam>, Option<KType>) {
     match md {
         KMachineDecl::Typed(_, _, KMachineSig::Generic(ps), _, _, _) => (v2_param_list(ps), Option::None),
         KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(ps, a), _, _, _) => (v2_param_list(ps), Option::Some(a)),
@@ -8861,10 +8891,11 @@ struct V2Decls {
     relations: Map<Str, List<KType>>,
     rel_flags: List<(Str, Bool)>,
     fns: Map<Str, (List<KType>, KType)>,
+    groups: Map<Str, List<KTapeDecl>>,
 }
 
 fn v2_decls(items: List<KTopItem>) -> V2Decls {
-    List::fold(items, new V2Decls { abis: Map::empty(), machines: Map::empty(), kinds: Set::empty(), variants: Map::empty(), relations: Map::empty(), rel_flags: [], fns: Map::empty() }, |d, it| match it {
+    List::fold(items, new V2Decls { abis: Map::empty(), machines: Map::empty(), kinds: Set::empty(), variants: Map::empty(), relations: Map::empty(), rel_flags: [], fns: Map::empty(), groups: v2_tape_groups(items) }, |d, it| match it {
         KTopItem::Abi(n, g, its) => new V2Decls { ..d, abis: Map::insert(d.abis, n, (v2_generic_params(g), its)) },
         KTopItem::Machine(md) => {
             let n = v2_machine_name(md);
@@ -8878,7 +8909,7 @@ fn v2_decls(items: List<KTopItem>) -> V2Decls {
     })
 }
 
-fn v2_machine_name(md: KMachineDecl) -> Str {
+pub fn v2_machine_name(md: KMachineDecl) -> Str {
     match md {
         KMachineDecl::Machine(_, n, _, _, _) | KMachineDecl::Typed(_, n, _, _, _, _) => n,
     }
@@ -9172,7 +9203,137 @@ fn v2_check_map(e: KExpr, imp: (Bool, Str, List<KType>, Option<KType>), spec: (B
     }
 }
 
+// Type of tape `x`, `..Group` spreads expanded through `groups`; `seen` stops a spread cycle.
+partial fn v2_find_tape(ts: List<KTapeDecl>, x: Str, groups: Map<Str, List<KTapeDecl>>, seen: Set<Str>) -> Option<KType> {
+    match ts {
+        [] => Option::None,
+        [KTapeDecl::Rw(n, ty) | KTapeDecl::Ro(n, ty), rest @ ..] => if n == x {
+            Option::Some(ty)
+        } else {
+            v2_find_tape(rest, x, groups, seen)
+        },
+        [KTapeDecl::Spread(g), rest @ ..] => {
+            let spread = if Set::contains(seen, g) {
+                Option::None
+            } else {
+                v2_find_tape(Map::get_or(groups, g, []), x, groups, Set::insert(seen, g))
+            };
+            match spread {
+                Option::Some(_) => spread,
+                Option::None => v2_find_tape(rest, x, groups, seen),
+            }
+        },
+    }
+}
+
+fn v2_machine_bind(md: KMachineDecl, args: List<KType>) -> Map<Str, KType> {
+    v2_bind(List::map(v2_machine_sig(md).0, |p| v2_param_name(p)), args, Map::empty())
+}
+
+// Parameter types and return type of the input rule that `tape.rule` names on machine `imp<args>`.
+fn v2_crash_rule(c: (Str, Str), imp: Str, args: List<KType>, gps: List<KGenericParam>, d: V2Decls) -> Result<(List<KType>, KType), Str> {
+    let (tape, rule_name) = c;
+    let declared = match Map::get(d.machines, imp) {
+        Option::Some(md) => match v2_find_tape(List::fold(v2_machine_parts(md).1, [], |acc, mi| match mi {
+            KMachineItem::Tapes(ts) => List::concat(acc, ts),
+            _ => acc,
+        }), tape, d.groups, Set::empty()) {
+            Option::Some(t) => Option::Some(v2_normal_type(v2_subst(t, v2_machine_bind(md, args)))),
+            Option::None => Option::None,
+        },
+        Option::None => Option::None,
+    };
+    let ty = (match declared {
+        Option::Some(t) => Result::Ok(t),
+        Option::None => Result::Err("crash-invalid-tape"),
+    })?;
+    let _ = v2_check_nats([ty])?;
+    match v2_type_head(ty) {
+        Option::None => Result::Err("crash-invalid-tape"),
+        Option::Some((m, margs)) => match (v2_find_param(gps, m), Map::get(d.machines, m)) {
+            (Option::None, Option::Some(md)) => match v2_find_rule(v2_machine_parts(md).1, rule_name) {
+                Option::None | Option::Some(KRuleDecl::Rule(_, Option::None, _, _, _)) => Result::Err("crash-invalid-rule"),
+                Option::Some(KRuleDecl::Rule(_, ops, oret, _, _)) => {
+                    let bound = v2_machine_bind(md, margs);
+                    let ps = v2_inst_params(rule_params_vec(ops), bound);
+                    let ret = v2_normal_type(v2_subst(v2_unit_if_none(oret), bound));
+                    let _ = v2_check_nats(List::push(ps, ret))?;
+                    Result::Ok((ps, ret))
+                },
+            },
+            _ => Result::Err("crash-invalid-tape"),
+        },
+    }
+}
+
+fn v2_crash_media_ok(refs: List<(Str, Str)>, persistent: List<Str>) -> Bool {
+    let media = List::map(refs, |c| c.0);
+    !has_dup_str(media, Set::empty()) && List::fold(media, true, |ok, t| ok && list_contains_str(persistent, t))
+}
+
+fn v2_is_unit_state(mitems: List<KMachineItem>, s: Str) -> Bool {
+    List::fold(mitems, false, |found, mi| found || (match mi {
+        KMachineItem::States(vs) => List::fold(vs, false, |hit, v| hit || (match v {
+            KVariantDecl::Unit(n) | KVariantDecl::TermUnit(n) => n == s,
+            _ => false,
+        })),
+        _ => false,
+    }))
+}
+
+// Tape and rule obligations need the declared tapes of the implementation, so a generic-parameter
+// implementation is only checked for well-formed medium lists.
+fn v2_check_crash(fs: KCrashFields, gps: List<KGenericParam>, imp: (Bool, Str, List<KType>, Option<KType>), d: V2Decls) -> Result<Unit, Str> {
+    let c = crash_parts(fs);
+    let (is_param, name, args, _) = imp;
+    let persistent = List::map(c.persist, |r| r.0);
+    if List::len(c.persist) == 0 {
+        Result::Err("crash-empty-persist")
+    } else if !v2_crash_media_ok(c.persist, persistent) || !v2_crash_media_ok(c.faults, persistent) || !v2_crash_media_ok(c.barrier, persistent) {
+        Result::Err("crash-invalid-tape")
+    } else if is_param {
+        Result::Ok(())
+    } else {
+        let choices = List::fold(c.persist, Result::Ok(Map::empty()), |prev, r| {
+            let acc = prev?;
+            match v2_crash_rule(r, name, args, gps, d)? {
+                ([], KType::Unit) => Result::Ok(acc),
+                ([choice], KType::Unit) => Result::Ok(Map::insert(acc, r.0, choice)),
+                _ => Result::Err("crash-invalid-rule"),
+            }
+        })?;
+        let _ = List::fold(c.faults, Result::Ok(()), |prev, r| {
+            let _ = prev?;
+            let (ps, ret) = v2_crash_rule(r, name, args, gps, d)?;
+            match (ps, Map::get(choices, r.0), v2_type_head(ret)) {
+                ([], Option::Some(choice), Option::Some(("List", [elem]))) => if elem == choice {
+                    Result::Ok(())
+                } else {
+                    Result::Err("crash-invalid-rule")
+                },
+                _ => Result::Err("crash-invalid-rule"),
+            }
+        })?;
+        let _ = List::fold(c.barrier, Result::Ok(()), |prev, r| {
+            let _ = prev?;
+            match v2_crash_rule(r, name, args, gps, d)? {
+                ([], KType::Unit) => Result::Ok(()),
+                _ => Result::Err("crash-invalid-rule"),
+            }
+        })?;
+        match (c.reboot, Map::get(d.machines, name)) {
+            (Option::Some(s), Option::Some(md)) => if v2_is_unit_state(v2_machine_parts(md).1, s) {
+                Result::Ok(())
+            } else {
+                Result::Err("crash-invalid-reboot")
+            },
+            _ => Result::Ok(()),
+        }
+    }
+}
+
 fn v2_check_refinement(g: KGenericParams, imp_ty: KType, spec_ty: KType, fs: List<KRefineField>, d: V2Decls) -> Result<Unit, Str> {
+    let _ = check_refine_field_names(fs)?;
     let gps = v2_generic_params(g);
     let _ = List::fold(gps, Result::Ok(()), |prev, p| {
         let _ = prev?;
@@ -9201,10 +9362,17 @@ fn v2_check_refinement(g: KGenericParams, imp_ty: KType, spec_ty: KType, fs: Lis
     } else if has_dup_str(undefs, Set::empty()) {
         Result::Err("refinement-invalid-allow-undef")
     } else {
-        List::fold(fs, Result::Ok(()), |prev, f| {
+        let _ = List::fold(fs, Result::Ok(()), |prev, f| {
             let _ = prev?;
             match f {
                 KRefineField::Map(e) => v2_check_map(e, imp, spec, d),
+                _ => Result::Ok(()),
+            }
+        })?;
+        List::fold(fs, Result::Ok(()), |prev, f| {
+            let _ = prev?;
+            match f {
+                KRefineField::Crash(cs) => v2_check_crash(cs, gps, imp, d),
                 _ => Result::Ok(()),
             }
         })
@@ -9821,6 +9989,7 @@ partial fn v2_normal_types(ts: KTypeList) -> KTypeList {
     match ts {
         KTypeList::Nil => KTypeList::Nil,
         KTypeList::Single(a) => KTypeList::Single(v2_normal_type(a)),
+        KTypeList::Cons(a, KTypeList::Nil) => KTypeList::Single(v2_normal_type(a)),
         KTypeList::Cons(a, rest) => KTypeList::Cons(v2_normal_type(a), v2_normal_types(rest)),
     }
 }
@@ -9963,7 +10132,7 @@ fn check_v2_module(name: Str, prog: KProgram, written: List<KTopItem>, all: List
     }
 }
 
-fn check_observer(item: KTopItem, env: CheckEnv) -> Result<Unit, Str> {
+pub fn check_observer(item: KTopItem, env: CheckEnv) -> Result<Unit, Str> {
     match item {
         KTopItem::Law(ld) => check_law_decl(ld, env),
         KTopItem::Query(_, ps, rt, body) => {
@@ -10001,7 +10170,7 @@ partial fn check_world2(todo: List<(Str, KTopItem)>, env: CheckEnv) -> Result<Un
 
 // A `const` that a const `Nat` argument names: the value of a linear `Int` initializer, whether the
 // `const` is private to its module, and whether the module of the argument neither declares nor imports it.
-struct NamedConst {
+pub struct NamedConst {
     value: Option<Int>,
     private: Bool,
     foreign: Bool,
@@ -10011,7 +10180,7 @@ struct NamedConst {
 // and `machine_states`.
 // `private_ref` is the refusal of a private `const` where an importer can read the type, and `leaky` holds
 // the `tapes` groups whose types name a private `const`.
-struct NatScope {
+pub struct NatScope {
     consts: Map<Str, NamedConst>,
     types: Map<Str, List<KGenericParam>>,
     machine_states: Map<Str, List<Str>>,
@@ -10596,6 +10765,35 @@ partial fn resolve_modules(mods: List<(Str, KProgram)>) -> Result<List<(Str, KPr
             Option::Some(cs) => Result::Ok(List::push(done, (m.0, desugar_program_pipes(m.1, cs)?))),
             Option::None => Result::Ok(done),
         }
+    })
+}
+
+// The scope of the document `prog`, which the other documents of `mods` import as the module `name`.
+pub fn document_scope(name: Str, prog: KProgram, mods: List<(Str, KProgram)>) -> NatScope {
+    let decls = v2_module_decls(mods);
+    let values = match linear_consts(decls) {
+        Result::Ok(vs) => vs,
+        Result::Err(_) => Map::empty(),
+    };
+    nat_scope(name, program_items(prog), decls, values)
+}
+
+// `it` with its names resolved and its surface forms desugared; `it` itself, which has spans, when that changes nothing.
+pub partial fn resolve_document_item(it: KTopItem, cs: NatScope) -> Result<KTopItem, Str> {
+    let out = List::fold(desugar_top_items_pipes([it], cs)?, it, |_, x| x);
+    Result::Ok(if out == it {
+        it
+    } else {
+        out
+    })
+}
+
+pub partial fn resolve_document_test(t: KTestDecl, cs: NatScope) -> Result<KTestDecl, Str> {
+    let out = List::fold(desugar_tests_pipes([t], cs)?, t, |_, x| x);
+    Result::Ok(if out == t {
+        t
+    } else {
+        out
     })
 }
 
@@ -11422,7 +11620,7 @@ fn attrs_have_decreases(attrs: List<KAttr>) -> Bool {
 }
 
 // Callees of every top-level `fn`, from its body, `requires` clause and `#[decreases]` measure.
-fn fn_call_graph(items: List<KTopItem>) -> Map<Str, List<Str>> {
+pub fn fn_call_graph(items: List<KTopItem>) -> Map<Str, List<Str>> {
     List::fold(items, Map::empty(), |g, it| match it {
         KTopItem::Fn(KFnDecl::Fn(attrs, n, _, _, _, req, body) | KFnDecl::TransparentFn(attrs, n, _, _, _, req, body) | KFnDecl::PartialFn(attrs, n, _, _, _, req, body) | KFnDecl::TransparentPartialFn(attrs, n, _, _, _, req, body)) => {
             let measures = List::filter_map(attrs, |a| match a {
@@ -13081,7 +13279,7 @@ fn collect_initial_machine_tapes(
     }
 }
 
-fn build_all_machine_tapes(items: List<KTopItem>, initial: CheckEnv) -> Map<Str, List<Str>> {
+pub fn build_all_machine_tapes(items: List<KTopItem>, initial: CheckEnv) -> Map<Str, List<Str>> {
     let imported_mt = List::fold(Map::entries(initial.machine_items), Map::empty(), |acc, entry| match entry {
         (mname, mitems) => Map::insert(acc, mname, collect_machine_item_tape_names(mitems, initial.tapes_groups, [])),
     });
@@ -13210,7 +13408,7 @@ fn resolve_hook_items_names(hs: List<KHookItem>, env: CheckEnv) -> Result<Unit, 
     }
 }
 
-fn resolve_top_items_names(items: List<KTopItem>, env: CheckEnv, mtapes: Map<Str, List<Str>>) -> Result<Unit, Str> {
+pub fn resolve_top_items_names(items: List<KTopItem>, env: CheckEnv, mtapes: Map<Str, List<Str>>) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
         [it, rest @ ..] => {
@@ -13253,7 +13451,7 @@ fn resolve_top_items_names(items: List<KTopItem>, env: CheckEnv, mtapes: Map<Str
     }
 }
 
-fn resolve_tests_names(tests: List<KTestDecl>, env: CheckEnv) -> Result<Unit, Str> {
+pub fn resolve_tests_names(tests: List<KTestDecl>, env: CheckEnv) -> Result<Unit, Str> {
     match tests {
         [] => Result::Ok(()),
         [KTestDecl::Test(_, opt_with, body), rest @ ..] => {
@@ -13723,6 +13921,33 @@ fn check_abi_items_parity(xs: List<KAbiItem>) -> Result<Unit, Str> {
     }
 }
 
+// Each `refinement` field and each `crash` field is written at most once, and `crash` has `persist`.
+fn check_refine_field_names(fs: List<KRefineField>) -> Result<Unit, Str> {
+    let names = List::map(fs, |f| match f {
+        KRefineField::Map(_) => "map",
+        KRefineField::Observes(_) => "observes",
+        KRefineField::AllowUndef(_) => "allow_undef",
+        KRefineField::Crash(_) => "crash",
+    });
+    let crash_ok = List::fold(fs, true, |ok, f| ok && (match f {
+        KRefineField::Crash(cs) => {
+            let keys = List::map(crash_fields_vec(cs), |c| match c {
+                KCrashField::Persist(_) => "persist",
+                KCrashField::Faults(_) => "faults",
+                KCrashField::Barrier(_) => "barrier",
+                KCrashField::Reboot(_) => "reboot",
+            });
+            list_contains_str(keys, "persist") && !has_dup_str(keys, Set::empty())
+        },
+        _ => true,
+    }));
+    if crash_ok && !has_dup_str(names, Set::empty()) {
+        Result::Ok(())
+    } else {
+        Result::Err("parse-error")
+    }
+}
+
 fn check_refine_fields_parity(fs: List<KRefineField>) -> Result<Unit, Str> {
     match fs {
         [] => Result::Ok(()),
@@ -13734,7 +13959,7 @@ fn check_refine_fields_parity(fs: List<KRefineField>) -> Result<Unit, Str> {
     }
 }
 
-fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
+pub fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
         [it, rest @ ..] => {
@@ -13771,6 +13996,7 @@ fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                 KTopItem::Relation(_, _, ps) => check_params_arity(ps),
                 KTopItem::Refinement(_, _, impl_ty, spec_ty, fs, _) => {
                     let _ = check_builtin_type_arities([impl_ty, spec_ty])?;
+                    let _ = check_refine_field_names(fs)?;
                     check_refine_fields_parity(fs)
                 },
                 KTopItem::Mapping(_, src_ty, dst_ty, _) => check_builtin_type_arities([src_ty, dst_ty]),
@@ -13788,7 +14014,7 @@ fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
     }
 }
 
-fn check_tests_parity(tests: List<KTestDecl>) -> Result<Unit, Str> {
+pub fn check_tests_parity(tests: List<KTestDecl>) -> Result<Unit, Str> {
     match tests {
         [] => Result::Ok(()),
         [KTestDecl::Test(_, opt_with, body), rest @ ..] => {
@@ -13818,7 +14044,7 @@ fn check_parse_parity(prog: KProgram) -> Result<Unit, Str> {
 }
 
 // The laws of every `law_group` and `abi`. Parameters of the `abi` are not in scope.
-fn check_member_laws(items: List<KTopItem>, env: CheckEnv) -> Result<Unit, Str> {
+pub fn check_member_laws(items: List<KTopItem>, env: CheckEnv) -> Result<Unit, Str> {
     let laws = v2_all_laws(List::filter(items, |it| match it {
         KTopItem::LawGroup(_, _, _) | KTopItem::Abi(_, _, _) => true,
         _ => false,

@@ -12,13 +12,13 @@ use std::path::{Path, PathBuf};
 
 fn call_str_fn(core: &CoreProgram, fn_name: &str, arg: &str) -> Result<String, String> {
     let hooks = BTreeMap::new();
-    match eval_fn_with_coverage(core, fn_name, vec![Val::Str(arg.to_owned())], &hooks).0 {
+    match eval_fn_with_coverage(core, fn_name, vec![Val::str(arg)], &hooks).0 {
         EvalOutcome::Finished(Val::Ok(inner)) => match *inner {
-            Val::Str(s) => Ok(s),
+            Val::Str(s) => Ok(s.to_string()),
             other => panic!("expected Str inside Ok, got {other:?}"),
         },
         EvalOutcome::Finished(Val::Err(inner)) => match *inner {
-            Val::Str(s) => Err(s),
+            Val::Str(s) => Err(s.to_string()),
             other => panic!("expected Str inside Err, got {other:?}"),
         },
         other => panic!("unexpected eval outcome for {fn_name}: {other:?}"),
@@ -185,9 +185,9 @@ fn self_hosted_lower_to_core_matches_eval_kayo_source() {
 
 fn try_str_fn(core: &CoreProgram, fn_name: &str, arg: &str) -> Result<String, String> {
     let hooks = BTreeMap::new();
-    match eval_fn_with_coverage(core, fn_name, vec![Val::Str(arg.to_owned())], &hooks).0 {
+    match eval_fn_with_coverage(core, fn_name, vec![Val::str(arg)], &hooks).0 {
         EvalOutcome::Finished(Val::Ok(inner)) => match *inner {
-            Val::Str(s) => Ok(s),
+            Val::Str(s) => Ok(s.to_string()),
             other => Err(format!("non-Str payload {other:?}")),
         },
         EvalOutcome::Finished(Val::Err(inner)) => Err(format!("{inner:?}")),
@@ -197,7 +197,7 @@ fn try_str_fn(core: &CoreProgram, fn_name: &str, arg: &str) -> Result<String, St
 
 fn eval_dump(ir_core: &CoreProgram, dump: &str) -> EvalOutcome {
     let hooks = BTreeMap::new();
-    eval_fn_with_coverage(ir_core, "eval_core_dump", vec![Val::Str(dump.to_owned())], &hooks).0
+    eval_fn_with_coverage(ir_core, "eval_core_dump", vec![Val::str(dump)], &hooks).0
 }
 
 fn mirror_source(root: &Path, stem: &str) -> Option<PathBuf> {

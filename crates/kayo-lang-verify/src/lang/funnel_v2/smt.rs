@@ -12,7 +12,31 @@ use std::time::Duration;
 use kayo_process::ProcessSpec;
 
 use crate::lang::ast::{BinOp, UnOp};
-use crate::lang::core_ir::{BinaryMode, CoreTy, Expr, IntWidth, Pat};
+use crate::lang::core_ir::{BinaryMode, BuiltinOp, CoreTy, Expr, IntWidth, Pat, QualTarget};
+
+/// Container kind whose length is tracked as a pure non-negative `U64` SMT term.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LengthKind {
+    Str,
+    Bytes,
+    List,
+}
+
+impl LengthKind {
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::Str => "str",
+            Self::Bytes => "bytes",
+            Self::List => "list",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LengthKey {
+    Var(LengthKind, u32),
+    Field(LengthKind, u32, String),
+}
 
 /// Answer of one `check-sat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +87,7 @@ pub(crate) struct Encoder {
     asserts: Vec<String>,
     env: BTreeMap<u32, String>,
     fields: BTreeMap<(u32, String), String>,
+    lengths: BTreeMap<LengthKey, String>,
     fresh: usize,
     /// Whether any subterm was over-approximated by a fresh variable.
     pub(crate) approximated: bool,
@@ -102,6 +127,67 @@ impl Encoder {
 
     pub(crate) fn assert(&mut self, term: String) {
         self.asserts.push(term);
+    }
+
+    /// Deterministic `U64` SMT term for the length of `target` (`Str::len`, `Bytes::len`,
+    /// `List::len`). Returns `None` for non-canonical container expressions.
+    pub(crate) fn length_of(&mut self, kind: LengthKind, target: &Expr) -> Option<String> {
+        match target {
+            Expr::Str(s, _) if kind == LengthKind::Str => {
+                Some(smt_int(i128::try_from(s.len()).ok()?))
+            }
+            Expr::List(items, _) if kind == LengthKind::List => {
+                Some(smt_int(i128::try_from(items.len()).ok()?))
+            }
+            Expr::Var(v, _) => {
+                let key = LengthKey::Var(kind, v.id);
+                if let Some(t) = self.lengths.get(&key) {
+                    return Some(t.clone());
+                }
+                let name = format!("k!len_{}_v{}", kind.tag(), v.id);
+                let t = self.declare_int(&name, Some(IntWidth::U64));
+                self.lengths.insert(key, t.clone());
+                Some(t)
+            }
+            Expr::Field { base, field, .. } => {
+                let Expr::Var(v, _) = base.as_ref() else {
+                    return None;
+                };
+                let key = LengthKey::Field(kind, v.id, field.clone());
+                if let Some(t) = self.lengths.get(&key) {
+                    return Some(t.clone());
+                }
+                let idx = self.lengths.len() + 1;
+                let name = format!("k!len_{}_f{}", kind.tag(), idx);
+                let t = self.declare_int(&name, Some(IntWidth::U64));
+                self.lengths.insert(key, t.clone());
+                Some(t)
+            }
+            _ => None,
+        }
+    }
+
+    /// If `expr` is an indexed lookup (`Str::byte_at`, `Bytes::get`, `List::get`), returns
+    /// `(kind, container_expr, index_expr)`.
+    pub(crate) fn indexed_get(expr: &Expr) -> Option<(LengthKind, &Expr, &Expr)> {
+        let Expr::QualCall {
+            target: QualTarget::Builtin(op),
+            args: Some(args),
+            ..
+        } = expr
+        else {
+            return None;
+        };
+        let [container, idx] = args.as_slice() else {
+            return None;
+        };
+        let kind = match op {
+            BuiltinOp::StrByteAt => LengthKind::Str,
+            BuiltinOp::BytesGet => LengthKind::Bytes,
+            BuiltinOp::ListGet => LengthKind::List,
+            _ => return None,
+        };
+        Some((kind, container, idx))
     }
 
     fn fresh(&mut self, ty: &CoreTy) -> Option<String> {
@@ -192,6 +278,25 @@ impl Encoder {
                 }
                 self.expr(body)
             }
+            Expr::QualCall {
+                target: QualTarget::Builtin(op),
+                args: Some(args),
+                result_ty,
+                ..
+            } => {
+                let len_kind = match op {
+                    BuiltinOp::StrLen => Some(LengthKind::Str),
+                    BuiltinOp::BytesLen => Some(LengthKind::Bytes),
+                    BuiltinOp::ListLen => Some(LengthKind::List),
+                    _ => None,
+                };
+                if let (Some(kind), [arg]) = (len_kind, args.as_slice())
+                    && let Some(t) = self.length_of(kind, arg)
+                {
+                    return Some(t);
+                }
+                self.fresh(result_ty)
+            }
             other => self.fresh(other.ty()),
         }
     }
@@ -204,6 +309,24 @@ impl Encoder {
         rhs: &Expr,
         result_ty: &CoreTy,
     ) -> Option<String> {
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let get_vs_none = if matches!(rhs, Expr::None(_)) {
+                Self::indexed_get(lhs)
+            } else if matches!(lhs, Expr::None(_)) {
+                Self::indexed_get(rhs)
+            } else {
+                None
+            };
+            if let Some((kind, container, idx)) = get_vs_none
+                && let (Some(len_t), Some(idx_t)) = (self.length_of(kind, container), self.expr(idx))
+            {
+                return Some(if op == BinOp::Eq {
+                    format!("(>= {idx_t} {len_t})")
+                } else {
+                    format!("(< {idx_t} {len_t})")
+                });
+            }
+        }
         let int_operands = matches!(lhs.ty(), CoreTy::Int(_)) && matches!(rhs.ty(), CoreTy::Int(_));
         let bool_operands = matches!(lhs.ty(), CoreTy::Bool) && matches!(rhs.ty(), CoreTy::Bool);
         let smt_op = match (op, mode) {

@@ -5,10 +5,10 @@
 //! [`parse_grammar_cst_resilient`]) and `DefDigest { interface, semantic, transitive }` early
 //! cutoff ([`CoreDigestTable`] + [`reverse_cone`]) — zero `salsa` dependency and `wasm32`-clean.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use kayo_cas_core::ArtifactCache;
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,15 @@ use crate::lang::check::check_and_elaborate;
 use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::cst::{
-    GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GRAMMAR_ROOT_KIND, GrammarCstResult,
-    parse_grammar_cst_resilient,
+    GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GRAMMAR_ROOT_KIND, GrammarCstResult, RepairedOffsetMap,
+    expected_terminals_at, extract_resilient_source_view_from_parsed, parse_grammar_cst_resilient,
+    parse_grammar_cst_with_options,
+};
+pub use crate::lang::cst::CompletionCandidate;
+pub use crate::lang::ide_contract::{
+    CancelToken, IdeCapabilities, IdeCodeLens, IdeInlayHint, IdeProviderError, IdeRef,
+    IdeRelatedInfo, IdeSemanticOutput, IdeSemanticProvider, IdeVerifyOverlayProvider,
+    TryLawRequest, TryLawVerdict,
 };
 use crate::lang::diagnostics::lookup_diagnostic;
 use crate::lang::fmt::{
@@ -27,9 +34,13 @@ use crate::lang::fmt::{
     lint_kayo_smashed_lines, parse_kayo_cst, sort_imports,
 };
 use crate::lang::parser::parse_program;
-use crate::lang::resolve::{ResolvedIndex, ResolvedTarget, resolve_program_index};
+use crate::lang::resolve::{
+    LocalBinderSite, OccurrenceKind, ResolvedIndex, ResolvedOccurrence, ResolvedTarget,
+    resolve_program_index,
+};
 use crate::lang::span::{LangError, Span};
 use crate::lang::syntax_tree::NodeId;
+use crate::lang::token::{TokenKind, lex as lex_kayo};
 use crate::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
 
 /// Verdict for a single `law` obligation discharged by Z3.
@@ -241,15 +252,14 @@ impl LineIndex {
     }
 
     /// Byte offset of 1-based `(line, col)`; a column past the end of its line clamps to the
-    /// line end, and `None` is returned only for a line outside the text.
+    /// line end, and `None` is returned when `line == 0`, `col == 0`, or `line` is outside the
+    /// text.
     #[must_use]
     pub fn offset(&self, text: &str, line: u32, col: u32) -> Option<usize> {
         let line_idx = usize::try_from(line).ok()?.checked_sub(1)?;
+        let steps = usize::try_from(col).ok()?.checked_sub(1)?;
         let start = *self.line_starts.get(line_idx)?;
         let end = self.line_end(line_idx).max(start);
-        let Some(steps) = usize::try_from(col).ok().and_then(|c| c.checked_sub(1)) else {
-            return Some(end);
-        };
         if !self.is_wide(line_idx) {
             return Some(start.saturating_add(steps).min(end));
         }
@@ -258,6 +268,35 @@ impl LineIndex {
                 .and_then(|s| s.char_indices().nth(steps))
                 .map_or(end, |(i, _)| start + i),
         )
+    }
+
+    /// Byte offset of 0-based LSP 3.17 `(line, UTF-16 column)`; a column past the end of its
+    /// line clamps to the line end, and `None` is returned only for a line outside the text.
+    #[must_use]
+    pub fn offset_from_utf16(&self, text: &str, line: u32, utf16_col: u32) -> Option<usize> {
+        let line_idx = usize::try_from(line).ok()?;
+        let start = *self.line_starts.get(line_idx)?;
+        let end = self.line_end(line_idx).max(start);
+        let target = usize::try_from(utf16_col).ok()?;
+        if !self.is_wide(line_idx) {
+            return Some(start.saturating_add(target).min(end));
+        }
+        let mut units = 0usize;
+        for (rel, ch) in text.get(start..end)?.char_indices() {
+            if units >= target {
+                return Some(start + rel);
+            }
+            units += ch.len_utf16();
+        }
+        Some(end)
+    }
+
+    /// Converts a 0-based LSP 3.17 `(line, UTF-16 column)` into a 1-based scalar `(line, col)`
+    /// coordinate pair.
+    #[must_use]
+    pub fn utf16_to_line_col(&self, text: &str, line: u32, utf16_col: u32) -> Option<(u32, u32)> {
+        let offset = self.offset_from_utf16(text, line, utf16_col)?;
+        Some(self.line_col(text, offset))
     }
 }
 
@@ -330,6 +369,9 @@ pub struct IdeDiagnostic {
     /// Optional structured single-edit quick-fix (e.g., for `smashed-line` lints, `FMT-28b`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<LintTextEdit>,
+    /// Secondary related locations linked from this diagnostic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<IdeRelatedInfo>,
 }
 
 /// Outline / document symbol entry extracted directly from the lossless CST (works even when the
@@ -481,6 +523,7 @@ pub struct WorkspaceLink {
 #[derive(Debug, Default)]
 pub struct WorkspaceEngine {
     docs: BTreeMap<String, DocumentSnapshot>,
+    confined_root: Option<PathBuf>,
 }
 
 impl WorkspaceEngine {
@@ -489,7 +532,15 @@ impl WorkspaceEngine {
     pub const fn new() -> Self {
         Self {
             docs: BTreeMap::new(),
+            confined_root: None,
         }
+    }
+
+    /// Confines disk reads performed while resolving imports and enclosing manifests to `root`.
+    #[must_use]
+    pub fn with_confined_root(mut self, root: PathBuf) -> Self {
+        self.confined_root = Some(root);
+        self
     }
 
     /// Removes a closed document and re-checks every open document importing it against the
@@ -512,8 +563,10 @@ impl WorkspaceEngine {
     /// early-cutoff tracking, elaborating against every open (unsaved) buffer, then re-checks
     /// every open document whose import closure contains `uri`.
     pub fn update_document(&mut self, uri: &str, text: String) -> &DocumentSnapshot {
-        let prev_digests = self.docs.remove(uri).and_then(|d| d.digests);
-        let snap = self.analyze(uri, text, prev_digests.as_ref(), None);
+        let prev = self.docs.remove(uri);
+        let prev_digests = prev.as_ref().and_then(|d| d.digests.as_ref());
+        let prev_link_files = prev.as_ref().map(|d| &d.link.module_files);
+        let snap = self.analyze(uri, text, prev_digests, prev_link_files, None);
         if let Some(path) = snap.link.path.clone() {
             self.refresh_dependents(uri, &path, Some(&snap));
         }
@@ -538,17 +591,28 @@ impl WorkspaceEngine {
             let Some(old) = self.docs.remove(&dep) else {
                 continue;
             };
-            let snap = self.analyze(&dep, old.text, old.digests.as_ref(), pending);
+            let snap = self.analyze(
+                &dep,
+                old.text,
+                old.digests.as_ref(),
+                Some(&old.link.module_files),
+                pending,
+            );
             self.docs.insert(dep, snap);
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "full resilient document analysis pass across CST, typecheck, and index")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::large_stack_frames,
+        reason = "full resilient document analysis pass across CST, typecheck, and index"
+    )]
     fn analyze(
         &self,
         uri: &str,
         text: String,
         prev_digests: Option<&CoreDigestTable>,
+        prev_link_files: Option<&BTreeMap<String, PathBuf>>,
         pending: Option<&DocumentSnapshot>,
     ) -> DocumentSnapshot {
         let line_index = LineIndex::new(&text);
@@ -573,6 +637,7 @@ impl WorkspaceEngine {
                 message: d.message.clone(),
                 hint: Some(format!("CPCT+ repair: {}", d.repair)),
                 fix: None,
+                related: Vec::new(),
             });
         }
 
@@ -602,14 +667,23 @@ impl WorkspaceEngine {
             .path
             .as_deref()
             .map(|p| p.parent().unwrap_or_else(|| Path::new(".")).to_path_buf());
-        if let Some(base) = &base_dir {
-            for item in &partial_program.items {
-                if let TopItem::Import { module, .. } = item {
-                    link.module_files.insert(
-                        module.clone(),
-                        canonical_or_raw(&base.join(format!("{module}.kayo"))),
-                    );
-                }
+        let mut has_imports = false;
+        for item in &partial_program.items {
+            let (package, module) = match item {
+                TopItem::Import {
+                    package, module, ..
+                } => (package.as_deref(), module.as_str()),
+                TopItem::UseLawGroup(u) => (u.package.as_deref(), u.module.as_str()),
+                _ => continue,
+            };
+            has_imports = true;
+            if package.is_none()
+                && let Some(base) = &base_dir
+            {
+                link.module_files.insert(
+                    module.to_owned(),
+                    canonical_or_raw(&base.join(format!("{module}.kayo"))),
+                );
             }
         }
 
@@ -618,7 +692,7 @@ impl WorkspaceEngine {
         let mut linked_program = None;
         if !partial_program.items.is_empty() || !partial_program.tests.is_empty() {
             let outcome = match (link.path.as_deref(), base_dir.as_deref()) {
-                (Some(path), Some(base)) if !link.module_files.is_empty() => self
+                (Some(path), Some(base)) if has_imports => self
                     .elaborate_linked(path, entry_src, pending)
                     .map(|(program, elaborated)| {
                         let root = path
@@ -627,7 +701,7 @@ impl WorkspaceEngine {
                             .unwrap_or("main")
                             .to_owned();
                         for m in &program.modules {
-                            if m.id != root {
+                            if m.id != root && !m.id.contains("::") {
                                 link.module_files
                                     .insert(m.id.clone(), canonical_or_raw(&base.join(&m.rel_path)));
                             }
@@ -643,26 +717,29 @@ impl WorkspaceEngine {
                     core = Some(elaborated);
                     linked_program = program;
                 }
-                Err(err) => match link.path.as_deref() {
-                    Some(path) if !error_is_local(path, entry_src, &err) => {
-                        diagnostics.push(imported_module_diagnostic(
-                            src,
-                            &partial_program,
-                            &link,
-                            &err,
-                        ));
-                    }
-                    _ => {
-                        let overlaps_parse_err = err.span().is_some_and(|sp| {
-                            error_spans
-                                .iter()
-                                .any(|ep| sp.start < ep.end && ep.start < sp.end)
-                        });
-                        if !overlaps_parse_err {
-                            diagnostics.push(lang_error_to_diagnostic(src, &err));
+                Err(err) => {
+                    record_failed_link_origins(&mut link, prev_link_files, &err);
+                    match link.path.as_deref() {
+                        Some(path) if !error_is_local(path, entry_src, &err) => {
+                            diagnostics.push(imported_module_diagnostic(
+                                src,
+                                &partial_program,
+                                &link,
+                                &err,
+                            ));
+                        }
+                        _ => {
+                            let overlaps_parse_err = err.span().is_some_and(|sp| {
+                                error_spans
+                                    .iter()
+                                    .any(|ep| sp.start < ep.end && ep.start < sp.end)
+                            });
+                            if !overlaps_parse_err {
+                                diagnostics.push(lang_error_to_diagnostic(src, &err));
+                            }
                         }
                     }
-                },
+                }
             }
         }
 
@@ -675,6 +752,7 @@ impl WorkspaceEngine {
                 message: lint.message,
                 hint: Some("Add a trailing comma to expand cleanly across lines".to_owned()),
                 fix: lint.fix,
+                related: Vec::new(),
             });
         }
 
@@ -719,7 +797,11 @@ impl WorkspaceEngine {
             }
         }
         overrides.insert(entry.to_path_buf(), entry_src.to_owned());
-        crate::lang::load_and_elaborate_with_overrides(entry, &overrides)
+        crate::lang::load_and_elaborate_with_overrides_confined(
+            entry,
+            &overrides,
+            self.confined_root.as_deref(),
+        )
     }
 
     /// Formats an open document using the resilient CST-native formatter (`FMT-4`), reusing the
@@ -840,8 +922,9 @@ impl WorkspaceEngine {
                 let mut cache = BTreeMap::new();
                 self.cache_site(&site, &mut cache);
                 let view = self.site_view(&site, &cache)?;
-                let (s, e) =
-                    ident_span(view.text, def_span, &name).unwrap_or((def_span.start, def_span.end));
+                let (s, e) = decl_name_span(view.text, def_span, namespace, &name)
+                    .or_else(|| ident_span(view.text, def_span, &name))
+                    .unwrap_or((def_span.start, def_span.end));
                 let range = view.range(s, e);
                 let kind = view
                     .symbols
@@ -930,6 +1013,306 @@ impl WorkspaceEngine {
                 out
             }
         }
+    }
+
+    /// Computes safe workspace-wide rename edits for the symbol at 1-based `(line, col)` in
+    /// `uri`, narrowing every occurrence and definition span to an exact identifier token
+    /// matching the target symbol name.
+    ///
+    /// # Errors
+    /// Returns an error message and emits no edits if `new_name` is not a valid identifier, no
+    /// renameable symbol is found at `(line, col)`, any occurrence or definition span cannot be
+    /// narrowed to an exact identifier token matching the symbol name (for example parameter type
+    /// annotations recorded on the parameter name or synthesized `G_parse_str` callees), or any
+    /// resulting edit spans overlap.
+    #[expect(clippy::too_many_lines, reason = "validates local and cross-file declaration rename spans safely")]
+    pub fn rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> Result<BTreeMap<String, Vec<(IdeRange, String)>>, String> {
+        if !is_valid_ident(new_name) {
+            return Err(format!("invalid rename target identifier `{new_name}`"));
+        }
+        let Some(doc) = self.docs.get(uri) else {
+            return Err(format!("document not open: {uri}"));
+        };
+        if doc_has_blocking_errors(doc) {
+            return Err(format!(
+                "cannot safely rename: document `{uri}` has parse, link, or resolution errors"
+            ));
+        }
+        let Some(cursor_offset) = doc.offset(line, col) else {
+            return Err("no renameable symbol at position".to_owned());
+        };
+        let Some((_, target)) = target_at(doc, cursor_offset) else {
+            return Err("no renameable symbol at position".to_owned());
+        };
+
+        let mut raw_edits: BTreeMap<String, BTreeMap<(usize, usize), String>> = BTreeMap::new();
+        let mut cache = BTreeMap::new();
+
+        match &target {
+            ResolvedTarget::Local { name, def_span } => {
+                let mut seen_narrowed = BTreeSet::new();
+                let binder_key = (
+                    doc.link.root_module.clone(),
+                    name.clone(),
+                    def_span.start,
+                    def_span.end,
+                );
+                let Some((_, sites)) = doc.resolved.local_binders.get(&binder_key) else {
+                    return Err(format!(
+                        "cannot safely rename `{name}`: binding is not a tracked local binder"
+                    ));
+                };
+                for &site in sites {
+                    let Some(((ds, de), expand_shorthand)) =
+                        narrow_local_binder(&doc.text, site, name)
+                    else {
+                        return Err(format!(
+                            "cannot safely rename local `{name}`: definition span cannot be narrowed uniquely to `{name}`"
+                        ));
+                    };
+                    if !seen_narrowed.insert((ds, de)) {
+                        return Err(format!(
+                            "cannot safely rename local `{name}`: multiple binder sites narrow to the same span"
+                        ));
+                    }
+                    let replacement = if expand_shorthand {
+                        format!("{name}: {new_name}")
+                    } else {
+                        new_name.to_owned()
+                    };
+                    raw_edits
+                        .entry(doc.uri.clone())
+                        .or_default()
+                        .insert((ds, de), replacement);
+                }
+                for occ in doc.resolved.references_to(&target) {
+                    if occ.module != doc.link.root_module {
+                        continue;
+                    }
+                    let Some(((s, e), expand_shorthand)) =
+                        narrow_occurrence(&doc.text, occ, name)
+                    else {
+                        return Err(format!(
+                            "cannot safely rename local `{name}`: occurrence span cannot be narrowed uniquely to `{name}`"
+                        ));
+                    };
+                    if !seen_narrowed.insert((s, e)) {
+                        return Err(format!(
+                            "cannot safely rename local `{name}`: distinct occurrences narrow to the same span"
+                        ));
+                    }
+                    let replacement = if expand_shorthand {
+                        format!("{name}: {new_name}")
+                    } else {
+                        new_name.to_owned()
+                    };
+                    raw_edits
+                        .entry(doc.uri.clone())
+                        .or_default()
+                        .insert((s, e), replacement);
+                }
+            }
+            ResolvedTarget::Decl {
+                module,
+                namespace,
+                name,
+                def_span,
+            } => {
+                if *namespace == DeclNamespace::LawGroup {
+                    return Err(format!(
+                        "cannot safely rename `law_group` `{name}`: law_group references are not tracked for rename"
+                    ));
+                }
+                let Some(site) = def_site(doc, module) else {
+                    return Err(format!("cannot locate definition site for `{name}`"));
+                };
+                if let DefSite::File(site_path) = &site {
+                    if let Some(def_doc) = self.open_doc_at(site_path)
+                        && doc_has_blocking_errors(def_doc)
+                    {
+                        return Err(format!(
+                            "cannot safely rename `{name}`: defining document `{}` has parse, link, or resolution errors",
+                            def_doc.uri
+                        ));
+                    }
+                    let site_parent = site_path.parent();
+                    let module_stem = site_path
+                        .file_stem()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .unwrap_or("");
+                    for other in self.docs.values() {
+                        let is_dependent = other
+                            .link
+                            .module_files
+                            .values()
+                            .any(|p| p == site_path)
+                            || other.resolved.occurrences.iter().any(|occ| {
+                                matches!(
+                                    &occ.target,
+                                    ResolvedTarget::Decl {
+                                        module: m,
+                                        namespace: ns,
+                                        name: n,
+                                        ..
+                                    } if ns == namespace
+                                        && n == name
+                                        && def_site(other, m).as_ref() == Some(&site)
+                                )
+                            })
+                            || (!other.cst.is_ok()
+                                && other.link.path.as_deref() != Some(site_path.as_path())
+                                && other.link.path.as_deref().and_then(Path::parent) == site_parent
+                                && !module_stem.is_empty()
+                                && other.text.contains("import")
+                                && other.text.contains(module_stem));
+                        if is_dependent && doc_has_blocking_errors(other) {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: open dependent `{}` has parse, link, or resolution errors",
+                                other.uri
+                            ));
+                        }
+                    }
+                }
+                self.cache_site(&site, &mut cache);
+                let Some(def_view) = self.site_view(&site, &cache) else {
+                    return Err(format!("cannot read defining document for `{name}`"));
+                };
+                let Some((ds, de)) = decl_name_span(def_view.text, *def_span, *namespace, name)
+                else {
+                    return Err(format!(
+                        "cannot safely rename `{name}`: definition span does not contain an exact `{name}` declaration header"
+                    ));
+                };
+                raw_edits
+                    .entry(def_view.uri.to_owned())
+                    .or_default()
+                    .insert((ds, de), new_name.to_owned());
+
+                let others = self.docs.values().filter(|d| d.uri != doc.uri);
+                for holder in std::iter::once(doc).chain(others) {
+                    let mut holder_seen = BTreeSet::new();
+                    for occ in &holder.resolved.occurrences {
+                        let ResolvedTarget::Decl {
+                            module: m,
+                            namespace: ns,
+                            name: n,
+                            ..
+                        } = &occ.target
+                        else {
+                            continue;
+                        };
+                        if ns != namespace
+                            || n != name
+                            || def_site(holder, m).as_ref() != Some(&site)
+                        {
+                            continue;
+                        }
+                        let Some(occ_site) = def_site(holder, &occ.module) else {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: missing site for occurrence module `{}`",
+                                occ.module
+                            ));
+                        };
+                        self.cache_site(&occ_site, &mut cache);
+                        let Some(view) = self.site_view(&occ_site, &cache) else {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: cannot read source for occurrence module `{}`",
+                                occ.module
+                            ));
+                        };
+                        let Some(((s, e), expand_shorthand)) =
+                            narrow_occurrence(view.text, occ, name)
+                        else {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: occurrence in `{}` cannot be narrowed uniquely to `{name}`",
+                                view.uri
+                            ));
+                        };
+                        if !holder_seen.insert((view.uri.to_owned(), s, e)) {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: multiple occurrences in `{}` narrow to the same token",
+                                view.uri
+                            ));
+                        }
+                        let replacement = if expand_shorthand {
+                            format!("{name}: {new_name}")
+                        } else {
+                            new_name.to_owned()
+                        };
+                        let entry = raw_edits.entry(view.uri.to_owned()).or_default();
+                        if let Some(prev) = entry.get(&(s, e))
+                            && prev != &replacement
+                        {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: conflicting edits at the same span in `{}`",
+                                view.uri
+                            ));
+                        }
+                        entry.insert((s, e), replacement);
+                    }
+                }
+            }
+        }
+
+        let cursor_in_origin_edit = raw_edits.get(&doc.uri).is_some_and(|spans| {
+            spans
+                .keys()
+                .any(|&(s, e)| s <= cursor_offset && cursor_offset <= e)
+        });
+        if !cursor_in_origin_edit {
+            return Err("no renameable symbol at position".to_owned());
+        }
+
+        let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
+        for (edit_uri, spans) in raw_edits {
+            let mut prev_end: Option<usize> = None;
+            for &(s, e) in spans.keys() {
+                if let Some(pe) = prev_end
+                    && s < pe
+                {
+                    return Err(format!(
+                        "cannot safely rename: overlapping edit spans in `{edit_uri}`"
+                    ));
+                }
+                prev_end = Some(e);
+            }
+            let view = self
+                .docs
+                .get(&edit_uri)
+                .map(|d| SourceView {
+                    uri: &d.uri,
+                    text: &d.text,
+                    index: &d.line_index,
+                    symbols: &d.symbols,
+                })
+                .or_else(|| {
+                    cache.values().find(|d| d.uri == edit_uri).map(|d| SourceView {
+                        uri: &d.uri,
+                        text: &d.text,
+                        index: &d.index,
+                        symbols: &[],
+                    })
+                })
+                .ok_or_else(|| format!("missing source view for `{edit_uri}`"))?;
+            let edited = apply_byte_edits(view.text, &spans);
+            if let Err(err) = parse_program(&edited) {
+                return Err(format!(
+                    "cannot safely rename: edited `{edit_uri}` fails to parse: {err}"
+                ));
+            }
+            let list = spans
+                .into_iter()
+                .map(|((s, e), rep)| (view.range(s, e), rep))
+                .collect();
+            edits_by_uri.insert(edit_uri, list);
+        }
+        Ok(edits_by_uri)
     }
 
     fn open_doc_at(&self, path: &Path) -> Option<&DocumentSnapshot> {
@@ -1073,46 +1456,411 @@ impl SourceView<'_> {
 }
 
 /// Innermost resolved occurrence (or declared name) under the cursor. The end is inclusive so
-/// a cursor right after an identifier still resolves it; an occurrence strictly containing the
+/// a cursor right after an identifier still resolves it; a declaration's own identifier token
+/// always wins over whole-item type/header occurrences, and an occurrence strictly containing the
 /// cursor wins over one merely ending there (`a+b` with the cursor before `b` resolves `b`).
 fn target_at(doc: &DocumentSnapshot, offset: usize) -> Option<((usize, usize), ResolvedTarget)> {
     let root = doc.link.root_module.as_str();
-    if let Some(occ) = doc
-        .resolved
-        .occurrences
-        .iter()
-        .filter(|o| o.module == root && o.span.start <= offset && offset <= o.span.end)
-        .min_by_key(|o| {
-            (
-                o.span.start < offset && offset == o.span.end,
-                o.span.end.saturating_sub(o.span.start),
-            )
-        })
-    {
-        return Some(((occ.span.start, occ.span.end), occ.target.clone()));
-    }
     let (line, col) = doc.line_index.line_col(&doc.text, offset);
-    let sym = doc
+    if let Some(sym) = doc
         .symbols
         .iter()
-        .find(|s| s.selection_range.contains(line, col))?;
-    let (s0, s1) = doc.byte_range(sym.selection_range)?;
-    let ((namespace, name), (module, def_span)) = doc.resolved.decls.iter().find(|((_, n), (m, sp))| {
-        *n == sym.name && m == root && sp.start <= s0 && s1 <= sp.end
-    })?;
-    Some((
-        (s0, s1),
-        ResolvedTarget::Decl {
-            module: module.clone(),
-            namespace: *namespace,
-            name: name.clone(),
-            def_span: *def_span,
-        },
-    ))
+        .find(|s| s.selection_range.contains(line, col))
+        && let Some((s0, s1)) = doc.byte_range(sym.selection_range)
+        && let Some(((namespace, name), (module, def_span))) = doc
+            .resolved
+            .decls
+            .iter()
+            .find(|((_, n), (m, sp))| *n == sym.name && m == root && sp.start <= s0 && s1 <= sp.end)
+    {
+        return Some((
+            (s0, s1),
+            ResolvedTarget::Decl {
+                module: module.clone(),
+                namespace: *namespace,
+                name: name.clone(),
+                def_span: *def_span,
+            },
+        ));
+    }
+    let mut best: Option<((usize, usize), ResolvedTarget)> = None;
+    let mut consider = |span_pair: (usize, usize), target: ResolvedTarget| {
+        let (s, e) = span_pair;
+        if !(s <= offset && offset <= e) {
+            return;
+        }
+        let rank = (s < offset && offset == e, e.saturating_sub(s));
+        let replace = best.as_ref().is_none_or(|((bs, be), _)| {
+            let best_rank = (*bs < offset && offset == *be, be.saturating_sub(*bs));
+            rank < best_rank
+        });
+        if replace {
+            best = Some((span_pair, target));
+        }
+    };
+    for occ in &doc.resolved.occurrences {
+        if occ.module != root {
+            continue;
+        }
+        let (s, e) = match occ.kind {
+            OccurrenceKind::ImportItem | OccurrenceKind::AmbiguousImportItem => {
+                let target_name = match &occ.target {
+                    ResolvedTarget::Decl { name, .. } | ResolvedTarget::Local { name, .. } => {
+                        name.as_str()
+                    }
+                };
+                let Some(narrowed) = narrow_import_item_span(&doc.text, occ.span, target_name)
+                else {
+                    continue;
+                };
+                narrowed
+            }
+            _ => (occ.span.start, occ.span.end),
+        };
+        consider((s, e), occ.target.clone());
+    }
+    for ((module, name, _, _), (def_span, sites)) in &doc.resolved.local_binders {
+        if module != root {
+            continue;
+        }
+        for &site in sites {
+            if let Some(((s, e), _)) = narrow_local_binder(&doc.text, site, name) {
+                consider(
+                    (s, e),
+                    ResolvedTarget::Local {
+                        name: name.clone(),
+                        def_span: *def_span,
+                    },
+                );
+            }
+        }
+    }
+    best
+}
+
+fn doc_has_blocking_errors(doc: &DocumentSnapshot) -> bool {
+    !doc.cst.is_ok()
+        || doc
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == IdeSeverity::Error)
+        || (doc.core.is_none()
+            && (!doc.partial_program.items.is_empty() || !doc.partial_program.tests.is_empty()))
+}
+
+fn apply_byte_edits(text: &str, spans: &BTreeMap<(usize, usize), String>) -> String {
+    let mut out = text.to_owned();
+    for (&(s, e), rep) in spans.iter().rev() {
+        out.replace_range(s..e, rep);
+    }
+    out
 }
 
 const fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_valid_ident(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if !bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        || !bytes.iter().all(|b| is_ident_byte(*b))
+    {
+        return false;
+    }
+    matches!(
+        lex_kayo(s).as_deref(),
+        Ok([
+            crate::lang::token::Token {
+                kind: TokenKind::Ident(ident),
+                ..
+            },
+            crate::lang::token::Token {
+                kind: TokenKind::Eof,
+                ..
+            }
+        ]) if ident == s
+    )
+}
+
+fn decl_name_span(
+    text: &str,
+    def_span: Span,
+    namespace: DeclNamespace,
+    name: &str,
+) -> Option<(usize, usize)> {
+    let slice = text.get(def_span.start..def_span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut i = 0usize;
+    while i < toks.len() {
+        match &toks[i].kind {
+            TokenKind::Hash => {
+                i += 1;
+                if toks.get(i).is_some_and(|t| t.kind == TokenKind::LBracket) {
+                    let mut depth = 0usize;
+                    while i < toks.len() {
+                        match toks[i].kind {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    i += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            TokenKind::KwPub
+            | TokenKind::KwPartial
+            | TokenKind::KwLinear
+            | TokenKind::KwAffine => i += 1,
+            TokenKind::Ident(s) if s == "transparent" => i += 1,
+            _ => break,
+        }
+    }
+    let kw_tok = toks.get(i)?;
+    let matches_kw = match namespace {
+        DeclNamespace::Value => kw_tok.kind == TokenKind::KwFn,
+        DeclNamespace::Type => matches!(kw_tok.kind, TokenKind::KwStruct | TokenKind::KwEnum),
+        DeclNamespace::Constant => kw_tok.kind == TokenKind::KwConst,
+        DeclNamespace::Query => kw_tok.kind == TokenKind::KwQuery,
+        DeclNamespace::Machine => kw_tok.kind == TokenKind::KwMachine,
+        DeclNamespace::Grammar => kw_tok.kind == TokenKind::KwGrammar,
+        DeclNamespace::Mapping => kw_tok.kind == TokenKind::KwMapping,
+        DeclNamespace::Law => kw_tok.kind == TokenKind::KwLaw,
+        DeclNamespace::Effect => kw_tok.kind == TokenKind::KwEffect,
+        DeclNamespace::Tapes => kw_tok.kind == TokenKind::KwTapes,
+        DeclNamespace::Tokens => kw_tok.kind == TokenKind::KwTokens,
+        DeclNamespace::Abi => matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "abi"),
+        DeclNamespace::Refinement => {
+            matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "refinement")
+        }
+        DeclNamespace::LawGroup => matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "law_group"),
+        DeclNamespace::Relation => matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "relation"),
+    };
+    if !matches_kw {
+        return None;
+    }
+    let name_tok = toks.get(i + 1)?;
+    if matches!(&name_tok.kind, TokenKind::Ident(id) if id == name) {
+        Some((
+            def_span.start + name_tok.span.start,
+            def_span.start + name_tok.span.end,
+        ))
+    } else {
+        None
+    }
+}
+
+fn ident_span_unique_lexed(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut found: Option<(usize, usize)> = None;
+    for tok in &toks {
+        if matches!(&tok.kind, TokenKind::Ident(id) if id == name) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some((span.start + tok.span.start, span.start + tok.span.end));
+        }
+    }
+    found
+}
+
+fn narrow_import_item_span(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut in_braces = false;
+    let mut found: Option<(usize, usize)> = None;
+    for tok in &toks {
+        match &tok.kind {
+            TokenKind::LBrace => in_braces = true,
+            TokenKind::RBrace => in_braces = false,
+            TokenKind::Ident(id) if in_braces && id == name => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((span.start + tok.span.start, span.start + tok.span.end));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn narrow_tuple_variant_payload_span(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut depth = 0usize;
+    let mut seen_paren = false;
+    let mut found: Option<(usize, usize)> = None;
+    for tok in &toks {
+        match &tok.kind {
+            TokenKind::LParen => {
+                depth += 1;
+                seen_paren = true;
+            }
+            TokenKind::RParen => {
+                depth = depth.saturating_sub(1);
+                if seen_paren && depth == 0 {
+                    break;
+                }
+            }
+            TokenKind::Ident(id) if depth >= 1 && id == name => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((span.start + tok.span.start, span.start + tok.span.end));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn narrow_shorthand_field_pat_span(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut found: Option<(usize, usize)> = None;
+    for (idx, tok) in toks.iter().enumerate() {
+        match &tok.kind {
+            TokenKind::LBrace => brace_depth += 1,
+            TokenKind::RBrace => {
+                brace_depth = brace_depth.saturating_sub(1);
+                if brace_depth == 0 {
+                    break;
+                }
+            }
+            TokenKind::LParen => paren_depth += 1,
+            TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+            TokenKind::LBracket => bracket_depth += 1,
+            TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+            TokenKind::Ident(id)
+                if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 && id == name =>
+            {
+                let prev_ok = idx > 0
+                    && matches!(
+                        toks[idx - 1].kind,
+                        TokenKind::LBrace | TokenKind::Comma
+                    );
+                let next_ok = toks.get(idx + 1).is_some_and(|next| {
+                    matches!(next.kind, TokenKind::Comma | TokenKind::RBrace)
+                });
+                if prev_ok && next_ok {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some((span.start + tok.span.start, span.start + tok.span.end));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn is_expr_field_shorthand(text: &str, token_start: usize) -> bool {
+    let Some(prefix) = text.get(..token_start) else {
+        return false;
+    };
+    let Ok(toks) = lex_kayo(prefix) else {
+        return false;
+    };
+    let last_non_eof = toks
+        .iter()
+        .rev()
+        .find(|t| t.kind != TokenKind::Eof);
+    matches!(
+        last_non_eof.map(|t| &t.kind),
+        Some(TokenKind::LBrace | TokenKind::Comma)
+    )
+}
+
+fn narrow_local_binder(
+    text: &str,
+    site: LocalBinderSite,
+    name: &str,
+) -> Option<((usize, usize), bool)> {
+    if site.is_field_shorthand {
+        return narrow_shorthand_field_pat_span(text, site.span, name).map(|r| (r, true));
+    }
+    let slice = text.get(site.span.start..site.span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    if let [t0, t1, ..] = toks.as_slice()
+        && matches!(&t0.kind, TokenKind::Ident(id) if id == name)
+        && t1.kind == TokenKind::At
+    {
+        return Some((
+            (site.span.start + t0.span.start, site.span.start + t0.span.end),
+            false,
+        ));
+    }
+    ident_span_unique_lexed(text, site.span, name).map(|r| (r, false))
+}
+
+fn narrow_occurrence(
+    text: &str,
+    occ: &ResolvedOccurrence,
+    name: &str,
+) -> Option<((usize, usize), bool)> {
+    match occ.kind {
+        OccurrenceKind::TypeOnBinderSpan | OccurrenceKind::AmbiguousImportItem => None,
+        OccurrenceKind::ImportItem => {
+            narrow_import_item_span(text, occ.span, name).map(|r| (r, false))
+        }
+        OccurrenceKind::TupleVariantPayload => {
+            narrow_tuple_variant_payload_span(text, occ.span, name).map(|r| (r, false))
+        }
+        OccurrenceKind::FieldInitSameName => {
+            let (s, e) = ident_span_unique_lexed(text, occ.span, name)?;
+            let shorthand = is_expr_field_shorthand(text, s);
+            Some(((s, e), shorthand))
+        }
+        OccurrenceKind::CallCallee => {
+            let slice = text.get(occ.span.start..occ.span.end.min(text.len()))?;
+            let toks = lex_kayo(slice).ok()?;
+            if let Some(tok) = toks.first()
+                && matches!(&tok.kind, TokenKind::Ident(id) if id == name)
+            {
+                return Some((
+                    (occ.span.start + tok.span.start, occ.span.start + tok.span.end),
+                    false,
+                ));
+            }
+            ident_span_unique_lexed(text, occ.span, name).map(|r| (r, false))
+        }
+        OccurrenceKind::LeadingTypeOrNs => {
+            let slice = text.get(occ.span.start..occ.span.end.min(text.len()))?;
+            let toks = lex_kayo(slice).ok()?;
+            match toks.as_slice() {
+                [tok, ..] if matches!(&tok.kind, TokenKind::Ident(id) if id == name) => Some((
+                    (occ.span.start + tok.span.start, occ.span.start + tok.span.end),
+                    false,
+                )),
+                [t0, tok, ..]
+                    if t0.kind == TokenKind::KwNew
+                        && matches!(&tok.kind, TokenKind::Ident(id) if id == name) =>
+                {
+                    Some((
+                        (occ.span.start + tok.span.start, occ.span.start + tok.span.end),
+                        false,
+                    ))
+                }
+                _ => ident_span_unique_lexed(text, occ.span, name).map(|r| (r, false)),
+            }
+        }
+        OccurrenceKind::General => {
+            ident_span_unique_lexed(text, occ.span, name).map(|r| (r, false))
+        }
+    }
 }
 
 /// Exact byte span of the first identifier token spelled `name` inside `span` (whole tokens
@@ -1178,6 +1926,38 @@ fn canonical_or_raw(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+#[inline(never)]
+fn record_failed_link_origins(
+    link: &mut WorkspaceLink,
+    prev_link_files: Option<&BTreeMap<String, PathBuf>>,
+    err: &LangError,
+) {
+    if let Some(prev_files) = prev_link_files {
+        for (mod_id, file_path) in prev_files {
+            link.module_files
+                .entry(mod_id.clone())
+                .or_insert_with(|| file_path.clone());
+        }
+    }
+    if let Some(origin) = error_origin(err) {
+        let origin_path = canonical_or_raw(Path::new(&origin));
+        if link.path.as_deref() != Some(origin_path.as_path())
+            && !link.module_files.values().any(|p| p == &origin_path)
+        {
+            let stem = origin_path
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .map_or_else(|| origin.clone(), str::to_owned);
+            let key = if link.module_files.contains_key(&stem) {
+                origin
+            } else {
+                stem
+            };
+            link.module_files.insert(key, origin_path);
+        }
+    }
+}
+
 /// Source file a load/elaboration error originates from (`Io` errors name the unreadable file).
 fn error_origin(err: &LangError) -> Option<String> {
     match err {
@@ -1215,6 +1995,7 @@ fn imported_module_diagnostic(
     });
     let import_spans = partial.items.iter().filter_map(|item| match item {
         TopItem::Import { module, span, .. } => Some((module, *span)),
+        TopItem::UseLawGroup(u) => Some((&u.module, u.span)),
         _ => None,
     });
     let anchor = import_spans
@@ -1377,6 +2158,7 @@ fn lang_error_to_diagnostic(src: LineText<'_>, err: &LangError) -> IdeDiagnostic
         message: err.to_string(),
         hint: doc.map(|d| format!("{} — run `kayo explain {slug}`", d.summary)),
         fix: None,
+        related: Vec::new(),
     }
 }
 
@@ -1653,103 +2435,189 @@ pub fn line_col_to_offset(src: &str, target_line: u32, target_col: u32) -> Optio
     LineIndex::new(src).offset(src, target_line, target_col)
 }
 
+const MAX_CST_CACHE_PER_DOC: usize = 4;
+const MAX_CLOSED_CST_CACHE_DOCS: usize = 8;
+
 #[derive(Debug, Clone)]
-struct GenericDoc {
-    text: String,
-    index: LineIndex,
-    cst: GrammarCstResult,
-    diagnostics: Vec<IdeDiagnostic>,
+struct CachedCstParse {
+    cst: Arc<GrammarCstResult>,
+    tier0_diagnostics: Vec<IdeDiagnostic>,
+    cst_symbols: Vec<IdeSymbol>,
+    repaired_source: Option<String>,
+    repaired_line_index: Option<LineIndex>,
+    repaired_map: Option<RepairedOffsetMap>,
+    blanked_healthy_source: Option<String>,
+    blanked_line_index: Option<LineIndex>,
+    healthy_slices: Vec<(usize, usize, String)>,
+    has_parse_errors: bool,
 }
 
-impl GenericDoc {
-    fn line_text(&self) -> LineText<'_> {
-        LineText::indexed(&self.text, &self.index)
-    }
-}
-
-/// Generic IDE / LSP engine for ANY user-defined [`CoreGrammar`] (`kayo lsp --spec mylang.kayo`).
+/// Immutable per-document snapshot inside a [`GenericWorkspaceSnapshot`].
 #[derive(Debug, Clone)]
-pub struct GenericDslEngine {
-    grammar: CoreGrammar,
-    docs: BTreeMap<String, GenericDoc>,
+pub struct GenericDocSnapshot {
+    /// Deterministic document identifier assigned by [`GenericDslEngine`].
+    pub doc_id: u32,
+    /// Document URI.
+    pub uri: String,
+    /// Exact source text.
+    pub text: String,
+    /// BLAKE3 digest of `text`.
+    pub text_hash: [u8; 32],
+    /// Precomputed line index for `O(log lines)` byte/scalar/UTF-16 conversions.
+    pub line_index: LineIndex,
+    /// Cached lossless resilient CST (`None` in grammarless Archetype 3 mode).
+    pub cst: Option<Arc<GrammarCstResult>>,
+    /// Merged Tier-0 (parse/lint) + Tier-1 (semantic) diagnostics.
+    pub diagnostics: Vec<IdeDiagnostic>,
+    /// Document outline symbols (semantic symbols when provided, else CST nonterminals).
+    pub symbols: Vec<IdeSymbol>,
+    /// Directed use-to-definition reference edges attributed to this document.
+    pub refs: Vec<IdeRef>,
+    /// Declaration interface digests for generic early-cutoff change detection.
+    pub interface_digests: BTreeMap<String, String>,
+    /// Cached verification code lenses for this document.
+    pub code_lenses: Vec<IdeCodeLens>,
+    /// Cached verification or inferred-type inlay hints for this document.
+    pub inlay_hints: Vec<IdeInlayHint>,
+    /// Whether the most recent update of this document hit early cutoff.
+    pub early_cutoff_hit: bool,
+    repaired_source: Option<String>,
+    repaired_line_index: Option<LineIndex>,
+    repaired_map: Option<RepairedOffsetMap>,
+    blanked_healthy_source: Option<String>,
+    blanked_line_index: Option<LineIndex>,
+    healthy_slices: Vec<(usize, usize, String)>,
+    tier0_diagnostics: Vec<IdeDiagnostic>,
+    cst_symbols: Vec<IdeSymbol>,
+    has_parse_errors: bool,
 }
 
-impl GenericDslEngine {
-    /// Creates a new generic DSL engine driven by `grammar`.
+impl GenericDocSnapshot {
+    /// Converts a byte range of this document into an [`IdeRange`] in `O(log lines)`.
     #[must_use]
-    pub const fn new(grammar: CoreGrammar) -> Self {
-        Self {
-            grammar,
-            docs: BTreeMap::new(),
-        }
+    pub fn range(&self, start: usize, end: usize) -> IdeRange {
+        IdeRange::from_bytes(self, start, end)
     }
 
-    /// Updates a document using resilient context-aware CPCT+ parsing and returns live diagnostics
-    /// (including generic `smashed-line` lints with structured quick-fixes).
-    pub fn update_document(&mut self, uri: &str, text: String) -> Vec<IdeDiagnostic> {
-        let parsed = parse_grammar_cst_resilient(&self.grammar, &text);
-        let index = LineIndex::new(&text);
-        let src = LineText::indexed(&text, &index);
-        let mut diags: Vec<IdeDiagnostic> = parsed
-            .diagnostics
-            .iter()
-            .map(|d| IdeDiagnostic {
-                range: IdeRange::from_bytes(src, d.span.start, d.span.end),
-                severity: IdeSeverity::Error,
-                code: Some("cpct-recovery".to_owned()),
-                message: d.message.clone(),
-                hint: Some(format!("CPCT+ repair: {}", d.repair)),
-                fix: None,
-            })
-            .collect();
-        if parsed.is_ok() {
-            let rt = self.grammar.runtime_cache.runtime(&self.grammar);
-            let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
-            for lint in
-                crate::lang::fmt::generic::lint_arena_smashed_lines(&rt, &parsed, &policy, &text)
+    /// Byte offset of the 1-based `(line, col)` position in this document.
+    #[must_use]
+    pub fn offset(&self, line: u32, col: u32) -> Option<usize> {
+        self.line_index.offset(&self.text, line, col)
+    }
+
+    fn line_text(&self) -> LineText<'_> {
+        LineText::indexed(&self.text, &self.line_index)
+    }
+
+    fn semantic_source(&self) -> &str {
+        self.repaired_source
+            .as_deref()
+            .or(self.blanked_healthy_source.as_deref())
+            .unwrap_or(self.text.as_str())
+    }
+
+    fn map_semantic_range_to_original(&self, range: IdeRange) -> IdeRange {
+        if !self.has_parse_errors {
+            return range;
+        }
+        if let (Some(rep_src), Some(rep_idx), Some(map)) = (
+            self.repaired_source.as_deref(),
+            self.repaired_line_index.as_ref(),
+            self.repaired_map.as_ref(),
+        ) {
+            if map.is_identity() {
+                return range;
+            }
+            let Some(rs) = rep_idx.offset(rep_src, range.start_line, range.start_col) else {
+                return range;
+            };
+            let re = rep_idx
+                .offset(rep_src, range.end_line, range.end_col)
+                .unwrap_or(rs);
+            let (os, oe) = map.map_repaired_range_to_original(rs, re);
+            return self.range(os, oe);
+        }
+        if let (Some(blanked_src), Some(blanked_idx)) = (
+            self.blanked_healthy_source.as_deref(),
+            self.blanked_line_index.as_ref(),
+        ) {
+            let Some(bs) = blanked_idx.offset(blanked_src, range.start_line, range.start_col)
+            else {
+                return range;
+            };
+            let be = blanked_idx
+                .offset(blanked_src, range.end_line, range.end_col)
+                .unwrap_or(bs);
+            return self.range(bs, be);
+        }
+        range
+    }
+
+    fn map_original_pos_to_semantic(&self, line: u32, col: u32) -> Option<(u32, u32)> {
+        let orig_offset = self.line_index.offset(&self.text, line, col)?;
+        if self.has_parse_errors {
+            if let (Some(rep_src), Some(rep_idx), Some(map)) = (
+                self.repaired_source.as_deref(),
+                self.repaired_line_index.as_ref(),
+                self.repaired_map.as_ref(),
+            ) && !map.is_identity()
             {
-                diags.push(IdeDiagnostic {
-                    range: IdeRange::from_bytes(src, lint.start, lint.end),
-                    severity: IdeSeverity::Warning,
-                    code: Some("smashed-line".to_owned()),
-                    message: lint.message,
-                    hint: Some("Add a newline or trailing separator to expand cleanly".to_owned()),
-                    fix: lint.fix,
-                });
+                let rep_offset = map.map_original_to_repaired(orig_offset);
+                return Some(rep_idx.line_col(rep_src, rep_offset));
+            }
+            if let (Some(blanked_src), Some(blanked_idx)) = (
+                self.blanked_healthy_source.as_deref(),
+                self.blanked_line_index.as_ref(),
+            ) {
+                return Some(blanked_idx.line_col(blanked_src, orig_offset));
             }
         }
-        let returned = diags.clone();
-        self.docs.insert(
-            uri.to_owned(),
-            GenericDoc {
-                text,
-                index,
-                cst: parsed,
-                diagnostics: diags,
-            },
-        );
-        returned
+        Some(self.line_index.line_col(&self.text, orig_offset))
     }
+}
 
-    /// Returns cached diagnostics for `uri`, if open.
+impl<'a> From<&'a GenericDocSnapshot> for LineText<'a> {
+    fn from(doc: &'a GenericDocSnapshot) -> Self {
+        Self::indexed(&doc.text, &doc.line_index)
+    }
+}
+
+/// Immutable lock-free workspace snapshot published on every [`GenericDslEngine`] revision.
+#[derive(Debug, Clone)]
+pub struct GenericWorkspaceSnapshot {
+    /// Monotonic workspace revision counter.
+    pub revision: u64,
+    /// Cooperative cancellation token invalidated when a newer snapshot supersedes this one.
+    pub cancel: CancelToken,
+    /// Declared capabilities for this workspace engine.
+    pub capabilities: IdeCapabilities,
+    /// Open documents keyed by URI.
+    pub docs: BTreeMap<String, GenericDocSnapshot>,
+    /// Deterministic URI → document ID table.
+    pub uri_to_id: BTreeMap<String, u32>,
+    /// Deterministic document ID → URI table.
+    pub id_to_uri: BTreeMap<u32, String>,
+    /// Merged Tier-0 + Tier-1 diagnostics keyed by URI.
+    pub diagnostics: BTreeMap<String, Vec<IdeDiagnostic>>,
+    /// Merged document symbols keyed by URI.
+    pub symbols: BTreeMap<String, Vec<IdeSymbol>>,
+    /// Normalized workspace-wide directed reference edges across all open documents.
+    pub refs: Vec<IdeRef>,
+    /// Cached declaration interface digests across all open documents.
+    pub interface_digests: BTreeMap<String, String>,
+}
+
+impl GenericWorkspaceSnapshot {
+    /// Returns the deterministic document ID assigned to `uri`, if known.
     #[must_use]
-    pub fn diagnostics(&self, uri: &str) -> &[IdeDiagnostic] {
-        self.docs
-            .get(uri)
-            .map_or(&[], |doc| doc.diagnostics.as_slice())
+    pub fn doc_id(&self, uri: &str) -> Option<u32> {
+        self.uri_to_id.get(uri).copied()
     }
 
-    /// Returns CST outline symbols for all user nonterminals in `uri`.
+    /// Returns the document URI assigned to `doc_id`, if known.
     #[must_use]
-    pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
-        self.docs
-            .get(uri)
-            .map_or_else(Vec::new, |doc| collect_generic_symbols(doc.line_text(), &doc.cst))
-    }
-
-    /// Removes a closed document from memory.
-    pub fn close_document(&mut self, uri: &str) {
-        self.docs.remove(uri);
+    pub fn uri_for_doc_id(&self, doc_id: u32) -> Option<&str> {
+        self.id_to_uri.get(&doc_id).map(String::as_str)
     }
 
     /// Returns the open source text for `uri`, if open.
@@ -1758,19 +2626,1311 @@ impl GenericDslEngine {
         self.docs.get(uri).map(|doc| doc.text.as_str())
     }
 
+    /// Returns merged Tier-0 + Tier-1 diagnostics for `uri`, if open.
+    #[must_use]
+    pub fn diagnostics(&self, uri: &str) -> &[IdeDiagnostic] {
+        self.docs
+            .get(uri)
+            .map_or(&[], |doc| doc.diagnostics.as_slice())
+    }
+
+    /// Returns document outline symbols for `uri`.
+    #[must_use]
+    pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
+        self.docs
+            .get(uri)
+            .map_or_else(Vec::new, |doc| doc.symbols.clone())
+    }
+
+    /// Resolves go-to-definition at 1-based `(line, col)` in `uri` from workspace `refs`.
+    #[must_use]
+    pub fn goto_definition(&self, uri: &str, line: u32, col: u32) -> Option<IdeLocation> {
+        let (def_uri, def_range, name, kind) = self.target_def_at(uri, line, col)?;
+        Some(IdeLocation {
+            uri: def_uri,
+            range: def_range,
+            name,
+            kind,
+        })
+    }
+
+    /// Resolves all workspace references to the symbol at 1-based `(line, col)` in `uri`.
+    #[must_use]
+    pub fn references(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        include_declaration: bool,
+    ) -> Vec<IdeLocation> {
+        let Some((def_uri, def_range, name, kind)) = self.target_def_at(uri, line, col) else {
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        if include_declaration
+            && seen.insert((
+                def_uri.clone(),
+                def_range.start_line,
+                def_range.start_col,
+                def_range.end_line,
+                def_range.end_col,
+            ))
+        {
+            out.push(IdeLocation {
+                uri: def_uri.clone(),
+                range: def_range,
+                name: name.clone(),
+                kind: kind.clone(),
+            });
+        }
+        for r in &self.refs {
+            if r.def_uri.as_deref() != Some(def_uri.as_str()) || r.def_range != def_range {
+                continue;
+            }
+            let use_uri = r.use_uri.as_deref().unwrap_or(def_uri.as_str());
+            if !include_declaration && use_uri == def_uri && r.use_range == def_range {
+                continue;
+            }
+            let key = (
+                use_uri.to_owned(),
+                r.use_range.start_line,
+                r.use_range.start_col,
+                r.use_range.end_line,
+                r.use_range.end_col,
+            );
+            if seen.insert(key) {
+                out.push(IdeLocation {
+                    uri: use_uri.to_owned(),
+                    range: r.use_range,
+                    name: r.name.clone().unwrap_or_else(|| name.clone()),
+                    kind: r.kind.clone().unwrap_or_else(|| kind.clone()),
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            (
+                a.uri.as_str(),
+                a.range.start_line,
+                a.range.start_col,
+                a.range.end_line,
+                a.range.end_col,
+            )
+                .cmp(&(
+                    b.uri.as_str(),
+                    b.range.start_line,
+                    b.range.start_col,
+                    b.range.end_line,
+                    b.range.end_col,
+                ))
+        });
+        out
+    }
+
+    /// Computes validated, identifier-narrowed workspace-wide rename edits for the symbol at
+    /// 1-based `(line, col)` in `uri`.
+    ///
+    /// # Errors
+    /// Returns an error and emits no edits if `new_name` is invalid, no renameable symbol exists
+    /// at `(line, col)`, any affected document is unopened or has parse errors / CPCT+ repairs,
+    /// any edit span fails to narrow to a unique whole-token match of the target symbol name,
+    /// any narrowed ranges overlap, or (when `grammar` is `Some`) any edited document fails to
+    /// parse cleanly.
+    #[expect(clippy::too_many_lines, reason = "validates generic rename narrowing, overlaps, and grammar re-parse")]
+    pub fn try_rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+        grammar: Option<&CoreGrammar>,
+    ) -> Result<BTreeMap<String, Vec<(IdeRange, String)>>, String> {
+        if !is_valid_generic_rename_target(new_name) {
+            return Err(format!("invalid rename target name `{new_name}`"));
+        }
+        let Some(origin_doc) = self.docs.get(uri) else {
+            return Err(format!("document not open: {uri}"));
+        };
+        if origin_doc.has_parse_errors || origin_doc.repaired_map.is_some() {
+            return Err(format!(
+                "cannot safely rename: document `{uri}` has syntax errors or repairs"
+            ));
+        }
+        let Some(cursor_offset) = origin_doc
+            .line_index
+            .offset(&origin_doc.text, line, col)
+        else {
+            return Err("no renameable symbol at position".to_owned());
+        };
+        let Some((def_uri, def_range, raw_name, _kind)) = self.target_def_at(uri, line, col) else {
+            return Err("no renameable symbol at position".to_owned());
+        };
+        let old_name = if !raw_name.is_empty() {
+            raw_name
+        } else if let Some(sym_name) = self.docs.get(&def_uri).and_then(|d| {
+            d.symbols
+                .iter()
+                .find(|s| {
+                    s.kind != "nonterminal"
+                        && !s.name.is_empty()
+                        && (s.selection_range == def_range || s.range == def_range)
+                })
+                .map(|s| s.name.clone())
+        }) {
+            sym_name
+        } else if let Some(tok) =
+            extract_generic_token_at(&origin_doc.text, &origin_doc.line_index, line, col)
+        {
+            tok
+        } else {
+            return Err("cannot safely rename: unable to determine target symbol name".to_owned());
+        };
+
+        let locs = self.references(uri, line, col, true);
+        if locs.is_empty() {
+            return Err("no renameable symbol locations found".to_owned());
+        }
+
+        let mut raw_edits: BTreeMap<String, BTreeSet<(usize, usize)>> = BTreeMap::new();
+        for loc in locs {
+            let Some(target_doc) = self.docs.get(&loc.uri) else {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: referenced document `{}` is not open",
+                    loc.uri
+                ));
+            };
+            if target_doc.has_parse_errors || target_doc.repaired_map.is_some() {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: document `{}` has syntax errors or repairs",
+                    loc.uri
+                ));
+            }
+            let Some(rs) = target_doc
+                .line_index
+                .offset(&target_doc.text, loc.range.start_line, loc.range.start_col)
+            else {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: invalid range start in `{}`",
+                    loc.uri
+                ));
+            };
+            let Some(re) = target_doc
+                .line_index
+                .offset(&target_doc.text, loc.range.end_line, loc.range.end_col)
+            else {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: invalid range end in `{}`",
+                    loc.uri
+                ));
+            };
+            let (ns, ne) = find_unique_generic_token(&target_doc.text, rs, re, &old_name)
+                .map_err(|reason| {
+                    format!(
+                        "cannot safely rename `{old_name}` in `{}`: {reason}",
+                        loc.uri
+                    )
+                })?;
+            raw_edits.entry(loc.uri).or_default().insert((ns, ne));
+        }
+
+        let cursor_in_origin_edit = raw_edits.get(uri).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|&(s, e)| s <= cursor_offset && cursor_offset <= e)
+        });
+        if !cursor_in_origin_edit {
+            return Err("no renameable symbol at position".to_owned());
+        }
+
+        let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
+        for (edit_uri, spans) in raw_edits {
+            let mut prev_end: Option<usize> = None;
+            for &(s, e) in &spans {
+                if let Some(pe) = prev_end
+                    && s < pe
+                {
+                    return Err(format!(
+                        "cannot safely rename `{old_name}`: overlapping edit spans in `{edit_uri}`"
+                    ));
+                }
+                prev_end = Some(e);
+            }
+            let target_doc = self
+                .docs
+                .get(&edit_uri)
+                .ok_or_else(|| format!("document not open: {edit_uri}"))?;
+            if let Some(g) = grammar {
+                let mut candidate = target_doc.text.clone();
+                for &(s, e) in spans.iter().rev() {
+                    candidate.replace_range(s..e, new_name);
+                }
+                if !parse_grammar_cst_with_options(g, &candidate, false).is_ok() {
+                    return Err(format!(
+                        "cannot safely rename `{old_name}` to `{new_name}`: edited `{edit_uri}` fails grammar parse"
+                    ));
+                }
+            }
+            let list = spans
+                .into_iter()
+                .map(|(s, e)| (target_doc.range(s, e), new_name.to_owned()))
+                .collect();
+            edits_by_uri.insert(edit_uri, list);
+        }
+        Ok(edits_by_uri)
+    }
+
+    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`,
+    /// delegating to [`Self::try_rename_edits`] and returning an empty map on any refusal so no
+    /// caller can ever corrupt code.
+    #[must_use]
+    pub fn rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> BTreeMap<String, Vec<(IdeRange, String)>> {
+        self.try_rename_edits(uri, line, col, new_name, None)
+            .unwrap_or_default()
+    }
+
+    /// Returns cached verification code lenses for `uri` (empty if cancelled or closed).
+    #[must_use]
+    pub fn code_lenses(&self, uri: &str) -> Vec<IdeCodeLens> {
+        if self.cancel.is_cancelled() {
+            return Vec::new();
+        }
+        self.docs
+            .get(uri)
+            .map_or_else(Vec::new, |doc| doc.code_lenses.clone())
+    }
+
+    /// Returns cached verification or type inlay hints for `uri` (empty if cancelled or closed).
+    #[must_use]
+    pub fn inlay_hints(&self, uri: &str) -> Vec<IdeInlayHint> {
+        if self.cancel.is_cancelled() {
+            return Vec::new();
+        }
+        self.docs
+            .get(uri)
+            .map_or_else(Vec::new, |doc| doc.inlay_hints.clone())
+    }
+
+    fn target_def_at(&self, uri: &str, line: u32, col: u32) -> Option<(String, IdeRange, String, String)> {
+        type TargetRank = (bool, u8, (bool, u32, u32), u8);
+        type TargetHit = (String, IdeRange, String, String);
+
+        let doc = self.docs.get(uri)?;
+        let cursor_tok = extract_generic_token_at(&doc.text, &doc.line_index, line, col);
+        let mut best: Option<(TargetRank, TargetHit)> = None;
+        let mut consider = |tier: u8,
+                            range: IdeRange,
+                            def_uri: String,
+                            def_range: IdeRange,
+                            name: String,
+                            kind: String| {
+            let name_mismatch = !cursor_tok
+                .as_deref()
+                .is_some_and(|tok| !name.is_empty() && name == tok);
+            let rank = range_rank(range, line, col);
+            let key = if name_mismatch {
+                (true, tier, rank, 0)
+            } else {
+                (false, 0, rank, tier)
+            };
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((key, (def_uri, def_range, name, kind)));
+            }
+        };
+        for r in &self.refs {
+            if r.use_uri.as_deref() == Some(uri) && r.use_range.contains(line, col) {
+                consider(
+                    0,
+                    r.use_range,
+                    r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
+                    r.def_range,
+                    r.name.clone().unwrap_or_default(),
+                    r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
+                );
+            }
+            if r.def_uri.as_deref() == Some(uri) && r.def_range.contains(line, col) {
+                consider(
+                    1,
+                    r.def_range,
+                    r.def_uri.clone().unwrap_or_else(|| uri.to_owned()),
+                    r.def_range,
+                    r.name.clone().unwrap_or_default(),
+                    r.kind.clone().unwrap_or_else(|| "symbol".to_owned()),
+                );
+            }
+        }
+        for sym in &doc.symbols {
+            if sym.kind != "nonterminal" && sym.selection_range.contains(line, col) {
+                consider(
+                    2,
+                    sym.selection_range,
+                    uri.to_owned(),
+                    sym.selection_range,
+                    sym.name.clone(),
+                    sym.kind.clone(),
+                );
+            }
+        }
+        best.map(|(_, hit)| hit)
+    }
+}
+
+const fn is_generic_sigil_char(c: char) -> bool {
+    matches!(c, '%' | '$' | '@' | '#')
+}
+
+const fn is_generic_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_valid_generic_rename_target(new_name: &str) -> bool {
+    if new_name.is_empty()
+        || new_name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let mut chars = new_name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first.is_ascii_alphabetic() || first == '_' {
+        chars.all(is_generic_ident_char)
+    } else if is_generic_sigil_char(first) {
+        let rest: &str = chars.as_str();
+        !rest.is_empty() && rest.chars().all(is_generic_ident_char)
+    } else {
+        new_name.chars().all(|c| c.is_alphanumeric() || c == '_')
+    }
+}
+
+fn extract_generic_token_at(text: &str, index: &LineIndex, line: u32, col: u32) -> Option<String> {
+    let offset = index.offset(text, line, col)?;
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut pos = offset.min(bytes.len());
+    if pos == bytes.len() || !(is_ident_byte(bytes[pos]) || is_generic_sigil_char(bytes[pos] as char))
+    {
+        if pos == 0 {
+            return None;
+        }
+        pos -= 1;
+    }
+    if !(is_ident_byte(bytes[pos]) || is_generic_sigil_char(bytes[pos] as char)) {
+        return None;
+    }
+    let mut start = pos;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start > 0 && is_generic_sigil_char(bytes[start - 1] as char) {
+        start -= 1;
+    }
+    let mut end = pos + 1;
+    while end < bytes.len() && is_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    let tok = text.get(start..end)?;
+    (!tok.is_empty()).then(|| tok.to_owned())
+}
+
+fn find_unique_generic_token(
+    text: &str,
+    range_start: usize,
+    range_end: usize,
+    old_name: &str,
+) -> Result<(usize, usize), String> {
+    if old_name.is_empty() {
+        return Err("empty target symbol name".to_owned());
+    }
+    if range_start >= range_end
+        || range_end > text.len()
+        || !text.is_char_boundary(range_start)
+        || !text.is_char_boundary(range_end)
+    {
+        return Err("invalid byte range".to_owned());
+    }
+    let slice = &text[range_start..range_end];
+    let starts_ident_or_sigil = old_name
+        .chars()
+        .next()
+        .is_some_and(|c| is_generic_ident_char(c) || is_generic_sigil_char(c));
+    let ends_ident = old_name.chars().next_back().is_some_and(is_generic_ident_char);
+
+    let mut matched: Option<(usize, usize)> = None;
+    let mut count = 0usize;
+    for (rel_start, _) in slice.match_indices(old_name) {
+        let abs_start = range_start + rel_start;
+        let abs_end = abs_start + old_name.len();
+        let left_ok = if starts_ident_or_sigil {
+            text[..abs_start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(is_generic_ident_char(c) || is_generic_sigil_char(c)))
+        } else {
+            true
+        };
+        let right_ok = if ends_ident {
+            text[abs_end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !is_generic_ident_char(c))
+        } else {
+            true
+        };
+        if left_ok && right_ok {
+            count += 1;
+            if count == 1 {
+                matched = Some((abs_start, abs_end));
+            }
+        }
+    }
+    match count {
+        1 => Ok(matched.expect("count == 1")),
+        0 => Err(format!("no whole-token occurrence of `{old_name}` inside range")),
+        n => Err(format!(
+            "ambiguous range contains {n} whole-token occurrences of `{old_name}`"
+        )),
+    }
+}
+
+fn range_rank(range: IdeRange, line: u32, col: u32) -> (bool, u32, u32) {
+    let at_end = (range.start_line, range.start_col) < (line, col)
+        && (line, col) == (range.end_line, range.end_col);
+    let line_span = range.end_line.saturating_sub(range.start_line);
+    let col_span = if line_span == 0 {
+        range.end_col.saturating_sub(range.start_col)
+    } else {
+        u32::MAX
+    };
+    (at_end, line_span, col_span)
+}
+
+fn rebase_range(range: IdeRange, base_line: u32, base_col: u32) -> IdeRange {
+    let start_line = base_line.saturating_add(range.start_line.saturating_sub(1));
+    let start_col = if range.start_line == 1 {
+        base_col.saturating_add(range.start_col.saturating_sub(1))
+    } else {
+        range.start_col
+    };
+    let end_line = base_line.saturating_add(range.end_line.saturating_sub(1));
+    let end_col = if range.end_line == 1 {
+        base_col.saturating_add(range.end_col.saturating_sub(1))
+    } else {
+        range.end_col
+    };
+    IdeRange {
+        start_line,
+        start_col,
+        end_line,
+        end_col,
+    }
+}
+
+fn rebase_semantic_output(
+    mut output: IdeSemanticOutput,
+    uri: &str,
+    base_line: u32,
+    base_col: u32,
+) -> IdeSemanticOutput {
+    for diag in &mut output.diagnostics {
+        diag.range = rebase_range(diag.range, base_line, base_col);
+        for rel in &mut diag.related {
+            if rel.uri.is_none() || rel.uri.as_deref() == Some(uri) {
+                rel.range = rebase_range(rel.range, base_line, base_col);
+            }
+        }
+    }
+    for sym in &mut output.symbols {
+        sym.range = rebase_range(sym.range, base_line, base_col);
+        sym.selection_range = rebase_range(sym.selection_range, base_line, base_col);
+    }
+    for r in &mut output.refs {
+        if r.use_uri.is_none() || r.use_uri.as_deref() == Some(uri) {
+            r.use_range = rebase_range(r.use_range, base_line, base_col);
+        }
+        if r.def_uri.is_none() || r.def_uri.as_deref() == Some(uri) {
+            r.def_range = rebase_range(r.def_range, base_line, base_col);
+        }
+    }
+    output
+}
+
+fn resolve_capabilities(
+    grammar: Option<&CoreGrammar>,
+    semantic: Option<&Arc<dyn IdeSemanticProvider>>,
+) -> IdeCapabilities {
+    if let Some(provider) = semantic {
+        let mut caps = provider.capabilities();
+        if let Some(g) = grammar {
+            caps.has_grammar = true;
+            if caps.grammar_name.is_none() {
+                caps.grammar_name = Some(g.name.clone());
+            }
+        }
+        return caps;
+    }
+    IdeCapabilities {
+        spec_name: grammar.map_or_else(String::new, |g| g.name.clone()),
+        world1_digest: String::new(),
+        has_grammar: grammar.is_some(),
+        grammar_name: grammar.map(|g| g.name.clone()),
+        extensions: Vec::new(),
+        has_diag: false,
+        has_symbols: grammar.is_some(),
+        has_refs: false,
+        has_hover: false,
+        law_count: 0,
+        machine_count: 0,
+    }
+}
+
+fn build_blanked_healthy_source(
+    text: &str,
+    healthy_slices: &[(usize, usize, String)],
+) -> Option<String> {
+    if healthy_slices.is_empty() {
+        return None;
+    }
+    let src_bytes = text.as_bytes();
+    let mut buf: Vec<u8> = src_bytes
+        .iter()
+        .map(|&b| if b == b'\n' { b'\n' } else { b' ' })
+        .collect();
+    for (start, end, _) in healthy_slices {
+        let s = (*start).min(src_bytes.len());
+        let e = (*end).min(src_bytes.len());
+        if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
+            buf[s..e].copy_from_slice(&src_bytes[s..e]);
+        }
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn map_cross_doc_ranges_to_original(
+    output: &mut IdeSemanticOutput,
+    focused_uri: &str,
+    all_docs: &BTreeMap<String, GenericDocSnapshot>,
+) {
+    let map_other = |target_uri: Option<&str>, range: IdeRange| -> IdeRange {
+        match target_uri {
+            Some(u) if u != focused_uri => all_docs
+                .get(u)
+                .map_or(range, |d| d.map_semantic_range_to_original(range)),
+            _ => range,
+        }
+    };
+    for diag in &mut output.diagnostics {
+        for rel in &mut diag.related {
+            rel.range = map_other(rel.uri.as_deref(), rel.range);
+        }
+    }
+    for r in &mut output.refs {
+        r.use_range = map_other(r.use_uri.as_deref(), r.use_range);
+        r.def_range = map_other(r.def_uri.as_deref(), r.def_range);
+    }
+}
+
+fn map_semantic_output_to_original(
+    mut output: IdeSemanticOutput,
+    doc: &GenericDocSnapshot,
+    all_docs: &BTreeMap<String, GenericDocSnapshot>,
+) -> IdeSemanticOutput {
+    let map_for = |target_uri: Option<&str>, range: IdeRange| -> IdeRange {
+        match target_uri {
+            None => doc.map_semantic_range_to_original(range),
+            Some(u) if u == doc.uri => doc.map_semantic_range_to_original(range),
+            Some(u) => all_docs
+                .get(u)
+                .map_or(range, |d| d.map_semantic_range_to_original(range)),
+        }
+    };
+    for diag in &mut output.diagnostics {
+        diag.range = doc.map_semantic_range_to_original(diag.range);
+        for rel in &mut diag.related {
+            rel.range = map_for(rel.uri.as_deref(), rel.range);
+        }
+    }
+    for sym in &mut output.symbols {
+        sym.range = doc.map_semantic_range_to_original(sym.range);
+        sym.selection_range = doc.map_semantic_range_to_original(sym.selection_range);
+    }
+    for r in &mut output.refs {
+        r.use_range = map_for(r.use_uri.as_deref(), r.use_range);
+        r.def_range = map_for(r.def_uri.as_deref(), r.def_range);
+    }
+    output
+}
+
+fn parse_tier0(grammar: &CoreGrammar, text: &str, index: &LineIndex) -> CachedCstParse {
+    let parsed = parse_grammar_cst_resilient(grammar, text);
+    let src = LineText::indexed(text, index);
+    let cst_symbols = collect_generic_symbols(src, &parsed);
+    if parsed.is_ok() {
+        let rt = grammar.runtime_cache.runtime(grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
+        let tier0_diagnostics =
+            crate::lang::fmt::generic::lint_arena_smashed_lines(&rt, &parsed, &policy, text)
+                .into_iter()
+                .map(|lint| IdeDiagnostic {
+                    range: IdeRange::from_bytes(src, lint.start, lint.end),
+                    severity: IdeSeverity::Warning,
+                    code: Some("smashed-line".to_owned()),
+                    message: lint.message,
+                    hint: Some("Add a newline or trailing separator to expand cleanly".to_owned()),
+                    fix: lint.fix,
+                    related: Vec::new(),
+                })
+                .collect();
+        return CachedCstParse {
+            cst: Arc::new(parsed),
+            tier0_diagnostics,
+            cst_symbols,
+            repaired_source: Some(text.to_owned()),
+            repaired_line_index: None,
+            repaired_map: None,
+            blanked_healthy_source: None,
+            blanked_line_index: None,
+            healthy_slices: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![(0, text.len(), text.to_owned())]
+            },
+            has_parse_errors: false,
+        };
+    }
+
+    let view = extract_resilient_source_view_from_parsed(grammar, text, &parsed);
+    let tier0_diagnostics = view
+        .parse_diagnostics
+        .iter()
+        .map(|d| IdeDiagnostic {
+            range: IdeRange::from_bytes(src, d.span.start, d.span.end),
+            severity: IdeSeverity::Error,
+            code: Some("cpct-recovery".to_owned()),
+            message: d.message.clone(),
+            hint: Some(format!("CPCT+ repair: {}", d.repair)),
+            fix: None,
+            related: Vec::new(),
+        })
+        .collect();
+    let repaired_line_index = view.repaired_source.as_deref().map(LineIndex::new);
+    let blanked_healthy_source = if view.repaired_source.is_none() {
+        build_blanked_healthy_source(text, &view.healthy_slices)
+            .filter(|blanked| parse_grammar_cst_resilient(grammar, blanked).is_ok())
+    } else {
+        None
+    };
+    let blanked_line_index = blanked_healthy_source.as_deref().map(LineIndex::new);
+    CachedCstParse {
+        cst: Arc::new(parsed),
+        tier0_diagnostics,
+        cst_symbols,
+        repaired_source: view.repaired_source,
+        repaired_line_index,
+        repaired_map: view.repaired_map,
+        blanked_healthy_source,
+        blanked_line_index,
+        healthy_slices: view.healthy_slices,
+        has_parse_errors: true,
+    }
+}
+
+/// Generic incremental IDE / LSP engine for any Kayo specification (`kayo lsp --spec mylang.kayo`),
+/// supporting grammar-backed (Archetypes 1 & 2) and grammarless (Archetype 3) semantic &
+/// verification-overlay providers over immutable lock-free [`GenericWorkspaceSnapshot`] revisions.
+#[derive(Clone)]
+pub struct GenericDslEngine {
+    grammar: Option<CoreGrammar>,
+    semantic: Option<Arc<dyn IdeSemanticProvider>>,
+    verify: Option<Arc<dyn IdeVerifyOverlayProvider>>,
+    uri_to_id: BTreeMap<String, u32>,
+    id_to_uri: BTreeMap<u32, String>,
+    next_doc_id: u32,
+    cst_cache: BTreeMap<u32, VecDeque<([u8; 32], CachedCstParse)>>,
+    closed_cache_order: VecDeque<u32>,
+    cst_parse_count: usize,
+    snapshot: Arc<GenericWorkspaceSnapshot>,
+}
+
+impl std::fmt::Debug for GenericDslEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let total_cached: usize = self.cst_cache.values().map(VecDeque::len).sum();
+        f.debug_struct("GenericDslEngine")
+            .field("grammar", &self.grammar.as_ref().map(|g| &g.name))
+            .field("has_semantic_provider", &self.semantic.is_some())
+            .field("has_verify_provider", &self.verify.is_some())
+            .field("open_docs", &self.snapshot.docs.len())
+            .field("cst_cache_entries", &total_cached)
+            .field("cst_parse_count", &self.cst_parse_count)
+            .field("revision", &self.snapshot.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GenericDslEngine {
+    /// Creates a new generic DSL engine driven by `grammar` (Tier-0 CST, formatting, and
+    /// completion without semantic/verify providers).
+    #[must_use]
+    pub fn new(grammar: CoreGrammar) -> Self {
+        Self::with_providers(Some(grammar), None, None)
+    }
+
+    /// Creates a grammarless (Archetype 3) engine with no target grammar or providers.
+    #[must_use]
+    pub fn new_grammarless() -> Self {
+        Self::with_providers(None, None, None)
+    }
+
+    /// Creates a generic DSL engine with optional target grammar, semantic provider, and
+    /// verification-overlay provider.
+    #[must_use]
+    pub fn with_providers(
+        grammar: Option<CoreGrammar>,
+        semantic: Option<Arc<dyn IdeSemanticProvider>>,
+        verify: Option<Arc<dyn IdeVerifyOverlayProvider>>,
+    ) -> Self {
+        let capabilities = resolve_capabilities(grammar.as_ref(), semantic.as_ref());
+        let snapshot = Arc::new(GenericWorkspaceSnapshot {
+            revision: 0,
+            cancel: CancelToken::new(),
+            capabilities,
+            docs: BTreeMap::new(),
+            uri_to_id: BTreeMap::new(),
+            id_to_uri: BTreeMap::new(),
+            diagnostics: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::new(),
+        });
+        Self {
+            grammar,
+            semantic,
+            verify,
+            uri_to_id: BTreeMap::new(),
+            id_to_uri: BTreeMap::new(),
+            next_doc_id: 0,
+            cst_cache: BTreeMap::new(),
+            closed_cache_order: VecDeque::new(),
+            cst_parse_count: 0,
+            snapshot,
+        }
+    }
+
+    /// Returns the current immutable lock-free workspace snapshot.
+    #[must_use]
+    pub fn snapshot(&self) -> Arc<GenericWorkspaceSnapshot> {
+        Arc::clone(&self.snapshot)
+    }
+
+    /// Returns the advertised IDE capabilities for this engine.
+    #[must_use]
+    pub fn capabilities(&self) -> IdeCapabilities {
+        self.snapshot.capabilities.clone()
+    }
+
+    /// Returns the active snapshot's cooperative [`CancelToken`].
+    #[must_use]
+    pub fn cancel_token(&self) -> CancelToken {
+        self.snapshot.cancel.clone()
+    }
+
+    /// Returns the deterministic document ID assigned to `uri`, if known.
+    #[must_use]
+    pub fn doc_id(&self, uri: &str) -> Option<u32> {
+        self.uri_to_id.get(uri).copied()
+    }
+
+    /// Returns the document URI assigned to `doc_id`, if known.
+    #[must_use]
+    pub fn uri_for_doc_id(&self, doc_id: u32) -> Option<&str> {
+        self.id_to_uri.get(&doc_id).map(String::as_str)
+    }
+
+    /// Returns the total number of grammar CST parses performed (excluding cache hits).
+    #[must_use]
+    pub const fn cst_parse_count(&self) -> usize {
+        self.cst_parse_count
+    }
+
+    /// Updates a document using resilient CPCT+ parsing (cached by `(doc_id, BLAKE3)`),
+    /// host-side resilient feeding into the semantic provider, `interface_digests` early cutoff
+    /// for dependent overlays, and publishes a new immutable [`GenericWorkspaceSnapshot`].
+    pub fn update_document(&mut self, uri: &str, text: String) -> Vec<IdeDiagnostic> {
+        self.update_document_with_cancel(uri, text, CancelToken::new())
+    }
+
+    /// Like [`Self::update_document`], binding the published snapshot and provider invocations
+    /// to an externally supplied [`CancelToken`].
+    #[expect(clippy::too_many_lines, reason = "coordinates bounded CST cache, resilient provider feeding, early cutoff, and cancel-safe snapshot publish")]
+    pub fn update_document_with_cancel(
+        &mut self,
+        uri: &str,
+        text: String,
+        cancel: CancelToken,
+    ) -> Vec<IdeDiagnostic> {
+        self.snapshot.cancel.cancel();
+
+        let doc_id = self.intern_doc_id(uri);
+        self.closed_cache_order.retain(|&id| id != doc_id);
+        let text_hash = *blake3::hash(text.as_bytes()).as_bytes();
+        let line_index = LineIndex::new(&text);
+
+        let (
+            cst,
+            tier0_diagnostics,
+            cst_symbols,
+            repaired_source,
+            repaired_line_index,
+            repaired_map,
+            blanked_healthy_source,
+            blanked_line_index,
+            healthy_slices,
+            has_parse_errors,
+        ) = if let Some(grammar) = &self.grammar {
+            let entries = self.cst_cache.entry(doc_id).or_default();
+            let cached = if let Some(pos) = entries.iter().position(|(h, _)| *h == text_hash) {
+                if let Some((h, hit)) = entries.remove(pos) {
+                    let cloned = hit.clone();
+                    entries.push_back((h, hit));
+                    cloned
+                } else {
+                    self.cst_parse_count += 1;
+                    let parsed = parse_tier0(grammar, &text, &line_index);
+                    entries.push_back((text_hash, parsed.clone()));
+                    parsed
+                }
+            } else {
+                self.cst_parse_count += 1;
+                let parsed = parse_tier0(grammar, &text, &line_index);
+                entries.push_back((text_hash, parsed.clone()));
+                while entries.len() > MAX_CST_CACHE_PER_DOC {
+                    let _ = entries.pop_front();
+                }
+                parsed
+            };
+            (
+                Some(cached.cst),
+                cached.tier0_diagnostics,
+                cached.cst_symbols,
+                cached.repaired_source,
+                cached.repaired_line_index,
+                cached.repaired_map,
+                cached.blanked_healthy_source,
+                cached.blanked_line_index,
+                cached.healthy_slices,
+                cached.has_parse_errors,
+            )
+        } else {
+            (
+                None,
+                Vec::new(),
+                Vec::new(),
+                Some(text.clone()),
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                false,
+            )
+        };
+
+        let prev_doc = self.snapshot.docs.get(uri).cloned();
+        let mut next_docs = self.snapshot.docs.clone();
+        let mut draft = GenericDocSnapshot {
+            doc_id,
+            uri: uri.to_owned(),
+            text,
+            text_hash,
+            line_index,
+            cst,
+            diagnostics: tier0_diagnostics.clone(),
+            symbols: cst_symbols.clone(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::new(),
+            code_lenses: Vec::new(),
+            inlay_hints: Vec::new(),
+            early_cutoff_hit: false,
+            repaired_source,
+            repaired_line_index,
+            repaired_map,
+            blanked_healthy_source,
+            blanked_line_index,
+            healthy_slices,
+            tier0_diagnostics,
+            cst_symbols,
+            has_parse_errors,
+        };
+
+        let mut docs_for_semantic: BTreeMap<String, String> = next_docs
+            .iter()
+            .filter(|(u, _)| u.as_str() != uri)
+            .map(|(u, d)| (u.clone(), d.semantic_source().to_owned()))
+            .collect();
+        docs_for_semantic.insert(uri.to_owned(), draft.semantic_source().to_owned());
+
+        let caps = self.snapshot.capabilities.clone();
+        self.populate_doc_providers(&mut draft, &next_docs, &docs_for_semantic, &caps, &cancel);
+
+        let same_symbol_positions = |prev: &GenericDocSnapshot, cur: &GenericDocSnapshot| {
+            prev.symbols.len() == cur.symbols.len()
+                && prev.symbols.iter().zip(&cur.symbols).all(|(a, b)| {
+                    a.name == b.name
+                        && a.kind == b.kind
+                        && a.selection_range == b.selection_range
+                })
+        };
+        let early_cutoff_hit = !cancel.is_cancelled()
+            && prev_doc.as_ref().is_some_and(|prev| {
+                !prev.interface_digests.is_empty()
+                    && prev.interface_digests == draft.interface_digests
+                    && same_symbol_positions(prev, &draft)
+            });
+        draft.early_cutoff_hit = early_cutoff_hit;
+
+        let returned = draft.diagnostics.clone();
+        next_docs.insert(uri.to_owned(), draft);
+
+        let mut cancelled_during_refresh = cancel.is_cancelled();
+        if !early_cutoff_hit && !cancelled_during_refresh {
+            let dependent_uris: Vec<String> = next_docs
+                .keys()
+                .filter(|u| u.as_str() != uri)
+                .cloned()
+                .collect();
+            let snapshot_for_mapping = next_docs.clone();
+            for dep_uri in dependent_uris {
+                if cancel.is_cancelled() {
+                    cancelled_during_refresh = true;
+                    break;
+                }
+                if let Some(dep_doc) = next_docs.get_mut(&dep_uri) {
+                    self.populate_doc_providers(
+                        dep_doc,
+                        &snapshot_for_mapping,
+                        &docs_for_semantic,
+                        &caps,
+                        &cancel,
+                    );
+                    dep_doc.early_cutoff_hit = false;
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            cancelled_during_refresh = true;
+        }
+
+        let published_cancel = if cancelled_during_refresh {
+            // Never publish an already-cancelled token, and clear `interface_digests` so the next
+            // edit cannot hit early cutoff against a partially-refreshed baseline.
+            for doc in next_docs.values_mut() {
+                doc.interface_digests.clear();
+                doc.early_cutoff_hit = false;
+            }
+            CancelToken::new()
+        } else {
+            cancel
+        };
+
+        self.publish_snapshot(next_docs, published_cancel);
+        returned
+    }
+
+    /// Returns merged Tier-0 + Tier-1 diagnostics for `uri`, if open.
+    #[must_use]
+    pub fn diagnostics(&self, uri: &str) -> &[IdeDiagnostic] {
+        self.snapshot.diagnostics(uri)
+    }
+
+    /// Returns outline symbols for `uri` (semantic symbols when provided, else CST nonterminals).
+    #[must_use]
+    pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
+        self.snapshot.document_symbols(uri)
+    }
+
+    /// Removes a closed document, trims its cached CST history, and refreshes remaining open
+    /// documents.
+    pub fn close_document(&mut self, uri: &str) {
+        if !self.snapshot.docs.contains_key(uri) {
+            return;
+        }
+        if let Some(&doc_id) = self.uri_to_id.get(uri) {
+            if let Some(entries) = self.cst_cache.get_mut(&doc_id) {
+                while entries.len() > 1 {
+                    let _ = entries.pop_front();
+                }
+            }
+            self.closed_cache_order.retain(|&id| id != doc_id);
+            self.closed_cache_order.push_back(doc_id);
+            while self.closed_cache_order.len() > MAX_CLOSED_CST_CACHE_DOCS {
+                if let Some(evicted) = self.closed_cache_order.pop_front() {
+                    self.cst_cache.remove(&evicted);
+                }
+            }
+        }
+        self.snapshot.cancel.cancel();
+        let cancel = CancelToken::new();
+        let mut next_docs = self.snapshot.docs.clone();
+        next_docs.remove(uri);
+
+        let docs_for_semantic: BTreeMap<String, String> = next_docs
+            .iter()
+            .map(|(u, d)| (u.clone(), d.semantic_source().to_owned()))
+            .collect();
+        let snapshot_for_mapping = next_docs.clone();
+        let caps = self.snapshot.capabilities.clone();
+        let remaining_uris: Vec<String> = next_docs.keys().cloned().collect();
+        for rem_uri in remaining_uris {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if let Some(rem_doc) = next_docs.get_mut(&rem_uri) {
+                self.populate_doc_providers(
+                    rem_doc,
+                    &snapshot_for_mapping,
+                    &docs_for_semantic,
+                    &caps,
+                    &cancel,
+                );
+                rem_doc.early_cutoff_hit = false;
+            }
+        }
+        self.publish_snapshot(next_docs, cancel);
+    }
+
+    /// Returns the open source text for `uri`, if open.
+    #[must_use]
+    pub fn source_text(&self, uri: &str) -> Option<&str> {
+        self.snapshot.source_text(uri)
+    }
+
+    /// Converts a 0-based LSP 3.17 `(line, UTF-16 column)` in `uri` into 1-based scalar
+    /// `(line, col)` using the document's cached [`LineIndex`].
+    #[must_use]
+    pub fn utf16_to_line_col(&self, uri: &str, line: u32, utf16_col: u32) -> Option<(u32, u32)> {
+        let doc = self.snapshot.docs.get(uri)?;
+        doc.line_index.utf16_to_line_col(&doc.text, line, utf16_col)
+    }
+
+    /// Resolves hover markdown at 1-based `(line, col)` in `uri`, normalizing coordinates via
+    /// [`LineIndex`], mapping across CPCT+ repairs when present, and delegating to the active
+    /// [`IdeSemanticProvider`] with a fresh cancellation token.
+    #[must_use]
+    pub fn hover(&self, uri: &str, line: u32, col: u32) -> Option<IdeHover> {
+        self.hover_with_cancel(uri, line, col, &CancelToken::new())
+    }
+
+    /// Resolves hover markdown at 1-based `(line, col)` in `uri` using a caller-supplied
+    /// [`CancelToken`] for per-request cancellation.
+    #[must_use]
+    pub fn hover_with_cancel(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        cancel: &CancelToken,
+    ) -> Option<IdeHover> {
+        if cancel.is_cancelled() || self.snapshot.cancel.is_cancelled() {
+            return None;
+        }
+        let semantic = self.semantic.as_ref()?;
+        let doc = self.snapshot.docs.get(uri)?;
+        let (sem_line, sem_col) = doc.map_original_pos_to_semantic(line, col)?;
+        let docs_map: BTreeMap<String, String> = self
+            .snapshot
+            .docs
+            .iter()
+            .map(|(u, d)| (u.clone(), d.semantic_source().to_owned()))
+            .collect();
+        let mut hov = semantic
+            .hover(&docs_map, uri, sem_line, sem_col, cancel)
+            .ok()
+            .flatten()?;
+        hov.range = doc.map_semantic_range_to_original(hov.range);
+        Some(hov)
+    }
+
+    /// Resolves hover markdown at 0-based LSP 3.17 `(line, UTF-16 column)` in `uri`.
+    #[must_use]
+    pub fn hover_utf16(&self, uri: &str, line: u32, utf16_col: u32) -> Option<IdeHover> {
+        self.hover_utf16_with_cancel(uri, line, utf16_col, &CancelToken::new())
+    }
+
+    /// Resolves hover markdown at 0-based LSP 3.17 `(line, UTF-16 column)` in `uri` using a
+    /// caller-supplied [`CancelToken`].
+    #[must_use]
+    pub fn hover_utf16_with_cancel(
+        &self,
+        uri: &str,
+        line: u32,
+        utf16_col: u32,
+        cancel: &CancelToken,
+    ) -> Option<IdeHover> {
+        if cancel.is_cancelled() || self.snapshot.cancel.is_cancelled() {
+            return None;
+        }
+        let (line1, col1) = self.utf16_to_line_col(uri, line, utf16_col)?;
+        self.hover_with_cancel(uri, line1, col1, cancel)
+    }
+
+    /// Resolves go-to-definition at 1-based `(line, col)` in `uri` from the workspace `refs`.
+    #[must_use]
+    pub fn goto_definition(&self, uri: &str, line: u32, col: u32) -> Option<IdeLocation> {
+        self.snapshot.goto_definition(uri, line, col)
+    }
+
+    /// Resolves all references to the symbol at 1-based `(line, col)` in `uri` across all open
+    /// workspace documents.
+    #[must_use]
+    pub fn references(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        include_declaration: bool,
+    ) -> Vec<IdeLocation> {
+        self.snapshot
+            .references(uri, line, col, include_declaration)
+    }
+
+    /// Computes validated, identifier-narrowed workspace-wide rename edits for the symbol at
+    /// 1-based `(line, col)` in `uri`, including in-memory grammar re-parse validation when a
+    /// target grammar is configured.
+    ///
+    /// # Errors
+    /// Returns an error and emits no edits if `new_name` is invalid, any affected document is
+    /// unopened or has parse errors / repairs, any edit span fails unique whole-token narrowing,
+    /// any narrowed ranges overlap, or any edited document fails grammar re-parsing.
+    pub fn try_rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> Result<BTreeMap<String, Vec<(IdeRange, String)>>, String> {
+        self.snapshot
+            .try_rename_edits(uri, line, col, new_name, self.grammar.as_ref())
+    }
+
+    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`,
+    /// delegating to [`Self::try_rename_edits`] and returning an empty map on any refusal so no
+    /// caller can ever corrupt code.
+    #[must_use]
+    pub fn rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> BTreeMap<String, Vec<(IdeRange, String)>> {
+        self.try_rename_edits(uri, line, col, new_name)
+            .unwrap_or_default()
+    }
+
+    /// Computes completion candidates at 1-based `(line, col)` in `uri`, merging LR-state-valid
+    /// terminals (when a target grammar is active) with in-scope semantic symbols across open
+    /// workspace documents (including grammarless Archetype 3 specs).
+    #[must_use]
+    pub fn completion(&self, uri: &str, line: u32, col: u32) -> Vec<CompletionCandidate> {
+        let Some(doc) = self.snapshot.docs.get(uri) else {
+            return Vec::new();
+        };
+        let Some(byte_offset) = doc.line_index.offset(&doc.text, line, col) else {
+            return Vec::new();
+        };
+        let mut by_label: BTreeMap<String, CompletionCandidate> = BTreeMap::new();
+        if let Some(grammar) = &self.grammar {
+            for cand in expected_terminals_at(grammar, &doc.text, byte_offset) {
+                by_label.insert(cand.label.clone(), cand);
+            }
+        }
+        for syms in self.snapshot.symbols.values() {
+            for sym in syms {
+                if sym.kind == "nonterminal" || sym.name.is_empty() {
+                    continue;
+                }
+                by_label
+                    .entry(sym.name.clone())
+                    .or_insert_with(|| CompletionCandidate {
+                        label: sym.name.clone(),
+                        kind: sym.kind.clone(),
+                        insert_text: sym.name.clone(),
+                    });
+            }
+        }
+        by_label.into_values().collect()
+    }
+
+    /// Returns verification code lenses for `uri` (cached per snapshot with early cutoff).
+    #[must_use]
+    pub fn code_lenses(&self, uri: &str) -> Vec<IdeCodeLens> {
+        self.snapshot.code_lenses(uri)
+    }
+
+    /// Returns verification or type inlay hints for `uri` (cached per snapshot with early cutoff).
+    #[must_use]
+    pub fn inlay_hints(&self, uri: &str) -> Vec<IdeInlayHint> {
+        self.snapshot.inlay_hints(uri)
+    }
+
+    /// Evaluates a named World-2 query via the configured [`IdeSemanticProvider`].
+    ///
+    /// # Errors
+    /// Returns [`IdeProviderError`] if no semantic provider is attached or evaluation fails.
+    pub fn eval_query(
+        &self,
+        query_name: &str,
+        args: &[serde_json::Value],
+    ) -> Result<serde_json::Value, IdeProviderError> {
+        let Some(semantic) = &self.semantic else {
+            return Err(IdeProviderError::Unsupported(
+                "no semantic provider configured".to_owned(),
+            ));
+        };
+        semantic.eval_query(query_name, args, &self.snapshot.cancel)
+    }
+
+    /// Checks an ad-hoc `law` expression via the configured [`IdeVerifyOverlayProvider`].
+    ///
+    /// # Errors
+    /// Returns [`IdeProviderError`] if no verification overlay provider is attached or checking fails.
+    pub fn try_law(&self, request: &TryLawRequest) -> Result<TryLawVerdict, IdeProviderError> {
+        let Some(verify) = &self.verify else {
+            return Err(IdeProviderError::Unsupported(
+                "no verification overlay provider configured".to_owned(),
+            ));
+        };
+        verify.try_law(request, &self.snapshot.cancel)
+    }
+
     /// Resiliently formats `uri` reusing the cached [`GrammarCstResult`] (zero re-parse on open
     /// documents, preserves CPCT+ error subtrees verbatim — `FMT-28b`).
     ///
     /// # Errors
-    /// Returns an error description if `uri` is not open.
+    /// Returns an error description if `uri` is not open or no target grammar is active.
     pub fn format_document(&self, uri: &str) -> Result<String, String> {
-        let Some(doc) = self.docs.get(uri) else {
+        let Some(grammar) = &self.grammar else {
+            return Err("document formatting requires a target grammar".to_owned());
+        };
+        let Some(doc) = self.snapshot.docs.get(uri) else {
             return Err(format!("document not open: {uri}"));
         };
-        let rt = self.grammar.runtime_cache.runtime(&self.grammar);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
+        let Some(cst) = &doc.cst else {
+            return Err("document formatting requires a parsed CST".to_owned());
+        };
+        let rt = grammar.runtime_cache.runtime(grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
         Ok(
-            crate::lang::fmt::generic::format_resilient_from_parsed(&rt, &policy, &doc.text, &doc.cst)
+            crate::lang::fmt::generic::format_resilient_from_parsed(&rt, &policy, &doc.text, cst)
                 .formatted,
         )
     }
@@ -1778,7 +3938,7 @@ impl GenericDslEngine {
     /// Range-formats `uri` reusing the cached [`GrammarCstResult`] (`FMT-28b`).
     ///
     /// # Errors
-    /// Returns an error description if `uri` is not open.
+    /// Returns an error description if `uri` is not open or no target grammar is active.
     pub fn format_range(
         &self,
         uri: &str,
@@ -1787,22 +3947,269 @@ impl GenericDslEngine {
         end_line: u32,
         end_col: u32,
     ) -> Result<Option<(IdeRange, String)>, String> {
-        let Some(doc) = self.docs.get(uri) else {
+        let Some(grammar) = &self.grammar else {
+            return Err("range formatting requires a target grammar".to_owned());
+        };
+        let Some(doc) = self.snapshot.docs.get(uri) else {
             return Err(format!("document not open: {uri}"));
         };
-        let start_byte = doc.index.offset(&doc.text, start_line, start_col).unwrap_or(0);
+        let Some(cst) = &doc.cst else {
+            return Err("range formatting requires a parsed CST".to_owned());
+        };
+        let start_byte = doc
+            .line_index
+            .offset(&doc.text, start_line, start_col)
+            .unwrap_or(0);
         let end_byte = doc
-            .index
+            .line_index
             .offset(&doc.text, end_line, end_col)
             .unwrap_or(doc.text.len());
-        let rt = self.grammar.runtime_cache.runtime(&self.grammar);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
+        let rt = grammar.runtime_cache.runtime(grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
         let Some((es, ee, new_text)) = crate::lang::fmt::generic::format_range_from_parsed(
-            &rt, &policy, &doc.text, &doc.cst, start_byte, end_byte,
+            &rt, &policy, &doc.text, cst, start_byte, end_byte,
         ) else {
             return Ok(None);
         };
         Ok(Some((IdeRange::from_bytes(doc.line_text(), es, ee), new_text)))
+    }
+
+    fn intern_doc_id(&mut self, uri: &str) -> u32 {
+        if let Some(&id) = self.uri_to_id.get(uri) {
+            return id;
+        }
+        let id = self.next_doc_id;
+        self.next_doc_id = self.next_doc_id.saturating_add(1);
+        self.uri_to_id.insert(uri.to_owned(), id);
+        self.id_to_uri.insert(id, uri.to_owned());
+        id
+    }
+
+    fn populate_doc_providers(
+        &self,
+        doc: &mut GenericDocSnapshot,
+        all_docs: &BTreeMap<String, GenericDocSnapshot>,
+        docs_for_semantic: &BTreeMap<String, String>,
+        caps: &IdeCapabilities,
+        cancel: &CancelToken,
+    ) {
+        let mut merged_diags = doc.tier0_diagnostics.clone();
+        let mut symbols = doc.cst_symbols.clone();
+        let mut refs = Vec::new();
+        let mut interface_digests = BTreeMap::new();
+
+        if let Some(semantic) = &self.semantic
+            && !cancel.is_cancelled()
+        {
+            let sem_result = self.run_semantic_for_doc(
+                semantic.as_ref(),
+                doc,
+                all_docs,
+                docs_for_semantic,
+                cancel,
+            );
+            match sem_result {
+                Ok(output) => {
+                    merged_diags.extend(output.diagnostics);
+                    if !output.symbols.is_empty()
+                        || (caps.has_symbols && !doc.has_parse_errors && self.grammar.is_none())
+                        || (caps.has_symbols && !doc.has_parse_errors && doc.cst_symbols.is_empty())
+                    {
+                        symbols = output.symbols;
+                    }
+                    refs = output.refs;
+                    interface_digests = output.interface_digests;
+                }
+                Err(IdeProviderError::Cancelled) => {}
+                Err(IdeProviderError::BudgetExceeded(msg)) => {
+                    merged_diags.push(IdeDiagnostic {
+                        range: IdeRange {
+                            start_line: 1,
+                            start_col: 1,
+                            end_line: 1,
+                            end_col: 1,
+                        },
+                        severity: IdeSeverity::Warning,
+                        code: Some("ide-budget-exceeded".to_owned()),
+                        message: msg,
+                        hint: None,
+                        fix: None,
+                        related: Vec::new(),
+                    });
+                }
+                Err(IdeProviderError::SpecError(msg) | IdeProviderError::Unsupported(msg)) => {
+                    merged_diags.push(IdeDiagnostic {
+                        range: IdeRange {
+                            start_line: 1,
+                            start_col: 1,
+                            end_line: 1,
+                            end_col: 1,
+                        },
+                        severity: IdeSeverity::Error,
+                        code: Some("ide-spec-error".to_owned()),
+                        message: msg,
+                        hint: None,
+                        fix: None,
+                        related: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        let (code_lenses, inlay_hints) = if let Some(verify) = &self.verify
+            && !cancel.is_cancelled()
+        {
+            let lenses = verify
+                .code_lenses(&doc.uri, &doc.text, cancel)
+                .unwrap_or_default();
+            let hints = if cancel.is_cancelled() {
+                Vec::new()
+            } else {
+                verify
+                    .inlay_hints(&doc.uri, &doc.text, cancel)
+                    .unwrap_or_default()
+            };
+            (lenses, hints)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        doc.diagnostics = merged_diags;
+        doc.symbols = symbols;
+        doc.refs = refs;
+        doc.interface_digests = interface_digests;
+        doc.code_lenses = code_lenses;
+        doc.inlay_hints = inlay_hints;
+    }
+
+    fn run_semantic_for_doc(
+        &self,
+        semantic: &dyn IdeSemanticProvider,
+        doc: &GenericDocSnapshot,
+        all_docs: &BTreeMap<String, GenericDocSnapshot>,
+        docs_for_semantic: &BTreeMap<String, String>,
+        cancel: &CancelToken,
+    ) -> Result<IdeSemanticOutput, IdeProviderError> {
+        if !doc.has_parse_errors
+            || doc.repaired_source.is_some()
+            || doc.blanked_healthy_source.is_some()
+            || self.grammar.is_none()
+        {
+            let out = semantic.analyze(docs_for_semantic, Some(&doc.uri), cancel)?;
+            return Ok(map_semantic_output_to_original(out, doc, all_docs));
+        }
+        if doc.healthy_slices.is_empty() {
+            return Ok(IdeSemanticOutput::default());
+        }
+        let mut combined = IdeSemanticOutput::default();
+        for (start_byte, _end_byte, slice_text) in &doc.healthy_slices {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let mut slice_docs = docs_for_semantic.clone();
+            slice_docs.insert(doc.uri.clone(), slice_text.clone());
+            match semantic.analyze(&slice_docs, Some(&doc.uri), cancel) {
+                Ok(out) => {
+                    let (base_line, base_col) = doc.line_index.line_col(&doc.text, *start_byte);
+                    let mut rebased = rebase_semantic_output(out, &doc.uri, base_line, base_col);
+                    map_cross_doc_ranges_to_original(&mut rebased, &doc.uri, all_docs);
+                    // Suppress invented undefined-name errors emitted solely because an isolated
+                    // healthy slice cannot see declarations from sibling slices.
+                    rebased
+                        .diagnostics
+                        .retain(|d| d.severity != IdeSeverity::Error);
+                    combined.diagnostics.extend(rebased.diagnostics);
+                    combined.symbols.extend(rebased.symbols);
+                    combined.refs.extend(rebased.refs);
+                    combined.interface_digests.extend(rebased.interface_digests);
+                }
+                Err(IdeProviderError::Cancelled) => return Err(IdeProviderError::Cancelled),
+                Err(IdeProviderError::Unsupported(msg)) => {
+                    return Err(IdeProviderError::Unsupported(msg));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(combined)
+    }
+
+    fn publish_snapshot(
+        &mut self,
+        mut docs: BTreeMap<String, GenericDocSnapshot>,
+        cancel: CancelToken,
+    ) {
+        let cancel = if cancel.is_cancelled() {
+            for doc in docs.values_mut() {
+                doc.interface_digests.clear();
+                doc.early_cutoff_hit = false;
+            }
+            CancelToken::new()
+        } else {
+            cancel
+        };
+        let mut diagnostics = BTreeMap::new();
+        let mut symbols = BTreeMap::new();
+        let mut refs = Vec::new();
+        let mut seen_refs = BTreeSet::new();
+        let mut interface_digests = BTreeMap::new();
+
+        for (uri, doc) in &docs {
+            diagnostics.insert(uri.clone(), doc.diagnostics.clone());
+            symbols.insert(uri.clone(), doc.symbols.clone());
+            for (decl, digest) in &doc.interface_digests {
+                interface_digests.insert(decl.clone(), digest.clone());
+            }
+            for r in &doc.refs {
+                let use_uri = r.use_uri.clone().unwrap_or_else(|| uri.clone());
+                let def_uri = r.def_uri.clone().unwrap_or_else(|| uri.clone());
+                let key = (
+                    use_uri.clone(),
+                    r.use_range.start_line,
+                    r.use_range.start_col,
+                    r.use_range.end_line,
+                    r.use_range.end_col,
+                    def_uri.clone(),
+                    r.def_range.start_line,
+                    r.def_range.start_col,
+                    r.def_range.end_line,
+                    r.def_range.end_col,
+                );
+                if seen_refs.insert(key) {
+                    refs.push(IdeRef {
+                        use_uri: Some(use_uri),
+                        use_range: r.use_range,
+                        def_uri: Some(def_uri),
+                        def_range: r.def_range,
+                        name: r.name.clone(),
+                        kind: r.kind.clone(),
+                    });
+                }
+            }
+        }
+
+        let next_revision = self.snapshot.revision.saturating_add(1);
+        let capabilities = self.snapshot.capabilities.clone();
+        let (final_cancel, final_digests) = if cancel.is_cancelled() {
+            for doc in docs.values_mut() {
+                doc.interface_digests.clear();
+                doc.early_cutoff_hit = false;
+            }
+            (CancelToken::new(), BTreeMap::new())
+        } else {
+            (cancel, interface_digests)
+        };
+        self.snapshot = Arc::new(GenericWorkspaceSnapshot {
+            revision: next_revision,
+            cancel: final_cancel,
+            capabilities,
+            docs,
+            uri_to_id: self.uri_to_id.clone(),
+            id_to_uri: self.id_to_uri.clone(),
+            diagnostics,
+            symbols,
+            refs,
+            interface_digests: final_digests,
+        });
     }
 }
 
@@ -2057,6 +4464,9 @@ fn demo(x: Int) -> Int {
     }
 
     fn reference_offset(src: &str, target_line: u32, target_col: u32) -> Option<usize> {
+        if target_line == 0 || target_col == 0 {
+            return None;
+        }
         let mut line = 1u32;
         let mut col = 1u32;
         for (idx, ch) in src.char_indices() {
@@ -2372,6 +4782,2102 @@ grammar Arith: Lex <-> Expr {
             syms.windows(2).all(|w| (w[0].range.start_line, w[0].range.start_col)
                 <= (w[1].range.start_line, w[1].range.start_col)),
             "pre-order keeps start positions non-decreasing"
+        );
+    }
+
+    #[test]
+    fn line_index_utf16_reverse_round_trips_every_char_boundary() {
+        for text in [
+            "",
+            "abc",
+            "a\nb\n",
+            "let é = \"😀x\";\n  ü\n\n😀😀\nlast",
+        ] {
+            let index = LineIndex::new(text);
+            for (offset, _) in text.char_indices() {
+                let (line0, utf16_col) = index.utf16_line_col(text, offset);
+                assert_eq!(
+                    index.offset_from_utf16(text, line0, utf16_col),
+                    Some(offset),
+                    "UTF-16 round-trip for offset {offset} in {text:?}"
+                );
+                assert_eq!(
+                    index.utf16_to_line_col(text, line0, utf16_col),
+                    Some(index.line_col(text, offset)),
+                    "UTF-16 to 1-based scalar for offset {offset} in {text:?}"
+                );
+            }
+            assert_eq!(index.offset_from_utf16(text, 999, 0), None);
+        }
+    }
+
+    struct MockWorkspaceProviders {
+        analyses: std::sync::Mutex<Vec<(String, String)>>,
+        hovers: std::sync::Mutex<Vec<(String, u32, u32)>>,
+        lenses: std::sync::Mutex<BTreeMap<String, usize>>,
+        hints: std::sync::Mutex<BTreeMap<String, usize>>,
+    }
+
+    impl MockWorkspaceProviders {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                analyses: std::sync::Mutex::new(Vec::new()),
+                hovers: std::sync::Mutex::new(Vec::new()),
+                lenses: std::sync::Mutex::new(BTreeMap::new()),
+                hints: std::sync::Mutex::new(BTreeMap::new()),
+            })
+        }
+
+        fn analyze_count_for(&self, uri: &str) -> usize {
+            self.analyses
+                .lock()
+                .expect("lock analyses")
+                .iter()
+                .filter(|(u, _)| u == uri)
+                .count()
+        }
+
+        fn lens_count_for(&self, uri: &str) -> usize {
+            self.lenses
+                .lock()
+                .expect("lock lenses")
+                .get(uri)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn hint_count_for(&self, uri: &str) -> usize {
+            self.hints
+                .lock()
+                .expect("lock hints")
+                .get(uri)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn bump(map: &std::sync::Mutex<BTreeMap<String, usize>>, uri: &str) -> usize {
+            let mut guard = map.lock().expect("lock counter map");
+            let entry = guard.entry(uri.to_owned()).or_insert(0);
+            *entry += 1;
+            let count = *entry;
+            drop(guard);
+            count
+        }
+    }
+
+    fn range_1(sl: u32, sc: u32, el: u32, ec: u32) -> IdeRange {
+        IdeRange {
+            start_line: sl,
+            start_col: sc,
+            end_line: el,
+            end_col: ec,
+        }
+    }
+
+    /// Parses toy `def <name> : <sig> = <body>` and `use <name>` lines across open docs so mock
+    /// tests exercise realistic cross-file refs, interface digests, hover, and overlays.
+    impl IdeSemanticProvider for MockWorkspaceProviders {
+        fn capabilities(&self) -> IdeCapabilities {
+            IdeCapabilities {
+                spec_name: "mock-archetype3".to_owned(),
+                world1_digest: "cafebabe".to_owned(),
+                has_grammar: false,
+                grammar_name: None,
+                extensions: vec!["dsl".to_owned()],
+                has_diag: true,
+                has_symbols: true,
+                has_refs: true,
+                has_hover: true,
+                law_count: 1,
+                machine_count: 0,
+            }
+        }
+
+        fn analyze(
+            &self,
+            docs: &BTreeMap<String, String>,
+            focus_uri: Option<&str>,
+            cancel: &CancelToken,
+        ) -> Result<IdeSemanticOutput, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let uri = focus_uri.unwrap_or_default();
+            let text = docs.get(uri).map_or("", String::as_str);
+            self.analyses
+                .lock()
+                .expect("lock analyses")
+                .push((uri.to_owned(), text.to_owned()));
+
+            // Collect definitions across all open docs: `def <name> : <sig> = <body>`.
+            let mut defs: BTreeMap<String, (String, IdeRange, String)> = BTreeMap::new();
+            for (doc_uri, doc_text) in docs {
+                for (idx, line) in doc_text.lines().enumerate() {
+                    let line_no = u32::try_from(idx + 1).unwrap_or(1);
+                    if let Some(rest) = line.strip_prefix("def ") {
+                        let name = rest.split_whitespace().next().unwrap_or("");
+                        let sig = rest.split('=').next().unwrap_or(rest).trim().to_owned();
+                        let end_col = u32::try_from(5 + name.len()).unwrap_or(5);
+                        defs.insert(
+                            name.to_owned(),
+                            (doc_uri.clone(), range_1(line_no, 5, line_no, end_col), sig),
+                        );
+                    }
+                }
+            }
+
+            let mut out = IdeSemanticOutput::default();
+            for (idx, line) in text.lines().enumerate() {
+                let line_no = u32::try_from(idx + 1).unwrap_or(1);
+                if let Some(rest) = line.strip_prefix("def ") {
+                    let name = rest.split_whitespace().next().unwrap_or("");
+                    let sig = rest.split('=').next().unwrap_or(rest).trim();
+                    let end_col = u32::try_from(5 + name.len()).unwrap_or(5);
+                    let sel = range_1(line_no, 5, line_no, end_col);
+                    out.symbols.push(IdeSymbol {
+                        name: name.to_owned(),
+                        kind: "fn".to_owned(),
+                        range: range_1(
+                            line_no,
+                            1,
+                            line_no,
+                            u32::try_from(line.len() + 1).unwrap_or(1),
+                        ),
+                        selection_range: sel,
+                    });
+                    out.interface_digests.insert(
+                        format!("{uri}::{name}"),
+                        blake3::hash(sig.as_bytes()).to_hex().to_string(),
+                    );
+                } else if let Some(rest) = line.strip_prefix("use ") {
+                    let name = rest.trim();
+                    let end_col = u32::try_from(5 + name.len()).unwrap_or(5);
+                    let use_range = range_1(line_no, 5, line_no, end_col);
+                    if let Some((def_uri, def_range, _)) = defs.get(name) {
+                        out.refs.push(IdeRef {
+                            use_uri: None,
+                            use_range,
+                            def_uri: Some(def_uri.clone()),
+                            def_range: *def_range,
+                            name: Some(name.to_owned()),
+                            kind: Some("fn".to_owned()),
+                        });
+                    } else {
+                        out.diagnostics.push(IdeDiagnostic {
+                            range: use_range,
+                            severity: IdeSeverity::Error,
+                            code: Some("unknown-symbol".to_owned()),
+                            message: format!("unknown symbol `{name}`"),
+                            hint: Some("declare it with `def`".to_owned()),
+                            fix: None,
+                            related: vec![IdeRelatedInfo {
+                                uri: Some(uri.to_owned()),
+                                range: use_range,
+                                message: "unresolved reference site".to_owned(),
+                            }],
+                        });
+                    }
+                }
+            }
+            Ok(out)
+        }
+
+        fn hover(
+            &self,
+            docs: &BTreeMap<String, String>,
+            uri: &str,
+            line: u32,
+            col: u32,
+            cancel: &CancelToken,
+        ) -> Result<Option<IdeHover>, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            self.hovers
+                .lock()
+                .expect("lock hovers")
+                .push((uri.to_owned(), line, col));
+            let Some(text) = docs.get(uri) else {
+                return Ok(None);
+            };
+            let line_text = text.lines().nth(usize::try_from(line.saturating_sub(1)).unwrap_or(0));
+            Ok(line_text.map(|l| IdeHover {
+                markdown: format!("hover({line}:{col}): `{l}`"),
+                range: range_1(line, col, line, col.saturating_add(1)),
+            }))
+        }
+
+        fn eval_query(
+            &self,
+            query_name: &str,
+            args: &[serde_json::Value],
+            cancel: &CancelToken,
+        ) -> Result<serde_json::Value, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            Ok(serde_json::json!({ "query": query_name, "argc": args.len() }))
+        }
+    }
+
+    impl IdeVerifyOverlayProvider for MockWorkspaceProviders {
+        fn code_lenses(
+            &self,
+            uri: &str,
+            text: &str,
+            cancel: &CancelToken,
+        ) -> Result<Vec<IdeCodeLens>, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let count = Self::bump(&self.lenses, uri);
+            Ok(text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| l.starts_with("def "))
+                .map(|(idx, l)| {
+                    let line_no = u32::try_from(idx + 1).unwrap_or(1);
+                    IdeCodeLens {
+                        range: range_1(line_no, 1, line_no, 4),
+                        title: format!("Proved (#{count}): {l}"),
+                        command: Some("kayo.showProof".to_owned()),
+                        arguments: vec![uri.to_owned()],
+                    }
+                })
+                .collect())
+        }
+
+        fn inlay_hints(
+            &self,
+            uri: &str,
+            text: &str,
+            cancel: &CancelToken,
+        ) -> Result<Vec<IdeInlayHint>, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let count = Self::bump(&self.hints, uri);
+            Ok(text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| l.starts_with("use "))
+                .map(|(idx, _)| IdeInlayHint {
+                    line: u32::try_from(idx + 1).unwrap_or(1),
+                    col: 5,
+                    label: format!(": Fn (#{count})"),
+                    kind: "type".to_owned(),
+                })
+                .collect())
+        }
+
+        fn try_law(
+            &self,
+            request: &TryLawRequest,
+            cancel: &CancelToken,
+        ) -> Result<TryLawVerdict, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            Ok(TryLawVerdict {
+                status: "proved".to_owned(),
+                detail: Some(request.law_expr.clone()),
+                counterexample: None,
+            })
+        }
+    }
+
+    #[test]
+    fn generic_dsl_engine_archetype3_grammarless_providers_and_queries() {
+        let bare = GenericDslEngine::new_grammarless();
+        assert!(!bare.capabilities().has_grammar);
+        assert!(bare.format_document("file:///x.dsl").is_err());
+
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let caps = engine.capabilities();
+        assert!(!caps.has_grammar);
+        assert!(caps.has_diag && caps.has_symbols && caps.has_refs && caps.has_hover);
+        assert_eq!(caps.spec_name, "mock-archetype3");
+
+        let uri = "file:///emoji.dsl";
+        let src = "def alpha : Int = \"😀\"\nuse missing\n";
+        let diags = engine.update_document(uri, src.to_owned());
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code.as_deref(), Some("unknown-symbol"));
+        assert_eq!(diags[0].related.len(), 1);
+        assert_eq!(engine.diagnostics(uri), diags.as_slice());
+
+        let syms = engine.document_symbols(uri);
+        assert_eq!(syms.len(), 1);
+        assert_eq!(syms[0].name, "alpha");
+
+        // Hover at 1-based scalar and 0-based UTF-16 position after surrogate-pair emoji `😀`.
+        let hov = engine.hover(uri, 1, 21).expect("hover scalar");
+        assert!(hov.markdown.contains("hover(1:21)"), "{}", hov.markdown);
+        // Line 0: `def alpha : Int = "😀"` -> 19 ASCII chars + 2 UTF-16 units for 😀 = UTF-16 col 21 is `"` (scalar col 21).
+        let hov_u16 = engine.hover_utf16(uri, 0, 21).expect("hover utf16");
+        assert!(hov_u16.markdown.contains("hover(1:21)"), "{}", hov_u16.markdown);
+
+        assert_eq!(engine.code_lenses(uri).len(), 1);
+        assert_eq!(engine.inlay_hints(uri).len(), 1);
+        assert!(bare.completion(uri, 1, 1).is_empty());
+        let a3_comps = engine.completion(uri, 1, 1);
+        assert!(
+            a3_comps.iter().any(|c| c.label == "alpha" && c.kind == "fn"),
+            "Archetype 3 grammarless completion must include in-scope semantic symbols: {a3_comps:?}"
+        );
+        assert!(engine.format_document(uri).is_err());
+        assert!(engine.format_range(uri, 1, 1, 1, 5).is_err());
+
+        let q = engine
+            .eval_query("ping", &[serde_json::json!(42)])
+            .expect("eval_query");
+        assert_eq!(q["query"], "ping");
+        assert_eq!(q["argc"], 1);
+        let verdict = engine
+            .try_law(&TryLawRequest {
+                law_expr: "forall x: Int. x == x".to_owned(),
+                rlimit: None,
+            })
+            .expect("try_law");
+        assert_eq!(verdict.status, "proved");
+
+        // Lock-free snapshot remains immutable after subsequent edits.
+        let snap1 = engine.snapshot();
+        engine.update_document(uri, "def beta : Int = 2\n".to_owned());
+        assert_eq!(snap1.symbols[uri][0].name, "alpha");
+        assert_eq!(engine.document_symbols(uri)[0].name, "beta");
+    }
+
+    #[test]
+    fn generic_dsl_engine_cross_file_definition_references_and_rename() {
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let defs_uri = "file:///defs.dsl";
+        let uses_uri = "file:///uses.dsl";
+        engine.update_document(defs_uri, "def foo : Int = 1\nuse foo\n".to_owned());
+        engine.update_document(uses_uri, "use foo\n".to_owned());
+
+        // Go-to-definition from `use foo` in uses.dsl resolves to `def foo` in defs.dsl!
+        let def = engine
+            .goto_definition(uses_uri, 1, 6)
+            .expect("cross-file goto_definition");
+        assert_eq!(def.uri, defs_uri);
+        assert_eq!(def.name, "foo");
+        assert_eq!(def.range, range_1(1, 5, 1, 8));
+
+        // References with include_declaration=false returns only the 2 use sites.
+        let uses_only = engine.references(defs_uri, 1, 6, false);
+        assert_eq!(uses_only.len(), 2, "{uses_only:?}");
+        assert!(uses_only.iter().any(|r| r.uri == defs_uri && r.range == range_1(2, 5, 2, 8)));
+        assert!(uses_only.iter().any(|r| r.uri == uses_uri && r.range == range_1(1, 5, 1, 8)));
+
+        // References with include_declaration=true returns def + both uses.
+        let with_def = engine.references(uses_uri, 1, 6, true);
+        assert_eq!(with_def.len(), 3, "{with_def:?}");
+
+        // Rename edits across both open documents.
+        let edits = engine.rename_edits(uses_uri, 1, 6, "bar");
+        assert_eq!(edits.len(), 2);
+        assert_eq!(
+            edits[defs_uri],
+            vec![
+                (range_1(1, 5, 1, 8), "bar".to_owned()),
+                (range_1(2, 5, 2, 8), "bar".to_owned()),
+            ]
+        );
+        assert_eq!(edits[uses_uri], vec![(range_1(1, 5, 1, 8), "bar".to_owned())]);
+    }
+
+    #[test]
+    fn generic_dsl_engine_early_cutoff_skips_dependent_overlays() {
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let a_uri = "file:///a.dsl";
+        let b_uri = "file:///b.dsl";
+        engine.update_document(a_uri, "def foo : Int = 1\n".to_owned());
+        engine.update_document(b_uri, "def bar : Int = 2\nuse foo\n".to_owned());
+
+        let b_analyze_before = mock.analyze_count_for(b_uri);
+        let b_lens_calls_before = mock.lens_count_for(b_uri);
+        let b_hint_calls_before = mock.hint_count_for(b_uri);
+        let cached_lenses = engine.code_lenses(b_uri);
+        let cached_hints = engine.inlay_hints(b_uri);
+
+        // Body-only edit to `a.dsl` preserves `interface_digests` -> early cutoff hits!
+        engine.update_document(a_uri, "def foo : Int = 999\n".to_owned());
+        let snap_cutoff = engine.snapshot();
+        assert!(snap_cutoff.docs[a_uri].early_cutoff_hit);
+        assert_eq!(mock.analyze_count_for(b_uri), b_analyze_before);
+        assert_eq!(mock.lens_count_for(b_uri), b_lens_calls_before);
+        assert_eq!(mock.hint_count_for(b_uri), b_hint_calls_before);
+        assert_eq!(engine.code_lenses(b_uri), cached_lenses);
+        assert_eq!(engine.inlay_hints(b_uri), cached_hints);
+
+        // Signature edit to `a.dsl` changes `interface_digests` -> dependent `b.dsl` recomputes!
+        engine.update_document(a_uri, "def foo : Str = \"ok\"\n".to_owned());
+        let snap_changed = engine.snapshot();
+        assert!(!snap_changed.docs[a_uri].early_cutoff_hit);
+        assert_eq!(mock.analyze_count_for(b_uri), b_analyze_before + 1);
+        assert_eq!(mock.lens_count_for(b_uri), b_lens_calls_before + 1);
+        assert_eq!(mock.hint_count_for(b_uri), b_hint_calls_before + 1);
+        assert_ne!(engine.code_lenses(b_uri), cached_lenses);
+        assert_ne!(engine.inlay_hints(b_uri), cached_hints);
+    }
+
+    #[test]
+    fn generic_dsl_engine_blake3_cst_cache_doc_ids_and_completion() {
+        let g = arith_grammar();
+        let mut engine = GenericDslEngine::new(g);
+        let a = "mem://a.arith";
+        let b = "mem://b.arith";
+
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.cst_parse_count(), 1);
+        let id_a = engine.doc_id(a).expect("doc_id for a");
+        assert_eq!(engine.uri_for_doc_id(id_a), Some(a));
+
+        // Same text never double-parses!
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.cst_parse_count(), 1);
+
+        // Edit parses once, then undo back to `"1 + 2"` hits BLAKE3 cache!
+        engine.update_document(a, "1 + 3".to_owned());
+        assert_eq!(engine.cst_parse_count(), 2);
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.cst_parse_count(), 2);
+
+        // Close and reopen with cached text keeps deterministic doc_id and hits cache!
+        engine.close_document(a);
+        engine.update_document(a, "1 + 2".to_owned());
+        assert_eq!(engine.doc_id(a), Some(id_a));
+        assert_eq!(engine.cst_parse_count(), 2);
+
+        // Completion delegates to `expected_terminals_at`.
+        engine.update_document(b, "(1 + 2 ".to_owned());
+        let id_b = engine.doc_id(b).expect("doc_id for b");
+        assert_ne!(id_a, id_b);
+        let comps = engine.completion(b, 1, 8);
+        assert!(
+            comps.iter().any(|c| c.label == ")"),
+            "expected closing paren completion: {comps:?}"
+        );
+    }
+
+    struct ResilientProbeProvider {
+        seen_inputs: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ResilientProbeProvider {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                seen_inputs: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl IdeSemanticProvider for ResilientProbeProvider {
+        fn capabilities(&self) -> IdeCapabilities {
+            IdeCapabilities {
+                spec_name: "resilient-probe".to_owned(),
+                world1_digest: "1234".to_owned(),
+                has_grammar: true,
+                grammar_name: Some("Arith".to_owned()),
+                extensions: vec!["arith".to_owned()],
+                has_diag: true,
+                has_symbols: true,
+                has_refs: false,
+                has_hover: false,
+                law_count: 0,
+                machine_count: 0,
+            }
+        }
+
+        fn analyze(
+            &self,
+            docs: &BTreeMap<String, String>,
+            focus_uri: Option<&str>,
+            cancel: &CancelToken,
+        ) -> Result<IdeSemanticOutput, IdeProviderError> {
+            if cancel.is_cancelled() {
+                return Err(IdeProviderError::Cancelled);
+            }
+            let text = focus_uri
+                .and_then(|u| docs.get(u))
+                .map_or("", String::as_str);
+            self.seen_inputs
+                .lock()
+                .expect("lock seen_inputs")
+                .push(text.to_owned());
+            let mut out = IdeSemanticOutput::default();
+            if text.contains('9') {
+                out.diagnostics.push(IdeDiagnostic {
+                    range: range_1(1, 1, 1, 2),
+                    severity: IdeSeverity::Warning,
+                    code: Some("forbidden-nine".to_owned()),
+                    message: "semantic warning: digit 9".to_owned(),
+                    hint: None,
+                    fix: None,
+                    related: Vec::new(),
+                });
+            }
+            out.symbols.push(IdeSymbol {
+                name: format!("expr:{text}"),
+                kind: "expr".to_owned(),
+                range: range_1(1, 1, 1, u32::try_from(text.len() + 1).unwrap_or(1)),
+                selection_range: range_1(1, 1, 1, 2),
+            });
+            Ok(out)
+        }
+
+        fn hover(
+            &self,
+            _docs: &BTreeMap<String, String>,
+            _uri: &str,
+            _line: u32,
+            _col: u32,
+            _cancel: &CancelToken,
+        ) -> Result<Option<IdeHover>, IdeProviderError> {
+            Ok(None)
+        }
+
+        fn eval_query(
+            &self,
+            _query_name: &str,
+            _args: &[serde_json::Value],
+            _cancel: &CancelToken,
+        ) -> Result<serde_json::Value, IdeProviderError> {
+            Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+        }
+    }
+
+    fn stmt_list_grammar() -> CoreGrammar {
+        let spec = r#"
+enum StmtList { List(List<Stmt>) }
+enum Stmt { Val(Str, Int) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+    Num: Int = "[0-9]+",
+}
+grammar Stmts: Lex <-> StmtList {
+    StmtList {
+        items:Stmt* <-> StmtList::List(items);
+    }
+    Stmt {
+        "val" Ident(name) "=" Num(val) ";" <-> Stmt::Val(name, val);
+    }
+}
+"#;
+        crate::lang::elaborate_spec(spec)
+            .expect("elaborate stmt list grammar")
+            .into_data()
+            .grammars
+            .into_iter()
+            .next()
+            .expect("Stmts grammar")
+    }
+
+    #[test]
+    fn generic_dsl_engine_host_resilient_feeding_repaired_and_healthy_slices() {
+        // Case A: CPCT+ repairs `(9 + 2` -> `(9 + 2)` and feeds repaired source to semantic provider.
+        let probe = ResilientProbeProvider::new();
+        let mut engine = GenericDslEngine::with_providers(
+            Some(arith_grammar()),
+            Some(Arc::clone(&probe) as Arc<dyn IdeSemanticProvider>),
+            None,
+        );
+        let uri = "mem://broken.arith";
+        let diags = engine.update_document(uri, "(9 + 2".to_owned());
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("cpct-recovery")),
+            "Tier-0 CPCT+ diagnostic must be emitted: {diags:?}"
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("forbidden-nine")),
+            "Tier-1 semantic diagnostic must still run on repaired source: {diags:?}"
+        );
+        let seen = probe.seen_inputs.lock().expect("lock seen_inputs");
+        assert!(
+            seen.iter().any(|s| s == "(9 + 2)"),
+            "host must feed CPCT+-repaired source to semantic provider: {seen:?}"
+        );
+        drop(seen);
+        let syms = engine.document_symbols(uri);
+        assert!(
+            syms.iter().any(|s| s.name == "expr:(9 + 2)"),
+            "semantic symbols must be produced from repaired source: {syms:?}"
+        );
+
+        // Case B: Multi-declaration file with broken middle decl -> healthy sibling still yields
+        // Tier-1 semantic diagnostics & symbols alongside Tier-0 CPCT+ diagnostics.
+        let probe2 = ResilientProbeProvider::new();
+        let mut engine2 = GenericDslEngine::with_providers(
+            Some(stmt_list_grammar()),
+            Some(Arc::clone(&probe2) as Arc<dyn IdeSemanticProvider>),
+            None,
+        );
+        let uri2 = "mem://mixed.stmts";
+        let mixed = "val a = 1;\nval b = @ @ @ @;\nval c = 9;\n";
+        let diags2 = engine2.update_document(uri2, mixed.to_owned());
+        assert!(
+            diags2.iter().any(|d| d.code.as_deref() == Some("cpct-recovery")),
+            "broken line 2 emits CPCT+ diagnostic: {diags2:?}"
+        );
+        assert!(
+            diags2.iter().any(|d| d.code.as_deref() == Some("forbidden-nine")),
+            "healthy sibling on line 3 must still yield Tier-1 semantic diagnostic: {diags2:?}"
+        );
+        let syms2 = engine2.document_symbols(uri2);
+        assert!(
+            syms2.iter().any(|s| s.name.contains("val c = 9;")),
+            "healthy sibling must yield semantic symbol: {syms2:?}"
+        );
+
+        // Verify healthy-slice range rebasing preserves exact original 1-based line/col offsets.
+        let rebased = rebase_semantic_output(
+            IdeSemanticOutput {
+                diagnostics: vec![IdeDiagnostic {
+                    range: range_1(1, 5, 1, 9),
+                    severity: IdeSeverity::Warning,
+                    code: Some("slice-diag".to_owned()),
+                    message: "slice".to_owned(),
+                    hint: None,
+                    fix: None,
+                    related: vec![IdeRelatedInfo {
+                        uri: Some("mem://other.stmts".to_owned()),
+                        range: range_1(1, 1, 1, 4),
+                        message: "other file".to_owned(),
+                    }],
+                }],
+                symbols: vec![IdeSymbol {
+                    name: "c".to_owned(),
+                    kind: "val".to_owned(),
+                    range: range_1(1, 1, 2, 3),
+                    selection_range: range_1(1, 5, 1, 6),
+                }],
+                refs: Vec::new(),
+                interface_digests: BTreeMap::new(),
+            },
+            uri2,
+            3,
+            1,
+        );
+        assert_eq!(rebased.diagnostics[0].range, range_1(3, 5, 3, 9));
+        assert_eq!(
+            rebased.diagnostics[0].related[0].range,
+            range_1(1, 1, 1, 4),
+            "related locations in other URIs must not be shifted"
+        );
+        assert_eq!(rebased.symbols[0].range, range_1(3, 1, 4, 3));
+        assert_eq!(rebased.symbols[0].selection_range, range_1(3, 5, 3, 6));
+    }
+
+    #[test]
+    fn generic_dsl_engine_cancel_token_invalidation_and_cancellation() {
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let uri = "file:///cancel.dsl";
+        engine.update_document(uri, "def a : Int = 1\nuse a\n".to_owned());
+        let snap1 = engine.snapshot();
+        assert!(!snap1.cancel.is_cancelled());
+        assert_eq!(snap1.code_lenses(uri).len(), 1);
+
+        // Next update cancels the previous snapshot's CancelToken and mints a fresh one.
+        engine.update_document(uri, "def a : Int = 2\nuse a\n".to_owned());
+        assert!(snap1.cancel.is_cancelled());
+        assert!(snap1.code_lenses(uri).is_empty());
+        let snap2 = engine.snapshot();
+        assert!(!snap2.cancel.is_cancelled());
+
+        // Cancelling the active token aborts hover/lenses/hints.
+        engine.cancel_token().cancel();
+        assert!(engine.hover(uri, 1, 5).is_none());
+        assert!(engine.code_lenses(uri).is_empty());
+        assert!(engine.inlay_hints(uri).is_empty());
+
+        // Pre-cancelled token skips provider work during update_document_with_cancel, never
+        // publishes an already-cancelled snapshot token, and clears `interface_digests`.
+        let calls_before = mock.analyze_count_for(uri);
+        let pre_cancelled = CancelToken::new();
+        pre_cancelled.cancel();
+        engine.update_document_with_cancel(uri, "def b : Int = 3\n".to_owned(), pre_cancelled);
+        assert_eq!(mock.analyze_count_for(uri), calls_before);
+        let post_snap = engine.snapshot();
+        assert!(
+            !post_snap.cancel.is_cancelled(),
+            "published snapshot must never carry an already-cancelled token"
+        );
+        assert!(
+            post_snap.docs[uri].interface_digests.is_empty(),
+            "cancelled update must clear interface_digests to prevent stale early cutoff"
+        );
+    }
+
+    fn apply_edits(src: &str, edits: &[(IdeRange, String)]) -> String {
+        let index = LineIndex::new(src);
+        let mut byte_edits: Vec<(usize, usize, &str)> = edits
+            .iter()
+            .map(|(r, rep)| {
+                let s = index.offset(src, r.start_line, r.start_col).expect("start offset");
+                let e = index.offset(src, r.end_line, r.end_col).expect("end offset");
+                (s, e, rep.as_str())
+            })
+            .collect();
+        byte_edits.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let mut out = src.to_owned();
+        for (s, e, rep) in byte_edits {
+            out.replace_range(s..e, rep);
+        }
+        out
+    }
+
+    #[test]
+    fn workspace_engine_rename_edits_narrows_spans_and_refuses_unsafe_occurrences() {
+        let mut engine = WorkspaceEngine::new();
+        let uri = "file:///rename_safe.kayo";
+        let src = "\
+pub fn helper(x: Int) -> Int {
+    x + 1
+}
+
+pub fn caller(y: Int) -> Int {
+    helper(helper(y))
+}
+";
+        engine.update_document(uri, src.to_owned());
+
+        // Rename `helper` -> `bump`: includes definition AND both call sites, NEVER deleting `(y)`!
+        let edits = engine
+            .rename_edits(uri, 6, 6, "bump")
+            .expect("safe fn rename");
+        assert_eq!(edits[uri].len(), 3, "def + 2 calls: {:?}", edits[uri]);
+        let rewritten = apply_edits(src, &edits[uri]);
+        assert!(
+            rewritten.contains("pub fn bump(x: Int) -> Int"),
+            "definition renamed: {rewritten}"
+        );
+        assert!(
+            rewritten.contains("bump(bump(y))"),
+            "call arguments must be preserved intact: {rewritten}"
+        );
+        assert!(
+            parse_program(&rewritten).is_ok(),
+            "renamed program must parse cleanly: {rewritten}"
+        );
+
+        // Rename local param `x` -> `n`: includes param binder and body use without losing `: Int`.
+        let local_edits = engine
+            .rename_edits(uri, 2, 5, "n")
+            .expect("safe local rename");
+        let rewritten_local = apply_edits(src, &local_edits[uri]);
+        assert!(
+            rewritten_local.contains("pub fn helper(n: Int) -> Int {\n    n + 1\n}"),
+            "local rename must preserve type annotation: {rewritten_local}"
+        );
+
+        // Synthesized `Mini_parse_str` cannot be narrowed to `Mini` -> refuse cleanly!
+        let syn_uri = "file:///rename_syn.kayo";
+        let syn_src = "\
+enum Atom { Num(Int) }
+grammar Mini : Str <-> Atom {
+    token NUM: Int = \"[0-9]+\";
+    NUM(n) <-> Atom::Num(n);
+}
+fn demo() -> Option<Atom> {
+    Mini_parse_str(\"1\")
+}
+";
+        engine.update_document(syn_uri, syn_src.to_owned());
+        assert!(
+            engine.rename_edits(syn_uri, 2, 10, "Big").is_err(),
+            "synthesized Mini_parse_str must cause rename_edits from grammar def to refuse cleanly"
+        );
+        assert!(
+            engine.rename_edits(syn_uri, 7, 10, "Big").is_err(),
+            "synthesized Mini_parse_str must cause rename_edits from call site to refuse cleanly"
+        );
+
+        // Struct type recorded on parameter name `x` (`fn f(x: Foo)`) cannot be narrowed to `Foo` -> refuse cleanly!
+        let ty_uri = "file:///rename_ty.kayo";
+        let ty_src = "\
+struct Foo { a: Int }
+fn use_foo(x: Foo) -> Int {
+    x.a
+}
+";
+        engine.update_document(ty_uri, ty_src.to_owned());
+        assert!(
+            engine.rename_edits(ty_uri, 1, 8, "Bar").is_err(),
+            "parameter type span without `Foo` identifier must refuse rename cleanly"
+        );
+
+        // Invalid target identifier is refused.
+        assert!(engine.rename_edits(uri, 6, 6, "").is_err());
+        assert!(engine.rename_edits(uri, 6, 6, "1bad").is_err());
+    }
+
+    #[test]
+    fn generic_rename_refuses_cst_nonterminals_and_repaired_documents() {
+        // 1. CST nonterminals must never be targeted by goto_definition, references, or rename.
+        let mut grammar_only = GenericDslEngine::new(arith_grammar());
+        let uri = "mem://expr.arith";
+        grammar_only.update_document(uri, "1 + 2\n".to_owned());
+        assert!(
+            grammar_only
+                .document_symbols(uri)
+                .iter()
+                .any(|s| s.kind == "nonterminal"),
+            "outline includes CST nonterminals"
+        );
+        assert!(grammar_only.goto_definition(uri, 1, 1).is_none());
+        assert!(grammar_only.references(uri, 1, 1, true).is_empty());
+        assert!(grammar_only.rename_edits(uri, 1, 1, "renamed").is_empty());
+
+        // 2. Any involved document with CPCT+ syntax errors refuses rename_edits cleanly.
+        let probe = ResilientProbeProvider::new();
+        let mut engine = GenericDslEngine::with_providers(
+            Some(arith_grammar()),
+            Some(Arc::clone(&probe) as Arc<dyn IdeSemanticProvider>),
+            None,
+        );
+        let broken_uri = "mem://broken_rename.arith";
+        engine.update_document(broken_uri, "(9 + 2".to_owned());
+        assert!(
+            engine.snapshot().docs[broken_uri].has_parse_errors,
+            "broken doc must record has_parse_errors"
+        );
+        assert!(
+            engine.rename_edits(broken_uri, 1, 1, "x").is_empty(),
+            "rename_edits must return empty when doc had CPCT+ repairs"
+        );
+    }
+
+    struct RepairedCoordProvider {
+        seen_hover_pos: std::sync::Mutex<Vec<(u32, u32)>>,
+    }
+
+    impl RepairedCoordProvider {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                seen_hover_pos: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl IdeSemanticProvider for RepairedCoordProvider {
+        fn capabilities(&self) -> IdeCapabilities {
+            IdeCapabilities {
+                spec_name: "repaired-coord".to_owned(),
+                world1_digest: "abcd".to_owned(),
+                has_grammar: true,
+                grammar_name: Some("Arith".to_owned()),
+                extensions: vec!["arith".to_owned()],
+                has_diag: true,
+                has_symbols: true,
+                has_refs: false,
+                has_hover: true,
+                law_count: 0,
+                machine_count: 0,
+            }
+        }
+
+        fn analyze(
+            &self,
+            docs: &BTreeMap<String, String>,
+            focus_uri: Option<&str>,
+            _cancel: &CancelToken,
+        ) -> Result<IdeSemanticOutput, IdeProviderError> {
+            let text = focus_uri
+                .and_then(|u| docs.get(u))
+                .map_or("", String::as_str);
+            let mut out = IdeSemanticOutput::default();
+            if let Some(pos) = text.find('9') {
+                let idx = LineIndex::new(text);
+                let range = IdeRange::from_bytes(LineText::indexed(text, &idx), pos, pos + 1);
+                out.diagnostics.push(IdeDiagnostic {
+                    range,
+                    severity: IdeSeverity::Warning,
+                    code: Some("nine-at".to_owned()),
+                    message: "digit 9".to_owned(),
+                    hint: None,
+                    fix: None,
+                    related: Vec::new(),
+                });
+                out.symbols.push(IdeSymbol {
+                    name: "nine".to_owned(),
+                    kind: "lit".to_owned(),
+                    range,
+                    selection_range: range,
+                });
+            }
+            Ok(out)
+        }
+
+        fn hover(
+            &self,
+            docs: &BTreeMap<String, String>,
+            uri: &str,
+            line: u32,
+            col: u32,
+            _cancel: &CancelToken,
+        ) -> Result<Option<IdeHover>, IdeProviderError> {
+            self.seen_hover_pos
+                .lock()
+                .expect("lock hover pos")
+                .push((line, col));
+            let Some(text) = docs.get(uri) else {
+                return Ok(None);
+            };
+            let idx = LineIndex::new(text);
+            let Some(off) = idx.offset(text, line, col) else {
+                return Ok(None);
+            };
+            if text.as_bytes().get(off) == Some(&b'9') {
+                return Ok(Some(IdeHover {
+                    markdown: "literal nine".to_owned(),
+                    range: IdeRange::from_bytes(LineText::indexed(text, &idx), off, off + 1),
+                }));
+            }
+            Ok(None)
+        }
+
+        fn eval_query(
+            &self,
+            _query_name: &str,
+            _args: &[serde_json::Value],
+            _cancel: &CancelToken,
+        ) -> Result<serde_json::Value, IdeProviderError> {
+            Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+        }
+    }
+
+    #[test]
+    fn generic_dsl_engine_maps_repaired_coords_for_diagnostics_symbols_and_hover() {
+        let provider = RepairedCoordProvider::new();
+        let mut engine = GenericDslEngine::with_providers(
+            Some(arith_grammar()),
+            Some(Arc::clone(&provider) as Arc<dyn IdeSemanticProvider>),
+            None,
+        );
+        let uri = "mem://shifted.arith";
+        // Original: `"1 + @ 9\n"` -> `9` is at 1-based col 7..8; CPCT+ deletes `@ `, shifting
+        // `9` in repaired source (`"1 + 9\n"`) to col 5..6!
+        let diags = engine.update_document(uri, "1 + @ 9\n".to_owned());
+        let nine_diag = diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some("nine-at"))
+            .expect("semantic diagnostic for `9`");
+        assert_eq!(
+            nine_diag.range,
+            range_1(1, 7, 1, 8),
+            "repaired diagnostic range must map back to original col 7..8"
+        );
+        let syms = engine.document_symbols(uri);
+        assert_eq!(
+            syms[0].selection_range,
+            range_1(1, 7, 1, 8),
+            "repaired symbol selection_range must map back to original col 7..8"
+        );
+
+        // Hover at ORIGINAL col 7 maps forward into repaired col 5, and maps returned range back
+        // to ORIGINAL col 7..8!
+        let hov = engine.hover(uri, 1, 7).expect("hover on original `9`");
+        assert_eq!(hov.markdown, "literal nine");
+        assert_eq!(hov.range, range_1(1, 7, 1, 8));
+        assert_eq!(
+            provider.seen_hover_pos.lock().expect("lock").as_slice(),
+            &[(1, 5)],
+            "hover cursor must map forward into repaired source coordinates"
+        );
+
+        // Completion merges in-scope semantic symbols (`nine`) alongside LR expected terminals!
+        let comps = engine.completion(uri, 1, 1);
+        assert!(
+            comps.iter().any(|c| c.label == "nine" && c.kind == "lit"),
+            "grammar-backed completion must include semantic symbols: {comps:?}"
+        );
+        assert!(
+            comps.iter().any(|c| c.label == "("),
+            "grammar-backed completion must retain LR terminals: {comps:?}"
+        );
+    }
+
+    #[test]
+    fn generic_dsl_engine_early_cutoff_refreshes_on_symbol_shift_and_hover_with_cancel() {
+        let mock = MockWorkspaceProviders::new();
+        let mut engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::clone(&mock) as Arc<dyn IdeSemanticProvider>),
+            Some(Arc::clone(&mock) as Arc<dyn IdeVerifyOverlayProvider>),
+        );
+        let a_uri = "file:///shift_a.dsl";
+        let b_uri = "file:///shift_b.dsl";
+        engine.update_document(a_uri, "def foo : Int = 1\n".to_owned());
+        engine.update_document(b_uri, "use foo\n".to_owned());
+        assert_eq!(
+            engine.goto_definition(b_uri, 1, 6).expect("def line 1").range.start_line,
+            1
+        );
+
+        // Inserting a leading blank line keeps `interface_digests` identical but shifts `foo`'s
+        // `selection_range` from line 1 to line 2 -> must NOT cut off dependent `b_uri`!
+        engine.update_document(a_uri, "\ndef foo : Int = 1\n".to_owned());
+        assert!(!engine.snapshot().docs[a_uri].early_cutoff_hit);
+        assert_eq!(
+            engine.goto_definition(b_uri, 1, 6).expect("def line 2").range.start_line,
+            2,
+            "dependent goto_definition must reflect shifted line 2"
+        );
+
+        // Per-request `hover_with_cancel` and `hover_utf16_with_cancel` honour request token
+        // without cancelling the engine's snapshot token.
+        let req_cancel = CancelToken::new();
+        req_cancel.cancel();
+        assert!(engine.hover_with_cancel(a_uri, 2, 5, &req_cancel).is_none());
+        assert!(engine.hover_utf16_with_cancel(a_uri, 1, 4, &req_cancel).is_none());
+        assert!(
+            engine.hover(a_uri, 2, 5).is_some(),
+            "cancelling one hover request must not cancel subsequent hovers"
+        );
+    }
+
+    #[test]
+    fn generic_dsl_engine_cst_cache_is_bounded_per_doc_and_across_closed_docs() {
+        let mut engine = GenericDslEngine::new(arith_grammar());
+        let uri = "mem://bounded.arith";
+        // 5 distinct versions exceed MAX_CST_CACHE_PER_DOC (4), evicting v1 (`"1 + 1"`).
+        for i in 1..=5 {
+            engine.update_document(uri, format!("1 + {i}"));
+        }
+        assert_eq!(engine.cst_parse_count(), 5);
+        assert_eq!(engine.cst_cache[&engine.doc_id(uri).expect("id")].len(), 4);
+
+        // Reverting to v2 (`"1 + 2"`) hits cache; reverting to evicted v1 (`"1 + 1"`) re-parses.
+        engine.update_document(uri, "1 + 2".to_owned());
+        assert_eq!(engine.cst_parse_count(), 5);
+        engine.update_document(uri, "1 + 1".to_owned());
+        assert_eq!(engine.cst_parse_count(), 6);
+
+        // Closing > MAX_CLOSED_CST_CACHE_DOCS distinct documents evicts old closed caches.
+        for i in 0..16 {
+            let u = format!("mem://temp_{i}.arith");
+            engine.update_document(&u, format!("{i} + 1"));
+            engine.close_document(&u);
+        }
+        assert!(
+            engine.cst_cache.len() <= MAX_CLOSED_CST_CACHE_DOCS + 1,
+            "closed doc caches must be bounded: {}",
+            engine.cst_cache.len()
+        );
+    }
+
+    #[test]
+    fn workspace_engine_tracks_transitive_imports_and_use_law_group() {
+        let ws = TempWorkspace::new("transitive");
+        let leaf_path = ws.write("leaf.kayo", "pub fn broken_leaf() -> Int { 1 + }\n");
+        let mid_path = ws.write(
+            "mid.kayo",
+            "import leaf::{broken_leaf};\npub fn mid_fn() -> Int { broken_leaf() }\n",
+        );
+        let main_path = ws.write(
+            "main.kayo",
+            "import mid::{mid_fn};\npub fn entry() -> Int { mid_fn() }\n",
+        );
+        let leaf_uri = file_uri_from_path(&leaf_path);
+        let main_uri = file_uri_from_path(&main_path);
+        let _ = mid_path;
+
+        let mut engine = WorkspaceEngine::new();
+        let snap = engine.update_document(
+            &main_uri,
+            "import mid::{mid_fn};\npub fn entry() -> Int { mid_fn() }\n".to_owned(),
+        );
+        assert!(snap.core.is_none(), "broken transitive leaf must fail main");
+        assert!(
+            snap.link.module_files.values().any(|p| p == &leaf_path),
+            "transitive failing error_origin must be tracked in main.link.module_files: {:?}",
+            snap.link.module_files
+        );
+
+        // Fixing `leaf.kayo` as an open buffer refreshes `main.kayo` automatically!
+        engine.update_document(
+            &leaf_uri,
+            "pub fn broken_leaf() -> Int {\n    42\n}\n".to_owned(),
+        );
+        let refreshed = engine.snapshot(&main_uri).expect("main still open");
+        assert!(
+            refreshed.core.is_some(),
+            "fixing transitive leaf must refresh main: {:?}",
+            refreshed.diagnostics
+        );
+
+        // `use law_group` module dependency is also tracked and refreshed on edit.
+        let lg_path = ws.write(
+            "laws.kayo",
+            "pub law_group ring @ \"1.0.0\" {\n    law refl: forall x: Int. x == x;\n}\n",
+        );
+        let user_path = ws.write("lg_user.kayo", "");
+        let lg_uri = file_uri_from_path(&lg_path);
+        let user_uri = file_uri_from_path(&user_path);
+        let user_src = "use law_group laws::ring @ \"1.0.0\";\npub fn ok() -> Int { 1 }\n";
+        let user_snap = engine.update_document(&user_uri, user_src.to_owned());
+        assert!(user_snap.core.is_some(), "{:?}", user_snap.diagnostics);
+        assert!(
+            user_snap.link.module_files.values().any(|p| p == &lg_path),
+            "use law_group module must be tracked: {:?}",
+            user_snap.link.module_files
+        );
+        engine.update_document(&lg_uri, "pub law_group ring @ \"1.0.0\" { broken\n".to_owned());
+        assert!(
+            has_error(&engine, &user_uri),
+            "breaking laws.kayo must refresh lg_user.kayo"
+        );
+    }
+
+    fn toy_stmt_grammar() -> CoreGrammar {
+        let src = r#"
+pub enum ToyStmt {
+    Let(Str, Int),
+    Eval(Str),
+}
+pub enum ToyProg {
+    Seq(List<ToyStmt>),
+}
+tokens ToyStmtLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+pub grammar ToyStmtLang: ToyStmtLex <-> ToyProg {
+    ToyProg {
+        stmts:ToyStmt* <-> ToyProg::Seq(stmts);
+    }
+    ToyStmt {
+        "let" Ident(n) "=" Num(v) ";" <-> ToyStmt::Let(n, v);
+        "eval" Ident(n) ";" <-> ToyStmt::Eval(n);
+    }
+}
+"#;
+        let prog = parse_program(src).expect("parse toy_stmt grammar");
+        let core = check_and_elaborate(&prog).expect("elaborate toy_stmt grammar");
+        core.grammars[0].clone()
+    }
+
+    fn toy_ir_grammar() -> CoreGrammar {
+        let src = r#"
+pub enum IrInst {
+    Const(Str, Int),
+    Add(Str, Str, Str),
+    Ret(Str),
+}
+pub enum IrBlock {
+    Block(Str, List<IrInst>),
+}
+tokens IrLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Reg: Str = "%[a-zA-Z_][a-zA-Z0-9_]*",
+    Label: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+pub grammar ToyIr: IrLex <-> IrBlock {
+    IrBlock {
+        "block" Label(name) "{" insts:IrInst* "}" <-> IrBlock::Block(name, insts);
+    }
+    IrInst {
+        Reg(d) "=" "const" Num(n) ";" <-> IrInst::Const(d, n);
+        Reg(d) "=" "add" Reg(a) "," Reg(b) ";" <-> IrInst::Add(d, a, b);
+        "ret" Reg(v) ";" <-> IrInst::Ret(v);
+    }
+}
+"#;
+        let prog = parse_program(src).expect("parse toy_ir grammar");
+        let core = check_and_elaborate(&prog).expect("elaborate toy_ir grammar");
+        core.grammars[0].clone()
+    }
+
+    struct StatementSpanRefProvider {
+        refs: Vec<IdeRef>,
+    }
+
+    impl IdeSemanticProvider for StatementSpanRefProvider {
+        fn capabilities(&self) -> IdeCapabilities {
+            IdeCapabilities {
+                spec_name: "stmt-span-refs".to_owned(),
+                world1_digest: "stmt01".to_owned(),
+                has_grammar: true,
+                grammar_name: Some("Stmt".to_owned()),
+                extensions: vec!["toy".to_owned()],
+                has_diag: true,
+                has_symbols: false,
+                has_refs: true,
+                has_hover: false,
+                law_count: 0,
+                machine_count: 0,
+            }
+        }
+
+        fn analyze(
+            &self,
+            _docs: &BTreeMap<String, String>,
+            _focus_uri: Option<&str>,
+            _cancel: &CancelToken,
+        ) -> Result<IdeSemanticOutput, IdeProviderError> {
+            Ok(IdeSemanticOutput {
+                refs: self.refs.clone(),
+                ..IdeSemanticOutput::default()
+            })
+        }
+
+        fn hover(
+            &self,
+            _docs: &BTreeMap<String, String>,
+            _uri: &str,
+            _line: u32,
+            _col: u32,
+            _cancel: &CancelToken,
+        ) -> Result<Option<IdeHover>, IdeProviderError> {
+            Ok(None)
+        }
+
+        fn eval_query(
+            &self,
+            _query_name: &str,
+            _args: &[serde_json::Value],
+            _cancel: &CancelToken,
+        ) -> Result<serde_json::Value, IdeProviderError> {
+            Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+        }
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario per refused and accepted rename")]
+    fn generic_rename_narrows_statement_spans_handles_sigils_and_refuses_unsafe_cases() {
+        // 1. Ordinary identifier with statement-level `def_range` / `use_range` (`let x = 1; eval x;`).
+        let uri = "file:///prog.toy";
+        let src = "let x = 1;\neval x;\n";
+        let provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(uri.to_owned()),
+                use_range: range_1(2, 1, 2, 8),
+                def_uri: Some(uri.to_owned()),
+                def_range: range_1(1, 1, 1, 11),
+                name: Some("x".to_owned()),
+                kind: Some("var".to_owned()),
+            }],
+        });
+        let mut engine = GenericDslEngine::with_providers(
+            Some(toy_stmt_grammar()),
+            Some(provider),
+            None,
+        );
+        engine.update_document(uri, src.to_owned());
+
+        let edits = engine
+            .try_rename_edits(uri, 2, 6, "y")
+            .expect("statement-level rename narrows to identifier x");
+        let rewritten = apply_edits(src, &edits[uri]);
+        assert_eq!(rewritten, "let y = 1;\neval y;\n");
+
+        // Sigil token `%bad` passes generic token syntax check, but fails ToyStmt grammar re-parse -> refused!
+        assert!(
+            engine.try_rename_edits(uri, 2, 6, "%bad").is_err(),
+            "new_name violating ToyStmt grammar must refuse rename via re-parse validation"
+        );
+        assert!(
+            engine.rename_edits(uri, 2, 6, "%bad").is_empty(),
+            "non-Result rename_edits must return empty on refusal"
+        );
+        // Whitespace / empty / invalid token -> refused!
+        assert!(engine.try_rename_edits(uri, 2, 6, "").is_err());
+        assert!(engine.try_rename_edits(uri, 2, 6, "a b").is_err());
+        assert!(engine.try_rename_edits(uri, 2, 6, "a;eval a").is_err());
+
+        // 2. Sigil-prefixed register names (`%b = add %a, %c; ret %b;`) with whole-instruction spans!
+        let ir_uri = "file:///prog.tir";
+        let ir_src = "block entry {\n  %a = const 1;\n  %b = add %a, %c;\n  ret %b;\n}\n";
+        let ir_provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(ir_uri.to_owned()),
+                use_range: range_1(4, 3, 4, 10),
+                def_uri: Some(ir_uri.to_owned()),
+                def_range: range_1(3, 3, 3, 19),
+                name: Some("%b".to_owned()),
+                kind: Some("reg".to_owned()),
+            }],
+        });
+        let mut ir_engine = GenericDslEngine::with_providers(
+            Some(toy_ir_grammar()),
+            Some(ir_provider),
+            None,
+        );
+        ir_engine.update_document(ir_uri, ir_src.to_owned());
+
+        let ir_edits = ir_engine
+            .try_rename_edits(ir_uri, 4, 7, "%res")
+            .expect("sigil register rename narrows cleanly");
+        let ir_rewritten = apply_edits(ir_src, &ir_edits[ir_uri]);
+        assert_eq!(
+            ir_rewritten,
+            "block entry {\n  %a = const 1;\n  %res = add %a, %c;\n  ret %res;\n}\n"
+        );
+
+        // Renaming `%b` to `res` (missing `%` sigil) fails grammar re-parse -> refused!
+        assert!(
+            ir_engine.try_rename_edits(ir_uri, 4, 7, "res").is_err(),
+            "new_name violating REG token grammar must be refused by re-parse validation"
+        );
+
+        // 3. Ambiguous range (`%a` appears TWICE inside `%b = add %a, %a;`) -> refused!
+        let amb_uri = "file:///amb.tir";
+        let amb_src = "block entry {\n  %a = const 1;\n  %b = add %a, %a;\n  ret %b;\n}\n";
+        let amb_provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(amb_uri.to_owned()),
+                use_range: range_1(3, 3, 3, 19),
+                def_uri: Some(amb_uri.to_owned()),
+                def_range: range_1(2, 3, 2, 16),
+                name: Some("%a".to_owned()),
+                kind: Some("reg".to_owned()),
+            }],
+        });
+        let mut amb_engine = GenericDslEngine::with_providers(
+            Some(toy_ir_grammar()),
+            Some(amb_provider),
+            None,
+        );
+        amb_engine.update_document(amb_uri, amb_src.to_owned());
+        assert!(
+            amb_engine.try_rename_edits(amb_uri, 3, 12, "%x").is_err(),
+            "ambiguous range containing target name twice must refuse rename"
+        );
+        assert!(amb_engine.rename_edits(amb_uri, 3, 12, "%x").is_empty());
+
+        // 4. Unopened target document (`def_uri` not open in engine) -> refused!
+        let unopened_provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(uri.to_owned()),
+                use_range: range_1(2, 1, 2, 8),
+                def_uri: Some("file:///not_open.toy".to_owned()),
+                def_range: range_1(1, 1, 1, 11),
+                name: Some("x".to_owned()),
+                kind: Some("var".to_owned()),
+            }],
+        });
+        let mut unopened_engine = GenericDslEngine::with_providers(
+            Some(toy_stmt_grammar()),
+            Some(unopened_provider),
+            None,
+        );
+        unopened_engine.update_document(uri, src.to_owned());
+        assert!(
+            unopened_engine.try_rename_edits(uri, 2, 6, "y").is_err(),
+            "rename referencing an unopened document must refuse"
+        );
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario per renamed syntax form")]
+    fn workspace_engine_rename_edits_handles_shorthand_imports_or_pats_fold_variants_and_refusals() {
+        // (a) Field shorthand in struct literals AND struct patterns (`new P { x }` and `P { x }`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///shorthand.kayo";
+            let src = "\
+struct P {
+    x: Int,
+}
+
+fn roundtrip(p: P) -> P {
+    let P { x } = p;
+    let q = new P { x };
+    let r = new P { x: x };
+    match q {
+        P { x } => new P { x },
+    }
+}
+";
+            engine.update_document(uri, src.to_owned());
+            // Rename first `x` (bound by `let P { x } = p;`, used in `new P { x }` and `new P { x: x }`)
+            let edits1 = engine
+                .rename_edits(uri, 7, 21, "a")
+                .expect("field shorthand rename in let + struct lit");
+            let rewritten1 = apply_edits(src, &edits1[uri]);
+            assert!(
+                rewritten1.contains("let P { x: a } = p;"),
+                "pattern shorthand must expand to `x: a`: {rewritten1}"
+            );
+            assert!(
+                rewritten1.contains("let q = new P { x: a };"),
+                "struct lit shorthand must expand to `x: a`: {rewritten1}"
+            );
+            assert!(
+                rewritten1.contains("let r = new P { x: a };"),
+                "explicit `x: x` must rename value only to `x: a`: {rewritten1}"
+            );
+            assert!(
+                parse_program(&rewritten1).is_ok(),
+                "rewritten shorthand program must parse: {rewritten1}"
+            );
+
+            // Rename inner match arm's `x` (line 10 `P { x } => new P { x }`).
+            let edits2 = engine
+                .rename_edits(uri, 10, 28, "b")
+                .expect("match pattern + lit shorthand rename");
+            let rewritten2 = apply_edits(src, &edits2[uri]);
+            assert!(
+                rewritten2.contains("P { x: b } => new P { x: b },"),
+                "match shorthand must expand both binder and literal: {rewritten2}"
+            );
+            assert!(parse_program(&rewritten2).is_ok());
+        }
+
+        // (b) Imports (`import a::{helper};` AND `import helper::{helper};`).
+        {
+            let ws = TempWorkspace::new("rename_import");
+            let a_src = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            let b_src = "import a::{helper};\n\npub fn caller(y: Int) -> Int {\n    helper(y)\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let b_path = ws.write("b.kayo", b_src);
+            let a_uri = file_uri_from_path(&a_path);
+            let b_uri = file_uri_from_path(&b_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&a_uri, a_src.to_owned());
+            engine.update_document(&b_uri, b_src.to_owned());
+
+            let edits = engine
+                .rename_edits(&a_uri, 1, 9, "bump")
+                .expect("cross-file rename updates import");
+            let a_new = apply_edits(a_src, &edits[&a_uri]);
+            let b_new = apply_edits(b_src, &edits[&b_uri]);
+            assert_eq!(a_new, "pub fn bump(x: Int) -> Int {\n    x + 1\n}\n");
+            assert_eq!(
+                b_new,
+                "import a::{bump};\n\npub fn caller(y: Int) -> Int {\n    bump(y)\n}\n"
+            );
+
+            // Module name identical to item name (`import helper::{helper};`).
+            let m_src = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            let u_src = "import helper::{helper};\n\npub fn run(y: Int) -> Int {\n    helper(y)\n}\n";
+            let m_path = ws.write("helper.kayo", m_src);
+            let u_path = ws.write("use_helper.kayo", u_src);
+            let m_uri = file_uri_from_path(&m_path);
+            let u_uri = file_uri_from_path(&u_path);
+            let mut eng2 = WorkspaceEngine::new();
+            eng2.update_document(&m_uri, m_src.to_owned());
+            eng2.update_document(&u_uri, u_src.to_owned());
+            let edits_same = eng2
+                .rename_edits(&u_uri, 1, 18, "bump")
+                .expect("import with same module & item name");
+            let u_new = apply_edits(u_src, &edits_same[&u_uri]);
+            assert_eq!(
+                u_new,
+                "import helper::{bump};\n\npub fn run(y: Int) -> Int {\n    bump(y)\n}\n"
+            );
+        }
+
+        // (c) Or-patterns (`E::A(x) | E::B(x) => x`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///orpat.kayo";
+            let src = "\
+enum E {
+    A(Int),
+    B(Int),
+}
+
+fn unwrap_e(e: E) -> Int {
+    match e {
+        E::A(x) | E::B(x) => x,
+    }
+}
+";
+            engine.update_document(uri, src.to_owned());
+            let edits = engine
+                .rename_edits(uri, 8, 30, "v")
+                .expect("or-pattern rename updates all branches");
+            let rewritten = apply_edits(src, &edits[uri]);
+            assert!(
+                rewritten.contains("E::A(v) | E::B(v) => v,"),
+                "all or-pattern binders and body must rename: {rewritten}"
+            );
+            assert!(parse_program(&rewritten).is_ok());
+        }
+
+        // (d) Fold accumulator (`List::fold(xs, acc, |acc, x| acc + x)`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///fold.kayo";
+            let src = "\
+fn total(xs: List<Int>, acc: Int) -> Int {
+    List::fold(xs, acc, |acc, x| acc + x)
+}
+";
+            engine.update_document(uri, src.to_owned());
+            // Cursor on inner `acc` inside body (`acc + x` at col 34).
+            let inner_edits = engine
+                .rename_edits(uri, 2, 34, "sum")
+                .expect("rename inner fold accumulator");
+            let inner_rewritten = apply_edits(src, &inner_edits[uri]);
+            assert!(
+                inner_rewritten.contains("List::fold(xs, acc, |sum, x| sum + x)"),
+                "inner fold acc rename must NOT touch init arg `acc`: {inner_rewritten}"
+            );
+
+            // Cursor on outer `acc` (init arg at col 20).
+            let outer_edits = engine
+                .rename_edits(uri, 2, 20, "init")
+                .expect("rename outer acc parameter");
+            let outer_rewritten = apply_edits(src, &outer_edits[uri]);
+            assert!(
+                outer_rewritten.contains("fn total(xs: List<Int>, init: Int) -> Int {\n    List::fold(xs, init, |acc, x| acc + x)\n}"),
+                "outer acc rename must NOT touch inner lambda param `acc`: {outer_rewritten}"
+            );
+        }
+
+        // (e) Repeated return type (`fn mk() -> (Foo, Foo)`) refuses instead of partial rename!
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///ret_dup.kayo";
+            let src = "\
+struct Foo {
+    a: Int,
+}
+
+fn mk() -> (Foo, Foo) {
+    (new Foo { a: 1 }, new Foo { a: 2 })
+}
+";
+            engine.update_document(uri, src.to_owned());
+            assert!(
+                engine.rename_edits(uri, 1, 8, "Bar").is_err(),
+                "repeated return type with whole-fn span must strictly refuse rename"
+            );
+        }
+
+        // (f) Variant named like its payload (`enum Shape { Circle(Circle) }`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///variant_payload.kayo";
+            let src = "\
+struct Circle {
+    r: Int,
+}
+
+enum Shape {
+    Circle(Circle),
+}
+";
+            engine.update_document(uri, src.to_owned());
+            let edits = engine
+                .rename_edits(uri, 1, 8, "Ball")
+                .expect("rename struct Circle without touching variant name Circle");
+            let rewritten = apply_edits(src, &edits[uri]);
+            assert!(
+                rewritten.contains("struct Ball {\n    r: Int,\n}"),
+                "struct renamed: {rewritten}"
+            );
+            assert!(
+                rewritten.contains("Circle(Ball),"),
+                "variant name must stay `Circle` while payload type becomes `Ball`: {rewritten}"
+            );
+            assert!(parse_program(&rewritten).is_ok());
+
+            // Ambiguous repeated payload (`Pair(Circle, Circle)`) refuses cleanly!
+            let dup_uri = "file:///variant_dup_payload.kayo";
+            let dup_src = "\
+struct Circle {
+    r: Int,
+}
+
+enum Shape {
+    Pair(Circle, Circle),
+}
+";
+            engine.update_document(dup_uri, dup_src.to_owned());
+            assert!(
+                engine.rename_edits(dup_uri, 1, 8, "Ball").is_err(),
+                "repeated payload type inside tuple variant must refuse"
+            );
+        }
+
+        // (g) Broken documents (origin file OR open dependent with syntax error) refuse!
+        {
+            let mut engine = WorkspaceEngine::new();
+            let broken_uri = "file:///broken_origin.kayo";
+            let broken_src = "\
+fn helper(x: Int) -> Int {
+    x + 1
+}
+
+fn broken() -> Int {
+    helper(
+}
+";
+            engine.update_document(broken_uri, broken_src.to_owned());
+            assert!(
+                engine.rename_edits(broken_uri, 1, 5, "bump").is_err(),
+                "broken origin document must refuse rename"
+            );
+
+            let ws = TempWorkspace::new("broken_dep");
+            let a_src = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            let b_broken = "import a::{helper};\n\npub fn caller() -> Int {\n    helper(\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let b_path = ws.write("b.kayo", b_broken);
+            let a_uri = file_uri_from_path(&a_path);
+            let b_uri = file_uri_from_path(&b_path);
+            let mut dep_engine = WorkspaceEngine::new();
+            dep_engine.update_document(&a_uri, a_src.to_owned());
+            dep_engine.update_document(&b_uri, b_broken.to_owned());
+            assert!(
+                dep_engine.rename_edits(&a_uri, 1, 9, "bump").is_err(),
+                "broken open dependent must refuse cross-file rename"
+            );
+        }
+
+        // Keyword `new_name` refusal.
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///kw_refusal.kayo";
+            let src = "fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            engine.update_document(uri, src.to_owned());
+            for kw in ["fn", "let", "struct", "enum", "true", "false", "_", "match", "new"] {
+                assert!(
+                    engine.rename_edits(uri, 1, 5, kw).is_err(),
+                    "keyword `{kw}` must be rejected as rename target"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn generic_engine_surfaces_unsupported_hook_error_while_keeping_unconfigured_clean() {
+        struct UnsupportedHookProvider {
+            unsupported_msg: Option<&'static str>,
+        }
+
+        impl IdeSemanticProvider for UnsupportedHookProvider {
+            fn capabilities(&self) -> IdeCapabilities {
+                IdeCapabilities {
+                    spec_name: "hook-sig-test".to_owned(),
+                    world1_digest: "hk01".to_owned(),
+                    has_grammar: false,
+                    grammar_name: None,
+                    extensions: vec!["dsl".to_owned()],
+                    has_diag: self.unsupported_msg.is_some(),
+                    has_symbols: false,
+                    has_refs: false,
+                    has_hover: false,
+                    law_count: 0,
+                    machine_count: 0,
+                }
+            }
+
+            fn analyze(
+                &self,
+                _docs: &BTreeMap<String, String>,
+                _focus_uri: Option<&str>,
+                _cancel: &CancelToken,
+            ) -> Result<IdeSemanticOutput, IdeProviderError> {
+                if let Some(msg) = self.unsupported_msg {
+                    return Err(IdeProviderError::Unsupported(msg.to_owned()));
+                }
+                Ok(IdeSemanticOutput::default())
+            }
+
+            fn hover(
+                &self,
+                _docs: &BTreeMap<String, String>,
+                _uri: &str,
+                _line: u32,
+                _col: u32,
+                _cancel: &CancelToken,
+            ) -> Result<Option<IdeHover>, IdeProviderError> {
+                Ok(None)
+            }
+
+            fn eval_query(
+                &self,
+                _query_name: &str,
+                _args: &[serde_json::Value],
+                _cancel: &CancelToken,
+            ) -> Result<serde_json::Value, IdeProviderError> {
+                Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+            }
+        }
+
+        // Misconfigured hook returning `Unsupported` surfaces as an error diagnostic!
+        let mut bad_engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::new(UnsupportedHookProvider {
+                unsupported_msg: Some("unsupported parameter signature for IDE hook `bad_diag`"),
+            })),
+            None,
+        );
+        let diags = bad_engine.update_document("mem://a.dsl", "hello".to_owned());
+        assert!(
+            diags.iter().any(|d| d.severity == IdeSeverity::Error
+                && d.code.as_deref() == Some("ide-spec-error")
+                && d.message.contains("bad_diag")),
+            "Unsupported hook signature must surface as error diagnostic: {diags:?}"
+        );
+
+        // Unconfigured hook slot returns `Ok(default)` cleanly with zero diagnostics.
+        let mut clean_engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::new(UnsupportedHookProvider {
+                unsupported_msg: None,
+            })),
+            None,
+        );
+        let clean_diags = clean_engine.update_document("mem://b.dsl", "hello".to_owned());
+        assert!(clean_diags.is_empty(), "unconfigured hook must remain clean: {clean_diags:?}");
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario per repaired document shape")]
+    fn blanked_source_utf8_preserves_original_columns_and_healthy_slice_maps_cross_doc_repaired_ranges() {
+        // 1. Blanked-source UTF-8 column preservation: `λ` (2 UTF-8 bytes, 1 char) in blanked
+        // region on the same line before healthy slice `1 + 2` must NOT shift columns!
+        let orig_text = "λ! 1 + 2";
+        let healthy_start = orig_text.find("1 + 2").expect("slice start");
+        let healthy_end = orig_text.len();
+        let blanked = build_blanked_healthy_source(
+            orig_text,
+            &[(healthy_start, healthy_end, "1 + 2".to_owned())],
+        )
+        .expect("blanked source");
+        assert_eq!(blanked, "    1 + 2");
+
+        let doc = GenericDocSnapshot {
+            doc_id: 0,
+            uri: "mem://utf8.arith".to_owned(),
+            text: orig_text.to_owned(),
+            text_hash: [0u8; 32],
+            line_index: LineIndex::new(orig_text),
+            cst: None,
+            diagnostics: Vec::new(),
+            symbols: Vec::new(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::new(),
+            code_lenses: Vec::new(),
+            inlay_hints: Vec::new(),
+            early_cutoff_hit: false,
+            repaired_source: None,
+            repaired_line_index: None,
+            repaired_map: None,
+            blanked_healthy_source: Some(blanked.clone()),
+            blanked_line_index: Some(LineIndex::new(&blanked)),
+            healthy_slices: vec![(healthy_start, healthy_end, "1 + 2".to_owned())],
+            tier0_diagnostics: Vec::new(),
+            cst_symbols: Vec::new(),
+            has_parse_errors: true,
+        };
+
+        // In `blanked` (`"    1 + 2"`), `"1 + 2"` is at cols 5..10 (1-based).
+        // In `orig_text` (`"λ! 1 + 2"`), `"1 + 2"` is at cols 4..9 (1-based)!
+        let mapped = doc.map_semantic_range_to_original(range_1(1, 5, 1, 10));
+        assert_eq!(
+            mapped,
+            range_1(1, 4, 1, 9),
+            "multi-byte UTF-8 char in blanked prefix must not shift columns"
+        );
+        // Hover position mapping in reverse direction: original col 4 (`'1'`) -> blanked col 5!
+        assert_eq!(doc.map_original_pos_to_semantic(1, 4), Some((1, 5)));
+
+        // 2. Cross-document repaired ranges in healthy-slice path (`map_cross_doc_ranges_to_original`).
+        let mut all_docs = BTreeMap::new();
+        all_docs.insert(doc.uri.clone(), doc);
+        let mut out = IdeSemanticOutput {
+            diagnostics: vec![IdeDiagnostic {
+                range: range_1(1, 1, 1, 2),
+                severity: IdeSeverity::Warning,
+                code: None,
+                message: "warn".to_owned(),
+                hint: None,
+                fix: None,
+                related: vec![IdeRelatedInfo {
+                    uri: Some("mem://utf8.arith".to_owned()),
+                    range: range_1(1, 5, 1, 10),
+                    message: "related in other repaired doc".to_owned(),
+                }],
+            }],
+            refs: vec![IdeRef {
+                use_uri: Some("mem://slice.arith".to_owned()),
+                use_range: range_1(1, 1, 1, 2),
+                def_uri: Some("mem://utf8.arith".to_owned()),
+                def_range: range_1(1, 5, 1, 10),
+                name: Some("x".to_owned()),
+                kind: None,
+            }],
+            ..IdeSemanticOutput::default()
+        };
+        map_cross_doc_ranges_to_original(&mut out, "mem://slice.arith", &all_docs);
+        assert_eq!(out.diagnostics[0].related[0].range, range_1(1, 4, 1, 9));
+        assert_eq!(out.refs[0].def_range, range_1(1, 4, 1, 9));
+        // Focused doc's own range is untouched by cross-doc mapper.
+        assert_eq!(out.refs[0].use_range, range_1(1, 1, 1, 2));
+
+        // 3. Late cancel guard in `publish_snapshot`: a cancelled token is never published and
+        // `interface_digests` are cleared.
+        let mut engine = GenericDslEngine::new_grammarless();
+        let late_cancel = CancelToken::new();
+        late_cancel.cancel();
+        let mut docs_map = BTreeMap::new();
+        let mut d = GenericDocSnapshot {
+            doc_id: 0,
+            uri: "mem://c.dsl".to_owned(),
+            text: "x".to_owned(),
+            text_hash: [0u8; 32],
+            line_index: LineIndex::new("x"),
+            cst: None,
+            diagnostics: Vec::new(),
+            symbols: Vec::new(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::from([("f".to_owned(), "deadbeef".to_owned())]),
+            code_lenses: Vec::new(),
+            inlay_hints: Vec::new(),
+            early_cutoff_hit: true,
+            repaired_source: None,
+            repaired_line_index: None,
+            repaired_map: None,
+            blanked_healthy_source: None,
+            blanked_line_index: None,
+            healthy_slices: Vec::new(),
+            tier0_diagnostics: Vec::new(),
+            cst_symbols: Vec::new(),
+            has_parse_errors: false,
+        };
+        d.early_cutoff_hit = true;
+        docs_map.insert(d.uri.clone(), d);
+        engine.publish_snapshot(docs_map, late_cancel);
+        let snap = engine.snapshot();
+        assert!(
+            !snap.cancel.is_cancelled(),
+            "published snapshot must never hold a cancelled token"
+        );
+        assert!(
+            snap.interface_digests.is_empty(),
+            "late cancel must clear interface_digests to prevent stale early cutoff"
+        );
+        assert!(!snap.docs["mem://c.dsl"].early_cutoff_hit);
+    }
+
+    #[test]
+    fn native_rename_refuses_non_cursor_token_machine_tape_and_law_group() {
+        // 1. Native: cursor on `b` in `helper(p.b)` refuses (must NOT rename `helper`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///cursor_contain.kayo";
+            let src = "struct P { b: Int }\nfn helper(x: Int) -> Int { x + 1 }\nfn caller(p: P) -> Int { helper(p.b) }\n";
+            engine.update_document(uri, src.to_owned());
+            let col_b = u32::try_from(
+                src.lines()
+                    .nth(2)
+                    .expect("line 3")
+                    .find("p.b")
+                    .expect("p.b")
+                    + 3,
+            )
+            .expect("col");
+            assert!(
+                engine.rename_edits(uri, 3, col_b, "width").is_err(),
+                "renaming with cursor on `b` in `helper(p.b)` must refuse instead of renaming `helper`"
+            );
+            let col_helper = u32::try_from(
+                src.lines()
+                    .nth(2)
+                    .expect("line 3")
+                    .find("helper")
+                    .expect("helper")
+                    + 1,
+            )
+            .expect("col");
+            let ok = engine
+                .rename_edits(uri, 3, col_helper, "renamed_helper")
+                .expect("renaming directly on `helper` succeeds");
+            assert_eq!(ok[uri].len(), 2);
+        }
+
+        // 2. Native: renaming a machine tape field refuses cleanly.
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///machine_tape.kayo";
+            let src = "machine Counter {\n    tapes { n: Int, limit: Int }\n    rule step { n: v => v + 1, } where { requires v < limit; }\n}\ntest t { let r = Counter::run({ n: 0, limit: 3 }); r.last.tapes.limit == 3 }\n";
+            engine.update_document(uri, src.to_owned());
+            let col_limit_req = u32::try_from(
+                src.lines()
+                    .nth(2)
+                    .expect("line 3")
+                    .find("limit")
+                    .expect("limit")
+                    + 1,
+            )
+            .expect("col");
+            assert!(
+                engine.rename_edits(uri, 3, col_limit_req, "max").is_err(),
+                "renaming a machine tape from a requires clause must refuse cleanly"
+            );
+        }
+
+        // 3. Native: renaming a `law_group` refuses cleanly.
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///law_group_rename.kayo";
+            let src = "fn inc(x: Int) -> Int { x + 1 }\nlaw_group arith@\"1.0.0\" {\n    law inc_gt: forall x: Int. inc(x) > x;\n}\nlaw uses: forall x: Int. inc(x) >= x using arith@\"1.0.0\";\n";
+            engine.update_document(uri, src.to_owned());
+            let col_arith = u32::try_from(
+                src.lines()
+                    .nth(1)
+                    .expect("line 2")
+                    .find("arith")
+                    .expect("arith")
+                    + 1,
+            )
+            .expect("col");
+            assert!(
+                engine.rename_edits(uri, 2, col_arith, "math").is_err(),
+                "renaming a law_group must refuse cleanly"
+            );
+        }
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario per cursor position")]
+    fn generic_rename_prefers_cursor_token_and_refuses_keyword() {
+        struct ToyIrLikeProvider;
+
+        impl IdeSemanticProvider for ToyIrLikeProvider {
+            fn capabilities(&self) -> IdeCapabilities {
+                IdeCapabilities {
+                    spec_name: "toy-ir-like".to_owned(),
+                    world1_digest: "tir1".to_owned(),
+                    has_grammar: false,
+                    grammar_name: None,
+                    extensions: vec!["tir".to_owned()],
+                    has_diag: false,
+                    has_symbols: true,
+                    has_refs: true,
+                    has_hover: false,
+                    law_count: 0,
+                    machine_count: 0,
+                }
+            }
+
+            fn analyze(
+                &self,
+                docs: &BTreeMap<String, String>,
+                _focus_uri: Option<&str>,
+                _cancel: &CancelToken,
+            ) -> Result<IdeSemanticOutput, IdeProviderError> {
+                let uri = docs.keys().next().cloned().unwrap_or_default();
+                let def_a = range_1(2, 3, 2, 16);
+                let def_b = range_1(3, 3, 3, 16);
+                let def_c = range_1(4, 3, 4, 19);
+                let use_ret = range_1(5, 3, 5, 10);
+                let sym = |name: &str, range: IdeRange| IdeSymbol {
+                    name: name.to_owned(),
+                    kind: "register".to_owned(),
+                    range,
+                    selection_range: range,
+                };
+                let r = |use_range: IdeRange, def_range: IdeRange, name: &str| IdeRef {
+                    use_uri: Some(uri.clone()),
+                    use_range,
+                    def_uri: Some(uri.clone()),
+                    def_range,
+                    name: Some(name.to_owned()),
+                    kind: Some("register".to_owned()),
+                };
+                Ok(IdeSemanticOutput {
+                    symbols: vec![sym("%a", def_a), sym("%b", def_b), sym("%c", def_c)],
+                    refs: vec![
+                        r(def_c, def_a, "%a"),
+                        r(def_c, def_b, "%b"),
+                        r(use_ret, def_c, "%c"),
+                    ],
+                    ..IdeSemanticOutput::default()
+                })
+            }
+
+            fn hover(
+                &self,
+                _docs: &BTreeMap<String, String>,
+                _uri: &str,
+                _line: u32,
+                _col: u32,
+                _cancel: &CancelToken,
+            ) -> Result<Option<IdeHover>, IdeProviderError> {
+                Ok(None)
+            }
+
+            fn eval_query(
+                &self,
+                _query_name: &str,
+                _args: &[serde_json::Value],
+                _cancel: &CancelToken,
+            ) -> Result<serde_json::Value, IdeProviderError> {
+                Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+            }
+        }
+
+        let mut engine =
+            GenericDslEngine::with_providers(None, Some(Arc::new(ToyIrLikeProvider)), None);
+        let uri = "mem://ir.tir";
+        let src = "block entry {\n  %a = const 1;\n  %b = const 2;\n  %c = add %a, %b;\n  ret %c;\n}\n";
+        engine.update_document(uri, src.to_owned());
+
+        let apply_edits = |edits: &[(IdeRange, String)]| {
+            let mut out = src.to_owned();
+            let idx = LineIndex::new(src);
+            for (r, rep) in edits.iter().rev() {
+                let s = idx.offset(src, r.start_line, r.start_col).expect("start");
+                let e = idx.offset(src, r.end_line, r.end_col).expect("end");
+                out.replace_range(s..e, rep);
+            }
+            out
+        };
+
+        let add_line = src.lines().nth(3).expect("add line");
+        let col_b = u32::try_from(add_line.find("%b").expect("%b") + 1).expect("col");
+        let edits_b = engine
+            .try_rename_edits(uri, 4, col_b, "%y")
+            .expect("renaming %b on add line succeeds");
+        assert_eq!(
+            apply_edits(&edits_b[uri]),
+            "block entry {\n  %a = const 1;\n  %y = const 2;\n  %c = add %a, %y;\n  ret %c;\n}\n"
+        );
+
+        let col_c = u32::try_from(add_line.find("%c").expect("%c") + 1).expect("col");
+        let edits_c = engine
+            .try_rename_edits(uri, 4, col_c, "%sum")
+            .expect("renaming %c at its definition on add line succeeds");
+        assert_eq!(
+            apply_edits(&edits_c[uri]),
+            "block entry {\n  %a = const 1;\n  %b = const 2;\n  %sum = add %a, %b;\n  ret %sum;\n}\n"
+        );
+
+        assert!(
+            engine.try_rename_edits(uri, 5, 4, "%z").is_err(),
+            "renaming with cursor on `ret` keyword must refuse"
         );
     }
 }

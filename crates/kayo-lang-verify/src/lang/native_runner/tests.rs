@@ -1768,7 +1768,7 @@ fn every_data_shape_round_trips_through_the_worker() {
 #[test]
 fn machine_states_tapes_and_steps_decode_exactly() {
     use crate::lang::core_ir::{IntWidth, TypeExpr};
-    use crate::lang::val::Val;
+    use crate::lang::val::{StepVal, Val};
 
     let core = elaborate_spec(VALUES_SPEC).expect("spec");
     let named = |name: &str| TypeExpr::Named(name.into(), Vec::new());
@@ -1796,11 +1796,11 @@ fn response(call: &Arg) -> String {
     compile(root.path(), &emit_runner_lib(&core), &driver).expect("compile");
 
     let int = |w, n| Val::Int(w, n);
-    let str = |s: &str| Val::Str(s.into());
-    let state = |name: &str, args| Val::Ctor("Door".into(), name.into(), args);
-    let held = Val::CtorStruct(
-        "Door".into(),
-        "Held".into(),
+    let str = |s: &str| Val::str(s);
+    let state = |name: &str, args| Val::ctor("Door", name, args);
+    let held = Val::ctor_struct(
+        "Door",
+        "Held",
         BTreeMap::from([("by".into(), str("me")), ("n".into(), int(IntWidth::U16, 9))]),
     );
     let tapes = BTreeMap::from([
@@ -1811,15 +1811,15 @@ fn response(call: &Arg) -> String {
         ("state", state("Shut", vec![])),
         ("state", state("Open", vec![int(IntWidth::U8, 7)])),
         ("state", held.clone()),
-        ("tapes", Val::Struct("Tapes".into(), tapes.clone())),
+        ("tapes", Val::structure("Tapes", tapes.clone())),
         (
             "step",
-            Val::Step {
+            Val::step(StepVal {
                 machine: "Door".into(),
                 tapes,
-                state: Box::new(held),
-                event: Box::new(Val::None),
-            },
+                state: held,
+                event: Val::None,
+            }),
         ),
     ];
     let mut calls: Vec<_> = cases
@@ -1830,7 +1830,7 @@ fn response(call: &Arg) -> String {
         state("Open", vec![int(IntWidth::U16, 7)]),
         state("Open", vec![]),
         state("Absent", vec![]),
-        Val::Ctor("Window".into(), "Shut".into(), vec![]),
+        Val::ctor("Window", "Shut", vec![]),
     ] {
         calls.push(serde_json::json!(["state", codec::encode(&wrong).expect("encodable")]));
     }

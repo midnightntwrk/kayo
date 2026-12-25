@@ -1,0 +1,8 @@
+#run M #explicit () { a{}() }
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} []
+  symbol b{}() : S{} []
+  axiom{} \rewrites{S{}}(a{}(), b{}()) []
+endmodule []

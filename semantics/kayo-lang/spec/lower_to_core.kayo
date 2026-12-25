@@ -7,6 +7,7 @@
 
 import ast::{
     KAbiItem,
+    KCrashFields,
     KGenericParam,
     KGenericParams,
     KLawDecl,
@@ -43,6 +44,8 @@ import kayo_lang_ir::core_ast::{
     BitPart,
     BuiltinOp,
     CoreConst,
+    CoreCrashClause,
+    CoreCrashRuleRef,
     CoreExpr,
     CoreFn,
     CorePat,
@@ -97,6 +100,7 @@ import check::{
     with_generics
 };
 import helpers::{
+    crash_parts,
     field_pat_list_unpack,
     hex_integer,
     id_list_vec,
@@ -2027,14 +2031,39 @@ fn lv2_module_path(segs: List<Str>) -> (Str, Str) {
     })
 }
 
-fn lv2_refine_fields(fs: List<KRefineField>) -> (Str, List<Str>, List<Str>) {
-    List::fold(fs, ("_", [], []), |acc, f| {
-        let (map, observes, undefs) = acc;
+fn lower_crash_refs(rs: List<(Str, Str)>) -> List<CoreCrashRuleRef> {
+    List::map(rs, |r| new CoreCrashRuleRef { tape: r.0, rule: r.1 })
+}
+
+fn lower_crash(fs: KCrashFields) -> CoreCrashClause {
+    let p = crash_parts(fs);
+    new CoreCrashClause { persist: lower_crash_refs(p.persist), faults: lower_crash_refs(p.faults), barrier: lower_crash_refs(p.barrier), reboot: p.reboot }
+}
+
+fn lv2_crash_refs(rs: List<CoreCrashRuleRef>) -> Str {
+    lv2_names(List::map(rs, |r| r.tape ++ "." ++ r.rule))
+}
+
+// Rendered only when present, so a refinement without `crash` keeps its dump.
+fn lv2_crash(crash: Option<CoreCrashClause>) -> Str {
+    match crash {
+        Option::None => "",
+        Option::Some(c) => "(crash " ++ lv2_crash_refs(c.persist) ++ " " ++ lv2_crash_refs(c.faults) ++ " " ++ lv2_crash_refs(c.barrier) ++ " " ++ (match c.reboot {
+            Option::Some(s) => s,
+            Option::None => "_",
+        }) ++ ") ",
+    }
+}
+
+fn lv2_refine_fields(fs: List<KRefineField>) -> (Str, List<Str>, List<Str>, Option<CoreCrashClause>) {
+    List::fold(fs, ("_", [], [], Option::None), |acc, f| {
+        let (map, observes, undefs, crash) = acc;
         match f {
-            KRefineField::Map(KExpr::Var(r)) => (r, observes, undefs),
-            KRefineField::Map(_) => ("?", observes, undefs),
-            KRefineField::Observes(ids) => (map, List::concat(observes, id_list_vec(ids)), undefs),
-            KRefineField::AllowUndef(ids) => (map, observes, List::concat(undefs, id_list_vec(ids))),
+            KRefineField::Map(KExpr::Var(r)) => (r, observes, undefs, crash),
+            KRefineField::Map(_) => ("?", observes, undefs, crash),
+            KRefineField::Observes(ids) => (map, List::concat(observes, id_list_vec(ids)), undefs, crash),
+            KRefineField::AllowUndef(ids) => (map, observes, List::concat(undefs, id_list_vec(ids)), crash),
+            KRefineField::Crash(cs) => (map, observes, undefs, Option::Some(lower_crash(cs))),
         }
     })
 }
@@ -2069,8 +2098,8 @@ fn lower_v2_item(item: KTopItem) -> List<Str> {
             "false"
         }) ++ " " ++ lv2_params(ps)],
         KTopItem::Refinement(n, g, imp, spec, fs, u) => {
-            let (map, observes, undefs) = lv2_refine_fields(fs);
-            ["refinement " ++ n ++ " " ++ lv2_generic_params(g) ++ " " ++ lv2_ty(imp) ++ " " ++ lv2_ty(spec) ++ " " ++ map ++ " " ++ lv2_names(observes) ++ " " ++ lv2_names(undefs) ++ " " ++ lv2_using(u)]
+            let (map, observes, undefs, crash) = lv2_refine_fields(fs);
+            ["refinement " ++ n ++ " " ++ lv2_generic_params(g) ++ " " ++ lv2_ty(imp) ++ " " ++ lv2_ty(spec) ++ " " ++ map ++ " " ++ lv2_names(observes) ++ " " ++ lv2_names(undefs) ++ " " ++ lv2_crash(crash) ++ lv2_using(u)]
         },
         KTopItem::Fn(KFnDecl::TransparentFn(_, n, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, n, _, _, _, _, _)) => ["transparent " ++ n],
         KTopItem::Law(KLawDecl::LawUsing(n, b, u)) => [lv2_law(KLawDecl::LawUsing(n, b, u))],
@@ -2120,6 +2149,10 @@ fn core_var(ty: Str, id: Int) -> CoreExpr {
 
 fn core_p(x: CoreExpr) -> CoreExpr {
     CoreExpr::Typed(CoreTy::App("Struct", [CoreTy::Atom("P")]), Node::Record("P", MaybeExpr::Absent, [FieldExpr::Field("x", x)]))
+}
+
+fn crash_dump(body: Str) -> Result<Str, Str> {
+    lower_kayo_to_v2_dump("machine Disk { tapes { n: U8 } rule lose(k: U8) { n: _ => k } rule cuts() -> List<U8> { n: a } where { [a] } rule sync() { n: a => a } } machine Wal { tapes { disk: Disk } states { Scan } } machine Kv { tapes { v: U8 } } refinement R : Wal => Kv { " ++ body ++ " }")
 }
 
 test typed_lowering_const_fn_call {
@@ -2186,6 +2219,12 @@ test typed_lowering_struct_enum_match {
         [],
     );
     assert(lower_kayo_to_core_typed("struct P { x: U8 } enum M { Z, S(U8) } fn f(m: M) -> P { match m { M::Z => new P { x: 0 }, M::S(n) => new P { x: n } } }") == Result::Ok(want))
+}
+
+test crash_clause_lowering {
+    assert(crash_dump("") == Result::Ok("core1-v2 refinement R [] [Named Wal] [Named Kv] _ [] [] []"));
+    assert(crash_dump("crash = { reboot = Scan; barrier = disk.sync; faults = { disk.cuts }; persist = disk.lose };") == Result::Ok("core1-v2 refinement R [] [Named Wal] [Named Kv] _ [] [] (crash [disk.lose] [disk.cuts] [disk.sync] Scan) []"));
+    assert(crash_dump("crash = { persist = disk.lose; };") == Result::Ok("core1-v2 refinement R [] [Named Wal] [Named Kv] _ [] [] (crash [disk.lose] [] [] _) []"))
 }
 
 test typed_lowering_refusals {

@@ -10,7 +10,7 @@ use super::{
         CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
         CoreTape, CoreTy, CovSite, CtorOwner, ElseOrigin, EnumDecl, Expr, FieldDecl, FieldPat,
         FloatWidth,
-        FnDecl, FnOrigin, CoreAbiRuleSig, CoreGenericArg, CoreGenericParam, CoreLawGroup, CoreRefinement,
+        FnDecl, FnOrigin, CoreAbiRuleSig, CoreCrashClause, CoreGenericArg, CoreGenericParam, CoreLawGroup, CoreRefinement,
         MachineRef,
         CoreRelation, CoreUseLawGroup, CoreUsingLawGroup,
         GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
@@ -1939,6 +1939,7 @@ pub(super) fn lower_to_core(
                 map_expr: r.map_expr.as_ref().map(lower_refinement_map).transpose()?,
                 observes: r.observes.clone(),
                 allow_undef: r.allow_undef.clone(),
+                crash: r.crash.as_ref().map(CoreCrashClause::from_ast),
                 using_groups: r
                     .using_groups
                     .iter()
@@ -2485,11 +2486,7 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
     }
     for t in tests {
         let empty = BTreeSet::new();
-        for h in &t.hook_binds {
-            for e in h.args.iter().chain([&h.result]) {
-                verify_expr(e, &[], &empty, &ctx)?;
-            }
-        }
+        verify_hook_binds(&t.hook_binds, &[], &empty, &ctx)?;
         verify_expr(&t.body, &[], &empty, &ctx)?;
     }
     verify_core_v2(core, &ctx)?;
@@ -2584,6 +2581,93 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         }
     }
     Ok(())
+}
+
+/// Verify only `tests` against the declarations of the sealed `program`.
+///
+/// Returns the same result as [`verify_core_with_tests`], whose declaration checks already
+/// succeeded when `program` was sealed.
+///
+/// # Errors
+/// Returns [`LangError`] if a test violates a Core-IR invariant.
+pub fn verify_tests_against_sealed(
+    program: &CoreProgram,
+    tests: &[TestDecl],
+) -> Result<(), LangError> {
+    let ctx = sealed_verify_ctx(program);
+    let empty = BTreeSet::new();
+    for t in tests {
+        verify_hook_binds(&t.hook_binds, &[], &empty, &ctx)?;
+        verify_expr(&t.body, &[], &empty, &ctx)?;
+    }
+    Ok(())
+}
+
+fn sealed_verify_ctx(core: &CoreProgram) -> VerifyCtx<'_> {
+    let arity = |kind: &VariantKind| match kind {
+        VariantKind::Unit => Some(0),
+        VariantKind::Tuple(ts) => Some(ts.len()),
+        VariantKind::Struct(_) => None,
+    };
+    let enum_ctors = core.enums.iter().flat_map(|e| {
+        e.variants.iter().map(move |v| {
+            ((CtorOwner::Enum, e.name.as_str(), v.name.as_str()), arity(&v.kind))
+        })
+    });
+    let state_ctors = core.machines.iter().flat_map(|m| {
+        m.states.iter().map(move |v| {
+            ((CtorOwner::MachineState, m.name.as_str(), v.name.as_str()), arity(&v.kind))
+        })
+    });
+    let law_arities = core.laws.iter().map(|l| {
+        let arity = match &l.body {
+            LawBody::Expr(_) => 0,
+            LawBody::ForallVal { params, .. } => params.len(),
+            LawBody::Steps { .. } | LawBody::Runs { .. } => 1,
+        };
+        (l.name.as_str(), arity)
+    });
+    VerifyCtx {
+        structs: core
+            .structs
+            .iter()
+            .map(|s| (s.name.as_str(), s.generic_params.as_slice()))
+            .collect(),
+        enums: core
+            .enums
+            .iter()
+            .map(|e| (e.name.as_str(), e.generic_params.as_slice()))
+            .collect(),
+        machines: core
+            .machines
+            .iter()
+            .map(|m| (m.name.as_str(), m.generic_params.as_slice()))
+            .collect(),
+        fn_generics: core
+            .fns
+            .iter()
+            .filter(|f| !f.generic_params.is_empty())
+            .map(|f| (f.name.as_str(), f.generic_params.as_slice()))
+            .collect(),
+        consts: core.consts.iter().map(|c| c.name.as_str()).collect(),
+        fn_arities: core.fns.iter().map(|f| (f.name.as_str(), f.params.len())).collect(),
+        query_arities: core.queries.iter().map(|q| (q.name.as_str(), q.params.len())).collect(),
+        law_arities: law_arities
+            .chain(core.relations.iter().map(|r| (r.name.as_str(), r.params.len())))
+            .collect(),
+        grammars: core.grammars.iter().map(|g| g.name.as_str()).collect(),
+        mappings: core.mappings.iter().map(|m| m.name.as_str()).collect(),
+        hook_ops: core
+            .hooks
+            .iter()
+            .flat_map(|h| {
+                h.fns
+                    .iter()
+                    .map(move |f| ((h.name.as_str(), f.name.as_str()), f.params.len()))
+            })
+            .collect(),
+        ctors: enum_ctors.chain(state_ctors).collect(),
+    }
 }
 
 fn verify_state_pat(sp: &StatePat, scope: &mut BTreeSet<u32>) -> Result<(), LangError> {
@@ -3047,15 +3131,39 @@ fn verify_hook_target(
         };
     }
     match target {
-        QualTarget::Hook { effect, op }
-            if ctx.hook_ops.get(&(effect.as_str(), op.as_str())) != Some(&argc) =>
-        {
-            Err(invalid(&format!(
-                "unknown hook `{effect}::{op}` or wrong arity"
-            )))
-        }
+        QualTarget::Hook { effect, op } => verify_hook_op(effect, op, argc, ctx),
         _ => Ok(()),
     }
+}
+
+fn verify_hook_op(
+    effect: &str,
+    op: &str,
+    argc: usize,
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    if ctx.hook_ops.get(&(effect, op)) == Some(&argc) {
+        Ok(())
+    } else {
+        Err(invalid(&format!(
+            "unknown hook `{effect}::{op}` or wrong arity"
+        )))
+    }
+}
+
+fn verify_hook_binds(
+    binds: &[HookBind],
+    params: &[CoreGenericParam],
+    scope: &BTreeSet<u32>,
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    for hb in binds {
+        verify_hook_op(&hb.hook, &hb.op, hb.args.len(), ctx)?;
+        for e in hb.args.iter().chain([&hb.result]) {
+            verify_expr(e, params, scope, ctx)?;
+        }
+    }
+    Ok(())
 }
 
 #[expect(
@@ -3397,6 +3505,14 @@ fn verify_expr(
             verify_expr(then_br, params, &inner, ctx)?;
             return verify_expr(else_br, params, scope, ctx);
         }
+        Expr::MachineInit {
+            fields, hook_binds, ..
+        } => {
+            for (_, v) in fields {
+                verify_expr(v, params, scope, ctx)?;
+            }
+            return verify_hook_binds(hook_binds, params, scope, ctx);
+        }
         Expr::MachineRun {
             fields,
             handle_arms,
@@ -3413,13 +3529,7 @@ fn verify_expr(
                 inner.extend(group);
                 verify_expr(&arm.arg, params, &inner, ctx)?;
             }
-            for hb in hook_binds {
-                for a in &hb.args {
-                    verify_expr(a, params, scope, ctx)?;
-                }
-                verify_expr(&hb.result, params, scope, ctx)?;
-            }
-            return Ok(());
+            return verify_hook_binds(hook_binds, params, scope, ctx);
         }
         Expr::IsPat { expr, pat, .. } => {
             verify_expr(expr, params, scope, ctx)?;
@@ -3539,6 +3649,90 @@ mod tests {
     }
 
     #[test]
+    fn sealed_test_verification_matches_full_verification() {
+        let core = crate::lang::elaborate_spec(
+            "struct P { a: Int }
+             enum E { Unit, One(Int), Named { v: Int } }
+             const K: Int = 2;
+             effect H { fn op(x: Int) -> Int; }
+             fn add(x: Int, y: Int) -> Int { x + y }
+             machine M {
+                 tapes { x: Int, }
+                 states { Start, terminal Done(Int), }
+                 rule go(): Start -> Done(1) { x: n => n + 1, }
+             }
+             query q(t: Trace<M>) -> Int { 0 }
+             law add_comm: forall x: Int. add(x, 1) == add(1, x);
+             test call { add(K, 1) }
+             test ctor { match (E::One(3)) { E::One(n) => n, _ => 0 } }
+             test record { new P { a: 1 } }
+             test bound { let x = 1; add(x, x) }
+             test steps { M::init({ x: 1 }).go() }",
+        )
+        .expect("elaborate");
+        let int = || Expr::Int(1, T::Int(IntWidth::Int));
+        let bound = core.tests.iter().find(|t| t.name == "bound").expect("bound");
+        let Expr::Let { body: unbound, .. } = &bound.body else {
+            panic!("expected let")
+        };
+        let call = |callee: &str, argc: usize| {
+            let mut body = core.tests[0].body.clone();
+            let Expr::Call { callee: name, args, .. } = &mut body else {
+                panic!("expected call")
+            };
+            callee.clone_into(name);
+            args.resize_with(argc, int);
+            body
+        };
+        let ctor = core.tests.iter().find(|t| t.name == "ctor").expect("ctor");
+        let mut wrong_variant = ctor.body.clone();
+        let Expr::Match { scrutinee, .. } = &mut wrong_variant else {
+            panic!("expected match")
+        };
+        let Expr::QualCall { target: QualTarget::Ctor { variant, .. }, .. } = &mut **scrutinee
+        else {
+            panic!("expected constructor")
+        };
+        "Named".clone_into(variant);
+        let bad_bodies = [
+            wrong_variant,
+            (**unbound).clone(),
+            call("missing", 2),
+            call("add", 1),
+            Expr::Int(256, T::Int(IntWidth::U8)),
+            Expr::None(T::Option(Box::new(T::Struct("Missing".into(), Vec::new())))),
+            Expr::None(T::Option(Box::new(T::TypeParam("T".into())))),
+            Expr::None(T::Option(Box::new(T::MachineState(MachineRef::plain("Missing".to_owned()))))),
+        ];
+        let agree = |tests: &[TestDecl]| {
+            let full = verify_core_with_tests(&core, tests).map_err(|e| e.to_string());
+            let fast = verify_tests_against_sealed(&core, tests).map_err(|e| e.to_string());
+            assert_eq!(fast, full);
+            fast
+        };
+        assert_eq!(agree(&core.tests), Ok(()));
+        assert_eq!(agree(&[]), Ok(()));
+        for body in bad_bodies {
+            let mut bad = core.tests[0].clone();
+            bad.body = body.clone();
+            assert!(agree(std::slice::from_ref(&bad)).is_err(), "{body:?}");
+            assert!(agree(&[core.tests[0].clone(), bad]).is_err(), "{body:?}");
+
+            let mut hooked = core.tests[0].clone();
+            hooked.hook_binds.push(HookBind {
+                hook: "H".into(),
+                op: "op".into(),
+                args: vec![int()],
+                result: body.clone(),
+            });
+            assert!(agree(std::slice::from_ref(&hooked)).is_err(), "{body:?}");
+            hooked.hook_binds[0].args = vec![body];
+            hooked.hook_binds[0].result = int();
+            assert!(agree(&[hooked]).is_err());
+        }
+    }
+
+    #[test]
     fn repeated_at_binder_reuses_var_id() {
         let core = crate::lang::elaborate_spec(
             "fn same(p: (U8, U8)) -> Bool { match (p) { (x, x @ _) => true, _ => false } }",
@@ -3584,5 +3778,46 @@ mod tests {
             panic!("the diff must constrain the state binder")
         };
         assert_eq!(v.id, w.id);
+    }
+
+    #[test]
+    fn dangling_hook_bind_targets_are_refused() {
+        let core = crate::lang::elaborate_spec(
+            "effect H { fn op(x: Int) -> Int; }
+             machine M { tapes { x: Int, } rule go() { x: n => n + 1, } }
+             test on_test with { H::op(1) => 2 } { 1 == 1 }
+             test on_init { M::init({ x: 1 }) with { H::op(1) => 2 } }
+             test on_run { M::run({ x: 1 }) with { H::op(1) => 2 } }",
+        )
+        .expect("elaborate");
+        assert_eq!(verify_tests_against_sealed(&core, &core.tests), Ok(()));
+        let edits: [fn(&mut HookBind); 4] = [
+            |h| h.hook = "Missing".into(),
+            |h| h.op = "missing".into(),
+            |h| h.args.clear(),
+            |h| h.args.push(Expr::Int(1, T::Int(IntWidth::Int))),
+        ];
+        for t in &core.tests {
+            for edit in edits {
+                let mut bad = t.clone();
+                let binds = match &mut bad.body {
+                    Expr::MachineInit { hook_binds, .. } | Expr::MachineRun { hook_binds, .. } => {
+                        hook_binds
+                    }
+                    _ => &mut bad.hook_binds,
+                };
+                edit(&mut binds[0]);
+                let tests = [bad];
+                let fast = verify_tests_against_sealed(&core, &tests).map_err(|e| e.to_string());
+                let full = verify_core_with_tests(&core, &tests).map_err(|e| e.to_string());
+                assert_eq!(fast, full, "{}", t.name);
+                assert!(
+                    fast.is_err_and(|e| e.contains("unknown hook")),
+                    "{}: {:?}",
+                    t.name,
+                    tests[0]
+                );
+            }
+        }
     }
 }

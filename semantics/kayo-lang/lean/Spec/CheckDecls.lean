@@ -121,5 +121,6 @@ structure V2Decls where
   relations : (KayoMap String (List KType))
   rel_flags : (List (String × Bool))
   fns : (KayoMap String ((List KType) × KType))
+  groups : (KayoMap String (List KTapeDecl))
 
 end KayoSpec

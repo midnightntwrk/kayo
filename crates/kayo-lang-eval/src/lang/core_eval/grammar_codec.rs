@@ -317,7 +317,7 @@ pub fn grammar_codec_laws(
         // rather than legacy C-like `lex_grammar_source`, so floats, sigils, kebab-case, and
         // non-C comments highlight cleanly).
         let lexed_strs: Vec<String> = out_tree.tokens.iter().map(|t| t.text.clone()).collect();
-        let tok_vals: Vec<Val> = lexed_strs.iter().cloned().map(Val::Str).collect();
+        let tok_vals: Vec<Val> = lexed_strs.iter().cloned().map(Val::str).collect();
         let hl = grammar::grammar_highlight(g, &tok_vals);
         if hl.len() != lexed_strs.len() {
             failures.push(format!(
@@ -331,7 +331,7 @@ pub fn grammar_codec_laws(
             if let Val::Tuple(a, b) = pair {
                 match (a.as_ref(), b.as_ref()) {
                     (Val::Str(t), Val::Str(scope))
-                        if t == &lexed_strs[i] && !scope.is_empty() && scope != "unknown" => {}
+                        if **t == lexed_strs[i] && !scope.is_empty() && **scope != "unknown" => {}
                     _ => {
                         failures.push(format!(
                             "{label}: L3 invalid highlight pair {pair:?} at token {i} on {text:?}"

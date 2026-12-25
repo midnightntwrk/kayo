@@ -18,7 +18,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker, Type, Val};
@@ -34,7 +34,56 @@ use crate::guest::{
 use crate::wasm_guest::WasmGuestDispatcher;
 use crate::tape::{CallOutcome, HookOp, SharedHookTape, TapeCall, TapeMode};
 use crate::wasm_limits::{ByteBudget, CallAccount, GuestLimits, classify_wasmtime_error};
-use crate::wasm_profile::WasmProfile;
+use crate::wasm_profile::{WasmProfile, engine_from_config};
+
+/// Error message emitted inside [`HookError::GuestResourceExhausted`] when a guest store is
+/// interrupted by a Wasmtime epoch deadline.
+pub const EPOCH_INTERRUPTED_MSG: &str = "guest execution interrupted by epoch deadline";
+
+/// Returns `true` when `err` represents a Wasmtime epoch interruption (`Trap::Interrupt`).
+#[must_use]
+pub fn is_epoch_interrupted(err: &HookError) -> bool {
+    matches!(
+        err,
+        HookError::GuestResourceExhausted(msg)
+            if msg == EPOCH_INTERRUPTED_MSG || msg.contains("interrupt")
+    )
+}
+
+/// Cloneable, thread-safe handle to a [`WasmComponentDispatcher`]'s Wasmtime epoch counter.
+///
+/// Calling [`Self::increment_epoch`] interrupts any in-flight guest store created under a
+/// [`WasmProfile`] with `epoch_interruption == true`.
+#[derive(Clone)]
+pub struct WasmEpochHandle {
+    engine: Engine,
+}
+
+impl fmt::Debug for WasmEpochHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WasmEpochHandle").finish_non_exhaustive()
+    }
+}
+
+impl WasmEpochHandle {
+    /// Advances the backing Wasmtime engine's epoch counter by one, interrupting any active
+    /// guest store whose epoch deadline has been reached.
+    pub fn increment_epoch(&self) {
+        self.engine.increment_epoch();
+    }
+}
+
+fn classify_component_error(err: &wasmtime::Error) -> HookError {
+    if err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<wasmtime::Trap>(),
+            Some(wasmtime::Trap::Interrupt)
+        ) || cause.to_string() == EPOCH_INTERRUPTED_MSG
+    }) {
+        return HookError::GuestResourceExhausted(EPOCH_INTERRUPTED_MSG.to_owned());
+    }
+    classify_wasmtime_error(err)
+}
 
 struct ComponentStoreState {
     limits: GuestLimits,
@@ -106,6 +155,7 @@ fn unique_export<'a>(
 /// exported interface instance) without host-side proc-macro code generation.
 pub struct WasmComponentDispatcher {
     engine: Engine,
+    profile: WasmProfile,
     instance_pre: InstancePre<ComponentStoreState>,
     config: GuestPoolConfig,
     exports: Vec<ExportedHookFn>,
@@ -127,16 +177,33 @@ fn pre_instantiate(
         .map_err(|err| HookError::Host(format!("failed to pre-instantiate component: {err}")))
 }
 
-fn compile_component(wasm_bytes: &[u8]) -> Result<(Engine, Component), HookError> {
+fn compile_component_with_profile(
+    wasm_bytes: &[u8],
+    profile: WasmProfile,
+) -> Result<(Engine, Component), HookError> {
+    if !profile.component_model() {
+        return Err(HookError::Host(
+            "WasmComponentDispatcher requires a WasmProfile with component_model enabled"
+                .to_owned(),
+        ));
+    }
     if WasmBinaryKind::detect(wasm_bytes) != Some(WasmBinaryKind::Component) {
         return Err(HookError::Host(
             "wasm bytes do not carry a WebAssembly Component Model header".to_owned(),
         ));
     }
-    let engine = WasmProfile::COMPONENT.engine()?;
+    wasmparser::Validator::new_with_features(profile.wasm_features())
+        .validate_all(wasm_bytes)
+        .map_err(|err| HookError::Host(format!("invalid wasm component: {err}")))?;
+    let cfg = profile.wasmtime_config()?;
+    let engine = engine_from_config(&cfg)?;
     let component = Component::from_binary(&engine, wasm_bytes)
         .map_err(|err| HookError::Host(format!("invalid wasm component: {err}")))?;
     Ok((engine, component))
+}
+
+fn compile_component(wasm_bytes: &[u8]) -> Result<(Engine, Component), HookError> {
+    compile_component_with_profile(wasm_bytes, WasmProfile::COMPONENT)
 }
 
 /// Returns the first type inside `ty` that [`ComponentVal`] cannot represent.
@@ -294,8 +361,28 @@ impl WasmComponentDispatcher {
     /// `wasm_bytes` is not a valid WebAssembly Component, declares any host imports, or exports a
     /// function whose signature uses a type [`ComponentVal`] cannot represent.
     pub fn from_wasm_bytes(wasm_bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
-        config.validate()?;
-        let (engine, component) = compile_component(wasm_bytes)?;
+        Self::from_wasm_bytes_with_profile(wasm_bytes, WasmProfile::COMPONENT, config)
+    }
+
+    /// Compiles and validates a pure WebAssembly Component from raw `.wasm` bytes using an
+    /// explicit [`WasmProfile`] (for example [`WasmProfile::IDE_COMPONENT`], which enables Wasm
+    /// 3.0 exception handling and Wasmtime epoch interruption).
+    ///
+    /// The profile's canonical [`WasmProfile::describe`] string is folded into
+    /// [`Self::module_identity`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::DomainError`] if `pool` is invalid, or [`HookError::Host`] if
+    /// `profile` does not enable the Component Model, `bytes` fails `wasmparser` validation under
+    /// `profile.wasm_features()`, declares any host imports, or exports an unsupported WIT type.
+    pub fn from_wasm_bytes_with_profile(
+        bytes: &[u8],
+        profile: WasmProfile,
+        pool: GuestPoolConfig,
+    ) -> Result<Self, HookError> {
+        pool.validate()?;
+        let (engine, component) = compile_component_with_profile(bytes, profile)?;
 
         let comp_ty = component.component_type();
         if let Some((import_name, _)) = comp_ty.imports(&engine).next() {
@@ -306,21 +393,43 @@ impl WasmComponentDispatcher {
 
         let exports = index_component_exports(&engine, &component)?;
         let instance_pre = pre_instantiate(&Linker::new(&engine), &component)?;
-        let module_identity =
-            guest_module_identity(COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &[wasm_bytes]);
+        let profile_desc = profile.describe();
+        let module_identity = guest_module_identity(COMPONENT_ENGINE_ID, &profile_desc, &[bytes]);
         Ok(Self {
             engine,
+            profile,
             instance_pre,
-            config,
+            config: pool,
             exports,
-            wasm_bytes: wasm_bytes.to_vec(),
+            wasm_bytes: bytes.to_vec(),
             module_identity,
-            runtime_digest: guest_runtime_digest(module_identity, &config, &[]),
-            memory_pool: Arc::new(ByteBudget::new(config.max_memory_bytes)),
+            runtime_digest: guest_runtime_digest(module_identity, &pool, &[]),
+            memory_pool: Arc::new(ByteBudget::new(pool.max_memory_bytes)),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
             tape: SharedHookTape::default(),
         })
+    }
+
+    /// Returns the [`WasmProfile`] used to compile and execute this component.
+    #[must_use]
+    pub const fn profile(&self) -> WasmProfile {
+        self.profile
+    }
+
+    /// Advances the backing engine's epoch counter by one, interrupting any active store created
+    /// under a profile with `epoch_interruption == true`.
+    pub fn increment_epoch(&self) {
+        self.engine.increment_epoch();
+    }
+
+    /// Returns a cloneable, thread-safe [`WasmEpochHandle`] that another thread may use to
+    /// interrupt in-flight guest calls on this dispatcher.
+    #[must_use]
+    pub fn epoch_handle(&self) -> WasmEpochHandle {
+        WasmEpochHandle {
+            engine: self.engine.clone(),
+        }
     }
 
     /// Compiles a WebAssembly Component whose imported WIT interfaces are satisfied exclusively
@@ -413,6 +522,7 @@ impl WasmComponentDispatcher {
 
         Ok(Self {
             engine,
+            profile: WasmProfile::COMPONENT,
             instance_pre,
             config,
             exports,
@@ -568,6 +678,81 @@ impl WasmComponentDispatcher {
         result
     }
 
+    /// Invokes a function exported from `iface` with explicit per-call `fuel` and
+    /// `max_memory_bytes` ceilings.
+    ///
+    /// Supports every WIT value type representable by [`ComponentVal`] (including nested records,
+    /// lists, tuples, options, and results such as `kayo:ide-provider@0.1.0/provider`). Fuel
+    /// exhaustion, linear-memory limit violations, and epoch interruptions all surface as
+    /// [`HookError::GuestResourceExhausted`] (with [`is_epoch_interrupted`] distinguishing epoch
+    /// cancellation).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::UnknownHook`] if `iface#func` is not exported,
+    /// [`HookError::DomainError`] if `args` do not match the WIT parameter signature,
+    /// [`HookError::GuestResourceExhausted`] on fuel, memory, pool, or epoch-interrupt limits,
+    /// [`HookError::GuestTrap`] if the guest traps, or [`HookError::Host`] on host failure.
+    pub fn call_interface_func(
+        &self,
+        iface: &str,
+        func: &str,
+        args: &[ComponentVal],
+        fuel: u64,
+        max_memory_bytes: usize,
+    ) -> Result<ComponentVal, HookError> {
+        self.call_interface_func_cancellable(iface, func, args, fuel, max_memory_bytes, None)
+    }
+
+    /// Invokes a function exported from `iface` with explicit per-call `fuel`, `max_memory_bytes`,
+    /// and an optional per-call `cancel_flag`.
+    ///
+    /// When `cancel_flag` is `Some(flag)` and [`WasmProfile::epoch_interruption`] is enabled, the
+    /// store's epoch deadline callback checks `flag` on every engine epoch tick: if `flag` is set,
+    /// the call aborts with [`EPOCH_INTERRUPTED_MSG`]; otherwise the deadline advances so
+    /// cancelling an unrelated concurrent call on the same shared [`Engine`] never aborts this
+    /// call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::UnknownHook`] if `iface#func` is not exported,
+    /// [`HookError::DomainError`] if `args` do not match the WIT parameter signature,
+    /// [`HookError::GuestResourceExhausted`] on fuel, memory, pool, or epoch-interrupt limits,
+    /// [`HookError::GuestTrap`] if the guest traps, or [`HookError::Host`] on host failure.
+    pub fn call_interface_func_cancellable(
+        &self,
+        iface: &str,
+        func: &str,
+        args: &[ComponentVal],
+        fuel: u64,
+        max_memory_bytes: usize,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<ComponentVal, HookError> {
+        let target = self.resolve_or_unknown(Some(iface), func)?;
+        let params = encode_params(target, args)?;
+        let mut results = vec![Val::Bool(false); target.results.len()];
+        let mut remaining_fuel = fuel;
+        let account = CallAccount::new(max_memory_bytes, Arc::clone(&self.memory_pool));
+        self.invoke_resolved(
+            target,
+            &params,
+            &mut results,
+            &mut remaining_fuel,
+            account,
+            cancel_flag,
+        )?;
+        let values = results
+            .iter()
+            .zip(&target.results)
+            .map(|(value, ty)| wasmtime_val_to_component(value, ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(match <[ComponentVal; 1]>::try_from(values) {
+            Ok([single]) => single,
+            Err(values) if values.is_empty() => ComponentVal::Unit,
+            Err(values) => ComponentVal::Tuple(values),
+        })
+    }
+
     fn hook_op(&self, target: &ExportedHookFn) -> HookOp {
         HookOp::Export {
             fn_id: self
@@ -595,6 +780,7 @@ impl WasmComponentDispatcher {
             &mut results,
             &mut fuel,
             self.new_call_account(),
+            None,
         );
         let result = called.and_then(|()| {
             let values = results
@@ -662,7 +848,7 @@ impl WasmComponentDispatcher {
             })
             .collect();
         let mut fuel = fuel_budget;
-        self.invoke_resolved(target, &params, results, &mut fuel, account)?;
+        self.invoke_resolved(target, &params, results, &mut fuel, account, None)?;
         results.iter_mut().for_each(canonicalize_val_nans);
         Ok(fuel)
     }
@@ -690,6 +876,7 @@ impl WasmComponentDispatcher {
         results: &mut [Val],
         fuel: &mut u64,
         account: Arc<CallAccount>,
+        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<(), HookError> {
         let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
         let _guard = ActiveCallGuard {
@@ -700,8 +887,20 @@ impl WasmComponentDispatcher {
 
         let limits = GuestLimits::new(account);
         let mut store = Store::try_new(&self.engine, ComponentStoreState { limits })
-            .map_err(|e| classify_wasmtime_error(&e))?;
+            .map_err(|e| classify_component_error(&e))?;
         store.limiter(|state| &mut state.limits);
+        if self.profile.epoch_interruption {
+            store.set_epoch_deadline(1);
+            if let Some(flag) = cancel_flag {
+                store.epoch_deadline_callback(move |_| {
+                    if flag.load(Ordering::Acquire) {
+                        Err(wasmtime::Error::msg(EPOCH_INTERRUPTED_MSG))
+                    } else {
+                        Ok(wasmtime::UpdateDeadline::Continue(1))
+                    }
+                });
+            }
+        }
         store
             .set_fuel(*fuel)
             .map_err(|err| HookError::Host(format!("failed to set component fuel: {err}")))?;
@@ -723,7 +922,7 @@ impl WasmComponentDispatcher {
         let instance = self
             .instance_pre
             .instantiate(&mut *store)
-            .map_err(|e| classify_wasmtime_error(&e))?;
+            .map_err(|e| classify_component_error(&e))?;
         let func = instance.get_func(&mut *store, target.index).ok_or_else(|| {
             HookError::Host(format!(
                 "resolved export `{}` missing from instantiated component",
@@ -731,7 +930,7 @@ impl WasmComponentDispatcher {
             ))
         })?;
         func.call(&mut *store, params, results)
-            .map_err(|e| classify_wasmtime_error(&e))
+            .map_err(|e| classify_component_error(&e))
     }
 
     /// Resolves `func_name`, inside `interface` when one is given.
@@ -2497,5 +2696,249 @@ mod tests {
         refused("echo-bytes", ComponentVal::String("x".to_owned()));
         let arity = echo.invoke_typed(None, "echo-s8", &[]);
         assert!(matches!(arity, Err(HookError::DomainError(_))), "{arity:?}");
+    }
+
+    #[test]
+    fn ide_profile_supports_exceptions_and_folds_module_identity() {
+        let with_try_table = encode_wat(
+            r#"(component
+                (core module $m
+                    (tag $e)
+                    (func (export "ok") (result i32)
+                        (block $caught
+                            (try_table (catch_all $caught)
+                                (throw $e)
+                            )
+                        )
+                        (i32.const 42)
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $ok (result u32) (canon lift (core func $i "ok")))
+                (instance $p (export "ok" (func $ok)))
+                (export "kayo:ide-provider/test@0.1.0" (instance $p))
+            )"#,
+        );
+
+        assert!(
+            matches!(
+                WasmComponentDispatcher::from_wasm_bytes(
+                    &with_try_table,
+                    GuestPoolConfig::default()
+                ),
+                Err(HookError::Host(_))
+            ),
+            "WasmProfile::COMPONENT must reject try_table exceptions"
+        );
+
+        let disp = WasmComponentDispatcher::from_wasm_bytes_with_profile(
+            &with_try_table,
+            crate::WasmProfile::IDE_COMPONENT,
+            GuestPoolConfig::default(),
+        )
+        .expect("IDE_COMPONENT accepts try_table exceptions");
+        assert_eq!(disp.profile(), crate::WasmProfile::IDE_COMPONENT);
+        assert_eq!(
+            disp.call_interface_func(
+                "kayo:ide-provider/test@0.1.0",
+                "ok",
+                &[],
+                100_000,
+                4 * 1024 * 1024,
+            )
+            .expect("try_table catch_all returns 42"),
+            ComponentVal::U32(42)
+        );
+
+        let plain = encode_wat(
+            r#"(component
+                (core module $m (func (export "f") (result i32) (i32.const 1)))
+                (core instance $i (instantiate $m))
+                (func (export "f") (result u32) (canon lift (core func $i "f")))
+            )"#,
+        );
+        let d_comp = WasmComponentDispatcher::from_wasm_bytes_with_profile(
+            &plain,
+            crate::WasmProfile::COMPONENT,
+            GuestPoolConfig::default(),
+        )
+        .expect("COMPONENT");
+        let d_ide = WasmComponentDispatcher::from_wasm_bytes_with_profile(
+            &plain,
+            crate::WasmProfile::IDE_COMPONENT,
+            GuestPoolConfig::default(),
+        )
+        .expect("IDE_COMPONENT");
+        assert_ne!(
+            d_comp.module_identity(),
+            d_ide.module_identity(),
+            "profile.describe() must fold into module_identity"
+        );
+    }
+
+    #[test]
+    fn ide_profile_epoch_interrupts_and_call_interface_func_enforces_fuel() {
+        let spinner = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "spin") (result i32)
+                        (loop $l (br $l))
+                        (i32.const 0)
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $spin (result u32) (canon lift (core func $i "spin")))
+                (instance $p (export "spin" (func $spin)))
+                (export "kayo:ide-provider/test@0.1.0" (instance $p))
+            )"#,
+        );
+        let disp = WasmComponentDispatcher::from_wasm_bytes_with_profile(
+            &spinner,
+            crate::WasmProfile::IDE_COMPONENT,
+            GuestPoolConfig {
+                fuel_per_call: u64::MAX / 2,
+                ..GuestPoolConfig::default()
+            },
+        )
+        .expect("IDE_COMPONENT compiles");
+
+        let epoch_handle = disp.epoch_handle();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_bg = std::sync::Arc::clone(&done);
+        let ticker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            while !done_bg.load(std::sync::atomic::Ordering::Acquire) {
+                epoch_handle.increment_epoch();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        let err = disp
+            .call_interface_func(
+                "kayo:ide-provider/test@0.1.0",
+                "spin",
+                &[],
+                u64::MAX / 2,
+                4 * 1024 * 1024,
+            )
+            .expect_err("infinite loop must be interrupted by epoch");
+        done.store(true, std::sync::atomic::Ordering::Release);
+        ticker.join().expect("ticker thread");
+        assert!(
+            super::is_epoch_interrupted(&err),
+            "expected epoch interrupt error, got: {err:?}"
+        );
+
+        let fuel_err = disp
+            .call_interface_func(
+                "kayo:ide-provider/test@0.1.0",
+                "spin",
+                &[],
+                500,
+                4 * 1024 * 1024,
+            )
+            .expect_err("tight fuel must exhaust");
+        assert!(
+            matches!(fuel_err, HookError::GuestResourceExhausted(_))
+                && !super::is_epoch_interrupted(&fuel_err),
+            "expected non-epoch GuestResourceExhausted, got: {fuel_err:?}"
+        );
+    }
+
+    #[test]
+    fn ide_profile_per_call_epoch_isolation_does_not_abort_sibling_call() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let comp = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "spin") (result i32)
+                        (loop $l (br $l))
+                        (i32.const 0)
+                    )
+                    (func (export "work") (param $n i32) (result i32)
+                        (local $i i32)
+                        (local $acc i32)
+                        (block $done
+                            (loop $l
+                                (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+                                (local.set $acc (i32.add (local.get $acc) (i32.const 1)))
+                                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                                (br $l)
+                            )
+                        )
+                        (local.get $acc)
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $spin (result u32) (canon lift (core func $i "spin")))
+                (func $work (param "n" u32) (result u32) (canon lift (core func $i "work")))
+                (instance $p
+                    (export "spin" (func $spin))
+                    (export "work" (func $work))
+                )
+                (export "kayo:ide-provider/test@0.1.0" (instance $p))
+            )"#,
+        );
+        let disp = Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes_with_profile(
+                &comp,
+                crate::WasmProfile::IDE_COMPONENT,
+                GuestPoolConfig {
+                    max_instances: 4,
+                    fuel_per_call: u64::MAX / 2,
+                    ..GuestPoolConfig::default()
+                },
+            )
+            .expect("IDE_COMPONENT compiles"),
+        );
+
+        let cancel_a = Arc::new(AtomicBool::new(false));
+        let cancel_b = Arc::new(AtomicBool::new(false));
+        let disp_a = Arc::clone(&disp);
+        let flag_a = Arc::clone(&cancel_a);
+        let handle_a = std::thread::spawn(move || {
+            disp_a.call_interface_func_cancellable(
+                "kayo:ide-provider/test@0.1.0",
+                "spin",
+                &[],
+                u64::MAX / 2,
+                4 * 1024 * 1024,
+                Some(flag_a),
+            )
+        });
+
+        let disp_b = Arc::clone(&disp);
+        let flag_b = Arc::clone(&cancel_b);
+        let handle_b = std::thread::spawn(move || {
+            disp_b.call_interface_func_cancellable(
+                "kayo:ide-provider/test@0.1.0",
+                "work",
+                &[ComponentVal::U32(5_000_000)],
+                u64::MAX / 2,
+                4 * 1024 * 1024,
+                Some(flag_b),
+            )
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cancel_a.store(true, Ordering::Release);
+        let epoch_handle = disp.epoch_handle();
+        for _ in 0..50 {
+            epoch_handle.increment_epoch();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let res_a = handle_a.join().expect("thread A panicked");
+        let res_b = handle_b.join().expect("thread B panicked");
+        let err_a = res_a.expect_err("cancelled call A must abort");
+        assert!(
+            super::is_epoch_interrupted(&err_a),
+            "expected epoch interrupt for call A, got: {err_a:?}"
+        );
+        assert_eq!(
+            res_b.expect("uncancelled sibling call B must succeed"),
+            ComponentVal::U32(5_000_000)
+        );
     }
 }

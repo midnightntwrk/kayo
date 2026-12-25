@@ -1089,6 +1089,11 @@ mod tests {
         for (name, value) in [("W", 9), ("W", -1), ("B", 4)] {
             assert_eq!(code(core.try_reseal(set(name, value))), "invalid-core", "{name}");
             assert_eq!(code(core.reseal_delta(set(name, value))), "invalid-core", "{name}");
+            assert_eq!(
+                code(core.try_reseal_without_smt_plan(set(name, value))),
+                "invalid-core",
+                "{name}"
+            );
         }
         core.try_reseal(set("W", 8)).expect("an equal value keeps every index");
     }

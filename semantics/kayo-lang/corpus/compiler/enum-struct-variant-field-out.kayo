@@ -1,0 +1,11 @@
+enum E {
+    V { out: U32 },
+}
+
+fn f(x: U32) -> E {
+    E::V { out: x }
+}
+
+test enum_struct_variant_field_out {
+    f(1)
+}

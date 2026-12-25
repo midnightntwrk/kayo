@@ -113,8 +113,9 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
             Mode::Audit {
                 paranoid: args.paranoid,
             },
-            AuditPolicy {
+            &AuditPolicy {
                 allow_kore_lean: true,
+                ..AuditPolicy::default()
             },
         ) {
             Ok(summary) => println!("{}", summary.summary_line),

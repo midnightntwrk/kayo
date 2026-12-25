@@ -1432,21 +1432,6 @@ theorem groundRounds (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations 
     · have rep := groundEval b sep eqs cap depth none {} (by simp [ReadyValues]) _ _ hp
       exact rep.trans (ih _ _ rep.checked)
 
-theorem groundRoundsChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
-    (cap depth rounds : Nat) {s : KSort} {p q : Pat} (hp : Checked ctx.sig [] s p)
-    (h : ctx.groundRoundsChecked cap depth rounds p = some q) :
-    Replaces ctx.sig M s p q := by
-  induction rounds generalizing p with
-  | zero => cases h
-  | succ n ih =>
-    rw [Context.groundRoundsChecked] at h
-    dsimp only at h
-    split at h
-    · cases Option.some.inj h
-      exact .refl hp
-    · have rep := groundEval b sep eqs cap depth none {} (by simp [ReadyValues]) _ _ hp
-      exact rep.trans (ih rep.checked h)
-
 theorem groundEvalM_sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     (cap n : Nat) (parent : Option Head) (ds : Context.GroundFrame) (ready : ReadyValues ctx ds.values)
     {a a' : Context.GroundAllowance} {s : KSort} {p q : Pat}

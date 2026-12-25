@@ -8,7 +8,7 @@ use crate::lang::backend::lean::{
 };
 use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, StatePat, TypeExpr,
-    UnOp, VariantKind,
+    UnOp, VarId, VariantKind,
 };
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 
@@ -1192,40 +1192,54 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     /// Whether `p` matches every value of its type without a fallback branch.
+    ///
+    /// A binder that repeats an earlier binder of `p` is an equality test, so it is refutable.
     pub(super) fn is_irrefutable_pat(
         p: &Pat,
         enums: &crate::lang::usefulness::EnumSigs,
     ) -> bool {
-        let field_ok = |f: &FieldPat| match f {
-            FieldPat::Named(_, sub) => Self::is_irrefutable_pat(sub, enums),
-            FieldPat::Shorthand(_) | FieldPat::Rest => true,
+        Self::irrefutable_after(p, enums, &mut BTreeSet::new())
+    }
+
+    fn irrefutable_after(
+        p: &Pat,
+        enums: &crate::lang::usefulness::EnumSigs,
+        seen: &mut BTreeSet<VarId>,
+    ) -> bool {
+        let singleton = |name: &String| enums.get(name).is_some_and(|vs| vs.len() == 1);
+        let fields_ok = |fields: &[FieldPat], seen: &mut BTreeSet<VarId>| {
+            fields.iter().all(|f| match f {
+                FieldPat::Named(_, sub) => Self::irrefutable_after(sub, enums, seen),
+                FieldPat::Shorthand(v) => seen.insert(v.clone()),
+                FieldPat::Rest => true,
+            })
         };
         match p {
-            Pat::Wild | Pat::Bind(..) => true,
-            Pat::At(_, inner) => Self::is_irrefutable_pat(inner, enums),
-            Pat::Tuple(a, b) => {
-                Self::is_irrefutable_pat(a, enums) && Self::is_irrefutable_pat(b, enums)
+            Pat::Wild => true,
+            Pat::Bind(v) => seen.insert(v.clone()),
+            Pat::At(v, inner) => {
+                seen.insert(v.clone()) && Self::irrefutable_after(inner, enums, seen)
             }
-            Pat::Struct { fields, .. } => fields.iter().all(field_ok),
+            Pat::Tuple(a, b) => {
+                Self::irrefutable_after(a, enums, seen) && Self::irrefutable_after(b, enums, seen)
+            }
+            Pat::Struct { fields, .. } => fields_ok(fields, seen),
             Pat::Or(l, r) => {
-                Self::is_irrefutable_pat(l, enums) || Self::is_irrefutable_pat(r, enums)
+                let before = seen.clone();
+                Self::irrefutable_after(l, enums, seen) || {
+                    *seen = before;
+                    Self::irrefutable_after(r, enums, seen)
+                }
             }
             Pat::Ctor {
                 enum_name, args, ..
             } => {
-                enums
-                    .get(enum_name)
-                    .is_some_and(|variants| variants.len() == 1)
-                    && args.iter().all(|f| Self::is_irrefutable_pat(f, enums))
+                singleton(enum_name)
+                    && args.iter().all(|a| Self::irrefutable_after(a, enums, seen))
             }
             Pat::CtorStruct {
                 enum_name, fields, ..
-            } => {
-                enums
-                    .get(enum_name)
-                    .is_some_and(|variants| variants.len() == 1)
-                    && fields.iter().all(field_ok)
-            }
+            } => singleton(enum_name) && fields_ok(fields, seen),
             _ => false,
         }
     }
@@ -2516,17 +2530,17 @@ impl<'a> LeanEmitCtx<'a> {
         &mut self,
         is_forall: bool,
         var: &str,
-        list_id: &str,
+        list_id: &VarId,
         pred: &Expr,
     ) -> String {
         let saved = self.locals.clone();
-        if let Some(TypeExpr::List(et)) = self.locals.get(list_id).cloned() {
+        if let Some(TypeExpr::List(et)) = self.locals.get(&list_id.name_hint).cloned() {
             self.locals.insert(var.to_owned(), *et);
         }
         let ep = self.emit_expr(pred, Some(&TypeExpr::Bool));
         self.locals = saved;
         let rvar = lean_ident(var);
-        let rlist = lean_ident(list_id);
+        let rlist = self.var_name(list_id);
         let acc = self.fresh("qacc");
         let b = self.fresh("qb");
         if is_forall {
@@ -2744,8 +2758,21 @@ impl<'a> LeanEmitCtx<'a> {
         let saved_monad = self.monad;
         self.monad = LeanMonad::Res;
         let mut chain = "(pure Option.none)".to_owned();
+        let mut live = BTreeSet::new();
+        let mut live_consts = BTreeSet::new();
         for arm in arms.iter().rev() {
             let pat = state_pat_to_pat(machine, &arm.state_pat);
+            live.extend(&arm.captures);
+            collect_consts_into(&arm.arg, &mut live_consts);
+            for_each_pat_var(&pat, &mut |v| {
+                if live_consts.contains(&v.name_hint)
+                    || live
+                        .iter()
+                        .any(|x| x.id != v.id && x.name_hint == v.name_hint)
+                {
+                    self.renamed.insert(v.id);
+                }
+            });
             let saved_locals = self.locals.clone();
             if let Some(m) = self.types.machines.get(machine).cloned() {
                 bind_state_pat_types(&arm.state_pat, &m, self.types, &mut self.locals);
@@ -3429,44 +3456,46 @@ pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
 }
 
 fn collect_pat_vars_into(pat: &Pat, out: &mut BTreeSet<String>) {
+    for_each_pat_var(pat, &mut |v| {
+        out.insert(v.name_hint.clone());
+    });
+}
+
+fn for_each_pat_var(pat: &Pat, f: &mut dyn FnMut(&VarId)) {
     match pat {
-        Pat::Bind(x) | Pat::EqVar(x) => {
-            out.insert(x.name_hint.clone());
-        }
+        Pat::Bind(x) | Pat::EqVar(x) => f(x),
         Pat::At(x, inner) => {
-            out.insert(x.name_hint.clone());
-            collect_pat_vars_into(inner, out);
+            f(x);
+            for_each_pat_var(inner, f);
         }
         Pat::Or(a, b) | Pat::Tuple(a, b) => {
-            collect_pat_vars_into(a, out);
-            collect_pat_vars_into(b, out);
+            for_each_pat_var(a, f);
+            for_each_pat_var(b, f);
         }
         Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
-            collect_pat_vars_into(p, out);
+            for_each_pat_var(p, f);
         }
         Pat::ListCons { head, tail, .. } => {
-            collect_pat_vars_into(head, out);
-            collect_pat_vars_into(tail, out);
+            for_each_pat_var(head, f);
+            for_each_pat_var(tail, f);
         }
         Pat::Bits(bfs) => {
             for bf in bfs {
                 if let BitField::Var { name, .. } = bf {
-                    out.insert(name.name_hint.clone());
+                    f(name);
                 }
             }
         }
         Pat::Ctor { args, .. } => {
             for a in args {
-                collect_pat_vars_into(a, out);
+                for_each_pat_var(a, f);
             }
         }
         Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
             for fp in fields {
                 match fp {
-                    FieldPat::Shorthand(f) => {
-                        out.insert(f.name_hint.clone());
-                    }
-                    FieldPat::Named(_, p) => collect_pat_vars_into(p, out),
+                    FieldPat::Shorthand(v) => f(v),
+                    FieldPat::Named(_, p) => for_each_pat_var(p, f),
                     FieldPat::Rest => {}
                 }
             }
@@ -3758,6 +3787,13 @@ pub(super) fn captures(v: &crate::lang::core_ir::VarId, body: &Expr) -> bool {
     found
 }
 
+fn collect_consts_into(e: &Expr, out: &mut BTreeSet<String>) {
+    if let Expr::Const(name, _) = e {
+        out.insert(name.clone());
+    }
+    crate::lang::core_ir::for_each_child(e, &mut |child| collect_consts_into(child, out));
+}
+
 fn field_bound_stages(fields: &[FieldPat], bound: &mut BTreeSet<String>) -> Vec<BTreeSet<String>> {
     fields
         .iter()
@@ -3820,6 +3856,40 @@ mod tests {
     }
 
     #[test]
+    fn repeated_at_binders_are_refutable() {
+        let core = crate::lang::elaborate_spec(
+            "struct P { x: Bool, y: Bool }\n\
+             enum One { V(Bool, Bool) }\n\
+             fn f(p: (Bool, Bool)) -> U8 { match p { (x, x @ _) => 1, (true, _) => 2, (false, _) => 3 } }\n\
+             fn fields(p: P) -> U8 { match p { P { x, y: x @ _ } => 1, P { x: true, .. } => 2, P { x: false, .. } => 3 } }\n\
+             fn ctor(p: One) -> U8 { match p { One::V(x, x @ _) => 1, One::V(true, _) => 2, One::V(false, _) => 3 } }\n\
+             fn alts(p: (Bool, Bool)) -> U8 { match p { (x, x @ true) | (x, x @ _) => 1, (true, _) => 2, (false, _) => 3 } }\n\
+             fn bind(p: (Bool, Bool)) -> Bool { let (x, x @ _) = p; x }\n\
+             fn distinct(p: (Bool, Bool)) -> Bool { let (x, y @ _) = p; x && y }\n\
+             test f_eq { (f((true, true)), f((false, false))) }\n\
+             test f_ne { (f((true, false)), f((false, true))) }\n\
+             test fields_all { (fields(new P { x: true, y: true }), (fields(new P { x: true, y: false }), fields(new P { x: false, y: true }))) }\n\
+             test ctor_all { (ctor(One::V(true, true)), (ctor(One::V(true, false)), ctor(One::V(false, true)))) }\n\
+             test alts_all { (alts((false, false)), (alts((true, false)), alts((false, true)))) }\n\
+             test bind_eq { bind((true, true)) }\n\
+             test bind_ne { bind((true, false)) }\n\
+             test distinct_ne { distinct((true, false)) }\n",
+        )
+        .expect("elaborates");
+        if lean_toolchain_available() {
+            let results = compare_core_all_tests(&core, &[CompareLeg::CoreEval, CompareLeg::Lean]);
+            assert_eq!(results.len(), 8);
+            for (test, legs) in results {
+                assert_eq!(
+                    legs.get(&CompareLeg::CoreEval),
+                    legs.get(&CompareLeg::Lean),
+                    "{test}: {legs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn mixed_sign_i64_patterns_compare_with_literals() {
         let core = crate::lang::elaborate_spec(
             "fn sign(x: I64) -> U8 { match x { -1 => 1, 0 => 2, 1 => 3, _ => 4 } }\n\
@@ -3862,5 +3932,126 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn handle_arm_spec(lists: bool, body: &str) -> crate::lang::core_ir::CoreProgram {
+        let (field, value) = if lists {
+            ("xs: List<U8>", "xs: [1, 2]")
+        } else {
+            ("k: U8", "k: 3")
+        };
+        crate::lang::elaborate_spec(&format!(
+            "machine W {{\n\
+                 tapes {{ a: U8, n: U8 }}\n\
+                 states {{ Run, Wait {{ {field}, n: U8 }}, terminal Done }}\n\
+                 rule ask: Run -> Wait {{ {value}, n: m }} {{ n: m => m }}\n\
+                 rule feed(x: U8): Wait {{ .. }} -> Done {{ a: av => av + x }}\n\
+             }}\n{body}"
+        ))
+        .expect("elaborates")
+    }
+
+    fn emitted_spec(core: &crate::lang::core_ir::CoreProgram) -> String {
+        LeanBackend
+            .emit(core)
+            .expect("emits")
+            .files
+            .into_iter()
+            .find(|f| f.path == "Spec.lean")
+            .expect("Spec.lean")
+            .contents
+    }
+
+    fn assert_lean_matches_core_eval(core: &crate::lang::core_ir::CoreProgram) {
+        if !lean_toolchain_available() {
+            return;
+        }
+        for (test, legs) in compare_core_all_tests(core, &[CompareLeg::CoreEval, CompareLeg::Lean])
+        {
+            assert!(
+                matches!(
+                    legs.get(&CompareLeg::Lean),
+                    Some(crate::lang::compare::CanonicalOutcome::Finished { .. })
+                ),
+                "{test}: {legs:?}"
+            );
+            assert_eq!(
+                legs.get(&CompareLeg::CoreEval),
+                legs.get(&CompareLeg::Lean),
+                "{test}: {legs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn handle_arm_binders_do_not_capture_fallthrough_arms() {
+        let arms = "handle { Wait { k, n: 1 } => feed(k), Wait { n: 2, .. } => feed(k), Wait { k, .. } => feed(k + 1) }; t.last.tapes.a }\n";
+        let core = handle_arm_spec(
+            false,
+            &format!(
+                "test first {{ let k: U8 = 100; let t = W::run({{ a: 1, n: 1 }}) {arms}\
+                 test second {{ let k: U8 = 100; let t = W::run({{ a: 1, n: 2 }}) {arms}\
+                 test third {{ let k: U8 = 100; let t = W::run({{ a: 1, n: 3 }}) {arms}"
+            ),
+        );
+        assert_lean_matches_core_eval(&core);
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("(let k__"), "{spec}");
+    }
+
+    #[test]
+    fn handle_arm_binders_do_not_capture_fallthrough_consts() {
+        let arms = "handle { Wait { k, n: 1 } => feed(k), Wait { .. } => feed(if true { k + 1 } else { 0 }) }; t.last.tapes.a }\n";
+        let core = handle_arm_spec(
+            false,
+            &format!(
+                "const k: U8 = 100;\n\
+                 test first {{ let t = W::run({{ a: 1, n: 1 }}) {arms}\
+                 test fallthrough {{ let t = W::run({{ a: 1, n: 2 }}) {arms}"
+            ),
+        );
+        assert_lean_matches_core_eval(&core);
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("(let k__"), "{spec}");
+    }
+
+    #[test]
+    fn handle_arm_binders_shadowing_unread_consts_keep_their_spelling() {
+        let core = handle_arm_spec(
+            false,
+            "const k: U8 = 100;\n\
+             test shadow { let t = W::run({ a: 1, n: 2 }) handle { Wait { k, n: 1 } => feed(k), Wait { k, .. } => feed(k + 1) }; (t.last.tapes.a, k) }\n",
+        );
+        let spec = emitted_spec(&core);
+        assert!(!spec.contains("k__"), "{spec}");
+        assert!(spec.contains("(let k := __k_sv_"), "{spec}");
+        assert_lean_matches_core_eval(&core);
+    }
+
+    #[test]
+    fn renamed_handle_arm_binders_are_quantifier_lists() {
+        let arms = "handle { Wait { xs, n: 1 } => feed(if (forall x in xs . x < 5) { 10 } else { 20 }), Wait { .. } => feed(if (forall x in xs . x < 5) { 30 } else { 40 }) }; t.last.tapes.a }\n";
+        let core = handle_arm_spec(
+            true,
+            &format!(
+                "test inner {{ let xs: List<U8> = [9]; let t = W::run({{ a: 1, n: 1 }}) {arms}\
+                 test outer {{ let xs: List<U8> = [9]; let t = W::run({{ a: 1, n: 2 }}) {arms}"
+            ),
+        );
+        assert_lean_matches_core_eval(&core);
+        let spec = emitted_spec(&core);
+        assert!(spec.contains("(let xs__"), "{spec}");
+    }
+
+    #[test]
+    fn handle_arm_binders_without_capture_keep_their_spelling() {
+        let core = handle_arm_spec(
+            false,
+            "test shadow { let k: U8 = 100; let t = W::run({ a: 1, n: 2 }) handle { Wait { k, n: 1 } => feed(k), Wait { k, .. } => feed(k + 1) }; (t.last.tapes.a, k) }\n",
+        );
+        let spec = emitted_spec(&core);
+        assert!(!spec.contains("k__"), "{spec}");
+        assert!(spec.contains("(let k := __k_sv_"), "{spec}");
+        assert_lean_matches_core_eval(&core);
     }
 }

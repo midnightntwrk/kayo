@@ -3,16 +3,20 @@
 //! [`kayo_lang_core`] and [`kayo_lang_eval`].
 
 pub use kayo_lang_core::lang::*;
-pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, project};
+pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, ide_provider, project};
 
 pub mod adapter_proto;
 pub mod backend;
 pub mod cache;
+pub mod campaign;
 pub mod compare;
 pub mod depset;
 pub mod exploit_fixtures;
 pub mod funnel_v2;
 pub mod hillclimb;
+pub mod ide_native;
+pub mod ide_verify;
+pub mod ide_wasm;
 pub mod itf_export;
 mod native_runner;
 pub mod prove;
@@ -173,17 +177,46 @@ pub fn emit_wit_for_path(input: &Path) -> Result<Option<String>, LangError> {
     Ok(backend::tooling::emit_wit_package(&core, stem))
 }
 
-/// Generate generic VS Code + Neovim Tree-sitter editor extension bundles for every `grammar`
-/// declared in `input`, writing them under `out_dir`.
+/// Generate generic editor extension bundles (VS Code + Neovim Tree-sitter, plus thin LSP 3.17
+/// launcher glue for VS Code, Neovim 0.11+, Zed, and Helix when `[ide]` is configured in
+/// `kayo.toml`, including LSP-only bundles for grammarless specs with `[ide] extensions`) for
+/// `input`, writing them under `out_dir`.
 ///
 /// # Errors
 ///
-/// Returns [`LangError`] on I/O, parse, validation, missing grammars, or filesystem failure.
+/// Returns [`LangError`] on I/O, parse, validation, missing grammars/extensions, or filesystem
+/// failure.
 pub fn emit_editor_bundles_for_path(
     input: &Path,
     out_dir: &Path,
     file_ext: Option<&str>,
 ) -> Result<Vec<String>, LangError> {
+    if (input.is_dir() && input.join("kayo.toml").is_file())
+        || input.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        let proj = project::load_project(input)?;
+        let manifest_path = if input.is_dir() {
+            input.join("kayo.toml")
+        } else {
+            input.to_path_buf()
+        };
+        let ide_cfg = proj.manifest.ide.as_ref().map(|ide| {
+            let spec_path = std::fs::canonicalize(&manifest_path).unwrap_or(manifest_path);
+            backend::tooling::IdeBundleConfig {
+                spec_arg: Some(spec_path.display().to_string()),
+                grammar_name: ide.grammar.clone(),
+                extensions: ide.extensions.clone(),
+                package_name: (!proj.manifest.name.is_empty()).then(|| proj.manifest.name.clone()),
+            }
+        });
+        let bundle = backend::tooling::emit_editor_bundles_with_ide(
+            &proj.core,
+            file_ext,
+            ide_cfg.as_ref(),
+        )?;
+        write_backend_files(out_dir, &bundle)?;
+        return Ok(bundle.files.into_iter().map(|f| f.path).collect());
+    }
     let core = elaborate_project_or_path(input)?;
     let bundle = backend::tooling::emit_editor_bundles(&core, file_ext)?;
     write_backend_files(out_dir, &bundle)?;

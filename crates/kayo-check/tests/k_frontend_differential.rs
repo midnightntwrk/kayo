@@ -76,7 +76,7 @@ fn eval_to_string(program: &str) -> String {
     let EvalOutcome::Finished(Val::Str(text)) = outcome else {
         panic!("k-in-kayo program did not finish with a string: {outcome:?}");
     };
-    text.clone()
+    String::clone(text)
 }
 
 #[derive(Debug, PartialEq, Eq)]

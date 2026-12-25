@@ -1013,11 +1013,14 @@ fn emit_native_lr_reduce(
             }
             CfgAction::UserRule { rhs, arg_slots } => match rhs {
                 GrammarRhs::BracketVar(_) => {
-                    let slot = arg_slots.first().copied().unwrap_or(0);
-                    let _ = writeln!(
-                        out,
-                        "            ({lhs}, {pop_n}, __ch[{slot}].clone())"
-                    );
+                    if let Some(slot) = arg_slots.first() {
+                        let _ = writeln!(
+                            out,
+                            "            ({lhs}, {pop_n}, __ch[{slot}].clone())"
+                        );
+                    } else {
+                        out.push_str("            return false;\n");
+                    }
                 }
                 GrammarRhs::UnitCtor { enum_name, variant } => {
                     let _ = writeln!(
@@ -1155,7 +1158,12 @@ fn emit_native_van_wyk_scanner(
         out.push_str("        break;\n    }\n    Ok(pos)\n}\n\n");
     }
 
-    let mut lits_sorted: Vec<(&String, &usize)> = table.cfg.lit_to_term.iter().collect();
+    let mut lits_sorted: Vec<(&String, &usize)> = table
+        .cfg
+        .lit_to_term
+        .iter()
+        .filter(|(lit, _)| !lit.is_empty())
+        .collect();
     lits_sorted.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     let _ = writeln!(
         out,
@@ -1410,6 +1418,9 @@ pub(super) fn grammar_ast_rust_type(ty: &str) -> String {
     }
 }
 
+/// Must equal `MAX_UNPARSE_DEPTH` in `kayo-lang-core`'s `cst.rs`.
+const MAX_UNPARSE_DEPTH: usize = 256;
+
 /// Emit `__kayo_fn_<G>_parse_cst`, `__kayo_fn_<G>_unparse_cst`, and precedence-aware
 /// `__kayo_fn_<G>_unparse` for `NativeLayer` parity with `CoreEval`.
 #[expect(
@@ -1442,7 +1453,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
         let delims = crate::lang::cst::find_bracket_delims(g, nt);
         let _ = writeln!(
             out,
-            "#[allow(dead_code, unused_variables, unreachable_patterns, unused_braces)]\nfn {fn_name}(val: &{nt_rust_ty}, parent_lvl: usize, parent_assoc: u8, is_right: bool, active_pt: &mut Vec<u32>, out: &mut Vec<String>) -> bool {{"
+            "#[allow(dead_code, unused_variables, unreachable_patterns, unused_braces)]\nfn {fn_name}(val: &{nt_rust_ty}, parent_lvl: usize, parent_assoc: u8, is_right: bool, active_pt: &mut Vec<u32>, depth: usize, out: &mut Vec<String>) -> bool {{\n    if depth >= {MAX_UNPARSE_DEPTH} {{ return false; }}"
         );
         let mut emitted_any = false;
         // Direct constructor rules (backtrackable via `let __mark = out.len()` so multi-rule
@@ -1538,7 +1549,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         };
                         let _ = writeln!(
                             trial_code,
-                            "        if !{fn_name}({ref_expr}, {}, {assoc_code}, {is_r}, &mut Vec::new(), out) {{ return false; }}",
+                            "        if !{fn_name}({ref_expr}, {}, {assoc_code}, {is_r}, &mut Vec::new(), depth + 1, out) {{ return false; }}",
                             r.level
                         );
                     }
@@ -1568,12 +1579,12 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                                 // (e.g. `Expr -> Atom -> "[" Expr "]"`) is never falsely rejected!
                                 if same_nt_single {
                                     format!(
-                                        "__kayo_unparse_{gname}_{nonterm}({elem_expr}, {}, {assoc_code}, {is_r}, &mut Vec::new(), out)",
+                                        "__kayo_unparse_{gname}_{nonterm}({elem_expr}, {}, {assoc_code}, {is_r}, &mut Vec::new(), depth + 1, out)",
                                         r.level
                                     )
                                 } else {
                                     format!(
-                                        "__kayo_unparse_{gname}_{nonterm}({elem_expr}, 0, 0, false, &mut Vec::new(), out)"
+                                        "__kayo_unparse_{gname}_{nonterm}({elem_expr}, 0, 0, false, &mut Vec::new(), depth + 1, out)"
                                     )
                                 }
                             } else {
@@ -1743,7 +1754,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                 }
                 let ok_expr = match target {
                     PtTarget::Nt(nonterm) => format!(
-                        "__kayo_unparse_{gname}_{nonterm}(val, 0, 0, false, active_pt, out)"
+                        "__kayo_unparse_{gname}_{nonterm}(val, 0, 0, false, active_pt, depth + 1, out)"
                     ),
                     PtTarget::Tok(ti) => emit_native_unparse_tok(
                         g,
@@ -1768,7 +1779,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
             }
         }
         if !emitted_any {
-            out.push_str("    let _ = (val, parent_lvl, parent_assoc, is_right, active_pt, out);\n");
+            out.push_str("    let _ = (val, parent_lvl, parent_assoc, is_right, active_pt, depth, out);\n");
         }
         out.push_str("    false\n}\n\n");
     }
@@ -1778,7 +1789,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
         .first()
         .map_or(gname.as_str(), |n| n.name.as_str());
     let unparse = format!(
-        "{{ let mut __active_pt: Vec<u32> = Vec::new(); __kayo_unparse_{gname}_{start_nt}(&ast, 0, 0, false, &mut __active_pt, &mut toks) }}"
+        "{{ let mut __active_pt: Vec<u32> = Vec::new(); __kayo_unparse_{gname}_{start_nt}(&ast, 0, 0, false, &mut __active_pt, 0, &mut toks) }}"
     );
     let unparse = if ctx.coverage.is_some() {
         format!("__cov::unparse(|| {unparse})")
@@ -2176,6 +2187,88 @@ test f { parse("") }
         assert_eq!(
             evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &core, &tests, &hooks),
             expected
+        );
+    }
+
+    fn assert_legs_agree(src: &str) -> Vec<CanonicalOutcome> {
+        let core = crate::lang::elaborate_spec(src).expect("grammar spec");
+        let tests: Vec<_> = core.tests.iter().collect();
+        let hooks = BTreeMap::new();
+        let expected =
+            evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &hooks);
+        assert_eq!(
+            evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &core, &tests, &hooks),
+            expected
+        );
+        expected
+    }
+
+    #[test]
+    fn unparse_refuses_values_at_the_core_eval_depth_bound() {
+        let outcomes = assert_legs_agree(
+            r#"
+enum T { Leaf, Wrap(T) }
+enum L { Nil, Node(List<L>) }
+tokens Lex { Ws: Str = "[ ]+", }
+grammar TG: Lex <-> T { T { "x" <-> T::Leaf; "!" t:T <-> T::Wrap(t); } }
+grammar LG: Lex <-> L { L { "n" <-> L::Nil; "[" xs:L* "]" <-> L::Node(xs); } }
+#[decreases(n)] fn wrap(n: Int, t: T) -> T requires n >= 0 { if n == 0 { t } else { wrap(n - 1, T::Wrap(t)) } }
+#[decreases(n)] fn node(n: Int, t: L) -> L requires n >= 0 { if n == 0 { t } else { node(n - 1, L::Node([t])) } }
+test t_ok { Str::len(TG_unparse(wrap(255, T::Leaf))) }
+test t_deep { Str::len(TG_unparse(wrap(256, T::Leaf))) }
+test l_ok { Str::len(LG_unparse(node(255, L::Nil))) }
+test l_deep { Str::len(LG_unparse(node(256, L::Nil))) }
+"#,
+        );
+        for (outcome, finishes) in outcomes.iter().zip([true, false, true, false]) {
+            assert_eq!(
+                matches!(outcome, CanonicalOutcome::Finished { .. }),
+                finishes,
+                "{outcomes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_literals_are_never_scanned() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+enum E { A, B }
+tokens Lex { Ws: Str = "[ ]+", }
+grammar G: Lex <-> E { E { "" "a" <-> E::A; "b" <-> E::B; } }
+fn parse(s: Str) -> Option<E> { G_parse_str(s) }
+"#,
+        )
+        .expect("empty literal");
+        let lib = crate::lang::backend::native::emit_runner_lib(&core);
+        assert!(lib.contains("(\"a\", true, "), "{lib}");
+        assert!(!lib.contains("(\"\", false, "), "{lib}");
+    }
+
+    #[test]
+    fn bracket_rule_without_a_bound_slot_rejects_the_reduction() {
+        let core = crate::lang::elaborate_spec(
+            &EXPR_SPEC.replace(r#""(" e:Expr ")" <-> e;"#, r#""(" e:Expr ")" <-> missing;"#),
+        )
+        .expect("unbound grouping rule");
+        let lib = crate::lang::backend::native::emit_runner_lib(&core);
+        assert!(!lib.contains(", 3, __ch[0].clone())"), "{lib}");
+        let tests: Vec<_> = core
+            .tests
+            .iter()
+            .filter(|test| test.name == "a" || test.name == "b")
+            .collect();
+        let hooks = BTreeMap::new();
+        let native = evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &core, &tests, &hooks);
+        assert_eq!(
+            native,
+            evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &hooks)
+        );
+        assert!(
+            native.iter().all(
+                |outcome| matches!(outcome, CanonicalOutcome::Finished { value } if value == "none")
+            ),
+            "{native:?}"
         );
     }
 }

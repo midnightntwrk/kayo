@@ -18,6 +18,27 @@ struct RawKayoManifest {
     grammar: Vec<RawKayoGrammarDecl>,
     #[serde(default)]
     dependencies: BTreeMap<String, RawDepSpec>,
+    #[serde(default)]
+    ide: Option<RawIdeSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIdeSection {
+    #[serde(default)]
+    entry: Option<PathBuf>,
+    #[serde(default)]
+    grammar: Option<String>,
+    #[serde(default)]
+    extensions: Vec<String>,
+    #[serde(default)]
+    diag: Option<String>,
+    #[serde(default)]
+    symbols: Option<String>,
+    #[serde(default)]
+    refs: Option<String>,
+    #[serde(default)]
+    hover: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +166,39 @@ pub struct GrammarManifestDecl {
     pub extensions: Vec<String>,
 }
 
+/// Declarative IDE semantic provider configuration (`[ide]` in `kayo.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IdeManifestSpec {
+    /// Optional `grammar <Name>` declared in this package for target documents.
+    pub grammar: Option<String>,
+    /// Target document file extensions (normalized lowercase without leading `.`, e.g. `["toy"]`).
+    pub extensions: Vec<String>,
+    /// Optional World-2 query/function entrypoint returning target diagnostics.
+    pub diag: Option<String>,
+    /// Optional World-2 query/function entrypoint returning target symbols.
+    pub symbols: Option<String>,
+    /// Optional World-2 query/function entrypoint returning target references.
+    pub refs: Option<String>,
+    /// Optional World-2 query/function entrypoint returning target hover information.
+    pub hover: Option<String>,
+}
+
+fn ide_manifest_spec(section: RawIdeSection) -> IdeManifestSpec {
+    IdeManifestSpec {
+        grammar: section.grammar,
+        extensions: section
+            .extensions
+            .into_iter()
+            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect(),
+        diag: section.diag,
+        symbols: section.symbols,
+        refs: section.refs,
+        hover: section.hover,
+    }
+}
+
 /// Parsed `kayo.toml` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KayoManifest {
@@ -156,6 +210,9 @@ pub struct KayoManifest {
     pub edition: Option<String>,
     /// Entry `.kayo` file path relative to the manifest directory.
     pub entry: PathBuf,
+    /// Entry `.kayo` file of the `[ide]` hooks relative to the manifest directory, when the
+    /// package entry does not import them.
+    pub ide_entry: Option<PathBuf>,
     /// Directory containing `kayo.toml`.
     pub root_dir: PathBuf,
     /// External hook bindings (`[hooks.<Name>]`).
@@ -170,6 +227,8 @@ pub struct KayoManifest {
     pub grammars: Vec<GrammarManifestDecl>,
     /// Package dependencies (`[dependencies]`) importable as `import pkg::mod::{..};`.
     pub dependencies: BTreeMap<String, DepSpec>,
+    /// Optional IDE semantic provider configuration (`[ide]`).
+    pub ide: Option<IdeManifestSpec>,
 }
 
 impl KayoManifest {
@@ -274,17 +333,21 @@ impl KayoManifest {
             }
             dependencies.insert(name, spec);
         }
+        let ide_entry = raw.ide.as_ref().and_then(|section| section.entry.clone());
+        let ide = raw.ide.map(ide_manifest_spec);
         Ok(Self {
             name: raw.package.name,
             version: raw.package.version,
             edition: raw.package.edition,
             entry: raw.package.entry,
+            ide_entry,
             root_dir,
             hooks,
             ordered_rules: raw.check.ordered_rules,
             ordered_pairs: raw.check.ordered_pairs,
             grammars,
             dependencies,
+            ide,
         })
     }
 
@@ -336,6 +399,12 @@ impl KayoManifest {
     #[must_use]
     pub fn entry_path(&self) -> PathBuf {
         self.root_dir.join(&self.entry)
+    }
+
+    /// Resolved path to the `.kayo` file that declares or imports the `[ide]` hooks.
+    #[must_use]
+    pub fn ide_entry_path(&self) -> PathBuf {
+        self.root_dir.join(self.ide_entry.as_ref().unwrap_or(&self.entry))
     }
 }
 
@@ -453,6 +522,21 @@ impl KayoWorkspace {
     /// Returns [`WorkspaceError`] on a dependency cycle, a non-`path` source, a package-name
     /// mismatch or conflict, or an unreadable dependency manifest.
     pub fn load(root: KayoManifest) -> Result<Self, WorkspaceError> {
+        Self::load_confined(root, None)
+    }
+
+    /// Same as [`Self::load`], rejecting any dependency directory, manifest, or entry path whose
+    /// canonical path escapes `confined_root` before reading from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] on confinement escape, dependency cycle, non-`path` source,
+    /// package-name mismatch or conflict, or unreadable dependency manifest.
+    pub fn load_confined(
+        root: KayoManifest,
+        confined_root: Option<&Path>,
+    ) -> Result<Self, WorkspaceError> {
+        let canon_confined = confined_root.map(canonical);
         let root_id = import_ident(&root.name);
         let canonical_root = canonical(&root.root_dir);
         let mut ws = Self {
@@ -469,11 +553,16 @@ impl KayoWorkspace {
             },
         );
         let mut stack = vec![root_id.clone()];
-        ws.visit(&root_id, &mut stack)?;
+        ws.visit(&root_id, &mut stack, canon_confined.as_deref())?;
         Ok(ws)
     }
 
-    fn visit(&mut self, id: &str, stack: &mut Vec<String>) -> Result<(), WorkspaceError> {
+    fn visit(
+        &mut self,
+        id: &str,
+        stack: &mut Vec<String>,
+        confined_root: Option<&Path>,
+    ) -> Result<(), WorkspaceError> {
         let Some(pkg) = self.packages.get(id) else {
             return Ok(());
         };
@@ -493,6 +582,10 @@ impl KayoWorkspace {
                         package: manifest.name.clone(),
                         dependency: key.clone(),
                     })?;
+            if let Some(root) = confined_root {
+                check_manifest_path_confined(&dir, root)?;
+                check_manifest_path_confined(&dir.join("kayo.toml"), root)?;
+            }
             let canonical_root = canonical(&dir);
             if let Some(existing) = self.packages.get(&dep) {
                 if existing.canonical_root != canonical_root {
@@ -504,6 +597,9 @@ impl KayoWorkspace {
                 }
             } else {
                 let dep_manifest = KayoManifest::load(&dir).map_err(WorkspaceError::Manifest)?;
+                if let Some(root) = confined_root {
+                    check_manifest_path_confined(&dep_manifest.entry_path(), root)?;
+                }
                 if import_ident(&dep_manifest.name) != dep {
                     return Err(WorkspaceError::NameMismatch {
                         dependency: key.clone(),
@@ -527,7 +623,7 @@ impl KayoWorkspace {
                 continue;
             }
             stack.push(dep.clone());
-            self.visit(&dep, stack)?;
+            self.visit(&dep, stack, confined_root)?;
             stack.pop();
         }
         if !self.order.iter().any(|p| p == id) {
@@ -547,6 +643,26 @@ impl KayoWorkspace {
 
 fn canonical(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+fn check_manifest_path_confined(path: &Path, canon_root: &Path) -> Result<(), WorkspaceError> {
+    let canon = std::fs::canonicalize(path).map_err(|e| {
+        WorkspaceError::Manifest(LangError::Io {
+            context: path.display().to_string(),
+            detail: e.to_string(),
+        })
+    })?;
+    if !canon.starts_with(canon_root) {
+        return Err(WorkspaceError::Manifest(LangError::refusal(
+            crate::lang::WORKSPACE_ROOT_ESCAPE_CODE,
+            crate::lang::span::Span::new(0, 0, 1, 1),
+            format!(
+                "path `{}` escapes configured `--workspace-root`",
+                path.display()
+            ),
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -701,5 +817,63 @@ mod tests {
         let lang = err.into_lang_error(crate::lang::span::Span::default());
         assert_eq!(lang.refusal_code(), Some("import-cycle"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_ide_section_and_rejects_unknown_fields() {
+        let m = KayoManifest::parse(
+            "[package]\nname = \"toy\"\nentry = \"main.kayo\"\n\n\
+             [ide]\ngrammar = \"ToyLang\"\nextensions = [\".TOY\", \" toy2 \", \"\"]\n\
+             diag = \"ide_diag\"\nsymbols = \"ide_symbols\"\nrefs = \"ide_refs\"\n\
+             hover = \"ide_hover\"\n",
+            PathBuf::from("/ws/toy"),
+        )
+        .expect("manifest with [ide]");
+        assert_eq!(
+            m.ide,
+            Some(IdeManifestSpec {
+                grammar: Some("ToyLang".to_owned()),
+                extensions: vec!["toy".to_owned(), "toy2".to_owned()],
+                diag: Some("ide_diag".to_owned()),
+                symbols: Some("ide_symbols".to_owned()),
+                refs: Some("ide_refs".to_owned()),
+                hover: Some("ide_hover".to_owned()),
+            })
+        );
+
+        let minimal = KayoManifest::parse(
+            "[package]\nname = \"isa\"\nentry = \"main.kayo\"\n\n\
+             [ide]\ndiag = \"isa_diag\"\n",
+            PathBuf::from("/ws/isa"),
+        )
+        .expect("minimal [ide]");
+        assert_eq!(
+            minimal.ide,
+            Some(IdeManifestSpec {
+                grammar: None,
+                extensions: Vec::new(),
+                diag: Some("isa_diag".to_owned()),
+                symbols: None,
+                refs: None,
+                hover: None,
+            })
+        );
+
+        let absent = KayoManifest::parse(
+            "[package]\nname = \"plain\"\nentry = \"main.kayo\"\n",
+            PathBuf::from("/ws/plain"),
+        )
+        .expect("manifest without [ide]");
+        assert_eq!(absent.ide, None);
+
+        assert!(
+            KayoManifest::parse(
+                "[package]\nname = \"bad\"\nentry = \"main.kayo\"\n\n\
+                 [ide]\nunknown_key = \"x\"\n",
+                PathBuf::from("/ws/bad"),
+            )
+            .is_err(),
+            "unknown [ide] fields must be rejected"
+        );
     }
 }

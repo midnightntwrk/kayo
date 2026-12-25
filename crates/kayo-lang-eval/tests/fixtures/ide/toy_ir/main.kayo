@@ -1,0 +1,221 @@
+pub struct LocalDiag {
+    span: Span,
+    message: Str,
+    severity: Str,
+}
+
+pub struct LocalSymbol {
+    name: Str,
+    kind: Str,
+    span: Span,
+}
+
+pub struct LocalRef {
+    use_span: Span,
+    def_span: Span,
+    name: Str,
+}
+
+pub struct LocalHover {
+    markdown: Str,
+    span: Span,
+}
+
+pub enum IrInst {
+    Const(Str, Int),
+    Add(Str, Str, Str),
+    Ret(Str),
+}
+
+pub enum IrBlock {
+    Block(Str, List<IrInst>),
+}
+
+tokens IrLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Num: Int = "[0-9]+",
+    Reg: Str = "%[a-zA-Z_][a-zA-Z0-9_]*",
+    Label: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+pub grammar ToyIr: IrLex <-> IrBlock {
+    IrBlock {
+        "block" Label(name) "{" insts:IrInst* "}" <-> IrBlock::Block(name, insts);
+    }
+
+    IrInst {
+        Reg(dst) "=" "const" Num(n) ";" <-> IrInst::Const(dst, n);
+        Reg(dst) "=" "add" Reg(lhs) "," Reg(rhs) ";" <-> IrInst::Add(dst, lhs, rhs);
+        "ret" Reg(val) ";" <-> IrInst::Ret(val);
+    }
+}
+
+fn check_reg(reg: Str, sp: Span, defs: Map<Str, Span>) -> List<LocalDiag> {
+    if Map::contains(defs, reg) {
+        []
+    } else {
+        [new LocalDiag {
+            span: sp,
+            message: "use of undefined register " ++ reg,
+            severity: "error",
+        }]
+    }
+}
+
+pub query ir_diag(block: IrBlock) -> List<LocalDiag> {
+    match block {
+        IrBlock::Block(_, insts) => {
+            let state = List::fold(insts, (Map::empty(), []), |acc, inst| {
+                let (defs, diags) = acc;
+                let sp = span_of(inst);
+                match inst {
+                    IrInst::Const(dst, _) => {
+                        let dup = if Map::contains(defs, dst) {
+                            [new LocalDiag {
+                                span: sp,
+                                message: "duplicate SSA definition of " ++ dst,
+                                severity: "error",
+                            }]
+                        } else {
+                            []
+                        };
+                        (Map::insert(defs, dst, sp), List::concat(diags, dup))
+                    },
+                    IrInst::Add(dst, lhs, rhs) => {
+                        let use_diags = List::concat(check_reg(lhs, sp, defs), check_reg(rhs, sp, defs));
+                        let dup = if Map::contains(defs, dst) {
+                            [new LocalDiag {
+                                span: sp,
+                                message: "duplicate SSA definition of " ++ dst,
+                                severity: "error",
+                            }]
+                        } else {
+                            []
+                        };
+                        (Map::insert(defs, dst, sp), List::concat(List::concat(diags, use_diags), dup))
+                    },
+                    IrInst::Ret(val) => (defs, List::concat(diags, check_reg(val, sp, defs))),
+                }
+            });
+            state.1
+        },
+    }
+}
+
+pub query ir_symbols(block: IrBlock) -> List<LocalSymbol> {
+    let block_span = span_of(block);
+    match block {
+        IrBlock::Block(name, insts) => {
+            let init = [new LocalSymbol {
+                name: name,
+                kind: "block",
+                span: block_span,
+            }];
+            List::fold(insts, init, |acc, inst| {
+                let sp = span_of(inst);
+                match inst {
+                    IrInst::Const(dst, _) => List::push(acc, new LocalSymbol {
+                        name: dst,
+                        kind: "register",
+                        span: sp,
+                    }),
+                    IrInst::Add(dst, _, _) => List::push(acc, new LocalSymbol {
+                        name: dst,
+                        kind: "register",
+                        span: sp,
+                    }),
+                    IrInst::Ret(_) => acc,
+                }
+            })
+        },
+    }
+}
+
+fn reg_ref(reg: Str, use_sp: Span, defs: Map<Str, Span>) -> List<LocalRef> {
+    match Map::get(defs, reg) {
+        Option::Some(def_sp) => [new LocalRef {
+            use_span: use_sp,
+            def_span: def_sp,
+            name: reg,
+        }],
+        Option::None => [],
+    }
+}
+
+pub query ir_refs(block: IrBlock) -> List<LocalRef> {
+    match block {
+        IrBlock::Block(_, insts) => {
+            let state = List::fold(insts, (Map::empty(), []), |acc, inst| {
+                let (defs, refs) = acc;
+                let sp = span_of(inst);
+                match inst {
+                    IrInst::Const(dst, _) => (Map::insert(defs, dst, sp), refs),
+                    IrInst::Add(dst, lhs, rhs) => {
+                        let next_refs = List::concat(List::concat(refs, reg_ref(lhs, sp, defs)), reg_ref(rhs, sp, defs));
+                        (Map::insert(defs, dst, sp), next_refs)
+                    },
+                    IrInst::Ret(val) => (defs, List::concat(refs, reg_ref(val, sp, defs))),
+                }
+            });
+            state.1
+        },
+    }
+}
+
+pub query ir_hover(block: IrBlock, line: U64, _col: U64) -> Option<LocalHover> {
+    let blk_sp = span_of(block);
+    match block {
+        IrBlock::Block(name, insts) => {
+            let inst_hit = List::fold(insts, Option::None, |found, inst| match found {
+                Option::Some(_) => found,
+                Option::None => {
+                    let sp = span_of(inst);
+                    if sp.line == line {
+                        match inst {
+                            IrInst::Const(dst, _) => Option::Some(new LocalHover {
+                                markdown: "```tir\n" ++ dst ++ " = const\n```",
+                                span: sp,
+                            }),
+                            IrInst::Add(dst, _, _) => Option::Some(new LocalHover {
+                                markdown: "```tir\n" ++ dst ++ " = add\n```",
+                                span: sp,
+                            }),
+                            IrInst::Ret(val) => Option::Some(new LocalHover {
+                                markdown: "```tir\nret " ++ val ++ "\n```",
+                                span: sp,
+                            }),
+                        }
+                    } else {
+                        Option::None
+                    }
+                },
+            });
+            match inst_hit {
+                Option::Some(_) => inst_hit,
+                Option::None => if blk_sp.line == line || blk_sp.line == 0 {
+                    Option::Some(new LocalHover {
+                        markdown: "```tir\nblock " ++ name ++ "\n```",
+                        span: blk_sp,
+                    })
+                } else {
+                    Option::None
+                },
+            }
+        },
+    }
+}
+
+test smoke_toy_ir {
+    match ToyIr_parse_cst("block entry {\n  %a = const 1;\n  %b = add %a, %missing;\n  ret %b;\n}\n") {
+        Option::Some(cst) => {
+            let blk = cst.ast;
+            assert(span_of(blk).line == 1);
+            assert(List::len(ir_diag(blk)) == 1);
+            assert(List::len(ir_symbols(blk)) == 3);
+            assert(List::len(ir_refs(blk)) == 2);
+            assert(ir_hover(blk, 1, 1) is Option::Some(_))
+        },
+        Option::None => assert(false),
+    }
+}

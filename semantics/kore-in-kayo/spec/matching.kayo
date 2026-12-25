@@ -1,10 +1,12 @@
-import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
+import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
 import theory::{Coll, Theory, bind_sort, ctors_rigid, edge_image, has_vars, head_key, replace_vars, var_key};
 import values::{apart, coll_items, covered_equal, dv_domain, family_apart, has_kore_sort, is_coll_ctor, linked_cast, same_value};
 import overload::{cast_up, common_parent, linked, raised, sorts_of, touches};
 import builtins_int::{int_literal, int_tdiv};
 import signature::{has, has_attr, lit_body};
-import builtins_coll::{write_coll};
+import builtins_coll::{list_count, write_coll};
+import builtins_rangemap::{apart_keys};
+import builtins_token::{buffer_text};
 import builtins_float::{float_literal_meets, float_sort, pins_float_args};
 
 pub struct Env {
@@ -59,54 +61,11 @@ fn bind(env: Env, key: Str, t: KorePattern) -> Option<Env> {
     }
 }
 
-pub partial fn match_pat(edges: List<(KoreSort, KoreSort)>, env: Env, p: KorePattern, t: KorePattern) -> Option<Env> {
-    match p {
+fn bind_frame(env: Env, frame: KorePattern, t: KorePattern) -> Option<Env> {
+    match frame {
         KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => bind(env, var_key(n, s), t),
-        KorePattern::SetVar(KoreSetVar::SetVar(n, s)) => bind(env, var_key(n, s), t),
-        KorePattern::Top(_) => Option::Some(env),
-        KorePattern::And(_, xs) => List::fold(xs, Option::Some(env), |acc, x| match acc {
-            Option::Some(e) => match_pat(edges, e, x, t),
-            Option::None => Option::None,
-        }),
-        KorePattern::App(KoreApp::App(f, ss, ps)) => match t {
-            KorePattern::App(KoreApp::App(g, ts, qs)) => if f == g && List::len(ps) == List::len(qs) && List::len(ss) == List::len(ts) {
-                match match_sorts(env, ss, ts) {
-                    Option::Some(e) => match_args(edges, e, ps, qs),
-                    Option::None => match match_injection(edges, f, ss, ps, ts, qs) {
-                        Option::Some((x, y)) => match_pat(edges, env, x, y),
-                        Option::None => Option::None,
-                    },
-                }
-            } else {
-                Option::None
-            },
-            _ => Option::None,
-        },
-        KorePattern::Dv(s, v) => match t {
-            KorePattern::Dv(u, w) => if v == w {
-                match_sort(env, s, u)
-            } else {
-                Option::None
-            },
-            _ => Option::None,
-        },
-        _ => if p == t {
-            Option::Some(env)
-        } else {
-            Option::None
-        },
+        _ => Option::None,
     }
-}
-
-pub partial fn match_args(edges: List<(KoreSort, KoreSort)>, env: Env, ps: List<KorePattern>, qs: List<KorePattern>) -> Option<Env> {
-    let (out, _) = List::fold(ps, (Option::Some(env), qs), |(acc, rest), p| match acc {
-        Option::None => (Option::None, []),
-        Option::Some(e) => match rest {
-            [q, more @ ..] => (match_pat(edges, e, p, q), more),
-            [] => (Option::None, []),
-        },
-    });
-    out
 }
 
 fn match_injection(edges: List<(KoreSort, KoreSort)>, f: Str, ss: List<KoreSort>, ps: List<KorePattern>, ts: List<KoreSort>, qs: List<KorePattern>) -> Option<(KorePattern, KorePattern)> {
@@ -175,8 +134,19 @@ partial fn hooked_call(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
+fn both_differ<T>(a: Option<T>, b: Option<T>) -> Bool {
+    match (a, b) {
+        (Option::Some(x), Option::Some(y)) => x != y,
+        _ => false,
+    }
+}
+
+fn hooks_part(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
+    !has_vars(p) && !has_vars(t) && (both_differ(list_count(th, p), list_count(th, t)) || both_differ(buffer_text(th, p), buffer_text(th, t)) || apart_keys(th, p, t))
+}
+
 fn unmet(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
-    if apart(th, p, t) || hooked_call(th, p) || hooked_call(th, t) {
+    if apart(th, p, t) || hooks_part(th, p, t) {
         none_matched()
     } else {
         doubted(env)
@@ -320,11 +290,7 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
                 } else {
                     unmet(th, env, p, t)
                 },
-                _ => if hooked_call(th, t) {
-                    none_matched()
-                } else {
-                    doubted(env)
-                },
+                _ => doubted(env),
             },
         },
         KorePattern::And(_, xs) => List::fold(xs, Matches::Envs([env]), |acc, x| match acc {
@@ -339,7 +305,7 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
         }),
         KorePattern::Dv(s, v) => if th.float_on && float_sort(th, s) {
             match (float_literal_meets(th, v, t), t) {
-                (Option::Some(true), KorePattern::Dv(u, _)) => match match_pat(th.subsorts, env, p, KorePattern::Dv(u, v)) {
+                (Option::Some(true), KorePattern::Dv(u, _)) => match match_sort(env, s, u) {
                     Option::Some(e) => Matches::Envs([e]),
                     Option::None => none_matched(),
                 },
@@ -356,7 +322,7 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
                 match same_value(th, old, t) {
                     Option::Some(true) => Matches::Envs([env]),
                     Option::Some(false) => none_matched(),
-                    Option::None => if hooked_call(th, old) || hooked_call(th, t) || has_colls(th, old) {
+                    Option::None => if hooks_part(th, old, t) || has_colls(th, old) {
                         none_matched()
                     } else {
                         doubted(env)
@@ -627,11 +593,7 @@ fn match_literal(th: Theory, env: Env, s: KoreSort, v: Str, t: KorePattern) -> M
                 }
             },
         },
-        _ => if hooked_call(th, t) {
-            none_matched()
-        } else {
-            doubted(env)
-        },
+        _ => doubted(env),
     }
 }
 
@@ -743,7 +705,7 @@ partial fn match_seq(th: Theory, env: Env, c: Coll, pis: List<KorePattern>, vis:
 }
 
 partial fn seq_frame(th: Theory, env: Env, c: Coll, frame: KorePattern, rest: List<KorePattern>, vis: List<KorePattern>, k: Int) -> Matches {
-    match match_pat(th.subsorts, env, frame, write_coll(c, List::take(vis, Int::to_u64(k)))) {
+    match bind_frame(env, frame, write_coll(c, List::take(vis, Int::to_u64(k)))) {
         Option::Some(e) => match_seq(th, e, c, rest, List::drop(vis, Int::to_u64(k))),
         Option::None => none_matched(),
     }
@@ -798,11 +760,11 @@ partial fn assign_frames(th: Theory, env: Env, c: Coll, frames: List<KorePattern
         } else {
             none_matched()
         },
-        [f] => match match_pat(th.subsorts, env, f, write_coll(c, vis)) {
+        [f] => match bind_frame(env, f, write_coll(c, vis)) {
             Option::Some(e) => Matches::Envs([e]),
             Option::None => none_matched(),
         },
-        [f, fr @ ..] => List::fold(splits(vis), none_matched(), |acc, (mine, others)| match match_pat(th.subsorts, env, f, write_coll(c, mine)) {
+        [f, fr @ ..] => List::fold(splits(vis), none_matched(), |acc, (mine, others)| match bind_frame(env, f, write_coll(c, mine)) {
             Option::Some(e) => join_matches(acc, assign_frames(th, e, c, fr, others)),
             Option::None => acc,
         }),

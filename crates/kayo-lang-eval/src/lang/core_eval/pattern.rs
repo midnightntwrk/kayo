@@ -7,6 +7,7 @@
 use super::expr::{eval_expr, resolve_quantified_list};
 use super::stdlib::val_eq;
 use super::{Env, EvalFlow, Val, World};
+use crate::lang::val::StructVal;
 use crate::lang::core_ir::IntWidth;
 use crate::lang::core_ir::{BitField, FieldPat, Pat, QueryClause};
 use crate::lang::u256::KayoU256;
@@ -67,11 +68,44 @@ pub(super) fn match_into(
 }
 
 fn child_node(w: Option<&World<'_>>, node_id: Option<u64>, idx: usize) -> Option<u64> {
+    w?.child_node_id(node_id, idx)
+}
+
+fn field_node(w: Option<&World<'_>>, node_id: Option<u64>, field: &str) -> Option<u64> {
+    w?.field_node_id(node_id, field)
+}
+
+fn slice_tail_node(w: Option<&World<'_>>, node_id: Option<u64>) -> Option<u64> {
     let (w, nid) = (w?, node_id?);
-    w.cst_nodes
-        .borrow()
-        .get(&nid)
-        .and_then(|n| n.children.get(idx).copied())
+    let (children_arc, next_offset, first_nz, last_nz) = {
+        let nodes = w.cst_nodes.borrow();
+        let node = nodes.get(&nid)?;
+        let slice = node.child_slice();
+        if slice.len() <= 1 {
+            return None;
+        }
+        let rem = &slice[1..];
+        let first_nz = rem.iter().copied().find(|&id| id != 0)?;
+        let last_nz = rem
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| id != 0)
+            .unwrap_or(first_nz);
+        (
+            std::sync::Arc::clone(&node.children),
+            node.children_offset + 1,
+            first_nz,
+            last_nz,
+        )
+    };
+    let span = w.merged_span([first_nz, last_nz]);
+    Some(w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+        span,
+        children: children_arc,
+        children_offset: next_offset,
+        fields: BTreeMap::new(),
+    }))
 }
 
 fn match_rec(
@@ -96,7 +130,7 @@ fn match_rec(
             x.to_bits() == *bits
         }
         (Pat::Bool(b1), Val::Bool(b2)) => *b1 == *b2,
-        (Pat::Str(s1), Val::Str(s2)) => s1 == s2,
+        (Pat::Str(s1), Val::Str(s2)) => *s1 == **s2,
         (Pat::Bind(x), v) => {
             scope.bind(env, x.id, v.clone(), node_id);
             true
@@ -127,12 +161,15 @@ fn match_rec(
                 args: ps,
                 ..
             },
-            Val::Ctor(e2, v2, vs),
-        ) if e1 == e2 && v1 == v2 && ps.len() == vs.len() => ps
-            .iter()
-            .zip(vs)
-            .enumerate()
-            .all(|(idx, (p, v))| match_rec(p, v, env, scope, child_node(w, node_id, idx), w)),
+            Val::Ctor(cv),
+        ) if e1 == &cv.enum_name && v1 == &cv.variant && ps.len() == cv.args.len() => {
+            let vs = &cv.args;
+            ps
+                .iter()
+                .zip(vs)
+                .enumerate()
+                .all(|(idx, (p, v))| match_rec(p, v, env, scope, child_node(w, node_id, idx), w))
+        }
         (
             Pat::CtorStruct {
                 enum_name: e1,
@@ -140,24 +177,33 @@ fn match_rec(
                 fields: fps,
                 ..
             },
-            Val::CtorStruct(e2, v2, map),
-        ) if e1 == e2 && v1 == v2 => match_field_pats(fps, map, env, scope),
+            Val::CtorStruct(csv),
+        ) if e1 == &csv.enum_name && v1 == &csv.variant => {
+            let map = &csv.fields;
+            match_field_pats_with_origin(fps, map, env, scope, node_id, w, None)
+        }
         (
             Pat::Struct {
                 name: opt_name,
                 fields: fps,
                 ..
             },
-            Val::Struct(s2, map),
-        ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_field_pats(fps, map, env, scope),
+            Val::Struct(sv),
+        ) if opt_name.as_deref().is_none_or(|n| *n == sv.name) => {
+            let StructVal { name: s2, fields: map } = &**sv;
+            match_field_pats_with_origin(fps, map, env, scope, node_id, w, Some(s2.as_str()))
+        }
         (Pat::Bits(bfs), v @ (Val::Int(..) | Val::U256(_))) => match_bits_pat(bfs, v, env, scope),
         (Pat::ListEmpty, Val::List(vs)) => vs.is_empty(),
         (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => {
             match_rec(p, &vs[0], env, scope, child_node(w, node_id, 0), w)
         }
         (Pat::ListCons { head, tail, .. }, Val::List(vs)) if !vs.is_empty() => {
-            match_rec(head, &vs[0], env, scope, child_node(w, node_id, 0), w)
-                && match_rec(tail, &Val::List(vs.tail_from(1)), env, scope, None, w)
+            if !match_rec(head, &vs[0], env, scope, child_node(w, node_id, 0), w) {
+                return false;
+            }
+            let tail_nid = slice_tail_node(w, node_id);
+            match_rec(tail, &Val::List(vs.tail_from(1)), env, scope, tail_nid, w)
         }
         _ => false,
     }
@@ -246,16 +292,38 @@ pub(super) fn match_field_pats(
     env: &mut Env,
     scope: Scope,
 ) -> bool {
+    match_field_pats_with_origin(fps, map, env, scope, None, None, None)
+}
+
+fn match_field_pats_with_origin(
+    fps: &[FieldPat],
+    map: &BTreeMap<String, Val>,
+    env: &mut Env,
+    scope: Scope,
+    node_id: Option<u64>,
+    w: Option<&World<'_>>,
+    struct_name: Option<&str>,
+) -> bool {
     for fp in fps {
         let ok = match fp {
             FieldPat::Rest => true,
-            FieldPat::Named(f, p) => map
-                .get(f)
-                .is_some_and(|v| match_rec(p, v, env, scope, None, None)),
-            FieldPat::Shorthand(f) => map.get(&f.name_hint).is_some_and(|v| {
-                scope.bind(env, f.id, v.clone(), None);
-                true
-            }),
+            FieldPat::Named(f, p) => {
+                let fnid = field_node(w, node_id, f)
+                    .or_else(|| (struct_name == Some("Cst") && f == "ast").then_some(node_id).flatten());
+                map.get(f)
+                    .is_some_and(|v| match_rec(p, v, env, scope, fnid, w))
+            }
+            FieldPat::Shorthand(f) => {
+                let fnid = field_node(w, node_id, &f.name_hint).or_else(|| {
+                    (struct_name == Some("Cst") && f.name_hint == "ast")
+                        .then_some(node_id)
+                        .flatten()
+                });
+                map.get(&f.name_hint).is_some_and(|v| {
+                    scope.bind(env, f.id, v.clone(), fnid);
+                    true
+                })
+            }
         };
         if !ok {
             return false;
@@ -293,9 +361,22 @@ pub(super) fn eval_query_clauses(
                     EvalFlow::Ok(_) => return QueryClauseFlow::Failed,
                     other => return QueryClauseFlow::Abort(other),
                 };
-                for el in &elems {
+                let elem_nids: Vec<Option<u64>> = env
+                    .get_node_id(list_id.id)
+                    .and_then(|nid| {
+                        w.cst_nodes.borrow().get(&nid).map(|n| {
+                            n.child_slice()
+                                .iter()
+                                .map(|&id| (id != 0).then_some(id))
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default();
+                for (idx, el) in elems.iter().enumerate() {
+                    let el_nid = elem_nids.get(idx).copied().flatten();
+                    w.last_node_id.set(None);
                     let res = env.scoped(|env| {
-                        env.insert(var.id, el.clone());
+                        env.insert_with_node(var.id, el.clone(), el_nid);
                         eval_expr(pred, w, env)
                     });
                     match res {
@@ -305,14 +386,18 @@ pub(super) fn eval_query_clauses(
                     }
                 }
             }
-            QueryClause::Let(p, e) => match eval_expr(e, w, env) {
-                EvalFlow::Ok(v) => {
-                    if !match_into(p, &v, env, Scope::All, None, None) {
-                        return QueryClauseFlow::Failed;
+            QueryClause::Let(p, e) => {
+                w.last_node_id.set(None);
+                match eval_expr(e, w, env) {
+                    EvalFlow::Ok(v) => {
+                        let nid = w.last_node_id.get();
+                        if !match_into(p, &v, env, Scope::All, nid, Some(w)) {
+                            return QueryClauseFlow::Failed;
+                        }
                     }
+                    other => return QueryClauseFlow::Abort(other),
                 }
-                other => return QueryClauseFlow::Abort(other),
-            },
+            }
         }
     }
     QueryClauseFlow::Matched
@@ -448,5 +533,160 @@ mod tests {
                 EvalOutcome::Finished(Val::Bool(false)),
             ]
         );
+    }
+
+    #[test]
+    fn origin_struct_and_ctor_struct_patterns_lookup_cst_fields() {
+        use super::super::function_world;
+        use crate::lang::core_ir::FieldPat;
+        use crate::lang::cst::{CstSpanNode, NodeSpan};
+        use std::collections::BTreeMap;
+
+        let core = crate::lang::elaborate_spec("test t { 1 }").expect("valid spec");
+        let w = function_world(&core, &BTreeMap::new());
+
+        let left_id = w.alloc_cst_node(CstSpanNode::new(
+            NodeSpan {
+                start: 1,
+                end: 4,
+                line: 1,
+                col: 2,
+            },
+            Vec::new(),
+            BTreeMap::new(),
+        ));
+        let right_id = w.alloc_cst_node(CstSpanNode::new(
+            NodeSpan {
+                start: 7,
+                end: 11,
+                line: 1,
+                col: 8,
+            },
+            Vec::new(),
+            BTreeMap::new(),
+        ));
+        let mut fields = BTreeMap::new();
+        fields.insert("left".to_owned(), left_id);
+        fields.insert("right".to_owned(), right_id);
+        let parent_id = w.alloc_cst_node(CstSpanNode::new(
+            NodeSpan {
+                start: 1,
+                end: 11,
+                line: 1,
+                col: 2,
+            },
+            vec![left_id, right_id],
+            fields,
+        ));
+
+        let mut val_map = BTreeMap::new();
+        val_map.insert("left".to_owned(), Val::Z(10.into()));
+        val_map.insert("right".to_owned(), Val::Z(20.into()));
+
+        let struct_pat = Pat::Struct {
+            name: Some("Pair".to_owned()),
+            fields: vec![
+                FieldPat::Shorthand(VarId {
+                    id: 0,
+                    name_hint: "left".to_owned(),
+                }),
+                FieldPat::Named("right".to_owned(), Pat::Bind(var(1))),
+            ],
+        };
+        let mut env = Env::new();
+        assert!(match_into(
+            &struct_pat,
+            &Val::structure("Pair", val_map.clone()),
+            &mut env,
+            Scope::All,
+            Some(parent_id),
+            Some(&w),
+        ));
+        assert_eq!(env.get_node_id(0), Some(left_id));
+        assert_eq!(env.get_node_id(1), Some(right_id));
+
+        let ctor_pat = Pat::CtorStruct {
+            enum_name: "E".to_owned(),
+            owner: crate::lang::core_ir::CtorOwner::Enum,
+            variant: "Pair".to_owned(),
+            fields: vec![
+                FieldPat::Named("left".to_owned(), Pat::Bind(var(2))),
+                FieldPat::Shorthand(VarId {
+                    id: 3,
+                    name_hint: "right".to_owned(),
+                }),
+            ],
+        };
+        assert!(match_into(
+            &ctor_pat,
+            &Val::ctor_struct("E", "Pair", val_map),
+            &mut env,
+            Scope::All,
+            Some(parent_id),
+            Some(&w),
+        ));
+        assert_eq!(env.get_node_id(2), Some(left_id));
+        assert_eq!(env.get_node_id(3), Some(right_id));
+    }
+
+    #[test]
+    fn list_tail_span_rule_is_consistent_above_and_below_eight_elements() {
+        use super::super::function_world;
+        use super::slice_tail_node;
+        use crate::lang::cst::{CstSpanNode, NodeSpan};
+        use std::collections::BTreeMap;
+
+        let core = crate::lang::elaborate_spec("test t { 1 }").expect("valid spec");
+        let w = function_world(&core, &BTreeMap::new());
+
+        let mk_span = |start: usize, end: usize| NodeSpan {
+            start,
+            end,
+            line: 1,
+            col: start + 1,
+        };
+
+        // Helper that builds a list whose middle element has an out-of-order span `[0..100]`,
+        // while the first tail element is `[10..15]` and the last tail element is `[20..25]`.
+        let run_case = |middle_count: usize| -> (usize, usize) {
+            let head = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(0, 5),
+                Vec::new(),
+                BTreeMap::new(),
+            ));
+            let first_tail = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(10, 15),
+                Vec::new(),
+                BTreeMap::new(),
+            ));
+            let mut kids = vec![head, first_tail];
+            for _ in 0..middle_count {
+                kids.push(w.alloc_cst_node(CstSpanNode::new(
+                    mk_span(0, 100),
+                    Vec::new(),
+                    BTreeMap::new(),
+                )));
+            }
+            let last_tail = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(20, 25),
+                Vec::new(),
+                BTreeMap::new(),
+            ));
+            kids.push(last_tail);
+            let list_nid = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(0, 100),
+                kids,
+                BTreeMap::new(),
+            ));
+            let tail_nid = slice_tail_node(Some(&w), Some(list_nid)).expect("tail node");
+            let nodes = w.cst_nodes.borrow();
+            let sp = nodes[&tail_nid].span;
+            (sp.start, sp.end)
+        };
+
+        // Both short tail (rem_len = 3 <= 8) and long tail (rem_len = 12 > 8) must agree.
+        assert_eq!(run_case(1), (10, 25));
+        assert_eq!(run_case(10), (10, 25));
+        assert_eq!(run_case(1), run_case(10));
     }
 }

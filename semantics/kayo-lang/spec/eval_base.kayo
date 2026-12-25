@@ -1094,6 +1094,7 @@ pub struct ObjGrammar {
     lits: Set<Str>,
     highlight_lits: Set<Str>,
     lit_list: List<Str>,
+    lr: Result<LrTable, Str>,
 }
 
 pub enum LrAction {
@@ -1620,7 +1621,7 @@ pub fn seal_obj_grammar(g_src: Str, g_ast: Str, ds: List<KGrammarItemDecl>, tok_
     let aug = mk_helper_rule("#START", [CfgSym::Nt(start_nt)], CfgAction::Pass(0));
     let (rules, helper_nts, tok_prec, lits, hl_lits, lit_list) = lower_all_obj_rules(raw_rls, pmap, tok_names, [aug], Set::empty(), [], Map::empty(), Set::empty(), Set::empty(), []);
     let (base_rules_by_nt, lr_rules_by_nt) = partition_obj_rules(rules, nt_params, Map::empty(), Map::empty());
-    new ObjGrammar {
+    let g0 = new ObjGrammar {
         start_nt: start_nt,
         toks: toks,
         rules: rules,
@@ -1632,6 +1633,12 @@ pub fn seal_obj_grammar(g_src: Str, g_ast: Str, ds: List<KGrammarItemDecl>, tok_
         lits: lits,
         highlight_lits: hl_lits,
         lit_list: lit_list,
+        lr: Result::Err("guarded grammar"),
+    };
+    if obj_grammar_has_guards(g0) {
+        g0
+    } else {
+        new ObjGrammar { ..g0, lr: build_lr1_table(g0) }
     }
 }
 
@@ -1880,24 +1887,29 @@ partial fn compute_follow_sets(rules: List<CfgRule>, nullable: Set<Str>, firsts:
     }
 }
 
-fn add_lr0_items_for_nt(rules: List<CfgRule>, idx: U64, nt: Str, seen: Set<(U64, U64)>, queue: List<(U64, U64)>) -> (Set<(U64, U64)>, List<(U64, U64)>) {
+fn rule_idxs_by_lhs(rules: List<CfgRule>, idx: U64, acc: Map<Str, List<U64>>) -> Map<Str, List<U64>> {
     match rules {
+        [] => acc,
+        [r, rest @ ..] => rule_idxs_by_lhs(rest, idx + 1, Map::insert(acc, r.lhs, List::push(Map::get_or(acc, r.lhs, []), idx))),
+    }
+}
+
+fn add_lr0_items(idxs: List<U64>, seen: Set<(U64, U64)>, queue: List<(U64, U64)>) -> (Set<(U64, U64)>, List<(U64, U64)>) {
+    match idxs {
         [] => (seen, queue),
-        [r, rest @ ..] => if r.lhs == nt {
+        [idx, rest @ ..] => {
             let it = (idx, 0);
             if Set::contains(seen, it) {
-                add_lr0_items_for_nt(rest, idx + 1, nt, seen, queue)
+                add_lr0_items(rest, seen, queue)
             } else {
-                add_lr0_items_for_nt(rest, idx + 1, nt, Set::insert(seen, it), List::push(queue, it))
+                add_lr0_items(rest, Set::insert(seen, it), List::push(queue, it))
             }
-        } else {
-            add_lr0_items_for_nt(rest, idx + 1, nt, seen, queue)
         },
     }
 }
 
 // Fail closed: running out of fuel with work still queued is an error, never a partial closure.
-partial fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, items: List<(U64, U64)>, rules: List<CfgRule>, fuel: U64) -> Result<(Set<(U64, U64)>, List<(U64, U64)>), Str> {
+partial fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, items: List<(U64, U64)>, rules: List<CfgRule>, by_lhs: Map<Str, List<U64>>, fuel: U64) -> Result<(Set<(U64, U64)>, List<(U64, U64)>), Str> {
     match queue {
         [] => Result::Ok((seen, items)),
         [(ri, dot), rest @ ..] => if fuel == 0 {
@@ -1910,19 +1922,19 @@ partial fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, item
             };
             match next_sym {
                 Option::Some(CfgSym::Nt(b) | CfgSym::SelfNt(b) | CfgSym::NtCall(b, _)) => {
-                    let (seen2, queue2) = add_lr0_items_for_nt(rules, 0, b, seen, rest);
-                    lr0_closure_loop(queue2, seen2, items2, rules, fuel - 1)
+                    let (seen2, queue2) = add_lr0_items(Map::get_or(by_lhs, b, []), seen, rest);
+                    lr0_closure_loop(queue2, seen2, items2, rules, by_lhs, fuel - 1)
                 },
-                _ => lr0_closure_loop(rest, seen, items2, rules, fuel - 1),
+                _ => lr0_closure_loop(rest, seen, items2, rules, by_lhs, fuel - 1),
             }
         },
     }
 }
 
-fn lr0_closure(seed: List<(U64, U64)>, rules: List<CfgRule>) -> Result<(Set<(U64, U64)>, List<(U64, U64)>), Str> {
+fn lr0_closure(seed: List<(U64, U64)>, rules: List<CfgRule>, by_lhs: Map<Str, List<U64>>) -> Result<(Set<(U64, U64)>, List<(U64, U64)>), Str> {
     let seen0 = List::fold(seed, Set::empty(), |s, it| Set::insert(s, it));
     let fuel = List::len(rules) * 16 + 128;
-    lr0_closure_loop(seed, seen0, [], rules, fuel)
+    lr0_closure_loop(seed, seen0, [], rules, by_lhs, fuel)
 }
 
 fn state_outgoing_syms(items: List<(U64, U64)>, rules: List<CfgRule>) -> List<CfgSym> {
@@ -2051,6 +2063,7 @@ partial fn build_lr1_states_loop(
     act: Map<(U64, Str), LrAction>,
     goto_tbl: Map<(U64, Str), U64>,
     rules: List<CfgRule>,
+    by_lhs: Map<Str, List<U64>>,
     follows: Map<Str, List<Str>>,
     tok_prec: Map<Str, (Int, Str)>,
     fuel: U64,
@@ -2074,7 +2087,7 @@ partial fn build_lr1_states_loop(
             } else {
                 let sk = cfg_sym_key(sym);
                 let seed = lr0_goto_seed(cur_items, sk, rules);
-                match lr0_closure(seed, rules) {
+                match lr0_closure(seed, rules, by_lhs) {
                     Result::Err(msg) => (sts, a_map, g_map, msg),
                     Result::Ok((next_set, next_items)) => {
                         let (sts2, next_idx) = match find_state_index(sts, next_set, 0) {
@@ -2092,7 +2105,7 @@ partial fn build_lr1_states_loop(
         if err != "" {
             Result::Err(err)
         } else {
-            build_lr1_states_loop(cursor + 1, states2, act2, goto2, rules, follows, tok_prec, fuel - 1)
+            build_lr1_states_loop(cursor + 1, states2, act2, goto2, rules, by_lhs, follows, tok_prec, fuel - 1)
         }
     }
 }
@@ -2102,10 +2115,11 @@ fn build_lr1_table(g: ObjGrammar) -> Result<LrTable, Str> {
     let (nullable, firsts) = compute_nullable_and_first(g.rules, rounds, Set::empty(), Map::empty());
     let init_follows = Map::insert(Map::empty(), "#START", ["$"]);
     let follows = compute_follow_sets(g.rules, nullable, firsts, rounds, init_follows)?;
-    let init_st = lr0_closure([(0, 0)], g.rules)?;
+    let by_lhs = rule_idxs_by_lhs(g.rules, 0, Map::empty());
+    let init_st = lr0_closure([(0, 0)], g.rules, by_lhs)?;
     // State budget scales with the LR(0) item count (the old fixed 256 silently dropped states).
     let item_count = lr0_item_count(g.rules, 0);
-    build_lr1_states_loop(0, [init_st], Map::empty(), Map::empty(), g.rules, follows, g.tok_prec, item_count * 4 + 256)
+    build_lr1_states_loop(0, [init_st], Map::empty(), Map::empty(), g.rules, by_lhs, follows, g.tok_prec, item_count * 4 + 256)
 }
 
 fn lr0_item_count(rules: List<CfgRule>, acc: U64) -> U64 {
@@ -2227,7 +2241,7 @@ partial fn lr1_parse_loop(tbl: LrTable, g: ObjGrammar, toks: List<Str>, pos: U64
 }
 
 pub fn obj_parse_tokens(g: ObjGrammar, toks: List<Str>) -> Option<KVal> {
-    match build_lr1_table(g) {
+    match g.lr {
         Result::Ok(tbl) => {
             let fuel = (List::len(toks) + 1) * (List::len(g.rules) + 8) + 64;
             lr1_parse_loop(tbl, g, toks, 0, [0], [], fuel)

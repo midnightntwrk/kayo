@@ -4,6 +4,10 @@
 import ast::{
     KBlock,
     KCondExpr,
+    KCrashField,
+    KCrashFields,
+    KCrashRef,
+    KCrashRefs,
     KEffectBind,
     KEffectBinds,
     KExpr,
@@ -42,6 +46,41 @@ pub fn id_list_vec(xs: KIdList) -> List<Str> {
         KIdList::Single(x) => [x],
         KIdList::Cons(x, rest) => List::concat([x], id_list_vec(rest)),
     }
+}
+
+pub fn crash_fields_vec(fs: KCrashFields) -> List<KCrashField> {
+    match fs {
+        KCrashFields::Nil => [],
+        KCrashFields::Single(f) => [f],
+        KCrashFields::Cons(f, rest) => List::concat([f], crash_fields_vec(rest)),
+    }
+}
+
+// `(tape, rule)` of every reference, in source order.
+pub fn crash_refs_vec(rs: KCrashRefs) -> List<(Str, Str)> {
+    let refs = match rs {
+        KCrashRefs::One(r) => [r],
+        KCrashRefs::Set(xs) => xs,
+    };
+    List::map(refs, |r| match r {
+        KCrashRef::Ref(t, n) => (t, n),
+    })
+}
+
+pub struct KCrashParts {
+    persist: List<(Str, Str)>,
+    faults: List<(Str, Str)>,
+    barrier: List<(Str, Str)>,
+    reboot: Option<Str>,
+}
+
+pub fn crash_parts(fs: KCrashFields) -> KCrashParts {
+    List::fold(crash_fields_vec(fs), new KCrashParts { persist: [], faults: [], barrier: [], reboot: Option::None }, |p, f| match f {
+        KCrashField::Persist(rs) => new KCrashParts { ..p, persist: crash_refs_vec(rs) },
+        KCrashField::Faults(rs) => new KCrashParts { ..p, faults: crash_refs_vec(rs) },
+        KCrashField::Barrier(rs) => new KCrashParts { ..p, barrier: crash_refs_vec(rs) },
+        KCrashField::Reboot(s) => new KCrashParts { ..p, reboot: Option::Some(s) },
+    })
 }
 
 pub fn type_list_vec(xs: KTypeList) -> List<KType> {

@@ -10,44 +10,75 @@ use super::stdlib::{apply_binop, checked_int, coerce_type, eval_qual_call};
 use super::{
     CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, with_hooks, with_mode,
 };
+use crate::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal};
 use crate::lang::core_ir::{
-    BinOp, Expr, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause, TypeExpr, UnOp, VarId,
+    BinOp, BitField, Expr, FieldPat, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause,
+    StatePat, TypeExpr, UnOp, VarId,
 };
 
 use crate::lang::grammar_lr::lex_grammar_source;
 use crate::lang::val::ListVal;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[expect(clippy::too_many_lines, reason = "exhaustive core expression dispatch")]
 pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
+    if let Some(stop) = w.check_cancel_tick() {
+        return stop;
+    }
     match expr {
         Expr::Unconstrained(_) => EvalFlow::Refused("unconstrained".into()),
-        Expr::Unit(_) => EvalFlow::Ok(Val::Unit),
-        Expr::Int(n, _) => EvalFlow::Ok(coerce_type(
-            &expr.ty().repr().unwrap_or(TypeExpr::Int),
-            Val::Z((*n).into()),
-        )),
-        Expr::BigInt(n, _) => EvalFlow::Ok(coerce_type(
-            &expr.ty().repr().unwrap_or(TypeExpr::Int),
-            Val::Z(n.parse().expect("validated numeral")),
-        )),
-        Expr::Float(w, bits, _) => EvalFlow::Ok(match w {
-            crate::lang::core_ir::FloatWidth::F32 => {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "F32 bit patterns occupy the low 32 bits"
-                )]
-                let b = *bits as u32;
-                Val::F32(kayo_native_rt::KayoF32::from_bits(b))
+        Expr::Unit(_) => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(Val::Unit)
+        }
+        Expr::Int(n, _) => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(coerce_type(
+                &expr.ty().repr().unwrap_or(TypeExpr::Int),
+                Val::Z((*n).into()),
+            ))
+        }
+        Expr::BigInt(n, _) => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(coerce_type(
+                &expr.ty().repr().unwrap_or(TypeExpr::Int),
+                Val::Z(n.parse().expect("validated numeral")),
+            ))
+        }
+        Expr::Float(fw, bits, _) => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(match fw {
+                crate::lang::core_ir::FloatWidth::F32 => {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "F32 bit patterns occupy the low 32 bits"
+                    )]
+                    let b = *bits as u32;
+                    Val::F32(kayo_native_rt::KayoF32::from_bits(b))
+                }
+                crate::lang::core_ir::FloatWidth::F64 => {
+                    Val::F64(kayo_native_rt::KayoF64::from_bits(*bits))
+                }
+            })
+        }
+        Expr::Bool(b, _) => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(Val::Bool(*b))
+        }
+        Expr::Str(s, _) => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(Val::str(s.clone()))
+        }
+        Expr::Const(n, _) => {
+            w.last_node_id.set(None);
+            let res = w.resolve_const(n);
+            if matches!(res, EvalFlow::Ok(_)) {
+                w.last_node_id.set(None);
             }
-            crate::lang::core_ir::FloatWidth::F64 => {
-                Val::F64(kayo_native_rt::KayoF64::from_bits(*bits))
-            }
-        }),
-        Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
-        Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
-        Expr::Const(n, _) => w.resolve_const(n),
+            res
+        }
         Expr::ConstParam { .. } => EvalFlow::Refused("unbound-const-param".into()),
         Expr::Coerce {
             value,
@@ -65,14 +96,58 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         }
         Expr::Var(x, _) => {
             w.last_node_id.set(env.get_node_id(x.id));
-            env.get(x.id)
-                .cloned()
+            env.read(x.id)
                 .map_or_else(|| EvalFlow::Refused("unbound-var".to_owned()), EvalFlow::Ok)
         }
-        Expr::Some(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Some(Box::new(v))),
-        Expr::None(_) => EvalFlow::Ok(Val::None),
-        Expr::Ok(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Ok(Box::new(v))),
-        Expr::Err(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Err(Box::new(v))),
+        Expr::Some(e, _) => {
+            w.last_node_id.set(None);
+            match eval_expr(e, w, env) {
+                EvalFlow::Ok(v) => {
+                    if let Some(nid) = w.last_node_id.get() {
+                        let syn_id = w.alloc_origin_wrapper(nid);
+                        w.last_node_id.set(Some(syn_id));
+                    }
+                    EvalFlow::Ok(Val::Some(Box::new(v)))
+                }
+                other => other,
+            }
+        }
+        Expr::None(_) => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(Val::None)
+        }
+        Expr::Ok(e, _) => {
+            w.last_node_id.set(None);
+            match eval_expr(e, w, env) {
+                EvalFlow::Ok(v) => {
+                    if let Some(nid) = w.last_node_id.get() {
+                        let syn_id = w.alloc_origin_wrapper(nid);
+                        w.last_node_id.set(Some(syn_id));
+                    }
+                    EvalFlow::Ok(Val::Ok(Box::new(v)))
+                }
+                other => other,
+            }
+        }
+        Expr::Err(e, _) => {
+            w.last_node_id.set(None);
+            match eval_expr(e, w, env) {
+                EvalFlow::Ok(v) => {
+                    let origin = w
+                        .last_node_id
+                        .get()
+                        .or_else(|| w.origin_stack.borrow().last().copied());
+                    if let Some(nid) = origin {
+                        let syn_id = w.alloc_origin_wrapper(nid);
+                        w.last_node_id.set(Some(syn_id));
+                    } else {
+                        w.last_node_id.set(None);
+                    }
+                    EvalFlow::Ok(Val::Err(Box::new(v)))
+                }
+                other => other,
+            }
+        }
         Expr::Tuple(a, b, _) => eval_tuple(a, b, w, env),
         Expr::Quantifier {
             universal: true,
@@ -148,12 +223,14 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
                 if let Some(rc) = &w.rich_cov {
                     rc.borrow_mut().record_if_branch(expr, true);
                 }
+                w.last_node_id.set(None);
                 eval_expr(then_br, w, env)
             }
             EvalFlow::Ok(Val::Bool(false)) => {
                 if let Some(rc) = &w.rich_cov {
                     rc.borrow_mut().record_if_branch(expr, false);
                 }
+                w.last_node_id.set(None);
                 eval_expr(else_br, w, env)
             }
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
@@ -178,49 +255,68 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             args,
             ..
         } => eval_call_expr(target, callee, args, w, env),
-        Expr::Unary { op, expr, .. } => match (op, eval_expr(expr, w, env)) {
-            (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
-            (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
-            (UnOp::Neg, EvalFlow::Ok(Val::Z(n))) => EvalFlow::Ok(Val::Z(-n)),
-            (UnOp::Neg, EvalFlow::Ok(Val::F32(x))) => EvalFlow::Ok(Val::F32(x.ieee_neg())),
-            (UnOp::Neg, EvalFlow::Ok(Val::F64(x))) => EvalFlow::Ok(Val::F64(x.ieee_neg())),
-            (UnOp::Neg, EvalFlow::Ok(Val::Int(width, n))) => n.checked_neg().map_or_else(
-                || EvalFlow::Refused("int-overflow".to_owned()),
-                |v| checked_int(width, v),
-            ),
-            (UnOp::Neg, EvalFlow::Ok(_)) => EvalFlow::Refused("neg-non-int".to_owned()),
-            (_, other) => other,
-        },
+        Expr::Unary { op, expr, .. } => {
+            let out = match (op, eval_expr(expr, w, env)) {
+                (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
+                (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
+                (UnOp::Neg, EvalFlow::Ok(Val::Z(n))) => EvalFlow::Ok(Val::Z(-n)),
+                (UnOp::Neg, EvalFlow::Ok(Val::F32(x))) => EvalFlow::Ok(Val::F32(x.ieee_neg())),
+                (UnOp::Neg, EvalFlow::Ok(Val::F64(x))) => EvalFlow::Ok(Val::F64(x.ieee_neg())),
+                (UnOp::Neg, EvalFlow::Ok(Val::Int(width, n))) => n.checked_neg().map_or_else(
+                    || EvalFlow::Refused("int-overflow".to_owned()),
+                    |v| checked_int(width, v),
+                ),
+                (UnOp::Neg, EvalFlow::Ok(_)) => EvalFlow::Refused("neg-non-int".to_owned()),
+                (_, other) => return other,
+            };
+            if matches!(out, EvalFlow::Ok(_)) {
+                w.last_node_id.set(None);
+            }
+            out
+        }
         Expr::Binary { op, lhs, rhs, .. } => eval_binary(expr, *op, lhs, rhs, w, env),
         Expr::IsPat { expr, pat, .. } => match eval_expr(expr, w, env) {
-            EvalFlow::Ok(v) => EvalFlow::Ok(Val::Bool(match_into(
-                pat,
-                &v,
-                &mut Env::new(),
-                Scope::All,
-                None,
-                None,
-            ))),
+            EvalFlow::Ok(v) => {
+                w.last_node_id.set(None);
+                EvalFlow::Ok(Val::Bool(match_into(
+                    pat,
+                    &v,
+                    &mut Env::new(),
+                    Scope::All,
+                    None,
+                    None,
+                )))
+            }
             other => other,
         },
     }
 }
 
-pub(super) fn map_ok(flow: EvalFlow, f: impl FnOnce(Val) -> Val) -> EvalFlow {
-    match flow {
-        EvalFlow::Ok(v) => EvalFlow::Ok(f(v)),
-        other => other,
-    }
-}
-
 pub(super) fn eval_tuple(a: &Expr, b: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
+    w.last_node_id.set(None);
     let v1 = match eval_expr(a, w, env) {
         EvalFlow::Ok(v) => v,
         other => return other,
     };
-    map_ok(eval_expr(b, w, env), |v2| {
-        Val::Tuple(Box::new(v1), Box::new(v2))
-    })
+    let n1 = w.last_node_id.get();
+    w.last_node_id.set(None);
+    let v2 = match eval_expr(b, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    let n2 = w.last_node_id.get();
+    if n1.is_some() || n2.is_some() {
+        let span = w.merged_span([n1, n2].into_iter().flatten());
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
+            span,
+            vec![n1.unwrap_or(0), n2.unwrap_or(0)],
+            BTreeMap::new(),
+        ));
+        w.last_node_id.set(Some(syn_id));
+    } else {
+        w.last_node_id.set(None);
+    }
+    EvalFlow::Ok(Val::Tuple(Box::new(v1), Box::new(v2)))
 }
 
 /// Value of the list a `forall`/`exists` quantifies over: a local binding, else a top-level `const`.
@@ -256,13 +352,29 @@ pub(super) fn eval_quantifier(
         };
         return EvalFlow::Refused(code.to_owned());
     };
-    for el in &elems {
+    let elem_nids: Vec<Option<u64>> = env
+        .get_node_id(list_id.id)
+        .and_then(|nid| {
+            w.cst_nodes.borrow().get(&nid).map(|n| {
+                n.child_slice()
+                    .iter()
+                    .map(|&id| (id != 0).then_some(id))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    for (idx, el) in elems.iter().enumerate() {
+        let el_nid = elem_nids.get(idx).copied().flatten();
+        w.last_node_id.set(None);
         let res = env.scoped(|env| {
-            env.insert(var.id, el.clone());
+            env.insert_with_node(var.id, el.clone(), el_nid);
             eval_expr(pred, w, env)
         });
         match res {
-            EvalFlow::Ok(Val::Bool(b)) if b != is_forall => return EvalFlow::Ok(Val::Bool(b)),
+            EvalFlow::Ok(Val::Bool(b)) if b != is_forall => {
+                w.last_node_id.set(None);
+                return EvalFlow::Ok(Val::Bool(b));
+            }
             EvalFlow::Ok(Val::Bool(_)) => {}
             EvalFlow::Ok(_) => {
                 let code = if is_forall {
@@ -275,6 +387,7 @@ pub(super) fn eval_quantifier(
             other => return other,
         }
     }
+    w.last_node_id.set(None);
     EvalFlow::Ok(Val::Bool(is_forall))
 }
 
@@ -301,13 +414,14 @@ pub(super) fn eval_machine_init(
         Err(flow) => return flow,
     };
     let init_st = init_machine_state(m, &w.program.machines);
+    w.last_node_id.set(None);
     EvalFlow::Ok(Val::List(
-        vec![Val::Step {
+        vec![Val::step(StepVal {
             machine: m.name.clone(),
             tapes: init_tapes,
-            state: Box::new(init_st),
-            event: Box::new(Val::None),
-        }]
+            state: init_st,
+            event: Val::None,
+        })]
         .into(),
     ))
 }
@@ -341,6 +455,9 @@ pub(super) fn eval_machine_run_last(
     let mut prev_rule_id: Option<u32> = None;
     let mut taken: u64 = 0;
     loop {
+        if let Some(stop) = w.check_cancel_tick() {
+            return stop;
+        }
         let step = match next_machine_step(m, &tapes, &cur_st, handle_arms, env, &rule_world, &w2) {
             Ok(Some(step)) => step,
             Ok(None) => break,
@@ -360,12 +477,13 @@ pub(super) fn eval_machine_run_last(
         cur_st = step.state;
         last_event = step.event;
     }
-    EvalFlow::Ok(Val::Step {
+    w.last_node_id.set(None);
+    EvalFlow::Ok(Val::step(StepVal {
         machine: m.name.clone(),
         tapes,
-        state: Box::new(cur_st),
-        event: Box::new(last_event),
-    })
+        state: cur_st,
+        event: last_event,
+    }))
 }
 
 pub(super) fn eval_machine_run(
@@ -392,13 +510,15 @@ pub(super) fn eval_machine_run(
         Err(flow) => return flow,
     };
     let init_st = init_machine_state(m, &w.program.machines);
-    let trace = ListVal::from(vec![Val::Step {
+    let trace = ListVal::from(vec![Val::step(StepVal {
         machine: m.name.clone(),
         tapes: init_tapes.clone(),
-        state: Box::new(init_st.clone()),
-        event: Box::new(Val::None),
-    }]);
-    run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, &w2)
+        state: init_st.clone(),
+        event: Val::None,
+    })]);
+    let res = run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, &w2);
+    w.last_node_id.set(None);
+    res
 }
 
 pub(super) fn eval_method_call(
@@ -425,29 +545,27 @@ pub(super) fn eval_method_call(
     let Val::List(mut trace) = base_v else {
         return EvalFlow::Refused("invalid-trace-method".to_owned());
     };
-    let Some(Val::Step {
-        machine,
-        tapes,
-        state,
-        ..
-    }) = trace.last().cloned()
-    else {
+    let Some(Val::Step(last)) = trace.last().cloned() else {
         return EvalFlow::Refused("invalid-trace-method".to_owned());
     };
-    let Some(&m) = w.machines.get(&machine) else {
+    let StepVal { machine, tapes, state, .. } = &*last;
+    let Some(&m) = w.machines.get(machine) else {
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
     if method == "resume" && arg_vals.is_empty() {
-        return run_machine_loop(m, tapes, *state, &[], env, trace, w);
+        let res = run_machine_loop(m, tapes.clone(), state.clone(), &[], env, trace, w);
+        w.last_node_id.set(None);
+        return res;
     }
-    match invoke_input_rule(m, method, arg_vals, &tapes, &state, w) {
+    match invoke_input_rule(m, method, arg_vals, tapes, state, w) {
         StepFlow::Stepped(step) => {
-            trace.push(Val::Step {
+            trace.push(Val::step(StepVal {
                 machine: m.name.clone(),
                 tapes: step.tapes,
-                state: Box::new(step.state),
-                event: Box::new(step.event),
-            });
+                state: step.state,
+                event: step.event,
+            }));
+            w.last_node_id.set(None);
             EvalFlow::Ok(Val::List(trace))
         }
         StepFlow::Stuck => EvalFlow::Refused("input-rule-not-enabled".to_owned()),
@@ -465,34 +583,53 @@ pub(super) fn eval_list_fold(
     w: &World<'_>,
     env: &mut Env,
 ) -> EvalFlow {
+    w.last_node_id.set(None);
     let list_v = match eval_expr(list, w, env) {
         EvalFlow::Ok(v) => v,
         other => return other,
     };
+    let list_nid = w.last_node_id.get();
     let Val::List(elems) = list_v else {
         return EvalFlow::Refused("fold-non-list".to_owned());
     };
+    let elem_nids: Vec<Option<u64>> = list_nid
+        .and_then(|nid| {
+            w.cst_nodes.borrow().get(&nid).map(|n| {
+                n.child_slice()
+                    .iter()
+                    .map(|&id| (id != 0).then_some(id))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    w.last_node_id.set(None);
     let mut acc = match eval_expr(init, w, env) {
         EvalFlow::Ok(v) => v,
         other => return other,
     };
-    for el in &elems {
+    let mut acc_nid = w.last_node_id.get();
+    for (idx, el) in elems.iter().enumerate() {
+        let el_nid = elem_nids.get(idx).copied().flatten();
+        w.last_node_id.set(None);
         let res = env.scoped(|env| {
-            env.insert(acc_var.id, acc);
-            env.insert(elem_var.id, el.clone());
+            env.insert_with_node(acc_var.id, acc, acc_nid);
+            env.insert_with_node(elem_var.id, el.clone(), el_nid);
             eval_expr(body, w, env)
         });
         acc = match res {
             EvalFlow::Ok(v) => v,
             other => return other,
         };
+        acc_nid = w.last_node_id.get();
     }
+    w.last_node_id.set(acc_nid);
     EvalFlow::Ok(acc)
 }
 
 pub(super) fn eval_assert(cond: &Expr, rest: Option<&Expr>, w: &World<'_>, env: &mut Env) -> EvalFlow {
     match eval_expr(cond, w, env) {
         EvalFlow::Ok(Val::Bool(true)) => {
+            w.last_node_id.set(None);
             rest.map_or(EvalFlow::Ok(Val::Unit), |r| eval_expr(r, w, env))
         }
         EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Refused("assertion-failed".to_owned()),
@@ -531,10 +668,11 @@ pub(super) fn eval_qual_call_expr(
     env: &mut Env,
 ) -> EvalFlow {
     let Some(arg_exprs) = args else {
+        w.last_node_id.set(None);
         return match target {
             crate::lang::core_ir::QualTarget::Ctor {
                 enum_name, variant, ..
-            } => EvalFlow::Ok(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())),
+            } => EvalFlow::Ok(Val::ctor(enum_name.clone(), variant.clone(), Vec::new())),
             crate::lang::core_ir::QualTarget::Builtin(_)
             | crate::lang::core_ir::QualTarget::Hook { .. } => {
                 EvalFlow::Refused("unknown-qual-call".to_owned())
@@ -542,17 +680,40 @@ pub(super) fn eval_qual_call_expr(
         };
     };
     let mut vals = Vec::with_capacity(arg_exprs.len());
+    let mut arg_nids = Vec::with_capacity(arg_exprs.len());
     for a in arg_exprs {
+        w.last_node_id.set(None);
         match eval_expr(a, w, env) {
-            EvalFlow::Ok(v) => vals.push(v),
+            EvalFlow::Ok(v) => {
+                vals.push(v);
+                arg_nids.push(w.last_node_id.get());
+            }
             other => return other,
         }
     }
-    let Some(prim) = covered_prim(expr, w) else {
-        return eval_qual_call(target, vals, w);
+    let out = if let Some(prim) = covered_prim(expr, w) {
+        let decided = prim.operands_trap(&vals);
+        record_prim_outcome(expr, prim, decided, eval_qual_call(target, vals, w), w)
+    } else {
+        eval_qual_call(target, vals, w)
     };
-    let decided = prim.operands_trap(&vals);
-    record_prim_outcome(expr, prim, decided, eval_qual_call(target, vals, w), w)
+    if matches!(out, EvalFlow::Ok(_)) {
+        if matches!(target, crate::lang::core_ir::QualTarget::Ctor { .. })
+            && arg_nids.iter().any(Option::is_some)
+        {
+            let children: Vec<u64> = arg_nids.into_iter().map(|n| n.unwrap_or(0)).collect();
+            let span = w.merged_span(children.iter().copied());
+            let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
+                span,
+                children,
+                BTreeMap::new(),
+            ));
+            w.last_node_id.set(Some(syn_id));
+        } else {
+            w.last_node_id.set(None);
+        }
+    }
+    out
 }
 
 pub(super) fn eval_ctor_struct(
@@ -573,9 +734,14 @@ pub(super) fn eval_ctor_struct(
             _ => None,
         });
     let mut map = BTreeMap::new();
+    let mut field_nids = BTreeMap::new();
     for (k, e) in fields {
+        w.last_node_id.set(None);
         match eval_expr(e, w, env) {
             EvalFlow::Ok(v) => {
+                if let Some(nid) = w.last_node_id.get() {
+                    field_nids.insert(k.clone(), nid);
+                }
                 let coerced = decl_fields
                     .and_then(|fs| fs.iter().find(|f| f.name == *k))
                     .map_or(v.clone(), |f| coerce_type(&f.ty, v));
@@ -584,9 +750,20 @@ pub(super) fn eval_ctor_struct(
             other => return other,
         }
     }
-    EvalFlow::Ok(Val::CtorStruct(
-        enum_name.to_owned(),
-        variant.to_owned(),
+    if field_nids.is_empty() {
+        w.last_node_id.set(None);
+    } else {
+        let span = w.merged_span(field_nids.values().copied());
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
+            span,
+            Vec::new(),
+            field_nids,
+        ));
+        w.last_node_id.set(Some(syn_id));
+    }
+    EvalFlow::Ok(Val::ctor_struct(
+        enum_name,
+        variant,
         map,
     ))
 }
@@ -604,9 +781,18 @@ pub(super) fn eval_struct_lit(
         .iter()
         .find(|s| s.name == name)
         .map(|s| s.fields.as_slice());
+    let mut field_nids = BTreeMap::new();
     let mut map = if let Some(b) = base {
+        w.last_node_id.set(None);
         match eval_expr(b, w, env) {
-            EvalFlow::Ok(Val::Struct(_, bm)) => bm,
+            EvalFlow::Ok(Val::Struct(sv)) => {
+                if let Some(base_nid) = w.last_node_id.get()
+                    && let Some(node) = w.cst_nodes.borrow().get(&base_nid)
+                {
+                    field_nids.clone_from(&node.fields);
+                }
+                Arc::unwrap_or_clone(sv).fields
+            }
             EvalFlow::Ok(_) => return EvalFlow::Refused("update-non-struct".to_owned()),
             other => return other,
         }
@@ -614,8 +800,14 @@ pub(super) fn eval_struct_lit(
         BTreeMap::new()
     };
     for (k, e) in fields {
+        w.last_node_id.set(None);
         match eval_expr(e, w, env) {
             EvalFlow::Ok(v) => {
+                if let Some(nid) = w.last_node_id.get() {
+                    field_nids.insert(k.clone(), nid);
+                } else {
+                    field_nids.remove(k);
+                }
                 let coerced = decl_fields
                     .and_then(|fs| fs.iter().find(|f| f.name == *k))
                     .map_or(v.clone(), |f| coerce_type(&f.ty, v));
@@ -624,33 +816,144 @@ pub(super) fn eval_struct_lit(
             other => return other,
         }
     }
-    EvalFlow::Ok(Val::Struct(name.to_owned(), map))
+    if field_nids.is_empty() {
+        w.last_node_id.set(None);
+    } else {
+        let span = w.merged_span(field_nids.values().copied());
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
+            span,
+            Vec::new(),
+            field_nids,
+        ));
+        w.last_node_id.set(Some(syn_id));
+    }
+    EvalFlow::Ok(Val::structure(name, map))
 }
 
 pub(super) fn eval_list_lit(es: &[Expr], w: &World<'_>, env: &mut Env) -> EvalFlow {
     let mut out = Vec::with_capacity(es.len());
+    let mut nids = Vec::with_capacity(es.len());
+    let mut has_origin = false;
     for e in es {
+        w.last_node_id.set(None);
         match eval_expr(e, w, env) {
-            EvalFlow::Ok(v) => out.push(v),
+            EvalFlow::Ok(v) => {
+                let nid = w.last_node_id.get();
+                if nid.is_some() {
+                    has_origin = true;
+                }
+                out.push(v);
+                nids.push(nid);
+            }
             other => return other,
         }
+    }
+    if has_origin {
+        let children: Vec<u64> = nids.into_iter().map(|n| n.unwrap_or(0)).collect();
+        let span = w.merged_span(children.iter().copied());
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
+            span,
+            children,
+            BTreeMap::new(),
+        ));
+        w.last_node_id.set(Some(syn_id));
+    } else {
+        w.last_node_id.set(None);
     }
     EvalFlow::Ok(Val::List(out.into()))
 }
 
 pub(super) fn eval_list_cons(head: &Expr, tail: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
+    w.last_node_id.set(None);
     let h = match eval_expr(head, w, env) {
         EvalFlow::Ok(v) => v,
         other => return other,
     };
+    let h_nid = w.last_node_id.get();
+    w.last_node_id.set(None);
     match eval_expr(tail, w, env) {
         EvalFlow::Ok(Val::List(tl)) => {
+            let t_nid = w.last_node_id.get();
+            let tl_len = tl.len();
+            let tl_children: Option<(std::sync::Arc<[u64]>, usize)> = t_nid.and_then(|id| {
+                let nodes = w.cst_nodes.borrow();
+                let n = nodes.get(&id)?;
+                let sl = n.child_slice();
+                sl.iter()
+                    .any(|&cid| cid != 0)
+                    .then(|| (std::sync::Arc::clone(&n.children), n.children_offset))
+            });
+            if h_nid.is_some() || tl_children.is_some() {
+                let mut children = Vec::with_capacity(1 + tl_len);
+                children.push(h_nid.unwrap_or(0));
+                if let Some((arc, off)) = tl_children {
+                    children.extend_from_slice(arc.get(off..).unwrap_or_default());
+                }
+                children.resize(1 + tl_len, 0);
+                let span = w.merged_span(children.iter().copied());
+                let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
+                    span,
+                    children,
+                    BTreeMap::new(),
+                ));
+                w.last_node_id.set(Some(syn_id));
+            } else {
+                w.last_node_id.set(None);
+            }
             let mut out = tl.into_vec();
             out.insert(0, h);
             EvalFlow::Ok(Val::List(out.into()))
         }
         EvalFlow::Ok(_) => EvalFlow::Refused("cons-tail-not-list".to_owned()),
         other => other,
+    }
+}
+
+/// The value and CST node of a `Field` chain rooted at a local variable, borrowed from `env`.
+///
+/// `None` when `expr` has another shape or a projection fails;
+/// the caller then evaluates `expr` normally, which reports the refusal.
+fn borrow_chain<'e>(expr: &Expr, w: &World<'_>, env: &'e Env) -> Option<(&'e Val, Option<u64>)> {
+    match expr {
+        Expr::Var(x, _) => Some((env.get(x.id)?, env.get_node_id(x.id))),
+        Expr::Field { base, field, .. } => {
+            let (v, nid) = borrow_chain(base, w, env)?;
+            borrow_field(v, nid, field, w)
+        }
+        _ => None,
+    }
+}
+
+/// Borrowing counterpart of the projections in [`eval_field`] that need no new value.
+fn borrow_field<'e>(
+    base: &'e Val,
+    base_nid: Option<u64>,
+    field: &str,
+    w: &World<'_>,
+) -> Option<(&'e Val, Option<u64>)> {
+    match (base, field) {
+        (Val::Tuple(a, _), "0") => Some((&**a, w.child_node_id(base_nid, 0))),
+        (Val::Tuple(_, b), "1") => Some((&**b, w.child_node_id(base_nid, 1))),
+        (Val::Struct(sv), _) => {
+            let StructVal { name, fields: m } = &**sv;
+            let nid = if name == "Cst" && field == "ast" {
+                base_nid
+            } else {
+                w.field_node_id(base_nid, field)
+            };
+            Some((m.get(field)?, nid))
+        }
+        (Val::CtorStruct(csv), _) => {
+            let m = &csv.fields;
+            Some((m.get(field)?, w.field_node_id(base_nid, field)))
+        }
+        (Val::Step(step), "state") => Some((&step.state, None)),
+        (Val::Step(step), "event") => Some((&step.event, None)),
+        (Val::List(vs), "last") => {
+            Some((vs.last()?, w.child_node_id(base_nid, vs.len() - 1)))
+        }
+        (Val::List(vs), "first") => Some((vs.first()?, w.child_node_id(base_nid, 0))),
+        _ => None,
     }
 }
 
@@ -666,66 +969,87 @@ pub(super) fn eval_field(base: &Expr, field: &str, w: &World<'_>, env: &mut Env)
     {
         return eval_machine_run_last(machine, fields, handle_arms, hook_binds, w, env);
     }
+    if let Some((base_v, base_nid)) = borrow_chain(base, w, env)
+        && let Some((v, nid)) = borrow_field(base_v, base_nid, field, w)
+    {
+        w.last_node_id.set(nid);
+        return EvalFlow::Ok(v.clone());
+    }
     w.last_node_id.set(None);
     let base_res = eval_expr(base, w, env);
     let base_nid = w.last_node_id.get();
     match base_res {
         EvalFlow::Ok(Val::Tuple(a, _)) if field == "0" => {
-            w.last_node_id.set(None);
+            w.last_node_id.set(w.child_node_id(base_nid, 0));
             EvalFlow::Ok(*a)
         }
         EvalFlow::Ok(Val::Tuple(_, b)) if field == "1" => {
-            w.last_node_id.set(None);
+            w.last_node_id.set(w.child_node_id(base_nid, 1));
             EvalFlow::Ok(*b)
         }
-        EvalFlow::Ok(Val::Struct(sn, m)) => {
+        EvalFlow::Ok(Val::Struct(sv)) => {
+            let StructVal { name: sn, fields: m } = &*sv;
             if sn == "Cst" && field == "ast" {
                 w.last_node_id.set(base_nid);
             } else {
-                w.last_node_id.set(None);
+                w.last_node_id.set(w.field_node_id(base_nid, field));
             }
             m.get(field).cloned().map_or_else(
                 || EvalFlow::Refused("missing-field".to_owned()),
                 EvalFlow::Ok,
             )
         }
-        EvalFlow::Ok(Val::CtorStruct(_, _, m)) => {
-            w.last_node_id.set(None);
+        EvalFlow::Ok(Val::CtorStruct(csv)) => {
+            let m = &csv.fields;
+            w.last_node_id.set(w.field_node_id(base_nid, field));
             m.get(field).cloned().map_or_else(
                 || EvalFlow::Refused("missing-field".to_owned()),
                 EvalFlow::Ok,
             )
         }
-        EvalFlow::Ok(Val::Step {
-            tapes,
-            state,
-            event,
-            ..
-        }) => match field {
-            "tapes" => EvalFlow::Ok(Val::Struct("Tapes".to_owned(), tapes)),
-            "state" => EvalFlow::Ok(*state),
-            "event" => EvalFlow::Ok(*event),
-            _ => EvalFlow::Refused("missing-field".to_owned()),
-        },
+        EvalFlow::Ok(Val::Step(step)) => {
+            w.last_node_id.set(None);
+            match field {
+                "tapes" => EvalFlow::Ok(Val::structure("Tapes", step.tapes.clone())),
+                "state" => EvalFlow::Ok(step.state.clone()),
+                "event" => EvalFlow::Ok(step.event.clone()),
+                _ => EvalFlow::Refused("missing-field".to_owned()),
+            }
+        }
         EvalFlow::Ok(Val::List(vs)) if field == "last" && !vs.is_empty() => {
+            w.last_node_id.set(w.child_node_id(base_nid, vs.len() - 1));
             EvalFlow::Ok(vs[vs.len() - 1].clone())
         }
         EvalFlow::Ok(Val::List(vs)) if field == "first" && !vs.is_empty() => {
+            w.last_node_id.set(w.child_node_id(base_nid, 0));
             EvalFlow::Ok(vs[0].clone())
         }
-        EvalFlow::Ok(_) => EvalFlow::Refused("missing-field".to_owned()),
+        EvalFlow::Ok(_) => {
+            w.last_node_id.set(None);
+            EvalFlow::Refused("missing-field".to_owned())
+        }
         other => other,
     }
 }
 
 pub(super) fn eval_try(e: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
+    w.last_node_id.set(None);
     match eval_expr(e, w, env) {
-        EvalFlow::Ok(Val::Some(v)) => EvalFlow::Ok(*v),
-        EvalFlow::Ok(Val::None) => EvalFlow::PropNone,
+        EvalFlow::Ok(Val::Some(v)) => {
+            let child = w.child_node_id(w.last_node_id.get(), 0);
+            w.last_node_id.set(child);
+            EvalFlow::Ok(*v)
+        }
+        EvalFlow::Ok(Val::None) => {
+            w.last_node_id.set(None);
+            EvalFlow::PropNone
+        }
         EvalFlow::Ok(Val::Ok(v)) => {
             if w.mode == 1 {
                 EvalFlow::Refused("result-try-in-rule".to_owned())
             } else {
+                let child = w.child_node_id(w.last_node_id.get(), 0);
+                w.last_node_id.set(child);
                 EvalFlow::Ok(*v)
             }
         }
@@ -733,6 +1057,12 @@ pub(super) fn eval_try(e: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             if w.mode == 1 {
                 EvalFlow::Refused("result-try-in-rule".to_owned())
             } else {
+                if w.last_node_id.get().is_none()
+                    && let Some(stack_nid) = w.origin_stack.borrow().last().copied()
+                {
+                    let syn_id = w.alloc_origin_wrapper(stack_nid);
+                    w.last_node_id.set(Some(syn_id));
+                }
                 EvalFlow::PropErr(*err_v)
             }
         }
@@ -782,6 +1112,7 @@ pub(super) fn eval_let(
                 val_expr = next_val;
                 body = next_body;
             } else {
+                w.last_node_id.set(None);
                 return eval_expr(body, w, env);
             }
         }
@@ -808,6 +1139,7 @@ pub(super) fn eval_match(
             if let Some(rc) = &w.rich_cov {
                 rc.borrow_mut().record_match_arm(match_expr, arm_idx);
             }
+            w.last_node_id.set(None);
             let res = eval_expr(b, w, env);
             env.undo_to(m);
             return res;
@@ -882,10 +1214,13 @@ pub(super) fn eval_call_expr(
     w.last_node_id.set(None);
     match target {
         CalleeTarget::Builtin(BuiltinOp::SpanOf) => match vals.as_slice() {
-            [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("span") {
-                Some(sp) => EvalFlow::Ok(sp.clone()),
-                None => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
-            },
+            [Val::Struct(sv)] if sv.name == "Cst" => {
+                let fields = &sv.fields;
+                match fields.get("span") {
+                    Some(sp) => EvalFlow::Ok(sp.clone()),
+                    None => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
+                }
+            }
             [_] => {
                 let found = arg_nids
                     .first()
@@ -908,6 +1243,15 @@ pub(super) fn eval_call_expr(
                 },
                 GrammarOp::ParseCst => match vals.as_slice() {
                     [Val::Str(src)] => {
+                        if g.scanner_machine().is_some()
+                            || g.is_data_dependent()
+                            || matches!(
+                                g.source_kind,
+                                crate::lang::core_ir::GrammarSourceKind::Bytes
+                            )
+                        {
+                            return EvalFlow::Refused("parse-cst-unsupported-grammar".to_owned());
+                        }
                         let Some(tree) = crate::lang::cst::cst_tree_from_green(g, src) else {
                             return EvalFlow::Ok(Val::None);
                         };
@@ -925,38 +1269,51 @@ pub(super) fn eval_call_expr(
                         {
                             let mut cst_map = w.cst_nodes.borrow_mut();
                             for (local_id, node) in tree.nodes {
-                                let remapped_children =
-                                    node.children.into_iter().map(|c| offset + c).collect();
+                                let remapped_children: Vec<u64> = node
+                                    .child_slice()
+                                    .iter()
+                                    .map(|&c| if c == 0 { 0 } else { offset + c })
+                                    .collect();
+                                let remapped_fields = node
+                                    .fields
+                                    .into_iter()
+                                    .map(|(k, c)| (k, if c == 0 { 0 } else { offset + c }))
+                                    .collect();
                                 cst_map.insert(
                                     offset + local_id,
-                                    crate::lang::cst::CstSpanNode {
-                                        span: node.span,
-                                        children: remapped_children,
-                                    },
+                                    crate::lang::cst::CstSpanNode::new(
+                                        node.span,
+                                        remapped_children,
+                                        remapped_fields,
+                                    ),
                                 );
                             }
                             cst_map.insert(
                                 some_id,
-                                crate::lang::cst::CstSpanNode {
-                                    span: tree.root_span,
-                                    children: vec![offset + tree.root_id],
-                                },
+                                crate::lang::cst::CstSpanNode::new(
+                                    tree.root_span,
+                                    vec![offset + tree.root_id],
+                                    BTreeMap::new(),
+                                ),
                             );
                         }
                         w.last_node_id.set(Some(some_id));
                         let mut fields = BTreeMap::new();
                         fields.insert("ast".to_owned(), tree.ast);
                         fields.insert("span".to_owned(), tree.root_span.to_val());
-                        fields.insert("text".to_owned(), Val::Str(text));
-                        EvalFlow::Ok(Val::Some(Box::new(Val::Struct("Cst".to_owned(), fields))))
+                        fields.insert("text".to_owned(), Val::str(text));
+                        EvalFlow::Ok(Val::Some(Box::new(Val::structure("Cst", fields))))
                     }
                     _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
                 },
                 GrammarOp::UnparseCst => match vals.as_slice() {
-                    [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("text") {
-                        Some(v @ Val::Str(_)) => EvalFlow::Ok(v.clone()),
-                        _ => EvalFlow::Refused("missing-field".to_owned()),
-                    },
+                    [Val::Struct(sv)] if sv.name == "Cst" => {
+                        let fields = &sv.fields;
+                        match fields.get("text") {
+                            Some(v @ Val::Str(_)) => EvalFlow::Ok(v.clone()),
+                            _ => EvalFlow::Refused("missing-field".to_owned()),
+                        }
+                    }
                     _ => EvalFlow::Refused("missing-field".to_owned()),
                 },
                 GrammarOp::ParseBytes => match vals.as_slice() {
@@ -987,12 +1344,12 @@ pub(super) fn eval_call_expr(
                             }
                         } else if g.is_data_dependent() {
                             match super::grammar_ddg::unparse_ddg_str(g, ast_val, w) {
-                                Some(s) => EvalFlow::Ok(Val::Str(s)),
+                                Some(s) => EvalFlow::Ok(Val::str(s)),
                                 None => EvalFlow::Refused("unparse-failed".to_owned()),
                             }
                         } else {
                             match crate::lang::cst::unparse_ast(g, ast_val) {
-                                Some(s) => EvalFlow::Ok(Val::Str(s)),
+                                Some(s) => EvalFlow::Ok(Val::str(s)),
                                 None => EvalFlow::Refused("unparse-failed".to_owned()),
                             }
                         };
@@ -1014,7 +1371,7 @@ pub(super) fn eval_call_expr(
                         } else {
                             let lexed = lex_grammar_source(g, src)
                                 .into_iter()
-                                .map(Val::Str)
+                                .map(Val::str)
                                 .collect();
                             EvalFlow::Ok(Val::List(lexed))
                         }
@@ -1050,14 +1407,14 @@ pub(super) fn eval_call_expr(
                     .entry(format!("{m}::{r}"))
                     .or_default() += 1;
             }
-            eval_call_fn(f, vals, env, w)
+            eval_call_fn_with_origins(f, vals, &arg_nids, env, w)
         }
         CalleeTarget::Mapping { mapping, dir } => {
             let fn_name = format!("{mapping}{}", dir.suffix());
             let Some(&f) = w.fns.get(&fn_name) else {
                 return EvalFlow::Refused("unknown-fn".to_owned());
             };
-            eval_call_fn(f, vals, env, w)
+            eval_call_fn_with_origins(f, vals, &arg_nids, env, w)
         }
         CalleeTarget::Query(name) => {
             let Some(&q) = w.queries.get(name) else {
@@ -1067,10 +1424,13 @@ pub(super) fn eval_call_expr(
                 return EvalFlow::Refused("query-in-where".to_owned());
             }
             let mut qenv = Env::new();
-            for (p, v) in q.params.iter().zip(vals) {
-                qenv.insert(p.id, coerce_type(&p.ty, v));
+            for (idx, (p, v)) in q.params.iter().zip(vals).enumerate() {
+                let nid = arg_nids.get(idx).copied().flatten();
+                qenv.insert_with_node(p.id, coerce_type(&p.ty, v), nid);
             }
-            finish_fn_call(&q.ret_ty, eval_expr(&q.body, w, &mut qenv))
+            let _origin_guard = OriginStackGuard::push(w, deepest_arg_origin(w, &arg_nids));
+            w.last_node_id.set(None);
+            finish_fn_call(&q.ret_ty, eval_expr(&q.body, w, &mut qenv), w)
         }
         CalleeTarget::Law(name) => {
             let _ = callee;
@@ -1098,20 +1458,47 @@ pub(super) fn eval_binary(
 ) -> EvalFlow {
     match op {
         BinOp::And => match eval_expr(lhs, w, env) {
-            EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Ok(Val::Bool(false)),
-            EvalFlow::Ok(Val::Bool(true)) => eval_expr(rhs, w, env),
+            EvalFlow::Ok(Val::Bool(false)) => {
+                w.last_node_id.set(None);
+                EvalFlow::Ok(Val::Bool(false))
+            }
+            EvalFlow::Ok(Val::Bool(true)) => {
+                let res = eval_expr(rhs, w, env);
+                if matches!(res, EvalFlow::Ok(_)) {
+                    w.last_node_id.set(None);
+                }
+                res
+            }
             EvalFlow::Ok(_) => EvalFlow::Refused("and-non-bool".to_owned()),
             other => other,
         },
         BinOp::Or => match eval_expr(lhs, w, env) {
-            EvalFlow::Ok(Val::Bool(true)) => EvalFlow::Ok(Val::Bool(true)),
-            EvalFlow::Ok(Val::Bool(false)) => eval_expr(rhs, w, env),
+            EvalFlow::Ok(Val::Bool(true)) => {
+                w.last_node_id.set(None);
+                EvalFlow::Ok(Val::Bool(true))
+            }
+            EvalFlow::Ok(Val::Bool(false)) => {
+                let res = eval_expr(rhs, w, env);
+                if matches!(res, EvalFlow::Ok(_)) {
+                    w.last_node_id.set(None);
+                }
+                res
+            }
             EvalFlow::Ok(_) => EvalFlow::Refused("or-non-bool".to_owned()),
             other => other,
         },
         BinOp::Implies => match eval_expr(lhs, w, env) {
-            EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Ok(Val::Bool(true)),
-            EvalFlow::Ok(Val::Bool(true)) => eval_expr(rhs, w, env),
+            EvalFlow::Ok(Val::Bool(false)) => {
+                w.last_node_id.set(None);
+                EvalFlow::Ok(Val::Bool(true))
+            }
+            EvalFlow::Ok(Val::Bool(true)) => {
+                let res = eval_expr(rhs, w, env);
+                if matches!(res, EvalFlow::Ok(_)) {
+                    w.last_node_id.set(None);
+                }
+                res
+            }
             EvalFlow::Ok(_) => EvalFlow::Refused("implies-non-bool".to_owned()),
             other => other,
         },
@@ -1128,13 +1515,18 @@ pub(super) fn eval_binary(
                 Some(out) => crate::lang::val::prims::into_flow(out),
                 None => apply_binop(op, v1, v2),
             };
-            let Some(prim) = covered_prim(expr, w) else {
-                return apply(v1, v2);
+            let out = if let Some(prim) = covered_prim(expr, w) {
+                let args = [v1, v2];
+                let decided = prim.operands_trap(&args);
+                let [v1, v2] = args;
+                record_prim_outcome(expr, prim, decided, apply(v1, v2), w)
+            } else {
+                apply(v1, v2)
             };
-            let args = [v1, v2];
-            let decided = prim.operands_trap(&args);
-            let [v1, v2] = args;
-            record_prim_outcome(expr, prim, decided, apply(v1, v2), w)
+            if matches!(out, EvalFlow::Ok(_)) {
+                w.last_node_id.set(None);
+            }
+            out
         }
     }
 }
@@ -1158,13 +1550,15 @@ fn record_ast_unparse_hits(
     cov: &mut crate::lang::coverage::RichCoverageCollector,
 ) {
     match val {
-        Val::Ctor(en, vn, args) => {
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: en, variant: vn, args } = &**cv;
             cov.record_grammar_unparse(&format!("{grammar}::{en}::{vn}"));
             for a in args {
                 record_ast_unparse_hits(grammar, a, cov);
             }
         }
-        Val::CtorStruct(en, vn, fields) => {
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: en, variant: vn, fields } = &**csv;
             cov.record_grammar_unparse(&format!("{grammar}::{en}::{vn}"));
             for v in fields.values() {
                 record_ast_unparse_hits(grammar, v, cov);
@@ -1184,12 +1578,334 @@ fn record_ast_unparse_hits(
     }
 }
 
-enum TailStep {
-    Done(EvalFlow),
-    SelfTailCall(Vec<Val>),
+struct OriginStackGuard<'a> {
+    stack: &'a Rc<std::cell::RefCell<Vec<u64>>>,
+    pushed: bool,
 }
 
-/// Evaluate `expr` in tail position of `self_name`, returning `TailStep::SelfTailCall(args)`
+impl<'a> OriginStackGuard<'a> {
+    fn push(w: &'a World<'_>, origin: Option<u64>) -> Self {
+        let pushed = if let Some(nid) = origin {
+            w.origin_stack.borrow_mut().push(nid);
+            true
+        } else {
+            false
+        };
+        Self {
+            stack: &w.origin_stack,
+            pushed,
+        }
+    }
+}
+
+impl Drop for OriginStackGuard<'_> {
+    fn drop(&mut self) {
+        if self.pushed {
+            self.stack.borrow_mut().pop();
+        }
+    }
+}
+
+fn deepest_arg_origin(w: &World<'_>, arg_nids: &[Option<u64>]) -> Option<u64> {
+    let nodes = w.cst_nodes.borrow();
+    let mut best: Option<(u64, bool, usize)> = None;
+    for &opt_id in arg_nids {
+        let Some(id) = opt_id.filter(|&id| id != 0) else {
+            continue;
+        };
+        let Some(node) = nodes.get(&id) else {
+            continue;
+        };
+        let has_span = node.span.line > 0 || node.span.end > node.span.start;
+        let len = node.span.end.saturating_sub(node.span.start);
+        let better = match best {
+            None => true,
+            Some((_, best_has, best_len)) => {
+                (has_span && !best_has) || (has_span == best_has && len < best_len)
+            }
+        };
+        if better {
+            best = Some((id, has_span, len));
+        }
+    }
+    best.map(|(id, _, _)| id)
+}
+
+/// Syntactic read counts of the enclosing frame's locals in a list of argument expressions.
+///
+/// Reads of a binding made inside the arguments are not reads of the frame's binding with that ID.
+/// A read that may run more than once, or that a machine or temporal scope may observe,
+/// counts as [`Self::REPEATED`], which rules out a move.
+#[derive(Default)]
+struct LocalUses {
+    reads: BTreeMap<u32, u32>,
+    bound: Vec<u32>,
+    repeated: bool,
+}
+
+impl LocalUses {
+    const REPEATED: u32 = 2;
+
+    /// The frame locals that evaluating `args` in order reads at most once.
+    fn single_use_ids(args: &[Expr]) -> impl Iterator<Item = u32> {
+        let mut uses = Self::default();
+        for a in args {
+            uses.expr(a);
+        }
+        uses.reads.into_iter().filter_map(|(id, n)| (n == 1).then_some(id))
+    }
+
+    fn read(&mut self, v: &VarId) {
+        if !self.bound.contains(&v.id) {
+            let n = self.reads.entry(v.id).or_default();
+            *n = n.saturating_add(if self.repeated { Self::REPEATED } else { 1 });
+        }
+    }
+
+    fn bind(&mut self, v: &VarId) {
+        self.bound.push(v.id);
+    }
+
+    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
+        let depth = self.bound.len();
+        f(self);
+        self.bound.truncate(depth);
+    }
+
+    fn repeated(&mut self, f: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.repeated, true);
+        f(self);
+        self.repeated = outer;
+    }
+
+    fn hook_binds(&mut self, binds: &[crate::lang::core_ir::HookBind]) {
+        for b in binds {
+            for a in &b.args {
+                self.expr(a);
+            }
+            self.expr(&b.result);
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "exhaustive binder-aware expression scan")]
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Var(v, _) => self.read(v),
+            Expr::Let {
+                pat, value, body, ..
+            } => {
+                self.expr(value);
+                self.scoped(|s| {
+                    s.pat(pat);
+                    s.expr(body);
+                });
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for (p, body) in arms {
+                    self.scoped(|s| {
+                        s.pat(p);
+                        s.expr(body);
+                    });
+                }
+            }
+            Expr::IsPat { expr, pat, .. } => {
+                self.expr(expr);
+                self.scoped(|s| s.pat(pat));
+            }
+            Expr::Quantifier {
+                var, list_id, pred, ..
+            } => self.repeated(|s| {
+                s.read(list_id);
+                s.scoped(|s| {
+                    s.bind(var);
+                    s.expr(pred);
+                });
+            }),
+            Expr::ListFold {
+                list,
+                init,
+                acc_var,
+                elem_var,
+                body,
+                ..
+            } => self.repeated(|s| {
+                s.expr(list);
+                s.expr(init);
+                s.scoped(|s| {
+                    s.bind(acc_var);
+                    s.bind(elem_var);
+                    s.expr(body);
+                });
+            }),
+            Expr::TemporalMatch {
+                trace,
+                s1,
+                mid,
+                s2,
+                clauses,
+                then_br,
+                else_br,
+                ..
+            } => self.repeated(|s| {
+                s.expr(trace);
+                s.scoped(|s| {
+                    s.bind(s1);
+                    s.bind(mid);
+                    s.bind(s2);
+                    for c in clauses {
+                        s.clause(c);
+                    }
+                    s.expr(then_br);
+                });
+                s.expr(else_br);
+            }),
+            Expr::MachineInit {
+                fields, hook_binds, ..
+            } => self.repeated(|s| {
+                for (_, x) in fields {
+                    s.expr(x);
+                }
+                s.hook_binds(hook_binds);
+            }),
+            Expr::MachineRun {
+                fields,
+                handle_arms,
+                hook_binds,
+                ..
+            } => self.repeated(|s| {
+                for (_, x) in fields {
+                    s.expr(x);
+                }
+                for arm in handle_arms {
+                    for v in &arm.captures {
+                        s.read(v);
+                    }
+                    s.scoped(|s| {
+                        match &arm.state_pat {
+                            StatePat::Unit(_) => {}
+                            StatePat::Tuple(_, ps) => ps.iter().for_each(|p| s.pat(p)),
+                            StatePat::Struct(_, fs) => s.field_pats(fs),
+                        }
+                        s.expr(&arm.arg);
+                    });
+                }
+                s.hook_binds(hook_binds);
+            }),
+            Expr::Unconstrained(_)
+            | Expr::ConstParam { .. }
+            | Expr::Unit(_)
+            | Expr::Int(..)
+            | Expr::BigInt(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::Str(..)
+            | Expr::Const(..)
+            | Expr::None(_)
+            | Expr::Coerce { .. }
+            | Expr::Tuple(..)
+            | Expr::Some(..)
+            | Expr::Ok(..)
+            | Expr::Err(..)
+            | Expr::QualCall { .. }
+            | Expr::CtorStruct { .. }
+            | Expr::StructLit { .. }
+            | Expr::List(..)
+            | Expr::ListCons { .. }
+            | Expr::Call { .. }
+            | Expr::MethodCall { .. }
+            | Expr::Field { .. }
+            | Expr::Try(..)
+            | Expr::Assert { .. }
+            | Expr::If { .. }
+            | Expr::Unary { .. }
+            | Expr::Binary { .. } => {
+                crate::lang::core_ir::for_each_child(e, &mut |child| self.expr(child));
+            }
+        }
+    }
+
+    fn clause(&mut self, c: &QueryClause) {
+        match c {
+            QueryClause::Requires(e) => self.expr(e),
+            QueryClause::RequiresForall { var, list_id, pred } => {
+                self.read(list_id);
+                self.scoped(|s| {
+                    s.bind(var);
+                    s.expr(pred);
+                });
+            }
+            QueryClause::Let(p, e) => {
+                self.expr(e);
+                self.pat(p);
+            }
+        }
+    }
+
+    /// An `x @ p` or bit-field occurrence of a name already in scope compares against it,
+    /// so it counts as a read before it binds.
+    fn pat(&mut self, p: &Pat) {
+        match p {
+            Pat::EqVar(v) => self.read(v),
+            Pat::Bind(v) => self.bind(v),
+            Pat::At(v, inner) => {
+                self.read(v);
+                self.bind(v);
+                self.pat(inner);
+            }
+            Pat::Bits(fields) => {
+                for f in fields {
+                    if let BitField::Var { name, .. } = f {
+                        self.read(name);
+                        self.bind(name);
+                    }
+                }
+            }
+            Pat::Or(a, b) => {
+                let depth = self.bound.len();
+                self.pat(a);
+                let left = self.bound.split_off(depth);
+                self.pat(b);
+                self.bound.extend(left);
+            }
+            Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
+                self.pat(a);
+                self.pat(b);
+            }
+            Pat::Some(q) | Pat::Ok(q) | Pat::Err(q) | Pat::ListSingle(q) => self.pat(q),
+            Pat::Ctor { args, .. } => args.iter().for_each(|q| self.pat(q)),
+            Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => self.field_pats(fields),
+            Pat::Wild
+            | Pat::Int(_)
+            | Pat::BigZ(_)
+            | Pat::U256(_)
+            | Pat::Float(..)
+            | Pat::Bool(_)
+            | Pat::Str(_)
+            | Pat::None
+            | Pat::ListEmpty => {}
+        }
+    }
+
+    fn field_pats(&mut self, fields: &[FieldPat]) {
+        for f in fields {
+            match f {
+                FieldPat::Named(_, p) => self.pat(p),
+                FieldPat::Shorthand(v) => self.bind(v),
+                FieldPat::Rest => {}
+            }
+        }
+    }
+}
+
+enum TailStep {
+    Done(EvalFlow),
+    SelfTailCall(Vec<Val>, Vec<Option<u64>>),
+}
+
+/// Evaluate `expr` in tail position of `self_name`, returning `TailStep::SelfTailCall(args, nids)`
 /// whenever a direct self-recursive call is reached through `If` / `Let` / `Match` without
 /// growing the Rust stack.
 fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env) -> TailStep {
@@ -1200,19 +1916,28 @@ fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env
                 args,
                 ..
             } if name == self_name => {
+                for id in LocalUses::single_use_ids(args) {
+                    env.allow_move(id);
+                }
                 let mut vals = Vec::with_capacity(args.len());
+                let mut nids = Vec::with_capacity(args.len());
                 for a in args {
+                    w.last_node_id.set(None);
                     match eval_expr(a, w, env) {
-                        EvalFlow::Ok(v) => vals.push(v),
+                        EvalFlow::Ok(v) => {
+                            vals.push(v);
+                            nids.push(w.last_node_id.get());
+                        }
                         other => return TailStep::Done(other),
                     }
                 }
+                w.last_node_id.set(None);
                 if let Some(rc) = &w.rich_cov {
                     let mut cov = rc.borrow_mut();
                     let fid = cov.enter_fn(name);
                     cov.exit_fn(fid);
                 }
-                return TailStep::SelfTailCall(vals);
+                return TailStep::SelfTailCall(vals, nids);
             }
             Expr::If {
                 cond,
@@ -1278,7 +2003,10 @@ fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env
                 }
                 return TailStep::Done(EvalFlow::Refused("non-exhaustive-match".to_owned()));
             }
-            _ => return TailStep::Done(eval_expr(expr, w, env)),
+            _ => {
+                w.last_node_id.set(None);
+                return TailStep::Done(eval_expr(expr, w, env));
+            }
         }
     }
 }
@@ -1425,12 +2153,23 @@ pub(super) fn eval_call_fn(
     caller_env: &Env,
     w: &World<'_>,
 ) -> EvalFlow {
-    kayo_par::with_worker_stack(|| eval_call_fn_body(f, args, caller_env, w))
+    eval_call_fn_with_origins(f, args, &[], caller_env, w)
+}
+
+pub(super) fn eval_call_fn_with_origins(
+    f: &FnDecl,
+    args: Vec<Val>,
+    arg_nids: &[Option<u64>],
+    caller_env: &Env,
+    w: &World<'_>,
+) -> EvalFlow {
+    kayo_par::with_worker_stack(|| eval_call_fn_body(f, args, arg_nids, caller_env, w))
 }
 
 fn eval_call_fn_body(
     f: &FnDecl,
     args: Vec<Val>,
+    arg_nids: &[Option<u64>],
     caller_env: &Env,
     w: &World<'_>,
 ) -> EvalFlow {
@@ -1463,6 +2202,7 @@ fn eval_call_fn_body(
     };
 
     let mut cur_args = args;
+    let mut cur_nids = arg_nids.to_vec();
     let mut prev_measure = caller_env
         .measure
         .as_ref()
@@ -1470,6 +2210,11 @@ fn eval_call_fn_body(
         .map(|(_, m)| m.clone());
 
     loop {
+        if let Some(stop) = fn_world.check_cancel_tick() {
+            return stop;
+        }
+        let _origin_guard =
+            OriginStackGuard::push(fn_world, deepest_arg_origin(fn_world, &cur_nids));
         let rem = fn_world.call_fuel.get();
         if rem == 0 {
             return EvalFlow::Incomplete(fn_world.limits.call_fuel_exhausted_reason().to_owned());
@@ -1482,8 +2227,9 @@ fn eval_call_fn_body(
             .or_default() += 1;
 
         let mut fenv = Env::with_frame(fn_world.frame_len(f));
-        for (p, v) in f.params.iter().zip(cur_args) {
-            fenv.insert(p.id, coerce_type(&p.ty, v));
+        for (idx, (p, v)) in f.params.iter().zip(cur_args).enumerate() {
+            let nid = cur_nids.get(idx).copied().flatten();
+            fenv.insert_with_node(p.id, coerce_type(&p.ty, v), nid);
         }
         if let Some(req) = &f.requires {
             let gid = fn_world
@@ -1521,20 +2267,33 @@ fn eval_call_fn_body(
             prev_measure = Some(m.clone());
             fenv.measure = Some((f.measure_owner().to_owned(), m));
         }
+        fn_world.last_node_id.set(None);
         match eval_tail_body(&f.body, &f.name, fn_world, &mut fenv) {
-            TailStep::SelfTailCall(next_args) => {
+            TailStep::SelfTailCall(next_args, next_nids) => {
                 cur_args = next_args;
+                cur_nids = next_nids;
             }
-            TailStep::Done(res) => return finish_fn_call(&f.ret_ty, res),
+            TailStep::Done(res) => return finish_fn_call(&f.ret_ty, res, fn_world),
         }
     }
 }
 
-pub(super) fn finish_fn_call(ret_ty: &TypeExpr, res: EvalFlow) -> EvalFlow {
+pub(super) fn finish_fn_call(ret_ty: &TypeExpr, res: EvalFlow, w: &World<'_>) -> EvalFlow {
     match res {
         EvalFlow::Ok(v) => EvalFlow::Ok(coerce_type(ret_ty, v)),
-        EvalFlow::PropNone => EvalFlow::Ok(Val::None),
-        EvalFlow::PropErr(e) => EvalFlow::Ok(Val::Err(Box::new(e))),
+        EvalFlow::PropNone => {
+            w.last_node_id.set(None);
+            EvalFlow::Ok(Val::None)
+        }
+        EvalFlow::PropErr(e) => {
+            if w.last_node_id.get().is_none()
+                && let Some(stack_nid) = w.origin_stack.borrow().last().copied()
+            {
+                let syn_id = w.alloc_origin_wrapper(stack_nid);
+                w.last_node_id.set(Some(syn_id));
+            }
+            EvalFlow::Ok(Val::Err(Box::new(e)))
+        }
         EvalFlow::Refused(r) => EvalFlow::Refused(r),
         EvalFlow::Incomplete(r) => EvalFlow::Incomplete(r),
     }
@@ -1730,5 +2489,718 @@ mod tests {
             got,
             [refused("proof-only-relation-in-exec"), refused("proof-only-relation-in-exec")]
         );
+    }
+
+    mod tail_moves {
+        use super::super::super::{Env, function_world};
+        use super::super::{LocalUses, TailStep, eval_tail_body};
+        use super::{EvalOutcome, outcomes};
+        use crate::lang::core_ir::{
+            BuiltinOp, CalleeTarget, CoreProgram, CoreTy, Expr, HandleArm, HookBind, IntWidth, Pat,
+            QualTarget, QueryClause, StatePat, VarId,
+        };
+        use crate::lang::val::{FixedIntTag, ListVal, Val};
+        use std::collections::BTreeMap;
+
+        fn var(id: u32) -> VarId {
+            VarId {
+                id,
+                name_hint: format!("v{id}"),
+            }
+        }
+
+        fn read(id: u32) -> Expr {
+            Expr::Var(var(id), CoreTy::Unit)
+        }
+
+        fn unit() -> Box<Expr> {
+            Box::new(Expr::Unit(CoreTy::Unit))
+        }
+
+        fn single(args: &[Expr]) -> Vec<u32> {
+            LocalUses::single_use_ids(args).collect()
+        }
+
+        fn u8s(ns: impl IntoIterator<Item = i128>) -> Val {
+            Val::List(ns.into_iter().map(|n| Val::Int(IntWidth::U8, n)).collect())
+        }
+
+        fn core(src: &str) -> CoreProgram {
+            crate::lang::elaborate_spec(src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+        }
+
+        fn tail_args(program: &CoreProgram, body: &Expr, env: &mut Env) -> Vec<Val> {
+            let world = function_world(program, &BTreeMap::new());
+            match eval_tail_body(body, "go", &world, env) {
+                TailStep::SelfTailCall(vals, _) => vals,
+                TailStep::Done(_) => panic!("expected a self tail call"),
+            }
+        }
+
+        #[test]
+        fn pushed_accumulator_stays_unique_and_is_not_copied() {
+            let program = core(
+                "partial fn go(n: U64, acc: List<U8>) -> List<U8> { go(n + 1, List::push(acc, 7)) }",
+            );
+            let f = &program.fns[0];
+            let mut args = vec![Val::Int(IntWidth::U64, 0), Val::List(ListVal::new())];
+            let mut buffers = 0;
+            for i in 0..5_000_usize {
+                let mut env = Env::new();
+                let mut before = None;
+                for (p, v) in f.params.iter().zip(args) {
+                    if let Val::List(xs) = &v {
+                        before = Some(xs.as_ptr());
+                    }
+                    env.insert(p.id, v);
+                }
+                args = tail_args(&program, &f.body, &mut env);
+                let Val::List(xs) = &args[1] else {
+                    panic!("expected a list");
+                };
+                assert!(xs.is_unique());
+                assert_eq!(xs.fixed_tag(), Some(FixedIntTag::U8));
+                assert_eq!(xs.len(), i + 1);
+                buffers += usize::from(before != Some(xs.as_ptr()));
+            }
+            assert!(buffers <= 16, "{buffers} buffers for 5000 pushes");
+        }
+
+        #[test]
+        fn long_push_loop_returns_every_element() {
+            let got = outcomes(
+                "partial fn go(n: U64, acc: List<U8>) -> List<U8> {
+                     if n == 20000 { acc } else { go(n + 1, List::push(acc, U64::to_u8(n % 256))) }
+                 }
+                 test t { go(0, []) }",
+            );
+            assert_eq!(got, [EvalOutcome::Finished(u8s((0..20_000).map(|n| n % 256)))]);
+        }
+
+        #[test]
+        fn accumulator_read_again_in_the_arguments_keeps_its_value() {
+            let sum = "List::fold(acc, 0, |s, x| s + x)";
+            for (extra, want) in [
+                (sum, 6),
+                ("if (forall x in acc. x < 9) { 1 } else { 0 }", 1),
+                ("if (exists x in acc. x == 3) { 1 } else { 0 }", 1),
+                ("U64::to_u8(List::len(acc))", 3),
+                ("List::fold([1, 1], 0, |s, _| s + List::fold(acc, 0, |t, x| t + x))", 12),
+            ] {
+                for (args, last, r) in [
+                    (format!("List::push(acc, 4), {extra}"), 4, want),
+                    (format!("List::push(acc, {extra}), 0"), want, 0),
+                ] {
+                    let got = outcomes(&format!(
+                        "partial fn go(stop: Bool, acc: List<U8>, r: U8) -> (List<U8>, U8) {{
+                             if stop {{ (acc, r) }} else {{ go(true, {args}) }}
+                         }}
+                         test t {{ go(false, [1, 2, 3], 0) }}"
+                    ));
+                    assert_eq!(
+                        got,
+                        [EvalOutcome::Finished(Val::Tuple(
+                            Box::new(u8s([1, 2, 3, last])),
+                            Box::new(Val::Int(IntWidth::U8, r)),
+                        ))],
+                        "{args}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn repeated_scopes_disqualify_even_one_read() {
+            let list = |b: Expr| Box::new(b);
+            let quantifier = |list_id: u32, pred: Expr| Expr::Quantifier {
+                universal: true,
+                var: var(9),
+                list_id: var(list_id),
+                pred: Box::new(pred),
+                result_ty: CoreTy::Bool,
+            };
+            let fold = |xs: Expr, init: Expr, body: Expr| Expr::ListFold {
+                list: list(xs),
+                init: list(init),
+                acc_var: var(8),
+                elem_var: var(9),
+                body: list(body),
+                result_ty: CoreTy::Unit,
+            };
+            let temporal = |trace: Expr, clause: QueryClause, then_br: Expr, else_br: Expr| {
+                Expr::TemporalMatch {
+                    trace: Box::new(trace),
+                    s1: var(6),
+                    mid: var(7),
+                    s2: var(8),
+                    clauses: vec![clause],
+                    then_br: Box::new(then_br),
+                    else_br: Box::new(else_br),
+                    result_ty: CoreTy::Unit,
+                }
+            };
+            let ok = || QueryClause::Requires(*unit());
+            let hook = |e: Expr| HookBind {
+                hook: "H".into(),
+                op: "o".into(),
+                args: vec![*unit()],
+                result: e,
+            };
+            let init = |e: Expr, h: Expr| Expr::MachineInit {
+                generic_args: Vec::new(),
+                machine: "M".into(),
+                fields: vec![("f".into(), e)],
+                hook_binds: vec![hook(h)],
+                result_ty: CoreTy::Unit,
+            };
+            let run = |e: Expr, arg: Expr| Expr::MachineRun {
+                generic_args: Vec::new(),
+                machine: "M".into(),
+                fields: vec![("f".into(), e)],
+                handle_arms: vec![HandleArm {
+                    state_pat: StatePat::Tuple("S".into(), vec![Pat::Bind(var(9))]),
+                    rule_name: "r".into(),
+                    arg,
+                    captures: Vec::new(),
+                }],
+                hook_binds: Vec::new(),
+                result_ty: CoreTy::Unit,
+            };
+            for e in [
+                quantifier(1, *unit()),
+                quantifier(5, read(1)),
+                fold(read(1), *unit(), *unit()),
+                fold(*unit(), read(1), *unit()),
+                fold(*unit(), *unit(), read(1)),
+                temporal(read(1), ok(), *unit(), *unit()),
+                temporal(*unit(), ok(), read(1), *unit()),
+                temporal(*unit(), ok(), *unit(), read(1)),
+                temporal(*unit(), QueryClause::Requires(read(1)), *unit(), *unit()),
+                temporal(
+                    *unit(),
+                    QueryClause::RequiresForall {
+                        var: var(9),
+                        list_id: var(1),
+                        pred: *unit(),
+                    },
+                    *unit(),
+                    *unit(),
+                ),
+                temporal(*unit(), QueryClause::Let(Pat::EqVar(var(1)), *unit()), *unit(), *unit()),
+                init(read(1), *unit()),
+                init(*unit(), read(1)),
+                run(read(1), *unit()),
+                run(*unit(), read(1)),
+            ] {
+                assert!(!single(std::slice::from_ref(&e)).contains(&1), "{e:?}");
+                assert_eq!(single(&[read(2), e.clone(), read(1)]), [2], "{e:?}");
+            }
+            assert_eq!(single(&[fold(*unit(), *unit(), read(9)), read(9)]), [9]);
+            assert_eq!(single(&[run(*unit(), read(9)), read(9)]), [9]);
+        }
+
+        #[test]
+        fn pattern_equality_is_a_read_and_inner_binders_are_not() {
+            let is = |pat: Pat| Expr::IsPat {
+                expr: unit(),
+                pat,
+                result_ty: CoreTy::Bool,
+            };
+            assert_eq!(single(&[read(1)]), [1]);
+            assert!(single(&[read(1), read(1)]).is_empty());
+            for pat in [
+                Pat::EqVar(var(1)),
+                Pat::At(var(1), Box::new(Pat::Wild)),
+                Pat::Some(Box::new(Pat::Or(Box::new(Pat::Bind(var(1))), Box::new(Pat::EqVar(var(1)))))),
+            ] {
+                assert!(single(&[read(1), is(pat)]).is_empty());
+            }
+            let shadow = |body: Expr| Expr::Let {
+                pat: Pat::Bind(var(1)),
+                ty: None,
+                value: unit(),
+                body: Box::new(body),
+                result_ty: CoreTy::Unit,
+            };
+            let twice = Expr::Tuple(Box::new(read(1)), Box::new(read(1)), CoreTy::Unit);
+            assert_eq!(single(&[shadow(twice), read(1)]), [1]);
+        }
+
+        #[test]
+        fn shadowed_slot_is_not_moved_in_place_of_the_outer_one() {
+            let program = core("partial fn go(a: (U8, U8), b: List<U8>) -> U8 { go(a, b) }");
+            let inner = Expr::Let {
+                pat: Pat::Bind(var(1)),
+                ty: None,
+                value: Box::new(Expr::Bool(true, CoreTy::Bool)),
+                body: Box::new(Expr::Tuple(
+                    Box::new(read(1)),
+                    Box::new(read(1)),
+                    CoreTy::Unit,
+                )),
+                result_ty: CoreTy::Unit,
+            };
+            let push = Expr::QualCall {
+                ns: "List".into(),
+                owner: None,
+                op: "push".into(),
+                builtin: Some(BuiltinOp::ListPush),
+                target: QualTarget::Builtin(BuiltinOp::ListPush),
+                args: Some(vec![read(1), Expr::Bool(false, CoreTy::Bool)]),
+                result_ty: CoreTy::Unit,
+            };
+            let call = Expr::Call {
+                generic_args: Vec::new(),
+                builtin: None,
+                target: CalleeTarget::Fn("go".into()),
+                callee: "go".into(),
+                args: vec![inner, push],
+                result_ty: CoreTy::Unit,
+            };
+            let mut env = Env::new();
+            env.insert(1, u8s([5]));
+            let got = tail_args(&program, &call, &mut env);
+            let yes = || Box::new(Val::Bool(true));
+            assert_eq!(got[0], Val::Tuple(yes(), yes()));
+            assert_eq!(
+                got[1],
+                Val::List(vec![Val::Int(IntWidth::U8, 5), Val::Bool(false)].into())
+            );
+            assert_eq!(env.get(1), Some(&Val::Unit));
+        }
+
+        #[test]
+        fn field_chains_leave_their_root_intact() {
+            let got = outcomes(
+                "struct In { b: List<U8>, t: (U8, U8) }
+                 struct Out { a: In, c: U8 }
+                 partial fn go(stop: Bool, s: Out, xs: List<U8>) -> (Out, List<U8>) {
+                     if stop { (s, xs) } else { go(true, s, List::push(s.a.b, s.a.t.1)) }
+                 }
+                 fn one(s: Out) -> U8 { s.a.t.0 }
+                 fn ends(s: Out) -> (U8, U8) { (s.a.b.first, s.a.b.last) }
+                 fn mk() -> Out { new Out { a: new In { b: [1, 2], t: (3, 4) }, c: 5 } }
+                 test same { go(false, mk(), []).0 == mk() }
+                 test leaf { go(false, mk(), []).1 }
+                 test tuple { one(mk()) }
+                 test ends { ends(mk()) }
+                 test empty { ends(new Out { a: new In { b: [], t: (3, 4) }, c: 5 }) }",
+            );
+            let int = |n| Val::Int(IntWidth::U8, n);
+            assert_eq!(
+                got,
+                [
+                    EvalOutcome::Finished(Val::Bool(true)),
+                    EvalOutcome::Finished(u8s([1, 2, 4])),
+                    EvalOutcome::Finished(int(3)),
+                    EvalOutcome::Finished(Val::Tuple(Box::new(int(1)), Box::new(int(2)))),
+                    super::refused("missing-field"),
+                ]
+            );
+        }
+    }
+
+    fn u64_pair(a: u64, b: u64) -> EvalOutcome {
+        use crate::lang::core_ir::IntWidth;
+        use crate::lang::val::Val;
+        EvalOutcome::Finished(Val::Tuple(
+            Box::new(Val::Int(IntWidth::U64, i128::from(a))),
+            Box::new(Val::Int(IntWidth::U64, i128::from(b))),
+        ))
+    }
+
+    const CALC_GRAMMAR: &str = r#"
+        enum CExpr { Num(Int), Add(CExpr, CExpr) }
+        tokens CalcLex {
+            #[skip] Ws = "[ \t\r\n]+",
+            Num: Int = "[0-9]+",
+        }
+        grammar CalcG: CalcLex <-> CExpr {
+            CExpr {
+                Num(n) <-> CExpr::Num(n);
+                a:CExpr "+" b:CExpr <-> CExpr::Add(a, b);
+                precedence { left CExpr::Add; }
+            }
+        }
+    "#;
+
+    const LIST_GRAMMAR: &str = r#"
+        enum Item { Num(Int) }
+        enum Doc { Items(List<Item>) }
+        tokens ListLex {
+            #[skip] Ws = "[ \t\r\n]+",
+            Num: Int = "[0-9]+",
+        }
+        grammar ListG: ListLex <-> Doc {
+            Doc {
+                xs:Item* <-> Doc::Items(xs);
+            }
+            Item {
+                Num(n) ";" <-> Item::Num(n);
+            }
+        }
+    "#;
+
+    #[test]
+    fn origin_call_fn_and_return_preserves_span_of() {
+        let spec = format!(
+            "{CALC_GRAMMAR}
+             fn id_expr(e: CExpr) -> CExpr {{ e }}
+             fn span_pair(a: CExpr, b: CExpr) -> (U64, U64) {{
+                 let b2 = id_expr(b);
+                 (span_of(a).start, span_of(b2).end)
+             }}
+             test t {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(a, b) => span_pair(a, b),
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        assert_eq!(outcomes(&spec), vec![u64_pair(0, 8)]);
+    }
+
+    #[test]
+    fn origin_self_tail_call_preserves_span_of() {
+        let spec = format!(
+            "{CALC_GRAMMAR}
+             fn leftmost_span(e: CExpr) -> (U64, U64) {{
+                 match e {{
+                     CExpr::Add(a, _) => leftmost_span(a),
+                     _ => (span_of(e).start, span_of(e).end),
+                 }}
+             }}
+             test t {{
+                 match CalcG_parse_cst(\"100 + 20 + 3\") {{
+                     Option::Some(cst) => leftmost_span(cst.ast),
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        assert_eq!(outcomes(&spec), vec![u64_pair(0, 3)]);
+    }
+
+    #[test]
+    fn origin_mapping_and_query_preserve_span_of() {
+        let spec = format!(
+            "{CALC_GRAMMAR}
+             enum Wrap {{ Box(CExpr) }}
+             mapping wrap_expr : CExpr <-> Wrap {{
+                 e <-> Wrap::Box(e),
+             }}
+             query query_span(e: CExpr) -> (U64, U64) {{
+                 (span_of(e).start, span_of(e).end)
+             }}
+             test mapping_roundtrip {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(_, b) => match wrap_expr_decode(b) {{
+                             Option::Some(wrapped) => {{
+                                 let back = wrap_expr_encode(wrapped);
+                                 (span_of(back).start, span_of(back).end)
+                             }},
+                             Option::None => (0, 0),
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test query_arg {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(_, b) => query_span(b),
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        assert_eq!(outcomes(&spec), vec![u64_pair(5, 8), u64_pair(5, 8)]);
+    }
+
+    #[test]
+    fn origin_list_fold_preserves_elem_and_acc_span_of() {
+        let spec = format!(
+            "{LIST_GRAMMAR}
+             test fold_elem_spans {{
+                 match ListG_parse_cst(\"10; 200; 3000;\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => List::fold(xs, (0, 0), |acc, item| (acc.0 + span_of(item).start, acc.1 + span_of(item).end)),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test fold_acc_last {{
+                 match ListG_parse_cst(\"10; 200; 3000;\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => {{
+                             let picked = List::fold(xs, xs.first, |acc, item| item);
+                             (span_of(picked).start, span_of(picked).end)
+                         }},
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test fold_acc_kept {{
+                 match ListG_parse_cst(\"10; 200; 3000;\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => {{
+                             let kept = List::fold(xs, xs.first, |acc, _| acc);
+                             (span_of(kept).start, span_of(kept).end)
+                         }},
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        // "10; 200; 3000;" => 10;: 0..3, 200;: 4..8, 3000;: 9..14 => starts sum = 13, ends sum = 25
+        assert_eq!(
+            outcomes(&spec),
+            vec![u64_pair(13, 25), u64_pair(9, 14), u64_pair(0, 3)]
+        );
+    }
+
+    #[test]
+    fn origin_struct_ctor_struct_tuple_and_field_projections_span_of() {
+        let spec = format!(
+            "{CALC_GRAMMAR}
+             struct Pair {{ lhs: CExpr, rhs: CExpr }}
+             enum Tagged {{ Both {{ x: CExpr, y: CExpr }} }}
+             test struct_pat_and_field {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(a, b) => {{
+                             let p = new Pair {{ lhs: a, rhs: b }};
+                             let Pair {{ lhs, rhs: r }} = p;
+                             (span_of(lhs).start + span_of(p.lhs).end, span_of(r).start + span_of(p.rhs).end)
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test struct_update_origin {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(a, b) => {{
+                             let p = new Pair {{ lhs: a, rhs: b }};
+                             let p2 = new Pair {{ ..p, lhs: b }};
+                             (span_of(p2.lhs).start, span_of(p2.rhs).end)
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test ctor_struct_pat {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(a, b) => {{
+                             let t = Tagged::Both {{ x: a, y: b }};
+                             match t {{
+                                 Tagged::Both {{ x, y: yr }} => (span_of(x).end, span_of(yr).start),
+                             }}
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test tuple_projection_and_pat {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(a, b) => {{
+                             let pair = (a, b);
+                             let (p0, p1) = pair;
+                             (span_of(pair.0).end + span_of(p0).start, span_of(pair.1).start + span_of(p1).end)
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        // a = 0..2, b = 5..8
+        assert_eq!(
+            outcomes(&spec),
+            vec![
+                u64_pair(2, 13),
+                u64_pair(5, 8),
+                u64_pair(2, 5),
+                u64_pair(2, 13),
+            ]
+        );
+    }
+
+    #[test]
+    fn origin_list_cons_tail_and_first_last_span_of() {
+        let spec = format!(
+            "{LIST_GRAMMAR}
+             test list_cons_tail {{
+                 match ListG_parse_cst(\"10; 200; 3000;\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => match xs {{
+                             [h, tail @ ..] => match tail {{
+                                 [h2, tail2 @ ..] => (span_of(tail).start + span_of(h).start, span_of(tail).end + span_of(h2).start + span_of(tail2).start),
+                                 _ => (0, 0),
+                             }},
+                             _ => (0, 0),
+                         }},
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test list_first_last {{
+                 match ListG_parse_cst(\"10; 200; 3000;\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => (span_of(xs.first).end, span_of(xs.last).start),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        // "10; 200; 3000;": h=0..3, tail=4..14, h2=4..8, tail2=9..14
+        // list_cons_tail: (4 + 0, 14 + 4 + 9) = (4, 27)
+        // list_first_last: (3, 9)
+        assert_eq!(outcomes(&spec), vec![u64_pair(4, 27), u64_pair(3, 9)]);
+    }
+
+    #[test]
+    fn origin_result_err_stack_capture_span_of() {
+        let spec = format!(
+            "{CALC_GRAMMAR}
+             fn fail_plain() -> Result<Int, Str> {{ Result::Err(\"plain\") }}
+             fn check_leaf(e: CExpr) -> Result<Int, Str> {{
+                 match e {{
+                     CExpr::Num(n) => if n > 100 {{ Result::Err(\"too-big\") }} else {{ Result::Ok(n) }},
+                     CExpr::Add(a, b) => {{
+                         let x = check_leaf(a)?;
+                         let y = check_leaf(b)?;
+                         Result::Ok(x + y)
+                     }},
+                 }}
+             }}
+             fn check_via_try(e: CExpr) -> Result<Int, Str> {{
+                 let n = fail_plain()?;
+                 Result::Ok(n)
+             }}
+             test direct_err_stack_origin {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(_, b) => {{
+                             let r = check_leaf(b);
+                             (span_of(r).start, span_of(r).end)
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test propagated_err_captures_failing_leaf_span {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => {{
+                         let r = check_leaf(cst.ast);
+                         (span_of(r).start, span_of(r).end)
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test try_on_originless_err_captures_enclosing_fn_origin {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(_, b) => {{
+                             let r = check_via_try(b);
+                             (span_of(r).start, span_of(r).end)
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}
+             test direct_payload_origin_in_err {{
+                 match CalcG_parse_cst(\"10 + 200\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         CExpr::Add(a, _) => {{
+                             let r: Result<Int, CExpr> = Result::Err(a);
+                             (span_of(r).start, span_of(r).end)
+                         }},
+                         _ => (0, 0),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        assert_eq!(
+            outcomes(&spec),
+            vec![
+                u64_pair(5, 8),
+                u64_pair(5, 8),
+                u64_pair(5, 8),
+                u64_pair(0, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn origin_list_tail_destructuring_is_linear_on_2000_elements() {
+        let mut input = String::new();
+        let mut expected_starts: u64 = 0;
+        let mut expected_ends: u64 = 0;
+        for i in 0..2_000u64 {
+            let item = format!("{i};");
+            let s = u64::try_from(input.len()).expect("len fits u64");
+            let e = s + u64::try_from(item.len()).expect("len fits u64");
+            expected_starts += s;
+            expected_ends += e;
+            input.push_str(&item);
+            input.push(' ');
+        }
+        let spec = format!(
+            "{LIST_GRAMMAR}
+             partial fn walk(xs: List<Item>, acc: (U64, U64)) -> (U64, U64) {{
+                 match xs {{
+                     [] => acc,
+                     [h, tail @ ..] => walk(tail, (acc.0 + span_of(h).start, acc.1 + span_of(h).end)),
+                 }}
+             }}
+             test big_list_tail {{
+                 match ListG_parse_cst(\"{input}\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => walk(xs, (0, 0)),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        assert_eq!(
+            outcomes(&spec),
+            vec![u64_pair(expected_starts, expected_ends)]
+        );
+    }
+
+    #[test]
+    fn origin_quantifiers_propagate_element_spans_and_clear_last_node_id() {
+        let spec = format!(
+            "{LIST_GRAMMAR}
+             test forall_exists_span_of {{
+                 match ListG_parse_cst(\"10; 200; 3000;\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => {{
+                             let all_pos = (forall it in xs. span_of(it).end > span_of(it).start);
+                             let has_mid = (exists it in xs. span_of(it).start == 4 && span_of(it).end == 8);
+                             let leaked = span_of(all_pos).end;
+                             let ok: U64 = if all_pos && has_mid {{ 1 }} else {{ 0 }};
+                             (ok, leaked)
+                         }},
+                     }},
+                     Option::None => (0, 99),
+                 }}
+             }}"
+        );
+        assert_eq!(outcomes(&spec), vec![u64_pair(1, 0)]);
     }
 }

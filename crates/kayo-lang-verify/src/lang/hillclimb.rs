@@ -10,7 +10,7 @@ use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::LeanBackend;
 use crate::lang::backend::native::NativeBackend;
 use crate::lang::backend::symbolic::SymbolicBackend;
-use crate::lang::check::check_and_elaborate;
+use crate::lang::check::{check_and_elaborate, check_and_elaborate_with_options};
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, CompareReport, LegVerdict, RefusalPhase, canonicalize_val,
     evaluate_leg, judge_leg,
@@ -806,7 +806,7 @@ fn scoped_mutants_with<T>(
     let mut out = Vec::new();
     while out.len() < cap && !population.is_empty() {
         let (label, edit) = population.swap_remove(draw(population.len()));
-        if let Ok(mutant) = core.try_reseal(|draft| edit(draft)) {
+        if let Ok(mutant) = core.try_reseal_without_smt_plan(|draft| edit(draft)) {
             out.push((label, inspect(mutant)));
         }
     }
@@ -875,6 +875,23 @@ fn spread<T>(items: Vec<T>, budget: usize) -> VecDeque<T> {
     out
 }
 
+/// Groups `sites` by module and orders modules and their members by the budget each one gets.
+fn stratify<S>(sites: Vec<(String, S)>, cap: usize) -> Vec<VecDeque<S>> {
+    let mut modules: Vec<(String, Vec<S>)> = Vec::new();
+    for (module, site) in sites {
+        if let Some((_, members)) = modules.iter_mut().find(|(name, _)| *name == module) {
+            members.push(site);
+        } else {
+            modules.push((module, vec![site]));
+        }
+    }
+    let share = cap.div_ceil(modules.len().max(1));
+    spread(modules, cap)
+        .into_iter()
+        .map(|(_, members)| spread(members, share))
+        .collect()
+}
+
 /// Draws up to `cap` accepted mutants round-robin: one per module per round, and within a module
 /// one per declaration before any declaration supplies a second.
 ///
@@ -885,23 +902,9 @@ fn sample_stratified<S, E, T>(
     expand: impl Fn(&S, usize) -> Vec<(String, E)>,
     accept: impl Fn(&S, E) -> Option<T>,
 ) -> Vec<(String, T)> {
-    let mut modules: Vec<(String, Vec<S>)> = Vec::new();
-    for (module, site) in sites {
-        if let Some((_, members)) = modules.iter_mut().find(|(name, _)| *name == module) {
-            members.push(site);
-        } else {
-            modules.push((module, vec![site]));
-        }
-    }
-    let share = cap.div_ceil(modules.len().max(1));
-    let mut queues: Vec<VecDeque<MutationSite<S, E>>> = spread(modules, cap)
+    let mut queues: Vec<VecDeque<MutationSite<S, E>>> = stratify(sites, cap)
         .into_iter()
-        .map(|(_, members)| {
-            spread(members, share)
-                .into_iter()
-                .map(MutationSite::new)
-                .collect()
-        })
+        .map(|members| members.into_iter().map(MutationSite::new).collect())
         .collect();
     let mut out = Vec::new();
     loop {
@@ -926,6 +929,159 @@ fn sample_stratified<S, E, T>(
             return out;
         }
     }
+}
+
+/// Edits of one declaration, addressed by their position in its edit sequence.
+struct SpeculativeSite<S, E> {
+    site: S,
+    edits: Vec<Option<(String, E)>>,
+    exhausted: bool,
+}
+
+impl<S, E> SpeculativeSite<S, E> {
+    /// Whether edit `nth` exists. Expands with the same limits as [`MutationSite::draw`].
+    fn has(&mut self, nth: usize, expand: &impl Fn(&S, usize) -> Vec<(String, E)>) -> bool {
+        if nth == self.edits.len() && !self.exhausted {
+            let limit = (nth * 2).max(4);
+            let mut edits = expand(&self.site, limit);
+            self.exhausted = edits.len() < limit;
+            edits.truncate(limit);
+            self.edits.extend(edits.into_iter().skip(nth).map(Some));
+        }
+        nth < self.edits.len()
+    }
+}
+
+/// Position of [`sample_stratified`] in its draw order. Cloning it allows draws to be predicted
+/// and then discarded.
+#[derive(Clone)]
+struct DrawSchedule {
+    /// Per module, the site index and the next edit of each declaration.
+    queues: Vec<VecDeque<(usize, usize)>>,
+    current: usize,
+    progressed: bool,
+}
+
+impl DrawSchedule {
+    fn peek(&mut self, mut has: impl FnMut(usize, usize) -> bool) -> Option<(usize, usize)> {
+        loop {
+            if self.current == self.queues.len() {
+                if !std::mem::take(&mut self.progressed) {
+                    return None;
+                }
+                self.current = 0;
+            }
+            let queue = &mut self.queues[self.current];
+            while let Some(&(site, nth)) = queue.front() {
+                if has(site, nth) {
+                    return Some((site, nth));
+                }
+                queue.pop_front();
+            }
+            self.current += 1;
+        }
+    }
+
+    /// Consumes the edit returned by the last [`Self::peek`].
+    fn advance(&mut self, accepted: bool) {
+        let queue = &mut self.queues[self.current];
+        let Some((site, nth)) = queue.pop_front() else {
+            return;
+        };
+        if accepted {
+            queue.push_back((site, nth + 1));
+            self.current += 1;
+            self.progressed = true;
+        } else {
+            queue.push_front((site, nth + 1));
+        }
+    }
+}
+
+/// Same result as [`sample_stratified`] with an `accept` that runs `build` and then `commit`.
+///
+/// `build` runs in parallel on batches of at most `width` edits, predicted as if every edit were
+/// accepted. `commit` runs on the calling thread in draw order. The rest of a batch is dropped
+/// after a rejected edit, so at most `width` built values are alive.
+fn sample_stratified_speculative<S: Sync, E: Sync, P: Send, T>(
+    sites: Vec<(String, S)>,
+    cap: usize,
+    width: usize,
+    expand: impl Fn(&S, usize) -> Vec<(String, E)>,
+    build: impl Fn(&S, &E) -> Option<P> + Sync,
+    commit: impl Fn(&S, E, P) -> T,
+) -> Vec<(String, T)> {
+    let mut arena: Vec<SpeculativeSite<S, E>> = Vec::new();
+    let queues = stratify(sites, cap)
+        .into_iter()
+        .map(|members| {
+            members
+                .into_iter()
+                .map(|site| {
+                    arena.push(SpeculativeSite {
+                        site,
+                        edits: Vec::new(),
+                        exhausted: false,
+                    });
+                    (arena.len() - 1, 0)
+                })
+                .collect()
+        })
+        .collect();
+    let mut schedule = DrawSchedule {
+        queues,
+        current: 0,
+        progressed: false,
+    };
+    let mut out = Vec::new();
+    while out.len() < cap {
+        let mut predicted = schedule.clone();
+        let mut picks = Vec::new();
+        while picks.len() < width.max(1).min(cap - out.len()) {
+            let Some(pick) = predicted.peek(|site, nth| arena[site].has(nth, &expand)) else {
+                break;
+            };
+            predicted.advance(true);
+            picks.push(pick);
+        }
+        if picks.is_empty() {
+            break;
+        }
+        let batch: Vec<Option<(&S, &E)>> = picks
+            .iter()
+            .map(|&(site, nth)| {
+                let entry = &arena[site];
+                entry.edits[nth].as_ref().map(|(_, edit)| (&entry.site, edit))
+            })
+            .collect();
+        let results = kayo_par::map_dynamic(&batch, |pick| {
+            pick.and_then(|(site, edit)| build(site, edit))
+        });
+        for (pick, result) in picks.into_iter().zip(results) {
+            let drawn = schedule.peek(|site, nth| arena[site].has(nth, &expand));
+            debug_assert_eq!(drawn, Some(pick));
+            let accepted = result.is_some();
+            schedule.advance(accepted);
+            let entry = &mut arena[pick.0];
+            let drawn = entry.edits[pick.1].take();
+            if let (Some((label, edit)), Some(program)) = (drawn, result) {
+                out.push((label, commit(&entry.site, edit, program)));
+            }
+            if !accepted {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Mutants elaborated at once by [`surface_mutants_with`].
+fn speculation_width() -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pool) = kayo_par::pool() {
+        return pool.current_num_threads();
+    }
+    1
 }
 
 fn surface_rule_edits(mach: &MachineDecl, mi: usize) -> Vec<(String, TopItem)> {
@@ -1107,6 +1263,8 @@ fn surface_edits(
 /// Generate up to `cap` semantic mutants at the surface AST level and re-elaborate each into a
 /// sealed [`CoreProgram`] (general to any Kayo spec, including `compose` sub-machines & SOACs).
 ///
+/// Mutants have no SMT plan ([`CoreProgram::try_reseal_without_smt_plan`]).
+///
 /// Mutants are sampled round-robin across source modules, and across declarations within a module.
 /// Only root-package declarations ([`is_root_package_decl`]) are mutated: an imported dependency
 /// package owns its own mutation gates. Declarations in `excluded` are never mutated.
@@ -1138,7 +1296,8 @@ enum RecipeKind {
 }
 
 impl MutantRecipe {
-    /// Rebuilds the mutant; `base` must be the program the recipe was generated from.
+    /// Rebuilds the mutant without its SMT plan; `base` must be the program the recipe was
+    /// generated from.
     ///
     /// # Errors
     /// Returns the elaboration error of the mutated program.
@@ -1149,11 +1308,13 @@ impl MutantRecipe {
                 item,
                 replacement,
             } => elaborate_surface_edit(program, *item, replacement),
-            RecipeKind::Core(edit) => base.try_reseal(|draft| edit(draft)),
+            RecipeKind::Core(edit) => base.try_reseal_without_smt_plan(|draft| edit(draft)),
             RecipeKind::Grammar {
                 grammar,
                 replacement,
-            } => base.try_reseal(|draft| draft.grammars[*grammar] = (**replacement).clone()),
+            } => base.try_reseal_without_smt_plan(|draft| {
+                draft.grammars[*grammar] = (**replacement).clone();
+            }),
         }
     }
 }
@@ -1165,7 +1326,7 @@ fn elaborate_surface_edit(
 ) -> Result<CoreProgram, crate::lang::LangError> {
     let mut mutated = program.clone();
     mutated.items[item] = replacement.clone();
-    check_and_elaborate(&mutated)
+    check_and_elaborate_with_options(&mutated, false)
 }
 
 /// Labelled mutant recipes, each with the value `inspect` extracted from its program.
@@ -1178,8 +1339,10 @@ fn without_recipes<T>(mutants: InspectedMutants<T>) -> Vec<(String, T)> {
         .collect()
 }
 
-/// Same mutants as [`generate_surface_mutants`], handing each program to `inspect` as soon as it
-/// elaborates so that at most one is alive.
+/// Same mutants as [`generate_surface_mutants`], handing each program to `inspect` on the calling
+/// thread in sample order.
+///
+/// Programs are elaborated in parallel, and at most one per worker of [`kayo_par::pool`] is alive.
 #[must_use]
 pub fn surface_mutants_with<T>(
     prog: &Program,
@@ -1188,18 +1351,20 @@ pub fn surface_mutants_with<T>(
     inspect: &dyn Fn(CoreProgram) -> T,
 ) -> InspectedMutants<T> {
     let prog = Arc::new(super::desugar::desugar_program(prog).unwrap_or_else(|_| prog.clone()));
-    let mut out = sample_stratified(
+    let mut out = sample_stratified_speculative(
         surface_sites(&prog, excluded),
         cap,
+        speculation_width(),
         |&site, limit| surface_edits(&prog, site, limit),
-        |&(item, _), replacement| {
-            let inspected = inspect(elaborate_surface_edit(&prog, item, &replacement).ok()?);
+        |&(item, _), replacement| elaborate_surface_edit(&prog, item, replacement).ok(),
+        |&(item, _), replacement, program| {
+            let inspected = inspect(program);
             let recipe = MutantRecipe(RecipeKind::Surface {
                 program: Arc::clone(&prog),
                 item,
                 replacement: Box::new(replacement),
             });
-            Some((recipe, inspected))
+            (recipe, inspected)
         },
     );
     distinguish_mutants(&mut out);
@@ -1207,6 +1372,8 @@ pub fn surface_mutants_with<T>(
 }
 
 /// Generate up to `cap` semantic Core-IR mutants for `core` (consts, functions, machines).
+///
+/// Mutants have no SMT plan ([`CoreProgram::try_reseal_without_smt_plan`]).
 ///
 /// Mutants are sampled round-robin across source modules, and across declarations within a module.
 /// Only root-package declarations ([`is_root_package_decl`]) are mutated: an imported dependency
@@ -1236,7 +1403,7 @@ pub fn core_mutants_with<T>(
         cap,
         |&site, limit| core_edits(core, site, limit),
         |_, edit| {
-            let inspected = inspect(core.try_reseal(|draft| edit(draft)).ok()?);
+            let inspected = inspect(core.try_reseal_without_smt_plan(|draft| edit(draft)).ok()?);
             Some((MutantRecipe(RecipeKind::Core(edit)), inspected))
         },
     );
@@ -1598,7 +1765,7 @@ fn generate_grammar_auto_mutants<T>(
 
     // Collect lightweight `(grammar_idx, tag, CoreGrammar)` candidates across 4 distinct mutation
     // families across ALL nonterminals, classify them BEFORE resealing, interleave round-robin,
-    // and ONLY call `core.try_reseal(...)` on the final `cap` winners (~4x fewer full reseals!).
+    // and ONLY call `core.try_reseal_without_smt_plan(...)` on the final `cap` winners (~4x fewer full reseals!).
     let mut prec_swaps: Vec<(usize, String, CoreGrammar)> = Vec::new();
     let mut assoc_flips: Vec<(usize, String, CoreGrammar)> = Vec::new();
     let mut ebnf_flips: Vec<(usize, String, CoreGrammar)> = Vec::new();
@@ -2529,6 +2696,118 @@ grammar OptG: OptLex <-> OptWrap {
         assert_eq!(spread(vec![0, 1, 2], 0), [0, 1, 2]);
         assert_eq!(spread((0..8).collect(), 2), [2, 6, 0, 1, 3, 4, 5, 7]);
         assert!(spread(Vec::<u8>::new(), 4).is_empty());
+    }
+
+    #[test]
+    fn speculative_sampling_draws_the_sequential_sample() {
+        let mut rejections = 0;
+        for seed in 0..24usize {
+            let site_count = seed % 11;
+            let sites: Vec<(String, usize)> = (0..site_count)
+                .map(|site| (format!("m{}", (site * 7 + seed) % (1 + seed % 4)), site))
+                .collect();
+            let expand = |&site: &usize, limit: usize| -> Vec<(String, usize)> {
+                let len = (site * 5 + seed * 3) % 14;
+                (0..len.min(limit.max(6)))
+                    .map(|nth| (format!("s{site}.e{nth}"), site * 100 + nth))
+                    .collect()
+            };
+            let accepts = |edit: usize| {
+                let hash = blake3::hash(format!("{seed}/{edit}").as_bytes());
+                usize::from(hash.as_bytes()[0]) % 4 >= seed % 5
+            };
+            for cap in [0, 1, 2, 3, 7, 16, usize::MAX] {
+                let calls = std::cell::RefCell::new(Vec::new());
+                let expected = sample_stratified(sites.clone(), cap, expand, |&site, edit| {
+                    accepts(edit).then(|| {
+                        calls.borrow_mut().push(edit);
+                        (site, edit)
+                    })
+                });
+                for width in [1, 2, 3, 8, 64] {
+                    let live = std::sync::atomic::AtomicUsize::new(0);
+                    let rejected = std::sync::atomic::AtomicUsize::new(0);
+                    let committed = std::cell::RefCell::new(Vec::new());
+                    let got = sample_stratified_speculative(
+                        sites.clone(),
+                        cap,
+                        width,
+                        expand,
+                        |_, &edit| {
+                            if !accepts(edit) {
+                                rejected.fetch_add(1, Ordering::Relaxed);
+                                return None;
+                            }
+                            live.fetch_add(1, Ordering::Relaxed);
+                            Some(LiveGuard(&live))
+                        },
+                        |&site, edit, built| {
+                            assert!(live.load(Ordering::Relaxed) <= width);
+                            drop(built);
+                            committed.borrow_mut().push(edit);
+                            (site, edit)
+                        },
+                    );
+                    assert_eq!(got, expected, "seed {seed} cap {cap} width {width}");
+                    assert_eq!(committed.into_inner(), *calls.borrow());
+                    assert_eq!(live.into_inner(), 0);
+                    rejections += rejected.into_inner();
+                }
+            }
+        }
+        assert!(rejections > 0);
+    }
+
+    struct LiveGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+
+    impl Drop for LiveGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn parallel_surface_mutants_equal_the_sequential_sample() {
+        let src = "const K: U8 = 255;
+            const L: Int = 4;
+            fn f(x: Int) -> Int { if x > 0 { x + L } else { x * 2 } }
+            fn g(x: Int) -> Bool { f(x) > 3 && x < 10 }
+            machine Acc {
+                tapes { total: Int }
+                rule add(v: Int) { total: t => t + f(v) + 1, }
+            }
+            test t { f(3) }
+            test u { Acc::init({ total: 0 }).add(2).last.tapes.total }";
+        let prog = parse_program(src).expect("parse");
+        let desugared = crate::lang::desugar::desugar_program(&prog).expect("desugar");
+        let excluded = BTreeSet::new();
+        let rejected = std::cell::Cell::new(0);
+        for cap in [0, 1, 2, 5, 64, usize::MAX] {
+            let mut expected = sample_stratified(
+                surface_sites(&desugared, &excluded),
+                cap,
+                |&site, limit| surface_edits(&desugared, site, limit),
+                |&(item, _), replacement| {
+                    let program = elaborate_surface_edit(&desugared, item, &replacement).ok();
+                    rejected.set(rejected.get() + usize::from(program.is_none()));
+                    program
+                },
+            );
+            distinguish_mutants(&mut expected);
+            let order = std::cell::RefCell::new(Vec::new());
+            let got = surface_mutants_with(&prog, cap, &excluded, &|program| {
+                order.borrow_mut().push(program.semantic_digest.clone());
+                program
+            });
+            let digests: Vec<String> =
+                expected.iter().map(|(_, p)| p.semantic_digest.clone()).collect();
+            assert_eq!(order.into_inner(), digests, "inspection order at cap {cap}");
+            for (_, (recipe, program)) in &got {
+                assert_eq!(&recipe.apply(program).expect("rebuild"), program);
+            }
+            assert_eq!(without_recipes(got), expected, "cap {cap}");
+        }
+        assert!(rejected.get() > 0, "the fixture must exercise adaptive redraw");
     }
 
     #[test]

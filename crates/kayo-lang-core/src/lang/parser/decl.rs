@@ -6,12 +6,24 @@ use crate::lang::ast::{
     AttrItem, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FnDecl, HookBind, HookDecl,
     HookFnSig,
     IfaceKind, LawBody, LawDecl,
-    Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, QueryDecl, RuleDecl,
-    StateExpr, StatePat, StateTrans, StructDecl, StuckOptOut, TapeDecl, TapeDiff, TestDecl, TopItem, TypeExpr,
-    VariantDecl, VariantKind, WhereClause,
+    Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat, QueryDecl, RuleDecl,
+    StateExpr, StatePat, StateTrans, StructDecl, StuckOptOut, TapeDecl, TapeDiff, TestDecl, TopItem,
+    TypeExpr, VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::TokenKind;
+
+/// `value` checked against `ty`, as the block `{ let __typed: ty = value; __typed }`.
+fn annotated(value: Expr, ty: TypeExpr) -> Expr {
+    let span = value.span();
+    Expr::Let {
+        pat: Pat::Var("__typed".into(), span),
+        ty: Some(Box::new(ty)),
+        value: Box::new(value),
+        body: Box::new(Expr::Var("__typed".into(), span)),
+        span,
+    }
+}
 
 impl Parser {
     pub(super) fn parse_import(&mut self) -> Result<TopItem, LangError> {
@@ -127,7 +139,7 @@ impl Parser {
                 self.bump();
             }
             let (name, sp) = self.expect_ident()?;
-            let kind = if self.eat(&TokenKind::LParen) {
+            let (kind, end_sp) = if self.eat(&TokenKind::LParen) {
                 let mut tys = Vec::new();
                 while *self.peek_kind() != TokenKind::RParen {
                     tys.push(self.parse_type()?);
@@ -135,20 +147,20 @@ impl Parser {
                         break;
                     }
                 }
-                self.expect(&TokenKind::RParen, "`)`")?;
-                VariantKind::Tuple(tys)
+                let rp = self.expect(&TokenKind::RParen, "`)`")?;
+                (VariantKind::Tuple(tys), rp)
             } else if self.eat(&TokenKind::LBrace) {
                 let fields = self.parse_field_decls()?;
-                self.expect(&TokenKind::RBrace, "`}`")?;
-                VariantKind::Struct(fields)
+                let rb = self.expect(&TokenKind::RBrace, "`}`")?;
+                (VariantKind::Struct(fields), rb)
             } else {
-                VariantKind::Unit
+                (VariantKind::Unit, sp)
             };
             variants.push(VariantDecl {
                 name,
                 is_terminal,
                 kind,
-                span: sp,
+                span: sp.merge(end_sp),
             });
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -744,9 +756,10 @@ impl Parser {
                 continue;
             }
             if ret_expr.is_none() {
-                let e = self.parse_expr()?;
-                self.eat(&TokenKind::Semi);
-                ret_expr = Some(e);
+                ret_expr = Some(self.parse_where_return()?);
+                if *self.peek_kind() != TokenKind::RBrace {
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                }
             } else {
                 let wsp = self.span();
                 return Err(LangError::parse(
@@ -757,6 +770,24 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok((where_clauses, ret_expr, end))
+    }
+
+    /// The return expression of a rule. `assert(cond);` starts no statement sequence here, so an
+    /// expression after it is a second return expression.
+    fn parse_where_return(&mut self) -> Result<Expr, LangError> {
+        let start = self.span();
+        if !self.eat(&TokenKind::KwAssert) {
+            return self.parse_expr();
+        }
+        self.expect(&TokenKind::LParen, "`(`")?;
+        let cond = self.parse_expr()?;
+        self.eat(&TokenKind::Comma);
+        let end = self.expect(&TokenKind::RParen, "`)`")?;
+        Ok(Expr::Assert {
+            cond: Box::new(cond),
+            rest: None,
+            span: start.merge(end),
+        })
     }
 
     #[inline(never)]
@@ -779,16 +810,23 @@ impl Parser {
         }
         if self.eat(&TokenKind::KwLet) {
             let p = self.parse_pat()?;
+            let ty = if self.eat(&TokenKind::Colon) {
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
             self.expect(&TokenKind::Eq, "`=`")?;
-            let e = self.parse_expr()?;
-            if self.eat(&TokenKind::KwElse) {
+            let mut e = self.parse_expr()?;
+            if let Some(ty) = ty {
+                e = annotated(e, ty);
+            } else if self.eat(&TokenKind::KwElse) {
                 let arm = self.parse_else_arm()?;
                 let we = self.expect(&TokenKind::Semi, "`;`")?;
                 where_clauses.push(WhereClause::LetElse(p, e, arm, wsp.merge(we)));
-            } else {
-                let we = self.expect(&TokenKind::Semi, "`;`")?;
-                where_clauses.push(WhereClause::Let(p, e, wsp.merge(we)));
+                return Ok(true);
             }
+            let we = self.expect(&TokenKind::Semi, "`;`")?;
+            where_clauses.push(WhereClause::Let(p, e, wsp.merge(we)));
             return Ok(true);
         }
         if self.eat(&TokenKind::KwEmit) {

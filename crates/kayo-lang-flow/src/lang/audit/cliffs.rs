@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::lang::LangError;
 use crate::lang::canonical::canonicalize_val_for;
 use crate::lang::core_eval::{
-    EvalOutcome, NormativeLimits, eval_all_tests_with_coverage_and_limits,
-    eval_test_with_limits, eval_test_with_schema_and_limits,
+    EvalOutcome, NormativeLimits, eval_test_with_coverage_and_limits, eval_test_with_limits,
+    eval_test_with_schema_and_limits,
 };
 use crate::lang::core_ir::{
     CalleeTarget, CoreProgram, CoreTy, Expr, QualTarget, TestDecl, for_each_child,
@@ -26,6 +26,7 @@ use crate::lang::core_ir::{
 };
 use crate::lang::coverage::{CoverageSchema, RichCaseCoverage};
 use crate::lang::flow::KayoFlowEntryBudget;
+use crate::lang::lower::verify_core_with_tests;
 use crate::lang::val::mask_width;
 
 /// Limits that let a cliff be measured before the evaluation stops.
@@ -52,6 +53,7 @@ pub struct CliffConfig {
     /// Rounds that evaluate every size; the smallest wall time of a size counts.
     ///
     /// A period of high machine load then slows samples of every size, not all samples of one.
+    /// Only the first round runs when the largest size stays below `min_wall_micros` in it.
     pub repeats: u32,
     /// Time in microseconds for which one round repeats the evaluation of one size.
     pub min_sample_micros: u64,
@@ -315,6 +317,12 @@ impl<'a> Probe<'a> {
         }
     }
 
+    /// Checks that the call of the entry function on `args` is well-formed Core-IR.
+    fn verify(&self, args: &[Expr]) -> Result<(), LangError> {
+        verify_core_with_tests(self.core, &[self.test(args)])
+    }
+
+    /// Evaluates the entry function on `args`, which [`Self::verify`] accepts.
     fn measure(
         &self,
         args: &[Expr],
@@ -322,22 +330,18 @@ impl<'a> Probe<'a> {
         repeats: u32,
         min_sample_micros: u64,
     ) -> Result<Measured, LangError> {
-        let program = self.core.with_tests(vec![self.test(args)])?;
+        let test = self.test(args);
         let hooks = BTreeMap::new();
         let mut best: Option<Measured> = None;
         let mut runs = 0;
         let mut sampled_micros = 0_u64;
         while runs < repeats.max(1) || sampled_micros < min_sample_micros {
             let start = Instant::now();
-            let (outcomes, rules, fns, grammars) =
-                eval_all_tests_with_coverage_and_limits(&program, &hooks, limits);
+            let (outcome, rules, fns, grammars) =
+                eval_test_with_coverage_and_limits(self.core, &test, &hooks, limits);
             let wall_micros = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
             runs += 1;
             sampled_micros = sampled_micros.saturating_add(wall_micros.max(1));
-            let (_, outcome) = outcomes
-                .into_iter()
-                .next()
-                .ok_or_else(|| error("evaluation returned no outcome"))?;
             let incomplete = matches!(outcome, EvalOutcome::Incomplete { .. });
             if best.as_ref().is_none_or(|b| wall_micros < b.cost.wall_micros) {
                 best = Some(Measured {
@@ -475,6 +479,7 @@ pub fn measure_scaling_cliffs(
             size = size.checked_mul(2).ok_or_else(|| error("input size overflow"))?;
         }
         let args = generate(size);
+        probe.verify(&args)?;
         let run = probe.measure(&args, config.scaling_limits, 1, config.min_sample_micros)?;
         match run.outcome {
             EvalOutcome::Finished(_) => {
@@ -490,7 +495,11 @@ pub fn measure_scaling_cliffs(
             }
         }
     }
-    for _ in 1..config.repeats {
+    let is_noise = points
+        .last()
+        .is_none_or(|p| p.cost.wall_micros < config.min_wall_micros);
+    let rounds = if is_noise { 1 } else { config.repeats };
+    for _ in 1..rounds {
         for (point, args) in points.iter_mut().zip(&inputs) {
             let run = probe.measure(args, config.scaling_limits, 1, config.min_sample_micros)?;
             point.cost.wall_micros = point.cost.wall_micros.min(run.cost.wall_micros);
@@ -542,6 +551,7 @@ pub fn check_budget(
     }
     let parsed: Entry = toml::from_str(snippet).map_err(|e| error(e.to_string()))?;
     let probe = Probe::new(core, entry)?;
+    probe.verify(args)?;
     let run = probe.measure(args, parsed.budget.resolve_over(base), 1, 0)?;
     match run.outcome {
         EvalOutcome::Finished(_) => Ok(run.cost),
@@ -681,6 +691,7 @@ pub fn maximize_costs(
     for step in 0..seeds.len().saturating_add(config.iterations) {
         let is_seed = step < seeds.len();
         let args: Arc<[Expr]> = if let Some(seed) = seeds.get(step) {
+            probe.verify(seed)?;
             seed.as_slice().into()
         } else {
             let Some(parent) = corpus.values().nth(rng.below(corpus.len())) else {
@@ -918,6 +929,20 @@ fn parses(s: Str) -> Bool { G_parse_str(s) is Option::Some(_) }
         assert_eq!(growth(CostMetric::WallMicros), Growth::Quadratic);
         assert_eq!(growth(CostMetric::CallFuel), Growth::BelowThreshold);
         assert_eq!(classify(CostMetric::WallMicros, &[1.0, 1.0, 1.9], 1.75), Growth::BelowThreshold);
+    }
+
+    #[test]
+    fn malformed_calls_are_refused_before_an_evaluation() {
+        let core = spec();
+        let config = CliffConfig::default();
+        let refused = |result: Result<(), LangError>| {
+            let error = result.expect_err("arity").to_string();
+            assert!(!error.contains("cliffs"), "{error}");
+        };
+        refused(measure_scaling_cliffs(&core, "count", |_| Vec::new(), &config).map(drop));
+        refused(maximize_costs(&core, "count", &[Vec::new()], &config).map(drop));
+        let budget = render_budget_snippet(7);
+        refused(check_budget(&core, "count", &[], &budget, RAISED_LIMITS).map(drop));
     }
 
     #[test]

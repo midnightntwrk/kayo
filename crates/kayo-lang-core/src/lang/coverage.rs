@@ -3837,6 +3837,25 @@ impl<'a> BranchWalker<'a> {
                 else_br,
                 ..
             } => self.if_expr(e, cond, then_br, else_br),
+            Expr::Binary {
+                op: op @ (crate::lang::ast::BinOp::And | crate::lang::ast::BinOp::Or),
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.expr(lhs);
+                let label = guard_label(lhs);
+                let polarity = *op == crate::lang::ast::BinOp::And;
+                self.path.push(if polarity {
+                    label
+                } else {
+                    format!("!({label})")
+                });
+                self.facts.push(PathFact::Holds((**lhs).clone(), polarity));
+                self.expr(rhs);
+                self.facts.pop();
+                self.path.pop();
+            }
             Expr::Match {
                 scrutinee, arms, ..
             } => self.match_expr(e, scrutinee, arms),

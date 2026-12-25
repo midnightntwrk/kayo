@@ -1206,7 +1206,10 @@ pub fn find_repo_resource(override_env: Option<&str>, rel_path: &str) -> Option<
 }
 
 /// Searches `start` and its ancestors for `rel_path`, and for `kayo/<rel_path>` when `nested`
-/// (running from the parent workspace directory that contains `kayo/`).
+/// (running from the parent workspace directory that contains `kayo/`). When an ancestor is a
+/// linked git worktree (`.git` file pointing to `<primary>/.git/worktrees/<name>`), also checks
+/// the primary repository checkout so shared prebuilt artifacts (such as `kore-lean`) resolve
+/// without requiring an environment override.
 fn walk_ancestors_for(start: &Path, rel_path: &str, nested: bool) -> Option<PathBuf> {
     for ancestor in start.ancestors() {
         let direct = ancestor.join(rel_path);
@@ -1214,13 +1217,53 @@ fn walk_ancestors_for(start: &Path, rel_path: &str, nested: bool) -> Option<Path
             return Some(direct);
         }
         if nested {
-            let nested = ancestor.join("kayo").join(rel_path);
-            if nested.exists() {
-                return Some(nested);
+            let nested_cand = ancestor.join("kayo").join(rel_path);
+            if nested_cand.exists() {
+                return Some(nested_cand);
+            }
+        }
+        if let Some(primary) = git_worktree_primary_root(ancestor) {
+            let primary_direct = primary.join(rel_path);
+            if primary_direct.exists() {
+                return Some(primary_direct);
+            }
+            if nested {
+                let primary_nested = primary.join("kayo").join(rel_path);
+                if primary_nested.exists() {
+                    return Some(primary_nested);
+                }
             }
         }
     }
     None
+}
+
+/// If `dir/.git` is a git worktree pointer (`gitdir: <primary>/.git/worktrees/<name>`), returns
+/// `<primary>`.
+fn git_worktree_primary_root(dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let raw = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let gitdir = {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            dir.join(p)
+        }
+    };
+    let worktrees_dir = gitdir.parent()?;
+    if worktrees_dir.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
+        return None;
+    }
+    let common_git = worktrees_dir.parent()?;
+    common_git.parent().map(Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -1610,5 +1653,35 @@ mod tests {
         };
         assert!(status.success());
         assert_gone_within(pid, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn walk_ancestors_resolves_primary_checkout_via_git_worktree_file() {
+        let base = std::env::temp_dir().join(format!(
+            "kayo-proc-wt-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let primary = base.join("primary");
+        let worktree = base.join("wt");
+        let worktree_git = primary.join(".git").join("worktrees").join("wt");
+        let resource = primary.join("kore-in-lean").join("bin").join("kore-lean");
+        std::fs::create_dir_all(&worktree_git).expect("create worktrees dir");
+        std::fs::create_dir_all(resource.parent().expect("parent")).expect("create resource dir");
+        std::fs::write(&resource, b"bin").expect("write resource");
+        std::fs::create_dir_all(worktree.join("sub")).expect("create worktree sub");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", worktree_git.display()),
+        )
+        .expect("write .git file");
+
+        let found = walk_ancestors_for(
+            &worktree.join("sub"),
+            "kore-in-lean/bin/kore-lean",
+            false,
+        );
+        assert_eq!(found.as_deref(), Some(resource.as_path()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

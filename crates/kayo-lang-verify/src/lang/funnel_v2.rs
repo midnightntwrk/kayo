@@ -29,6 +29,7 @@ pub use adequacy::{
     PackageSnapshot, ProofLaneSubmission, RelationMutants, SIDECAR_THEOREM_PREFIX, SidecarDischarge,
     UbObservation,
     collect_q0_observations, collect_ub_observations, harness_submission, implication_laws,
+    check_machine_constant_time,
     q0_observation_collapse, q1_non_vacuity, q2_hook_tape_parity, q3_delta_ub, q4_branch_coverage,
     q5_mutation_kills, q6_ct_canaries, q7_recomputed, q7_six_tuple_discipline, run_adequacy_gates,
     statically_vacuous_laws,
@@ -37,7 +38,7 @@ pub use branches::{
     BranchClass, BranchKind, BranchRecord, BranchUniverse, CoverageFloorReport, DeadBranchProof,
     FuzzHandoffEntry, PathFact, STAGE5_HANDOFF_FORMAT, Stage5Handoff, Waiver, branch_universe,
     classify_branches, dead_branch_query, hits_from_rich_coverage, iso_date,
-    verify_dead_branch_with_z3,
+    verify_dead_branch_with_z3, verify_dead_branches_with_z3,
 };
 pub use tactics::{
     BANNED_PROOF_TACTICS, BV0_MAX_INPUT_BITS, BvProfile, BvTier, TacticViolation,

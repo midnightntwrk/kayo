@@ -1,11 +1,12 @@
 //! The single WebAssembly feature profile shared by every Wasmtime engine and every
 //! `wasmparser` validator in Kayo.
 //!
-//! Every engine (Core ABI guests, Component Model hooks, the core reference oracle, and the
-//! `.wast` oracle) is configured by [`WasmProfile::wasmtime_config`], and every independent
-//! decoder validates with [`WasmProfile::wasm_features`]. Both read the same [`PROPOSALS`]
-//! table, so the oracle and the driver always judge the same language. The only difference
-//! between profiles is the Component Model switch; resource limiters are wired per store.
+//! Every engine (Core ABI guests, Component Model hooks, IDE provider components, the core
+//! reference oracle, and the `.wast` oracle) is configured by [`WasmProfile::wasmtime_config`],
+//! and every independent decoder validates with [`WasmProfile::wasm_features`]. Both read the
+//! same [`PROPOSALS`] table, so the oracle and the driver always judge the same language.
+//! Profiles may additionally enable the Component Model, exception handling, and epoch
+//! interruption; resource limiters are wired per store.
 
 use wasmparser::WasmFeatures;
 
@@ -127,21 +128,37 @@ const BASELINE_FEATURES: WasmFeatures = WasmFeatures::FLOATS
 
 /// The Kayo WebAssembly engine profile.
 ///
-/// Profiles differ only in whether the Component Model is enabled.
+/// Profiles share [`PROPOSALS`] and may additionally enable the Component Model, WebAssembly
+/// exception handling, and epoch interruption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WasmProfile {
     component_model: bool,
+    /// Whether Wasm 3.0 exception handling (`try_table`, `throw`, tags) is enabled.
+    pub exceptions: bool,
+    /// Whether Wasmtime epoch-based interruption is enabled on engines built from this profile.
+    pub epoch_interruption: bool,
 }
 
 impl WasmProfile {
     /// Profile of core-only engines (Core ABI v1 guests and the core reference oracle).
     pub const CORE: Self = Self {
         component_model: false,
+        exceptions: false,
+        epoch_interruption: false,
     };
 
     /// Profile of Component Model engines (component hooks and the `.wast` oracle).
     pub const COMPONENT: Self = Self {
         component_model: true,
+        exceptions: false,
+        epoch_interruption: false,
+    };
+
+    /// Profile of IDE provider Component Model engines (with exceptions and epoch interruption).
+    pub const IDE_COMPONENT: Self = Self {
+        component_model: true,
+        exceptions: true,
+        epoch_interruption: true,
     };
 
     /// Returns whether this profile enables the Component Model.
@@ -159,6 +176,9 @@ impl WasmProfile {
             features.set(proposal.feature(), enabled);
         }
         features.set(WasmFeatures::COMPONENT_MODEL, self.component_model);
+        if self.exceptions {
+            features.set(WasmFeatures::EXCEPTIONS, true);
+        }
         features
     }
 
@@ -190,6 +210,12 @@ impl WasmProfile {
                 parts.push(token.to_owned());
             }
         }
+        if self.exceptions {
+            parts.push("+exceptions".to_owned());
+        }
+        if self.epoch_interruption {
+            parts.push("+epoch".to_owned());
+        }
         parts.join(";")
     }
 
@@ -210,6 +236,8 @@ impl WasmProfile {
         for &(proposal, enabled) in PROPOSALS {
             proposal.apply(&mut cfg, enabled);
         }
+        cfg.wasm_exceptions(self.exceptions)
+            .epoch_interruption(self.epoch_interruption);
         #[cfg(target_arch = "wasm32")]
         {
             cfg.target("pulley32").map_err(|err| {
@@ -332,10 +360,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ide_component_differs_from_component_in_exceptions_and_describe() {
+        const {
+            assert!(!WasmProfile::CORE.exceptions);
+            assert!(!WasmProfile::CORE.epoch_interruption);
+            assert!(!WasmProfile::COMPONENT.exceptions);
+            assert!(!WasmProfile::COMPONENT.epoch_interruption);
+            assert!(WasmProfile::IDE_COMPONENT.component_model());
+            assert!(WasmProfile::IDE_COMPONENT.exceptions);
+            assert!(WasmProfile::IDE_COMPONENT.epoch_interruption);
+        }
+
+        let component = WasmProfile::COMPONENT.wasm_features();
+        let ide = WasmProfile::IDE_COMPONENT.wasm_features();
+        assert_eq!(component.symmetric_difference(ide), WasmFeatures::EXCEPTIONS);
+        assert!(ide.contains(WasmFeatures::EXCEPTIONS));
+
+        let component_desc = WasmProfile::COMPONENT.describe();
+        let ide_desc = WasmProfile::IDE_COMPONENT.describe();
+        assert_ne!(component_desc, ide_desc);
+        assert_eq!(ide_desc, format!("{component_desc};+exceptions;+epoch"));
+    }
+
+    #[test]
+    fn ide_component_validates_try_table_while_component_rejects_it() {
+        let bytes = encode("(module (tag $e) (func (try_table (catch_all 0))))");
+        assert!(
+            wasmparser::Validator::new_with_features(WasmProfile::COMPONENT.wasm_features())
+                .validate_all(&bytes)
+                .is_err(),
+            "COMPONENT must reject try_table exceptions"
+        );
+        assert!(
+            wasmparser::Validator::new_with_features(WasmProfile::IDE_COMPONENT.wasm_features())
+                .validate_all(&bytes)
+                .is_ok(),
+            "IDE_COMPONENT must accept try_table exceptions"
+        );
+    }
+
+    #[cfg(feature = "wasm-components")]
+    #[test]
+    fn ide_component_builds_valid_wasmtime_engine() {
+        let engine = WasmProfile::IDE_COMPONENT
+            .engine()
+            .expect("IDE_COMPONENT must construct a valid wasmtime::Engine");
+        let bytes = encode("(module (tag $e) (func (try_table (catch_all 0))))");
+        wasmtime::Module::new(&engine, &bytes)
+            .expect("IDE_COMPONENT engine must accept try_table exceptions");
+    }
+
     #[cfg(feature = "wasm-components")]
     #[test]
     fn validator_and_every_engine_accept_the_same_probes() {
-        for profile in [WasmProfile::CORE, WasmProfile::COMPONENT] {
+        for profile in [
+            WasmProfile::CORE,
+            WasmProfile::COMPONENT,
+            WasmProfile::IDE_COMPONENT,
+        ] {
             let engine = profile.engine().expect("engine");
             for (name, src) in PROBES {
                 let bytes = encode(src);

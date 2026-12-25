@@ -489,6 +489,18 @@ pub struct CoreRelation {
     proof_only: Bool,
 }
 
+pub struct CoreCrashRuleRef {
+    tape: Str,
+    rule: Str,
+}
+
+pub struct CoreCrashClause {
+    persist: List<CoreCrashRuleRef>,
+    faults: List<CoreCrashRuleRef>,
+    barrier: List<CoreCrashRuleRef>,
+    reboot: Option<Str>,
+}
+
 pub struct CoreRefinement {
     name: Str,
     generic_params: List<CoreGenericParam>,
@@ -497,6 +509,7 @@ pub struct CoreRefinement {
     map_relation: Option<Str>,
     observes: List<Str>,
     allow_undef: List<Str>,
+    crash: Option<CoreCrashClause>,
     using_groups: List<CoreUsingLawGroup>,
 }
 

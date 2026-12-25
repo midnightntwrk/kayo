@@ -5,6 +5,7 @@ pub mod bytes_string;
 pub mod float_exact;
 pub mod float_format;
 pub mod guest;
+pub mod ide_wit;
 pub mod mint;
 pub mod registry;
 pub mod small_int;

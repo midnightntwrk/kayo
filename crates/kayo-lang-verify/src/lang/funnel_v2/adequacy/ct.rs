@@ -27,7 +27,7 @@ use crate::lang::core_ir::{
 };
 use crate::lang::coverage::{CoverageSchema, RichCaseCoverage};
 use crate::lang::resolve::member_type;
-use crate::lang::val::{EvalOutcome, Val};
+use crate::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StepVal, StructVal, Val};
 
 const MAX_SHAPE_DEPTH: usize = 8;
 const FOLD_FIXPOINT_ROUNDS: usize = 64;
@@ -2045,18 +2045,10 @@ impl<'a> Prober<'a> {
 
     /// Rendering of the parts of a configuration whose shape is clean.
     fn public_view(&self, end: &Val) -> String {
-        let (
-            Some(shapes),
-            Val::Step {
-                tapes,
-                state,
-                event,
-                ..
-            },
-        ) = (self.shapes, end)
-        else {
+        let (Some(shapes), Val::Step(step)) = (self.shapes, end) else {
             return "a configuration".to_owned();
         };
+        let StepVal { tapes, state, event, .. } = &**step;
         let tapes: Vec<String> = tapes
             .iter()
             .filter_map(|(k, v)| {
@@ -2064,11 +2056,11 @@ impl<'a> Prober<'a> {
                 Some(format!("{k}: {}", clean_part(v, &shape)?))
             })
             .collect();
-        let state = match &**state {
-            Val::Ctor(_, name, _) | Val::CtorStruct(_, name, _) => {
-                clean_part(state, &shapes.payload).unwrap_or_else(|| name.clone())
+        let state = match state.variant_path() {
+            Some((_, name)) => {
+                clean_part(state, &shapes.payload).unwrap_or_else(|| name.to_owned())
             }
-            other => format!("{other:?}"),
+            None => format!("{state:?}"),
         };
         format!("{{{}}} in {state} emitting {event:?}", tapes.join(", "))
     }
@@ -2243,7 +2235,7 @@ fn literal(v: &Val) -> Option<Expr> {
             kayo_native_rt::KayoInt::from_words(n.0).to_string(),
             CoreTy::Int(IntWidth::U256),
         ),
-        Val::Str(s) => Expr::Str(s.clone(), CoreTy::Str),
+        Val::Str(s) => Expr::Str(String::clone(s), CoreTy::Str),
         Val::Some(x) => {
             let x = boxed(x)?;
             let ty = CoreTy::Option(element(Some(&x)));
@@ -2327,36 +2319,45 @@ fn declared_literal(v: &Val) -> Option<Expr> {
             .collect::<Option<Vec<_>>>()
     };
     Some(match v {
-        Val::Struct(name, fields) => Expr::StructLit {
-            name: name.clone(),
-            base: None,
-            fields: named(fields)?,
-            result_ty: CoreTy::Struct(name.clone(), Vec::new()),
-        },
-        Val::Ctor(name, variant, args) => Expr::QualCall {
-            ns: name.clone(),
-            owner: Some(CtorOwner::Enum),
-            op: variant.clone(),
-            builtin: None,
-            target: QualTarget::Ctor {
+        Val::Struct(sv) => {
+            let StructVal { name, fields } = &**sv;
+            Expr::StructLit {
+                name: name.clone(),
+                base: None,
+                fields: named(fields)?,
+                result_ty: CoreTy::Struct(name.clone(), Vec::new()),
+            }
+        }
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: name, variant, args } = &**cv;
+            Expr::QualCall {
+                ns: name.clone(),
+                owner: Some(CtorOwner::Enum),
+                op: variant.clone(),
+                builtin: None,
+                target: QualTarget::Ctor {
+                    enum_name: name.clone(),
+                    owner: CtorOwner::Enum,
+                    variant: variant.clone(),
+                },
+                args: if args.is_empty() {
+                    None
+                } else {
+                    Some(args.iter().map(literal).collect::<Option<Vec<_>>>()?)
+                },
+                result_ty: CoreTy::Enum(name.clone(), Vec::new()),
+            }
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: name, variant, fields } = &**csv;
+            Expr::CtorStruct {
                 enum_name: name.clone(),
                 owner: CtorOwner::Enum,
                 variant: variant.clone(),
-            },
-            args: if args.is_empty() {
-                None
-            } else {
-                Some(args.iter().map(literal).collect::<Option<Vec<_>>>()?)
-            },
-            result_ty: CoreTy::Enum(name.clone(), Vec::new()),
-        },
-        Val::CtorStruct(name, variant, fields) => Expr::CtorStruct {
-            enum_name: name.clone(),
-            owner: CtorOwner::Enum,
-            variant: variant.clone(),
-            fields: named(fields)?,
-            result_ty: CoreTy::Enum(name.clone(), Vec::new()),
-        },
+                fields: named(fields)?,
+                result_ty: CoreTy::Enum(name.clone(), Vec::new()),
+            }
+        }
         _ => return None,
     })
 }
@@ -2379,7 +2380,10 @@ fn clean_part(v: &Val, shape: &Shape) -> Option<String> {
     };
     let list = |vs: &mut dyn Iterator<Item = String>| vs.collect::<Vec<_>>().join(", ");
     Some(match v {
-        Val::Struct(_, fields) => record(fields, &|k| shape.field(k)),
+        Val::Struct(sv) => {
+            let fields = &sv.fields;
+            record(fields, &|k| shape.field(k))
+        }
         Val::Some(x) => format!("Some({})", part(x, shape.part("Some"))),
         Val::Ok(x) => format!("Ok({})", part(x, shape.part("Ok"))),
         Val::Err(x) => format!("Err({})", part(x, shape.part("Err"))),
@@ -2402,19 +2406,25 @@ fn clean_part(v: &Val, shape: &Shape) -> Option<String> {
                     .map(|(k, v)| format!("{k:?}: {}", part(v, shape.field(VALUE))))
             )
         ),
-        Val::Ctor(_, name, args) => format!(
-            "{name}({})",
-            list(
-                &mut args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, x)| part(x, shape.part(&format!("{name}.{i}"))))
+        Val::Ctor(cv) => {
+            let CtorVal { variant: name, args, .. } = &**cv;
+            format!(
+                "{name}({})",
+                list(
+                    &mut args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, x)| part(x, shape.part(&format!("{name}.{i}"))))
+                )
             )
-        ),
-        Val::CtorStruct(_, name, fields) => format!(
-            "{name} {}",
-            record(fields, &|k| shape.part(&format!("{name}.{k}")))
-        ),
+        }
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { variant: name, fields, .. } = &**csv;
+            format!(
+                "{name} {}",
+                record(fields, &|k| shape.part(&format!("{name}.{k}")))
+            )
+        }
         Val::None => "None".to_owned(),
         _ => return None,
     })
@@ -2621,7 +2631,7 @@ impl<'a> Variants<'a> {
                 }
                 let changed: BTreeSet<Val> = items.into_iter().collect();
                 if changed.len() == xs.len() {
-                    *xs = changed;
+                    *xs = Arc::new(changed);
                 }
             }
             (TypeExpr::Map(key_ty, item_ty), Val::Map(map)) => {
@@ -2638,19 +2648,22 @@ impl<'a> Variants<'a> {
                     *map = Arc::new(changed);
                 }
             }
-            (TypeExpr::Named(name, args), Val::Struct(_, values)) => {
+            (TypeExpr::Named(name, args), Val::Struct(sv)) => {
+                let values = &mut Arc::make_mut(sv).fields;
                 if let Some(s) = self.core.structs.iter().find(|s| &s.name == name) {
                     self.field_leaves(&s.fields, (&s.generic_param_names(), args), path, values, visit);
                 }
             }
-            (TypeExpr::Named(name, args), Val::Ctor(_, variant, values)) => {
+            (TypeExpr::Named(name, args), Val::Ctor(cv)) => {
+                let CtorVal { variant, args: values, .. } = Arc::make_mut(cv);
                 if let Some((VariantKind::Tuple(tys), params)) = self.variant(name, variant) {
                     for (ty, v) in tys.iter().zip(values) {
                         self.for_each_leaf(&member_type(ty, &params, args), path, v, visit);
                     }
                 }
             }
-            (TypeExpr::Named(name, args), Val::CtorStruct(_, variant, values)) => {
+            (TypeExpr::Named(name, args), Val::CtorStruct(csv)) => {
+                let CtorStructVal { variant, fields: values, .. } = Arc::make_mut(csv);
                 if let Some((VariantKind::Struct(fields), params)) = self.variant(name, variant) {
                     self.field_leaves(fields, (&params, args), path, values, visit);
                 }
@@ -2765,10 +2778,10 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine, variants: &Variants<'_>) -> Ve
             result_ty: trace_ty.clone(),
         };
         let test = last_step(&m.name, init);
-        if let (EvalOutcome::Finished(Val::Step { tapes, .. }), _) =
+        if let (EvalOutcome::Finished(Val::Step(step)), _) =
             eval_test_with_shared_schema(core, &test, &schema, &BTreeMap::new())
         {
-            out.push((tapes, script));
+            out.push((Arc::unwrap_or_clone(step).tapes, script));
         }
     }
     out
@@ -2882,7 +2895,7 @@ pub(super) fn disclosure_sensitivity_smt(
                 let (out, _, _) = eval_fn_with_coverage(
                     core,
                     &f.name,
-                    vec![Val::Struct(sname.clone(), fields)],
+                    vec![Val::structure(sname.clone(), fields)],
                     &BTreeMap::new(),
                 );
                 outcomes.push(out);

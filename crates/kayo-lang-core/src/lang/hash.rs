@@ -17,7 +17,7 @@ use crate::lang::ast::{
     EnumDecl, Expr,
     FieldDecl, FieldPat, FnDecl, FormatDirective, FormatTarget, GrammarDeclBlock, GrammarItem,
     GrammarItemDecl, GrammarRepeat, GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody,
-    AbiRuleSig, GenericParam, IfaceKind, LawGroupDecl, RefinementDecl, RelationDecl,
+    AbiRuleSig, CrashClause, CrashRuleRef, GenericParam, IfaceKind, LawGroupDecl, RefinementDecl, RelationDecl,
     UseLawGroupDecl, UsingLawGroup,
     LawDecl, Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel,
     Program, QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, StateTrans, StructDecl,
@@ -601,6 +601,34 @@ impl CanonEncode for RelationDecl {
     }
 }
 
+impl CanonEncode for CrashRuleRef {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            tape,
+            rule,
+            span: _,
+        } = self;
+        sink.write_str(tape);
+        sink.write_str(rule);
+    }
+}
+
+impl CanonEncode for CrashClause {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            persist,
+            faults,
+            barrier,
+            reboot,
+            span: _,
+        } = self;
+        sink.write_slice(persist);
+        sink.write_slice(faults);
+        sink.write_slice(barrier);
+        sink.write_opt_str(reboot.as_deref());
+    }
+}
+
 impl CanonEncode for RefinementDecl {
     fn canon_encode(&self, sink: &mut CanonSink) {
         let Self {
@@ -611,6 +639,7 @@ impl CanonEncode for RefinementDecl {
             map_expr,
             observes,
             allow_undef,
+            crash,
             using_groups,
             span: _,
         } = self;
@@ -621,6 +650,11 @@ impl CanonEncode for RefinementDecl {
         sink.write_opt(map_expr.as_ref());
         sink.write_slice(observes);
         sink.write_slice(allow_undef);
+        if let Some(crash) = crash {
+            // An impossible slice length keeps this distinct from the `using_groups` length prefix.
+            sink.write_usize(usize::MAX);
+            crash.canon_encode(sink);
+        }
         sink.write_slice(using_groups);
     }
 }
@@ -2024,7 +2058,9 @@ impl CanonEncode for Expr {
                 list,
                 init,
                 acc_var,
+                acc_span: _,
                 elem_var,
+                elem_span: _,
                 body,
                 explicit_type_args,
                 span: _,

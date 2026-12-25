@@ -71,14 +71,14 @@ fn parse(raw: &str, ty: &TypeExpr) -> Option<Val> {
             .parse()
             .ok()
             .map(|n| Val::Int(IntWidth::from_type(ty), n)),
-        T::Str => Some(Val::Str(raw.to_owned())),
+        T::Str => Some(Val::str(raw)),
         T::Bytes => (0..raw.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(raw.get(i..i + 2)?, 16).ok())
             .collect::<Option<Vec<_>>>()
             .map(|bytes| Val::Bytes(Arc::new(bytes))),
         T::Named(name, args) if args.is_empty() => {
-            Some(Val::Ctor(name.clone(), raw.to_owned(), Vec::new()))
+            Some(Val::ctor(name.clone(), raw, Vec::new()))
         }
         _ => None,
     }
@@ -91,9 +91,9 @@ fn format(value: &Val) -> Option<String> {
         Val::Z(n) => Some(n.to_string()),
         Val::Int(_, n) => Some(n.to_string()),
         Val::U256(n) => Some(n.to_dec_string()),
-        Val::Str(s) => Some(s.clone()),
+        Val::Str(s) => Some(String::clone(s)),
         Val::Bytes(bytes) => Some(hex(bytes)),
-        Val::Ctor(_, variant, args) if args.is_empty() => Some(variant.clone()),
+        Val::Ctor(cv) if cv.args.is_empty() => Some(cv.variant.clone()),
         _ => None,
     }
 }

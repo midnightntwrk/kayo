@@ -5,17 +5,20 @@
 
 use super::backend::native::schemata::{AlternativeSet, MutantDelta, mutant_delta};
 use super::backend::native::{
-    emit_coverage_lib, emit_runner_lib, native_types, pass_owned_args,
+    emit_coverage_lib, emit_json_runner_lib, emit_runner_lib, native_types,
+    pass_owned_args,
     types::{bare_ident, prefixed_ident},
 };
-use super::compare::{CanonicalOutcome, validate_native_lib};
+use super::compare::{CanonicalOutcome, RefusalPhase, validate_native_lib};
 use super::core_eval::NormativeLimits;
 use super::core_ir::{
-    CalleeTarget, CoreGrammar, CoreProgram, DeclKey, DeclNamespace, Expr, FnDecl, TestDecl,
+    BuiltinOp, CalleeTarget, CoreGrammar, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr,
+    FnDecl, IntWidth, LawBody, Pat, QueryDecl, TestDecl, WhereClause,
 };
 use super::coverage::RichCaseCoverage;
 use super::slice::SliceProfile;
 use super::span::LangError;
+use super::val::{EvalFlow, Val};
 use codec::DataTypes;
 use hooks::Hooks;
 use kayo_cas_core::v2::EdgeSet;
@@ -23,6 +26,7 @@ use kayo_process::ProcessSpec;
 use pool::{Pool, Reply};
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -56,7 +60,27 @@ pub(super) const LINK_FLAGS: &[&str] = &[
     "-L",
     "dependency={dir}",
 ];
-const COMPILE_FLAGS: &[&[&str]] = &[RUNTIME_FLAGS, LINK_FLAGS, PROFILE, LIB_FLAGS, DRIVER_FLAGS];
+const COMPILE_FLAGS: &[&[&str]] = &[
+    RUNTIME_FLAGS,
+    LINK_FLAGS,
+    BATCH_OPT,
+    PROFILE,
+    LIB_FLAGS,
+    DRIVER_FLAGS,
+];
+const SESSION_COMPILE_FLAGS: &[&[&str]] = &[
+    RUNTIME_FLAGS,
+    LINK_FLAGS,
+    SESSION_OPT,
+    PROFILE,
+    LIB_FLAGS,
+    DRIVER_FLAGS,
+];
+
+/// Optimization of coverage and mutant schemata runners, whose cost is dominated by rustc.
+const BATCH_OPT: &[&str] = &["-C", "opt-level=1"];
+/// Optimization of [`NativeJsonSession`] runners, which answer calls for as long as they live.
+const SESSION_OPT: &[&str] = &["-C", "opt-level=2"];
 
 pub(super) fn resolve_flags<'a>(
     flags: &'a [&str],
@@ -69,8 +93,6 @@ pub(super) fn resolve_flags<'a>(
 
 const PROFILE: &[&str] = &[
     "--edition=2024",
-    "-C",
-    "opt-level=2",
     "-C",
     "codegen-units=16",
     "-C",
@@ -495,6 +517,10 @@ fn compile(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
     compile_with_runtime_root(&cache_dir()?, dir, lib, driver)
 }
 
+fn compile_session(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
+    compile_with_flags(&cache_dir()?, dir, lib, driver, SESSION_OPT)
+}
+
 /// Builds `libspec.rlib` and the `runner` binary in `dir`, linking the persistent runtime rlib
 /// cached under `runtime_root`.
 fn compile_with_runtime_root(
@@ -502,6 +528,16 @@ fn compile_with_runtime_root(
     dir: &Path,
     lib: &str,
     driver: &str,
+) -> Result<(), String> {
+    compile_with_flags(runtime_root, dir, lib, driver, BATCH_OPT)
+}
+
+fn compile_with_flags(
+    runtime_root: &Path,
+    dir: &Path,
+    lib: &str,
+    driver: &str,
+    opt: &[&str],
 ) -> Result<(), String> {
     let rustc = kayo_process::tools::resolved_rustc().ok_or("rustc not found")?;
     let runtime = runtime_rlib_in(runtime_root, &rustc.version_verbose, |build_dir| {
@@ -519,6 +555,7 @@ fn compile_with_runtime_root(
         let out = ProcessSpec::new(&rustc.path)
             .timeout(std::time::Duration::from_secs(300))
             .args(resolve_flags(LINK_FLAGS, runtime_dir))
+            .args(opt)
             .args(PROFILE)
             .args(resolve_flags(flags, dir))
             .arg(output)
@@ -712,8 +749,370 @@ impl Reply for Response {
         }
     }
 
-    fn outcome_mut(&mut self) -> &mut CanonicalOutcome {
-        &mut self.outcome
+    fn settle_hooks(&mut self, hooks: Hooks<'_>, called: bool, failure: Option<EvalFlow>) {
+        pool::settle_canonical_hooks(&mut self.outcome, hooks, called, failure);
+    }
+}
+
+/// Result of one native JSON function or query invocation answered by a warm [`NativeJsonSession`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum NativeJsonOutcome {
+    /// Evaluation finished and produced a raw RFC 8259 JSON value emitted by `KayoJson`.
+    Finished { value: Value },
+    /// Evaluation hit a runtime refusal.
+    Refused { code: String, phase: RefusalPhase },
+    /// Evaluation hit a normative resource limit (fuel, depth, machine steps, etc.).
+    Incomplete { reason: String },
+    /// Worker transport, decode, or process failure.
+    Error { message: String },
+}
+
+impl Reply for NativeJsonOutcome {
+    fn failed(message: String) -> Self {
+        Self::Error { message }
+    }
+
+    fn settle_hooks(&mut self, hooks: Hooks<'_>, called: bool, failure: Option<EvalFlow>) {
+        if !matches!(self, Self::Refused { code, .. } if code == pool::HOOK_UNBOUND) {
+            return;
+        }
+        match failure {
+            Some(EvalFlow::Refused(code)) => {
+                *self = Self::Refused {
+                    code,
+                    phase: RefusalPhase::Runtime,
+                };
+            }
+            Some(EvalFlow::Incomplete(reason)) => *self = Self::Incomplete { reason },
+            Some(_) => {
+                *self = Self::Error {
+                    message: "hook call returned control flow instead of a value".to_owned(),
+                };
+            }
+            None if !called && !hooks.runtimes.is_empty() => {
+                *self = Self::Error {
+                    message: "hook operation has a type native code cannot send to the host"
+                        .to_owned(),
+                };
+            }
+            None => {}
+        }
+    }
+}
+
+fn query_entry(core: &CoreProgram, q: &QueryDecl) -> bool {
+    let mut types = DataTypes::default();
+    q.params.iter().all(|p| types.add(core, &p.ty))
+}
+
+fn json_driver(core: &CoreProgram) -> (String, BTreeSet<String>, BTreeSet<String>) {
+    let types = native_types(core);
+    let mut src = DRIVER.to_owned();
+    src.push_str("fn response(call: &Arg) -> String { evaluate_json(call) }");
+    let fn_entries: Vec<_> = core.fns.iter().filter(|f| entry(core, f)).collect();
+    let query_entries: Vec<_> = core
+        .queries
+        .iter()
+        .filter(|q| query_entry(core, q))
+        .collect();
+    let mut data = DataTypes::default();
+    for param in fn_entries
+        .iter()
+        .flat_map(|f| &f.params)
+        .chain(query_entries.iter().flat_map(|q| &q.params))
+    {
+        data.add(core, &param.ty);
+    }
+    src.push('\n');
+    data.emit(core, &mut src);
+    src.push_str("fn bind_hooks(hooks: &mut spec::__KayoHooks) {\nlet _ = &hooks;\n");
+    for h in &core.hooks {
+        let _ = writeln!(
+            src,
+            "hooks.{}.__ext_dispatch = spec::KayoExtHookSlot(Some(call_hook));",
+            bare_ident(&h.name.to_ascii_lowercase())
+        );
+    }
+    src.push_str("}\n");
+    src.push_str("\nfn dispatch(name: &str, args: &[Arg], hooks: &spec::__KayoHooks) -> Option<Result<String, &'static str>> {\nuse spec::KayoJson;\nmatch (name, args) {\n");
+    let mut fn_names = BTreeSet::new();
+    let mut query_names = BTreeSet::new();
+    for q in &query_entries {
+        query_names.insert(q.name.clone());
+        let params: Vec<_> = (0..q.params.len()).map(|i| format!("a{i}")).collect();
+        let mut args: Vec<_> = params
+            .iter()
+            .map(|a| format!("Decode::decode({a})?"))
+            .collect();
+        args.push("hooks".into());
+        let q_key = format!("query::{}", q.name);
+        let _ = writeln!(
+            src,
+            "({q_key:?}, [{}]) => Some(spec::{}({}).map(|v| {{ let mut out = String::new(); v.kayo_json(&mut out); out }})),",
+            params.join(", "),
+            prefixed_ident("__kayo_query_", &q.name),
+            args.join(", ")
+        );
+    }
+    for f in &fn_entries {
+        fn_names.insert(f.name.clone());
+        let params: Vec<_> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
+        let mut args: Vec<_> = params
+            .iter()
+            .map(|a| format!("Decode::decode({a})?"))
+            .collect();
+        pass_owned_args(&types, &f.name, &mut args);
+        args.push("hooks".into());
+        if f.decreases.is_some() {
+            args.push("None".into());
+        }
+        let f_key = format!("fn::{}", f.name);
+        let _ = writeln!(
+            src,
+            "({f_key:?}, [{}]) => Some(spec::{}({}).map(|v| {{ let mut out = String::new(); v.kayo_json(&mut out); out }})),",
+            params.join(", "),
+            prefixed_ident("__kayo_fn_", &f.name),
+            args.join(", ")
+        );
+    }
+    src.push_str("_ => None,\n}\n}\n");
+    (src, fn_names, query_names)
+}
+
+fn expr_has_span_of(expr: &Expr) -> bool {
+    if matches!(
+        expr,
+        Expr::Call {
+            target: CalleeTarget::Builtin(BuiltinOp::SpanOf),
+            ..
+        }
+    ) {
+        return true;
+    }
+    let mut found = false;
+    super::core_ir::for_each_child(expr, &mut |child| {
+        if !found && expr_has_span_of(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn rewrite_grammarless_span_of(expr: &mut Expr) {
+    super::core_ir::for_each_child_mut(expr, &mut rewrite_grammarless_span_of);
+    if let Expr::Call {
+        target: CalleeTarget::Builtin(BuiltinOp::SpanOf),
+        args,
+        ..
+    } = expr
+    {
+        let span_ty = CoreTy::Struct("Span".to_owned(), Vec::new());
+        let zero_span = Expr::StructLit {
+            name: "Span".to_owned(),
+            base: None,
+            fields: vec![
+                ("start".to_owned(), Expr::Int(0, CoreTy::Int(IntWidth::U64))),
+                ("end".to_owned(), Expr::Int(0, CoreTy::Int(IntWidth::U64))),
+                ("line".to_owned(), Expr::Int(0, CoreTy::Int(IntWidth::U64))),
+                ("col".to_owned(), Expr::Int(0, CoreTy::Int(IntWidth::U64))),
+            ],
+            result_ty: span_ty.clone(),
+        };
+        let replacement = args.drain(..).next().map_or(zero_span.clone(), |arg| Expr::Let {
+            pat: Pat::Wild,
+            ty: None,
+            value: Box::new(arg),
+            body: Box::new(zero_span),
+            result_ty: span_ty,
+        });
+        *expr = replacement;
+    }
+}
+
+/// In a grammarless program with no `Cst` struct, `core_eval` never populates CST span side-tables,
+/// so `span_of(arg)` always evaluates `arg` and returns `Span { start: 0, end: 0, line: 0, col: 0 }`.
+fn lower_grammarless_span_of(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, String> {
+    if !core.grammars.is_empty() || core.structs.iter().any(|s| s.name == "Cst") {
+        return Ok(Cow::Borrowed(core));
+    }
+    let mut has_span_of = false;
+    core.for_each_expr(|e| {
+        if !has_span_of && expr_has_span_of(e) {
+            has_span_of = true;
+        }
+    });
+    if !has_span_of {
+        return Ok(Cow::Borrowed(core));
+    }
+    let resealed = core
+        .try_reseal(|draft| {
+            for c in &mut draft.consts {
+                rewrite_grammarless_span_of(&mut c.value);
+            }
+            for f in &mut draft.fns {
+                rewrite_grammarless_span_of(&mut f.body);
+                if let Some(req) = &mut f.requires {
+                    rewrite_grammarless_span_of(req);
+                }
+                if let Some(dec) = &mut f.decreases {
+                    rewrite_grammarless_span_of(dec);
+                }
+            }
+            for q in &mut draft.queries {
+                rewrite_grammarless_span_of(&mut q.body);
+            }
+            for l in &mut draft.laws {
+                match &mut l.body {
+                    LawBody::Expr(e)
+                    | LawBody::ForallVal { body: e, .. }
+                    | LawBody::Steps { body: e, .. }
+                    | LawBody::Runs { body: e, .. } => rewrite_grammarless_span_of(e),
+                }
+            }
+            for m in &mut draft.machines {
+                for r in &mut m.rules {
+                    for d in &mut r.diffs {
+                        if let Some(after) = &mut d.after {
+                            rewrite_grammarless_span_of(after);
+                        }
+                    }
+                    for wc in &mut r.where_clauses {
+                        match wc {
+                            WhereClause::Requires(e)
+                            | WhereClause::Let(_, e)
+                            | WhereClause::Emit(e) => rewrite_grammarless_span_of(e),
+                        }
+                    }
+                    if let Some(st) = &mut r.state_trans {
+                        rewrite_grammarless_span_of(&mut st.to);
+                    }
+                    if let Some(ret) = &mut r.ret_expr {
+                        rewrite_grammarless_span_of(ret);
+                    }
+                }
+            }
+            for t in &mut draft.tests {
+                rewrite_grammarless_span_of(&mut t.body);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Cow::Owned(resealed))
+}
+
+/// Persistent compiled `-O2` runner session that invokes World-1 functions and World-2 queries
+/// on warm worker processes and returns raw `KayoJson` payloads as [`serde_json::Value`].
+pub(crate) struct NativeJsonSession {
+    path: PathBuf,
+    pool: Pool,
+    fn_entries: BTreeSet<String>,
+    query_entries: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for NativeJsonSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeJsonSession")
+            .field("path", &self.path)
+            .field("fn_entries", &self.fn_entries.len())
+            .field("query_entries", &self.query_entries.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeJsonSession {
+    /// Compiles (or reuses from the persistent runner cache) the JSON runner binary for `core`.
+    pub(crate) fn compile(core: &CoreProgram) -> Result<Self, String> {
+        let program = core.executable().map_err(|e| e.to_string())?;
+        let program = lower_grammarless_span_of(program)?;
+        let program = program.as_ref();
+        super::backend::check_tier_a_explicit_grammars(program, "native", "NativeBackend")
+            .map_err(|e| e.to_string())?;
+        let lib = emit_json_runner_lib(program);
+        validate_native_lib(program, &lib).map_err(|e| format!("{e:?}"))?;
+        let (driver, fn_entries, query_entries) = json_driver(program);
+        let version = rustc_version().ok_or("rustc unavailable")?;
+        let hash = key_with_flags(
+            &program.semantic_digest,
+            version,
+            RUNTIME,
+            &lib,
+            &driver,
+            SESSION_COMPILE_FLAGS,
+        );
+        let path = cached_locked(&cache_dir()?, &format!("{hash}-json"), |dir| {
+            compile_session(dir, &lib, &driver)
+        })?;
+        Ok(Self {
+            path,
+            pool: Pool::default(),
+            fn_entries,
+            query_entries,
+        })
+    }
+
+    /// Whether the compiled runner exposes World-1 function `name`.
+    pub(crate) fn supports_fn(&self, name: &str) -> bool {
+        self.fn_entries.contains(name)
+    }
+
+    /// Whether the compiled runner exposes World-2 query `name`.
+    pub(crate) fn supports_query(&self, name: &str) -> bool {
+        self.query_entries.contains(name)
+    }
+
+    /// Invokes a named World-1 function on a warm worker process (falling back to a World-2 query
+    /// with the same name when no World-1 function matches).
+    pub(crate) fn invoke_fn_json(
+        &self,
+        name: &str,
+        args: &[Val],
+        limits: NormativeLimits,
+    ) -> Result<NativeJsonOutcome, String> {
+        if self.fn_entries.contains(name) {
+            self.invoke_dispatch_json(&format!("fn::{name}"), args, limits)
+        } else if self.query_entries.contains(name) {
+            self.invoke_dispatch_json(&format!("query::{name}"), args, limits)
+        } else {
+            Err(format!("unsupported native JSON entry `{name}`"))
+        }
+    }
+
+    /// Invokes a named World-2 query on a warm worker process.
+    pub(crate) fn invoke_query_json(
+        &self,
+        name: &str,
+        args: &[Val],
+        limits: NormativeLimits,
+    ) -> Result<NativeJsonOutcome, String> {
+        if !self.query_entries.contains(name) {
+            return Err(format!("unsupported native JSON query `{name}`"));
+        }
+        self.invoke_dispatch_json(&format!("query::{name}"), args, limits)
+    }
+
+    fn invoke_dispatch_json(
+        &self,
+        dispatch_name: &str,
+        args: &[Val],
+        limits: NormativeLimits,
+    ) -> Result<NativeJsonOutcome, String> {
+        let mut envelope = Vec::with_capacity(5 + args.len());
+        envelope.push(Value::String("__limits".to_owned()));
+        envelope.push(Value::String(limits.call_fuel.to_string()));
+        envelope.push(Value::String(limits.call_depth.to_string()));
+        envelope.push(Value::String(limits.machine_steps.to_string()));
+        envelope.push(Value::String(dispatch_name.to_owned()));
+        for arg in args {
+            let encoded =
+                codec::encode(arg).ok_or_else(|| "argument exceeds native depth limit".to_owned())?;
+            envelope.push(encoded);
+        }
+        let mut outcomes = self
+            .pool
+            .run::<NativeJsonOutcome>(&self.path, &[Value::Array(envelope)], None)?;
+        outcomes
+            .pop()
+            .ok_or_else(|| "native JSON worker returned no outcome".to_owned())
     }
 }
 
@@ -1045,7 +1444,8 @@ impl MutantSchemata {
 #[cfg(test)]
 mod runtime_cache_tests {
     use super::{
-        COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, RUNTIME, RUNTIME_FLAGS, RUNTIME_RLIB,
+        COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, MutantSchemata, NormativeLimits, RUNTIME,
+        RUNTIME_FLAGS, RUNTIME_RLIB, key_with_flags,
         build_runtime, cache_dir, cache_dir_from, cache_entries, cached_locked, compile,
         compile_with_runtime_root, coverage_key, driver, driver_source, emit_coverage_lib,
         emit_runner_lib, evaluate_calls, evict, lock_entry, lock_path, request, run, runtime_key, runtime_key_with, runtime_rlib_in,
@@ -1110,6 +1510,64 @@ mod runtime_cache_tests {
         .expect("lock");
         let other = fs::File::options().append(true).open(&path).expect("lock file");
         assert!(other.try_lock().is_err(), "the current lock file is locked");
+    }
+
+    #[test]
+    fn batch_and_session_runners_have_distinct_cache_keys() {
+        assert_ne!(
+            key_with_flags("w", "v", "rt", "lib", "driver", super::COMPILE_FLAGS),
+            key_with_flags("w", "v", "rt", "lib", "driver", super::SESSION_COMPILE_FLAGS)
+        );
+    }
+
+    #[test]
+    fn schemata_runner_survives_deep_recursion() {
+        let program = |delta: u32| {
+            elaborate_spec(&format!(
+                "enum Chain {{ Nil, Link(Int, Chain) }}
+                 partial fn sum(n: Int, a: Str, b: List<Int>) -> Int {{ if n == 0 {{ {delta} }} else {{ n + sum(n - 1, a, List::concat(b, [])) }} }}
+                 partial fn chain(n: Int, c: Chain) -> Chain {{ if n == 0 {{ c }} else {{ chain(n - 1, Chain::Link(n, c)) }} }}
+                 partial fn len(c: Chain) -> Int {{ match c {{ Chain::Nil => {delta}, Chain::Link(_, rest) => 1 + len(rest) }} }}
+                 fn built(n: Int) -> Int {{ len(chain(n, Chain::Nil)) }}
+                 test deep {{ sum(100000, \"k\", [1, 2]) }}
+                 test nested {{ built(1000) }}"
+            ))
+            .expect("deep program")
+        };
+        let base = program(0);
+        let runner = MutantSchemata::build(&base, &[&program(1)])
+            .expect("build")
+            .expect("supported");
+        let raised = NormativeLimits {
+            call_depth: 1_000_000,
+            call_fuel: 1_000_000,
+            ..NormativeLimits::DEFAULT
+        };
+        let mutant = runner.id(0).expect("mutant");
+        let [deep, nested] = base.tests.as_slice() else {
+            panic!("two tests");
+        };
+        let calls = [
+            (0, deep, raised),
+            (mutant, deep, raised),
+            (0, nested, raised),
+            (mutant, nested, raised),
+        ];
+        let int = |n: u64| CanonicalOutcome::Finished {
+            value: format!("int({n})"),
+        };
+        assert_eq!(
+            runner.batch(&base, &calls).expect("run"),
+            [int(5_000_050_000), int(5_000_050_001), int(1000), int(1001)]
+        );
+        assert_eq!(
+            runner
+                .batch(&base, &[(mutant, deep, NormativeLimits::DEFAULT)])
+                .expect("run"),
+            [CanonicalOutcome::Incomplete {
+                reason: "call-depth-limit:512".to_owned()
+            }]
+        );
     }
 
     fn scratch() -> tempfile::TempDir {

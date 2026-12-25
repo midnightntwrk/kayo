@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::ast::{ConstNatExpr, SignatureStateSets};
 use crate::lang::core_ir::{
-    BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreGenericArg,
-    CoreGenericParam, CoreGrammar, CoreGrammarRule, CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram,
+    BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreCrashClause,
+    CoreCrashRuleRef, CoreGenericArg, CoreGenericParam, CoreGrammar, CoreGrammarRule,
+    CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram,
     CoreProgramData, CoreRefinement, CoreRelation, CoreTape, CoreTokenSpec, CoreTy,
     CoreUseLawGroup, CoreUsingLawGroup, CtorOwner, DeclKey, DeclNamespace, EnumDecl, Expr,
     FieldDecl, FieldPat, FnDecl, FnOrigin, GrammarItem, GrammarRhs, GrammarSourceKind, HandleArm,
@@ -3069,6 +3070,7 @@ fn encode_refinement_interface(sink: &mut CanonSink, r: &CoreRefinement) {
         map_expr: _,
         observes,
         allow_undef,
+        crash,
         using_groups: _,
         type_refs: _,
     } = r;
@@ -3080,6 +3082,29 @@ fn encode_refinement_interface(sink: &mut CanonSink, r: &CoreRefinement) {
     encode_type_expr(sink, spec_ty, &ty_params);
     encode_name_set(sink, observes, true);
     encode_name_set(sink, allow_undef, false);
+    if let Some(crash) = crash {
+        encode_crash_clause(sink, crash);
+    }
+}
+
+/// Written only when present; its tag is distinct from the `map` tags that otherwise follow.
+fn encode_crash_clause(sink: &mut CanonSink, c: &CoreCrashClause) {
+    let CoreCrashClause {
+        persist,
+        faults,
+        barrier,
+        reboot,
+    } = c;
+    sink.write_tag(2);
+    for refs in [persist, faults, barrier] {
+        let set: BTreeSet<&CoreCrashRuleRef> = refs.iter().collect();
+        sink.write_usize(set.len());
+        for CoreCrashRuleRef { tape, rule } in set {
+            sink.write_str(tape);
+            sink.write_str(rule);
+        }
+    }
+    sink.write_opt_str(reboot.as_deref());
 }
 
 fn encode_refinement_semantic(sink: &mut CanonSink, r: &CoreRefinement) {

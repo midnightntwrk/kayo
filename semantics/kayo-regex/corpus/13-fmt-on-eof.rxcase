@@ -1,0 +1,4 @@
+// Formatter `fmt-on` immediately before EOF.
+// kayo-fmt: off
+check   "x"   "x"
+// kayo-fmt: on

@@ -343,6 +343,7 @@ fn automatic_kill_witness_is_only_a_candidate_for_core_replay() {
                 toolchain: &tc,
                 base: &base,
                 manifest: None,
+                reuse: true,
             }),
         )
     };
@@ -1268,6 +1269,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
             toolchain: &tc,
             base: &base_v1,
             manifest: Some(&manifest_v1),
+            reuse: true,
         }),
     );
     let tag = &auto_rep.killed_tags[0];
@@ -1484,4 +1486,261 @@ fn spanning_cases_hunt_first_without_changing_which_mutants_die() {
     let baseline_order = grade(&unranked, true);
     assert_eq!(baseline_order[0].3.as_deref(), Some("narrow"));
     assert_eq!(verdicts(&first), verdicts(&baseline_order));
+}
+
+struct AutoFixture {
+    _dir: tempfile::TempDir,
+    loaded: LoadedFlowSpec,
+    baseline: KayoFlowReport,
+    core: CoreProgram,
+    base: CoreDigestTable,
+    coverage: FlowSpecCoverage,
+    store: crate::lang::cache::MemoryCache,
+}
+
+impl AutoFixture {
+    fn new(src: &str, tests: &[&str]) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = named_flow(dir.path(), src, tests);
+        let (_, loaded, baseline) =
+            run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None).expect("flow");
+        assert!(baseline.is_clean(), "{}", baseline.render_text());
+        let core = check_and_elaborate(&loaded.base_program).expect("core");
+        let coverage = collect_flow_spec_coverage(&core, &loaded);
+        Self {
+            _dir: dir,
+            base: core.digest_table(),
+            loaded,
+            baseline,
+            core,
+            coverage,
+            store: crate::lang::cache::MemoryCache::new(),
+        }
+    }
+
+    fn grade(
+        &self,
+        mutant: &CoreProgram,
+        coverage: Option<&FlowSpecCoverage>,
+        reuse: bool,
+    ) -> MutationKillReport {
+        let mut campaign = schemata::Campaign::prepare(&self.core, &self.loaded, &[], 1, None);
+        campaign.add_sealed(&self.loaded, "m", mutant.clone());
+        grade_auto(
+            &self.loaded,
+            &self.baseline,
+            coverage,
+            &campaign,
+            Some(&AutoWitnesses {
+                cache: &self.store,
+                toolchain: &ToolchainId::ephemeral(),
+                base: &self.base,
+                manifest: None,
+                reuse,
+            }),
+        )
+    }
+
+    /// Key of the outcome of `mutant` on every case, the replay set of a grade without coverage.
+    fn key(&self, mutant: &CoreProgram) -> Option<CacheKey> {
+        let rows: BTreeMap<_, _> =
+            self.baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+        let tc = ToolchainId::ephemeral();
+        let witnesses = AutoWitnesses {
+            cache: &self.store,
+            toolchain: &tc,
+            base: &self.base,
+            manifest: None,
+            reuse: true,
+        };
+        witnesses.non_kill_key(
+            &self.loaded,
+            &MutantFingerprint::from_program(mutant),
+            baseline_corpus_digest(&self.loaded, None, None, &rows, CompareLeg::CoreEval),
+            &auto_candidates(&self.loaded, &rows),
+        )
+    }
+
+    fn stored(&self, mutant: &CoreProgram) -> Option<AutoNonKill> {
+        load_outcome_record(&self.store, &self.key(mutant)?)
+    }
+
+    fn forge(&self, mutant: &CoreProgram, detail: &str) {
+        let forged = AutoNonKill::Incomplete {
+            detail: detail.into(),
+        };
+        store_outcome_record(&self.store, &self.key(mutant).expect("hook-free"), &forged);
+    }
+}
+
+const LOOP_SPEC: &str = "partial fn spin(n: Int) -> Int { if n == 0 { 0 } else { spin(n - 1) } }
+    fn pick(x: Int) -> Int { x } test a { spin(pick(1)) } test b { spin(pick(2)) }";
+
+#[test]
+fn auto_survivor_is_reused_except_under_paranoid() {
+    let src = "fn f(x: Int) -> Int { x + 1 } test a { f(1) }";
+    let fx = AutoFixture::new(src, &["a"]);
+    let mutant = crate::lang::elaborate_spec(&src.replace("x + 1", "x + 1 + 0")).expect("mutant");
+    let cold = fx.grade(&mutant, None, true);
+    assert_eq!(cold.survived.len(), 1);
+    assert_eq!(fx.stored(&mutant), Some(AutoNonKill::Survived));
+    assert_eq!(fx.grade(&mutant, None, true), cold);
+
+    fx.forge(&mutant, "forged");
+    let warm = fx.grade(&mutant, None, true);
+    assert_eq!(warm.inconclusive.values().collect::<Vec<_>>(), ["forged"], "read from CAS");
+    assert_eq!(fx.grade(&mutant, None, false), cold, "paranoid ignores the record");
+    assert_eq!(fx.stored(&mutant), Some(AutoNonKill::Survived), "and repairs it");
+}
+
+#[test]
+fn deterministic_incomplete_auto_mutant_is_reused() {
+    let fx = AutoFixture::new(LOOP_SPEC, &["a", "b"]);
+    let mutant =
+        crate::lang::elaborate_spec(&LOOP_SPEC.replace("n - 1", "n + 1")).expect("mutant");
+    let cold = fx.grade(&mutant, None, true);
+    assert_eq!(cold.inconclusive.len(), 1);
+    let detail = cold.inconclusive.values().next().expect("detail");
+    assert!(detail.contains("fuel-exhausted"), "{detail}");
+    assert_eq!(
+        fx.stored(&mutant),
+        Some(AutoNonKill::Incomplete {
+            detail: detail.clone()
+        })
+    );
+    assert_eq!(fx.grade(&mutant, None, true), cold);
+    fx.forge(&mutant, "forged");
+    let warm = fx.grade(&mutant, None, true);
+    assert_eq!(warm.inconclusive.values().collect::<Vec<_>>(), ["forged"]);
+}
+
+#[test]
+fn incomplete_followed_by_a_tool_error_is_not_cached() {
+    let mut fx = AutoFixture::new(LOOP_SPEC, &["a", "b"]);
+    let mutant =
+        crate::lang::elaborate_spec(&LOOP_SPEC.replace("n - 1", "n + 1")).expect("mutant");
+    // The second vector names a test that no program declares, so replaying it is a tool error.
+    fx.loaded.vectors[1].1[0].test_name = "absent".into();
+    let report = fx.grade(&mutant, None, true);
+    let detail = report.inconclusive.values().next().expect("inconclusive");
+    assert!(detail.starts_with("incomplete on a"), "{detail}");
+    assert_eq!(fx.stored(&mutant), None);
+    assert_eq!(fx.store.blob_count(), 0);
+}
+
+#[test]
+fn timeouts_and_tool_errors_are_not_reproducible() {
+    let fx = AutoFixture::new(LOOP_SPEC, &["a"]);
+    let stops = |status: &str, text: &str| {
+        let mut case = fx.baseline.cases[0].clone();
+        case.legs.insert("core-eval".into(), text.into());
+        stops_reproducibly(status, &case)
+    };
+    for text in [
+        "incomplete:call-fuel-exhausted",
+        "incomplete:fuel-exhausted:200000",
+        "incomplete:call-depth-limit:512",
+        "incomplete:ddg-step-limit:500000",
+    ] {
+        assert!(stops("incomplete", text), "{text}");
+        assert!(!stops("error", text));
+        assert!(!stops("not_run", text));
+    }
+    for text in ["incomplete:timeout", "incomplete:oom", "incomplete:memory-limit"] {
+        assert!(!stops("incomplete", text), "{text}");
+    }
+}
+
+#[test]
+fn cached_survivor_recomputes_reachability_from_current_coverage() {
+    let src = "fn f(x: Int) -> Int { x + 1 } test a { f(1) }";
+    let fx = AutoFixture::new(src, &["a"]);
+    let mutant = crate::lang::elaborate_spec(&src.replace("x + 1", "x + 1 + 0")).expect("mutant");
+    let blind = fx.grade(&mutant, None, true);
+    assert!(blind.coverage_lies.is_empty() && blind.unreached.is_empty());
+    let blobs = fx.store.blob_count();
+
+    let covered = fx.grade(&mutant, Some(&fx.coverage), true);
+    assert_eq!(covered.survived, blind.survived);
+    assert_eq!(covered.coverage_lies, blind.survived);
+    assert!(covered.unreached.is_empty());
+
+    // Only a transitive dependency left: replayed, but no longer a coverage hit.
+    let mut indirect = fx.coverage.clone();
+    let deps = indirect.case_dep_sets.get_mut("a").expect("deps");
+    for (key, digest) in std::mem::take(&mut deps.semantic_deps) {
+        deps.transitive_deps.insert(key, digest);
+    }
+    let indirect = fx.grade(&mutant, Some(&indirect), true);
+    assert_eq!(indirect.survived, blind.survived);
+    assert!(indirect.coverage_lies.is_empty() && indirect.unreached.is_empty());
+    assert_eq!(fx.store.blob_count(), blobs, "every grade above reused one record");
+
+    let mut outside = fx.coverage.clone();
+    let deps = outside.case_dep_sets.get_mut("a").expect("deps");
+    deps.semantic_deps.clear();
+    deps.transitive_deps.clear();
+    let unreached = fx.grade(&mutant, Some(&outside), true);
+    assert_eq!(unreached.unreached, blind.survived);
+    assert!(unreached.coverage_lies.is_empty());
+}
+
+#[test]
+fn paranoid_keeps_a_complete_stored_kill_matrix() {
+    let src = "fn f(x: Int) -> Int { x + 1 } test a { f(1) } test b { f(2) }";
+    let fx = AutoFixture::new(src, &["a", "b"]);
+    let mutant = crate::lang::elaborate_spec(&src.replace("x + 1", "x + 9")).expect("mutant");
+    assert_eq!(fx.grade(&mutant, None, true).killed, 1);
+    let rows: BTreeMap<_, _> = fx.baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let corpus = baseline_corpus_digest(&fx.loaded, None, None, &rows, CompareLeg::CoreEval);
+    let fingerprint = MutantFingerprint::from_program(&mutant);
+    let tc = ToolchainId::ephemeral();
+    let lookup = || {
+        MutantKillWitness::lookup(
+            &fx.store,
+            &tc,
+            fx.base.world1_digest,
+            fingerprint.world1_digest,
+            fingerprint.world2_digest,
+            CompareLeg::CoreEval.as_str(),
+            corpus,
+        )
+        .expect("lookup")
+        .expect("witness")
+    };
+    let mut complete = lookup();
+    complete.extra_killer_case_ids = vec!["b".into()];
+    complete.kill_matrix_complete = true;
+    complete.store(&fx.store, &tc).expect("complete witness");
+    assert_eq!(fx.grade(&mutant, None, true).complete_kill_matrix_tags.len(), 1);
+    let paranoid = fx.grade(&mutant, None, false);
+    assert_eq!(paranoid.killed, 1);
+    assert!(paranoid.complete_kill_matrix_tags.is_empty(), "the stored matrix is not trusted");
+    assert_eq!(lookup(), complete);
+}
+
+#[cfg(feature = "wasm-hooks")]
+#[test]
+fn auto_non_kills_are_never_cached_with_live_hooks() {
+    use kayo_hooks::{GuestPoolConfig, WasmHookRuntime};
+    let src = "fn f(x: Int) -> Int { x + 1 } test a { f(1) }";
+    let mut fx = AutoFixture::new(src, &["a"]);
+    let wat = r#"(component
+        (core module $m (func (export "read") (param i32) (result i32) i32.const 0))
+        (core instance $i (instantiate $m))
+        (func $read (param "addr" u16) (result u8) (canon lift (core func $i "read")))
+        (instance $bus (export "read" (func $read)))
+        (export "kayo:spec/bus-mem@0.1.0" (instance $bus)))"#;
+    let buf = wast::parser::ParseBuffer::new(wat).expect("lex");
+    let bytes = wast::parser::parse::<wast::Wat>(&buf)
+        .expect("wat")
+        .encode()
+        .expect("encode");
+    let runtime =
+        WasmHookRuntime::from_wasm_bytes(&bytes, GuestPoolConfig::default()).expect("hook");
+    fx.loaded.wasm_hooks.insert("BusMem".into(), Arc::new(runtime));
+    let mutant = crate::lang::elaborate_spec(&src.replace("x + 1", "x + 1 + 0")).expect("mutant");
+    assert_eq!(fx.grade(&mutant, None, true).survived.len(), 1);
+    assert!(fx.key(&mutant).is_none());
+    assert_eq!(fx.store.blob_count(), 0);
 }

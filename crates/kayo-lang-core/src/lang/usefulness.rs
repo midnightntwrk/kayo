@@ -47,6 +47,12 @@ pub struct MatchCoverage {
 /// so the count is computed without materialising any row and checked against this bound first.
 pub const MAX_OR_ALTERNATIVES: usize = 4096;
 
+/// Largest number of wildcard columns one `match` analysis may visit before it fails closed.
+///
+/// A wildcard column with a complete signature branches over every constructor,
+/// so a matrix of `d` such columns visits up to `|C|^d` of them.
+pub const MAX_USEFULNESS_STEPS: usize = 10_000;
+
 #[derive(Debug, Clone)]
 struct Row {
     pats: Vec<MPat>,
@@ -122,6 +128,7 @@ pub(crate) fn analyze_typed_pats(
     let mut unguarded: Vec<Row> = Vec::new();
     let mut redundant_arms = Vec::new();
     let mut guarded_arms = Vec::new();
+    let mut steps = 0;
     for (i, p) in pats.iter().enumerate() {
         let alts = expand_or(p);
         let mut arm_useful = false;
@@ -131,7 +138,7 @@ pub(crate) fn analyze_typed_pats(
                 pats: vec![normalize_pat(alt)],
                 guarded: row_is_guarded(alt),
             };
-            if match_useful(&unguarded, &row.pats, enums).is_some() {
+            if match_useful(&unguarded, &row.pats, enums, &mut steps).is_some() {
                 arm_useful = true;
             }
             arm_guarded |= row.guarded;
@@ -147,9 +154,15 @@ pub(crate) fn analyze_typed_pats(
             guarded_arms.push(i);
         }
     }
-    let missing = match_in_domain(&rows, &[MPat::Wild], enums, domain.as_ref());
+    let missing = match_in_domain(&rows, &[MPat::Wild], enums, domain.as_ref(), &mut steps);
     let exhaustive = missing.is_none();
-    let witness = missing.and_then(|w| w.first().map(format_mpat));
+    let witness = if steps > MAX_USEFULNESS_STEPS {
+        Some(format!(
+            "_ (coverage analysis exceeded {MAX_USEFULNESS_STEPS} steps)"
+        ))
+    } else {
+        missing.and_then(|w| w.first().map(format_mpat))
+    };
     let needs_fallback = !exhaustive || !guarded_arms.is_empty();
     MatchCoverage {
         exhaustive,
@@ -161,13 +174,14 @@ pub(crate) fn analyze_typed_pats(
     }
 }
 
+fn capped_product(counts: impl Iterator<Item = usize>, limit: usize) -> usize {
+    counts.fold(1, |acc, n| acc.saturating_mul(n).min(limit))
+}
+
 /// Number of `|`-free patterns [`expand_or`] produces for `p`, saturating at `cap + 1`.
 ///
 /// Allocation-free, so an exponential split is detected before any alternative is built.
 fn or_alternatives(p: &Pat, cap: usize) -> usize {
-    fn product(counts: impl Iterator<Item = usize>, limit: usize) -> usize {
-        counts.fold(1, |acc, n| acc.saturating_mul(n).min(limit))
-    }
     let limit = cap.saturating_add(1);
     match p {
         Pat::Or(a, b, _) => or_alternatives(a, cap)
@@ -182,11 +196,11 @@ fn or_alternatives(p: &Pat, cap: usize) -> usize {
         Pat::Tuple(a, b, _, _)
         | Pat::ListCons {
             head: a, tail: b, ..
-        } => product([a, b].into_iter().map(|q| or_alternatives(q, cap)), limit),
+        } => capped_product([a, b].into_iter().map(|q| or_alternatives(q, cap)), limit),
         Pat::TupleList(ps, _) | Pat::Ctor { args: ps, .. } => {
-            product(ps.iter().map(|q| or_alternatives(q, cap)), limit)
+            capped_product(ps.iter().map(|q| or_alternatives(q, cap)), limit)
         }
-        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => product(
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => capped_product(
             fields.iter().map(|fp| match fp {
                 FieldPat::Named(_, q) => or_alternatives(q, cap),
                 FieldPat::Shorthand(_) | FieldPat::Rest => 1,
@@ -203,6 +217,46 @@ fn or_alternatives(p: &Pat, cap: usize) -> usize {
         | Pat::None(_)
         | Pat::Bits(_, _)
         | Pat::ListEmpty(_) => 1,
+    }
+}
+
+/// [`or_alternatives`] for the core patterns split by [`super::core_ir::expand_or`].
+fn core_or_alternatives(p: &super::core_ir::Pat, cap: usize) -> usize {
+    use super::core_ir::{FieldPat as F, Pat as P};
+    let limit = cap.saturating_add(1);
+    match p {
+        P::Or(a, b) => core_or_alternatives(a, cap)
+            .saturating_add(core_or_alternatives(b, cap))
+            .min(limit),
+        P::At(_, inner) | P::Some(inner) | P::Ok(inner) | P::Err(inner) | P::ListSingle(inner) => {
+            core_or_alternatives(inner, cap)
+        }
+        P::Tuple(a, b) | P::ListCons { head: a, tail: b } => capped_product(
+            [a, b].into_iter().map(|q| core_or_alternatives(q, cap)),
+            limit,
+        ),
+        P::Ctor { args, .. } => {
+            capped_product(args.iter().map(|q| core_or_alternatives(q, cap)), limit)
+        }
+        P::CtorStruct { fields, .. } | P::Struct { fields, .. } => capped_product(
+            fields.iter().map(|fp| match fp {
+                F::Named(_, q) => core_or_alternatives(q, cap),
+                F::Shorthand(_) | F::Rest => 1,
+            }),
+            limit,
+        ),
+        P::Wild
+        | P::Int(_)
+        | P::BigZ(_)
+        | P::U256(_)
+        | P::Float(..)
+        | P::Bool(_)
+        | P::Str(_)
+        | P::Bind(_)
+        | P::EqVar(_)
+        | P::None
+        | P::Bits(_)
+        | P::ListEmpty => 1,
     }
 }
 
@@ -519,6 +573,12 @@ pub fn core_needs_fallback(
     arms: &[(super::core_ir::Pat, super::core_ir::Expr)],
     enums: &EnumSigs,
 ) -> bool {
+    let alternatives = arms.iter().fold(0_usize, |total, (pat, _)| {
+        total.saturating_add(core_or_alternatives(pat, MAX_OR_ALTERNATIVES))
+    });
+    if alternatives > MAX_OR_ALTERNATIVES {
+        return true;
+    }
     let mut rows = Vec::new();
     for (pat, _) in arms {
         for alt in super::core_ir::expand_or(pat) {
@@ -531,7 +591,7 @@ pub fn core_needs_fallback(
             });
         }
     }
-    match_in_domain(&rows, &[MPat::Wild], enums, None).is_some()
+    match_in_domain(&rows, &[MPat::Wild], enums, None, &mut 0).is_some()
 }
 
 // A row containing an equality or bit guard cannot by itself cover a constructor.
@@ -792,8 +852,13 @@ fn missing_head(hs: &[Head], enums: &EnumSigs) -> MPat {
 
 /// Maranget's usefulness: `Some(witness)` when some value matches `q` but no unguarded row of `rows`.
 #[must_use]
-fn match_useful(rows: &[Row], q: &[MPat], enums: &EnumSigs) -> Option<Vec<MPat>> {
-    match_in_domain(rows, q, enums, None)
+fn match_useful(
+    rows: &[Row],
+    q: &[MPat],
+    enums: &EnumSigs,
+    steps: &mut usize,
+) -> Option<Vec<MPat>> {
+    match_in_domain(rows, q, enums, None, steps)
 }
 
 fn match_in_domain(
@@ -801,7 +866,11 @@ fn match_in_domain(
     q: &[MPat],
     enums: &EnumSigs,
     domain: Option<&Family>,
+    steps: &mut usize,
 ) -> Option<Vec<MPat>> {
+    if *steps > MAX_USEFULNESS_STEPS {
+        return Some(q.to_vec());
+    }
     let Some((q0, qs)) = q.split_first() else {
         return if rows.iter().any(|r| !r.guarded) {
             None
@@ -816,7 +885,7 @@ fn match_in_domain(
             let srows = specialize_rows(rows, &head, arity, &[]);
             let mut sq = pad(args, arity);
             sq.extend(qs.iter().cloned());
-            match_useful(&srows, &sq, enums).map(|w| rebuild(&head, arity, &[], w))
+            match_useful(&srows, &sq, enums, steps).map(|w| rebuild(&head, arity, &[], w))
         }
         MPat::Rec(k, fs) => {
             let mut names = rec_fields(k, rows);
@@ -830,9 +899,10 @@ fn match_in_domain(
             let srows = specialize_rows(rows, &head, names.len(), &names);
             let mut sq = fields_in(fs, &names);
             sq.extend(qs.iter().cloned());
-            match_useful(&srows, &sq, enums).map(|w| rebuild(&head, names.len(), &names, w))
+            match_useful(&srows, &sq, enums, steps).map(|w| rebuild(&head, names.len(), &names, w))
         }
         MPat::Wild => {
+            *steps += 1;
             let hs = heads(rows);
             if sig_complete(&hs, enums, domain) {
                 for head in head_order(&hs, enums) {
@@ -846,13 +916,13 @@ fn match_in_domain(
                     let srows = specialize_rows(rows, &head, arity, &names);
                     let mut sq = vec![MPat::Wild; arity];
                     sq.extend(qs.iter().cloned());
-                    if let Some(w) = match_useful(&srows, &sq, enums) {
+                    if let Some(w) = match_useful(&srows, &sq, enums, steps) {
                         return Some(rebuild(&head, arity, &names, w));
                     }
                 }
                 None
             } else {
-                let w = match_useful(&default_rows(rows), qs, enums)?;
+                let w = match_useful(&default_rows(rows), qs, enums, steps)?;
                 let mut out = vec![missing_head(&hs, enums)];
                 out.extend(w);
                 Some(out)
@@ -1159,6 +1229,99 @@ mod tests {
         assert_eq!(super::or_alternatives(pat, super::MAX_OR_ALTERNATIVES), 32);
         assert_eq!(super::expand_or(pat).len(), 32);
         assert_eq!(super::or_alternatives(pat, 7), 8);
+    }
+
+    fn core_arm(
+        pat: crate::lang::core_ir::Pat,
+    ) -> (crate::lang::core_ir::Pat, crate::lang::core_ir::Expr) {
+        use crate::lang::core_ir::{CoreTy, Expr};
+        (pat, Expr::Unit(CoreTy::Unit))
+    }
+
+    fn core_tuple(elems: Vec<crate::lang::core_ir::Pat>) -> crate::lang::core_ir::Pat {
+        use crate::lang::core_ir::Pat;
+        elems
+            .into_iter()
+            .rev()
+            .reduce(|tail, head| Pat::Tuple(Box::new(head), Box::new(tail)))
+            .expect("non-empty tuple")
+    }
+
+    fn core_bool_split(width: usize) -> crate::lang::core_ir::Pat {
+        use crate::lang::core_ir::Pat;
+        core_tuple(vec![
+            Pat::Or(
+                Box::new(Pat::Bool(true)),
+                Box::new(Pat::Bool(false))
+            );
+            width
+        ])
+    }
+
+    #[test]
+    fn core_or_pattern_splits_beyond_the_budget_need_a_fallback() {
+        let sigs = EnumSigs::new();
+        for width in [13, 80] {
+            assert!(
+                super::core_needs_fallback(&[core_arm(core_bool_split(width))], &sigs),
+                "width {width}"
+            );
+        }
+        assert!(!super::core_needs_fallback(
+            &[core_arm(core_bool_split(8))],
+            &sigs
+        ));
+    }
+
+    /// For each column, one arm per variant of `E` with wildcards elsewhere.
+    fn diagonal_enum_match(width: usize) -> String {
+        let tys = vec!["E"; width].join(", ");
+        let mut arms = Vec::new();
+        for col in 0..width {
+            for variant in ["A", "B", "C"] {
+                let mut pats = vec!["_".to_owned(); width];
+                pats[col] = format!("E::{variant}");
+                arms.push(format!("({}) => 0", pats.join(", ")));
+            }
+        }
+        format!(
+            "enum E {{ A, B, C }} fn f(t: ({tys})) -> U8 {{ match t {{ {} }} }}",
+            arms.join(", ")
+        )
+    }
+
+    #[test]
+    fn wide_matrices_beyond_the_step_budget_fail_closed() {
+        let cov = coverage(&diagonal_enum_match(24));
+        assert!(!cov.exhaustive && cov.needs_fallback);
+        assert!(cov.witness.is_some_and(|w| w.contains("exceeded")));
+        assert!(cov.redundant_arms.iter().all(|arm| *arm >= 3));
+    }
+
+    #[test]
+    fn wide_matrices_within_the_step_budget_are_analysed() {
+        let cov = coverage(&diagonal_enum_match(5));
+        assert!(cov.exhaustive);
+        assert_eq!(cov.redundant_arms, (3..15).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn wide_core_matrices_beyond_the_step_budget_need_a_fallback() {
+        use crate::lang::core_ir::Pat;
+        let diagonal = |width: usize| {
+            let mut arms = Vec::new();
+            for col in 0..width {
+                for value in [true, false] {
+                    let mut pats = vec![Pat::Wild; width];
+                    pats[col] = Pat::Bool(value);
+                    arms.push(core_arm(core_tuple(pats)));
+                }
+            }
+            arms
+        };
+        let sigs = EnumSigs::new();
+        assert!(super::core_needs_fallback(&diagonal(32), &sigs));
+        assert!(!super::core_needs_fallback(&diagonal(5), &sigs));
     }
 
     #[test]

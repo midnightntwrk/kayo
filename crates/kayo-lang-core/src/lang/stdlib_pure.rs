@@ -4,7 +4,7 @@
 
 use crate::lang::core_ir::{BinOp, BuiltinOp as B, CoreProgram, IntWidth, IntWidth as W, TypeExpr};
 use crate::lang::u256::KayoU256;
-use crate::lang::val::{EvalFlow, Val};
+use crate::lang::val::{CtorStructVal, CtorVal, EvalFlow, FixedIntTag, ListVal, StructVal, Val};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -115,14 +115,14 @@ pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> E
     if let (Some(i), [Val::List(vs), _, val]) = (set_index, args.as_mut_slice()) {
         let mut out = std::mem::take(vs);
         if i < out.len() {
-            out[i] = std::mem::replace(val, Val::Unit);
+            out.set_val(i, std::mem::replace(val, Val::Unit));
         }
         return EvalFlow::Ok(Val::List(out));
     }
     match (op, args.as_mut_slice()) {
         (B::ListPush, [Val::List(vs), v]) => {
             let mut out = std::mem::take(vs);
-            out.push(std::mem::replace(v, Val::Unit));
+            out.push_val(std::mem::replace(v, Val::Unit));
             EvalFlow::Ok(Val::List(out))
         }
         (B::ListConcat, [Val::List(a), Val::List(b)]) => {
@@ -130,8 +130,15 @@ pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> E
                 return over;
             }
             let mut out = std::mem::take(a);
-            out.extend(b.iter().cloned());
+            out.concat_val(b);
             EvalFlow::Ok(Val::List(out))
+        }
+        (B::SetInsert, [Val::Set(s), v]) => {
+            let mut out = std::mem::take(s);
+            if !out.contains(v) {
+                Arc::make_mut(&mut out).insert(std::mem::replace(v, Val::Unit));
+            }
+            EvalFlow::Ok(Val::Set(out))
         }
         _ => eval_builtin_qual(op, &args, program),
     }
@@ -167,17 +174,19 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
                 .collect();
             EvalFlow::Ok(Val::List(entries))
         }
-        (B::SetEmpty, []) => EvalFlow::Ok(Val::Set(BTreeSet::new())),
+        (B::SetEmpty, []) => EvalFlow::Ok(Val::set(BTreeSet::new())),
         (B::SetInsert, [Val::Set(s), v]) => {
-            let mut s2 = s.clone();
-            s2.insert(v.clone());
+            let mut s2 = Arc::clone(s);
+            if !s2.contains(v) {
+                Arc::make_mut(&mut s2).insert(v.clone());
+            }
             EvalFlow::Ok(Val::Set(s2))
         }
         (B::SetContains, [Val::Set(s), v]) => EvalFlow::Ok(Val::Bool(s.contains(v))),
         (B::ListLen, [Val::List(vs)]) => EvalFlow::Ok(Val::Int(IntWidth::U64, vs.len() as i128)),
         (B::ListPush, [Val::List(vs), v]) => {
             let mut v2 = vs.clone();
-            v2.push(v.clone());
+            v2.push_val(v.clone());
             EvalFlow::Ok(Val::List(v2))
         }
         (B::ListGet, [Val::List(vs), idx]) => {
@@ -196,7 +205,7 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
             let i = val_as_usize(idx)?;
             let mut v2 = vs.clone();
             if i < v2.len() {
-                v2[i] = val.clone();
+                v2.set_val(i, val.clone());
             }
             EvalFlow::Ok(Val::List(v2))
         }
@@ -217,10 +226,9 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
             if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_LIST_ALLOC) {
                 return Some(over);
             }
-            let mut out = Vec::with_capacity(a.len() + b.len());
-            out.extend(a.iter().cloned());
-            out.extend(b.iter().cloned());
-            EvalFlow::Ok(Val::List(out.into()))
+            let mut out = a.clone();
+            out.concat_val(b);
+            EvalFlow::Ok(Val::List(out))
         }
         _ => return eval_str_and_num_qual(op, args),
     };
@@ -237,7 +245,7 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
             let mut out = String::with_capacity(a.len() + b.len());
             out.push_str(a);
             out.push_str(b);
-            EvalFlow::Ok(Val::Str(out))
+            EvalFlow::Ok(Val::str(out))
         }
         (B::StrStartsWith, [Val::Str(a), Val::Str(b)]) => {
             EvalFlow::Ok(Val::Bool(a.starts_with(b.as_str())))
@@ -247,17 +255,17 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
         }
         (B::StrStripPrefix, [Val::Str(a), Val::Str(b)]) => EvalFlow::Ok(
             a.strip_prefix(b.as_str())
-                .map_or(Val::None, |r| Val::Some(Box::new(Val::Str(r.to_owned())))),
+                .map_or(Val::None, |r| Val::Some(Box::new(Val::str(r)))),
         ),
         (B::StrStripSuffix, [Val::Str(a), Val::Str(b)]) => EvalFlow::Ok(
             a.strip_suffix(b.as_str())
-                .map_or(Val::None, |r| Val::Some(Box::new(Val::Str(r.to_owned())))),
+                .map_or(Val::None, |r| Val::Some(Box::new(Val::str(r)))),
         ),
         (B::StrSlice, [Val::Str(s), start, end]) => {
             let a = val_as_usize(start)?.min(s.len());
             let b = val_as_usize(end)?.min(s.len()).max(a);
             let slice = s.get(a..b).unwrap_or("");
-            EvalFlow::Ok(Val::Str(slice.to_owned()))
+            EvalFlow::Ok(Val::str(slice))
         }
         (B::StrByteAt, [Val::Str(s), idx]) => {
             let i = val_as_usize(idx)?;
@@ -289,12 +297,12 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
                     out.push(ch);
                 }
             }
-            EvalFlow::Ok(Val::Str(out))
+            EvalFlow::Ok(Val::str(out))
         }
-        (B::IntToStr(_), [Val::Z(n)]) => EvalFlow::Ok(Val::Str(n.to_string())),
-        (B::IntToStr(_), [Val::Int(_, n)]) => EvalFlow::Ok(Val::Str(n.to_string())),
-        (B::IntToStr(W::U256), [v]) => EvalFlow::Ok(Val::Str(val_as_u256(v)?.to_dec_string())),
-        (B::U256ToHex, [v]) => EvalFlow::Ok(Val::Str(val_as_u256(v)?.to_hex_string())),
+        (B::IntToStr(_), [Val::Z(n)]) => EvalFlow::Ok(Val::str(n.to_string())),
+        (B::IntToStr(_), [Val::Int(_, n)]) => EvalFlow::Ok(Val::str(n.to_string())),
+        (B::IntToStr(W::U256), [v]) => EvalFlow::Ok(Val::str(val_as_u256(v)?.to_dec_string())),
+        (B::U256ToHex, [v]) => EvalFlow::Ok(Val::str(val_as_u256(v)?.to_hex_string())),
         (B::U256FromHex, [Val::Str(s)]) => {
             let clean = s
                 .strip_prefix("0x")
@@ -884,7 +892,12 @@ pub fn coerce_type(ty: &TypeExpr, val: Val) -> Val {
             Val::Tuple(Box::new(coerce_type(a, *v1)), Box::new(coerce_type(b, *v2)))
         }
         (TypeExpr::List(inner), Val::List(vs)) => {
-            Val::List(vs.into_iter().map(|v| coerce_type(inner, v)).collect())
+            let tag = FixedIntTag::from_type(inner);
+            if matches!(**inner, TypeExpr::Named(..)) || tag.is_some_and(|t| vs.is_coerced_to(t)) {
+                return Val::List(vs);
+            }
+            let coerced = vs.into_iter().map(|v| coerce_type(inner, v)).collect();
+            Val::List(ListVal::from_coerced(coerced, tag))
         }
         (_, other) => other,
     }
@@ -997,7 +1010,7 @@ pub fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
             if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_LIST_ALLOC) {
                 return over;
             }
-            a.extend(b);
+            a.concat_val(&b);
             EvalFlow::Ok(Val::List(a))
         }
         (BinOp::Concat, Val::Bytes(mut a), Val::Bytes(b)) => {
@@ -1011,7 +1024,7 @@ pub fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
             if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_BYTES_ALLOC) {
                 return over;
             }
-            a.push_str(&b);
+            Arc::make_mut(&mut a).push_str(&b);
             EvalFlow::Ok(Val::Str(a))
         }
         (BinOp::Eq, a, b) => EvalFlow::Ok(Val::Bool(val_eq(&a, &b))),
@@ -1103,13 +1116,17 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
         (Val::List(xs), Val::List(ys)) => {
             xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| val_eq(x, y))
         }
-        (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) => {
+        (Val::Ctor(cv), Val::Ctor(cv2)) => {
+            let CtorVal { enum_name: e1, variant: v1, args: a1 } = &**cv;
+            let CtorVal { enum_name: e2, variant: v2, args: a2 } = &**cv2;
             e1 == e2
                 && v1 == v2
                 && a1.len() == a2.len()
                 && a1.iter().zip(a2).all(|(x, y)| val_eq(x, y))
         }
-        (Val::CtorStruct(e1, v1, m1), Val::CtorStruct(e2, v2, m2)) => {
+        (Val::CtorStruct(csv), Val::CtorStruct(csv2)) => {
+            let CtorStructVal { enum_name: e1, variant: v1, fields: m1 } = &**csv;
+            let CtorStructVal { enum_name: e2, variant: v2, fields: m2 } = &**csv2;
             e1 == e2
                 && v1 == v2
                 && m1.len() == m2.len()
@@ -1117,7 +1134,9 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
                     .iter()
                     .all(|(k, x)| m2.get(k).is_some_and(|y| val_eq(x, y)))
         }
-        (Val::Struct(s1, m1), Val::Struct(s2, m2)) => {
+        (Val::Struct(sv), Val::Struct(sv2)) => {
+            let StructVal { name: s1, fields: m1 } = &**sv;
+            let StructVal { name: s2, fields: m2 } = &**sv2;
             s1 == s2
                 && m1.len() == m2.len()
                 && m1
@@ -1132,11 +1151,13 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
 mod tests {
     use super::{
         BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, MAX_LIST_ALLOC, apply_binop, concat_over_cap,
-        eval_bytes_qual, eval_str_and_num_qual,
+        coerce_type, eval_builtin_owned, eval_builtin_qual, eval_bytes_qual, eval_str_and_num_qual,
     };
-    use crate::lang::core_ir::{BinOp, BuiltinOp as B, IntWidth};
-    use crate::lang::val::{EvalFlow, Val};
+    use crate::lang::core_ir::{BinOp, BuiltinOp as B, IntWidth, TypeExpr};
+    use crate::lang::u256::KayoU256;
+    use crate::lang::val::{EvalFlow, FixedIntTag, ListVal, Val};
     use kayo_native_rt::KayoInt;
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     fn is_alloc_limit(flow: Option<&EvalFlow>) -> bool {
@@ -1157,11 +1178,11 @@ mod tests {
         let bs = Val::Bytes(Arc::new(vec![0; half]));
         assert!(is_alloc_limit(Some(&apply_binop(
             BinOp::Concat,
-            Val::Str(s.clone()),
-            Val::Str(s.clone()),
+            Val::str(s.clone()),
+            Val::str(s.clone()),
         ))));
         assert!(is_alloc_limit(
-            eval_str_and_num_qual(B::StrConcat, &[Val::Str(s.clone()), Val::Str(s)]).as_ref()
+            eval_str_and_num_qual(B::StrConcat, &[Val::str(s.clone()), Val::str(s)]).as_ref()
         ));
         assert!(is_alloc_limit(Some(&apply_binop(
             BinOp::Concat,
@@ -1176,14 +1197,164 @@ mod tests {
     #[test]
     fn concat_within_the_cap_is_unchanged() {
         assert!(matches!(
-            apply_binop(BinOp::Concat, Val::Str("ab".into()), Val::Str("cd".into())),
-            EvalFlow::Ok(Val::Str(ref s)) if s == "abcd"
+            apply_binop(BinOp::Concat, Val::str("ab"), Val::str("cd")),
+            EvalFlow::Ok(Val::Str(ref s)) if **s == "abcd"
         ));
         let ab = Val::Bytes(Arc::new(vec![1, 2]));
         assert!(matches!(
             eval_bytes_qual(B::BytesConcat, &[ab.clone(), ab]),
             Some(EvalFlow::Ok(Val::Bytes(ref b))) if b.as_slice() == [1, 2, 1, 2]
         ));
+    }
+
+    fn list_ty(inner: TypeExpr) -> TypeExpr {
+        TypeExpr::List(Box::new(inner))
+    }
+
+    fn list(v: Val) -> ListVal {
+        let Val::List(xs) = v else {
+            panic!("expected a list: {v:?}");
+        };
+        xs
+    }
+
+    fn u8s(ns: &[i128]) -> ListVal {
+        let vals: Vec<Val> = ns.iter().map(|n| Val::Int(IntWidth::U8, *n)).collect();
+        list(coerce_type(&list_ty(TypeExpr::U8), Val::List(vals.into())))
+    }
+
+    #[test]
+    fn coercing_a_tagged_list_shares_its_buffer() {
+        let xs = u8s(&[1, 2]);
+        assert_eq!(xs.fixed_tag(), Some(FixedIntTag::U8));
+        let again = list(coerce_type(&list_ty(TypeExpr::U8), Val::List(xs.clone())));
+        assert_eq!(again.as_ptr(), xs.as_ptr());
+        let masked = u8s(&[257, -1]);
+        assert_eq!(masked, u8s(&[1, 255]));
+        assert_eq!(masked.fixed_tag(), Some(FixedIntTag::U8));
+    }
+
+    #[test]
+    fn a_tag_never_suppresses_a_coercion_that_changes_elements() {
+        let xs = u8s(&[1, 200]);
+        let to = |ty: TypeExpr| list(coerce_type(&list_ty(ty), Val::List(xs.clone())));
+        assert_eq!(to(TypeExpr::Int).to_vec(), [Val::Z(1_i128.into()), Val::Z(200_i128.into())]);
+        assert_eq!(
+            to(TypeExpr::U256).to_vec(),
+            [1, 200].map(|n| Val::U256(KayoU256::from_u64(n)))
+        );
+        let wide = to(TypeExpr::U16);
+        assert_eq!(wide.to_vec(), [1, 200].map(|n| Val::Int(IntWidth::U16, n)));
+        assert_eq!(wide.fixed_tag(), Some(FixedIntTag::U16));
+        assert_eq!(to(TypeExpr::Int).fixed_tag(), None);
+        assert_eq!(to(TypeExpr::U256).fixed_tag(), None);
+        let odd: ListVal = vec![Val::Int(IntWidth::U8, 1), Val::Unit].into();
+        assert_eq!(
+            list(coerce_type(&list_ty(TypeExpr::U8), Val::List(odd))).fixed_tag(),
+            None
+        );
+    }
+
+    #[test]
+    fn nested_lists_are_walked_and_named_elements_are_not() {
+        let nested: ListVal = vec![Val::List(vec![Val::Int(IntWidth::Int, 300)].into())].into();
+        let got = list(coerce_type(
+            &list_ty(list_ty(TypeExpr::U8)),
+            Val::List(nested.clone()),
+        ));
+        assert_eq!(got.to_vec(), [Val::List(u8s(&[44]))]);
+        assert_eq!(got.fixed_tag(), None);
+        let named = list_ty(TypeExpr::Named("T".into(), Vec::new()));
+        let same = list(coerce_type(&named, Val::List(nested.clone())));
+        assert_eq!(same.as_ptr(), nested.as_ptr());
+    }
+
+    #[test]
+    fn set_insert_mutates_a_unique_set_in_place_and_copies_a_shared_one() {
+        let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+        let int = |n| Val::Int(IntWidth::U8, n);
+        let insert = |s: Arc<BTreeSet<Val>>, v: Val| {
+            match eval_builtin_owned(B::SetInsert, vec![Val::Set(s), v], &program) {
+                EvalFlow::Ok(Val::Set(s)) => s,
+                _ => panic!("builtin refused"),
+            }
+        };
+        let base = Arc::new(BTreeSet::from([int(1)]));
+        let addr = Arc::as_ptr(&base);
+        let grown = insert(base, int(2));
+        assert_eq!(Arc::as_ptr(&grown), addr);
+        assert_eq!(*grown, BTreeSet::from([int(1), int(2)]));
+        let copied = insert(Arc::clone(&grown), int(3));
+        assert!(!Arc::ptr_eq(&copied, &grown));
+        assert_eq!(grown.len(), 2);
+        assert_eq!(copied.len(), 3);
+        assert!(Arc::ptr_eq(&insert(Arc::clone(&grown), int(1)), &grown));
+        let borrowed = eval_builtin_qual(B::SetInsert, &[Val::Set(grown), int(3)], &program);
+        assert!(matches!(borrowed, EvalFlow::Ok(Val::Set(s)) if s == copied));
+    }
+
+    #[test]
+    fn list_builtins_maintain_the_tag_in_owned_and_borrowed_forms() {
+        let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+        let run = |op: B, args: Vec<Val>| {
+            let ok = |flow| match flow {
+                EvalFlow::Ok(v) => list(v),
+                _ => panic!("builtin refused"),
+            };
+            let borrowed = ok(eval_builtin_qual(op, &args, &program));
+            let owned = ok(eval_builtin_owned(op, args, &program));
+            assert_eq!(owned, borrowed);
+            assert_eq!(owned.fixed_tag(), borrowed.fixed_tag());
+            owned
+        };
+        let xs = || Val::List(u8s(&[1, 2]));
+        let u8_tag = Some(FixedIntTag::U8);
+        let push = |v| run(B::ListPush, vec![xs(), v]).fixed_tag();
+        assert_eq!(push(Val::Int(IntWidth::U8, 3)), u8_tag);
+        assert_eq!(push(Val::Int(IntWidth::U16, 3)), None);
+        assert_eq!(run(B::ListConcat, vec![xs(), xs()]).fixed_tag(), u8_tag);
+        assert_eq!(
+            run(B::ListConcat, vec![xs(), Val::List(vec![Val::Unit].into())]).fixed_tag(),
+            None
+        );
+        let one = || Val::Int(IntWidth::U64, 1);
+        assert_eq!(run(B::ListDrop, vec![xs(), one()]).fixed_tag(), u8_tag);
+        assert_eq!(run(B::ListTake, vec![xs(), one()]).fixed_tag(), u8_tag);
+        assert_eq!(run(B::ListSet, vec![xs(), one(), Val::Unit]).fixed_tag(), None);
+        assert!(matches!(
+            apply_binop(BinOp::Concat, xs(), xs()),
+            EvalFlow::Ok(Val::List(ref l)) if l.fixed_tag() == u8_tag && *l == u8s(&[1, 2, 1, 2])
+        ));
+    }
+
+    #[test]
+    fn list_set_keeps_a_matching_tag_and_clears_it_on_mismatch() {
+        let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+        let byte = |n| Val::Int(IntWidth::U8, n);
+        let tag = Some(FixedIntTag::U8);
+        let base = ListVal::from_coerced(vec![byte(1), byte(2), byte(3)], tag);
+        for (val, want) in [
+            (byte(9), tag),
+            (byte(256), None),
+            (Val::Int(IntWidth::U16, 9), None),
+            (Val::Unit, None),
+        ] {
+            let args = |list| vec![Val::List(list), Val::Int(IntWidth::U64, 1), val.clone()];
+            let unique = ListVal::from_coerced(base.to_vec(), tag);
+            for flow in [
+                eval_builtin_owned(B::ListSet, args(unique), &program),
+                eval_builtin_owned(B::ListSet, args(base.clone()), &program),
+                eval_builtin_qual(B::ListSet, &args(base.clone()), &program),
+            ] {
+                let EvalFlow::Ok(Val::List(out)) = flow else {
+                    panic!("List::set did not return a list");
+                };
+                assert_eq!(out.to_vec(), [byte(1), val.clone(), byte(3)]);
+                assert_eq!(out.fixed_tag(), want);
+            }
+        }
+        assert_eq!(base.to_vec(), [byte(1), byte(2), byte(3)]);
+        assert_eq!(base.fixed_tag(), tag);
     }
 
     fn zeros(n: Val) -> Option<EvalFlow> {

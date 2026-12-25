@@ -19,7 +19,7 @@ use super::ide::{LawProofEntry, LawProofStatus};
 use super::smt_ir::prims as smt;
 use super::u256::KayoU256;
 use super::val::prims::{self, PrimOp};
-use super::val::{CodeInterner, EvalFlow, ExhaustReason, KayoOut, KayoRun, Val};
+use super::val::{CodeInterner, CtorVal, EvalFlow, ExhaustReason, KayoOut, KayoRun, Val};
 use kayo_native_rt::{KayoF32, KayoF64, KayoInt};
 use kayo_process::ProcessSpec;
 use std::collections::BTreeMap;
@@ -1313,20 +1313,20 @@ fn fn_named<'a>(core: &'a CoreProgram, name: &str) -> Result<&'a str, String> {
 /// `KVal` encoding of a matrix operand for `eval.kayo`.
 fn kval(kv: &str, kw: &str, w: IntWidth, v: &Val) -> Val {
     match v {
-        Val::U256(_) => Val::Ctor(kv.to_owned(), "U256Val".to_owned(), vec![v.clone()]),
-        Val::Int(_, n) => Val::Ctor(
-            kv.to_owned(),
-            "Int".to_owned(),
+        Val::U256(_) => Val::ctor(kv, "U256Val", vec![v.clone()]),
+        Val::Int(_, n) => Val::ctor(
+            kv,
+            "Int",
             vec![
-                Val::Ctor(kw.to_owned(), type_name(w).to_owned(), vec![]),
+                Val::ctor(kw, type_name(w).to_owned(), vec![]),
                 Val::Z(KayoInt::from(*n)),
             ],
         ),
-        _ => Val::Ctor(
-            kv.to_owned(),
-            "Int".to_owned(),
+        _ => Val::ctor(
+            kv,
+            "Int",
             vec![
-                Val::Ctor(kw.to_owned(), "Int".to_owned(), vec![]),
+                Val::ctor(kw, "Int", vec![]),
                 v.clone(),
             ],
         ),
@@ -1336,14 +1336,20 @@ fn kval(kv: &str, kw: &str, w: IntWidth, v: &Val) -> Val {
 /// Decodes an `eval.kayo` `EvalFlow` value.
 fn self_hosted_flow(v: &Val, interner: &mut CodeInterner) -> Result<KayoRun<String>, String> {
     match v {
-        Val::Ctor(_, variant, args) => match (variant.as_str(), args.as_slice()) {
-            ("Ok", [Val::Ctor(_, kind, payload)]) => match (kind.as_str(), payload.as_slice()) {
-                ("Int", [_, n]) | ("U256Val", [n]) => Ok(KayoRun::Done(KayoOut::Ok(decimal(n)))),
-                _ => Err(format!("unexpected KVal {v:?}")),
-            },
-            ("Refused", [Val::Str(r)]) => Ok(refusal(r, interner)),
-            _ => Err(format!("unexpected EvalFlow {v:?}")),
-        },
+        Val::Ctor(cv) => {
+            let CtorVal { variant, args, .. } = &**cv;
+            match (variant.as_str(), args.as_slice()) {
+                ("Ok", [Val::Ctor(cv)]) => {
+                let CtorVal { variant: kind, args: payload, .. } = &**cv;
+                match (kind.as_str(), payload.as_slice()) {
+                        ("Int", [_, n]) | ("U256Val", [n]) => Ok(KayoRun::Done(KayoOut::Ok(decimal(n)))),
+                        _ => Err(format!("unexpected KVal {v:?}")),
+                    }
+            }
+                ("Refused", [Val::Str(r)]) => Ok(refusal(r, interner)),
+                _ => Err(format!("unexpected EvalFlow {v:?}")),
+            }
+        }
         _ => Err(format!("unexpected EvalFlow {v:?}")),
     }
 }
@@ -1364,12 +1370,12 @@ fn self_hosted_leg(cases: &[Case], interner: &mut CodeInterner) -> Result<Vec<Ce
         .map(|c| {
             let (a, b) = (kval(kv, kw, c.w, &c.va), kval(kv, kw, c.w, &c.vb));
             let (entry, args) = match c.op.symbol() {
-                Some(sym) => (arith, vec![Val::Str(sym.to_owned()), a, b]),
+                Some(sym) => (arith, vec![Val::str(sym), a, b]),
                 None => (
                     qual,
                     vec![
-                        Val::Str(type_name(c.w).to_owned()),
-                        Val::Str(c.op.name().to_owned()),
+                        Val::str(type_name(c.w).to_owned()),
+                        Val::str(c.op.name().to_owned()),
                         Val::List(vec![a, b].into()),
                     ],
                 ),

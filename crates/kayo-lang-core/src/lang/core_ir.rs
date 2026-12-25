@@ -1297,6 +1297,25 @@ impl CoreProgram {
         Self::seal(draft)
     }
 
+    /// Same as [`CoreProgram::try_reseal`], leaving the SMT plan without laws, bounds and pairs.
+    ///
+    /// Digests, verification, effects, overlaps and constants equal those of
+    /// [`CoreProgram::try_reseal`]. The result must be resealed before it is passed to a prover.
+    ///
+    /// # Errors
+    /// Returns [`LangError`](super::LangError) if the mutated program violates any Core-IR
+    /// invariant.
+    pub fn try_reseal_without_smt_plan(
+        &self,
+        mutate: impl FnOnce(&mut CoreProgramData),
+    ) -> Result<Self, super::LangError> {
+        let mut draft = self.data.clone();
+        mutate(&mut draft);
+        self.refresh_type_index_consts(&mut draft)?;
+        Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
+        Self::seal_with_options(draft, false)
+    }
+
     /// Same contract and result as [`CoreProgram::try_reseal`],
     /// but rehashes only the World-1 declarations the edit actually changed.
     ///
@@ -1483,6 +1502,49 @@ mod float_literal_tests {
             }
         }
         assert!(FloatWidth::F32.parse_decimal_bits("1.0").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod reseal_without_smt_plan_tests {
+    use crate::lang::elaborate_spec;
+
+    #[test]
+    fn only_the_smt_plan_differs_from_a_full_reseal() {
+        let base = elaborate_spec(
+            "const K: U8 = 3;
+             fn inc(x: U8) -> U8 { x + K }
+             machine M {
+                 tapes { x: U8, }
+                 rule low { x: n => n + 1, } where { requires n < 9; }
+                 rule high { x: n => n - 1, } where { requires n > 5; }
+             }
+             law inc_grows: forall x: U8. x > 100 || inc(x) > x;
+             test t { inc(1) }",
+        )
+        .expect("elaborate");
+        let edit = |d: &mut super::CoreProgramData| {
+            d.consts[0].value =
+                super::Expr::Int(4, super::CoreTy::Int(super::IntWidth::U8));
+        };
+        let full = base.try_reseal(edit).expect("full reseal");
+        let light = base.try_reseal_without_smt_plan(edit).expect("light reseal");
+        assert!(!full.smt.laws.is_empty() && !full.smt.pairs.is_empty());
+        assert!(light.smt.laws.is_empty() && light.smt.pairs.is_empty());
+        assert!(light.smt.bounds.is_empty());
+        assert_ne!(light.semantic_digest, base.semantic_digest);
+        assert_eq!(light.compute_world1_digest(), full.compute_world1_digest());
+        assert_eq!(light.overlaps, full.overlaps);
+        assert_eq!(light.try_reseal(|_| ()).expect("restore the plan"), full);
+
+        let invalid = |d: &mut super::CoreProgramData| {
+            let duplicate = d.fns[0].clone();
+            d.fns.push(duplicate);
+        };
+        assert_eq!(
+            base.try_reseal_without_smt_plan(invalid).expect_err("duplicate").to_string(),
+            base.try_reseal(invalid).expect_err("duplicate").to_string()
+        );
     }
 }
 

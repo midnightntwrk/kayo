@@ -1,0 +1,11 @@
+#run C10152-T90-INFINITY-SPELLING-SORT-VARIABLE #default () {
+\dv{SortF{}}("Infinity")
+
+}
+[]
+module C10152-T90-INFINITY-SPELLING-SORT-VARIABLE
+  // F is Float's domain, by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // one rewrite axiom at every sort X: the token +Infinityd at X steps to the token -Infinity at X
+  axiom{X} \rewrites{X} (\dv{X}("+Infinityd"), \dv{X}("-Infinity")) []
+endmodule []

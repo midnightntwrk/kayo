@@ -936,3 +936,68 @@ fn object_legs_and_pinned_object_proofs_protect_their_cases() {
     assert_eq!(candidates(&report), [("a", None), ("b", None)]);
     assert!(render_prune_text(&report).contains("a.kayo, corpus=-)\n"));
 }
+
+#[test]
+fn secondary_projection_without_oracle_omits_empty_oracle_subject_row() {
+    let dir = tree(&[
+        (
+            "spec.kayo",
+            "fn eval_source(s: Str) -> Str { s }\nfn check_source(s: Str) -> Str { \"ok\" }",
+        ),
+        ("c/a.txt", "ok"),
+    ]);
+    load(
+        &dir,
+        r#"
+[[case]]
+id = "a"
+file = "c/a.txt"
+expect = "ok"
+
+[[subject]]
+kind = "core-eval"
+role = "spec"
+
+[[subject]]
+kind = "native"
+role = "spec"
+
+[[subject]]
+kind = "expected"
+role = "oracle"
+
+[[projection]]
+name = "result"
+eval = "eval_source"
+
+[[projection]]
+name = "static-check"
+eval = "check_source"
+subjects = ["core-eval", "native"]
+"#,
+    )
+    .expect("load");
+    let opts = AuditOptions {
+        run_mutations: false,
+        run_prove: false,
+        run_fuzz: false,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&dir.path().join("hillclimb.toml"), &opts).expect("audit");
+    let names: Vec<_> = report.subjects.iter().map(|s| s.name.as_str()).collect();
+    assert!(
+        names.contains(&"static-check:core-eval") && names.contains(&"static-check:native"),
+        "expected secondary spec subjects in {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.starts_with("static-check:oracle:")),
+        "secondary projection without oracle should not emit empty oracle row: {names:?}"
+    );
+    assert!(
+        !report
+            .axes
+            .iter()
+            .any(|a| a.key.starts_with("static-check:oracle:")),
+        "secondary projection without oracle should not emit empty oracle axis"
+    );
+}

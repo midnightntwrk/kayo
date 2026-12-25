@@ -5,7 +5,7 @@
 //! size and uses constant host stack for arbitrarily deep values.
 
 use crate::lang::core_ir::{CoreProgram, IntWidth};
-use crate::lang::val::{Val, ordered_entries, ordered_set_elements};
+use crate::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val, ordered_entries, ordered_set_elements};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -249,12 +249,14 @@ fn render_node<'v>(
             }
             ("set({", "})")
         }
-        Val::Struct(name, fields) => {
+        Val::Struct(sv) => {
+            let StructVal { name, fields } = &**sv;
             let _ = write!(out, "struct({name}{{");
             push_fields(stack, fields);
             ("", "})")
         }
-        Val::Ctor(e, variant, args) => {
+        Val::Ctor(cv) => {
+            let CtorVal { enum_name: e, variant, args } = &**cv;
             let _ = write!(out, "ctor({}::{variant}", source(e));
             if args.is_empty() {
                 ("", ")")
@@ -263,17 +265,14 @@ fn render_node<'v>(
                 ("(", "))")
             }
         }
-        Val::CtorStruct(e, variant, fields) => {
+        Val::CtorStruct(csv) => {
+            let CtorStructVal { enum_name: e, variant, fields } = &**csv;
             let _ = write!(out, "ctor_struct({}::{variant}{{", source(e));
             push_fields(stack, fields);
             ("", "})")
         }
-        Val::Step {
-            machine,
-            tapes,
-            state,
-            event,
-        } => {
+        Val::Step(step) => {
+            let StepVal { machine, tapes, state, event } = &**step;
             let _ = write!(out, "step({}, state=", source(machine));
             stack.extend([Piece::Val(state), Piece::Text(", tapes={")]);
             push_fields(stack, tapes);
@@ -289,7 +288,7 @@ fn render_node<'v>(
 mod tests {
     use super::{canonicalize_val, canonicalize_val_typed};
     use crate::lang::core_ir::IntWidth;
-    use crate::lang::val::Val;
+    use crate::lang::val::{StepVal, Val};
     use std::collections::BTreeMap;
 
     /// Wraps a `u8` leaf in `depth` layers cycling through the compound shapes; returns the
@@ -313,25 +312,25 @@ mod tests {
                     ("tuple(", ", unit)")
                 }
                 3 => {
-                    v = Val::Ctor("E".to_owned(), "V".to_owned(), vec![Val::Bool(true), v]);
+                    v = Val::ctor("E", "V", vec![Val::Bool(true), v]);
                     ("ctor(E::V(bool(true), ", "))")
                 }
                 4 => {
                     let mut fields = BTreeMap::new();
-                    fields.insert("a".to_owned(), Val::Str("x\"y".to_owned()));
+                    fields.insert("a".to_owned(), Val::str("x\"y"));
                     fields.insert("b".to_owned(), v);
-                    v = Val::Struct("S".to_owned(), fields);
+                    v = Val::structure("S", fields);
                     ("struct(S{a: str(\"x\\\"y\"), b: ", "})")
                 }
                 5 => {
                     let mut tapes = BTreeMap::new();
                     tapes.insert("t".to_owned(), v);
-                    v = Val::Step {
+                    v = Val::step(StepVal {
                         machine: "M".to_owned(),
                         tapes,
-                        state: Box::new(Val::Unit),
-                        event: Box::new(Val::None),
-                    };
+                        state: Val::Unit,
+                        event: Val::None,
+                    });
                     ("step(M, state=unit, tapes={t: ", "}, event=none)")
                 }
                 _ => {
@@ -351,31 +350,6 @@ mod tests {
         (v, render("int(7)"), render("u8(7)"))
     }
 
-    /// Drops `v` without recursing through its nesting.
-    fn dismantle(v: Val) {
-        let mut stack = vec![v];
-        while let Some(v) = stack.pop() {
-            match v {
-                Val::Some(x) | Val::Ok(x) | Val::Err(x) => stack.push(*x),
-                Val::Tuple(a, b) => stack.extend([*a, *b]),
-                Val::Ctor(_, _, args) => stack.extend(args),
-                Val::Struct(_, fields) | Val::CtorStruct(_, _, fields) => {
-                    stack.extend(fields.into_values());
-                }
-                Val::Step {
-                    tapes,
-                    state,
-                    event,
-                    ..
-                } => {
-                    stack.extend(tapes.into_values());
-                    stack.extend([*state, *event]);
-                }
-                _ => {}
-            }
-        }
-    }
-
     #[test]
     fn deep_values_render_on_a_small_stack() {
         std::thread::Builder::new()
@@ -384,7 +358,7 @@ mod tests {
                 let (v, erased, typed) = nested(5_000);
                 assert_eq!(canonicalize_val(&v), erased);
                 assert_eq!(canonicalize_val_typed(&v), typed);
-                dismantle(v);
+                v.drop_iteratively();
             })
             .expect("spawn small-stack thread")
             .join()
@@ -399,7 +373,7 @@ mod tests {
             v = Val::Some(Box::new(v));
         }
         let out = canonicalize_val(&v);
-        dismantle(v);
+        v.drop_iteratively();
         assert_eq!(out.len(), depth * "some()".len() + "unit".len());
         assert!(out.starts_with("some(some("));
         assert!(out.contains("some(unit))"));
@@ -412,10 +386,10 @@ mod tests {
         fields.insert("x".to_owned(), Val::Int(IntWidth::U16, 3));
         let v = Val::List(
             vec![
-                Val::Ctor("E".to_owned(), "A".to_owned(), Vec::new()),
-                Val::CtorStruct("E".to_owned(), "B".to_owned(), fields),
+                Val::ctor("E", "A", Vec::new()),
+                Val::ctor_struct("E", "B", fields),
                 Val::Bytes(std::sync::Arc::new(vec![1, 2])),
-                Val::Str("a\tb\u{1}".to_owned()),
+                Val::str("a\tb\u{1}"),
                 Val::List(Vec::new().into()),
             ]
             .into(),

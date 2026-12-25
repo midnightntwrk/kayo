@@ -30,6 +30,8 @@ inductive Re where
 inductive RegexStmt where
   | Check : String → String → RegexStmt
   | Prefix : String → String → RegexStmt
+  | Valid : String → RegexStmt
+  | Exact : String → String → RegexStmt
 inductive RegexDoc where
   | Doc : (List RegexStmt) → RegexDoc
 

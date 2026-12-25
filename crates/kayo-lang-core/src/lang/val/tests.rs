@@ -7,7 +7,7 @@ fn sample_vals() -> Vec<Val> {
         Val::Bool(true),
         Val::Int(IntWidth::U8, 7),
         Val::Z(kayo_native_rt::KayoInt::from(-3_i64)),
-        Val::Str("a".into()),
+        Val::str("a"),
         Val::List(vec![Val::Int(IntWidth::U8, 1), Val::Int(IntWidth::U8, 2)].into()),
         Val::Tuple(Box::new(Val::None), Box::new(Val::Bool(false))),
     ]
@@ -268,4 +268,161 @@ fn frame_len_covers_every_local_and_stays_dense() {
         assert!(n < 16, "{}: frame {n} for {} locals", f.name, ids.len());
     }
     assert_eq!(frame_len_of(std::iter::empty(), std::iter::empty()), 0);
+}
+
+fn heap_payload_samples() -> Vec<Val> {
+    let fields = || {
+        BTreeMap::from([
+            ("a".to_owned(), Val::Int(IntWidth::U8, 7)),
+            ("b".to_owned(), Val::str("x\"y\n")),
+        ])
+    };
+    let set = || Val::set(BTreeSet::from([Val::Bool(true), Val::None, Val::str("k")]));
+    vec![
+        Val::str(String::new()),
+        Val::str("a\tb"),
+        Val::str("b"),
+        Val::set(BTreeSet::new()),
+        set(),
+        Val::structure("S", BTreeMap::new()),
+        Val::structure("S", fields()),
+        Val::structure("T", BTreeMap::new()),
+        Val::ctor("E", "A", Vec::new()),
+        Val::ctor("E", "A", vec![Val::Unit, set()]),
+        Val::ctor("E", "B", Vec::new()),
+        Val::ctor_struct("E", "A", fields()),
+        Val::ctor_struct("E", "C", BTreeMap::new()),
+        Val::step(StepVal {
+            machine: "M".into(),
+            tapes: fields(),
+            state: Val::Unit,
+            event: Val::None,
+        }),
+        Val::step(StepVal {
+            machine: "M".into(),
+            tapes: fields(),
+            state: Val::ctor("M", "Go", Vec::new()),
+            event: Val::Some(Box::new(Val::str("e"))),
+        }),
+    ]
+}
+
+#[test]
+fn heap_payload_observations_are_stable() {
+    use std::fmt::Write as _;
+    let vals = heap_payload_samples();
+    let mut got = String::new();
+    for v in &vals {
+        let _ = writeln!(got, "{v:?}");
+        let _ = writeln!(got, "{v:#?}");
+        let _ = writeln!(got, "{}", crate::lang::canonical::canonicalize_val(v));
+        let _ = writeln!(got, "{}", crate::lang::canonical::canonicalize_val_typed(v));
+        let _ = writeln!(got, "{:016x}", fixed_hash(v));
+    }
+    for x in &vals {
+        for y in &vals {
+            let c = match x.cmp(y) {
+                std::cmp::Ordering::Less => '<',
+                std::cmp::Ordering::Equal => '=',
+                std::cmp::Ordering::Greater => '>',
+            };
+            assert_eq!(x == y, c == '=');
+            got.push(c);
+        }
+        got.push('\n');
+    }
+    assert_eq!(got, include_str!("heap_payload_golden.txt"));
+}
+
+#[test]
+fn val_stays_small_and_payload_clones_share() {
+    assert_eq!(size_of::<Val>(), 48);
+    for v in heap_payload_samples() {
+        let c = v.clone();
+        assert!(match (&v, &c) {
+            (Val::Str(a), Val::Str(b)) => Arc::ptr_eq(a, b),
+            (Val::Set(a), Val::Set(b)) => Arc::ptr_eq(a, b),
+            (Val::Struct(a), Val::Struct(b)) => Arc::ptr_eq(a, b),
+            (Val::Ctor(a), Val::Ctor(b)) => Arc::ptr_eq(a, b),
+            (Val::CtorStruct(a), Val::CtorStruct(b)) => Arc::ptr_eq(a, b),
+            (Val::Step(a), Val::Step(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        });
+    }
+}
+
+const DEEP_LIST: usize = 50_000;
+
+fn deep_list() -> Val {
+    (0..DEEP_LIST).fold(Val::Unit, |v, _| Val::List(vec![v].into()))
+}
+
+fn spawn_on_small_stack(f: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn")
+}
+
+#[test]
+fn concurrent_releases_of_a_deep_list_do_not_recurse() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const ROUNDS: usize = 200;
+    // Spinning releases both threads within nanoseconds, so their reference checks overlap.
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let chains: Vec<Val> = (0..ROUNDS).map(|_| deep_list()).collect();
+    let handles = [chains.clone(), chains].map(|chains| {
+        let arrived = Arc::clone(&arrived);
+        spawn_on_small_stack(move || {
+            for (round, chain) in chains.into_iter().enumerate() {
+                arrived.fetch_add(1, Ordering::AcqRel);
+                while arrived.load(Ordering::Acquire) < 2 * (round + 1) {
+                    std::hint::spin_loop();
+                }
+                chain.drop_iteratively();
+            }
+        })
+    });
+    for handle in handles {
+        handle.join().expect("no overflow");
+    }
+}
+
+#[test]
+fn a_deep_list_hidden_outside_the_window_is_dropped_iteratively() {
+    spawn_on_small_stack(|| {
+        let hidden = ListVal::from(vec![deep_list(), Val::Unit]).tail_from(1);
+        assert_eq!(hidden.as_slice(), [Val::Unit]);
+        assert!(hidden.is_unique());
+        Val::List(hidden).drop_iteratively();
+    })
+    .join()
+    .expect("no overflow");
+}
+
+#[test]
+fn set_val_updates_a_unique_window_in_place() {
+    let byte = |n| Val::Int(IntWidth::U8, n);
+    let full = ListVal::from_coerced((0..5).map(byte).collect(), Some(FixedIntTag::U8));
+    let mut window = full.slice(1, 4);
+    drop(full);
+    let first = window.as_slice().as_ptr();
+    window.set_val(1, byte(9));
+    assert_eq!(window.as_slice().as_ptr(), first);
+    assert_eq!(window.as_slice(), [byte(1), byte(9), byte(3)]);
+    assert_eq!(window.fixed_tag(), Some(FixedIntTag::U8));
+
+    let shared = window.clone();
+    window.set_val(0, Val::Unit);
+    assert_eq!(window.as_slice(), [Val::Unit, byte(9), byte(3)]);
+    assert_eq!(window.fixed_tag(), None);
+    assert_eq!(shared.as_slice(), [byte(1), byte(9), byte(3)]);
+    assert_eq!(shared.fixed_tag(), Some(FixedIntTag::U8));
+}
+
+#[test]
+#[should_panic(expected = "out of bounds")]
+fn set_val_rejects_an_index_past_the_window() {
+    let mut window = ListVal::from(vec![Val::Unit, Val::None]).slice(0, 1);
+    window.set_val(1, Val::Unit);
 }

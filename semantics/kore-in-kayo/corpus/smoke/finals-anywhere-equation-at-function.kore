@@ -1,0 +1,10 @@
+#run M #default () { a{}() }
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  symbol f{}(S{}) : S{} [function{}(), injective{}()]
+  axiom{R} \equals{S{}, R}(f{}(a{}()), b{}()) [anywhere{}()]
+  axiom{} \rewrites{S{}}(a{}(), f{}(a{}())) []
+endmodule []

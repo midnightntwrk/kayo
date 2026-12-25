@@ -774,27 +774,35 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
+    fn emit_list_operand(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
+        if matches!(expr.ty().repr(), Some(TypeExpr::Trace(_))) {
+            format!("{}.steps().to_vec()", self.emit_operand(expr, None))
+        } else {
+            self.emit_expr(expr, expected)
+        }
+    }
+
     fn emit_concat(&mut self, lhs: &Expr, rhs: &Expr, expected: Option<&TypeExpr>) -> String {
         let lt = lhs.ty().repr();
         let rt = rhs.ty().repr();
-        if matches!(lt, Some(TypeExpr::List(_)))
-            || matches!(rt, Some(TypeExpr::List(_)))
+        if matches!(lt, Some(TypeExpr::List(_) | TypeExpr::Trace(_)))
+            || matches!(rt, Some(TypeExpr::List(_) | TypeExpr::Trace(_)))
             || matches!(expected, Some(TypeExpr::List(_)))
         {
-            let l = self.emit_expr(lhs, expected);
-            let r = self.emit_expr(rhs, expected);
-            format!("__kayo_list_concat({l}, {r})")
+            let l = self.emit_list_operand(lhs, expected);
+            let r = self.emit_list_operand(rhs, expected);
+            format!("__kayo_list_concat({l}, {r})?")
         } else if matches!(lt, Some(TypeExpr::Bytes))
             || matches!(rt, Some(TypeExpr::Bytes))
             || matches!(expected, Some(TypeExpr::Bytes))
         {
             let l = self.emit_expr(lhs, Some(&TypeExpr::Bytes));
             let r = self.emit_expr(rhs, Some(&TypeExpr::Bytes));
-            format!("__kayo_bytes_concat({l}, {r})")
+            format!("__kayo_bytes_concat({l}, {r})?")
         } else {
             let l = self.emit_expr(lhs, Some(&TypeExpr::Str));
             let r = self.emit_expr(rhs, Some(&TypeExpr::Str));
-            format!("__kayo_str_concat({l}, {r})")
+            format!("__kayo_str_concat({l}, {r})?")
         }
     }
 
@@ -1430,12 +1438,12 @@ impl<'a> EmitCtx<'a> {
                 format!("__kayo_list_reverse({})", self.emit_expr(&as_[0], expected))
             }
             B::ListConcat => format!(
-                "__kayo_list_concat({}, {})",
-                self.emit_expr(&as_[0], expected),
-                self.emit_expr(&as_[1], expected)
+                "__kayo_list_concat({}, {})?",
+                self.emit_list_operand(&as_[0], expected),
+                self.emit_list_operand(&as_[1], expected)
             ),
             B::StrConcat => format!(
-                "__kayo_str_concat({}, {})",
+                "__kayo_str_concat({}, {})?",
                 self.emit_expr(&as_[0], Some(&TypeExpr::Str)),
                 self.emit_expr(&as_[1], Some(&TypeExpr::Str))
             ),
@@ -1522,7 +1530,7 @@ impl<'a> EmitCtx<'a> {
                 self.emit_expr(&as_[2], Some(&TypeExpr::U64))
             ),
             B::BytesConcat => format!(
-                "__kayo_bytes_concat({}, {})",
+                "__kayo_bytes_concat({}, {})?",
                 self.emit_expr(&as_[0], Some(&TypeExpr::Bytes)),
                 self.emit_expr(&as_[1], Some(&TypeExpr::Bytes))
             ),
@@ -2593,7 +2601,8 @@ impl<'a> EmitCtx<'a> {
             .types
             .enum_tuples
             .get(&(enum_name.to_owned(), variant.to_owned()))
-            .cloned();
+            .cloned()
+            .or_else(|| self.machine_state_tuple_types(enum_name, variant));
         let names: Vec<String> = (0..args.len()).map(|_| self.fresh("ca")).collect();
         let _ = write!(
             out,
@@ -2791,6 +2800,16 @@ impl<'a> EmitCtx<'a> {
                     }
                 }
             }
+        }
+    }
+
+    fn machine_state_tuple_types(&self, machine: &str, variant: &str) -> Option<Vec<TypeExpr>> {
+        let m = self.types.machines.get(machine)?;
+        let sv = m.states.iter().find(|s| s.name == variant)?;
+        if let crate::lang::core_ir::VariantKind::Tuple(ts) = &sv.kind {
+            Some(ts.clone())
+        } else {
+            None
         }
     }
 

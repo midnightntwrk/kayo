@@ -444,7 +444,10 @@ machine SigmaProtocol {
    The shared prelude defines machine relations and proof combinators.
    `lean/kayo-plausible/` supplies randomized falsification.
    Only the shared `lean/kayo-bridge/` adapter connects generated code to `KoreLean.Bridge.Presentation` and supplies `KayoBridge.Trace.replayTrace_steps`.
-   User proof packages must not import `KoreLean`.
+   User proof packages must not import `KoreLean`, except in a library that relates the specification to it.
+   `kayo lean audit --allow-kore-lean-root <root>` and the `lean_kore_equiv_roots` key of `[hillclimb]` name such a library.
+   Every module outside the named roots must not reach `KoreLean`, directly or transitively, and a named root cannot discharge a law.
+   The roots `Spec`, `Proofs`, `KayoSpec`, `KoreLean`, `KayoPrelude`, `Init`, `Std` and `Lean` and any root that holds generated modules are refused, also when no proof is checked.
    Run Lake and Lean from the package containing its `lean-toolchain`, pinned to `leanprover/lean4:v4.37.0`.
    The audit permits only `propext`, `Classical.choice` and `Quot.sound` as axioms.
    The emitter splits declarations into `Spec/<Module>.lean` by source owner.

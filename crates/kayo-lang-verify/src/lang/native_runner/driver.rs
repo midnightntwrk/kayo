@@ -299,8 +299,14 @@ const INVALID: &str = r#"{"kind":"error","message":"invalid native runner reques
 
 const LIMITS_TAG: &str = "__limits";
 
+#[allow(dead_code)]
 fn evaluate(call: &Arg) -> String {
-    evaluate_call(call).unwrap_or_else(|| INVALID.into())
+    evaluate_call(call, true).unwrap_or_else(|| INVALID.into())
+}
+
+#[allow(dead_code)]
+fn evaluate_json(call: &Arg) -> String {
+    evaluate_call(call, false).unwrap_or_else(|| INVALID.into())
 }
 
 fn limit<T: std::str::FromStr>(value: &Arg) -> Option<T> {
@@ -308,7 +314,7 @@ fn limit<T: std::str::FromStr>(value: &Arg) -> Option<T> {
     text.parse().ok()
 }
 
-fn evaluate_call(call: &Arg) -> Option<String> {
+fn evaluate_call(call: &Arg, quote_value: bool) -> Option<String> {
     let Arg::Array(items) = call else {
         return None;
     };
@@ -331,7 +337,8 @@ fn evaluate_call(call: &Arg) -> Option<String> {
         return None;
     };
     Some(match dispatch(name, args, &hooks)? {
-        Ok(value) => format!(r#"{{"kind":"finished","value":{}}}"#, quote(&value)),
+        Ok(value) if quote_value => format!(r#"{{"kind":"finished","value":{}}}"#, quote(&value)),
+        Ok(raw_json) => format!(r#"{{"kind":"finished","value":{raw_json}}}"#),
         Err(code) => {
             let line = hooks.__format_err(code);
             if let Some(reason) = line.strip_prefix("incomplete:") {

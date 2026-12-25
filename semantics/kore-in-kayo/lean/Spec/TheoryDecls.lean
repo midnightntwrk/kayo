@@ -66,6 +66,7 @@ structure Theory where
   jw : JwView
   range_decls : (List KoreSentence)
   float_on : Bool
+  open_literals : (KayoSet String)
   jw_on : Bool
   range_on : Bool
   make_on : Bool

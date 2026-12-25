@@ -14,9 +14,13 @@ pub mod diff_cmd;
 pub mod explain_cmd;
 pub mod fmt_cmd;
 pub mod fuzz_cmd;
+pub mod inspect_cmd;
+pub mod inspect_diff;
 pub mod kore_corpus_cmd;
 pub mod lean_cmd;
 pub mod lsp_cmd;
+pub mod lsp_watch;
+pub mod mcp_cmd;
 pub mod refine_cmd;
 pub mod resolve_cmd;
 pub mod revoke_cmd;
@@ -855,7 +859,9 @@ pub enum Command {
     /// Launch the Kayo LSP 3.17 language server over stdio (supports `--spec <spec.kayo>` for any user grammar DSL).
     Lsp(lsp_cmd::LspArgs),
     /// 1-shot structured semantic, diagnostic, symbol, hover, blast-radius, and Z3 proof inspection for humans & AI agents.
-    Inspect(lsp_cmd::InspectArgs),
+    Inspect(Box<inspect_cmd::InspectArgs>),
+    /// Launch a slim stateless MCP JSON-RPC server over stdio backed by `kayo inspect`.
+    Mcp(mcp_cmd::McpArgs),
     /// Semantic declaration-level diff over `DefDigest { I, S, T }` and transitive reverse-cone blast radius.
     Diff(diff_cmd::DiffArgs),
     /// Execute a `.kayo` file, `kayo.toml` project, or compiled KORE bundle.
@@ -1037,7 +1043,24 @@ struct FlowCheckCommandReport {
     mutations: Option<MutationGateReport>,
 }
 
+/// Stack of the command thread. `kayo_par::with_worker_stack` allocates a stack segment for each
+/// outermost evaluation unless half of its worker stack is still free.
+const MAIN_STACK_BYTES: usize = 128 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    let command = std::thread::Builder::new()
+        .name("kayo-main".to_owned())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(run_cli);
+    match command {
+        Ok(thread) => thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(_) => run_cli(),
+    }
+}
+
+fn run_cli() -> ExitCode {
     let _ = kayo_cas_core::pin_current_exe();
     kayo_dsl::lang::prove::register_ide_law_prover();
     #[cfg(feature = "flow-adapters")]
@@ -1138,14 +1161,15 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Lsp(args) => {
-            lsp_cmd::run_lsp(args)?;
-            Ok(true)
-        }
+        Command::Lsp(args) => lsp_cmd::run_lsp(args),
         Command::Inspect(args) => {
-            let (clean, rendered) = lsp_cmd::run_inspect(args, cli.json)?;
+            let (clean, rendered) = inspect_cmd::run_inspect(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
+        }
+        Command::Mcp(args) => {
+            mcp_cmd::run_mcp(args)?;
+            Ok(true)
         }
         Command::Diff(args) => {
             let (clean, rendered) = diff_cmd::run(args, cli.json)?;

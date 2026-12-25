@@ -114,7 +114,7 @@ fn machine_state_uses_its_own_state_enum() {
          test via_run { Sub::run({ n: 0 }).last.state }",
         NormativeLimits::DEFAULT,
     );
-    let ctor = |v: &str| EvalOutcome::Finished(Val::Ctor("Sub".into(), v.into(), Vec::new()));
+    let ctor = |v: &str| EvalOutcome::Finished(Val::ctor("Sub", v, Vec::new()));
     assert_eq!(got, vec![ctor("Idle"), ctor("Busy")]);
 }
 

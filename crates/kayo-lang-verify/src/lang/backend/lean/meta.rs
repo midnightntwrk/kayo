@@ -14,6 +14,7 @@ use crate::lang::{
     stdlib_pure::checked_int,
     val::EvalFlow,
 };
+use crate::lang::val::StepVal;
 use std::{collections::BTreeSet, fmt::Write as _};
 
 /// Property to prove or refute.
@@ -453,22 +454,17 @@ impl Seed {
     }
 
     fn reached(m: &CoreMachine, step: &Val) -> Option<Self> {
-        let Val::Step {
-            machine,
-            tapes,
-            state,
-            ..
-        } = step
-        else {
+        let Val::Step(step) = step else {
             return None;
         };
+        let StepVal { machine, tapes, state, .. } = &**step;
         if *machine != m.name {
             return None;
         }
-        let state = match &**state {
+        let state = match state {
             Val::Unit => 0,
-            Val::Ctor(_, name, args) if args.is_empty() => {
-                m.states.iter().position(|s| s.name == *name)?
+            Val::Ctor(cv) if cv.args.is_empty() => {
+                m.states.iter().position(|s| s.name == cv.variant)?
             }
             _ => return None,
         };
@@ -1049,9 +1045,10 @@ impl Search {
     }
 
     fn bind_tapes(&self, v: &Val, e: &Expr) -> Option<Expr> {
-        let Val::Step { tapes, .. } = v else {
+        let Val::Step(step) = v else {
             return None;
         };
+        let tapes = &step.tapes;
 
         let mut body = e.clone();
         for (k, v) in tapes {
@@ -1094,10 +1091,7 @@ const DIVERGENCE_STATES: usize = 48;
 const DIVERGENCE_SEEDS: usize = 8;
 
 fn same_cfg(x: &Val, y: &Val) -> bool {
-    matches!((x, y), (
-        Val::Step { tapes: left, state: first, .. },
-        Val::Step { tapes: right, state: second, .. }
-    ) if left == right && first == second)
+    matches!((x, y), (Val::Step(step), Val::Step(step2)) if step.tapes == step2.tapes && step.state == step2.state)
 }
 
 /// Up to `limit` seeds where two rules reach different configurations.
@@ -1616,21 +1610,11 @@ theorem final_of_terminal (h : __KayoHooks) {{a b}} (ha : {assertion} a)
 }
 
 fn public_equal(a: &Val, b: &Val, cfg: &MetaConfig) -> bool {
-    let (
-        Val::Step {
-            tapes: x,
-            state: first,
-            ..
-        },
-        Val::Step {
-            tapes: y,
-            state: second,
-            ..
-        },
-    ) = (a, b)
-    else {
+    let (Val::Step(step), Val::Step(step2)) = (a, b) else {
         return false;
     };
+    let StepVal { tapes: x, state: first, .. } = &**step;
+    let StepVal { tapes: y, state: second, .. } = &**step2;
     first == second
         && cfg.public_tapes.iter().all(|k| x.get(k) == y.get(k))
         && (cfg
@@ -1648,7 +1632,7 @@ fn public_outcome_equal(a: &ProbeOutcome, b: &ProbeOutcome, cfg: &MetaConfig) ->
             public_equal(x, y, cfg)
                 && matches!(
                     (x, y),
-                    (Val::Step { event: left, .. }, Val::Step { event: right, .. }) if left == right
+                    (Val::Step(step), Val::Step(step2)) if step.event == step2.event
                 ),
         ),
         (ProbeOutcome::Refused(c1), ProbeOutcome::Refused(c2)) => Some(c1 == c2),
@@ -2117,12 +2101,12 @@ mod tests {
         let (expr, lean) = predicate(machine, "x + 1 == 0").expect("predicate");
         assert!(lean.contains("≤ 255)"), "{lean}");
         let mut search = Search::new(&core, machine, Some(&expr), &[]).expect("search");
-        let at = |x: i128| Val::Step {
+        let at = |x: i128| Val::step(StepVal {
             machine: "Byte".to_owned(),
             tapes: BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U8, x))]),
-            state: Box::new(Val::Unit),
-            event: Box::new(Val::None),
-        };
+            state: Val::Unit,
+            event: Val::None,
+        });
         let overflow = search.holds(&at(255), &expr);
         assert_eq!(overflow, Truth::Refused("int-overflow".to_owned()));
         assert!(overflow.refutes());
@@ -2152,7 +2136,7 @@ mod tests {
         );
         assert!(matches!(
             search.probe_auto(stepped, &rs),
-            ProbeOutcome::Ok(Val::Step { .. })
+            ProbeOutcome::Ok(Val::Step(_))
         ));
         assert_eq!(search.probe_auto(skipped, &rs), ProbeOutcome::Skipped);
 

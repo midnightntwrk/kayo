@@ -616,7 +616,7 @@ mod tests {
     }
 
     fn elab_calls_of_spec(spec: &CoreProgram, src: &str) -> String {
-        let args = vec![Val::Str(src.to_owned())];
+        let args = vec![Val::str(src.to_owned())];
         let (out, _, _) = eval_fn_with_coverage(spec, "elab_calls_kayo_source", args, &BTreeMap::new());
         match out {
             EvalOutcome::Finished(Val::Ok(v)) => format!("ok:{}", text(&v)),

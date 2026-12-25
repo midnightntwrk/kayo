@@ -73,10 +73,10 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
             Val::List(_) => 12,
             Val::Map(_) => 13,
             Val::Set(_) => 14,
-            Val::Struct(_, _) => 15,
-            Val::Ctor(_, _, _) => 16,
-            Val::CtorStruct(_, _, _) => 17,
-            Val::Step { .. } => 18,
+            Val::Struct(_) => 15,
+            Val::Ctor(_) => 16,
+            Val::CtorStruct(_) => 17,
+            Val::Step(_) => 18,
         }
     };
     let cmp_slice = |xs: &[Val], ys: &[Val]| -> Ordering {
@@ -116,7 +116,11 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
         }
         m1.len().cmp(&m2.len())
     };
-    let rank_of = |en: &str, vn: &str| variant_rank(program, en, vn);
+    let cmp_variant = |e1: &str, v1: &str, e2: &str, v2: &str| -> Ordering {
+        e1.cmp(e2)
+            .then_with(|| variant_rank(program, e1, v1).cmp(&variant_rank(program, e2, v2)))
+            .then_with(|| v1.cmp(v2))
+    };
     let variant_field_order = |en: &str, vn: &str| -> Option<Vec<&str>> {
         let kind = program
             .enums
@@ -179,59 +183,47 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
             }
             e1.len().cmp(&e2.len())
         }
-        (Val::Struct(s1, f1), Val::Struct(s2, f2)) => s1.cmp(s2).then_with(|| {
+        (Val::Struct(x), Val::Struct(y)) => x.name.cmp(&y.name).then_with(|| {
             let order = program
                 .structs
                 .iter()
-                .find(|s| s.name == *s1)
-                .map(|s| s.fields.iter().map(|f| f.name.as_str()).collect());
-            cmp_fields(order, f1, f2)
+                .find(|s| s.name == x.name)
+                .map(|s| s.fields.iter().map(|f| f.name.as_str()).collect())
+                .or_else(|| (x.name == "Span").then(|| vec!["start", "end", "line", "col"]));
+            cmp_fields(order, &x.fields, &y.fields)
         }),
-        (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then_with(|| cmp_slice(a1, a2)),
-        (Val::CtorStruct(e1, v1, f1), Val::CtorStruct(e2, v2, f2)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then_with(|| cmp_fields(variant_field_order(e1, v1), f1, f2)),
-        (Val::Ctor(e1, v1, _), Val::CtorStruct(e2, v2, _)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then(Ordering::Less),
-        (Val::CtorStruct(e1, v1, _), Val::Ctor(e2, v2, _)) => e1
-            .cmp(e2)
-            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
-            .then_with(|| v1.cmp(v2))
-            .then(Ordering::Greater),
-        (
-            Val::Step {
-                machine: m1,
-                tapes: t1,
-                state: s1,
-                event: ev1,
-            },
-            Val::Step {
-                machine: m2,
-                tapes: t2,
-                state: s2,
-                event: ev2,
-            },
-        ) => m1
-            .cmp(m2)
+        (Val::Ctor(x), Val::Ctor(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant)
+                .then_with(|| cmp_slice(&x.args, &y.args))
+        }
+        (Val::CtorStruct(x), Val::CtorStruct(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant).then_with(|| {
+                cmp_fields(
+                    variant_field_order(&x.enum_name, &x.variant),
+                    &x.fields,
+                    &y.fields,
+                )
+            })
+        }
+        (Val::Ctor(x), Val::CtorStruct(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant).then(Ordering::Less)
+        }
+        (Val::CtorStruct(x), Val::Ctor(y)) => {
+            cmp_variant(&x.enum_name, &x.variant, &y.enum_name, &y.variant).then(Ordering::Greater)
+        }
+        (Val::Step(x), Val::Step(y)) => x
+            .machine
+            .cmp(&y.machine)
             .then_with(|| {
                 let order = program
                     .machines
                     .iter()
-                    .find(|m| m.name == *m1)
+                    .find(|m| m.name == x.machine)
                     .map(|m| m.tapes.iter().map(|t| t.name.as_str()).collect());
-                cmp_fields(order, t1, t2)
+                cmp_fields(order, &x.tapes, &y.tapes)
             })
-            .then_with(|| cmp_val_decl_order(s1, s2, program))
-            .then_with(|| cmp_val_decl_order(ev1, ev2, program)),
+            .then_with(|| cmp_val_decl_order(&x.state, &y.state, program))
+            .then_with(|| cmp_val_decl_order(&x.event, &y.event, program)),
         _ => rank(a).cmp(&rank(b)),
     }
 }
@@ -261,8 +253,17 @@ impl Val {
     /// Declaration rank of a constructor value ([`variant_rank`]); `None` for other values.
     #[must_use]
     pub fn variant_rank(&self, program: &CoreProgram) -> Option<usize> {
+        let (enum_name, variant) = self.variant_path()?;
+        variant_rank(program, enum_name, variant)
+    }
+
+    /// Enum (or machine state enum) name and variant name of a constructor value;
+    /// `None` for other values.
+    #[must_use]
+    pub fn variant_path(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Ctor(en, vn, _) | Self::CtorStruct(en, vn, _) => variant_rank(program, en, vn),
+            Self::Ctor(c) => Some((&c.enum_name, &c.variant)),
+            Self::CtorStruct(c) => Some((&c.enum_name, &c.variant)),
             Self::Unit
             | Self::Bool(_)
             | Self::Z(_)
@@ -280,9 +281,64 @@ impl Val {
             | Self::List(_)
             | Self::Map(_)
             | Self::Set(_)
-            | Self::Struct(..)
-            | Self::Step { .. } => None,
+            | Self::Struct(_)
+            | Self::Step(_) => None,
         }
+    }
+
+    /// `Str` value holding `s`.
+    #[must_use]
+    pub fn str(s: impl Into<String>) -> Self {
+        Self::Str(Arc::new(s.into()))
+    }
+
+    /// `Set` value holding `elems`.
+    #[must_use]
+    pub fn set(elems: BTreeSet<Self>) -> Self {
+        Self::Set(Arc::new(elems))
+    }
+
+    /// `Struct` value `name { fields }`.
+    #[must_use]
+    pub fn structure(name: impl Into<String>, fields: BTreeMap<String, Self>) -> Self {
+        Self::Struct(Arc::new(StructVal {
+            name: name.into(),
+            fields,
+        }))
+    }
+
+    /// `Ctor` value `enum_name::variant(args)`.
+    #[must_use]
+    pub fn ctor(
+        enum_name: impl Into<String>,
+        variant: impl Into<String>,
+        args: Vec<Self>,
+    ) -> Self {
+        Self::Ctor(Arc::new(CtorVal {
+            enum_name: enum_name.into(),
+            variant: variant.into(),
+            args,
+        }))
+    }
+
+    /// `CtorStruct` value `enum_name::variant { fields }`.
+    #[must_use]
+    pub fn ctor_struct(
+        enum_name: impl Into<String>,
+        variant: impl Into<String>,
+        fields: BTreeMap<String, Self>,
+    ) -> Self {
+        Self::CtorStruct(Arc::new(CtorStructVal {
+            enum_name: enum_name.into(),
+            variant: variant.into(),
+            fields,
+        }))
+    }
+
+    /// `Step` value holding `step`.
+    #[must_use]
+    pub fn step(step: StepVal) -> Self {
+        Self::Step(Arc::new(step))
     }
 
     /// Whether this value nests more than `limit` levels deep (a scalar is one level).
@@ -323,31 +379,31 @@ impl Val {
                 }
             }
             Self::Set(s) => {
-                for x in s {
+                for x in &**s {
                     f(x);
                 }
             }
-            Self::Struct(_, fs) | Self::CtorStruct(_, _, fs) => {
-                for x in fs.values() {
+            Self::Struct(s) => {
+                for x in s.fields.values() {
                     f(x);
                 }
             }
-            Self::Ctor(_, _, args) => {
-                for x in args {
+            Self::Ctor(c) => {
+                for x in &c.args {
                     f(x);
                 }
             }
-            Self::Step {
-                tapes,
-                state,
-                event,
-                ..
-            } => {
-                for x in tapes.values() {
+            Self::CtorStruct(c) => {
+                for x in c.fields.values() {
                     f(x);
                 }
-                f(state);
-                f(event);
+            }
+            Self::Step(s) => {
+                for x in s.tapes.values() {
+                    f(x);
+                }
+                f(&s.state);
+                f(&s.event);
             }
             Self::Unit
             | Self::Bool(_)
@@ -367,7 +423,9 @@ impl Val {
     /// The derived drop glue recurses once per nesting level,
     /// so a value built by a long loop (a deep `Option::Some` or cons chain) can overflow it.
     /// This moves every uniquely owned child onto a worklist instead;
-    /// shared `List` and `Map` buffers only release their reference.
+    /// a shared `Arc` payload only releases its reference.
+    /// [`Arc::into_inner`] hands the payload to exactly one of several concurrent releasers,
+    /// so none of them falls back to the recursive glue.
     pub fn drop_iteratively(self) {
         let mut pending = vec![self];
         while let Some(v) = pending.pop() {
@@ -378,32 +436,44 @@ impl Val {
                     pending.push(*b);
                 }
                 Self::List(xs) => {
-                    if xs.is_unique() {
-                        pending.extend(xs.into_vec());
+                    if let Some(elems) = xs.into_backing_vec() {
+                        pending.extend(elems);
                     }
                 }
                 Self::Map(m) => {
-                    if let Ok(entries) = Arc::try_unwrap(m) {
+                    if let Some(entries) = Arc::into_inner(m) {
                         for (key, value) in entries {
                             pending.push(key);
                             pending.push(value);
                         }
                     }
                 }
-                Self::Set(s) => pending.extend(s),
-                Self::Struct(_, fs) | Self::CtorStruct(_, _, fs) => {
-                    pending.extend(fs.into_values());
+                Self::Set(s) => {
+                    if let Some(elems) = Arc::into_inner(s) {
+                        pending.extend(elems);
+                    }
                 }
-                Self::Ctor(_, _, args) => pending.extend(args),
-                Self::Step {
-                    tapes,
-                    state,
-                    event,
-                    ..
-                } => {
-                    pending.extend(tapes.into_values());
-                    pending.push(*state);
-                    pending.push(*event);
+                Self::Struct(s) => {
+                    if let Some(s) = Arc::into_inner(s) {
+                        pending.extend(s.fields.into_values());
+                    }
+                }
+                Self::Ctor(c) => {
+                    if let Some(c) = Arc::into_inner(c) {
+                        pending.extend(c.args);
+                    }
+                }
+                Self::CtorStruct(c) => {
+                    if let Some(c) = Arc::into_inner(c) {
+                        pending.extend(c.fields.into_values());
+                    }
+                }
+                Self::Step(s) => {
+                    if let Some(s) = Arc::into_inner(s) {
+                        pending.extend(s.tapes.into_values());
+                        pending.push(s.state);
+                        pending.push(s.event);
+                    }
                 }
                 Self::Unit
                 | Self::Bool(_)
@@ -442,6 +512,53 @@ pub fn ordered_set_elements<'a>(
     elems
 }
 
+/// Fixed-width element class of a list whose every element is a masked `Val::Int` of that width.
+///
+/// `Int` and `U256` are absent because coercion to them changes the `Val` constructor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedIntTag {
+    /// `U8`
+    U8,
+    /// `U16`
+    U16,
+    /// `U32`
+    U32,
+    /// `U64`
+    U64,
+    /// `I64`
+    I64,
+}
+
+impl FixedIntTag {
+    /// The tag of integer width `w`; `None` for `Int` and `U256`.
+    #[must_use]
+    pub const fn from_width(w: IntWidth) -> Option<Self> {
+        match w {
+            IntWidth::U8 => Some(Self::U8),
+            IntWidth::U16 => Some(Self::U16),
+            IntWidth::U32 => Some(Self::U32),
+            IntWidth::U64 => Some(Self::U64),
+            IntWidth::I64 => Some(Self::I64),
+            IntWidth::U256 | IntWidth::Int => None,
+        }
+    }
+
+    /// The tag of element type `ty`; `None` unless `ty` is a fixed-width integer type.
+    #[must_use]
+    pub const fn from_type(ty: &TypeExpr) -> Option<Self> {
+        Self::from_width(IntWidth::from_type(ty))
+    }
+
+    /// The tag of `v`; `None` unless `v` is a `Val::Int` already masked to a fixed width.
+    #[must_use]
+    pub fn of_val(v: &Val) -> Option<Self> {
+        match v {
+            Val::Int(w, n) if mask_width(*w, *n) == *n => Self::from_width(*w),
+            _ => None,
+        }
+    }
+}
+
 /// Shared, sliceable, growable sequence: the window `start..end` of an `Arc<Vec<T>>`.
 ///
 /// Cloning and [`SharedSlice::tail_from`] / [`SharedSlice::slice`] are O(1).
@@ -449,10 +566,15 @@ pub fn ordered_set_elements<'a>(
 /// so repeated pushes stay amortized O(1).
 /// Equality, ordering, hashing, `Debug` and serde all delegate to the visible `&[T]`,
 /// so they agree with `Vec<T>` over the same elements.
+///
+/// A set `tag` guarantees that every visible element has that [`FixedIntTag`].
+/// It is a cache that no observable comparison or encoding includes,
+/// and every mutation that does not re-establish the guarantee clears it.
 pub struct SharedSlice<T> {
     buf: Arc<Vec<T>>,
     start: usize,
     end: usize,
+    tag: Option<FixedIntTag>,
 }
 
 /// `List<T>` / `Trace<M>` runtime payload.
@@ -466,6 +588,7 @@ impl<T> SharedSlice<T> {
             buf: Arc::new(Vec::new()),
             start: 0,
             end: 0,
+            tag: None,
         }
     }
 
@@ -491,6 +614,7 @@ impl<T> SharedSlice<T> {
             buf: Arc::clone(&self.buf),
             start: self.start + from,
             end: self.start + to,
+            tag: self.tag,
         }
     }
 
@@ -498,6 +622,14 @@ impl<T> SharedSlice<T> {
     #[must_use]
     pub fn is_unique(&self) -> bool {
         Arc::strong_count(&self.buf) == 1 && Arc::weak_count(&self.buf) == 0
+    }
+
+    /// The whole backing buffer, including elements outside the window,
+    /// if this value holds the last reference to it.
+    ///
+    /// Exactly one of several concurrent releasers receives the buffer.
+    pub(crate) fn into_backing_vec(self) -> Option<Vec<T>> {
+        Arc::into_inner(self.buf)
     }
 
     /// Capacity of the backing buffer.
@@ -514,7 +646,9 @@ impl<T: Clone> SharedSlice<T> {
     /// elements past the window are dropped first,
     /// and a dead prefix at least as long as the window is compacted away.
     /// A shared buffer is copied once, window only.
+    /// The element tag is cleared; [`SharedSlice::push_val`] maintains it.
     pub fn push(&mut self, v: T) {
+        self.tag = None;
         if let Some(b) = Arc::get_mut(&mut self.buf) {
             b.truncate(self.end);
             if self.start > 0 && self.start >= self.end - self.start {
@@ -536,6 +670,7 @@ impl<T: Clone> SharedSlice<T> {
 
     /// Mutable access to a uniquely owned buffer that holds exactly the visible elements.
     fn make_vec_mut(&mut self) -> &mut Vec<T> {
+        self.tag = None;
         if Arc::get_mut(&mut self.buf).is_none() {
             self.buf = Arc::new(self.as_slice().to_vec());
             self.start = 0;
@@ -545,6 +680,7 @@ impl<T: Clone> SharedSlice<T> {
         b.truncate(self.end);
         drop(b.drain(..self.start));
         self.start = 0;
+        self.end = b.len();
         b
     }
 
@@ -571,12 +707,87 @@ impl<T: Clone> SharedSlice<T> {
     }
 }
 
+impl SharedSlice<Val> {
+    /// A list of `vals`, tagged `tag` if every element has that tag.
+    #[must_use]
+    pub fn from_coerced(vals: Vec<Val>, tag: Option<FixedIntTag>) -> Self {
+        let tag = tag.filter(|t| vals.iter().all(|v| FixedIntTag::of_val(v) == Some(*t)));
+        let mut out = Self::from(vals);
+        out.tag = tag;
+        out
+    }
+
+    /// The width that every element is known to have.
+    #[must_use]
+    pub const fn fixed_tag(&self) -> Option<FixedIntTag> {
+        self.tag
+    }
+
+    /// Whether coercing every element to the fixed width `tag` is known to be the identity.
+    #[must_use]
+    pub fn is_coerced_to(&self, tag: FixedIntTag) -> bool {
+        self.is_empty() || self.tag == Some(tag)
+    }
+
+    /// [`SharedSlice::push`] that keeps a tag `v` matches, and starts one when the list is empty.
+    pub fn push_val(&mut self, v: Val) {
+        let elem = FixedIntTag::of_val(&v);
+        let tag = if self.is_empty() || self.tag == elem {
+            elem
+        } else {
+            None
+        };
+        self.push(v);
+        self.tag = tag;
+    }
+
+    /// Replaces the element at `idx`, keeping the tag iff `val` matches it.
+    ///
+    /// A uniquely owned buffer is updated in place;
+    /// a shared buffer is copied once, window only.
+    ///
+    /// # Panics
+    /// Panics if `idx` is not less than the visible length.
+    pub fn set_val(&mut self, idx: usize, val: Val) {
+        assert!(idx < self.len(), "index {idx} out of bounds for length {}", self.len());
+        let tag = self.tag.filter(|t| FixedIntTag::of_val(&val) == Some(*t));
+        if let Some(buf) = Arc::get_mut(&mut self.buf) {
+            buf[self.start + idx] = val;
+        } else {
+            self.make_vec_mut()[idx] = val;
+        }
+        self.tag = tag;
+    }
+
+    /// Appends the elements of `other`, keeping the tag that all nonempty sides share.
+    pub fn concat_val(&mut self, other: &Self) {
+        if other.is_empty() {
+            return;
+        }
+        let tag = if self.is_empty() || self.tag == other.tag {
+            other.tag
+        } else {
+            None
+        };
+        if self.is_unique() {
+            self.with_vec(|b| b.extend_from_slice(other));
+        } else {
+            let mut joined = Vec::with_capacity(self.len() + other.len());
+            joined.extend_from_slice(self);
+            joined.extend_from_slice(other);
+            *self = Self::from(joined);
+        }
+        self.tag = tag;
+    }
+}
+
 impl<T> Clone for SharedSlice<T> {
     fn clone(&self) -> Self {
         Self {
             buf: Arc::clone(&self.buf),
             start: self.start,
             end: self.end,
+            tag: self.tag,
         }
     }
 }
@@ -639,6 +850,7 @@ impl<T> From<Vec<T>> for SharedSlice<T> {
             buf: Arc::new(v),
             start: 0,
             end,
+            tag: None,
         }
     }
 }
@@ -690,7 +902,7 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for SharedSlice<T>
 }
 
 /// Runtime value in `kayo-lang` evaluators and CST/unparse bridges.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Val {
     /// `()`
     Unit,
@@ -708,8 +920,8 @@ pub enum Val {
     F64(kayo_native_rt::KayoF64),
     /// Byte vector (`Bytes`), copy-on-write via `Arc` for O(1) tape snapshots.
     Bytes(Arc<Vec<u8>>),
-    /// `Str`
-    Str(String),
+    /// `Str`, copy-on-write via `Arc`; a unique string appends in place.
+    Str(Arc<String>),
     /// `Option::Some(v)`
     Some(Box<Self>),
     /// `Option::None`
@@ -724,25 +936,109 @@ pub enum Val {
     List(ListVal),
     /// `Map<K, V>`, copy-on-write via `Arc` for O(1) store snapshots.
     Map(Arc<BTreeMap<Self, Self>>),
-    /// `Set<T>`
-    Set(BTreeSet<Self>),
+    /// `Set<T>`, copy-on-write via `Arc`; a unique set mutates in place.
+    Set(Arc<BTreeSet<Self>>),
     /// `struct S { ... }` or `Tapes { ... }`
-    Struct(String, BTreeMap<String, Self>),
+    Struct(Arc<StructVal>),
     /// `Enum::Variant` or `Enum::Variant(args...)`
-    Ctor(String, String, Vec<Self>),
+    Ctor(Arc<CtorVal>),
     /// `Enum::Variant { fields... }`
-    CtorStruct(String, String, BTreeMap<String, Self>),
+    CtorStruct(Arc<CtorStructVal>),
     /// Trace step `{ machine, tapes, state, event }`.
-    Step {
-        /// Machine name.
-        machine: String,
-        /// Tape values.
-        tapes: BTreeMap<String, Self>,
-        /// Current machine state value (`Unit` if stateless).
-        state: Box<Self>,
-        /// Optional emitted event (`Option::Some(...)` or `Option::None`).
-        event: Box<Self>,
-    },
+    Step(Arc<StepVal>),
+}
+
+/// Shared payload of [`Val::Struct`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StructVal {
+    /// Struct name.
+    pub name: String,
+    /// Field values.
+    pub fields: BTreeMap<String, Val>,
+}
+
+/// Shared payload of [`Val::Ctor`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CtorVal {
+    /// Enum name.
+    pub enum_name: String,
+    /// Variant name.
+    pub variant: String,
+    /// Positional arguments; empty for a unit variant.
+    pub args: Vec<Val>,
+}
+
+/// Shared payload of [`Val::CtorStruct`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CtorStructVal {
+    /// Enum name.
+    pub enum_name: String,
+    /// Variant name.
+    pub variant: String,
+    /// Field values.
+    pub fields: BTreeMap<String, Val>,
+}
+
+/// Shared payload of [`Val::Step`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StepVal {
+    /// Machine name.
+    pub machine: String,
+    /// Tape values.
+    pub tapes: BTreeMap<String, Val>,
+    /// Current machine state value (`Unit` if stateless).
+    pub state: Val,
+    /// Optional emitted event (`Option::Some(...)` or `Option::None`).
+    pub event: Val,
+}
+
+/// Prints payload fields inline in their variant, without the shared payload structs.
+impl std::fmt::Debug for Val {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unit => f.write_str("Unit"),
+            Self::Bool(x) => f.debug_tuple("Bool").field(x).finish(),
+            Self::Z(x) => f.debug_tuple("Z").field(x).finish(),
+            Self::Int(w, x) => f.debug_tuple("Int").field(w).field(x).finish(),
+            Self::U256(x) => f.debug_tuple("U256").field(x).finish(),
+            Self::F32(x) => f.debug_tuple("F32").field(x).finish(),
+            Self::F64(x) => f.debug_tuple("F64").field(x).finish(),
+            Self::Bytes(x) => f.debug_tuple("Bytes").field(x).finish(),
+            Self::Str(x) => f.debug_tuple("Str").field(x).finish(),
+            Self::Some(x) => f.debug_tuple("Some").field(x).finish(),
+            Self::None => f.write_str("None"),
+            Self::Ok(x) => f.debug_tuple("Ok").field(x).finish(),
+            Self::Err(x) => f.debug_tuple("Err").field(x).finish(),
+            Self::Tuple(a, b) => f.debug_tuple("Tuple").field(a).field(b).finish(),
+            Self::List(x) => f.debug_tuple("List").field(x).finish(),
+            Self::Map(x) => f.debug_tuple("Map").field(x).finish(),
+            Self::Set(x) => f.debug_tuple("Set").field(x).finish(),
+            Self::Struct(s) => f
+                .debug_tuple("Struct")
+                .field(&s.name)
+                .field(&s.fields)
+                .finish(),
+            Self::Ctor(c) => f
+                .debug_tuple("Ctor")
+                .field(&c.enum_name)
+                .field(&c.variant)
+                .field(&c.args)
+                .finish(),
+            Self::CtorStruct(c) => f
+                .debug_tuple("CtorStruct")
+                .field(&c.enum_name)
+                .field(&c.variant)
+                .field(&c.fields)
+                .finish(),
+            Self::Step(s) => f
+                .debug_struct("Step")
+                .field("machine", &s.machine)
+                .field("tapes", &s.tapes)
+                .field("state", &s.state)
+                .field("event", &s.event)
+                .finish(),
+        }
+    }
 }
 
 /// Terminal outcome of evaluating a `kayo-lang` test.
@@ -1081,6 +1377,7 @@ pub enum EvalFlow {
 struct Slot {
     val: Option<Val>,
     node: Option<u64>,
+    movable: bool,
 }
 
 #[derive(Clone)]
@@ -1131,6 +1428,27 @@ impl Env {
         self.slots.get(id as usize)?.val.as_ref()
     }
 
+    /// Lets the next [`Env::read`] of the current binding of `id` move its value out.
+    ///
+    /// The permission belongs to the binding, not to the ID:
+    /// a shadowing binding of the same ID does not have it, and undoing that binding restores it.
+    /// The caller must ensure that the binding is read at most once more.
+    pub fn allow_move(&mut self, id: u32) {
+        if let Some(slot) = self.slots.get_mut(id as usize) {
+            slot.movable = slot.val.is_some();
+        }
+    }
+
+    /// The value of `id`, moved out if [`Env::allow_move`] permits it and cloned otherwise.
+    pub fn read(&mut self, id: u32) -> Option<Val> {
+        let slot = self.slots.get_mut(id as usize)?;
+        if std::mem::take(&mut slot.movable) {
+            slot.val.as_mut().map(|v| std::mem::replace(v, Val::Unit))
+        } else {
+            slot.val.clone()
+        }
+    }
+
     /// Looks up the CST provenance node ID associated with `id`.
     #[must_use]
     pub fn get_node_id(&self, id: u32) -> Option<u64> {
@@ -1143,7 +1461,11 @@ impl Env {
         if i >= self.slots.len() {
             self.slots.resize(i + 1, Slot::default());
         }
-        let prev = std::mem::replace(&mut self.slots[i], Slot { val: Some(v), node });
+        let prev = std::mem::replace(&mut self.slots[i], Slot {
+            val: Some(v),
+            node,
+            movable: false,
+        });
         self.trail.push(Undo { slot: id, prev });
     }
 
@@ -1335,7 +1657,7 @@ fn frame_pat(p: &crate::lang::core_ir::Pat, note: &mut dyn FnMut(u32)) {
 
 #[cfg(test)]
 mod deep_value_tests {
-    use super::{BTreeMap, Val, cmp_val_decl_order, variant_rank};
+    use super::{BTreeMap, BTreeSet, StepVal, Val, cmp_val_decl_order, variant_rank};
     use std::cmp::Ordering;
 
     fn some_chain(levels: usize) -> Val {
@@ -1356,14 +1678,82 @@ mod deep_value_tests {
         let mut mixed = Val::Unit;
         for i in 0..200_000 {
             mixed = match i % 4 {
-                0 => Val::Ctor("E".into(), "V".into(), vec![mixed]),
+                0 => Val::ctor("E", "V", vec![mixed]),
                 1 => Val::Tuple(Box::new(Val::Unit), Box::new(mixed)),
                 2 => Val::List(vec![mixed].into()),
-                _ => Val::Struct("S".into(), BTreeMap::from([("f".to_owned(), mixed)])),
+                _ => Val::structure("S", BTreeMap::from([("f".to_owned(), mixed)])),
             };
         }
         assert!(mixed.depth_exceeds(199_999));
         mixed.drop_iteratively();
+    }
+
+    fn nest(levels: usize, wrap: impl Fn(Val) -> Val) -> Val {
+        (0..levels).fold(Val::Unit, |v, _| wrap(v))
+    }
+
+    fn field(v: Val) -> BTreeMap<String, Val> {
+        BTreeMap::from([("f".to_owned(), v)])
+    }
+
+    fn step(tapes: BTreeMap<String, Val>, state: Val, event: Val) -> Val {
+        Val::step(StepVal {
+            machine: "M".to_owned(),
+            tapes,
+            state,
+            event,
+        })
+    }
+
+    #[test]
+    fn deep_shared_payload_chains_drop_on_a_small_stack() {
+        const LEVELS: usize = 50_000;
+        type Wrap = fn(Val) -> Val;
+        let wraps: [(&str, Wrap); 7] = [
+            ("ctor", |v| Val::ctor("E", "V", vec![v])),
+            ("struct", |v| Val::structure("S", field(v))),
+            ("ctor_struct", |v| Val::ctor_struct("E", "V", field(v))),
+            ("step_tapes", |v| step(field(v), Val::Unit, Val::None)),
+            ("step_state", |v| step(BTreeMap::new(), v, Val::None)),
+            ("step_event", |v| step(BTreeMap::new(), Val::Unit, v)),
+            ("set", |v| Val::set(BTreeSet::from([v]))),
+        ];
+        for (name, wrap) in wraps {
+            std::thread::Builder::new()
+                .name(name.to_owned())
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || {
+                    let deep = nest(LEVELS, wrap);
+                    assert!(deep.depth_exceeds(LEVELS));
+                    let shared = deep.clone();
+                    deep.drop_iteratively();
+                    assert!(shared.depth_exceeds(LEVELS));
+                    shared.drop_iteratively();
+                })
+                .expect("spawn")
+                .join()
+                .expect("deep drop");
+        }
+    }
+
+    #[test]
+    fn concurrent_iterative_drops_of_one_chain_stay_flat() {
+        for _ in 0..20 {
+            let deep = nest(50_000, |v| Val::ctor("E", "V", vec![v]));
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for v in [deep.clone(), deep] {
+                    let barrier = &barrier;
+                    std::thread::Builder::new()
+                        .stack_size(2 * 1024 * 1024)
+                        .spawn_scoped(s, move || {
+                            barrier.wait();
+                            v.drop_iteratively();
+                        })
+                        .expect("spawn");
+                }
+            });
+        }
     }
 
     #[test]
@@ -1380,7 +1770,7 @@ mod deep_value_tests {
             "enum Color { Red, Green, Blue }\ntest ok { Color::Red == Color::Red }\n",
         )
         .expect("valid spec");
-        let ctor = |v: &str| Val::Ctor("Color".into(), v.into(), Vec::new());
+        let ctor = |v: &str| Val::ctor("Color", v, Vec::new());
         assert_eq!(variant_rank(&core, "Color", "Blue"), Some(2));
         assert_eq!(ctor("Green").variant_rank(&core), Some(1));
         assert_eq!(variant_rank(&core, "Color", "Purple"), None);
@@ -1389,6 +1779,170 @@ mod deep_value_tests {
             cmp_val_decl_order(&ctor("Red"), &ctor("Blue"), &core),
             Ordering::Less
         );
+    }
+
+    #[test]
+    fn builtin_span_orders_by_start_end_line_col() {
+        let builtin = crate::lang::elaborate_spec("test ok { 1 == 1 }").expect("valid spec");
+        let declared = crate::lang::elaborate_spec(
+            "struct Span { col: Int, line: Int, end: Int, start: Int }\ntest ok { 1 == 1 }",
+        );
+        let span = |start: i128, end: i128, line: i128, col: i128| {
+            Val::structure(
+                "Span",
+                [("start", start), ("end", end), ("line", line), ("col", col)]
+                    .map(|(k, v)| (k.to_owned(), Val::Z(v.into())))
+                    .into(),
+            )
+        };
+        for (lo, hi) in [
+            (span(1, 9, 9, 9), span(2, 0, 0, 0)),
+            (span(1, 1, 9, 9), span(1, 2, 0, 0)),
+            (span(1, 1, 1, 9), span(1, 1, 2, 0)),
+            (span(1, 1, 1, 1), span(1, 1, 1, 2)),
+        ] {
+            assert_eq!(cmp_val_decl_order(&lo, &hi, &builtin), Ordering::Less);
+            assert_eq!(cmp_val_decl_order(&hi, &lo, &builtin), Ordering::Greater);
+        }
+        let declared = declared.expect("user-declared Span");
+        assert_eq!(
+            cmp_val_decl_order(&span(1, 9, 9, 9), &span(2, 0, 0, 0), &declared),
+            Ordering::Greater
+        );
+    }
+}
+
+#[cfg(test)]
+mod element_tag_tests {
+    use super::{Env, FixedIntTag, IntWidth, ListVal, Val};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    fn int(w: IntWidth, n: i128) -> Val {
+        Val::Int(w, n)
+    }
+
+    fn tagged(w: IntWidth, ns: &[i128]) -> ListVal {
+        let mut out = ListVal::new();
+        for n in ns {
+            out.push_val(int(w, *n));
+        }
+        out
+    }
+
+    #[test]
+    fn push_val_starts_keeps_and_clears_the_tag() {
+        for w in [IntWidth::U8, IntWidth::U16, IntWidth::U32, IntWidth::U64, IntWidth::I64] {
+            let xs = tagged(w, &[1, 2, 3]);
+            assert_eq!(xs.fixed_tag(), FixedIntTag::from_width(w));
+            assert!(xs.fixed_tag().is_some());
+        }
+        for bad in [
+            int(IntWidth::U16, 4),
+            int(IntWidth::Int, 4),
+            int(IntWidth::U8, 256),
+            Val::Z(4_i128.into()),
+        ] {
+            let mut xs = tagged(IntWidth::U8, &[1]);
+            xs.push_val(bad);
+            assert_eq!(xs.fixed_tag(), None);
+            xs.push_val(int(IntWidth::U8, 5));
+            assert_eq!(xs.fixed_tag(), None);
+        }
+        assert_eq!(tagged(IntWidth::Int, &[1]).fixed_tag(), None);
+        assert_eq!(tagged(IntWidth::U256, &[1]).fixed_tag(), None);
+        let mut xs = tagged(IntWidth::U8, &[1]).slice(0, 0);
+        xs.push_val(int(IntWidth::U16, 300));
+        assert_eq!(xs.fixed_tag(), Some(FixedIntTag::U16));
+    }
+
+    #[test]
+    fn generic_mutation_and_construction_have_no_tag() {
+        let base = tagged(IntWidth::U8, &[1, 2, 3]);
+        let mut pushed = base.clone();
+        pushed.push(int(IntWidth::U8, 4));
+        let mut indexed = base.clone();
+        indexed[0] = Val::Z(9_i128.into());
+        let mut extended = base.clone();
+        extended.extend([int(IntWidth::U8, 4)]);
+        let mut edited = base.clone();
+        edited.with_vec(Vec::clear);
+        let rebuilt: ListVal = base.iter().cloned().collect();
+        for xs in [pushed, indexed, extended, edited, rebuilt, base.to_vec().into()] {
+            assert_eq!(xs.fixed_tag(), None);
+        }
+        assert_eq!(base.fixed_tag(), Some(FixedIntTag::U8));
+        assert_eq!(base.clone().fixed_tag(), Some(FixedIntTag::U8));
+    }
+
+    #[test]
+    fn windows_keep_the_tag_and_concat_requires_agreement() {
+        let a = tagged(IntWidth::U8, &[1, 2, 3]);
+        let b = tagged(IntWidth::U16, &[4]);
+        assert_eq!(a.slice(1, 2).fixed_tag(), Some(FixedIntTag::U8));
+        assert_eq!(a.tail_from(1).fixed_tag(), Some(FixedIntTag::U8));
+        let join = |x: &ListVal, y: &ListVal| {
+            let mut out = x.clone();
+            out.concat_val(y);
+            let mut unique: ListVal = ListVal::from_coerced(x.to_vec(), x.fixed_tag());
+            unique.concat_val(y);
+            assert_eq!(out, unique);
+            assert_eq!(out.fixed_tag(), unique.fixed_tag());
+            assert_eq!(out.to_vec(), [x.to_vec(), y.to_vec()].concat());
+            out.fixed_tag()
+        };
+        let empty = ListVal::new();
+        let untagged: ListVal = vec![Val::Unit].into();
+        assert_eq!(join(&a, &a.tail_from(2)), Some(FixedIntTag::U8));
+        assert_eq!(join(&a, &empty), Some(FixedIntTag::U8));
+        assert_eq!(join(&a.slice(0, 0), &b), Some(FixedIntTag::U16));
+        assert_eq!(join(&empty, &a), Some(FixedIntTag::U8));
+        assert_eq!(join(&a, &b), None);
+        assert_eq!(join(&a, &untagged), None);
+        assert_eq!(join(&untagged, &a), None);
+    }
+
+    #[test]
+    fn comparisons_hash_and_serde_ignore_the_tag() {
+        fn hash(v: &impl Hash) -> u64 {
+            let mut h = DefaultHasher::new();
+            v.hash(&mut h);
+            h.finish()
+        }
+        let a = tagged(IntWidth::U8, &[1, 2]);
+        let b: ListVal = a.to_vec().into();
+        assert_ne!(a.fixed_tag(), b.fixed_tag());
+        assert_eq!(a, b);
+        assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+        assert_eq!(a.partial_cmp(&b), Some(std::cmp::Ordering::Equal));
+        assert_eq!(hash(&a), hash(&b));
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    }
+
+    #[test]
+    fn mutating_a_unique_suffix_window_resynchronizes_it() {
+        let mut xs = tagged(IntWidth::U8, &[1, 2, 3]).tail_from(1);
+        assert!(xs.is_unique());
+        xs[0] = Val::Unit;
+        assert_eq!(xs.to_vec(), [Val::Unit, int(IntWidth::U8, 3)]);
+    }
+
+    #[test]
+    fn move_permission_belongs_to_one_binding() {
+        let mut env = Env::new();
+        env.allow_move(0);
+        env.insert_with_node(0, Val::Bool(true), Some(7));
+        assert_eq!(env.read(0), Some(Val::Bool(true)));
+        assert_eq!(env.read(0), Some(Val::Bool(true)));
+        env.allow_move(0);
+        env.scoped(|e| {
+            e.insert(0, Val::None);
+            assert_eq!(e.read(0), Some(Val::None));
+            assert_eq!(e.read(0), Some(Val::None));
+        });
+        assert_eq!(env.read(0), Some(Val::Bool(true)));
+        assert_eq!(env.get(0), Some(&Val::Unit));
+        assert_eq!(env.get_node_id(0), Some(7));
+        assert_eq!(env.read(1), None);
     }
 }
 

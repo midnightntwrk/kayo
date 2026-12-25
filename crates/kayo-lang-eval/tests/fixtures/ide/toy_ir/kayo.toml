@@ -1,0 +1,12 @@
+[package]
+name = "toy-ir"
+version = "0.1.0"
+entry = "main.kayo"
+
+[ide]
+grammar = "ToyIr"
+extensions = ["tir"]
+diag = "ir_diag"
+symbols = "ir_symbols"
+refs = "ir_refs"
+hover = "ir_hover"

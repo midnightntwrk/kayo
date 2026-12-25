@@ -232,13 +232,19 @@ fn emit_grammar_sections(out: &mut String, grammar: &str) {
 }
 
 fn emit_lean_spec(core: &CoreProgram) -> Result<String, LangError> {
+    single_source(core).map(|(source, _)| source)
+}
+
+/// `Spec.lean` for the first test of `core`, and the length of its World-1 prefix.
+pub(crate) fn single_source(core: &CoreProgram) -> Result<(String, usize), LangError> {
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
     emit_lean_spec_world1(&mut out, core, &types)?;
+    let boundary = out.len();
     // 11. World-2 isolated test entrypoint (`core.tests.first()` only!)
     emit_lean_test_main(&mut out, core, &types);
     out.push_str("end KayoSpec\n");
-    Ok(out)
+    Ok((out, boundary))
 }
 
 /// Emit a single zero-`sorry`, zero-`axiom` Lean 4 file containing World-1 ONCE plus batch test

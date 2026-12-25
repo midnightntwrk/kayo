@@ -255,7 +255,7 @@ fn kayo_adapter_protocol_handles_ok_incomplete_and_bad_protocol() {
 fn k_in_kayo_exact_output() {
     use kayo_dsl::lang::core_eval::{Val, EvalOutcome};
     fn tok_pair(a: &str, b: &str) -> Val {
-        Val::Tuple(Box::new(Val::Str(a.into())), Box::new(Val::Str(b.into())))
+        Val::Tuple(Box::new(Val::str(a)), Box::new(Val::str(b)))
     }
     let src = include_str!("../../../../semantics/k-in-kayo/k-in-kayo.kayo");
     let EvalOutcome::Finished(vk) = kayo_dsl::lang::eval_spec(src).expect("bootstrap") else {
@@ -264,11 +264,11 @@ fn k_in_kayo_exact_output() {
     assert_eq!(
         vk,
         Val::Tuple(
-            Box::new(Val::List(vec![Val::Str(
-                "axiom{} \\rewrites{SortInt{}}(Lbl'_Plus_'{}(X:SortInt{}, \\dv{SortInt{}}(\"0\")), X:SortInt{})".into()
+            Box::new(Val::List(vec![Val::str(
+                "axiom{} \\rewrites{SortInt{}}(Lbl'_Plus_'{}(X:SortInt{}, \\dv{SortInt{}}(\"0\")), X:SortInt{})"
             )].into())),
             Box::new(Val::Tuple(
-                Box::new(Val::Ctor("KAst".into(), "Lit".into(), vec![Val::Z(7.into())])),
+                Box::new(Val::ctor("KAst", "Lit", vec![Val::Z(7.into())])),
                 Box::new(Val::List(vec![
                     tok_pair("rule", "keyword"),
                     tok_pair("X", "ident"),

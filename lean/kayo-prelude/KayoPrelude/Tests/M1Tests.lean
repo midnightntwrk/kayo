@@ -200,30 +200,31 @@ theorem replayCrash_live (r : replayCrash.Rec) : replayCrash.RecEnabled r := by
   · exact .inl ⟨[], ((d.1 + d.2, 0), true), rfl, rfl, rfl⟩
   · exact .inr ⟨[.e1], (d.1, 0), rfl, rfl, rfl⟩
 
-def replayCrashSim : CrashSim (SimUp.refl store) replayCrash walCrash where
-  D d1 d2 := d2 = d1.1 + d1.2
-  Rr r1 r2 := r2 = r1.1.1 + r1.1.2 ∧ (r1.2 = true → r1.1.2 = 0)
-  measure r := if r.2 then 0 else 1
-  crash_sim _ s1 s2 d1 hR hen hc := by
-    subst hR
-    exact ⟨d1.1 + d1.2, hen, hc, rfl⟩
-  recover_start_sim d1 d2 r1 hD hs := by
-    subst hD hs
-    exact ⟨d1.1 + d1.2, rfl, rfl, fun h => by cases h⟩
-  recover_step_sim r1 r2 es r1' hR hs := by
-    obtain ⟨hp, he, hr⟩ := hs
-    obtain ⟨hR, _⟩ := hR
-    subst hR hr
-    exact .inr ⟨he, by simp [hp], rfl, fun _ => rfl⟩
-  recover_crash_sim r1 r2 d1 hR _ hc := by
-    obtain ⟨hR, _⟩ := hR
-    subst hR hc
-    exact ⟨r1.1.1 + r1.1.2, walCrash_live _, rfl, rfl⟩
-  recover_done_sim r1 r2 es s1 hR hd := by
-    obtain ⟨hp, he, hs⟩ := hd
-    obtain ⟨hR, hlog⟩ := hR
-    subst hR he hs
-    exact ⟨(), (r1.1.1 + r1.1.2, 0), ⟨rfl, rfl⟩, by rw [hlog hp]; rfl⟩
+def replayCrashSim : CrashSim (SimUp.refl store) replayCrash walCrash :=
+  .ofMeasure
+    (D := fun d1 d2 => d2 = d1.1 + d1.2)
+    (Rr := fun r1 r2 => r2 = r1.1.1 + r1.1.2 ∧ (r1.2 = true → r1.1.2 = 0))
+    (measure := fun r => if r.2 then 0 else 1)
+    (crash_sim := fun _ s1 s2 d1 hR hen hc => by
+      subst hR
+      exact ⟨d1.1 + d1.2, hen, hc, rfl⟩)
+    (recover_start_sim := fun d1 d2 r1 hD hs => by
+      subst hD hs
+      exact ⟨d1.1 + d1.2, rfl, rfl, fun h => by cases h⟩)
+    (recover_step_sim := fun r1 r2 es r1' hR hs => by
+      obtain ⟨hp, he, hr⟩ := hs
+      obtain ⟨hR, _⟩ := hR
+      subst hR hr
+      exact .inr ⟨he, by simp [hp], rfl, fun _ => rfl⟩)
+    (recover_crash_sim := fun r1 r2 d1 hR _ hc => by
+      obtain ⟨hR, _⟩ := hR
+      subst hR hc
+      exact ⟨r1.1.1 + r1.1.2, walCrash_live _, rfl, rfl⟩)
+    (recover_done_sim := fun r1 r2 es s1 hR hd => by
+      obtain ⟨hp, he, hs⟩ := hd
+      obtain ⟨hR, hlog⟩ := hR
+      subst hR he hs
+      exact ⟨(), (r1.1.1 + r1.1.2, 0), ⟨rfl, rfl⟩, by rw [hlog hp]; rfl⟩)
 
 theorem replay_crash_refines :
     Refines (store.withCrash replayCrash) (store.withCrash walCrash) :=
@@ -310,6 +311,531 @@ theorem stuck_withCrash_not_total : ¬ (stuckSem.withCrash trivCrash).Total := f
 theorem stuck_crash_not_refined (spec : Sem Iface.empty unitIface Obs) :
     ¬ Refines (stuckSem.withCrash trivCrash) spec := fun h =>
   stuck_withCrash_not_total h.total
+
+def slowCrash : CrashModel store.St Obs where
+  Disk := Nat × Nat
+  Rec := (Nat × Nat) × Nat
+  crash s d := d.1 + d.2 = s.1
+  recoverStart d r := r = (d, 2)
+  recoverStep r es r' := ∃ n, r.2 = n + 1 ∧ es = [] ∧ r' = (r.1, n)
+  recoverCrash r d := d = r.1
+  recoverDone r es s := r.2 = 0 ∧ es = [.e1] ∧ s = (r.1.1 + r.1.2, 0)
+
+theorem slowCrash_live (r : slowCrash.Rec) : slowCrash.RecEnabled r := by
+  obtain ⟨d, _ | n⟩ := r
+  · exact .inr ⟨[.e1], (d.1 + d.2, 0), rfl, rfl, rfl⟩
+  · exact .inl ⟨[], (d, n), n, rfl, rfl, rfl⟩
+
+def slowCrashSim : CrashSim (SimUp.refl store) slowCrash replayCrash :=
+  .ofMeasure
+    (D := fun d1 d2 => d2.1 + d2.2 = d1.1 + d1.2)
+    (Rr := fun r1 r2 =>
+      (r1.2 = 0 → r2.2 = true ∧ r2.1.2 = 0 ∧ r2.1.1 = r1.1.1 + r1.1.2) ∧
+      (r1.2 ≠ 0 → r2.2 = false ∧ r2.1.1 + r2.1.2 = r1.1.1 + r1.1.2))
+    (measure := fun r => r.2)
+    (crash_sim := fun _ s1 s2 d1 hR hen hc => by
+      subst hR
+      exact ⟨d1, hen, hc, rfl⟩)
+    (recover_start_sim := fun d1 d2 r1 hD hs => by
+      subst hs
+      exact ⟨(d2, false), rfl, ⟨fun h => (Nat.succ_ne_zero 1 h).elim, fun _ => ⟨rfl, hD⟩⟩⟩)
+    (recover_step_sim := fun r1 r2 es r1' hR hs => by
+      obtain ⟨n, hn, he, hr⟩ := hs
+      subst hr
+      obtain ⟨hf, hsum⟩ := hR.2 (by rw [hn]; exact Nat.succ_ne_zero n)
+      cases n with
+      | zero =>
+        exact .inl ⟨((r2.1.1 + r2.1.2, 0), true), ⟨hf, he, rfl⟩,
+          ⟨fun _ => ⟨rfl, rfl, hsum⟩, fun h => (h rfl).elim⟩⟩
+      | succ m =>
+        exact .inr ⟨he, by rw [hn]; exact Nat.lt_succ_self _,
+          ⟨fun h => (Nat.succ_ne_zero m h).elim, fun _ => ⟨hf, hsum⟩⟩⟩)
+    (recover_crash_sim := fun r1 r2 d1 hR _ hc => by
+      subst hc
+      refine ⟨r2.1, replayCrash_live _, rfl, ?_⟩
+      obtain ⟨d, _ | n⟩ := r1
+      · obtain ⟨_, h0, h1⟩ := hR.1 rfl
+        show r2.1.1 + r2.1.2 = d.1 + d.2
+        rw [h0, h1]
+        rfl
+      · exact (hR.2 (Nat.succ_ne_zero n)).2)
+    (recover_done_sim := fun r1 r2 es s1 hR hd => by
+      obtain ⟨h0, he, hs⟩ := hd
+      obtain ⟨ht, _, hsum⟩ := hR.1 h0
+      subst he hs
+      exact ⟨(), (r2.1.1, 0), ⟨ht, rfl, rfl⟩, by rw [hsum]; rfl⟩)
+
+def slowWalCrashSim :
+    CrashSim ((SimUp.refl store).trans (SimUp.refl store)) slowCrash walCrash :=
+  slowCrashSim.trans replayCrashSim
+
+theorem slow_crash_refines : Refines (store.withCrash slowCrash) (store.withCrash walCrash) :=
+  Refines.withCrash store_total (fun _ h => h) _ slowWalCrashSim
+    (fun d => ⟨(d, 2), rfl⟩) slowCrash_live
+    (fun r _ s h => by
+      obtain ⟨_, _, hs⟩ := h
+      subst hs
+      exact .init (q := ()) True.intro rfl)
+
+theorem slow_visible_crash_refines :
+    Refines (store.withVisibleCrash slowCrash) (store.withVisibleCrash walCrash) :=
+  Refines.withVisibleCrash slow_crash_refines.total (fun _ h => h) _ slowWalCrashSim
+
+theorem slow_crash_trace_in_wal :
+    (store.withCrash walCrash).Steps (.down (5 : Nat)) [.e1] (.up ((5 : Nat), (0 : Nat))) := by
+  have hsteps : (store.withCrash slowCrash).Steps (.down ((2 : Nat), (3 : Nat))) [.e1]
+      (.up ((5 : Nat), (0 : Nat))) :=
+    .cons (S := store.withCrash slowCrash) (s2 := .recovering (((2 : Nat), (3 : Nat)), 2))
+      (es1 := []) (es2 := [.e1])
+      (Crash.Step.recoverStart (S := store) (C := slowCrash) rfl)
+      (.cons (S := store.withCrash slowCrash) (s2 := .recovering (((2 : Nat), (3 : Nat)), 1))
+        (es1 := []) (es2 := [.e1])
+        (Crash.Step.recoverStep (S := store) (C := slowCrash) ⟨1, rfl, rfl, rfl⟩)
+        (.cons (S := store.withCrash slowCrash)
+          (s2 := .recovering (((2 : Nat), (3 : Nat)), 0)) (es1 := []) (es2 := [.e1])
+          (Crash.Step.recoverStep (S := store) (C := slowCrash) ⟨0, rfl, rfl, rfl⟩)
+          (.single (S := store.withCrash slowCrash)
+            (Crash.Step.recoverDone (S := store) (C := slowCrash) ⟨rfl, rfl, rfl⟩))
+          rfl) rfl) rfl
+  have hR : (SimUp.withCrash _ slowWalCrashSim).R (.inr (.inl ()))
+      (.down ((2 : Nat), (3 : Nat))) (.down (5 : Nat)) :=
+    .down ⟨((2 : Nat), (3 : Nat)), rfl, rfl⟩
+  obtain ⟨_, s2', h, hR'⟩ := (SimUp.withCrash _ slowWalCrashSim).steps hR hsteps
+  cases hR' with
+  | up hup =>
+    obtain ⟨_, h1, h2⟩ := hup
+    subst h1 h2
+    exact h
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.slow_crash_refines' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms slow_crash_refines
+
+def epochStore : Store where
+  St := Nat × Nat
+  init _ s := s = (0, 0)
+  step s es s' := es = [] ∧ s' = (s.1, s.2 + 1)
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+@[reducible] def epochCrash : CrashModel epochStore.St Obs where
+  Disk := Nat
+  Rec := Nat
+  crash s d := d = s.1
+  recoverStart d r := r = d + 1
+  recoverStep _ _ _ := False
+  recoverCrash r d := d = r
+  recoverDone r es s := r ≠ 0 ∧ es = [.e1] ∧ s = (r, 0)
+
+theorem epochStore_reach_epoch {s : epochStore.St} (h : epochStore.Reach s) : s.1 = 0 := by
+  induction h with
+  | init _ hinit =>
+    cases hinit
+    rfl
+  | step _ hstep ih =>
+    obtain ⟨_, hs⟩ := hstep
+    subst hs
+    exact ih
+  | afterCall _ hcall _ _ => exact hcall.elim
+
+theorem epoch_recovery_leaves_crash_free_reach :
+    ¬ ∀ r es s, epochCrash.recoverDone r es s → epochStore.Reach s := fun h =>
+  Nat.succ_ne_zero 0 (epochStore_reach_epoch (h 1 [.e1] (1, 0) ⟨Nat.succ_ne_zero 0, rfl, rfl⟩))
+
+theorem epoch_recovery_not_everywhere_live : ¬ ∀ r, epochCrash.RecEnabled r := fun h => by
+  rcases h 0 with ⟨_, _, h⟩ | ⟨_, _, h, _⟩
+  · exact h
+  · exact h rfl
+
+def epochInv : CrashInvariant epochStore epochCrash where
+  up _ := True
+  down _ := True
+  recovering r := r ≠ 0
+  init_inv _ _ _ _ := True.intro
+  step_inv _ _ _ _ _ := True.intro
+  after_call_inv _ _ _ _ _ _ _ _ _ := True.intro
+  crash_inv _ _ _ _ _ := True.intro
+  recover_start_inv d r _ h := by
+    cases h
+    exact Nat.succ_ne_zero d
+  recover_step_inv _ _ _ _ h := h.elim
+  recover_crash_inv _ _ _ _ _ := True.intro
+  recover_done_inv _ _ _ _ _ := True.intro
+
+theorem epochStore_enabled (s : epochStore.St) : epochStore.Enabled s :=
+  .inl ⟨[], (s.1, s.2 + 1), rfl, rfl⟩
+
+theorem epochCrash_live (r : epochCrash.Rec) (hr : r ≠ 0) : epochCrash.RecEnabled r :=
+  .inr ⟨[.e1], (r, 0), hr, rfl, rfl⟩
+
+theorem epoch_withCrash_total : (epochStore.withCrash epochCrash).Total :=
+  Sem.withCrash_total_reach (fun _ _ => ⟨(0, 0), rfl⟩) (fun s _ => epochStore_enabled s)
+    (fun _ _ q => q.elim) (fun d _ => ⟨d + 1, rfl⟩)
+    (fun r h => epochCrash_live r (epochInv.reach h))
+
+theorem epoch_crash_refines :
+    Refines (epochStore.withCrash epochCrash) (epochStore.withCrash epochCrash) :=
+  Refines.withCrash_reach (fun _ _ => ⟨(0, 0), rfl⟩) (fun _ h => h) (SimUp.refl epochStore)
+    (CrashSim.refl epochCrash) (fun s _ => epochStore_enabled s) (fun _ _ q => q.elim)
+    (fun d _ => ⟨d + 1, rfl⟩) (fun r h => epochCrash_live r (epochInv.reach h))
+
+theorem epoch_crash_refines_inv :
+    Refines (epochStore.withCrash epochCrash) (epochStore.withCrash epochCrash) :=
+  Refines.withCrash_inv epochInv (fun _ _ => ⟨(0, 0), rfl⟩) (fun _ h => h)
+    (SimUp.refl epochStore) (CrashSim.refl epochCrash) (fun s _ => epochStore_enabled s)
+    (fun _ _ q => q.elim) (fun d _ => ⟨d + 1, rfl⟩) epochCrash_live
+
+theorem epoch_visible_crash_refines :
+    Refines (epochStore.withVisibleCrash epochCrash) (epochStore.withVisibleCrash epochCrash) :=
+  Refines.withVisibleCrash epoch_withCrash_total (fun _ h => h) (SimUp.refl epochStore)
+    (CrashSim.refl epochCrash)
+
+theorem epoch_bumped_reachable :
+    (epochStore.withCrash epochCrash).Reach (.up ((1 : Nat), (0 : Nat))) :=
+  .step (.step (.step (.init (q := ()) True.intro ⟨(0, 0), rfl, rfl⟩)
+    (Crash.Step.crash (S := epochStore) (C := epochCrash) (d := (0 : Nat))
+      (epochStore_enabled (0, 0)) rfl))
+    (Crash.Step.recoverStart (S := epochStore) (C := epochCrash) (r := (1 : Nat)) rfl))
+    (Crash.Step.recoverDone (S := epochStore) (C := epochCrash) (es := [.e1])
+      ⟨Nat.succ_ne_zero 0, rfl, rfl⟩)
+
+theorem epoch_bumped_not_crash_free : ¬ epochStore.Reach ((1 : Nat), (0 : Nat)) := fun h =>
+  Nat.succ_ne_zero 0 (epochStore_reach_epoch h)
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.epoch_crash_refines' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms epoch_crash_refines
+
+inductive DurEv where
+  | ack
+  | saw (durable : Bool)
+  deriving DecidableEq, Repr
+
+abbrev DurStore := Sem Iface.empty unitIface DurEv
+
+def syncedStore : DurStore where
+  St := Bool
+  init _ s := s = false
+  step s es s' := (s = false ∧ es = [.ack] ∧ s' = true) ∨ (s = true ∧ es = [] ∧ s' = true)
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def syncedCrash : CrashModel syncedStore.St DurEv :=
+  .atomic Bool (fun s d => d = s) (fun d es s => es = [.saw d] ∧ s = d)
+
+def unsyncedStore : DurStore where
+  St := Bool × Bool
+  init _ s := s = (false, false)
+  step s es s' := (s = (false, false) ∧ es = [.ack] ∧ s' = (true, false)) ∨
+    (s.1 = true ∧ es = [] ∧ s' = (true, true))
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def unsyncedCrash : CrashModel unsyncedStore.St DurEv :=
+  .atomic Bool (fun s d => d = s.2) (fun d es s => es = [.saw d] ∧ s = (d, d))
+
+theorem unsynced_ack_lost :
+    (unsyncedStore.withVisibleCrash unsyncedCrash).Steps (.up (false, false))
+      [.inl .ack, .inr .crash, .inl (.saw false)] (.up (false, false)) :=
+  .cons (S := unsyncedStore.withVisibleCrash unsyncedCrash) (s2 := .up (true, false))
+    (es1 := [.inl .ack]) (es2 := [.inr .crash, .inl (.saw false)])
+    (Crash.VStep.run (S := unsyncedStore) (C := unsyncedCrash) (es := [.ack])
+      (.inl ⟨rfl, rfl, rfl⟩) rfl)
+    (.cons (S := unsyncedStore.withVisibleCrash unsyncedCrash) (s2 := .down false)
+      (es1 := [.inr .crash]) (es2 := [.inl (.saw false)])
+      (Crash.VStep.crash (S := unsyncedStore) (C := unsyncedCrash) (s := (true, false))
+        (.inl ⟨[], (true, true), .inr ⟨rfl, rfl, rfl⟩⟩) rfl)
+      (.cons (S := unsyncedStore.withVisibleCrash unsyncedCrash) (s2 := .recovering false)
+        (es1 := []) (es2 := [.inl (.saw false)])
+        (Crash.VStep.recoverStart (S := unsyncedStore) (C := unsyncedCrash) rfl)
+        (.single (S := unsyncedStore.withVisibleCrash unsyncedCrash)
+          (Crash.VStep.recoverDone (S := unsyncedStore) (C := unsyncedCrash)
+            (es := [.saw false]) ⟨rfl, rfl⟩ rfl)) rfl) rfl) rfl
+
+theorem unsynced_ack_lost_silent :
+    (unsyncedStore.withCrash unsyncedCrash).Steps (.up (false, false))
+      [.ack, .saw false] (.up (false, false)) :=
+  Sem.withVisibleCrash_steps_erase unsynced_ack_lost
+
+def syncedDurable : Crash.St syncedStore syncedCrash → Prop
+  | .up s => s = true
+  | .down d => d = true
+  | .recovering r => r = true
+
+theorem synced_durable_step {s s' : Crash.St syncedStore syncedCrash}
+    {ves : List (DurEv ⊕ CrashEv)} (h : Crash.VStep syncedStore syncedCrash s ves s')
+    (hs : syncedDurable s) : syncedDurable s' ∧ Sum.inl (DurEv.saw false) ∉ ves := by
+  cases h with
+  | @run s0 s1 es ves hstep hv =>
+    have hs : s0 = true := hs
+    rcases hstep with ⟨a, _, _⟩ | ⟨_, b, c⟩
+    · rw [hs] at a
+      cases a
+    · subst b c hv
+      exact ⟨rfl, by simp⟩
+  | @crash s0 d hen hc =>
+    have hs : s0 = true := hs
+    have hc : d = s0 := hc
+    exact ⟨hc.trans hs, by simp⟩
+  | @recoverStart d r hstart =>
+    have hs : d = true := hs
+    have hstart : r = d := hstart
+    exact ⟨hstart.trans hs, by simp⟩
+  | recoverStep hstep _ => exact hstep.elim
+  | @recoverCrash r d hen hc =>
+    have hs : r = true := hs
+    have hc : d = r := hc
+    exact ⟨hc.trans hs, by simp⟩
+  | @recoverDone r es ves s0 hdone hv =>
+    have hs : r = true := hs
+    obtain ⟨he, hd⟩ := hdone
+    subst he hv hs
+    exact ⟨hd, by simp⟩
+
+theorem synced_durable_steps {s s' : (syncedStore.withVisibleCrash syncedCrash).St}
+    {ves : List (DurEv ⊕ CrashEv)}
+    (h : (syncedStore.withVisibleCrash syncedCrash).Steps s ves s') (hs : syncedDurable s) :
+    Sum.inl (DurEv.saw false) ∉ ves := by
+  induction h with
+  | refl s => simp
+  | cons h1 _ he ih =>
+    obtain ⟨hs', hn⟩ := synced_durable_step h1 hs
+    subst he
+    intro hm
+    rcases List.mem_append.mp hm with hm | hm
+    · exact hn hm
+    · exact ih hs' hm
+
+theorem synced_never_loses_ack_from {s s' : (syncedStore.withVisibleCrash syncedCrash).St}
+    {ves : List (DurEv ⊕ CrashEv)}
+    (h : (syncedStore.withVisibleCrash syncedCrash).Steps s ves s') (hs : s = .up false)
+    (hv : ves = [.inl .ack, .inr .crash, .inl (.saw false)]) : False := by
+  cases h with
+  | refl => cases hv
+  | cons h1 hrest he =>
+    subst hs hv
+    cases h1 with
+    | run hstep hv =>
+      rcases hstep with ⟨_, b, c⟩ | ⟨a, _, _⟩
+      · subst b c hv
+        simp at he
+        subst he
+        exact synced_durable_steps hrest rfl (by simp)
+      · cases a
+    | crash hen hc => simp at he
+
+theorem synced_never_loses_ack {s' : (syncedStore.withVisibleCrash syncedCrash).St} :
+    ¬ (syncedStore.withVisibleCrash syncedCrash).Steps (.up false)
+      [.inl .ack, .inr .crash, .inl (.saw false)] s' :=
+  fun h => synced_never_loses_ack_from h rfl rfl
+
+theorem unsynced_visible_crash_not_refined :
+    ¬ Refines (unsyncedStore.withVisibleCrash unsyncedCrash)
+      (syncedStore.withVisibleCrash syncedCrash) := fun h => by
+  obtain ⟨sim⟩ := h.sim
+  obtain ⟨i, s2, hinit, hR⟩ :=
+    sim.init_sim () (.up (false, false)) ⟨(false, false), rfl, rfl⟩
+  obtain ⟨s0, hs0, rfl⟩ := hinit
+  cases hs0
+  obtain ⟨_, s2', hsteps, _⟩ := sim.steps hR unsynced_ack_lost
+  exact synced_never_loses_ack hsteps
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.unsynced_visible_crash_not_refined' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms unsynced_visible_crash_not_refined
+
+theorem synced_visible_crash_refines :
+    Refines (syncedStore.withVisibleCrash syncedCrash)
+      (syncedStore.withVisibleCrash syncedCrash) :=
+  Refines.withVisibleCrash
+    (Sem.withCrash_total_reach (fun _ _ => ⟨false, rfl⟩)
+      (fun s _ => by
+        cases s with
+        | false => exact .inl ⟨[.ack], true, .inl ⟨rfl, rfl, rfl⟩⟩
+        | true => exact .inl ⟨[], true, .inr ⟨rfl, rfl, rfl⟩⟩)
+      (fun _ _ q => q.elim) (fun d _ => ⟨d, rfl⟩)
+      (fun r _ => .inr ⟨[.saw r], r, rfl, rfl⟩))
+    (fun _ h => h) (SimUp.refl syncedStore) (CrashSim.refl syncedCrash)
+
+def forgetful : DurStore where
+  St := Bool
+  init _ s := s = false
+  step s es s' := (s = false ∧ es = [.ack] ∧ s' = true) ∨ (s = true ∧ es = [] ∧ s' = true) ∨
+    (s = true ∧ es = [] ∧ s' = false)
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def amnesia : CrashModel Bool DurEv :=
+  .atomic Unit (fun _ _ => True) (fun _ es s => es = [] ∧ s = false)
+
+theorem syncedStore_enabled (s : syncedStore.St) : syncedStore.Enabled s := by
+  cases s with
+  | false => exact .inl ⟨[.ack], true, .inl ⟨rfl, rfl, rfl⟩⟩
+  | true => exact .inl ⟨[], true, .inr ⟨rfl, rfl, rfl⟩⟩
+
+theorem forgetful_enabled (s : forgetful.St) : forgetful.Enabled s := by
+  cases s with
+  | false => exact .inl ⟨[.ack], true, .inl ⟨rfl, rfl, rfl⟩⟩
+  | true => exact .inl ⟨[], true, .inr (.inl ⟨rfl, rfl, rfl⟩)⟩
+
+theorem amnesia_live (r : Unit) : (amnesia : CrashModel syncedStore.St DurEv).RecEnabled r :=
+  .inr ⟨[], false, rfl, rfl⟩
+
+theorem forgetful_withCrash_total : (forgetful.withCrash amnesia).Total :=
+  Sem.withCrash_total_reach (fun _ _ => ⟨false, rfl⟩) (fun s _ => forgetful_enabled s)
+    (fun _ _ q => q.elim) (fun d _ => ⟨d, rfl⟩) (fun _ _ => .inr ⟨[], false, rfl, rfl⟩)
+
+theorem synced_amnesia_forgets :
+    (syncedStore.withCrash amnesia).Plus (.up true) [] (.up false) :=
+  .cons (S := syncedStore.withCrash amnesia) (s2 := .down ()) (es1 := []) (es2 := [])
+    (Crash.Step.crash (S := syncedStore) (C := amnesia) (syncedStore_enabled true) True.intro)
+    (.cons (S := syncedStore.withCrash amnesia) (s2 := .recovering ()) (es1 := []) (es2 := [])
+      (Crash.Step.recoverStart (S := syncedStore) (C := amnesia) rfl)
+      (.single (S := syncedStore.withCrash amnesia)
+        (Crash.Step.recoverDone (S := syncedStore) (C := amnesia) ⟨rfl, rfl⟩)) rfl) rfl
+
+def forgetfulSilentSim : SimUp (forgetful.withCrash amnesia) (syncedStore.withCrash amnesia) :=
+  .ofClosed (fun s1 s2 => s2 = s1)
+    (fun _ s1 h => ⟨s1, h, rfl⟩)
+    (fun s1 es s1' s2 hR hs => by
+      cases hs with
+      | run hstep =>
+        subst hR
+        rcases hstep with h | h | ⟨a, b, c⟩
+        · exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+            (Crash.Step.run (S := syncedStore) (C := amnesia) (.inl h)), rfl⟩
+        · exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+            (Crash.Step.run (S := syncedStore) (C := amnesia) (.inr h)), rfl⟩
+        · subst a b c
+          exact ⟨_, synced_amnesia_forgets, rfl⟩
+      | crash _ hc =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.crash (S := syncedStore) (C := amnesia) (syncedStore_enabled _) hc), rfl⟩
+      | recoverStart h =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.recoverStart (S := syncedStore) (C := amnesia) h), rfl⟩
+      | recoverStep h => exact h.elim
+      | recoverCrash _ h =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.recoverCrash (S := syncedStore) (C := amnesia) (amnesia_live _) h), rfl⟩
+      | recoverDone h =>
+        subst hR
+        exact ⟨_, .single (S := syncedStore.withCrash amnesia)
+          (Crash.Step.recoverDone (S := syncedStore) (C := amnesia) h), rfl⟩)
+    (fun s1 es k s1' s2 _ ht => by
+      cases ht with
+      | ret h => cases h with | mk h => exact h.elim
+      | abort h => cases h with | mk h => exact h.elim
+      | call h => cases h with | mk h => exact h.elim)
+
+theorem forgetful_silent_crash_refines :
+    Refines (forgetful.withCrash amnesia) (syncedStore.withCrash amnesia) :=
+  ⟨forgetful_withCrash_total, fun _ h => h, ⟨forgetfulSilentSim⟩⟩
+
+theorem forgetful_double_ack :
+    (forgetful.withVisibleCrash amnesia).Steps (.up false) [.inl .ack, .inl .ack] (.up true) :=
+  .cons (S := forgetful.withVisibleCrash amnesia) (s2 := .up true)
+    (es1 := [.inl .ack]) (es2 := [.inl .ack])
+    (Crash.VStep.run (S := forgetful) (C := amnesia) (es := [.ack]) (.inl ⟨rfl, rfl, rfl⟩) rfl)
+    (.cons (S := forgetful.withVisibleCrash amnesia) (s2 := .up false)
+      (es1 := []) (es2 := [.inl .ack])
+      (Crash.VStep.run (S := forgetful) (C := amnesia) (es := [])
+        (.inr (.inr ⟨rfl, rfl, rfl⟩)) rfl)
+      (.single (S := forgetful.withVisibleCrash amnesia)
+        (Crash.VStep.run (S := forgetful) (C := amnesia) (es := [.ack])
+          (.inl ⟨rfl, rfl, rfl⟩) rfl)) rfl) rfl
+
+theorem forgetful_double_ack_silent :
+    (forgetful.withCrash amnesia).Steps (.up false) [.ack, .ack] (.up true) :=
+  Sem.withVisibleCrash_steps_erase forgetful_double_ack
+
+theorem synced_acked_quiet {s s' : (syncedStore.withVisibleCrash amnesia).St}
+    {ves : List (DurEv ⊕ CrashEv)}
+    (h : (syncedStore.withVisibleCrash amnesia).Steps s ves s') (hs : s = .up true)
+    (hc : Sum.inr CrashEv.crash ∉ ves) : ves = [] := by
+  induction h with
+  | refl s => rfl
+  | cons h1 _ he ih =>
+    subst hs he
+    cases h1 with
+    | run hstep hv =>
+      rcases hstep with ⟨a, _, _⟩ | ⟨_, b, c⟩
+      · cases a
+      · subst b c hv
+        exact ih rfl (fun hm => hc (List.mem_append.mpr (.inr hm)))
+    | crash _ _ => exact (hc (List.mem_append.mpr (.inl (List.mem_singleton.mpr rfl)))).elim
+
+theorem synced_no_double_ack_from {s s' : (syncedStore.withVisibleCrash amnesia).St}
+    {ves : List (DurEv ⊕ CrashEv)}
+    (h : (syncedStore.withVisibleCrash amnesia).Steps s ves s') (hs : s = .up false)
+    (hv : ves = [.inl .ack, .inl .ack]) : False := by
+  cases h with
+  | refl => cases hv
+  | cons h1 hrest he =>
+    subst hs hv
+    cases h1 with
+    | run hstep hv =>
+      rcases hstep with ⟨_, b, c⟩ | ⟨a, _, _⟩
+      · subst b c hv
+        simp at he
+        subst he
+        have := synced_acked_quiet hrest rfl (by simp)
+        simp at this
+      · cases a
+    | crash hen hc => simp at he
+
+theorem synced_no_double_ack {s' : (syncedStore.withVisibleCrash amnesia).St} :
+    ¬ (syncedStore.withVisibleCrash amnesia).Steps (.up false) [.inl .ack, .inl .ack] s' :=
+  fun h => synced_no_double_ack_from h rfl rfl
+
+theorem forgetful_visible_crash_not_refined :
+    ¬ Refines (forgetful.withVisibleCrash amnesia) (syncedStore.withVisibleCrash amnesia) :=
+  fun h => by
+    obtain ⟨sim⟩ := h.sim
+    obtain ⟨i, s2, hinit, hR⟩ := sim.init_sim () (.up false) ⟨false, rfl, rfl⟩
+    obtain ⟨s0, hs0, rfl⟩ := hinit
+    cases hs0
+    obtain ⟨_, s2', hsteps, _⟩ := sim.steps hR forgetful_double_ack
+    exact synced_no_double_ack hsteps
+
+theorem synced_amnesia_double_ack_silent :
+    ∃ s', (syncedStore.withCrash amnesia).Steps (.up false) [.ack, .ack] s' := by
+  obtain ⟨_, s', h, _⟩ := forgetfulSilentSim.steps (i := ()) (s2 := .up false) rfl
+    forgetful_double_ack_silent
+  exact ⟨s', h⟩
+
+theorem synced_crash_refines_by_erasure :
+    Refines (syncedStore.withCrash syncedCrash) (syncedStore.withCrash syncedCrash) :=
+  synced_visible_crash_refines.eraseCrash
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.forgetful_silent_crash_refines' does not depend on any axioms
+-/
+#guard_msgs in
+#print axioms forgetful_silent_crash_refines
+
+/--
+info: 'KayoPrelude.Tests.M1Tests.forgetful_visible_crash_not_refined' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms forgetful_visible_crash_not_refined
 
 def bottom (E F : Iface) (Ev : Type) : Sem E F Ev where
   St := Empty

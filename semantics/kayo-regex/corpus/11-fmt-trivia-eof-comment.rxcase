@@ -1,0 +1,13 @@
+// Formatter trivia & directives: trailing comments, blank lines, dirty smashed pair, fmt-off/on own-line & trailing, fmt-on before comment, and EOF comment.
+check "a" "a" // trailing comment
+
+check  "b"  "b" check "c" "c"
+// kayo-fmt: off
+check   "d"   "d"
+// kayo-fmt: on
+// comment immediately after fmt-on
+check "e" "e" // kayo-fmt: off
+check   "f"   "f"
+// kayo-fmt: on
+check "g" "g"
+// eof comment

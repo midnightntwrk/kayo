@@ -1,0 +1,12 @@
+#run M #explicit () {
+r{}(s{}(a{}()), s{}(a{}()))
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol s{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol r{}(S{}, S{}) : S{} [function{}()]
+  axiom{R} \equals{S{}, R}(r{}(X:S{}, Y:S{}), a{}()) []
+endmodule []

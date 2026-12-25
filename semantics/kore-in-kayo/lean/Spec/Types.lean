@@ -778,6 +778,18 @@ def MAX_MADE : Int :=
   | .ok v => v
   | .refused _ => default
 
+def WIDE_LE : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (0 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def WIDE_BE : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (1 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
 def FLOAT : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "FLOAT.Float") : KayoRes String) with
@@ -916,18 +928,6 @@ def KVAR : String :=
   | .ok v => v
   | .refused _ => default
 
-def WIDE_LE : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (0 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def WIDE_BE : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (1 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
 def T764 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t764-array-sort") : KayoRes String) with
@@ -1033,12 +1033,6 @@ def POINT_CITED : Int :=
 def POINT_SILENT : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (2 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def POINT_VALUE_SILENT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (3 : Int)) : KayoRes Int) with
   | .ok v => v
   | .refused _ => default
 

@@ -1,0 +1,356 @@
+pub struct PendingWrite {
+    id: U64,
+    key: Str,
+    op: Option<Bytes>,
+}
+
+pub enum SyncScope {
+    All,
+    Key(Str),
+}
+
+pub struct KvFault {
+    keep_mask: U64,
+}
+
+const MASK_BITS: U64 = 64;
+
+const MAX_EXACT_FAULTS: U64 = 1024;
+
+pub fn apply_write(d: Map<Str, Bytes>, w: PendingWrite) -> Map<Str, Bytes> {
+    match w.op {
+        Option::Some(v) => Map::insert(d, w.key, v),
+        Option::None => Map::remove(d, w.key),
+    }
+}
+
+pub fn apply_all(d: Map<Str, Bytes>, p: List<PendingWrite>) -> Map<Str, Bytes> {
+    List::fold(p, d, |acc, w| apply_write(acc, w))
+}
+
+pub fn in_scope(scope: SyncScope, w: PendingWrite) -> Bool {
+    match scope {
+        SyncScope::All => true,
+        SyncScope::Key(k) => w.key == k,
+    }
+}
+
+pub fn apply_scope(d: Map<Str, Bytes>, p: List<PendingWrite>, scope: SyncScope) -> Map<Str, Bytes> {
+    apply_all(d, List::filter(p, |w| in_scope(scope, w)))
+}
+
+pub fn drop_scope(p: List<PendingWrite>, scope: SyncScope) -> List<PendingWrite> {
+    List::filter(p, |w| !in_scope(scope, w))
+}
+
+pub fn mask_keeps(mask: U64, idx: U64) -> Bool {
+    idx < MASK_BITS && ((mask >> idx) & 1) == 1
+}
+
+pub fn apply_mask(d: Map<Str, Bytes>, p: List<PendingWrite>, mask: U64) -> Map<Str, Bytes> {
+    let (kept, _) = List::fold(p, (d, 0), |st, w| {
+        let (acc, idx) = st;
+        (if mask_keeps(mask, idx) {
+            apply_write(acc, w)
+        } else {
+            acc
+        }, idx + 1)
+    });
+    kept
+}
+
+fn survivors_by_key(p: List<PendingWrite>) -> Map<Str, List<U64>> {
+    let (groups, _) = List::fold(p, (Map::empty(), 0), |st, w| {
+        let (acc, idx) = st;
+        (Map::insert(acc, w.key, List::push(Map::get_or(acc, w.key, [0]), 1 << idx)), idx + 1)
+    });
+    groups
+}
+
+fn capped_fault_count(groups: Map<Str, List<U64>>) -> U64 {
+    List::fold(Map::entries(groups), 1, |acc, entry| {
+        let (_, choices) = entry;
+        if acc > MAX_EXACT_FAULTS {
+            acc
+        } else {
+            acc * List::len(choices)
+        }
+    })
+}
+
+fn exact_masks(groups: Map<Str, List<U64>>) -> List<U64> {
+    List::fold(Map::entries(groups), [0], |masks, entry| {
+        let (_, choices) = entry;
+        List::fold(choices, [], |acc, bit| acc ++ List::map(masks, |m| m | bit))
+    })
+}
+
+fn canonical_mask(p: List<PendingWrite>, mask: U64) -> U64 {
+    let (last_kept, _) = List::fold(p, (Map::empty(), 0), |st, w| {
+        let (acc, idx) = st;
+        (if mask_keeps(mask, idx) {
+            Map::insert(acc, w.key, 1 << idx)
+        } else {
+            acc
+        }, idx + 1)
+    });
+    List::fold(Map::entries(last_kept), 0, |acc, entry| {
+        let (_, bit) = entry;
+        acc | bit
+    })
+}
+
+fn bounded_masks(p: List<PendingWrite>) -> List<U64> {
+    let (bits, all) = List::fold(p, ([], 0), |st, _w| {
+        let (acc, seen) = st;
+        let bit = 1 << List::len(acc);
+        (List::push(acc, bit), seen | bit)
+    });
+    let (prefixes, _) = List::fold(bits, ([0], 0), |st, bit| {
+        let (acc, seen) = st;
+        (List::push(acc, seen | bit), seen | bit)
+    });
+    let raw = prefixes ++ bits ++ List::map(bits, |bit| all - bit);
+    let (masks, _) = List::fold(raw, ([], Set::empty()), |st, m| {
+        let (acc, seen) = st;
+        let c = canonical_mask(p, m);
+        if Set::contains(seen, c) {
+            (acc, seen)
+        } else {
+            (List::push(acc, c), Set::insert(seen, c))
+        }
+    });
+    masks
+}
+
+pub fn fits_mask(p: List<PendingWrite>) -> Bool {
+    List::len(p) <= MASK_BITS
+}
+
+pub fn lists_every_fault(p: List<PendingWrite>) -> Bool {
+    fits_mask(p) && capped_fault_count(survivors_by_key(p)) <= MAX_EXACT_FAULTS
+}
+
+pub fn lww_faults(p: List<PendingWrite>) -> List<KvFault> {
+    let masks = if lists_every_fault(p) {
+        exact_masks(survivors_by_key(p))
+    } else {
+        bounded_masks(List::take(p, MASK_BITS))
+    };
+    List::map(masks, |m| new KvFault { keep_mask: m })
+}
+
+pub machine KvDisk {
+    tapes {
+        durable: Map<Str, Bytes>,
+        pending: List<PendingWrite>,
+        next_id: U64,
+    }
+
+    rule put(k: Str, v: Bytes) -> U64 {
+        pending: p => List::push(p, new PendingWrite { id: nid, key: k, op: Option::Some(v) }),
+        next_id: nid => nid + 1,
+    } where {
+        nid
+    }
+
+    rule del(k: Str) -> U64 {
+        pending: p => List::push(p, new PendingWrite { id: nid, key: k, op: Option::None }),
+        next_id: nid => nid + 1,
+    } where {
+        nid
+    }
+
+    rule get(k: Str) -> Option<Bytes> {
+        durable: d,
+        pending: p,
+    } where {
+        Map::get(apply_all(d, p), k)
+    }
+
+    rule sync(scope: SyncScope) {
+        durable: d => apply_scope(d, p, scope),
+        pending: p => drop_scope(p, scope),
+    }
+
+    rule sync_all() {
+        durable: d => apply_all(d, p),
+        pending: p => [],
+    }
+
+    rule crash_faults() -> List<KvFault> {
+        pending: p,
+    } where {
+        lww_faults(p)
+    }
+
+    rule power_loss(fault: KvFault) {
+        durable: d => apply_mask(d, p, fault.keep_mask),
+        pending: p => [],
+    } where {
+        requires fits_mask(p);
+    }
+}
+
+fn byte(b: U8) -> Bytes {
+    Bytes::from_list([b])
+}
+
+fn writes_to(keys: List<Str>) -> List<PendingWrite> {
+    List::fold(keys, [], |acc, k| {
+        let id = List::len(acc);
+        List::push(acc, new PendingWrite { id: id, key: k, op: Option::Some(byte(U64::to_u8(id))) })
+    })
+}
+
+fn numbered_keys(n: U64) -> List<Str> {
+    let digits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let all = List::fold(digits, [], |acc, tens| {
+        acc ++ List::map(digits, |ones| "k" ++ U64::to_str(tens * 10 + ones))
+    });
+    List::take(all, n)
+}
+
+fn masks_of(p: List<PendingWrite>) -> List<U64> {
+    List::map(lww_faults(p), |f| f.keep_mask)
+}
+
+fn mask_set(p: List<PendingWrite>) -> Set<U64> {
+    List::fold(masks_of(p), Set::empty(), |acc, m| Set::insert(acc, m))
+}
+
+fn images(p: List<PendingWrite>, masks: List<U64>) -> Map<List<(Str, Bytes)>, Bool> {
+    let base = Map::insert(Map::empty(), "a", byte(200));
+    List::fold(masks, Map::empty(), |acc, m| {
+        Map::insert(acc, Map::entries(apply_mask(base, p, m)), true)
+    })
+}
+
+fn every_subset(p: List<PendingWrite>) -> List<U64> {
+    List::fold(p, [0], |acc, _w| {
+        let bit = List::len(acc);
+        acc ++ List::map(acc, |m| m | bit)
+    })
+}
+
+fn covers_every_image_once(p: List<PendingWrite>) -> Bool {
+    let masks = masks_of(p);
+    let found = images(p, masks);
+    found == images(p, every_subset(p)) && List::len(Map::entries(found)) == List::len(masks)
+}
+
+machine DiskClient {
+    tapes {
+        disk: KvDisk,
+        seen: Option<Bytes>,
+        faults: List<KvFault>,
+    }
+
+    rule observe(k: Str) {
+        disk: d => d2,
+        seen: _ => v,
+        faults: _ => fs,
+    } where {
+        let (d1, v) = d.get(k);
+        let (d2, fs) = d1.crash_faults();
+    }
+}
+
+test distinct_keys_enumerate_every_subset {
+    let p = writes_to(["a", "b", "c", "d"]);
+    let masks = mask_set(p);
+    assert(List::len(masks_of(p)) == 16);
+    assert(Set::contains(masks, 0));
+    assert(Set::contains(masks, 9));
+    assert(Set::contains(masks, 10));
+    assert(Set::contains(masks, 12));
+    assert(Set::contains(masks, 15));
+    assert(covers_every_image_once(p));
+    masks_of(p)
+}
+
+test same_key_keeps_only_the_last_survivor {
+    let three = writes_to(["a", "a", "a"]);
+    assert(masks_of(three) == [0, 1, 2, 4]);
+    assert(covers_every_image_once(three));
+    assert(List::len(masks_of(writes_to(["a", "a", "a", "a", "a", "a", "a", "a"]))) == 9);
+    assert(masks_of([]) == [0]);
+    masks_of(three)
+}
+
+test mixed_keys_multiply_per_key_outcomes {
+    let p = writes_to(["wal", "data", "wal", "data", "wal"]);
+    assert(List::len(masks_of(p)) == 12);
+    assert(covers_every_image_once(p));
+    let with_delete = List::push(writes_to(["b", "b"]), new PendingWrite { id: 2, key: "a", op: Option::None });
+    assert(List::len(masks_of(with_delete)) == 6);
+    assert(covers_every_image_once(with_delete))
+}
+
+test large_products_fall_back_to_bounded_masks {
+    let ten = masks_of(writes_to(numbered_keys(10)));
+    let eleven = writes_to(numbered_keys(11));
+    let bounded = mask_set(eleven);
+    assert(List::len(ten) == 1024);
+    assert(lists_every_fault(writes_to(numbered_keys(10))));
+    assert(!lists_every_fault(eleven));
+    assert(List::len(masks_of(eleven)) == 32);
+    assert(Set::contains(bounded, 0));
+    assert(Set::contains(bounded, 7));
+    assert(Set::contains(bounded, 1024));
+    assert(Set::contains(bounded, 2046));
+    assert(Set::contains(bounded, 2047));
+    (List::len(ten), List::len(masks_of(eleven)))
+}
+
+test writes_beyond_the_mask_width_are_lost {
+    let p = writes_to(numbered_keys(70));
+    let all = apply_mask(Map::empty(), p, 18446744073709551615);
+    assert(!fits_mask(p) && !lists_every_fault(p));
+    assert(fits_mask(List::take(p, 64)) && !fits_mask(List::take(p, 65)));
+    assert(List::len(masks_of(p)) == 191);
+    assert(List::len(Map::entries(all)) == 64);
+    assert(!Map::contains(all, "k64"))
+}
+
+test scoped_sync_persists_only_its_key {
+    let t = KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }).put("wal", byte(1)).put("data", byte(2)).sync(SyncScope::Key("wal"));
+    let disk = t.last.tapes;
+    assert(disk.durable == Map::insert(Map::empty(), "wal", byte(1)));
+    assert(disk.pending == [new PendingWrite { id: 1, key: "data", op: Option::Some(byte(2)) }]);
+    let all = t.sync(SyncScope::All).last.tapes;
+    assert(Map::get(all.durable, "data") == Option::Some(byte(2)));
+    assert(all.pending == []);
+    disk
+}
+
+test sync_all_flushes_everything {
+    let disk = KvDisk::init({ durable: Map::insert(Map::empty(), "old", byte(9)), pending: [], next_id: 0 }).put("a", byte(1)).put("a", byte(2)).put("b", byte(3)).del("old").sync_all().last.tapes;
+    assert(disk.durable == Map::insert(Map::insert(Map::empty(), "a", byte(2)), "b", byte(3)));
+    assert(disk.pending == []);
+    assert(disk.next_id == 4);
+    disk
+}
+
+test power_loss_keeps_synced_and_selected_writes {
+    let disk = KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }).put("synced", byte(1)).sync_all().put("lost", byte(2)).put("kept", byte(3)).del("synced").power_loss(new KvFault { keep_mask: 2 }).last.tapes;
+    assert(disk.durable == Map::insert(Map::insert(Map::empty(), "synced", byte(1)), "kept", byte(3)));
+    assert(disk.pending == []);
+    disk
+}
+
+test reads_overlay_pending_and_faults_follow_pending {
+    let pending = writes_to(["a", "a"]);
+    let durable = Map::insert(Map::insert(Map::empty(), "a", byte(7)), "b", byte(8));
+    let client = DiskClient::init({
+        disk: KvDisk::init({ durable: durable, pending: pending, next_id: 2 }),
+        seen: Option::None,
+        faults: [],
+    });
+    let a = client.observe("a").last.tapes;
+    assert(a.seen == Option::Some(byte(1)));
+    assert(a.faults == lww_faults(pending));
+    assert(a.disk.pending == pending);
+    assert(client.observe("b").last.tapes.seen == Option::Some(byte(8)));
+    assert(client.observe("c").last.tapes.seen == Option::None)
+}

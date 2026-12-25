@@ -4,8 +4,10 @@ public import Spec.BuiltinsBytesEqns
 public import Spec.BuiltinsCollEqns
 public import Spec.BuiltinsFloatEqns
 public import Spec.BuiltinsIntEqns
+public import Spec.BuiltinsRangemapEqns
 public import Spec.BuiltinsScalarEqns
 public import Spec.BuiltinsTextEqns
+public import Spec.BuiltinsTokenEqns
 public import Spec.DomainEqns
 public import Spec.FaultsEqns
 public import Spec.HelpersEqns
@@ -22,8 +24,7 @@ public import Spec.ValuesEqns
 public import Spec.MatchingEqns10bf8331
 public import Spec.MatchingEqnsa16cb82a
 public import Spec.MatchingEqns7a04c983
-public import Spec.MatchingEqnse3a87282
-public import Spec.MatchingEqnsab7c8c08
+public import Spec.MatchingEqns641fa268
 public import Spec.MatchingEqnsb15d3f80
 public import Spec.MatchingEqnsb1007a3d
 public import Spec.MatchingEqnse7413d97

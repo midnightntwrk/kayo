@@ -830,7 +830,7 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
     fs::write(&manifest, &text).expect("edit manifest");
     refused(&tmp.path().join("e"));
 
-    let bwrap = std::env::var_os("PATH")
+    let bwrap = kayo_process::env_config::path_env()
         .and_then(|paths| {
             std::env::split_paths(&paths)
                 .map(|p| p.join("bwrap"))
