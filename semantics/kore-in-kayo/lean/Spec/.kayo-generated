@@ -107,18 +107,17 @@ Spec/EvalEqns09183f92.lean
 Spec/EvalEqns0bb41637.lean
 Spec/EvalEqns125a63cd.lean
 Spec/EvalEqns34186b27.lean
+Spec/EvalEqns392f7934.lean
 Spec/EvalEqns440fb063.lean
 Spec/EvalEqns491f04f3.lean
 Spec/EvalEqns4ea19629.lean
-Spec/EvalEqns65649faf.lean
 Spec/EvalEqns6d104536.lean
 Spec/EvalEqns88c507a4.lean
-Spec/EvalEqns9499afc6.lean
 Spec/EvalEqnsa17fb28e.lean
 Spec/EvalEqnsbc47b878.lean
 Spec/EvalEqnsc5cddcf2.lean
-Spec/EvalEqnscfb2b761.lean
 Spec/EvalEqnse457200b.lean
+Spec/EvalEqnsebfd188c.lean
 Spec/EvalEqnseca6ec3a.lean
 Spec/EvalEqnsf2e9c402.lean
 Spec/EvalEqnsfc14326a.lean
@@ -206,7 +205,7 @@ Spec/ProbeDecls.lean
 Spec/ProbeEqns.lean
 Spec/ProbeEqns05fc56e8.lean
 Spec/ProbeEqns39a18b0d.lean
-Spec/ProbeEqnsc9358814.lean
+Spec/ProbeEqns94150e50.lean
 Spec/ProbeEqnsf136b6fe.lean
 Spec/ProbeEqnsf221c93a.lean
 Spec/ProbeEqnsf2263ad6.lean
@@ -237,6 +236,7 @@ Spec/RefuteGroundDecls.lean
 Spec/RefuteGroundEqns.lean
 Spec/RefuteGroundEqns1c6d5f89.lean
 Spec/RefuteGroundEqns2ddeebb1.lean
+Spec/RefuteGroundEqns452fcec2.lean
 Spec/RefuteGroundEqns474a0d2f.lean
 Spec/RefuteGroundEqns58b6c378.lean
 Spec/RefuteGroundEqns61e8f7aa.lean
@@ -247,7 +247,6 @@ Spec/RefuteGroundEqns73df32b0.lean
 Spec/RefuteGroundEqns7e19519c.lean
 Spec/RefuteGroundEqns93786b04.lean
 Spec/RefuteGroundEqnsa50dfa30.lean
-Spec/RefuteGroundEqnsb732546b.lean
 Spec/RefuteGroundEqnse5892a90.lean
 Spec/RefuteHooks.lean
 Spec/RefuteHooksCanon.lean

@@ -418,18 +418,42 @@ test division_helpers_are_total {
     true
 }
 
-test rewrite_steps_reach_the_finals {
+test rewrite_step_reaches_the_final {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "a{}()")), "finals:[b{}()]"));
+    true
+}
+
+test rewrite_steps_chain_to_the_final {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [] axiom{} \\rewrites{S{}}(b{}(), d{}()) [] ", "#default", "a{}()")), "finals:[d{}()]"));
+    true
+}
+
+test rewrite_steps_branch_to_the_finals {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [] axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "a{}()")), "finals:[b{}(), d{}()]"));
+    true
+}
+
+test start_without_a_rule_is_final {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "d{}()")), "finals:[d{}()]"));
     true
 }
 
 test least_priority_rule_is_selected {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [priority{}(\"60\")] axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\")] ", "#default", "a{}()")), "finals:[b{}()]"));
+    true
+}
+
+test least_priority_rule_is_selected_first_written {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\")] axiom{} \\rewrites{S{}}(a{}(), d{}()) [priority{}(\"60\")] ", "#default", "a{}()")), "finals:[b{}()]"));
+    true
+}
+
+test owise_rule_yields_to_a_plain_rule {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [owise{}()] axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "a{}()")), "finals:[b{}()]"));
+    true
+}
+
+test least_of_two_priority_attributes_is_read {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\"), priority{}(\"60\")] axiom{} \\rewrites{S{}}(a{}(), d{}()) [] ", "#default", "a{}()")), "finals:[b{}()]"));
     true
 }

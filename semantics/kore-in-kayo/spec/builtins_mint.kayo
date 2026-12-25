@@ -477,7 +477,7 @@ fn mint_octet_get(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
                         CollOut::NoVal
                     } else {
                         let n = List::get_or(bs, Int::to_u64(i), 0);
-                        if n < pow2(w) {
+                        if n < pow2(w) && mint_number(th, w, n) == Option::Some(n) {
                             word_out(r, w, n)
                         } else {
                             CollOut::Stuck

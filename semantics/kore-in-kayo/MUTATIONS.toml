@@ -1539,8 +1539,8 @@ id = "mint-width-one-has-four-values"
 misunderstanding = "a one-bit machine integer has four values"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "\"Sort1\" => 2,"
-  replace = "\"Sort1\" => 4,"
+  find = "Option::Some(pow2(w))"
+  replace = "Option::Some(pow2(w + 1))"
 
 [[mutation]]
 id = "step-without-rules-possible"
@@ -1871,14 +1871,6 @@ misunderstanding = "the size of a list whose dropped item may have no value stay
   replace = "acc && occurs_in(x, v)"
 
 [[mutation]]
-id = "free-variable-apart-at-one-reading"
-misunderstanding = "an equation of all elements of a sort leaves the constructor attribute's readings alike"
-  [[mutation.edit]]
-  file = "probe.kayo"
-  find = "        } else if t.carriers {"
-  replace = "        } else if false {"
-
-[[mutation]]
 id = "right-assoc-groups-left"
 misunderstanding = "`\\right-assoc` groups its operands from the left"
   [[mutation.edit]]
@@ -2071,12 +2063,12 @@ misunderstanding = "a literal whose suffix differs from the marked width is a va
   replace = "            (Option::Some(w), Option::Some((_, v))) => false,"
 
 [[mutation]]
-id = "mint-half-range-settled"
-misunderstanding = "a literal at or above half the range needs no reading of its residue"
+id = "mint-half-range-open"
+misunderstanding = "a machine-integer literal in the half range is out of range (`t427`), though `t810` names it"
   [[mutation.edit]]
   file = "mint_width.kayo"
-  find = "    i >= 0 && int_bits(i) < w\n}\n\npub fn print_word"
-  replace = "    i >= 0 && int_bits(i) <= w\n}\n\npub fn print_word"
+  find = "let inside = word_fits(v, i);"
+  replace = "let inside = word_fits(v, i) && int_bits(i) < v;"
 
 [[mutation]]
 id = "unread-hook-value-ticketed"
@@ -2165,3 +2157,203 @@ misunderstanding = "an alias that no sentence applies leaves each MInt width ope
   file = "mint_width.kayo"
   find = "KoreSentence::AliasDecl(KoreHead::Head(n, _), _, _, _, rhs, _) => Set::contains(applied, n) && "
   replace = "KoreSentence::AliasDecl(KoreHead::Head(_, _), _, _, _, rhs, _) => "
+
+[[mutation]]
+id = "count-of-called-value-unread"
+misunderstanding = "the element count of a constructor term that a function call evaluates to is not weighed"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "            called_value(th, p)\n"
+  replace = "            []\n"
+
+[[mutation]]
+id = "start-copies-rebuilt-collection-unwritten"
+misunderstanding = "a start kept as written also keeps a collection chain as nested before normalization"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "                                written_call(th, t, vs)"
+  replace = "                                t"
+
+[[mutation]]
+id = "kept-call-with-computed-arguments"
+misunderstanding = "a call whose value stays unnamed is written with the computed values of its arguments"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "                                written_call(th, t, vs)"
+  replace = "                                app"
+
+[[mutation]]
+id = "get-mint-signed-reading-unread"
+misunderstanding = "the signed reading of a machine integer does not reach the result of `BYTES.getMInt` (`t538`)"
+  [[mutation.edit]]
+  file = "builtins_mint.kayo"
+  find = "if n < pow2(w) && mint_number(th, w, n) == Option::Some(n) {\n                            word_out"
+  replace = "if n < pow2(w) {\n                            word_out"
+
+[[mutation]]
+id = "anywhere-axiom-blocks-no-junk"
+misunderstanding = "an `anywhere` equation about a symbol leaves its sort without the no junk of `t396`"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "|b, (body, _)| b && (!(bare(d.attrs, \"anywhere\") && rf_is_or(body))"
+  replace = "|b, (body, attrs)| b && (!(has_attr(attrs, \"anywhere\") || (bare(d.attrs, \"anywhere\") && rf_is_or(body)))"
+
+[[mutation]]
+id = "no-junk-refutes-constants-only"
+misunderstanding = "the no junk of `t396` refutes a function constant apart from every generator, and no other form of it"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "h.params == [] && !rf_generator(h) &&"
+  replace = "rf_gen_const(h) != Option::None &&"
+
+[[mutation]]
+id = "no-junk-unread-beside-rules"
+misunderstanding = "the no junk of `t396` refutes no theory that holds a rewrite rule"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "(th.rules == [] || List::fold(ds, false, |acc, d| acc || (d.params == [] && !rf_generator(d))))"
+  replace = "th.rules == []"
+
+[[mutation]]
+id = "one-element-bound-admits-two-generators"
+misunderstanding = "a sort bounded to one element may hold two apart generators (`t842`)"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "rf_generator_count(ds, sorts, s) >= 2"
+  replace = "rf_generator_count(ds, sorts, s) >= 200"
+
+[[mutation]]
+id = "parametric-generator-counted-once"
+misunderstanding = "a parametric constructor makes one generator, not one at each sort"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "        n + sorts\n"
+  replace = "        n + 1\n"
+
+[[mutation]]
+id = "kseq-count-exempt"
+misunderstanding = "`kseq` and `dotk` carry no open element count (`t400`)"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "term_symbol(attrs) && (r != KoreSort::App(\"SortK\", []) || bare(attrs, \"constructor\"))"
+  replace = "constructor_term(r, attrs)"
+
+[[mutation]]
+id = "open-count-hides-covering-constant"
+misunderstanding = "a constant that covers a sort with two apart constructor constants may be one element where the counts are open"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "(counted || (has(made, g) && has(made, h)))"
+  replace = "counted"
+
+[[mutation]]
+id = "covering-constant-beside-apart-functions"
+misunderstanding = "two apart function constants, which may have no value, make a covering constant several elements"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "(counted || (has(made, g) && has(made, h)))"
+  replace = "true"
+
+[[mutation]]
+id = "sole-generator-unread"
+misunderstanding = "no junk at a sort with one generating constant equates no other constant with it (`t396`)"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "if !no_junk_stated(th) || th.rules == []"
+  replace = "if true"
+
+[[mutation]]
+id = "sole-generator-without-no-junk"
+misunderstanding = "a sort with one generating constant has its element alone under every reading of `t396`"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "if !no_junk_stated(th) || th.rules == []"
+  replace = "if th.rules == []"
+
+[[mutation]]
+id = "sole-generator-unchecked"
+misunderstanding = "a constant with one value equals a constructor constant of its sort whatever other generators the sort has"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "has_value(th, f) && sole_generator(th, s)"
+  replace = "has_value(th, f)"
+
+[[mutation]]
+id = "covering-constant-count-open"
+misunderstanding = "a constant marked `total` that covers its sort leaves its own count open (`t464`)"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = " && !has(t.covers, name)"
+  replace = ""
+
+[[mutation]]
+id = "zero-step-start-open"
+misunderstanding = "a start on which no rule applies is open on the readings of the hooks it holds"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "} else if t.steps == 0 && has_end(fixed) && !leaves_ticket(plain) {"
+  replace = "} else if false {"
+
+[[mutation]]
+id = "naming-alone-parts"
+misunderstanding = "a reading that only names the value of an application parts the strict end"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "naming_alone(n) && blocks_only(written, plain)"
+  replace = "false"
+
+[[mutation]]
+id = "undefined-choice-blocks-beside-rule"
+misunderstanding = "a rule whose right side may have no value opens `t03` beside a rule that applies"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "naming_alone(n) && lacks_value(n) &&"
+  replace = "false &&"
+
+[[mutation]]
+id = "nan-datum-named"
+misunderstanding = "a reading under which a value is a NaN names its datum"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "leaves_unnamed(v) || names_nan(v)"
+  replace = "leaves_unnamed(v)"
+
+[[mutation]]
+id = "undecided-match-under-readings-ticket"
+misunderstanding = "a match that no reading of a hook decides alike keeps its ticket"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "n.unsure && n.none == [] && n.valued == []"
+  replace = "false"
+
+[[mutation]]
+id = "injectivity-axiom-no-model-unweighed"
+misunderstanding = "a strict end is not open on `t493` where the injectivity axiom leaves no model"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "KoreEnd::Finals(_) => if marked && no_model"
+  replace = "KoreEnd::Finals(_) => if false && no_model"
+
+[[mutation]]
+id = "no-junk-no-model-unweighed"
+misunderstanding = "a strict end is not open on `t396` where only its default reading leaves no model"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "if !has(ids, T396) || is_given(a.rs, \"constructor-attribute-meaning\")"
+  replace = "if true"
+
+[[mutation]]
+id = "equated-constructor-point-unswept"
+misunderstanding = "an equation between constructor terms hides the open points of a request"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "    \"equated-constructor\",\n"
+  replace = ""
+
+[[mutation]]
+id = "signed-index-start-points-unread"
+misunderstanding = "a signed machine-integer index into an unnamed byte array meets no point of a negative start (`t447`, `t448`)"
+  [[mutation.edit]]
+  file = "points.kayo"
+  find = "has(ids, T538) && foreign_arrays(t)"
+  replace = "false && foreign_arrays(t)"

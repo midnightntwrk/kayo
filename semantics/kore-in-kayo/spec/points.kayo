@@ -25,6 +25,8 @@ const T447: Str = "kk:t447-replaceat-memset-negative-start";
 
 const T448: Str = "kk:t448-replaceat-empty-off-range";
 
+const T538: Str = "kk:t538-bytes-mint-signedness";
+
 const T464: Str = "kk:t464-total-attribute-alone";
 
 const T469: Str = "kk:t469-rangemap-element-choice-writings";
@@ -408,6 +410,8 @@ fn beside_points(t: Text, ids: List<Str>) -> List<Str> {
         } else {
             [T207, T448]
         }
+    } else if has(ids, T538) && foreign_arrays(t) && calls_hook(t, "BYTES.replaceAtMInt") {
+        [T447, T448]
     } else {
         []
     };
