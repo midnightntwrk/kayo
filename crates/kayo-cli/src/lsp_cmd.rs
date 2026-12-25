@@ -175,9 +175,9 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
         args.wasm_fuel,
         args.wasm_max_memory_bytes,
     )?;
-    let (generic, generic_verify) = match loaded {
-        Some(l) => (Some(l.engine), Some(l.verify)),
-        None => (None, None),
+    let (generic, generic_verify, generic_format_fn) = match loaded {
+        Some(l) => (Some(l.engine), Some(l.verify), l.ide_format_fn),
+        None => (None, None, None),
     };
 
     let stdout = io::stdout();
@@ -188,6 +188,7 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
         &mut writer,
         generic,
         generic_verify,
+        generic_format_fn,
         watcher,
         args.sandbox,
     )
@@ -261,7 +262,24 @@ fn serve_lsp_loop<R: BufRead + Send, W: Write>(
     writer: &mut W,
     generic: Option<GenericDslEngine>,
 ) -> Result<bool, CliError> {
-    serve_lsp_loop_with_watcher(reader, writer, generic, None, None, IdeSandbox::Native)
+    serve_lsp_loop_with_watcher(reader, writer, generic, None, None, None, IdeSandbox::Native)
+}
+
+#[cfg(test)]
+fn serve_lsp_loop_loaded<R: BufRead + Send, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    loaded: LoadedSpecEngine,
+) -> Result<bool, CliError> {
+    serve_lsp_loop_with_watcher(
+        reader,
+        writer,
+        Some(loaded.engine),
+        Some(loaded.verify),
+        loaded.ide_format_fn,
+        None,
+        IdeSandbox::Native,
+    )
 }
 
 #[derive(Default)]
@@ -320,6 +338,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
     writer: &mut W,
     mut generic: Option<GenericDslEngine>,
     mut generic_verify: Option<Arc<CachedVerifyOverlayProvider>>,
+    mut generic_format_fn: Option<String>,
     mut watcher: Option<SpecWatcher>,
     sandbox: IdeSandbox,
 ) -> Result<bool, CliError> {
@@ -460,6 +479,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                     spec_watcher,
                     &mut generic,
                     &mut generic_verify,
+                    &mut generic_format_fn,
                     &open_docs,
                     &mut last_published_diags,
                     &mut refresh_state,
@@ -628,7 +648,10 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 .pointer("/capabilities/workspace/inlayHint/refreshSupport")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
-                            let result = build_initialize_result(generic.as_ref());
+                            let result = build_initialize_result(
+                                generic.as_ref(),
+                                generic_format_fn.is_some(),
+                            );
                             if let Some(req_id) = &id {
                                 write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
                             }
@@ -1076,10 +1099,18 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         let (orig_text, formatted) = if let Some(g) = &generic {
-                            (
-                                g.source_text(uri).unwrap_or(""),
-                                g.format_document(uri).ok(),
-                            )
+                            if let Some(src) = g.source_text(uri) {
+                                let fmt_out = if let Some(fmt_fn) = &generic_format_fn {
+                                    g.eval_query(fmt_fn, &[Value::String(src.to_owned())])
+                                        .ok()
+                                        .and_then(|v| v.as_str().map(str::to_owned))
+                                } else {
+                                    g.format_document(uri).ok()
+                                };
+                                (src, fmt_out)
+                            } else {
+                                ("", None)
+                            }
                         } else {
                             (
                                 workspace.snapshot(uri).map_or("", |s| s.text.as_str()),
@@ -1284,7 +1315,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
     })
 }
 
-fn build_initialize_result(generic: Option<&GenericDslEngine>) -> Value {
+fn build_initialize_result(generic: Option<&GenericDslEngine>, has_ide_format: bool) -> Value {
     let caps = if let Some(g) = generic {
         let c = g.capabilities();
         let code_action = if c.has_grammar {
@@ -1308,7 +1339,10 @@ fn build_initialize_result(generic: Option<&GenericDslEngine>) -> Value {
                 json!({ "triggerCharacters": [".", ":", " "] }),
             );
         }
-        map.insert("documentFormattingProvider".to_owned(), json!(c.has_grammar));
+        map.insert(
+            "documentFormattingProvider".to_owned(),
+            json!(c.has_grammar || has_ide_format),
+        );
         map.insert(
             "documentRangeFormattingProvider".to_owned(),
             json!(c.has_grammar),
@@ -1521,6 +1555,7 @@ fn handle_spec_watcher_poll<W: Write>(
     watcher: &mut SpecWatcher,
     generic: &mut Option<GenericDslEngine>,
     generic_verify: &mut Option<Arc<CachedVerifyOverlayProvider>>,
+    generic_format_fn: &mut Option<String>,
     open_docs: &BTreeMap<String, String>,
     last_published_diags: &mut BTreeMap<String, Vec<IdeDiagnostic>>,
     refresh_state: &mut RefreshState,
@@ -1542,6 +1577,7 @@ fn handle_spec_watcher_poll<W: Write>(
         SpecReloadEvent::Reloaded {
             engine: mut next_engine,
             verify: next_verify,
+            ide_format_fn: next_format_fn,
             summary,
         } => {
             for (uri, text) in open_docs {
@@ -1549,6 +1585,7 @@ fn handle_spec_watcher_poll<W: Write>(
             }
             *generic = Some(*next_engine);
             *generic_verify = Some(next_verify);
+            *generic_format_fn = next_format_fn;
             let empty_ws = WorkspaceEngine::new();
             if let Some(g) = generic.as_ref() {
                 for (uri, text) in open_docs {
@@ -3474,5 +3511,215 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
         ] {
             assert_eq!(range_to_lsp(src, range), expected, "{src:?} {range:?}");
         }
+    }
+
+    #[test]
+    fn lsp_tools_only_toy_lang_tools_preserves_grammar_formatting_and_hover() {
+        let spec_path = ide_fixture_dir("toy_lang_tools").join("kayo.toml");
+        let loaded = load_spec_engine_with_sandbox(&spec_path, None, IdeSandbox::Core, None, None)
+            .expect("load pure [tools] toy_lang_tools");
+        assert!(
+            loaded.ide_format_fn.is_none(),
+            "toy_lang_tools does not implement IdeFormatProvider"
+        );
+        assert!(loaded.engine.capabilities().has_grammar);
+        assert!(loaded.engine.capabilities().has_hover);
+
+        let uri = "file:///pure_tools.toy";
+        let src = "let   x=1;\nlet x = 2;\neval x + missing;\n";
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"toy","version":1,"text":src}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":0,"character":6}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/definition",
+            "params":{"textDocument":{"uri":uri},"position":{"line":2,"character":5}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/formatting",
+            "params":{"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":5,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+
+        let mut reader = Cursor::new(input);
+        let mut out_buf = Vec::new();
+        serve_lsp_loop_loaded(&mut reader, &mut out_buf, loaded).expect("serve toy_lang_tools");
+
+        let msgs = parse_frames(&out_buf);
+        let init_caps = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(1)))
+            .expect("init")["result"]["capabilities"];
+        assert_eq!(init_caps["hoverProvider"], json!(true), "{init_caps}");
+        assert_eq!(
+            init_caps["documentFormattingProvider"],
+            json!(true),
+            "grammar formatting must remain enabled when IdeFormatProvider is absent: {init_caps}"
+        );
+        assert_eq!(
+            init_caps["documentRangeFormattingProvider"],
+            json!(true),
+            "{init_caps}"
+        );
+
+        let diag_notif = msgs
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("textDocument/publishDiagnostics")))
+            .expect("publishDiagnostics");
+        assert!(
+            diag_notif["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|d| d.len() >= 2),
+            "{diag_notif}"
+        );
+
+        let hov = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .expect("hover");
+        assert!(
+            hov["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("let x"),
+            "{hov}"
+        );
+
+        let def = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(3)))
+            .expect("definition");
+        assert_eq!(def["result"]["uri"], json!(uri));
+        assert_eq!(def["result"]["range"]["start"]["line"], json!(1));
+
+        let fmt_resp = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(4)))
+            .expect("formatting");
+        assert!(
+            fmt_resp["result"].as_array().is_some_and(|e| !e.is_empty()),
+            "grammar formatter should produce formatting edits: {fmt_resp}"
+        );
+    }
+
+    fn write_grammarless_tools_fixture(dir: &Path, name: &str, tool_src: &str) -> PathBuf {
+        std::fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.join("tools")).expect("mkdir tools");
+        let manifest = dir.join("kayo.toml");
+        std::fs::write(
+            &manifest,
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+                 [tools]\nide = \"tools/ide.kayo\"\n"
+            ),
+        )
+        .expect("kayo.toml");
+        std::fs::write(dir.join("src/main.kayo"), "pub fn noop() -> U8 { 0 }\n")
+            .expect("main.kayo");
+        std::fs::write(dir.join("tools/ide.kayo"), tool_src).expect("ide.kayo");
+        manifest
+    }
+
+    #[test]
+    fn lsp_tools_only_grammarless_without_hover_or_format_disables_both_providers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let manifest = write_grammarless_tools_fixture(
+            tmp.path(),
+            "min-tools",
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> { [] }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             pub machine MinIde : IdeCore {\n\
+                 rule diag = d;\n\
+                 rule symbols = s;\n\
+                 rule refs = r;\n\
+             }\n",
+        );
+
+        let loaded = load_spec_engine_with_sandbox(&manifest, None, IdeSandbox::Core, None, None)
+            .expect("load min-tools");
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+        let mut reader = Cursor::new(input);
+        let mut out = Vec::new();
+        serve_lsp_loop_loaded(&mut reader, &mut out, loaded).expect("serve min-tools");
+        let msgs = parse_frames(&out);
+        let caps = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(1)))
+            .expect("init")["result"]["capabilities"];
+        assert_eq!(caps["hoverProvider"], json!(false), "{caps}");
+        assert_eq!(caps["documentFormattingProvider"], json!(false), "{caps}");
+        assert_eq!(caps["definitionProvider"], json!(true), "{caps}");
+    }
+
+    #[test]
+    fn lsp_tools_only_grammarless_with_ide_format_provider_advertises_and_formats() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let manifest = write_grammarless_tools_fixture(
+            tmp.path(),
+            "fmt-tools",
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeFormatProvider, IdeRef, IdeSymbol};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> { [] }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             fn f(src: Str) -> Str { \"FMT:\" ++ src }\n\
+             pub machine FmtIde : IdeCore, IdeFormatProvider {\n\
+                 rule diag = d;\n\
+                 rule symbols = s;\n\
+                 rule refs = r;\n\
+                 rule fmt = f;\n\
+             }\n",
+        );
+
+        let loaded = load_spec_engine_with_sandbox(&manifest, None, IdeSandbox::Core, None, None)
+            .expect("load fmt-tools");
+        assert_eq!(loaded.ide_format_fn.as_deref(), Some("__tool__FmtIde__fmt"));
+        let uri = "file:///doc.bin";
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"bin","version":1,"text":"hello"}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/formatting",
+            "params":{"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+        let mut reader = Cursor::new(input);
+        let mut out = Vec::new();
+        serve_lsp_loop_loaded(&mut reader, &mut out, loaded).expect("serve fmt-tools");
+        let msgs = parse_frames(&out);
+        let caps = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(1)))
+            .expect("init")["result"]["capabilities"];
+        assert_eq!(caps["hoverProvider"], json!(false), "{caps}");
+        assert_eq!(
+            caps["documentFormattingProvider"],
+            json!(true),
+            "IdeFormatProvider must advertise documentFormattingProvider even without grammar: {caps}"
+        );
+        assert_eq!(caps["documentRangeFormattingProvider"], json!(false), "{caps}");
+
+        let fmt_resp = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .expect("formatting");
+        let edits = fmt_resp["result"].as_array().expect("edits array");
+        assert_eq!(edits.len(), 1, "{fmt_resp}");
+        assert_eq!(edits[0]["newText"], json!("FMT:hello"), "{fmt_resp}");
     }
 }

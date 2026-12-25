@@ -30,6 +30,8 @@ pub enum SpecReloadEvent {
         engine: Box<GenericDslEngine>,
         /// Shared verification-overlay provider bound to the reloaded engine.
         verify: Arc<CachedVerifyOverlayProvider>,
+        /// Optional `[tools]` `IdeFormatProvider::fmt` synthesized function name.
+        ide_format_fn: Option<String>,
         /// Human-readable summary of changed spec files.
         summary: String,
     },
@@ -217,6 +219,7 @@ impl SpecWatcher {
                 SpecReloadEvent::Reloaded {
                     engine: Box::new(loaded.engine),
                     verify: loaded.verify,
+                    ide_format_fn: loaded.ide_format_fn,
                     summary,
                 }
             }
@@ -274,6 +277,14 @@ fn discover_extra_watch_targets(spec_path: &Path) -> (Vec<PathBuf>, Vec<PathBuf>
         if let Ok(root_manifest) = KayoManifest::load(&manifest_path) {
             let entry = root_manifest.ide_entry_path();
             collect_dep_dirs(&root_manifest, &mut roots);
+            for (_, tool_path) in root_manifest.tool_entries() {
+                if let Some(parent) = tool_path.parent()
+                    && parent.is_dir()
+                {
+                    roots.push(parent.to_path_buf());
+                }
+                files.push(tool_path);
+            }
             Some(entry)
         } else {
             None
@@ -297,12 +308,22 @@ fn discover_extra_watch_targets(spec_path: &Path) -> (Vec<PathBuf>, Vec<PathBuf>
 
 fn collect_dep_dirs(root: &KayoManifest, out: &mut Vec<PathBuf>) {
     let mut visited = BTreeSet::new();
-    let mut stack = vec![root.clone()];
-    while let Some(manifest) = stack.pop() {
-        for dep_name in manifest.dependencies.keys() {
-            let Some(dep_dir) = manifest.dependency_dir(dep_name) else {
-                continue;
-            };
+    let mut stack = vec![(root.clone(), true)];
+    while let Some((manifest, include_dev_deps)) = stack.pop() {
+        let mut dep_dirs: Vec<PathBuf> = manifest
+            .dependencies
+            .keys()
+            .filter_map(|dep_name| manifest.dependency_dir(dep_name))
+            .collect();
+        if include_dev_deps {
+            dep_dirs.extend(
+                manifest
+                    .dev_dependencies
+                    .keys()
+                    .filter_map(|dep_name| manifest.dev_dependency_dir(dep_name)),
+            );
+        }
+        for dep_dir in dep_dirs {
             let canon = fs::canonicalize(&dep_dir).unwrap_or_else(|_| dep_dir.clone());
             if !visited.insert(canon) {
                 continue;
@@ -311,7 +332,7 @@ fn collect_dep_dirs(root: &KayoManifest, out: &mut Vec<PathBuf>) {
                 out.push(dep_dir.clone());
                 let dep_manifest = dep_dir.join("kayo.toml");
                 if let Ok(child) = KayoManifest::load(&dep_manifest) {
-                    stack.push(child);
+                    stack.push((child, false));
                 }
             }
         }
@@ -792,5 +813,111 @@ mod tests {
     #[test]
     fn reloaded_wasm_lsp_engine_resolves_cross_document_line_col_refs_after_replay() {
         assert_reload_resolves_cross_document_line_col_refs(IdeSandbox::Wasm);
+    }
+
+    #[test]
+    fn spec_watcher_reloads_on_tools_file_and_dev_dependency_edit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dev_dir = tmp.path().join("dev_rules");
+        let app_dir = tmp.path().join("app");
+        fs::create_dir_all(dev_dir.join("src")).expect("mkdir dev_rules/src");
+        fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
+        fs::create_dir_all(app_dir.join("tools")).expect("mkdir app/tools");
+
+        fs::write(
+            dev_dir.join("kayo.toml"),
+            "[package]\nname = \"dev-rules\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n",
+        )
+        .expect("write dev_rules kayo.toml");
+        fs::write(
+            dev_dir.join("src/main.kayo"),
+            "pub fn required_tag() -> Str { \"V1:\" }\n",
+        )
+        .expect("write dev_rules main.kayo");
+
+        fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"watch-tools\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dev-dependencies]\ndev-rules = { path = \"../dev_rules\" }\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write app kayo.toml");
+        fs::write(app_dir.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n")
+            .expect("write app main.kayo");
+        let write_ide_tool = |msg_prefix: &str| {
+            fs::write(
+                app_dir.join("tools/ide.kayo"),
+                format!(
+                    "import dev_rules::main::{{required_tag}};\n\
+                     import kayo_ide::ide::{{IdeCore, IdeDiag, IdeRef, IdeSymbol}};\n\
+                     fn do_diag(files: List<(Str, Str)>) -> List<IdeDiag> {{\n\
+                         let tag = required_tag();\n\
+                         List::fold(files, [], |acc, entry| {{\n\
+                             let (uri, src) = entry;\n\
+                             if !Str::starts_with(src, tag) {{\n\
+                                 List::push(acc, new IdeDiag {{\n\
+                                     span: span_of(src),\n\
+                                     message: \"{msg_prefix}\" ++ tag,\n\
+                                     severity: \"error\",\n\
+                                     code: Option::None,\n\
+                                     hint: Option::None,\n\
+                                     uri: Option::Some(uri),\n\
+                                     related: [],\n\
+                                 }})\n\
+                             }} else {{ acc }}\n\
+                         }})\n\
+                     }}\n\
+                     fn do_syms(files: List<(Str, Str)>) -> List<IdeSymbol> {{ [] }}\n\
+                     fn do_refs(files: List<(Str, Str)>) -> List<IdeRef> {{ [] }}\n\
+                     pub machine WatchToolsIde : IdeCore {{\n\
+                         rule diag = do_diag;\n\
+                         rule symbols = do_syms;\n\
+                         rule refs = do_refs;\n\
+                     }}\n"
+                ),
+            )
+            .expect("write tools/ide.kayo");
+        };
+        write_ide_tool("need ");
+
+        let mut watcher = SpecWatcher::new(app_dir.join("kayo.toml"), None);
+        assert!(
+            watcher
+                .tracked_files()
+                .keys()
+                .any(|p| p.ends_with("tools/ide.kayo")),
+            "watcher must track tools/ide.kayo"
+        );
+        assert!(
+            watcher
+                .tracked_files()
+                .keys()
+                .any(|p| p.ends_with("dev_rules/src/main.kayo")),
+            "watcher must track [dev-dependencies] files"
+        );
+
+        // 1. Edit tools/ide.kayo -> hot-reload!
+        write_ide_tool("missing ");
+        let ev1 = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded { mut engine, .. } = ev1 else {
+            panic!("expected Reloaded after editing tools/ide.kayo, got {ev1:?}");
+        };
+        let d1 = engine.update_document("file:///x.dat", "BAD".to_owned());
+        assert_eq!(d1.len(), 1);
+        assert_eq!(d1[0].message, "missing V1:");
+
+        // 2. Edit [dev-dependencies] file -> hot-reload!
+        fs::write(
+            dev_dir.join("src/main.kayo"),
+            "pub fn required_tag() -> Str { \"V2:\" }\n",
+        )
+        .expect("update dev_rules main.kayo");
+        let ev2 = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded { mut engine, .. } = ev2 else {
+            panic!("expected Reloaded after editing [dev-dependencies], got {ev2:?}");
+        };
+        let d2 = engine.update_document("file:///x.dat", "V1:ok".to_owned());
+        assert_eq!(d2.len(), 1);
+        assert_eq!(d2[0].message, "missing V2:");
     }
 }

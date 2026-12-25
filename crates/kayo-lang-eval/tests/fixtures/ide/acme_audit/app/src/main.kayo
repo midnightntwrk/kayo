@@ -1,0 +1,7 @@
+pub fn safe_add(a: U64, b: U64) -> U64 {
+    a + b
+}
+
+test smoke_world1 {
+    safe_add(2, 3) == 5
+}

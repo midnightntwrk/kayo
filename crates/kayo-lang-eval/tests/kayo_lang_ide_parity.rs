@@ -419,3 +419,74 @@ pub fn broken(x: U64 -> {
         assert_range_in_bounds(broken_src, d.range, "CPCT+ broken snippet");
     }
 }
+
+#[test]
+fn kayo_spec_tools_kayo_ide_handler_matches_ide_parity() {
+    let spec_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang/spec");
+    let handlers = kayo_lang_eval::lang::tool_registry::discover_project_tools(&spec_dir, None)
+        .expect("discover [tools] in semantics/kayo-lang/spec");
+    let kayo_ide = kayo_lang_eval::lang::tool_registry::select_handler_for_effect(
+        &handlers, "IdeCore", None,
+    )
+    .expect("select IdeCore handler KayoIde");
+    assert_eq!(kayo_ide.info.tool, "ide");
+    assert_eq!(kayo_ide.info.handler, "KayoIde");
+    assert!(kayo_ide.info.stateless);
+    assert!(kayo_ide.implements_effect("IdeHoverProvider"));
+
+    let synth = |rule: &str| {
+        kayo_ide
+            .info
+            .rules
+            .iter()
+            .find(|r| r.name == rule)
+            .and_then(|r| r.synthetic_fn.clone())
+            .unwrap_or_else(|| panic!("missing synthetic_fn for KayoIde::{rule}"))
+    };
+    let ide_spec = kayo_lang_core::lang::manifest::IdeManifestSpec {
+        grammar: Some("KayoLang".to_owned()),
+        extensions: vec!["kayo".to_owned()],
+        diag: Some(synth("diag")),
+        symbols: Some(synth("symbols")),
+        refs: Some(synth("refs")),
+        hover: Some(synth("hover")),
+    };
+    let grammar = kayo_ide
+        .core
+        .grammars
+        .iter()
+        .find(|g| g.name == "KayoLang")
+        .cloned()
+        .expect("KayoLang grammar in tool core");
+    let provider = CoreEvalIdeProvider::new(
+        Arc::clone(&kayo_ide.core),
+        Some(ide_spec),
+        "kayo-lang-spec".to_owned(),
+    );
+    let mut generic = GenericDslEngine::with_providers(Some(grammar), Some(Arc::new(provider)), None);
+
+    let uri = "file:///tools_parity.kayo";
+    let src = "\
+pub fn helper(a: U64, b: U64) -> U64 {
+    a + b
+}
+
+pub fn caller(x: U64) -> U64 {
+    helper(x, 1)
+}
+";
+    let diags = generic.update_document(uri, src.to_owned());
+    assert!(error_diags(&diags).is_empty(), "unexpected errors: {diags:?}");
+    let syms: Vec<(&str, &str)> = generic
+        .document_symbols(uri)
+        .into_iter()
+        .map(|s| (Box::leak(s.name.into_boxed_str()) as &str, Box::leak(s.kind.into_boxed_str()) as &str))
+        .collect();
+    assert_eq!(syms, vec![("helper", "fn"), ("caller", "fn")]);
+    let def = generic
+        .goto_definition(uri, 6, 6)
+        .expect("goto_definition via KayoIde");
+    assert_eq!(def.name, "helper");
+    let hov = generic.hover(uri, 6, 6).expect("hover via KayoIde");
+    assert!(hov.markdown.contains("fn helper"), "{}", hov.markdown);
+}
