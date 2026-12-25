@@ -289,6 +289,7 @@ impl Parser {
     pub(super) fn parse_effect(&mut self) -> Result<HookDecl, LangError> {
         let start = self.expect(&TokenKind::KwEffect, "`effect`")?;
         let (name, _) = self.expect_ident()?;
+        let generic_params = self.parse_generic_params()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fns = Vec::new();
         let mut laws = Vec::new();
@@ -329,7 +330,7 @@ impl Parser {
         Ok(HookDecl {
             name,
             kind: IfaceKind::Effect,
-            generic_params: Vec::new(),
+            generic_params,
             fns,
             rules: Vec::new(),
             laws,

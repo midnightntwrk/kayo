@@ -207,7 +207,7 @@ impl ConstIndex {
                 }
                 TopItem::Struct(d) => (&d.name, &d.generic_params),
                 TopItem::Enum(d) => (&d.name, &d.generic_params),
-                TopItem::Abi(d) => (&d.name, &d.generic_params),
+                TopItem::Abi(d) | TopItem::Effect(d) => (&d.name, &d.generic_params),
                 TopItem::Machine(d) => {
                     out.machine_params.insert(d.name.clone(), kinds(&d.generic_params).collect());
                     (&d.name, &d.generic_params)

@@ -1576,7 +1576,12 @@ impl<'a> TypeChecker<'a, '_> {
     /// Refuses the arguments of the written `abi` that do not satisfy its own bounds.
     fn check_abi_ref(&self, abi: &TypeExpr, sp: Span) -> Checked<()> {
         let TypeExpr::Named(n, args) = abi else { return Ok(()) };
-        let params = self.d.abis.get(n.as_str()).map_or(&[][..], |h| &h.generic_params);
+        let params = self
+            .d
+            .abis
+            .get(n.as_str())
+            .or_else(|| self.d.effects.get(n.as_str()))
+            .map_or(&[][..], |h| &h.generic_params);
         if params.len() != args.len() || !has_abi_bound(params) {
             return Ok(());
         }
@@ -2342,9 +2347,10 @@ impl<'a> TypeChecker<'a, '_> {
                 {
                     return self.validate_generic_args(n, params, ts, sp);
                 }
-                if self.d.effects.contains_key(n.as_str())
-                    || self.d.methods.contains_key(&(n.as_str(), "run"))
-                {
+                if let Some(eff) = self.d.effects.get(n.as_str()) {
+                    return self.validate_generic_args(n, &eff.generic_params, ts, sp);
+                }
+                if self.d.methods.contains_key(&(n.as_str(), "run")) {
                     if !ts.is_empty() {
                         return Err(mismatch(
                             sp,
@@ -2456,22 +2462,28 @@ impl<'a> TypeChecker<'a, '_> {
             }
             TopItem::Law(l) => self.law_item(l)?,
             TopItem::Effect(h) => {
-                for f in &h.fns {
-                    for p in &f.params {
-                        self.validate_type_expr(&p.ty, p.span)?;
-                    }
-                    self.validate_type_expr(&f.ret_ty, f.span)?;
-                }
-                self.effect_scope = Some(&h.name);
-                for l in &h.laws {
-                    if let LawBody::ForallVal { params, .. } = &l.body {
-                        for p in params {
+                self.enter_type_params(&h.generic_params, h.span)?;
+                let res = (|| -> Checked<()> {
+                    for f in &h.fns {
+                        for p in &f.params {
                             self.validate_type_expr(&p.ty, p.span)?;
                         }
+                        self.validate_type_expr(&f.ret_ty, f.span)?;
                     }
-                    self.law(l)?;
-                }
+                    self.effect_scope = Some(&h.name);
+                    for l in &h.laws {
+                        if let LawBody::ForallVal { params, .. } = &l.body {
+                            for p in params {
+                                self.validate_type_expr(&p.ty, p.span)?;
+                            }
+                        }
+                        self.law(l)?;
+                    }
+                    Ok(())
+                })();
                 self.effect_scope = None;
+                self.leave_type_params();
+                res?;
             }
             TopItem::Machine(m) => {
                 self.enter_type_params(&m.generic_params, m.span)?;
@@ -2550,6 +2562,23 @@ impl<'a> TypeChecker<'a, '_> {
         Ok(())
     }
     fn machine(&mut self, m: &'a super::ast::MachineDecl) -> Checked<()> {
+        for h in &m.hooks {
+            if self
+                .d
+                .effects
+                .get(h.as_str())
+                .is_some_and(|e| !e.generic_params.is_empty())
+            {
+                return Err(LangError::refusal(
+                    "generic-effect-in-hook-slot",
+                    m.span,
+                    format!(
+                        "machine `{}` cannot declare generic `effect {h}` in its `[...]` hook capability list; generic effects are only supported as machine-header contracts (`machine {} : {h}<...>`)",
+                        m.name, m.name
+                    ),
+                ));
+            }
+        }
         if let Some(emits) = &m.emits {
             self.validate_type_expr(emits, m.span)?;
         }
@@ -3747,6 +3776,21 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn hooks(&mut self, hooks: &'a [HookBind], scope: &Scope) -> Checked<()> {
         for h in hooks {
+            if self
+                .d
+                .effects
+                .get(h.hook.as_str())
+                .is_some_and(|e| !e.generic_params.is_empty())
+            {
+                return Err(LangError::refusal(
+                    "generic-effect-call-unsupported",
+                    h.span,
+                    format!(
+                        "cannot bind hook `{}.{}` on generic `effect {}`; generic effects are only supported as machine-header contracts",
+                        h.hook, h.op, h.hook
+                    ),
+                ));
+            }
             let t = self.apply(self.effect(&h.hook, &h.op), &h.args, scope, None, h.span)?;
             self.expr(&h.result, scope, Some(t))?;
         }
@@ -3813,9 +3857,20 @@ impl<'a> TypeChecker<'a, '_> {
             self.seed_builtin((n, op, len), first, explicit, sp)?;
             return Ok(Some(t));
         }
-        if let Some(t) = self.effect(n, op) {
-            generic_arity(n, 0, explicit.len(), sp)?;
-            return Ok(Some(t));
+        if let Some(eff) = self.d.effects.get(n) {
+            if !eff.generic_params.is_empty() {
+                return Err(LangError::refusal(
+                    "generic-effect-call-unsupported",
+                    sp,
+                    format!(
+                        "cannot call `{n}::{op}` directly on generic `effect {n}`; generic effects are only supported as machine-header contracts (`machine M : {n}<...>`)"
+                    ),
+                ));
+            }
+            if let Some(t) = self.effect(n, op) {
+                generic_arity(n, 0, explicit.len(), sp)?;
+                return Ok(Some(t));
+            }
         }
         if let Some(k) = self.d.variant(n, op) {
             let params = self.d.params.get(n).copied().unwrap_or_default();
@@ -4433,6 +4488,20 @@ impl<'a> TypeChecker<'a, '_> {
                 explicit_type_args,
                 ..
             } => {
+                if self
+                    .d
+                    .effects
+                    .get(ns.as_str())
+                    .is_some_and(|e| !e.generic_params.is_empty())
+                {
+                    return Err(LangError::refusal(
+                        "generic-effect-call-unsupported",
+                        sp,
+                        format!(
+                            "cannot call `{ns}::{op}` directly on generic `effect {ns}`; generic effects are only supported as machine-header contracts (`machine M : {ns}<...>`)"
+                        ),
+                    ));
+                }
                 let es = args.as_deref().unwrap_or_default();
                 let nullary_effect = self
                     .d

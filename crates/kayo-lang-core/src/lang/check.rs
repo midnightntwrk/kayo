@@ -365,6 +365,7 @@ fn held_values<'p>(
                     f.params.iter().for_each(|p| held.declared(&p.ty));
                     held.declared(&f.ret_ty);
                 }
+                held.retain_closed(&h.generic_params);
                 out.push((&[], h.span, held));
                 out.extend(h.laws.iter().map(law));
             }
@@ -472,9 +473,10 @@ fn edit_data_types(
             }
         }
         TopItem::Effect(h) => {
+            let scope = &h.generic_params;
             for f in &mut h.fns {
-                f.params.iter_mut().for_each(|p| edit(&mut p.ty, &[]));
-                edit(&mut f.ret_ty, &[]);
+                f.params.iter_mut().for_each(|p| edit(&mut p.ty, scope));
+                edit(&mut f.ret_ty, scope);
             }
             h.laws.iter_mut().for_each(law);
         }
@@ -550,7 +552,7 @@ fn check_const_nat_bounds_i64(program: &Program) -> Result<(), LangError> {
             TopItem::Enum(d) => &d.generic_params,
             TopItem::Fn(d) => &d.generic_params,
             TopItem::Machine(d) => &d.generic_params,
-            TopItem::Abi(d) => &d.generic_params,
+            TopItem::Abi(d) | TopItem::Effect(d) => &d.generic_params,
             TopItem::Refinement(d) => &d.generic_params,
             _ => &[],
         };
@@ -4071,10 +4073,12 @@ mod v2 {
                 f.is_transparent || f.generic_params.iter().any(|p| abi_bound(p).is_some())
             }
             TopItem::Law(l) => l.is_premise || !l.using_groups.is_empty(),
-            TopItem::Effect(h) => h
-                .laws
-                .iter()
-                .any(|l| l.is_premise || !l.using_groups.is_empty()),
+            TopItem::Effect(h) => {
+                !h.generic_params.is_empty()
+                    || h.laws
+                        .iter()
+                        .any(|l| l.is_premise || !l.using_groups.is_empty())
+            }
             TopItem::Machine(m) => !m.ifaces.is_empty() || !m.generic_params.is_empty(),
             _ => false,
         });
@@ -4085,7 +4089,8 @@ mod v2 {
         for item in &program.items {
             let params = match item {
                 TopItem::Machine(MachineDecl { generic_params, .. })
-                | TopItem::Abi(HookDecl { generic_params, .. }) => generic_params,
+                | TopItem::Abi(HookDecl { generic_params, .. })
+                | TopItem::Effect(HookDecl { generic_params, .. }) => generic_params,
                 TopItem::Fn(f) => &f.generic_params,
                 _ => continue,
             };
@@ -4283,17 +4288,45 @@ mod v2 {
             return Ok((crate::lang::ast::IfaceKind::Abi, abi, params, args));
         }
         if let Some(eff) = decls.effects.get(name.as_str()).copied() {
-            if !args.is_empty() {
+            if args.len() != eff.generic_params.len() {
                 return Err(refuse(
                     "abi-arity-mismatch",
                     span,
                     format!(
-                        "`effect {name}` expects 0 generic argument(s), found {}",
+                        "`effect {name}` expects {} generic argument(s), found {}",
+                        eff.generic_params.len(),
                         args.len()
                     ),
                 ));
             }
-            return Ok((crate::lang::ast::IfaceKind::Effect, eff, Vec::new(), Vec::new()));
+            for (p, a) in eff.generic_params.iter().zip(args) {
+                let ok = match p {
+                    GenericParam::ConstNat { .. } => matches!(a, TypeExpr::ConstNat(_)),
+                    GenericParam::Type { .. } => !matches!(a, TypeExpr::ConstNat(_)),
+                    GenericParam::RefBound { .. } => false,
+                };
+                if !ok {
+                    return Err(refuse(
+                        "abi-arity-mismatch",
+                        span,
+                        format!(
+                            "generic argument `{a:?}` of `effect {name}` does not match parameter `{}`",
+                            p.name()
+                        ),
+                    ));
+                }
+            }
+            let params = eff
+                .generic_params
+                .iter()
+                .map(|p| p.name().to_owned())
+                .collect();
+            return Ok((
+                crate::lang::ast::IfaceKind::Effect,
+                eff,
+                params,
+                args.clone(),
+            ));
         }
         let kind = if decls.records.contains_key(name.as_str()) {
             Some("struct")
@@ -4552,7 +4585,7 @@ mod v2 {
         let params = match item {
             TopItem::Machine(d) => d.generic_params.as_slice(),
             TopItem::Fn(d) => &d.generic_params,
-            TopItem::Abi(d) => &d.generic_params,
+            TopItem::Abi(d) | TopItem::Effect(d) => &d.generic_params,
             TopItem::Refinement(d) => &d.generic_params,
             _ => &[],
         };
@@ -4964,7 +4997,9 @@ mod v2 {
                 TopItem::Struct(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
                 TopItem::Enum(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
                 TopItem::Machine(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
-                TopItem::Abi(d) => Some((d.name.as_str(), d.generic_params.as_slice())),
+                TopItem::Abi(d) | TopItem::Effect(d) => {
+                    Some((d.name.as_str(), d.generic_params.as_slice()))
+                }
                 _ => None,
             })
             .collect();
@@ -8916,5 +8951,138 @@ mod tv2_01a_tests {
         );
         assert_eq!(m.rules[0].ret_ty, Some(TypeExpr::Int));
         assert!(core.fns.iter().all(|f| !f.name.starts_with("__tool__")));
+    }
+
+    #[test]
+    fn generic_effect_machine_contract_elaborates_and_refuses_misuse() {
+        let valid = r#"
+            pub struct ToyDoc { text: Str }
+            pub effect Formatter<Ast> {
+                fn parse(s: Str) -> Option<Ast>;
+                fn unparse(a: Ast) -> Str;
+                fn fmt(s: Str) -> Str;
+            }
+            fn toy_parse(s: Str) -> Option<ToyDoc> {
+                Option::Some(new ToyDoc { text: s })
+            }
+            fn toy_unparse(a: ToyDoc) -> Str { a.text }
+            fn toy_fmt(s: Str, n: Int) -> Str {
+                if n > 0 { s } else { "" }
+            }
+            pub machine ToyFmt : Formatter<ToyDoc> {
+                rule parse = toy_parse;
+                rule unparse = toy_unparse;
+                rule fmt(s: Str) -> Str = toy_fmt(s, 1);
+            }
+        "#;
+        let core = elaborate(valid).expect("generic effect contract elaborates");
+        let fmt_eff = core
+            .hooks
+            .iter()
+            .find(|h| h.name == "Formatter")
+            .expect("Formatter effect lowered");
+        assert_eq!(fmt_eff.generic_params.len(), 1);
+        assert!(fmt_eff.rules.is_empty());
+        let toy = core
+            .machines
+            .iter()
+            .find(|m| m.name == "ToyFmt")
+            .expect("ToyFmt machine");
+        assert!(toy.is_stateless());
+        assert!(toy.has_effect_iface(&core));
+
+        let synth_parse = core
+            .fns
+            .iter()
+            .find(|f| f.name == "__tool__ToyFmt__parse")
+            .expect("__tool__ToyFmt__parse");
+        assert_eq!(
+            synth_parse.ret_ty,
+            TypeExpr::Option(Box::new(TypeExpr::Named("ToyDoc".to_owned(), vec![])))
+        );
+        let synth_unparse = core
+            .fns
+            .iter()
+            .find(|f| f.name == "__tool__ToyFmt__unparse")
+            .expect("__tool__ToyFmt__unparse");
+        assert_eq!(
+            synth_unparse.params[0].ty,
+            TypeExpr::Named("ToyDoc".to_owned(), vec![])
+        );
+        assert!(core.fns.iter().any(|f| f.name == "__tool__ToyFmt__fmt"));
+
+        // Type mismatch on substituted Ast (`Option<U8>` vs `Option<ToyDoc>`)
+        let explicit_mismatch = r#"
+            struct ToyDoc { text: Str }
+            effect Formatter<Ast> {
+                fn parse(s: Str) -> Option<Ast>;
+            }
+            machine BadFmt : Formatter<ToyDoc> {
+                rule parse(s: Str) -> Option<U8> = Option::None;
+            }
+        "#;
+        assert_eq!(
+            refusal(elaborate(explicit_mismatch)),
+            "abi-signature-mismatch"
+        );
+
+        // Delegated fn with wrong return type (`Option<U8>` vs `Option<ToyDoc>`)
+        let delegate_mismatch = r#"
+            struct ToyDoc { text: Str }
+            effect Formatter<Ast> {
+                fn parse(s: Str) -> Option<Ast>;
+            }
+            fn bad_parse(s: Str) -> Option<U8> { Option::None }
+            machine BadFmt : Formatter<ToyDoc> {
+                rule parse = bad_parse;
+            }
+        "#;
+        assert_eq!(refusal(elaborate(delegate_mismatch)), "type-mismatch");
+
+        // Arity mismatch on generic effect header
+        let missing_arg = r#"
+            effect Formatter<Ast> {
+                fn fmt(s: Str) -> Str;
+            }
+            machine BadFmt : Formatter {
+                rule fmt(s: Str) -> Str = s;
+            }
+        "#;
+        assert_eq!(refusal(elaborate(missing_arg)), "abi-arity-mismatch");
+
+        // Generic effect in bare `machine M[Formatter]` hook capability slot is refused
+        let hook_slot = r#"
+            effect Formatter<Ast> {
+                fn fmt(s: Str) -> Str;
+            }
+            machine BadHook [Formatter] {
+                rule ping() -> Unit = ();
+            }
+        "#;
+        assert_eq!(refusal(elaborate(hook_slot)), "generic-effect-in-hook-slot");
+
+        // Direct bare `Formatter::fmt(...)` call on a generic effect is refused
+        let direct_call = r#"
+            effect Formatter<Ast> {
+                fn fmt(s: Str) -> Str;
+            }
+            fn call_it(s: Str) -> Str { Formatter::fmt(s) }
+        "#;
+        assert_eq!(
+            refusal(elaborate(direct_call)),
+            "generic-effect-call-unsupported"
+        );
+
+        // Hook binding on a generic effect in a test is refused
+        let hook_bind = r#"
+            effect Formatter<Ast> {
+                fn fmt(s: Str) -> Str;
+            }
+            test t with { Formatter::fmt("a") => "a" } { () }
+        "#;
+        assert_eq!(
+            refusal(elaborate(hook_bind)),
+            "generic-effect-call-unsupported"
+        );
     }
 }

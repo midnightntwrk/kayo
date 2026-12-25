@@ -5769,4 +5769,69 @@ grammar G: GLex <-> Expr {
         }
         assert!(hub_interface_digest(&core, "syntax_paths", "G::Expr").starts_with("blake3:"));
     }
+
+    #[test]
+    fn non_generic_effect_digest_is_backward_compatible_and_generic_differs() {
+        use crate::lang::hash::{CanonEncode, CanonSink as AstSink};
+
+        let plain_src = "effect Plain { fn op(x: U64) -> U64; }";
+        let plain_ast = crate::lang::parser::parse_program(plain_src).expect("parse plain");
+        let crate::lang::ast::TopItem::Effect(plain_decl) = &plain_ast.items[0] else {
+            panic!("expected effect");
+        };
+        let mut actual_ast = AstSink::new(b"test");
+        plain_decl.canon_encode(&mut actual_ast);
+        let mut legacy_ast = AstSink::new(b"test");
+        legacy_ast.write_str(&plain_decl.name);
+        legacy_ast.write_slice(&plain_decl.fns);
+        legacy_ast.write_slice(&plain_decl.laws);
+        assert_eq!(
+            actual_ast.finish(),
+            legacy_ast.finish(),
+            "non-generic effect AST digest must be byte-identical to legacy encoding"
+        );
+
+        let plain_core = elaborate_spec(plain_src).expect("elaborate plain");
+        let plain_hook = &plain_core.hooks[0];
+        let mut actual_core = CanonSink::new(b"test");
+        encode_hook_interface(&mut actual_core, plain_hook);
+        let mut legacy_core = CanonSink::new(b"test");
+        legacy_core.write_tag(4);
+        legacy_core.write_decl(&plain_hook.name);
+        legacy_core.write_usize(plain_hook.fns.len());
+        let empty_renamer = generic_param_renamer(&[]);
+        for f in &plain_hook.fns {
+            encode_hook_fn_sig(&mut legacy_core, f, &empty_renamer);
+        }
+        assert_eq!(
+            actual_core.finish(),
+            legacy_core.finish(),
+            "non-generic effect Core interface digest must be byte-identical to legacy encoding"
+        );
+
+        let non_generic = elaborate_spec("effect Formatter { fn fmt(s: Str) -> Str; }")
+            .expect("elaborate non-generic");
+        let generic_a = elaborate_spec(
+            "effect Formatter<Ast> { fn parse(s: Str) -> Option<Ast>; fn fmt(s: Str) -> Str; }",
+        )
+        .expect("elaborate generic Ast");
+        let generic_b = elaborate_spec(
+            "effect Formatter<Doc> { fn parse(s: Str) -> Option<Doc>; fn fmt(s: Str) -> Str; }",
+        )
+        .expect("elaborate generic Doc");
+        let generic_same_sig =
+            elaborate_spec("effect Formatter<Ast> { fn fmt(s: Str) -> Str; }")
+                .expect("elaborate generic same sig");
+
+        assert_ne!(
+            non_generic.semantic_digest,
+            generic_same_sig.semantic_digest,
+            "generic effect<T> must produce a distinct digest from non-generic effect"
+        );
+        assert_eq!(
+            generic_a.semantic_digest,
+            generic_b.semantic_digest,
+            "generic effect Core digest must be alpha-equivalent and deterministic"
+        );
+    }
 }

@@ -4123,7 +4123,12 @@ fn exec_lean_driver(dir: &Path, spec_src: &str, boundary: Option<usize>) -> Cano
 }
 
 fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
-    if core.grammars.is_empty() && core.hooks.is_empty() {
+    let plain_hooks = core
+        .hooks
+        .iter()
+        .filter(|h| h.generic_params.is_empty())
+        .count();
+    if core.grammars.is_empty() && plain_hooks == 0 {
         return CanonicalOutcome::NotApplicable;
     }
     let output = match ToolingBackend.emit(core) {
@@ -4134,7 +4139,7 @@ fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
             };
         }
     };
-    if !core.hooks.is_empty() {
+    if plain_hooks > 0 {
         let Some(wit_file) = output.files.iter().find(|f| f.path == "wit/hooks.wit") else {
             return CanonicalOutcome::Error {
                 message: "missing wit/hooks.wit for spec with extern hooks".to_owned(),
@@ -4147,7 +4152,7 @@ fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
         }
         if core.grammars.is_empty() {
             return CanonicalOutcome::Finished {
-                value: format!("tooling(wit=ok,hooks={})", core.hooks.len()),
+                value: format!("tooling(wit=ok,hooks={plain_hooks})"),
             };
         }
     }

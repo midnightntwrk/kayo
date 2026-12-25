@@ -1152,3 +1152,36 @@ fn multi_iface_machine_and_pure_rule_sugar_parse() {
         "empty interface list after `:` must be rejected"
     );
 }
+
+#[test]
+fn generic_effect_parses_with_generic_params_and_empty_rules() {
+    let src = r#"
+        pub effect Formatter<Ast> {
+            fn parse(s: Str) -> Option<Ast>;
+            fn unparse(a: Ast) -> Str;
+            fn fmt(s: Str) -> Str;
+        }
+        effect Bounded<T, const N: Nat >= 1> {
+            fn check(x: T) -> Bool;
+        }
+    "#;
+    let prog = parse(src);
+    let TopItem::Effect(fmt) = &prog.items[0] else {
+        panic!("expected effect Formatter");
+    };
+    assert_eq!(fmt.name, "Formatter");
+    assert_eq!(fmt.kind, IfaceKind::Effect);
+    assert_eq!(param_shape(&fmt.generic_params), vec![("Ast".to_owned(), None)]);
+    assert!(fmt.rules.is_empty());
+    assert_eq!(fmt.fns.len(), 3);
+
+    let TopItem::Effect(bounded) = &prog.items[1] else {
+        panic!("expected effect Bounded");
+    };
+    assert_eq!(bounded.kind, IfaceKind::Effect);
+    assert_eq!(
+        param_shape(&bounded.generic_params),
+        vec![("T".to_owned(), None), const_nat("N", 1)]
+    );
+    assert!(bounded.rules.is_empty());
+}

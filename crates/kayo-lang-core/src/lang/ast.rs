@@ -1257,7 +1257,7 @@ pub struct HookDecl {
     pub name: String,
     /// Declaration spelling.
     pub kind: IfaceKind,
-    /// Generic parameters (always empty for [`IfaceKind::Effect`]).
+    /// Generic parameters.
     pub generic_params: Vec<GenericParam>,
     /// Operations.
     pub fns: Vec<HookFnSig>,

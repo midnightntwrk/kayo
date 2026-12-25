@@ -506,7 +506,7 @@ impl NatPositions {
                     TopItem::Struct(d) => (&d.name, &d.generic_params, &mut out.types),
                     TopItem::Enum(d) => (&d.name, &d.generic_params, &mut out.types),
                     TopItem::Machine(d) => (&d.name, &d.generic_params, &mut out.types),
-                    TopItem::Abi(d) => (&d.name, &d.generic_params, &mut out.types),
+                    TopItem::Abi(d) | TopItem::Effect(d) => (&d.name, &d.generic_params, &mut out.types),
                     TopItem::Fn(d) => (&d.name, &d.generic_params, &mut out.callables),
                     _ => continue,
                 };

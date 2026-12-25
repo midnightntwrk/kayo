@@ -406,6 +406,15 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                 format!("unknown effect `{eff_name}` in `handle ... with`"),
             ));
         };
+        if !eff_decl.generic_params.is_empty() {
+            return Err(LangError::refusal(
+                "generic-effect-in-hook-slot",
+                span,
+                format!(
+                    "cannot handle generic `effect {eff_name}` in `handle ... with`; generic effects are only supported as machine-header contracts"
+                ),
+            ));
+        }
         if !sub_m.hooks.contains(eff_name) {
             return Err(LangError::refusal(
                 "unknown-effect",

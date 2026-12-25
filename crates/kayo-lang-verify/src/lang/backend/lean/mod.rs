@@ -561,7 +561,7 @@ fn collect_shared_pinned_types(
             collect_named_types(&t.ty, &mut shared_pinned);
         }
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         for f in &h.fns {
             for p in &f.params {
                 collect_named_types(&p.ty, &mut shared_pinned);
@@ -746,7 +746,7 @@ fn core_references_span(core: &CoreProgram) -> bool {
             collect_named_types(&t.ty, &mut names);
         }
     }
-    for h in &core.hooks {
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
         for f in &h.fns {
             collect_fn_sig_named_types(&f.params, &f.ret_ty, &mut names);
         }
@@ -985,7 +985,12 @@ fn emit_lean_tape_groups(out: &mut String, core: &CoreProgram) {
 }
 
 fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
-    for h in &core.hooks {
+    let plain_hooks: Vec<_> = core
+        .hooks
+        .iter()
+        .filter(|h| h.generic_params.is_empty())
+        .collect();
+    for h in &plain_hooks {
         let _ = writeln!(out, "structure {}Hooks where", h.name);
         for f in &h.fns {
             let sig = f
@@ -1001,10 +1006,10 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
     }
 
     out.push_str("structure __KayoHooks where\n");
-    if core.hooks.is_empty() {
+    if plain_hooks.is_empty() {
         out.push_str("  __dummy : Unit := ()\n");
     } else {
-        for h in &core.hooks {
+        for h in &plain_hooks {
             for f in &h.fns {
                 let key_ty = lean_hook_key_type(core, &f.params);
                 let ret_ty = lean_type(core, &f.ret_ty);
@@ -1016,7 +1021,7 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
     out.push_str("  deriving Repr\n\n");
     out.push_str("def __KayoHooks.empty : __KayoHooks := {}\n\n");
 
-    for h in &core.hooks {
+    for h in &plain_hooks {
         for f in &h.fns {
             let ret_ty = lean_type(core, &f.ret_ty);
             let field = hook_field(&h.name, &f.name);

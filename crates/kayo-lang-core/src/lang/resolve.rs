@@ -1302,11 +1302,13 @@ impl NameResolver<'_, '_> {
                 self.grammar(&g.items)?;
             }
             TopItem::Effect(h) => {
+                self.generic_params(&h.generic_params)?;
+                self.enter_const_params(&h.generic_params);
                 for l in &h.laws {
                     self.clone().law(l)?;
                 }
                 for f in &h.fns {
-                    self.params(&f.params)?;
+                    self.clone().params(&f.params)?;
                     self.ty(&f.ret_ty, f.span)?;
                 }
             }

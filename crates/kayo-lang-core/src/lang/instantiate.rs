@@ -3086,6 +3086,11 @@ fn erase_indices(draft: &mut CoreProgramData) {
         .iter_mut()
         .map(|i| std::mem::take(&mut i.generic_params))
         .collect();
+    let hook_generics: Vec<Vec<CoreGenericParam>> = draft
+        .hooks
+        .iter_mut()
+        .map(|i| std::mem::take(&mut i.generic_params))
+        .collect();
     for (t, _) in declared_types_mut(draft) {
         erase_type(t, kept);
     }
@@ -3098,6 +3103,9 @@ fn erase_indices(draft: &mut CoreProgramData) {
         m.generic_params = params;
     }
     for (i, params) in draft.abis.iter_mut().zip(abi_generics) {
+        i.generic_params = params;
+    }
+    for (i, params) in draft.hooks.iter_mut().zip(hook_generics) {
         i.generic_params = params;
     }
     let mut rewriter = Rewriter {
