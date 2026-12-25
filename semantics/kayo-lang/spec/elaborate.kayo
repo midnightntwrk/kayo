@@ -133,6 +133,7 @@ import verify::{
     is_integer,
     is_machine_type,
     is_measure,
+    is_pool_member,
     is_number,
     last_type,
     law_parts,
@@ -1411,7 +1412,7 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
                 };
                 let (_, s4) = unify(t, v, s3)?;
                 let member = resolve(t, s4);
-                if !is_machine_type(env, member) {
+                if !is_pool_member(env, member) {
                     Result::Err("unknown-pool-machine")
                 } else if can_be_terminal(env, member) {
                     Result::Err("pool-spawn-terminal")

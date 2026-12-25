@@ -1518,11 +1518,17 @@ fn scoped_params(env: VerifyEnv, ns: Str, op: Str, ps: List<KType>) -> List<KTyp
     }
 }
 
-// Whether a call of `ns::op` on operands of the types `ts` puts a value in a pool that is no machine, or a machine
-// that can be in a terminal state.
+// Whether `t` is a declared machine type (not a generic or `abi`-bounded parameter) that may inhabit a `Pool`.
+pub fn is_pool_member(env: VerifyEnv, t: KType) -> Bool {
+    let n = ty_head(t).0;
+    is_machine_type(env, t) && Map::contains(env.hosts, n) && !Map::contains(env.param_abis, n)
+}
+
+// Whether a call of `ns::op` on operands of the types `ts` puts a value in a pool that is no declared machine, or a
+// machine that can be in a terminal state.
 fn spawns_non_member(env: VerifyEnv, ns: Str, op: Str, ts: List<KType>) -> Bool {
     match (ns, op, ts) {
-        ("Pool", "spawn", [_, t]) => !is_machine_type(env, t) || can_be_terminal(env, t),
+        ("Pool", "spawn", [_, t]) => !is_pool_member(env, t) || can_be_terminal(env, t),
         _ => false,
     }
 }
