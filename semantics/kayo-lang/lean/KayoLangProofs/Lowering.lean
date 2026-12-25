@@ -1268,6 +1268,16 @@ theorem SimVal.unique {v : KVal} {a b : IrSpec.CoreVal} (ha : SimVal v a) (hb : 
     a = b := by
   cases ha <;> cases hb <;> rfl
 
+def evalLowered (checked : KChecked) : Outcome (Except String String) := do
+  match ← __kayo_fn_lower_program_typed checked with
+  | .ok p => IrSpec.__kayo_fn_eval_program p
+  | .error e => pure (.error e)
+
+theorem lowering_refusal_propagates {checked : KChecked} {e : String}
+    (h : __kayo_fn_lower_program_typed checked = .ok (.error e)) :
+    evalLowered checked = .ok (.error e) := by
+  rw [evalLowered, h]
+  rfl
 
 namespace Examples
 
