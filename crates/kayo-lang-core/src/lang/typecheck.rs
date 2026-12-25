@@ -25,6 +25,8 @@ type Checked<T> = Result<T, LangError>;
 type Scope = BTreeMap<String, Ty>;
 /// The states that conditions leave to the machine variables they test.
 type Facts = BTreeMap<String, StateSet>;
+/// The key that a [`Scope`] of dead code has. No source name spells it.
+const DEAD: &str = "";
 
 /// The parent states that a rule, or the `else` arm of one of its clauses, can enter, with the
 /// types that it leaves on the tapes.
@@ -1311,6 +1313,10 @@ struct TypeChecker<'a, 'd> {
     host: Option<&'a str>,
     current_ret_ty: Option<Ty>,
     context: BodyContext,
+    /// `true` while the entry search of a machine types its rules. Code that no value reaches then
+    /// has no effect on the types that a rule leaves. Otherwise a rule types such code in the
+    /// states that its tests admit, so that the code is checked too.
+    prunes: bool,
     /// Laws whose body calls a `relation`, directly or through another law.
     relational_laws: &'d BTreeMap<&'a str, &'a RelationDecl>,
     /// Set while typing the operand of `let p = x? else { … }`: its top-level `?` may unwrap a
@@ -1363,6 +1369,7 @@ impl<'a, 'd> TypeChecker<'a, 'd> {
             host: None,
             current_ret_ty: None,
             context: BodyContext::Exec,
+            prunes: false,
             relational_laws,
             let_else_top_try: false,
             closure_tries: None,
@@ -1938,6 +1945,31 @@ impl<'a> TypeChecker<'a, '_> {
         let states = self.state_set(&m, live);
         Ty::Machine(m, args, states)
     }
+    /// Refuses the value `member` of type `t` that `Pool::spawn` adds to a pool if it may be in a
+    /// `terminal` state. A program whose state sets were erased already passed this check.
+    fn check_spawn(&self, member: &Expr, t: &Ty) -> Checked<()> {
+        let Ty::Machine(m, _, states) = self.u.resolve(t.clone()) else {
+            return Ok(());
+        };
+        if !self.d.states.contains_key(m.as_str()) {
+            return Ok(());
+        }
+        let variants = self.d.variants.get(m.as_str()).copied().unwrap_or_default().iter();
+        let hit: Vec<&str> = variants
+            .filter(|v| v.is_terminal && states.contains(&v.name))
+            .map(|v| v.name.as_str())
+            .collect();
+        if hit.is_empty() {
+            return Ok(());
+        }
+        Err(LangError::refusal(
+            "pool-spawn-terminal",
+            member.span(),
+            format!(
+                "`Pool::spawn` into `Pool<{m}>` may insert a member in terminal state {hit:?}; `Pool` members must be non-terminal"
+            ),
+        ))
+    }
     /// The state in which `init` leaves the machine `m`.
     fn initial_states(&self, m: &str) -> StateSet {
         let first = self.d.variants.get(m).and_then(|vs| vs.first());
@@ -2065,13 +2097,50 @@ impl<'a> TypeChecker<'a, '_> {
     /// The states of a value in `states` where a test leaves `admitted`.
     ///
     /// A rule may test for a state that its tape never has where the rule fires. The rule does not
-    /// write the states of its tapes, so what follows such a test has the states that it admits.
+    /// write the states of its tapes, so what follows such a test has the states that it admits,
+    /// unless the entry search prunes it: the search needs a result that grows with `states`.
     fn kept(&self, states: &StateSet, admitted: &StateSet) -> StateSet {
         match states.intersect(admitted) {
-            StateSet::Exact(none) if none.is_empty() && self.context == BodyContext::Rule => {
+            StateSet::Exact(none)
+                if none.is_empty() && self.context == BodyContext::Rule && !self.prunes =>
+            {
                 admitted.clone()
             }
             kept => kept,
+        }
+    }
+    /// Marks `scope` as dead code if it binds a value of type `t`, a machine in none of its states.
+    fn mark_dead(&self, scope: &mut Scope, t: &Ty) {
+        if self.prunes
+            && matches!(t, Ty::Machine(_, _, StateSet::Exact(states)) if states.is_empty())
+        {
+            scope.insert(DEAD.into(), Ty::Unit);
+        }
+    }
+    /// The type `t` of a branch in `scope` as the other branches see it: a branch that no value
+    /// reaches adds no state.
+    fn reached(&self, scope: &Scope, t: Ty) -> Ty {
+        if scope.contains_key(DEAD) { self.stateless(t) } else { t }
+    }
+    /// `t` with no state in its covariant positions.
+    fn stateless(&self, t: Ty) -> Ty {
+        let none = |m: &str| self.state_set(m, []);
+        let one = |t: Box<Ty>| Box::new(self.stateless(*t));
+        match t {
+            Ty::Machine(m, args, _) => {
+                let states = none(&m);
+                Ty::Machine(m, args, states)
+            }
+            Ty::Trace(m, args, _) => {
+                let states = none(&m);
+                Ty::Trace(m, args, states)
+            }
+            Ty::List(t) => Ty::List(one(t)),
+            Ty::Option(t) => Ty::Option(one(t)),
+            Ty::Map(k, v) => Ty::Map(k, one(v)),
+            Ty::Result(a, b) => Ty::Result(one(a), one(b)),
+            Ty::Tuple(ts) => Ty::Tuple(ts.into_iter().map(|t| self.stateless(t)).collect()),
+            t => t,
         }
     }
     fn join_facts(&self, a: &Facts, b: &Facts, scope: &Scope) -> Facts {
@@ -2098,7 +2167,9 @@ impl<'a> TypeChecker<'a, '_> {
             let mut out = scope.clone();
             for (v, states) in facts {
                 if let Some((n, args, _)) = self.machine_var(&v, scope) {
-                    out.insert(v, Ty::Machine(n, args, states));
+                    let t = Ty::Machine(n, args, states);
+                    self.mark_dead(&mut out, &t);
+                    out.insert(v, t);
                 }
             }
             Cow::Owned(out)
@@ -2115,9 +2186,10 @@ impl<'a> TypeChecker<'a, '_> {
             && let Some(all) = self.d.states.get(m.as_str())
         {
             let (may, must) = self.pat_states(m, p);
+            let matched = Ty::Machine(m.clone(), args.clone(), self.kept(states, &may));
+            self.mark_dead(&mut inner, &matched);
             if let Expr::Var(v, _) = scrutinee {
-                let states = self.kept(states, &may);
-                inner.insert(v.clone(), Ty::Machine(m.clone(), args.clone(), states));
+                inner.insert(v.clone(), matched);
             }
             let left = self.kept(states, &StateSet::Any.subtract(&must, all));
             *t = Ty::Machine(m.clone(), args.clone(), left);
@@ -2137,12 +2209,13 @@ impl<'a> TypeChecker<'a, '_> {
         absent: bool,
     ) -> Checked<Ty> {
         let Some(prior) = prior else {
-            return self.expr(e, scope, outer.cloned());
+            let t = self.expr(e, scope, outer.cloned())?;
+            return Ok(self.reached(scope, self.u.resolve(t)));
         };
         let prior = self.u.resolve(prior);
         let outer = outer.map(|t| self.u.resolve(t.clone()));
         let t = self.expr(e, scope, Some(bounded(prior.clone(), outer.as_ref())))?;
-        let t = self.u.resolve(t);
+        let t = self.reached(scope, self.u.resolve(t));
         let in_rule = self.context == BodyContext::Rule;
         Ok(if !holds_machine(&t) || (in_rule && absent) {
             t
@@ -2655,7 +2728,8 @@ impl<'a> TypeChecker<'a, '_> {
     /// types are `declared`: the least ones that hold after `init` and that every rule keeps. A rule
     /// from a state that is absent never fires.
     ///
-    /// A refusal ends the iteration. The rule that causes it has the same types when `m` is checked.
+    /// Each step prunes dead code, so the types only grow. A refusal ends the iteration: the rule
+    /// that causes it is also refused at every larger type.
     fn entry_tapes(
         &self,
         m: &'a super::ast::MachineDecl,
@@ -2673,6 +2747,7 @@ impl<'a> TypeChecker<'a, '_> {
             let mut next: BTreeMap<String, Scope> = entries.clone();
             let mut trial = TypeChecker::new(self.resources, self.d, self.relational_laws);
             trial.context = self.context;
+            trial.prunes = true;
             trial.host = self.host;
             trial.active_type_params.clone_from(&self.active_type_params);
             trial.abi_bounds = Rc::clone(&self.abi_bounds);
@@ -3234,7 +3309,9 @@ impl<'a> TypeChecker<'a, '_> {
                 self.bind(&d.pat, t.clone(), &mut bound)?;
                 if let Ty::Machine(sub, args, states) = t {
                     let states = self.kept(states, &self.pat_states(sub, &d.pat).0);
-                    scope.insert(d.tape.clone(), Ty::Machine(sub.clone(), args.clone(), states));
+                    let t = Ty::Machine(sub.clone(), args.clone(), states);
+                    self.mark_dead(&mut scope, &t);
+                    scope.insert(d.tape.clone(), t);
                 }
                 self.join_head(&mut head, bound, d.span)?;
             } else {
@@ -3292,9 +3369,9 @@ impl<'a> TypeChecker<'a, '_> {
         }
         let mut targets = stay;
         if let Some(st) = &r.state_trans {
-            self.state(m, &st.to, &scope, st.span)?;
+            targets = self.state(m, &st.to, &scope, st.span)?;
+        } else if scope.contains_key(DEAD) {
             targets.clear();
-            super::compose::state_expr_targets(&st.to, &mut targets);
         }
         edges.push(Edge { targets, tapes: left });
         Ok(edges)
@@ -3362,11 +3439,12 @@ impl<'a> TypeChecker<'a, '_> {
                             "else arm `->` target requires a rule state transition",
                         ));
                     }
-                    self.state(m, st, &scope, *sp)?;
-                    edge.targets.clear();
-                    super::compose::state_expr_targets(st, &mut edge.targets);
+                    edge.targets = self.state(m, st, &scope, *sp)?;
                 }
             }
+        }
+        if scope.contains_key(DEAD) {
+            edge.targets.clear();
         }
         Ok(edge)
     }
@@ -3420,7 +3498,23 @@ impl<'a> TypeChecker<'a, '_> {
         }
         Ok(())
     }
-    fn state(&mut self, m: &str, s: &'a StateExpr, scope: &Scope, sp: Span) -> Checked<()> {
+    /// Types `s`, a state of `m`, and returns the states that it can be.
+    fn state(
+        &mut self,
+        m: &str,
+        s: &'a StateExpr,
+        scope: &Scope,
+        sp: Span,
+    ) -> Checked<BTreeSet<String>> {
+        let mut targets = BTreeSet::new();
+        match s {
+            StateExpr::Unit(n) | StateExpr::Tuple(n, _) | StateExpr::Struct(n, _)
+                if !scope.contains_key(DEAD) =>
+            {
+                targets.insert(n.clone());
+            }
+            _ => {}
+        }
         match s {
             StateExpr::Unit(n) => {
                 if let Some(VariantKind::Struct(_) | VariantKind::Tuple(_)) = self.d.variant(m, n) {
@@ -3453,7 +3547,7 @@ impl<'a> TypeChecker<'a, '_> {
                     if !self.uncertain {
                         rows.push(p);
                     }
-                    self.state(m, st, &inner, sp)?;
+                    targets.append(&mut self.state(m, st, &inner, sp)?);
                 }
                 self.matches.push((scrutinee.span(), scrutinee, rows));
             }
@@ -3464,11 +3558,11 @@ impl<'a> TypeChecker<'a, '_> {
             } => {
                 self.expr(cond, scope, Some(Ty::Bool))?;
                 let (yes, no) = self.branches(cond, scope);
-                self.state(m, then_st, &yes, sp)?;
-                self.state(m, else_st, &no, sp)?;
+                targets.append(&mut self.state(m, then_st, &yes, sp)?);
+                targets.append(&mut self.state(m, else_st, &no, sp)?);
             }
         }
-        Ok(())
+        Ok(targets)
     }
     fn resource(&self, t: &Ty) -> bool {
         super::compose::type_linearity(&self.u.resolve(t.clone()).surface(), self.resources)
@@ -3479,6 +3573,7 @@ impl<'a> TypeChecker<'a, '_> {
         self.pat(p, t, &mut bindings)?;
         for (n, t) in bindings {
             self.table.bindings.insert((pat_id(p), n.clone()), t.clone());
+            self.mark_dead(scope, &t);
             scope.insert(n, t);
         }
         Ok(())
@@ -3889,6 +3984,18 @@ impl<'a> TypeChecker<'a, '_> {
         expected: Option<Ty>,
         sp: Span,
     ) -> Checked<Ty> {
+        self.apply_args(sig, args, scope, expected, sp, false)
+    }
+    /// [`Self::apply`] for a call that adds its last argument to a pool if `spawns` is `true`.
+    fn apply_args(
+        &mut self,
+        sig: Option<Ty>,
+        args: &'a [Expr],
+        scope: &Scope,
+        expected: Option<Ty>,
+        sp: Span,
+        spawns: bool,
+    ) -> Checked<Ty> {
         let Some(Ty::Fn(ps, r)) = sig else {
             self.unresolved
                 .get_or_insert_with(|| mismatch(sp, "unknown operation"));
@@ -3907,10 +4014,23 @@ impl<'a> TypeChecker<'a, '_> {
         if let Some(t) = expected {
             self.u.unify(*r.clone(), t, sp, "type-mismatch")?;
         }
-        // `Pool::map_step` gives its callback the members, and a rule never leaves a terminal one.
-        let of_members =
-            self.context == BodyContext::Rule && matches!(ps.first(), Some(Ty::Pool(_)));
-        for (e, mut t) in args.iter().zip(ps) {
+        // `Pool::map_step` gives its callback the members, and no pool holds a terminal one.
+        let of_members = matches!(ps.first(), Some(Ty::Pool(_)));
+        for (i, (e, mut t)) in args.iter().zip(ps).enumerate() {
+            if spawns && i + 1 == args.len() {
+                let want = self.u.resolve(t);
+                let mut own = self.synth(e, scope, Some(want.clone()))?;
+                // The member of a pool is a machine, never the trace of one.
+                if let Some(init) = self.u.initializer(&self.u.resolve(own.clone())) {
+                    let (m, args) = (init.machine.clone(), init.args.clone());
+                    let member = Ty::Machine(m, args, init.states.clone());
+                    own = self.u.unify(own, member, sp, "type-mismatch")?;
+                }
+                let terminal = self.check_spawn(e, &own);
+                self.settle(e, own, Some(want))?;
+                terminal?;
+                continue;
+            }
             if of_members && let Ty::Fn(params, _) = &mut t {
                 for p in params {
                     *p = self.live(self.u.resolve(p.clone()));
@@ -4348,6 +4468,8 @@ impl<'a> TypeChecker<'a, '_> {
             return Ok(());
         };
         let enabled = match base {
+            // Pruned code is not refused: a value in no state never makes the call.
+            Ty::Machine(..) if self.prunes && states.states(all).is_empty() => true,
             Ty::Machine(..) => states.is_only(from, all),
             _ => states.contains(from),
         };
@@ -4355,7 +4477,11 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
         let expected = expected.map(|t| self.u.resolve(t));
-        let mut t = self.synth(e, scope, expected.clone())?;
+        let t = self.synth(e, scope, expected.clone())?;
+        self.settle(e, t, expected)
+    }
+    /// Records the type of `e`, which is `t` where its context needs the type `expected`.
+    fn settle(&mut self, e: &'a Expr, mut t: Ty, expected: Option<Ty>) -> Checked<Ty> {
         self.numeric_exprs.push((e, t.clone()));
         let mut recorded = None;
         if let Some(want) = expected {
@@ -4519,7 +4645,9 @@ impl<'a> TypeChecker<'a, '_> {
                 let tracked = widened(start.clone()) != start && !has_var(&start);
                 let mut inner = scope.clone();
                 for (name, ty) in [acc_var, elem_var].into_iter().zip(params) {
-                    inner.insert(name.clone(), self.u.resolve(ty.clone()));
+                    let t = self.u.resolve(ty.clone());
+                    self.mark_dead(&mut inner, &t);
+                    inner.insert(name.clone(), t);
                 }
                 self.table.callbacks.insert(expr_id(e), callback.clone());
                 // A polymorphic numeric seed can acquire a concrete width from
@@ -4595,7 +4723,8 @@ impl<'a> TypeChecker<'a, '_> {
                         "unit constructor `Option::None` takes no argument list",
                     ));
                 }
-                self.apply(sig, es, scope, expected, sp)?
+                let spawns = (ns.as_str(), op.as_str()) == ("Pool", "spawn");
+                self.apply_args(sig, es, scope, expected, sp, spawns)?
             }
             Expr::Unconstrained(ty, _) => {
                 self.validate_type_expr(ty, sp)?;

@@ -23,7 +23,7 @@ pub use linearity::{compute_struct_linearities, type_linearity};
 pub(crate) use rewrite::{operates_on_machines, rewrite_submachine_inits};
 
 pub(crate) use synth::{ensure_machine_synthesized, ensure_pool_synthesized};
-pub(crate) use typestate::{call_targets, elaborate_hierarchical_machine, state_expr_targets};
+pub(crate) use typestate::{call_targets, elaborate_hierarchical_machine};
 
 use crate::lang::ast::{
     BitField, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, HookDecl, Pat, RuleDecl, StateExpr,

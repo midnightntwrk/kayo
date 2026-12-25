@@ -20,7 +20,7 @@ use crate::lang::core_ir::CoreTape;
 use crate::lang::span::{LangError, Span};
 use crate::lang::stage::StageMachine as CoreMachine;
 use crate::lang::typed_ir::{
-    StateSet, Ty, TypeTable, machine_of_pool_repr, machine_repr_name, pool_repr_name,
+    Ty, TypeTable, machine_of_pool_repr, machine_repr_name, pool_repr_name,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,7 +41,7 @@ impl SubmachineContext<'_> {
     }
 }
 
-pub(crate) fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
+fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
     match se {
         StateExpr::Unit(s) | StateExpr::Tuple(s, _) | StateExpr::Struct(s, _) => {
             out.insert(s.clone());
@@ -507,9 +507,6 @@ fn lower_collection_call(e: &mut Expr, ctx: &mut SubmachineContext<'_>) -> Resul
         }
         ("spawn", [pool, member]) => {
             let m = ctx.pool(pool);
-            if let Some(m) = &m {
-                check_spawn_not_terminal(m, member, ctx)?;
-            }
             lower_expr(pool, ctx)?;
             lower_expr(member, ctx)?;
             let Some(m) = m else { return Ok(()) };
@@ -694,35 +691,6 @@ fn check_effect_row(
             ),
         )),
     }
-}
-
-/// `Pool<M>` members are non-terminal by construction: refuses the source value `spawned` of `mname`
-/// whose type admits a `terminal` state.
-fn check_spawn_not_terminal(
-    mname: &str,
-    spawned: &Expr,
-    ctx: &SubmachineContext<'_>,
-) -> Result<(), LangError> {
-    let admitted = match ctx.types.expr(spawned) {
-        Some(Ty::Machine(_, _, StateSet::Exact(states))) => Some(states),
-        _ => None,
-    };
-    let states = ctx.machines.get(mname).map_or(&[][..], |m| &m.states);
-    let hit: Vec<&str> = states
-        .iter()
-        .filter(|s| s.is_terminal && admitted.is_none_or(|a| a.contains(&s.name)))
-        .map(|s| s.name.as_str())
-        .collect();
-    if hit.is_empty() {
-        return Ok(());
-    }
-    Err(LangError::refusal(
-        "pool-spawn-terminal",
-        spawned.span(),
-        format!(
-            "`Pool::spawn` into `Pool<{mname}>` may insert a member in terminal state {hit:?}; `Pool` members must be non-terminal"
-        ),
-    ))
 }
 
 fn lower_match(e: &mut Expr, ctx: &mut SubmachineContext<'_>) -> Result<(), LangError> {

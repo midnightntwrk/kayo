@@ -7383,6 +7383,23 @@ mod elaboration_tests {
     }
 
     #[test]
+    fn a_pool_holds_no_terminal_member_outside_a_rule_either() {
+        let conn = "machine Conn { tapes { n: U8 } states { Init, terminal Closed }
+            rule ping(): Init -> Init { n: x => x } rule close(): Init -> Closed { n: x => x } }\n";
+        for (body, want) in [
+            ("fn add(p: Pool<Conn>, c: Conn) -> Pool<Conn> { Pool::spawn(p, c) }", Some("pool-spawn-terminal")),
+            ("fn add(p: Pool<Conn>, c: Conn::Init) -> Pool<Conn> { Pool::spawn(p, c) }", None),
+            ("fn add(p: Pool<Conn>, c: Conn::Init) -> Pool<Conn> { Pool::spawn(p, c.close()) }", Some("pool-spawn-terminal")),
+            ("fn add(p: Pool<Conn>, c: Conn) -> Pool<Conn> { if c is Conn::Init { Pool::spawn(p, c) } else { p } }", None),
+            ("test t { let p = Pool::spawn(Pool::empty(), Conn::init({ n: 1 })); Pool::len(p) }", None),
+            ("test t { let c = Conn::init({ n: 1 }); let p = Pool::spawn(Pool::empty(), c); Pool::len(p) }", None),
+            ("test t { let c: Conn = Conn::init({ n: 1 }); let p = Pool::spawn(Pool::empty(), c); Pool::len(p) }", Some("pool-spawn-terminal")),
+        ] {
+            assert_eq!(code(&format!("{conn}{body}")), want, "{body}");
+        }
+    }
+
+    #[test]
     fn diamond_token_spreads_are_deduplicated() {
         let src = r#"tokens Base { #[skip] Ws = "[ \t]+", Num: Int = "[0-9]+", }
             tokens Left { ..Base, }
@@ -7961,6 +7978,32 @@ fn twice<S: Stepper>(s: S) -> S { s.step().step() }
                  rule go(): Idle -> Live {{ c: {after} }} }}"
             );
             assert_eq!(outcome(&src), want, "{after}");
+        }
+    }
+
+    #[test]
+    fn the_entry_search_prunes_code_that_no_state_reaches() {
+        let conn = "machine Conn { tapes { n: U8 } states { Idle, Half, Open }
+            rule open(): Idle -> Open { n: x => x }
+            rule halve(): Open -> Half { n: x => x }
+            rule close(): Open -> Idle { n: x => x } }\n";
+        let start = "rule start() { c: Conn::Idle => c.open() }";
+        let stop = "rule stop() { c: x => x.close() } where { requires !(x is Conn::Idle); }";
+        let keep = "rule keep() { c: x => x } where { requires !(x is Conn::Idle); }";
+        let halve = "rule halve() { c: x => x.halve() } where { requires !(x is Conn::Idle); }";
+        // Refused if `Half` is among the states of `c`.
+        let toggle = "rule toggle() { c: x => if x is Conn::Idle { x.open() } else { x.close() } }";
+        for (rules, want) in [
+            ([stop, start, ""], "ok"),
+            ([start, stop, ""], "ok"),
+            ([keep, start, toggle], "ok"),
+            ([keep, "", "rule only_idle() { c: x => x.open().close() }"], "ok"),
+            ([halve, start, toggle], "wrong-submachine-state"),
+            // Dead code is still checked once the states are known.
+            (["rule dead() { c: x => x.open() } where { requires x is Conn::Open; }", "", ""], "wrong-submachine-state"),
+        ] {
+            let src = format!("{conn}machine Host {{ tapes {{ c: Conn }} {} }}", rules.join("\n"));
+            assert_eq!(outcome(&src), want, "{src}");
         }
     }
 
