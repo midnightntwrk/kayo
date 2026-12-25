@@ -274,7 +274,7 @@ fn emit_packed_tables(out: &mut String, g: &CoreGrammar, table: &LrTable, dfas: 
 /// (plus internal `__kayo_fn_` wrappers) for `g`.
 pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let gname = &g.name;
-    let ast_rust = grammar_ast_rust_type(&g.ast_ty);
+    let ast_rust = grammar_ast_rust_type(&g.ast_ty, ctx);
     let table = cached_lalr1_table(g);
     let dfas = PackedDfas::from_grammar(g);
     emit_packed_tables(out, g, &table, &dfas);
@@ -288,12 +288,12 @@ pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     );
     emit_cst_and_unparse_fns(out, g, ctx);
 
-    emit_wrappers(out, g);
+    emit_wrappers(out, g, ctx);
 }
 
-pub(super) fn emit_wrappers(out: &mut String, g: &CoreGrammar) {
+pub(super) fn emit_wrappers(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let gname = &g.name;
-    let ast_rust = grammar_ast_rust_type(&g.ast_ty);
+    let ast_rust = grammar_ast_rust_type(&g.ast_ty, ctx);
     let _ = writeln!(
         out,
         "pub fn {}_lex(src: String) -> Vec<String> {{ __kayo_fn_{gname}_lex(src).expect(\"kayo refusal\") }}",
@@ -505,7 +505,7 @@ fn emit_multi_nonterm_lr_parser(
 ) {
     let gname = &g.name;
     let ast = &g.ast_ty;
-    let ast_rust = grammar_ast_rust_type(ast);
+    let ast_rust = grammar_ast_rust_type(ast, ctx);
     let t = format!("__kayo_tables_{gname}");
     let val_enum = format!("__KayoLrVal_{gname}");
 
@@ -527,7 +527,7 @@ fn emit_multi_nonterm_lr_parser(
         ) {
             continue;
         }
-        let _ = writeln!(out, "    Ast_{ty}({}),", grammar_ast_rust_type(ty));
+        let _ = writeln!(out, "    Ast_{ty}({}),", grammar_ast_rust_type(ty, ctx));
     }
     out.push_str("}\n\n");
 
@@ -547,9 +547,10 @@ fn emit_multi_nonterm_lr_parser(
             };
             if seen.insert((en, vn)) {
                 let id = slots.id(&format!("grammar_parse::{gname}::{en}::{vn}"));
+                let en_rust = ctx.rust_named_type(en);
                 let _ = writeln!(
                     out,
-                    "Self::Ast_{en}({en}::{vn}{pat}) => __cov::path(parent,{id}),"
+                    "Self::Ast_{en}({en_rust}::{vn}{pat}) => __cov::path(parent,{id}),"
                 );
             }
         }
@@ -570,7 +571,8 @@ fn emit_multi_nonterm_lr_parser(
             };
             if seen.insert((en, vn)) {
                 let ck = format!("{gname}::{en}::{vn}");
-                let _ = writeln!(out, "Self::Ast_{en}({en}::{vn}{pat}) => {ck:?},");
+                let en_rust = ctx.rust_named_type(en);
+                let _ = writeln!(out, "Self::Ast_{en}({en_rust}::{vn}{pat}) => {ck:?},");
             }
         }
         out.push_str("_ => return, };\nmatch (parent_key, nt_slot, ck) {\n");
@@ -809,7 +811,7 @@ fn emit_multi_nonterm_lr_parser(
     out.push_str("        if act > 0 {\n            states.push((act - 1) as usize);\n            vals.push(tok_val);\n            pos += 1;\n            continue;\n        }\n");
     let _ = writeln!(
         out,
-        "        if !__kayo_lr_reduce_{gname}((-act - 1) as usize, &mut states, &mut vals) {{ return Ok(None); }}\n    }}\n}}\n"
+        "        if !__kayo_lr_reduce_{gname}((-act - 1) as usize, &mut states, &mut vals, None) {{ return Ok(None); }}\n    }}\n}}\n"
     );
 
     let _ = writeln!(
@@ -827,7 +829,8 @@ fn emit_multi_nonterm_lr_parser(
     );
     out.push_str("    let mut states: Vec<usize> = vec![0];\n");
     let _ = writeln!(out, "    let mut vals: Vec<{val_enum}> = Vec::new();");
-    out.push_str("    let mut pos = start;\n    let mut last_end = start;\n");
+    out.push_str("    let mut spans: Vec<(usize, usize)> = Vec::new();\n");
+    out.push_str("    let mut pos = start;\n");
     if ctx.coverage.is_some() {
         out.push_str("    let mut prev_tok: Option<&str> = None;\n");
     }
@@ -853,7 +856,7 @@ fn emit_multi_nonterm_lr_parser(
     }
     let _ = writeln!(
         out,
-        "        if act == i32::MAX {{\n            return Ok(vals.pop().and_then(|__v| {accept_unpack}).map(|ast| (ast, start, last_end.max(start))));\n        }}"
+        "        if act == i32::MAX {{\n            let (__rs, __re) = spans.pop().unwrap_or((start, start));\n            return Ok(vals.pop().and_then(|__v| {accept_unpack}).map(|ast| (ast, __rs, __re)));\n        }}"
     );
     let prev_update = if ctx.coverage.is_some() {
         format!(
@@ -869,11 +872,11 @@ fn emit_multi_nonterm_lr_parser(
     };
     let _ = writeln!(
         out,
-        "        if act > 0 {{\n            {prev_update}states.push((act - 1) as usize);\n            vals.push(tok_val);\n            last_end = next_pos;\n            let after = match __kayo_skip_trivia_{gname}(src, next_pos) {{ Ok(__p) => __p, Err(__fp) => {{ let _ = __fp; {skip_err_next}return Ok(None); }} }};\n            pos = after;\n            continue;\n        }}"
+        "        if act > 0 {{\n            {prev_update}states.push((act - 1) as usize);\n            vals.push(tok_val);\n            spans.push((pos, next_pos));\n            let after = match __kayo_skip_trivia_{gname}(src, next_pos) {{ Ok(__p) => __p, Err(__fp) => {{ let _ = __fp; {skip_err_next}return Ok(None); }} }};\n            pos = after;\n            continue;\n        }}"
     );
     let _ = writeln!(
         out,
-        "        if !__kayo_lr_reduce_{gname}((-act - 1) as usize, &mut states, &mut vals) {{ return Ok(None); }}\n    }}\n}}\n"
+        "        if !__kayo_lr_reduce_{gname}((-act - 1) as usize, &mut states, &mut vals, Some((&mut spans, pos))) {{ return Ok(None); }}\n    }}\n}}\n"
     );
 }
 
@@ -892,7 +895,7 @@ fn emit_native_lr_reduce(
     let gname = &g.name;
     let _ = writeln!(
         out,
-        "fn __kayo_lr_reduce_{gname}(prod_idx: usize, states: &mut Vec<usize>, vals: &mut Vec<{val_enum}>) -> bool {{"
+        "fn __kayo_lr_reduce_{gname}(prod_idx: usize, states: &mut Vec<usize>, vals: &mut Vec<{val_enum}>, spans: Option<(&mut Vec<(usize, usize)>, usize)>) -> bool {{"
     );
     out.push_str("    let (lhs_nt, pop_n, reduced) = match prod_idx {\n");
 
@@ -1024,9 +1027,10 @@ fn emit_native_lr_reduce(
                     }
                 }
                 GrammarRhs::UnitCtor { enum_name, variant } => {
+                    let en_rust = ctx.rust_named_type(enum_name);
                     let _ = writeln!(
                         out,
-                        "            ({lhs}, {pop_n}, {val_enum}::{}({enum_name}::{variant}))",
+                        "            ({lhs}, {pop_n}, {val_enum}::{}({en_rust}::{variant}))",
                         lr_ast_variant(lhs_ast_ty)
                     );
                 }
@@ -1053,9 +1057,10 @@ fn emit_native_lr_reduce(
                         };
                         arg_exprs.push(unpacked);
                     }
+                    let en_rust = ctx.rust_named_type(enum_name);
                     let _ = writeln!(
                         out,
-                        "            ({lhs}, {pop_n}, {val_enum}::{}({enum_name}::{variant}({})))",
+                        "            ({lhs}, {pop_n}, {val_enum}::{}({en_rust}::{variant}({})))",
                         lr_ast_variant(lhs_ast_ty),
                         arg_exprs.join(", ")
                     );
@@ -1065,7 +1070,6 @@ fn emit_native_lr_reduce(
         out.push_str("        }\n");
     }
     out.push_str("        _ => return false,\n    };\n");
-    out.push_str("    let _ = pop_n;\n");
     out.push_str("    let Some(&top_st) = states.last() else { return false; };\n");
     let _ = writeln!(
         out,
@@ -1073,6 +1077,17 @@ fn emit_native_lr_reduce(
     );
     out.push_str("    states.push(next_st);\n");
     out.push_str("    vals.push(reduced);\n");
+    out.push_str("    if let Some((spans, cur_pos)) = spans {\n");
+    out.push_str("        let __sp = if pop_n == 0 {\n");
+    out.push_str("            (cur_pos, cur_pos)\n");
+    out.push_str("        } else {\n");
+    out.push_str("            let __s = spans[spans.len() - pop_n].0;\n");
+    out.push_str("            let __e = spans[spans.len() - 1].1;\n");
+    out.push_str("            spans.truncate(spans.len() - pop_n);\n");
+    out.push_str("            (__s, __e)\n");
+    out.push_str("        };\n");
+    out.push_str("        spans.push(__sp);\n");
+    out.push_str("    }\n");
     out.push_str("    true\n}\n\n");
 }
 
@@ -1400,7 +1415,7 @@ fn lr_ast_variant(ty: &str) -> String {
     }
 }
 
-pub(super) fn grammar_ast_rust_type(ty: &str) -> String {
+pub(super) fn grammar_ast_rust_type(ty: &str, ctx: &TypeCtx) -> String {
     match ty {
         "Str" => "String".to_owned(),
         "Int" => "KayoInt".to_owned(),
@@ -1415,7 +1430,7 @@ pub(super) fn grammar_ast_rust_type(ty: &str) -> String {
         "F64" => "KayoF64".to_owned(),
         "Bytes" => "KayoBytes".to_owned(),
         "Unit" => "()".to_owned(),
-        other => other.to_owned(),
+        other => ctx.rust_named_type(other),
     }
 }
 
@@ -1430,7 +1445,7 @@ const MAX_UNPARSE_DEPTH: usize = 256;
 )]
 fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let gname = &g.name;
-    let ast_rust = grammar_ast_rust_type(&g.ast_ty);
+    let ast_rust = grammar_ast_rust_type(&g.ast_ty, ctx);
     let parse = format!("__kayo_parse_str_with_span_{gname}(&src)");
     let parse = if ctx.coverage.is_some() {
         format!("__cov::cst(|| {parse})")
@@ -1450,7 +1465,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let nt_set: BTreeSet<&str> = g.nonterms.iter().map(|nt| nt.name.as_str()).collect();
     for (nt_idx, nt) in g.nonterms.iter().enumerate() {
         let fn_name = format!("__kayo_unparse_{gname}_{}", nt.name);
-        let nt_rust_ty = grammar_ast_rust_type(&nt.ast_ty);
+        let nt_rust_ty = grammar_ast_rust_type(&nt.ast_ty, ctx);
         let delims = crate::lang::cst::find_bracket_delims(g, nt);
         let _ = writeln!(
             out,
@@ -1474,11 +1489,12 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
             if en != nt.ast_ty {
                 continue;
             }
+            let en_rust = ctx.rust_named_type(en);
             let pat = if args.is_empty() {
-                format!("{en}::{vn}")
+                format!("{en_rust}::{vn}")
             } else {
                 let binds: Vec<String> = args.iter().map(|a| format!("__a_{a}")).collect();
-                format!("{en}::{vn}({})", binds.join(", "))
+                format!("{en_rust}::{vn}({})", binds.join(", "))
             };
             let _ = writeln!(out, "    if let {pat} = val {{");
             let _ = writeln!(out, "        let __mark = out.len();");
@@ -1525,9 +1541,12 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         let _ = writeln!(trial_code, "        out.push(String::from({lit:?}));");
                     }
                     GrammarItem::TokCap { tok_name, var } => {
+                        let Some(arg_idx) = args.iter().position(|a| a == var) else {
+                            trial_code.push_str("        return false;\n");
+                            continue;
+                        };
                         let tok_pos = g.tokens.iter().position(|t| t.name == *tok_name);
-                        let arg_idx = args.iter().position(|a| a == var);
-                        let field_ty = arg_idx.and_then(|ai| field_tys.and_then(|ft| ft.get(ai)));
+                        let field_ty = field_tys.and_then(|ft| ft.get(arg_idx));
                         let expr = emit_native_unparse_tok(
                             g,
                             gname,
@@ -1538,10 +1557,13 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         let _ = writeln!(trial_code, "        if !{expr} {{ return false; }}");
                     }
                     GrammarItem::NonTerm(var) => {
+                        let Some(arg_idx) = args.iter().position(|a| a == var) else {
+                            trial_code.push_str("        return false;\n");
+                            continue;
+                        };
                         let is_r = first_nt_pos.is_some_and(|fp| idx > fp);
-                        let arg_idx = args.iter().position(|a| a == var);
-                        let boxed = arg_idx
-                            .and_then(|ai| field_tys.and_then(|ft| ft.get(ai)))
+                        let boxed = field_tys
+                            .and_then(|ft| ft.get(arg_idx))
                             .is_some_and(|ty| ctx.is_boxed_field(en, ty));
                         let ref_expr = if boxed {
                             format!("&**__a_{var}")
@@ -1560,8 +1582,11 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         repeat,
                         ..
                     } => {
-                        let arg_idx = args.iter().position(|a| a == var);
-                        let field_ty = arg_idx.and_then(|ai| field_tys.and_then(|ft| ft.get(ai)));
+                        let Some(arg_idx) = args.iter().position(|a| a == var) else {
+                            trial_code.push_str("        return false;\n");
+                            continue;
+                        };
+                        let field_ty = field_tys.and_then(|ft| ft.get(arg_idx));
                         let boxed = field_ty.is_some_and(|ty| ctx.is_boxed_field(en, ty));
                         let tok_pos = g.tokens.iter().position(|t| t.name == *nonterm);
                         let elem_ty = match field_ty {
@@ -1739,43 +1764,53 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                     }
                 }
             }
-            if valid_pt && let Some((target_pos, target)) = single_target {
+            if valid_pt {
                 let nt_id_u32 = u32::try_from(nt_idx).unwrap_or(0);
-                let _ = write!(
-                    out,
-                    "    if !active_pt.contains(&{nt_id_u32}) {{ active_pt.push({nt_id_u32}); let __mark = out.len(); "
-                );
-                if ctx.coverage.is_some() {
-                    out.push_str("let __cov_mark = __cov::unparse_mark(); ");
-                }
-                for it in &r.items[..target_pos] {
-                    if let GrammarItem::Lit(lit) = it {
-                        let _ = write!(out, "out.push(String::from({lit:?})); ");
+                if let Some((target_pos, target)) = single_target {
+                    let _ = write!(
+                        out,
+                        "    if !active_pt.contains(&{nt_id_u32}) {{ active_pt.push({nt_id_u32}); let __mark = out.len(); "
+                    );
+                    if ctx.coverage.is_some() {
+                        out.push_str("let __cov_mark = __cov::unparse_mark(); ");
                     }
-                }
-                let ok_expr = match target {
-                    PtTarget::Nt(nonterm) => format!(
-                        "__kayo_unparse_{gname}_{nonterm}(val, 0, 0, false, active_pt, depth + 1, out)"
-                    ),
-                    PtTarget::Tok(ti) => emit_native_unparse_tok(
-                        g,
-                        gname,
-                        Some(ti),
-                        NativeTokTy::from_ast_ty(&nt.ast_ty),
-                        "val",
-                    ),
-                };
-                let _ = write!(out, "let __pt_ok = {ok_expr}; if __pt_ok {{ ");
-                for it in &r.items[target_pos + 1..] {
-                    if let GrammarItem::Lit(lit) = it {
-                        let _ = write!(out, "out.push(String::from({lit:?})); ");
+                    for it in &r.items[..target_pos] {
+                        if let GrammarItem::Lit(lit) = it {
+                            let _ = write!(out, "out.push(String::from({lit:?})); ");
+                        }
                     }
+                    let ok_expr = match target {
+                        PtTarget::Nt(nonterm) => format!(
+                            "__kayo_unparse_{gname}_{nonterm}(val, 0, 0, false, active_pt, depth + 1, out)"
+                        ),
+                        PtTarget::Tok(ti) => emit_native_unparse_tok(
+                            g,
+                            gname,
+                            Some(ti),
+                            NativeTokTy::from_ast_ty(&nt.ast_ty),
+                            "val",
+                        ),
+                    };
+                    let _ = write!(out, "let __pt_ok = {ok_expr}; if __pt_ok {{ ");
+                    for it in &r.items[target_pos + 1..] {
+                        if let GrammarItem::Lit(lit) = it {
+                            let _ = write!(out, "out.push(String::from({lit:?})); ");
+                        }
+                    }
+                    out.push_str("active_pt.pop(); return true; } out.truncate(__mark); ");
+                    if ctx.coverage.is_some() {
+                        out.push_str("__cov::unparse_truncate(__cov_mark); ");
+                    }
+                    out.push_str("active_pt.pop(); }\n");
+                } else {
+                    let _ = write!(out, "    if !active_pt.contains(&{nt_id_u32}) {{ ");
+                    for it in &r.items {
+                        if let GrammarItem::Lit(lit) = it {
+                            let _ = write!(out, "out.push(String::from({lit:?})); ");
+                        }
+                    }
+                    out.push_str("return true; }\n");
                 }
-                out.push_str("active_pt.pop(); return true; } out.truncate(__mark); ");
-                if ctx.coverage.is_some() {
-                    out.push_str("__cov::unparse_truncate(__cov_mark); ");
-                }
-                out.push_str("active_pt.pop(); }\n");
                 emitted_any = true;
             }
         }
@@ -2323,5 +2358,96 @@ test multibyte_bad_rest { GreekLang_parse(["λé"]) == Option::None }
                 .collect();
             assert!(wrong.is_empty(), "{leg:?}: {wrong:#?}");
         }
+    }
+
+    #[test]
+    fn cst_span_includes_trailing_optional_epsilon() {
+        let outcomes = assert_legs_agree(
+            r#"
+enum E { A(Option<Int>) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar G: Lex <-> E {
+    E { "a" n:Num? <-> E::A(n); }
+}
+test trail_ws { G_parse_cst("a ") }
+test both_ws { G_parse_cst(" a ") }
+test bare { G_parse_cst("a") }
+test with_num { G_parse_cst("a 5 ") }
+"#,
+        );
+        assert!(
+            matches!(&outcomes[0], CanonicalOutcome::Finished { value } if value.contains("end: int(2)")),
+            "{outcomes:?}"
+        );
+    }
+
+    #[test]
+    fn unparser_skips_rules_with_dropped_captures() {
+        let outcomes = assert_legs_agree(
+            r#"
+enum T { Leaf, One(Int) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar G1: Lex <-> T {
+    T {
+        Num(n) <-> T::Leaf;
+        a:Num b:Num <-> T::One(a);
+    }
+}
+grammar G2: Lex <-> T {
+    T {
+        Num(n) <-> T::Leaf;
+        "leaf" <-> T::Leaf;
+    }
+}
+test parse_drop { G1_parse_str("123") }
+test unparse_drop_leaf { G1_unparse(T::Leaf) }
+test unparse_drop_one { G1_unparse(T::One(7)) }
+test unparse_fallback { G2_unparse(T::Leaf) }
+"#,
+        );
+        assert!(
+            matches!(&outcomes[0], CanonicalOutcome::Finished { value } if value == "some(ctor(T::Leaf))"),
+            "{outcomes:?}"
+        );
+        assert!(
+            matches!(&outcomes[3], CanonicalOutcome::Finished { value } if value == "str(\"leaf\")"),
+            "{outcomes:?}"
+        );
+    }
+
+    #[test]
+    fn unparser_handles_literal_only_bracket_rules() {
+        let outcomes = assert_legs_agree(
+            r#"
+enum E { A, B }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+}
+grammar G: Lex <-> E {
+    E {
+        "a" <-> E::A;
+        "z" <-> missing;
+    }
+}
+test parse_a { G_parse_str("a") }
+test parse_z { G_parse_str("z") }
+test unparse_a { G_unparse(E::A) }
+test unparse_b { G_unparse(E::B) }
+"#,
+        );
+        assert!(
+            matches!(&outcomes[2], CanonicalOutcome::Finished { value } if value == "str(\"a\")"),
+            "{outcomes:?}"
+        );
+        assert!(
+            matches!(&outcomes[3], CanonicalOutcome::Finished { value } if value == "str(\"z\")"),
+            "{outcomes:?}"
+        );
     }
 }

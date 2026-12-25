@@ -355,9 +355,8 @@ impl<'a> LastUses<'a> {
 
     fn struct_lit(&mut self, name: &str, base: Option<&Expr>, fields: &[(String, Expr)]) {
         if let Some(b) = base {
-            if let Some((path, plain)) = self.own_place(b) {
-                // `emit_struct_lit` place fast-path evaluates fields first, then consumes/clones base.
-                match self.types.structs.get(name).filter(|_| plain) {
+            if let Some((path, true)) = self.own_place(b) {
+                match self.types.structs.get(name) {
                     Some(decl) => {
                         let rest = decl
                             .keys()
@@ -366,17 +365,12 @@ impl<'a> LastUses<'a> {
                             .collect();
                         self.take(b, rest);
                     }
-                    None if plain => self.take(b, vec![path]),
-                    None => {
-                        self.live.insert(path);
-                    }
+                    None => self.take(b, vec![path]),
                 }
                 self.values(fields.iter().map(|(_, e)| e));
-            } else if place(b, self.types, &BTreeSet::new()).is_some() {
+            } else if place(b, self.types, &BTreeSet::new()).is_some_and(|p| p.plain) {
                 self.values(fields.iter().map(|(_, e)| e));
             } else {
-                // Non-place base is evaluated into a temporary before fields; backward order is
-                // fields first, then base.
                 self.values(fields.iter().map(|(_, e)| e));
                 self.value(b);
             }

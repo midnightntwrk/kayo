@@ -3,7 +3,7 @@
 //! Every value is `[tag, ...]`. Integers are decimal text, floats are their bit pattern in
 //! hexadecimal and bytes are hexadecimal text. Fields are `[name, value]` in name order.
 
-use super::super::backend::native::types::bare_ident;
+use super::super::backend::native::types::{bare_ident, mangle_user_type};
 use super::super::core_ir::{
     BuiltinOp, CoreProgram, CtorOwner, Expr, FieldDecl, FloatWidth, IntWidth, QualTarget, TypeExpr,
     VariantDecl, VariantKind,
@@ -163,19 +163,18 @@ fn builtin_span_fields() -> &'static [FieldDecl] {
     })
 }
 
-fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
-    if let Some(s) = core.structs.iter().find(|s| s.name == name) {
-        return Some(Data::Struct {
-            params: s.generic_param_names(),
-            fields: &s.fields,
-        });
-    }
-    if let Some(e) = core.enums.iter().find(|e| e.name == name) {
-        return Some(Data::Variants {
-            owner: &e.name,
-            params: e.generic_param_names(),
-            variants: &e.variants,
-        });
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DataKey {
+    User(String),
+    MachineTapes(String),
+    MachineState(String),
+    MachineStep(String),
+    BuiltinSpan,
+}
+
+fn resolve_key(core: &CoreProgram, name: &str) -> Option<DataKey> {
+    if core.structs.iter().any(|s| s.name == name) || core.enums.iter().any(|e| e.name == name) {
+        return Some(DataKey::User(name.to_owned()));
     }
     let machine = |suffix: &str| {
         let owner = name.strip_suffix(suffix)?;
@@ -184,21 +183,63 @@ fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
             .find(|m| m.name == owner && m.generic_params.is_empty())
     };
     if let Some(m) = machine("State").filter(|m| !m.states.is_empty()) {
-        return Some(Data::Variants {
-            owner: &m.name,
-            params: Vec::new(),
-            variants: &m.states,
-        });
+        return Some(DataKey::MachineState(m.name.clone()));
     }
-    machine("Tapes")
-        .map(Data::Tapes)
-        .or_else(|| machine("__Step").map(Data::Step))
-        .or_else(|| {
-            (name == "Span").then(|| Data::Struct {
+    if let Some(m) = machine("Tapes") {
+        return Some(DataKey::MachineTapes(m.name.clone()));
+    }
+    if let Some(m) = machine("__Step") {
+        return Some(DataKey::MachineStep(m.name.clone()));
+    }
+    (name == "Span").then_some(DataKey::BuiltinSpan)
+}
+
+fn data_for_key<'a>(core: &'a CoreProgram, key: &DataKey) -> Option<Data<'a>> {
+    match key {
+        DataKey::User(name) => {
+            if let Some(s) = core.structs.iter().find(|s| s.name == *name) {
+                return Some(Data::Struct {
+                    params: s.generic_param_names(),
+                    fields: &s.fields,
+                });
+            }
+            core.enums
+                .iter()
+                .find(|e| e.name == *name)
+                .map(|e| Data::Variants {
+                    owner: &e.name,
+                    params: e.generic_param_names(),
+                    variants: &e.variants,
+                })
+        }
+        DataKey::MachineState(mname) => core
+            .machines
+            .iter()
+            .find(|m| m.name == *mname && m.generic_params.is_empty() && !m.states.is_empty())
+            .map(|m| Data::Variants {
+                owner: &m.name,
                 params: Vec::new(),
-                fields: builtin_span_fields(),
-            })
-        })
+                variants: &m.states,
+            }),
+        DataKey::MachineTapes(mname) => core
+            .machines
+            .iter()
+            .find(|m| m.name == *mname && m.generic_params.is_empty())
+            .map(Data::Tapes),
+        DataKey::MachineStep(mname) => core
+            .machines
+            .iter()
+            .find(|m| m.name == *mname && m.generic_params.is_empty())
+            .map(Data::Step),
+        DataKey::BuiltinSpan => Some(Data::Struct {
+            params: Vec::new(),
+            fields: builtin_span_fields(),
+        }),
+    }
+}
+
+fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
+    resolve_key(core, name).and_then(|key| data_for_key(core, &key))
 }
 
 fn variant_types(variants: &[VariantDecl]) -> impl Iterator<Item = &TypeExpr> {
@@ -214,27 +255,51 @@ fn variant_types(variants: &[VariantDecl]) -> impl Iterator<Item = &TypeExpr> {
 
 /// Data types the worker must decode to receive the arguments of a set of functions.
 #[derive(Default)]
-pub(super) struct DataTypes(BTreeSet<String>);
+pub(super) struct DataTypes(BTreeSet<DataKey>);
 
 impl DataTypes {
     /// Adds the data types of `ty`. Returns `false`, leaving `self` unchanged, when some part of
     /// `ty` has no decoder.
     pub(super) fn add(&mut self, core: &CoreProgram, ty: &TypeExpr) -> bool {
-        let mut names = self.0.clone();
-        let supported = collect(core, ty, &[], &mut names);
+        let mut keys = self.0.clone();
+        let supported = collect(core, ty, &[], &mut keys);
         if supported {
-            self.0 = names;
+            self.0 = keys;
         }
         supported
     }
 
     /// `Decode` implementations of the collected types.
     pub(super) fn emit(&self, core: &CoreProgram, out: &mut String) {
-        for name in &self.0 {
-            let Some(data) = data(core, name) else {
+        for key in &self.0 {
+            let Some(data) = data_for_key(core, key) else {
                 continue;
             };
-            emit_decoder(out, name, &data);
+            emit_decoder(out, key, &data);
+        }
+    }
+}
+
+fn collect_key(core: &CoreProgram, key: DataKey, keys: &mut BTreeSet<DataKey>) -> bool {
+    let Some(data) = data_for_key(core, &key) else {
+        return false;
+    };
+    if !keys.insert(key) {
+        return true;
+    }
+    match data {
+        Data::Struct { params, fields, .. } => {
+            fields.iter().all(|f| collect(core, &f.ty, &params, keys))
+        }
+        Data::Variants {
+            params, variants, ..
+        } => variant_types(variants).all(|t| collect(core, t, &params, keys)),
+        Data::Tapes(m) => m.tapes.iter().all(|t| collect(core, &t.ty, &[], keys)),
+        Data::Step(m) => {
+            collect_key(core, DataKey::MachineTapes(m.name.clone()), keys)
+                && (m.states.is_empty()
+                    || collect_key(core, DataKey::MachineState(m.name.clone()), keys))
+                && m.emits.iter().all(|t| collect(core, t, &[], keys))
         }
     }
 }
@@ -243,7 +308,7 @@ fn collect(
     core: &CoreProgram,
     ty: &TypeExpr,
     params: &[String],
-    names: &mut BTreeSet<String>,
+    keys: &mut BTreeSet<DataKey>,
 ) -> bool {
     use TypeExpr as T;
     match ty {
@@ -260,39 +325,22 @@ fn collect(
         | T::Int
         | T::Str
         | T::Bytes => true,
-        T::Option(t) | T::List(t) | T::Set(t) => collect(core, t, params, names),
+        T::Option(t) | T::List(t) | T::Set(t) => collect(core, t, params, keys),
         T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
-            collect(core, a, params, names) && collect(core, b, params, names)
+            collect(core, a, params, keys) && collect(core, b, params, keys)
         }
         T::Trace(_) | T::Pool(_) | T::ConstNat(_) | T::MachineStates(..) => false,
         T::Named(name, args) => {
             if args.is_empty() && params.contains(name) {
                 return true;
             }
-            if !args.iter().all(|a| collect(core, a, params, names)) {
+            if !args.iter().all(|a| collect(core, a, params, keys)) {
                 return false;
             }
-            let Some(data) = data(core, name) else {
+            let Some(key) = resolve_key(core, name) else {
                 return false;
             };
-            if !names.insert(name.clone()) {
-                return true;
-            }
-            match data {
-                Data::Struct { params, fields } => {
-                    fields.iter().all(|f| collect(core, &f.ty, &params, names))
-                }
-                Data::Variants {
-                    params, variants, ..
-                } => variant_types(variants).all(|t| collect(core, t, &params, names)),
-                Data::Tapes(m) => m.tapes.iter().all(|t| collect(core, &t.ty, &[], names)),
-                Data::Step(m) => {
-                    let part = |suffix: &str| T::Named(format!("{}{suffix}", m.name), Vec::new());
-                    collect(core, &part("Tapes"), &[], names)
-                        && (m.states.is_empty() || collect(core, &part("State"), &[], names))
-                        && m.emits.iter().all(|t| collect(core, t, &[], names))
-                }
-            }
+            collect_key(core, key, keys)
         }
     }
 }
@@ -317,15 +365,18 @@ fn emit_struct_body<'a>(out: &mut String, name: &str, names: impl Iterator<Item 
     );
 }
 
-fn emit_decoder(out: &mut String, name: &str, data: &Data<'_>) {
+fn emit_decoder(out: &mut String, key: &DataKey, data: &Data<'_>) {
     let params = match data {
         Data::Struct { params, .. } | Data::Variants { params, .. } => params.as_slice(),
         Data::Tapes(_) | Data::Step(_) => &[],
     };
-    let rust_name = name
-        .strip_suffix("__Step")
-        .filter(|_| matches!(data, Data::Step(_)))
-        .map_or_else(|| name.to_owned(), |m| format!("{m}Step"));
+    let rust_name = match key {
+        DataKey::User(name) => mangle_user_type(name),
+        DataKey::MachineTapes(m) => format!("{m}Tapes"),
+        DataKey::MachineState(m) => format!("{m}State"),
+        DataKey::MachineStep(m) => format!("{m}Step"),
+        DataKey::BuiltinSpan => "Span".to_owned(),
+    };
     let (bounds, generics) = if params.is_empty() {
         (String::new(), String::new())
     } else {
@@ -344,7 +395,12 @@ fn emit_decoder(out: &mut String, name: &str, data: &Data<'_>) {
     );
     match data {
         Data::Struct { fields, .. } => {
-            emit_struct_body(out, name, fields.iter().map(|f| f.name.as_str()));
+            let wire_name = match key {
+                DataKey::User(name) => name.as_str(),
+                DataKey::BuiltinSpan => "Span",
+                _ => unreachable!("struct decoder key"),
+            };
+            emit_struct_body(out, wire_name, fields.iter().map(|f| f.name.as_str()));
         }
         Data::Tapes(m) => {
             emit_struct_body(out, "Tapes", m.tapes.iter().map(|t| t.name.as_str()));
@@ -449,6 +505,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
             let Data::Struct {
                 params,
                 fields: decls,
+                ..
             } = data(core, name)?
             else {
                 return None;
@@ -616,4 +673,33 @@ fn literal_fields(
         })
         .collect::<Option<BTreeMap<_, _>>>()?;
     (out.len() == decls.len()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_step_decoders_do_not_collide_with_user_tapes_or_state_structs() {
+        let src = "struct DoorTapes { x: Int }
+             struct DoorState { y: Int }
+             machine Door {
+                 tapes { x: Str }
+                 states { Closed, Open }
+                 rule open: Closed -> Open { x: s => s ++ \"!\" }
+             }
+             fn f(t: DoorTapes, s: DoorState) -> Int { t.x + s.y }";
+        let core = crate::lang::elaborate_spec(src).expect("valid spec");
+        let mut dts = DataTypes::default();
+        assert!(dts.add(&core, &TypeExpr::Named("DoorTapes".to_owned(), Vec::new())));
+        assert!(dts.add(&core, &TypeExpr::Named("DoorState".to_owned(), Vec::new())));
+        assert!(dts.add(&core, &TypeExpr::Named("Door__Step".to_owned(), Vec::new())));
+        let mut emitted = String::new();
+        dts.emit(&core, &mut emitted);
+        assert!(emitted.contains("Decode for spec::KUser_DoorTapes"), "{emitted}");
+        assert!(emitted.contains("Decode for spec::KUser_DoorState"), "{emitted}");
+        assert!(emitted.contains("Decode for spec::DoorTapes"), "{emitted}");
+        assert!(emitted.contains("Decode for spec::DoorState"), "{emitted}");
+        assert!(emitted.contains("Decode for spec::DoorStep"), "{emitted}");
+    }
 }

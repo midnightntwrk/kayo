@@ -316,7 +316,7 @@ pub(super) fn emit_grammar(
     ctx: &TypeCtx,
 ) {
     let name = &base.name;
-    let ast = super::grammar::grammar_ast_rust_type(&base.ast_ty);
+    let ast = super::grammar::grammar_ast_rust_type(&base.ast_ty, ctx);
     let operations: [(&str, &str, &str); 7] = [
         ("lex", "String", "Vec<String>"),
         ("parse", "Vec<String>", &format!("Option<{ast}>")),
@@ -348,7 +348,7 @@ pub(super) fn emit_grammar(
         }
         let _ = writeln!(out, "_ => __mutant_0_{name}::{op}(arg), }} }}");
     }
-    super::grammar::emit_wrappers(out, base);
+    super::grammar::emit_wrappers(out, base, ctx);
 }
 
 #[cfg(test)]

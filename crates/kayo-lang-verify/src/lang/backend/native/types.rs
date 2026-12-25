@@ -20,6 +20,8 @@ pub struct TypeCtx {
     data_params: BTreeMap<String, Vec<String>>,
     /// Struct field maps: `struct_name -> field_name -> TypeExpr`.
     pub structs: BTreeMap<String, BTreeMap<String, TypeExpr>>,
+    /// Declared user enum names (including zero-variant enums).
+    pub enums: BTreeSet<String>,
     /// Enum variant tuple payload types: `(enum_name, variant) -> Vec<TypeExpr>`.
     pub enum_tuples: BTreeMap<(String, String), Vec<TypeExpr>>,
     /// Enum variant struct field types: `(enum_name, variant) -> field -> TypeExpr`.
@@ -74,6 +76,7 @@ impl TypeCtx {
                 .map(|(n, ps)| (n.clone(), ps))
                 .collect(),
             structs: BTreeMap::new(),
+            enums: BTreeSet::new(),
             enum_tuples: BTreeMap::new(),
             enum_structs: BTreeMap::new(),
             recursive_enums: BTreeSet::new(),
@@ -174,6 +177,7 @@ impl TypeCtx {
             self.value_deps.insert(s.name.clone(), deps);
         }
         for e in &core.enums {
+            self.enums.insert(e.name.clone());
             let mut is_rec = false;
             let mut deps = BTreeSet::new();
             for v in &e.variants {
@@ -391,13 +395,17 @@ impl TypeCtx {
             Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
             _ => None,
         })?;
-        if let Some(mname) = name.strip_suffix("Tapes")
+        if let Some(fields) = self.structs.get(name) {
+            return Some(self.member_type(owner, fields.get(field)?));
+        }
+        if !self.is_user_type(name)
+            && let Some(mname) = name.strip_suffix("Tapes")
             && let Some(m) = self.machines.get(mname)
             && let Some(t) = m.tapes.iter().find(|t| t.name == field)
         {
             return Some(t.ty.clone());
         }
-        Some(self.member_type(owner, self.structs.get(name)?.get(field)?))
+        None
     }
 
     /// Record local variable bindings introduced by matching `pat` against type `ty`, keyed by
@@ -548,6 +556,37 @@ impl TypeCtx {
     pub const fn state_owner<'m>(&'m self, machine: &'m str) -> &'m str {
         machine
     }
+
+    /// Whether `name` resolves to a declared user struct or enum (not shadowed by a type param).
+    #[must_use]
+    pub fn is_user_type(&self, name: &str) -> bool {
+        !self.type_params.contains(name)
+            && (self.structs.contains_key(name) || self.enums.contains(name))
+    }
+
+    /// Rust identifier for a named type, mangling only declared user structs and enums.
+    #[must_use]
+    pub fn rust_named_type(&self, name: &str) -> String {
+        if self.is_user_type(name) {
+            mangle_user_type(name)
+        } else {
+            name.to_owned()
+        }
+    }
+
+    /// Return a clone with `params` added to the in-scope generic type parameters.
+    #[must_use]
+    pub fn with_type_params(&self, params: &[String]) -> Self {
+        let mut ctx = self.clone();
+        ctx.type_params.extend(params.iter().cloned());
+        ctx
+    }
+}
+
+/// Mangle a declared user struct or enum name to avoid Rust/runtime/machine identifier collisions.
+#[must_use]
+pub fn mangle_user_type(name: &str) -> String {
+    format!("KUser_{name}")
 }
 
 /// Hygienic Rust spelling of local binder `id` whose source spelling is `hint`: `__v{id}_{hint}`.
@@ -625,7 +664,7 @@ fn ty_references_named(ty: &TypeExpr, target: &str) -> bool {
 
 /// Render a [`TypeExpr`] into `#![no_std]` Rust type syntax.
 #[must_use]
-pub fn rust_type(ty: &TypeExpr) -> String {
+pub fn rust_type(ty: &TypeExpr, ctx: &TypeCtx) -> String {
     match ty {
         TypeExpr::Unit => "()".to_owned(),
         TypeExpr::Bool => "bool".to_owned(),
@@ -640,38 +679,52 @@ pub fn rust_type(ty: &TypeExpr) -> String {
         TypeExpr::Int => "KayoInt".to_owned(),
         TypeExpr::Str => "String".to_owned(),
         TypeExpr::Bytes => "KayoBytes".to_owned(),
-        TypeExpr::Option(t) => format!("Option<{}>", rust_type(t)),
-        TypeExpr::Result(t, e) => format!("Result<{}, {}>", rust_type(t), rust_type(e)),
-        TypeExpr::List(t) => format!("Vec<{}>", rust_type(t)),
-        TypeExpr::Map(k, v) => format!("BTreeMap<{}, {}>", rust_type(k), rust_type(v)),
-        TypeExpr::Set(t) => format!("BTreeSet<{}>", rust_type(t)),
-        TypeExpr::Tuple(a, b, ..) => format!("({}, {})", rust_type(a), rust_type(b)),
+        TypeExpr::Option(t) => format!("Option<{}>", rust_type(t, ctx)),
+        TypeExpr::Result(t, e) => format!("Result<{}, {}>", rust_type(t, ctx), rust_type(e, ctx)),
+        TypeExpr::List(t) => format!("Vec<{}>", rust_type(t, ctx)),
+        TypeExpr::Map(k, v) => format!("BTreeMap<{}, {}>", rust_type(k, ctx), rust_type(v, ctx)),
+        TypeExpr::Set(t) => format!("BTreeSet<{}>", rust_type(t, ctx)),
+        TypeExpr::Tuple(a, b, ..) => format!("({}, {})", rust_type(a, ctx), rust_type(b, ctx)),
         TypeExpr::Trace(m) => {
             if let TypeExpr::Named(mn, _) = m.as_ref() {
                 format!("{mn}Trace")
             } else {
-                format!("Vec<{}>", rust_type(m))
+                format!("Vec<{}>", rust_type(m, ctx))
             }
         }
         TypeExpr::Pool(m) => {
             if let TypeExpr::Named(mn, args) = m.as_ref() {
-                pool_repr_name(&InstantiationSpec::machine(mn, args.clone()).mangled_name())
+                ctx.rust_named_type(&pool_repr_name(
+                    &InstantiationSpec::machine(mn, args.clone()).mangled_name(),
+                ))
             } else {
-                format!("BTreeMap<u64, {}>", rust_type(m))
+                format!("BTreeMap<u64, {}>", rust_type(m, ctx))
             }
         }
         TypeExpr::Named(n, args) => {
-            if let Some(mname) = n.strip_suffix("__Step") {
+            if ctx.type_params.contains(n) {
+                return if args.is_empty() {
+                    n.clone()
+                } else {
+                    let mapped: Vec<String> = args.iter().map(|a| rust_type(a, ctx)).collect();
+                    format!("{n}<{}>", mapped.join(", "))
+                };
+            }
+            if let Some(mname) = n.strip_suffix("__Step")
+                && ctx.machines.contains_key(mname)
+                && !ctx.is_user_type(n)
+            {
                 return format!("{mname}Step");
             }
+            let rust_name = ctx.rust_named_type(n);
             if args.is_empty() {
-                n.clone()
+                rust_name
             } else {
-                let mapped: Vec<String> = args.iter().map(rust_type).collect();
-                format!("{n}<{}>", mapped.join(", "))
+                let mapped: Vec<String> = args.iter().map(|a| rust_type(a, ctx)).collect();
+                format!("{rust_name}<{}>", mapped.join(", "))
             }
         }
-        TypeExpr::MachineStates(m, _) => rust_type(m),
+        TypeExpr::MachineStates(m, _) => rust_type(m, ctx),
         // Rust const-generic argument: literals and lone parameters are bare, compound linear
         // forms use a braced const expression.
         TypeExpr::ConstNat(expr) => match expr.is_lit() {
