@@ -10,7 +10,6 @@ use super::machine::{
     next_machine_step, step_val,
 };
 use super::pattern::{Scope, match_into};
-use super::stdlib::coerce_type;
 use super::{
     Boundary, Env, EvalFlow, EvalOutcome, HookScope, NormativeLimits, PreparedProgram, StepFlow,
     StepResult, Val, World, closed_program, eval_hook_binds, function_world_with_limits, outcome_at,
@@ -222,6 +221,7 @@ impl<'p> MachineSession<'p> {
             StepFlow::Stuck => EvalFlow::Refused("input-rule-not-enabled".to_owned()),
             StepFlow::Refused(reason) => EvalFlow::Refused(reason),
             StepFlow::Incomplete(reason) => EvalFlow::Incomplete(reason),
+            StepFlow::SoundnessFault(reason) => EvalFlow::SoundnessFault(reason),
         };
         let outcome = outcome_at(Boundary::Test, flow);
         self.end = Some(SessionStep::Stopped(outcome.clone()));
@@ -527,10 +527,7 @@ fn start_session<'p>(
             other => return Err(other),
         };
         let node = world.last_node_id.get();
-        let v = match ty {
-            Some(t) => coerce_type(t, raw),
-            None => raw,
-        };
+        let v = world.coerce_let(ty.as_deref(), raw).map_err(EvalFlow::from)?;
         let scope = Scope::fresh(&env);
         if !match_into(pat, &v, &mut env, scope, node, Some(&world)) {
             return Err(EvalFlow::Refused("let-pattern-mismatch".to_owned()));

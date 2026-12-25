@@ -28,6 +28,7 @@ fn compare(ir: &CoreProgram, surface: &CoreProgram, src: &str) -> String {
         EvalOutcome::Incomplete { reason } => {
             Val::Err(Box::new(Val::str(format!("incomplete:{reason}"))))
         }
+        EvalOutcome::SoundnessFault { reason } => panic!("soundness fault: {reason}\n{src}"),
     });
     assert_eq!(
         hosted(ir, "eval_core_dump", &dump),

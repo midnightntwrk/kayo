@@ -50,7 +50,8 @@ const QUERY: &str = "kayo::law";
 
 /// Searches a counterexample for each law of `core` in `names`.
 ///
-/// The result has one [`Check`] per name; a law that cannot be searched has a [`Check::Error`].
+/// The result has one [`Check`] per name; a law that cannot be searched has a [`Check::Error`],
+/// and one with a soundness fault has a [`Check::SoundnessFault`], whatever the earlier trials did.
 /// Laws are searched in parallel; every result depends on `core` and the law alone.
 ///
 /// # Errors
@@ -421,6 +422,8 @@ enum Verdict {
     Discarded,
     /// An evaluation limit was reached.
     Limited,
+    /// The evaluation contradicted what the checker established.
+    SoundnessFault(String),
 }
 
 struct Search<'a> {
@@ -464,6 +467,7 @@ impl Search<'_> {
                 Verdict::Fails(code) => return self.falsified(trial, input, code.as_deref()),
                 Verdict::Discarded => discards += 1,
                 Verdict::Limited => limited += 1,
+                Verdict::SoundnessFault(reason) => return Check::SoundnessFault { reason },
             }
             if discards >= MAX_DISCARDS || limited >= MAX_LIMITED {
                 return Check::GaveUp { discards: discards + limited };
@@ -481,8 +485,10 @@ impl Search<'_> {
     /// Evaluates the law on `inputs`; also returns the function calls and transitions used.
     fn verdict(&self, inputs: &[Input]) -> (Verdict, u64) {
         let mut used = 0;
-        let Some(args) = self.arguments(inputs, &mut used) else {
-            return (Verdict::Discarded, used);
+        let args = match self.arguments(inputs, &mut used) {
+            Ok(Some(args)) => args,
+            Ok(None) => return (Verdict::Discarded, used),
+            Err(fault) => return (Verdict::SoundnessFault(fault), used),
         };
         let (outcome, fuel) = self.prepared.eval_query(QUERY, args, NormativeLimits::DEFAULT);
         let verdict = match outcome {
@@ -496,18 +502,21 @@ impl Search<'_> {
             }
             EvalOutcome::Refused(code) => Verdict::Fails(Some(code)),
             EvalOutcome::Incomplete { .. } => Verdict::Limited,
+            EvalOutcome::SoundnessFault { reason } => Verdict::SoundnessFault(reason),
         };
         (verdict, used + fuel)
     }
 
-    fn arguments(&self, inputs: &[Input], used: &mut u64) -> Option<Vec<Val>> {
+    /// The arguments of the law, `None` when `inputs` are outside its domain, or the soundness
+    /// fault of recording a run.
+    fn arguments(&self, inputs: &[Input], used: &mut u64) -> Result<Option<Vec<Val>>, String> {
         inputs
             .iter()
             .zip(&self.domains)
             .map(|(input, domain)| match (input, domain) {
-                (Input::Value(v), _) => Some(v.clone()),
+                (Input::Value(v), _) => Ok(Some(v.clone())),
                 (Input::Run(run), Domain::Runs(domain)) => self.trace(run, domain, used),
-                (Input::Run(_), Domain::Values(_)) => None,
+                (Input::Run(_), Domain::Values(_)) => Ok(None),
             })
             .collect()
     }
@@ -515,7 +524,15 @@ impl Search<'_> {
     /// Records `run`, leaving out the input actions that the machine refuses.
     ///
     /// A refused action is tried on a discarded fork, so the trace equals a replay without it.
-    fn trace(&self, run: &Run, domain: &RunDomain<'_>, used: &mut u64) -> Option<Val> {
+    ///
+    /// # Errors
+    /// Returns the soundness fault of a step.
+    fn trace(
+        &self,
+        run: &Run,
+        domain: &RunDomain<'_>,
+        used: &mut u64,
+    ) -> Result<Option<Val>, String> {
         let machine = domain.machine;
         let names = machine.tapes.iter().map(|t| t.name.clone());
         let tapes: BTreeMap<_, _> = names.zip(run.tapes.iter().cloned()).collect();
@@ -523,8 +540,13 @@ impl Search<'_> {
             machine_steps: RUN_STEPS,
             ..NormativeLimits::DEFAULT
         };
-        let mut session =
-            MachineSession::init(self.prepared, &machine.name, tapes, limits).ok()?;
+        let mut session = match MachineSession::init(self.prepared, &machine.name, tapes, limits) {
+            Ok(session) => session,
+            Err(EvalOutcome::SoundnessFault { reason }) => return Err(reason),
+            Err(
+                EvalOutcome::Finished(_) | EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. },
+            ) => return Ok(None),
+        };
         let mut steps = vec![Val::step(StepVal {
             machine: machine.name.clone(),
             tapes: session.tapes().clone(),
@@ -545,12 +567,18 @@ impl Search<'_> {
                             continue;
                         }
                         Err(EvalOutcome::Refused(_)) => continue,
-                        Err(_) => quiescent = false,
+                        Err(EvalOutcome::SoundnessFault { reason }) => return Err(reason),
+                        Err(EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. }) => {
+                            quiescent = false;
+                        }
                     }
                 }
                 Action::Resume => {
                     let fuel = session.remaining_call_fuel();
                     let (taken, end) = session.resume();
+                    if let SessionStep::Stopped(EvalOutcome::SoundnessFault { reason }) = end {
+                        return Err(reason);
+                    }
                     *used += fuel - session.remaining_call_fuel();
                     steps.extend(taken);
                     quiescent = end == SessionStep::Quiescent;
@@ -562,12 +590,12 @@ impl Search<'_> {
         }
         *used += session.step_count();
         if domain.kind == TraceKind::Runs && domain.inputs.is_empty() && !quiescent {
-            return None;
+            return Ok(None);
         }
         if steps.len() < 2 && domain.kind != TraceKind::Any {
-            return None;
+            return Ok(None);
         }
-        Some(Val::List(steps.into()))
+        Ok(Some(Val::List(steps.into())))
     }
 
     fn falsified(&self, trial: usize, input: Vec<Input>, code: Option<&str>) -> Check {
@@ -666,6 +694,8 @@ impl Reducer<'_, '_> {
         let _ = reduce_val_in(core, value, |v| self.fails(i, build(v)));
     }
 
+    /// Whether the law still fails with `input`. A shrunk value may leave the state sets of its type,
+    /// so a soundness fault here rejects the candidate and says nothing about the program.
     fn fails(&mut self, i: usize, input: Input) -> bool {
         if self.calls >= MAX_REDUCE_CALLS {
             return false;
@@ -763,7 +793,7 @@ fn show_val(v: &Val) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lang::elaborate_spec;
     use kayo_lang_eval::lang::core_eval::{MachineTraceRecorder, TraceAction, TraceEnd};
@@ -779,6 +809,37 @@ mod tests {
         match check(source, law) {
             Check::Falsified { witness, .. } => witness,
             other => panic!("`{law}` is not falsified: {other:?}"),
+        }
+    }
+
+    /// A machine whose rule leaves the state set that [`restricted`] gives its tape.
+    pub(crate) const HOST: &str = "
+machine Conn { tapes { n: U8 } states { Closed, Open } rule open(): Closed -> Open { n: x => x } }
+machine Host { tapes { c: Conn } rule go() { c: x => if x is Conn::Closed { x.open() } else { x } } }
+law kept: forall [s, t] in Host::steps. true;
+law ran: forall [s, .., t] in Host::runs. true;
+test t { Host::init({ c: Conn::init({ n: 1 }) }).go() }
+";
+
+    /// `core` with the tape of `Host` restricted to `Conn::Closed`.
+    pub(crate) fn restricted(core: &CoreProgram) -> CoreProgram {
+        core.try_reseal(|d| {
+            let host = d.machines.iter_mut().find(|m| m.name == "Host").expect("Host");
+            let conn = host.tapes[0].ty.unrestricted().clone();
+            let closed = std::iter::once("Closed".to_owned()).collect();
+            host.tapes[0].ty = TypeExpr::MachineStates(Box::new(conn), closed);
+        })
+        .expect("a state set is not checked again when a program is sealed")
+    }
+
+    #[test]
+    fn a_fault_is_neither_a_pass_nor_a_limit() {
+        let core = elaborate_spec(HOST).expect("spec");
+        for law in ["kept", "ran"] {
+            let run = |core| search_laws(core, &[law]).expect("search").remove(law);
+            assert!(matches!(run(&core), Some(Check::Passed { .. })), "{:?}", run(&core));
+            let bad = run(&restricted(&core));
+            assert!(matches!(bad, Some(Check::SoundnessFault { .. })), "{law}: {bad:?}");
         }
     }
 
@@ -988,7 +1049,7 @@ law first_kept: forall tr: Trace<Ledger>. tr.first == tr.first;
                 shorter += usize::from(steps.len() <= run.actions.len());
                 stopped += usize::from(!quiescent);
                 let trace = search.trace(run, domain, &mut 0);
-                assert_eq!(trace, Some(Val::List(steps.into())), "{name} trial {trial}");
+                assert_eq!(trace, Ok(Some(Val::List(steps.into()))), "{name} trial {trial}");
             }
         }
         assert!(shorter > 0 && stopped > 0, "{shorter} {stopped}");
@@ -1075,6 +1136,7 @@ law first_kept: forall tr: Trace<Ledger>. tr.first == tr.first;
                 LawProofStatus::Proved => assert!(!falsified, "{}", law.name),
                 LawProofStatus::Refuted => assert!(falsified, "{}", law.name),
                 LawProofStatus::Unknown | LawProofStatus::ToolError => {}
+                LawProofStatus::SoundnessFault => panic!("{law:?}"),
             }
         }
         let hook_law =

@@ -50,6 +50,12 @@ pub enum Check {
         /// Failure detail.
         message: String,
     },
+    /// An evaluation of the law contradicted what the checker established, which is a defect of
+    /// Kayo and decides nothing about the law.
+    SoundnessFault {
+        /// Which check failed.
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for Check {
@@ -66,6 +72,7 @@ impl std::fmt::Display for Check {
             ),
             Self::GaveUp { discards } => write!(f, "gave up ({discards} discards)"),
             Self::Error { message } => write!(f, "error ({message})"),
+            Self::SoundnessFault { reason } => write!(f, "soundness fault ({reason})"),
         }
     }
 }

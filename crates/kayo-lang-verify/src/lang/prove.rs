@@ -180,7 +180,8 @@ pub struct ProveReport {
     pub refuted: usize,
     /// Number of laws outside the SMT fragment or `unknown`.
     pub unknown: usize,
-    /// Number of laws where Z3 returned a solver/process tool error.
+    /// Number of laws where Z3 returned a solver/process tool error, or whose replay has a soundness
+    /// fault.
     #[serde(default)]
     pub tool_errors: usize,
     /// Number of law verdicts, overlap outcomes, and bounds outcomes served directly from
@@ -264,7 +265,9 @@ impl ProveReport {
             match prev {
                 LawProofStatus::Proved => self.proved -= 1,
                 LawProofStatus::Refuted => self.refuted -= 1,
-                LawProofStatus::Unknown | LawProofStatus::ToolError => {}
+                LawProofStatus::Unknown
+                | LawProofStatus::ToolError
+                | LawProofStatus::SoundnessFault => {}
             }
             if entry.status == LawProofStatus::Refuted {
                 self.refuted += 1;
@@ -1103,7 +1106,7 @@ fn prove_with_session(
             LawProofStatus::Proved => report.proved += 1,
             LawProofStatus::Refuted => report.refuted += 1,
             LawProofStatus::Unknown => report.unknown += 1,
-            LawProofStatus::ToolError => report.tool_errors += 1,
+            LawProofStatus::ToolError | LawProofStatus::SoundnessFault => report.tool_errors += 1,
         }
         report.laws.push(entry);
     }
@@ -1360,7 +1363,9 @@ fn store_cached_law_verdict(
     let kind = match entry.status {
         LawProofStatus::Proved => CacheArtifactKind::Z3Proof,
         LawProofStatus::Refuted => CacheArtifactKind::Z3Refutation,
-        LawProofStatus::Unknown | LawProofStatus::ToolError => return Ok(()),
+        LawProofStatus::Unknown
+        | LawProofStatus::ToolError
+        | LawProofStatus::SoundnessFault => return Ok(()),
     };
     let payload = serde_json::to_vec(entry)
         .map_err(|e| super::cache::CacheError::Serialization(e.to_string()))?;
@@ -1442,6 +1447,9 @@ fn confirm_sat_counterexample(
         ),
         ReplayOutcome::SpuriousTrue | ReplayOutcome::Unavailable(_) => {
             (LawProofStatus::Unknown, "unconfirmed model", None)
+        }
+        ReplayOutcome::SoundnessFault(_) => {
+            (LawProofStatus::SoundnessFault, "faulting model", None)
         }
     };
     let instance = open_instance(core, law_name, &input_names, model);
@@ -2384,6 +2392,8 @@ enum ReplayOutcome {
     MachineStep,
     /// The model was not evaluated to a verdict, for this reason.
     Unavailable(String),
+    /// Evaluation contradicted what the checker established.
+    SoundnessFault(String),
 }
 
 impl std::fmt::Display for ReplayOutcome {
@@ -2398,6 +2408,9 @@ impl std::fmt::Display for ReplayOutcome {
             }
             Self::MachineStep => f.write_str("core_eval replay: not run for a machine step law"),
             Self::Unavailable(reason) => write!(f, "core_eval replay: unavailable ({reason})"),
+            Self::SoundnessFault(reason) => {
+                write!(f, "core_eval replay: soundness fault ({reason})")
+            }
         }
     }
 }
@@ -2492,6 +2505,7 @@ fn replay_counterexample_in_core_eval(
         EvalOutcome::Finished(_) => unavailable("law body is not a Bool".to_owned()),
         EvalOutcome::Refused(reason) => ReplayOutcome::ConfirmedRefused(reason),
         EvalOutcome::Incomplete { reason } => unavailable(reason),
+        EvalOutcome::SoundnessFault { reason } => ReplayOutcome::SoundnessFault(reason),
     }
 }
 
@@ -3700,6 +3714,7 @@ pub fn try_law_on_core_with_context(
         LawProofStatus::Refuted => "refuted",
         LawProofStatus::Unknown => "unknown",
         LawProofStatus::ToolError => "tool_error",
+        LawProofStatus::SoundnessFault => "soundness_fault",
     };
     let counterexample = if entry.status == LawProofStatus::Refuted {
         witness.or_else(|| entry.detail.clone())
@@ -4883,6 +4898,19 @@ mod tests {
             replay("((define-fun v2 () Bool false))"),
             ReplayOutcome::Unavailable("no model value for `a`".to_owned())
         );
+    }
+
+    #[test]
+    fn a_model_that_faults_neither_refutes_nor_is_unconfirmed() {
+        use crate::lang::compare::soundness_fault_tests::{FAULTY, with_fault};
+        let core = elaborate_spec(&format!("{FAULTY}law small: forall a: U64. touch(a) < 5;"))
+            .expect("law");
+        let inputs = ["v1".to_owned()];
+        let model = "((define-fun v1 () Int 9))";
+        let replay = |core| replay_counterexample_in_core_eval(core, "small", &inputs, model);
+        assert_eq!(replay(&core), ReplayOutcome::ConfirmedFalse);
+        let fault = replay(&with_fault(&core));
+        assert!(matches!(fault, ReplayOutcome::SoundnessFault(_)), "{fault:?}");
     }
 
     #[test]

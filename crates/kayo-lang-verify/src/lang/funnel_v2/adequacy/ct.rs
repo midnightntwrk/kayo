@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::super::smt::{Encoder, SatAnswer, check_sat_values};
-use super::{BlameTarget, CtCanary, CtClaim, GateFailure, ct_fail};
+use super::{BlameTarget, CtCanary, CtClaim, DisclosureFailure, GateFailure, ct_fail};
 use crate::lang::ast::{BinOp, DeclModules, UnOp};
 use crate::lang::backend::lean::meta::Reachability;
 use crate::lang::builtin::BuiltinOp;
@@ -1546,7 +1546,11 @@ pub(super) fn ct_machine(
         Ok(shapes) => shapes,
         Err(mut f) => {
             if f.blame == BlameTarget::ImplCode {
-                f.detail = match two_run(core, m, secrets, None) {
+                let runs = two_run(core, m, secrets, None);
+                if let Ok(runs) = &runs {
+                    runs.reject_fault(machine)?;
+                }
+                f.detail = match runs {
                     Ok(TwoRun {
                         leak: Some(leak), ..
                     }) => format!("{}; {leak}", f.detail),
@@ -1728,6 +1732,8 @@ enum Outcome {
     Disabled,
     /// An evaluation bound ran out, so the step has no outcome.
     Incomplete,
+    /// The run contradicts what the checker established.
+    SoundnessFault(String),
 }
 
 /// One step of one run: its outcome and the executed rules, functions, branches and hooks.
@@ -1738,10 +1744,14 @@ struct Observed {
 }
 
 impl Observed {
-    /// Whether an observer sees equal steps, or `None` when either step has no outcome.
+    /// Whether an observer sees equal steps, or `None` when either step has no outcome. No step
+    /// agrees with a soundness fault.
     fn agrees(&self, other: &Self) -> Option<bool> {
-        (self.outcome != Outcome::Incomplete && other.outcome != Outcome::Incomplete)
-            .then(|| self == other)
+        match (&self.outcome, &other.outcome) {
+            (Outcome::SoundnessFault(_), _) | (_, Outcome::SoundnessFault(_)) => Some(false),
+            (Outcome::Incomplete, _) | (_, Outcome::Incomplete) => None,
+            _ => Some(self == other),
+        }
     }
 }
 
@@ -1775,11 +1785,30 @@ struct TwoRun {
     disabled: usize,
     incomplete: usize,
     leak: Option<RunLeak>,
+    /// First soundness fault of a run. It ends the probe, and every other field is then partial.
+    fault: Option<String>,
 }
 
 impl TwoRun {
+    fn reject_fault(&self, machine: &str) -> Result<(), GateFailure> {
+        match &self.fault {
+            Some(reason) => Err(GateFailure::new(
+                super::GateId::Q6,
+                BlameTarget::Toolchain,
+                format!("a two-run probe of `{machine}` has a soundness fault: {reason}"),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Counts one pair of steps and returns whether the observer tells them apart.
     fn record(&mut self, a: &Observed, b: &Observed) -> bool {
+        for step in [a, b] {
+            if let Outcome::SoundnessFault(reason) = &step.outcome {
+                self.fault.get_or_insert_with(|| reason.clone());
+                return false;
+            }
+        }
         match a.agrees(b) {
             None => self.incomplete += 1,
             Some(false) => return true,
@@ -1788,13 +1817,16 @@ impl TwoRun {
                 Outcome::Refused(_) => self.refused += 1,
                 Outcome::Disabled => self.disabled += 1,
                 Outcome::Incomplete => self.incomplete += 1,
+                Outcome::SoundnessFault(_) => unreachable!("recorded above"),
             },
         }
         false
     }
 
-    /// Fails on a leak, and is inconclusive when no pair of completed steps was compared.
+    /// Fails on a soundness fault or a leak, and is inconclusive when no pair of completed steps
+    /// was compared.
     fn grade(&self, machine: &str) -> Result<(), GateFailure> {
+        self.reject_fault(machine)?;
         if let Some(leak) = &self.leak {
             return Err(ct_fail(
                 CtCanary::BranchOnSecret,
@@ -1832,8 +1864,17 @@ fn two_run(
     let variants = Variants::new(core, secrets);
     let labels = rule_labels(m, &variants);
     let secret_calls = labels.iter().flatten().any(|c| c.args.len() > 1);
+    let runs = match test_runs(core, m, &variants) {
+        Ok(runs) => runs,
+        Err(fault) => {
+            return Ok(TwoRun {
+                fault: Some(fault),
+                ..TwoRun::default()
+            });
+        }
+    };
     let mut queue: VecDeque<Family> = VecDeque::new();
-    for (row, script) in test_runs(core, m, &variants) {
+    for (row, script) in runs {
         let tapes = variants.tapes(m, &row);
         queue.extend((0..=script.len()).map(|n| Family {
             core: 0,
@@ -1866,6 +1907,17 @@ fn two_run(
                     .runs(label.as_ref()))
                     .map(|run| prober.step(&family, run, label.as_ref()))
                     .collect();
+                let fault = steps.iter().find_map(|(step, _)| match &step.outcome {
+                    Outcome::SoundnessFault(reason) => Some(reason.clone()),
+                    Outcome::Step(_)
+                    | Outcome::Refused(_)
+                    | Outcome::Disabled
+                    | Outcome::Incomplete => None,
+                });
+                if fault.is_some() {
+                    report.fault = fault;
+                    return Ok(report);
+                }
                 let mut first = 0;
                 for (i, (b, _)) in steps.iter().enumerate().skip(1) {
                     let (a, _) = &steps[first];
@@ -2009,6 +2061,7 @@ impl<'a> Prober<'a> {
                 EvalOutcome::Refused(code) if code == "input-rule-not-enabled" => continue,
                 EvalOutcome::Refused(code) => Outcome::Refused(code),
                 EvalOutcome::Incomplete { .. } => Outcome::Incomplete,
+                EvalOutcome::SoundnessFault { reason } => Outcome::SoundnessFault(reason),
             };
             return (Observed { outcome, hits }, None);
         }
@@ -2714,8 +2767,13 @@ fn is_closed(e: &Expr) -> bool {
 /// Initial tapes and rule calls of one run.
 type TestRun = (BTreeMap<String, Val>, Vec<Call>);
 
-/// The [`TestRun`] of every closed run of `m` in the tests of `core`.
-fn test_runs(core: &CoreProgram, m: &CoreMachine, variants: &Variants<'_>) -> Vec<TestRun> {
+/// The [`TestRun`] of every closed run of `m` in the tests of `core`, or the first soundness fault
+/// of evaluating one.
+fn test_runs(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    variants: &Variants<'_>,
+) -> Result<Vec<TestRun>, String> {
     fn traces(e: &Expr, ty: &CoreTy, out: &mut Vec<Expr>) {
         if e.ty() == ty && is_closed(e) {
             out.push(e.clone());
@@ -2729,15 +2787,11 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine, variants: &Variants<'_>) -> Ve
         traces(&t.body, &trace_ty, &mut bodies);
     }
     let schema = Arc::new(CoverageSchema::from_program(core));
-    let evaluate = |body: Expr| {
-        let test = TestDecl {
-            name: "probe".to_owned(),
-            hook_binds: Vec::new(),
-            body,
-        };
-        match eval_test_with_shared_schema(core, &test, &schema, &BTreeMap::new()).0 {
-            EvalOutcome::Finished(v) => Some(v),
-            _ => None,
+    let evaluate = |test: &TestDecl| -> Result<Option<Val>, String> {
+        match eval_test_with_shared_schema(core, test, &schema, &BTreeMap::new()).0 {
+            EvalOutcome::Finished(v) => Ok(Some(v)),
+            EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. } => Ok(None),
+            EvalOutcome::SoundnessFault { reason } => Err(reason),
         }
     };
     let mut out = Vec::new();
@@ -2752,21 +2806,32 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine, variants: &Variants<'_>) -> Ve
             cur = base;
         }
         script.reverse();
-        let script = script
-            .into_iter()
-            .map_while(|(name, args)| {
-                let r = m.rules.iter().find(|r| r.name == name)?;
-                let values: Option<Vec<Val>> = args.iter().cloned().map(evaluate).collect();
-                let mut varied = values.map_or_else(Vec::new, |vs| variants.args(r, &vs));
-                if varied.is_empty() {
-                    varied.push((args, String::new()));
-                }
-                Some(Call {
-                    rule: name,
-                    args: varied,
-                })
-            })
-            .collect();
+        let mut calls = Vec::new();
+        for (name, args) in script {
+            let Some(r) = m.rules.iter().find(|r| r.name == name) else {
+                break;
+            };
+            let mut values = Some(Vec::new());
+            for body in args.iter().cloned() {
+                let value = evaluate(&TestDecl {
+                    name: "probe".to_owned(),
+                    hook_binds: Vec::new(),
+                    body,
+                })?;
+                values = values.zip(value).map(|(mut values, value)| {
+                    values.push(value);
+                    values
+                });
+            }
+            let mut varied = values.map_or_else(Vec::new, |vs| variants.args(r, &vs));
+            if varied.is_empty() {
+                varied.push((args, String::new()));
+            }
+            calls.push(Call {
+                rule: name,
+                args: varied,
+            });
+        }
         let (Expr::MachineInit { fields, .. } | Expr::MachineRun { fields, .. }) = cur else {
             continue;
         };
@@ -2777,14 +2842,11 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine, variants: &Variants<'_>) -> Ve
             hook_binds: Vec::new(),
             result_ty: trace_ty.clone(),
         };
-        let test = last_step(&m.name, init);
-        if let (EvalOutcome::Finished(Val::Step(step)), _) =
-            eval_test_with_shared_schema(core, &test, &schema, &BTreeMap::new())
-        {
-            out.push((Arc::unwrap_or_clone(step).tapes, script));
+        if let Some(Val::Step(step)) = evaluate(&last_step(&m.name, init))? {
+            out.push((Arc::unwrap_or_clone(step).tapes, calls));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Field sort inside the `QF_LIA` fragment.
@@ -2816,13 +2878,13 @@ fn model_val(ty: &TypeExpr, raw: &str) -> Option<Val> {
 
 /// Z3 sensitivity query `∃ s1 s2. public(s1) = public(s2) ∧ disclosed(s1) ≠ disclosed(s2)`.
 ///
-/// `Some(Ok(_))` when `unsat` over a fully encoded disclosure, `Some(Err(witness))` when a `sat`
-/// model replays in `CoreEval` to two different disclosures, and `None` when Z3 is unavailable,
+/// `Some(Ok(_))` when `unsat` over a fully encoded disclosure, `Some(Err(_))` when a `sat`
+/// model replays in `CoreEval` to two different disclosures or to a soundness fault, and `None` when Z3 is unavailable,
 /// the disclosure is outside the fragment, or the answer is inconclusive.
 pub(super) fn disclosure_sensitivity_smt(
     core: &CoreProgram,
     claim: &CtClaim,
-) -> Option<Result<String, String>> {
+) -> Option<Result<String, DisclosureFailure>> {
     let f = core.fns.iter().find(|f| f.name == claim.disclosure_fn)?;
     let [param] = f.params.as_slice() else {
         return None;
@@ -2902,10 +2964,14 @@ pub(super) fn disclosure_sensitivity_smt(
             }
             match (&outcomes[0], &outcomes[1]) {
                 (EvalOutcome::Finished(a), EvalOutcome::Finished(b)) if a != b => {
-                    Some(Err(format!(
+                    Some(Err(DisclosureFailure::Varies(format!(
                         "Z3 model s1={} ↦ {a:?} vs s2={} ↦ {b:?}",
                         rendered[0], rendered[1]
-                    )))
+                    ))))
+                }
+                (EvalOutcome::SoundnessFault { reason }, _)
+                | (_, EvalOutcome::SoundnessFault { reason }) => {
+                    Some(Err(DisclosureFailure::SoundnessFault(reason.clone())))
                 }
                 _ => None,
             }
@@ -2939,7 +3005,7 @@ mod tests {
             return;
         }
         let leaky = disclosure_sensitivity_smt(&vault("s.key + 1"), &claim());
-        let Some(Err(witness)) = leaky else {
+        let Some(Err(DisclosureFailure::Varies(witness))) = leaky else {
             panic!("Z3 must find two states disclosing differently: {leaky:?}");
         };
         assert!(witness.contains("Z3 model"), "{witness}");
@@ -3168,6 +3234,47 @@ mod tests {
         assert_eq!(report.leak, None);
         assert!(report.compared > 0, "{report:?}");
         assert!(report.grade("Checker").is_ok());
+    }
+
+    #[test]
+    fn a_fault_is_a_defect_of_the_toolchain() {
+        use crate::lang::compare::soundness_fault_tests::{FAULTY, with_fault};
+        let spec = vault(&format!("touch(s.nonce) }}\n{FAULTY}fn other() -> U64 {{ 1"));
+        assert_eq!(super::super::secret_sensitivity(&spec, &claim()), Some(Ok(4)));
+        let core = with_fault(&spec);
+        assert!(matches!(
+            super::super::secret_sensitivity(&core, &claim()),
+            Some(Err(DisclosureFailure::SoundnessFault(_)))
+        ));
+        let f = q6_failure(&core, &claim());
+        assert_eq!(f.blame, BlameTarget::Toolchain, "{f}");
+        assert!(f.detail.contains("soundness fault"), "{f}");
+
+        let core = with_fault(&checker(FAULTY, TAPES, &EQUALITY.replace("k == g", "k == touch(g)")));
+        let report = two_run_of(&core, None);
+        let f = report.reject_fault("Checker").expect_err("a probe with a fault");
+        assert_eq!(f.blame, BlameTarget::Toolchain, "{f}");
+        if crate::lang::prove::z3_available() {
+            let f = q6_failure(&core, &machine_claim());
+            assert_eq!(f.blame, BlameTarget::Toolchain, "{f}");
+        }
+    }
+
+    #[test]
+    fn a_step_with_a_fault_equals_no_step() {
+        let step = |outcome| Observed {
+            outcome,
+            hits: BTreeMap::new(),
+        };
+        let fault = step(Outcome::SoundnessFault("r".to_owned()));
+        for other in [&fault, &step(Outcome::Incomplete), &step(Outcome::Disabled)] {
+            for (a, b) in [(&fault, other), (other, &fault)] {
+                let mut report = TwoRun::default();
+                assert!(!report.record(a, b));
+                let f = report.reject_fault("M").expect_err("a fault");
+                assert_eq!(f.blame, BlameTarget::Toolchain, "{f}");
+            }
+        }
     }
 
     #[test]

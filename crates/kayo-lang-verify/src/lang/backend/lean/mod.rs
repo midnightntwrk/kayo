@@ -2152,6 +2152,7 @@ mod correspondence {
             }
             EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
             EvalOutcome::Incomplete { reason } => panic!("unexpected incomplete result: {reason}"),
+            EvalOutcome::SoundnessFault { reason } => panic!("soundness fault: {reason}"),
         };
         let mut emitted_src = emit_lean_spec(&core).unwrap();
         emitted_src.push_str("\n#eval IO.println KayoSpec.__kayo_test_main\n");

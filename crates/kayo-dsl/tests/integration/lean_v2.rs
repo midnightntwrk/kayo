@@ -97,6 +97,7 @@ impl Project {
             EvalOutcome::Finished(v) => format!("finished:{}", canonicalize_val_for(&v, Some(core))),
             EvalOutcome::Refused(e) => format!("refused:{e}"),
             EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            EvalOutcome::SoundnessFault { reason } => panic!("soundness fault: {reason}"),
         };
         let actual = self.probe("#eval IO.println __kayo_test_main");
         assert_eq!(actual.trim(), expected);

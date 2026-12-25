@@ -20,27 +20,33 @@ pub(super) fn eval_qual_call(target: &QualTarget, args: Vec<Val>, w: &World<'_>)
             EvalFlow::Refused(code)
         }
         QualTarget::Hook { effect: ns, op } => {
+            let decl = w.program.hooks.iter().find(|h| h.name == *ns);
+            let entry = decl.and_then(|h| h.fns.iter().enumerate().find(|(_, f)| f.name == *op));
+            let returned = |v: Val| match entry {
+                Some((_, f)) => w
+                    .coerce_and_check(&f.ret_ty, v, || format!("result of `{ns}::{op}`"))
+                    .map_or_else(EvalFlow::from, EvalFlow::Ok),
+                None => EvalFlow::Ok(v),
+            };
             if let Some(rc) = &w.rich_cov {
                 rc.borrow_mut().record_effect_op(ns, op);
             }
-            if let Some(entry) = w.hooks.bindings().find(|h| {
+            if let Some(bound) = w.hooks.bindings().find(|h| {
                 h.hook == *ns
                     && h.op == *op
                     && h.args.len() == args.len()
                     && h.args.iter().zip(&args).all(|(x, y)| val_eq(x, y))
             }) {
-                return EvalFlow::Ok(entry.result.clone());
+                return returned(bound.result.clone());
             }
             if let Some(runtime) = w.wasm_hooks.get(ns)
-                && let Some(hook_decl) = w.program.hooks.iter().find(|h| h.name == *ns)
-                && let Some((entry_idx, fn_sig)) =
-                    hook_decl.fns.iter().enumerate().find(|(_, f)| f.name == *op)
+                && let Some((entry_idx, fn_sig)) = entry
             {
                 let Ok(idx) = u32::try_from(entry_idx) else {
                     return EvalFlow::Refused("wasm-hook-index-overflow".to_owned());
                 };
                 let param_tys: Vec<TypeExpr> = fn_sig.params.iter().map(|p| p.ty.clone()).collect();
-                return eval_wasm_hook_runtime(
+                return match eval_wasm_hook_runtime(
                     runtime,
                     ns,
                     op,
@@ -48,12 +54,21 @@ pub(super) fn eval_qual_call(target: &QualTarget, args: Vec<Val>, w: &World<'_>)
                     &param_tys,
                     &fn_sig.ret_ty,
                     &args,
-                );
+                ) {
+                    EvalFlow::Ok(v) => returned(v),
+                    stop => stop,
+                };
             }
             EvalFlow::Refused("hook-unbound".to_owned())
         }
         QualTarget::Ctor {
             enum_name, variant, ..
-        } => EvalFlow::Ok(Val::ctor(enum_name.clone(), variant.clone(), args)),
+        } => {
+            let v = Val::ctor(enum_name.clone(), variant.clone(), args);
+            match w.check_payload(&v, enum_name) {
+                Ok(()) => EvalFlow::Ok(v),
+                Err(fault) => fault.into(),
+            }
+        }
     }
 }

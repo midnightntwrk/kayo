@@ -41,6 +41,7 @@ fn law_status_label(status: &LawProofStatus) -> &'static str {
         LawProofStatus::Refuted => "refuted",
         LawProofStatus::Unknown => "unknown",
         LawProofStatus::ToolError => "toolerror",
+        LawProofStatus::SoundnessFault => "soundnessfault",
     }
 }
 
@@ -130,6 +131,12 @@ fn proof_cell(entry: &KayoFlowCaseEntry, report: &ProveReport) -> LegCell {
             failures.push(format!("bounds expected {expected:?}, got {bounds:?}"));
         }
     }
+    // No pin accepts a soundness fault, so this ignores `expected_laws`.
+    failures.extend(
+        (report.laws.iter())
+            .filter(|l| l.status == LawProofStatus::SoundnessFault)
+            .map(|l| format!("law `{}` has a soundness fault", l.name)),
+    );
     let unpinned = entry.expected_laws.is_none();
     let tool_errors: Vec<_> = report
         .laws
@@ -429,7 +436,8 @@ impl Driver<'_> {
             let expected_incomplete = entry
                 .expect
                 .as_deref()
-                .and_then(|e| e.strip_prefix("incomplete:"));
+                .and_then(|e| e.strip_prefix("incomplete:"))
+                .filter(|_| reference.soundness_fault().is_none());
             let cell = if let Some(exp_reason) = expected_incomplete {
                 let output = Some(super::spec_flow::describe_canonical_outcome(&actual).1);
                 match &actual {

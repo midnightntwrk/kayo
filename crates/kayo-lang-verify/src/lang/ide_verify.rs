@@ -414,6 +414,7 @@ fn format_law_overlay_title(entry: Option<&LawProofEntry>, surviving_mutants: Op
             LawProofStatus::Refuted => "✗ Z3 Refuted",
             LawProofStatus::Unknown => "⏱ Z3 Unknown",
             LawProofStatus::ToolError => "✗ Z3 Error",
+            LawProofStatus::SoundnessFault => "✗ Soundness fault",
         },
         None => "◦ Law (run prove)",
     };

@@ -4,7 +4,6 @@
 use super::expr::eval_expr;
 use super::pattern::{Scope, match_field_pats, match_into};
 use super::state_sets::SoundnessFault;
-use super::stdlib::coerce_type;
 use super::{
     Boundary, Env, EvalFlow, EvalOutcome, NormativeLimits, StepFlow, StepResult, Val,
     WasmHookRuntime, World, closed_program, function_world_with_limits, outcome_at, with_mode,
@@ -50,6 +49,8 @@ pub enum TraceEnd {
     Timeout,
     /// Another resource limit was reached.
     Incomplete(String),
+    /// Evaluation stopped at [`EvalOutcome::SoundnessFault`].
+    SoundnessFault(String),
 }
 
 impl From<EvalOutcome> for TraceEnd {
@@ -61,6 +62,7 @@ impl From<EvalOutcome> for TraceEnd {
                 ExhaustReason::Timeout => Self::Timeout,
                 ExhaustReason::Fuel | ExhaustReason::Oom => Self::Incomplete(reason),
             },
+            EvalOutcome::SoundnessFault { reason } => Self::SoundnessFault(reason),
         }
     }
 }
@@ -197,6 +199,7 @@ fn record_actions(
                     }
                     StepFlow::Refused(r) => return EvalFlow::Refused(r),
                     StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
+                    StepFlow::SoundnessFault(r) => return EvalFlow::SoundnessFault(r),
                 }
             }
             TraceAction::Resume { handle_arms } => {
@@ -223,15 +226,13 @@ fn record_actions(
 }
 
 /// Coerces `v` to the type of the tape `t` of `m` and checks its machine state sets.
-fn coerced_tape(
+pub(super) fn coerced_tape(
     m: &CoreMachine,
     t: &CoreTape,
     v: Val,
     w: &World<'_>,
 ) -> Result<Val, SoundnessFault> {
-    let v = coerce_type(&t.ty, v);
-    w.check_state_set(&v, &t.ty, || format!("tape `{}` of `{}`", t.name, m.name))?;
-    Ok(v)
+    w.coerce_and_check(&t.ty, v, || format!("tape `{}` of `{}`", t.name, m.name))
 }
 
 /// Coerces `tapes` to the tape types of `m`; refuses a missing or an unknown tape.
@@ -367,6 +368,7 @@ fn machine_step(
         StepFlow::Stuck => Ok(None),
         StepFlow::Refused(r) => Err(EvalFlow::Refused(r)),
         StepFlow::Incomplete(r) => Err(EvalFlow::Incomplete(r)),
+        StepFlow::SoundnessFault(r) => Err(EvalFlow::SoundnessFault(r)),
     }
 }
 
@@ -583,6 +585,7 @@ fn try_handle_arms(
                 EvalFlow::Ok(v) => v,
                 EvalFlow::Refused(r) => return StepFlow::Refused(r),
                 EvalFlow::Incomplete(r) => return StepFlow::Incomplete(r),
+                EvalFlow::SoundnessFault(r) => return StepFlow::SoundnessFault(r),
                 _ => return StepFlow::Refused("handle-arg-eval-error".to_owned()),
             };
             return fire_input_rule(m, &arm.rule_name, vec![arg_v], tapes, cur_st, w, fired);
@@ -633,11 +636,11 @@ fn fire_input_rule(
     }
     let mut init_env = Env::new();
     for ((pname, pty), arg_v) in params.into_iter().zip(arg_vals) {
-        let arg = coerce_type(pty, arg_v);
         let place = || format!("input `{pname}` of `{}::{rule_name}`", m.name);
-        if let Err(fault) = w.check_state_set(&arg, pty, place) {
-            return fault.into();
-        }
+        let arg = match w.coerce_and_check(pty, arg_v, place) {
+            Ok(arg) => arg,
+            Err(fault) => return fault.into(),
+        };
         if let Some(fired) = fired.as_deref_mut() {
             fired.inputs.push(arg.clone());
         }
@@ -711,9 +714,13 @@ pub(super) fn eval_state_expr(
         } => {
             let mut vs = Vec::with_capacity(es.len());
             for (e, ty) in es.iter().zip(machine.state_tuple(s)) {
-                match eval_expr(e, w, env) {
-                    EvalFlow::Ok(v) => vs.push(coerce_type(ty, v)),
+                let v = match eval_expr(e, w, env) {
+                    EvalFlow::Ok(v) => v,
                     other => return other,
+                };
+                match w.coerce_and_check(ty, v, || format!("state `{s}` of `{}`", machine.name)) {
+                    Ok(v) => vs.push(v),
+                    Err(fault) => return fault.into(),
                 }
             }
             EvalFlow::Ok(Val::ctor(state_enum, s.clone(), vs))
@@ -729,7 +736,11 @@ pub(super) fn eval_state_expr(
                         else {
                             return EvalFlow::Refused("unknown-struct-field".into());
                         };
-                        fm.insert(k.clone(), coerce_type(&field.ty, v));
+                        let place = || format!("field `{k}` of state `{s}` of `{}`", machine.name);
+                        match w.coerce_and_check(&field.ty, v, place) {
+                            Ok(v) => fm.insert(k.clone(), v),
+                            Err(fault) => return fault.into(),
+                        };
                     }
                     other => return other,
                 }
@@ -885,6 +896,7 @@ pub(super) fn try_one_rule(
                     EvalFlow::Ok(Val::Bool(false)) | EvalFlow::PropNone => return StepFlow::Stuck,
                     EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                     EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+                    EvalFlow::SoundnessFault(reason) => return StepFlow::SoundnessFault(reason),
                     _ => return StepFlow::Refused("requires-non-bool".to_owned()),
                 }
             }
@@ -898,13 +910,25 @@ pub(super) fn try_one_rule(
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                 EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+                EvalFlow::SoundnessFault(reason) => return StepFlow::SoundnessFault(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("where-let-error".to_owned()),
             },
             WhereClause::Emit(ev_expr) => match eval_expr(ev_expr, world, &mut env) {
-                EvalFlow::Ok(val) => emitted = Val::Some(Box::new(val)),
+                EvalFlow::Ok(val) => {
+                    let place = || format!("event of `{}::{}`", machine.name, rule.name);
+                    let val = match &machine.emits {
+                        Some(ty) => match world.coerce_and_check(ty, val, place) {
+                            Ok(val) => val,
+                            Err(fault) => return fault.into(),
+                        },
+                        None => val,
+                    };
+                    emitted = Val::Some(Box::new(val));
+                }
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                 EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+                EvalFlow::SoundnessFault(reason) => return StepFlow::SoundnessFault(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("emit-eval-error".to_owned()),
             },
         }
@@ -917,6 +941,7 @@ pub(super) fn try_one_rule(
         EvalFlow::PropNone => return StepFlow::Stuck,
         EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
         EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+        EvalFlow::SoundnessFault(reason) => return StepFlow::SoundnessFault(reason),
         EvalFlow::PropErr(_) => return StepFlow::Refused("state-eval-error".to_owned()),
     };
 
@@ -939,6 +964,7 @@ pub(super) fn try_one_rule(
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                 EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+                EvalFlow::SoundnessFault(reason) => return StepFlow::SoundnessFault(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("after-eval-error".to_owned()),
             }
         }
@@ -947,10 +973,20 @@ pub(super) fn try_one_rule(
     let mut returned = None;
     if let Some(ret) = &rule.ret_expr {
         match eval_expr(ret, world, &mut env) {
-            EvalFlow::Ok(v) => returned = Some(v),
+            EvalFlow::Ok(v) => {
+                let place = || format!("result of `{}::{}`", machine.name, rule.name);
+                returned = Some(match &rule.ret_ty {
+                    Some(ty) => match world.coerce_and_check(ty, v, place) {
+                        Ok(v) => v,
+                        Err(fault) => return fault.into(),
+                    },
+                    None => v,
+                });
+            }
             EvalFlow::PropNone => return StepFlow::Stuck,
             EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
             EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+            EvalFlow::SoundnessFault(reason) => return StepFlow::SoundnessFault(reason),
             EvalFlow::PropErr(_) => return StepFlow::Refused("ret-eval-error".to_owned()),
         }
     }

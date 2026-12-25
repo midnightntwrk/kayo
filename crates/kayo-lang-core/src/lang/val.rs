@@ -1053,6 +1053,14 @@ pub enum EvalOutcome {
         /// Diagnostic reason (e.g. `"fuel-exhausted:200000"`).
         reason: String,
     },
+    /// Stopped at a value that its declared type does not admit.
+    ///
+    /// The checker or a transformation of the program is defective.
+    /// Every checker must fail on this outcome, whatever other evidence it has.
+    SoundnessFault {
+        /// The place of the value and the violated declaration.
+        reason: String,
+    },
 }
 
 #[path = "val_prims.rs"]
@@ -1190,7 +1198,7 @@ impl ExhaustReason {
     }
 }
 
-/// `Run α = done (Out α) | exhausted r`.
+/// `Run α = done (Out α) | exhausted r | soundness_fault reason`.
 ///
 /// Only `done` outcomes are semantic; `exhausted` is never compared across legs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1199,15 +1207,19 @@ pub enum KayoRun<T> {
     Done(KayoOut<T>),
     /// Stopped on a resource bound.
     Exhausted(ExhaustReason),
+    /// Stopped at [`EvalOutcome::SoundnessFault`]; agrees with no run.
+    SoundnessFault(String),
 }
 
 impl<T: PartialEq> KayoRun<T> {
-    /// Semantic agreement of two runs: `None` when either run is `exhausted`.
+    /// Semantic agreement of two runs: `Some(false)` when either run has a soundness fault, else
+    /// `None` when either run is `exhausted`.
     #[must_use]
     pub fn semantic_eq(&self, other: &Self) -> Option<bool> {
         match (self, other) {
+            (Self::SoundnessFault(_), _) | (_, Self::SoundnessFault(_)) => Some(false),
             (Self::Done(a), Self::Done(b)) => Some(a == b),
-            _ => None,
+            (Self::Exhausted(_), _) | (_, Self::Exhausted(_)) => None,
         }
     }
 }
@@ -1231,6 +1243,9 @@ impl KayoRun<Val> {
             )),
             Self::Exhausted(r) => EvalOutcome::Incomplete {
                 reason: r.canonical_reason().to_owned(),
+            },
+            Self::SoundnessFault(reason) => EvalOutcome::SoundnessFault {
+                reason: reason.clone(),
             },
         })
     }
@@ -1331,7 +1346,8 @@ impl EvalOutcome {
     ///
     /// `Refused("stuck")` is `stuck`, `Refused("undef:<l>")` is `undef l`,
     /// `Refused("fail:<c>")` and any other `Refused(c)` are `fail c`,
-    /// and `Incomplete` is `exhausted` (classified by [`ExhaustReason::classify`]).
+    /// `Incomplete` is `exhausted` (classified by [`ExhaustReason::classify`]),
+    /// and `SoundnessFault` keeps its reason.
     /// When the interner's `u16` space is exhausted the run is `exhausted oom`.
     #[must_use]
     pub fn to_kayo_run(&self, interner: &mut CodeInterner) -> KayoRun<Val> {
@@ -1353,6 +1369,7 @@ impl EvalOutcome {
             Self::Incomplete { reason } => {
                 return KayoRun::Exhausted(ExhaustReason::classify(reason));
             }
+            Self::SoundnessFault { reason } => return KayoRun::SoundnessFault(reason.clone()),
         };
         KayoRun::Done(out)
     }
@@ -1371,6 +1388,8 @@ pub enum EvalFlow {
     Refused(String),
     /// Explicit resource limit reached.
     Incomplete(String),
+    /// A value that its declared type does not admit ([`EvalOutcome::SoundnessFault`]).
+    SoundnessFault(String),
 }
 
 #[derive(Clone, Default)]

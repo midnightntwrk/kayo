@@ -258,6 +258,7 @@ impl TryFrom<&super::compare::CanonicalOutcome> for PersistableOutcome {
             }),
             super::compare::CanonicalOutcome::Incomplete { .. }
             | super::compare::CanonicalOutcome::Error { .. }
+            | super::compare::CanonicalOutcome::SoundnessFault { .. }
             | super::compare::CanonicalOutcome::NotRun { .. }
             | super::compare::CanonicalOutcome::NotApplicable => Err(()),
         }

@@ -1834,6 +1834,7 @@ fn outcome_to_result(outcome: EvalOutcome) -> Result<Val, IdeProviderError> {
         }
         EvalOutcome::Refused(reason) => Err(IdeProviderError::SpecError(reason)),
         EvalOutcome::Incomplete { reason } => Err(IdeProviderError::BudgetExceeded(reason)),
+        EvalOutcome::SoundnessFault { reason } => Err(IdeProviderError::SoundnessFault(reason)),
     }
 }
 

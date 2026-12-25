@@ -9,7 +9,7 @@ use super::grammar_analysis::{
     GrammarClassRequirement, ScannerDisjointness, analyze_grammar, upgrade_scanner_row,
 };
 use super::law_search::search_laws;
-use super::{ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
+use super::{SOUNDNESS_FAULT, ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
 use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::{LeanBackend, obligations};
 use crate::lang::cache::ArtifactCache;
@@ -326,6 +326,10 @@ pub(super) fn fold_prove_report(case_id: &str, rep: &ProveReport, out: &mut Proo
             LawProofStatus::ToolError => {
                 out.laws_tool_error += 1;
                 "tool-error"
+            }
+            LawProofStatus::SoundnessFault => {
+                out.laws_tool_error += 1;
+                SOUNDNESS_FAULT
             }
         };
         out.laws.push(ProofLawRow {

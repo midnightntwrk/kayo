@@ -331,6 +331,10 @@ pub fn collect_q0_observations(
                 BlameTarget::Toolchain,
                 format!("witness `{name}` is incomplete ({reason}); Q0 fails closed"),
             )),
+            Some(EvalOutcome::SoundnessFault { reason }) => Err(fail(
+                BlameTarget::Toolchain,
+                format!("witness `{name}` has a soundness fault: {reason}"),
+            )),
             None => Err(fail(
                 BlameTarget::Toolchain,
                 format!("witness `{name}` was not evaluated"),
@@ -626,6 +630,7 @@ pub fn q1_non_vacuity(core: &CoreProgram, evidence: &NonVacuityEvidence) -> Gate
             Some(LawProofStatus::Proved | LawProofStatus::Refuted) => continue,
             Some(LawProofStatus::Unknown) => "Z3 answered `unknown`",
             Some(LawProofStatus::ToolError) => "Z3 failed",
+            Some(LawProofStatus::SoundnessFault) => "replaying the model has a soundness fault",
             None => "no Z3 verdict (Z3 absent or law not admitted)",
         };
         return Err(GateFailure::new(
@@ -881,7 +886,9 @@ pub fn q3_delta_ub(
     let mut declared = BTreeSet::new();
     let mut absorbed = 0usize;
     for o in observations {
-        for (side, run) in [("specification", &o.spec), ("implementation", &o.impl_run)] {
+        let runs = [("specification", &o.spec), ("implementation", &o.impl_run)];
+        super::reject_soundness_fault(GateId::Q3, &o.case, runs)?;
+        for (side, run) in runs {
             if let KayoRun::Exhausted(fuel) = run {
                 return Err(GateFailure::new(
                     GateId::Q3,
@@ -898,7 +905,7 @@ pub fn q3_delta_ub(
         };
         let name = label(*l);
         match &o.spec {
-            KayoRun::Exhausted(_) => unreachable!("rejected above"),
+            KayoRun::Exhausted(_) | KayoRun::SoundnessFault(_) => unreachable!("rejected above"),
             KayoRun::Done(KayoOut::Undef(_)) => absorbed += 1,
             KayoRun::Done(KayoOut::Fail(c)) => {
                 let blame = if allowed.contains(name.as_str()) {
@@ -1191,9 +1198,18 @@ fn scalar_val(ty: &TypeExpr, n: u8) -> Option<Val> {
     Some(Val::Int(w, i128::from(n)))
 }
 
+/// Why a disclosure is not shown to be independent of the secrets.
+#[derive(Debug, PartialEq, Eq)]
+enum DisclosureFailure {
+    /// Two states with equal public fields and different disclosures.
+    Varies(String),
+    /// An evaluation of the disclosure has a soundness fault.
+    SoundnessFault(String),
+}
+
 /// Evaluates the disclosure on states that differ only in secret fields; `None` when the
 /// parameter is not a struct of scalar fields.
-fn secret_sensitivity(core: &CoreProgram, claim: &CtClaim) -> Option<Result<usize, String>> {
+fn secret_sensitivity(core: &CoreProgram, claim: &CtClaim) -> Option<Result<usize, DisclosureFailure>> {
     let f = core.fns.iter().find(|f| f.name == claim.disclosure_fn)?;
     let [param] = f.params.as_slice() else {
         return None;
@@ -1224,7 +1240,12 @@ fn secret_sensitivity(core: &CoreProgram, claim: &CtClaim) -> Option<Result<usiz
             eval_fn_with_coverage(core, &claim.disclosure_fn, vec![arg], &BTreeMap::new());
         let rendered = match out {
             EvalOutcome::Finished(v) => format!("{v:?}"),
-            other => format!("{other:?}"),
+            EvalOutcome::SoundnessFault { reason } => {
+                return Some(Err(DisclosureFailure::SoundnessFault(reason)));
+            }
+            other @ (EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. }) => {
+                format!("{other:?}")
+            }
         };
         outcomes.entry(rendered).or_insert(variant);
     }
@@ -1234,7 +1255,7 @@ fn secret_sensitivity(core: &CoreProgram, claim: &CtClaim) -> Option<Result<usiz
             .take(2)
             .map(|(o, v)| format!("secrets={v} ↦ {o}"))
             .collect();
-        Err(shown.join(" vs "))
+        Err(DisclosureFailure::Varies(shown.join(" vs ")))
     } else {
         Ok(4)
     })
@@ -1288,8 +1309,16 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
             leak,
         ));
     }
+    let fault = |reason: String| {
+        GateFailure::new(
+            GateId::Q6,
+            BlameTarget::Toolchain,
+            format!("disclosure `{}` has a soundness fault: {reason}", claim.disclosure_fn),
+        )
+    };
     let mut c2 = match secret_sensitivity(core, claim) {
-        Some(Err(w)) => {
+        Some(Err(DisclosureFailure::SoundnessFault(reason))) => return Err(fault(reason)),
+        Some(Err(DisclosureFailure::Varies(w))) => {
             return Err(ct_fail(
                 CtCanary::DisclosureSecretSensitivity,
                 BlameTarget::SpecContract,
@@ -1304,7 +1333,8 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
         None => "shape-flow proof only".to_owned(),
     };
     let smt_proved = match ct::disclosure_sensitivity_smt(core, claim) {
-        Some(Err(w)) => {
+        Some(Err(DisclosureFailure::SoundnessFault(reason))) => return Err(fault(reason)),
+        Some(Err(DisclosureFailure::Varies(w))) => {
             return Err(ct_fail(
                 CtCanary::DisclosureSecretSensitivity,
                 BlameTarget::SpecContract,

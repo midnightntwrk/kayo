@@ -55,6 +55,9 @@ pub enum LawProofStatus {
     Unknown,
     /// Z3 process failed, crashed, or emitted a solver error on stderr/stdout.
     ToolError,
+    /// Evaluating the law on the model of Z3 contradicted what the checker established, which is
+    /// a defect of Kayo and decides nothing about the law.
+    SoundnessFault,
 }
 
 /// Proof result for one `law` declaration.
@@ -2082,6 +2085,7 @@ fn describe_item(
                         LawProofStatus::Refuted => "Z3: Refuted",
                         LawProofStatus::Unknown => "Z3: Unknown",
                         LawProofStatus::ToolError => "Z3: ToolError",
+                        LawProofStatus::SoundnessFault => "Z3: SoundnessFault",
                     };
                     md.push_str("\n\n**");
                     md.push_str(badge);
@@ -4008,6 +4012,20 @@ impl GenericDslEngine {
                 docs_for_semantic,
                 cancel,
             );
+            let provider_error = |code: &str, message| IdeDiagnostic {
+                range: IdeRange {
+                    start_line: 1,
+                    start_col: 1,
+                    end_line: 1,
+                    end_col: 1,
+                },
+                severity: IdeSeverity::Error,
+                code: Some(code.to_owned()),
+                message,
+                hint: None,
+                fix: None,
+                related: Vec::new(),
+            };
             match sem_result {
                 Ok(output) => {
                     merged_diags.extend(output.diagnostics);
@@ -4038,20 +4056,10 @@ impl GenericDslEngine {
                     });
                 }
                 Err(IdeProviderError::SpecError(msg) | IdeProviderError::Unsupported(msg)) => {
-                    merged_diags.push(IdeDiagnostic {
-                        range: IdeRange {
-                            start_line: 1,
-                            start_col: 1,
-                            end_line: 1,
-                            end_col: 1,
-                        },
-                        severity: IdeSeverity::Error,
-                        code: Some("ide-spec-error".to_owned()),
-                        message: msg,
-                        hint: None,
-                        fix: None,
-                        related: Vec::new(),
-                    });
+                    merged_diags.push(provider_error("ide-spec-error", msg));
+                }
+                Err(IdeProviderError::SoundnessFault(msg)) => {
+                    merged_diags.push(provider_error("ide-soundness-fault", msg));
                 }
             }
         }

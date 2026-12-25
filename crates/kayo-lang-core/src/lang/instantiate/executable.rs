@@ -5,7 +5,7 @@ use super::{
     CoreProgramData, CoreTy, DeclNamespace, Erasure, Expr, FnDecl, Instances, InstantiationSpec,
     LangError, LawBody, MAX_INSTANCES, Naming, OpenParts, Rewriter, Span, SpecializedFns,
     Templates, TypeExpr, VariantKind, collision, declared_types_mut, declares, erase_indices,
-    filler, inherit_ownership, instance_name, instantiate_fn, instantiate_machine, is_closed,
+    filler, inherit_ownership, instance_name, instantiate_fn, instantiate_machine, is_closed, name_origin_machines,
     malformed, over_limit, rewrite_exprs, specialize_all_laws, unknown, visit_exprs, visit_named,
 };
 use crate::lang::core_ir::RecursionClass;
@@ -320,6 +320,11 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
     draft.structs.retain(|s| !templates.open.contains(&s.name));
     draft.enums.retain(|e| !templates.open.contains(&e.name));
     parts.add_to(&mut draft);
+    let machine_names = (specs.iter())
+        .filter(|(_, spec)| spec.ns == DeclNamespace::Machine)
+        .map(|(name, spec)| (spec.mangled_name(), name.clone()))
+        .collect();
+    name_origin_machines(&mut draft.origins, &machine_names);
     draft.machines.extend(machines.into_values());
     draft.fns = in_declaration_order(data, &templates, std::mem::take(&mut draft.fns), fns);
     drop_unreached_laws(&mut draft, &templates, &instances);
@@ -999,6 +1004,53 @@ mod tests {
             Some("instantiate-name-collision"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn origins_name_the_machine_instance_and_not_its_mangled_name() {
+        let p = core(
+            "machine M<const N: Nat> { tapes { n: Int } states { Up, Down } rule step(): Up -> Up { n: x => x + N } }\n\
+             machine H { tapes { m: M<4> } rule go() { m: v => v.step() } }\n\
+             fn M__4() -> Int { 1 }\n\
+             test t { M::<4>::init({ n: 1 }).step().last.tapes.n }",
+        );
+        let exe = p.executable().expect("closes");
+        let machines: BTreeSet<_> = exe.machines.iter().map(|m| m.name.as_str()).collect();
+        assert!(machines.contains("M__4_m1"), "{machines:?}");
+        let insts: Vec<_> = (exe.origins.structs.keys())
+            .filter_map(|s| exe.origins.machine_inst(s))
+            .filter(|inst| inst.source == "M")
+            .map(|inst| inst.machine.as_str())
+            .collect();
+        assert_eq!(insts, ["M__4_m1"]);
+        for name in exe.origins.enums.keys() {
+            let machine = exe.origins.machine_of_states(name).expect("states");
+            assert!(machines.contains(machine), "{name}: {machine}");
+        }
+        for (name, f) in &exe.origins.fns {
+            assert!(machines.contains(f.machine.as_str()), "{name}: {}", f.machine);
+        }
+    }
+
+    #[test]
+    fn a_state_set_in_an_argument_does_not_make_another_instance() {
+        const CONN: &str = "machine Conn { tapes { n: U64 } states { Open, Closed }\n\
+             rule close(): Open -> Closed { n: x => x } }\n\
+             machine Sw<T> { tapes { c: T, k: U64 } rule bump() { k: x => x } }\n\
+             machine Spec { tapes { k: U64 } rule bump() { k: x => x } }\n";
+        for (side, used) in [("Conn::Open", "Conn"), ("Conn", "Conn::Open")] {
+            let p = core(&format!(
+                "{CONN}refinement R : Sw<{side}> => Spec {{ }}\n\
+                 test t {{ Sw::<{used}>::init({{ c: Conn::init({{ n: 1 }}), k: 1 }}).bump().last.tapes.k }}"
+            ));
+            let exe = p.executable().unwrap_or_else(|e| panic!("{side}, {used}: {e}"));
+            let names: Vec<_> = exe.machines.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(names.iter().filter(|n| n.starts_with("Sw__")).count(), 1, "{names:?}");
+            let uses = InstantiationSpec::closed_uses(&p);
+            assert_eq!(uses.iter().filter(|s| s.name == "Sw").count(), 1, "{uses:?}");
+            p.instantiate(&uses).unwrap_or_else(|e| panic!("{side}, {used}: {e}"));
+            assert_eq!(p.refinements[0].impl_ty.has_state_sets(), side == "Conn::Open");
+        }
     }
 
     #[test]

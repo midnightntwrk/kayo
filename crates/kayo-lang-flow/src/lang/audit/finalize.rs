@@ -4,6 +4,7 @@
 use super::grammar_analysis::GrammarClassRequirement;
 use super::review::CaseReviewStatus;
 use super::{
+    SOUNDNESS_FAULT,
     AuditReport, AxisScore, CaseAuditEntry, CaseKind, CuratedMutationSummary, EffectiveExecutionPlan,
     FlowAuditMetadata, FlowPropertyResult, GapItem, GapSeverity, LegCellStatus, LegHeader,
     LegRunStatus, ProofAuditSummary, SpecCoverageReport, SubjectRow,
@@ -570,6 +571,18 @@ pub(super) fn finalize_audit_report(
             mutations.survived.len(),
             "mutations",
         ));
+        for (id, reason) in &mutations.soundness_faults {
+            let summary = format!("Replaying mutant `{id}` has a soundness fault: {reason}");
+            soundness_failures.push(summary.clone());
+            gaps.push(GapItem {
+                severity: GapSeverity::Soundness,
+                axis: "mutations".to_owned(),
+                id: id.clone(),
+                file: None,
+                summary,
+                action: FAULT_ACTION.to_owned(),
+            });
+        }
         for (id, detail) in &mutations.inconclusive {
             gaps.push(GapItem {
                 severity: GapSeverity::Mutation,
@@ -718,10 +731,16 @@ pub(super) fn finalize_audit_report(
             for (law, status) in &proofs.lean_checks {
                 if matches!(
                     status,
-                    Check::Falsified { .. } | Check::Error { .. }
+                    Check::Falsified { .. } | Check::Error { .. } | Check::SoundnessFault { .. }
                 ) {
                     soundness_failures.push(format!("Rust law search {status} for {law}"));
                 }
+            }
+            for row in proofs.laws.iter().filter(|row| row.status == SOUNDNESS_FAULT) {
+                soundness_failures.push(format!(
+                    "Soundness fault on law `{}::{}`: {}",
+                    row.case_id, row.law_name, row.detail
+                ));
             }
             if proofs.laws_refuted > 0 {
                 soundness_failures.push(format!(
@@ -1123,6 +1142,9 @@ pub(super) fn finalize_audit_report(
     }
 }
 
+/// Repair of a soundness fault, which no change of the specification is owed for.
+pub(super) const FAULT_ACTION: &str = "Report the checker or transformation defect that the fault names";
+
 /// Gaps of every law that is false, not proved, or not checked because a tool failed.
 ///
 /// A law with a counterexample has the ID prefix `falsified_law::`, and its action never asks for
@@ -1161,6 +1183,13 @@ fn law_gaps(
                 format!("Rust law search failed on `{law}`: {message}"),
                 "Fix the law search error and rerun the audit",
             )),
+            Check::SoundnessFault { reason } => gaps.push(gap(
+                GapSeverity::Soundness,
+                law,
+                "",
+                format!("Searching law `{law}` has a soundness fault: {reason}"),
+                FAULT_ACTION,
+            )),
             Check::Passed { .. } | Check::GaveUp { .. } => {}
         }
     }
@@ -1174,6 +1203,13 @@ fn law_gaps(
                 format!("Z3 refuted law `{}`: {}", row.law_name, row.detail),
                 "Fix law/rule counterexample exposed by Z3",
             )),
+            SOUNDNESS_FAULT => gaps.push(gap(
+                GapSeverity::Soundness,
+                &law,
+                "",
+                format!("Law `{}` has a soundness fault: {}", row.law_name, row.detail),
+                FAULT_ACTION,
+            )),
             "tool-error" => gaps.push(gap(
                 GapSeverity::Proof,
                 &law,
@@ -1185,7 +1221,11 @@ fn law_gaps(
                 if requirement != super::LawsRequirement::AllProved
                     && !matches!(
                         proofs.lean_checks.get(&law),
-                        Some(Check::Falsified { .. } | Check::Error { .. })
+                        Some(
+                            Check::Falsified { .. }
+                                | Check::Error { .. }
+                                | Check::SoundnessFault { .. }
+                        )
                     ) =>
             {
                 gaps.push(gap(
@@ -1217,6 +1257,7 @@ fn self_test_axis(
             let severity = match cell.status {
                 LegCellStatus::Disagree
                 | LegCellStatus::Error
+                | LegCellStatus::SoundnessFault
                 | LegCellStatus::Incomplete
                 | LegCellStatus::Gap => {
                     failed += 1;

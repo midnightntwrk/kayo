@@ -92,6 +92,13 @@ pub fn eval_consts_for_elaboration(program: &CoreProgram) -> Result<(), LangErro
                     ),
                 ));
             }
+            EvalFlow::SoundnessFault(reason) => {
+                return Err(LangError::refusal(
+                    "const-eval-refused",
+                    Span::default(),
+                    format!("constant `{}` has a soundness fault: {reason}", c.name),
+                ));
+            }
         }
     }
     Ok(())

@@ -188,7 +188,8 @@ pub fn elaborate_proposed_law(spec: &Program, law_source: &str) -> Result<LawDec
 /// Acceptance is not a proof: a law outside the Z3 fragment is only searched for counterexamples.
 ///
 /// # Errors
-/// Returns an error when `law` is a `premise`, does not fit `base`, or Z3 cannot run.
+/// Returns an error when `law` is a `premise`, does not fit `base`, or has a soundness fault on
+/// `base`, or when Z3 cannot run.
 pub fn validate_proposed_law_against_mutants(
     base: &CoreProgram,
     law: &LawDecl,
@@ -257,8 +258,12 @@ enum LawCheck {
 fn check_law(core: &CoreProgram, name: &str) -> Result<LawCheck, LangError> {
     let search = match search_laws(core, &[name])?.remove(name) {
         Some(Check::Falsified { witness, .. }) => return Ok(LawCheck::Fails(witness)),
+        // Before Z3, so that no proof hides the fault.
+        Some(Check::SoundnessFault { reason }) => return Err(law_fault(name, &reason)),
         Some(Check::Passed { .. }) => LawCheck::Holds,
-        Some(other) => LawCheck::Undecided(other.to_string()),
+        Some(other @ (Check::GaveUp { .. } | Check::Error { .. })) => {
+            LawCheck::Undecided(other.to_string())
+        }
         None => LawCheck::Undecided(format!("law search omitted `{name}`")),
     };
     if !z3_available() {
@@ -279,7 +284,14 @@ fn check_law(core: &CoreProgram, name: &str) -> Result<LawCheck, LangError> {
             }
         }
         LawProofStatus::Unknown | LawProofStatus::ToolError => search,
+        LawProofStatus::SoundnessFault => {
+            return Err(law_fault(name, entry.detail.as_deref().unwrap_or_default()));
+        }
     })
+}
+
+fn law_fault(name: &str, reason: &str) -> LangError {
+    gate_error(format!("checking law `{name}` has a soundness fault: {reason}"))
 }
 
 fn with_law(core: &CoreProgram, law: &LawDecl) -> Result<CoreProgram, LangError> {
@@ -362,6 +374,22 @@ test witness { (abs(-2), unrelated(1)) }
     fn law_that_fails_on_the_spec_is_rejected_even_if_it_fails_on_mutants() {
         let verdict = gate("law abs_positive: forall x: Int. abs(x) > 0;");
         assert_eq!(verdict, LawGateVerdict::RejectedOnSpec { detail: "0".to_owned() });
+    }
+
+    #[test]
+    fn no_proof_hides_a_fault_of_the_spec() {
+        use crate::lang::audit::law_search::tests::{HOST, restricted};
+        let core = crate::lang::elaborate_spec(HOST).expect("spec");
+        assert!(matches!(check_law(&core, "kept"), Ok(LawCheck::Holds)));
+        let bad = restricted(&core);
+        let Err(err) = check_law(&bad, "kept") else {
+            panic!("a fault passes the law check");
+        };
+        assert!(err.to_string().contains("soundness fault"), "{err}");
+        let bad = bad.try_reseal(|d| d.laws.clear()).expect("without laws");
+        let mutants = [("m".to_owned(), core.clone())];
+        validate_proposed_law_against_mutants(&bad, &core.laws[0], &mutants)
+            .expect_err("a fault passes the law gate");
     }
 
     #[test]

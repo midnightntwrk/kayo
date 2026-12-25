@@ -30,7 +30,7 @@ pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};
 pub use machine::{
     INIT_RULE_NAME, MachineTraceRecorder, StepTraceEntry, TraceAction, TraceEnd,
 };
-pub use state_sets::{SOUNDNESS_FAULT_PREFIX, check_runtime_state_set, soundness_fault};
+pub use state_sets::check_runtime_state_set;
 pub use type_gen::{GuardDict, TypeGen};
 
 #[doc(hidden)]
@@ -56,7 +56,6 @@ use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
-use stdlib::coerce_type;
 
 #[doc(hidden)]
 #[must_use]
@@ -78,6 +77,7 @@ pub(super) enum StepFlow {
     Stuck,
     Refused(String),
     Incomplete(String),
+    SoundnessFault(String),
 }
 
 #[derive(Clone)]
@@ -448,10 +448,12 @@ impl World<'_> {
 
     /// Records a stop inside a grammar expression that is not a failed match: a resource limit,
     /// `undef`, a const argument out of range, cancellation, or a relation call.
+    /// A soundness fault replaces an earlier stop of another kind.
     /// The enclosing grammar operation returns it instead of its parse result.
     pub(super) fn observe_grammar_fault(&self, flow: EvalFlow) -> EvalFlow {
         let fault = match &flow {
             EvalFlow::Incomplete(r) => EvalFlow::Incomplete(r.clone()),
+            EvalFlow::SoundnessFault(r) => EvalFlow::SoundnessFault(r.clone()),
             EvalFlow::Refused(r)
                 if r == RELATION_IN_EXEC
                     || r == crate::lang::resolve::CONST_NAT_OUT_OF_RANGE
@@ -462,7 +464,14 @@ impl World<'_> {
             }
             _ => return flow,
         };
-        self.grammar_fault.borrow_mut().get_or_insert(fault);
+        let mut first = self.grammar_fault.borrow_mut();
+        if matches!(fault, EvalFlow::SoundnessFault(_))
+            && !matches!(*first, Some(EvalFlow::SoundnessFault(_)))
+        {
+            *first = Some(fault);
+        } else {
+            first.get_or_insert(fault);
+        }
         flow
     }
 
@@ -507,7 +516,10 @@ impl World<'_> {
         self.const_active.borrow_mut()[idx] = false;
         match res {
             EvalFlow::Ok(v) => {
-                let coerced = coerce_type(&c.ty, v);
+                let coerced = match self.coerce_and_check(&c.ty, v, || format!("constant `{name}`")) {
+                    Ok(v) => v,
+                    Err(fault) => return fault.into(),
+                };
                 let _ = self.const_slots[idx].set(coerced.clone());
                 EvalFlow::Ok(coerced)
             }
@@ -536,6 +548,7 @@ pub(super) fn outcome_at(boundary: Boundary, flow: EvalFlow) -> EvalOutcome {
         (EvalFlow::Ok(v), _) => EvalOutcome::Finished(v),
         (EvalFlow::Refused(r), _) => EvalOutcome::Refused(r),
         (EvalFlow::Incomplete(reason), _) => EvalOutcome::Incomplete { reason },
+        (EvalFlow::SoundnessFault(reason), _) => EvalOutcome::SoundnessFault { reason },
         (EvalFlow::PropNone | EvalFlow::PropErr(_), boundary::Abrupt::Refused) => {
             EvalOutcome::Refused(TRY_WITHOUT_TARGET.to_owned())
         }
@@ -1255,7 +1268,15 @@ fn initialize_constants(world: &World<'_>) -> Result<(), String> {
             EvalFlow::Refused(reason) => {
                 return Err(format!("cannot initialize {} ({reason})", c.name));
             }
-            _ => return Err(format!("cannot initialize {}", c.name)),
+            EvalFlow::Incomplete(reason) => {
+                return Err(format!("cannot initialize {} (incomplete: {reason})", c.name));
+            }
+            EvalFlow::SoundnessFault(reason) => {
+                return Err(format!("cannot initialize {} (soundness fault: {reason})", c.name));
+            }
+            EvalFlow::PropNone | EvalFlow::PropErr(_) => {
+                return Err(format!("cannot initialize {}", c.name));
+            }
         }
     }
     Ok(())

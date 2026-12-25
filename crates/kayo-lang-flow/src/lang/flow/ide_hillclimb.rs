@@ -751,7 +751,8 @@ fn compare_semantic_outputs(
                 });
             }
         }
-        (Err(exp_err), Err(act_err)) if exp_err == act_err => {}
+        (Err(exp_err), Err(act_err))
+            if exp_err == act_err && !matches!(exp_err, IdeProviderError::SoundnessFault(_)) => {}
         (expected, actual) => {
             let message = if matches!(expected, Err(IdeProviderError::BudgetExceeded(_)))
                 || matches!(actual, Err(IdeProviderError::BudgetExceeded(_)))
@@ -792,7 +793,7 @@ fn compare_hover_outputs(
     ) {
         return;
     }
-    if reference != candidate {
+    if reference != candidate || matches!(reference, Err(IdeProviderError::SoundnessFault(_))) {
         let message = if matches!(reference, Err(IdeProviderError::BudgetExceeded(_)))
             || matches!(candidate, Err(IdeProviderError::BudgetExceeded(_)))
         {

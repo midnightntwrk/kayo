@@ -861,7 +861,9 @@ fn self_hosted_spec_tests_pin_smoke_and_private_import() {
         .zip(&outcomes)
         .map(|(t, o)| match o {
             EvalOutcome::Finished(v) => (t.name.clone(), canonicalize_val(v)),
-            other @ (EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. }) => {
+            other @ (EvalOutcome::Refused(_)
+            | EvalOutcome::Incomplete { .. }
+            | EvalOutcome::SoundnessFault { .. }) => {
                 (t.name.clone(), format!("{other:?}"))
             }
         })

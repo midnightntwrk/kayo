@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use crate::lang::core_ir::{CoreGrammar, CoreProgram, GrammarSourceKind, TypeExpr};
 
-use super::{TypeGen, Val, function_world, grammar, grammar_ddg, initialize_constants};
+use super::{
+    EvalFlow, TypeGen, Val, World, function_world, grammar, grammar_ddg, initialize_constants,
+};
 
 /// Summary report from automatic Tier A/B/C grammar codec-law verification (`GGEN-2`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,10 +30,6 @@ pub struct GrammarCodecReport {
 /// optional `Bijective` malleability check, L3 `lex`/`highlight` partition & totality, L4 negative
 /// rejection) across Tiers A, B, and C using cached `GGEN-1` synthesis and bounded AST-first
 /// enumeration (`GGEN-2`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "dispatches Tier A, Tier B, Tier C Bytes, and Tier C Str grammar codec laws"
-)]
 #[must_use]
 pub fn grammar_codec_laws(
     program: &CoreProgram,
@@ -54,7 +52,24 @@ pub fn grammar_codec_laws(
     if let Err(err) = initialize_constants(&world) {
         return unavailable(format!("const init failed: {err}"));
     }
+    let mut report = codec_laws(program, g, bijective, corpus_sources, &world);
+    if let Some(EvalFlow::SoundnessFault(reason)) = &*world.grammar_fault.borrow() {
+        report.failures.insert(0, format!("soundness fault: {reason}"));
+    }
+    report
+}
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "dispatches Tier A, Tier B, Tier C Bytes, and Tier C Str grammar codec laws"
+)]
+fn codec_laws(
+    program: &CoreProgram,
+    g: &CoreGrammar,
+    bijective: bool,
+    corpus_sources: &[(String, String)],
+    world: &World<'_>,
+) -> GrammarCodecReport {
     // Tier C (Bytes): AST-first bounded ADT synthesis -> unparse_ddg_bytes -> parse_ddg_bytes!
     if matches!(g.source_kind, GrammarSourceKind::Bytes) {
         let mut rep = GrammarCodecReport {
@@ -64,11 +79,11 @@ pub fn grammar_codec_laws(
         let ast_ty = TypeExpr::Named(g.ast_ty.clone(), Vec::new());
         let asts = TypeGen::new(program).samples(&ast_ty, 3, 64);
         for ast in &asts {
-            let Some(bytes) = grammar_ddg::unparse_ddg_bytes(g, ast, &world) else {
+            let Some(bytes) = grammar_ddg::unparse_ddg_bytes(g, ast, world) else {
                 continue;
             };
             rep.positive_probes += 1;
-            let decoded = grammar_ddg::parse_ddg_bytes(g, &bytes, &world).ok().flatten();
+            let decoded = grammar_ddg::parse_ddg_bytes(g, &bytes, world).ok().flatten();
             if decoded.as_ref() != Some(ast) {
                 rep.failures.push(format!(
                     "L1 bytes roundtrip mismatch: {ast:?} -> {bytes:?} -> {decoded:?}"
@@ -78,7 +93,7 @@ pub fn grammar_codec_laws(
             if !bytes.is_empty() {
                 rep.negative_probes += 1;
                 let trunc = &bytes[..bytes.len() - 1];
-                if grammar_ddg::parse_ddg_bytes(g, trunc, &world)
+                if grammar_ddg::parse_ddg_bytes(g, trunc, world)
                     .ok()
                     .flatten()
                     .as_ref()
@@ -108,18 +123,18 @@ pub fn grammar_codec_laws(
         for (case, src) in corpus_sources {
             rep.corpus_checked += 1;
             rep.positive_probes += 1;
-            let super::EvalFlow::Ok(Val::Some(ast)) = grammar::grammar_parse_str(g, src, &world)
+            let EvalFlow::Ok(Val::Some(ast)) = grammar::grammar_parse_str(g, src, world)
             else {
                 rep.failures.push(format!("{case}: L1 DDG parse refused"));
                 continue;
             };
-            let Some(text) = grammar_ddg::unparse_ddg_str(g, &ast, &world) else {
+            let Some(text) = grammar_ddg::unparse_ddg_str(g, &ast, world) else {
                 rep.failures.push(format!("{case}: L1 DDG unparse refused"));
                 continue;
             };
             if !matches!(
-                grammar::grammar_parse_str(g, &text, &world),
-                super::EvalFlow::Ok(v) if v == Val::Some(ast.clone())
+                grammar::grammar_parse_str(g, &text, world),
+                EvalFlow::Ok(v) if v == Val::Some(ast.clone())
             ) {
                 rep.failures.push(format!(
                     "{case}: L1 DDG AST roundtrip mismatch on {text:?}"
@@ -134,9 +149,9 @@ pub fn grammar_codec_laws(
         }
         let ast_ty = TypeExpr::Named(g.ast_ty.clone(), Vec::new());
         for ast in TypeGen::new(program).samples(&ast_ty, 2, 32) {
-            if let Some(text) = grammar_ddg::unparse_ddg_str(g, &ast, &world) {
+            if let Some(text) = grammar_ddg::unparse_ddg_str(g, &ast, world) {
                 rep.positive_probes += 1;
-                let decoded = grammar_ddg::parse_ddg_str(g, &text, &world).ok().flatten();
+                let decoded = grammar_ddg::parse_ddg_str(g, &text, world).ok().flatten();
                 if decoded.as_ref() != Some(&ast) {
                     rep.failures.push(format!(
                         "L1 DDG AST-first mismatch: {ast:?} -> {text:?} -> {decoded:?}"
@@ -153,7 +168,7 @@ pub fn grammar_codec_laws(
                     if cut > 0 {
                         let trunc = &text[..cut];
                         rep.negative_probes += 1;
-                        if grammar_ddg::parse_ddg_str(g, trunc, &world)
+                        if grammar_ddg::parse_ddg_str(g, trunc, world)
                             .ok()
                             .flatten()
                             .as_ref()
@@ -190,27 +205,27 @@ pub fn grammar_codec_laws(
         for (case, src) in corpus_sources {
             rep.corpus_checked += 1;
             rep.positive_probes += 1;
-            let super::EvalFlow::Ok(Val::Some(ast)) = grammar::grammar_parse_str(g, src, &world)
+            let EvalFlow::Ok(Val::Some(ast)) = grammar::grammar_parse_str(g, src, world)
             else {
                 rep.failures
                     .push(format!("{case}: L1 Tier-B parse refused"));
                 continue;
             };
-            let Some(toks) = grammar_ddg::run_world1_scanner(mname, src, &world) else {
+            let Some(toks) = grammar_ddg::run_world1_scanner(mname, src, world) else {
                 rep.failures.push(format!(
                     "{case}: L1 Tier-B scanner `{mname}` refused accepted input"
                 ));
                 continue;
             };
-            if grammar_ddg::parse_val_tokens_lr(g, &toks, &world).as_ref() != Some(ast.as_ref()) {
+            if grammar_ddg::parse_val_tokens_lr(g, &toks, world).as_ref() != Some(ast.as_ref()) {
                 rep.failures.push(format!(
                     "{case}: L1 Tier-B scanner token stream reparse mismatch"
                 ));
                 continue;
             }
             if let Some(unparsed) = crate::lang::cst::unparse_ast(g, &ast) {
-                let reparsed = grammar::grammar_parse_str(g, &unparsed, &world);
-                if !matches!(reparsed, super::EvalFlow::Ok(v) if v == Val::Some(ast.clone())) {
+                let reparsed = grammar::grammar_parse_str(g, &unparsed, world);
+                if !matches!(reparsed, EvalFlow::Ok(v) if v == Val::Some(ast.clone())) {
                     rep.failures.push(format!(
                         "{case}: L1 Tier-B unparse roundtrip mismatch on {unparsed:?}"
                     ));
@@ -235,7 +250,7 @@ pub fn grammar_codec_laws(
             if toks.len() >= 2 {
                 rep.negative_probes += 1;
                 let trunc = &toks[..toks.len() - 1];
-                if grammar_ddg::parse_val_tokens_lr(g, trunc, &world).as_ref() == Some(ast.as_ref())
+                if grammar_ddg::parse_val_tokens_lr(g, trunc, world).as_ref() == Some(ast.as_ref())
                 {
                     rep.failures.push(format!(
                         "{case}: L4 Tier-B truncated token stream yielded identical AST"
@@ -258,7 +273,7 @@ pub fn grammar_codec_laws(
                           is_synthetic: bool,
                           failures: &mut Vec<String>| {
         // L1: parse_str -> unparse_ast -> parse_str + lossless CST roundtrip
-        let super::EvalFlow::Ok(Val::Some(ast)) = grammar::grammar_parse_str(g, source, &world)
+        let EvalFlow::Ok(Val::Some(ast)) = grammar::grammar_parse_str(g, source, world)
         else {
             failures.push(format!("{label} AST parse refused on {source:?}"));
             return;
@@ -267,8 +282,8 @@ pub fn grammar_codec_laws(
             failures.push(format!("{label}: L1 AST unparse refused for {ast:?}"));
             return;
         };
-        let reparsed = grammar::grammar_parse_str(g, &text, &world);
-        if !matches!(reparsed, super::EvalFlow::Ok(v) if v == Val::Some(ast.clone())) {
+        let reparsed = grammar::grammar_parse_str(g, &text, world);
+        if !matches!(reparsed, EvalFlow::Ok(v) if v == Val::Some(ast.clone())) {
             failures.push(format!(
                 "{label}: L1 AST roundtrip mismatch: {source:?} -> unparse {text:?}"
             ));
@@ -369,8 +384,8 @@ pub fn grammar_codec_laws(
     for neg in &synth.negatives {
         rep.negative_probes += 1;
         if !matches!(
-            grammar::grammar_parse_str(g, &neg.text, &world),
-            super::EvalFlow::Ok(Val::None)
+            grammar::grammar_parse_str(g, &neg.text, world),
+            EvalFlow::Ok(Val::None)
         ) {
             rep.failures.push(format!(
                 "L4 negative probe ({:?}) unexpectedly accepted by G_parse_str: {:?}",

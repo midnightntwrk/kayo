@@ -179,6 +179,9 @@ pub enum IdeProviderError {
     /// The loaded specification or World-2 query failed or refused.
     #[error("IDE provider spec error: {0}")]
     SpecError(String),
+    /// Evaluation stopped at a value that its declared type does not admit.
+    #[error("IDE provider soundness fault: {0}")]
+    SoundnessFault(String),
     /// The requested capability or entrypoint is not supported by this provider.
     #[error("IDE provider operation unsupported: {0}")]
     Unsupported(String),
@@ -441,6 +444,7 @@ mod tests {
             IdeProviderError::Cancelled,
             IdeProviderError::BudgetExceeded("step limit".to_owned()),
             IdeProviderError::SpecError("unknown-var".to_owned()),
+            IdeProviderError::SoundnessFault("result of `f`".to_owned()),
             IdeProviderError::Unsupported("hover".to_owned()),
         ];
         for err in errs {

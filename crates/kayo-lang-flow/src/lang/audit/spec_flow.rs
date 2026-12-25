@@ -4207,7 +4207,9 @@ fn subject_rows(
                 } else {
                     row.runtime_domain += 1;
                 }
-                if case.pin_kind() == Some(CaseKind::Waived) {
+                if cell.status != LegCellStatus::SoundnessFault
+                    && case.pin_kind() == Some(CaseKind::Waived)
+                {
                     row.waived += 1;
                     continue;
                 }
@@ -4215,7 +4217,9 @@ fn subject_rows(
                     LegCellStatus::Agree => row.runtime_holds += 1,
                     LegCellStatus::StaticRefusalAgree => row.static_refusal_holds += 1,
                     LegCellStatus::Gap => row.gaps += 1,
-                    LegCellStatus::Disagree | LegCellStatus::Error => row.does_not_hold += 1,
+                    LegCellStatus::Disagree
+                    | LegCellStatus::Error
+                    | LegCellStatus::SoundnessFault => row.does_not_hold += 1,
                     LegCellStatus::Incomplete => {
                         row.inconclusive += 1;
                         if let Some(detail) = &cell.detail {
@@ -4292,7 +4296,9 @@ fn judge_self_test(
     reference: &CanonicalOutcome,
     actual: &CanonicalOutcome,
 ) -> LegVerdict {
-    if let CanonicalOutcome::Incomplete { reason } = actual {
+    if reference.soundness_fault().is_none()
+        && let CanonicalOutcome::Incomplete { reason } = actual
+    {
         return LegVerdict::Incomplete {
             reason: reason.clone(),
         };
@@ -4641,6 +4647,9 @@ pub(super) fn describe_canonical_outcome(outcome: &CanonicalOutcome) -> (String,
         CanonicalOutcome::Error { message } => ("error".to_owned(), format!("error: {message}")),
         CanonicalOutcome::Incomplete { reason } => {
             ("incomplete".to_owned(), format!("incomplete: {reason}"))
+        }
+        CanonicalOutcome::SoundnessFault { reason } => {
+            (super::SOUNDNESS_FAULT.to_owned(), format!("soundness fault: {reason}"))
         }
         CanonicalOutcome::NotRun { reason } => ("not-run".to_owned(), reason.to_string()),
         CanonicalOutcome::NotApplicable => ("n/a".to_owned(), "n/a".to_owned()),

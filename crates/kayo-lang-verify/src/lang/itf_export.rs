@@ -211,6 +211,7 @@ fn itf_end(end: &TraceEnd) -> Value {
         TraceEnd::Refused(reason) => json!({ "kind": "refused", "reason": reason }),
         TraceEnd::Timeout => json!({ "kind": "timeout" }),
         TraceEnd::Incomplete(reason) => json!({ "kind": "incomplete", "reason": reason }),
+        TraceEnd::SoundnessFault(reason) => json!({ "kind": "soundness-fault", "reason": reason }),
     }
 }
 

@@ -7,38 +7,24 @@
 use std::collections::BTreeSet;
 
 use super::stdlib::coerce_type;
-use super::{Env, EvalFlow, EvalOutcome, StepFlow, Val, World};
+use super::{Env, EvalFlow, StepFlow, Val, World};
 use crate::lang::core_ir::{
     AdmittedStates, CoreProgram, FieldDecl, MachineInst, Param, TypeExpr, VariantKind,
 };
 use crate::lang::resolve::member_type;
 
-/// Prefix of the reason of an evaluation that stopped at an internal soundness error.
-///
-/// The outcome is [`EvalOutcome::Incomplete`]: the evaluation has no semantic result.
-pub const SOUNDNESS_FAULT_PREFIX: &str = "internal-soundness-fault:";
-
-/// The description of the internal soundness error that `outcome` reports.
-#[must_use]
-pub fn soundness_fault(outcome: &EvalOutcome) -> Option<&str> {
-    match outcome {
-        EvalOutcome::Incomplete { reason } => reason.strip_prefix(SOUNDNESS_FAULT_PREFIX),
-        EvalOutcome::Finished(_) | EvalOutcome::Refused(_) => None,
-    }
-}
-
-/// An internal soundness error, which evaluation reports as [`EvalFlow::Incomplete`].
+/// The reason of a [`EvalFlow::SoundnessFault`].
 pub(super) struct SoundnessFault(String);
 
 impl From<SoundnessFault> for EvalFlow {
     fn from(fault: SoundnessFault) -> Self {
-        Self::Incomplete(fault.0)
+        Self::SoundnessFault(fault.0)
     }
 }
 
 impl From<SoundnessFault> for StepFlow {
     fn from(fault: SoundnessFault) -> Self {
-        Self::Incomplete(fault.0)
+        Self::SoundnessFault(fault.0)
     }
 }
 
@@ -239,10 +225,40 @@ impl World<'_> {
         node: Option<u64>,
         env: &mut Env,
     ) -> Result<(), SoundnessFault> {
-        let v = coerce_type(&p.ty, v);
-        self.check_state_set(&v, &p.ty, || format!("parameter `{}` of `{owner}`", p.name))?;
+        let v = self.coerce_and_check(&p.ty, v, || format!("parameter `{}` of `{owner}`", p.name))?;
         env.insert_with_node(p.id, v, node);
         Ok(())
+    }
+
+    /// Coerces the value of `place` to its declared type `ty` and checks its machine state sets.
+    ///
+    /// Every value that enters a place with a declared type must pass through this function.
+    pub(super) fn coerce_and_check(
+        &self,
+        ty: &TypeExpr,
+        v: Val,
+        place: impl FnOnce() -> String,
+    ) -> Result<Val, SoundnessFault> {
+        let v = coerce_type(ty, v);
+        self.check_state_set(&v, ty, place)?;
+        Ok(v)
+    }
+
+    /// [`Self::coerce_and_check`] for the value of a `let` with the annotation `ty`.
+    pub(super) fn coerce_let(&self, ty: Option<&TypeExpr>, v: Val) -> Result<Val, SoundnessFault> {
+        match ty {
+            Some(ty) => self.coerce_and_check(ty, v, || "annotated `let`".to_owned()),
+            None => Ok(v),
+        }
+    }
+
+    /// Checks the payload of `v`, a new value of the enum `name`, against its declared types.
+    pub(super) fn check_payload(&self, v: &Val, name: &str) -> Result<(), SoundnessFault> {
+        if !self.restricted_decls.0.contains(name) {
+            return Ok(());
+        }
+        check_members(v, name, &[], self.program)
+            .map_err(|e| SoundnessFault(format!("payload of `{name}`: {e}")))
     }
 
     /// Applies [`check_runtime_state_set`] to the value of `place`.
@@ -258,19 +274,22 @@ impl World<'_> {
             return Ok(());
         }
         check_runtime_state_set(val, ty, self.program)
-            .map_err(|e| SoundnessFault(format!("{SOUNDNESS_FAULT_PREFIX}{}: {e}", place())))
+            .map_err(|e| SoundnessFault(format!("{}: {e}", place())))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeMap;
 
-    use super::super::{NormativeLimits, PreparedProgram, eval_program};
+    use super::super::{
+        EvalOutcome, NormativeLimits, PreparedProgram, TraceEnd, eval_program,
+        eval_program_all_tests,
+    };
     use super::*;
-    use crate::lang::core_ir::{CoreProgramData, Expr, StructOrigin};
+    use crate::lang::core_ir::{CoreMachine, CoreProgramData, CoreTy, Expr, LawBody, StructOrigin};
 
-    const CONN: &str = "machine Conn { tapes { n: U8 } states { Closed, Open }
+    pub(in crate::lang::core_eval) const CONN: &str = "machine Conn { tapes { n: U8 } states { Closed, Open }
         rule open(): Closed -> Open { n: x => x }
         rule close(): Open -> Closed { n: x => x } }
 ";
@@ -284,16 +303,50 @@ mod tests {
         core.try_reseal(edit).expect("a state set is not checked again when a program is sealed")
     }
 
+    /// `core` with a first constant that is a `Conn` outside its state set.
+    pub(in crate::lang::core_eval) fn with_faulty_constant(core: &CoreProgram) -> CoreProgram {
+        corrupt(core, |d| {
+            let closed = Expr::CtorStruct {
+                enum_name: "Conn__State".to_owned(),
+                owner: crate::lang::core_ir::CtorOwner::Enum,
+                variant: "Closed".to_owned(),
+                fields: Vec::new(),
+                result_ty: CoreTy::Unit,
+            };
+            let int = CoreTy::Int(crate::lang::core_ir::IntWidth::U8);
+            d.consts[0].value = Expr::StructLit {
+                name: "Conn__Inst".to_owned(),
+                base: None,
+                fields: vec![
+                    ("n".to_owned(), Expr::Int(1, int)),
+                    ("__state".to_owned(), closed),
+                ],
+                result_ty: CoreTy::Unit,
+            };
+            d.consts[0].ty = TypeExpr::Named("Conn".to_owned(), Vec::new());
+            restrict(&mut d.consts[0].ty, "Open");
+        })
+    }
+
     fn restrict(ty: &mut TypeExpr, state: &str) {
         let states = std::iter::once(state.to_owned()).collect();
         let machine = Box::new(ty.unrestricted().clone());
         *ty = TypeExpr::MachineStates(machine, states);
     }
 
+    fn fault_of(outcome: &EvalOutcome) -> Option<&str> {
+        match outcome {
+            EvalOutcome::SoundnessFault { reason } => Some(reason),
+            EvalOutcome::Finished(_)
+            | EvalOutcome::Refused(_)
+            | EvalOutcome::Incomplete { .. } => None,
+        }
+    }
+
     #[track_caller]
     fn assert_fault(core: &CoreProgram, place: &str) {
         let outcome = eval_program(core);
-        let fault = soundness_fault(&outcome).unwrap_or_else(|| panic!("no fault: {outcome:?}"));
+        let fault = fault_of(&outcome).unwrap_or_else(|| panic!("no fault: {outcome:?}"));
         assert!(fault.starts_with(place), "{fault}");
     }
 
@@ -323,11 +376,6 @@ mod tests {
             "shut".clone_into(callee);
             *target = crate::lang::core_ir::CalleeTarget::Fn("shut".to_owned());
         });
-        let outcome = eval_program(&bad);
-        assert!(
-            !matches!(outcome, EvalOutcome::Finished(_) | EvalOutcome::Refused(_)),
-            "{outcome:?}"
-        );
         assert_fault(&bad, "parameter `c` of `shut`: machine value is in state `Closed`");
     }
 
@@ -389,8 +437,142 @@ mod tests {
                 let checked = check_runtime_state_set(&val, &param(name), core);
                 assert_eq!(checked.is_ok(), ok, "{name}: {checked:?}");
                 let outcome = prepared.eval_fn(name, vec![val], NormativeLimits::DEFAULT);
-                assert_eq!(soundness_fault(&outcome).is_none(), ok, "{name}: {outcome:?}");
+                assert_eq!(fault_of(&outcome).is_none(), ok, "{name}: {outcome:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_tape_named_timeout_keeps_its_fault() {
+        let core = elaborate(
+            "machine Host { tapes { timeout: Conn } rule go() { timeout: x => x } }
+             test t { Host::init({ timeout: Conn::init({ n: 1 }) }).last.tapes.timeout.n }",
+        );
+        let bad = corrupt(&core, |d| {
+            let m = d.machines.iter_mut().find(|m| m.name == "Host").expect("Host");
+            restrict(&mut m.tapes[0].ty, "Open");
+        });
+        assert_fault(&bad, "tape `timeout` of `Host`");
+        let end = TraceEnd::from(eval_program(&bad));
+        assert!(matches!(&end, TraceEnd::SoundnessFault(r) if r.contains("timeout")), "{end:?}");
+    }
+
+    const HOST: &str = "machine Host emits Conn {
+             tapes { k: U8 }
+             states { Idle, Busy(Conn), Held { c: Conn } }
+             rule go(c: Conn): Idle -> Busy(c) { k: x => x }
+             rule hold(c: Conn): Idle -> Held { c: c } { k: x => x }
+             rule tell(c: Conn): Idle -> Idle { k: x => x } where { emit c; }
+             rule give(c: Conn) -> Conn: Idle -> Idle { k: x => x } where { c }
+         }
+         ";
+
+    #[test]
+    fn machine_payloads_events_and_rule_results_outside_their_state_sets_are_faults() {
+        type Edit = fn(&mut CoreMachine);
+        let cases: [(&str, &str, Edit); 4] = [
+            ("go", "state `Busy` of `Host`", |m| {
+                let VariantKind::Tuple(types) = &mut m.states[1].kind else {
+                    panic!("{:?}", m.states[1])
+                };
+                restrict(&mut types[0], "Open");
+            }),
+            ("hold", "field `c` of state `Held` of `Host`", |m| {
+                let VariantKind::Struct(fields) = &mut m.states[2].kind else {
+                    panic!("{:?}", m.states[2])
+                };
+                restrict(&mut fields[0].ty, "Open");
+            }),
+            ("tell", "event of `Host::tell`", |m| {
+                restrict(m.emits.as_mut().expect("event type"), "Open");
+            }),
+            ("give", "result of `Host::give`", |m| {
+                let give = m.rules.iter_mut().find(|r| r.name == "give").expect("give");
+                restrict(give.ret_ty.as_mut().expect("result type"), "Open");
+            }),
+        ];
+        for (rule, place, edit) in cases {
+            let core = elaborate(&format!(
+                "{HOST}test t {{ Host::init({{ k: 1 }}).{rule}(Conn::init({{ n: 1 }})).last.tapes.k }}"
+            ));
+            let outcome = eval_program(&core);
+            assert!(matches!(outcome, EvalOutcome::Finished(_)), "{rule}: {outcome:?}");
+            let bad = corrupt(&core, |d| {
+                edit(d.machines.iter_mut().find(|m| m.name == "Host").expect("Host"));
+            });
+            assert_fault(&bad, place);
+        }
+    }
+
+    #[test]
+    fn a_constant_outside_its_state_set_is_a_fault() {
+        let core = elaborate("const C: U8 = 7; test t { C }");
+        let bad = with_faulty_constant(&core);
+        assert_fault(&bad, "constant `C`");
+    }
+
+    #[test]
+    fn a_law_argument_outside_its_state_set_is_a_fault() {
+        let core = elaborate(
+            "law small: forall c: Conn. c.n <= 255;
+             test t { small(Conn::init({ n: 1 })) }",
+        );
+        assert_eq!(eval_program(&core), EvalOutcome::Finished(Val::Bool(true)));
+        let bad = corrupt(&core, |d| {
+            let LawBody::ForallVal { params, .. } = &mut d.laws[0].body else {
+                panic!("{:?}", d.laws[0].body)
+            };
+            restrict(&mut params[0].ty, "Open");
+        });
+        assert_fault(&bad, "parameter `c` of `small`");
+    }
+
+    #[test]
+    fn members_lets_and_hook_results_outside_their_state_sets_are_faults() {
+        let core = elaborate(
+            "struct Held { c: Conn }
+             enum Slot { Full(Conn), Named { c: Conn } }
+             effect Net { fn dial() -> Conn; }
+             test record { new Held { c: Conn::init({ n: 1 }) }.c.n }
+             test tuple { Slot::Full(Conn::init({ n: 1 })) }
+             test named { Slot::Named { c: Conn::init({ n: 1 }) } }
+             test bound { let c: Conn = Conn::init({ n: 1 }); c.n }
+             test hook with { Net::dial() => { let c: Conn = Conn::init({ n: 1 }); c } } { Net::dial() }",
+        );
+        let outcomes = eval_program_all_tests(&core);
+        assert!(
+            outcomes.iter().all(|(_, o)| matches!(o, EvalOutcome::Finished(_))),
+            "{outcomes:?}"
+        );
+        let bad = corrupt(&core, |d| {
+            let held = d.structs.iter_mut().find(|s| s.name == "Held").expect("Held");
+            restrict(&mut held.fields[0].ty, "Open");
+            let slot = d.enums.iter_mut().find(|e| e.name == "Slot").expect("Slot");
+            for v in &mut slot.variants {
+                match &mut v.kind {
+                    VariantKind::Tuple(types) => restrict(&mut types[0], "Open"),
+                    VariantKind::Struct(fields) => restrict(&mut fields[0].ty, "Open"),
+                    VariantKind::Unit => {}
+                }
+            }
+            restrict(&mut d.hooks[0].fns[0].ret_ty, "Open");
+            let bound = d.tests.iter_mut().find(|t| t.name == "bound").expect("bound");
+            let Expr::Let { ty: Some(ty), .. } = &mut bound.body else {
+                panic!("{:?}", bound.body)
+            };
+            restrict(ty, "Open");
+        });
+        let places = [
+            ("record", "field `c` of `Held`"),
+            ("tuple", "payload of `Slot`"),
+            ("named", "field `c` of `Slot::Named`"),
+            ("bound", "annotated `let`"),
+            ("hook", "result of `Net::dial`"),
+        ];
+        for ((name, outcome), place) in eval_program_all_tests(&bad).iter().zip(places) {
+            assert_eq!(name, place.0);
+            let fault = fault_of(outcome).unwrap_or_else(|| panic!("{name}: {outcome:?}"));
+            assert!(fault.starts_with(place.1), "{name}: {fault}");
         }
     }
 }

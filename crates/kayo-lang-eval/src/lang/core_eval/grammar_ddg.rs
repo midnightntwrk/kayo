@@ -62,6 +62,10 @@ pub(super) fn run_world1_scanner(mname: &str, src: &str, w: &World<'_>) -> Optio
                 w.observe_grammar_fault(EvalFlow::Incomplete(r));
                 return None;
             }
+            StepFlow::SoundnessFault(r) => {
+                w.observe_grammar_fault(EvalFlow::SoundnessFault(r));
+                return None;
+            }
         }
     }
     w.observe_grammar_fault(EvalFlow::Incomplete(w.limits.fuel_exhausted_reason()));

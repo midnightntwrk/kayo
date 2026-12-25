@@ -410,6 +410,8 @@ struct Search {
     machine: usize,
     /// Probes that exhausted an evaluation bound and were not compared.
     incomplete: usize,
+    /// First soundness fault of a probe. No module is emitted from a search that has one.
+    fault: Option<String>,
 }
 
 struct Seed {
@@ -629,6 +631,8 @@ enum ProbeOutcome {
     Refused(String),
     Timeout,
     Skipped,
+    /// Soundness fault, recorded in [`Search::fault`].
+    Fault,
 }
 
 /// Evaluation of a predicate at one configuration.
@@ -810,7 +814,24 @@ impl Search {
             seeds,
             machine,
             incomplete: 0,
+            fault: None,
         })
+    }
+
+    fn eval(&mut self, probe: &CoreProgram) -> EvalOutcome {
+        let outcome = eval_program(probe);
+        if let EvalOutcome::SoundnessFault { reason } = &outcome {
+            self.fault.get_or_insert_with(|| reason.clone());
+        }
+        outcome
+    }
+
+    /// Fails when a probe had a soundness fault, whatever the search found besides it.
+    fn reject_fault(&self) -> Result<(), LangError> {
+        match &self.fault {
+            Some(reason) => Err(error(format!("a search probe has a soundness fault: {reason}"))),
+            None => Ok(()),
+        }
     }
 
     /// Marks the configurations on runs from the tests of `core` as reached, adds those missing
@@ -826,7 +847,7 @@ impl Search {
                 name: "probe".to_owned(),
                 body,
                 hook_binds: vec![],
-            }]) && let EvalOutcome::Finished(Val::List(steps)) = eval_program(&probe_core)
+            }]) && let EvalOutcome::Finished(Val::List(steps)) = self.eval(&probe_core)
             {
                 for step in &steps {
                     self.mark_reached(m, step, &mut queue);
@@ -898,7 +919,7 @@ impl Search {
         }) else {
             return EvalOutcome::Refused("invalid-core".to_owned());
         };
-        eval_program(&probe_core)
+        self.eval(&probe_core)
     }
 
     fn evaluate_input(&mut self, seed: usize, rule_name: &str, args: &[Expr]) -> EvalOutcome {
@@ -922,7 +943,7 @@ impl Search {
         }) else {
             return EvalOutcome::Refused("invalid-core".to_owned());
         };
-        eval_program(&probe_core)
+        self.eval(&probe_core)
     }
 
     fn probe_auto(&mut self, seed: usize, rs: &[Rule<'_>]) -> ProbeOutcome {
@@ -935,6 +956,7 @@ impl Search {
                     self.incomplete += 1;
                     return ProbeOutcome::Timeout;
                 }
+                EvalOutcome::SoundnessFault { .. } => return ProbeOutcome::Fault,
             }
         }
         ProbeOutcome::Skipped
@@ -951,6 +973,7 @@ impl Search {
                 self.incomplete += 1;
                 ProbeOutcome::Timeout
             }
+            EvalOutcome::SoundnessFault { .. } => ProbeOutcome::Fault,
         }
     }
 
@@ -1009,7 +1032,9 @@ impl Search {
                             }
                         }
                         EvalOutcome::Refused(_) => {}
-                        EvalOutcome::Incomplete { .. } => return None,
+                        EvalOutcome::Incomplete { .. } | EvalOutcome::SoundnessFault { .. } => {
+                            return None;
+                        }
                     }
                 }
                 if !fired {
@@ -1036,11 +1061,13 @@ impl Search {
         }]) else {
             return Truth::Unknown;
         };
-        match eval_program(&probe_core) {
+        match self.eval(&probe_core) {
             EvalOutcome::Finished(Val::Bool(true)) => Truth::Holds,
             EvalOutcome::Finished(Val::Bool(false)) => Truth::Fails,
             EvalOutcome::Refused(code) => Truth::Refused(code),
-            EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. } => Truth::Unknown,
+            EvalOutcome::Finished(_)
+            | EvalOutcome::Incomplete { .. }
+            | EvalOutcome::SoundnessFault { .. } => Truth::Unknown,
         }
     }
 
@@ -1520,12 +1547,13 @@ fn invariant(
     let (assertion, parameter) = if let Some(src) = &cfg.invariant {
         let (expr, inv) = predicate(m, src)?;
         let _ = writeln!(out, "def I (c : {n}Cfg) : Prop := {inv}");
-        if let Some((witness, reachability)) =
-            Search::new(core, m, Some(&expr), &[]).and_then(|mut s| {
-                s.explore_reached(core, m, rs);
-                violation(&mut s, m, rs, &expr)
-            })
-        {
+        let mut found = None;
+        if let Some(mut search) = Search::new(core, m, Some(&expr), &[]) {
+            search.explore_reached(core, m, rs);
+            found = violation(&mut search, m, rs, &expr);
+            search.reject_fault()?;
+        }
+        if let Some((witness, reachability)) = found {
             let _ = writeln!(
                 out,
                 r"
@@ -1627,7 +1655,8 @@ fn public_equal(a: &Val, b: &Val, cfg: &MetaConfig) -> bool {
 /// Whether the observer sees equal outcomes, or `None` when either run is incomplete.
 fn public_outcome_equal(a: &ProbeOutcome, b: &ProbeOutcome, cfg: &MetaConfig) -> Option<bool> {
     match (a, b) {
-        (ProbeOutcome::Timeout, _) | (_, ProbeOutcome::Timeout) => None,
+        (ProbeOutcome::Timeout | ProbeOutcome::Fault, _)
+        | (_, ProbeOutcome::Timeout | ProbeOutcome::Fault) => None,
         (ProbeOutcome::Ok(x), ProbeOutcome::Ok(y)) => Some(
             public_equal(x, y, cfg)
                 && matches!(
@@ -1791,6 +1820,9 @@ def ObsStepOut (out : KayoStepOut {n}Cfg {ev}) := match out with
         s.explore_reached(core, m, rs);
         leak(s, m, rs, cfg)
     });
+    if let Some(search) = &search {
+        search.reject_fault()?;
+    }
     let verdict = if let Some(Leak {
         left,
         right,
@@ -1982,7 +2014,7 @@ pub fn emit_meta(
 ///
 /// # Errors
 /// Returns an error for unknown machines, input-rule machines on autonomous properties,
-/// invalid predicates or invalid partitions.
+/// invalid predicates or invalid partitions, or when a search probe has a soundness fault.
 pub fn emit_meta_module(
     core: &CoreProgram,
     machine: &str,
@@ -2008,14 +2040,17 @@ pub fn emit_meta_module(
     let mut out = format!(
         "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\nset_option maxHeartbeats 2000000\nnamespace {machine}Meta{kind:?}\n"
     );
-    let search = || Search::new(core, m, None, &[]);
+    let mut search = callable.then(|| Search::new(core, m, None, &[])).flatten();
     let (verdict, reachability) = match kind {
-        MetaKind::Determinism => (determinism(&mut out, machine, &rs, search().as_mut()), None),
+        MetaKind::Determinism => (determinism(&mut out, machine, &rs, search.as_mut()), None),
         MetaKind::InvariantProgress => invariant(&mut out, m, &rs, cfg, core)?,
-        MetaKind::Confluence => (confluence(&mut out, machine, &rs, search().as_mut()), None),
+        MetaKind::Confluence => (confluence(&mut out, machine, &rs, search.as_mut()), None),
         MetaKind::NonInterference => privacy(&mut out, m, &rs, cfg, core)?,
         MetaKind::Refinement => return refinement_module(core, machine),
     };
+    if let Some(search) = &search {
+        search.reject_fault()?;
+    }
     let _ = writeln!(out, "end {machine}Meta{kind:?}");
     Ok(MetaModule {
         source: out,
@@ -2158,6 +2193,29 @@ machine Square {
     rule close_a { node: 1 => 3, }
     rule close_b { node: 2 => 3, }
 }";
+
+    #[test]
+    fn a_fault_of_a_probe_emits_no_module() {
+        use crate::lang::compare::soundness_fault_tests::{FAULTY, with_fault};
+        let core = elaborate_spec(&format!(
+            "{FAULTY}machine Word {{ tapes {{ x: U64, }} rule up {{ x: 0 => touch(1), }} rule down {{ x: 1 => touch(0), }} }}
+             test t {{ Word::init({{ x: 0 }}) }}"
+        ))
+        .expect("word");
+        let bad = with_fault(&core);
+        for kind in [MetaKind::Confluence, MetaKind::Determinism, MetaKind::InvariantProgress] {
+            let emit = |core| {
+                let config = MetaConfig {
+                    invariant: (kind == MetaKind::InvariantProgress).then(|| "x <= 3".to_owned()),
+                    ..MetaConfig::default()
+                };
+                emit_meta_module(core, "Word", kind, &config)
+            };
+            emit(&core).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            let err = emit(&bad).map(|m| m.verdict).expect_err("a fault");
+            assert!(err.to_string().contains("soundness fault"), "{kind:?}: {err}");
+        }
+    }
 
     #[test]
     fn confluent_square_that_does_not_commute_is_inconclusive() {

@@ -106,6 +106,9 @@ fn check(
         EvalOutcome::Finished(v) => Ok(v),
         EvalOutcome::Refused(e) => Err(format!("{suffix} refused ({e})")),
         EvalOutcome::Incomplete { reason } => Err(format!("{suffix} incomplete ({reason})")),
+        EvalOutcome::SoundnessFault { reason } => {
+            Err(format!("{suffix} has a soundness fault ({reason})"))
+        }
     };
     let values = generator
         .exhaustive(&m.dst_ty)

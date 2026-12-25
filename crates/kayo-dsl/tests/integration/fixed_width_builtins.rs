@@ -87,6 +87,7 @@ fn observe(flow: EvalFlow) -> Result<Val, String> {
         EvalFlow::PropNone => Err("prop-none".to_owned()),
         EvalFlow::PropErr(v) => Err(format!("prop-err:{v:?}")),
         EvalFlow::Incomplete(r) => Err(format!("incomplete:{r}")),
+        EvalFlow::SoundnessFault(r) => panic!("soundness fault: {r}"),
     }
 }
 

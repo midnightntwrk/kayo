@@ -15,8 +15,8 @@ mod executable;
 use super::ast::{BinOp, ConstNatExpr, DeclNamespace, TypeExpr};
 use super::core_ir::{
     BinaryMode, CalleeTarget, CoreFieldPat, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine,
-    CoreProgram, CoreProgramData, CoreTy, CtorOwner, Expr, FnDecl, GrammarItem, IntWidth, LawBody,
-    EnumOrigin, MachineFn, MachineFnRole, MachineInst, MachineRef, Pat, QualTarget, QueryClause,
+    CoreOrigins, CoreProgram, CoreProgramData, CoreTy, CtorOwner, Expr, FnDecl, GrammarItem,
+    IntWidth, LawBody, EnumOrigin, MachineFn, MachineFnRole, MachineInst, MachineRef, Pat, QualTarget, QueryClause,
     StructOrigin, VariantKind, WhereClause,
 };
 use super::resolve::{CONST_NAT_OUT_OF_RANGE, const_nat_refusal};
@@ -39,29 +39,35 @@ pub struct InstantiationSpec {
     pub ns: DeclNamespace,
     /// Template name.
     pub name: String,
-    /// Closed generic arguments, one per template parameter.
+    /// Closed generic arguments, one per template parameter, without machine state sets.
     pub args: Vec<TypeExpr>,
 }
 
 impl InstantiationSpec {
-    /// `machine name<args>`.
+    /// `name<args>` in `ns`, with every machine state set in `args` replaced by its machine.
+    ///
+    /// A state set restricts the values at one use of a type and is not part of the instance:
+    /// `Sw<Conn::Open>` and `Sw<Conn>` are the same machine.
     #[must_use]
-    pub fn machine(name: impl Into<String>, args: Vec<TypeExpr>) -> Self {
+    pub fn new(ns: DeclNamespace, name: impl Into<String>, mut args: Vec<TypeExpr>) -> Self {
+        args.iter_mut().for_each(TypeExpr::erase_states);
         Self {
-            ns: DeclNamespace::Machine,
+            ns,
             name: name.into(),
             args,
         }
     }
 
+    /// `machine name<args>`.
+    #[must_use]
+    pub fn machine(name: impl Into<String>, args: Vec<TypeExpr>) -> Self {
+        Self::new(DeclNamespace::Machine, name, args)
+    }
+
     /// `fn name<args>`.
     #[must_use]
     pub fn function(name: impl Into<String>, args: Vec<TypeExpr>) -> Self {
-        Self {
-            ns: DeclNamespace::Value,
-            name: name.into(),
-            args,
-        }
+        Self::new(DeclNamespace::Value, name, args)
     }
 
     /// Identifier of the concrete instance: `ZkBatchedGb<2>` becomes `ZkBatchedGb__2`.
@@ -904,7 +910,7 @@ impl OpenParts {
         for a in &mut machine.args {
             super::resolve::substitute(a, &part.params, &args).ok()?;
         }
-        Some(machine)
+        Some(InstantiationSpec::new(machine.ns, machine.name, machine.args))
     }
 }
 
@@ -1500,11 +1506,8 @@ impl<'d> Rewriter<'d> {
             return;
         };
         if let Some(closed) = open.close(n, &closed_args, &self.generic) {
-            self.queue.push(InstantiationSpec {
-                ns: DeclNamespace::Type,
-                name: n.clone(),
-                args: closed_args,
-            });
+            self.queue
+                .push(InstantiationSpec::new(DeclNamespace::Type, n.clone(), closed_args));
             let open = std::mem::replace(n, closed.clone());
             self.closed
                 .borrow_mut()
@@ -2187,11 +2190,11 @@ fn redirect(
                 *n = instance_name(names.naming, &spec);
                 queue.push(spec);
             } else if let Some(closed) = names.open.and_then(|o| o.close(n, args, names.generic)) {
-                queue.push(InstantiationSpec {
-                    ns: DeclNamespace::Type,
-                    name: std::mem::replace(n, closed),
-                    args: std::mem::take(args),
-                });
+                queue.push(InstantiationSpec::new(
+                    DeclNamespace::Type,
+                    std::mem::replace(n, closed),
+                    std::mem::take(args),
+                ));
             }
         }
         TypeExpr::Option(x)
@@ -2398,7 +2401,10 @@ impl CoreProgram {
         let mut draft = data.clone();
         let mut queue: Vec<InstantiationSpec> = Vec::new();
         let mut fn_instances = Vec::new();
-        for spec in insts {
+        let insts: Vec<_> = (insts.iter().cloned())
+            .map(|spec| InstantiationSpec::new(spec.ns, spec.name, spec.args))
+            .collect();
+        for spec in &insts {
             match spec.ns {
                 DeclNamespace::Machine if generic.contains(&spec.name) => queue.push(spec.clone()),
                 DeclNamespace::Value => {
@@ -2431,6 +2437,9 @@ impl CoreProgram {
         let (done, parts, part_fns) =
             instantiate_machines(data, &templates, queue, fn_instances.len())?;
         parts.add_to(&mut draft);
+        let machine_names: BTreeMap<_, _> = (done.iter())
+            .map(|(name, (spec, _))| (spec.mangled_name(), name.clone()))
+            .collect();
         let mut instances = Instances::new();
         for (mangled, (spec, _)) in &done {
             instances
@@ -2446,11 +2455,39 @@ impl CoreProgram {
         specialize_all_laws(&mut draft, &instances, data, &templates, open)?;
         let fn_instances = fn_instances.into_iter().chain(part_fns.iter().map(|(s, f)| (s, f.clone())));
         add_fn_instances(&mut draft, fn_instances, data, &templates)?;
+        name_origin_machines(&mut draft.origins, &machine_names);
         if open.is_none() {
             refuse_open_references(&mut draft, &instances)?;
         }
         erase_indices(&mut draft);
         Self::seal(draft)
+    }
+}
+
+/// Replaces each [`InstantiationSpec::mangled_name`] of a machine in `origins` by the name that the
+/// instance has in the program, `names[mangled]`.
+fn name_origin_machines(origins: &mut CoreOrigins, names: &BTreeMap<String, String>) {
+    let rename = |machine: &mut String| {
+        if let Some(name) = names.get(machine) {
+            machine.clone_from(name);
+        }
+    };
+    for origin in origins.structs.values_mut() {
+        match origin {
+            StructOrigin::MachineInst(inst) => rename(&mut inst.machine),
+            StructOrigin::MachinePool { machine } => rename(machine),
+        }
+    }
+    for EnumOrigin::MachineState { machine } in origins.enums.values_mut() {
+        rename(machine);
+    }
+    for f in origins.fns.values_mut() {
+        rename(&mut f.machine);
+        if let MachineFnRole::HandledRule { handlers, .. } = &mut f.role {
+            for (_, handler) in handlers {
+                rename(handler);
+            }
+        }
     }
 }
 

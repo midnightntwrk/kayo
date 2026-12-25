@@ -1848,6 +1848,7 @@ fn run_dsl_run(
             match out {
                 CanonicalOutcome::NotRun { .. }
                 | CanonicalOutcome::Error { .. }
+                | CanonicalOutcome::SoundnessFault { .. }
                 | CanonicalOutcome::Incomplete { .. }
                 | CanonicalOutcome::Refused { .. } => {
                     clean = false;

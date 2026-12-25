@@ -495,12 +495,33 @@ pub struct DiffObservation {
     pub impl_legs: BTreeMap<String, KayoRun<Val>>,
 }
 
+/// Fails `gate` when a run of `case` ended in a soundness fault: a defect of Kayo, which decides
+/// nothing about the specification or the implementation.
+fn reject_soundness_fault<'a, T: 'a>(
+    gate: GateId,
+    case: &str,
+    runs: impl IntoIterator<Item = (&'a str, &'a KayoRun<T>)>,
+) -> Result<(), GateFailure> {
+    for (side, run) in runs {
+        if let KayoRun::SoundnessFault(reason) = run {
+            return Err(GateFailure::new(
+                gate,
+                BlameTarget::Toolchain,
+                format!("{side} run has a soundness fault: {reason}"),
+            )
+            .with_witness(case.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 /// `D0`: differential testing of implementation legs against each other and the specification.
 ///
 /// Legs that disagree on a `done` outcome break 6-leg parity ([`BlameTarget::Toolchain`]).
 /// A specification `undef` absorbs any implementation outcome (`Sem.absorbUB`).
 /// An implementation `undef` is deferred to `Q3` (the `ΔUB` audit owns UB policy).
 /// `exhausted` runs are never compared.
+/// A soundness fault on any side fails at once ([`BlameTarget::Toolchain`]).
 ///
 /// # Errors
 ///
@@ -510,12 +531,15 @@ pub fn d0_diff_fuzz(observations: &[DiffObservation]) -> GateResult {
     let (mut compared, mut absorbed, mut deferred, mut exhausted) =
         (0usize, 0usize, 0usize, 0usize);
     for obs in observations {
+        let runs = std::iter::once(("specification", &obs.spec))
+            .chain(obs.impl_legs.iter().map(|(leg, run)| (leg.as_str(), run)));
+        reject_soundness_fault(GateId::D0, &obs.case, runs)?;
         let done: Vec<(&String, &KayoOut<Val>)> = obs
             .impl_legs
             .iter()
             .filter_map(|(leg, run)| match run {
                 KayoRun::Done(out) => Some((leg, out)),
-                KayoRun::Exhausted(_) => None,
+                KayoRun::Exhausted(_) | KayoRun::SoundnessFault(_) => None,
             })
             .collect();
         if let Some(((leg_a, a), (leg_b, b))) = done
@@ -535,6 +559,7 @@ pub fn d0_diff_fuzz(observations: &[DiffObservation]) -> GateResult {
             continue;
         };
         match &obs.spec {
+            KayoRun::SoundnessFault(_) => unreachable!("rejected above"),
             KayoRun::Exhausted(_) => exhausted += 1,
             KayoRun::Done(KayoOut::Undef(_)) => absorbed += 1,
             KayoRun::Done(_) if matches!(imp, KayoOut::Undef(_)) => deferred += 1,
@@ -699,6 +724,16 @@ pub fn d2_invariant_synth(report: &ProveReport, candidates: &[String]) -> GateRe
                 .with_witness(entry.detail.clone().unwrap_or_default()));
             }
             LawProofStatus::Unknown => dropped.push(name.as_str()),
+            LawProofStatus::SoundnessFault => {
+                return Err(GateFailure::new(
+                    GateId::D2,
+                    BlameTarget::Toolchain,
+                    format!(
+                        "soundness fault on `{name}`: {}",
+                        entry.detail.clone().unwrap_or_default()
+                    ),
+                ));
+            }
             LawProofStatus::ToolError => {
                 return Err(GateFailure::new(
                     GateId::D2,

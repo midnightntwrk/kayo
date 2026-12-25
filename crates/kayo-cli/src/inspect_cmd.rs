@@ -601,7 +601,7 @@ fn execute_spec_inspect(
     let laws_clean = laws.as_ref().is_none_or(|entries| {
         entries
             .iter()
-            .all(|e| !matches!(e.status, LawProofStatus::Refuted | LawProofStatus::ToolError))
+            .all(|e| matches!(e.status, LawProofStatus::Proved | LawProofStatus::Unknown))
     });
     let clean = no_diag_errors && try_law_clean && laws_clean;
 
@@ -720,7 +720,7 @@ fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, Inspec
     let laws_clean = laws.as_ref().is_none_or(|entries| {
         entries
             .iter()
-            .all(|e| !matches!(e.status, LawProofStatus::Refuted | LawProofStatus::ToolError))
+            .all(|e| matches!(e.status, LawProofStatus::Proved | LawProofStatus::Unknown))
     });
     let clean = no_diag_errors && try_law_clean && laws_clean;
 

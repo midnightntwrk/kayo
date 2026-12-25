@@ -407,6 +407,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
                 EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val_for(&v, Some(&c))),
                 EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
                 EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+                EvalOutcome::SoundnessFault { reason } => panic!("{name}: soundness fault: {reason}"),
             },
             Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
             Err(LangError::Parse { .. }) => "refused:parse-error".to_owned(),
@@ -425,6 +426,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
             },
             EvalOutcome::Refused(c) => format!("host-refused:{c}"),
             EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            EvalOutcome::SoundnessFault { reason } => panic!("{name}: soundness fault: {reason}"),
             other @ EvalOutcome::Finished(_) => format!("host-other:{other:?}"),
         };
         if got == expected {
@@ -643,6 +645,7 @@ fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on
                 EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val_for(&v, Some(&c))),
                 EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
                 EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+                EvalOutcome::SoundnessFault { reason } => panic!("{name}: soundness fault: {reason}"),
             },
             Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
             Err(LangError::Parse { .. }) => "refused:parse-error".to_owned(),

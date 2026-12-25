@@ -534,6 +534,21 @@ fn attach_crash_gaps(
     report: &mut AuditReport,
 ) {
     let name = &check.refinement;
+    if let Some(reason) = &check.soundness_fault {
+        let msg = format!("Crash refinement `{name}` has a soundness fault: {reason}");
+        report.soundness_ok = false;
+        report.soundness_failures.push(msg.clone());
+        report.gate_ok = false;
+        report.gate_failures.push(msg.clone());
+        report.gaps.push(GapItem {
+            severity: GapSeverity::Soundness,
+            axis: "crash-dst".to_owned(),
+            id: format!("crash-dst::{name}::{}", super::SOUNDNESS_FAULT),
+            file: Some(target_display.to_owned()),
+            summary: msg,
+            action: super::finalize::FAULT_ACTION.to_owned(),
+        });
+    }
     let mut reported: Vec<&CrashDiagnosis> = Vec::new();
     for failure in &check.failures {
         if reported.contains(&&failure.diagnosis) {

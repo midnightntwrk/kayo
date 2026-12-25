@@ -888,6 +888,8 @@ struct Spec {
     program: Program,
     core: CoreProgram,
     subject: Subject,
+    /// First soundness fault of any evaluation, which ends every campaign on this specification.
+    fault: OnceCell<String>,
 }
 
 /// Outcome of the last step of a trace on the reference.
@@ -1256,7 +1258,29 @@ impl Spec {
     }
 
     /// Outcomes of `legs` on `traces` that begin in the typestate with index `start`.
+    ///
+    /// # Errors
+    /// Returns why the traces were not evaluated, or the soundness fault of an outcome.
     fn outcomes_from(
+        &self,
+        start: usize,
+        legs: &[CompareLeg],
+        traces: &[Trace],
+    ) -> Result<Vec<Vec<CanonicalOutcome>>, String> {
+        let outcomes = self.evaluate_from(start, legs, traces)?;
+        match outcomes.iter().flatten().find_map(|o| o.soundness_fault()) {
+            Some(reason) => Err(self.note_fault(reason)),
+            None => Ok(outcomes),
+        }
+    }
+
+    /// Records a soundness fault and returns its message.
+    fn note_fault(&self, reason: &str) -> String {
+        self.fault.get_or_init(|| reason.to_owned());
+        format!("soundness fault: {reason}")
+    }
+
+    fn evaluate_from(
         &self,
         start: usize,
         legs: &[CompareLeg],
@@ -1317,14 +1341,18 @@ impl Spec {
     }
 
     fn record(&self, core: &CoreProgram, trace: &Trace) -> MachineTraceRecorder {
-        MachineTraceRecorder::record(
+        let run = MachineTraceRecorder::record(
             core,
             self.name(),
             trace.init.clone(),
             &trace.actions(),
             &BTreeMap::new(),
             NormativeLimits::DEFAULT,
-        )
+        );
+        if let TraceEnd::SoundnessFault(reason) = run.end() {
+            self.note_fault(reason);
+        }
+        run
     }
 
     /// Evaluates the last line of a source trace, alone.
@@ -1508,6 +1536,10 @@ impl Spec {
                         .collect(),
                 };
                 test_runs(&PreparedProgram::new(&core), machine)
+                    .map_err(|reason| LangError::Backend {
+                        backend: "fuzz",
+                        detail: self.note_fault(&reason),
+                    })?
                     .first()
                     .map(calls)
                     .ok_or_else(|| LangError::Backend {
@@ -1909,6 +1941,7 @@ impl<'a> Generator<'a> {
                     out.fresh.entry(ty.clone()).or_insert_with(|| samples(ty));
                 }
                 out.starts = test_runs(&out.prepared, machine)
+                    .map_err(|reason| spec.note_fault(&reason))?
                     .into_iter()
                     .map(|c| c.tapes)
                     .collect();
@@ -2041,7 +2074,8 @@ impl<'a> Generator<'a> {
                 })
             }
             Err(EvalOutcome::Incomplete { reason }) => Err(reason),
-            Err(_) => Ok(Last::Refused),
+            Err(EvalOutcome::SoundnessFault { reason }) => Err(self.spec.note_fault(&reason)),
+            Err(EvalOutcome::Refused(_) | EvalOutcome::Finished(_)) => Ok(Last::Refused),
         }
     }
 
@@ -2070,7 +2104,15 @@ impl<'a> Generator<'a> {
                 trace.init.clone(),
                 NormativeLimits::DEFAULT,
             );
-            session = Some(start.ok()?);
+            session = Some(
+                start
+                    .inspect_err(|end| {
+                        if let EvalOutcome::SoundnessFault { reason } = end {
+                            self.spec.note_fault(reason);
+                        }
+                    })
+                    .ok()?,
+            );
         }
         for _ in 0..len * ATTEMPTS_PER_STEP {
             if trace.steps.len() == len {
@@ -2244,7 +2286,26 @@ fn compare_whole(
     Ok(whole)
 }
 
-fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campaign, String> {
+/// Why [`fuzz_subject`] has no campaign.
+#[derive(Debug)]
+enum NoCampaign {
+    /// The subject cannot be fuzzed.
+    Skipped(String),
+    /// An evaluation contradicted what the checker established.
+    SoundnessFault(String),
+}
+
+/// Fuzzes `spec` with `adapter`. A soundness fault anywhere in the run replaces its result, because
+/// neither agreement nor a finding is evidence then.
+fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campaign, NoCampaign> {
+    let campaign = run_campaign(spec, adapter, args);
+    match spec.fault.get() {
+        Some(reason) => Err(NoCampaign::SoundnessFault(reason.clone())),
+        None => campaign.map_err(NoCampaign::Skipped),
+    }
+}
+
+fn run_campaign(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campaign, String> {
     let generated = Generator::new(spec)?.run(args.seed, args.trials, args.steps);
     let traces = &generated.traces;
     let mut out = Campaign {
@@ -2485,6 +2546,7 @@ fn load_specs(target: &Path) -> Result<Loaded, CliError> {
         )));
     }
     let spec = |subject| Spec {
+        fault: OnceCell::new(),
         program: package.program.clone(),
         core: package.core.clone(),
         subject,
@@ -2753,7 +2815,13 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
     for spec in &specs {
         let campaign = match fuzz_subject(spec, adapter, args) {
             Ok(campaign) => campaign,
-            Err(reason) => {
+            Err(NoCampaign::SoundnessFault(reason)) => {
+                return Err(CliError::Lang(Box::new(LangError::Backend {
+                    backend: "fuzz",
+                    detail: format!("`{}` has a soundness fault: {reason}", spec.name()),
+                })));
+            }
+            Err(NoCampaign::Skipped(reason)) => {
                 report.skipped.insert(spec.name().to_owned(), reason);
                 continue;
             }
@@ -3351,6 +3419,9 @@ struct CrashRefinementSummary {
     /// Faults, crash points and images without a verdict.
     images_undecided: usize,
     failures: Vec<CrashFailureSummary>,
+    /// Evaluation that contradicted what the checker established; the check then `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    soundness_fault: Option<String>,
     skipped_reasons: Vec<String>,
 }
 
@@ -3510,6 +3581,7 @@ fn summarize_crash_report(
         images_pruned_duplicates: report.images_pruned_duplicates,
         images_undecided: report.images_undecided,
         failures,
+        soundness_fault: report.soundness_fault,
         skipped_reasons: report.skipped_reasons,
     })
 }
@@ -3589,7 +3661,11 @@ fn crash_receipt(
     use kayo_dsl::lang::campaign::{
         CAMPAIGN_RECEIPT_SCHEMA, CampaignKind, CampaignReceipt, CampaignStatus, now_unix_secs,
     };
-    let failures: usize = out.refinements.iter().map(|r| r.failures.len()).sum();
+    let failures: usize = out
+        .refinements
+        .iter()
+        .map(|r| r.failures.len() + usize::from(r.soundness_fault.is_some()))
+        .sum();
     let images: usize = out.refinements.iter().map(|r| r.images_checked).sum();
     let status = match status {
         CrashStatus::Failed => CampaignStatus::Findings {
@@ -3615,7 +3691,12 @@ fn crash_receipt(
                 .iter()
                 .map(move |reason| format!("{}: {reason}", r.refinement))
         });
-    let findings_preview = failing
+    let faults = out.refinements.iter().filter_map(|r| {
+        let reason = r.soundness_fault.as_ref()?;
+        Some(format!("{}: soundness fault: {reason}", r.refinement))
+    });
+    let findings_preview = faults
+        .chain(failing)
         .chain(undecided)
         .chain(out.hint.clone())
         .take(MAX_PREVIEW)
@@ -3679,6 +3760,9 @@ impl CrashSummary {
                 r.images_pruned_duplicates,
                 r.images_undecided
             );
+            if let Some(reason) = &r.soundness_fault {
+                let _ = writeln!(out, "    SOUNDNESS FAULT: {reason}");
+            }
             for f in r.failures.iter().take(MAX_SHOWN_CRASHES) {
                 let faults: Vec<String> = f
                     .faults
@@ -3864,6 +3948,7 @@ impl Spec {
         });
         Ok(match fired {
             Ok((saved, fired)) => (Ok(saved), Some(fired)),
+            Err(EvalOutcome::SoundnessFault { reason }) => return Err(self.note_fault(&reason)),
             Err(end) => (Err(end.into()), None),
         })
     }
@@ -3900,6 +3985,7 @@ impl Spec {
                     };
                     Ok((effect, Some((tapes.clone(), state.clone()))))
                 }
+                (Err(TraceEnd::SoundnessFault(reason)), _) => Err(self.note_fault(reason)),
                 (Err(TraceEnd::Refused(code)), _) => {
                     ended(StepOutcome::Refused { code: code.clone() })
                 }

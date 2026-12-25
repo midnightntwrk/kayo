@@ -3086,6 +3086,7 @@ law trivial: forall x: Int . { x == x };
                 LawProofStatus::Refuted => "refuted".to_owned(),
                 LawProofStatus::Unknown => "unknown".to_owned(),
                 LawProofStatus::ToolError => "tool-error".to_owned(),
+                LawProofStatus::SoundnessFault => "soundness-fault".to_owned(),
             },
             discharge: None,
             detail: l.detail.clone().unwrap_or_default(),

@@ -540,6 +540,7 @@ pub fn project_evm_outcome(out: &CanonicalOutcome) -> String {
         CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
         CanonicalOutcome::Error { message } => format!("error:{message}"),
         CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+        CanonicalOutcome::SoundnessFault { reason } => format!("soundness-fault:{reason}"),
         CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
         CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
     }

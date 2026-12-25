@@ -571,6 +571,7 @@ pub(super) fn eval_method_call(
         StepFlow::Stuck => EvalFlow::Refused("input-rule-not-enabled".to_owned()),
         StepFlow::Refused(r) => EvalFlow::Refused(r),
         StepFlow::Incomplete(r) => EvalFlow::Incomplete(r),
+        StepFlow::SoundnessFault(r) => EvalFlow::SoundnessFault(r),
     }
 }
 
@@ -745,10 +746,15 @@ pub(super) fn eval_ctor_struct(
                 if let Some(nid) = w.last_node_id.get() {
                     field_nids.insert(k.clone(), nid);
                 }
-                let coerced = decl_fields
-                    .and_then(|fs| fs.iter().find(|f| f.name == *k))
-                    .map_or(v.clone(), |f| coerce_type(&f.ty, v));
-                map.insert(k.clone(), coerced);
+                let decl = decl_fields.and_then(|fs| fs.iter().find(|f| f.name == *k));
+                let v = match decl {
+                    Some(f) => match w.coerce_and_check(&f.ty, v, || format!("field `{k}` of `{enum_name}::{variant}`")) {
+                        Ok(v) => v,
+                        Err(fault) => return fault.into(),
+                    },
+                    None => v,
+                };
+                map.insert(k.clone(), v);
             }
             other => return other,
         }
@@ -811,10 +817,15 @@ pub(super) fn eval_struct_lit(
                 } else {
                     field_nids.remove(k);
                 }
-                let coerced = decl_fields
-                    .and_then(|fs| fs.iter().find(|f| f.name == *k))
-                    .map_or(v.clone(), |f| coerce_type(&f.ty, v));
-                map.insert(k.clone(), coerced);
+                let decl = decl_fields.and_then(|fs| fs.iter().find(|f| f.name == *k));
+                let v = match decl {
+                    Some(f) => match w.coerce_and_check(&f.ty, v, || format!("field `{k}` of `{name}`")) {
+                        Ok(v) => v,
+                        Err(fault) => return fault.into(),
+                    },
+                    None => v,
+                };
+                map.insert(k.clone(), v);
             }
             other => return other,
         }
@@ -1094,9 +1105,9 @@ pub(super) fn eval_let(
                 other => return other,
             };
             let nid = w.last_node_id.get();
-            let v = match ty {
-                Some(t) => coerce_type(t, raw_v),
-                None => raw_v,
+            let v = match w.coerce_let(ty, raw_v) {
+                Ok(v) => v,
+                Err(fault) => return fault.into(),
             };
             let scope = Scope::fresh(env);
             if !match_into(pat, &v, env, scope, nid, Some(w)) {
@@ -1976,9 +1987,9 @@ fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env
             } => {
                 w.last_node_id.set(None);
                 let v = match eval_expr(value, w, env) {
-                    EvalFlow::Ok(v) => match ty {
-                        Some(t) => coerce_type(t, v),
-                        None => v,
+                    EvalFlow::Ok(v) => match w.coerce_let(ty.as_deref(), v) {
+                        Ok(v) => v,
+                        Err(fault) => return TailStep::Done(fault.into()),
                     },
                     other => return TailStep::Done(other),
                 };
@@ -2314,7 +2325,9 @@ pub(super) fn finish_fn_call(
             }
             Val::Err(Box::new(e))
         }
-        stop @ (EvalFlow::Refused(_) | EvalFlow::Incomplete(_)) => return stop,
+        stop @ (EvalFlow::Refused(_) | EvalFlow::Incomplete(_) | EvalFlow::SoundnessFault(_)) => {
+            return stop;
+        },
     };
     match w.check_state_set(&returned, ret_ty, || format!("result of `{name}`")) {
         Ok(()) => EvalFlow::Ok(returned),
@@ -2328,7 +2341,9 @@ pub(super) fn eval_call_law(law: &LawDecl, args: Vec<Val>, w: &World<'_>) -> Eva
         LawBody::ForallVal { params, body } => {
             let mut env = Env::new();
             for (p, v) in params.iter().zip(args) {
-                env.insert(p.id, coerce_type(&p.ty, v));
+                if let Err(fault) = w.bind_param(&law.name, p, v, None, &mut env) {
+                    return fault.into();
+                }
             }
             eval_expr(body, w, &mut env)
         }

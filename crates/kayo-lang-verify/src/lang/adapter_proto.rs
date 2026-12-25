@@ -402,6 +402,9 @@ fn run_reply(outcome: CanonicalOutcome) -> AdapterReply {
             message: "not-applicable".to_owned(),
         },
         CanonicalOutcome::Error { message } => AdapterReply::Error { message },
+        CanonicalOutcome::SoundnessFault { reason } => AdapterReply::Error {
+            message: format!("soundness fault: {reason}"),
+        },
     }
 }
 

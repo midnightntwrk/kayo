@@ -247,6 +247,9 @@ pub fn run_kayo_snippet_json_with_budget(
             EvalOutcome::Finished(val) => format!("finished:{}", canonicalize_val_for(&val, Some(closed))),
             EvalOutcome::Refused(reason) => format!("refused:{reason}"),
             EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            EvalOutcome::SoundnessFault { reason } => {
+                return serialize_json(&run_error_report(format!("soundness fault: {reason}")));
+            }
         };
         let report = BrowserRunReport {
             ok: true,

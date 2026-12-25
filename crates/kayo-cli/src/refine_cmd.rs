@@ -616,7 +616,10 @@ impl<'p> Reached<'p> {
                 TraceEnd::Timeout => EvalOutcome::Incomplete {
                     reason: "timeout".to_owned(),
                 },
-                _ => end,
+                TraceEnd::Ok
+                | TraceEnd::Refused(_)
+                | TraceEnd::Incomplete(_)
+                | TraceEnd::SoundnessFault(_) => end,
             }),
         }
     }
@@ -647,6 +650,40 @@ impl<'p> Reached<'p> {
 struct Side<'a> {
     machine: &'a CoreMachine,
     programs: &'a [PreparedProgram<'a>],
+    faults: &'a FaultCell,
+}
+
+/// First soundness fault of any evaluation of one `D0` run.
+///
+/// The search drops evaluations that relate nothing, so each one is noted here first, and a noted
+/// fault decides the gate whatever the search concludes.
+#[derive(Default)]
+struct FaultCell(OnceCell<String>);
+
+impl FaultCell {
+    fn note(&self, outcome: &EvalOutcome) {
+        if let EvalOutcome::SoundnessFault { reason } = outcome {
+            self.0.get_or_init(|| reason.clone());
+        }
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// Fails `D0` when a fault was noted.
+    fn reject(&self) -> Result<(), GateFailure> {
+        self.0.get().map_or(Ok(()), |reason| Err(d0_fault(reason)))
+    }
+}
+
+/// `D0` failure for a run that contradicts what the checker established.
+fn d0_fault(reason: &str) -> GateFailure {
+    GateFailure::new(
+        GateId::D0,
+        BlameTarget::Toolchain,
+        format!("a run has a soundness fault: {reason}"),
+    )
 }
 
 pub(crate) fn is_input_rule(r: &RuleDecl) -> bool {
@@ -716,6 +753,7 @@ impl<'a> Side<'a> {
             tapes.clone(),
             NormativeLimits::DEFAULT,
         )
+        .inspect_err(|end| self.faults.note(end))
         .ok()?;
         let initial = Val::step(StepVal {
             machine: self.machine.name.clone(),
@@ -742,11 +780,16 @@ impl<'a> Side<'a> {
             .collect()
     }
 
+    /// [`Reached::call`] on `c`.
+    fn call(&self, c: &Node<'a>, call: &Call) -> Result<Node<'a>, EvalOutcome> {
+        c.call(call).inspect_err(|end| self.faults.note(end))
+    }
+
     /// The first enabled automatic rule, in declaration order.
     fn automatic(&self, c: &Node<'a>) -> Result<Node<'a>, EvalOutcome> {
         let stuck = EvalOutcome::Refused(STUCK_REFUSAL.to_owned());
         for r in self.machine.rules.iter().filter(|r| !is_input_rule(r)) {
-            match c.call(&(r.name.clone(), Vec::new())) {
+            match self.call(c, &(r.name.clone(), Vec::new())) {
                 Err(e) if e == stuck => {}
                 other => return other,
             }
@@ -912,7 +955,9 @@ impl<'a> Stutter<'a> {
         let a = imp.map_argument(self.imp.machine, &i.ty)?;
         let b = spec.map_argument(self.spec.machine, &s.ty)?;
         let limits = NormativeLimits::DEFAULT;
-        Some(self.core.eval_fn(&self.map.name, vec![a, b], limits))
+        let outcome = self.core.eval_fn(&self.map.name, vec![a, b], limits);
+        self.imp.faults.note(&outcome);
+        Some(outcome)
     }
 
     /// Looks for a schedule of `first..=max` automatic steps from `imp` that relates it to `spec`
@@ -936,10 +981,11 @@ impl<'a> Stutter<'a> {
                         }
                         diverged.get_or_insert_with(|| Rc::clone(&cur));
                     }
+                    Some(end @ EvalOutcome::SoundnessFault { .. }) => return Search::Ended(end),
                     Some(end @ EvalOutcome::Incomplete { .. }) => {
                         undecided.get_or_insert(end);
                     }
-                    _ => {}
+                    Some(EvalOutcome::Finished(_) | EvalOutcome::Refused(_)) | None => {}
                 }
             }
             if taken == self.max {
@@ -948,7 +994,9 @@ impl<'a> Stutter<'a> {
             match self.imp.automatic(&cur) {
                 Ok(next) => cur = next,
                 Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => break,
-                Err(end @ EvalOutcome::Incomplete { .. }) => return Search::Ended(end),
+                Err(end @ (EvalOutcome::Incomplete { .. } | EvalOutcome::SoundnessFault { .. })) => {
+                    return Search::Ended(end);
+                }
                 Err(_) if diverged.is_some() || undecided.is_some() => break,
                 Err(end) => return Search::Ended(end),
             }
@@ -969,8 +1017,8 @@ impl<'a> Stutter<'a> {
     ) -> Option<Pair<'a>> {
         let (after_spec, after_imp, name, first) = match label {
             Label::Call(call) => (
-                spec.call(call),
-                imp.call(call),
+                self.spec.call(spec, call),
+                self.imp.call(imp, call),
                 call.0.as_str(),
                 0,
             ),
@@ -1317,13 +1365,16 @@ fn d0_stutter_crash_free(core: &CoreProgram, refinement: &str, max: usize) -> Ga
     let (imp_programs, spec_programs) = (programs(imp)?, programs(spec)?);
     let imp_programs: Vec<_> = imp_programs.iter().map(PreparedProgram::new).collect();
     let spec_programs: Vec<_> = spec_programs.iter().map(PreparedProgram::new).collect();
+    let faults = FaultCell::default();
     let imp_side = Side {
         machine: imp,
         programs: &imp_programs,
+        faults: &faults,
     };
     let spec_side = Side {
         machine: spec,
         programs: &spec_programs,
+        faults: &faults,
     };
     let prepared = PreparedProgram::new(core);
     let events = imp_side
@@ -1341,7 +1392,8 @@ fn d0_stutter_crash_free(core: &CoreProgram, refinement: &str, max: usize) -> Ga
         max,
     };
     let types = TypeGen::new(core);
-    let (imp_runs, spec_runs) = (test_runs(&prepared, imp), test_runs(&prepared, spec));
+    let runs = |machine| test_runs(&prepared, machine).map_err(|reason| d0_fault(&reason));
+    let (imp_runs, spec_runs) = (runs(imp)?, runs(spec)?);
     let tested: Vec<Call> = imp_runs
         .iter()
         .chain(&spec_runs)
@@ -1354,6 +1406,7 @@ fn d0_stutter_crash_free(core: &CoreProgram, refinement: &str, max: usize) -> Ga
         ..StutterRun::default()
     };
     run_stutter_exploration(&stutter, &types, &labels, &mut reached, &mut run);
+    faults.reject()?;
     for name in &r.observes {
         let quoted = format!("`{name}`");
         if !run.compared.contains(name) && !run.unmatched.iter().any(|u| u.contains(&quoted)) {
@@ -1371,8 +1424,9 @@ fn run_stutter_exploration<'a>(
     reached: &mut Frontier<'a>,
     run: &mut StutterRun,
 ) {
+    let faults = stutter.imp.faults;
     let mut seen = BTreeSet::new();
-    while run.pairs[0] < MAX_PAIRS {
+    while run.pairs[0] < MAX_PAIRS && !faults.is_set() {
         let Some(pair) = reached.pop() else {
             break;
         };
@@ -1387,7 +1441,13 @@ fn run_stutter_exploration<'a>(
             }
         }
     }
+    if faults.is_set() {
+        return;
+    }
     for pair in stutter.sampled_pairs(types) {
+        if faults.is_set() {
+            return;
+        }
         run.pairs[1] += 1;
         for label in labels {
             stutter.check(run, &pair, label, Reachability::Unreached);
@@ -1457,7 +1517,13 @@ fn grade_stutter(run: &StutterRun, max: usize) -> GateResult {
 }
 
 /// Initial tapes and calls of every closed run of `machine` in the tests of `prepared`.
-pub(crate) fn test_runs(prepared: &PreparedProgram<'_>, machine: &CoreMachine) -> Vec<Config> {
+///
+/// # Errors
+/// Returns the first soundness fault of evaluating them.
+pub(crate) fn test_runs(
+    prepared: &PreparedProgram<'_>,
+    machine: &CoreMachine,
+) -> Result<Vec<Config>, String> {
     fn is_closed(e: &Expr) -> bool {
         match e {
             Expr::Var(..) => return false,
@@ -1486,8 +1552,9 @@ pub(crate) fn test_runs(prepared: &PreparedProgram<'_>, machine: &CoreMachine) -
         traces(&t.body, &trace_ty, &mut bodies);
     }
     let evaluate = |body: &Expr| match prepared.eval_test_body(body, NormativeLimits::DEFAULT) {
-        EvalOutcome::Finished(v) => Some(v),
-        _ => None,
+        EvalOutcome::Finished(v) => Ok(Some(v)),
+        EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. } => Ok(None),
+        EvalOutcome::SoundnessFault { reason } => Err(reason),
     };
     let mut out = Vec::new();
     for body in &bodies {
@@ -1510,29 +1577,29 @@ pub(crate) fn test_runs(prepared: &PreparedProgram<'_>, machine: &CoreMachine) -
             hook_binds: Vec::new(),
             result_ty: trace_ty.clone(),
         };
-        let Some(Val::List(steps)) = evaluate(&init) else {
+        let Some(Val::List(steps)) = evaluate(&init)? else {
             continue;
         };
         let Some(Val::Step(step)) = steps.first() else {
             continue;
         };
         let tapes = &step.tapes;
-        let script = calls
-            .into_iter()
-            .rev()
-            .map_while(|(method, args)| {
-                let known = machine.rules.iter().any(|r| &r.name == method);
-                let args = args.iter().map(evaluate).collect::<Option<Vec<_>>>()?;
-                known.then(|| (method.clone(), args))
-            })
-            .collect();
+        let mut script = Vec::new();
+        for (method, args) in calls.into_iter().rev() {
+            let known = machine.rules.iter().any(|r| &r.name == method);
+            let args = args.iter().map(evaluate).collect::<Result<Option<Vec<_>>, _>>()?;
+            let Some(args) = args.filter(|_| known) else {
+                break;
+            };
+            script.push((method.clone(), args));
+        }
         out.push(Config {
             start: 0,
             tapes: tapes.clone(),
             script,
         });
     }
-    out
+    Ok(out)
 }
 
 fn type_name(ty: &TypeExpr) -> String {
@@ -2517,6 +2584,52 @@ test i { Fast::init({ n: 4, todo: 0 }).bump() }";
 
     fn d0(core: &CoreProgram, max: usize) -> GateResult {
         d0_stutter(core, "FastRefinesBase", max)
+    }
+
+    /// A machine, and a function that reads a constant that [`with_fault`] can corrupt.
+    const FAULTY: &str = "machine Conn { tapes { n: U8 } states { Closed, Open }
+    rule open(): Closed -> Open { n: x => x } }
+const LIMIT: U8 = 7;
+fn touch(x: U64) -> U64 { let limit = LIMIT; x }
+";
+
+    /// `core` with a constant outside its state set, so that `touch` has a soundness fault.
+    fn with_fault(core: &kayo_dsl::lang::core_ir::CoreProgram) -> kayo_dsl::lang::core_ir::CoreProgram {
+        use kayo_dsl::lang::core_ir::{CoreTy, CtorOwner, Expr, IntWidth, TypeExpr};
+        core.try_reseal(|d| {
+            let c = d.consts.iter_mut().find(|c| c.name == "LIMIT").expect("`LIMIT`");
+            let state = Expr::CtorStruct {
+                enum_name: "Conn__State".to_owned(),
+                owner: CtorOwner::Enum,
+                variant: "Closed".to_owned(),
+                fields: Vec::new(),
+                result_ty: CoreTy::Unit,
+            };
+            c.value = Expr::StructLit {
+                name: "Conn__Inst".to_owned(),
+                base: None,
+                fields: vec![
+                    ("n".to_owned(), Expr::Int(1, CoreTy::Int(IntWidth::U8))),
+                    ("__state".to_owned(), state),
+                ],
+                result_ty: CoreTy::Unit,
+            };
+            let conn = TypeExpr::Named("Conn".to_owned(), Vec::new());
+            c.ty = TypeExpr::MachineStates(Box::new(conn), std::iter::once("Open".to_owned()).collect());
+        })
+        .expect("a state set is not checked again when a program is sealed")
+    }
+
+    #[test]
+    fn a_fault_is_a_defect_of_the_toolchain_and_never_undecided() {
+        for tests in [TESTS, ""] {
+            let core = counter("touch(2)", "1", EXACT, &format!("{tests}\n{FAULTY}"));
+            assert!(d0(&core, 8).is_ok());
+            let f = d0(&with_fault(&core), 8).expect_err("a fault");
+            assert_eq!(f.blame, BlameTarget::Toolchain, "{f}");
+            assert_ne!(f.kind, FailureKind::Inconclusive, "{f}");
+            assert!(f.detail.contains("soundness fault"), "{f}");
+        }
     }
 
     #[test]

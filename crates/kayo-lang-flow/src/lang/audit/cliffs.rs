@@ -343,6 +343,9 @@ impl<'a> Probe<'a> {
             let ((outcome, rules, _, grammars), call_fuel) =
                 eval_test_with_coverage_and_limits(self.core, &test, &hooks, limits);
             let wall_micros = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+            if let EvalOutcome::SoundnessFault { reason } = outcome {
+                return Err(error(format!("a probe has a soundness fault: {reason}")));
+            }
             runs += 1;
             sampled_micros = sampled_micros.saturating_add(wall_micros.max(1));
             let incomplete = matches!(outcome, EvalOutcome::Incomplete { .. });
@@ -369,6 +372,7 @@ impl<'a> Probe<'a> {
             EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val_for(v, Some(self.core))),
             EvalOutcome::Refused(code) => format!("refused:{code}"),
             EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            EvalOutcome::SoundnessFault { reason } => format!("soundness-fault:{reason}"),
         }
     }
 
@@ -504,6 +508,9 @@ pub fn measure_scaling_cliffs(
             }
             EvalOutcome::Refused(reason) => {
                 return Err(error(format!("`{entry}` refuses the input of size {size}: {reason}")));
+            }
+            EvalOutcome::SoundnessFault { reason } => {
+                return Err(error(format!("`{entry}` has a soundness fault: {reason}")));
             }
             EvalOutcome::Incomplete { reason } => {
                 exhausted = Some(ExhaustedLimit { size, reason, cost: run.cost });

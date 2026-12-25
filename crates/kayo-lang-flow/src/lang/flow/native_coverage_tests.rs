@@ -38,6 +38,9 @@ fn parity(root: &Path, supported: bool) {
                 crate::lang::core_eval::EvalOutcome::Incomplete { reason } => {
                     CanonicalOutcome::Incomplete { reason }
                 }
+                crate::lang::core_eval::EvalOutcome::SoundnessFault { reason } => {
+                    panic!("{}: {reason}", v.id)
+                }
             };
             assert_eq!(rows[i].0, canonical, "{}", v.id);
             &rows[i].1

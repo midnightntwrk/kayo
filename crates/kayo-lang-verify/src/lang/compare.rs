@@ -190,6 +190,12 @@ pub enum CanonicalOutcome {
         /// Diagnostic message.
         message: String,
     },
+    /// The run contradicts what the checker established, as in [`EvalOutcome::SoundnessFault`].
+    /// It is a defect of Kayo, and no comparison, pin, or declared gap accepts it.
+    SoundnessFault {
+        /// Which check failed.
+        reason: String,
+    },
     /// Leg is not applicable to this program (e.g., `tooling` on a spec with no `grammar`).
     NotApplicable,
     /// No execution was attempted.
@@ -205,16 +211,33 @@ impl CanonicalOutcome {
     pub const fn is_completed(&self) -> bool {
         matches!(self, Self::Finished { .. } | Self::Refused { .. })
     }
+
+    /// The reason of a [`CanonicalOutcome::SoundnessFault`].
+    #[must_use]
+    pub fn soundness_fault(&self) -> Option<&str> {
+        match self {
+            Self::SoundnessFault { reason } => Some(reason),
+            Self::Finished { .. }
+            | Self::Refused { .. }
+            | Self::Incomplete { .. }
+            | Self::Error { .. }
+            | Self::NotApplicable
+            | Self::NotRun { .. } => None,
+        }
+    }
 }
 
 /// Compares two leg outcomes as independent evidence, without favouring either side.
 ///
 /// Only completed outcomes decide: equal ones hold, and different ones (including a static and a
-/// runtime refusal with the same code) do not. Every other pair is [`Determination::Inconclusive`],
-/// also when both legs stopped for the same reason.
+/// runtime refusal with the same code) do not. A soundness fault on either side does not hold, also
+/// against an equal fault. Every other pair is [`Determination::Inconclusive`], also when both legs
+/// stopped for the same reason.
 #[must_use]
 pub fn compare_outcomes(left: &CanonicalOutcome, right: &CanonicalOutcome) -> Determination {
-    if !left.is_completed() || !right.is_completed() {
+    if left.soundness_fault().is_some() || right.soundness_fault().is_some() {
+        Determination::DoesNotHold
+    } else if !left.is_completed() || !right.is_completed() {
         Determination::Inconclusive
     } else if left == right {
         Determination::Holds
@@ -289,6 +312,11 @@ pub enum LegVerdict {
         /// Diagnostic message.
         message: String,
     },
+    /// The leg or its reference ended in [`CanonicalOutcome::SoundnessFault`].
+    SoundnessFault {
+        /// Which check failed.
+        reason: String,
+    },
     /// Leg does not apply to this program.
     NotApplicable,
     /// No execution was attempted.
@@ -305,7 +333,7 @@ impl LegVerdict {
     pub const fn kind(&self) -> VerdictKind {
         match self {
             Self::Agree | Self::StaticRefusalAgree => VerdictKind::Pass,
-            Self::Disagree { .. } => VerdictKind::Fail,
+            Self::Disagree { .. } | Self::SoundnessFault { .. } => VerdictKind::Fail,
             Self::Incomplete { .. } | Self::GapAgree => VerdictKind::Inconclusive,
             Self::Error { .. }
             | Self::NotRun {
@@ -359,7 +387,7 @@ pub struct LegSummary {
     pub static_refusal_agree: usize,
     /// Cases honestly marked `Incomplete`.
     pub incomplete: usize,
-    /// Hard disagreements (bugs or broken lowering).
+    /// Hard disagreements (bugs or broken lowering), including soundness faults.
     pub disagree: usize,
     /// Unexpected errors/crashes.
     pub error: usize,
@@ -427,7 +455,15 @@ impl CompareReport {
                     LegVerdict::Error { message } => {
                         let _ = writeln!(out, "  ERROR    [{leg}] {}: {message}", case.id);
                     }
-                    _ => {}
+                    LegVerdict::SoundnessFault { reason } => {
+                        let _ = writeln!(out, "  FAULT    [{leg}] {}: {reason}", case.id);
+                    }
+                    LegVerdict::Agree
+                    | LegVerdict::StaticRefusalAgree
+                    | LegVerdict::GapAgree
+                    | LegVerdict::Incomplete { .. }
+                    | LegVerdict::NotApplicable
+                    | LegVerdict::NotRun { .. } => {}
                 }
             }
         }
@@ -2019,6 +2055,7 @@ fn core_outcome(
             phase: RefusalPhase::Runtime,
         },
         EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
+        EvalOutcome::SoundnessFault { reason } => CanonicalOutcome::SoundnessFault { reason },
     }
 }
 
@@ -2126,11 +2163,11 @@ fn eval_core_symbolic_with_hooks(
 
     let budget = symbolic_budget(core.tests.first());
     let mut rt_cfg = RuntimeConfig::new().with_budget(budget);
-    let exhausted = Arc::new(std::sync::OnceLock::new());
+    let stop = Arc::new(std::sync::OnceLock::new());
     let ext_registry = if wasm_hooks.is_empty() {
         None
     } else {
-        let reg = Arc::new(build_symbolic_external_hooks(core, wasm_hooks, &exhausted));
+        let reg = Arc::new(build_symbolic_external_hooks(core, wasm_hooks, &stop));
         rt_cfg = rt_cfg.with_external_hooks_registry(&reg);
         Some(reg)
     };
@@ -2147,11 +2184,7 @@ fn eval_core_symbolic_with_hooks(
         engine = engine.with_external_hooks(reg);
     }
     let outcome = run_symbolic(&engine, core, init_pat, budget);
-    exhausted
-        .get()
-        .map_or(outcome, |reason| CanonicalOutcome::Incomplete {
-            reason: reason.clone(),
-        })
+    stop.get().cloned().unwrap_or(outcome)
 }
 
 fn symbolic_budget(test: Option<&TestDecl>) -> ExecutionBudget {
@@ -2818,8 +2851,8 @@ fn hook_reply_frame(reply: Option<&str>) -> String {
     )
 }
 
-/// Answers one framed hook request on `child_stdin`, recording a budget-exhausted hook in
-/// `exhausted`. Returns `false` when the stream must be abandoned (malformed frame or closed
+/// Answers one framed hook request on `child_stdin`, recording a [`hook_stop`] in
+/// `stop`. Returns `false` when the stream must be abandoned (malformed frame or closed
 /// pipe).
 fn answer_hook_request(
     reader: &mut impl std::io::BufRead,
@@ -2827,7 +2860,7 @@ fn answer_hook_request(
     child_stdin: &mut impl std::io::Write,
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-    exhausted: &mut Option<String>,
+    stop: &mut Option<CanonicalOutcome>,
 ) -> bool {
     let Some(fields) = read_hook_request(reader, len) else {
         return false;
@@ -2835,7 +2868,7 @@ fn answer_hook_request(
     let reply = match fields.as_slice() {
         [hook, op, args @ ..] => {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            wire_hook_reply(core, wasm_hooks, hook, op, &args, exhausted)
+            wire_hook_reply(core, wasm_hooks, hook, op, &args, stop)
         }
         _ => None,
     };
@@ -3108,7 +3141,7 @@ fn run_native_batch_driver_with_hooks(
         };
         count
     ];
-    let mut exhausted = None;
+    let mut stop = None;
     let mut reader = BufReader::new(child_stdout);
     let mut line = String::new();
     loop {
@@ -3127,7 +3160,7 @@ fn run_native_batch_driver_with_hooks(
                 &mut child_stdin,
                 core,
                 wasm_hooks,
-                &mut exhausted,
+                &mut stop,
             ) {
                 break;
             }
@@ -3144,10 +3177,9 @@ fn run_native_batch_driver_with_hooks(
                 let _ = reader.read_line(&mut nl);
                 if i < count {
                     let payload = String::from_utf8_lossy(&buf);
-                    results[i] = exhausted.take().map_or_else(
-                        || parse_canonical_line(payload.trim()),
-                        |reason| CanonicalOutcome::Incomplete { reason },
-                    );
+                    results[i] = stop
+                        .take()
+                        .unwrap_or_else(|| parse_canonical_line(payload.trim()));
                 }
             }
         }
@@ -3534,7 +3566,7 @@ fn run_native_driver_with_hooks(
         };
     };
 
-    let mut exhausted = None;
+    let mut stop = None;
     let mut reader = BufReader::new(child_stdout);
     let mut final_line = String::new();
     let mut line = String::new();
@@ -3554,7 +3586,7 @@ fn run_native_driver_with_hooks(
                 &mut child_stdin,
                 core,
                 wasm_hooks,
-                &mut exhausted,
+                &mut stop,
             ) {
                 break;
             }
@@ -3573,28 +3605,39 @@ fn run_native_driver_with_hooks(
             message: format!("native driver exited with {status}"),
         };
     }
-    exhausted.map_or_else(
-        || parse_canonical_line(&final_line),
-        |reason| CanonicalOutcome::Incomplete { reason },
-    )
+    stop.unwrap_or_else(|| parse_canonical_line(&final_line))
+}
+
+/// Outcome of the whole run when a hook ends without a result: the driver only sees a refused hook,
+/// so its own outcome does not describe the run.
+fn hook_stop(flow: &EvalFlow) -> Option<CanonicalOutcome> {
+    match flow {
+        EvalFlow::Incomplete(reason) => Some(CanonicalOutcome::Incomplete {
+            reason: reason.clone(),
+        }),
+        EvalFlow::SoundnessFault(reason) => Some(CanonicalOutcome::SoundnessFault {
+            reason: reason.clone(),
+        }),
+        EvalFlow::Ok(_) | EvalFlow::PropNone | EvalFlow::PropErr(_) | EvalFlow::Refused(_) => None,
+    }
 }
 
 /// Dispatches one decoded hook call, returning the wire reply value or `None` for a refusal.
-/// A budget-exhausted hook records its reason in `exhausted`.
+/// Records the first [`hook_stop`] in `stop`.
 fn wire_hook_reply(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     hook: &str,
     op: &str,
     args: &[&str],
-    exhausted: &mut Option<String>,
+    stop: &mut Option<CanonicalOutcome>,
 ) -> Option<String> {
-    match dispatch_wire_hook_call(core, wasm_hooks, hook, op, args) {
-        Some(EvalFlow::Ok(value)) => Some(format_wire_val(&value)),
-        Some(EvalFlow::Incomplete(reason)) => {
-            *exhausted = Some(reason);
-            None
-        }
+    let flow = dispatch_wire_hook_call(core, wasm_hooks, hook, op, args)?;
+    if stop.is_none() {
+        *stop = hook_stop(&flow);
+    }
+    match flow {
+        EvalFlow::Ok(value) => Some(format_wire_val(&value)),
         _ => None,
     }
 }
@@ -3723,7 +3766,7 @@ fn symbolic_hook_result(res: Val) -> Result<Option<ExternalHookValue>, String> {
 fn build_symbolic_external_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-    exhausted: &Arc<std::sync::OnceLock<String>>,
+    stop: &Arc<std::sync::OnceLock<CanonicalOutcome>>,
 ) -> ExternalHookRegistry {
     let mut enabled_pairs = std::collections::BTreeSet::new();
     let mut reg = ExternalHookRegistry::new();
@@ -3742,7 +3785,7 @@ fn build_symbolic_external_hooks(
             let ret_ty = f.ret_ty.clone();
             let entry_idx = u32::try_from(idx).unwrap_or(0);
 
-            let exhausted = Arc::clone(exhausted);
+            let stop = Arc::clone(stop);
             reg = reg.with_hook(hook_key, move |ext_args| {
                 if ext_args.len() != param_tys.len() {
                     return Ok(None);
@@ -3784,7 +3827,7 @@ fn build_symbolic_external_hooks(
                     };
                     vals.push(v);
                 }
-                let res = match eval_wasm_hook_runtime(
+                let flow = eval_wasm_hook_runtime(
                     &runtime_c,
                     &hname,
                     &opname,
@@ -3792,15 +3835,16 @@ fn build_symbolic_external_hooks(
                     &param_tys,
                     &ret_ty,
                     &vals,
-                ) {
-                    EvalFlow::Ok(value) => value,
-                    EvalFlow::Incomplete(reason) => {
-                        let _ = exhausted.set(reason.clone());
-                        return Err(reason);
-                    }
-                    _ => return Ok(None),
-                };
-                symbolic_hook_result(res)
+                );
+                if let Some(outcome) = hook_stop(&flow) {
+                    let reason = format!("{outcome:?}");
+                    let _ = stop.set(outcome);
+                    return Err(reason);
+                }
+                match flow {
+                    EvalFlow::Ok(value) => symbolic_hook_result(value),
+                    _ => Ok(None),
+                }
             });
         }
     }
@@ -4169,7 +4213,9 @@ pub fn judge_scoreboard_leg(
 ) -> LegVerdict {
     match actual {
         CanonicalOutcome::Error { message }
-            if leg != CompareLeg::CoreEval && is_unsupported_grammar_error(message) =>
+            if leg != CompareLeg::CoreEval
+                && reference.soundness_fault().is_none()
+                && is_unsupported_grammar_error(message) =>
         {
             LegVerdict::NotApplicable
         }
@@ -4180,13 +4226,19 @@ pub fn judge_scoreboard_leg(
 /// Judge a single leg's outcome against the `core-eval` reference outcome.
 ///
 /// A leg that stopped before a result is [`LegVerdict::Incomplete`], also when the reference stopped
-/// for the same reason.
+/// for the same reason. A soundness fault of the leg or of the reference is
+/// [`LegVerdict::SoundnessFault`], whatever the other outcome is.
 #[must_use]
 pub fn judge_leg(
     leg: CompareLeg,
     reference: &CanonicalOutcome,
     actual: &CanonicalOutcome,
 ) -> LegVerdict {
+    if let Some(reason) = actual.soundness_fault().or_else(|| reference.soundness_fault()) {
+        return LegVerdict::SoundnessFault {
+            reason: reason.to_owned(),
+        };
+    }
     if let CanonicalOutcome::NotRun { reason } = actual {
         return LegVerdict::NotRun {
             reason: reason.clone(),
@@ -4388,7 +4440,7 @@ fn record_verdict(sum: &mut LegSummary, verdict: &LegVerdict, is_runtime_case: b
             sum.incomplete += 1;
             *sum.blockers.entry(reason.clone()).or_insert(0) += 1;
         }
-        LegVerdict::Disagree { .. } => {
+        LegVerdict::Disagree { .. } | LegVerdict::SoundnessFault { .. } => {
             if is_runtime_case {
                 sum.runtime_total += 1;
             }
@@ -4860,6 +4912,110 @@ fn generic_self_tail_calls_agree_across_legs() {
                 got => assert_eq!(got, &want, "{name} on {}", leg.as_str()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod soundness_fault_tests {
+    use super::*;
+    use crate::lang::core_eval::eval_program;
+
+    /// A machine, and a function that reads a constant that [`with_fault`] can corrupt.
+    pub(crate) const FAULTY: &str = "machine Conn { tapes { n: U8 } states { Closed, Open }
+    rule open(): Closed -> Open { n: x => x } }
+const LIMIT: U8 = 7;
+pub fn touch(x: U64) -> U64 { let limit = LIMIT; x }
+";
+
+    /// `core` with a constant outside its state set, so that `touch` has a soundness fault.
+    pub(crate) fn with_fault(core: &crate::lang::core_ir::CoreProgram) -> crate::lang::core_ir::CoreProgram {
+        use crate::lang::core_ir::{CoreTy, CtorOwner, Expr, IntWidth, TypeExpr};
+        core.try_reseal(|d| {
+            let c = d.consts.iter_mut().find(|c| c.name == "LIMIT").expect("`LIMIT`");
+            let state = Expr::CtorStruct {
+                enum_name: "Conn__State".to_owned(),
+                owner: CtorOwner::Enum,
+                variant: "Closed".to_owned(),
+                fields: Vec::new(),
+                result_ty: CoreTy::Unit,
+            };
+            c.value = Expr::StructLit {
+                name: "Conn__Inst".to_owned(),
+                base: None,
+                fields: vec![
+                    ("n".to_owned(), Expr::Int(1, CoreTy::Int(IntWidth::U8))),
+                    ("__state".to_owned(), state),
+                ],
+                result_ty: CoreTy::Unit,
+            };
+            let conn = TypeExpr::Named("Conn".to_owned(), Vec::new());
+            c.ty = TypeExpr::MachineStates(Box::new(conn), std::iter::once("Open".to_owned()).collect());
+        })
+        .expect("a state set is not checked again when a program is sealed")
+    }
+
+    fn fault(reason: &str) -> CanonicalOutcome {
+        CanonicalOutcome::SoundnessFault {
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_fault_on_any_leg_fails() {
+        let others = [
+            CanonicalOutcome::Finished { value: "int(1)".to_owned() },
+            CanonicalOutcome::Refused { code: "timeout".to_owned(), phase: RefusalPhase::Runtime },
+            CanonicalOutcome::Incomplete { reason: "timeout".to_owned() },
+            CanonicalOutcome::Error { message: "timeout".to_owned() },
+            CanonicalOutcome::Error {
+                message: "grammar `G` exceeds explicit DFA state limit".to_owned(),
+            },
+            CanonicalOutcome::NotApplicable,
+            CanonicalOutcome::NotRun {
+                reason: NotRunReason::ToolchainMissing { tool: "timeout".to_owned() },
+            },
+            fault("timeout"),
+        ];
+        let fault = fault("timeout");
+        for other in &others {
+            for (reference, actual) in [(&fault, other), (other, &fault)] {
+                assert_eq!(compare_outcomes(reference, actual), Determination::DoesNotHold);
+                for leg in CompareLeg::CANONICAL {
+                    for judge in [judge_leg, judge_scoreboard_leg] {
+                        let verdict = judge(leg, reference, actual);
+                        assert_eq!(
+                            verdict,
+                            LegVerdict::SoundnessFault { reason: "timeout".to_owned() },
+                            "{leg:?}: {reference:?}, {actual:?}"
+                        );
+                        assert_eq!(verdict.determination(), Determination::DoesNotHold);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_reference_leg_reports_a_fault() {
+        let core = crate::lang::elaborate_spec(&format!("{FAULTY}test t {{ touch(1) }}")).expect("spec");
+        let bad = with_fault(&core);
+        let EvalOutcome::SoundnessFault { reason } = eval_program(&bad) else {
+            panic!("{:?}", eval_program(&bad));
+        };
+        let row = evaluate_core_leg_batch_with_hooks(
+            CompareLeg::CoreEval,
+            &bad,
+            &[&bad.tests[0]],
+            &BTreeMap::new(),
+        );
+        assert_eq!(row, [CanonicalOutcome::SoundnessFault { reason }]);
+    }
+
+    #[test]
+    fn a_hook_that_faults_ends_the_run_of_a_generated_leg() {
+        let fault = EvalFlow::SoundnessFault("r".to_owned());
+        assert_eq!(hook_stop(&fault), Some(self::fault("r")));
+        assert_eq!(hook_stop(&EvalFlow::Refused("r".to_owned())), None);
     }
 }
 

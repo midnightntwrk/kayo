@@ -1046,6 +1046,7 @@ pub fn format_outcome_summary(outcome: &EvalOutcome) -> String {
         }
         EvalOutcome::Refused(reason) => format!("Refused({reason})"),
         EvalOutcome::Incomplete { reason } => format!("Incomplete({reason})"),
+        EvalOutcome::SoundnessFault { reason } => format!("SoundnessFault({reason})"),
     }
 }
 
@@ -1103,17 +1104,14 @@ pub fn eval_program_cached_with_limits(
         eval_all_tests_with_coverage_and_limits(program, &BTreeMap::new(), limits);
     let dep_set = CaseDepSet::from_eval(program, &table, &rule_hits, &fn_hits, &grammar_hits);
 
-    let cache: &dyn ArtifactCache = if outcomes
+    let cache = outcomes
         .iter()
-        .any(|(_, outcome)| matches!(outcome, EvalOutcome::Incomplete { .. }))
-    {
-        &crate::lang::cache::NoopCache
-    } else {
-        cache
-    };
+        .fold(cache, |cache, (_, outcome)| coverage_cache(cache, outcome));
     let first_refusal = outcomes.iter().find_map(|(_, o)| match o {
         EvalOutcome::Refused(reason) => Some(reason.clone()),
-        EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. } => None,
+        EvalOutcome::Finished(_)
+        | EvalOutcome::Incomplete { .. }
+        | EvalOutcome::SoundnessFault { .. } => None,
     });
     let (is_refused, refusal_reason) = match first_refusal {
         Some(reason) => (true, Some(reason)),
@@ -1312,13 +1310,16 @@ pub fn store_test_rich_coverage_cached(
     )
 }
 
+/// The cache for a result of `outcome`. Only a value or a refusal is stored.
 fn coverage_cache<'a>(
     cache: &'a dyn ArtifactCache,
     outcome: &EvalOutcome,
 ) -> &'a dyn ArtifactCache {
     match outcome {
-        EvalOutcome::Incomplete { .. } => &crate::lang::cache::NoopCache,
-        _ => cache,
+        EvalOutcome::Incomplete { .. } | EvalOutcome::SoundnessFault { .. } => {
+            &crate::lang::cache::NoopCache
+        }
+        EvalOutcome::Finished(_) | EvalOutcome::Refused(_) => cache,
     }
 }
 

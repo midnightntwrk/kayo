@@ -1201,6 +1201,7 @@ fn observe(outcome: &EvalOutcome, interner: &mut CodeInterner) -> KayoRun<String
     match outcome.to_kayo_run(interner) {
         KayoRun::Done(o) => KayoRun::Done(o.map(|v| decimal(&v))),
         KayoRun::Exhausted(r) => KayoRun::Exhausted(r),
+        KayoRun::SoundnessFault(reason) => KayoRun::SoundnessFault(reason),
     }
 }
 
@@ -1213,6 +1214,7 @@ fn flow_outcome(flow: EvalFlow) -> EvalOutcome {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),
         EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
+        EvalFlow::SoundnessFault(reason) => EvalOutcome::SoundnessFault { reason },
         EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
         EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
     }
@@ -1437,6 +1439,7 @@ fn native_cell(
         CanonicalOutcome::Incomplete { reason } => {
             Ok(KayoRun::Exhausted(ExhaustReason::classify(&reason)))
         }
+        CanonicalOutcome::SoundnessFault { reason } => Ok(KayoRun::SoundnessFault(reason)),
         other => Err(format!("{other:?}")),
     }
 }
@@ -1762,6 +1765,7 @@ fn check_encoder_answers(laws: &[EncoderLaw], answers: &[LawProofEntry]) -> Resu
         };
         let bad = match (&entry.status, l.holds, l.decidable) {
             (LawProofStatus::ToolError, _, _) => Some("did not run"),
+            (LawProofStatus::SoundnessFault, _, _) => Some("has a soundness fault"),
             (LawProofStatus::Proved, false, _) => Some("UNSOUND: proves a false law"),
             (LawProofStatus::Refuted, true, _) => Some("refutes a true law"),
             (LawProofStatus::Proved | LawProofStatus::Refuted, _, _)

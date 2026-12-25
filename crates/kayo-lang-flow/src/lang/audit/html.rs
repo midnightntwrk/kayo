@@ -1691,6 +1691,7 @@ const fn leg_status_label(status: LegCellStatus) -> (&'static str, &'static str)
         LegCellStatus::NotApplicable => ("muted", "n/a"),
         LegCellStatus::NotRun => ("leg-notrun", "NOT RUN"),
         LegCellStatus::Error => ("leg-fail", "error"),
+        LegCellStatus::SoundnessFault => ("leg-fail", "soundness fault"),
         LegCellStatus::Disagree => ("leg-fail", "disagree"),
         LegCellStatus::Incomplete => ("c-warn", "incomplete"),
     }
@@ -3102,7 +3103,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
         let key = format!("{}::{}", r.case_id, r.law_name);
         matches!(
             report.proofs.lean_checks.get(&key),
-            Some(Check::Falsified { .. } | Check::Error { .. })
+            Some(Check::Falsified { .. } | Check::Error { .. } | Check::SoundnessFault { .. })
         )
     };
     let is_lean_verified = |r: &super::ProofLawRow| {
@@ -3171,13 +3172,14 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             for row in &bad_laws {
                 let key = format!("{}::{}", row.case_id, row.law_name);
                 let search_check = report.proofs.lean_checks.get(&key);
-                let is_fail = row.status == "refuted"
-                    || matches!(search_check, Some(Check::Falsified { .. } | Check::Error { .. }));
+                let is_fail = matches!(row.status.as_str(), "refuted" | super::SOUNDNESS_FAULT)
+                    || is_search_bad(row);
                 let cls = if is_fail { "c-fail" } else { "c-warn" };
                 let status_text = match search_check {
                     Some(Check::Falsified { .. }) => "falsified (search)".to_owned(),
                     Some(Check::Error { .. }) => "search-error".to_owned(),
-                    _ => row.status.clone(),
+                    Some(Check::SoundnessFault { .. }) => super::SOUNDNESS_FAULT.to_owned(),
+                    Some(Check::Passed { .. } | Check::GaveUp { .. }) | None => row.status.clone(),
                 };
                 let mut detail_text = row
                     .discharge
@@ -3374,9 +3376,11 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             let check = proofs.lean_checks.get(law);
             let status = check.map_or_else(|| "unavailable".to_owned(), ToString::to_string);
             let cls = match check {
-                Some(Check::Falsified { .. } | Check::Error { .. }) => "c-fail",
+                Some(
+                    Check::Falsified { .. } | Check::Error { .. } | Check::SoundnessFault { .. },
+                ) => "c-fail",
                 Some(Check::Passed { .. }) => "c-ok",
-                _ => "c-warn",
+                Some(Check::GaveUp { .. }) | None => "c-warn",
             };
             let stmt = law.rsplit("::").next().unwrap_or(law);
             let _ = write!(

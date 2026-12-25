@@ -599,6 +599,9 @@ pub struct LegHeader {
     pub not_run_reason: Option<String>,
 }
 
+/// Status label of a law or case with a soundness fault.
+pub(crate) const SOUNDNESS_FAULT: &str = "soundness-fault";
+
 /// Independent determination for a single leg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -613,6 +616,8 @@ pub enum LegCellStatus {
     Disagree,
     /// Execution failed.
     Error,
+    /// The leg or its reference contradicted what the checker established.
+    SoundnessFault,
     /// Execution stopped before a result.
     Incomplete,
     /// Outside the leg's domain.
@@ -645,6 +650,9 @@ impl LegCell {
             LegVerdict::NotRun { reason } => (Status::NotRun, Some(reason.to_string())),
             LegVerdict::Incomplete { reason } => (Status::Incomplete, Some(reason.clone())),
             LegVerdict::Error { message } => (Status::Error, Some(message.clone())),
+            LegVerdict::SoundnessFault { reason } => {
+                (Status::SoundnessFault, Some(format!("soundness fault: {reason}")))
+            }
             LegVerdict::Disagree { expected, actual } => (
                 Status::Disagree,
                 Some(format!("expected {expected:?}, got {actual:?}")),
@@ -664,7 +672,10 @@ impl LegCell {
     fn failed(&self) -> bool {
         matches!(
             self.status,
-            LegCellStatus::Disagree | LegCellStatus::Error | LegCellStatus::Incomplete
+            LegCellStatus::Disagree
+                | LegCellStatus::Error
+                | LegCellStatus::SoundnessFault
+                | LegCellStatus::Incomplete
         )
     }
 }
@@ -1063,7 +1074,12 @@ impl CaseAuditEntry {
             });
         }
         let has = |of: fn(LegCellStatus) -> bool| self.legs.values().any(|l| of(l.status));
-        if has(|s| matches!(s, LegCellStatus::Error | LegCellStatus::Disagree)) {
+        if has(|s| {
+            matches!(
+                s,
+                LegCellStatus::Error | LegCellStatus::Disagree | LegCellStatus::SoundnessFault
+            )
+        }) {
             CaseKind::Failed
         } else if has(|s| s == LegCellStatus::Incomplete) {
             CaseKind::Incomplete

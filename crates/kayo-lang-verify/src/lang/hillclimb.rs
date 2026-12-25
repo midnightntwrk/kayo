@@ -94,6 +94,13 @@ pub struct MutationKillReport {
     /// Mutants without a confirmed kill whose replay did not complete.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub inconclusive: std::collections::BTreeMap<String, String>,
+    /// Soundness faults, by mutant. A fault of the unmutated program is reported on every mutant.
+    /// None is a kill, and any fails the campaign whatever its scores are.
+    ///
+    /// Only mutants that were checked again are listed. A mutant of an already checked program can
+    /// break a state set by itself, so there a fault is a changed outcome, which kills it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub soundness_faults: std::collections::BTreeMap<String, String>,
     /// Subset of surviving mutants provably unreached by any `Holds` corpus case (`CaseDepSet`-pruned).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreached: Vec<String>,
@@ -134,11 +141,12 @@ pub struct HillclimbReport {
 
 impl HillclimbReport {
     /// Returns `true` when zero hard disagreements, zero errors, zero undecided differential
-    /// probes, and all properties pass.
+    /// probes, zero soundness faults, and all properties pass.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.compare.is_consistent()
             && self.properties.iter().all(|p| p.failures.is_empty())
+            && self.core_mutations.soundness_faults.is_empty()
             && self.diff_mutants.disagreements.is_empty()
             && self.diff_mutants.inconclusive.is_empty()
     }
@@ -177,6 +185,9 @@ impl HillclimbReport {
             for s in self.core_mutations.survived.iter().take(10) {
                 let _ = writeln!(out, "  survived: {s}");
             }
+        }
+        for (tag, reason) in &self.core_mutations.soundness_faults {
+            let _ = writeln!(out, "  SOUNDNESS FAULT: {tag}: {reason}");
         }
         if self.diff_mutants.checked > 0 || !self.diff_mutants.disagreements.is_empty() {
             let _ = writeln!(
@@ -566,9 +577,19 @@ pub fn mutate_program(
     }
     let baseline = crate::lang::core_eval::eval_program_all_tests(core);
     let replays = surface_mutants_with(prog, per_spec_cap, &BTreeSet::new(), &|mutant| {
-        replay_mutant(id, &baseline, &mutant)
+        replay_mutant(id, &baseline, &mutant, MutantCheck::Elaborated)
     });
     record_mutant_kills(id, without_recipes(replays), report);
+}
+
+/// What was checked about a mutated program before it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MutantCheck {
+    /// The mutated source was checked and elaborated, so a soundness fault is a defect of Kayo.
+    Elaborated,
+    /// A checked program was edited, and no check reads its state sets again, so a soundness fault
+    /// may come from the edit.
+    Resealed,
 }
 
 /// Result of replaying one mutant, retained in place of its [`CoreProgram`].
@@ -577,6 +598,8 @@ struct MutantReplay {
     killers: Vec<String>,
     /// Why some test could not be compared.
     issue: Option<String>,
+    /// Soundness fault that the edit does not explain.
+    fault: Option<String>,
 }
 
 /// Replays the tests of `mutated` against `baseline` and drops the mutant.
@@ -584,11 +607,24 @@ fn replay_mutant(
     id: &str,
     baseline: &[(String, EvalOutcome)],
     mutated: &CoreProgram,
+    check: MutantCheck,
 ) -> MutantReplay {
     let got = crate::lang::core_eval::eval_program_all_tests(mutated);
     let mut issue = None;
     let mut killers: Vec<String> = Vec::new();
+    let mut fault = None;
     for ((name, before), (_, after)) in baseline.iter().zip(&got) {
+        let found = match (before, after) {
+            (EvalOutcome::SoundnessFault { reason }, _) => Some(("baseline", reason)),
+            (_, EvalOutcome::SoundnessFault { reason }) if check == MutantCheck::Elaborated => {
+                Some(("mutant", reason))
+            }
+            _ => None,
+        };
+        if let Some((side, reason)) = found {
+            fault.get_or_insert_with(|| format!("{side} on {name}: {reason}"));
+            continue;
+        }
         if let EvalOutcome::Incomplete { reason } = before {
             issue = Some(format!("incomplete baseline on {name}: {reason}"));
             continue;
@@ -607,7 +643,11 @@ fn replay_mutant(
     }
     killers.sort();
     killers.dedup();
-    MutantReplay { killers, issue }
+    MutantReplay {
+        killers,
+        issue,
+        fault,
+    }
 }
 
 /// Records kills (with the full killing test set), survivors, and inconclusive replays in `report`.
@@ -616,10 +656,20 @@ fn record_mutant_kills(
     replays: impl IntoIterator<Item = (String, MutantReplay)>,
     report: &mut MutationKillReport,
 ) {
-    for (label, MutantReplay { killers, issue }) in replays {
+    for (
+        label,
+        MutantReplay {
+            killers,
+            issue,
+            fault,
+        },
+    ) in replays
+    {
         report.total += 1;
         let tag = format!("{id}::{label}");
-        if let Some(first_killer) = killers.first().cloned() {
+        if let Some(reason) = fault {
+            report.soundness_faults.insert(tag, reason);
+        } else if let Some(first_killer) = killers.first().cloned() {
             report.killed += 1;
             report.killed_tags.push(tag.clone());
             report.killed_by.push(Some(first_killer));
@@ -741,7 +791,7 @@ pub fn run_scoped_mutation_kills(
                 usize::MAX
             };
             scoped_mutants_with(core, origin, cap, &excluded, &|mutant| {
-                replay_mutant(&id, &baseline, &mutant)
+                replay_mutant(&id, &baseline, &mutant, MutantCheck::Resealed)
             })
             .0
         };
@@ -1296,6 +1346,15 @@ enum RecipeKind {
 }
 
 impl MutantRecipe {
+    /// What [`Self::apply`] checks about the mutant.
+    #[must_use]
+    pub const fn check(&self) -> MutantCheck {
+        match &self.0 {
+            RecipeKind::Surface { .. } => MutantCheck::Elaborated,
+            RecipeKind::Core(_) | RecipeKind::Grammar { .. } => MutantCheck::Resealed,
+        }
+    }
+
     /// Rebuilds the mutant without its SMT plan; `base` must be the program the recipe was
     /// generated from.
     ///
@@ -2445,6 +2504,7 @@ pub fn eval_outcome_to_canonical(outcome: EvalOutcome) -> CanonicalOutcome {
             phase: RefusalPhase::Runtime,
         },
         EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
+        EvalOutcome::SoundnessFault { reason } => CanonicalOutcome::SoundnessFault { reason },
     }
 }
 
@@ -2487,6 +2547,28 @@ pub fn run_lean_trace_translation_validation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::compare::soundness_fault_tests::{FAULTY, with_fault};
+
+    #[test]
+    fn a_fault_of_the_baseline_or_of_a_checked_mutant_is_not_a_kill() {
+        let core = elaborate_spec(&format!("{FAULTY}test t {{ touch(1) }}")).expect("spec");
+        let bad = with_fault(&core);
+        let run = crate::lang::core_eval::eval_program_all_tests;
+        for (baseline, mutant, check, defect) in [
+            (&core, &bad, MutantCheck::Elaborated, true),
+            (&core, &bad, MutantCheck::Resealed, false),
+            (&bad, &core, MutantCheck::Resealed, true),
+            (&bad, &bad, MutantCheck::Resealed, true),
+        ] {
+            let replay = replay_mutant("t", &run(baseline), mutant, check);
+            assert_eq!(replay.fault.is_some(), defect, "{check:?}: {:?}", replay.fault);
+            assert_eq!(replay.killers.is_empty(), defect, "{check:?}: {:?}", replay.killers);
+            assert_eq!(replay.issue, None);
+            let mut report = MutationKillReport::default();
+            record_mutant_kills("t", [("m".to_owned(), replay)], &mut report);
+            assert_eq!(report.soundness_faults.len(), usize::from(defect));
+        }
+    }
 
     #[test]
     fn metamorphic_properties_use_the_shared_transform_checker() {

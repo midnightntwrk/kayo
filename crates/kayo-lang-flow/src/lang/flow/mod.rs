@@ -61,7 +61,7 @@ use crate::lang::depset::{
     MutantFingerprint, MutantKillWitness, World2Digests,
 };
 use crate::lang::hillclimb::{
-    InspectedMutants, MutationKillReport, core_mutants_with, grammar_mutants_with,
+    InspectedMutants, MutantCheck, MutationKillReport, core_mutants_with, grammar_mutants_with,
     surface_mutants_with,
 };
 use crate::lang::module_sources::ModuleSources;
@@ -703,7 +703,8 @@ impl ProjectedOutcome {
         }
     }
 
-    /// Projects a leg outcome, or `None` when the leg produced no result to compare.
+    /// Projects a leg outcome, or `None` when the leg produced no result to compare. A soundness
+    /// fault has no projection, so no pin, oracle, gap, or other leg can equal one.
     fn project(out: &CanonicalOutcome, proj: VectorProjection) -> Option<Self> {
         match out {
             CanonicalOutcome::Refused { code, phase } => Some(Self::Refused {
@@ -720,6 +721,7 @@ impl ProjectedOutcome {
                 Some(Self::from_text(&project_outcome(out, proj)))
             }
             CanonicalOutcome::Error { .. }
+            | CanonicalOutcome::SoundnessFault { .. }
             | CanonicalOutcome::NotRun { .. }
             | CanonicalOutcome::NotApplicable => None,
         }
@@ -2107,8 +2109,20 @@ const fn unjudged(verdict: VerdictKind) -> LegJudgment {
     }
 }
 
-/// Judges whether `mutant` is distinguished from `baseline` on `leg`; only a completed run on
-/// both sides with differing outcomes is a kill, anything else is inconclusive or a tool error.
+/// The soundness fault of `leg` in `case`.
+fn soundness_fault(case: &KayoFlowCaseReport, leg: CompareLeg) -> Option<&str> {
+    match case.leg_verdicts.get(leg.as_str()) {
+        Some(LegVerdict::SoundnessFault { reason }) => Some(reason),
+        _ => None,
+    }
+}
+
+/// Judges whether `mutant` is distinguished from `baseline` on `leg`. A completed run on both
+/// sides with differing outcomes is a kill, and so is a soundness fault of the mutant alone, which
+/// its edit may have caused. Anything else is inconclusive or a tool error.
+///
+/// A mutant that was checked after its edit has no such excuse, so callers report its fault instead
+/// of this judgment (see [`crate::lang::hillclimb::MutantCheck`]).
 #[must_use]
 pub(crate) fn mutation_judgment(
     baseline: &KayoFlowCaseReport,
@@ -2128,6 +2142,15 @@ pub(crate) fn mutation_judgment(
         && !completed(kind)
     {
         return unjudged(kind);
+    }
+    if soundness_fault(baseline, leg).is_some() {
+        return unjudged(VerdictKind::ToolError);
+    }
+    if soundness_fault(mutant, leg).is_some() {
+        return LegJudgment {
+            verdict: VerdictKind::Fail,
+            kill_class: Some(KillClass::ValueDiff),
+        };
     }
     let before = if baseline.legs.contains_key(name) {
         baseline.outcome(name).cloned()
@@ -2835,6 +2858,13 @@ fn eval_single_mutation(
             v,
             v.pinned_expect.as_deref(),
         );
+        if let Some(reason) = soundness_fault(&res, mut_leg) {
+            let outcome = CuratedMutantCacheEntry::Inconclusive {
+                status: "soundness_fault".to_owned(),
+                detail: format!("{}: soundness fault: {reason}", v.id),
+            };
+            return (grade_outcome(m, &outcome, pinned_refusals), None);
+        }
         let got_val = res.legs.get(mut_leg.as_str());
         match mutation_changed(base_case, &res, mut_leg) {
             Err(status) => {
@@ -3089,7 +3119,14 @@ pub fn grade_vector_leg_outcomes(
 
     let mut graded = grade_against(reference.map(declared));
     let gap = pins.gap.filter(|gap| gap.is_active());
-    let (grade, detail) = if gap.is_none() && !pins.waived {
+    let fault = ordered.iter().find_map(|leg| {
+        let reason = per_leg_outputs.get(leg)?.get(pos)?.soundness_fault()?;
+        Some(format!("leg `{}`: soundness fault: {reason}", leg.as_str()))
+    });
+    let (grade, detail) = if fault.is_some() {
+        // Neither a gap nor a waiver covers a defect of Kayo.
+        (CaseGrade::Failed, fault)
+    } else if gap.is_none() && !pins.waived {
         let detail = contradiction.or_else(|| graded.disagreement.take());
         let grade = if detail.is_none() {
             CaseGrade::Holds
@@ -3267,6 +3304,7 @@ fn grade_legs(
             verdict,
             LegVerdict::Disagree { .. }
                 | LegVerdict::Error { .. }
+                | LegVerdict::SoundnessFault { .. }
                 | LegVerdict::Incomplete { .. }
                 | LegVerdict::NotRun { .. }
         ) {
@@ -3355,6 +3393,7 @@ fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
             },
             CanonicalOutcome::Error { message } => format!("error:{message}"),
             CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            CanonicalOutcome::SoundnessFault { reason } => format!("soundness-fault:{reason}"),
             CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
             CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
         },
@@ -3371,6 +3410,7 @@ fn project_source_outcome(out: &CanonicalOutcome) -> String {
         CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
         CanonicalOutcome::Error { message } => format!("error:{message}"),
         CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+        CanonicalOutcome::SoundnessFault { reason } => format!("soundness-fault:{reason}"),
         CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
         CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
         CanonicalOutcome::Finished { value } => {
@@ -3475,19 +3515,23 @@ pub(crate) fn canonicalize_static_lang_error(err: &LangError) -> Option<Canonica
     }
 }
 
-fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
+fn eval_kayo_dsl_oracle(src: &str) -> Result<(String, Option<RefusalPhase>), LangError> {
+    let fault = |reason: String| LangError::Backend {
+        backend: "flow",
+        detail: format!("the oracle has a soundness fault: {reason}"),
+    };
     let prog = match parse_program(src) {
         Ok(p) => p,
         Err(ref err) => {
             if let Some(CanonicalOutcome::Refused { code, phase }) =
                 canonicalize_static_lang_error(err)
             {
-                return (format!("refused:{code}"), Some(phase));
+                return Ok((format!("refused:{code}"), Some(phase)));
             }
-            return (
+            return Ok((
                 format!("refused:parse-error:{err}"),
                 Some(RefusalPhase::Static),
-            );
+            ));
         }
     };
     let core = match check_and_elaborate(&prog) {
@@ -3496,34 +3540,34 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
             if let Some(CanonicalOutcome::Refused { code, phase }) =
                 canonicalize_static_lang_error(err)
             {
-                return (format!("refused:{code}"), Some(phase));
+                return Ok((format!("refused:{code}"), Some(phase)));
             }
-            return (
+            return Ok((
                 format!("refused:check-error:{err}"),
                 Some(RefusalPhase::Static),
-            );
+            ));
         }
     };
     let core = match core.executable() {
         Ok(closed) => closed,
         Err(err) => {
-            return (
+            return Ok((
                 format!("refused:check-error:{err}"),
                 Some(RefusalPhase::Static),
-            );
+            ));
         }
     };
     if core.tests.len() <= 1 {
-        return match eval_program(core) {
+        return Ok(match eval_program(core) {
             crate::lang::core_eval::EvalOutcome::Finished(v) => {
                 if let Some(test) = core.tests.first()
                     && let Err(why) =
                         crate::lang::compare::check_val_against_ty(&v, test.body.ty())
                 {
-                    return (
+                    return Ok((
                         format!("error:output-type-mismatch:{why}"),
                         Some(RefusalPhase::Runtime),
-                    );
+                    ));
                 }
                 (
                     format!("ok:{}", crate::lang::compare::canonicalize_val_for(&v, Some(core))),
@@ -3537,7 +3581,10 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
             crate::lang::core_eval::EvalOutcome::Incomplete { reason } => {
                 (format!("incomplete:{reason}"), None)
             }
-        };
+            crate::lang::core_eval::EvalOutcome::SoundnessFault { reason } => {
+                return Err(fault(reason));
+            }
+        });
     }
     let results = crate::lang::core_eval::eval_program_all_tests(core);
     let mut rendered = Vec::with_capacity(results.len());
@@ -3547,25 +3594,28 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
                 if let Err(why) =
                     crate::lang::compare::check_val_against_ty(&v, test.body.ty())
                 {
-                    return (
+                    return Ok((
                         format!("error:output-type-mismatch:{why}"),
                         Some(RefusalPhase::Runtime),
-                    );
+                    ));
                 }
                 rendered.push(crate::lang::compare::canonicalize_val_for(&v, Some(core)));
             }
             crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => {
-                return (
+                return Ok((
                     format!("refused:{refusal_code}"),
                     Some(RefusalPhase::Runtime),
-                );
+                ));
             }
             crate::lang::core_eval::EvalOutcome::Incomplete { reason } => {
-                return (format!("incomplete:{reason}"), None);
+                return Ok((format!("incomplete:{reason}"), None));
+            }
+            crate::lang::core_eval::EvalOutcome::SoundnessFault { reason } => {
+                return Err(fault(reason));
             }
         }
     }
-    (format!("ok:list([{}])", rendered.join(", ")), None)
+    Ok((format!("ok:list([{}])", rendered.join(", ")), None))
 }
 
 fn prepare_vectors_for_entry(
@@ -3600,7 +3650,7 @@ fn prepare_vectors_for_entry(
             let fn_name = eval_fn.unwrap_or("eval_source");
             let escaped = escape_kayo_str_lit(&raw_src);
             let (oracle_outcome, oracle_phase) = if matches!(oracle_kind, "kayo-dsl" | "kayo-dsl-eval") {
-                let (value, phase) = eval_kayo_dsl_oracle(&raw_src);
+                let (value, phase) = eval_kayo_dsl_oracle(&raw_src)?;
                 (Some(value), phase)
             } else {
                 (entry.expect.clone(), None)
@@ -4221,6 +4271,7 @@ pub(crate) fn collect_case_witnesses(
             if matches!(
                 outcome,
                 crate::lang::core_eval::EvalOutcome::Incomplete { .. }
+                    | crate::lang::core_eval::EvalOutcome::SoundnessFault { .. }
             ) {
                 return None;
             }
@@ -4667,13 +4718,13 @@ pub(crate) fn grade_auto(
                 AutoNonKill::Survived => None,
                 AutoNonKill::Incomplete { detail } => Some(detail),
             };
-            return (full_tag, None, Vec::new(), false, any_replayed, any_reached, issue);
+            return (full_tag, None, Vec::new(), false, any_replayed, any_reached, issue, None);
         }
         let mutated_core = match campaign.elaborate_auto(index) {
             Ok(core) => core,
             Err(err) => {
                 let issue = Some(format!("error: {err}"));
-                return (full_tag, None, Vec::new(), false, false, false, issue);
+                return (full_tag, None, Vec::new(), false, false, false, issue, None);
             }
         };
         let native_killer = campaign.killers[campaign.curated.len() + index];
@@ -4729,6 +4780,12 @@ pub(crate) fn grade_auto(
                 v,
                 v.pinned_expect.as_deref(),
             );
+            if campaign.auto_check(index) == MutantCheck::Elaborated
+                && let Some(reason) = soundness_fault(&res, CompareLeg::CoreEval)
+            {
+                let fault = Some(format!("{}: {reason}", v.id));
+                return (full_tag, None, Vec::new(), false, false, false, None, fault);
+            }
             match mutation_changed(bc, &res, CompareLeg::CoreEval) {
                 Ok(true) => {
                     killed_by_case = Some(v.id.clone());
@@ -4830,6 +4887,7 @@ pub(crate) fn grade_auto(
             any_replayed,
             any_reached,
             issue,
+            None,
         )
     });
     for (
@@ -4840,10 +4898,13 @@ pub(crate) fn grade_auto(
         any_replayed,
         any_reached,
         issue,
+        fault,
     ) in results
     {
         report.total += 1;
-        if let Some(killer) = killed_by_case {
+        if let Some(reason) = fault {
+            report.soundness_faults.insert(full_tag, reason);
+        } else if let Some(killer) = killed_by_case {
             report.killed += 1;
             report.killed_tags.push(full_tag.clone());
             report.killed_by.push(Some(killer));
@@ -5171,6 +5232,58 @@ mod tests {
 
     fn failed(report: &KayoFlowCaseReport) -> bool {
         !(report.holds || report.gap || report.waived || report.xpass)
+    }
+
+    #[test]
+    fn no_pin_gap_or_waiver_accepts_a_fault() {
+        let fault = |reason: &str| CanonicalOutcome::SoundnessFault {
+            reason: reason.to_owned(),
+        };
+        let pins = [
+            "incomplete:timeout",
+            "soundness-fault:timeout",
+            "timeout",
+            "refused:timeout",
+            "ok:done(1)",
+        ];
+        let expects = std::iter::once(None).chain(pins.into_iter().map(Some));
+        for expect in expects {
+            let gaps = (pins.into_iter().map(|p| GapPin::Exact(p.to_owned())))
+                .chain([GapPin::Any(true)])
+                .map(Some)
+                .chain([None]);
+            for gap in gaps {
+                for ends in [incomplete_ends(), Vec::new()] {
+                    for waived in [false, true] {
+                        for (core, native) in [
+                            (fault("timeout"), fault("timeout")),
+                            (text("ok:done(1)"), fault("timeout")),
+                            (fault("timeout"), text("ok:done(1)")),
+                        ] {
+                            let legs = [(CompareLeg::CoreEval, core), (CompareLeg::Native, native)];
+                            let report = grade_legs_pinned(expect, gap.as_ref(), waived, &ends, &legs);
+                            assert!(failed(&report), "{expect:?} {gap:?} {waived}: {report:?}");
+                            let faults = (report.leg_verdicts.values())
+                                .filter(|v| matches!(v, LegVerdict::SoundnessFault { .. }));
+                            assert!(faults.count() > 0, "{report:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fault_of_the_baseline_kills_no_mutant() {
+        use kayo_verify::VerdictKind;
+        let leg = CompareLeg::CoreEval;
+        let grade = |out| grade_legs_pinned(None, None, false, &[], &[(leg, out)]);
+        let fault = grade(CanonicalOutcome::SoundnessFault { reason: "r".to_owned() });
+        let done = grade(text("ok:done(1)"));
+        let judge = |a, b| super::mutation_judgment(a, b, leg).verdict;
+        assert_eq!(judge(&fault, &done), VerdictKind::ToolError);
+        assert_eq!(judge(&fault, &fault), VerdictKind::ToolError);
+        assert_eq!(judge(&done, &fault), VerdictKind::Fail);
     }
 
     #[test]

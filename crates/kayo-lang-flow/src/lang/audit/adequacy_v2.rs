@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kayo_lang_verify::lang::funnel_v2::{
-    AdequacyInputs, AdequacyReport, BranchUniverse, CoverageFloorReport, CtClaim, DeadBranchProof,
+    AdequacyInputs, AdequacyReport, BlameTarget, BranchUniverse, CoverageFloorReport, CtClaim, DeadBranchProof,
     GateFailure, GateId, GateResult, HarnessSubmission, HookTapeLeg, MutantOrigin,
     MutationKillCounts, NonVacuityEvidence, ObservationSample, RelationMutants, Stage5Handoff,
     UbObservation,
@@ -87,6 +87,15 @@ pub fn q5_with_dominators(
         }
         f
     });
+    let fault = reports.values().find_map(|r| r.soundness_faults.first_key_value());
+    let result = match fault {
+        Some((mutant, reason)) => Err(GateFailure::new(
+            GateId::Q5,
+            BlameTarget::Toolchain,
+            format!("replaying `{mutant}` has a soundness fault: {reason}"),
+        )),
+        None => result,
+    };
     MutationAdequacy {
         result,
         dominators,

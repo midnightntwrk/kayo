@@ -482,7 +482,7 @@ pub(super) fn prepare(
         } else {
             match oracle {
                 "kayo-dsl" | "kayo-dsl-eval" if !entry.modules() => {
-                    let (v, phase) = eval_kayo_dsl_oracle(src);
+                    let (v, phase) = eval_kayo_dsl_oracle(src)?;
                     (Some(v), phase)
                 }
                 "kayo-dsl-check" if !entry.modules() => {
@@ -534,7 +534,7 @@ mod tests {
         match out {
             EvalOutcome::Finished(Val::Ok(v)) => format!("ok:{}", text(&v)),
             EvalOutcome::Finished(Val::Err(v)) => format!("refused:{}", text(&v)),
-            other @ (EvalOutcome::Finished(_) | EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. }) => {
+            other @ (EvalOutcome::Finished(_) | EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. } | EvalOutcome::SoundnessFault { .. }) => {
                 format!("{other:?}")
             }
         }

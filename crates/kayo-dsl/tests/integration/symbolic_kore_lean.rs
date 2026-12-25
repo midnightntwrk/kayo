@@ -33,6 +33,7 @@ fn verdict_tag(v: &LegVerdict) -> String {
         }
         LegVerdict::Incomplete { reason } => format!("incomplete:{reason}"),
         LegVerdict::Error { message } => format!("error:{message}"),
+        LegVerdict::SoundnessFault { reason } => format!("soundness-fault:{reason}"),
         LegVerdict::NotRun { reason } => format!("not-run:{reason}"),
         LegVerdict::NotApplicable => "n/a".to_owned(),
     }

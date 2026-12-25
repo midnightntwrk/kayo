@@ -10,7 +10,8 @@
 
 use super::expr::{eval_call_fn, eval_expr};
 use super::machine::{
-    INIT_RULE_NAME, StepTraceEntry, TraceEnd, init_machine_state, invoke_input_rule, try_one_rule,
+    INIT_RULE_NAME, StepTraceEntry, TraceEnd, coerced_tape, init_machine_state, invoke_input_rule,
+    try_one_rule,
 };
 use super::stdlib::{coerce_type, val_eq};
 use super::type_gen::TypeGen;
@@ -19,8 +20,8 @@ use super::{
 };
 use crate::lang::canonical::canonicalize_val;
 use crate::lang::core_ir::{
-    CoreCrashClause, CoreMachine, CoreProgram, CoreRefinement, CoreTy, Expr, FnDecl, Pat, RuleDecl,
-    StatePat, TypeExpr, WhereClause, for_each_child,
+    CoreCrashClause, CoreMachine, CoreProgram, CoreRefinement, CoreTape, CoreTy, Expr, FnDecl, Pat,
+    RuleDecl, StatePat, TypeExpr, WhereClause, for_each_child,
 };
 use crate::lang::val::{Env, EvalFlow, StepVal};
 use std::cell::RefCell;
@@ -102,7 +103,7 @@ pub enum CrashCoverageMode {
 pub enum CrashStatus {
     /// Recovery was correct for every checked image.
     Passed,
-    /// Recovery was not correct for some image.
+    /// Recovery was not correct for some image, or an evaluation had a soundness fault.
     Failed,
     /// No image was checked, some evaluation ended without a verdict, or
     /// [`CrashRefinementConfig::max_total_images`] left images out.
@@ -214,6 +215,12 @@ pub struct CrashRefinementReport {
     pub images_undecided: usize,
     /// Failures of the first schedule that fails, at the smallest depth that fails.
     pub failures: Vec<CrashRefinementFailure>,
+    /// The first evaluation that stopped at [`EvalOutcome::SoundnessFault`].
+    ///
+    /// The verdict is then [`CrashStatus::Failed`], whatever the other evidence is.
+    ///
+    /// [`EvalOutcome::SoundnessFault`]: super::EvalOutcome::SoundnessFault
+    pub soundness_fault: Option<String>,
     /// What was not checked, and why.
     pub skipped_reasons: Vec<String>,
 }
@@ -238,6 +245,8 @@ enum Halt {
     Divergent(usize),
     /// A resource limit.
     Undecided(String),
+    /// Also kept in [`Evaluator::fault`], which decides the verdict.
+    SoundnessFault(String),
 }
 
 impl fmt::Display for Halt {
@@ -249,6 +258,7 @@ impl fmt::Display for Halt {
                 write!(f, "StuckOrDivergentRecovery: not quiescent after {max} automatic steps")
             }
             Self::Undecided(reason) => write!(f, "undecided ({reason})"),
+            Self::SoundnessFault(reason) => write!(f, "soundness fault ({reason})"),
         }
     }
 }
@@ -260,6 +270,7 @@ impl From<&Halt> for TraceEnd {
             Halt::Refused(code) => Self::Refused(code.clone()),
             Halt::Divergent(_) => Self::Incomplete(halt.to_string()),
             Halt::Undecided(reason) => Self::Incomplete(reason.clone()),
+            Halt::SoundnessFault(reason) => Self::SoundnessFault(reason.clone()),
         }
     }
 }
@@ -276,6 +287,8 @@ struct Evaluator<'a> {
     functions: World<'a>,
     rules: World<'a>,
     queries: World<'a>,
+    /// The first soundness fault of any evaluation, including those whose result is not used.
+    fault: RefCell<Option<String>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -286,6 +299,7 @@ impl<'a> Evaluator<'a> {
             rules: with_mode(&functions, 1),
             queries: with_mode(&functions, 2),
             functions,
+            fault: RefCell::new(None),
         }
     }
 
@@ -297,12 +311,52 @@ impl<'a> Evaluator<'a> {
 
     fn function(&self, f: &FnDecl, args: Vec<Val>) -> Result<Val, Halt> {
         self.refuel();
-        value(eval_call_fn(f, args, &Env::new(), &self.functions))
+        self.value(eval_call_fn(f, args, &Env::new(), &self.functions))
     }
 
     fn closed(&self, e: &Expr) -> Option<Val> {
         self.refuel();
-        value(eval_expr(e, &self.queries, &mut Env::new())).ok()
+        self.value(eval_expr(e, &self.queries, &mut Env::new())).ok()
+    }
+
+    fn fault(&self, reason: String) -> Halt {
+        self.fault.borrow_mut().get_or_insert_with(|| reason.clone());
+        Halt::SoundnessFault(reason)
+    }
+
+    fn value(&self, flow: EvalFlow) -> Result<Val, Halt> {
+        match flow {
+            EvalFlow::Ok(v) => Ok(v),
+            EvalFlow::Refused(code) => Err(Halt::Refused(code)),
+            EvalFlow::Incomplete(reason) => Err(Halt::Undecided(reason)),
+            EvalFlow::SoundnessFault(reason) => Err(self.fault(reason)),
+            EvalFlow::PropNone => Ok(Val::None),
+            EvalFlow::PropErr(e) => Ok(Val::Err(Box::new(e))),
+        }
+    }
+
+    fn stepped(&self, flow: StepFlow) -> Result<Fired, Halt> {
+        match flow {
+            StepFlow::Stepped(step) => Ok(Fired {
+                config: Config {
+                    tapes: step.tapes,
+                    state: step.state,
+                },
+                event: step.event,
+                returned: step.returned,
+            }),
+            StepFlow::Stuck => Err(Halt::Disabled),
+            StepFlow::Refused(code) if code == "input-rule-not-enabled" => Err(Halt::Disabled),
+            StepFlow::Refused(code) => Err(Halt::Refused(code)),
+            StepFlow::Incomplete(reason) => Err(Halt::Undecided(reason)),
+            StepFlow::SoundnessFault(reason) => Err(self.fault(reason)),
+        }
+    }
+
+    /// Coerces `v` to the type of the tape `t` of `m`; `None` after a soundness fault.
+    fn tape(&self, m: &CoreMachine, t: &CoreTape, v: Val) -> Option<Val> {
+        let coerced = coerced_tape(m, t, v, &self.functions).map_err(EvalFlow::from);
+        self.value(coerced.map_or_else(|stop| stop, EvalFlow::Ok)).ok()
     }
 }
 
@@ -310,31 +364,14 @@ fn is_trace_of(e: &Expr, machine: &CoreMachine) -> bool {
     matches!(e.ty(), CoreTy::Trace(m) if m.name == machine.name)
 }
 
-fn value(flow: EvalFlow) -> Result<Val, Halt> {
-    match flow {
-        EvalFlow::Ok(v) => Ok(v),
-        EvalFlow::Refused(code) => Err(Halt::Refused(code)),
-        EvalFlow::Incomplete(reason) => Err(Halt::Undecided(reason)),
-        EvalFlow::PropNone => Ok(Val::None),
-        EvalFlow::PropErr(e) => Ok(Val::Err(Box::new(e))),
-    }
-}
-
 /// One machine of the refinement.
 struct Subject<'a> {
     machine: &'a CoreMachine,
-    /// `machine` with the return value of every rule as its event.
-    returning: CoreMachine,
 }
 
 impl<'a> Subject<'a> {
-    fn new(machine: &'a CoreMachine) -> Self {
-        let mut returning = machine.clone();
-        for r in &mut returning.rules {
-            let value = r.ret_expr.clone();
-            r.where_clauses.extend(value.map(WhereClause::Emit));
-        }
-        Self { machine, returning }
+    const fn new(machine: &'a CoreMachine) -> Self {
+        Self { machine }
     }
 
     fn input_rule(&self, name: &str) -> Option<&'a RuleDecl> {
@@ -345,24 +382,15 @@ impl<'a> Subject<'a> {
     }
 
     fn call(&self, eval: &Evaluator<'_>, from: &Config, (rule, args): &Call) -> Result<Fired, Halt> {
-        let fire = |m: &CoreMachine| {
-            eval.refuel();
-            stepped(invoke_input_rule(
-                m,
-                rule,
-                args.clone(),
-                &from.tapes,
-                &from.state,
-                &eval.queries,
-            ))
-        };
-        let mut fired = fire(self.machine)?;
-        if self.input_rule(rule).is_some_and(|r| r.ret_expr.is_some())
-            && let Val::Some(value) = fire(&self.returning)?.event
-        {
-            fired.returned = Some(*value);
-        }
-        Ok(fired)
+        eval.refuel();
+        eval.stepped(invoke_input_rule(
+            self.machine,
+            rule,
+            args.clone(),
+            &from.tapes,
+            &from.state,
+            &eval.queries,
+        ))
     }
 
     /// The first enabled automatic rule, in declaration order.
@@ -381,7 +409,7 @@ impl<'a> Subject<'a> {
                 &Env::new(),
                 &eval.rules,
             );
-            match stepped(flow) {
+            match eval.stepped(flow) {
                 Err(Halt::Disabled) => {}
                 other => return other.map(|fired| Some((r.name.as_str(), fired))),
             }
@@ -412,39 +440,22 @@ impl<'a> Subject<'a> {
 
     fn initial(&self, eval: &Evaluator<'_>, tapes: Tapes) -> Config {
         Config {
-            tapes: self.coerced(tapes),
+            tapes: self.coerced(eval, tapes),
             state: init_machine_state(self.machine, &eval.program.machines),
         }
     }
 
-    fn coerced(&self, tapes: Tapes) -> Tapes {
+    fn coerced(&self, eval: &Evaluator<'_>, tapes: Tapes) -> Tapes {
         tapes
             .into_iter()
-            .map(|(name, v)| {
+            .filter_map(|(name, v)| {
                 let v = match self.machine.tapes.iter().find(|t| t.name == name) {
-                    Some(t) => coerce_type(&t.ty, v),
+                    Some(t) => eval.tape(self.machine, t, v)?,
                     None => v,
                 };
-                (name, v)
+                Some((name, v))
             })
             .collect()
-    }
-}
-
-fn stepped(flow: StepFlow) -> Result<Fired, Halt> {
-    match flow {
-        StepFlow::Stepped(step) => Ok(Fired {
-            config: Config {
-                tapes: step.tapes,
-                state: step.state,
-            },
-            event: step.event,
-            returned: None,
-        }),
-        StepFlow::Stuck => Err(Halt::Disabled),
-        StepFlow::Refused(code) if code == "input-rule-not-enabled" => Err(Halt::Disabled),
-        StepFlow::Refused(code) => Err(Halt::Refused(code)),
-        StepFlow::Incomplete(reason) => Err(Halt::Undecided(reason)),
     }
 }
 
@@ -1409,7 +1420,7 @@ impl Engine<'_> {
                 .call(&self.eval, &run.config, probe)
                 .map(|f| f.returned);
             for side in [have, &want] {
-                if let Err(Halt::Undecided(reason)) = side {
+                if let Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) = side {
                     return Err(format!("{}: {reason}", show_call(probe)));
                 }
             }
@@ -1434,7 +1445,7 @@ impl Engine<'_> {
         match self.eval.function(map, args) {
             Ok(Val::Bool(true)) => Ok(None),
             Ok(_) => Ok(Some(Reason::Map(format!("map {} returned false", map.name)))),
-            Err(Halt::Undecided(reason)) => Err(format!("map {}: {reason}", map.name)),
+            Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) => Err(format!("map {}: {reason}", map.name)),
             Err(halt) => Ok(Some(Reason::Map(format!("map {} {halt}", map.name)))),
         }
     }
@@ -1491,7 +1502,7 @@ impl Engine<'_> {
         };
         let fired = match self.imp.call(&self.eval, &epoch.config, call) {
             Ok(fired) => fired,
-            Err(Halt::Undecided(reason)) => {
+            Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) => {
                 return Err(Rejected::Undecided(format!("{shown} on `{imp}`: {reason}")));
             }
             Err(halt) if refused.is_empty() => {
@@ -1529,7 +1540,7 @@ impl Engine<'_> {
         }
         match self.settle(&mut next, repair) {
             Ok(()) => {}
-            Err(Halt::Undecided(reason)) => {
+            Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) => {
                 return Err(Rejected::Undecided(format!("{shown}: {reason}")));
             }
             Err(halt) => {
@@ -1848,7 +1859,7 @@ impl Engine<'_> {
         };
         match settled {
             Ok(()) => {}
-            Err(Halt::Undecided(reason)) => {
+            Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) => {
                 tally.undecided_image(format!("recovery: {reason}"));
                 return Ok(Vec::new());
             }
@@ -2821,6 +2832,9 @@ impl<'a> Engine<'a> {
 
     fn run(&self, schedules: &[Schedule], tally: &mut Tally, report: &mut CrashRefinementReport) {
         for schedule in schedules {
+            if self.eval.fault.borrow().is_some() {
+                return;
+            }
             let found = self.explore(schedule, &Repair::none(), tally);
             report.traces_checked += 1;
             if !found.is_empty() {
@@ -2894,6 +2908,7 @@ fn check_refinement(
         depth2_images: 0,
         images_undecided: 0,
         failures: Vec::new(),
+        soundness_fault: None,
         skipped_reasons: Vec::new(),
     };
     if refinement.is_none() {
@@ -2917,6 +2932,7 @@ fn check_refinement(
         Ok(engine) => {
             let schedules = engine.schedules(&types, &mut tally);
             engine.run(&schedules, &mut tally, &mut report);
+            report.soundness_fault = engine.eval.fault.take();
         }
         Err(reason) => {
             tally.skipped.insert(reason);
@@ -2928,7 +2944,7 @@ fn check_refinement(
     report.depth2_images = tally.deeper;
     report.images_undecided = tally.images_undecided;
     report.coverage = tally.coverage();
-    report.status = if report.failures.is_empty() {
+    report.status = if report.failures.is_empty() && report.soundness_fault.is_none() {
         tally.status()
     } else {
         CrashStatus::Failed
@@ -3369,6 +3385,27 @@ mod tests {
             &dropped.failures[0].diagnosis,
             CrashDiagnosis::AtomicityOrRecovery { detail } if detail.contains("no `barrier`")
         ));
+    }
+
+    #[test]
+    fn a_fault_fails_the_check_even_without_a_failing_schedule() {
+        use super::super::state_sets::tests::{CONN, with_faulty_constant};
+        for (rule, faulty) in [
+            ("ram: _ => n, } where { let (c1, n) = c.read(); }", "ram: _ => touch(n), } where { let (c1, n) = c.read(); }"),
+            ("{ ram: a, } where { a }", "{ ram: a, } where { touch(a) }"),
+        ] {
+            let source = format!(
+                "const LIMIT: U8 = 7; fn touch(x: U8) -> U8 {{ let limit = LIMIT; x }}\n{CONN}{}\n\
+                 refinement R : Lamp => Spec {{ observes = {{ set, get }}; crash = {{ persist = cell.cut; }}; }}",
+                LAMP.replace(rule, faulty)
+            );
+            let program = crate::lang::elaborate_spec(&source).unwrap_or_else(|e| panic!("{e}"));
+            let check = |p| check_crash_refinement(p, "R", &CrashRefinementConfig::default());
+            assert_passed(&check(&program));
+            let report = check(&with_faulty_constant(&program));
+            assert_eq!(report.status, CrashStatus::Failed, "{report:#?}");
+            assert!(report.soundness_fault.is_some(), "{report:#?}");
+        }
     }
 
     #[test]

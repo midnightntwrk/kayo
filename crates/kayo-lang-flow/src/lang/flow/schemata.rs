@@ -14,7 +14,7 @@ use crate::lang::compare::{
     LoweredMutant, MutantSchemata, SchemataBuilder, supports_native_request,
 };
 use crate::lang::depset::{CuratedMutantCacheEntry, CuratedMutantRecord, MutantFingerprint};
-use crate::lang::hillclimb::MutantRecipe;
+use crate::lang::hillclimb::{MutantCheck, MutantRecipe};
 use kayo_cas_core::ContentDigest;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -390,6 +390,15 @@ impl<'a> Campaign<'a> {
     ) -> Result<CoreProgram, LangError> {
         self.elaborations.fetch_add(1, Ordering::Relaxed);
         elaborate_mutant(loaded, &edit.overrides)
+    }
+
+    /// What [`Self::elaborate_auto`] checks about mutant `index`.
+    pub(super) fn auto_check(&self, index: usize) -> MutantCheck {
+        match &self.auto[index].program {
+            AutoProgram::Recipe(recipe) => recipe.check(),
+            #[cfg(test)]
+            AutoProgram::Sealed(_) => MutantCheck::Elaborated,
+        }
     }
 
     pub(super) fn elaborate_auto(&self, index: usize) -> Result<CoreProgram, LangError> {
