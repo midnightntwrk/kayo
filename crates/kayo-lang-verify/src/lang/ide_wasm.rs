@@ -466,6 +466,21 @@ impl WasmComponentIdeProvider {
         })
     }
 
+    fn check_configured_hook_resolved(
+        role: &str,
+        configured: Option<&str>,
+        resolved: Option<&ResolvedHook>,
+    ) -> Result<(), IdeProviderError> {
+        if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty())
+            && resolved.is_none()
+        {
+            return Err(IdeProviderError::SpecError(format!(
+                "configured [ide] `{role}` hook `{raw}` could not be resolved"
+            )));
+        }
+        Ok(())
+    }
+
     fn check_strict_analyze_hook(
         &self,
         role: &str,
@@ -479,6 +494,12 @@ impl WasmComponentIdeProvider {
         if let Some(h) = hook
             && eligible.is_none()
         {
+            if matches!(h.kind, HookKind::MachineRule { .. }) {
+                return Err(IdeProviderError::SpecError(format!(
+                    "wasm strict sandbox refuses `{role}` machine-rule hook `{}`",
+                    h.canonical_name
+                )));
+            }
             if uses_span_of {
                 return Err(IdeProviderError::SpecError(format!(
                     "wasm strict sandbox refuses `{role}` hook `{}` that requires host CST `span_of`",
@@ -517,6 +538,28 @@ impl WasmComponentIdeProvider {
             return Err(IdeProviderError::Cancelled);
         }
         let expected_gen = cancel.snapshot_gen();
+
+        if run_diag {
+            Self::check_configured_hook_resolved(
+                "diag",
+                self.ide.diag.as_deref(),
+                self.diag_hook.as_ref(),
+            )?;
+        }
+        if run_symbols {
+            Self::check_configured_hook_resolved(
+                "symbols",
+                self.ide.symbols.as_deref(),
+                self.symbols_hook.as_ref(),
+            )?;
+        }
+        if run_refs {
+            Self::check_configured_hook_resolved(
+                "refs",
+                self.ide.refs.as_deref(),
+                self.refs_hook.as_ref(),
+            )?;
+        }
 
         let diag_hook = run_diag.then_some(self.diag_hook.as_ref()).flatten();
         let sym_hook = run_symbols.then_some(self.symbols_hook.as_ref()).flatten();
@@ -632,6 +675,11 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             }
             return self.fallback.hover(docs, uri, line, col, cancel);
         }
+        Self::check_configured_hook_resolved(
+            "hover",
+            self.ide.hover.as_deref(),
+            self.hover_hook.as_ref(),
+        )?;
         let Some(hook) = &self.hover_hook else {
             return Ok(None);
         };
@@ -773,9 +821,15 @@ fn encode_query_envelope(
     hook: &ResolvedHook,
     effective_args: &[JsonValue],
 ) -> Result<String, IdeProviderError> {
-    let prefix = match hook.kind {
+    let prefix = match &hook.kind {
         HookKind::Query => "query::",
         HookKind::Fn => "fn::",
+        HookKind::MachineRule { .. } => {
+            return Err(IdeProviderError::Unsupported(format!(
+                "wasm sandbox cannot invoke machine rule hook `{}`",
+                hook.canonical_name
+            )));
+        }
     };
     let mut envelope = Vec::with_capacity(1 + effective_args.len());
     envelope.push(JsonValue::String(format!("{prefix}{}", hook.canonical_name)));
@@ -1364,6 +1418,7 @@ fn compile_wasm_component_in_dir(
     let shim_out = kayo_process::run(
         &kayo_process::ProcessSpec::new(&tc.rustc_path)
             .env("RUSTC_WRAPPER", "")
+            .env("CARGO_MANIFEST_DIR", tmp_dir)
             .args([
                 "--target",
                 "wasm32-unknown-unknown",
@@ -1726,7 +1781,7 @@ fn format_spec_hook_call(
     hook: &ResolvedHook,
     arg_exprs: &mut Vec<String>,
 ) -> String {
-    match hook.kind {
+    match &hook.kind {
         HookKind::Query => {
             arg_exprs.push("&hooks".to_owned());
             format!(
@@ -1750,6 +1805,12 @@ fn format_spec_hook_call(
                 "spec::{}({})",
                 prefixed_ident("__kayo_fn_", &hook.canonical_name),
                 arg_exprs.join(", ")
+            )
+        }
+        HookKind::MachineRule { .. } => {
+            format!(
+                "Err(spec::KayoErr::Refused({:?}))",
+                format!("unsupported machine rule hook `{}`", hook.canonical_name)
             )
         }
     }
@@ -2612,10 +2673,11 @@ impl<A: Decode, B: Decode> Decode for (A, B) {
 // ============================================================================
 
 #[cfg(feature = "wasm-hooks")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum HookKind {
     Query,
     Fn,
+    MachineRule { machine: String, rule: String },
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -2745,6 +2807,39 @@ fn resolve_hook(core: &CoreProgram, raw_name: &str) -> Option<ResolvedHook> {
             kind: HookKind::Fn,
             canonical_name: f.name.clone(),
             params: f.params.clone(),
+        });
+    }
+    if let Some((machine_raw, rule_name)) = name.rsplit_once("::")
+        && let Some(machine) = resolve_decl_in_list(
+            core,
+            DeclNamespace::Machine,
+            machine_raw.trim(),
+            &core.machines,
+            |m| m.name.as_str(),
+        )
+        && let Some(rule) = machine
+            .rules
+            .iter()
+            .find(|r| r.name == rule_name.trim() && r.else_of.is_none() && !r.is_autonomous())
+    {
+        let params = rule
+            .input
+            .iter()
+            .chain(&rule.extra_inputs)
+            .enumerate()
+            .map(|(i, (pname, ty))| Param {
+                name: pname.clone(),
+                id: u32::try_from(i).unwrap_or(u32::MAX),
+                ty: ty.clone(),
+            })
+            .collect();
+        return Some(ResolvedHook {
+            kind: HookKind::MachineRule {
+                machine: machine.name.clone(),
+                rule: rule.name.clone(),
+            },
+            canonical_name: format!("{}::{}", machine.name, rule.name),
+            params,
         });
     }
     None
@@ -3009,7 +3104,7 @@ fn query_is_wasm_entry(core: &CoreProgram, q: &super::core_ir::QueryDecl) -> boo
 
 #[cfg(feature = "wasm-hooks")]
 fn hook_is_wasm_entry(core: &CoreProgram, hook: &ResolvedHook) -> bool {
-    match hook.kind {
+    match &hook.kind {
         HookKind::Query => core
             .queries
             .iter()
@@ -3020,6 +3115,7 @@ fn hook_is_wasm_entry(core: &CoreProgram, hook: &ResolvedHook) -> bool {
             .iter()
             .find(|f| f.name == hook.canonical_name)
             .is_some_and(|f| fn_is_wasm_entry(core, f)),
+        HookKind::MachineRule { .. } => false,
     }
 }
 
@@ -4861,6 +4957,119 @@ pub fn shapes_hover(text: Str, line: U64, col: U64) -> Option<SHover> {
             strict_wasm.wasm_execution_count(),
             6,
             "strict wasm must have executed symbols, refs, hover (both hook + eval_query) in Wasmtime"
+        );
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn wasm_provider_handles_machine_rule_hooks_and_unresolved_hooks() {
+        let src = r#"
+pub struct MiniDiag {
+    uri: Str,
+    start: U64,
+    end: U64,
+    severity: Str,
+    message: Str,
+}
+
+pub machine Lint {
+    tapes { seen: U64 }
+    rule diag(files: List<(Str, Str)>) -> List<MiniDiag> {
+        seen: n => n + 1
+    } where {
+        let _ = files;
+        [new MiniDiag {
+            uri: "file:///a.kayo",
+            start: 0,
+            end: 1,
+            severity: "warning",
+            message: "lint-hit",
+        }]
+    }
+}
+"#;
+        let core = Arc::new(crate::lang::elaborate_spec(src).expect("elaborate Lint"));
+        let ide = IdeManifestSpec {
+            diag: Some("Lint::diag".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let docs = BTreeMap::from([("file:///a.kayo".to_owned(), "x".to_owned())]);
+        let cancel = CancelToken::new();
+
+        let non_strict = WasmComponentIdeProvider::new(
+            Arc::clone(&core),
+            Some(ide.clone()),
+            "lint".to_owned(),
+        );
+        let fallback_out = non_strict
+            .analyze(&docs, None, &cancel)
+            .expect("non-strict wasm falls back to CoreEval for machine rule");
+        assert_eq!(fallback_out.diagnostics.len(), 1);
+        assert!(!non_strict.ran_in_wasm());
+
+        let strict = WasmComponentIdeProvider::new(Arc::clone(&core), Some(ide), "lint".to_owned())
+            .with_strict_sandbox(true);
+        let strict_err = strict
+            .analyze(&docs, None, &cancel)
+            .expect_err("strict wasm must refuse machine-rule hook");
+        assert!(
+            matches!(strict_err, IdeProviderError::SpecError(ref msg) if msg.contains("machine-rule")),
+            "expected strict SpecError for machine-rule hook, got {strict_err:?}"
+        );
+
+        let bad_ide = IdeManifestSpec {
+            diag: Some("Missing::nope".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let bad = WasmComponentIdeProvider::new(Arc::clone(&core), Some(bad_ide), "bad".to_owned())
+            .with_strict_sandbox(true);
+        let bad_err = bad
+            .analyze(&docs, None, &cancel)
+            .expect_err("unresolved configured hook must error");
+        assert!(
+            matches!(bad_err, IdeProviderError::SpecError(ref msg) if msg.contains("Missing::nope")),
+            "expected SpecError mentioning Missing::nope, got {bad_err:?}"
+        );
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn wasm_component_compilation_succeeds_without_cargo_manifest_dir_in_env() {
+        const SENTINEL: &str = "KAYO_TEST_WASM_NO_CARGO_MANIFEST_DIR";
+        if std::env::var_os(SENTINEL).is_some() {
+            assert!(
+                std::env::var_os("CARGO_MANIFEST_DIR").is_none(),
+                "CARGO_MANIFEST_DIR must be absent in child test process"
+            );
+            let core = crate::lang::elaborate_spec("pub fn add_one(x: U64) -> U64 { x + 1 }\n")
+                .expect("elaborate add_one");
+            let ide = IdeManifestSpec::default();
+            let (lib_rs, shim_rs) = prepare_wasm_sources(&core, &ide).expect("prepare wasm");
+            let tc = ensure_wasm_toolchain_cache().expect("toolchain cache");
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let bytes = compile_wasm_component_in_dir(&tc, tmp.path(), &lib_rs, &shim_rs)
+                .expect("compile wasm component without CARGO_MANIFEST_DIR");
+            assert!(!bytes.is_empty());
+            return;
+        }
+        let exe = std::env::current_exe().expect("current_exe");
+        let out = kayo_process::run(
+            &kayo_process::ProcessSpec::new(&exe)
+                .env_remove("CARGO_MANIFEST_DIR")
+                .env(SENTINEL, "1")
+                .args([
+                    "--exact",
+                    "lang::ide_wasm::tests::wasm_component_compilation_succeeds_without_cargo_manifest_dir_in_env",
+                    "--nocapture",
+                ])
+                .timeout(Duration::from_secs(300)),
+        )
+        .expect("spawn child test");
+        assert!(
+            out.success(),
+            "wasm component compilation failed without CARGO_MANIFEST_DIR:\nstdout:\n{}\nstderr:\n{}",
+            out.stdout_lossy(),
+            out.stderr_lossy()
         );
     }
 }

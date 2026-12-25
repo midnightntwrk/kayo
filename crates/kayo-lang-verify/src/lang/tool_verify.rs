@@ -11,11 +11,10 @@ use std::sync::Arc;
 use kayo_budget::NormativeLimits;
 use kayo_lang_core::lang::ast::{BinOp, DeclModules};
 use kayo_lang_core::lang::core_ir::{
-    CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl, FnOrigin, IfaceKind, IntWidth,
+    CoreProgram, CoreTy, Expr, FloatWidth, FnDecl, FnOrigin, IfaceKind, IntWidth,
     LawBody, LawDecl, Param, Pat, QualTarget, TypeExpr, VarId, VariantKind, for_each_child,
 };
 use kayo_lang_core::lang::grammar_gen::cached_default_synthesis;
-use kayo_lang_core::lang::slice::SliceProfile;
 use kayo_lang_core::lang::span::{LangError, Span};
 use kayo_lang_core::lang::u256::KayoU256;
 use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, EvalOutcome, StructVal, Val};
@@ -110,6 +109,12 @@ impl ToolEvidenceBadge {
     #[must_use]
     pub const fn is_refuted(&self) -> bool {
         matches!(self, Self::Refuted { .. })
+    }
+
+    /// Returns `true` iff this badge represents positive verification evidence.
+    #[must_use]
+    pub const fn is_passing(&self) -> bool {
+        matches!(self, Self::Proved | Self::Bounded | Self::Fuzzed { .. })
     }
 
     /// Compact table-cell label (`proved | bounded | fuzzed(N) | refuted | unknown | not-run`).
@@ -530,7 +535,7 @@ impl<'a> TypeGen<'a> {
             }
             TypeExpr::Tuple(a, b, _) => Val::Tuple(
                 Box::new(self.gen_val(a, case_idx, depth + 1)),
-                Box::new(self.gen_val(b, case_idx, depth + 1)),
+                Box::new(self.gen_val(b, case_idx / 2, depth + 1)),
             ),
             TypeExpr::MachineStates(inner, _) => self.gen_val(inner, case_idx, depth),
             TypeExpr::Named(name, args) => self.gen_named(name, args, case_idx, depth),
@@ -664,33 +669,22 @@ fn type_mentions(ty: &TypeExpr, name: &str) -> bool {
     }
 }
 
-fn finite_domain_values(ty: &TypeExpr) -> Option<Vec<Val>> {
-    match ty {
-        TypeExpr::Unit => Some(vec![Val::Unit]),
-        TypeExpr::Bool => Some(vec![Val::Bool(false), Val::Bool(true)]),
-        _ => None,
-    }
-}
-
-fn try_exhaustive_cases(params: &[Param], max_cases: usize) -> Option<Vec<Vec<Val>>> {
-    if params.is_empty() {
-        return Some(vec![Vec::new()]);
-    }
-    let mut domains = Vec::with_capacity(params.len());
+fn cartesian_product_capped(domains: &[Vec<Val>], max_cases: usize) -> Option<Vec<Vec<Val>>> {
     let mut product: usize = 1;
-    for p in params {
-        let dom = finite_domain_values(&p.ty)?;
+    for dom in domains {
+        if dom.is_empty() {
+            return Some(Vec::new());
+        }
         product = product.checked_mul(dom.len())?;
         if product > max_cases {
             return None;
         }
-        domains.push(dom);
     }
-    let mut cases = vec![Vec::with_capacity(params.len())];
+    let mut cases = vec![Vec::with_capacity(domains.len())];
     for dom in domains {
         let mut next = Vec::with_capacity(cases.len() * dom.len());
         for prefix in &cases {
-            for val in &dom {
+            for val in dom {
                 let mut row = prefix.clone();
                 row.push(val.clone());
                 next.push(row);
@@ -701,6 +695,214 @@ fn try_exhaustive_cases(params: &[Param], max_cases: usize) -> Option<Vec<Vec<Va
     Some(cases)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "enumerates small finite domains across primitive, Option/Result/Tuple, struct, and enum types"
+)]
+fn finite_domain_values(
+    core: &CoreProgram,
+    ty: &TypeExpr,
+    max_size: usize,
+    depth: usize,
+) -> Option<Vec<Val>> {
+    if max_size == 0 || depth >= 5 {
+        return None;
+    }
+    match ty {
+        TypeExpr::Unit => Some(vec![Val::Unit]),
+        TypeExpr::Bool => (max_size >= 2).then(|| vec![Val::Bool(false), Val::Bool(true)]),
+        TypeExpr::Option(inner) => {
+            let inner_vals = finite_domain_values(core, inner, max_size.saturating_sub(1), depth + 1)?;
+            let mut out = Vec::with_capacity(1 + inner_vals.len());
+            out.push(Val::None);
+            for v in inner_vals {
+                out.push(Val::Some(Box::new(v)));
+            }
+            (out.len() <= max_size).then_some(out)
+        }
+        TypeExpr::Result(ok, err) => {
+            let ok_vals = finite_domain_values(core, ok, max_size, depth + 1)?;
+            let rem = max_size.checked_sub(ok_vals.len())?;
+            let err_vals = finite_domain_values(core, err, rem, depth + 1)?;
+            let mut out = Vec::with_capacity(ok_vals.len() + err_vals.len());
+            for v in ok_vals {
+                out.push(Val::Ok(Box::new(v)));
+            }
+            for v in err_vals {
+                out.push(Val::Err(Box::new(v)));
+            }
+            Some(out)
+        }
+        TypeExpr::Tuple(a, b, _) => {
+            let a_vals = finite_domain_values(core, a, max_size, depth + 1)?;
+            let b_vals = finite_domain_values(core, b, max_size, depth + 1)?;
+            if a_vals.len().checked_mul(b_vals.len())? > max_size {
+                return None;
+            }
+            let mut out = Vec::with_capacity(a_vals.len() * b_vals.len());
+            for av in &a_vals {
+                for bv in &b_vals {
+                    out.push(Val::Tuple(Box::new(av.clone()), Box::new(bv.clone())));
+                }
+            }
+            Some(out)
+        }
+        TypeExpr::MachineStates(inner, _) => finite_domain_values(core, inner, max_size, depth),
+        TypeExpr::Named(name, args) => {
+            if let Some(en) = core.enums.iter().find(|e| e.name == *name) {
+                if en.variants.is_empty() {
+                    return None;
+                }
+                let param_names = en.generic_param_names();
+                let mut out = Vec::new();
+                for variant in &en.variants {
+                    if out.len() >= max_size {
+                        return None;
+                    }
+                    let rem = max_size - out.len();
+                    match &variant.kind {
+                        VariantKind::Unit => {
+                            out.push(Val::Ctor(Arc::new(CtorVal {
+                                enum_name: en.name.clone(),
+                                variant: variant.name.clone(),
+                                args: Vec::new(),
+                            })));
+                        }
+                        VariantKind::Tuple(tys) => {
+                            let mut field_doms = Vec::with_capacity(tys.len());
+                            for t in tys {
+                                let mut inst = t.clone();
+                                if !param_names.is_empty() && param_names.len() == args.len() {
+                                    kayo_lang_core::lang::resolve::substitute(
+                                        &mut inst,
+                                        &param_names,
+                                        args,
+                                    )
+                                    .ok()?;
+                                }
+                                field_doms.push(finite_domain_values(core, &inst, rem, depth + 1)?);
+                            }
+                            for tuple in cartesian_product_capped(&field_doms, rem)? {
+                                out.push(Val::Ctor(Arc::new(CtorVal {
+                                    enum_name: en.name.clone(),
+                                    variant: variant.name.clone(),
+                                    args: tuple,
+                                })));
+                            }
+                        }
+                        VariantKind::Struct(fields) => {
+                            let mut field_doms = Vec::with_capacity(fields.len());
+                            for f in fields {
+                                let mut inst = f.ty.clone();
+                                if !param_names.is_empty() && param_names.len() == args.len() {
+                                    kayo_lang_core::lang::resolve::substitute(
+                                        &mut inst,
+                                        &param_names,
+                                        args,
+                                    )
+                                    .ok()?;
+                                }
+                                field_doms.push(finite_domain_values(core, &inst, rem, depth + 1)?);
+                            }
+                            for row in cartesian_product_capped(&field_doms, rem)? {
+                                let map = fields
+                                    .iter()
+                                    .zip(row)
+                                    .map(|(f, v)| (f.name.clone(), v))
+                                    .collect();
+                                out.push(Val::CtorStruct(Arc::new(CtorStructVal {
+                                    enum_name: en.name.clone(),
+                                    variant: variant.name.clone(),
+                                    fields: map,
+                                })));
+                            }
+                        }
+                    }
+                    if out.len() > max_size {
+                        return None;
+                    }
+                }
+                return Some(out);
+            }
+            if let Some(st) = core.structs.iter().find(|s| s.name == *name) {
+                let param_names = st.generic_param_names();
+                let mut field_doms = Vec::with_capacity(st.fields.len());
+                for f in &st.fields {
+                    let mut inst = f.ty.clone();
+                    if !param_names.is_empty() && param_names.len() == args.len() {
+                        kayo_lang_core::lang::resolve::substitute(&mut inst, &param_names, args)
+                            .ok()?;
+                    }
+                    field_doms.push(finite_domain_values(core, &inst, max_size, depth + 1)?);
+                }
+                let rows = cartesian_product_capped(&field_doms, max_size)?;
+                let mut out = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let fields = st
+                        .fields
+                        .iter()
+                        .zip(row)
+                        .map(|(f, v)| (f.name.clone(), v))
+                        .collect();
+                    out.push(Val::Struct(Arc::new(StructVal {
+                        name: st.name.clone(),
+                        fields,
+                    })));
+                }
+                return Some(out);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn try_exhaustive_cases(
+    core: &CoreProgram,
+    params: &[Param],
+    max_cases: usize,
+) -> Option<Vec<Vec<Val>>> {
+    if params.is_empty() {
+        return Some(vec![Vec::new()]);
+    }
+    let mut domains = Vec::with_capacity(params.len());
+    let mut product: usize = 1;
+    for p in params {
+        let dom = finite_domain_values(core, &p.ty, max_cases, 0)?;
+        if dom.is_empty() {
+            return None;
+        }
+        product = product.checked_mul(dom.len())?;
+        if product > max_cases {
+            return None;
+        }
+        domains.push(dom);
+    }
+    cartesian_product_capped(&domains, max_cases)
+}
+
+fn param_radix(core: &CoreProgram, ty: &TypeExpr, param_count: usize) -> usize {
+    match ty {
+        TypeExpr::Unit | TypeExpr::Pool(_) | TypeExpr::ConstNat(_) => 1,
+        TypeExpr::Bool | TypeExpr::Option(_) | TypeExpr::Result(_, _) => 2,
+        TypeExpr::MachineStates(inner, _) => param_radix(core, inner, param_count),
+        TypeExpr::Named(name, _) => core
+            .enums
+            .iter()
+            .find(|e| e.name == *name)
+            .map_or(if param_count <= 2 { 4 } else { 3 }, |en| {
+                en.variants.len().clamp(1, 8)
+            }),
+        _ => {
+            if param_count <= 2 {
+                4
+            } else {
+                3
+            }
+        }
+    }
+}
+
 fn generate_law_cases(
     core: &CoreProgram,
     grammar_strings: &[String],
@@ -709,9 +911,21 @@ fn generate_law_cases(
     seed: u64,
 ) -> (Vec<Vec<Val>>, bool) {
     let target = target_cases.max(1);
-    if let Some(exhaustive) = try_exhaustive_cases(params, target.max(16)) {
+    if let Some(exhaustive) = try_exhaustive_cases(core, params, target.max(64)) {
         return (exhaustive, true);
     }
+    let radices: Vec<usize> = params
+        .iter()
+        .map(|p| param_radix(core, &p.ty, params.len()))
+        .collect();
+    let mut strides = Vec::with_capacity(radices.len());
+    let mut total_prod: usize = 1;
+    for &r in &radices {
+        strides.push(total_prod);
+        total_prod = total_prod.saturating_mul(r.max(1));
+    }
+    let total_prod = total_prod.max(1);
+
     let mut type_gen = TypeGen::new(core, grammar_strings, seed);
     let mut cases = Vec::with_capacity(target);
     let mut unique_cases = BTreeSet::new();
@@ -720,10 +934,20 @@ fn generate_law_cases(
         if cases.len() >= target {
             break;
         }
-        let tuple: Vec<Val> = params
-            .iter()
-            .map(|p| type_gen.gen_val(&p.ty, attempt, 0))
-            .collect();
+        let cycle = attempt / total_prod;
+        let mut rem = attempt % total_prod;
+        let mut tuple = Vec::with_capacity(params.len());
+        for (p, (&r, &stride)) in params.iter().zip(radices.iter().zip(&strides)) {
+            let r = r.max(1);
+            let digit = rem % r;
+            rem /= r;
+            let param_idx = if attempt == 0 || stride < target {
+                cycle.saturating_mul(r).saturating_add(digit)
+            } else {
+                type_gen.rng.next_usize(target.max(8))
+            };
+            tuple.push(type_gen.gen_val(&p.ty, param_idx, 0));
+        }
         if unique_cases.insert(tuple.clone()) {
             cases.push(tuple);
         }
@@ -940,13 +1164,16 @@ fn eval_cases_wasm(
     target_core: &Arc<CoreProgram>,
     handler_name: &str,
     law: &PreparedLaw,
+    limits: NormativeLimits,
 ) -> ToolEvidenceBadge {
+    let (fuel, max_memory_bytes) = super::tool_provider::effective_wasm_limits(limits, None);
     let provider = super::ide_wasm::WasmComponentIdeProvider::new(
         Arc::clone(target_core),
         None,
         handler_name.to_owned(),
     )
-    .with_strict_sandbox(true);
+    .with_strict_sandbox(true)
+    .with_limits(fuel, max_memory_bytes);
     let cancel = CancelToken::new();
     let mut evaluated = 0_usize;
     let mut first_unknown: Option<String> = None;
@@ -1042,6 +1269,7 @@ fn eval_cases_wasm(
     _target_core: &Arc<CoreProgram>,
     _handler_name: &str,
     _law: &PreparedLaw,
+    _limits: NormativeLimits,
 ) -> ToolEvidenceBadge {
     ToolEvidenceBadge::NotRun {
         reason: "wasm backend requires building with --features wasm-hooks".to_owned(),
@@ -1120,7 +1348,8 @@ fn collect_degenerate_mutants(
 fn run_vacuity_mutations(
     verify_core: &CoreProgram,
     handler: &DiscoveredToolHandler,
-    laws: &[PreparedLaw],
+    passing_laws: &[&PreparedLaw],
+    passing_hoisted_names: &BTreeSet<&str>,
     limits: NormativeLimits,
 ) -> Vec<VacuityMutantOutcome> {
     let specs = collect_degenerate_mutants(verify_core, handler);
@@ -1144,7 +1373,7 @@ fn run_vacuity_mutations(
 
         let prepared = PreparedProgram::new(&mutated_core);
         let mut killed_by = None;
-        for law in laws {
+        for law in passing_laws {
             let badge = eval_cases_core(
                 &prepared,
                 &law.fn_name,
@@ -1161,13 +1390,13 @@ fn run_vacuity_mutations(
         }
 
         if killed_by.is_none()
-            && !laws.is_empty()
+            && !passing_laws.is_empty()
             && z3_available()
             && let Ok(z3_rep) = prove_handler_effect_laws_with_z3(&mutated_core, &handler.info.handler)
-            && let Some(refuted) = z3_rep
-                .laws
-                .iter()
-                .find(|l| l.status == LawProofStatus::Refuted)
+            && let Some(refuted) = z3_rep.laws.iter().find(|l| {
+                l.status == LawProofStatus::Refuted
+                    && passing_hoisted_names.contains(l.name.as_str())
+            })
         {
             killed_by = Some(refuted.name.clone());
         }
@@ -1191,14 +1420,8 @@ fn prepare_native_target_core(
         .iter()
         .any(|f| fn_uses_span_of(verify_core, &f.name));
     if any_span_of && !eligible_fn_names.is_empty() {
-        let roots: Vec<(DeclNamespace, String)> = eligible_fn_names
-            .iter()
-            .map(|n| (DeclNamespace::Value, (*n).to_owned()))
-            .collect();
-        let sliced = verify_core
-            .try_slice(&roots, SliceProfile::Native)
-            .map_err(|e| e.to_string())?;
-        return Ok(Arc::new(sliced));
+        let sliced = kayo_lang_eval::lang::ide_provider::slice_pure_for_native(verify_core)?;
+        return Ok(Arc::new(sliced.into_owned()));
     }
     Ok(Arc::new(verify_core.clone()))
 }
@@ -1362,6 +1585,8 @@ struct StatefulLawEvaluator<'a> {
     implemented_effects: &'a BTreeSet<String>,
     limits: NormativeLimits,
     next_tmp_id: u32,
+    cur_tapes: Option<BTreeMap<String, Val>>,
+    cur_state: Option<Val>,
 }
 
 impl<'a> StatefulLawEvaluator<'a> {
@@ -1375,7 +1600,14 @@ impl<'a> StatefulLawEvaluator<'a> {
             implemented_effects,
             limits,
             next_tmp_id: 1_000_000,
+            cur_tapes: None,
+            cur_state: None,
         }
+    }
+
+    fn reset_state(&mut self) {
+        self.cur_tapes = None;
+        self.cur_state = None;
     }
 
     const fn alloc_tmp_var(&mut self) -> VarId {
@@ -1436,7 +1668,11 @@ impl<'a> StatefulLawEvaluator<'a> {
         };
         let scratch = match build_verify_core(&self.handler.core, vec![decl]) {
             Ok(c) => c,
-            Err(err) => return EvalOutcome::Refused(err.to_string()),
+            Err(err) => {
+                return EvalOutcome::Incomplete {
+                    reason: format!("internal scratch rebuild failed: {err}"),
+                };
+            }
         };
         PreparedProgram::new(&scratch).eval_fn(&fn_name, args, self.limits)
     }
@@ -1475,11 +1711,25 @@ impl<'a> StatefulLawEvaluator<'a> {
                     &self.handler.info,
                     op,
                     &arg_vals,
-                    None,
-                    None,
+                    self.cur_tapes.clone(),
+                    self.cur_state.clone(),
                     self.limits,
                 ) {
-                    Ok(res) => EvalOutcome::Finished(res.returned),
+                    Ok(res) => {
+                        self.cur_tapes = Some(res.next_tapes);
+                        self.cur_state = Some(res.next_state);
+                        EvalOutcome::Finished(res.returned)
+                    }
+                    Err(LangError::Refusal {
+                        code: "tool-eval-incomplete",
+                        message,
+                        ..
+                    }) => EvalOutcome::Incomplete { reason: message },
+                    Err(LangError::Refusal {
+                        code: "tool-eval-soundness-fault",
+                        message,
+                        ..
+                    }) => EvalOutcome::SoundnessFault { reason: message },
                     Err(err) => EvalOutcome::Refused(err.to_string()),
                 }
             }
@@ -1857,6 +2107,344 @@ impl<'a> StatefulLawEvaluator<'a> {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
+fn substitute_core_ty(ty: &mut CoreTy, map: &BTreeMap<String, CoreTy>) {
+    use kayo_lang_core::lang::core_ir::CoreGenericArg;
+    if map.is_empty() {
+        return;
+    }
+    match ty {
+        CoreTy::TypeParam(name) => {
+            if let Some(replacement) = map.get(name) {
+                *ty = replacement.clone();
+            }
+        }
+        CoreTy::Struct(name, args) if args.is_empty() => {
+            if let Some(replacement) = map.get(name) {
+                *ty = replacement.clone();
+            }
+        }
+        CoreTy::Struct(_, args) | CoreTy::Enum(_, args) => {
+            for a in args {
+                substitute_core_ty(a, map);
+            }
+        }
+        CoreTy::List(inner) | CoreTy::Option(inner) | CoreTy::Set(inner) => {
+            substitute_core_ty(inner, map);
+        }
+        CoreTy::Pair(a, b) | CoreTy::Result(a, b) | CoreTy::Map(a, b) => {
+            substitute_core_ty(a, map);
+            substitute_core_ty(b, map);
+        }
+        CoreTy::MachineState(mref)
+        | CoreTy::Trace(mref)
+        | CoreTy::Step(mref)
+        | CoreTy::Tapes(mref) => {
+            for a in &mut mref.args {
+                if let CoreGenericArg::Type(t) = a {
+                    substitute_core_ty(t, map);
+                }
+            }
+        }
+        CoreTy::Unit
+        | CoreTy::Bool
+        | CoreTy::Str
+        | CoreTy::Bytes
+        | CoreTy::Int(_)
+        | CoreTy::Float(_)
+        | CoreTy::Nat(_) => {}
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive CoreExpr generic type substitution across all expression variants"
+)]
+#[deny(clippy::wildcard_enum_match_arm)]
+fn substitute_expr_types(
+    expr: &mut Expr,
+    ty_params: &[String],
+    ty_args: &[TypeExpr],
+    core_ty_map: &BTreeMap<String, CoreTy>,
+) -> Result<(), LangError> {
+    use kayo_lang_core::lang::core_ir::{CoreGenericArg, QueryClause};
+    match expr {
+        Expr::Unconstrained(ty)
+        | Expr::Unit(ty)
+        | Expr::Int(_, ty)
+        | Expr::BigInt(_, ty)
+        | Expr::Float(_, _, ty)
+        | Expr::Bool(_, ty)
+        | Expr::Str(_, ty)
+        | Expr::Var(_, ty)
+        | Expr::Const(_, ty)
+        | Expr::ConstParam { ty, .. }
+        | Expr::None(ty) => substitute_core_ty(ty, core_ty_map),
+        Expr::Coerce {
+            value, result_ty, ..
+        } => {
+            substitute_expr_types(value, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::Tuple(a, b, ty) => {
+            substitute_expr_types(a, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(b, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(ty, core_ty_map);
+        }
+        Expr::Quantifier {
+            pred, result_ty, ..
+        } => {
+            substitute_expr_types(pred, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::Some(inner, ty)
+        | Expr::Ok(inner, ty)
+        | Expr::Err(inner, ty)
+        | Expr::Try(inner, _, ty)
+        | Expr::Field {
+            base: inner,
+            result_ty: ty,
+            ..
+        }
+        | Expr::Unary {
+            expr: inner,
+            result_ty: ty,
+            ..
+        }
+        | Expr::IsPat {
+            expr: inner,
+            result_ty: ty,
+            ..
+        } => {
+            substitute_expr_types(inner, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(ty, core_ty_map);
+        }
+        Expr::MachineInit {
+            generic_args,
+            fields,
+            hook_binds,
+            result_ty,
+            ..
+        } => {
+            for a in generic_args {
+                if let CoreGenericArg::Type(t) = a {
+                    substitute_core_ty(t, core_ty_map);
+                }
+            }
+            for (_, v) in fields {
+                substitute_expr_types(v, ty_params, ty_args, core_ty_map)?;
+            }
+            for hb in hook_binds {
+                for a in &mut hb.args {
+                    substitute_expr_types(a, ty_params, ty_args, core_ty_map)?;
+                }
+                substitute_expr_types(&mut hb.result, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::MachineRun {
+            generic_args,
+            fields,
+            handle_arms,
+            hook_binds,
+            result_ty,
+            ..
+        } => {
+            for a in generic_args {
+                if let CoreGenericArg::Type(t) = a {
+                    substitute_core_ty(t, core_ty_map);
+                }
+            }
+            for (_, v) in fields {
+                substitute_expr_types(v, ty_params, ty_args, core_ty_map)?;
+            }
+            for arm in handle_arms {
+                substitute_expr_types(&mut arm.arg, ty_params, ty_args, core_ty_map)?;
+            }
+            for hb in hook_binds {
+                for a in &mut hb.args {
+                    substitute_expr_types(a, ty_params, ty_args, core_ty_map)?;
+                }
+                substitute_expr_types(&mut hb.result, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::ListFold {
+            list,
+            init,
+            body,
+            result_ty,
+            ..
+        } => {
+            substitute_expr_types(list, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(init, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(body, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::QualCall {
+            args, result_ty, ..
+        } => {
+            if let Some(arg_list) = args.as_mut() {
+                for a in arg_list {
+                    substitute_expr_types(a, ty_params, ty_args, core_ty_map)?;
+                }
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::CtorStruct {
+            fields, result_ty, ..
+        } => {
+            for (_, v) in fields {
+                substitute_expr_types(v, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::StructLit {
+            base,
+            fields,
+            result_ty,
+            ..
+        } => {
+            if let Some(b) = base {
+                substitute_expr_types(b, ty_params, ty_args, core_ty_map)?;
+            }
+            for (_, v) in fields {
+                substitute_expr_types(v, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::List(items, ty) => {
+            for item in items {
+                substitute_expr_types(item, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(ty, core_ty_map);
+        }
+        Expr::ListCons {
+            head,
+            tail,
+            result_ty,
+        } => {
+            substitute_expr_types(head, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(tail, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::Call {
+            generic_args,
+            args,
+            result_ty,
+            ..
+        } => {
+            for a in generic_args {
+                if let CoreGenericArg::Type(t) = a {
+                    substitute_core_ty(t, core_ty_map);
+                }
+            }
+            for a in args {
+                substitute_expr_types(a, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::MethodCall {
+            base,
+            args,
+            result_ty,
+            ..
+        } => {
+            substitute_expr_types(base, ty_params, ty_args, core_ty_map)?;
+            for a in args {
+                substitute_expr_types(a, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::Assert {
+            cond,
+            rest,
+            result_ty,
+        } => {
+            substitute_expr_types(cond, ty_params, ty_args, core_ty_map)?;
+            if let Some(r) = rest {
+                substitute_expr_types(r, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::Let {
+            ty,
+            value,
+            body,
+            result_ty,
+            ..
+        } => {
+            if let Some(ann) = ty
+                && !ty_params.is_empty()
+            {
+                kayo_lang_core::lang::resolve::substitute(ann, ty_params, ty_args)
+                    .map_err(|e| e.at(Span::default()))?;
+            }
+            substitute_expr_types(value, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(body, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            result_ty,
+            ..
+        } => {
+            substitute_expr_types(cond, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(then_br, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(else_br, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::Match {
+            scrutinee,
+            arms,
+            result_ty,
+            ..
+        } => {
+            substitute_expr_types(scrutinee, ty_params, ty_args, core_ty_map)?;
+            for (_, arm_body) in arms {
+                substitute_expr_types(arm_body, ty_params, ty_args, core_ty_map)?;
+            }
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::TemporalMatch {
+            trace,
+            clauses,
+            then_br,
+            else_br,
+            result_ty,
+            ..
+        } => {
+            substitute_expr_types(trace, ty_params, ty_args, core_ty_map)?;
+            for clause in clauses {
+                match clause {
+                    QueryClause::Requires(e) | QueryClause::Let(_, e) => {
+                        substitute_expr_types(e, ty_params, ty_args, core_ty_map)?;
+                    }
+                    QueryClause::RequiresForall { pred, .. } => {
+                        substitute_expr_types(pred, ty_params, ty_args, core_ty_map)?;
+                    }
+                }
+            }
+            substitute_expr_types(then_br, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(else_br, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+        Expr::Binary {
+            lhs,
+            rhs,
+            result_ty,
+            ..
+        } => {
+            substitute_expr_types(lhs, ty_params, ty_args, core_ty_map)?;
+            substitute_expr_types(rhs, ty_params, ty_args, core_ty_map)?;
+            substitute_core_ty(result_ty, core_ty_map);
+        }
+    }
+    Ok(())
+}
+
 struct StatefulLawCtx<'a> {
     handler: &'a DiscoveredToolHandler,
     implemented_effects: &'a BTreeSet<String>,
@@ -1871,9 +2459,9 @@ fn eval_stateful_law_core(
     ty_args: &[TypeExpr],
     seed: u64,
 ) -> ToolEvidenceBadge {
-    let (mut params, body) = match &law.body {
-        LawBody::Expr(body) => (Vec::new(), body),
-        LawBody::ForallVal { params, body } => (params.clone(), body),
+    let (mut params, mut body) = match &law.body {
+        LawBody::Expr(body) => (Vec::new(), body.clone()),
+        LawBody::ForallVal { params, body } => (params.clone(), body.clone()),
         LawBody::Steps { .. } | LawBody::Runs { .. } => {
             return ToolEvidenceBadge::Unknown {
                 reason: "stateful handler step/run law is not supported by tool verify".to_owned(),
@@ -1888,6 +2476,16 @@ fn eval_stateful_law_core(
                     reason: format!("effect generic substitution failed: {err:?}"),
                 };
             }
+        }
+        let core_ty_map: BTreeMap<String, CoreTy> = ty_params
+            .iter()
+            .zip(ty_args)
+            .map(|(p, a)| (p.clone(), type_expr_to_core_ty(a, &ctx.handler.core)))
+            .collect();
+        if let Err(err) = substitute_expr_types(&mut body, ty_params, ty_args, &core_ty_map) {
+            return ToolEvidenceBadge::Unknown {
+                reason: format!("effect generic body substitution failed: {err}"),
+            };
         }
     }
 
@@ -1905,11 +2503,12 @@ fn eval_stateful_law_core(
 
     for args in &cases {
         evaluated += 1;
+        evaluator.reset_state();
         let mut env = BTreeMap::new();
         for (p, v) in params.iter().zip(args) {
             env.insert(p.id, (p.ty.clone(), v.clone()));
         }
-        match evaluator.eval_expr(body, &env) {
+        match evaluator.eval_expr(&body, &env) {
             EvalOutcome::Finished(Val::Bool(true)) => {}
             EvalOutcome::Finished(Val::Bool(false)) => {
                 return ToolEvidenceBadge::Refuted {
@@ -2019,7 +2618,8 @@ fn verify_stateful_handler_laws(
                     ToolEvidenceBadge::Refuted { counterexample } => Some(counterexample.clone()),
                     _ => None,
                 });
-                let passed = counterexample.is_none();
+                let passed =
+                    counterexample.is_none() && backends.values().any(ToolEvidenceBadge::is_passing);
                 rows.push(ToolLawVerifyRow {
                     tool: handler.info.tool.clone(),
                     handler: handler.info.handler.clone(),
@@ -2085,6 +2685,69 @@ pub fn verify_existential_fn_core(
     ))
 }
 
+fn generic_handler_not_run_report(
+    handler: &DiscoveredToolHandler,
+    config: &ToolVerifyConfig,
+) -> ToolHandlerVerifyReport {
+    let mut rows = Vec::new();
+    let reason = "generic handler machine requires concrete instantiation".to_owned();
+    if let Some(m) = handler
+        .core
+        .machines
+        .iter()
+        .find(|m| m.name == handler.info.handler)
+    {
+        for iface_ty in m.effect_ifaces(&handler.core) {
+            let TypeExpr::Named(eff_name, _) = iface_ty else {
+                continue;
+            };
+            let Some(hook) = handler
+                .core
+                .hooks
+                .iter()
+                .find(|h| h.name == *eff_name && h.kind == IfaceKind::Effect)
+            else {
+                continue;
+            };
+            let eff_display = handler
+                .core
+                .decl_modules
+                .source_name(&hook.name)
+                .into_owned();
+            for law in hook.laws.iter().filter(|l| !l.is_premise) {
+                let mut backends = BTreeMap::new();
+                for backend in &config.backends {
+                    backends.insert(
+                        backend.as_str().to_owned(),
+                        ToolEvidenceBadge::NotRun {
+                            reason: reason.clone(),
+                        },
+                    );
+                }
+                rows.push(ToolLawVerifyRow {
+                    tool: handler.info.tool.clone(),
+                    handler: handler.info.handler.clone(),
+                    effect: eff_display.clone(),
+                    law: law.name.clone(),
+                    backends,
+                    passed: false,
+                    counterexample: None,
+                });
+            }
+        }
+    }
+    ToolHandlerVerifyReport {
+        tool: handler.info.tool.clone(),
+        handler: handler.info.handler.clone(),
+        stateless: handler.info.stateless,
+        laws: rows,
+        vacuity_mutants_killed: 0,
+        vacuity_mutants_total: 0,
+        surviving_mutants: Vec::new(),
+        mutants: Vec::new(),
+    }
+}
+
 /// Verifies all effect contract laws and automatic vacuity mutants for one discovered handler.
 ///
 /// # Errors
@@ -2099,6 +2762,16 @@ pub fn verify_discovered_handler(
     handler: &DiscoveredToolHandler,
     config: &ToolVerifyConfig,
 ) -> Result<ToolHandlerVerifyReport, LangError> {
+    if handler
+        .core
+        .machines
+        .iter()
+        .find(|m| m.name == handler.info.handler)
+        .is_some_and(|m| !m.generic_params.is_empty())
+    {
+        return Ok(generic_handler_not_run_report(handler, config));
+    }
+
     if !handler.info.stateless {
         return Ok(verify_stateful_handler_laws(handler, config));
     }
@@ -2272,7 +2945,9 @@ pub fn verify_discovered_handler(
                         }
                     } else {
                         match native_target_core.as_ref() {
-                            Some(Ok(target)) => eval_cases_wasm(target, &handler.info.handler, law),
+                            Some(Ok(target)) => {
+                                eval_cases_wasm(target, &handler.info.handler, law, config.limits)
+                            }
                             Some(Err(err)) => ToolEvidenceBadge::NotRun {
                                 reason: format!("wasm target preparation unavailable: {err}"),
                             },
@@ -2290,7 +2965,8 @@ pub fn verify_discovered_handler(
             ToolEvidenceBadge::Refuted { counterexample } => Some(counterexample.clone()),
             _ => None,
         });
-        let passed = counterexample.is_none();
+        let passed =
+            counterexample.is_none() && backends.values().any(ToolEvidenceBadge::is_passing);
         rows.push(ToolLawVerifyRow {
             tool: handler.info.tool.clone(),
             handler: handler.info.handler.clone(),
@@ -2303,7 +2979,37 @@ pub fn verify_discovered_handler(
     }
 
     let mutants = if config.run_vacuity_mutants {
-        run_vacuity_mutations(&verify_core, handler, &prepared_laws, config.limits)
+        let mut passing_laws = Vec::new();
+        let mut passing_hoisted_names = BTreeSet::new();
+        for (law, row) in prepared_laws.iter().zip(&rows) {
+            if !row.passed {
+                continue;
+            }
+            let core_passes = match row.backends.get("core") {
+                Some(badge) => badge.is_passing(),
+                None => eval_cases_core(
+                    &core_prepared,
+                    &law.fn_name,
+                    &law.params,
+                    &law.cases,
+                    law.quantifier,
+                    law.exhaustive_domain,
+                    config.limits,
+                )
+                .is_passing(),
+            };
+            if core_passes {
+                passing_laws.push(law);
+                passing_hoisted_names.insert(law.hoisted_name.as_str());
+            }
+        }
+        run_vacuity_mutations(
+            &verify_core,
+            handler,
+            &passing_laws,
+            &passing_hoisted_names,
+            config.limits,
+        )
     } else {
         Vec::new()
     };
@@ -2374,7 +3080,16 @@ pub fn verify_project_tools(
     };
 
     let mut handler_reports = Vec::with_capacity(selected.len());
-    for h in selected {
+    let mut any_generic_handler = false;
+    for h in &selected {
+        if h.core
+            .machines
+            .iter()
+            .find(|m| m.name == h.info.handler)
+            .is_some_and(|m| !m.generic_params.is_empty())
+        {
+            any_generic_handler = true;
+        }
         handler_reports.push(verify_discovered_handler(h, config)?);
     }
 
@@ -2382,9 +3097,13 @@ pub fn verify_project_tools(
     let refuted_laws: usize = handler_reports
         .iter()
         .flat_map(|h| &h.laws)
-        .filter(|l| !l.passed)
+        .filter(|l| l.backends.values().any(ToolEvidenceBadge::is_refuted))
         .count();
-    let passed_laws = total_laws - refuted_laws;
+    let passed_laws: usize = handler_reports
+        .iter()
+        .flat_map(|h| &h.laws)
+        .filter(|l| l.passed)
+        .count();
     let vacuity_mutants_killed: usize = handler_reports
         .iter()
         .map(|h| h.vacuity_mutants_killed)
@@ -2402,7 +3121,7 @@ pub fn verify_project_tools(
         refuted_laws,
         vacuity_mutants_killed,
         vacuity_mutants_total,
-        passed: refuted_laws == 0,
+        passed: refuted_laws == 0 && passed_laws == total_laws && !any_generic_handler,
     })
 }
 
@@ -2745,7 +3464,7 @@ pub machine SpanTool : SpanInspector {
         let src = r"
 pub effect Counter {
     fn bump(delta: U64) -> U64;
-    law det: forall d: U64. bump(d) == bump(d);
+    law accumulates: forall d: U64. (d < 1000) ==> { let a = bump(d); let b = bump(d); b == a + d };
     law monotone: forall d: U64. bump(d) >= d;
 }
 
@@ -2838,6 +3557,204 @@ pub machine BrokenCounter : Counter {
             Some(&ToolEvidenceBadge::NotRun {
                 reason: "stateful handler".to_owned(),
             })
+        );
+    }
+
+    #[test]
+    fn multi_param_false_laws_are_refuted_off_diagonal_for_enums_and_options() {
+        let enum_src = r"
+pub enum E { A, B, C }
+
+pub effect EqCheck {
+    fn same(a: E, b: E) -> Bool;
+    law always_same: forall a: E, b: E. same(a, b);
+}
+
+fn do_same(a: E, b: E) -> Bool { a == b }
+
+pub machine CheckE : EqCheck {
+    rule same = do_same;
+}
+";
+        let dir = write_tool_project("enum_diag", enum_src);
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core, ToolVerifyBackend::Native],
+            cases: 16,
+            run_vacuity_mutants: false,
+            ..ToolVerifyConfig::default()
+        };
+        let rep = verify_project_tools(dir.path(), None, None, &cfg).expect("verify enum_diag");
+        assert!(!rep.passed, "false law forall a: E, b: E. same(a, b) MUST be refuted: {rep:?}");
+        assert_eq!(rep.refuted_laws, 1);
+        assert!(rep.handlers[0].laws[0].backends["core"].is_refuted());
+        assert!(rep.handlers[0].laws[0].backends["native"].is_refuted());
+
+        let opt_src = r"
+pub effect OptCheck {
+    fn same_tag(a: Option<Str>, b: Option<Str>) -> Bool;
+    law always_same_tag: forall a: Option<Str>, b: Option<Str>. same_tag(a, b);
+}
+
+fn do_same_tag(a: Option<Str>, b: Option<Str>) -> Bool {
+    match (a, b) {
+        (Option::None, Option::None) => true,
+        (Option::Some(_), Option::Some(_)) => true,
+        _ => false,
+    }
+}
+
+pub machine CheckOpt : OptCheck {
+    rule same_tag = do_same_tag;
+}
+";
+        let dir2 = write_tool_project("opt_diag", opt_src);
+        let rep2 = verify_project_tools(dir2.path(), None, None, &cfg).expect("verify opt_diag");
+        assert!(!rep2.passed, "false law over two Option<Str> params MUST be refuted: {rep2:?}");
+        assert_eq!(rep2.refuted_laws, 1);
+        assert!(rep2.handlers[0].laws[0].backends["core"].is_refuted());
+    }
+
+    #[test]
+    fn stateful_law_threads_tapes_across_sequential_effect_calls() {
+        let bad_law_src = r"
+pub effect Cell {
+    fn set(x: U64) -> U64;
+    fn get() -> U64;
+    law bogus_zero: forall x: U64. { let _ = set(x); get() == 0 };
+}
+
+pub machine MemCell : Cell {
+    tapes { v: U64 }
+    rule set(x: U64) -> U64 { v: _ => x } where { x }
+    rule get() -> U64 { v: cur => cur } where { cur }
+}
+";
+        let dir = write_tool_project("cell_bad", bad_law_src);
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            cases: 16,
+            ..ToolVerifyConfig::default()
+        };
+        let rep = verify_project_tools(dir.path(), None, None, &cfg).expect("verify cell_bad");
+        assert!(
+            !rep.passed,
+            "false stateful law `set(x); get() == 0` MUST be refuted: {rep:?}"
+        );
+        assert!(rep.handlers[0].laws[0].backends["core"].is_refuted());
+
+        let good_law_src = r"
+pub effect Cell {
+    fn set(x: U64) -> U64;
+    fn get() -> U64;
+    law read_after_write: forall x: U64. { let _ = set(x); get() == x };
+}
+
+pub machine MemCell : Cell {
+    tapes { v: U64 }
+    rule set(x: U64) -> U64 { v: _ => x } where { x }
+    rule get() -> U64 { v: cur => cur } where { cur }
+}
+";
+        let dir2 = write_tool_project("cell_good", good_law_src);
+        let rep2 = verify_project_tools(dir2.path(), None, None, &cfg).expect("verify cell_good");
+        assert!(
+            rep2.passed,
+            "true stateful law `set(x); get() == x` MUST pass: {rep2:?}"
+        );
+    }
+
+    #[test]
+    fn generic_stateful_handler_substitutes_type_args_in_law_body_and_passes() {
+        let src = r"
+pub effect Put<T> {
+    fn put(v: T) -> T;
+    law echo: forall v: T. put(v) == v;
+}
+
+pub machine BoxU64 : Put<U64> {
+    tapes { last: U64 }
+    rule put(v: U64) -> U64 { last: _ => v } where { v }
+}
+";
+        let dir = write_tool_project("generic_stateful", src);
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            cases: 12,
+            ..ToolVerifyConfig::default()
+        };
+        let rep = verify_project_tools(dir.path(), None, None, &cfg).expect("verify BoxU64");
+        assert!(
+            rep.passed,
+            "correct stateful generic handler Put<U64> MUST pass: {rep:?}"
+        );
+        assert_eq!(rep.passed_laws, 1);
+        assert_eq!(rep.refuted_laws, 0);
+    }
+
+    #[test]
+    fn vacuity_mutants_are_not_credited_to_already_failing_laws() {
+        let src = r"
+pub effect P {
+    fn ok(x: U64) -> Bool;
+    law bad: forall x: U64. false;
+}
+
+fn do_ok(x: U64) -> Bool { x == 0 }
+
+pub machine BadHandler : P {
+    rule ok = do_ok;
+}
+";
+        let dir = write_tool_project("vacuity_fail_law", src);
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core],
+            cases: 8,
+            run_vacuity_mutants: true,
+            ..ToolVerifyConfig::default()
+        };
+        let rep =
+            verify_project_tools(dir.path(), None, None, &cfg).expect("verify vacuity_fail_law");
+        assert!(!rep.passed);
+        let h = &rep.handlers[0];
+        assert!(h.vacuity_mutants_total >= 2, "expected const_true/const_false mutants: {h:?}");
+        assert_eq!(
+            h.vacuity_mutants_killed, 0,
+            "failing law P::bad MUST NOT credit mutant kills: {h:?}"
+        );
+    }
+
+    #[test]
+    fn generic_handler_machine_reports_not_run_never_zero_of_zero_pass() {
+        let src = r"
+pub effect Echo<T> {
+    fn echo(x: T) -> T;
+    law id_law: forall x: T. echo(x) == x;
+}
+
+pub machine GenericEcho<T> : Echo<T> {
+    rule echo(x: T) -> T {} where { x }
+}
+";
+        let dir = write_tool_project("generic_handler", src);
+        let cfg = ToolVerifyConfig {
+            backends: vec![ToolVerifyBackend::Core, ToolVerifyBackend::Native],
+            cases: 8,
+            ..ToolVerifyConfig::default()
+        };
+        let rep =
+            verify_project_tools(dir.path(), None, None, &cfg).expect("verify generic_handler");
+        assert!(!rep.passed, "generic handler MUST NOT report 0/0 PASS: {rep:?}");
+        assert_eq!(rep.total_laws, 1, "expected 1 NotRun law row: {rep:?}");
+        assert_eq!(rep.passed_laws, 0);
+        assert_eq!(rep.refuted_laws, 0);
+        let row = &rep.handlers[0].laws[0];
+        assert!(!row.passed);
+        assert!(
+            matches!(
+                row.backends.get("core"),
+                Some(ToolEvidenceBadge::NotRun { reason }) if reason.contains("concrete instantiation")
+            ),
+            "expected NotRun badge for generic handler: {row:?}"
         );
     }
 }
