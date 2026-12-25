@@ -22,8 +22,7 @@ use serde_json::{Map as JsonMap, Value, json};
 use crate::CliError;
 use crate::inspect_cmd::{
     self, InspectArgs, LoadedSpecEngine, check_path_confined, collect_dep_manifest_bytes_confined,
-    collect_tool_module_files_and_digest, load_spec_engine_with_sandbox_confined,
-    read_bounded_bytes,
+    collect_tool_sources_confined, load_spec_engine_with_options_confined, read_bounded_bytes,
 };
 use crate::lsp_cmd::{IdeSandbox, read_bounded_line, validate_ide_sandbox};
 
@@ -61,6 +60,9 @@ pub struct McpArgs {
     /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
     #[arg(long)]
     pub grammar: Option<String>,
+    /// Explicit `[tools]` `IdeCore` handler name (`<Handler>` or `<tool>::<Handler>`) when `--spec` exports multiple `IdeCore` handlers.
+    #[arg(long)]
+    pub handler: Option<String>,
     /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
     #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
     pub sandbox: IdeSandbox,
@@ -88,6 +90,11 @@ pub fn run_mcp(args: &McpArgs) -> Result<(), CliError> {
     if args.spec.is_none() && args.grammar.is_some() {
         return Err(CliError::InvalidArgument(
             "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
+        ));
+    }
+    if args.spec.is_none() && args.handler.is_some() {
+        return Err(CliError::InvalidArgument(
+            "`--handler <Name>` requires `--spec <spec>`".to_owned(),
         ));
     }
     validate_ide_sandbox(args.sandbox)?;
@@ -157,6 +164,7 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
         loaded_spec: None,
         custom_tools: Vec::new(),
         custom_tool_files: BTreeMap::new(),
+        pending_notifications: Vec::new(),
     };
 
     loop {
@@ -174,6 +182,9 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
             ReadOutcome::Message(msg) => {
                 if let Some(resp) = session.handle_message(&msg) {
                     write_mcp_message(writer, &resp)?;
+                }
+                for notif in session.drain_notifications() {
+                    write_mcp_message(writer, &notif)?;
                 }
             }
         }
@@ -252,9 +263,13 @@ struct McpSession<'a> {
     loaded_spec: Option<LoadedSpecEngine>,
     custom_tools: Vec<DynamicMcpTool>,
     custom_tool_files: WatchedToolFiles,
+    pending_notifications: Vec<Value>,
 }
 
 impl McpSession<'_> {
+    fn drain_notifications(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.pending_notifications)
+    }
     fn handle_message(&mut self, msg: &Value) -> Option<Value> {
         if let Value::Array(items) = msg {
             if self.initialized && self.protocol_version >= STRUCTURED_CONTENT_MIN_VERSION {
@@ -347,9 +362,10 @@ impl McpSession<'_> {
                 RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
             }
         };
-        let loaded = load_spec_engine_with_sandbox_confined(
+        let loaded = load_spec_engine_with_options_confined(
             spec_path,
             self.args.grammar.as_deref(),
+            self.args.handler.as_deref(),
             self.args.sandbox,
             self.args.wasm_fuel,
             self.args.wasm_max_memory_bytes,
@@ -404,7 +420,7 @@ impl McpSession<'_> {
         Ok(json!({
             "protocolVersion": self.protocol_version,
             "capabilities": {
-                "tools": { "listChanged": false }
+                "tools": { "listChanged": true }
             },
             "serverInfo": {
                 "name": "kayo-mcp",
@@ -462,6 +478,11 @@ impl McpSession<'_> {
             validate_tool_arguments(name, arguments)?;
             self.verify_spec_pin(arguments)?;
             let inspect_args = self.build_inspect_args(name, arguments)?;
+            if let Some(loaded) = self.loaded_spec.as_mut() {
+                loaded
+                    .reset_stateful_engine()
+                    .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
+            }
 
             return match inspect_cmd::inspect_report_json_with_loaded(
                 &inspect_args,
@@ -627,10 +648,23 @@ impl McpSession<'_> {
             })));
         }
 
+        let tools_changed = self.custom_tools.len() != bundle.custom_tools.len()
+            || self
+                .custom_tools
+                .iter()
+                .zip(&bundle.custom_tools)
+                .any(|(old, new)| old.mcp_name != new.mcp_name || old.schema != new.schema);
+
         self.pinned_digest = Some(bundle.spec_digest);
         self.loaded_spec = Some(bundle.loaded);
         self.custom_tools = bundle.custom_tools;
         self.custom_tool_files = bundle.custom_tool_files;
+        if tools_changed {
+            self.pending_notifications.push(json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed",
+            }));
+        }
         Ok(())
     }
 
@@ -691,6 +725,7 @@ impl McpSession<'_> {
     ) -> Result<InspectArgs, RpcError> {
         let spec = self.args.spec.clone();
         let grammar = self.args.grammar.clone();
+        let handler = self.args.handler.clone();
         let sandbox = self.args.sandbox;
         let wasm_fuel = self.args.wasm_fuel;
         let wasm_max_memory_bytes = self.args.wasm_max_memory_bytes;
@@ -704,6 +739,7 @@ impl McpSession<'_> {
                 capabilities: true,
                 spec,
                 grammar,
+                handler,
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
@@ -730,6 +766,7 @@ impl McpSession<'_> {
                     rlimit: bounded_rlimit,
                     spec,
                     grammar,
+                    handler,
                     sandbox,
                     wasm_fuel,
                     wasm_max_memory_bytes,
@@ -742,6 +779,7 @@ impl McpSession<'_> {
                 symbol: Some(req_str(arguments, "symbol")?.to_owned()),
                 spec,
                 grammar,
+                handler,
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
@@ -755,6 +793,7 @@ impl McpSession<'_> {
                 query: Some(req_str(arguments, "query")?.to_owned()),
                 spec,
                 grammar,
+                handler,
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
@@ -769,6 +808,7 @@ impl McpSession<'_> {
                 rlimit: Some(parse_bounded_rlimit(arguments)?),
                 spec,
                 grammar,
+                handler,
                 sandbox,
                 wasm_fuel,
                 wasm_max_memory_bytes,
@@ -797,6 +837,7 @@ impl McpSession<'_> {
                     corpus: Some(self.confine_path(req_path(arguments, "corpus")?)?),
                     spec: effective_spec,
                     grammar,
+                    handler,
                     sandbox,
                     wasm_fuel,
                     wasm_max_memory_bytes,
@@ -850,7 +891,7 @@ fn compute_effective_spec_digest(
     custom_tools: &[DynamicMcpTool],
     custom_tool_files: &BTreeMap<PathBuf, [u8; 32]>,
 ) -> String {
-    if custom_tools.is_empty() {
+    if custom_tools.is_empty() && custom_tool_files.is_empty() {
         return base_digest.to_owned();
     }
     let mut hasher = blake3::Hasher::new();
@@ -865,6 +906,18 @@ fn compute_effective_spec_digest(
         hasher.update(t.mcp_name.as_bytes());
     }
     hasher.finalize().to_hex().to_string()
+}
+
+fn disambiguation_suffix(tool: &str, handler: &str, rule: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-mcp:tool-disambig:v1\0");
+    hasher.update(tool.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(handler.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(rule.as_bytes());
+    let hex = hasher.finalize().to_hex();
+    hex[..8].to_owned()
 }
 
 fn type_expr_to_json_schema(
@@ -1074,9 +1127,14 @@ fn discover_custom_mcp_tools_confined(
 
     for (tool_name, tool_entry_path) in manifest.tool_entries() {
         check_path_confined(&tool_entry_path, confined_root)?;
+        let sources = collect_tool_sources_confined(&tool_entry_path, confined_root)?;
+        watched_files.extend(sources.module_files.clone());
+        for (dep_path, bytes) in &sources.dep_manifests {
+            watched_files.insert(dep_path.clone(), *blake3::hash(bytes).as_bytes());
+        }
         let (program, core) = load_and_elaborate_with_mode_confined(
             &tool_entry_path,
-            &BTreeMap::new(),
+            &sources.pinned,
             confined_root,
             LoadMode::Tool,
         )
@@ -1088,7 +1146,6 @@ fn discover_custom_mcp_tools_confined(
         })?;
         let core = Arc::new(core);
         let handlers = extract_tool_handlers(&tool_name, &program, &core);
-        let mut entry_has_custom = false;
 
         for info in handlers {
             let custom_effects: Vec<EffectContractId> = info
@@ -1100,7 +1157,6 @@ fn discover_custom_mcp_tools_confined(
             if custom_effects.is_empty() {
                 continue;
             }
-            entry_has_custom = true;
 
             let custom_eff_names: BTreeSet<&str> =
                 custom_effects.iter().map(|e| e.effect.as_str()).collect();
@@ -1136,20 +1192,10 @@ fn discover_custom_mcp_tools_confined(
                 ));
             }
         }
-
-        if entry_has_custom {
-            let (_, mod_files, _) = collect_tool_module_files_and_digest(
-                &manifest,
-                &tool_entry_path,
-                &program,
-                confined_root,
-            );
-            watched_files.extend(mod_files);
-        }
     }
 
     if raw_entries.is_empty() {
-        return Ok((Vec::new(), BTreeMap::new()));
+        return Ok((Vec::new(), watched_files));
     }
 
     let mut base_name_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -1158,19 +1204,53 @@ fn discover_custom_mcp_tools_confined(
         *base_name_counts.entry(base).or_insert(0) += 1;
     }
 
+    let candidates: Vec<String> = raw_entries
+        .iter()
+        .map(|(src_h, discovered, _, rule)| {
+            let base = sanitize_mcp_tool_name(&format!("tool__{src_h}__{}", rule.name));
+            if base_name_counts.get(&base).copied().unwrap_or(0) > 1 {
+                sanitize_mcp_tool_name(&format!(
+                    "tool__{}__{src_h}__{}",
+                    discovered.info.tool, rule.name
+                ))
+            } else {
+                base
+            }
+        })
+        .collect();
+    let mut candidate_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for cand in &candidates {
+        *candidate_counts.entry(cand.clone()).or_insert(0) += 1;
+    }
+
     let mut tools = Vec::with_capacity(raw_entries.len());
-    for (src_h, discovered, custom_effects, rule) in raw_entries {
-        let base = sanitize_mcp_tool_name(&format!("tool__{src_h}__{}", rule.name));
-        let mcp_name = if base_name_counts.get(&base).copied().unwrap_or(0) > 1 {
-            sanitize_mcp_tool_name(&format!(
-                "tool__{}__{src_h}__{}",
-                discovered.info.tool, rule.name
-            ))
+    for ((src_h, discovered, custom_effects, rule), cand) in raw_entries.into_iter().zip(candidates)
+    {
+        let mcp_name = if candidate_counts.get(cand.as_str()).copied().unwrap_or(0) > 1 {
+            let suffix = disambiguation_suffix(
+                &discovered.info.tool,
+                &discovered.info.handler,
+                &rule.name,
+            );
+            format!("{cand}__{suffix}")
         } else {
-            base
+            cand
         };
-        let eff_refs: Vec<&EffectContractId> = custom_effects.iter().collect();
         let stateless = discovered.info.stateless;
+        for (pname, _) in &rule.params {
+            let is_reserved = pname == "expected_spec_digest"
+                || pname == "allow_reload"
+                || (!stateless && pname == "tapes");
+            if is_reserved {
+                return Err(CliError::InvalidArgument(format!(
+                    "spec `{}`: dynamic MCP tool `{mcp_name}` (`{}::{}`) has parameter `{pname}` which collides with reserved MCP meta-parameter `{pname}`; rename the rule parameter",
+                    spec_path.display(),
+                    discovered.info.handler,
+                    rule.name,
+                )));
+            }
+        }
+        let eff_refs: Vec<&EffectContractId> = custom_effects.iter().collect();
         let (schema, params) = build_dynamic_tool_schema(
             &mcp_name,
             &src_h,
@@ -1756,11 +1836,584 @@ mod tests {
             loaded_spec: None,
             custom_tools: Vec::new(),
             custom_tool_files: BTreeMap::new(),
+            pending_notifications: Vec::new(),
         };
         let params = json!({"protocolVersion": "2024-11-05"});
         assert!(session.handle_initialize(Some(&params)).is_err());
         assert_eq!(session.protocol_version, "2025-06-18");
         assert_eq!(session.pinned_digest.as_deref(), Some("pinned"));
         assert!(session.initialized);
+    }
+
+    fn run_live_session<F>(args: &McpArgs, steps: F)
+    where
+        F: FnOnce(&mut McpSession<'_>),
+    {
+        let mut session = McpSession {
+            args,
+            workspace_root: None,
+            pinned_spec_confined_root: None,
+            initialized: false,
+            protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
+            pinned_digest: None,
+            loaded_spec: None,
+            custom_tools: Vec::new(),
+            custom_tool_files: BTreeMap::new(),
+            pending_notifications: Vec::new(),
+        };
+        steps(&mut session);
+    }
+
+    #[test]
+    fn mcp_drift_detects_shadowed_crate_import_vendored_kayo_ide_and_nested_tools_manifest() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // Case 1: Shadowed `import crate::helper` when unrelated `tools/helper.kayo` exists.
+        let p1 = tmp.path().join("shadow_crate");
+        fs::create_dir_all(p1.join("src")).expect("mkdir src");
+        fs::create_dir_all(p1.join("tools")).expect("mkdir tools");
+        fs::write(
+            p1.join("kayo.toml"),
+            "[package]\nname = \"shadow-crate\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\naudit = \"tools/audit.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(p1.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main.kayo");
+        fs::write(
+            p1.join("src/helper.kayo"),
+            "pub fn tag() -> Str { \"FROM_SRC_V1\" }\n",
+        )
+        .expect("write src/helper.kayo");
+        fs::write(
+            p1.join("tools/helper.kayo"),
+            "pub fn tag() -> Str { \"UNRELATED_TOOLS_FILE\" }\n",
+        )
+        .expect("write tools/helper.kayo");
+        fs::write(
+            p1.join("tools/audit.kayo"),
+            "import crate::helper::{tag};\n\
+             pub effect Ping { fn go(x: Str) -> Str; }\n\
+             fn run_go(x: Str) -> Str { tag() ++ \":\" ++ x }\n\
+             pub machine A : Ping { rule go = run_go; }\n",
+        )
+        .expect("write tools/audit.kayo");
+
+        let args1 = McpArgs {
+            spec: Some(p1.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args1, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}))
+                .expect("init");
+            assert!(init.get("error").is_none(), "{init}");
+            let r1 = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tool__A__go","arguments":{"x":"hi"}}}))
+                .expect("call 1");
+            assert_eq!(r1["result"]["structuredContent"]["result"], json!("FROM_SRC_V1:hi"));
+
+            // Edit `src/helper.kayo` (the actually-loaded shadowed crate module).
+            fs::write(
+                p1.join("src/helper.kayo"),
+                "pub fn tag() -> Str { \"FROM_SRC_V2\" }\n",
+            )
+            .expect("edit src/helper.kayo");
+
+            let drifted_tool = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tool__A__go","arguments":{"x":"hi"}}}))
+                .expect("drifted tool");
+            assert_eq!(
+                drifted_tool["error"]["code"],
+                json!(MCP_SPEC_DRIFT_ERROR),
+                "editing shadowed src/helper.kayo must trigger -32001 on tool__A__go: {drifted_tool}"
+            );
+            let drifted_caps = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kayo_capabilities","arguments":{}}}))
+                .expect("drifted caps");
+            assert_eq!(
+                drifted_caps["error"]["code"],
+                json!(MCP_SPEC_DRIFT_ERROR),
+                "editing shadowed src/helper.kayo must trigger -32001 on kayo_capabilities: {drifted_caps}"
+            );
+
+            let reloaded = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tool__A__go","arguments":{"x":"hi","allow_reload":true}}}))
+                .expect("reloaded");
+            assert_eq!(
+                reloaded["result"]["structuredContent"]["result"],
+                json!("FROM_SRC_V2:hi"),
+                "{reloaded}"
+            );
+        });
+
+        // Case 2: Vendored `[dev-dependencies] kayo-ide` overrides embedded virtual package.
+        let p2 = tmp.path().join("vendor_kayo_ide");
+        let v_ide = p2.join("vendor_ide");
+        let app2 = p2.join("app");
+        fs::create_dir_all(&v_ide).expect("mkdir vendor_ide");
+        fs::create_dir_all(app2.join("src")).expect("mkdir src");
+        fs::create_dir_all(app2.join("tools")).expect("mkdir tools");
+        fs::write(
+            v_ide.join("kayo.toml"),
+            "[package]\nname = \"kayo-ide\"\nversion = \"0.1.0\"\nentry = \"ide.kayo\"\n",
+        )
+        .expect("write vendor kayo.toml");
+        let base_ide_src = "pub struct IdeDiag { span: Span, message: Str, severity: Str, code: Option<Str>, hint: Option<Str>, uri: Option<Str>, related: List<Str> }\n\
+             pub struct IdeSymbol { name: Str, kind: Str, span: Span, selection_span: Span }\n\
+             pub struct IdeRef { use_span: Span, def_span: Span, use_uri: Option<Str>, def_uri: Option<Str>, name: Option<Str>, kind: Option<Str> }\n\
+             pub effect IdeCore {\n\
+                 fn diag(files: List<(Str, Str)>) -> List<IdeDiag>;\n\
+                 fn symbols(files: List<(Str, Str)>) -> List<IdeSymbol>;\n\
+                 fn refs(files: List<(Str, Str)>) -> List<IdeRef>;\n\
+             }\n\
+             pub fn vendor_tag() -> Str { \"VENDOR_V1\" }\n";
+        fs::write(v_ide.join("ide.kayo"), base_ide_src).expect("write vendor ide.kayo");
+        fs::write(
+            app2.join("kayo.toml"),
+            "[package]\nname = \"app-vendor-ide\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [dev-dependencies]\nkayo-ide = { path = \"../vendor_ide\" }\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write app2 kayo.toml");
+        fs::write(app2.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            app2.join("tools/ide.kayo"),
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol, vendor_tag};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> {\n\
+                 [new IdeDiag { span: span_of(files), message: vendor_tag(), severity: \"warning\", code: Option::None, hint: Option::None, uri: Option::None, related: [] }]\n\
+             }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             pub machine V : IdeCore { rule diag = d; rule symbols = s; rule refs = r; }\n",
+        )
+        .expect("write tools/ide.kayo");
+
+        let args2 = McpArgs {
+            spec: Some(app2.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args2, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}))
+                .expect("init2");
+            assert!(init.get("error").is_none(), "{init}");
+            fs::write(
+                v_ide.join("ide.kayo"),
+                base_ide_src.replace("VENDOR_V1", "VENDOR_V2"),
+            )
+            .expect("edit vendored kayo-ide");
+            let drifted = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kayo_capabilities","arguments":{}}}))
+                .expect("drifted vendor ide");
+            assert_eq!(
+                drifted["error"]["code"],
+                json!(MCP_SPEC_DRIFT_ERROR),
+                "editing vendored kayo-ide must trigger -32001 drift: {drifted}"
+            );
+        });
+
+        // Case 3: Nested `tools/kayo.toml` with its own `[dependencies]`.
+        let p3 = tmp.path().join("nested_tools");
+        let sub_dep = p3.join("sub_dep");
+        let app3 = p3.join("app");
+        fs::create_dir_all(&sub_dep).expect("mkdir sub_dep");
+        fs::create_dir_all(app3.join("src")).expect("mkdir src");
+        fs::create_dir_all(app3.join("tools")).expect("mkdir tools");
+        fs::write(
+            sub_dep.join("kayo.toml"),
+            "[package]\nname = \"sub_dep\"\nversion = \"0.1.0\"\nentry = \"lib.kayo\"\n",
+        )
+        .expect("write sub_dep kayo.toml");
+        fs::write(sub_dep.join("lib.kayo"), "pub fn sub_tag() -> Str { \"NESTED_V1\" }\n")
+            .expect("write sub_dep/lib.kayo");
+        fs::write(
+            app3.join("kayo.toml"),
+            "[package]\nname = \"app-nested\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\naudit = \"tools/audit.kayo\"\n",
+        )
+        .expect("write app3 kayo.toml");
+        fs::write(app3.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            app3.join("tools/kayo.toml"),
+            "[package]\nname = \"tools-pkg\"\nversion = \"0.1.0\"\nentry = \"audit.kayo\"\n\n\
+             [dependencies]\nsub_dep = { path = \"../../sub_dep\" }\n",
+        )
+        .expect("write nested tools/kayo.toml");
+        fs::write(
+            app3.join("tools/audit.kayo"),
+            "import sub_dep::lib::{sub_tag};\n\
+             pub effect NestedEff { fn go(x: Str) -> Str; }\n\
+             fn run_go(x: Str) -> Str { sub_tag() ++ \":\" ++ x }\n\
+             pub machine N : NestedEff { rule go = run_go; }\n",
+        )
+        .expect("write tools/audit.kayo");
+
+        let args3 = McpArgs {
+            spec: Some(app3.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args3, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}))
+                .expect("init3");
+            assert!(init.get("error").is_none(), "{init}");
+            let r1 = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tool__N__go","arguments":{"x":"ok"}}}))
+                .expect("call nested 1");
+            assert_eq!(r1["result"]["structuredContent"]["result"], json!("NESTED_V1:ok"));
+
+            fs::write(sub_dep.join("lib.kayo"), "pub fn sub_tag() -> Str { \"NESTED_V2\" }\n")
+                .expect("edit nested dep");
+            let drifted = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tool__N__go","arguments":{"x":"ok"}}}))
+                .expect("drifted nested");
+            assert_eq!(
+                drifted["error"]["code"],
+                json!(MCP_SPEC_DRIFT_ERROR),
+                "editing nested tools/kayo.toml dependency must trigger -32001: {drifted}"
+            );
+            let reloaded = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tool__N__go","arguments":{"x":"ok","allow_reload":true}}}))
+                .expect("reloaded nested");
+            assert_eq!(
+                reloaded["result"]["structuredContent"]["result"],
+                json!("NESTED_V2:ok"),
+                "{reloaded}"
+            );
+        });
+    }
+
+    #[test]
+    fn mcp_watches_format_only_tools_for_drift_and_emits_list_changed_on_reload() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj = tmp.path().join("fmt_to_audit");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"fmt-to-audit\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nt1 = \"tools/t1.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(proj.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            proj.join("tools/t1.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn f(src: Str) -> Str { src }\n\
+             pub machine FmtOnly : IdeFormatProvider { rule fmt = f; }\n",
+        )
+        .expect("write format-only tool");
+
+        let args = McpArgs {
+            spec: Some(proj.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}))
+                .expect("init");
+            assert_eq!(
+                init["result"]["capabilities"]["tools"]["listChanged"],
+                json!(true),
+                "initialize must advertise tools.listChanged = true: {init}"
+            );
+            let list1 = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+                .expect("list1");
+            assert_eq!(list1["result"]["tools"].as_array().map(Vec::len), Some(6));
+
+            // Replace format-only tool with a custom Audit tool!
+            fs::write(
+                proj.join("tools/t1.kayo"),
+                "pub effect Audit { fn check(x: Str) -> Str; }\n\
+                 fn do_check(x: Str) -> Str { \"AUDITED:\" ++ x }\n\
+                 pub machine Aud : Audit { rule check = do_check; }\n",
+            )
+            .expect("replace tool with Audit");
+
+            let drifted = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kayo_capabilities","arguments":{}}}))
+                .expect("drifted");
+            assert_eq!(
+                drifted["error"]["code"],
+                json!(MCP_SPEC_DRIFT_ERROR),
+                "replacing a format-only tool with an Audit tool must trigger -32001: {drifted}"
+            );
+
+            let reloaded = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kayo_capabilities","arguments":{"allow_reload":true}}}))
+                .expect("reloaded");
+            assert!(reloaded.get("error").is_none(), "{reloaded}");
+            let notifs = sess.drain_notifications();
+            assert!(
+                notifs
+                    .iter()
+                    .any(|n| n.get("method") == Some(&json!("notifications/tools/list_changed"))),
+                "reload that changes tool list must emit notifications/tools/list_changed: {notifs:?}"
+            );
+            let list2 = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":5,"method":"tools/list"}))
+                .expect("list2");
+            let names: Vec<&str> = list2["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .map(|t| t["name"].as_str().expect("name"))
+                .collect();
+            assert!(
+                names.contains(&"tool__Aud__check"),
+                "new Audit tool must appear after reload: {names:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn mcp_handler_flag_selects_between_two_ide_core_handlers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj = tmp.path().join("two_ide");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"two-ide-mcp\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(proj.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            proj.join("tools/ide.kayo"),
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};\n\
+             fn d1(files: List<(Str, Str)>) -> List<IdeDiag> {\n\
+                 [new IdeDiag { span: span_of(files), message: \"from-I1\", severity: \"warning\", code: Option::None, hint: Option::None, uri: Option::None, related: [] }]\n\
+             }\n\
+             fn d2(files: List<(Str, Str)>) -> List<IdeDiag> {\n\
+                 [new IdeDiag { span: span_of(files), message: \"from-I2\", severity: \"warning\", code: Option::None, hint: Option::None, uri: Option::None, related: [] }]\n\
+             }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             pub machine I1 : IdeCore { rule diag = d1; rule symbols = s; rule refs = r; }\n\
+             pub machine I2 : IdeCore { rule diag = d2; rule symbols = s; rule refs = r; }\n",
+        )
+        .expect("write tools/ide.kayo");
+        let sample = proj.join("a.x");
+        fs::write(&sample, "hello").expect("write sample");
+
+        let no_handler_args = McpArgs {
+            spec: Some(proj.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        let init_err = run_session(
+            &format!("{}\n", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})),
+            &no_handler_args,
+        );
+        assert!(
+            init_err[0]["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("--handler")),
+            "expected --handler hint on ambiguous MCP initialize: {init_err:?}"
+        );
+
+        let with_handler_args = McpArgs {
+            spec: Some(proj.join("kayo.toml")),
+            handler: Some("I2".to_owned()),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        let wire = format!(
+            "{}\n{}\n",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kayo_inspect","arguments":{"file":sample.to_str().unwrap(),"diagnostics":true}}}),
+        );
+        let resps = run_session(&wire, &with_handler_args);
+        assert!(resps[0].get("error").is_none(), "{resps:?}");
+        assert_eq!(
+            resps[1]["result"]["structuredContent"]["diagnostics"][0]["message"],
+            json!("from-I2"),
+            "{resps:?}"
+        );
+    }
+
+    #[test]
+    fn mcp_resets_stateful_ide_core_state_between_requests() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj = tmp.path().join("stateful_mcp");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"stateful-mcp\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(proj.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            proj.join("tools/ide.kayo"),
+            "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};\n\
+             pub machine SeenIde : IdeCore {\n\
+                 tapes { seen: U64 }\n\
+                 rule diag(files: List<(Str, Str)>) -> List<IdeDiag> {\n\
+                     seen: n => n + 1,\n\
+                 } where {\n\
+                     if seen > 0 {\n\
+                         [new IdeDiag {\n\
+                             span: span_of(files),\n\
+                             message: \"seen-before\",\n\
+                             severity: \"error\",\n\
+                             code: Option::Some(\"LEAK\"),\n\
+                             hint: Option::None,\n\
+                             uri: Option::None,\n\
+                             related: [],\n\
+                         }]\n\
+                     } else {\n\
+                         []\n\
+                     }\n\
+                 }\n\
+                 rule symbols(files: List<(Str, Str)>) -> List<IdeSymbol> { seen: n => n } where { [] }\n\
+                 rule refs(files: List<(Str, Str)>) -> List<IdeRef> { seen: n => n } where { [] }\n\
+             }\n",
+        )
+        .expect("write stateful tools/ide.kayo");
+        let file_a = proj.join("a.x");
+        let file_b = proj.join("b.x");
+        fs::write(&file_a, "alpha").expect("write a.x");
+        fs::write(&file_b, "beta").expect("write b.x");
+
+        let args = McpArgs {
+            spec: Some(proj.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        let wire = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kayo_inspect","arguments":{"file":file_a.to_str().unwrap(),"diagnostics":true}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kayo_inspect","arguments":{"file":file_a.to_str().unwrap(),"diagnostics":true}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kayo_inspect","arguments":{"file":file_b.to_str().unwrap(),"diagnostics":true}}}),
+        );
+        let resps = run_session(&wire, &args);
+        assert_eq!(resps.len(), 4, "{resps:?}");
+        for id_idx in 1..=3 {
+            assert_eq!(
+                resps[id_idx]["result"]["structuredContent"]["diagnostics"],
+                json!([]),
+                "request {} must start with fresh stateful IdeCore state (zero leakage): {}",
+                id_idx + 1,
+                resps[id_idx]
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_disambiguates_sanitized_tool_name_collisions_and_rejects_reserved_meta_params() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // 1. Two tools `"a.b"` and `"a_b"` exporting identical `A::go` get distinct suffixed names.
+        let p_col = tmp.path().join("collide");
+        fs::create_dir_all(p_col.join("src")).expect("mkdir src");
+        fs::create_dir_all(p_col.join("tools")).expect("mkdir tools");
+        fs::write(
+            p_col.join("kayo.toml"),
+            "[package]\nname = \"collide\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\n\"a.b\" = \"tools/dot.kayo\"\na_b = \"tools/under.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(p_col.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            p_col.join("tools/dot.kayo"),
+            "pub effect Ping { fn go(x: Str) -> Str; }\n\
+             fn run_dot(x: Str) -> Str { \"DOT:\" ++ x }\n\
+             pub machine A : Ping { rule go = run_dot; }\n",
+        )
+        .expect("write dot.kayo");
+        fs::write(
+            p_col.join("tools/under.kayo"),
+            "pub effect Ping { fn go(x: Str) -> Str; }\n\
+             fn run_under(x: Str) -> Str { \"UNDER:\" ++ x }\n\
+             pub machine A : Ping { rule go = run_under; }\n",
+        )
+        .expect("write under.kayo");
+
+        let args_col = McpArgs {
+            spec: Some(p_col.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args_col, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}))
+                .expect("init");
+            assert!(init.get("error").is_none(), "{init}");
+            let list = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+                .expect("list");
+            let dyn_names: Vec<String> = list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .filter(|n| n.starts_with("tool__"))
+                .collect();
+            assert_eq!(dyn_names.len(), 2, "{dyn_names:?}");
+            assert_ne!(
+                dyn_names[0], dyn_names[1],
+                "post-sanitization colliding tools must be disambiguated uniquely: {dyn_names:?}"
+            );
+            let mut results = BTreeSet::new();
+            for (idx, tname) in dyn_names.iter().enumerate() {
+                let r = sess
+                    .handle_message(&json!({"jsonrpc":"2.0","id":idx+10,"method":"tools/call","params":{"name":tname,"arguments":{"x":"v"}}}))
+                    .expect("call colliding tool");
+                let val = r["result"]["structuredContent"]["result"]
+                    .as_str()
+                    .expect("string result")
+                    .to_owned();
+                results.insert(val);
+            }
+            assert_eq!(
+                results,
+                BTreeSet::from(["DOT:v".to_owned(), "UNDER:v".to_owned()]),
+                "both disambiguated tools must route to their own handlers"
+            );
+        });
+
+        // 2. Reserved MCP meta-parameter name (`allow_reload`) is cleanly refused at discovery.
+        let p_res = tmp.path().join("reserved_param");
+        fs::create_dir_all(p_res.join("src")).expect("mkdir src");
+        fs::create_dir_all(p_res.join("tools")).expect("mkdir tools");
+        fs::write(
+            p_res.join("kayo.toml"),
+            "[package]\nname = \"reserved-param\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nbad = \"tools/bad.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(p_res.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            p_res.join("tools/bad.kayo"),
+            "pub effect BadParam { fn go(allow_reload: Str) -> Str; }\n\
+             fn run_bad(allow_reload: Str) -> Str { allow_reload }\n\
+             pub machine B : BadParam { rule go = run_bad; }\n",
+        )
+        .expect("write bad.kayo");
+
+        let args_res = McpArgs {
+            spec: Some(p_res.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        let resps = run_session(
+            &format!("{}\n", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})),
+            &args_res,
+        );
+        assert!(
+            resps[0]["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("allow_reload") && m.contains("reserved")),
+            "expected clean refusal for reserved MCP meta-parameter: {resps:?}"
+        );
     }
 }

@@ -15,16 +15,17 @@ use serde::Serialize;
 
 use crate::CliError;
 use crate::inspect_cmd::{
-    LoadedSpecEngine, load_spec_engine_with_sandbox_confined, read_bounded_bytes,
+    LoadedSpecEngine, load_spec_engine_with_options_confined, read_bounded_bytes,
 };
 use crate::lsp_cmd::IdeSandbox;
 
 /// Maximum number of files allowed in a `--corpus` directory walk.
 pub(crate) const MAX_CORPUS_FILES: usize = 10_000;
 
-/// Options controlling sandbox, grammar, and optional pre-loaded candidate engine for `--diff-spec`.
+/// Options controlling sandbox, grammar, handler, and optional pre-loaded candidate engine for `--diff-spec`.
 pub(crate) struct DiffSpecOptions<'a> {
     pub(crate) grammar: Option<&'a str>,
+    pub(crate) handler: Option<&'a str>,
     pub(crate) sandbox: IdeSandbox,
     pub(crate) wasm_fuel: Option<u64>,
     pub(crate) wasm_max_memory_bytes: Option<usize>,
@@ -145,6 +146,7 @@ pub fn run_diff_spec(
         corpus,
         DiffSpecOptions {
             grammar,
+            handler: None,
             sandbox: IdeSandbox::Native,
             wasm_fuel: None,
             wasm_max_memory_bytes: None,
@@ -156,15 +158,20 @@ pub fn run_diff_spec(
 
 /// Compares `old_spec` against `new_spec` across `corpus` with explicit sandbox settings and an
 /// optional already-loaded candidate [`LoadedSpecEngine`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "corpus differential loop loads both specs, resets stateful engines per file, and aggregates deltas"
+)]
 pub(crate) fn run_diff_spec_with_options(
     old_spec: &Path,
     new_spec: &Path,
     corpus: &Path,
     options: DiffSpecOptions<'_>,
 ) -> Result<DiffSpecReport, CliError> {
-    let mut old_loaded = load_spec_engine_with_sandbox_confined(
+    let mut old_loaded = load_spec_engine_with_options_confined(
         old_spec,
         options.grammar,
+        options.handler,
         options.sandbox,
         options.wasm_fuel,
         options.wasm_max_memory_bytes,
@@ -174,9 +181,10 @@ pub(crate) fn run_diff_spec_with_options(
     let new_loaded = if let Some(cached) = options.new_loaded {
         cached
     } else {
-        owned_new = load_spec_engine_with_sandbox_confined(
+        owned_new = load_spec_engine_with_options_confined(
             new_spec,
             options.grammar,
+            options.handler,
             options.sandbox,
             options.wasm_fuel,
             options.wasm_max_memory_bytes,
@@ -198,6 +206,8 @@ pub(crate) fn run_diff_spec_with_options(
         };
         let uri = file_uri_from_path(Path::new(&rel_path));
 
+        old_loaded.reset_stateful_engine()?;
+        new_loaded.reset_stateful_engine()?;
         let old_cap = capture_file(&mut old_loaded.engine, &uri, &src);
         let new_cap = capture_file(&mut new_loaded.engine, &uri, &src);
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use clap::Args;
 use kayo_dsl::lang::cache::ArtifactCache;
+use kayo_dsl::lang::core_eval::NormativeLimits;
 use kayo_dsl::lang::core_ir::{CoreProgram, DeclNamespace};
 use kayo_dsl::lang::ide::{
     CancelToken, CompletionCandidate, GenericDslEngine, IdeCapabilities, IdeCodeLens,
@@ -20,6 +21,8 @@ use kayo_dsl::lang::ide::{
 use kayo_dsl::lang::ide_native::NativeIdeProvider;
 use kayo_dsl::lang::ide_provider::CoreEvalIdeProvider;
 use kayo_dsl::lang::ide_verify::CachedVerifyOverlayProvider;
+use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
+use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::CliError;
@@ -123,7 +126,7 @@ fn hook_names_stateful_machine_rule(core: &CoreProgram, raw_name: &str) -> bool 
     false
 }
 
-fn ide_spec_uses_stateful_machine_rule(
+pub(crate) fn ide_spec_uses_stateful_machine_rule(
     core: &CoreProgram,
     ide_spec: &kayo_dsl::lang::manifest::IdeManifestSpec,
 ) -> bool {
@@ -282,9 +285,14 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
         args.wasm_fuel,
         args.wasm_max_memory_bytes,
     )?;
-    let (generic, generic_verify, generic_format_fn) = match loaded {
-        Some(l) => (Some(l.engine), Some(l.verify), l.ide_format_fn),
-        None => (None, None, None),
+    let (generic, generic_verify, generic_format_fn, generic_format_tool) = match loaded {
+        Some(l) => (
+            Some(l.engine),
+            Some(l.verify),
+            l.ide_format_fn,
+            l.ide_format_tool,
+        ),
+        None => (None, None, None, None),
     };
 
     let stdout = io::stdout();
@@ -296,6 +304,7 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
         generic,
         generic_verify,
         generic_format_fn,
+        generic_format_tool,
         watcher,
         args.sandbox,
     )
@@ -377,7 +386,16 @@ fn serve_lsp_loop<R: BufRead + Send, W: Write>(
     writer: &mut W,
     generic: Option<GenericDslEngine>,
 ) -> Result<bool, CliError> {
-    serve_lsp_loop_with_watcher(reader, writer, generic, None, None, None, IdeSandbox::Native)
+    serve_lsp_loop_with_watcher(
+        reader,
+        writer,
+        generic,
+        None,
+        None,
+        None,
+        None,
+        IdeSandbox::Native,
+    )
 }
 
 #[cfg(test)]
@@ -392,15 +410,25 @@ fn serve_lsp_loop_loaded<R: BufRead + Send, W: Write>(
         Some(loaded.engine),
         Some(loaded.verify),
         loaded.ide_format_fn,
+        loaded.ide_format_tool,
         None,
         IdeSandbox::Native,
     )
 }
 
 #[derive(Default)]
+struct DynamicCapSlot {
+    dynamic_registration: bool,
+    advertised: bool,
+}
+
+#[derive(Default)]
 struct RefreshState {
     codelens_refresh_support: bool,
     inlay_hint_refresh_support: bool,
+    formatting: DynamicCapSlot,
+    range_formatting: DynamicCapSlot,
+    formatting_reg_counter: u64,
     next_server_req_id: u64,
 }
 
@@ -439,11 +467,114 @@ impl RefreshState {
             }),
         )
     }
+
+    fn send_dynamic_capability_toggle<W: Write>(
+        &mut self,
+        writer: &mut W,
+        lsp_method: &str,
+        id_prefix: &str,
+        enable: bool,
+    ) -> Result<(), CliError> {
+        let req_id = self.next_id();
+        if enable {
+            self.formatting_reg_counter = self.formatting_reg_counter.saturating_add(1);
+            let registration_id = format!("{id_prefix}-{}", self.formatting_reg_counter);
+            write_lsp_message(
+                writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "client/registerCapability",
+                    "params": {
+                        "registrations": [{
+                            "id": registration_id,
+                            "method": lsp_method,
+                        }]
+                    }
+                }),
+            )
+        } else {
+            let registration_id = format!("{id_prefix}-{}", self.formatting_reg_counter);
+            write_lsp_message(
+                writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "client/unregisterCapability",
+                    "params": {
+                        "unregisterations": [{
+                            "id": registration_id,
+                            "method": lsp_method,
+                        }]
+                    }
+                }),
+            )
+        }
+    }
+
+    fn sync_formatting_capabilities<W: Write>(
+        &mut self,
+        writer: &mut W,
+        has_grammar: bool,
+        has_ide_format: bool,
+    ) -> Result<(), CliError> {
+        let next_fmt = has_grammar || has_ide_format;
+        let next_range_fmt = has_grammar && !has_ide_format;
+        let fmt_changed = next_fmt != self.formatting.advertised;
+        let range_changed = next_range_fmt != self.range_formatting.advertised;
+        if !fmt_changed && !range_changed {
+            return Ok(());
+        }
+
+        let mut need_restart_notice = false;
+        if fmt_changed {
+            if self.formatting.dynamic_registration {
+                self.send_dynamic_capability_toggle(
+                    writer,
+                    "textDocument/formatting",
+                    "kayo-fmt",
+                    next_fmt,
+                )?;
+            } else {
+                need_restart_notice = true;
+            }
+        }
+        if range_changed {
+            if self.range_formatting.dynamic_registration {
+                self.send_dynamic_capability_toggle(
+                    writer,
+                    "textDocument/rangeFormatting",
+                    "kayo-range-fmt",
+                    next_range_fmt,
+                )?;
+            } else {
+                need_restart_notice = true;
+            }
+        }
+        if need_restart_notice {
+            write_lsp_message(
+                writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "window/showMessage",
+                    "params": {
+                        "type": 2,
+                        "message": "kayo lsp --watch-spec: formatting capability changed after spec reload; restart the language server so the client picks up updated formatting capabilities",
+                    }
+                }),
+            )?;
+        }
+
+        self.formatting.advertised = next_fmt;
+        self.range_formatting.advertised = next_range_fmt;
+        Ok(())
+    }
 }
 
 /// Core JSON-RPC 2.0 / LSP 3.17 framing & dispatch loop with cooperative cancellation, rapid
 /// `didChange` preemption, and optional `--watch-spec` hot-reload.
 #[expect(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     clippy::large_stack_frames,
     reason = "complete LSP 3.17 request/notification dispatcher with cooperative cancellation and hot-reload"
@@ -454,6 +585,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
     mut generic: Option<GenericDslEngine>,
     mut generic_verify: Option<Arc<CachedVerifyOverlayProvider>>,
     mut generic_format_fn: Option<String>,
+    mut generic_format_tool: Option<DiscoveredToolHandler>,
     mut watcher: Option<SpecWatcher>,
     sandbox: IdeSandbox,
 ) -> Result<bool, CliError> {
@@ -595,6 +727,7 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                     &mut generic,
                     &mut generic_verify,
                     &mut generic_format_fn,
+                    &mut generic_format_tool,
                     &open_docs,
                     &mut last_published_diags,
                     &mut refresh_state,
@@ -763,10 +896,23 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                 .pointer("/capabilities/workspace/inlayHint/refreshSupport")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
-                            let result = build_initialize_result(
-                                generic.as_ref(),
-                                generic_format_fn.is_some(),
-                            );
+                            refresh_state.formatting.dynamic_registration = params
+                                .pointer("/capabilities/textDocument/formatting/dynamicRegistration")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            refresh_state.range_formatting.dynamic_registration = params
+                                .pointer("/capabilities/textDocument/rangeFormatting/dynamicRegistration")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let has_ide_format =
+                                generic_format_fn.is_some() || generic_format_tool.is_some();
+                            let has_grammar =
+                                generic.as_ref().is_none_or(|g| g.capabilities().has_grammar);
+                            refresh_state.formatting.advertised = has_grammar || has_ide_format;
+                            refresh_state.range_formatting.advertised =
+                                has_grammar && !has_ide_format;
+                            let result =
+                                build_initialize_result(generic.as_ref(), has_ide_format);
                             if let Some(req_id) = &id {
                                 write_lsp_result_or_cancel(writer, req_id, &cancel, &result)?;
                             }
@@ -1219,6 +1365,24 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                                     g.eval_query(fmt_fn, &[Value::String(src.to_owned())])
                                         .ok()
                                         .and_then(|v| v.as_str().map(str::to_owned))
+                                        .filter(|out| src.is_empty() || !out.is_empty())
+                                } else if let Some(fmt_tool) = &generic_format_tool {
+                                    let tool_sandbox = match sandbox {
+                                        IdeSandbox::Core => ToolSandbox::Core,
+                                        IdeSandbox::Wasm => ToolSandbox::Wasm,
+                                        IdeSandbox::Native => ToolSandbox::Auto,
+                                    };
+                                    call_tool_rule(
+                                        fmt_tool,
+                                        "fmt",
+                                        &json!([src]),
+                                        None,
+                                        tool_sandbox,
+                                        NormativeLimits::DEFAULT,
+                                    )
+                                    .ok()
+                                    .and_then(|o| o.result.as_str().map(str::to_owned))
+                                    .filter(|out| src.is_empty() || !out.is_empty())
                                 } else {
                                     g.format_document(uri).ok()
                                 };
@@ -1246,7 +1410,11 @@ fn serve_lsp_loop_with_watcher<R: BufRead + Send, W: Write>(
                             .pointer("/textDocument/uri")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        let src_text = if let Some(g) = &generic {
+                        let has_ide_format =
+                            generic_format_fn.is_some() || generic_format_tool.is_some();
+                        let src_text = if has_ide_format {
+                            None
+                        } else if let Some(g) = &generic {
                             g.source_text(uri)
                         } else {
                             workspace.snapshot(uri).map(|s| s.text.as_str())
@@ -1460,7 +1628,7 @@ fn build_initialize_result(generic: Option<&GenericDslEngine>, has_ide_format: b
         );
         map.insert(
             "documentRangeFormattingProvider".to_owned(),
-            json!(c.has_grammar),
+            json!(c.has_grammar && !has_ide_format),
         );
         map.insert("codeActionProvider".to_owned(), code_action);
         map.insert(
@@ -1671,6 +1839,7 @@ fn handle_spec_watcher_poll<W: Write>(
     generic: &mut Option<GenericDslEngine>,
     generic_verify: &mut Option<Arc<CachedVerifyOverlayProvider>>,
     generic_format_fn: &mut Option<String>,
+    generic_format_tool: &mut Option<DiscoveredToolHandler>,
     open_docs: &BTreeMap<String, String>,
     last_published_diags: &mut BTreeMap<String, Vec<IdeDiagnostic>>,
     refresh_state: &mut RefreshState,
@@ -1693,14 +1862,18 @@ fn handle_spec_watcher_poll<W: Write>(
             engine: mut next_engine,
             verify: next_verify,
             ide_format_fn: next_format_fn,
+            ide_format_tool: next_format_tool,
             summary,
         } => {
             for (uri, text) in open_docs {
                 next_engine.update_document(uri, text.clone());
             }
+            let next_has_grammar = next_engine.capabilities().has_grammar;
+            let next_has_format = next_format_fn.is_some() || next_format_tool.is_some();
             *generic = Some(*next_engine);
             *generic_verify = Some(next_verify);
             *generic_format_fn = next_format_fn;
+            *generic_format_tool = next_format_tool.map(|b| *b);
             let empty_ws = WorkspaceEngine::new();
             if let Some(g) = generic.as_ref() {
                 for (uri, text) in open_docs {
@@ -1712,6 +1885,11 @@ fn handle_spec_watcher_poll<W: Write>(
                     last_published_diags.insert(uri.clone(), diags.to_vec());
                 }
             }
+            refresh_state.sync_formatting_capabilities(
+                writer,
+                next_has_grammar,
+                next_has_format,
+            )?;
             refresh_state.send_codelens_refresh(writer)?;
             refresh_state.send_inlay_hint_refresh(writer)?;
             write_log_message(writer, 3, &format!("kayo lsp --watch-spec: {summary}"))?;
@@ -3925,6 +4103,198 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
                 .as_str()
                 .is_some_and(|m| m.contains("stateful") && m.contains("--sandbox core")),
             "expected explicit stateful refusal on native: {pub_diag_n}"
+        );
+    }
+
+    #[test]
+    fn lsp_tool_formatter_disables_range_formatting_and_formats_standalone_tool() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj = tmp.path().join("fmt_range_guard");
+        std::fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        std::fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        std::fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"fmt-range-guard\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"Mini\"\nextensions = [\"mini\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(
+            proj.join("src/main.kayo"),
+            "enum E { Id(Str) }\n\
+             tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Ident: Str = \"[a-z]+\", }\n\
+             grammar Mini: L <-> E {\n\
+                 Ident(x) \";\" <-> E::Id(x);\n\
+             }\n",
+        )
+        .expect("write main.kayo");
+        std::fs::write(
+            proj.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn fmt_mini(src: Str) -> Str {\n\
+                 if Str::starts_with(src, \"TOOL:\") { src } else { \"TOOL:\" ++ src }\n\
+             }\n\
+             pub machine MiniFmt : IdeFormatProvider { rule fmt = fmt_mini; }\n",
+        )
+        .expect("write tools/fmt.kayo");
+
+        let loaded = load_spec_engine_with_sandbox(&proj, None, IdeSandbox::Core, None, None)
+            .expect("load grammar + format-only tool");
+        assert!(loaded.ide_format_tool.is_some());
+
+        let uri = "file:///a.mini";
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"mini","version":1,"text":"a;"}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/formatting",
+            "params":{"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/rangeFormatting",
+            "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}},
+                "options":{"tabSize":4,"insertSpaces":true}
+            }
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":4,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","method":"exit","params":null})));
+        let mut reader = Cursor::new(input);
+        let mut out = Vec::new();
+        serve_lsp_loop_loaded(&mut reader, &mut out, loaded).expect("serve lsp");
+        let msgs = parse_frames(&out);
+
+        let caps = &msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(1)))
+            .expect("init")["result"]["capabilities"];
+        assert_eq!(caps["documentFormattingProvider"], json!(true), "{caps}");
+        assert_eq!(
+            caps["documentRangeFormattingProvider"],
+            json!(false),
+            "range formatting must NOT be advertised when a tool formatter is active: {caps}"
+        );
+
+        let fmt_resp = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .expect("formatting resp");
+        assert_eq!(fmt_resp["result"][0]["newText"], json!("TOOL:a;"), "{fmt_resp}");
+
+        let range_resp = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(3)))
+            .expect("rangeFormatting resp");
+        assert_eq!(
+            range_resp["result"],
+            json!([]),
+            "range formatting must not bypass active tool formatter: {range_resp}"
+        );
+    }
+
+    #[test]
+    fn lsp_watch_reload_registers_or_warns_when_formatting_capability_changes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let no_fmt_src = "import kayo_ide::ide::{IdeCore, IdeDiag, IdeRef, IdeSymbol};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> { [] }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             pub machine BareIde : IdeCore { rule diag = d; rule symbols = s; rule refs = r; }\n";
+        let with_fmt_src = "import kayo_ide::ide::{IdeCore, IdeDiag, IdeFormatProvider, IdeRef, IdeSymbol};\n\
+             fn d(files: List<(Str, Str)>) -> List<IdeDiag> { [] }\n\
+             fn s(files: List<(Str, Str)>) -> List<IdeSymbol> { [] }\n\
+             fn r(files: List<(Str, Str)>) -> List<IdeRef> { [] }\n\
+             fn f(src: Str) -> Str { src }\n\
+             pub machine BareIde : IdeCore, IdeFormatProvider {\n\
+                 rule diag = d; rule symbols = s; rule refs = r; rule fmt = f;\n\
+             }\n";
+
+        // Case A: client supports dynamic registration -> emits `client/registerCapability`.
+        let dir_a = tmp.path().join("dyn_reg");
+        let manifest_a = write_grammarless_tools_fixture(&dir_a, "dyn-reg", no_fmt_src);
+        let mut watcher_a = SpecWatcher::new(manifest_a.clone(), None)
+            .with_sandbox(IdeSandbox::Core, None, None)
+            .with_poll_interval(std::time::Duration::ZERO);
+        let loaded_a = load_spec_engine_with_sandbox(&manifest_a, None, IdeSandbox::Core, None, None)
+            .expect("load initial a");
+        let mut generic_a = Some(loaded_a.engine);
+        let mut verify_a = Some(loaded_a.verify);
+        let mut fmt_fn_a = loaded_a.ide_format_fn;
+        let mut fmt_tool_a = loaded_a.ide_format_tool;
+        let mut refresh_a = RefreshState {
+            formatting: DynamicCapSlot {
+                dynamic_registration: true,
+                advertised: false,
+            },
+            ..RefreshState::default()
+        };
+        std::fs::write(dir_a.join("tools/ide.kayo"), with_fmt_src).expect("add IdeFormatProvider");
+        let mut out_a = Vec::new();
+        handle_spec_watcher_poll(
+            &mut watcher_a,
+            &mut generic_a,
+            &mut verify_a,
+            &mut fmt_fn_a,
+            &mut fmt_tool_a,
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
+            &mut refresh_a,
+            IdeSandbox::Core,
+            &mut out_a,
+        )
+        .expect("poll reload a");
+        let msgs_a = parse_frames(&out_a);
+        assert!(
+            msgs_a.iter().any(|m| {
+                m.get("method") == Some(&json!("client/registerCapability"))
+                    && m["params"]["registrations"][0]["method"]
+                        == json!("textDocument/formatting")
+            }),
+            "expected dynamic client/registerCapability for textDocument/formatting: {msgs_a:?}"
+        );
+        assert!(refresh_a.formatting.advertised);
+
+        // Case B: client lacks dynamic registration -> emits `window/showMessage` warning.
+        let dir_b = tmp.path().join("no_dyn_reg");
+        let manifest_b = write_grammarless_tools_fixture(&dir_b, "no-dyn-reg", no_fmt_src);
+        let mut watcher_b = SpecWatcher::new(manifest_b.clone(), None)
+            .with_sandbox(IdeSandbox::Core, None, None)
+            .with_poll_interval(std::time::Duration::ZERO);
+        let loaded_b = load_spec_engine_with_sandbox(&manifest_b, None, IdeSandbox::Core, None, None)
+            .expect("load initial b");
+        let mut generic_b = Some(loaded_b.engine);
+        let mut verify_b = Some(loaded_b.verify);
+        let mut fmt_fn_b = loaded_b.ide_format_fn;
+        let mut fmt_tool_b = loaded_b.ide_format_tool;
+        let mut refresh_b = RefreshState::default();
+        std::fs::write(dir_b.join("tools/ide.kayo"), with_fmt_src).expect("add IdeFormatProvider b");
+        let mut out_b = Vec::new();
+        handle_spec_watcher_poll(
+            &mut watcher_b,
+            &mut generic_b,
+            &mut verify_b,
+            &mut fmt_fn_b,
+            &mut fmt_tool_b,
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
+            &mut refresh_b,
+            IdeSandbox::Core,
+            &mut out_b,
+        )
+        .expect("poll reload b");
+        let msgs_b = parse_frames(&out_b);
+        assert!(
+            msgs_b.iter().any(|m| {
+                m.get("method") == Some(&json!("window/showMessage"))
+                    && m["params"]["message"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("restart"))
+            }),
+            "expected window/showMessage restart notice when client lacks dynamicRegistration: {msgs_b:?}"
         );
     }
 }

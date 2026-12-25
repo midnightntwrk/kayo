@@ -645,6 +645,54 @@ impl FmtBackend<'_> {
         Ok(working)
     }
 
+    fn invoke_tool_formatter(tool: &ToolFormatter, src: &str) -> Result<String, FmtErrorDetail> {
+        let args = serde_json::json!([src]);
+        let outcome = call_tool_rule(
+            &tool.handler,
+            "fmt",
+            &args,
+            None,
+            ToolSandbox::Auto,
+            NormativeLimits::DEFAULT,
+        )
+        .map_err(|e| FmtErrorDetail::plain(e.to_string()))?;
+        match outcome.result {
+            serde_json::Value::String(formatted) => Ok(formatted),
+            other => Err(FmtErrorDetail::plain(format!(
+                "formatter tool `{}::fmt` returned non-string value: {other}",
+                tool.handler.info.handler
+            ))),
+        }
+    }
+
+    fn format_with_tool_checked<'a>(
+        tool: &ToolFormatter,
+        src: &'a str,
+    ) -> Result<kayo_dsl::lang::fmt::FormatCowOutput<'a>, FmtErrorDetail> {
+        let first = Self::invoke_tool_formatter(tool, src)?;
+        if !src.is_empty() && first.is_empty() {
+            return Err(FmtErrorDetail::plain(format!(
+                "formatter tool `{}::fmt` produced empty output for non-empty input",
+                tool.handler.info.handler
+            )));
+        }
+        if first != src {
+            let second = Self::invoke_tool_formatter(tool, &first)?;
+            if second != first {
+                return Err(FmtErrorDetail::plain(format!(
+                    "formatter tool `{}::fmt` is not idempotent: fmt(fmt(x)) != fmt(x)",
+                    tool.handler.info.handler
+                )));
+            }
+        }
+        let cow = if first == src {
+            Cow::Borrowed(src)
+        } else {
+            Cow::Owned(first)
+        };
+        Ok((cow, Vec::new(), Vec::new()))
+    }
+
     fn format_with_lints(
         self,
         src: &str,
@@ -654,32 +702,7 @@ impl FmtBackend<'_> {
                 .map_err(|e| FmtErrorDetail::from_kayo_err(&e)),
             Self::Generic(g) => format_grammar_source_cow_with_lints(g, src)
                 .map_err(|msg| FmtErrorDetail::from_grammar_err(g, src, msg)),
-            Self::Tool(tool) => {
-                let args = serde_json::json!([src]);
-                let outcome = call_tool_rule(
-                    &tool.handler,
-                    "fmt",
-                    &args,
-                    None,
-                    ToolSandbox::Auto,
-                    NormativeLimits::DEFAULT,
-                )
-                .map_err(|e| FmtErrorDetail::plain(e.to_string()))?;
-                match outcome.result {
-                    serde_json::Value::String(formatted) => {
-                        let cow = if formatted == src {
-                            Cow::Borrowed(src)
-                        } else {
-                            Cow::Owned(formatted)
-                        };
-                        Ok((cow, Vec::new(), Vec::new()))
-                    }
-                    other => Err(FmtErrorDetail::plain(format!(
-                        "formatter tool `{}::fmt` returned non-string value: {other}",
-                        tool.handler.info.handler
-                    ))),
-                }
-            }
+            Self::Tool(tool) => Self::format_with_tool_checked(tool, src),
         }
     }
 
@@ -750,18 +773,28 @@ struct LoadedSpec {
     policy_hashes: Vec<String>,
 }
 
+enum LazyManifestBackend {
+    Grammars(Arc<LoadedSpec>),
+    Tool(Arc<ToolFormatter>),
+}
+
 /// Per-`kayo.toml` lazy polyglot entry: discovery reads ONLY the tiny TOML `extensions` table,
-/// deferring `load_spec_core` into `OnceLock` until a matching non-`.kayo` file is actually
-/// formatted (zero cold-start tax on `.kayo` files — `FMT-29d`).
+/// deferring `load_spec_core` / tool discovery into `OnceLock` until a matching non-`.kayo` file
+/// is actually formatted (zero cold-start tax on `.kayo` files — `FMT-29d`).
 struct LazyManifest {
     manifest_path: PathBuf,
     ext_to_name: BTreeMap<String, String>,
-    loaded: OnceLock<Result<Arc<LoadedSpec>, String>>,
+    loaded: OnceLock<Result<LazyManifestBackend, String>>,
 }
 
 impl LazyManifest {
-    fn get_or_load(&self) -> Result<&Arc<LoadedSpec>, String> {
+    fn get_or_load(&self) -> Result<&LazyManifestBackend, String> {
         let res = self.loaded.get_or_init(|| {
+            if let Some(tool) = try_discover_tool_formatter(&self.manifest_path, None)
+                .map_err(|e| e.to_string())?
+            {
+                return Ok(LazyManifestBackend::Tool(Arc::new(tool)));
+            }
             let core = load_spec_core(&self.manifest_path).map_err(|e| e.to_string())?;
             let mut ext_to_idx = BTreeMap::new();
             for (ext, gname) in &self.ext_to_name {
@@ -774,11 +807,11 @@ impl LazyManifest {
                 ext_to_idx.insert(ext.clone(), gidx);
             }
             let policy_hashes = core.grammars.iter().map(grammar_fmt_policy_blake3).collect();
-            Ok(Arc::new(LoadedSpec {
+            Ok(LazyManifestBackend::Grammars(Arc::new(LoadedSpec {
                 core,
                 ext_to_idx,
                 policy_hashes,
-            }))
+            })))
         });
         res.as_ref().map_err(Clone::clone)
     }
@@ -821,9 +854,11 @@ enum RouterMode {
     ExplicitSpec {
         spec: Arc<LoadedSpec>,
         grammar_idx: usize,
+        allowed_extensions: BTreeSet<String>,
     },
     ExplicitTool {
         tool: Arc<ToolFormatter>,
+        allowed_extensions: BTreeSet<String>,
     },
     Auto {
         manifests: Mutex<BTreeMap<PathBuf, Arc<LazyManifest>>>,
@@ -971,6 +1006,54 @@ fn try_discover_tool_formatter(
     }))
 }
 
+fn normalize_ext_set(exts: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+    exts.into_iter()
+        .map(|ext| ext.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|ext| !ext.is_empty())
+        .collect()
+}
+
+fn manifest_extensions_for_explicit_spec(
+    spec_path: &Path,
+    selected_grammar_name: Option<&str>,
+    is_tool: bool,
+) -> BTreeSet<String> {
+    let is_manifest = spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
+    if !is_manifest {
+        return BTreeSet::new();
+    }
+    let manifest_path = if spec_path.is_dir() {
+        spec_path.join("kayo.toml")
+    } else {
+        spec_path.to_path_buf()
+    };
+    let Ok(manifest) = kayo_dsl::lang::manifest::KayoManifest::load(&manifest_path) else {
+        return BTreeSet::new();
+    };
+    if !manifest.grammars.is_empty() {
+        if !is_tool
+            && let Some(gname) = selected_grammar_name
+            && let Some(decl) = manifest.grammars.iter().find(|g| g.name == gname)
+        {
+            return normalize_ext_set(decl.extensions.iter().cloned());
+        }
+        return normalize_ext_set(
+            manifest
+                .grammars
+                .iter()
+                .flat_map(|g| g.extensions.iter().cloned()),
+        );
+    }
+    if let Some(ide) = &manifest.ide {
+        return normalize_ext_set(ide.extensions.iter().cloned());
+    }
+    BTreeSet::new()
+}
+
 impl WorkspaceRouter {
     fn for_args(args: &FmtArgs) -> Result<Self, CliError> {
         let kayo_policy_hash = fmt_policy_blake3().to_owned();
@@ -979,9 +1062,12 @@ impl WorkspaceRouter {
                 && let Some(tool) =
                     try_discover_tool_formatter(spec_path, args.handler.as_deref())?
             {
+                let allowed_extensions =
+                    manifest_extensions_for_explicit_spec(spec_path, None, true);
                 return Ok(Self {
                     mode: RouterMode::ExplicitTool {
                         tool: Arc::new(tool),
+                        allowed_extensions,
                     },
                     kayo_policy_hash,
                 });
@@ -993,6 +1079,12 @@ impl WorkspaceRouter {
                 .iter()
                 .position(|g| std::ptr::eq(g, grammar))
                 .unwrap_or(0);
+            let selected_name = core.decl_modules.source_name(&grammar.name).into_owned();
+            let allowed_extensions = manifest_extensions_for_explicit_spec(
+                spec_path,
+                args.grammar.as_deref().or(Some(selected_name.as_str())),
+                false,
+            );
             let policy_hashes = core.grammars.iter().map(grammar_fmt_policy_blake3).collect();
             return Ok(Self {
                 mode: RouterMode::ExplicitSpec {
@@ -1002,6 +1094,7 @@ impl WorkspaceRouter {
                         policy_hashes,
                     }),
                     grammar_idx,
+                    allowed_extensions,
                 },
                 kayo_policy_hash,
             });
@@ -1031,6 +1124,18 @@ impl WorkspaceRouter {
             self.mode,
             RouterMode::ExplicitSpec { .. } | RouterMode::ExplicitTool { .. }
         )
+    }
+
+    const fn explicit_spec_extensions(&self) -> Option<&BTreeSet<String>> {
+        match &self.mode {
+            RouterMode::ExplicitSpec {
+                allowed_extensions, ..
+            }
+            | RouterMode::ExplicitTool {
+                allowed_extensions, ..
+            } => Some(allowed_extensions),
+            RouterMode::Auto { .. } => None,
+        }
     }
 
     /// Cached upward lookup for the nearest `kayo.toml` declaring `[[grammar]]` (reads ONLY the
@@ -1144,7 +1249,7 @@ impl WorkspaceRouter {
                 return ManifestProbe::Broken;
             }
         };
-        let ext_to_name: BTreeMap<String, String> = manifest
+        let mut ext_to_name: BTreeMap<String, String> = manifest
             .grammars
             .iter()
             .flat_map(|decl| {
@@ -1153,6 +1258,17 @@ impl WorkspaceRouter {
                     .map(|ext| (ext.to_ascii_lowercase(), decl.name.clone()))
             })
             .collect();
+        if ext_to_name.is_empty()
+            && !manifest.tools.is_empty()
+            && let Some(ide) = &manifest.ide
+        {
+            for ext in &ide.extensions {
+                let norm = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+                if !norm.is_empty() {
+                    ext_to_name.insert(norm, String::new());
+                }
+            }
+        }
         if ext_to_name.is_empty() {
             return ManifestProbe::WithoutGrammars;
         }
@@ -1196,15 +1312,16 @@ impl WorkspaceRouter {
     }
 
     /// Fast discovery filter (zero spec elaboration!): matches `.kayo` files and any file whose
-    /// nearest `kayo.toml` declares its extension (or every file in `--spec` mode).
+    /// nearest `kayo.toml` declares its extension (or declared `[[grammar]]`/`[ide]` extensions in
+    /// `--spec` mode).
     fn matches_path(&self, path: &Path) -> bool {
-        if self.is_explicit_spec() {
-            return true;
-        }
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             return false;
         };
         let lower = ext.to_ascii_lowercase();
+        if let Some(allowed) = self.explicit_spec_extensions() {
+            return allowed.contains(&lower);
+        }
         if lower == "kayo" {
             return true;
         }
@@ -1216,13 +1333,15 @@ impl WorkspaceRouter {
     /// ONLY when `path` matches a non-`.kayo` `[[grammar]]` extension!
     fn resolve_for_path(&self, path: Option<&Path>) -> Result<ResolvedBackend, FmtErrorDetail> {
         match &self.mode {
-            RouterMode::ExplicitSpec { spec, grammar_idx } => {
+            RouterMode::ExplicitSpec {
+                spec, grammar_idx, ..
+            } => {
                 return Ok(ResolvedBackend::Generic {
                     spec: Arc::clone(spec),
                     grammar_idx: *grammar_idx,
                 });
             }
-            RouterMode::ExplicitTool { tool } => {
+            RouterMode::ExplicitTool { tool, .. } => {
                 return Ok(ResolvedBackend::Tool {
                     tool: Arc::clone(tool),
                 });
@@ -1237,12 +1356,20 @@ impl WorkspaceRouter {
                 && let Some(lm) = self.nearest_lazy_manifest(p)
                 && lm.ext_to_name.contains_key(&lower)
             {
-                let loaded = lm.get_or_load().map_err(FmtErrorDetail::plain)?;
-                if let Some(&gidx) = loaded.ext_to_idx.get(&lower) {
-                    return Ok(ResolvedBackend::Generic {
-                        spec: Arc::clone(loaded),
-                        grammar_idx: gidx,
-                    });
+                match lm.get_or_load().map_err(FmtErrorDetail::plain)? {
+                    LazyManifestBackend::Tool(tool) => {
+                        return Ok(ResolvedBackend::Tool {
+                            tool: Arc::clone(tool),
+                        });
+                    }
+                    LazyManifestBackend::Grammars(loaded) => {
+                        if let Some(&gidx) = loaded.ext_to_idx.get(&lower) {
+                            return Ok(ResolvedBackend::Generic {
+                                spec: Arc::clone(loaded),
+                                grammar_idx: gidx,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -2133,11 +2260,19 @@ fn collect_targets(
     out: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<(), CliError> {
     if path.is_file() {
-        if router.matches_path(path) {
+        if router.is_explicit_spec() || router.matches_path(path) {
             let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             out.push((path.to_path_buf(), canon));
         }
         return Ok(());
+    }
+    if let Some(allowed) = router.explicit_spec_extensions()
+        && allowed.is_empty()
+    {
+        return Err(CliError::InvalidArgument(format!(
+            "cannot format directory `{}` with `--spec`: specification declares no `[[grammar]]` (or `[ide]`) extensions; pass explicit file paths instead",
+            path.display()
+        )));
     }
     let canon_root = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let root_manifest = router.nearest_lazy_manifest(&canon_root);
@@ -2174,8 +2309,11 @@ fn collect_targets_dir(
             let child_canon = canon_dir.join(&name);
             collect_targets_dir(&child, &child_canon, router, active_manifest, out)?;
         } else if ft.is_file() || (ft.is_symlink() && child.is_file()) {
-            let matched = if router.is_explicit_spec() {
-                true
+            let matched = if let Some(allowed) = router.explicit_spec_extensions() {
+                child
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| allowed.contains(&ext.to_ascii_lowercase()))
             } else if let Some(ext) = child.extension().and_then(|e| e.to_str()) {
                 let lower = ext.to_ascii_lowercase();
                 lower == "kayo"
@@ -2312,9 +2450,36 @@ grammar Arith: Lex <-> Expr {
         fs::write(&ok_file, "1+2\n").expect("write good");
         fs::write(&bad_file, "1 + +\n").expect("write bad");
 
-        // Directory target works under `--spec`!
+        // Directory walk under a standalone `.kayo` `--spec` without `[[grammar]]` extensions
+        // must refuse cleanly; explicit files on the command line still work!
+        let dir_err = run(
+            &FmtArgs {
+                paths: vec![sub],
+                check: false,
+                diff: true,
+                stdout: false,
+                stdin: false,
+                stdin_filepath: None,
+                spec: Some(spec_file.clone()),
+                grammar: None,
+                handler: None,
+                scope: GitScopeArgs::default(),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    expand_smashed: false,
+                    sort_imports: false,
+                },
+            },
+            false,
+        )
+        .expect_err("standalone .kayo --spec without extensions must refuse directory walk");
+        assert!(
+            dir_err.to_string().contains("extensions"),
+            "expected actionable extension hint: {dir_err}"
+        );
+
         let args = FmtArgs {
-            paths: vec![sub],
+            paths: vec![ok_file, bad_file],
             check: false,
             diff: true,
             stdout: false,
@@ -2330,7 +2495,7 @@ grammar Arith: Lex <-> Expr {
                 sort_imports: false,
             },
         };
-        let (clean, out) = run(&args, false).expect("spec --diff on directory");
+        let (clean, out) = run(&args, false).expect("spec --diff on explicit files");
         assert!(!clean);
         assert!(out.contains("+1 + 2"), "expected unified diff for good.arith:\n{out}");
         assert!(out.contains("errors=1"), "expected per-file error count:\n{out}");
@@ -3259,8 +3424,8 @@ grammar MiniB: Lex <-> Expr {
             tool_spec.join("tools/fmt.kayo"),
             "import kayo_ide::ide::{IdeFormatProvider};\n\
              pub effect Formatter { fn fmt(src: Str) -> Str; }\n\
-             fn fmt_a(src: Str) -> Str { \"A:\" ++ src }\n\
-             fn fmt_b(src: Str) -> Str { \"B:\" ++ src }\n\
+             fn fmt_a(src: Str) -> Str { if Str::starts_with(src, \"A:\") { src } else { \"A:\" ++ src } }\n\
+             fn fmt_b(src: Str) -> Str { if Str::starts_with(src, \"B:\") { src } else { \"B:\" ++ src } }\n\
              pub machine FmtA : IdeFormatProvider { rule fmt = fmt_a; }\n\
              pub machine FmtB : Formatter { rule fmt = fmt_b; }\n",
         )
@@ -3353,5 +3518,305 @@ grammar Arith: Lex <-> Expr {
         .expect("grammar fallback fmt");
         assert!(ok_fb);
         assert_eq!(out_fb.trim(), "1 + 2");
+    }
+
+    #[test]
+    fn fmt_spec_directory_walk_filters_by_grammar_extensions_and_refuses_undeclared() {
+        let tmp = tempdir().expect("tempdir");
+
+        // 1. Project declaring `extensions = ["toy"]` + tool formatter: directory walk formats ONLY `.toy` files!
+        let proj = tmp.path().join("toy_proj");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::create_dir_all(proj.join("samples")).expect("mkdir samples");
+        let manifest_content = "[package]\nname = \"toy-proj\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"Toy\"\nextensions = [\"toy\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n";
+        let main_content = "pub fn ok() -> U8 { 1 }\n";
+        let tool_content = "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn fmt_toy(src: Str) -> Str {\n\
+                 if Str::starts_with(src, \"TOY:\") { src } else { \"TOY:\" ++ src }\n\
+             }\n\
+             pub machine ToyFmt : IdeFormatProvider { rule fmt = fmt_toy; }\n";
+        let readme_content = "# Toy project README\n";
+        fs::write(proj.join("kayo.toml"), manifest_content).expect("write kayo.toml");
+        fs::write(proj.join("src/main.kayo"), main_content).expect("write main.kayo");
+        fs::write(proj.join("tools/fmt.kayo"), tool_content).expect("write tools/fmt.kayo");
+        fs::write(proj.join("README.md"), readme_content).expect("write README.md");
+        fs::write(proj.join("samples/hello.toy"), "abc\n").expect("write hello.toy");
+
+        let (clean, out) = run(
+            &FmtArgs {
+                paths: vec![proj.clone()],
+                spec: Some(proj.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("fmt --spec <proj> <proj>");
+        assert!(clean, "{out}");
+        assert_eq!(
+            fs::read_to_string(proj.join("samples/hello.toy")).expect("read toy"),
+            "TOY:abc\n"
+        );
+        assert_eq!(
+            fs::read_to_string(proj.join("kayo.toml")).expect("read kayo.toml"),
+            manifest_content,
+            "kayo.toml must NEVER be modified by fmt --spec <proj> <dir>"
+        );
+        assert_eq!(
+            fs::read_to_string(proj.join("README.md")).expect("read README.md"),
+            readme_content,
+            "README.md must NEVER be modified by fmt --spec <proj> <dir>"
+        );
+        assert_eq!(
+            fs::read_to_string(proj.join("src/main.kayo")).expect("read main.kayo"),
+            main_content,
+            ".kayo source must NEVER be modified when extensions = [\"toy\"]"
+        );
+        assert_eq!(
+            fs::read_to_string(proj.join("tools/fmt.kayo")).expect("read tools/fmt.kayo"),
+            tool_content,
+            "tools/fmt.kayo must NEVER be modified when extensions = [\"toy\"]"
+        );
+
+        // 2. Project with NO declared extensions refuses directory walks, while explicit file works!
+        let no_ext = tmp.path().join("no_ext_proj");
+        fs::create_dir_all(no_ext.join("src")).expect("mkdir src");
+        fs::create_dir_all(no_ext.join("tools")).expect("mkdir tools");
+        fs::write(
+            no_ext.join("kayo.toml"),
+            "[package]\nname = \"no-ext\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(no_ext.join("src/main.kayo"), main_content).expect("write main.kayo");
+        fs::write(no_ext.join("tools/fmt.kayo"), tool_content).expect("write tools/fmt.kayo");
+        let explicit_file = no_ext.join("explicit.txt");
+        fs::write(&explicit_file, "raw\n").expect("write explicit.txt");
+
+        let dir_err = run(
+            &FmtArgs {
+                paths: vec![no_ext.clone()],
+                spec: Some(no_ext.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect_err("directory walk without declared extensions must be refused");
+        assert!(
+            dir_err.to_string().contains("extensions"),
+            "expected actionable extensions error: {dir_err}"
+        );
+        let (clean_explicit, _) = run(
+            &FmtArgs {
+                paths: vec![explicit_file.clone()],
+                spec: Some(no_ext),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("explicit file target still works without manifest extensions");
+        assert!(clean_explicit);
+        assert_eq!(
+            fs::read_to_string(&explicit_file).expect("read explicit"),
+            "TOY:raw\n"
+        );
+    }
+
+    #[test]
+    fn tool_formatter_rejects_non_idempotent_and_empty_output_without_writing_or_caching() {
+        let tmp = tempdir().expect("tempdir");
+
+        // 1. Non-idempotent formatter (`src ++ "!"`) is refused before write and never cached clean.
+        let non_idem = tmp.path().join("non_idem");
+        fs::create_dir_all(non_idem.join("src")).expect("mkdir src");
+        fs::create_dir_all(non_idem.join("tools")).expect("mkdir tools");
+        fs::write(
+            non_idem.join("kayo.toml"),
+            "[package]\nname = \"non-idem\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(non_idem.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n")
+            .expect("write main.kayo");
+        fs::write(
+            non_idem.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn bad_fmt(src: Str) -> Str { src ++ \"!\" }\n\
+             pub machine BadFmt : IdeFormatProvider { rule fmt = bad_fmt; }\n",
+        )
+        .expect("write tools/fmt.kayo");
+        let target = non_idem.join("doc.txt");
+        fs::write(&target, "hello\n").expect("write target");
+
+        let (clean_write, out_write) = run(
+            &FmtArgs {
+                paths: vec![target.clone()],
+                spec: Some(non_idem.clone()),
+                cleanups: CleanupArgs {
+                    no_cache: false,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("run non-idempotent write");
+        assert!(!clean_write, "non-idempotent formatter must fail: {out_write}");
+        assert!(
+            out_write.contains("not idempotent"),
+            "expected idempotence error detail: {out_write}"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("read target"),
+            "hello\n",
+            "non-idempotent output must NOT overwrite the file"
+        );
+        let (clean_check, _) = run(
+            &FmtArgs {
+                paths: vec![target.clone()],
+                check: true,
+                spec: Some(non_idem),
+                cleanups: CleanupArgs {
+                    no_cache: false,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("run --check after refused non-idempotent write");
+        assert!(!clean_check, "refused file must not be cached as clean");
+
+        // 2. Formatter returning "" for non-empty input is refused before wiping the file.
+        let empty_proj = tmp.path().join("empty_fmt");
+        fs::create_dir_all(empty_proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(empty_proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            empty_proj.join("kayo.toml"),
+            "[package]\nname = \"empty-fmt\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(empty_proj.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n")
+            .expect("write main.kayo");
+        fs::write(
+            empty_proj.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn wipe(src: Str) -> Str { \"\" }\n\
+             pub machine WipeFmt : IdeFormatProvider { rule fmt = wipe; }\n",
+        )
+        .expect("write tools/fmt.kayo");
+        let keep_file = empty_proj.join("keep.txt");
+        fs::write(&keep_file, "important content\n").expect("write keep.txt");
+
+        let (clean_empty, out_empty) = run(
+            &FmtArgs {
+                paths: vec![keep_file.clone()],
+                spec: Some(empty_proj),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("run empty-output formatter");
+        assert!(!clean_empty, "empty output for non-empty input must fail: {out_empty}");
+        assert!(
+            out_empty.contains("empty output"),
+            "expected empty output refusal: {out_empty}"
+        );
+        assert_eq!(
+            fs::read_to_string(&keep_file).expect("read keep.txt"),
+            "important content\n",
+            "empty formatter output must NOT wipe file on disk"
+        );
+    }
+
+    #[test]
+    fn auto_routing_matches_explicit_spec_when_manifest_declares_tool_formatter() {
+        let tmp = tempdir().expect("tempdir");
+        let proj = tmp.path().join("auto_tool");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"auto-tool\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"Mini\"\nextensions = [\"mini\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(
+            proj.join("src/main.kayo"),
+            "enum E { Id(Str) }\n\
+             tokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Ident: Str = \"[a-z]+\", }\n\
+             grammar Mini: L <-> E {\n\
+                 Ident(x) \";\" <-> E::Id(x);\n\
+             }\n",
+        )
+        .expect("write main.kayo");
+        fs::write(
+            proj.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn fmt_mini(src: Str) -> Str {\n\
+                 if Str::starts_with(src, \"TOOL:\") { src } else { \"TOOL:\" ++ src }\n\
+             }\n\
+             pub machine MiniFmt : IdeFormatProvider { rule fmt = fmt_mini; }\n",
+        )
+        .expect("write tools/fmt.kayo");
+        let sample = proj.join("a.mini");
+        fs::write(&sample, "a;\n").expect("write a.mini");
+
+        let (ok_spec, spec_out) = run(
+            &FmtArgs {
+                paths: vec![sample.clone()],
+                stdout: true,
+                spec: Some(proj),
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("--spec stdout");
+        assert!(ok_spec);
+
+        let (ok_auto, auto_out) = run(
+            &FmtArgs {
+                paths: vec![sample],
+                stdout: true,
+                spec: None,
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("auto-routed stdout");
+        assert!(ok_auto);
+        assert_eq!(auto_out, "TOOL:a;\n");
+        assert_eq!(
+            auto_out, spec_out,
+            "auto-routing and --spec must agree on tool formatter output"
+        );
     }
 }

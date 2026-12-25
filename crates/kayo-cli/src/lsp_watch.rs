@@ -11,6 +11,7 @@ use kayo_dsl::lang::ide::GenericDslEngine;
 use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::module_sources::ModuleSources;
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
+use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 
 use crate::CliError;
 use crate::inspect_cmd::{LoadedSpecEngine, load_spec_engine_with_options_confined};
@@ -32,6 +33,8 @@ pub enum SpecReloadEvent {
         verify: Arc<CachedVerifyOverlayProvider>,
         /// Optional `[tools]` `IdeFormatProvider::fmt` synthesized function name.
         ide_format_fn: Option<String>,
+        /// Optional standalone `[tools]` formatter handler loaded alongside a World-1 spec engine.
+        ide_format_tool: Option<Box<DiscoveredToolHandler>>,
         /// Human-readable summary of changed spec files.
         summary: String,
     },
@@ -191,10 +194,7 @@ impl SpecWatcher {
         let pre_load_hashes = next_hashes.clone();
         self.hashes = next_hashes;
 
-        let reload_sandbox = match self.sandbox {
-            IdeSandbox::Wasm => IdeSandbox::Wasm,
-            IdeSandbox::Native | IdeSandbox::Core => IdeSandbox::Core,
-        };
+        let reload_sandbox = self.sandbox;
 
         match load_fn(
             &self.spec_path,
@@ -240,6 +240,7 @@ impl SpecWatcher {
                     engine: Box::new(loaded.engine),
                     verify: loaded.verify,
                     ide_format_fn: loaded.ide_format_fn,
+                    ide_format_tool: loaded.ide_format_tool.map(Box::new),
                     summary,
                 }
             }
@@ -941,5 +942,64 @@ mod tests {
         let d2 = engine.update_document("file:///x.dat", "V1:ok".to_owned());
         assert_eq!(d2.len(), 1);
         assert_eq!(d2[0].message, "missing V2:");
+    }
+
+    #[test]
+    fn spec_watcher_preserves_native_sandbox_never_downgrading_to_core() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let app_dir = tmp.path().join("stateful_watch");
+        fs::create_dir_all(app_dir.join("src")).expect("mkdir src");
+        fs::create_dir_all(app_dir.join("tools")).expect("mkdir tools");
+        fs::write(
+            app_dir.join("kayo.toml"),
+            "[package]\nname = \"stateful-watch\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(app_dir.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n")
+            .expect("write main.kayo");
+        let write_stateful = |label: &str| {
+            fs::write(
+                app_dir.join("tools/ide.kayo"),
+                format!(
+                    "import kayo_ide::ide::{{IdeCore, IdeDiag, IdeRef, IdeSymbol}};\n\
+                     pub machine StatefulIde : IdeCore {{\n\
+                         tapes {{ count: U64 }}\n\
+                         rule diag(files: List<(Str, Str)>) -> List<IdeDiag> {{ count: c => c + 1 }} where {{\n\
+                             [new IdeDiag {{\n\
+                                 span: span_of(files),\n\
+                                 message: \"{label}\",\n\
+                                 severity: \"warning\",\n\
+                                 code: Option::Some(\"ST\"),\n\
+                                 hint: Option::None,\n\
+                                 uri: Option::None,\n\
+                                 related: [],\n\
+                             }}]\n\
+                         }}\n\
+                         rule symbols(files: List<(Str, Str)>) -> List<IdeSymbol> {{ count: c => c + 1 }} where {{ [] }}\n\
+                         rule refs(files: List<(Str, Str)>) -> List<IdeRef> {{ count: c => c + 1 }} where {{ [] }}\n\
+                     }}\n"
+                ),
+            )
+            .expect("write stateful tools/ide.kayo");
+        };
+        write_stateful("v1");
+
+        let mut watcher = SpecWatcher::new(app_dir.join("kayo.toml"), None)
+            .with_sandbox(IdeSandbox::Native, None, None);
+        assert_eq!(watcher.sandbox(), IdeSandbox::Native);
+
+        write_stateful("v2");
+        let ev = watcher.poll_reload_now();
+        let SpecReloadEvent::Reloaded { mut engine, .. } = ev else {
+            panic!("expected Reloaded on edit, got {ev:?}");
+        };
+        let diags = engine.update_document("file:///doc.x", "hi".to_owned());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("stateful") && d.message.contains("--sandbox native")),
+            "reloaded engine must preserve IdeSandbox::Native and refuse stateful handler (not downgrade to Core): {diags:?}"
+        );
     }
 }

@@ -21,15 +21,43 @@ use serde_json::{Value, json};
 
 use crate::CliError;
 use crate::inspect_cmd::read_bounded_utf8;
+use crate::lsp_cmd::read_bounded_line;
 use crate::tools_cmd::ToolSandboxArg;
 
 const RULE_VAR: &str = "kayo::rule";
 const INPUTS_VAR: &str = "kayo::inputs";
 const EVENTS_VAR: &str = "kayo::events";
 const DEBUG_VIEW_EFFECT: &str = "DebugView";
+const MAX_DAP_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_DAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
-const LOCALS_SCOPE_BASE: u64 = 1_000;
-const STATE_SCOPE_BASE: u64 = 2_000;
+
+const fn locals_var_ref(step_idx: usize) -> u64 {
+    (step_idx as u64).saturating_mul(2).saturating_add(1)
+}
+
+const fn state_var_ref(step_idx: usize) -> u64 {
+    (step_idx as u64).saturating_mul(2).saturating_add(2)
+}
+
+enum DapVarScope {
+    Locals(usize),
+    State(usize),
+}
+
+fn decode_var_ref(var_ref: u64, total_steps: usize) -> Option<DapVarScope> {
+    if var_ref == 0 {
+        return None;
+    }
+    let idx = usize::try_from((var_ref - 1) / 2).ok()?;
+    if idx >= total_steps {
+        return None;
+    }
+    if var_ref % 2 == 1 {
+        Some(DapVarScope::Locals(idx))
+    } else {
+        Some(DapVarScope::State(idx))
+    }
+}
 
 /// Command-line arguments for `kayo dap`.
 #[derive(Debug, Clone, Args)]
@@ -489,22 +517,37 @@ fn run_scripted_steps(
 enum DapReadOutcome {
     Message(Value),
     Eof,
+    ParseError(String),
     InvalidFrame(String),
 }
 
 fn read_dap_message<R: BufRead>(reader: &mut R) -> Result<DapReadOutcome, CliError> {
     let mut content_length: Option<usize> = None;
     let mut saw_header = false;
+    let mut line_bytes = Vec::new();
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            return Ok(if saw_header {
-                DapReadOutcome::InvalidFrame("unexpected EOF while reading DAP headers".to_owned())
-            } else {
-                DapReadOutcome::Eof
-            });
+        match read_bounded_line(reader, &mut line_bytes, MAX_DAP_HEADER_LINE_BYTES)? {
+            None => {
+                return Ok(if saw_header {
+                    DapReadOutcome::InvalidFrame(
+                        "unexpected EOF while reading DAP headers".to_owned(),
+                    )
+                } else {
+                    DapReadOutcome::Eof
+                });
+            }
+            Some(false) => {
+                return Ok(DapReadOutcome::InvalidFrame(format!(
+                    "DAP header line exceeds maximum {MAX_DAP_HEADER_LINE_BYTES} bytes"
+                )));
+            }
+            Some(true) => {}
         }
+        let Ok(line) = std::str::from_utf8(&line_bytes) else {
+            return Ok(DapReadOutcome::InvalidFrame(
+                "non-UTF-8 DAP header line".to_owned(),
+            ));
+        };
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
@@ -536,10 +579,17 @@ fn read_dap_message<R: BufRead>(reader: &mut R) -> Result<DapReadOutcome, CliErr
         });
     };
     let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf)?;
+    if let Err(err) = reader.read_exact(&mut buf) {
+        if err.kind() == io::ErrorKind::UnexpectedEof {
+            return Ok(DapReadOutcome::InvalidFrame(
+                "unexpected EOF while reading DAP message body".to_owned(),
+            ));
+        }
+        return Err(CliError::Io(err));
+    }
     match serde_json::from_slice::<Value>(&buf) {
         Ok(msg) => Ok(DapReadOutcome::Message(msg)),
-        Err(err) => Ok(DapReadOutcome::InvalidFrame(format!(
+        Err(err) => Ok(DapReadOutcome::ParseError(format!(
             "invalid DAP JSON payload: {err}"
         ))),
     }
@@ -672,6 +722,7 @@ fn step_index_for_frame_id(session: &DapSession, frame_id: Option<u64>) -> usize
 /// Returns [`CliError`] on stream I/O or malformed framing errors.
 #[expect(
     clippy::too_many_lines,
+    clippy::large_stack_frames,
     reason = "DAP request dispatch handles each standard JSON-RPC command in one flat match"
 )]
 pub fn run_dap_stdio<R: BufRead, W: Write>(
@@ -684,8 +735,13 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
         let msg = match read_dap_message(reader)? {
             DapReadOutcome::Message(msg) => msg,
             DapReadOutcome::Eof => break,
+            DapReadOutcome::ParseError(detail) => {
+                write_dap_response(writer, &mut seq, 0, "", false, Err(detail))?;
+                continue;
+            }
             DapReadOutcome::InvalidFrame(detail) => {
-                return Err(CliError::InvalidArgument(detail));
+                write_dap_response(writer, &mut seq, 0, "", false, Err(detail))?;
+                break;
             }
         };
         let req_seq = msg.get("seq").and_then(Value::as_u64).unwrap_or(0);
@@ -823,7 +879,6 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
             "scopes" => {
                 let frame_id = arguments.and_then(|a| a.get("frameId")).and_then(Value::as_u64);
                 let idx = step_index_for_frame_id(session, frame_id);
-                let idx_u64 = idx as u64;
                 write_dap_response(
                     writer,
                     &mut seq,
@@ -834,12 +889,12 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
                         "scopes": [
                             {
                                 "name": "Locals",
-                                "variablesReference": LOCALS_SCOPE_BASE + idx_u64,
+                                "variablesReference": locals_var_ref(idx),
                                 "expensive": false,
                             },
                             {
                                 "name": "Trace State",
-                                "variablesReference": STATE_SCOPE_BASE + idx_u64,
+                                "variablesReference": state_var_ref(idx),
                                 "expensive": false,
                             },
                         ],
@@ -851,31 +906,17 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
                     .and_then(|a| a.get("variablesReference"))
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
-                let result = if var_ref >= STATE_SCOPE_BASE {
-                    let offset = usize::try_from(var_ref - STATE_SCOPE_BASE).unwrap_or(0);
-                    let idx = if offset < session.total_steps() {
-                        offset
-                    } else {
-                        session.cursor()
-                    };
-                    Ok(json!({
+                let result = match decode_var_ref(var_ref, session.total_steps()) {
+                    Some(DapVarScope::State(idx)) => Ok(json!({
                         "variables": dap_state_to_variables(&session.steps[idx]),
-                    }))
-                } else {
-                    let idx = if var_ref >= LOCALS_SCOPE_BASE {
-                        let offset = usize::try_from(var_ref - LOCALS_SCOPE_BASE).unwrap_or(0);
-                        if offset < session.total_steps() {
-                            offset
-                        } else {
-                            session.cursor()
-                        }
-                    } else {
-                        session.cursor()
-                    };
-                    session
+                    })),
+                    Some(DapVarScope::Locals(idx)) => session
                         .call_debug_view_rule("locals", idx)
                         .map(|locals| json!({ "variables": dap_locals_to_variables(&locals) }))
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| e.to_string()),
+                    None => Err(format!(
+                        "invalid or out-of-range variablesReference {var_ref}"
+                    )),
                 };
                 let ok = result.is_ok();
                 write_dap_response(writer, &mut seq, req_seq, command, ok, result)?;
@@ -894,12 +935,57 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
                         "moved": moved,
                     })),
                 )?;
+                if moved {
+                    write_dap_event(
+                        writer,
+                        &mut seq,
+                        "stopped",
+                        Some(json!({
+                            "reason": "step",
+                            "threadId": 1,
+                            "allThreadsStopped": true,
+                        })),
+                    )?;
+                } else {
+                    write_dap_event(writer, &mut seq, "terminated", Some(json!({})))?;
+                }
+            }
+            "continue" => {
+                let last = session.total_steps().saturating_sub(1);
+                let _ = session.goto(last);
+                write_dap_response(
+                    writer,
+                    &mut seq,
+                    req_seq,
+                    command,
+                    true,
+                    Ok(json!({
+                        "allThreadsContinued": true,
+                        "index": session.cursor(),
+                        "totalSteps": session.total_steps(),
+                    })),
+                )?;
+                write_dap_event(writer, &mut seq, "terminated", Some(json!({})))?;
+            }
+            "reverseContinue" => {
+                let _ = session.goto(0);
+                write_dap_response(
+                    writer,
+                    &mut seq,
+                    req_seq,
+                    command,
+                    true,
+                    Ok(json!({
+                        "index": session.cursor(),
+                        "totalSteps": session.total_steps(),
+                    })),
+                )?;
                 write_dap_event(
                     writer,
                     &mut seq,
                     "stopped",
                     Some(json!({
-                        "reason": "step",
+                        "reason": "entry",
                         "threadId": 1,
                         "allThreadsStopped": true,
                     })),
@@ -1211,7 +1297,9 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             match read_dap_message(&mut cursor).expect("read DAP frame") {
                 DapReadOutcome::Message(msg) => out.push(msg),
                 DapReadOutcome::Eof => break,
-                DapReadOutcome::InvalidFrame(detail) => panic!("invalid DAP frame: {detail}"),
+                DapReadOutcome::ParseError(detail) | DapReadOutcome::InvalidFrame(detail) => {
+                    panic!("invalid DAP frame: {detail}")
+                }
             }
         }
         out
@@ -1333,10 +1421,10 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             json!({ "seq": 3, "type": "request", "command": "threads" }),
             json!({ "seq": 4, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
             json!({ "seq": 5, "type": "request", "command": "scopes", "arguments": { "frameId": 1 } }),
-            json!({ "seq": 6, "type": "request", "command": "variables", "arguments": { "variablesReference": 1000 } }),
+            json!({ "seq": 6, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_var_ref(0) } }),
             json!({ "seq": 7, "type": "request", "command": "next", "arguments": { "threadId": 1 } }),
             json!({ "seq": 8, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
-            json!({ "seq": 9, "type": "request", "command": "variables", "arguments": { "variablesReference": 1001 } }),
+            json!({ "seq": 9, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_var_ref(1) } }),
             json!({ "seq": 10, "type": "request", "command": "next", "arguments": { "threadId": 1 } }),
             json!({ "seq": 11, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
             json!({ "seq": 12, "type": "request", "command": "stepBack", "arguments": { "threadId": 1 } }),
@@ -1377,7 +1465,14 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             "step 0: kayo::init"
         );
         assert_eq!(resp_for(5)["body"]["scopes"][0]["name"], "Locals");
-        assert_eq!(resp_for(5)["body"]["scopes"][0]["variablesReference"], 1000);
+        assert_eq!(
+            resp_for(5)["body"]["scopes"][0]["variablesReference"],
+            locals_var_ref(0)
+        );
+        assert_eq!(
+            resp_for(5)["body"]["scopes"][1]["variablesReference"],
+            state_var_ref(0)
+        );
         assert_eq!(resp_for(6)["body"]["variables"][0]["name"], "rule");
         assert_eq!(resp_for(6)["body"]["variables"][0]["value"], "kayo::init");
 
@@ -1534,5 +1629,181 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
         let replayed = replay_itf_trace(&cached.core, &itf, None)
             .expect("replay stateful tool ITF history deterministically");
         assert_eq!(replayed.steps(), recorded.steps());
+    }
+
+    #[test]
+    fn dap_variable_refs_stay_disjoint_past_step_1000_and_reject_oob() {
+        let (_dir, proj, itf_path) = write_toy_vm_fixture();
+        let args = DapArgs {
+            spec: proj,
+            trace: itf_path,
+            tool: Some("dap".to_owned()),
+            handler: Some("ToyDap".to_owned()),
+            replay: false,
+            sandbox: ToolSandboxArg::Core,
+            at: None,
+            steps: None,
+            stdio: true,
+        };
+        let mut session = DapSession::open(&args)
+            .expect("open session")
+            .expect("opened");
+
+        // Expand session trace to 1105 steps so step 1100 would have collided with STATE_SCOPE_BASE.
+        session.steps = (0..1105)
+            .map(|i| {
+                let mut state = BTreeMap::new();
+                state.insert("step_num".to_owned(), json!(i));
+                let state_json = serde_json::to_string(&state).expect("encode state");
+                TraceStep {
+                    index: i,
+                    rule: format!("r{i}"),
+                    inputs: json!([]),
+                    events: None,
+                    state,
+                    state_json,
+                }
+            })
+            .collect();
+        session.goto(1100).expect("goto 1100");
+
+        let requests = [
+            json!({ "seq": 1, "type": "request", "command": "scopes", "arguments": { "frameId": 1101 } }),
+            json!({ "seq": 2, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_var_ref(1100) } }),
+            json!({ "seq": 3, "type": "request", "command": "variables", "arguments": { "variablesReference": state_var_ref(1100) } }),
+            json!({ "seq": 4, "type": "request", "command": "variables", "arguments": { "variablesReference": 0 } }),
+            json!({ "seq": 5, "type": "request", "command": "variables", "arguments": { "variablesReference": 999_999 } }),
+            json!({ "seq": 6, "type": "request", "command": "disconnect", "arguments": {} }),
+        ];
+        let mut input = Vec::new();
+        for req in &requests {
+            input.extend(frame_dap(req));
+        }
+        let mut output = Vec::new();
+        run_dap_stdio(&mut session, &mut Cursor::new(input), &mut output).expect("run dap");
+        let messages = read_all_dap_messages(&output);
+        let resp_for = |req_seq: u64| -> &Value {
+            messages
+                .iter()
+                .find(|m| {
+                    m.get("type").and_then(Value::as_str) == Some("response")
+                        && m.get("request_seq").and_then(Value::as_u64) == Some(req_seq)
+                })
+                .unwrap_or_else(|| panic!("missing response for request_seq {req_seq}"))
+        };
+
+        assert_eq!(resp_for(1)["body"]["scopes"][0]["variablesReference"], json!(2201));
+        assert_eq!(resp_for(1)["body"]["scopes"][1]["variablesReference"], json!(2202));
+
+        // Locals of step 1100 (NOT Trace State of step 100!).
+        let locals_vars = resp_for(2)["body"]["variables"].as_array().expect("locals");
+        assert_eq!(locals_vars[0]["name"], json!("rule"));
+        assert_eq!(locals_vars[0]["value"], json!("r1100"));
+
+        // Trace State of step 1100.
+        let state_vars = resp_for(3)["body"]["variables"].as_array().expect("state");
+        assert!(
+            state_vars
+                .iter()
+                .any(|v| v["name"] == json!("step_num") && v["value"] == json!("1100")),
+            "expected step 1100 state: {state_vars:?}"
+        );
+
+        // Invalid & OOB variablesReference must return clean DAP error response (not fallback).
+        assert_eq!(resp_for(4)["success"], json!(false));
+        assert_eq!(resp_for(5)["success"], json!(false));
+    }
+
+    #[test]
+    fn dap_terminated_continue_reverse_continue_and_malformed_json_recovery() {
+        let (_dir, proj, itf_path) = write_toy_vm_fixture();
+        let args = DapArgs {
+            spec: proj,
+            trace: itf_path,
+            tool: Some("dap".to_owned()),
+            handler: Some("ToyDap".to_owned()),
+            replay: false,
+            sandbox: ToolSandboxArg::Core,
+            at: None,
+            steps: None,
+            stdio: true,
+        };
+        let mut session = DapSession::open(&args)
+            .expect("open session")
+            .expect("opened");
+
+        let mut input = Vec::new();
+        // 1. Continue jumps to last step (4) and emits `terminated`.
+        input.extend(frame_dap(&json!({ "seq": 1, "type": "request", "command": "continue", "arguments": { "threadId": 1 } })));
+        // 2. `next` past last step emits `terminated` (not `stopped`).
+        input.extend(frame_dap(&json!({ "seq": 2, "type": "request", "command": "next", "arguments": { "threadId": 1 } })));
+        // 3. `reverseContinue` jumps back to step 0 and emits `stopped`.
+        input.extend(frame_dap(&json!({ "seq": 3, "type": "request", "command": "reverseContinue", "arguments": { "threadId": 1 } })));
+        // 4. Malformed JSON in a validly-framed body must NOT crash the session!
+        input.extend_from_slice(b"Content-Length: 5\r\n\r\n{bad!");
+        // 5. Subsequent valid request still succeeds cleanly!
+        input.extend(frame_dap(&json!({ "seq": 4, "type": "request", "command": "threads" })));
+        input.extend(frame_dap(&json!({ "seq": 5, "type": "request", "command": "disconnect", "arguments": {} })));
+
+        let mut output = Vec::new();
+        run_dap_stdio(&mut session, &mut Cursor::new(input), &mut output)
+            .expect("malformed JSON body must recover instead of exiting with error");
+        let messages = read_all_dap_messages(&output);
+
+        let resp_for = |req_seq: u64| -> &Value {
+            messages
+                .iter()
+                .find(|m| {
+                    m.get("type").and_then(Value::as_str) == Some("response")
+                        && m.get("request_seq").and_then(Value::as_u64) == Some(req_seq)
+                })
+                .unwrap_or_else(|| panic!("missing response for request_seq {req_seq}"))
+        };
+
+        assert_eq!(resp_for(1)["success"], json!(true));
+        assert_eq!(resp_for(1)["body"]["index"], json!(4));
+        assert_eq!(resp_for(2)["success"], json!(true));
+        assert_eq!(resp_for(2)["body"]["moved"], json!(false));
+        assert_eq!(resp_for(3)["success"], json!(true));
+        assert_eq!(resp_for(3)["body"]["index"], json!(0));
+        // Error response for malformed JSON frame (request_seq = 0, success = false).
+        assert!(
+            messages.iter().any(|m| {
+                m.get("type") == Some(&json!("response"))
+                    && m.get("request_seq") == Some(&json!(0))
+                    && m.get("success") == Some(&json!(false))
+            }),
+            "expected error response for malformed JSON body: {messages:?}"
+        );
+        // Following `threads` request still succeeded!
+        assert_eq!(resp_for(4)["success"], json!(true));
+        assert_eq!(resp_for(4)["body"]["threads"][0]["id"], json!(1));
+
+        let terminated_count = messages
+            .iter()
+            .filter(|m| {
+                m.get("type") == Some(&json!("event"))
+                    && m.get("event") == Some(&json!("terminated"))
+            })
+            .count();
+        assert_eq!(
+            terminated_count, 2,
+            "expected terminated events from continue and next-at-end: {messages:?}"
+        );
+
+        // Oversized header line (> 8 KiB) returns clean error response without OOM or panic.
+        let mut oversized_input = b"X-Pad: ".to_vec();
+        oversized_input.extend(std::iter::repeat_n(b'A', MAX_DAP_HEADER_LINE_BYTES + 64));
+        oversized_input.extend_from_slice(b"\r\n\r\n");
+        let mut oversized_out = Vec::new();
+        run_dap_stdio(
+            &mut session,
+            &mut Cursor::new(oversized_input),
+            &mut oversized_out,
+        )
+        .expect("oversized header line must terminate cleanly with error response");
+        let err_msgs = read_all_dap_messages(&oversized_out);
+        assert_eq!(err_msgs.len(), 1, "{err_msgs:?}");
+        assert_eq!(err_msgs[0]["success"], json!(false));
     }
 }

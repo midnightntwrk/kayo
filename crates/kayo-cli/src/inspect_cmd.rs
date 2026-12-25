@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
-use kayo_dsl::lang::ast::Program;
+use kayo_dsl::lang::ast::TopItem;
 use kayo_dsl::lang::cache::ArtifactCache;
+use kayo_dsl::lang::core_hash::QualKey;
 use kayo_dsl::lang::core_ir::{CoreGrammar, CoreProgram, DeclNamespace, Param, TypeExpr};
 use kayo_dsl::lang::ide::{
     CancelToken, GenericDslEngine, IdeBlastRadius, IdeCapabilities, IdeDiagnostic, IdeHover,
@@ -21,19 +22,24 @@ use kayo_dsl::lang::ide::{
 };
 use kayo_dsl::lang::manifest::{IdeManifestSpec, KayoManifest, KayoWorkspace};
 use kayo_dsl::lang::module_sources::ModuleSources;
-use kayo_dsl::lang::resolve::ResolvedTarget;
+use kayo_dsl::lang::parser::parse_program;
+use kayo_dsl::lang::resolve::{ResolvedTarget, qualified_module_id};
 use kayo_dsl::lang::tool_contract::{ToolHandlerInfo, extract_tool_handlers};
 use kayo_dsl::lang::{
     LoadMode, WORKSPACE_ROOT_ESCAPE_CODE, load_and_elaborate_with_mode_confined,
     load_and_elaborate_with_overrides_confined,
 };
 use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
+use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 
 use crate::CliError;
 use crate::inspect_diff::{self, DiffSpecOptions, DiffSpecReport};
-use crate::lsp_cmd::{IdeSandbox, build_ide_semantic_provider, validate_ide_sandbox};
+use crate::lsp_cmd::{
+    IdeSandbox, build_ide_semantic_provider, ide_spec_uses_stateful_machine_rule,
+    validate_ide_sandbox,
+};
 
 /// Maximum single source file size read by `kayo inspect`, `kayo mcp`, and `--diff-spec` (32 MiB).
 pub(crate) const MAX_INSPECT_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -272,6 +278,40 @@ pub(crate) struct LoadedSpecEngine {
     pub(crate) fingerprint: SpecFingerprint,
     pub(crate) extensions: Vec<String>,
     pub(crate) ide_format_fn: Option<String>,
+    pub(crate) ide_format_tool: Option<DiscoveredToolHandler>,
+    selected_grammar: Option<CoreGrammar>,
+    ide_spec: Option<IdeManifestSpec>,
+    spec_name: String,
+    sandbox: IdeSandbox,
+    wasm_fuel: Option<u64>,
+    wasm_max_memory_bytes: Option<usize>,
+    has_stateful_ide_core: bool,
+}
+
+impl LoadedSpecEngine {
+    /// Rebuilds the [`GenericDslEngine`] with fresh machine state when this spec uses a stateful
+    /// `IdeCore` machine handler, reusing the already-elaborated `core` and `verify` provider.
+    pub(crate) fn reset_stateful_engine(&mut self) -> Result<(), CliError> {
+        if !self.has_stateful_ide_core {
+            return Ok(());
+        }
+        let semantic = build_ide_semantic_provider(
+            Arc::clone(&self.core),
+            self.ide_spec.clone(),
+            self.spec_name.clone(),
+            self.sandbox,
+            self.wasm_fuel,
+            self.wasm_max_memory_bytes,
+        )?;
+        let verify_dyn: Arc<dyn IdeVerifyOverlayProvider> =
+            Arc::clone(&self.verify) as Arc<dyn IdeVerifyOverlayProvider>;
+        self.engine = GenericDslEngine::with_providers(
+            self.selected_grammar.clone(),
+            Some(semantic),
+            Some(verify_dyn),
+        );
+        Ok(())
+    }
 }
 
 /// Evaluates `kayo inspect` in-process and returns `(clean, structured_json_value)` for
@@ -347,6 +387,7 @@ fn execute_inspect_with_loaded(
             corpus,
             DiffSpecOptions {
                 grammar: args.grammar.as_deref(),
+                handler: args.handler.as_deref(),
                 sandbox: args.sandbox,
                 wasm_fuel: args.wasm_fuel,
                 wasm_max_memory_bytes: args.wasm_max_memory_bytes,
@@ -884,25 +925,6 @@ pub(crate) fn load_spec_engine_with_sandbox(
     )
 }
 
-pub(crate) fn load_spec_engine_with_sandbox_confined(
-    spec_path: &Path,
-    grammar_name: Option<&str>,
-    sandbox: IdeSandbox,
-    wasm_fuel: Option<u64>,
-    wasm_max_memory_bytes: Option<usize>,
-    confined_root: Option<&Path>,
-) -> Result<LoadedSpecEngine, CliError> {
-    load_spec_engine_with_options_confined(
-        spec_path,
-        grammar_name,
-        None,
-        sandbox,
-        wasm_fuel,
-        wasm_max_memory_bytes,
-        confined_root,
-    )
-}
-
 pub(crate) fn check_path_confined(path: &Path, confined_root: Option<&Path>) -> Result<(), CliError> {
     let Some(root) = confined_root else {
         return Ok(());
@@ -948,6 +970,7 @@ pub(crate) fn load_spec_engine_with_options_confined(
         core,
         mut ide_spec,
         ide_format_fn,
+        ide_format_tool,
         spec_name,
         entry_path,
         spec_source,
@@ -989,17 +1012,18 @@ pub(crate) fn load_spec_engine_with_options_confined(
             manifest.name.clone()
         };
 
-        if let Some(discovered) = try_discover_ide_tool_confined(
+        match try_discover_ide_tool_confined(
             &manifest,
             grammar_name,
             handler_name,
             confined,
             spec_path,
         )? {
-            (
+            IdeToolDiscovery::IdeCore(discovered) => (
                 discovered.core,
                 Some(discovered.ide_spec),
                 discovered.ide_format_fn,
+                discovered.ide_format_tool,
                 name,
                 discovered.entry_path,
                 discovered.entry_src,
@@ -1008,49 +1032,150 @@ pub(crate) fn load_spec_engine_with_options_confined(
                 Some(manifest_path),
                 Some(manifest_bytes),
                 discovered.dep_manifests,
-            )
-        } else {
-            if let Some(explicit) = handler_name {
-                return Err(CliError::InvalidArgument(format!(
-                    "spec `{}`: `--handler {explicit}` requires `[tools]` exporting a matching `IdeCore` handler",
-                    spec_path.display()
-                )));
-            }
-            if manifest.ide.is_some() {
-                eprintln!(
-                    "warning: `[ide]` in `{}` is deprecated; migrate to `[tools]` with `pub machine <Name> : IdeCore`",
-                    manifest_path.display()
-                );
-            }
-            let entry_path = manifest.ide_entry_path();
-            check_path_confined(&entry_path, confined)?;
-            let deps = collect_dep_manifest_bytes_confined(&manifest, confined, false)?;
-            let (_, sources) = ModuleSources::load_confined(&entry_path, confined).map_err(|e| {
-                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
-            })?;
-            let pinned = sources.pinned(&BTreeMap::new());
-            let entry_src = pinned.get(&entry_path).cloned();
-            let (_, core) =
-                load_and_elaborate_with_overrides_confined(&entry_path, &pinned, confined)
-                    .map_err(|e| {
+            ),
+            IdeToolDiscovery::FormatOnly(fmt_tool) => {
+                let DiscoveredFormatTool {
+                    tool,
+                    module_files: fmt_files,
+                    dep_manifests: fmt_deps,
+                } = *fmt_tool;
+                if let Some(explicit) = handler_name {
+                    return Err(CliError::InvalidArgument(format!(
+                        "spec `{}`: `--handler {explicit}` requires `[tools]` exporting a matching `IdeCore` handler",
+                        spec_path.display()
+                    )));
+                }
+                if manifest.ide.is_some() {
+                    eprintln!(
+                        "warning: `[ide]` in `{}` is deprecated; migrate to `[tools]` with `pub machine <Name> : IdeCore`",
+                        manifest_path.display()
+                    );
+                }
+                let entry_path = manifest.ide_entry_path();
+                check_path_confined(&entry_path, confined)?;
+                let mut deps = collect_dep_manifest_bytes_confined(&manifest, confined, false)?;
+                deps.extend(fmt_deps);
+                let (_, sources) =
+                    ModuleSources::load_confined(&entry_path, confined).map_err(|e| {
                         CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
                     })?;
-            let ide = manifest.ide.clone();
-            let digest_str = sources.digest(&BTreeMap::new()).to_string();
-            let mod_files = collect_pinned_module_files(&pinned);
-            (
-                Arc::new(core),
-                ide,
-                None,
-                name,
-                entry_path,
-                entry_src,
-                digest_str,
-                mod_files,
-                Some(manifest_path),
-                Some(manifest_bytes),
-                deps,
-            )
+                let pinned = sources.pinned(&BTreeMap::new());
+                let entry_src = pinned.get(&entry_path).cloned();
+                let (_, core) =
+                    load_and_elaborate_with_overrides_confined(&entry_path, &pinned, confined)
+                        .map_err(|e| {
+                            CliError::InvalidArgument(format!(
+                                "spec `{}`: {e}",
+                                spec_path.display()
+                            ))
+                        })?;
+                let ide = if let Some(legacy_ide) = manifest.ide.clone() {
+                    Some(legacy_ide)
+                } else if !manifest.grammars.is_empty() {
+                    let (grammar, extensions) = resolve_tool_grammar_and_extensions(
+                        &manifest,
+                        &core,
+                        grammar_name,
+                        spec_path,
+                    )?;
+                    Some(IdeManifestSpec {
+                        grammar,
+                        extensions,
+                        ..IdeManifestSpec::default()
+                    })
+                } else {
+                    None
+                };
+                let mut mod_files = collect_pinned_module_files(&pinned);
+                let base_digest = sources.digest(&BTreeMap::new()).to_string();
+                let mut h = blake3::Hasher::new();
+                h.update(b"kayo-ide:world1-with-fmt-tool:v1\0");
+                hash_framed(&mut h, base_digest.as_bytes());
+                for (p, hash) in &fmt_files {
+                    hash_framed(&mut h, p.to_string_lossy().as_bytes());
+                    hash_framed(&mut h, hash);
+                }
+                mod_files.extend(fmt_files);
+                let digest_str = h.finalize().to_hex().to_string();
+                (
+                    Arc::new(core),
+                    ide,
+                    None,
+                    Some(tool),
+                    name,
+                    entry_path,
+                    entry_src,
+                    digest_str,
+                    mod_files,
+                    Some(manifest_path),
+                    Some(manifest_bytes),
+                    deps,
+                )
+            }
+            IdeToolDiscovery::None => {
+                if let Some(explicit) = handler_name {
+                    return Err(CliError::InvalidArgument(format!(
+                        "spec `{}`: `--handler {explicit}` requires `[tools]` exporting a matching `IdeCore` handler",
+                        spec_path.display()
+                    )));
+                }
+                if manifest.ide.is_some() {
+                    eprintln!(
+                        "warning: `[ide]` in `{}` is deprecated; migrate to `[tools]` with `pub machine <Name> : IdeCore`",
+                        manifest_path.display()
+                    );
+                }
+                let entry_path = manifest.ide_entry_path();
+                check_path_confined(&entry_path, confined)?;
+                let deps = collect_dep_manifest_bytes_confined(&manifest, confined, false)?;
+                let (_, sources) =
+                    ModuleSources::load_confined(&entry_path, confined).map_err(|e| {
+                        CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+                    })?;
+                let pinned = sources.pinned(&BTreeMap::new());
+                let entry_src = pinned.get(&entry_path).cloned();
+                let (_, core) =
+                    load_and_elaborate_with_overrides_confined(&entry_path, &pinned, confined)
+                        .map_err(|e| {
+                            CliError::InvalidArgument(format!(
+                                "spec `{}`: {e}",
+                                spec_path.display()
+                            ))
+                        })?;
+                let ide = if let Some(legacy_ide) = manifest.ide.clone() {
+                    Some(legacy_ide)
+                } else if !manifest.grammars.is_empty() {
+                    let (grammar, extensions) = resolve_tool_grammar_and_extensions(
+                        &manifest,
+                        &core,
+                        grammar_name,
+                        spec_path,
+                    )?;
+                    Some(IdeManifestSpec {
+                        grammar,
+                        extensions,
+                        ..IdeManifestSpec::default()
+                    })
+                } else {
+                    None
+                };
+                let digest_str = sources.digest(&BTreeMap::new()).to_string();
+                let mod_files = collect_pinned_module_files(&pinned);
+                (
+                    Arc::new(core),
+                    ide,
+                    None,
+                    None,
+                    name,
+                    entry_path,
+                    entry_src,
+                    digest_str,
+                    mod_files,
+                    Some(manifest_path),
+                    Some(manifest_bytes),
+                    deps,
+                )
+            }
         }
     } else {
         if let Some(explicit) = handler_name {
@@ -1078,6 +1203,7 @@ pub(crate) fn load_spec_engine_with_options_confined(
         let mod_files = collect_pinned_module_files(&pinned);
         (
             Arc::new(core),
+            None,
             None,
             None,
             name,
@@ -1114,10 +1240,13 @@ pub(crate) fn load_spec_engine_with_options_confined(
         selected_grammar.as_ref().map(|g| g.name.as_str()),
     );
 
+    let has_stateful_ide_core = ide_spec
+        .as_ref()
+        .is_some_and(|spec| ide_spec_uses_stateful_machine_rule(&core, spec));
     let semantic = build_ide_semantic_provider(
         Arc::clone(&core),
-        ide_spec,
-        spec_name,
+        ide_spec.clone(),
+        spec_name.clone(),
         sandbox,
         wasm_fuel,
         wasm_max_memory_bytes,
@@ -1135,7 +1264,8 @@ pub(crate) fn load_spec_engine_with_options_confined(
     let verify_dyn: Arc<dyn IdeVerifyOverlayProvider> =
         Arc::clone(&verify) as Arc<dyn IdeVerifyOverlayProvider>;
 
-    let engine = GenericDslEngine::with_providers(selected_grammar, Some(semantic), Some(verify_dyn));
+    let engine =
+        GenericDslEngine::with_providers(selected_grammar.clone(), Some(semantic), Some(verify_dyn));
     Ok(LoadedSpecEngine {
         core,
         engine,
@@ -1143,7 +1273,27 @@ pub(crate) fn load_spec_engine_with_options_confined(
         fingerprint,
         extensions,
         ide_format_fn,
+        ide_format_tool,
+        selected_grammar,
+        ide_spec,
+        spec_name,
+        sandbox,
+        wasm_fuel,
+        wasm_max_memory_bytes,
+        has_stateful_ide_core,
     })
+}
+
+struct DiscoveredFormatTool {
+    tool: DiscoveredToolHandler,
+    module_files: BTreeMap<PathBuf, [u8; 32]>,
+    dep_manifests: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+enum IdeToolDiscovery {
+    IdeCore(Box<DiscoveredIdeTool>),
+    FormatOnly(Box<DiscoveredFormatTool>),
+    None,
 }
 
 struct DiscoveredIdeTool {
@@ -1152,6 +1302,7 @@ struct DiscoveredIdeTool {
     entry_src: Option<String>,
     ide_spec: IdeManifestSpec,
     ide_format_fn: Option<String>,
+    ide_format_tool: Option<DiscoveredToolHandler>,
     sources_digest: String,
     module_files: BTreeMap<PathBuf, [u8; 32]>,
     dep_manifests: BTreeMap<PathBuf, Vec<u8>>,
@@ -1160,9 +1311,9 @@ struct DiscoveredIdeTool {
 struct LoadedToolEntry {
     tool_name: String,
     entry_path: PathBuf,
-    program: Program,
     core: Arc<CoreProgram>,
     handlers: Vec<ToolHandlerInfo>,
+    sources: CollectedToolSources,
 }
 
 fn handler_implements_effect(handler: &ToolHandlerInfo, effect: &str) -> bool {
@@ -1253,83 +1404,221 @@ fn resolve_tool_grammar_and_extensions(
     }
 }
 
-pub(crate) fn collect_tool_module_files_and_digest(
-    manifest: &KayoManifest,
+pub(crate) struct CollectedToolSources {
+    pub(crate) pinned: BTreeMap<PathBuf, String>,
+    pub(crate) module_files: BTreeMap<PathBuf, [u8; 32]>,
+    pub(crate) dep_manifests: BTreeMap<PathBuf, Vec<u8>>,
+    pub(crate) sources_digest: String,
+    pub(crate) entry_src: Option<String>,
+}
+
+fn find_enclosing_tool_manifest(
     entry_path: &Path,
-    program: &Program,
     confined: Option<&Path>,
-) -> (String, BTreeMap<PathBuf, [u8; 32]>, Option<String>) {
-    let ws = KayoWorkspace::load_confined_with_mode(manifest.clone(), confined, LoadMode::Tool).ok();
-    let entry_dir = entry_path.parent().unwrap_or(&manifest.root_dir);
-    let root_mod_dir = manifest.module_dir();
-    let root_entry = manifest.entry_path();
-    let entry_mod_idx = program.modules.len().checked_sub(1);
+) -> Result<Option<(PathBuf, Vec<u8>, KayoManifest)>, CliError> {
+    let canon_entry = fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
+    let found_dir = canon_entry
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| confined.is_none_or(|root| dir.starts_with(root)))
+        .find(|dir| dir.join("kayo.toml").is_file());
+    let Some(dir) = found_dir else {
+        return Ok(None);
+    };
+    let manifest_path = dir.join("kayo.toml");
+    check_path_confined(&manifest_path, confined)?;
+    let bytes = read_bounded_bytes(&manifest_path)?;
+    let text = String::from_utf8(bytes.clone()).map_err(|e| {
+        CliError::InvalidArgument(format!(
+            "manifest `{}` is not valid UTF-8: {e}",
+            manifest_path.display()
+        ))
+    })?;
+    let manifest = KayoManifest::parse(&text, dir.to_path_buf()).map_err(|e| {
+        CliError::InvalidArgument(format!("manifest `{}`: {e}", manifest_path.display()))
+    })?;
+    check_path_confined(&manifest.entry_path(), confined)?;
+    Ok(Some((manifest_path, bytes, manifest)))
+}
 
+fn resolve_tool_import_path(
+    importer: &str,
+    package: Option<&str>,
+    module: &str,
+    base_dir: &Path,
+    ws: Option<&KayoWorkspace>,
+) -> Option<(String, PathBuf)> {
+    const EMBEDDED_VIRTUAL: &[&str] = &["kayo_ide", "kayo_dap", "kayo_fmt"];
+    match package {
+        Some("crate") => {
+            let ws = ws?;
+            let (importer_pkg, _) = QualKey::split_module_id(importer);
+            let owner_key = if importer_pkg.is_empty() {
+                ws.root.as_str()
+            } else {
+                importer_pkg
+            };
+            let pkg = ws.packages.get(owner_key)?;
+            let target_id = if importer_pkg.is_empty() {
+                module.to_owned()
+            } else {
+                format!("{importer_pkg}::{module}")
+            };
+            Some((
+                target_id,
+                pkg.manifest.module_dir().join(format!("{module}.kayo")),
+            ))
+        }
+        Some(alias) => {
+            if let Some(ws) = ws {
+                let (importer_pkg, _) = QualKey::split_module_id(importer);
+                let importer_pkg = if importer_pkg.is_empty() {
+                    ws.root.as_str()
+                } else {
+                    importer_pkg
+                };
+                if let Some((id, dep)) = ws.dependency_of(importer_pkg, alias) {
+                    let target_id = qualified_module_id(importer, Some(id), module);
+                    return Some((
+                        target_id,
+                        dep.manifest.module_dir().join(format!("{module}.kayo")),
+                    ));
+                }
+                if EMBEDDED_VIRTUAL.contains(&alias)
+                    && let Some(dep) = ws.packages.get(alias)
+                {
+                    let target_id = qualified_module_id(importer, Some(alias), module);
+                    return Some((
+                        target_id,
+                        dep.manifest.module_dir().join(format!("{module}.kayo")),
+                    ));
+                }
+            }
+            None
+        }
+        None if module == "crate" => {
+            if let Some(ws) = ws {
+                let (importer_pkg, _) = QualKey::split_module_id(importer);
+                let owner_key = if importer_pkg.is_empty() {
+                    ws.root.as_str()
+                } else {
+                    importer_pkg
+                };
+                if let Some(pkg) = ws.packages.get(owner_key) {
+                    let entry_path = pkg.manifest.entry_path();
+                    let stem = entry_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("main")
+                        .to_owned();
+                    let target_id = if importer_pkg.is_empty() {
+                        stem
+                    } else {
+                        format!("{importer_pkg}::{stem}")
+                    };
+                    return Some((target_id, entry_path));
+                }
+            }
+            let target_id = qualified_module_id(importer, None, module);
+            Some((target_id, base_dir.join(format!("{module}.kayo"))))
+        }
+        None => {
+            let target_id = qualified_module_id(importer, None, module);
+            Some((target_id, base_dir.join(format!("{module}.kayo"))))
+        }
+    }
+}
+
+pub(crate) fn collect_tool_sources_confined(
+    entry_path: &Path,
+    confined: Option<&Path>,
+) -> Result<CollectedToolSources, CliError> {
+    check_path_confined(entry_path, confined)?;
+    let mut dep_manifests = BTreeMap::new();
+    let ws = if let Some((mpath, mbytes, enclosing)) =
+        find_enclosing_tool_manifest(entry_path, confined)?
+    {
+        let deps = collect_dep_manifest_bytes_confined(&enclosing, confined, true)?;
+        dep_manifests.extend(deps);
+        dep_manifests.insert(mpath, mbytes);
+        KayoWorkspace::load_confined_with_mode(enclosing, confined, LoadMode::Tool).ok()
+    } else {
+        None
+    };
+
+    let root_id = entry_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main")
+        .to_owned();
+    let mut visited = BTreeSet::new();
+    let mut pinned = BTreeMap::new();
     let mut module_files = BTreeMap::new();
+    let mut ordered = Vec::new();
     let mut entry_src = None;
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"kayo-lang:tool-module-sources:v1\0");
 
-    for (idx, m) in program.modules.iter().enumerate() {
-        if m.id == "kayo_ide::ide" {
+    let mut stack = vec![(root_id, entry_path.to_path_buf(), true)];
+    while let Some((mod_id, file_path, is_entry)) = stack.pop() {
+        if !file_path.exists() {
             continue;
         }
-        let resolved_path = if Some(idx) == entry_mod_idx {
-            Some(entry_path.to_path_buf())
-        } else if let Some((pkg_id, rest)) = m.id.split_once("::") {
-            ws.as_ref()
-                .and_then(|w| w.packages.get(pkg_id))
-                .map(|pkg| {
-                    let cand = pkg
-                        .manifest
-                        .module_dir()
-                        .join(format!("{}.kayo", rest.replace("::", "/")));
-                    if cand.is_file() {
-                        cand
-                    } else {
-                        pkg.manifest.entry_path()
-                    }
-                })
-        } else {
-            let rel = format!("{}.kayo", m.id.replace("::", "/"));
-            let tool_sibling = entry_dir.join(&rel);
-            let root_sibling = root_mod_dir.join(&rel);
-            if tool_sibling.is_file() {
-                Some(tool_sibling)
-            } else if root_sibling.is_file() {
-                Some(root_sibling)
-            } else if root_entry.is_file() {
-                Some(root_entry.clone())
-            } else {
-                None
-            }
-        };
+        check_path_confined(&file_path, confined)?;
+        let canon = fs::canonicalize(&file_path).unwrap_or_else(|_| file_path.clone());
+        if !visited.insert(canon.clone()) {
+            continue;
+        }
+        let src = read_bounded_utf8(&file_path)?;
+        let hash = *blake3::hash(src.as_bytes()).as_bytes();
+        if is_entry {
+            entry_src = Some(src.clone());
+        }
+        pinned.insert(file_path.clone(), src.clone());
+        if canon != file_path {
+            pinned.insert(canon, src.clone());
+        }
+        module_files.insert(file_path.clone(), hash);
+        ordered.push((mod_id.clone(), hash));
 
-        hash_framed(&mut hasher, m.id.as_bytes());
-        if let Some(path) = resolved_path
-            && path.is_file()
-            && let Ok(bytes) = fs::read(&path)
-        {
-            if Some(idx) == entry_mod_idx && entry_src.is_none() {
-                entry_src = String::from_utf8(bytes.clone()).ok();
+        if let Ok(parsed) = parse_program(&src) {
+            let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
+            let mut next_imports = Vec::new();
+            for item in &parsed.items {
+                let (pkg, target_mod) = match item {
+                    TopItem::Import {
+                        package, module, ..
+                    } => (package.as_deref(), module.as_str()),
+                    TopItem::UseLawGroup(u) => (u.package.as_deref(), u.module.as_str()),
+                    _ => continue,
+                };
+                if let Some((next_id, next_path)) =
+                    resolve_tool_import_path(&mod_id, pkg, target_mod, base_dir, ws.as_ref())
+                {
+                    next_imports.push((next_id, next_path, false));
+                }
             }
-            let hash = *blake3::hash(&bytes).as_bytes();
-            hash_framed(&mut hasher, &hash);
-            module_files.insert(path, hash);
+            for item in next_imports.into_iter().rev() {
+                stack.push(item);
+            }
         }
     }
-    if entry_src.is_none() && entry_path.is_file() {
-        entry_src = fs::read_to_string(entry_path).ok();
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-lang:tool-module-sources:v2\0");
+    for (mod_id, hash) in &ordered {
+        hash_framed(&mut hasher, mod_id.as_bytes());
+        hash_framed(&mut hasher, hash);
     }
-    if entry_path.is_file()
-        && !module_files.contains_key(entry_path)
-        && let Ok(bytes) = fs::read(entry_path)
-    {
-        let hash = *blake3::hash(&bytes).as_bytes();
-        module_files.insert(entry_path.to_path_buf(), hash);
+    for bytes in dep_manifests.values() {
+        hash_framed(&mut hasher, blake3::hash(bytes).as_bytes());
     }
 
-    (hasher.finalize().to_hex().to_string(), module_files, entry_src)
+    Ok(CollectedToolSources {
+        pinned,
+        module_files,
+        dep_manifests,
+        sources_digest: hasher.finalize().to_hex().to_string(),
+        entry_src,
+    })
 }
 
 #[expect(
@@ -1343,17 +1632,18 @@ fn try_discover_ide_tool_confined(
     handler_override: Option<&str>,
     confined: Option<&Path>,
     spec_path: &Path,
-) -> Result<Option<DiscoveredIdeTool>, CliError> {
+) -> Result<IdeToolDiscovery, CliError> {
     if manifest.tools.is_empty() {
-        return Ok(None);
+        return Ok(IdeToolDiscovery::None);
     }
-    let dep_manifests = collect_dep_manifest_bytes_confined(manifest, confined, true)?;
+    let root_dep_manifests = collect_dep_manifest_bytes_confined(manifest, confined, true)?;
     let mut loaded_tools = Vec::with_capacity(manifest.tools.len());
     for (tool_name, tool_entry_path) in manifest.tool_entries() {
         check_path_confined(&tool_entry_path, confined)?;
+        let sources = collect_tool_sources_confined(&tool_entry_path, confined)?;
         let (program, core) = load_and_elaborate_with_mode_confined(
             &tool_entry_path,
-            &BTreeMap::new(),
+            &sources.pinned,
             confined,
             LoadMode::Tool,
         )
@@ -1368,9 +1658,9 @@ fn try_discover_ide_tool_confined(
         loaded_tools.push(LoadedToolEntry {
             tool_name,
             entry_path: tool_entry_path,
-            program,
             core,
             handlers,
+            sources,
         });
     }
 
@@ -1466,6 +1756,42 @@ fn try_discover_ide_tool_confined(
                 _ => None,
             }
         };
+        let mut module_files = entry.sources.module_files.clone();
+        let mut dep_manifests = root_dep_manifests;
+        dep_manifests.extend(entry.sources.dep_manifests.clone());
+        let mut sources_digest = entry.sources.sources_digest.clone();
+        let mut ide_format_tool = None;
+        if ide_format_fn.is_none() {
+            let mut ext_fmts: Vec<(usize, usize)> = Vec::new();
+            for (ti, e) in loaded_tools.iter().enumerate() {
+                if ti == t_idx {
+                    continue;
+                }
+                for (hi, h) in e.handlers.iter().enumerate() {
+                    if (handler_implements_effect(h, "IdeFormatProvider")
+                        || handler_implements_effect(h, "Formatter"))
+                        && h.rules.iter().any(|r| r.name == "fmt")
+                    {
+                        ext_fmts.push((ti, hi));
+                    }
+                }
+            }
+            if let [(ft_idx, fh_idx)] = ext_fmts.as_slice() {
+                let fmt_entry = &loaded_tools[*ft_idx];
+                let fmt_handler = &fmt_entry.handlers[*fh_idx];
+                module_files.extend(fmt_entry.sources.module_files.clone());
+                dep_manifests.extend(fmt_entry.sources.dep_manifests.clone());
+                let mut h = blake3::Hasher::new();
+                h.update(b"kayo-ide:core-plus-fmt-tool:v1\0");
+                hash_framed(&mut h, sources_digest.as_bytes());
+                hash_framed(&mut h, fmt_entry.sources.sources_digest.as_bytes());
+                sources_digest = h.finalize().to_hex().to_string();
+                ide_format_tool = Some(DiscoveredToolHandler {
+                    info: fmt_handler.clone(),
+                    core: Arc::clone(&fmt_entry.core),
+                });
+            }
+        }
         let (grammar, extensions) = resolve_tool_grammar_and_extensions(
             manifest,
             &entry.core,
@@ -1480,33 +1806,27 @@ fn try_discover_ide_tool_confined(
             refs: Some(refs),
             hover,
         };
-        let (sources_digest, module_files, entry_src) = collect_tool_module_files_and_digest(
-            manifest,
-            &entry.entry_path,
-            &entry.program,
-            confined,
-        );
         let _ = &entry.tool_name;
-        return Ok(Some(DiscoveredIdeTool {
+        return Ok(IdeToolDiscovery::IdeCore(Box::new(DiscoveredIdeTool {
             core: Arc::clone(&entry.core),
             entry_path: entry.entry_path.clone(),
-            entry_src,
+            entry_src: entry.sources.entry_src.clone(),
             ide_spec,
             ide_format_fn,
+            ide_format_tool,
             sources_digest,
             module_files,
             dep_manifests,
-        }));
-    }
-
-    if manifest.ide.is_some() {
-        return Ok(None);
+        })));
     }
 
     let mut fmt_matches: Vec<(usize, usize)> = Vec::new();
     for (t_idx, entry) in loaded_tools.iter().enumerate() {
         for (h_idx, handler) in entry.handlers.iter().enumerate() {
-            if handler_implements_effect(handler, "IdeFormatProvider") {
+            if (handler_implements_effect(handler, "IdeFormatProvider")
+                || handler_implements_effect(handler, "Formatter"))
+                && handler.rules.iter().any(|r| r.name == "fmt")
+            {
                 fmt_matches.push((t_idx, h_idx));
             }
         }
@@ -1514,37 +1834,19 @@ fn try_discover_ide_tool_confined(
     if let [(t_idx, h_idx)] = fmt_matches.as_slice() {
         let entry = &loaded_tools[*t_idx];
         let handler = &entry.handlers[*h_idx];
-        let fmt_fn = resolve_ide_tool_rule(handler, "fmt", spec_path)?;
-        let (grammar, extensions) = resolve_tool_grammar_and_extensions(
-            manifest,
-            &entry.core,
-            grammar_override,
-            spec_path,
-        )?;
-        let ide_spec = IdeManifestSpec {
-            grammar,
-            extensions,
-            ..IdeManifestSpec::default()
-        };
-        let (sources_digest, module_files, entry_src) = collect_tool_module_files_and_digest(
-            manifest,
-            &entry.entry_path,
-            &entry.program,
-            confined,
-        );
-        return Ok(Some(DiscoveredIdeTool {
-            core: Arc::clone(&entry.core),
-            entry_path: entry.entry_path.clone(),
-            entry_src,
-            ide_spec,
-            ide_format_fn: Some(fmt_fn),
-            sources_digest,
-            module_files,
+        let mut dep_manifests = root_dep_manifests;
+        dep_manifests.extend(entry.sources.dep_manifests.clone());
+        return Ok(IdeToolDiscovery::FormatOnly(Box::new(DiscoveredFormatTool {
+            tool: DiscoveredToolHandler {
+                info: handler.clone(),
+                core: Arc::clone(&entry.core),
+            },
+            module_files: entry.sources.module_files.clone(),
             dep_manifests,
-        }));
+        })));
     }
 
-    Ok(None)
+    Ok(IdeToolDiscovery::None)
 }
 
 fn collect_pinned_module_files(pinned: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, [u8; 32]> {
@@ -3011,6 +3313,165 @@ pub machine CachedIde : IdeCore {
                 .as_str()
                 .is_some_and(|m| m.contains("stateful") && m.contains("--sandbox core")),
             "expected explicit stateful refusal diagnostic: {native_report}"
+        );
+    }
+
+    #[test]
+    fn format_only_tool_preserves_world1_grammar_and_queries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj = tmp.path().join("fmt_only_world1");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"fmt-only-w1\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [[grammar]]\nname = \"VSrc\"\nextensions = [\"v\"]\n\n\
+             [tools]\nfmt = \"tools/fmt.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(
+            proj.join("src/main.kayo"),
+            "enum VNode { Atom(Str) }\n\
+             tokens VLex {\n\
+                 #[skip] Ws = \"[ \\t\\r\\n]+\",\n\
+                 Ident: Str = \"[a-z]+\",\n\
+             }\n\
+             grammar VSrc: VLex <-> VNode {\n\
+                 Ident(x) \";\" <-> VNode::Atom(x);\n\
+             }\n\
+             pub fn world1_fn(x: U64) -> U64 { x + 1 }\n",
+        )
+        .expect("write main.kayo");
+        fs::write(
+            proj.join("tools/fmt.kayo"),
+            "import kayo_ide::ide::{IdeFormatProvider};\n\
+             fn fmt_v(src: Str) -> Str {\n\
+                 if Str::starts_with(src, \"FMT:\") { src } else { \"FMT:\" ++ src }\n\
+             }\n\
+             pub machine VFmt : IdeFormatProvider { rule fmt = fmt_v; }\n",
+        )
+        .expect("write tools/fmt.kayo");
+
+        let loaded = load_spec_engine_with_options_confined(
+            &proj,
+            None,
+            None,
+            IdeSandbox::Core,
+            None,
+            None,
+            None,
+        )
+        .expect("load format-only [tools] spec preserving World-1 engine");
+        assert!(
+            loaded.ide_format_tool.is_some(),
+            "format-only tool must be attached separately"
+        );
+        assert_eq!(loaded.extensions, vec!["v".to_owned()]);
+
+        let (caps_ok, caps) = inspect_report_json(&InspectArgs {
+            spec: Some(proj.clone()),
+            capabilities: true,
+            sandbox: IdeSandbox::Core,
+            ..InspectArgs::default()
+        })
+        .expect("capabilities on format-only [tools]");
+        assert!(caps_ok);
+        assert_eq!(caps["has_grammar"], json!(true), "{caps}");
+        assert_eq!(caps["grammar_name"], json!("VSrc"), "{caps}");
+        assert_eq!(caps["extensions"], json!(["v"]), "{caps}");
+
+        let (q_ok, q_report) = inspect_report_json(&InspectArgs {
+            spec: Some(proj),
+            query: Some("world1_fn(3)".to_owned()),
+            sandbox: IdeSandbox::Core,
+            ..InspectArgs::default()
+        })
+        .expect("world1_fn query must keep working alongside format-only [tools]");
+        assert!(q_ok);
+        assert_eq!(q_report["query_result"], json!(4), "{q_report}");
+    }
+
+    #[test]
+    fn diff_spec_propagates_handler_flag_for_multiple_ide_core_handlers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let write_spec = |dir: &Path, i1_msg: &str, i2_msg: &str| {
+            fs::create_dir_all(dir.join("src")).expect("mkdir src");
+            fs::create_dir_all(dir.join("tools")).expect("mkdir tools");
+            fs::write(
+                dir.join("kayo.toml"),
+                "[package]\nname = \"two-ide\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+                 [tools]\nide = \"tools/ide.kayo\"\n",
+            )
+            .expect("write kayo.toml");
+            fs::write(dir.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n")
+                .expect("write main.kayo");
+            fs::write(
+                dir.join("tools/ide.kayo"),
+                format!(
+                    "import kayo_ide::ide::{{IdeCore, IdeDiag, IdeRef, IdeSymbol}};\n\
+                     fn mk_diag(msg: Str, files: List<(Str, Str)>) -> List<IdeDiag> {{\n\
+                         [new IdeDiag {{\n\
+                             span: span_of(files),\n\
+                             message: msg,\n\
+                             severity: \"warning\",\n\
+                             code: Option::Some(\"D\"),\n\
+                             hint: Option::None,\n\
+                             uri: Option::None,\n\
+                             related: [],\n\
+                         }}]\n\
+                     }}\n\
+                     fn d1(files: List<(Str, Str)>) -> List<IdeDiag> {{ mk_diag(\"{i1_msg}\", files) }}\n\
+                     fn d2(files: List<(Str, Str)>) -> List<IdeDiag> {{ mk_diag(\"{i2_msg}\", files) }}\n\
+                     fn no_syms(files: List<(Str, Str)>) -> List<IdeSymbol> {{ [] }}\n\
+                     fn no_refs(files: List<(Str, Str)>) -> List<IdeRef> {{ [] }}\n\
+                     pub machine I1 : IdeCore {{ rule diag = d1; rule symbols = no_syms; rule refs = no_refs; }}\n\
+                     pub machine I2 : IdeCore {{ rule diag = d2; rule symbols = no_syms; rule refs = no_refs; }}\n"
+                ),
+            )
+            .expect("write tools/ide.kayo");
+        };
+
+        let old_dir = tmp.path().join("old");
+        let new_dir = tmp.path().join("new");
+        write_spec(&old_dir, "i1-old", "i2-same");
+        write_spec(&new_dir, "i1-new", "i2-same");
+        let corpus = tmp.path().join("corpus");
+        fs::create_dir_all(&corpus).expect("mkdir corpus");
+        fs::write(corpus.join("sample.txt"), "hello\n").expect("write corpus file");
+
+        let ambig = inspect_report_json(&InspectArgs {
+            diff_spec: Some(old_dir.clone()),
+            spec: Some(new_dir.clone()),
+            corpus: Some(corpus.clone()),
+            sandbox: IdeSandbox::Core,
+            ..InspectArgs::default()
+        })
+        .expect_err("diff-spec without --handler must error on ambiguous IdeCore handlers");
+        assert!(
+            ambig.to_string().contains("--handler"),
+            "expected --handler hint: {ambig}"
+        );
+
+        let (ok, report) = inspect_report_json(&InspectArgs {
+            diff_spec: Some(old_dir),
+            spec: Some(new_dir),
+            corpus: Some(corpus),
+            handler: Some("I1".to_owned()),
+            sandbox: IdeSandbox::Core,
+            ..InspectArgs::default()
+        })
+        .expect("diff-spec --handler I1 must succeed");
+        assert!(ok);
+        assert_eq!(report["summary"]["files_changed"], json!(1), "{report}");
+        assert_eq!(
+            report["files"][0]["diagnostics_added"][0]["message"],
+            json!("i1-new"),
+            "{report}"
+        );
+        assert_eq!(
+            report["files"][0]["diagnostics_removed"][0]["message"],
+            json!("i1-old"),
+            "{report}"
         );
     }
 }
