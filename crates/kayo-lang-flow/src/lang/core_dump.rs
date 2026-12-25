@@ -164,6 +164,10 @@ fn pat(p: &P) -> Dump {
     Ok(format!("({})", body.trim_end()))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive match over BuiltinOp variants for Core-IR dump"
+)]
 fn builtin(op: B) -> Dump {
     Ok(match op {
         B::SpanOf => return Err("syntax tree span"),

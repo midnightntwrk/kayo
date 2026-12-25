@@ -160,6 +160,7 @@ fn width(ns: &str) -> Option<W> {
 
 #[expect(
     clippy::large_stack_frames,
+    clippy::too_many_lines,
     reason = "declarative primitive signatures"
 )]
 pub(crate) fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
@@ -246,9 +247,10 @@ pub(crate) fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
         }
         ("U256", "to_hex") => sig!((Int(W::U256)) -> Str),
         ("U256", "from_hex") => sig!((Str) -> opt(Int(W::U256))),
-        ("SyntaxArena", "root") => sig!((Ty::Struct("SyntaxArena".into(), vec![])) -> index),
-        ("SyntaxArena", "node_count") => sig!((Ty::Struct("SyntaxArena".into(), vec![])) -> index),
-        ("SyntaxArena", "node_kind") => {
+        ("SyntaxArena", "root" | "node_count") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![])) -> index)
+        }
+        ("SyntaxArena", "node_kind" | "leaf_text") => {
             sig!((Ty::Struct("SyntaxArena".into(), vec![]), index) -> Str)
         }
         ("SyntaxArena", "node_is_leaf") => {
@@ -265,9 +267,6 @@ pub(crate) fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
         }
         ("SyntaxArena", "child_at") => {
             sig!((Ty::Struct("SyntaxArena".into(), vec![]), index.clone(), index.clone()) -> opt(index))
-        }
-        ("SyntaxArena", "leaf_text") => {
-            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index) -> Str)
         }
         ("SyntaxArena", "source") => sig!((Ty::Struct("SyntaxArena".into(), vec![])) -> Str),
         (_, "to_str") => sig!((Int(width(ns)?)) -> Str),

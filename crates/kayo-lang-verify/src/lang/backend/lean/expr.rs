@@ -1513,6 +1513,10 @@ impl<'a> LeanEmitCtx<'a> {
         Term::finish(&lets, app)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive match dispatching BuiltinOp variants to Lean emitters"
+    )]
     fn emit_builtin(&mut self, code: B, as_: &[Expr], expected: Option<&TypeExpr>) -> Term {
         match code {
             B::MapEmpty

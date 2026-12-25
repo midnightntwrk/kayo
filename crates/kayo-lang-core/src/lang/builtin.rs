@@ -434,6 +434,10 @@ impl IntWidth {
 impl BuiltinOp {
     #[doc(hidden)]
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive match over BuiltinOp variants"
+    )]
     pub const fn width(self) -> Option<IntWidth> {
         match self {
             Self::IntWrappingAdd(w)

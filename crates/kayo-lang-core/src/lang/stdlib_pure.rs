@@ -345,7 +345,7 @@ fn zero_span_val() -> Val {
     Val::structure("Span", fields)
 }
 
-fn arena_node_at<'a>(sv: &'a StructVal, id: usize) -> Option<&'a StructVal> {
+fn arena_node_at(sv: &StructVal, id: usize) -> Option<&StructVal> {
     let Val::List(nodes) = sv.fields.get("nodes")? else {
         return None;
     };
@@ -355,6 +355,10 @@ fn arena_node_at<'a>(sv: &'a StructVal, id: usize) -> Option<&'a StructVal> {
     Some(node)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "single dispatch table for all 10 read-only SyntaxArena builtins"
+)]
 fn eval_syntax_arena_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
     let flow = match (op, args) {
         (B::SyntaxArenaRoot, [Val::Struct(sv)]) if sv.name == "SyntaxArena" => {
@@ -420,8 +424,8 @@ fn eval_syntax_arena_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
                 .unwrap_or(Val::Int(IntWidth::U64, 0));
             EvalFlow::Ok(count)
         }
-        (B::SyntaxArenaChildAt, [Val::Struct(sv), id_val, idx_val]) if sv.name == "SyntaxArena" => {
-            let id = val_as_usize(id_val)?;
+        (B::SyntaxArenaChildAt, [Val::Struct(sv), node_val, idx_val]) if sv.name == "SyntaxArena" => {
+            let id = val_as_usize(node_val)?;
             let idx = val_as_usize(idx_val)?;
             let child = arena_node_at(sv, id).and_then(|n| {
                 let child_len = n.fields.get("child_len").and_then(val_as_usize)?;

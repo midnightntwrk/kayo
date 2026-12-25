@@ -563,7 +563,7 @@ struct SyntaxArenaData {
     children: Vec<u64>,
 }
 
-/// Flat index-based read-only Concrete Syntax Tree arena shared by CoreEval, Native, and Wasm.
+/// Flat index-based read-only Concrete Syntax Tree arena shared by `CoreEval`, Native, and Wasm.
 ///
 /// Cloning is `O(1)` (`Arc` handle) and every node/child/span/leaf-text query is `O(1)` indexed
 /// with zero `origin_stack` / `span_of` dependency.
@@ -726,7 +726,7 @@ impl SyntaxArena {
         self.0
             .children
             .get(start..end)
-            .map_or_else(Vec::new, |s| s.to_vec())
+            .map_or_else(Vec::new, <[u64]>::to_vec)
     }
 
     /// Returns the raw non-trivia text slice of leaf node `id` (or `""` if interior/out of bounds).
