@@ -14,7 +14,7 @@ import conditional::{T332, T397, T400, T493, T818, leaves_ticket};
 import hooks::{AS_WRITTEN, HELD, leaves_unnamed, marked_unnamed};
 import mint_width::{respell};
 import domain::{hook_name};
-import builtins_float::{rounds_to_zero};
+import builtins_float::{PINNED_FLOATS, respelled, rounds_to_zero};
 import builtins_scalar::{off_enum_sorts};
 import unwritten::{on_sole_values};
 import values::{is_coll_ctor};
@@ -252,9 +252,24 @@ fn needs_literal(e: KoreEnd) -> Bool {
     }
 }
 
+partial fn denies(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::And(_, xs) => List::fold(xs, false, |acc, x| acc || denies(x)),
+        KorePattern::Not(_, KorePattern::Ceil(_, _, KorePattern::And(_, _))) => true,
+        _ => false,
+    }
+}
+
+fn denies_meet(e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::Finals(ps) => List::fold(ps, false, |acc, p| acc || denies(p)),
+        _ => false,
+    }
+}
+
 fn tried(t: Traits, base: KoreEnd, key: Str) -> List<Str> {
     let dead = no_model(base);
-    if key == BLOCKS && (t.steps >= 2 || (t.steps == 1 && needs_literal(base))) && !dead {
+    if key == BLOCKS && (t.steps >= 2 || (t.steps == 1 && (needs_literal(base) || denies_meet(base)))) && !dead {
         ["undefined-rhs-does-not-block"]
     } else if key == "constructor-attribute-meaning" && t.ctors && rests_on(base, T396) {
         if has_end(base) {
@@ -725,6 +740,8 @@ fn families(ticket: Str) -> List<Str> {
             words
         } else if Str::starts_with(ticket, "hook:FLOAT.") || has(["hook:STRING.floatFormat", "hook:STRING.string2float", "hook:STRING.float2string"], ticket) {
             numbers
+        } else if ticket == "float-match" {
+            List::concat(numbers, ["list-", "collection-"])
         } else if Str::starts_with(ticket, "hook:STRING.") {
             texts
         } else if Str::starts_with(ticket, "hook:BYTES.") {
@@ -733,6 +750,8 @@ fn families(ticket: Str) -> List<Str> {
             ["json"]
         } else if Str::starts_with(ticket, "hook:RANGEMAP.") || ticket == "range-match" {
             ["rangemap-"]
+        } else if ticket == "coll-key" {
+            ["list-", "collection-", "hookless-token"]
         } else if Str::starts_with(ticket, "hook:LIST.") || Str::starts_with(ticket, "hook:SET.") || Str::starts_with(ticket, "hook:MAP.") || Str::starts_with(ticket, "coll-") {
             ["list-", "collection-"]
         } else {
@@ -1000,11 +1019,104 @@ fn signed_zeros(a: Ask, e: KoreEnd) -> KoreEnd {
     }
 }
 
+partial fn spelled_alike(p: KorePattern, q: KorePattern) -> Bool {
+    match (p, q) {
+        (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => s == t && (x == y || respelled(Map::insert(Map::empty(), ZERO, "written-sign"), x) == Option::Some(y)),
+        (KorePattern::App(KoreApp::App(f, ss, ps)), KorePattern::App(KoreApp::App(g, ts, qs))) => f == g && ss == ts && all_alike(ps, qs),
+        (KorePattern::And(s, ps), KorePattern::And(t, qs)) => s == t && all_alike(ps, qs),
+        (KorePattern::Not(s, x), KorePattern::Not(t, y)) => s == t && spelled_alike(x, y),
+        (KorePattern::Ceil(a, s, x), KorePattern::Ceil(b, t, y)) => a == b && s == t && spelled_alike(x, y),
+        _ => p == q,
+    }
+}
+
+partial fn all_alike(ps: List<KorePattern>, qs: List<KorePattern>) -> Bool {
+    match (ps, qs) {
+        ([], []) => true,
+        ([p, pr @ ..], [q, qr @ ..]) => spelled_alike(p, q) && all_alike(pr, qr),
+        _ => false,
+    }
+}
+
+fn base_spelling(base: KoreEnd, e: KoreEnd) -> KoreEnd {
+    match (e, base) {
+        (KoreEnd::Finals(ps), KoreEnd::Finals(qs)) => if all_alike(ps, qs) {
+            base
+        } else {
+            e
+        },
+        _ => e,
+    }
+}
+
+const FLOAT_MATCH: Str = "float-match";
+
+partial fn writes_infinity(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(_, raw) => List::fold(["Infinity", "+Infinity", "-Infinity"], false, |acc, w| acc || Str::starts_with(lit_body(raw), w)),
+        _ => List::fold(children(p), false, |acc, x| acc || writes_infinity(x)),
+    }
+}
+
+fn token_written(a: Ask, key: Str) -> Bool {
+    key != "float-infinity-token-order" || writes_infinity(a.start) || List::fold(scope_sentences(a.nmods, a.root), false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, p, _) => writes_infinity(p),
+        _ => false,
+    })
+}
+
+fn literal_stage(a: Ask, old: KoreEnd) -> KoreEnd {
+    let params = List::filter(family_params(a.rs, old), |p| !world_named(param_key(p)));
+    let read = List::filter(read_params(a, params), |p| token_written(a, param_key(p)));
+    let moved = List::fold(read, Option::Some([]), |acc, p| List::fold(others(param_key(p)), acc, |seen, v| match seen {
+        Option::None => Option::None,
+        Option::Some(ids) => {
+            let e = over_end(a, KoreMode::Default, [(param_key(p), v)], a.start);
+            if e == a.base {
+                seen
+            } else if end_known(e) || leaves_unnamed(v) {
+                Option::Some(insert_sorted_uniq(param_entry(p), ids))
+            } else {
+                Option::None
+            }
+        },
+    }));
+    let plain = over_end(a, KoreMode::Explicit, List::map(params, |p| (param_key(p), default_text(param_key(p)))), a.start);
+    match moved {
+        Option::None => old,
+        Option::Some(ids) => if leaves_ticket(plain) || !List::fold(read, true, |acc, p| acc && (literal_point(param_key(p)) || param_key(p) == "float-literal-above-range")) {
+            old
+        } else {
+            match cite(ids, ids_of(plain)) {
+                [] => if has_end(plain) && has_end(a.base) {
+                    a.base
+                } else {
+                    plain
+                },
+                all => KoreEnd::Open(all),
+            }
+        },
+    }
+}
+
+fn float_ticket(e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::Unsupported(t) => Str::starts_with(t, "hook:FLOAT."),
+        _ => false,
+    }
+}
+
+fn loose_float_match(a: Ask, old: KoreEnd) -> Bool {
+    float_ticket(old) && over_end(a, KoreMode::Default, [(PINNED_FLOATS, "on")], a.start) == KoreEnd::Unsupported(FLOAT_MATCH)
+}
+
 fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
     let params = List::filter(family_params(a.rs, old), |p| !world_named(param_key(p)));
     let family = List::map(params, |p| (param_key(p), default_text(param_key(p))));
     if params == [] {
         signed_zeros(a, old)
+    } else if loose_float_match(a, old) {
+        old
     } else {
         let n = List::fold(bearing(a, read_params(a, params)), new Named { keys: [], ids: [], valued: [], none: [], blocks: false, unsure: false, free: false, open: false }, |acc, p| read_point(a, acc, p));
         let plain = over_end(a, KoreMode::Explicit, family, a.start);
@@ -1317,6 +1429,8 @@ fn probed_ends(nmods: List<KoreModule>, root: Str, rs: List<KoreReading>, start:
                     base
                 } else if t.steps == 0 && has_end(base) && written == base && repeats_uncounted(scope_sentences(nmods, root), t, start) {
                     KoreEnd::Finals([norm_pat(start)])
+                } else if written == KoreEnd::Unsupported(FLOAT_MATCH) {
+                    literal_stage(a, written)
                 } else {
                     hook_stage(a, t, written)
                 };
@@ -1338,7 +1452,7 @@ fn probed_ends(nmods: List<KoreModule>, root: Str, rs: List<KoreReading>, start:
                         } else if e == KoreEnd::Open(["kk:t425-eq-owise-beside-another-priority"]) && unparted(a) {
                             (base, KoreEnd::Unsupported("eq-ends-undecided"))
                         } else {
-                            (base, family_end(a, base, e))
+                            (base, base_spelling(base, family_end(a, base, e)))
                         }
                     },
                 }
@@ -1425,6 +1539,8 @@ const SWEPT: List<Str> = [
     "undecided-match",
     "equated-constructor",
     "coll-match",
+    "float-match",
+    "total-bottom",
     "float-point-unread",
     "priority-off-form",
     "coll-key",
@@ -1512,7 +1628,7 @@ fn swept_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
 fn unnamed_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
     let named = List::filter(registry(), |p| !is_given(a.rs, param_key(p)) && !core_point(param_key(p)));
     match (old, a.base) {
-        (KoreEnd::Unsupported(ticket), KoreEnd::Finals(ps)) => if !Str::starts_with(ticket, "hook:") || plain_reads(a, named) {
+        (KoreEnd::Unsupported(ticket), KoreEnd::Finals(ps)) => if !Str::starts_with(ticket, "hook:") || loose_float_match(a, old) || plain_reads(a, named) {
             old
         } else {
             let loose = loose_of(scope_sentences(a.nmods, a.root), t);

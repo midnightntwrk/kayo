@@ -1,0 +1,15 @@
+#run HOOKLESS-LITERAL-BESIDE-APART-ARGUMENT #explicit () {
+Lblr{}(\dv{SortT{}}("a"), Lblb{}())
+
+}
+[]
+module HOOKLESS-LITERAL-BESIDE-APART-ARGUMENT
+  sort SortS{} []
+  sort SortT{} [hasDomainValues{}()]
+  sort SortU{} []
+  symbol Lblr{}(SortT{}, SortU{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortU{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortU{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{} \rewrites{SortS{}} (Lblr{}(\dv{SortT{}}("c"), Lbla{}()), Lbld{}()) []
+endmodule []

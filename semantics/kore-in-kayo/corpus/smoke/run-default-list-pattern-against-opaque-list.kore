@@ -1,0 +1,19 @@
+#run LIST-PATTERN-AGAINST-OPAQUE-LIST #default () {
+Lblr{}(Lblx{}(), Lbla{}())
+
+}
+[]
+module LIST-PATTERN-AGAINST-OPAQUE-LIST
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortL{} [concat{}(Lbllcat{}()), element{}(Lblli{}()), hook{}("LIST.List"), unit{}(Lbllu{}())]
+  symbol Lblr{}(SortL{}, SortKItem{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}(SortKItem{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblx{}() : SortL{} [functional{}()]
+  hooked-symbol Lbllu{}() : SortL{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol Lblli{}(SortKItem{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lbllcat{}(SortL{}, SortL{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  axiom{} \rewrites{SortS{}} (Lblr{}(Lbllcat{}(Lblli{}(X:SortKItem{}), L:SortL{}), Lblb{}()), Lbld{}(X:SortKItem{})) []
+endmodule []

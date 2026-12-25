@@ -80,13 +80,15 @@ instance : BEq Fire := ⟨fun x y => __kayo_cmp_Fire x y == .eq⟩
 instance : KayoKeyOrd Fire := ⟨fun x y => __kayo_cmp_Fire x y == .lt⟩
 def __kayo_tag_Pick : Pick → Nat
   | .Scanning => 0
-  | .Found _ _ => 1
-  | .Halted _ => 2
+  | .Spanned _ => 1
+  | .Found _ _ => 2
+  | .Halted _ => 3
 def __kayo_cmp_Pick (x y : Pick) : Ordering :=
   match x with
   | .Scanning => match y with | .Scanning => Ordering.eq | _ => compare 0 (__kayo_tag_Pick y)
-  | .Found a0 a1 => match y with | .Found b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_Pick y)
-  | .Halted a0 => match y with | .Halted b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_Pick y)
+  | .Spanned a0 => match y with | .Spanned b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_Pick y)
+  | .Found a0 a1 => match y with | .Found b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 2 (__kayo_tag_Pick y)
+  | .Halted a0 => match y with | .Halted b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_Pick y)
 instance : KayoCmp Pick := ⟨__kayo_cmp_Pick⟩
 instance : BEq Pick := ⟨fun x y => __kayo_cmp_Pick x y == .eq⟩
 instance : KayoKeyOrd Pick := ⟨fun x y => __kayo_cmp_Pick x y == .lt⟩

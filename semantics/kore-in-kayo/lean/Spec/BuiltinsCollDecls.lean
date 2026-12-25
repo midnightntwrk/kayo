@@ -1,6 +1,7 @@
 module
 public import KayoPrelude
 public import Spec.AstDecls
+public import Spec.BuiltinsFloatDecls
 public import Spec.BuiltinsIntDecls
 public import Spec.BuiltinsScalarDecls
 public import Spec.HookViewsDecls

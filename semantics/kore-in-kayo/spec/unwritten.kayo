@@ -415,14 +415,39 @@ fn made_constant(th: Theory, s: KoreSort) -> Option<Str> {
     })
 }
 
+fn told_constant(th: Theory, s: KoreSort) -> Option<Str> {
+    List::fold(asserted(th), Option::None, |acc, p| match p {
+        KorePattern::App(KoreApp::App(c, [], [])) => match Map::get(th.syms, c) {
+            Option::Some(SymInfo::Sym([], [], r)) => if r == s && !Set::contains(th.funcs, c) {
+                Option::Some(c)
+            } else {
+                acc
+            },
+            _ => acc,
+        },
+        _ => acc,
+    })
+}
+
+fn sole_constant(th: Theory, s: KoreSort) -> Option<Str> {
+    match told_constant(th, s) {
+        Option::Some(c) => Option::Some(c),
+        Option::None => if no_junk_stated(th) && sole_generator(th, s) {
+            made_constant(th, s)
+        } else {
+            Option::None
+        },
+    }
+}
+
 fn sole_values(th: Theory) -> Map<Str, KorePattern> {
-    if !no_junk_stated(th) || th.rules == [] {
+    if th.rules == [] {
         Map::empty()
     } else {
         List::fold(Map::entries(th.syms), Map::empty(), |acc, (f, info)| match info {
-            SymInfo::Sym([], [], s) => if !Set::contains(th.ctors, f) && !Map::contains(th.eqns, f) && has_value(th, f) && sole_generator(th, s) {
-                match made_constant(th, s) {
-                    Option::Some(c) => if has_value(th, c) || reading(th, "constructor-term-value-count") == Option::Some("one-value") {
+            SymInfo::Sym([], [], s) => if !Set::contains(th.ctors, f) && !Map::contains(th.eqns, f) && has_value(th, f) {
+                match sole_constant(th, s) {
+                    Option::Some(c) => if f != c && (has_value(th, c) || reading(th, "constructor-term-value-count") == Option::Some("one-value")) {
                         Map::insert(acc, f, KorePattern::App(KoreApp::App(c, [], [])))
                     } else {
                         acc

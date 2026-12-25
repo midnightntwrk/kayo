@@ -2,6 +2,7 @@ module
 public import Spec.UnwrittenDecls
 public import Spec.AstCanon
 public import Spec.BuiltinsCollCanon
+public import Spec.BuiltinsFloatCanon
 public import Spec.BuiltinsIntCanon
 public import Spec.BuiltinsScalarCanon
 public import Spec.HookViewsCanon
