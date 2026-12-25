@@ -14,6 +14,7 @@
 //   - `KExpr::Lambda`: the types of its parameters, then the type of its body;
 //   - an operation of a builtin type: its type arguments, those of the builtin type first;
 //   - a use of a generic declaration: its generic arguments;
+//   - a const parameter: its type;
 //   - any other `x`: `x` read at type `ts[0]`, see `ascribed`.
 
 import ast::{
@@ -136,12 +137,11 @@ pub struct RuleSig {
     to: Option<List<Str>>,
 }
 
-// A machine as an argument of a bounded parameter: the `abi` that it declares over its own parameters, the
-// effects in its row and its states that are not terminal.
+// A machine as an argument of a bounded parameter: the `abi` that it declares over its own parameters and the
+// effects in its row.
 pub struct HostSig {
     abi: Option<KType>,
     effects: List<Str>,
-    live: List<Str>,
 }
 
 pub struct AbiSig {
@@ -677,10 +677,10 @@ fn variant_tag(v: KVariantDecl) -> (Str, Bool) {
 }
 
 fn host_sig(md: KMachineDecl) -> HostSig {
-    let (abi, row, items) = match md {
-        KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(_, t), row, _, items) | KMachineDecl::Typed(_, _, KMachineSig::Abi(t), row, _, items) => (Option::Some(t), row, items),
-        KMachineDecl::Typed(_, _, KMachineSig::Generic(_), row, _, items) => (Option::None, row, items),
-        KMachineDecl::Machine(_, _, row, _, items) => (Option::None, row, items),
+    let (abi, row) = match md {
+        KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(_, t), row, _, _) | KMachineDecl::Typed(_, _, KMachineSig::Abi(t), row, _, _) => (Option::Some(t), row),
+        KMachineDecl::Typed(_, _, KMachineSig::Generic(_), row, _, _) => (Option::None, row),
+        KMachineDecl::Machine(_, _, row, _, _) => (Option::None, row),
     };
     new HostSig {
         abi: abi,
@@ -688,13 +688,6 @@ fn host_sig(md: KMachineDecl) -> HostSig {
             Option::Some(hs) => id_list_vec(hs),
             Option::None => [],
         },
-        live: List::fold(items, [], |acc, it| match it {
-            KMachineItem::States(vs) => List::filter_map(vs, |v| match variant_tag(v) {
-                (tag, false) => Option::Some(tag),
-                _ => Option::None,
-            }),
-            _ => acc,
-        }),
     }
 }
 
@@ -954,6 +947,17 @@ pub fn initial_type(env: VerifyEnv, m: KType) -> KType {
     }
 }
 
+// The tapes `ds` as `init` and `run` take them: a machine of no written states starts in its initial state.
+pub fn starting_fields(env: VerifyEnv, ds: List<KFieldDecl>) -> List<KFieldDecl> {
+    List::map(ds, |d| match d {
+        KFieldDecl::Field(n, t) => if plain_machine(t) == t && Map::contains(env.machines, ty_head(t).0) {
+            KFieldDecl::Field(n, initial_type(env, t))
+        } else {
+            d
+        },
+    })
+}
+
 // The machine type `m` after a call of the rule `sig`.
 fn stepped(env: VerifyEnv, m: KType, sig: RuleSig) -> KType {
     match sig.to {
@@ -1032,20 +1036,25 @@ pub fn handler_enabled(env: VerifyEnv, p: KStatePat, m: KType, r: Str) -> Bool {
 
 // ----- Bounds of parameters -----
 
-// Whether every member of `items` can be called on the machine `n` in each state that is not terminal.
-fn always_callable(env: VerifyEnv, n: Str, items: List<KAbiItem>, live: List<Str>) -> Bool {
+// Whether every member of `items` can be called on the machine `n` in each of the states `allowed`, and leaves it
+// in one of them.
+fn always_callable(env: VerifyEnv, n: Str, items: List<KAbiItem>, allowed: List<Str>) -> Bool {
     match items {
         [] => true,
-        [KAbiItem::Law(_), rest @ ..] => always_callable(env, n, rest, live),
-        [KAbiItem::RuleSig(r, _, _), rest @ ..] => member_callable(env, n, r, live) && always_callable(env, n, rest, live),
-        [KAbiItem::FnSig(r, _, _), rest @ ..] => member_callable(env, n, r, live) && always_callable(env, n, rest, live),
+        [KAbiItem::Law(_), rest @ ..] => always_callable(env, n, rest, allowed),
+        [KAbiItem::RuleSig(r, _, _), rest @ ..] => member_callable(env, n, r, allowed) && always_callable(env, n, rest, allowed),
+        [KAbiItem::FnSig(r, _, _), rest @ ..] => member_callable(env, n, r, allowed) && always_callable(env, n, rest, allowed),
     }
 }
 
-fn member_callable(env: VerifyEnv, n: Str, r: Str, live: List<Str>) -> Bool {
+// A rule without a transition is one of a machine without states.
+fn member_callable(env: VerifyEnv, n: Str, r: Str, allowed: List<Str>) -> Bool {
     match Map::get(env.rules, n ++ "::" ++ r) {
         Option::Some(sig) => !sig.guarded && (match sig.from {
-            Option::Some(s) => state_set_sub(Option::Some(live), Option::Some([s])),
+            Option::Some(s) => state_set_sub(Option::Some(allowed), Option::Some([s])),
+            Option::None => true,
+        }) && (match sig.to {
+            Option::Some(ss) => state_set_sub(Option::Some(ss), Option::Some(allowed)),
             Option::None => true,
         }),
         Option::None => false,
@@ -1079,16 +1088,23 @@ fn declares_abi(env: VerifyEnv, t: KType, bound: KType) -> Bool {
     }
 }
 
-// Whether each member of the `abi` `bound` can be called on a value of type `t`, a machine of unknown states, in
-// every state that is not terminal.
+// Whether the states of `t` are closed under the `abi` `bound`: each of its members can be called on a value of
+// type `t` in every state that `t` has, terminal or not, and the machine after the call has type `t`.
 fn abi_callable(env: VerifyEnv, t: KType, bound: KType) -> Bool {
-    plain_machine(t) == t && (match Map::get(env.hosts, ty_head(t).0) {
-        Option::Some(host) => match Map::get(env.abis, ty_head(bound).0) {
-            Option::Some(abi) => always_callable(env, ty_head(t).0, abi.items, host.live),
+    let n = ty_head(t).0;
+    let all = Map::get_or(env.machine_states, n, []);
+    let allowed = match type_states(env.machine_states, t) {
+        Option::Some(xs) => xs,
+        Option::None => all,
+    };
+    if !Map::contains(env.hosts, n) {
+        plain_machine(t) == t
+    } else {
+        match Map::get(env.abis, ty_head(bound).0) {
+            Option::Some(abi) => (all == [] || allowed != []) && always_callable(env, n, abi.items, allowed),
             Option::None => false,
-        },
-        Option::None => true,
-    })
+        }
+    }
 }
 
 fn effects_covered(xs: List<Str>, row: List<Str>) -> Bool {
@@ -2027,7 +2043,7 @@ fn machine_at(env: VerifyEnv, n: Str, ts: List<KType>, runs: Bool) -> Result<(KT
         m
     } else {
         initial_type(env, m)
-    }]), fields_subst(ds, decl_subst(env, n, ts))))
+    }]), starting_fields(env, fields_subst(ds, decl_subst(env, n, ts)))))
 }
 
 pub fn init_names(fs: List<KFieldInit>) -> List<Str> {

@@ -70,14 +70,18 @@ import check::{
     check_top_items_parity,
     collect_decls,
     document_scope,
+    elaborated_module,
     empty_check_env,
     fn_call_graph,
+    module_scope,
     resolve_document_item,
     resolve_document_test,
+    resolve_reexports,
     resolve_tests_names,
     resolve_top_items_names,
     v2_machine_name,
-    v2_machine_sig
+    v2_machine_sig,
+    with_generics
 };
 import verify::{verify_env};
 
@@ -530,6 +534,7 @@ struct Workspace {
     tape_groups: Set<Str>,
     token_groups: Set<Str>,
     mods: List<(Str, KProgram)>,
+    decls: List<(Str, List<KTopItem>)>,
     items: List<KTopItem>,
 }
 
@@ -541,12 +546,26 @@ fn resolved_or_written(items: List<KTopItem>, scope: NatScope) -> List<KTopItem>
     })
 }
 
+fn resolved_or_written_test(t: KTestDecl, scope: NatScope) -> KTestDecl {
+    match resolve_document_test(t, scope) {
+        Result::Ok(out) => out,
+        Result::Err(_) => t,
+    }
+}
+
 fn collect_workspace(docs: List<ParsedDoc>) -> Workspace {
-    let mods = List::filter_map(docs, |doc| match doc {
+    let mods = resolve_reexports(List::filter_map(docs, |doc| match doc {
         ParsedDoc::Ok(uri, prog) => Option::Some((module_of_uri(uri), prog)),
         ParsedDoc::ParseErr(_) => Option::None,
-    });
-    let start = new Workspace { env: empty_check_env(), tape_groups: Set::empty(), token_groups: Set::empty(), mods: mods, items: [] };
+    }));
+    let start = new Workspace {
+        env: empty_check_env(),
+        tape_groups: Set::empty(),
+        token_groups: Set::empty(),
+        mods: mods,
+        decls: [],
+        items: [],
+    };
     List::fold(mods, start, |ws, m| match m.1 {
         KProgram::Program(pub_items, _) => {
             let items = resolved_or_written(unwrap_pub_items(pub_items), document_scope(m.0, m.1, mods));
@@ -555,7 +574,14 @@ fn collect_workspace(docs: List<ParsedDoc>) -> Workspace {
                 KTopItem::TokensGroup(n, _) => (s.0, Set::insert(s.1, n)),
                 _ => s,
             });
-            new Workspace { ..ws, env: collect_decls(items, ws.env), tape_groups: tape_groups, token_groups: token_groups, items: ws.items ++ items }
+            new Workspace {
+                ..ws,
+                env: collect_decls(items, ws.env),
+                tape_groups: tape_groups,
+                token_groups: token_groups,
+                decls: ws.decls ++ [(m.0, items)],
+                items: ws.items ++ items,
+            }
         },
     })
 }
@@ -662,6 +688,68 @@ fn check_single_test(uri: Str, t: KTestDecl, scope: NatScope, env: CheckEnv) -> 
     }
 }
 
+// The modules that `items` import. A module of another package has no document in a workspace.
+fn imported_modules(items: List<KTopItem>) -> List<Option<Str>> {
+    List::filter_map(items, |it| match it {
+        KTopItem::Import(m, _) => Option::Some(Option::Some(m)),
+        KTopItem::ImportPkg(_, _, _) => Option::Some(Option::None),
+        _ => Option::None,
+    })
+}
+
+// Whether each module that `todo` reaches through imports is exactly one document of `decls`.
+partial fn imports_known(todo: List<Option<Str>>, decls: List<(Str, List<KTopItem>)>, seen: Set<Str>) -> Bool {
+    match todo {
+        [] => true,
+        [Option::None, ..] => false,
+        [Option::Some(m), rest @ ..] => if Set::contains(seen, m) {
+            imports_known(rest, decls, seen)
+        } else {
+            match List::filter(decls, |d| d.0 == m) {
+                [(_, items)] => imports_known(imported_modules(items) ++ rest, decls, Set::insert(seen, m)),
+                _ => false,
+            }
+        },
+    }
+}
+
+fn elaboration_diag(uri: Str, decls: List<KTopItem>, part: KProgram, part_sp: Span) -> List<IdeDiag> {
+    let r = elaborated_module(decls, part);
+    match r {
+        Result::Ok(_) => [],
+        Result::Err(code) => {
+            let sp = span_of(r);
+            [make_err_diag(uri, code, if sp.start >= part_sp.start && sp.end <= part_sp.end {
+                sp
+            } else {
+                part_sp
+            }, part_sp)]
+        },
+    }
+}
+
+// The errors that elaboration finds in the document `prog`, whose items are `items` with their names resolved.
+fn elaboration_diags(uri: Str, prog: KProgram, items: List<KTopItem>, scope: NatScope, ws: Workspace) -> List<IdeDiag> {
+    let KProgram::Program(pub_items, tests) = prog;
+    if !imports_known(imported_modules(items), ws.decls, Set::empty()) {
+        []
+    } else {
+        let decls = module_scope(module_of_uri(uri), items, ws.decls);
+        match elaborated_module(decls, KProgram::Program(items, List::map(tests, |t| resolved_or_written_test(t, scope)))) {
+            Result::Ok(_) => [],
+            Result::Err(_) => {
+                let in_items = List::fold(pub_items, [], |acc, raw| {
+                    let it = unwrap_pub_item(raw).1;
+                    acc ++ elaboration_diag(uri, decls, KProgram::Program(resolved_or_written([it], scope), []), pick_span(span_of(raw), span_of(it)))
+                });
+                List::fold(tests, in_items, |acc, t| {
+                    acc ++ elaboration_diag(uri, decls, KProgram::Program([], [resolved_or_written_test(t, scope)]), span_of(t))
+                })
+            },
+        }
+    }
+}
+
 fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
     match prog {
         KProgram::Program(pub_items, tests) => {
@@ -684,7 +772,7 @@ fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
                 match unwrap_pub_item(raw_item).1 {
                     KTopItem::Machine(md) => match Map::get(env1.machines, v2_machine_name(md)) {
                         Option::Some(cm) => {
-                            let r_h = check_hier_machine(cm.tps, cm.sts, cm.rule_decls, env1);
+                            let r_h = check_hier_machine(cm.tps, cm.sts, cm.rule_decls, with_generics(v2_machine_sig(md).0, env1));
                             match r_h {
                                 Result::Ok(_) => acc,
                                 Result::Err(code) => List::push(acc, make_err_diag(uri, code, span_of(r_h), item_sp)),
@@ -695,7 +783,12 @@ fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
                     _ => acc,
                 }
             });
-            List::fold(tests, diags_hier, |acc, t| List::concat(acc, check_single_test(uri, t, scope, env1)))
+            let diags = List::fold(tests, diags_hier, |acc, t| List::concat(acc, check_single_test(uri, t, scope, env1)));
+            if diags == [] {
+                elaboration_diags(uri, prog, items, scope, ws)
+            } else {
+                diags
+            }
         },
     }
 }

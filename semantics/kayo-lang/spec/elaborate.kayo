@@ -126,6 +126,7 @@ import verify::{
     plain_op_sig,
     record_fields,
     source_sigs,
+    starting_fields,
     stmts_block,
     subject_env,
     subject_name,
@@ -176,6 +177,8 @@ struct Elab {
     tries: List<KType>,
     bounds: Map<Str, Int>,
     uses: List<BoundUse>,
+    // The variables of bounded parameters, which stand for a machine in the states of the operand only.
+    exact: Set<Str>,
     // All states of every machine, in order.
     machines: Map<Str, List<Str>>,
     // Whether the types being unified are invariant arguments, which keep their states.
@@ -202,7 +205,20 @@ fn needed<T>(x: Option<T>) -> Result<T, Str> {
 }
 
 fn new_elab(env: VerifyEnv) -> Elab {
-    new Elab { next: 1000000, kinds: Map::empty(), solved: Map::empty(), inits: Map::empty(), pending: [], floors: [], tries: [], bounds: env.bounds, uses: [], machines: env.machine_states, invariant: false }
+    new Elab {
+        next: 1000000,
+        kinds: Map::empty(),
+        solved: Map::empty(),
+        inits: Map::empty(),
+        pending: [],
+        floors: [],
+        tries: [],
+        bounds: env.bounds,
+        uses: [],
+        exact: Set::empty(),
+        machines: env.machine_states,
+        invariant: false,
+    }
 }
 
 // ----- Unification -----
@@ -237,14 +253,29 @@ fn fresh_args(ps: List<KGenericParam>, s: Elab) -> (List<KType>, Elab) {
     })
 }
 
-// `s` with the arguments `ts` of the declaration `n` to check against the bounds of `ps`.
-fn with_use(n: Str, ps: List<KGenericParam>, ts: List<KType>, s: Elab) -> Elab {
-    let bounded = List::fold(ps, false, |acc, p| acc || (match p {
+fn has_bound(ps: List<KGenericParam>) -> Bool {
+    List::fold(ps, false, |acc, p| acc || (match p {
         KGenericParam::Bound(_, _) => true,
         _ => false,
-    }));
-    if bounded {
-        new Elab { ..s, uses: s.uses ++ [new BoundUse { callee: n, params: ps, args: ts }] }
+    }))
+}
+
+// `acc` with each variable in `ts` of a bounded parameter in `ps`.
+partial fn bounded_vars(ps: List<KGenericParam>, ts: List<KType>, acc: Set<Str>) -> Set<Str> {
+    match (ps, ts) {
+        ([KGenericParam::Bound(_, _), pr @ ..], [t, tr @ ..]) => bounded_vars(pr, tr, match var_name(t) {
+            Option::Some(n) => Set::insert(acc, n),
+            Option::None => acc,
+        }),
+        ([_, pr @ ..], [_, tr @ ..]) => bounded_vars(pr, tr, acc),
+        _ => acc,
+    }
+}
+
+// `s` with the arguments `ts` of the declaration `n` to check against the bounds of `ps`.
+fn with_use(n: Str, ps: List<KGenericParam>, ts: List<KType>, s: Elab) -> Elab {
+    if has_bound(ps) {
+        new Elab { ..s, uses: s.uses ++ [new BoundUse { callee: n, params: ps, args: ts }], exact: bounded_vars(ps, ts, s.exact) }
     } else {
         s
     }
@@ -254,7 +285,7 @@ fn with_use(n: Str, ps: List<KGenericParam>, ts: List<KType>, s: Elab) -> Elab {
 partial fn bounded_inits(ps: List<KGenericParam>, ts: List<KType>, s: Elab) -> Result<Elab, Str> {
     match (ps, ts) {
         ([KGenericParam::Bound(_, _), pr @ ..], [t, tr @ ..]) => bounded_inits(pr, tr, match open_init(resolve(t, s), s) {
-            Option::Some((n, m)) => bind(n, plain_machine(m), s)?,
+            Option::Some((n, m)) => bind(n, m, s)?,
             Option::None => s,
         }),
         ([_, pr @ ..], [_, tr @ ..]) => bounded_inits(pr, tr, s),
@@ -476,7 +507,8 @@ partial fn widened(t: KType) -> KType {
 
 // Makes the actual type `a0` a use of the expected type `b0`, and returns the type of the use. It is `b0`,
 // except that a callback of `map_step` keeps its own form of the result. A variable that only an actual type
-// determines stands for its machines in any of their states, unless the variable is an invariant argument.
+// determines stands for its machines in any of their states, unless the variable is an invariant argument or
+// that of a bounded parameter.
 partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
     let a = resolve(a0, s);
     let b = resolve(b0, s);
@@ -499,7 +531,7 @@ partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
                     let t = init_type(m, a)?;
                     unify(a, t, bind(n, t, s)?)
                 },
-                Option::None => bind_var(n, if s.invariant {
+                Option::None => bind_var(n, if s.invariant || Set::contains(s.exact, n) {
                     a
                 } else {
                     widened(a)
@@ -507,7 +539,11 @@ partial fn unify(a0: KType, b0: KType, s: Elab) -> Result<(KType, Elab), Str> {
             },
             (Option::Some(n), Option::Some(m)) => {
                 let s1 = match (Map::get(s.inits, n), Map::get(s.inits, m)) {
-                    (Option::Some(i), Option::None) => new Elab { ..s, inits: Map::insert(s.inits, n, widened(i)) },
+                    (Option::Some(i), Option::None) => new Elab { ..s, inits: Map::insert(s.inits, n, if Set::contains(s.exact, m) {
+                        i
+                    } else {
+                        widened(i)
+                    }) },
                     _ => s,
                 };
                 bind_var(n, b, s1)
@@ -1033,7 +1069,14 @@ partial fn synth(env: VerifyEnv, e: KExpr, given: List<KType>, want: Option<KTyp
         KExpr::Unit => Result::Ok((e, KType::Unit, s)),
         KExpr::BoolTrue | KExpr::BoolFalse => Result::Ok((e, KType::Bool, s)),
         KExpr::StrLit(_) => Result::Ok((e, KType::Str, s)),
-        KExpr::Var(x) => Result::Ok((e, needed(Map::get(env.vars, x))?, s)),
+        KExpr::Var(x) => {
+            let t = needed(Map::get(env.vars, x))?;
+            Result::Ok((if Map::contains(env.bounds, x) {
+                KExpr::Inst([t], e)
+            } else {
+                e
+            }, t, s))
+        },
         KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::Neg(KExpr::IntLit(_)) | KExpr::Neg(KExpr::HexLit(_)) => {
             let (t, s1) = fresh(VarKind::Integer, s);
             Result::Ok((KExpr::Inst([t], e), t, s1))
@@ -1341,7 +1384,7 @@ fn wants_machine(env: VerifyEnv, want: Option<KType>) -> Bool {
 partial fn elab_machine(env: VerifyEnv, n: Str, ts: List<KType>, fs: List<KFieldInit>, s: Elab) -> Result<(KType, List<KFieldInit>, Elab), Str> {
     let m = ty_applied(n, ts);
     let ds = fields_subst(needed(Map::get(env.machines, n))?, decl_subst(env, n, ts));
-    let (gs, s1) = elab_inits(env, fs, ds, m, with_use(n, needed(Map::get(env.generics, n))?, ts, s))?;
+    let (gs, s1) = elab_inits(env, fs, starting_fields(env, ds), m, with_use(n, needed(Map::get(env.generics, n))?, ts, s))?;
     Result::Ok((m, gs, s1))
 }
 
@@ -1399,18 +1442,24 @@ fn declared_abis(env: VerifyEnv, ps: List<KGenericParam>, subst: Map<Str, KType>
 }
 
 // The operands and the type of a call of `sig` at the arguments `ts`. An operand determines a type parameter with
-// its machines in any of their states. If a bound needs the parameter in the states that the `abi` of another
-// argument has, the call is elaborated again at those.
+// its machines in any of their states, but a bounded one with the states of the operand, so `want` does not guide
+// such a call. If a bound needs the parameter in the states that the `abi` of another argument has, the call is
+// elaborated again at those.
 partial fn elab_call(env: VerifyEnv, sig: FnSig, ts: List<KType>, given: List<KType>, es: List<KExpr>, want: Option<KType>, s: Elab) -> Result<(List<KExpr>, KType, Elab), Str> {
     let subst = bind_args(sig.generics, ts, Map::empty());
     let ret = ty_subst(sig.ret, subst);
     let params = tys_subst(sig.params, subst);
     let s1 = seeded(ts, given, s)?;
-    let (xs, s2) = elab_args(env, es, params, wanted(ret, want, s1)?)?;
+    let guide = if has_bound(sig.generics) {
+        Option::None
+    } else {
+        want
+    };
+    let (xs, s2) = elab_args(env, es, params, wanted(ret, guide, s1)?)?;
     let first = (xs, resolve(ret, s2), s2);
     match declared_abis(env, sig.generics, subst, s2) {
         [] => Result::Ok(first),
-        owns => match elab_at(env, es, params, ret, want, owns, s1) {
+        owns => match elab_at(env, es, params, ret, guide, owns, s1) {
             Result::Ok(again) => Result::Ok(again),
             Result::Err(_) => Result::Ok(first),
         },
